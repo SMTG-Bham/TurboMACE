@@ -68,3 +68,23 @@ at 1080 atoms fp32 profile (17.5 ms): conv bwd_recv 6.8, conv fwd 3.9, conv bwd_
 Tried and dropped: `#pragma unroll 4` on the recv CG loop (+2.6% fp32, -3% fp64: noise level).
 Next: cut instruction count in conv recv/fwd (stage CG tables and h/gout in smem, process two edges per iteration, or a specialised path for the
 d1 <= 3 / small-l instruction shapes), fuse bwd_send into bwd_recv without atomics, use half the registers in symcon.
+
+
+## Update: NVRTC-specialised conv kernels (commits 9feffe3, b65b044) -- now faster than symmetrix-xl
+The generic conv kernels spent ~3000 instructions per edge on index loads, 64-bit address maths and shared-memory RMW because paths, CG entries and
+component indices were runtime tables (layer 2 of OMAT-medium has only Q=86 CG entries and 10 paths). Each conv layer now gets NVRTC-generated kernels
+(recv backward, forward, sender backward) with those constants baked in: h/gout/Y live in registers and every accumulator is a register. Forward and
+sender kernels need no reductions: one warp per (node, 32-channel slab), no shared memory, no barriers. Receiver keeps block-wide shuffle reductions.
+Used only for spline weights (Att block's materialised weights keep the generic kernels); falls back to the generic kernels if NVRTC fails; TM_JIT=0 disables.
+Costs: link-time dependency on libnvrtc/libcuda (CUDA::nvrtc, CUDA::cuda_driver), ~1-3 s extra at first call per model.
+
+Steady-state device time per call (SrTiO3, MACE-OMAT-0 medium, A100-40GB, E+F+stress):
+| atoms | symmetrix fp64 | TurboMACE fp64 | symmetrix fp32 | TurboMACE fp32 |
+| 320   | 8.09 ms | 4.44 ms (1.82x) | 5.82 ms | 3.49 ms (1.67x) |
+| 1080  | 18.27 ms | 11.55 ms (1.58x) | 10.06 ms | 7.59 ms (1.33x) |
+End-to-end harness (bench_vs_symmetrix.py; system-steps/s, torch-sim path with Verlet skin; includes some warm-up noise):
+serial fp64 171 / 80.5 (1.38x / 1.47x vs symmetrix fp64 123.6 / 54.7); serial fp32 183 / 118 (1.07x / 1.19x vs symmetrix fp32 171.7 / 99.4);
+batched x8 fp64 306 / 95.4 (2.47x / 1.74x); batched x8 fp32 479 / 162 (2.79x / 1.63x).
+CPU launch is still below device time (e.g. 3.4 ms vs 4.4 ms fp64 at 320 atoms), so CUDA graphs (auto below 256 atoms) would save only 2-4% here.
+Not covered by the JIT: symcon (still generic, ~1.7 ms fp32 at 1080), the edge-MLP/Att path, node ops. Next candidates: JIT symcon, fuse bwd_send into bwd_recv,
+JIT the Att block, ship NVRTC as an optional dependency (dlopen) so wheels without libnvrtc still import.
