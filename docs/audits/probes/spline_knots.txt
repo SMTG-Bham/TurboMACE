@@ -1,0 +1,22 @@
+cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.
+spline_tol=1e-7; synthetic residual model; species pair=(0, 0)
+max_radial_value_jump 7.570960747216304e-08 radius_A 1.125
+max_radial_derivative_jump 1.940255354160314e-07 radius_A 1.265625
+exact_radial_adjacent_value_difference 2.060851489460447e-15
+exact_radial_adjacent_derivative_difference 8.479328350574633e-15
+DIMER spline radius_A 1.125 energy_eV -0.29339422594270415 force_eV_per_A 0.22905626848123697 adjacent_energy_jump_eV -7.10215997123953e-09 adjacent_force_jump_eV_per_A 6.924309098321757e-09
+FD spline h_A 0.001 energy_FD_force_eV_per_A 0.2290563373408272 force_error_eV_per_A 6.885959022429056e-08 force_FD_curvature_eV_per_A2 0.29154439300818624
+FD spline h_A 0.0001 energy_FD_force_eV_per_A 0.2290917397113068 force_error_eV_per_A 3.547123006983344e-05 force_FD_curvature_eV_per_A2 0.2913847228061539
+FD spline h_A 1e-05 energy_FD_force_eV_per_A 0.22941137250431784 force_error_eV_per_A 0.00035510402308086553 force_FD_curvature_eV_per_A2 0.2910604952707785
+FD spline h_A 1e-06 energy_FD_force_eV_per_A 0.2326073449132604 force_error_eV_per_A 0.003551076432023431 force_FD_curvature_eV_per_A2 0.28794329488823767
+FD spline h_A 1e-07 energy_FD_force_eV_per_A 0.2645670640899489 force_error_eV_per_A 0.035510795608711926 force_FD_curvature_eV_per_A2 0.25678377785220974
+FD spline h_A 1e-08 energy_FD_force_eV_per_A 0.5841642447546036 force_error_eV_per_A 0.35510797627336665 force_FD_curvature_eV_per_A2 -0.05481016335240341
+FD spline h_A 1e-09 energy_FD_force_eV_per_A 3.780136342834694 force_error_eV_per_A 3.551080074353457 force_FD_curvature_eV_per_A2 -3.170749371395054
+DIMER exact radius_A 1.125 energy_eV -0.29339421754735695 force_eV_per_A 0.22905625702612994 adjacent_energy_jump_eV -2.220446049250313e-16 adjacent_force_jump_eV_per_A -1.6653345369377348e-16
+FD exact h_A 0.001 energy_FD_force_eV_per_A 0.22905279040172366 force_error_eV_per_A 3.466624406284202e-06 force_FD_curvature_eV_per_A2 0.2918286407255499
+FD exact h_A 0.0001 energy_FD_force_eV_per_A 0.22905622236057965 force_error_eV_per_A 3.466555029141283e-08 force_FD_curvature_eV_per_A2 0.29181569412783936
+FD exact h_A 1e-05 energy_FD_force_eV_per_A 0.22905625667868354 force_error_eV_per_A 3.4744640498018953e-10 force_FD_curvature_eV_per_A2 0.2918155646569609
+FD exact h_A 1e-06 energy_FD_force_eV_per_A 0.2290562570173016 force_error_eV_per_A 8.828354713941167e-12 force_FD_curvature_eV_per_A2 0.29181556321367097
+FD exact h_A 1e-07 energy_FD_force_eV_per_A 0.22905625673974583 force_error_eV_per_A 2.863841108702303e-10 force_FD_curvature_eV_per_A2 0.29181556379653806
+FD exact h_A 1e-08 energy_FD_force_eV_per_A 0.22905626562153003 force_error_eV_per_A 8.595400086131022e-09 force_FD_curvature_eV_per_A2 0.29181558419688614
+FD exact h_A 1e-09 energy_FD_force_eV_per_A 0.2290563017037783 force_error_eV_per_A 4.4677648358693034e-08 force_FD_curvature_eV_per_A2 0.2918157104847552

@@ -9,14 +9,28 @@ turbomace-export mace.model -o model.tmace        # needs torch + mace-torch, on
 
 ```python
 import turbomace as tm
+from turbomace.ase import TurboMACECalculator
+from turbomace.torchsim import TorchSimModel     # needs the torchsim extra
+
 model = tm.load("model.tmace", device="cpu")      # or "cuda"
-res = model.compute(positions, numbers, cell, pbc) # energy, forces, stress
+res = model.compute(atoms, node_energy=True)      # atoms is an ase.Atoms or list of them
 model32 = tm.load("model.tmace", device="cuda", precision="fp32")  # float32 features, float64 API
-calc = tm.TurboMACECalculator(model)              # ASE
-ts_model = tm.TorchSimModel(model)                # torch-sim
+calc = TurboMACECalculator(model)                # ASE
+ts_model = TorchSimModel(model)                  # torch-sim
 ```
 
 See `CONTRIBUTING.md` for the speed-first and clean-room rules, and `PERF_NOTES.md` for profiling notes and what was tried.
+
+`node_energy=True` returns atomic energies in input atom order, including for
+ragged batches. ASE exposes these through `atoms.get_potential_energies()`.
+Charge/spin features are validated before embedding, and changes to their
+effective values invalidate ASE's cached results.
+
+The torch-sim adapter reuses neighbors within the skin only at a fixed cell and
+PBC. Any cell or PBC change rebuilds the list; `skin=0` rebuilds every call.
+Skin values must be finite and nonnegative. The torch autograd wrapper supports
+first-order position derivatives and rejects `create_graph=True` and higher
+derivatives explicitly.
 
 ## Local development with Conda
 
@@ -45,7 +59,12 @@ results, accuracy checks, and revision-to-revision regression comparisons.
 | Charge/spin `embedding_specs`, AttResidual block | Done on CPU and CUDA |
 | Not supported yet | LAMMPS pair style, Metal backend |
 
-Tests: 71 CPU tests (`pytest -m "not cuda and not slow"`) and 39 CUDA/torch-sim tests (`tests/test_cuda.py`, `tests/test_torchsim.py`, GPU node).
+Run `pytest -m "not cuda and not slow"` for CPU validation and
+`pytest tests/test_cuda.py tests/test_torchsim.py` on a GPU node for CUDA and
+adapter validation. Run atomic-energy capture/replay checks in a fresh process:
+`TM_GRAPH=1 pytest tests/test_cuda.py -k atomic_energy_output_modes`.
+The latest adapter fixes passed 220 tests locally; 38 CUDA tests were skipped
+because the local environment has no CUDA build/device.
 
 ## Performance
 

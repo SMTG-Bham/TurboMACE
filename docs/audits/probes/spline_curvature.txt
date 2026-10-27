@@ -1,0 +1,4 @@
+cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.
+spline_tol=1e-7; finite sampling offset h_A=1e-7
+spline max_one_sided_curvature_difference 0.003069213216910782 radius_A 2.53125 column 58 left_curvature 4.957070802169561 right_curvature 4.960140015386472
+exact max_one_sided_curvature_difference 3.235633982967556e-05 radius_A 1.40625 column 54 left_curvature 2.6925724805337836 right_curvature 2.6926048368736133
