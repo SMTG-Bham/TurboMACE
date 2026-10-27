@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <numeric>
 
 #include "turbomace/math/sph_harm_gen.hpp"
@@ -67,6 +68,26 @@ void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int
                       std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E,
                       int64_t S, const int32_t* species, const int32_t* system,
                       const int32_t* sender, const int32_t* receiver) {
+  // A rejected rebuild must leave the previous cached graph and permutations intact.
+  const int64_t max_index = std::numeric_limits<int32_t>::max();
+  if (N < 0 || N > max_index || E < 0 || E > max_index || S < 0 || S > max_index)
+    throw std::runtime_error("graph counts must be nonnegative and fit int32 indices");
+  if (N > 0 && S == 0)
+    throw std::runtime_error("graph system count must be positive for nonempty positions");
+  for (int64_t i = 0; i < N; ++i) {
+    if (species[i] < 0 || species[i] >= n_elements)
+      throw std::runtime_error("species index out of range for atom " + std::to_string(i));
+    if (system[i] < 0 || system[i] >= S)
+      throw std::runtime_error("system index out of range for atom " + std::to_string(i));
+  }
+  for (int64_t e = 0; e < E; ++e) {
+    if (sender[e] < 0 || sender[e] >= N)
+      throw std::runtime_error("sender index out of range for edge " + std::to_string(e));
+    if (receiver[e] < 0 || receiver[e] >= N)
+      throw std::runtime_error("receiver index out of range for edge " + std::to_string(e));
+    if (system[sender[e]] != system[receiver[e]])
+      throw std::runtime_error("edge " + std::to_string(e) + " connects different systems");
+  }
   g.N = N;
   g.E = E;
   g.S = S;
@@ -74,8 +95,6 @@ void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int
   // nodes: stable counting sort by species
   g.elem_ptr.assign(n_elements + 1, 0);
   for (int64_t i = 0; i < N; ++i) {
-    if (species[i] < 0 || species[i] >= n_elements)
-      throw std::runtime_error("species index out of range");
     g.elem_ptr[species[i] + 1]++;
   }
   for (int e = 0; e < n_elements; ++e) g.elem_ptr[e + 1] += g.elem_ptr[e];
