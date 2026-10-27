@@ -389,6 +389,23 @@ __global__ void k_bias(int64_t N, int mul, const fp* b, fp* y) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < N * mul) y[i] += b[i % mul];
 }
+// zero many buffers with one launch (gradient buffers are cleared at the start of every backward pass)
+struct ZeroRegion {
+  fp* p;
+  int64_t n;
+};
+struct ZeroArgs {
+  ZeroRegion r[48];
+  int nr;
+};
+__global__ void k_zero_multi(ZeroArgs a) {
+  const int ri = blockIdx.y;
+  if (ri >= a.nr) return;
+  fp* p = a.r[ri].p;
+  const int64_t n = a.r[ri].n;
+  for (int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += int64_t(gridDim.x) * blockDim.x) p[i] = 0;
+}
+
 __global__ void k_fill(int64_t n, fp v, fp* y) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) y[i] = v;
@@ -2627,11 +2644,26 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   prof.begin("bwd init");
 
   // ------------------------------------------------ backward
-  for (auto& v : E.values)
-    if (v.needs_grad) {
-      const size_t n = v.kind == Kind::Edge ? size_t(Ne * v.cols) : size_t(N * v.width());
-      if (n) CK(cudaMemsetAsync(v.grad.p, 0, n * sizeof(fp), E.stream));
-    }
+  {
+    ZeroArgs za{};
+    int64_t max_n = 0;
+    auto flush = [&] {
+      if (!za.nr) return;
+      const unsigned gx = unsigned(std::min<int64_t>((max_n + 255) / 256, 1024));
+      k_zero_multi<<<dim3(std::max(gx, 1u), unsigned(za.nr)), 256, 0, E.stream>>>(za);
+      za.nr = 0;
+      max_n = 0;
+    };
+    for (auto& v : E.values)
+      if (v.needs_grad) {
+        const int64_t n = v.kind == Kind::Edge ? Ne * v.cols : N * v.width();
+        if (!n) continue;
+        if (za.nr == 48) flush();
+        za.r[za.nr++] = {v.grad.p, n};
+        max_n = std::max(max_n, n);
+      }
+    flush();
+  }
   if (!E.values[E.E_id].needs_grad) {
     if (fo_p && N) CK(cudaMemsetAsync((void*)fo_p, 0, 3 * N * sizeof(double), E.stream));
     if (vi_p && S) CK(cudaMemsetAsync((void*)vi_p, 0, 9 * S * sizeof(double), E.stream));

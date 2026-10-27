@@ -107,3 +107,14 @@ serial torch-sim = skin-reuse MD path, batched x8 = 8 systems per call through t
 | 320   | fp32 | 54.9k | 126.0k (2.30x) | 85.1k (1.55x) | 229.3k (4.18x) |
 | 1080  | fp64 | 59.1k | 148.7k (2.52x) | 135.0k (2.28x) | 165.2k (2.80x) |
 | 1080  | fp32 | 107.3k | 214.4k (2.00x) | 187.5k (1.75x) | 262.2k (2.44x) |
+
+
+## Update: butterfly reduction + single zeroing kernel
+- JIT receiver: the per-edge channel reduction of (gY[0..NY), gr) uses a butterfly transpose-reduce (16 shuffles instead of 85 for NY=16; padded to NYP=16/32,
+  plain trees above that), 7.26 -> 6.84 ms fp64 at 1080 atoms.
+- The ~36 per-value gradient memsets are one k_zero_multi launch (48 regions per launch): 6.84 -> 6.79 ms.
+- Current steady-state device time per call (SrTiO3, OMAT-medium, A100-40GB): fp64 2.68 ms (320 atoms) / 6.79 ms (1080); fp32 2.25 / 4.86 ms.
+  In atom-steps/s: fp64 119.4k (3.02x symmetrix fp64 39.6k) / 159.1k (2.69x of 59.1k); fp32 142.2k (2.59x of 54.9k) / 222.2k (2.07x of 107.3k).
+- Remaining at 1080 atoms fp64: conv recv ~2.3 ms, send 1.4, fwd 1.3, ~70 small cuBLAS GEMM launches ~0.9 (launch/tail-bound; grouped GEMM or a fused JIT linear
+  could cut it), small node/edge kernels ~0.5. The send kernel is memory-bound on the gout[n(e)] gather; a per-edge gH buffer written by recv would replace it
+  (E x nci x C scalars, needs a size guard). Tests: 39 pass (3 min).
