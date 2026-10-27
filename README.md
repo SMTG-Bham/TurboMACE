@@ -16,25 +16,54 @@ calc = tm.TurboMACECalculator(model)              # ASE
 ts_model = tm.TorchSimModel(model)                # torch-sim
 ```
 
-See `CONTRIBUTING.md` for the speed-first and clean-room rules.
+See `CONTRIBUTING.md` for the speed-first and clean-room rules, and `PERF_NOTES.md` for profiling notes and what was tried.
 
 ## Status
 
 | Area | State |
 |---|---|
-| Exporter + torch reference executor | 20 architecture variants match mace-torch to ~1e-15 |
-| CPU engine (OpenMP + BLAS/Accelerate) | Exact mode within 1e-10 eV/atom of mace-torch. Spline mode ~1e-8 eV/atom, ~2e-6 eV/Å |
-| ASE calculator, torch-sim model (Verlet skin), torch autograd op, native cell-list neighbour list | Done and tested |
-| CUDA engine | Written, and passes clang host/device checks (`scripts/check_cuda_syntax.sh`). **Not yet compiled with nvcc or run.** Use `scripts/cluster/build.sh` then `test.slurm` |
-| Charge/spin `embedding_specs` (from `atoms.info`, torch-sim state, or `features=`), AttResidual block | Done (CPU tested; CUDA syntax-checked) |
-| Not supported yet | LAMMPS pair style, Metal backend, CUDA graphs |
+| Exporter + torch reference executor | 24 architecture variants match mace-torch to ~1e-15 |
+| CPU engine (OpenMP + BLAS/Accelerate/OpenBLAS) | Exact mode within 1e-10 eV/atom of mace-torch. Spline mode ~1e-8 eV/atom, ~2e-6 eV/Å. Tested on macOS (Accelerate) and Linux (OpenBLAS + gcc) |
+| CUDA engine, fp64 | Compiled with nvcc 12.6 and tested on an A100: matches the CPU engine to 1e-11 (scaled with output magnitude) and mace-torch within the spline tolerances; deterministic run to run |
+| CUDA engine, fp32 (`precision="fp32"`) | Float32 features, activations and gradients with cuBLAS Sgemm; geometry and outputs stay float64. Within ~2e-5 eV/atom, ~2e-4 eV/Å of mace-torch on the tested variants |
+| ASE calculator, torch-sim model (Verlet skin, batching, autobatchers), torch autograd op, native cell-list neighbour list | Done and tested (torch-sim also on GPU) |
+| Charge/spin `embedding_specs`, AttResidual block | Done on CPU and CUDA |
+| Not supported yet | LAMMPS pair style, Metal backend |
 
-MACE-MP-medium, fp64, M1 Max (10 threads), energy + forces + stress:
+Tests: 71 CPU tests (`pytest -m "not cuda and not slow"`) and 39 CUDA/torch-sim tests (`tests/test_cuda.py`, `tests/test_torchsim.py`, GPU node).
+
+## Performance
+
+CPU, MACE-MP-medium, fp64, M1 Max (10 threads), energy + forces + stress:
 
 | Atoms | 64 | 216 | 512 | 1000 |
 |---|---|---|---|---|
 | Speedup vs mace-torch | 20× | 28× | 30× | 33× |
 
-Profile any run with `TM_PROFILE=1`.
+GPU, MACE-OMAT-0 medium, SrTiO3 supercells, A100-40GB, energy + forces + stress, in atom-steps/s. The reference is the `symmetrix bench` serial figure at the same precision, used as a black box (symmetrix-xl 0.1.1). "torch-sim" is the Verlet-skin MD path; "batched" runs 8 systems per call.
+
+| Atoms | Precision | symmetrix serial | TurboMACE serial (torch-sim) | TurboMACE batched ×8 (torch-sim) |
+|---|---|---|---|---|
+| 320 | fp64 | 39.6k | 97.0k (2.5×) | 167.1k (4.2×) |
+| 320 | fp32 | 54.9k | 115.2k (2.1×) | 240.4k (4.4×) |
+| 1080 | fp64 | 59.1k | 148.3k (2.5×) | 178.3k (3.0×) |
+| 1080 | fp32 | 107.3k | 202.7k (1.9×) | 280.4k (2.6×) |
+
+These come from a single GPU model and one test system; treat them as indicative. The bare engine call is another 5-10% faster than the torch-sim path (see `PERF_NOTES.md`). `bench/` has the benchmark scripts.
+
+How it gets there on CUDA: each convolution layer and the symmetric contraction are specialised at load time with NVRTC (paths, Clebsch-Gordan entries and component indices become compile-time constants, so accumulators live in registers). Models whose contraction is very large, or that use the Att block's materialised weights, fall back to the generic kernels automatically.
+
+## Building and running on a GPU
+
+`pip install -e .` builds the CUDA backend when `nvcc` is found. The CUDA build links `libnvrtc` and the CUDA driver library, so they must be available at runtime. On BlueBEAR, `scripts/cluster/env.sh` loads the right modules, `scripts/cluster/build.sh` builds in a venv on top of BEAR's PyTorch, and `test.slurm` / `bench.slurm` run the tests and benchmarks.
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine |
+| `TM_JIT=0` | Disable the NVRTC-specialised kernels (use the generic CUDA kernels) |
+| `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic for systems under 256 atoms) |
+| `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
 
 Note: mace-torch's Chebyshev radial basis has no autograd, so its forces omit the radial term. TurboMACE's forces are the true derivative, checked against finite differences.
