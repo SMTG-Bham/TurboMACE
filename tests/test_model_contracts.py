@@ -81,6 +81,38 @@ def test_fractional_system_count_is_not_truncated(model, inputs):
         model.compute_torch(**inputs)
 
 
+def test_system_count_does_not_read_device_tensor_data(model, inputs):
+    inputs["n_systems"] = torch.empty((), dtype=torch.int64, device="meta")
+    with pytest.raises(TypeError, match="n_systems must be a host integer"):
+        model.compute_torch(**inputs)
+
+
+def test_lazy_negative_view_is_not_read_as_unnegated_storage(model, inputs):
+    inputs["positions"] = torch._neg_view(torch.ones((2, 3), dtype=torch.float64))
+    assert inputs["positions"].is_contiguous()
+    with pytest.raises(ValueError, match="positions must resolve negative/conjugate"):
+        model.compute_torch(**inputs)
+
+
+@pytest.mark.parametrize("device", ["cuda", "cuda:00", "cuda:1"])
+def test_cuda_device_is_pinned_to_native_engine_index(monkeypatch, device):
+    from turbomace import model as model_module
+
+    monkeypatch.setattr(model_module._core, "has_cuda", True)
+    monkeypatch.setattr(model_module._core, "CudaEngine", object, raising=False)
+    seen = []
+
+    def lower(program, engine_cls, **kwargs):
+        seen.append(engine_cls.keywords["device"])
+        return _NoNativeCalls(), {}
+
+    monkeypatch.setattr(model_module, "lower", lower)
+    tm = load(Program({"r_max": 4.5, "atomic_numbers": [1]}, [], {}), device=device)
+    expected = 1 if device == "cuda:1" else 0
+    assert tm.device == f"cuda:{expected}"
+    assert seen == [expected]
+
+
 def test_numpy_input_requires_explicit_tensor_conversion(model, inputs):
     inputs["positions"] = np.zeros((2, 3))
     with pytest.raises(TypeError, match="positions must be a torch.Tensor"):

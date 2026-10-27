@@ -199,6 +199,9 @@ class TurboMACE:
         if precision not in ("fp64", "fp32"):
             raise ValueError("precision must be 'fp64' or 'fp32'")
         self.is_cuda = self.device.startswith("cuda")
+        if self.is_cuda:
+            idx = int(self.device.split(":")[1]) if ":" in self.device else 0
+            self.device = f"cuda:{idx}"  # match the native engine even if the current device changes
         if not self.is_cuda and precision != "fp64":
             raise ValueError("the CPU backend supports only precision='fp64'")
         if self.is_cuda and not _core.has_cuda:
@@ -214,7 +217,6 @@ class TurboMACE:
         if self.is_cuda:
             import functools
 
-            idx = int(self.device.split(":")[1]) if ":" in self.device else 0
             if radial != "spline":
                 raise ValueError("the CUDA backend evaluates radial functions from spline tables")
             cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[precision]
@@ -268,11 +270,13 @@ class TurboMACE:
         """
         import torch
 
+        if isinstance(n_systems, torch.Tensor):
+            raise TypeError("n_systems must be a host integer, not a tensor")
         try:
             S = operator.index(n_systems)
         except TypeError:
             raise TypeError("n_systems must be an integer") from None
-        if isinstance(n_systems, bool) or S < 0 or S > np.iinfo(np.int32).max:
+        if isinstance(n_systems, (bool, np.bool_)) or S < 0 or S > np.iinfo(np.int32).max:
             raise ValueError("n_systems must be a nonnegative int32-sized integer")
         if self.is_cuda:
             device_index = int(self.device.split(":")[1]) if ":" in self.device else 0
@@ -291,6 +295,8 @@ class TurboMACE:
                 raise TypeError(f"{name} must have dtype {dtype}, got {tensor.dtype}")
             if tensor.layout != torch.strided or not tensor.is_contiguous():
                 raise ValueError(f"{name} must be a contiguous strided tensor")
+            if tensor.is_neg() or tensor.is_conj():
+                raise ValueError(f"{name} must resolve negative/conjugate view bits before evaluation")
         if positions.ndim != 2 or positions.shape[1] != 3:
             raise ValueError("positions must have shape (N, 3)")
         if sender.ndim != 1:
