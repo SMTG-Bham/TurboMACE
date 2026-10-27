@@ -8,7 +8,6 @@
 // atom), one thread per channel u. Node reductions are gathers; per-system
 // reductions are fixed-order block reductions, so results are deterministic.
 
-#undef TURBOMACE_OPENMP  // host helpers compiled here run single-threaded
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 
