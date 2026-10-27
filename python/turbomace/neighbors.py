@@ -17,8 +17,6 @@ def _single_nl(atoms, cutoff: float, backend: str = "native"):
 
         pbc = [bool(b) for b in atoms.pbc]
         cell = np.ascontiguousarray(atoms.cell.array, dtype=np.float64)
-        if not any(pbc):
-            cell = np.eye(3)
         i, j, S = _core.neighbor_list(np.ascontiguousarray(atoms.positions, dtype=np.float64),
                                       cell, pbc, float(cutoff))
         return (np.asarray(i, dtype=np.int64), np.asarray(j, dtype=np.int64),

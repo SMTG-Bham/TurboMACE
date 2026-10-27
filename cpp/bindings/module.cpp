@@ -55,6 +55,12 @@ NB_MODULE(_core, m) {
 #endif
   m.def("num_threads", &tm_max_threads);
   m.def("neighbor_list", [](F64 pos, F64 cell, std::vector<bool> pbc, double cutoff) {
+    if (pos.ndim() != 2 || pos.shape(1) != 3)
+      throw nb::value_error("neighbour list: positions must have shape [N, 3]");
+    if (cell.ndim() != 2 || cell.shape(0) != 3 || cell.shape(1) != 3)
+      throw nb::value_error("neighbour list: cell must have shape [3, 3]");
+    if (pbc.size() != 3)
+      throw nb::value_error("neighbour list: pbc must contain exactly three flags");
     std::vector<int32_t> s, r, sh;
     bool p[3] = {pbc.at(0), pbc.at(1), pbc.at(2)};
     {
