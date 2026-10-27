@@ -2,10 +2,12 @@
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/pair.h>
+#include <nanobind/stl/tuple.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
 #include "turbomace/engine.hpp"
+#include "turbomace/neighbors.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #endif
@@ -52,6 +54,15 @@ NB_MODULE(_core, m) {
   m.attr("has_cuda") = false;
 #endif
   m.def("num_threads", &tm_max_threads);
+  m.def("neighbor_list", [](F64 pos, F64 cell, std::vector<bool> pbc, double cutoff) {
+    std::vector<int32_t> s, r, sh;
+    bool p[3] = {pbc.at(0), pbc.at(1), pbc.at(2)};
+    {
+      nb::gil_scoped_release release;
+      neighbor_list(int64_t(pos.shape(0)), pos.data(), cell.data(), p, cutoff, s, r, sh);
+    }
+    return std::make_tuple(s, r, sh);
+  });
 
   nb::class_<Engine>(m, "Engine")
       .def(nb::init<int, int, int, double>(), nb::arg("n_values"), nb::arg("n_elements"),

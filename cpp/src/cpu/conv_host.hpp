@@ -146,22 +146,21 @@ struct ConvOp : Op {
           const real* gob = GO + N * Bo.off + n * d2 * C;
           const real* wb = w.data() + (I.w_off - wcol0);
           real* gwb = gw.data() + (I.w_off - wcol0);
-          for (size_t q = 0; q < I.cg.size(); ++q) {
-            const real* h = hb + int64_t(I.m1[q]) * C;
-            const real* go = gob + int64_t(I.M[q]) * C;
-            const real cy = I.cg[q] * Y[I.sh_off + I.m2[q]];
-            real sy = 0;
-            for (int64_t u = 0; u < C; ++u) {
-              const real hg = h[u] * go[u];
-              gwb[u] += cy * hg;
-              sy += hg * wb[u];
+          // per m1: hw = h * w once; per entry: gw += cy * h*go, gY += cg * <hw, go>
+          for (int64_t m1 = 0; m1 < d1; ++m1) {
+            const int32_t q0 = I.m1_ptr[m1], q1 = I.m1_ptr[m1 + 1];
+            if (q0 == q1) continue;
+            const real* h = hb + m1 * C;
+            for (int64_t u = 0; u < C; ++u) t[u] = h[u] * wb[u];
+            for (int32_t q = q0; q < q1; ++q) {
+              const real* go = gob + int64_t(I.M[q]) * C;
+              const real cy = I.cg[q] * Y[I.sh_off + I.m2[q]];
+              for (int64_t u = 0; u < C; ++u) gwb[u] += cy * h[u] * go[u];
+              gY[I.sh_off + I.m2[q]] += I.cg[q] * dot8(t.data(), go, C);
             }
-            gY[I.sh_off + I.m2[q]] += I.cg[q] * sy;
           }
         }
-        real acc = 0;
-        for (int64_t c = 0; c < wncol; ++c) acc += gw[c] * dw[c];
-        gr[e] += acc;
+        gr[e] += dot8(gw.data(), dw.data(), wncol);
       }
     }
 

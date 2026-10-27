@@ -90,7 +90,7 @@ struct DBuf {
 
 // Radial spline evaluation on device (table built on host by RadialOp).
 struct DSpline {
-  const double* table = nullptr;
+  const float* table = nullptr;
   const int32_t* pair_table = nullptr;
   int64_t n_int = 0, n_out = 0;
   int n_el = 0;
@@ -100,7 +100,7 @@ struct DSpline {
   double seg_inv_h[RadialOp::kSeg];
 
   // locate the table row of (edge species pair, r); returns false beyond r_cut
-  __device__ __forceinline__ bool locate(int s, int t, double r, const double*& row, double& tt,
+  __device__ __forceinline__ bool locate(int s, int t, double r, const float*& row, double& tt,
                                          double& ih) const {
     if (r >= r_cut) return false;
     int sg = int(r * inv_seg_len);
@@ -114,10 +114,10 @@ struct DSpline {
     row = table + (size_t(tab) * n_int + seg_start[sg] + i) * 4 * n_out;
     return true;
   }
-  __device__ __forceinline__ double val(const double* row, double t, int64_t c) const {
+  __device__ __forceinline__ double val(const float* row, double t, int64_t c) const {
     return row[c] + t * (row[n_out + c] + t * (row[2 * n_out + c] + t * row[3 * n_out + c]));
   }
-  __device__ __forceinline__ double der(const double* row, double t, double ih, int64_t c) const {
+  __device__ __forceinline__ double der(const float* row, double t, double ih, int64_t c) const {
     return (row[n_out + c] + t * (2 * row[2 * n_out + c] + 3 * t * row[3 * n_out + c])) * ih;
   }
 };
@@ -424,7 +424,7 @@ __global__ void k_edge_sum(int64_t N, DSpline sp, int64_t col, const int64_t* ro
   if (n >= N) return;
   double s = 0;
   for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
-    const double* row;
+    const float* row;
     double t, ih;
     if (!sp.locate(species[snd[e]], species[n], r[e], row, t, ih)) continue;
     if (go) gr[e] += go[n] * sp.der(row, t, ih, col);
@@ -517,7 +517,7 @@ __global__ void k_conv_fwd(int64_t N, ConvDev c, DSpline sp, const int64_t* __re
     for (int64_t k = u; k < c.out_dim; k += C) acc[k] = 0;
   if (u < C) {
     for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
-      const double* row;
+      const float* row;
       double t, ih;
       const int64_t s = snd[e];
       if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
@@ -552,7 +552,7 @@ __global__ void k_conv_bwd_recv(int64_t N, ConvDev c, DSpline sp, const int64_t*
     double gyl[kMaxY];
     for (int k = 0; k < nY; ++k) gyl[k] = 0;
     double grp = 0;
-    const double* row;
+    const float* row;
     double t, ih;
     const int64_t s = snd[e];
     const bool active = sp.locate(species[s], species[n], r[e], row, t, ih);
@@ -605,7 +605,7 @@ __global__ void k_conv_bwd_send(int64_t N, ConvDev c, DSpline sp, const int64_t*
   for (int64_t q0 = send_ptr[s]; q0 < send_ptr[s + 1]; ++q0) {
     const int64_t e = send_edges[q0];
     const int64_t n = rcv[e];
-    const double* row;
+    const float* row;
     double t, ih;
     if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
     const double* Ye = Y + e * nY;
@@ -899,7 +899,7 @@ struct CGate : COp {
 
 struct CudaRadial {
   RadialOp host;
-  DBuf<double> table;
+  DBuf<float> table;
   DBuf<int32_t> pair_table;
   DSpline sp{};
   explicit CudaRadial(const Params& p) : host(p) {}

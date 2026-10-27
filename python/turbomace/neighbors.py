@@ -10,8 +10,19 @@ import numpy as np
 _versions = itertools.count(1)
 
 
-def _single_nl(atoms, cutoff: float):
-    """Full neighbour list (i = receiver? no: returns sender, receiver, unit shift)."""
+def _single_nl(atoms, cutoff: float, backend: str = "native"):
+    """Full neighbour list: (i, j, S) with vec = pos[j] - pos[i] + S @ cell."""
+    if backend == "native":
+        from . import _core
+
+        pbc = [bool(b) for b in atoms.pbc]
+        cell = np.ascontiguousarray(atoms.cell.array, dtype=np.float64)
+        if not any(pbc):
+            cell = np.eye(3)
+        i, j, S = _core.neighbor_list(np.ascontiguousarray(atoms.positions, dtype=np.float64),
+                                      cell, pbc, float(cutoff))
+        return (np.asarray(i, dtype=np.int64), np.asarray(j, dtype=np.int64),
+                np.asarray(S, dtype=np.float64).reshape(-1, 3))
     from vesin import NeighborList
 
     pos = np.asarray(atoms.positions, dtype=np.float64)
@@ -25,7 +36,7 @@ def _single_nl(atoms, cutoff: float):
     return i.astype(np.int64), j.astype(np.int64), S.astype(np.float64)
 
 
-def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable):
+def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backend: str = "native"):
     """Batched engine graph for a list of ase.Atoms (edges j -> i within cutoff)."""
     from .model import Graph
 
@@ -33,7 +44,7 @@ def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable):
     off = 0
     for s, at in enumerate(atoms_list):
         n = len(at)
-        i, j, S = _single_nl(at, cutoff)
+        i, j, S = _single_nl(at, cutoff, backend)
         cell = np.asarray(at.cell.array, dtype=np.float64)
         # vesin: vector = pos[j] - pos[i] + S @ cell; MACE: vec = pos[recv] - pos[send] + shift
         # -> receiver = j, sender = i

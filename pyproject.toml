@@ -13,7 +13,7 @@ dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
 export = ["torch>=2.3", "mace-torch>=0.3.10", "safetensors"]
-ase = ["ase>=3.23", "vesin>=0.3"]
+ase = ["ase>=3.23"]
 torchsim = ["torch>=2.3", "torch-sim-atomistic>=0.5"]
 test = ["pytest", "ase>=3.23", "vesin>=0.3", "torch>=2.3", "mace-torch>=0.3.10", "safetensors"]
 
@@ -34,3 +34,17 @@ TURBOMACE_NATIVE = { env = "TURBOMACE_NATIVE", default = "OFF" }
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["slow: needs foundation-model downloads", "cuda: needs a CUDA device"]
+
+[tool.cibuildwheel]
+build = "cp310-* cp311-* cp312-* cp313-*"
+skip = "*-musllinux_* *-win32 *_i686"
+test-requires = ["pytest", "ase"]
+test-command = "python -c \"import turbomace, turbomace._core as c; print(c.num_threads())\""
+
+[tool.cibuildwheel.linux]
+before-all = "yum install -y openblas-devel || (apt-get update && apt-get install -y libopenblas-dev)"
+environment = { TURBOMACE_CUDA = "OFF" }
+
+[tool.cibuildwheel.macos]
+before-all = "brew install libomp"
+environment = { TURBOMACE_CUDA = "OFF", MACOSX_DEPLOYMENT_TARGET = "13.3" }

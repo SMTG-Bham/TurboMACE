@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <numeric>
 
 #include "turbomace/math/sph_harm_gen.hpp"
@@ -192,7 +195,15 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const real* positions,
   }
 
   // ------------------------------------------------------------ forward
-  for (auto& op : ops) op->forward(*this, g);
+  static const bool prof = std::getenv("TM_PROFILE") != nullptr;
+  auto now = [] { return std::chrono::steady_clock::now(); };
+  for (auto& op : ops) {
+    auto t0 = now();
+    op->forward(*this, g);
+    if (prof)
+      fprintf(stderr, "fwd %-12s %8.3f ms\n", op->name().c_str(),
+              std::chrono::duration<double, std::milli>(now() - t0).count());
+  }
 
   const Value& Ev = values[E_id];
   std::fill(energy, energy + S, real(0));
@@ -215,7 +226,13 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const real* positions,
   for (auto it = ops.rbegin(); it != ops.rend(); ++it) {
     bool any = false;
     for (int i : (*it)->in) any = any || values[i].needs_grad;
-    if (any) (*it)->backward(*this, g);
+    if (any) {
+      auto t0 = now();
+      (*it)->backward(*this, g);
+      if (prof)
+        fprintf(stderr, "bwd %-12s %8.3f ms\n", (*it)->name().c_str(),
+                std::chrono::duration<double, std::milli>(now() - t0).count());
+    }
   }
 
   // dE/dvec per edge from dE/dY and dE/dr

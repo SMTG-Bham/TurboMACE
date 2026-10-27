@@ -59,7 +59,8 @@ struct RadialOp : Op, RadialFn {
   int64_t seg_start[kSeg + 1] = {};  // first interval of each segment
   int32_t seg_n[kSeg] = {};          // intervals in each segment
   real seg_inv_h[kSeg] = {};
-  std::vector<real> table;           // [n_tables][n_int][4][n_out]
+  // coefficients stored in fp32 (halves memory traffic; evaluation in fp64)
+  std::vector<float> table;          // [n_tables][n_int][4][n_out]
   std::vector<int32_t> pair_table;   // [n_el*n_el] -> table id (or -1)
   int n_el = 0;
 
@@ -414,13 +415,13 @@ struct RadialOp : Op, RadialFn {
       n_int += nseg[sgi];
     }
     seg_start[kSeg] = n_int;
-    const int64_t bytes = P * n_int * 4 * n_out * int64_t(sizeof(real));
+    const int64_t bytes = P * n_int * 4 * n_out * int64_t(sizeof(float));
     if (bytes > eng.opt.spline_mem_budget) {
       use_spline = false;  // fall back to the exact MLP
       table.clear();
       return;
     }
-    table.assign(size_t(P * n_int * 4 * n_out), real(0));
+    table.assign(size_t(P * n_int * 4 * n_out), 0.0f);
     TM_PARALLEL_FOR_DYN
     for (int64_t q = 0; q < P * n_int; ++q) {
       const int64_t pi = q / n_int, i = q % n_int;
@@ -428,10 +429,12 @@ struct RadialOp : Op, RadialFn {
       while (seg_start[sgi + 1] <= i) ++sgi;
       const real hh = seg_len / seg_n[sgi];
       const real r0 = sgi * seg_len + (i - seg_start[sgi]) * hh;
-      thread_local std::vector<real> y0, d0, y1, d1;
+      thread_local std::vector<real> y0, d0, y1, d1, Tq;
       y0.resize(n_out); d0.resize(n_out); y1.resize(n_out); d1.resize(n_out);
-      interval_coefs(pairs[pi].first, pairs[pi].second, r0, hh,
-                     table.data() + size_t(q) * 4 * n_out, y0, d0, y1, d1);
+      Tq.resize(4 * n_out);
+      interval_coefs(pairs[pi].first, pairs[pi].second, r0, hh, Tq.data(), y0, d0, y1, d1);
+      float* dst = table.data() + size_t(q) * 4 * n_out;
+      for (int64_t c = 0; c < 4 * n_out; ++c) dst[c] = float(Tq[c]);
     }
     last_err = std::max(last_err, err_all);
     if (getenv("TM_DEBUG"))
@@ -453,11 +456,11 @@ struct RadialOp : Op, RadialFn {
     if (i >= seg_n[sgi]) i = seg_n[sgi] - 1;
     const real t = s - real(i);
     const real ih = seg_inv_h[sgi];
-    const real* T = table.data() + (size_t(tab) * n_int + seg_start[sgi] + i) * 4 * n_out + col0;
-    const real* A = T;
-    const real* B = T + n_out;
-    const real* C = T + 2 * n_out;
-    const real* D = T + 3 * n_out;
+    const float* T = table.data() + (size_t(tab) * n_int + seg_start[sgi] + i) * 4 * n_out + col0;
+    const float* A = T;
+    const float* B = T + n_out;
+    const float* C = T + 2 * n_out;
+    const float* D = T + 3 * n_out;
     for (int64_t c = 0; c < ncol; ++c) out[c] = A[c] + t * (B[c] + t * (C[c] + t * D[c]));
     if (dout)
       for (int64_t c = 0; c < ncol; ++c) dout[c] = (B[c] + t * (2 * C[c] + 3 * t * D[c])) * ih;
