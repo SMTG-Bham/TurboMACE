@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 
 #include "ops_common.hpp"
 
@@ -42,10 +44,16 @@ struct RadialOp : Op, RadialFn {
   int64_t n_out;
   int64_t max_width = 0;
 
-  // spline tables
+  // spline tables: [0, r_max) is split into kSeg equal segments, each with its
+  // own power-of-two number of uniform intervals (adaptive knot density: the
+  // trained radial MLPs are far rougher at short range than near r_max).
+  static constexpr int kSeg = 32;
   bool use_spline = false;
-  int64_t n_int = 0;
-  real h = 0, inv_h = 0;
+  int64_t n_int = 0;                 // total intervals per table
+  real seg_len = 0, inv_seg_len = 0;
+  int64_t seg_start[kSeg + 1] = {};  // first interval of each segment
+  int32_t seg_n[kSeg] = {};          // intervals in each segment
+  real seg_inv_h[kSeg] = {};
   std::vector<real> table;           // [n_tables][n_int][4][n_out]
   std::vector<int32_t> pair_table;   // [n_el*n_el] -> table id (or -1)
   int n_el = 0;
@@ -178,49 +186,25 @@ struct RadialOp : Op, RadialFn {
   }
 
   // ------------------------------------------------------------ spline tables
-  void build_tables(int64_t nint, const std::vector<std::pair<int, int>>& pairs,
-                    std::vector<real>& tab) const {
-    const real hh = cut_rmax / real(nint);
-    tab.assign(size_t(pairs.size() * nint * 4 * n_out), real(0));
-    const int64_t nk = nint + 1;
-    const int64_t P = int64_t(pairs.size());
-    TM_PARALLEL_FOR
-    for (int64_t q = 0; q < P * nk; ++q) {
-      const int64_t pi = q / nk, k = q % nk;
-      std::vector<real> y(n_out), d(n_out);
-      // knot values; the first knot is evaluated just above 0 (unphysical region)
-      const real rk = std::max<real>(k * hh, 1e-4);
-      if (k == nint) {
+  // Hermite coefficients of one interval [r0, r0+hh] from exact knot data.
+  void interval_coefs(int s, int t, real r0, real hh, real* T, std::vector<real>& y0,
+                      std::vector<real>& d0, std::vector<real>& y1, std::vector<real>& d1) const {
+    auto knot = [&](real r, std::vector<real>& y, std::vector<real>& d) {
+      if (r >= cut_rmax * (1 - 1e-14)) {
         std::fill(y.begin(), y.end(), real(0));
         std::fill(d.begin(), d.end(), real(0));
       } else {
-        exact(rk, pairs[pi].first, pairs[pi].second, y.data(), d.data());
+        exact(std::max<real>(r, 1e-4), s, t, y.data(), d.data());
       }
-      // store knot data temporarily in coef slots a (value) and b (h*deriv)
-      // of interval k (and of interval k-1 as its right end, slots c, d)
-      real* T = tab.data() + size_t(pi) * nint * 4 * n_out;
-      if (k < nint)
-        for (int64_t c = 0; c < n_out; ++c) {
-          T[(k * 4 + 0) * n_out + c] = y[c];
-          T[(k * 4 + 1) * n_out + c] = hh * d[c];
-        }
-      if (k > 0)
-        for (int64_t c = 0; c < n_out; ++c) {
-          T[((k - 1) * 4 + 2) * n_out + c] = y[c];
-          T[((k - 1) * 4 + 3) * n_out + c] = hh * d[c];
-        }
-    }
-    // convert (y0, h d0, y1, h d1) -> polynomial coefficients in t
-    TM_PARALLEL_FOR
-    for (int64_t q = 0; q < P * nint; ++q) {
-      real* T = tab.data() + size_t(q) * 4 * n_out;
-      for (int64_t c = 0; c < n_out; ++c) {
-        const real y0 = T[c], m0 = T[n_out + c], y1 = T[2 * n_out + c], m1 = T[3 * n_out + c];
-        T[c] = y0;
-        T[n_out + c] = m0;
-        T[2 * n_out + c] = 3 * (y1 - y0) - 2 * m0 - m1;
-        T[3 * n_out + c] = 2 * (y0 - y1) + m0 + m1;
-      }
+    };
+    knot(r0, y0, d0);
+    knot(r0 + hh, y1, d1);
+    for (int64_t c = 0; c < n_out; ++c) {
+      const real a = y0[c], m0 = hh * d0[c], b = y1[c], m1 = hh * d1[c];
+      T[c] = a;
+      T[n_out + c] = m0;
+      T[2 * n_out + c] = 3 * (b - a) - 2 * m0 - m1;
+      T[3 * n_out + c] = 2 * (a - b) + m0 + m1;
     }
   }
 
@@ -228,12 +212,11 @@ struct RadialOp : Op, RadialFn {
     n_el = eng.n_elements;
     use_spline = eng.opt.spline;
     if (!use_spline) return;
-    // which (sender, receiver) species combinations need their own table
     std::vector<std::pair<int, int>> pairs;
     pair_table.assign(size_t(n_el) * n_el, -1);
     const auto& pres = eng.present;
     if (transform == 0) {
-      pairs.push_back({0, 0});
+      pairs.push_back({pres.empty() ? 0 : pres[0], pres.empty() ? 0 : pres[0]});
       std::fill(pair_table.begin(), pair_table.end(), 0);
     } else {
       for (size_t i = 0; i < pres.size(); ++i)
@@ -244,44 +227,92 @@ struct RadialOp : Op, RadialFn {
           pair_table[pres[j] * n_el + pres[i]] = id;  // symmetric transform
         }
     }
-    // adaptive knot count against the exact function at interval midpoints
+    const int64_t P = int64_t(pairs.size());
+    seg_len = cut_rmax / kSeg;
+    inv_seg_len = 1 / seg_len;
+    // column scale: max |R| over the physical range, per column
     std::vector<real> colmax(n_out, real(0));
     {
       std::vector<real> y(n_out);
       for (auto& pr : pairs)
-        for (int k = 1; k < 400; ++k) {
-          exact(cut_rmax * k / 400.0, pr.first, pr.second, y.data(), nullptr);
+        for (int k = 0; k < 600; ++k) {
+          const real r = eng.opt.spline_rmin + (cut_rmax - eng.opt.spline_rmin) * (k + 0.5) / 600;
+          exact(r, pr.first, pr.second, y.data(), nullptr);
           for (int64_t c = 0; c < n_out; ++c) colmax[c] = std::max(colmax[c], std::abs(y[c]));
         }
+      real gmax = 0;
+      for (real v : colmax) gmax = std::max(gmax, v);
+      for (real& v : colmax) v = std::max(v, 1e-6 * gmax);  // ignore all-but-zero columns
     }
-    int64_t nint = 128;
-    double err = 0;
-    for (;;) {
-      const int64_t bytes = int64_t(pairs.size()) * nint * 4 * n_out * int64_t(sizeof(real));
-      if (bytes > eng.opt.spline_mem_budget) {
-        use_spline = false;  // fall back to the exact MLP
-        table.clear();
-        return;
+    // choose intervals per segment: smallest power of two meeting the tolerance
+    // at interval midpoints, for every pair (segments below spline_rmin: coarse)
+    std::vector<int32_t> nseg(kSeg, 4);
+    double err_all = 0;
+    TM_PARALLEL_FOR_DYN
+    for (int sgi = 0; sgi < kSeg; ++sgi) {
+      const real a = sgi * seg_len;
+      if (a + seg_len <= eng.opt.spline_rmin) continue;
+      std::vector<real> y0(n_out), d0(n_out), y1(n_out), d1(n_out), T(4 * n_out), ye(n_out), de(n_out);
+      int32_t n = 4;
+      double err = 0;
+      for (; n <= 4096; n *= 2) {
+        const real hh = seg_len / n;
+        err = 0;
+        const int stride = std::max(1, n / 64);
+        for (const auto& pr : pairs)
+          for (int k = 0; k < n; k += stride) {
+            const real r0 = a + k * hh, rm = r0 + 0.5 * hh;
+            if (rm < eng.opt.spline_rmin) continue;
+            interval_coefs(pr.first, pr.second, r0, hh, T.data(), y0, d0, y1, d1);
+            exact(rm, pr.first, pr.second, ye.data(), de.data());
+            // value error, and derivative error over a 0.1 A length scale (forces)
+            for (int64_t c = 0; c < n_out; ++c) {
+              const real A = T[c], B = T[n_out + c], C = T[2 * n_out + c], D = T[3 * n_out + c];
+              const real v = A + 0.5 * (B + 0.5 * (C + 0.5 * D));
+              const real dv = (B + 0.5 * (2 * C + 1.5 * D)) / hh;
+              err = std::max(err, double(std::abs(v - ye[c]) / colmax[c]));
+              err = std::max(err, double(0.1 * std::abs(dv - de[c]) / colmax[c]));
+            }
+          }
+        if (err <= eng.opt.spline_tol) break;
       }
-      build_tables(nint, pairs, table);
-      n_int = nint;
-      h = cut_rmax / real(nint);
-      inv_h = 1 / h;
-      err = 0;
-      std::vector<real> ys(n_out), ye(n_out);
-      for (size_t pi = 0; pi < pairs.size(); ++pi)
-        for (int64_t k = 0; k < nint; k += std::max<int64_t>(1, nint / 256)) {
-          const real r = (k + 0.5) * h;
-          if (r < 0.3) continue;  // below any physical bond length
-          spline_eval(int(pi), r, 0, n_out, ys.data(), nullptr);
-          exact(r, pairs[pi].first, pairs[pi].second, ye.data(), nullptr);
-          for (int64_t c = 0; c < n_out; ++c)
-            if (colmax[c] > 0) err = std::max(err, std::abs(ys[c] - ye[c]) / colmax[c]);
-        }
-      if (err <= eng.opt.spline_tol || nint >= 16384) break;
-      nint *= 2;
+      nseg[sgi] = std::min<int32_t>(n, 4096);
+#ifdef TURBOMACE_OPENMP
+#pragma omp critical
+#endif
+      err_all = std::max(err_all, err);
     }
-    eng.last_spline_error = std::max(eng.last_spline_error, err);
+    n_int = 0;
+    for (int sgi = 0; sgi < kSeg; ++sgi) {
+      seg_start[sgi] = n_int;
+      seg_n[sgi] = nseg[sgi];
+      seg_inv_h[sgi] = real(nseg[sgi]) / seg_len;
+      n_int += nseg[sgi];
+    }
+    seg_start[kSeg] = n_int;
+    const int64_t bytes = P * n_int * 4 * n_out * int64_t(sizeof(real));
+    if (bytes > eng.opt.spline_mem_budget) {
+      use_spline = false;  // fall back to the exact MLP
+      table.clear();
+      return;
+    }
+    table.assign(size_t(P * n_int * 4 * n_out), real(0));
+    TM_PARALLEL_FOR_DYN
+    for (int64_t q = 0; q < P * n_int; ++q) {
+      const int64_t pi = q / n_int, i = q % n_int;
+      int sgi = 0;
+      while (seg_start[sgi + 1] <= i) ++sgi;
+      const real hh = seg_len / seg_n[sgi];
+      const real r0 = sgi * seg_len + (i - seg_start[sgi]) * hh;
+      thread_local std::vector<real> y0, d0, y1, d1;
+      y0.resize(n_out); d0.resize(n_out); y1.resize(n_out); d1.resize(n_out);
+      interval_coefs(pairs[pi].first, pairs[pi].second, r0, hh,
+                     table.data() + size_t(q) * 4 * n_out, y0, d0, y1, d1);
+    }
+    eng.last_spline_error = std::max(eng.last_spline_error, err_all);
+    if (getenv("TM_DEBUG"))
+      fprintf(stderr, "radial: %lld pair tables x %lld intervals x %lld cols, err %.2e, %.1f MB\n",
+              (long long)P, (long long)n_int, (long long)n_out, err_all, bytes / 1048576.0);
   }
 
   inline void spline_eval(int tab, real r, int64_t col0, int64_t ncol, real* out,
@@ -291,19 +322,21 @@ struct RadialOp : Op, RadialFn {
       if (dout) std::fill(dout, dout + ncol, real(0));
       return;
     }
-    const real s = r * inv_h;
+    int sgi = int(r * inv_seg_len);
+    if (sgi >= kSeg) sgi = kSeg - 1;
+    const real s = (r - sgi * seg_len) * seg_inv_h[sgi];
     int64_t i = int64_t(s);
-    if (i >= n_int) i = n_int - 1;
+    if (i >= seg_n[sgi]) i = seg_n[sgi] - 1;
     const real t = s - real(i);
-    const real* T = table.data() + (size_t(tab) * n_int + i) * 4 * n_out + col0;
+    const real ih = seg_inv_h[sgi];
+    const real* T = table.data() + (size_t(tab) * n_int + seg_start[sgi] + i) * 4 * n_out + col0;
     const real* A = T;
     const real* B = T + n_out;
     const real* C = T + 2 * n_out;
     const real* D = T + 3 * n_out;
     for (int64_t c = 0; c < ncol; ++c) out[c] = A[c] + t * (B[c] + t * (C[c] + t * D[c]));
     if (dout)
-      for (int64_t c = 0; c < ncol; ++c)
-        dout[c] = (B[c] + t * (2 * C[c] + 3 * t * D[c])) * inv_h;
+      for (int64_t c = 0; c < ncol; ++c) dout[c] = (B[c] + t * (2 * C[c] + 3 * t * D[c])) * ih;
   }
 
   void eval(const Graph& g, int64_t e, int64_t col0, int64_t ncol, real* out,
@@ -321,6 +354,18 @@ struct RadialOp : Op, RadialFn {
   }
 
   void forward(Engine&, const Graph&) override {}
+
+  void debug(const std::vector<double>& rs, int s, int t, bool spline, std::vector<double>& out,
+             std::vector<double>& dout) const override {
+    out.assign(rs.size() * n_out, 0);
+    dout.assign(rs.size() * n_out, 0);
+    for (size_t i = 0; i < rs.size(); ++i) {
+      if (spline && use_spline)
+        spline_eval(pair_table[s * n_el + t], rs[i], 0, n_out, &out[i * n_out], &dout[i * n_out]);
+      else
+        exact(rs[i], s, t, &out[i * n_out], &dout[i * n_out]);
+    }
+  }
 };
 
 }  // namespace

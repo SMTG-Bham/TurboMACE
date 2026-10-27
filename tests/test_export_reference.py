@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from helpers import make_model, mace_oracle, test_structures
+from helpers import make_model, mace_oracle, sample_structures
 from turbomace.export.mace_export import export_model
 from turbomace.program import Program
 from turbomace.reference.executor import compute
@@ -40,7 +40,7 @@ def test_reference_matches_mace(name, tmp_path):
         path = tmp_path / f"{name}.tmace"
         prog.save(str(path))
         prog = Program.load(str(path))
-        o = mace_oracle(model, test_structures(), head=head)
+        o = mace_oracle(model, sample_structures(), head=head)
         r = compute(prog, o["positions"], o["species"], o["edge_index"], o["unit_shifts"],
                     o["cell"], o["batch"], o["n_systems"])
         n_atoms = np.bincount(o["batch"])

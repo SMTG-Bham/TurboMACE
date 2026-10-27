@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from helpers import make_model, mace_oracle, test_structures
+from helpers import make_model, mace_oracle, sample_structures
 from test_export_reference import VARIANTS
 from turbomace import Graph, load
 from turbomace.export.mace_export import export_model
@@ -38,7 +38,7 @@ def test_engine_exact(name):
     model = make_model(**kw)
     for head in (kw.get("heads") or [None]):
         tm = load(export_model(model, head=head), radial="exact")
-        o = mace_oracle(model, test_structures(), head=head)
+        o = mace_oracle(model, sample_structures(), head=head)
         check(o, engine_on_oracle_graph(tm, o), 1e-10, 1e-9, 1e-10)
 
 
@@ -46,16 +46,16 @@ def test_engine_exact(name):
                                   "three_layers"])
 def test_engine_spline(name):
     model = make_model(**VARIANTS[name])
-    tm = load(export_model(model), radial="spline", spline_tol=1e-9)
-    o = mace_oracle(model, test_structures())
+    tm = load(export_model(model), radial="spline", spline_tol=1e-10)
+    o = mace_oracle(model, sample_structures())
     de, df, ds = check(o, engine_on_oracle_graph(tm, o), 1e-6, 1e-5, 1e-6)
-    assert tm.spline_error <= 1e-9
+    assert tm.spline_error <= 1e-10
 
 
 def test_graph_cache_reuse():
     model = make_model()
     tm = load(export_model(model), radial="exact")
-    o = mace_oracle(model, test_structures())
+    o = mace_oracle(model, sample_structures())
     r1 = engine_on_oracle_graph(tm, o, version=7)
     r2 = engine_on_oracle_graph(tm, o, version=7)  # cached graph metadata
     assert np.array_equal(r1["forces"], r2["forces"])  # bitwise deterministic

@@ -86,7 +86,8 @@ std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int ou
 
 struct Options {
   bool spline = true;        // splined radial functions (else exact MLP)
-  double spline_tol = 1e-8;  // relative tolerance of the radial splines
+  double spline_tol = 1e-7;   // max error of the radial splines relative to column max
+  double spline_rmin = 0.4;   // below this (unphysical) distance accuracy is not enforced
   int64_t spline_mem_budget = int64_t(512) << 20;
 };
 

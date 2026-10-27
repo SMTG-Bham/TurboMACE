@@ -2,6 +2,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "turbomace/engine.hpp"
 #include "turbomace/parallel.hpp"
@@ -60,6 +61,8 @@ struct RadialFn {
   // out[ncol] (and d/dr in dout if non-null) for edge e, columns [col0, col0+ncol)
   virtual void eval(const Graph& g, int64_t e, int64_t col0, int64_t ncol, real* out,
                     real* dout) const = 0;
+  virtual void debug(const std::vector<double>& rs, int s, int t, bool spline,
+                     std::vector<double>& out, std::vector<double>& dout) const = 0;
 };
 RadialFn* get_radial(Engine& eng, int value_id);
 

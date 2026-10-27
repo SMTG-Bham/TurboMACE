@@ -28,7 +28,7 @@ def _f64(x) -> np.ndarray:
     return np.ascontiguousarray(np.asarray(x, dtype=np.float64))
 
 
-def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: float = 1e-8,
+def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: float = 1e-7,
           spline_mem_budget: int = 512 << 20):
     """Build a C++ engine from a program."""
     ids: Dict[str, int] = dict(RESERVED)
@@ -145,7 +145,7 @@ class TurboMACE:
     """A loaded TurboMACE model."""
 
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
-                 spline_tol: float = 1e-8, elements: Optional[Sequence[int]] = None):
+                 spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None):
         if device != "cpu":
             if not _core.has_cuda:
                 raise RuntimeError("turbomace was built without CUDA support")
@@ -219,7 +219,7 @@ class TurboMACE:
 
 
 def load(path_or_program, device: str = "cpu", radial: str = "spline",
-         spline_tol: float = 1e-8, elements=None) -> TurboMACE:
+         spline_tol: float = 1e-7, elements=None) -> TurboMACE:
     prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
         str(path_or_program))
     return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol,

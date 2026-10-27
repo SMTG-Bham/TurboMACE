@@ -81,7 +81,7 @@ def make_model(
     return model.double().eval()
 
 
-def test_structures(zs=(1, 6, 8), seed=0):
+def sample_structures(zs=(1, 6, 8), seed=0):
     rng = np.random.default_rng(seed)
     out = []
     a = bulk("C", "diamond", a=3.57, cubic=True) * (1, 1, 2)

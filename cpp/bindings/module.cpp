@@ -7,6 +7,7 @@
 
 #include "turbomace/engine.hpp"
 #include "turbomace/parallel.hpp"
+#include "../src/cpu/ops_common.hpp"
 
 namespace nb = nanobind;
 using namespace turbomace;
@@ -79,6 +80,12 @@ NB_MODULE(_core, m) {
                  }
              }
              return std::make_pair(d, g);
+           })
+      .def("debug_radial",
+           [](Engine& e, int id, std::vector<double> rs, int s, int t, bool spline) {
+             std::vector<double> o, d;
+             get_radial(e, id)->debug(rs, s, t, spline, o, d);
+             return std::make_pair(o, d);
            })
       .def_prop_ro("spline_error", [](Engine& e) { return e.last_spline_error; })
       .def(
