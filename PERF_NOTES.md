@@ -88,3 +88,22 @@ batched x8 fp64 306 / 95.4 (2.47x / 1.74x); batched x8 fp32 479 / 162 (2.79x / 1
 CPU launch is still below device time (e.g. 3.4 ms vs 4.4 ms fp64 at 320 atoms), so CUDA graphs (auto below 256 atoms) would save only 2-4% here.
 Not covered by the JIT: symcon (still generic, ~1.7 ms fp32 at 1080), the edge-MLP/Att path, node ops. Next candidates: JIT symcon, fuse bwd_send into bwd_recv,
 JIT the Att block, ship NVRTC as an optional dependency (dlopen) so wheels without libnvrtc still import.
+
+
+## Update: JIT symcon + multi-block virial (commits 6b1a3a0, ac813ae)
+- symcon forward/backward are NVRTC-generated too (all output blocks in one kernel, one thread per (node, channel), monomials/entries/indices baked in; skipped
+  when a block has > 160 stored monomials, > 1500 entries, > 64 input components or > 4000 total: those use the generic kernels). 4.1 ms -> 0.3 ms at 1080 atoms.
+- k_sys_virial was one block per system (0.37 ms for one 1080-atom system): now partial sums per (system, chunk) plus a fixed-order finalise kernel.
+- Remaining profile, 1080 atoms fp64 (7.3 ms): conv recv 2.6, conv send 1.4, conv fwd 1.3, GEMMs ~0.7, memsets 0.19. Send is memory-bound on the gout[n(e)] gather
+  (~3 GB per call, GO is larger than L2 in fp64). Ideas: have recv write per-edge gH contributions (E x nci x C) and make send a plain sender-ordered sum
+  (needs a size guard, ~4 KB/edge in fp64), warp-level (no barrier) recv reduction with per-slab partials, fewer memsets (single arena), JIT the Att block.
+- MACE-MP-0 medium, 4096 atoms, fp64: 15 ms/step (75 ms at the start of this work).
+- Tests: 39 pass (tests/test_cuda.py incl. fp32 + tests/test_torchsim.py); the suite now takes ~3 min because every model compiles its kernels with NVRTC.
+
+Final comparison, SrTiO3 / MACE-OMAT-0 medium, A100-40GB, energy+forces+stress, atom-steps/s (symmetrix = `symmetrix bench` serial; TurboMACE engine = bare engine call,
+serial torch-sim = skin-reuse MD path, batched x8 = 8 systems per call through torch-sim):
+| atoms | prec | symmetrix | TM serial engine | TM serial torch-sim | TM batched x8 torch-sim |
+| 320   | fp64 | 39.6k | 102.0k (2.58x) | 73.0k (1.84x) | 155.1k (3.92x) |
+| 320   | fp32 | 54.9k | 126.0k (2.30x) | 85.1k (1.55x) | 229.3k (4.18x) |
+| 1080  | fp64 | 59.1k | 148.7k (2.52x) | 135.0k (2.28x) | 165.2k (2.80x) |
+| 1080  | fp32 | 107.3k | 214.4k (2.00x) | 187.5k (1.75x) | 262.2k (2.44x) |
