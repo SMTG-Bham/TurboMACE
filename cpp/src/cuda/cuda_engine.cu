@@ -351,6 +351,44 @@ __global__ void k_act_bwd(int64_t n, int fn, double cst, const double* x, const 
   if (i < n) gx[i] += gy[i] * cst * d_dact(fn, x[i]);
 }
 
+// gate: thread per (node, gated channel); scalars handled by thread u < ns
+struct GateDev {
+  int ns, S0, n_g, fs, fg;
+  double cs, cg;
+  const int64_t *in_off, *out_off;
+  const int32_t *d, *mul, *goff;
+};
+__global__ void k_gate(int64_t N, GateDev G, const double* x, const double* gy, double* y,
+                       double* gx) {
+  const int64_t n = blockIdx.x;
+  const double* s = x + n * G.S0;
+  for (int u = threadIdx.x; u < G.ns; u += blockDim.x) {
+    if (!gy) y[n * G.ns + u] = G.cs * d_act(G.fs, s[u]);
+    else gx[n * G.S0 + u] += gy[n * G.ns + u] * G.cs * d_dact(G.fs, s[u]);
+  }
+  for (int k = 0; k < G.n_g; ++k) {
+    const int64_t d = G.d[k], mul = G.mul[k];
+    const double* xb = x + N * G.in_off[k] + n * d * mul;
+    for (int64_t u = threadIdx.x; u < mul; u += blockDim.x) {
+      const double z = s[G.ns + G.goff[k] + u];
+      const double a = G.cg * d_act(G.fg, z);
+      if (!gy) {
+        double* yb = y + N * G.out_off[k] + n * d * mul;
+        for (int64_t m = 0; m < d; ++m) yb[m * mul + u] = xb[m * mul + u] * a;
+      } else {
+        const double* gyb = gy + N * G.out_off[k] + n * d * mul;
+        double* gxb = gx + N * G.in_off[k] + n * d * mul;
+        double acc = 0;
+        for (int64_t m = 0; m < d; ++m) {
+          gxb[m * mul + u] += gyb[m * mul + u] * a;
+          acc += gyb[m * mul + u] * xb[m * mul + u];
+        }
+        gx[n * G.S0 + G.ns + G.goff[k] + u] += acc * G.cg * d_dact(G.fg, z);
+      }
+    }
+  }
+}
+
 // node_div over a whole feature value: nb blocks with (off, width) per node
 __global__ void k_node_div(int64_t N, int nb, const int64_t* boff, const int64_t* bw, double a,
                            double b, const double* rho, const double* x, double* y) {
@@ -815,6 +853,50 @@ struct CAct : COp {
   }
 };
 
+struct CGate : COp {
+  Irreps ir_in, ir_out;
+  GateDev G{};
+  DBuf<int64_t> in_off, out_off;
+  DBuf<int32_t> d, mul, goff;
+  explicit CGate(const Params& p) {
+    ir_in = Irreps::from(p.ints("irreps_in"));
+    ir_out = Irreps::from(p.ints("irreps_out"));
+    G.ns = int(p.i("n_scalars"));
+    G.S0 = ir_in.b[0].mul;
+    G.fs = int(p.ints("acts")[0]);
+    G.fg = int(p.ints("acts")[1]);
+    G.cs = p.reals("csts")[0];
+    G.cg = p.reals("csts")[1];
+    std::vector<int64_t> io, oo;
+    std::vector<int32_t> vd, vm, vg;
+    const auto& gg = p.ints("gated");
+    for (size_t k = 0; k + 2 < gg.size(); k += 3) {
+      io.push_back(ir_in.b[gg[k]].off);
+      oo.push_back(ir_out.b[gg[k + 1]].off);
+      vd.push_back(2 * ir_in.b[gg[k]].l + 1);
+      vm.push_back(ir_in.b[gg[k]].mul);
+      vg.push_back(int32_t(gg[k + 2]));
+    }
+    G.n_g = int(vd.size());
+    in_off.upload(io); out_off.upload(oo); d.upload(vd); mul.upload(vm); goff.upload(vg);
+    G.in_off = in_off.p; G.out_off = out_off.p; G.d = d.p; G.mul = mul.p; G.goff = goff.p;
+  }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = ir_out;
+  }
+  void forward(CudaEngineImpl& E) override {
+    if (E.g.N)
+      k_gate<<<unsigned(E.g.N), 128, 0, E.stream>>>(E.g.N, G, E.val(in[0]).data.p, nullptr,
+                                                    E.val(out).data.p, nullptr);
+  }
+  void backward(CudaEngineImpl& E) override {
+    if (E.g.N && E.val(in[0]).needs_grad)
+      k_gate<<<unsigned(E.g.N), 128, 0, E.stream>>>(E.g.N, G, E.val(in[0]).data.p,
+                                                    E.val(out).grad.p, nullptr, E.val(in[0]).grad.p);
+  }
+};
+
 struct CudaRadial {
   RadialOp host;
   DBuf<double> table;
@@ -1138,6 +1220,7 @@ std::unique_ptr<COp> make_cuda_op(const std::string& kind, const Params& p) {
   if (kind == "elem_linear") return std::make_unique<CLinear>(p, true);
   if (kind == "add") return std::make_unique<CAdd>();
   if (kind == "act") return std::make_unique<CAct>(p);
+  if (kind == "gate") return std::make_unique<CGate>(p);
   if (kind == "radial") return std::make_unique<CRadial>(p);
   if (kind == "edge_sum") return std::make_unique<CEdgeSum>(p);
   if (kind == "node_div") return std::make_unique<CNodeDiv>(p);

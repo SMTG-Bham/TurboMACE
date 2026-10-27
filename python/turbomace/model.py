@@ -64,26 +64,51 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
                     reals[f"b{bo}"] = _f64(T[prm[f"b{bo}"]])
         elif k == "radial":
             b, c, t = a["basis"], a["cutoff"], a["transform"]
-            reals["basis_w"] = _f64(b["w"])
-            reals["prefactor"] = _f64([b["prefactor"]])
+            ints["basis"] = _i64([{"bessel": 0, "gaussian": 1, "chebyshev": 2}[b["type"]]])
+            if b["type"] == "bessel":
+                reals["basis_w"] = _f64(b["w"])
+                reals["prefactor"] = _f64([b["prefactor"]])
+            elif b["type"] == "gaussian":
+                reals["basis_w"] = _f64(b["w"])
+                reals["gcoeff"] = _f64([b["coeff"]])
+            else:
+                ints["n_basis"] = _i64([b["n"]])
             reals["cutoff_rmax"] = _f64([c["r_max"]])
             ints["cutoff_p"] = _i64([c["p"]])
-            ints["transform"] = _i64([0 if t["type"] == "none" else 1])
+            ints["transform"] = _i64([{"none": 0, "agnesi": 1, "soft": 2}[t["type"]]])
             if t["type"] == "agnesi":
                 reals["t_q"], reals["t_p"], reals["t_a"] = (_f64([t["q"]]), _f64([t["p"]]),
                                                             _f64([t["a"]]))
+            elif t["type"] == "soft":
+                reals["t_alpha"] = _f64([t["alpha"]])
+            if t["type"] != "none":
                 reals["radii"] = _f64(t["radii"])
             ints["apply_cutoff"] = _i64([int(a["apply_cutoff"])])
             ints["n_out"] = _i64([a["n_out"]])
-            groups, acts, csts = [], [], []
+            groups, acts, csts, flags, eps = [], [], [], [], []
             for g, grp in enumerate(a["groups"]):
+                pair = bool(grp.get("pair_inputs", False))
                 groups += [len(grp["acts"]), 1 if grp["post"] == "tanh_sq" else 0,
-                           grp["col"], grp["ncol"]]
+                           grp["col"], grp["ncol"], int(pair)]
+                nl = len(grp["acts"])
+                biases = grp.get("bias", [False] * nl)
+                lneps = grp.get("ln_eps", [None] * nl)
                 for j, act in enumerate(grp["acts"]):
                     acts.append(-1 if act is None else ACT_CODES[act["fn"]])
                     csts.append(1.0 if act is None else act["cst"])
+                    flags += [int(biases[j]), int(lneps[j] is not None)]
+                    eps.append(0.0 if lneps[j] is None else lneps[j])
                     reals[f"g{g}_w{j}"] = _f64(T[prm[f"g{g}_w{j}"]])
+                    if biases[j]:
+                        reals[f"g{g}_b{j}"] = _f64(T[prm[f"g{g}_b{j}"]])
+                    if lneps[j] is not None:
+                        reals[f"g{g}_lng{j}"] = _f64(T[prm[f"g{g}_lng{j}"]])
+                        reals[f"g{g}_lnb{j}"] = _f64(T[prm[f"g{g}_lnb{j}"]])
+                if pair:
+                    reals[f"g{g}_src"] = _f64(T[prm[f"g{g}_src"]])
+                    reals[f"g{g}_tgt"] = _f64(T[prm[f"g{g}_tgt"]])
             ints["groups"], ints["acts"], reals["csts"] = _i64(groups), _i64(acts), _f64(csts)
+            ints["lflags"], reals["ln_eps"] = _i64(flags), _f64(eps)
         elif k == "zbl":
             reals["c"] = _f64(a["c"])
             reals["radii"] = _f64(a["radii"])
@@ -106,6 +131,13 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
             reals["a"], reals["b"] = _f64([a["a"]]), _f64([a["b"]])
         elif k == "add":
             pass
+        elif k == "gate":
+            ints["irreps_in"] = _flat(a["irreps_in"])
+            ints["irreps_out"] = _flat(a["irreps_out"])
+            ints["n_scalars"] = _i64([a["n_scalars"]])
+            ints["acts"] = _i64([ACT_CODES[a["act_scalars"]["fn"]], ACT_CODES[a["act_gates"]["fn"]]])
+            reals["csts"] = _f64([a["act_scalars"]["cst"], a["act_gates"]["cst"]])
+            ints["gated"] = _i64(a["gated"]).reshape(-1)
         elif k == "act":
             ints["fn"] = _i64([ACT_CODES[a["fn"]]])
             reals["cst"] = _f64([a["cst"]])

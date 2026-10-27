@@ -81,21 +81,46 @@ class ReferenceExecutor:
         cut = poly_cutoff(rr, a["cutoff"]["r_max"], a["cutoff"]["p"])
         x = rr
         tr = a["transform"]
-        if tr["type"] == "agnesi":
+        if tr["type"] != "none":
             radii = torch.tensor(tr["radii"], dtype=r.dtype)
+        if tr["type"] == "agnesi":
             r0 = 0.5 * (radii[species[snd]] + radii[species[rcv]]).unsqueeze(-1)
             u = rr / r0
             x = 1.0 / (1.0 + tr["a"] * u ** tr["q"] / (1.0 + u ** (tr["q"] - tr["p"])))
+        elif tr["type"] == "soft":
+            r0 = (radii[species[snd]] + radii[species[rcv]]).unsqueeze(-1)
+            p0, p1 = 0.75 * r0, (4.0 / 3.0) * r0
+            m = 0.5 * (p0 + p1)
+            al = tr["alpha"] / (p1 - p0)
+            x = p0 + (rr - p0) * 0.5 * (1.0 + torch.tanh(al * (rr - m)))
         b = a["basis"]
-        w = torch.tensor(b["w"], dtype=r.dtype)
-        basis = b["prefactor"] * torch.sin(w * x) / x
+        if b["type"] == "bessel":
+            w = torch.tensor(b["w"], dtype=r.dtype)
+            basis = b["prefactor"] * torch.sin(w * x) / x
+        elif b["type"] == "gaussian":
+            mu = torch.tensor(b["w"], dtype=r.dtype)
+            basis = torch.exp(b["coeff"] * (x - mu) ** 2)
+        else:  # chebyshev T_n(x), n = 1..N
+            Ts = [torch.ones_like(x), x]
+            for _ in range(b["n"] - 1):
+                Ts.append(2 * x * Ts[-1] - Ts[-2])
+            basis = torch.cat(Ts[1: b["n"] + 1], dim=-1)
         feats = basis * cut if a["apply_cutoff"] else basis
-        out = torch.zeros(r.shape[0], a["n_out"], dtype=r.dtype)
         cols = []
         for g, grp in enumerate(a["groups"]):
             h = feats
+            if grp.get("pair_inputs"):
+                h = torch.cat([h, self.t(op.params[f"g{g}_src"])[species[snd]],
+                               self.t(op.params[f"g{g}_tgt"])[species[rcv]]], dim=-1)
             for j, act in enumerate(grp["acts"]):
                 h = h @ self.t(op.params[f"g{g}_w{j}"])
+                if grp.get("bias", [False] * 99)[j]:
+                    h = h + self.t(op.params[f"g{g}_b{j}"])
+                eps = grp.get("ln_eps", [None] * 99)[j]
+                if eps is not None:
+                    h = torch.nn.functional.layer_norm(
+                        h, (h.shape[-1],), self.t(op.params[f"g{g}_lng{j}"]),
+                        self.t(op.params[f"g{g}_lnb{j}"]), eps)
                 if act is not None:
                     h = _act(h, act)
             if grp["post"] == "tanh_sq":
@@ -175,6 +200,20 @@ class ReferenceExecutor:
 
     def op_act(self, op, V, **kw):
         return [_act(x, op.attrs) for x in V[op.inputs[0]]]
+
+    def op_gate(self, op, V, **kw):
+        a = op.attrs
+        xs = V[op.inputs[0]]
+        ns = a["n_scalars"]
+        s0 = xs[0]  # [N, 1, ns + ng]
+        outs = []
+        if ns:
+            outs.append(_act(s0[:, :, :ns], a["act_scalars"]))
+        gates = _act(s0[:, 0, ns:], a["act_gates"])  # [N, ng]
+        for bi, bo, goff in a["gated"]:
+            blk = xs[bi]  # [N, 2l+1, mul]
+            outs.append(blk * gates[:, None, goff: goff + blk.shape[2]])
+        return outs
 
     def op_symcon(self, op, V, species, **kw):
         xs = V[op.inputs[0]]

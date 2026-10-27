@@ -15,6 +15,9 @@ namespace turbomace {
 struct Layer {
   int64_t n_in, n_out;
   std::vector<real> W;  // [n_in, n_out]
+  std::vector<real> b;  // bias (optional)
+  std::vector<real> ln_g, ln_b;  // LayerNorm (optional)
+  real ln_eps = 0;
   int act = -1;         // -1: none
   real cst = 1;
 };
@@ -22,21 +25,29 @@ struct Group {
   std::vector<Layer> layers;
   int post = 0;  // 0 none, 1 tanh(x^2)
   int64_t col = 0, ncol = 0;
+  bool pair_inputs = false;     // input = [basis, src[Z_s], tgt[Z_t]]
+  std::vector<real> src, tgt;   // [n_el, width]
+  int64_t pair_w = 0;
 };
 
+enum Basis { BASIS_BESSEL = 0, BASIS_GAUSSIAN = 1, BASIS_CHEBYSHEV = 2 };
+enum Transform { TRANSFORM_NONE = 0, TRANSFORM_AGNESI = 1, TRANSFORM_SOFT = 2 };
+
 struct RadialOp : Op, RadialFn {
-  // basis
-  std::vector<real> bw;
-  real prefactor;
+  int basis = BASIS_BESSEL;
+  std::vector<real> bw;  // bessel frequencies / gaussian centres
+  real prefactor = 1, gcoeff = 0;
+  int64_t n_basis = 0;
   int cut_p;
   real cut_rmax;
-  int transform;  // 0 none, 1 agnesi
-  real tq = 0, tp = 0, ta = 0;
+  int transform;
+  real tq = 0, tp = 0, ta = 0, talpha = 0;
   std::vector<real> radii;
   bool apply_cutoff;
   std::vector<Group> groups;
   int64_t n_out;
   int64_t max_width = 0;
+  bool pair_dependent = false;  // any group with element-pair inputs
 
   // spline tables: [0, r_max) is split into kSeg equal segments, each with its
   // own power-of-two number of uniform intervals (adaptive knot density: the
@@ -53,43 +64,74 @@ struct RadialOp : Op, RadialFn {
   int n_el = 0;
 
   RadialOp(const Params& p) {
-    bw = p.reals("basis_w");
-    prefactor = p.f("prefactor");
+    basis = int(p.i("basis"));
+    if (basis == BASIS_BESSEL) {
+      bw = p.reals("basis_w");
+      prefactor = p.f("prefactor");
+      n_basis = int64_t(bw.size());
+    } else if (basis == BASIS_GAUSSIAN) {
+      bw = p.reals("basis_w");
+      gcoeff = p.f("gcoeff");
+      n_basis = int64_t(bw.size());
+    } else {
+      n_basis = p.i("n_basis");
+    }
     cut_p = int(p.i("cutoff_p"));
     cut_rmax = p.f("cutoff_rmax");
     transform = int(p.i("transform"));
-    if (transform == 1) {
+    if (transform == TRANSFORM_AGNESI) {
       tq = p.f("t_q");
       tp = p.f("t_p");
       ta = p.f("t_a");
-      radii = p.reals("radii");
+    } else if (transform == TRANSFORM_SOFT) {
+      talpha = p.f("t_alpha");
     }
+    if (transform != TRANSFORM_NONE) radii = p.reals("radii");
     apply_cutoff = p.i("apply_cutoff") != 0;
     n_out = p.i("n_out");
-    const auto& gi = p.ints("groups");  // per group: n_layers, post, col, ncol
-    const auto& acts = p.ints("acts");  // per layer: fn (-1 none)
+    // per group: n_layers, post, col, ncol, pair_inputs
+    const auto& gi = p.ints("groups");
+    const auto& acts = p.ints("acts");      // per layer: fn (-1 none)
     const auto& csts = p.reals("csts");
+    const auto& flags = p.ints("lflags");   // per layer: has_bias, has_ln
+    const auto& eps = p.reals("ln_eps");    // per layer
     size_t li = 0;
-    for (size_t g = 0; g < gi.size() / 4; ++g) {
+    for (size_t g = 0; g < gi.size() / 5; ++g) {
       Group G;
-      const int nl = int(gi[4 * g]);
-      G.post = int(gi[4 * g + 1]);
-      G.col = gi[4 * g + 2];
-      G.ncol = gi[4 * g + 3];
+      const int nl = int(gi[5 * g]);
+      G.post = int(gi[5 * g + 1]);
+      G.col = gi[5 * g + 2];
+      G.ncol = gi[5 * g + 3];
+      G.pair_inputs = gi[5 * g + 4] != 0;
+      const std::string gs = "g" + std::to_string(g);
+      if (G.pair_inputs) {
+        G.src = p.reals(gs + "_src");
+        G.tgt = p.reals(gs + "_tgt");
+        G.pair_w = p.shape.at(gs + "_src")[1];
+        pair_dependent = true;
+      }
       for (int j = 0; j < nl; ++j, ++li) {
         Layer L;
-        const std::string key = "g" + std::to_string(g) + "_w" + std::to_string(j);
-        L.W = p.reals(key);
-        const auto& sh = p.shape.at(key);
+        const std::string js = std::to_string(j);
+        L.W = p.reals(gs + "_w" + js);
+        const auto& sh = p.shape.at(gs + "_w" + js);
         L.n_in = sh[0];
         L.n_out = sh[1];
         L.act = int(acts[li]);
         L.cst = csts[li];
+        if (flags[2 * li]) L.b = p.reals(gs + "_b" + js);
+        if (flags[2 * li + 1]) {
+          L.ln_g = p.reals(gs + "_lng" + js);
+          L.ln_b = p.reals(gs + "_lnb" + js);
+          L.ln_eps = eps[li];
+        }
         max_width = std::max({max_width, L.n_in, L.n_out});
         G.layers.push_back(std::move(L));
       }
       groups.push_back(std::move(G));
     }
+    max_width = std::max(max_width, n_basis);
+    for (const auto& G : groups) max_width = std::max(max_width, n_basis + 2 * G.pair_w);
   }
   std::string name() const override { return "radial"; }
   void declare(Engine& eng) override {
@@ -99,14 +141,11 @@ struct RadialOp : Op, RadialFn {
     v.provider = static_cast<RadialFn*>(this);
   }
 
-  // ------------------------------------------------------------ exact
-  // value and d/dr of all n_out columns at distance r for species (s, t)
-  void exact(real r, int s, int t, real* out, real* dout) const {
-    std::vector<real> h0(max_width), d0(max_width), h1(max_width), d1(max_width);
-    real cut, dcut;
-    poly_cutoff(r, cut_rmax, cut_p, cut, dcut);
-    real x = r, dx = 1;
-    if (transform == 1) {
+  // transformed distance x(r) and dx/dr
+  void transformed(real r, int s, int t, real& x, real& dx) const {
+    x = r;
+    dx = 1;
+    if (transform == TRANSFORM_AGNESI) {
       const real r0 = 0.5 * (radii[s] + radii[t]);
       const real u = r / r0;
       const real A = ta * std::pow(u, tq), B = 1 + std::pow(u, tq - tp);
@@ -115,19 +154,63 @@ struct RadialOp : Op, RadialFn {
       const real f = A / B, df = (dA * B - A * dB) / (B * B);
       x = 1 / (1 + f);
       dx = -df * x * x;
+    } else if (transform == TRANSFORM_SOFT) {
+      const real r0 = radii[s] + radii[t];
+      const real p0 = 0.75 * r0, p1 = (4.0 / 3.0) * r0, m = 0.5 * (p0 + p1);
+      const real al = talpha / (p1 - p0);
+      const real th = std::tanh(al * (r - m));
+      const real sx = 0.5 * (1 + th);
+      x = p0 + (r - p0) * sx;
+      dx = sx + (r - p0) * 0.5 * al * (1 - th * th);
     }
-    const int64_t nb = int64_t(bw.size());
-    for (int64_t k = 0; k < nb; ++k) {
-      const real wx = bw[k] * x;
-      real b, db;  // prefactor * sin(w x)/x
-      if (std::abs(wx) < 1e-6) {
-        b = prefactor * bw[k] * (1 - wx * wx / 6);
-        db = prefactor * bw[k] * (-bw[k] * wx / 3);
-      } else {
-        b = prefactor * std::sin(wx) / x;
-        db = prefactor * (bw[k] * std::cos(wx) * x - std::sin(wx)) / (x * x);
+  }
+
+  // basis values and d/dx at x
+  void basis_eval(real x, real* b, real* db) const {
+    if (basis == BASIS_BESSEL) {
+      for (int64_t k = 0; k < n_basis; ++k) {
+        const real wx = bw[k] * x;
+        if (std::abs(wx) < 1e-6) {
+          b[k] = prefactor * bw[k] * (1 - wx * wx / 6);
+          db[k] = prefactor * bw[k] * (-bw[k] * wx / 3);
+        } else {
+          b[k] = prefactor * std::sin(wx) / x;
+          db[k] = prefactor * (bw[k] * std::cos(wx) * x - std::sin(wx)) / (x * x);
+        }
       }
-      db *= dx;
+    } else if (basis == BASIS_GAUSSIAN) {
+      for (int64_t k = 0; k < n_basis; ++k) {
+        const real d = x - bw[k];
+        b[k] = std::exp(gcoeff * d * d);
+        db[k] = 2 * gcoeff * d * b[k];
+      }
+    } else {  // Chebyshev T_n(x), n = 1..N; dT_n/dx = n U_{n-1}(x)
+      real T0 = 1, T1 = x, U0 = 1, U1 = 2 * x;
+      for (int64_t n = 1; n <= n_basis; ++n) {
+        b[n - 1] = T1;
+        db[n - 1] = real(n) * U0;
+        const real T2 = 2 * x * T1 - T0, U2 = 2 * x * U1 - U0;
+        T0 = T1;
+        T1 = T2;
+        U0 = U1;
+        U1 = U2;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ exact
+  // value and d/dr of all n_out columns at distance r for species (s, t)
+  void exact(real r, int s, int t, real* out, real* dout) const {
+    const int64_t W = max_width;
+    std::vector<real> h0(W), d0(W), h1(W), d1(W), hz(W), dz(W);
+    real cut, dcut;
+    poly_cutoff(r, cut_rmax, cut_p, cut, dcut);
+    real x, dx;
+    transformed(r, s, t, x, dx);
+    const int64_t nb = n_basis;
+    basis_eval(x, h0.data(), d0.data());
+    for (int64_t k = 0; k < nb; ++k) {
+      const real b = h0[k], db = d0[k] * dx;
       if (apply_cutoff) {
         h0[k] = b * cut;
         d0[k] = db * cut + b * dcut;
@@ -140,15 +223,48 @@ struct RadialOp : Op, RadialFn {
       int64_t w = nb;
       std::copy(h0.begin(), h0.begin() + nb, h1.begin());
       std::copy(d0.begin(), d0.begin() + nb, d1.begin());
-      std::vector<real> hz(max_width), dz(max_width);
+      if (G.pair_inputs) {  // constant in r
+        for (int64_t k = 0; k < G.pair_w; ++k) {
+          h1[w + k] = G.src[s * G.pair_w + k];
+          h1[w + G.pair_w + k] = G.tgt[t * G.pair_w + k];
+          d1[w + k] = d1[w + G.pair_w + k] = 0;
+        }
+        w += 2 * G.pair_w;
+      }
       for (const Layer& L : G.layers) {
-        for (int64_t o = 0; o < L.n_out; ++o) hz[o] = dz[o] = 0;
+        for (int64_t o = 0; o < L.n_out; ++o) {
+          hz[o] = L.b.empty() ? 0 : L.b[o];
+          dz[o] = 0;
+        }
         for (int64_t i = 0; i < w; ++i) {
           const real a = h1[i], da = d1[i];
           const real* Wr = L.W.data() + i * L.n_out;
           for (int64_t o = 0; o < L.n_out; ++o) {
             hz[o] += a * Wr[o];
             dz[o] += da * Wr[o];
+          }
+        }
+        if (!L.ln_g.empty()) {  // LayerNorm with its forward-mode derivative
+          real mu = 0, dmu = 0;
+          for (int64_t o = 0; o < L.n_out; ++o) {
+            mu += hz[o];
+            dmu += dz[o];
+          }
+          mu /= L.n_out;
+          dmu /= L.n_out;
+          real var = 0, cov = 0;
+          for (int64_t o = 0; o < L.n_out; ++o) {
+            var += (hz[o] - mu) * (hz[o] - mu);
+            cov += (hz[o] - mu) * (dz[o] - dmu);
+          }
+          var /= L.n_out;
+          cov /= L.n_out;
+          const real inv = 1 / std::sqrt(var + L.ln_eps);
+          for (int64_t o = 0; o < L.n_out; ++o) {
+            const real xh = (hz[o] - mu) * inv;
+            const real dxh = (dz[o] - dmu) * inv - xh * cov * inv * inv;
+            hz[o] = xh * L.ln_g[o] + L.ln_b[o];
+            dz[o] = dxh * L.ln_g[o];
           }
         }
         for (int64_t o = 0; o < L.n_out; ++o) {
@@ -184,12 +300,8 @@ struct RadialOp : Op, RadialFn {
   void interval_coefs(int s, int t, real r0, real hh, real* T, std::vector<real>& y0,
                       std::vector<real>& d0, std::vector<real>& y1, std::vector<real>& d1) const {
     auto knot = [&](real r, std::vector<real>& y, std::vector<real>& d) {
-      if (r >= cut_rmax * (1 - 1e-14)) {
-        std::fill(y.begin(), y.end(), real(0));
-        std::fill(d.begin(), d.end(), real(0));
-      } else {
-        exact(std::max<real>(r, 1e-4), s, t, y.data(), d.data());
-      }
+      exact(std::min<real>(std::max<real>(r, 1e-4), cut_rmax * (1 - 1e-12)), s, t, y.data(),
+            d.data());
     };
     knot(r0, y0, d0);
     knot(r0 + hh, y1, d1);
@@ -221,7 +333,13 @@ struct RadialOp : Op, RadialFn {
     std::vector<std::pair<int, int>> pairs;
     pair_table.assign(size_t(n_el) * n_el, -1);
     const auto& pres = eng.present;
-    if (transform == 0) {
+    if (pair_dependent) {  // ordered (sender, receiver) pairs
+      for (size_t i = 0; i < pres.size(); ++i)
+        for (size_t j = 0; j < pres.size(); ++j) {
+          pair_table[pres[i] * n_el + pres[j]] = int32_t(pairs.size());
+          pairs.push_back({pres[i], pres[j]});
+        }
+    } else if (transform == TRANSFORM_NONE) {
       pairs.push_back({pres.empty() ? 0 : pres[0], pres.empty() ? 0 : pres[0]});
       std::fill(pair_table.begin(), pair_table.end(), 0);
     } else {
@@ -350,6 +468,11 @@ struct RadialOp : Op, RadialFn {
     const int s = g.species[g.sender[e]], t = g.species[g.receiver[e]];
     if (use_spline) {
       spline_eval(pair_table[s * n_el + t], g.r[e], col0, ncol, out, dout);
+      return;
+    }
+    if (g.r[e] >= cut_rmax) {  // inactive edge (Verlet skin)
+      std::fill(out, out + ncol, real(0));
+      if (dout) std::fill(dout, dout + ncol, real(0));
       return;
     }
     // TODO(perf): exact mode evaluates every column; fine for validation

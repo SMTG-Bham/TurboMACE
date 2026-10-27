@@ -33,6 +33,7 @@ def make_model(
     r_max=4.5,
     seed=0,
     scale_shift=True,
+    radial_type="bessel",
 ):
     from e3nn import o3
     from mace import modules
@@ -67,6 +68,7 @@ def make_model(
         radial_MLP=[16, 16],
         heads=heads,
         readout_cls=getattr(blocks, readout),
+        radial_type=radial_type,
     )
     if scale_shift:
         sc = [1.3 + 0.1 * i for i in range(n_heads)] if heads else 1.3

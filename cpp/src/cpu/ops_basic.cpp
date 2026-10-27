@@ -1,6 +1,7 @@
 // Node-level ops of the CPU backend: embed, linear, element linear, add, act,
 // edge_sum, node_div, zbl, energy.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -194,6 +195,84 @@ struct ActOp : Op {
   }
 };
 
+// ---------------------------------------------------------------- gate
+// out scalars = act_s(x[:ns]); gated block k = x_k * act_g(gate[goff_k + u])
+struct GateOp : Op {
+  Irreps ir_in, ir_out;
+  int ns;
+  int fs, fg;
+  real cs, cg;
+  std::vector<std::array<int64_t, 3>> gated;  // in_block, out_block, gate offset
+  GateOp(const Params& p) {
+    ir_in = Irreps::from(p.ints("irreps_in"));
+    ir_out = Irreps::from(p.ints("irreps_out"));
+    ns = int(p.i("n_scalars"));
+    fs = int(p.ints("acts")[0]);
+    fg = int(p.ints("acts")[1]);
+    cs = p.reals("csts")[0];
+    cg = p.reals("csts")[1];
+    const auto& gg = p.ints("gated");
+    for (size_t k = 0; k + 2 < gg.size(); k += 3) gated.push_back({gg[k], gg[k + 1], gg[k + 2]});
+  }
+  std::string name() const override { return "gate"; }
+  void declare(Engine& eng) override {
+    eng.val(out).kind = Kind::NodeFeat;
+    eng.val(out).ir = ir_out;
+  }
+  void forward(Engine& eng, const Graph& g) override {
+    const real* x = eng.val(in[0]).data.data();
+    real* y = eng.val(out).data.data();
+    const int64_t N = g.N, S0 = ir_in.b[0].mul;
+    TM_PARALLEL_FOR
+    for (int64_t n = 0; n < N; ++n) {
+      const real* s = x + n * S0;  // block 0 is scalar: [N, 1, ns+ng]
+      for (int u = 0; u < ns; ++u) y[n * ns + u] = cs * act_f(fs, s[u]);
+      for (auto& gk : gated) {
+        const auto& Bi = ir_in.b[gk[0]];
+        const auto& Bo = ir_out.b[gk[1]];
+        const int64_t d = 2 * Bi.l + 1, mul = Bi.mul;
+        const real* xb = x + N * Bi.off + n * d * mul;
+        real* yb = y + N * Bo.off + n * d * mul;
+        for (int64_t m = 0; m < d; ++m)
+          for (int64_t u = 0; u < mul; ++u)
+            yb[m * mul + u] = xb[m * mul + u] * cg * act_f(fg, s[ns + gk[2] + u]);
+      }
+    }
+  }
+  void backward(Engine& eng, const Graph& g) override {
+    Value& X = eng.val(in[0]);
+    if (!X.needs_grad) return;
+    const real* x = X.data.data();
+    real* gx = X.grad.data();
+    const real* gy = eng.val(out).grad.data();
+    const int64_t N = g.N, S0 = ir_in.b[0].mul;
+    TM_PARALLEL_FOR
+    for (int64_t n = 0; n < N; ++n) {
+      const real* s = x + n * S0;
+      real* gs = gx + n * S0;
+      for (int u = 0; u < ns; ++u) gs[u] += gy[n * ns + u] * cs * act_df(fs, s[u]);
+      for (auto& gk : gated) {
+        const auto& Bi = ir_in.b[gk[0]];
+        const auto& Bo = ir_out.b[gk[1]];
+        const int64_t d = 2 * Bi.l + 1, mul = Bi.mul;
+        const real* xb = x + N * Bi.off + n * d * mul;
+        real* gxb = gx + N * Bi.off + n * d * mul;
+        const real* gyb = gy + N * Bo.off + n * d * mul;
+        for (int64_t u = 0; u < mul; ++u) {
+          const real z = s[ns + gk[2] + u];
+          const real a = cg * act_f(fg, z), da = cg * act_df(fg, z);
+          real acc = 0;
+          for (int64_t m = 0; m < d; ++m) {
+            gxb[m * mul + u] += gyb[m * mul + u] * a;
+            acc += gyb[m * mul + u] * xb[m * mul + u];
+          }
+          gs[ns + gk[2] + u] += acc * da;
+        }
+      }
+    }
+  }
+};
+
 // ---------------------------------------------------------------- edge_sum / node_div
 struct EdgeSumOp : Op {
   int64_t col;
@@ -379,6 +458,7 @@ std::unique_ptr<Op> make_basic_op(const std::string& kind, const Params& p) {
   if (kind == "elem_linear") return std::make_unique<LinearOp>(p, true);
   if (kind == "add") return std::make_unique<AddOp>();
   if (kind == "act") return std::make_unique<ActOp>(p);
+  if (kind == "gate") return std::make_unique<GateOp>(p);
   if (kind == "edge_sum") return std::make_unique<EdgeSumOp>(p);
   if (kind == "node_div") return std::make_unique<NodeDivOp>(p);
   if (kind == "zbl") return std::make_unique<ZblOp>(p);
