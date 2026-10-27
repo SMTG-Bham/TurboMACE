@@ -143,11 +143,11 @@ class Exporter:
         return paths, bias
 
     def emit_linear(self, x: str, out: str, fn, irreps_in, irreps_out, scale=1.0,
-                    col_select=None) -> str:
+                    col_select=None, record_in=None) -> str:
         paths, bias = self.probe_linear(fn, irreps_in, irreps_out)
         if col_select is not None:  # restrict output irreps (head slicing)
             paths, bias, irreps_out = col_select(paths, bias, irreps_out)
-        attrs = {"irreps_in": irreps_in, "irreps_out": irreps_out, "paths": []}
+        attrs = {"irreps_in": record_in or irreps_in, "irreps_out": irreps_out, "paths": []}
         params = {}
         for k, (bi, bo, W) in enumerate(paths):
             attrs["paths"].append([bi, bo])
@@ -344,6 +344,10 @@ class Exporter:
             # drop numerically-zero symmetrised coefficients
             vmax = max((abs(v) for v in entries.values()), default=0.0)
             keep = [(k, v) for k, v in entries.items() if abs(v) > 1e-14 * vmax]
+            # every monomial is built from its prefix: make sure all prefixes exist
+            for t in list(mono_index):
+                for d in range(1, len(t)):
+                    mono_index.setdefault(t[:d], len(mono_index))
             monos = sorted(mono_index, key=lambda t: (len(t), t))
             remap = {mono_index[t]: i for i, t in enumerate(monos)}
             deg = max(len(t) for t in monos)
@@ -534,10 +538,11 @@ class Exporter:
         a = P.add_op("act", [a], out + "_a1", act)
         if name == "NonLinearBiasReadoutBlock":
             a = self.emit_linear(a, out + "_lm", ro.linear_mid, hidden, hidden,
-                                 col_select=pick_hidden_both)
+                                 col_select=pick_hidden_both, record_in=hid_irreps)
             a = P.add_op("act", [a], out + "_a2", act)
         return self.emit_linear(a, out, ro.linear_2, hidden,
-                                _irreps(ro.linear_2.irreps_out), col_select=pick_rows_out)
+                                _irreps(ro.linear_2.irreps_out), col_select=pick_rows_out,
+                                record_in=hid_irreps)
 
 
 def _np_act(x: np.ndarray, act: Dict) -> np.ndarray:

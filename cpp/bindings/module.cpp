@@ -1,0 +1,103 @@
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/map.h>
+#include <nanobind/stl/pair.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
+
+#include "turbomace/engine.hpp"
+#include "turbomace/parallel.hpp"
+
+namespace nb = nanobind;
+using namespace turbomace;
+
+using F64 = nb::ndarray<double, nb::c_contig, nb::device::cpu>;
+using I32 = nb::ndarray<int32_t, nb::c_contig, nb::device::cpu>;
+using I64 = nb::ndarray<int64_t, nb::c_contig, nb::device::cpu>;
+
+NB_MODULE(_core, m) {
+  m.doc() = "TurboMACE engine (CPU backend)";
+#ifdef TURBOMACE_CUDA
+  m.attr("has_cuda") = true;
+#else
+  m.attr("has_cuda") = false;
+#endif
+  m.def("num_threads", &tm_max_threads);
+
+  nb::class_<Engine>(m, "Engine")
+      .def(nb::init<int, int, int, double>(), nb::arg("n_values"), nb::arg("n_elements"),
+           nb::arg("sh_lmax"), nb::arg("r_max"))
+      .def(
+          "add_op",
+          [](Engine& e, const std::string& kind, std::vector<int> in, int out,
+             std::map<std::string, I64> ints, std::map<std::string, F64> reals) {
+            Params p;
+            for (auto& [k, a] : ints) {
+              p.I[k].assign(a.data(), a.data() + a.size());
+              std::vector<int64_t> sh;
+              for (size_t d = 0; d < a.ndim(); ++d) sh.push_back(int64_t(a.shape(d)));
+              p.shape[k] = sh;
+            }
+            for (auto& [k, a] : reals) {
+              p.F[k].assign(a.data(), a.data() + a.size());
+              std::vector<int64_t> sh;
+              for (size_t d = 0; d < a.ndim(); ++d) sh.push_back(int64_t(a.shape(d)));
+              p.shape[k] = sh;
+            }
+            e.add_op(kind, std::move(in), out, p);
+          })
+      .def("set_options",
+           [](Engine& e, bool spline, double tol, int64_t budget) {
+             Options o;
+             o.spline = spline;
+             o.spline_tol = tol;
+             o.spline_mem_budget = budget;
+             e.set_options(o);
+           })
+      .def("set_present_elements", &Engine::set_present_elements)
+      .def("debug_value",
+           [](Engine& e, int id) {
+             // (data, grad) of a value, node rows in user order (debugging only)
+             Value& v = e.val(id);
+             const auto& perm = e.internal_to_user_nodes();
+             std::vector<double> d(v.data.size()), g(v.grad.size());
+             if (v.kind == Kind::Edge || perm.empty()) return std::make_pair(v.data, v.grad);
+             const int64_t N = int64_t(perm.size());
+             if (v.kind == Kind::NodeScalar) {
+               for (int64_t j = 0; j < N; ++j) {
+                 d[perm[j]] = v.data[j];
+                 if (!g.empty()) g[perm[j]] = v.grad[j];
+               }
+               return std::make_pair(d, g);
+             }
+             for (auto& B : v.ir.b) {
+               const int64_t w = int64_t(2 * B.l + 1) * B.mul;
+               for (int64_t j = 0; j < N; ++j)
+                 for (int64_t k = 0; k < w; ++k) {
+                   d[N * B.off + perm[j] * w + k] = v.data[N * B.off + j * w + k];
+                   if (!g.empty()) g[N * B.off + perm[j] * w + k] = v.grad[N * B.off + j * w + k];
+                 }
+             }
+             return std::make_pair(d, g);
+           })
+      .def_prop_ro("spline_error", [](Engine& e) { return e.last_spline_error; })
+      .def(
+          "compute",
+          [](Engine& e, F64 pos, I32 species, I32 system, I32 sender, I32 receiver, F64 shifts,
+             int64_t n_systems, int64_t nl_version, bool need_forces, bool need_virial,
+             F64 energy, nb::object forces, nb::object virial, nb::object node_energy) {
+            const int64_t N = int64_t(pos.shape(0));
+            const int64_t E = int64_t(sender.shape(0));
+            double* f = forces.is_none() ? nullptr : nb::cast<F64>(forces).data();
+            double* v = virial.is_none() ? nullptr : nb::cast<F64>(virial).data();
+            double* ne = node_energy.is_none() ? nullptr : nb::cast<F64>(node_energy).data();
+            nb::gil_scoped_release release;
+            e.compute(N, E, n_systems, pos.data(), species.data(), system.data(), sender.data(),
+                      receiver.data(), shifts.data(), nl_version, need_forces, need_virial,
+                      energy.data(), f, v, ne);
+          },
+          nb::arg("positions"), nb::arg("species"), nb::arg("system"), nb::arg("sender"),
+          nb::arg("receiver"), nb::arg("shifts"), nb::arg("n_systems"), nb::arg("nl_version"),
+          nb::arg("need_forces"), nb::arg("need_virial"), nb::arg("energy"),
+          nb::arg("forces").none(), nb::arg("virial").none(), nb::arg("node_energy").none());
+}

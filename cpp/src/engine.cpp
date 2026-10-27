@@ -1,0 +1,279 @@
+#include "turbomace/engine.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+
+#include "turbomace/math/sph_harm_gen.hpp"
+#include "turbomace/parallel.hpp"
+
+namespace turbomace {
+
+Irreps Irreps::from(const std::vector<int64_t>& flat) {
+  Irreps ir;
+  for (size_t i = 0; i + 2 < flat.size(); i += 3) {
+    Block b{int(flat[i]), int(flat[i + 1]), int(flat[i + 2]), ir.dim};
+    ir.dim += int64_t(2 * b.l + 1) * b.mul;
+    ir.b.push_back(b);
+  }
+  return ir;
+}
+
+const std::vector<int64_t>& Params::ints(const std::string& k) const {
+  auto it = I.find(k);
+  if (it == I.end()) throw std::runtime_error("missing int param '" + k + "'");
+  return it->second;
+}
+const std::vector<double>& Params::reals(const std::string& k) const {
+  auto it = F.find(k);
+  if (it == F.end()) throw std::runtime_error("missing real param '" + k + "'");
+  return it->second;
+}
+
+Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
+    : sh_lmax(sh_lmax_), r_max(r_max_), n_elements(n_elements_), values(n_values) {
+  if (sh_lmax > sph::kMaxL) throw std::runtime_error("sh_lmax above generated maximum");
+  Y_id = 0;
+  r_id = 1;
+  E_id = 2;
+  values[Y_id].kind = Kind::Edge;
+  values[Y_id].cols = int64_t(sh_lmax + 1) * (sh_lmax + 1);
+  values[Y_id].needs_grad = true;
+  values[r_id].kind = Kind::Edge;
+  values[r_id].cols = 1;
+  values[r_id].needs_grad = true;
+}
+
+void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
+  auto op = make_op(kind, std::move(in), out, p);
+  op->declare(*this);
+  bool ng = false;
+  for (int i : op->in) ng = ng || values.at(i).needs_grad;
+  values.at(op->out).needs_grad = values.at(op->out).needs_grad || ng;
+  ops.push_back(std::move(op));
+  prepared = false;
+}
+
+void Engine::set_present_elements(const std::vector<int32_t>& els) {
+  present = els;
+  std::sort(present.begin(), present.end());
+  prepared = false;
+}
+
+void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
+                         const int32_t* system, const int32_t* sender,
+                         const int32_t* receiver) {
+  g.N = N;
+  g.E = E;
+  g.S = S;
+  g.n_el = n_elements;
+  // nodes: stable counting sort by species
+  g.elem_ptr.assign(n_elements + 1, 0);
+  for (int64_t i = 0; i < N; ++i) {
+    if (species[i] < 0 || species[i] >= n_elements)
+      throw std::runtime_error("species index out of range");
+    g.elem_ptr[species[i] + 1]++;
+  }
+  for (int e = 0; e < n_elements; ++e) g.elem_ptr[e + 1] += g.elem_ptr[e];
+  node_perm.resize(N);
+  node_inv.resize(N);
+  {
+    std::vector<int64_t> cur(g.elem_ptr.begin(), g.elem_ptr.end() - 1);
+    for (int64_t i = 0; i < N; ++i) {
+      int64_t j = cur[species[i]]++;
+      node_perm[j] = i;
+      node_inv[i] = j;
+    }
+  }
+  g.species.resize(N);
+  g.system.resize(N);
+  for (int64_t j = 0; j < N; ++j) {
+    g.species[j] = species[node_perm[j]];
+    g.system[j] = system[node_perm[j]];
+  }
+  // edges: stable counting sort by (internal) receiver
+  g.row_ptr.assign(N + 1, 0);
+  for (int64_t e = 0; e < E; ++e) g.row_ptr[node_inv[receiver[e]] + 1]++;
+  for (int64_t i = 0; i < N; ++i) g.row_ptr[i + 1] += g.row_ptr[i];
+  edge_perm.resize(E);
+  g.sender.resize(E);
+  g.receiver.resize(E);
+  {
+    std::vector<int64_t> cur(g.row_ptr.begin(), g.row_ptr.end() - 1);
+    for (int64_t e = 0; e < E; ++e) {
+      int64_t r = node_inv[receiver[e]];
+      int64_t k = cur[r]++;
+      edge_perm[k] = e;
+      g.receiver[k] = int32_t(r);
+      g.sender[k] = int32_t(node_inv[sender[e]]);
+    }
+  }
+  // transpose CSR (edges grouped by sender, ascending internal edge id)
+  g.send_ptr.assign(N + 1, 0);
+  for (int64_t e = 0; e < E; ++e) g.send_ptr[g.sender[e] + 1]++;
+  for (int64_t i = 0; i < N; ++i) g.send_ptr[i + 1] += g.send_ptr[i];
+  g.send_edges.resize(E);
+  {
+    std::vector<int64_t> cur(g.send_ptr.begin(), g.send_ptr.end() - 1);
+    for (int64_t e = 0; e < E; ++e) g.send_edges[cur[g.sender[e]]++] = e;
+  }
+  g.vec.resize(3 * E);
+  g.r.resize(E);
+  g.unit.resize(3 * E);
+}
+
+void Engine::compute(int64_t N, int64_t E, int64_t S, const real* positions,
+                     const int32_t* species, const int32_t* system, const int32_t* sender,
+                     const int32_t* receiver, const real* shifts, int64_t nl_version,
+                     bool need_forces, bool need_virial, real* energy, real* forces,
+                     real* virial, real* node_energy) {
+  const bool rebuild = nl_version < 0 || nl_version != graph_version || N != g.N || E != g.E ||
+                       S != g.S;
+  if (rebuild) {
+    build_graph(N, E, S, species, system, sender, receiver);
+    graph_version = nl_version;
+  }
+  // present elements: requested set, extended by anything in this graph
+  {
+    std::vector<int32_t> need = present;
+    for (int e = 0; e < n_elements; ++e)
+      if (g.elem_ptr[e + 1] > g.elem_ptr[e] &&
+          !std::binary_search(present.begin(), present.end(), e))
+        need.push_back(e);
+    if (need.size() != present.size()) {
+      std::sort(need.begin(), need.end());
+      present = need;
+      prepared = false;
+    }
+  }
+  if (!prepared) {
+    for (auto& op : ops) op->prepare(*this, g);
+    prepared = true;
+  }
+
+  // ------------------------------------------------------------ geometry
+  {
+    const real* pos = positions;
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e) {
+      const int64_t ue = edge_perm[e];
+      const int64_t s = node_perm[g.sender[e]], r = node_perm[g.receiver[e]];
+      real v[3];
+      for (int k = 0; k < 3; ++k) v[k] = pos[3 * r + k] - pos[3 * s + k] + shifts[3 * ue + k];
+      const real len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+      const real inv = len > 0 ? real(1) / len : real(0);
+      for (int k = 0; k < 3; ++k) {
+        g.vec[3 * e + k] = v[k];
+        g.unit[3 * e + k] = v[k] * inv;
+      }
+      g.r[e] = len;
+    }
+  }
+  for (auto& v : values) {
+    if (v.kind == Kind::Edge) v.data.resize(size_t(E * v.cols));
+    else v.data.resize(size_t(N * v.width()));
+  }
+  {
+    Value& Y = values[Y_id];
+    const int64_t nY = Y.cols;
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e)
+      sph::eval<real>(sh_lmax, g.unit[3 * e], g.unit[3 * e + 1], g.unit[3 * e + 2],
+                      Y.data.data() + e * nY);
+    std::copy(g.r.begin(), g.r.end(), values[r_id].data.begin());
+  }
+
+  // ------------------------------------------------------------ forward
+  for (auto& op : ops) op->forward(*this, g);
+
+  const Value& Ev = values[E_id];
+  std::fill(energy, energy + S, real(0));
+  for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += Ev.data[j];
+  if (node_energy)
+    for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = Ev.data[j];
+  if (!need_forces && !need_virial) return;
+
+  // ------------------------------------------------------------ backward
+  for (auto& v : values) {
+    if (!v.needs_grad) continue;
+    v.grad.assign(v.data.size(), real(0));
+  }
+  if (!values[E_id].needs_grad) {  // energy independent of positions
+    if (forces) std::fill(forces, forces + 3 * N, real(0));
+    if (virial) std::fill(virial, virial + 9 * S, real(0));
+    return;
+  }
+  std::fill(values[E_id].grad.begin(), values[E_id].grad.end(), real(1));
+  for (auto it = ops.rbegin(); it != ops.rend(); ++it) {
+    bool any = false;
+    for (int i : (*it)->in) any = any || values[i].needs_grad;
+    if (any) (*it)->backward(*this, g);
+  }
+
+  // dE/dvec per edge from dE/dY and dE/dr
+  g_vec.resize(3 * E);
+  {
+    const Value& Y = values[Y_id];
+    const int64_t nY = Y.cols;
+    const real* gY = Y.grad.data();
+    const real* gr = values[r_id].grad.data();
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e) {
+      real Yb[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
+      real G[3 * (sph::kMaxL + 1) * (sph::kMaxL + 1)];
+      const real r = g.r[e];
+      real out[3] = {0, 0, 0};
+      if (r > 0) {
+        sph::eval_grad<real>(sh_lmax, g.unit[3 * e], g.unit[3 * e + 1], g.unit[3 * e + 2],
+                             real(1) / r, Yb, G);
+        for (int64_t k = 0; k < nY; ++k) {
+          const real w = gY[e * nY + k];
+          out[0] += w * G[3 * k];
+          out[1] += w * G[3 * k + 1];
+          out[2] += w * G[3 * k + 2];
+        }
+        for (int k = 0; k < 3; ++k) out[k] += gr[e] * g.unit[3 * e + k];
+      }
+      for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
+    }
+  }
+  if (need_forces && forces) {
+    TM_PARALLEL_FOR
+    for (int64_t j = 0; j < N; ++j) {
+      real f[3] = {0, 0, 0};
+      for (int64_t e = g.row_ptr[j]; e < g.row_ptr[j + 1]; ++e)
+        for (int k = 0; k < 3; ++k) f[k] -= g_vec[3 * e + k];
+      for (int64_t q = g.send_ptr[j]; q < g.send_ptr[j + 1]; ++q) {
+        const int64_t e = g.send_edges[q];
+        for (int k = 0; k < 3; ++k) f[k] += g_vec[3 * e + k];
+      }
+      const int64_t u = node_perm[j];
+      for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
+    }
+  }
+  if (need_virial && virial) {
+    // deterministic: fixed static chunks, partials summed in chunk order
+    const int64_t nchunk = std::max<int64_t>(1, std::min<int64_t>(64, E / 4096));
+    std::vector<real> part(size_t(nchunk * S * 9), real(0));
+    TM_PARALLEL_FOR
+    for (int64_t c = 0; c < nchunk; ++c) {
+      const int64_t e0 = E * c / nchunk, e1 = E * (c + 1) / nchunk;
+      real* P = part.data() + c * S * 9;
+      for (int64_t e = e0; e < e1; ++e) {
+        real* W = P + 9 * g.system[g.receiver[e]];
+        for (int a = 0; a < 3; ++a)
+          for (int b = 0; b < 3; ++b) W[3 * a + b] += g.vec[3 * e + a] * g_vec[3 * e + b];
+      }
+    }
+    std::fill(virial, virial + 9 * S, real(0));
+    for (int64_t c = 0; c < nchunk; ++c)
+      for (int64_t s = 0; s < S; ++s)
+        for (int a = 0; a < 3; ++a)
+          for (int b = 0; b < 3; ++b) {
+            const real* W = part.data() + (c * S + s) * 9;
+            virial[9 * s + 3 * a + b] += 0.5 * (W[3 * a + b] + W[3 * b + a]);
+          }
+  }
+}
+
+}  // namespace turbomace
