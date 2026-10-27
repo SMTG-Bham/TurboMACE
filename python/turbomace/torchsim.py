@@ -1,9 +1,9 @@
 """torch-sim ModelInterface backed by the TurboMACE engine.
 
 Neighbour lists are built with torch-sim's ``torchsim_nl`` at ``r_max + skin``
-and reused until atoms (or cell vectors) have moved enough that a pair could
-have crossed the cutoff (Verlet skin). Edges beyond ``r_max`` contribute
-exactly zero, so reuse is exact.
+and reused while atoms remain within the Verlet skin at a fixed cell and PBC.
+Any cell or PBC change rebuilds the list, including newly reachable periodic
+images. Edges beyond ``r_max`` contribute exactly zero, so reuse is exact.
 """
 
 from __future__ import annotations
@@ -41,6 +41,8 @@ class TorchSimModel(ModelInterface):
         self._compute_stress = compute_stress
         self._memory_scales_with = "n_atoms_x_density"
         self.skin = float(skin)
+        if not np.isfinite(self.skin) or self.skin < 0:
+            raise ValueError("skin must be finite and non-negative")
         self.r_max = self.tm.r_max
         self.nl_fn = neighbor_list_fn or torchsim_nl
         self._cache = None
@@ -64,25 +66,40 @@ class TorchSimModel(ModelInterface):
 
     # ------------------------------------------------------------ neighbours
     @staticmethod
-    def _same(a, b, key) -> bool:
-        """Cheap 'same tensor contents' test: identical storage and version counter skips the device sync."""
-        if key is not None and a.data_ptr() == key[0] and a._version == key[1] and a.shape == b.shape:
-            return True
-        return torch.equal(a, b)
+    def _key(tensor):
+        # Retain the tensor so a freed allocation cannot be reused with the same
+        # address/version and mistaken for unchanged input.
+        return tensor, tensor._version, tensor.stride()
 
-    def _needs_rebuild(self, pos, cell, numbers, system) -> bool:
+    @staticmethod
+    def _unchanged(a, snapshot, key) -> bool:
+        return (a.data_ptr() == key[0].data_ptr() and a._version == key[1]
+                and a.shape == snapshot.shape and a.stride() == key[2]
+                and a.dtype == snapshot.dtype and a.device == snapshot.device)
+
+    @classmethod
+    def _same(cls, a, b, key) -> bool:
+        """Skip the device comparison when storage and its version are unchanged."""
+        return cls._unchanged(a, b, key) or torch.equal(a, b)
+
+    def _needs_rebuild(self, pos, cell, pbc, numbers, system) -> bool:
         c = self._cache
-        if c is None or c["n"] != pos.shape[0] or c["S"] != cell.shape[0]:
+        if (c is None or self.skin <= 0 or c["n"] != pos.shape[0]
+                or c["S"] != cell.shape[0] or pbc.shape != c["pbc"].shape):
             return True
         if not (self._same(numbers, c["numbers"], c["numbers_key"])
                 and self._same(system, c["system"], c["system_key"])):
             return True
-        if not pos.shape[0]:
-            return False
-        # a pair distance changes by at most 2*disp + max|S| * sum_k |delta a_k|: one device sync per step
-        crit = (2.0 * torch.linalg.vector_norm(pos - c["pos"], dim=-1).amax()
-                + c["max_shift"] * torch.linalg.vector_norm(cell - c["cell"], dim=-1).sum(dim=-1).amax())
-        return bool(crit >= self.skin)
+        # At fixed cell a pair distance changes by at most twice the largest
+        # displacement. Old image shifts cannot bound newly reachable images
+        # after cell deformation, so any cell change requires rebuilding.
+        rebuild = ((2.0 * torch.linalg.vector_norm(pos - c["pos"], dim=-1).amax()) >= self.skin
+                   if pos.shape[0] else torch.zeros((), dtype=torch.bool, device=pos.device))
+        if not self._unchanged(cell, c["cell"], c["cell_key"]):
+            rebuild = rebuild | (cell != c["cell"]).any()
+        if not self._unchanged(pbc, c["pbc"], c["pbc_key"]):
+            rebuild = rebuild | (pbc != c["pbc"].to(pbc.device)).any().to(pos.device)
+        return bool(rebuild)  # One device predicate synchronization on the reuse path.
 
     def _rebuild(self, pos, cell, pbc, numbers, system):
         cutoff = torch.tensor(self.r_max + self.skin, dtype=pos.dtype)
@@ -91,13 +108,13 @@ class TorchSimModel(ModelInterface):
         self._cache = {
             "n": pos.shape[0], "S": cell.shape[0], "numbers": numbers.clone(),
             "system": system.clone(), "pos": pos.clone(), "cell": cell.clone(),
-            "numbers_key": (numbers.data_ptr(), numbers._version), "system_key": (system.data_ptr(), system._version),
+            "pbc": pbc.clone(), "cell_key": self._key(cell), "pbc_key": self._key(pbc),
+            "numbers_key": self._key(numbers), "system_key": self._key(system),
             "system32": system.to(torch.int32).contiguous(),
             "periodic": bool(torch.as_tensor(pbc).all()),
             "sender": mapping[0].to(torch.int32).contiguous(),
             "receiver": mapping[1].to(torch.int32).contiguous(),
             "sys_map": sys_map, "shifts_idx": shifts_idx.to(pos.dtype),
-            "max_shift": float(shifts_idx.abs().max().item()) if shifts_idx.numel() else 0.0,
             "species": torch.from_numpy(self.tm.species_of(numbers.cpu().numpy())).to(pos.device),
             "version": next(_version),
         }
@@ -122,10 +139,10 @@ class TorchSimModel(ModelInterface):
         cell = state.row_vector_cell.detach().to(torch.float64)
         if cell.ndim == 2:
             cell = cell.unsqueeze(0)
-        pbc = state.pbc
+        pbc = torch.as_tensor(state.pbc, dtype=torch.bool).detach()
         numbers = state.atomic_numbers.detach()
         system = state.system_idx.detach().to(torch.int64)
-        if self._needs_rebuild(pos, cell, numbers, system):
+        if self._needs_rebuild(pos, cell, pbc, numbers, system):
             self._rebuild(pos, cell, pbc, numbers, system)
         c = self._cache
         shifts = compute_cell_shifts(cell, c["shifts_idx"], c["sys_map"]).contiguous()
