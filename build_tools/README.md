@@ -1,9 +1,13 @@
 # Conda development builds
 
-Run these commands from the repository root on Linux or macOS. Install
+Run these commands from the repository root on Linux or Apple Silicon macOS. Install
 [Miniforge](https://github.com/conda-forge/miniforge) or an existing Conda distribution
 first. A C++20 compiler, CMake, Ninja, Python 3.12 and OpenBLAS are supplied by Conda;
-no administrator installation is needed. macOS uses Apple's Accelerate for BLAS.
+no administrator installation is needed on Linux. macOS additionally needs Xcode
+Command Line Tools (including its SDK), and uses Apple's Accelerate for BLAS.
+The pinned PyTorch release does not provide Intel macOS wheels. See the
+[Conda SDK requirements](https://docs.conda.io/projects/conda-build/en/stable/resources/compiler-tools.html#macos-sdk)
+and [PyTorch platform notice](https://github.com/pytorch/pytorch/issues/114602).
 
 ```bash
 bash build_tools/create_env.sh       # alternatively: make dev
@@ -18,6 +22,21 @@ installed editable. Python edits take effect immediately; rebuild C++ changes wi
 `create_env.sh`; set `ENV_PREFIX=/absolute/path` for the Make targets. Re-running
 the installer reuses an existing Conda environment and reinstalls Python
 dependencies and the extension. It does not update an existing Conda solve.
+Build directories are keyed by environment prefix and compiler/flag selections
+so separate environments cannot reuse cached dependency paths. If you replace
+a compiler or toolkit in place, remove its old `build/dev-*` directory before
+rebuilding.
+
+The build script also records compiler settings, compiler versions and BLAS/OpenMP
+library hashes under `build/provenance/`, keyed by the installed extension's hash.
+The benchmark comparator requires this record so unrelated build caches cannot
+be mistaken for the active build. If you build with pip directly, select a build
+directory explicitly and record it immediately after the installation:
+
+```bash
+TURBOMACE_CUDA=OFF python -m pip install --no-build-isolation -e . -Cbuild-dir=build/manual
+python build_tools/record_build.py --build-dir build/manual
+```
 
 The default is a portable Release CPU build (`TURBOMACE_CUDA=OFF`,
 `TURBOMACE_NATIVE=OFF`), even if `nvcc` is on PATH. PyTorch 2.8.0 comes from its
@@ -42,7 +61,8 @@ not exact cross-platform locks. Every setup records the resolved environment und
 validated Linux CPU environment, including the optional torch-sim integration.
 Conda explicit files are platform-specific and
 contain package URLs with MD5 checksums; pip requirements pin all pip-managed
-versions, with the CPU wheel index when needed. They do not pin pip wheel hashes.
+versions, with the PyTorch CPU/CUDA/ROCm wheel index when needed. They do not pin
+pip wheel hashes.
 The editable repository itself is excluded: use the commit recorded in your
 benchmark report.
 

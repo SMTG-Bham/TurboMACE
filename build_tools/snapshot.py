@@ -34,9 +34,10 @@ def main():
     pip_names = {canonical(p["name"]) for p in packages if p.get("channel") == "pypi"}
     pip_lines = [line for line in freeze.splitlines()
                  if canonical(re.split(r"==| @ ", line)[0]) in pip_names]
-    # A CPU torch local version (e.g. +cpu) is hosted only on the PyTorch index.
-    index = "--extra-index-url https://download.pytorch.org/whl/cpu\n" if any(
-        line.startswith("torch==") and "+cpu" in line for line in pip_lines) else ""
+    # Local Torch versions (+cpu, +cu126, +rocm6.4) need their wheel index.
+    torch_line = next((line for line in pip_lines if line.startswith("torch==")), "")
+    flavor = re.search(r"\+(cpu|cu\d+|rocm[\d.]+)$", torch_line)
+    index = f"--extra-index-url https://download.pytorch.org/whl/{flavor[1]}\n" if flavor else ""
     (args.output / "conda-explicit.txt").write_text(explicit)
     (args.output / "requirements.txt").write_text(index + "\n".join(sorted(pip_lines)) + "\n")
     (args.output / "pip-freeze.txt").write_text(freeze)
