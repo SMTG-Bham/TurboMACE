@@ -287,13 +287,19 @@ struct ZblOp : Op {
   ZblOp(const Params& prm)
       : c(prm.reals("c")), radii(prm.reals("radii")), Z(prm.reals("Z")), p(int(prm.i("p"))),
         a_exp(prm.f("a_exp")), a_pref(prm.f("a_prefactor")) {}
+  real r_cut = 0;  // model cutoff: edges beyond it (Verlet skin) contribute nothing
   std::string name() const override { return "zbl"; }
+  void prepare(Engine& eng, const Graph&) override { r_cut = eng.r_max; }
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeScalar;
     eng.val(out).cols = 1;
   }
   // energy of one edge and dV/dr
   inline void edge(int si, int ri, real r, real& V, real& dV) const {
+    if (r >= r_cut) {
+      V = dV = 0;
+      return;
+    }
     static constexpr real B[4] = {3.2, 0.9423, 0.4028, 0.2016};
     const real Zu = Z[si], Zv = Z[ri];
     const real a = a_pref * 0.529 / (std::pow(Zu, a_exp) + std::pow(Zv, a_exp));
