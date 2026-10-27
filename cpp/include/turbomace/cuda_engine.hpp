@@ -10,7 +10,12 @@
 
 namespace turbomace {
 
-class CudaEngineImpl;
+namespace d64 {
+struct CudaEngineImpl;
+}
+namespace f32 {
+struct CudaEngineImpl;
+}
 
 class CudaEngine {
  public:
@@ -35,7 +40,34 @@ class CudaEngine {
                uintptr_t forces, uintptr_t virial, uintptr_t node_energy, uintptr_t stream);
 
  private:
-  std::unique_ptr<CudaEngineImpl> impl;
+  std::unique_ptr<d64::CudaEngineImpl> impl;
+};
+
+// Same interface; node features, activations and gradients are float32 (inputs/outputs stay float64).
+class CudaEngineF32 {
+ public:
+  CudaEngineF32(int n_values, int n_elements, int sh_lmax, double r_max, int device);
+  ~CudaEngineF32();
+  CudaEngineF32(const CudaEngineF32&) = delete;
+  CudaEngineF32& operator=(const CudaEngineF32&) = delete;
+
+  void add_op(const std::string& kind, std::vector<int> in, int out, const Params& p);
+  void set_options(const Options& o);
+  void set_present_elements(const std::vector<int32_t>& els);
+  double spline_error() const;
+  // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
+  void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
+
+  // positions [N,3] f64, species/system [N] i32, sender/receiver [E] i32,
+  // shifts [E,3] f64; outputs energy [S], forces [N,3], virial [S,3,3]
+  // (sym sum vec (x) dE/dvec), node_energy [N] (nullable).
+  void compute(int64_t N, int64_t E, int64_t S, uintptr_t positions, uintptr_t species,
+               uintptr_t system, uintptr_t sender, uintptr_t receiver, uintptr_t shifts,
+               int64_t nl_version, bool need_forces, bool need_virial, uintptr_t energy,
+               uintptr_t forces, uintptr_t virial, uintptr_t node_energy, uintptr_t stream);
+
+ private:
+  std::unique_ptr<f32::CudaEngineImpl> impl;
 };
 
 }  // namespace turbomace

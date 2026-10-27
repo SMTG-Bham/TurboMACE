@@ -187,7 +187,8 @@ class TurboMACE:
     """A loaded TurboMACE model."""
 
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
-                 spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None):
+                 spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
+                 precision: str = "fp64"):
         self.device = str(device)
         self.is_cuda = self.device.startswith("cuda")
         if self.is_cuda and not _core.has_cuda:
@@ -206,7 +207,8 @@ class TurboMACE:
             idx = int(self.device.split(":")[1]) if ":" in self.device else 0
             if radial != "spline":
                 raise ValueError("the CUDA backend evaluates radial functions from spline tables")
-            engine_cls = functools.partial(_core.CudaEngine, device=idx)
+            cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[precision]
+            engine_cls = functools.partial(getattr(_core, cls), device=idx)
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol)
         self._hx_id = self.value_ids.get("hx")
@@ -341,8 +343,8 @@ class TurboMACE:
 
 
 def load(path_or_program, device: str = "cpu", radial: str = "spline",
-         spline_tol: float = 1e-7, elements=None) -> TurboMACE:
+         spline_tol: float = 1e-7, elements=None, precision: str = "fp64") -> TurboMACE:
     prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
         str(path_or_program))
-    return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol,
+    return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
                      elements=elements)

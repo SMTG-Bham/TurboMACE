@@ -158,5 +158,30 @@ NB_MODULE(_core, m) {
             e.compute(N, E, S, pos, species, system, sender, receiver, shifts, version,
                       need_forces, need_virial, energy, forces, virial, node_energy, stream);
           });
+  nb::class_<CudaEngineF32>(m, "CudaEngineF32")
+      .def(nb::init<int, int, int, double, int>(), nb::arg("n_values"), nb::arg("n_elements"),
+           nb::arg("sh_lmax"), nb::arg("r_max"), nb::arg("device") = 0)
+      .def("add_op",
+           [](CudaEngineF32& e, const std::string& kind, std::vector<int> in, int out,
+              std::map<std::string, I64> ints, std::map<std::string, F64> reals) {
+             e.add_op(kind, std::move(in), out, to_params(ints, reals));
+           })
+      .def("set_options",
+           [](CudaEngineF32& e, bool spline, double tol, int64_t budget) {
+             e.set_options(make_options(spline, tol, budget));
+           })
+      .def("set_present_elements", &CudaEngineF32::set_present_elements)
+      .def_prop_ro("spline_error", &CudaEngineF32::spline_error)
+      .def("set_input_ptr", &CudaEngineF32::set_input_ptr)
+      .def(
+          "compute_ptr",
+          [](CudaEngineF32& e, int64_t N, int64_t E, int64_t S, uintptr_t pos, uintptr_t species,
+             uintptr_t system, uintptr_t sender, uintptr_t receiver, uintptr_t shifts,
+             int64_t version, bool need_forces, bool need_virial, uintptr_t energy,
+             uintptr_t forces, uintptr_t virial, uintptr_t node_energy, uintptr_t stream) {
+            nb::gil_scoped_release release;
+            e.compute(N, E, S, pos, species, system, sender, receiver, shifts, version,
+                      need_forces, need_virial, energy, forces, virial, node_energy, stream);
+          });
 #endif
 }

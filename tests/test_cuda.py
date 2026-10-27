@@ -58,3 +58,31 @@ def test_cuda_torchsim():
     model = make_model(zs=(1, 6, 8, 12, 14, 26))
     gpu = load(export_model(model), device="cuda")
     validate_model_outputs(TorchSimModel(gpu), torch.device("cuda"), torch.float64)
+
+
+FP32_VARIANTS = ["residual", "density", "agnesi_zbl", "corr4", "three_layers", "nonlinear", "att",
+                 "per_layer_corr", "embedding"]
+
+
+@pytest.mark.parametrize("name", FP32_VARIANTS)
+def test_cuda_fp32_matches_mace(name):
+    """fp32 features: energy/forces/stress within fp32 tolerances of mace-torch (fp64)."""
+    kw = VARIANTS[name]
+    model = make_model(**kw)
+    for head in (kw.get("heads") or [None]):
+        prog = export_model(model, head=head)
+        gpu = load(prog, device="cuda", precision="fp32")
+        o = mace_oracle(model, sample_structures(), head=head,
+                        features=FEATURES if kw.get("embedding") else None)
+        b = engine_on_oracle_graph(gpu, o)
+        check(o, b, 2e-5, 2e-4, 2e-5)
+
+
+def test_cuda_fp32_deterministic():
+    model = make_model()
+    gpu = load(export_model(model), device="cuda", precision="fp32")
+    o = mace_oracle(model, sample_structures())
+    r1 = engine_on_oracle_graph(gpu, o, version=3)
+    r2 = engine_on_oracle_graph(gpu, o, version=3)
+    assert np.array_equal(r1["forces"], r2["forces"])
+    assert np.array_equal(r1["energy"], r2["energy"])
