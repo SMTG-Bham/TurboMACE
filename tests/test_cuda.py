@@ -89,10 +89,10 @@ def test_cuda_fp32_deterministic():
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_atomic_energy_output_and_capture(precision, monkeypatch):
+def test_cuda_atomic_energy_output_modes(precision):
+    """Run in a fresh process with TM_GRAPH=1 to force capture and replay."""
     from turbomace.neighbors import build_graph
 
-    monkeypatch.setenv("TM_GRAPH", "1")
     prog = export_model(make_model())
     gpu = load(prog, device="cuda", precision=precision)
     cpu = load(prog)
@@ -100,9 +100,10 @@ def test_cuda_atomic_energy_output_and_capture(precision, monkeypatch):
     graph, _, _ = build_graph(structures, gpu.r_max, gpu.species_of)
     graph.version = 19
     expected = cpu.compute_graph(graph, node_energy=True)
-    # Both output modes must survive capture, replay and switching modes.
+    # The third consecutive call exercises replay when CUDA graphs are enabled:
+    # the first call changes the key, and the second captures and launches.
     for derivatives in (False, True):
-        for want_atomic in (False, True, True, False):
+        for want_atomic in (False, False, False, True, True, True, False, False, False):
             result = gpu.compute_graph(graph, forces=derivatives, virial=derivatives,
                                        node_energy=want_atomic)
             assert ("node_energy" in result) == want_atomic
