@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "name": "torchsim",
+  "defaults": {"scope": "torchsim", "warmup": 3, "samples": 7, "iterations": 5},
+  "cases": [
+    {"name": "torchsim-cpu-cached", "structure": {"repeat": 2}},
+    {"name": "torchsim-cpu-rebuild", "structure": {"repeat": 2}, "cache": false},
+    {"name": "torchsim-cpu-batch8", "batch": 8},
+    {"name": "torchsim-cuda-cached", "device": "cuda:0", "structure": {"repeat": 2}},
+    {"name": "torchsim-cuda-rebuild", "device": "cuda:0", "structure": {"repeat": 2}, "cache": false},
+    {"name": "torchsim-cuda-batch8", "device": "cuda:0", "batch": 8},
+    {"name": "torchsim-cuda-batch8-fp32", "device": "cuda:0", "batch": 8, "precision": "fp32"}
+  ]
+}

@@ -10,6 +10,15 @@ Efficiency and speed are the top priority. Only correctness against the accuracy
 - **Competing designs.** Implement both behind a switch, benchmark them, and keep the winner per backend.
 - **Validation code stays off the default path.** That means the exact radial-MLP mode and the torch reference executor.
 
+Use `make dev` for the local Conda environment and `make test` for CPU validation.
+Run `make bench-smoke` to check the benchmarking pipeline, then `make bench-cpu`
+for representative CPU measurements. For GPU runs and custom workloads, see
+[bench/README.md](bench/README.md). Retain the JSON reports and the environment
+snapshot (`make snapshot`), and use `python -m bench.suite compare baseline.json
+candidate.json` on the same hardware and configuration to check the 3% threshold.
+Shared CI runners check benchmark execution and accuracy, not timing regressions;
+performance gates belong on an otherwise idle, controlled machine.
+
 ## 2. Clean-room provenance
 TurboMACE is written only from:
 - the mathematical specifications in `docs/` and in the design plan;

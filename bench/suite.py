@@ -1,0 +1,780 @@
+"""Isolated, reproducible CPU/CUDA benchmark runner (see bench/README.md).
+
+The controller deliberately imports only the standard library. Each case gets a
+fresh interpreter with its thread environment set before NumPy, Torch or the
+extension are imported. No checkpoints are downloaded automatically.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.metadata
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+
+ROOT = Path(__file__).resolve().parents[1]
+SCHEMA_VERSION = 1
+DEFAULTS = {
+    "device": "cpu", "threads": 1, "warmup": 3, "samples": 7, "iterations": 3,
+    "radial": "spline", "precision": "fp64", "outputs": "efs", "batch": 1,
+    "scope": "graph", "cache": True, "spline_tol": 1e-7,
+    "neighbor_backend": "native",
+    "model": {"kind": "synthetic", "variant": "residual", "seed": 0},
+    "structure": {"kind": "bulk", "repeat": 1, "seed": 1},
+}
+VARIANTS = {
+    "residual": {},
+    "density": {"block": "RealAgnosticDensityResidualInteractionBlock",
+                "first_block": "RealAgnosticDensityInteractionBlock"},
+    "agnesi_zbl": {"distance_transform": "Agnesi", "pair_repulsion": True},
+    "att": {"block": "RealAgnosticAttResidualInteractionBlock",
+            "first_block": "RealAgnosticAttResidualInteractionBlock"},
+    "scalar": {"hidden": "16x0e"},
+    "wide": {"hidden": "32x0e+32x1o"},
+    "very_wide": {"hidden": "128x0e+128x1o"},
+    "three_layers": {"num_interactions": 3},
+}
+THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+                    "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS")
+TRACKED_ENV = THREAD_VARIABLES + ("OMP_PROC_BIND", "OMP_PLACES", "TM_JIT", "TM_GRAPH",
+                                 "TM_PROFILE", "TM_DEBUG", "CUDA_VISIBLE_DEVICES",
+                                 "TURBOMACE_CUDA", "TURBOMACE_NATIVE", "TURBOMACE_OPENMP")
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     allow_nan=False).encode()).hexdigest()
+
+
+def _file_hash(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def case_id(case):
+    """Content-address a fully resolved case; labels remain readable."""
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", case.get("name", "case")).strip("-") or "case"
+    return f"{slug}-{_digest(case)[:12]}"
+
+
+def _merge(a, b):
+    out = dict(a)
+    for key, value in b.items():
+        out[key] = _merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
+    return out
+
+
+def load_config(path, model_override=None):
+    """Load, resolve defaults and reject ambiguous or invalid benchmark inputs."""
+    path = Path(path).resolve()
+    with path.open() as stream:
+        config = json.load(stream)
+    if not isinstance(config, dict):
+        raise ValueError("config must be a JSON object")
+    if config.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError("config schema_version must be 1")
+    if not isinstance(config.get("cases"), list) or not config["cases"]:
+        raise ValueError("config requires a nonempty cases list")
+    if not isinstance(config.get("defaults", {}), dict):
+        raise ValueError("defaults must be a JSON object")
+    defaults = _merge(DEFAULTS, config.get("defaults", {}))
+    cases, names = [], set()
+    for raw in config["cases"]:
+        if not isinstance(raw, dict):
+            raise ValueError("each case must be a JSON object")
+        case = _merge(defaults, raw)
+        name = case.get("name")
+        if not isinstance(name, str) or not name or name in names:
+            raise ValueError("each case needs a unique nonempty name")
+        names.add(name)
+        unknown = set(case) - (set(DEFAULTS) | {"name", "tolerances"})
+        if unknown:
+            raise ValueError(f"{name}: unknown fields: {sorted(unknown)}")
+        for key in ("threads", "samples", "iterations", "batch"):
+            if type(case[key]) is not int or case[key] < 1:
+                raise ValueError(f"{name}: {key} must be a positive integer")
+        if type(case["warmup"]) is not int or case["warmup"] < 1:
+            raise ValueError(f"{name}: warmup must be a positive integer")
+        choices = {"scope": {"graph", "e2e", "ase", "torchsim", "neighbors"},
+                   "radial": {"spline", "exact"}, "precision": {"fp64", "fp32"},
+                   "outputs": {"e", "ef", "efs"}, "neighbor_backend": {"native", "vesin"}}
+        for key, allowed in choices.items():
+            if case[key] not in allowed:
+                raise ValueError(f"{name}: invalid {key}: {case[key]}")
+        if not isinstance(case["device"], str) or not re.fullmatch(r"cpu|cuda(?::[0-9]+)?", case["device"]):
+            raise ValueError(f"{name}: device must be cpu or cuda[:index]")
+        if type(case["cache"]) is not bool:
+            raise ValueError(f"{name}: cache must be boolean")
+        if not isinstance(case["spline_tol"], (int, float)) or not math.isfinite(case["spline_tol"]) or case["spline_tol"] <= 0:
+            raise ValueError(f"{name}: spline_tol must be finite and positive")
+        structure = case["structure"]
+        if not isinstance(structure, dict):
+            raise ValueError(f"{name}: structure must be a JSON object")
+        if structure.get("kind") not in {"bulk", "triclinic", "molecule"}:
+            raise ValueError(f"{name}: unknown structure kind")
+        if set(structure) - {"kind", "repeat", "seed"}:
+            raise ValueError(f"{name}: unknown structure fields")
+        if type(structure.get("repeat")) is not int or structure["repeat"] < 1:
+            raise ValueError(f"{name}: structure.repeat must be a positive integer")
+        if type(structure.get("seed")) is not int or structure["seed"] < 0:
+            raise ValueError(f"{name}: structure.seed must be nonnegative")
+        if model_override:
+            model_path = Path(model_override).resolve()
+            case["model"] = {"kind": "program" if model_path.suffix == ".tmace" else "checkpoint", "path": str(model_path)}
+        model = case["model"]
+        if not isinstance(model, dict):
+            raise ValueError(f"{name}: model must be a JSON object")
+        if model.get("kind") == "synthetic":
+            if model.get("variant") not in VARIANTS:
+                raise ValueError(f"{name}: unknown synthetic model variant")
+            if type(model.get("seed")) is not int or model["seed"] < 0:
+                raise ValueError(f"{name}: model.seed must be nonnegative")
+            if set(model) - {"kind", "variant", "seed"}:
+                raise ValueError(f"{name}: unknown synthetic model fields")
+        elif model.get("kind") in {"checkpoint", "program"}:
+            if not isinstance(model.get("path"), str):
+                raise ValueError(f"{name}: model.path is required")
+            candidate = Path(model["path"]).expanduser()
+            model = {"kind": model["kind"], "path": str((path.parent / candidate).resolve())}
+            if not Path(model["path"]).is_file():
+                raise ValueError(f"{name}: model does not exist: {model['path']}")
+            case["model"] = model
+        else:
+            raise ValueError(f"{name}: model kind must be synthetic, checkpoint or program")
+        if "tolerances" in case:
+            if not isinstance(case["tolerances"], dict):
+                raise ValueError(f"{name}: tolerances must be a JSON object")
+            for key, value in case["tolerances"].items():
+                if key not in {"energy_per_atom", "forces", "stress"} or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                    raise ValueError(f"{name}: invalid tolerance {key}")
+        cases.append(case)
+    return {"schema_version": SCHEMA_VERSION, "name": config.get("name", path.stem), "cases": cases}
+
+
+def timing_stats(samples_seconds, atoms, systems):
+    """Summarize independent sample means; retain every observed sample."""
+    values = [float(v) for v in samples_seconds]
+    if not values or any(not math.isfinite(v) or v <= 0 for v in values):
+        raise ValueError("timing samples must be nonempty, finite and positive")
+    if atoms <= 0 or systems <= 0:
+        raise ValueError("atom and system counts must be positive")
+    ordered = sorted(values)
+    rank = (len(ordered) - 1) * 0.95
+    low, high = math.floor(rank), math.ceil(rank)
+    p95 = ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
+    median = statistics.median(values)
+    return {"samples_seconds": values, "median_seconds": median, "min_seconds": min(values),
+            "p95_seconds": p95, "mad_seconds": statistics.median(abs(v - median) for v in values),
+            "atoms_per_second": atoms / median, "systems_per_second": systems / median}
+
+
+def _command(args):
+    try:
+        result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=10)
+        return result.stdout.strip() if result.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _source_metadata():
+    dirty = _command(["git", "status", "--porcelain", "--untracked-files=normal"])
+    return {"commit": _command(["git", "rev-parse", "HEAD"]),
+            "dirty": bool(dirty), "status": dirty,
+            "runner_sha256": _file_hash(Path(__file__)),
+            "config_environment": {k: os.environ.get(k) for k in TRACKED_ENV}}
+
+
+def _runtime_metadata(torch, core, device):
+    packages = {}
+    for name in ("numpy", "torch", "mace-torch", "e3nn", "ase", "vesin", "safetensors", "torch-sim-atomistic", "turbomace"):
+        try:
+            packages[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            packages[name] = None
+    cpu_model = platform.processor()
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                cpu_model = line.split(":", 1)[1].strip()
+                break
+    except OSError:
+        pass
+    metadata = {"python": platform.python_version(), "platform": platform.platform(),
+                "machine": platform.machine(), "cpu_model": cpu_model, "cpu_count": os.cpu_count(),
+                "cpu_affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
+                "packages": packages, "engine_threads": core.num_threads(),
+                "torch_threads": torch.get_num_threads(), "cuda_build": bool(core.has_cuda),
+                "torch_cuda": torch.version.cuda,
+                "environment": {k: os.environ.get(k) for k in TRACKED_ENV}}
+    if device.startswith("cuda"):
+        prop = torch.cuda.get_device_properties(device)
+        metadata["gpu"] = {"name": prop.name, "total_memory_bytes": prop.total_memory,
+                           "compute_capability": [prop.major, prop.minor],
+                           "multiprocessors": prop.multi_processor_count,
+                           "driver": _command(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"])}
+    extension_sha = _file_hash(core.__file__)
+    metadata["extension_sha256"] = extension_sha
+    manifest_path = ROOT / "build" / "provenance" / f"{extension_sha}.json"
+    metadata["build_provenance"] = {"status": "unrecorded"}
+    try:
+        manifest = json.loads(manifest_path.read_text())
+        settings = manifest.get("settings", {})
+        if (manifest.get("schema_version") == 1 and manifest.get("extension_sha256") == extension_sha
+                and isinstance(settings, dict) and {"cache", "compiler_versions", "blas_libraries"} <= settings.keys()):
+            metadata["build_provenance"] = {"status": "recorded", "settings": settings}
+    except (OSError, ValueError):
+        pass
+    return metadata
+
+
+def _array_hash(arrays):
+    h = hashlib.sha256()
+    for name, value in sorted(arrays.items()):
+        h.update(name.encode())
+        h.update(str(value.dtype).encode())
+        h.update(json.dumps(value.shape).encode())
+        h.update(value.tobytes(order="C"))
+    return h.hexdigest()
+
+
+def _program_hash(program):
+    return _digest({"meta": program.meta, "ops": [op.to_json() for op in program.ops],
+                    "arrays": _array_hash(program.tensors)})
+
+
+def _model(case):
+    """Construct fixtures using the public mace-torch model API only."""
+    import numpy as np
+    import torch
+    from turbomace.export.mace_export import export_model
+    from turbomace.program import Program
+
+    spec = case["model"]
+    if spec["kind"] == "program":
+        program = Program.load(spec["path"])
+        return program, None, {"file_sha256": _file_hash(spec["path"])}
+    if spec["kind"] == "checkpoint":
+        # A checkpoint is executable pickle: this option is for trusted local files.
+        model = torch.load(spec["path"], map_location="cpu", weights_only=False)
+        model = model.double().eval()
+        source = {"file_sha256": _file_hash(spec["path"])}
+    else:
+        from e3nn import o3
+        from mace import modules
+        from mace.modules import blocks
+
+        torch.manual_seed(spec["seed"])
+        variant = VARIANTS[spec["variant"]]
+        block = variant.get("block", "RealAgnosticResidualInteractionBlock")
+        cls = getattr(blocks, block)
+        first = getattr(blocks, variant.get("first_block", block))
+        model = modules.ScaleShiftMACE(
+            r_max=4.5, num_bessel=6, num_polynomial_cutoff=5, max_ell=3,
+            interaction_cls=cls, interaction_cls_first=first,
+            num_interactions=variant.get("num_interactions", 2), num_elements=3,
+            hidden_irreps=o3.Irreps(variant.get("hidden", "16x0e+16x1o")),
+            MLP_irreps=o3.Irreps("8x0e"),
+            atomic_energies=np.random.default_rng(spec["seed"]).normal(size=3),
+            avg_num_neighbors=7.3, atomic_numbers=[1, 6, 8], correlation=3,
+            gate=torch.nn.functional.silu, pair_repulsion=variant.get("pair_repulsion", False),
+            distance_transform=variant.get("distance_transform", "None"),
+            apply_cutoff=True, use_reduced_cg=False, use_agnostic_product=False,
+            radial_MLP=[16, 16], radial_type="bessel",
+            atomic_inter_scale=1.3, atomic_inter_shift=-0.2)
+        # Exercise every weight path, including initially zero readouts.
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter.add_(0.3 * torch.randn_like(parameter))
+        model = model.double().eval()
+        source = {"synthetic_factory_version": 1, "spec": spec}
+    return export_model(model), model, source
+
+
+def _structures(case, atomic_numbers):
+    import numpy as np
+    from ase import Atoms
+    from ase.build import bulk
+
+    spec = case["structure"]
+    atoms = []
+    for system in range(case["batch"]):
+        seed = spec["seed"] + system
+        rng = np.random.default_rng(seed)
+        if spec["kind"] == "bulk":
+            at = bulk("C", "diamond", a=5.43, cubic=True).repeat((spec["repeat"],) * 3)
+            at.rattle(0.05, seed=seed)
+        elif spec["kind"] == "triclinic":
+            at = Atoms("CC", positions=[[0, 0, 0], [1.1, 0.3, 0.2]],
+                       cell=[[2.6, 0.1, 0.0], [0.3, 2.4, 0.1], [0.0, 0.2, 2.7]], pbc=True)
+            at = at.repeat((spec["repeat"],) * 3)
+            at.rattle(0.02, seed=seed)
+        else:
+            at = Atoms("CCCC", positions=[[0, 0, 0], [1.0, 0.1, 0], [-0.3, 1, 0.1], [20, 0, 0]],
+                       cell=np.eye(3) * 40, pbc=False)
+            at = at.repeat((spec["repeat"], 1, 1))
+            at.rattle(0.01, seed=seed)
+        # Trained checkpoints often support many elements. Use at most three,
+        # preferring the synthetic H/C/O set when it is supported.
+        elements = [z for z in (1, 6, 8) if z in atomic_numbers]
+        elements = elements or list(atomic_numbers[:3])
+        at.set_atomic_numbers(rng.choice(elements, size=len(at)))
+        atoms.append(at)
+    return atoms
+
+
+def _result_arrays(result, cells, pbcs):
+    import numpy as np
+
+    out = {key: value.detach().cpu().numpy() if hasattr(value, "detach") else np.asarray(value)
+           for key, value in result.items()}
+    if "dE_dstrain" in out:
+        virial = out.pop("dE_dstrain")
+        stress = np.zeros_like(virial)
+        for i, (cell, pbc) in enumerate(zip(cells, pbcs)):
+            volume = abs(np.linalg.det(cell))
+            if np.all(pbc) and volume > 1e-10:
+                stress[i] = virial[i] / volume
+        out["stress"] = stress
+    return out
+
+
+def _accuracy(actual, expected, atoms, case, oracle):
+    import numpy as np
+
+    if case["precision"] == "fp32":
+        tolerances = {"energy_per_atom": 2e-5, "forces": 2e-4, "stress": 2e-5}
+    elif case["radial"] == "exact":
+        tolerances = {"energy_per_atom": 1e-10, "forces": 1e-9, "stress": 1e-10}
+    else:
+        tolerances = {"energy_per_atom": 1e-6, "forces": 1e-5, "stress": 1e-6}
+    tolerances.update(case.get("tolerances", {}))
+    counts = np.asarray([len(at) for at in atoms])
+    errors = {"energy_per_atom": float(np.max(np.abs(actual["energy"] - expected["energy"]) / counts))}
+    if case["outputs"] != "e":
+        errors["forces"] = float(np.max(np.abs(actual["forces"] - expected["forces"])))
+    if case["outputs"] == "efs":
+        periodic = [i for i, at in enumerate(atoms) if at.pbc.all()]
+        errors["stress"] = float(np.max(np.abs(actual["stress"][periodic] - expected["stress"][periodic]))) if periodic else 0.0
+    passed = all(math.isfinite(value) and value <= tolerances[key] for key, value in errors.items())
+    errors = {key: value if math.isfinite(value) else None for key, value in errors.items()}
+    return {"passed": passed, "oracle": oracle, "max_absolute_error": errors,
+            "absolute_tolerances": tolerances,
+            "units": {"energy_per_atom": "eV/atom", "forces": "eV/angstrom", "stress": "eV/angstrom^3"}}
+
+
+class UnsupportedCase(Exception):
+    """Requested backend or optional integration is unavailable."""
+
+
+def _peak_rss_bytes():
+    try:
+        import resource
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return int(peak if sys.platform == "darwin" else peak * 1024)
+    except ImportError:
+        return None
+
+
+def _worker(case):
+    import numpy as np
+    import torch
+    import turbomace
+    import turbomace._core as core
+    from turbomace.neighbors import build_graph
+
+    torch.set_default_dtype(torch.float64)
+    torch.set_num_threads(case["threads"])
+    torch.set_num_interop_threads(1)
+    device = case["device"]
+    cuda = device.startswith("cuda")
+    if cuda and (not core.has_cuda or not torch.cuda.is_available()):
+        raise UnsupportedCase("CUDA build and usable CUDA device are required")
+    if cuda and case["radial"] != "spline":
+        raise UnsupportedCase("CUDA supports spline radial evaluation only")
+    if not cuda and case["precision"] != "fp64":
+        raise UnsupportedCase("CPU supports fp64 only")
+    if case["scope"] == "neighbors" and cuda:
+        raise UnsupportedCase("native/vesin neighbor-list benchmarks run on CPU")
+    if case["scope"] == "ase" and case["outputs"] == "e":
+        raise UnsupportedCase("ASE calculator always computes forces; use ef or efs")
+    if "TM_PROFILE" in os.environ:
+        raise ValueError("TM_PROFILE changes synchronization/timing; unset it for benchmark runs")
+    if cuda:
+        torch.cuda.set_device("cuda:0" if device == "cuda" else device)
+    sync = (lambda: torch.cuda.synchronize(device)) if cuda else (lambda: None)
+    setup_start = time.perf_counter()
+    program, mace_model, model_source = _model(case)
+    if program.meta.get("embedding"):
+        raise UnsupportedCase("checkpoint requires graph features; feature fixtures are not yet supported")
+    atoms = _structures(case, program.meta["atomic_numbers"])
+    model = turbomace.load(program, device=device, radial=case["radial"],
+                          precision=case["precision"], spline_tol=case["spline_tol"])
+    graph, cells, pbcs = build_graph(atoms, model.r_max, model.species_of,
+                                    backend=case["neighbor_backend"])
+    graph.version = 1 if case["cache"] else -1
+    fixture_arrays = {}
+    for i, at in enumerate(atoms):
+        fixture_arrays.update({f"{i}.positions": at.positions, f"{i}.numbers": at.numbers,
+                               f"{i}.cell": at.cell.array, f"{i}.pbc": at.pbc})
+    provenance = {"fixture_sha256": _array_hash(fixture_arrays), "program_sha256": _program_hash(program),
+                  "model_source": model_source, "runtime": _runtime_metadata(torch, core, device)}
+    force, stress = case["outputs"] != "e", case["outputs"] == "efs"
+    scope = case["scope"]
+    scope_description = ""
+    if scope == "graph":
+        if cuda:
+            tensors = [torch.as_tensor(np.ascontiguousarray(value), dtype=dtype, device=device)
+                       for value, dtype in ((graph.positions, torch.float64), (graph.species, torch.int32),
+                                            (graph.system, torch.int32), (graph.sender, torch.int32),
+                                            (graph.receiver, torch.int32), (graph.shifts, torch.float64))]
+            run = lambda: model.compute_torch(*tensors, graph.n_systems, version=graph.version, forces=force, virial=stress)
+            scope_description = "resident CUDA tensors; output allocation included; graph construction and host transfers excluded"
+        else:
+            run = lambda: model.compute_graph(graph, forces=force, virial=stress)
+            scope_description = "prebuilt NumPy graph; output allocation included; neighbor construction excluded"
+        scope_description += "; graph metadata " + ("cached" if case["cache"] else "rebuilt per call")
+    elif scope == "e2e":
+        if case["neighbor_backend"] != "native":
+            raise UnsupportedCase("compute(atoms) uses the native neighbor backend")
+        run = lambda: model.compute(atoms, forces=force, stress=stress)
+        scope_description = "compute(atoms): neighbor construction, engine and host transfers included"
+    elif scope == "ase":
+        from turbomace.ase import TurboMACECalculator
+        from ase.stress import voigt_6_to_full_3x3_stress
+        calculators = [TurboMACECalculator(model) for _ in atoms]
+        properties = ["energy", "forces"] + (["stress"] if stress else [])
+
+        def run():
+            energies, forces, stresses = [], [], []
+            for at, calc in zip(atoms, calculators):
+                calc.reset()
+                calc.calculate(at, properties=properties)
+                energies.append(calc.results["energy"])
+                forces.append(calc.results["forces"])
+                if stress:
+                    stresses.append(voigt_6_to_full_3x3_stress(calc.results["stress"]) if at.pbc.all() else np.zeros((3, 3)))
+            out = {"energy": np.asarray(energies), "forces": np.concatenate(forces)}
+            if stress:
+                out["stress"] = np.asarray(stresses)
+            return out
+        scope_description = "ASE calculate with explicit properties and reset every call; batch is sequential systems"
+    elif scope == "torchsim":
+        try:
+            import torch_sim as ts
+            from turbomace.torchsim import TorchSimModel
+        except ImportError as exc:
+            raise UnsupportedCase("torch-sim-atomistic optional dependency unavailable") from exc
+        state = ts.io.atoms_to_state(atoms, device=torch.device(device), dtype=torch.float64)
+        adapter = TorchSimModel(model, compute_forces=force, compute_stress=stress,
+                                skin=0.5 if case["cache"] else 0.0)
+        run = lambda: adapter(state)
+        scope_description = "torch-sim fixed-state forward; " + ("Verlet skin reused" if case["cache"] else "neighbors rebuilt every call") + "; excludes MD integration"
+    else:
+        run = lambda: build_graph(atoms, model.r_max, model.species_of, backend=case["neighbor_backend"])[0]
+        scope_description = "neighbor construction and batched graph packing only; no model inference"
+    sync()
+    setup_seconds = time.perf_counter() - setup_start
+    # Cold execution includes engine allocation, spline generation and CUDA JIT.
+    sync()
+    start = time.perf_counter_ns()
+    first = run()
+    sync()
+    first_call_seconds = (time.perf_counter_ns() - start) * 1e-9
+    for _ in range(case["warmup"]):
+        run()
+    sync()
+    memory = {}
+    if cuda:
+        torch.cuda.reset_peak_memory_stats(device)
+        free, total = torch.cuda.mem_get_info(device)
+        memory.update({"cuda_device_used_before_timing_bytes": total - free,
+                       "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace."})
+    samples, sample_ns = [], []
+    for _ in range(case["samples"]):
+        sync()
+        start = time.perf_counter_ns()
+        for _ in range(case["iterations"]):
+            run()
+        sync()
+        elapsed = time.perf_counter_ns() - start
+        sample_ns.append(elapsed)
+        samples.append(elapsed * 1e-9 / case["iterations"])
+    if cuda:
+        free, total = torch.cuda.mem_get_info(device)
+        memory.update({"cuda_device_used_after_timing_bytes": total - free,
+                       "torch_peak_allocated_bytes": torch.cuda.max_memory_allocated(device),
+                       "torch_peak_reserved_bytes": torch.cuda.max_memory_reserved(device)})
+    memory["process_peak_rss_before_validation_bytes"] = _peak_rss_bytes()
+    # Validation happens after timings so the oracle cannot inflate warmed caches,
+    # allocator state or the timed GPU memory snapshots.
+    if scope == "neighbors":
+        other = "vesin" if case["neighbor_backend"] == "native" else "native"
+        expected_graph = build_graph(atoms, model.r_max, model.species_of, backend=other)[0]
+        def edges(g):
+            return sorted(zip(g.sender.tolist(), g.receiver.tolist(), map(tuple, np.round(g.shifts, 10))))
+        accuracy = {"passed": edges(first) == edges(expected_graph), "oracle": other,
+                    "edge_count": len(first.sender)}
+    else:
+        actual = _result_arrays(run(), cells, pbcs)
+        if mace_model is not None:
+            # Public mace data/model API, matching the independent test oracle.
+            from mace import data as mdata
+            from mace.tools import torch_geometric, utils
+            z_table = utils.AtomicNumberTable([int(z) for z in mace_model.atomic_numbers])
+            heads = list(getattr(mace_model, "heads", ["Default"]))
+            configs = []
+            for at in atoms:
+                cfg = mdata.config_from_atoms(at)
+                cfg.head = heads[0]
+                configs.append(mdata.AtomicData.from_config(cfg, z_table=z_table,
+                                                            cutoff=float(mace_model.r_max), heads=heads))
+            batch = torch_geometric.batch.Batch.from_data_list(configs)
+            ref = mace_model(batch.to_dict(), compute_force=force, compute_stress=stress, training=False)
+            expected = _result_arrays({k: ref[k] for k in ("energy", "forces", "stress") if ref.get(k) is not None}, cells, pbcs)
+            oracle = "mace-torch fp64 public model API (independent graph; validation only)"
+        else:
+            cpu = turbomace.load(program, device="cpu", radial="exact")
+            expected = cpu.compute(atoms, forces=force, stress=stress)
+            oracle = "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)"
+        accuracy = _accuracy(actual, expected, atoms, case, oracle)
+        repeated = _result_arrays(run(), cells, pbcs)
+        accuracy["repeat_bitwise_equal"] = all(np.array_equal(actual[key], repeated[key]) for key in actual)
+    memory["process_peak_rss_bytes"] = _peak_rss_bytes()
+    memory["rss_scope"] = "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+    timing = timing_stats(samples, sum(map(len, atoms)), len(atoms))
+    timing.update({"sample_elapsed_ns": sample_ns, "iterations_per_sample": case["iterations"],
+                   "warmup_calls": case["warmup"], "first_call_seconds": first_call_seconds,
+                   "setup_seconds": setup_seconds, "scope_description": scope_description,
+                   "clock": "perf_counter_ns; CUDA synchronized before/after each sample" if cuda else "perf_counter_ns"})
+    return {"status": "success" if accuracy["passed"] else "error",
+            "error": None if accuracy["passed"] else "accuracy tolerance exceeded",
+            "atoms": sum(map(len, atoms)), "systems": len(atoms), "edges_at_cutoff": len(graph.sender),
+            "timing": timing, "accuracy": accuracy, "memory": memory, "provenance": provenance,
+            "spline_error": model.spline_error}
+
+
+def _comparable_provenance(row):
+    provenance = dict(row.get("provenance", {}))
+    runtime = dict(provenance.get("runtime", {}))
+    # Extension code is expected to change when measuring an optimization.
+    runtime.pop("extension_sha256", None)
+    provenance["runtime"] = runtime
+    return provenance
+
+
+def _provenance_problem(row):
+    provenance = row.get("provenance")
+    if not isinstance(provenance, dict):
+        return "benchmark provenance missing"
+    for key in ("fixture_sha256", "program_sha256"):
+        if not isinstance(provenance.get(key), str) or not provenance[key]:
+            return f"benchmark provenance missing {key}"
+    if not isinstance(provenance.get("model_source"), dict) or not provenance["model_source"]:
+        return "benchmark model source provenance missing"
+    runtime = provenance.get("runtime")
+    required = {"python", "platform", "machine", "cpu_model", "cpu_count", "packages",
+                "engine_threads", "torch_threads", "cuda_build", "environment",
+                "build_provenance"}
+    if not isinstance(runtime, dict) or not required <= runtime.keys():
+        return "benchmark runtime provenance incomplete"
+    if not isinstance(runtime["packages"], dict) or not runtime["packages"] or not isinstance(runtime["environment"], dict):
+        return "benchmark package/environment provenance incomplete"
+    build = runtime["build_provenance"]
+    if not isinstance(build, dict) or build.get("status") != "recorded" or not build.get("settings"):
+        return "build provenance unrecorded; rebuild with build_tools/build.sh or record the exact build with build_tools/record_build.py"
+    if row.get("case", {}).get("device", "").startswith("cuda") and not runtime.get("gpu"):
+        return "benchmark GPU provenance missing"
+    return None
+
+
+def _completion_problem(report, rows):
+    if report.get("status") != "pass" or not report.get("finished_utc"):
+        return "report is incomplete or the benchmark run failed"
+    expected = report.get("expected_case_ids")
+    if (not isinstance(expected, list) or not expected or any(not isinstance(item, str) for item in expected)
+            or len(set(expected)) != len(expected) or set(expected) != set(rows)):
+        return "report case manifest missing or incomplete"
+    return None
+
+
+def compare_reports(baseline, candidate, threshold=0.03):
+    """Fail closed on missing cases, failed accuracy or changed benchmark inputs."""
+    if not math.isfinite(threshold) or threshold < 0:
+        raise ValueError("threshold must be finite and nonnegative")
+    if baseline.get("schema_version") != SCHEMA_VERSION or candidate.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError("unsupported report schema_version")
+    before = {row["case_id"]: row for row in baseline.get("results", [])}
+    after = {row["case_id"]: row for row in candidate.get("results", [])}
+    if len(before) != len(baseline.get("results", [])) or len(after) != len(candidate.get("results", [])):
+        raise ValueError("duplicate case IDs in report")
+    comparisons, incomparable, regression = [], False, False
+    old_runner = baseline.get("metadata", {}).get("runner_sha256")
+    new_runner = candidate.get("metadata", {}).get("runner_sha256")
+    harness_problem = "benchmark runner provenance missing" if not old_runner or not new_runner else "benchmark runner changed" if old_runner != new_runner else None
+    completion_problem = _completion_problem(baseline, before) or _completion_problem(candidate, after)
+    for identity in sorted(before.keys() | after.keys()):
+        left, right = before.get(identity), after.get(identity)
+        row = {"case_id": identity}
+        reason = None
+        if completion_problem:
+            reason = completion_problem
+        elif harness_problem:
+            reason = harness_problem
+        elif left is None or right is None:
+            reason = "case missing from baseline or candidate"
+        elif left.get("status") != "success" or right.get("status") != "success":
+            reason = "case did not succeed in both runs"
+        elif not left.get("accuracy", {}).get("passed") or not right.get("accuracy", {}).get("passed"):
+            reason = "accuracy validation missing or failed"
+        elif left.get("case") != right.get("case"):
+            reason = "case configuration changed"
+        elif _provenance_problem(left) or _provenance_problem(right):
+            reason = _provenance_problem(left) or _provenance_problem(right)
+        elif not left.get("provenance") or _comparable_provenance(left) != _comparable_provenance(right):
+            reason = "model, fixture, dependencies, hardware or build/runtime settings changed"
+        if reason:
+            row.update(status="incomparable", reason=reason)
+            incomparable = True
+        else:
+            old = left.get("timing", {}).get("median_seconds", 0)
+            new = right.get("timing", {}).get("median_seconds", 0)
+            if not isinstance(old, (int, float)) or not isinstance(new, (int, float)) or not math.isfinite(old) or not math.isfinite(new) or min(old, new) <= 0:
+                row.update(status="incomparable", reason="invalid median timing")
+                incomparable = True
+            else:
+                change = new / old - 1
+                limit = old * (1 + threshold)
+                failed = new > limit and not math.isclose(new, limit, rel_tol=1e-12, abs_tol=0)
+                regression |= failed
+                row.update(status="regression" if failed else "pass", baseline_seconds=old,
+                           candidate_seconds=new, change_fraction=change,
+                           baseline_mad_seconds=left["timing"].get("mad_seconds"),
+                           candidate_mad_seconds=right["timing"].get("mad_seconds"))
+        comparisons.append(row)
+    if not comparisons:
+        incomparable = True
+    return {"schema_version": SCHEMA_VERSION,
+            "status": "incomparable" if incomparable else "fail" if regression else "pass",
+            "threshold_fraction": threshold, "comparisons": comparisons,
+            "note": "A >3% median slowdown requires investigation/justification; inspect raw samples and rerun noisy cases."}
+
+
+def _write_json(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n")
+    temporary.replace(path)
+
+
+def run_suite(config, output, timeout=300, require_all=False):
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be finite and positive")
+    report = {"schema_version": SCHEMA_VERSION, "name": config["name"],
+              "config_sha256": _digest(config), "metadata": _source_metadata(), "results": [],
+              "expected_case_ids": [case_id(case) for case in config["cases"]],
+              "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    _write_json(output, report)
+    with tempfile.TemporaryDirectory(prefix="turbomace-bench-") as temp:
+        for case in config["cases"]:
+            identity = case_id(case)
+            input_path, result_path = Path(temp) / "case.json", Path(temp) / "result.json"
+            input_path.write_text(json.dumps(case))
+            result_path.unlink(missing_ok=True)
+            env = os.environ.copy()
+            env.update({key: str(case["threads"]) for key in THREAD_VARIABLES})
+            env["PYTHONHASHSEED"] = "0"
+            env.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+            row = {"case_id": identity, "case": case}
+            try:
+                proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "_worker",
+                                       str(input_path), str(result_path)], cwd=ROOT, env=env,
+                                      text=True, capture_output=True, timeout=timeout)
+                if result_path.exists():
+                    row.update(json.loads(result_path.read_text()))
+                else:
+                    row.update(status="error", error=f"worker exited {proc.returncode} without a result")
+                if proc.returncode and row.get("status") == "success":
+                    row.update(status="error", error=f"worker exited {proc.returncode}")
+                row["worker_returncode"] = proc.returncode
+                row["stdout_tail"] = proc.stdout[-4000:]
+                row["stderr_tail"] = proc.stderr[-4000:]
+            except subprocess.TimeoutExpired:
+                row.update(status="timeout", error=f"worker exceeded {timeout:g} seconds")
+            report["results"].append(row)
+            _write_json(output, report)
+            detail = row.get("timing", {}).get("median_seconds")
+            print(f"{case['name']}: {row['status']}" + (f" {detail * 1000:.3f} ms" if detail else f" {row.get('error', '')}"), flush=True)
+    statuses = [row["status"] for row in report["results"]]
+    failed = any(status in {"error", "timeout"} for status in statuses) or (require_all and "skipped" in statuses)
+    # A run containing no measured cases cannot establish a baseline.
+    failed |= "success" not in statuses
+    report["status"] = "fail" if failed else "pass"
+    report["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    _write_json(output, report)
+    return 1 if failed else 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("run", "list"):
+        sub = commands.add_parser(command)
+        sub.add_argument("--config", default=str(ROOT / "bench/configs/smoke.json"))
+        sub.add_argument("--model", help="override all cases with a trusted local .model checkpoint or .tmace program; never downloads")
+        if command == "run":
+            sub.add_argument("--output", required=True)
+            sub.add_argument("--timeout", type=float, default=300, help="seconds per isolated case")
+            sub.add_argument("--require-all", action="store_true", help="fail on unsupported/skipped cases too")
+    compare = commands.add_parser("compare")
+    compare.add_argument("baseline")
+    compare.add_argument("candidate")
+    compare.add_argument("--threshold", type=float, default=0.03, help="maximum median slowdown fraction (default 0.03)")
+    compare.add_argument("--output")
+    worker = commands.add_parser("_worker", help=argparse.SUPPRESS)
+    worker.add_argument("input")
+    worker.add_argument("output")
+    args = parser.parse_args(argv)
+    if args.command == "_worker":
+        try:
+            result = _worker(json.loads(Path(args.input).read_text()))
+        except UnsupportedCase as exc:
+            result = {"status": "skipped", "error": str(exc)}
+        except Exception as exc:
+            result = {"status": "error", "error": f"{type(exc).__name__}: {exc}", "traceback": traceback.format_exc()}
+        _write_json(args.output, result)
+        return 1 if result["status"] == "error" else 0
+    try:
+        if args.command == "compare":
+            result = compare_reports(json.loads(Path(args.baseline).read_text()),
+                                     json.loads(Path(args.candidate).read_text()), args.threshold)
+            if args.output:
+                _write_json(args.output, result)
+            print(json.dumps(result, indent=2))
+            return 0 if result["status"] == "pass" else 1
+        config = load_config(args.config, args.model)
+        if args.command == "list":
+            for case in config["cases"]:
+                print(f"{case_id(case)}  {case['device']} {case['scope']} {case['radial']} {case['precision']} {case['outputs']}")
+            return 0
+        return run_suite(config, args.output, args.timeout, args.require_all)
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

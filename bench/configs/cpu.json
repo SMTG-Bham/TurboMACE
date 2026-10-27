@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "name": "cpu",
+  "defaults": {"device": "cpu", "threads": 1, "warmup": 3, "samples": 7, "iterations": 3},
+  "cases": [
+    {"name": "graph-8-exact", "radial": "exact"},
+    {"name": "graph-8-spline"},
+    {"name": "graph-64-spline", "structure": {"repeat": 2}},
+    {"name": "graph-216-spline", "structure": {"repeat": 3}},
+    {"name": "graph-512-spline", "structure": {"repeat": 4}},
+    {"name": "graph-64-energy", "structure": {"repeat": 2}, "outputs": "e"},
+    {"name": "graph-64-forces", "structure": {"repeat": 2}, "outputs": "ef"},
+    {"name": "graph-64-rebuild", "structure": {"repeat": 2}, "cache": false},
+    {"name": "graph-64-4threads", "structure": {"repeat": 2}, "threads": 4},
+    {"name": "graph-64-batch4", "structure": {"repeat": 2}, "batch": 4},
+    {"name": "graph-8-batch8", "batch": 8},
+    {"name": "graph-triclinic", "structure": {"kind": "triclinic"}},
+    {"name": "graph-molecule", "structure": {"kind": "molecule"}, "outputs": "ef"},
+    {"name": "density-64", "model": {"variant": "density"}, "structure": {"repeat": 2}, "spline_tol": 1e-10},
+    {"name": "att-64", "model": {"variant": "att"}, "structure": {"repeat": 2}},
+    {"name": "zbl-64", "model": {"variant": "agnesi_zbl"}, "structure": {"repeat": 2}},
+    {"name": "wide-64", "model": {"variant": "wide"}, "structure": {"repeat": 2}},
+    {"name": "three-layers-64", "model": {"variant": "three_layers"}, "structure": {"repeat": 2}},
+    {"name": "e2e-64", "scope": "e2e", "structure": {"repeat": 2}},
+    {"name": "ase-64", "scope": "ase", "structure": {"repeat": 2}},
+    {"name": "native-neighbors-512", "scope": "neighbors", "structure": {"repeat": 4}},
+    {"name": "vesin-neighbors-512", "scope": "neighbors", "structure": {"repeat": 4}, "neighbor_backend": "vesin"}
+  ]
+}

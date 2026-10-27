@@ -1,0 +1,397 @@
+"""Benchmark orchestration checks that do not require a model, compiler or GPU."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from bench import suite
+
+
+@pytest.fixture
+def benchmark_config():
+    return {
+        "schema_version": 1,
+        "name": "unit-test",
+        "defaults": {
+            "device": "cpu", "threads": 1, "warmup": 1,
+            "samples": 3, "iterations": 2, "radial": "spline",
+            "precision": "fp64", "outputs": "efs",
+        },
+        "cases": [{
+            "name": "small-bulk", "scope": "graph",
+            "model": {"kind": "synthetic", "variant": "residual", "seed": 0},
+            "structure": {"kind": "bulk", "repeat": 1, "seed": 1},
+            "batch": 1,
+        }],
+    }
+
+
+def write_config(tmp_path, config):
+    path = tmp_path / "benchmark.json"
+    path.write_text(json.dumps(config))
+    return path
+
+
+def test_config_inherits_defaults_and_honors_case_overrides(tmp_path, benchmark_config):
+    benchmark_config["cases"][0]["threads"] = 2
+    config = suite.load_config(write_config(tmp_path, benchmark_config))
+    case = config["cases"][0]
+    assert case["threads"] == 2
+    assert case["samples"] == 3
+    assert case["iterations"] == 2
+    assert case["device"] == "cpu"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("samples", 0), ("iterations", 0), ("warmup", -1), ("threads", 0),
+    ("batch", 0), ("scope", "unknown"), ("device", "unknown"),
+    ("radial", "unknown"), ("precision", "unknown"),
+])
+def test_invalid_case_is_rejected_before_work_starts(tmp_path, benchmark_config, field, value):
+    benchmark_config["cases"][0][field] = value
+    with pytest.raises(ValueError):
+        suite.load_config(write_config(tmp_path, benchmark_config))
+
+
+def test_empty_suite_is_rejected(tmp_path, benchmark_config):
+    benchmark_config["cases"] = []
+    with pytest.raises(ValueError):
+        suite.load_config(write_config(tmp_path, benchmark_config))
+
+
+def test_list_command_works_without_site_packages(tmp_path, benchmark_config):
+    path = write_config(tmp_path, benchmark_config)
+    result = subprocess.run(
+        [sys.executable, "-S", "-m", "bench.suite", "list", "--config", str(path)],
+        cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "small-bulk" in result.stdout
+
+
+def test_case_id_is_independent_of_json_key_order(tmp_path, benchmark_config):
+    case = suite.load_config(write_config(tmp_path, benchmark_config))["cases"][0]
+    reordered = dict(reversed(list(case.items())))
+    reordered["model"] = dict(reversed(list(case["model"].items())))
+    assert suite.case_id(case) == suite.case_id(reordered)
+
+
+@pytest.mark.parametrize("change", [
+    {"threads": 2}, {"batch": 2}, {"radial": "exact"}, {"scope": "e2e"},
+    {"structure": {"kind": "bulk", "repeat": 1, "seed": 2}},
+    {"model": {"kind": "synthetic", "variant": "residual", "seed": 1}},
+])
+def test_case_id_distinguishes_workload_changes(tmp_path, benchmark_config, change):
+    case = suite.load_config(write_config(tmp_path, benchmark_config))["cases"][0]
+    altered = deepcopy(case)
+    altered.update(change)
+    assert suite.case_id(case) != suite.case_id(altered)
+
+
+def test_timing_statistics_use_median_and_preserve_raw_samples():
+    samples = [0.5, 0.1, 0.3, 0.2, 0.4]
+    stats = suite.timing_stats(samples, atoms=120, systems=3)
+    assert stats["samples_seconds"] == samples
+    assert stats["median_seconds"] == pytest.approx(0.3)
+    assert stats["min_seconds"] == pytest.approx(0.1)
+    assert 0.4 <= stats["p95_seconds"] <= 0.5
+    assert stats["atoms_per_second"] == pytest.approx(400)
+    assert stats["systems_per_second"] == pytest.approx(10)
+
+
+@pytest.mark.parametrize("samples", [[], [0.0], [-0.1], [math.inf], [math.nan]])
+def test_timing_statistics_reject_invalid_measurements(samples):
+    with pytest.raises(ValueError):
+        suite.timing_stats(samples, atoms=10, systems=1)
+
+
+@pytest.fixture
+def successful_report(tmp_path, benchmark_config):
+    case = suite.load_config(write_config(tmp_path, benchmark_config))["cases"][0]
+    return {
+        "schema_version": 1,
+        "status": "pass", "finished_utc": "2026-10-27T12:00:00Z",
+        "expected_case_ids": [suite.case_id(case)],
+        "metadata": {"commit": "baseline-commit", "runner_sha256": "same-runner"},
+        "results": [{
+            "case_id": suite.case_id(case), "case": case, "status": "success",
+            "accuracy": {"passed": True},
+            "timing": suite.timing_stats([1.0, 1.0, 1.0], atoms=8, systems=1),
+            "provenance": {
+                "fixture_sha256": "same-fixture", "program_sha256": "same-program",
+                "model_source": {"synthetic_factory_version": 1},
+                "runtime": {
+                    "python": "3.12.0", "platform": "test-linux", "machine": "x86_64",
+                    "cpu_model": "test-cpu", "cpu_count": 4,
+                    "packages": {"numpy": "test-version"},
+                    "engine_threads": 1, "torch_threads": 1, "cuda_build": False,
+                    "environment": {"OMP_NUM_THREADS": "1"},
+                    "build_provenance": {"status": "recorded", "settings": {
+                        "cache": {"CMAKE_BUILD_TYPE:STRING": "Release"},
+                        "compiler_versions": {"cxx": "test-compiler"},
+                        "blas_libraries": {"libblas": "same-blas-hash"},
+                    }},
+                    "extension_sha256": "baseline-extension",
+                },
+            },
+        }],
+    }
+
+
+@pytest.mark.parametrize("median,status", [(0.9, "pass"), (1.02, "pass"),
+                                           (1.03, "pass"), (1.031, "fail")])
+def test_comparison_applies_strict_regression_threshold(successful_report, median, status):
+    candidate = deepcopy(successful_report)
+    candidate["results"][0]["timing"]["median_seconds"] = median
+    comparison = suite.compare_reports(successful_report, candidate)
+    assert comparison["status"] == status
+    assert comparison["comparisons"][0]["change_fraction"] == pytest.approx(median - 1)
+
+
+def test_comparison_allows_changed_engine_revision(successful_report):
+    candidate = deepcopy(successful_report)
+    candidate["metadata"]["commit"] = "optimized-commit"
+    candidate["results"][0]["provenance"]["runtime"]["extension_sha256"] = "optimized-extension"
+    assert suite.compare_reports(successful_report, candidate)["status"] == "pass"
+
+
+def test_changed_runner_is_incomparable(successful_report):
+    candidate = deepcopy(successful_report)
+    candidate["metadata"]["runner_sha256"] = "different-runner"
+    assert suite.compare_reports(successful_report, candidate)["status"] == "incomparable"
+
+
+def test_missing_runner_hash_on_both_reports_is_incomparable(successful_report):
+    del successful_report["metadata"]["runner_sha256"]
+    assert suite.compare_reports(successful_report, deepcopy(successful_report))["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("field", ["fixture_sha256", "program_sha256", "model_source", "runtime"])
+def test_missing_provenance_on_both_reports_is_incomparable(successful_report, field):
+    del successful_report["results"][0]["provenance"][field]
+    assert suite.compare_reports(successful_report, deepcopy(successful_report))["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("field", ["python", "cpu_model", "packages", "environment", "build_provenance"])
+def test_incomplete_runtime_on_both_reports_is_incomparable(successful_report, field):
+    del successful_report["results"][0]["provenance"]["runtime"][field]
+    assert suite.compare_reports(successful_report, deepcopy(successful_report))["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("field", ["status", "finished_utc", "expected_case_ids"])
+def test_unfinished_reports_are_incomparable(successful_report, field):
+    del successful_report[field]
+    assert suite.compare_reports(successful_report, deepcopy(successful_report))["status"] == "incomparable"
+
+
+def test_matching_partial_case_subsets_cannot_pass_comparison(successful_report):
+    successful_report["expected_case_ids"].append("case-never-completed")
+    assert suite.compare_reports(successful_report, deepcopy(successful_report))["status"] == "incomparable"
+
+
+def test_unrecorded_build_is_incomparable_even_when_both_reports_match(successful_report):
+    runtime = successful_report["results"][0]["provenance"]["runtime"]
+    runtime["build_provenance"] = {"status": "unrecorded"}
+    assert suite.compare_reports(successful_report, deepcopy(successful_report))["status"] == "incomparable"
+
+
+def test_cuda_comparison_requires_gpu_provenance(successful_report):
+    row = successful_report["results"][0]
+    row["case"]["device"] = "cuda:0"
+    row["case_id"] = suite.case_id(row["case"])
+    successful_report["expected_case_ids"] = [row["case_id"]]
+    assert suite.compare_reports(successful_report, deepcopy(successful_report))["status"] == "incomparable"
+
+
+def test_changed_case_cannot_reuse_an_existing_identifier(successful_report):
+    candidate = deepcopy(successful_report)
+    candidate["results"][0]["case"]["batch"] = 2
+    assert suite.compare_reports(successful_report, candidate)["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("fixture_sha256", "different-fixture"), ("program_sha256", "different-model"),
+    ("model_source", {"synthetic_factory_version": 2}),
+    ("runtime", {"cpu_model": "different-cpu"}),
+])
+def test_changed_provenance_is_incomparable(successful_report, field, value):
+    candidate = deepcopy(successful_report)
+    candidate["results"][0]["provenance"][field] = value
+    assert suite.compare_reports(successful_report, candidate)["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("status", ["skipped", "error", "timeout"])
+def test_unsuccessful_cases_cannot_pass_comparison(successful_report, status):
+    candidate = deepcopy(successful_report)
+    candidate["results"][0]["status"] = status
+    assert suite.compare_reports(successful_report, candidate)["status"] == "incomparable"
+
+
+def test_failed_accuracy_cannot_pass_even_with_success_status(successful_report):
+    candidate = deepcopy(successful_report)
+    candidate["results"][0]["accuracy"]["passed"] = False
+    candidate["results"][0]["timing"]["median_seconds"] = 0.01
+    assert suite.compare_reports(successful_report, candidate)["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("changed_side", ["baseline", "candidate"])
+def test_missing_or_additional_cases_are_not_silently_ignored(successful_report, changed_side):
+    baseline, candidate = deepcopy(successful_report), deepcopy(successful_report)
+    report = baseline if changed_side == "baseline" else candidate
+    extra = deepcopy(report["results"][0])
+    extra["case_id"] = "extra-case"
+    report["results"].append(extra)
+    result = suite.compare_reports(baseline, candidate)
+    assert result["status"] == "incomparable"
+    assert len(result["comparisons"]) == 2
+
+
+def test_empty_reports_are_not_a_successful_baseline():
+    empty = {"schema_version": 1, "results": []}
+    assert suite.compare_reports(empty, empty)["status"] == "incomparable"
+
+
+def test_duplicate_case_ids_are_rejected(successful_report):
+    candidate = deepcopy(successful_report)
+    candidate["results"].append(deepcopy(candidate["results"][0]))
+    with pytest.raises(ValueError, match="duplicate"):
+        suite.compare_reports(successful_report, candidate)
+
+
+@pytest.mark.parametrize("median", [0, -1, math.inf, math.nan, "1.0"])
+def test_invalid_report_timings_are_incomparable(successful_report, median):
+    candidate = deepcopy(successful_report)
+    candidate["results"][0]["timing"]["median_seconds"] = median
+    assert suite.compare_reports(successful_report, candidate)["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("threshold", [-0.01, math.inf, math.nan])
+def test_invalid_comparison_threshold_is_rejected(successful_report, threshold):
+    with pytest.raises(ValueError):
+        suite.compare_reports(successful_report, successful_report, threshold)
+
+
+@pytest.mark.parametrize("failure", ["crash", "false-success", "timeout"])
+def test_worker_failure_is_recorded_and_fails_run(tmp_path, monkeypatch, benchmark_config, failure):
+    config = suite.load_config(write_config(tmp_path, benchmark_config))
+    output = tmp_path / "report.json"
+    monkeypatch.setattr(suite, "_source_metadata", lambda: {})
+
+    def worker(args, **kwargs):
+        assert all(kwargs["env"][name] == "1" for name in suite.THREAD_VARIABLES)
+        assert kwargs["env"]["PYTHONHASHSEED"] == "0"
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        if failure == "false-success":
+            Path(args[-1]).write_text(json.dumps({"status": "success"}))
+        return subprocess.CompletedProcess(args, returncode=7, stdout="", stderr="worker diagnostic")
+
+    monkeypatch.setattr(suite.subprocess, "run", worker)
+    assert suite.run_suite(config, output, timeout=1) != 0
+    report = json.loads(output.read_text())
+    assert report["status"] == "fail"
+    assert report["results"][0]["status"] == ("timeout" if failure == "timeout" else "error")
+    assert report["results"][0]["error"]
+
+
+@pytest.mark.parametrize("require_all,exit_code", [(False, 0), (True, 1)])
+def test_optional_skips_are_explicit_and_require_all_fails(tmp_path, monkeypatch, benchmark_config,
+                                                        require_all, exit_code):
+    config = suite.load_config(write_config(tmp_path, benchmark_config))
+    optional = deepcopy(config["cases"][0])
+    optional["name"] = "optional-case"
+    config["cases"].append(optional)
+    output = tmp_path / "report.json"
+    monkeypatch.setattr(suite, "_source_metadata", lambda: {})
+
+    def worker(args, **kwargs):
+        case = json.loads(Path(args[-2]).read_text())
+        status = "skipped" if case["name"] == "optional-case" else "success"
+        Path(args[-1]).write_text(json.dumps({"status": status}))
+        return subprocess.CompletedProcess(args, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(suite.subprocess, "run", worker)
+    assert suite.run_suite(config, output, require_all=require_all) == exit_code
+    report = json.loads(output.read_text())
+    assert [row["status"] for row in report["results"]] == ["success", "skipped"]
+
+
+def test_run_with_only_skipped_cases_cannot_establish_a_baseline(tmp_path, monkeypatch, benchmark_config):
+    config = suite.load_config(write_config(tmp_path, benchmark_config))
+    output = tmp_path / "report.json"
+    monkeypatch.setattr(suite, "_source_metadata", lambda: {})
+
+    def worker(args, **kwargs):
+        Path(args[-1]).write_text(json.dumps({"status": "skipped", "error": "unavailable"}))
+        return subprocess.CompletedProcess(args, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(suite.subprocess, "run", worker)
+    assert suite.run_suite(config, output) != 0
+    assert json.loads(output.read_text())["status"] == "fail"
+
+
+@pytest.mark.parametrize("kind,count", [("bulk", 8), ("triclinic", 2), ("molecule", 4)])
+def test_structure_fixtures_are_seeded_and_respect_model_elements(benchmark_config, kind, count):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("ase")
+    case = deepcopy(benchmark_config["cases"][0])
+    case.update(batch=2, structure={"kind": kind, "repeat": 1, "seed": 17})
+    first, second = suite._structures(case, [6, 14]), suite._structures(case, [6, 14])
+    assert len(first) == 2
+    for left, right in zip(first, second):
+        assert len(left) == count
+        assert set(left.numbers).issubset({6, 14})
+        np.testing.assert_array_equal(left.positions, right.positions)
+        np.testing.assert_array_equal(left.numbers, right.numbers)
+        np.testing.assert_array_equal(left.cell.array, right.cell.array)
+        np.testing.assert_array_equal(left.pbc, right.pbc)
+    assert not np.array_equal(first[0].positions, first[1].positions)
+    case["structure"]["seed"] += 1
+    changed = suite._structures(case, [6, 14])
+    assert not np.array_equal(first[0].positions, changed[0].positions)
+
+
+@pytest.mark.parametrize("error,passed", [(0.0, True), (1e-3, False), (math.nan, False)])
+def test_accuracy_gate_rejects_large_and_nonfinite_errors(benchmark_config, error, passed):
+    np = pytest.importorskip("numpy")
+    ase = pytest.importorskip("ase")
+    case = {**benchmark_config["defaults"], **benchmark_config["cases"][0]}
+    atoms = [ase.Atoms("CC", positions=[[0, 0, 0], [1, 0, 0]], cell=np.eye(3) * 5, pbc=True)]
+    expected = {"energy": np.array([0.0]), "forces": np.zeros((2, 3)), "stress": np.zeros((1, 3, 3))}
+    actual = {key: value.copy() for key, value in expected.items()}
+    actual["energy"][0] = error
+    accuracy = suite._accuracy(actual, expected, atoms, case, "test oracle")
+    assert accuracy["passed"] is passed
+    if math.isfinite(error):
+        assert accuracy["max_absolute_error"]["energy_per_atom"] == pytest.approx(error / 2)
+
+
+@pytest.mark.parametrize("output", ["forces", "stress"])
+def test_accuracy_checks_requested_derivatives(benchmark_config, output):
+    np = pytest.importorskip("numpy")
+    ase = pytest.importorskip("ase")
+    case = {**benchmark_config["defaults"], **benchmark_config["cases"][0]}
+    atoms = [ase.Atoms("H", positions=[[0, 0, 0]], cell=np.eye(3) * 5, pbc=True)]
+    expected = {"energy": np.zeros(1), "forces": np.zeros((1, 3)), "stress": np.zeros((1, 3, 3))}
+    actual = {key: value.copy() for key, value in expected.items()}
+    actual[output].flat[0] = 0.1
+    accuracy = suite._accuracy(actual, expected, atoms, case, "test oracle")
+    assert not accuracy["passed"]
+    assert accuracy["max_absolute_error"][output] == pytest.approx(0.1)
+
+
+def test_energy_only_accuracy_does_not_require_force_or_stress_outputs(benchmark_config):
+    np = pytest.importorskip("numpy")
+    ase = pytest.importorskip("ase")
+    case = {**benchmark_config["defaults"], "outputs": "e"}
+    result = {"energy": np.array([0.0])}
+    atoms = [ase.Atoms("H", positions=[[0, 0, 0]])]
+    assert suite._accuracy(result, result, atoms, case, "test oracle")["passed"]

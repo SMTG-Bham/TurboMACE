@@ -1,0 +1,218 @@
+# Reproducible benchmarks
+
+Run the suite from the repository root after creating the Conda development
+environment described in [build_tools/README.md](../build_tools/README.md). The
+suite uses seeded synthetic MACE models by default, so the standard cases do not
+need a foundation-model download.
+
+```bash
+conda activate "$PWD/.conda/dev"
+python -m bench.suite list --config bench/configs/smoke.json
+python -m bench.suite run --config bench/configs/smoke.json \
+    --output bench/results/smoke.json --require-all
+```
+
+Activation is optional when using the environment's Python directly:
+
+```bash
+.conda/dev/bin/python -m bench.suite run --config bench/configs/smoke.json \
+    --output bench/results/smoke.json --require-all
+.conda/dev/bin/python -m bench.suite run --config bench/configs/cpu.json \
+    --output bench/results/cpu-baseline.json --require-all
+```
+
+`make bench-smoke` and `make bench-cpu` provide convenience targets for these
+configurations.
+Reports under `bench/results/` are ignored by Git; retain or archive useful
+baselines deliberately.
+
+## Workloads and timing scopes
+
+The checked-in JSON configurations are the workload definitions. Use `list` to
+inspect the cases before starting a long run. The smoke configuration is a quick
+installation check; use the CPU or CUDA matrix for performance work. Coverage
+includes multiple model architectures, system sizes, periodic and nonperiodic
+structures, batching, radial modes and thread counts. The CUDA matrix also
+exercises precision and graph-cache choices. Synthetic models exercise supported
+architectures; their timings do not predict the performance of every trained
+foundation model.
+
+| Configuration | Cases | Coverage |
+|---|---:|---|
+| `smoke.json` | 5 | Exact/spline graph calls, a molecule, a periodic batch and neighbors |
+| `cpu.json` | 22 | 8–512 atoms per bulk system, 1/4 threads, batches of 1/4/8, six architectures, outputs `e`/`ef`/`efs`, both neighbor backends and ASE |
+| `cuda.json` | 15 | 64–512 atoms, fp64/fp32, batches up to 8, graph reuse/rebuild, density/attention blocks, end-to-end and ASE |
+| `torchsim.json` | 7 | Optional CPU/CUDA fixed-state calls, cached/rebuilt neighbors, batching and CUDA fp32 |
+| `scaling.json` | 9 | Larger CPU workloads: 1,000/4,096/10,648 atoms, batches of eight 216-atom systems, and a model with 128 scalar/vector channels |
+
+The scaling configuration is optional and intentionally heavier than the default
+CPU matrix. It uses four threads and can require substantially more memory and
+time, including its independent accuracy oracle. Run it on a suitable allocation
+and increase the per-case timeout when necessary:
+
+```bash
+.conda/dev/bin/python -m bench.suite run --config bench/configs/scaling.json \
+    --output bench/results/scaling.json --timeout 1800 --require-all
+```
+
+The torch-sim configuration mixes CPU and GPU cases. On a CPU-only machine, copy
+it and retain its three CPU cases for a complete `--require-all` run; the full
+configuration will record unavailable GPU cases as skipped.
+
+Each case declares a scope, which determines what the timer includes:
+
+| Scope | Intended measurement |
+|---|---|
+| `graph` | Engine inference on a graph prepared before timing |
+| `e2e` | Structure-to-result call, including neighbor-list work |
+| `ase` | ASE calculator calls with calculator caching reset |
+| `torchsim` | Public torch-sim model interface, including its graph/cache policy |
+| `neighbors` | Neighbor-list construction, using the selected backend |
+
+Compare the same scope, outputs, batch size, device and precision. A graph-only
+engine time and an end-to-end calculator time answer different questions. The
+suite's repeated fixed structures measure steady-state inference; they are not
+a molecular-dynamics trajectory or an integration benchmark. A case with graph
+cache enabled measures reuse of a fixed graph, while a cache-disabled case
+measures the specified invalidation path. Neither alone captures the rebuild
+frequency of a moving system.
+
+Warmups run before timed samples. Each sample averages the configured number of
+iterations. Model creation/loading, export and initial setup are outside those
+timers; their memory can still contribute to process peak memory. CUDA timings
+must include synchronization before and after each timed sample to measure
+completed device work.
+
+To add cases, copy a configuration and edit its `defaults` and `cases`. Defaults
+merge recursively into each case, which must have a unique `name`. Useful fields
+include `model.variant`/`model.seed`, `structure.kind`/`structure.repeat`/
+`structure.seed`, `scope`, `batch`, `threads`, `outputs`, `radial`, `precision`,
+`cache`, `warmup`, `samples` and `iterations`. `repeat` scales a bulk or triclinic
+cell in three dimensions and a molecular fixture in one dimension. Local model
+paths in JSON are relative to that configuration file. `--timeout` limits each
+isolated worker, including setup and validation, rather than the entire suite.
+
+## Reproducing a run
+
+Keep the following together when recording a baseline:
+
+- The result JSON, exact configuration and Git revision. Commit source changes
+  before the baseline and avoid unrelated edits during a run.
+- The Conda/pip environment snapshot from `build_tools/snapshot.py`, the compiler
+  and build settings. Rebuild each engine revision with those same settings.
+- The same machine, CPU/GPU allocation, thread count, affinity, driver and power
+  settings. Run on an otherwise idle machine; scheduler contention and thermal
+  throttling affect timings.
+- Any explicit model file. The result records hashes; keep the actual file
+  available separately so the workload can be reconstructed.
+
+The configuration supplies seeds for the synthetic model and structures. Case
+identifiers incorporate workload configuration, and result provenance identifies
+the generated fixtures and model program. Exact model/fixture hashes let the
+comparison command reject workloads that changed despite having similar labels.
+Seeds alone do not promise identical generated weights across dependency versions.
+
+`build_tools/build.sh` records build settings against the hash of the loaded
+extension. The suite uses this manifest rather than guessing from other build
+directories. A run without recorded build provenance still produces measurements,
+but its report is ineligible for comparison. Rebuild with the provided script or
+use `build_tools/record_build.py --build-dir /exact/build-directory` when you know
+the build directory that produced the loaded extension.
+
+To benchmark your own trusted model, override the model in a copied configuration
+or use the command-line override:
+
+```bash
+.conda/dev/bin/python -m bench.suite run --config bench/configs/cpu.json \
+    --model /absolute/path/to/model.model \
+    --output bench/results/trained-model.json --timeout 600 --require-all
+```
+
+Only load model checkpoints you trust: PyTorch checkpoint loading can execute
+code. `.tmace` programs can also be supplied where the selected scope supports
+them. Choose fixtures containing only elements supported by the model and check
+the recorded accuracy reference before interpreting a trained-model run.
+
+## Comparing changes
+
+After changing and rebuilding the engine, repeat the same configuration on the
+same machine:
+
+```bash
+.conda/dev/bin/python -m bench.suite run --config bench/configs/cpu.json \
+    --output bench/results/cpu-candidate.json --require-all
+.conda/dev/bin/python -m bench.suite compare \
+    bench/results/cpu-baseline.json bench/results/cpu-candidate.json \
+    --threshold 0.03 --output bench/results/cpu-comparison.json
+```
+
+The comparison uses median wall time. A slowdown greater than 3% fails the default
+gate, matching [CONTRIBUTING.md](../CONTRIBUTING.md); any accepted regression needs
+a documented justification. Missing cases, changed workloads, unsuccessful cases
+and incompatible provenance must not be treated as passing performance results.
+The Git revision is expected to change between baseline and candidate.
+The extension hash can also change. Changes to the benchmark runner itself,
+dependencies, hardware, model/fixture hashes or recorded build/runtime settings
+make the reports incomparable; establish a new baseline after those changes.
+Both reports must be finalized and contain every case in their recorded workload
+manifest, with complete provenance. Two interrupted runs containing the same
+partial subset are not a valid comparison.
+
+Inspect raw samples and rerun noisy cases before concluding that a small change is
+a regression or an improvement. The threshold is a project policy, not a
+statistical-significance test. Do not select only the fastest repetition or combine
+results from different hardware into one apparent speedup.
+
+## Results and optional capabilities
+
+The JSON report preserves per-sample seconds, median/minimum/p95 seconds,
+median absolute deviation, atom-steps/s and systems/s, accuracy results, peak
+memory, workload configuration and provenance. It also reports setup and first
+call latency separately. Atom throughput counts all atoms in the batch for one
+completed call. For neighbor-only cases, it describes neighbor construction
+throughput, not model inference. Peak process memory includes Python, dependencies
+and model preparation; the final peak also includes the accuracy oracle. The
+report preserves a separate peak measured before validation. These figures are
+not the incremental memory cost of one inference. CUDA reports device-wide used
+memory snapshots and Torch allocator peaks separately: the snapshots include
+other processes and are not a process peak, while Torch counters omit the native
+engine's CUDA allocations.
+
+Synthetic and checkpoint models are checked against the mace-torch fp64 public
+model API, using an independently constructed graph. The reference is for
+validation and is not timed as a competing implementation. Exported `.tmace`
+programs use TurboMACE's CPU exact mode as a parity reference, which does not
+independently validate the exported model. Neighbor cases compare edge sets
+between the native and vesin backends. Absolute default tolerances are:
+
+| Mode | Energy, eV/atom | Force, eV/Å | Stress, eV/Å³ |
+|---|---:|---:|---:|
+| fp64 exact | 1e-10 | 1e-9 | 1e-10 |
+| fp64 spline | 1e-6 | 1e-5 | 1e-6 |
+| fp32 | 2e-5 | 2e-4 | 2e-5 |
+
+Only requested outputs are checked, and stress is checked for fully periodic
+systems. A case can explicitly override tolerances, which changes its identifier.
+Each report records the achieved errors and tolerances; an accuracy failure makes
+that case an error even if timing completed.
+Some wider or density-model fixtures explicitly tighten `spline_tol` to meet these
+same accuracy targets. Preserve this interpolation setting when reproducing them.
+
+Case statuses distinguish `success`, `skipped`, `error` and `timeout`. Optional
+features can be skipped when unavailable. Use `--require-all` for a complete
+baseline or regression run; otherwise a successful command can still contain
+skipped cases. Errors and timeouts fail the run. Accuracy checks must pass before
+a timing is eligible for a successful performance comparison.
+A run with no successful cases also fails. Each case gets a fresh process with
+thread limits set before numerical libraries load, and the report is saved after
+each case so completed results survive a later failure.
+
+The default development environment is CPU-only. CUDA benchmarks require a CUDA
+build, a compatible driver/GPU and a CUDA-enabled PyTorch installation. Install
+torch-sim separately to run its optional cases. Do not interpret unavailable CUDA
+or torch-sim cases as evidence that those paths passed. Use a dedicated GPU job
+and preserve its allocation details alongside the report.
+
+`bench_cpu.py`, `bench_gpu.py` and `bench_torchsim.py` remain ad hoc reference
+scripts. They have different timing scopes and output formats and are not inputs
+to the reproducible suite's comparison command.

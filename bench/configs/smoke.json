@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "name": "smoke",
+  "defaults": {"threads": 1, "warmup": 2, "samples": 3, "iterations": 2},
+  "cases": [
+    {"name": "exact-bulk-graph", "radial": "exact"},
+    {"name": "spline-bulk-graph", "structure": {"repeat": 2}},
+    {"name": "molecule-end-to-end", "scope": "e2e", "structure": {"kind": "molecule"}, "outputs": "ef"},
+    {"name": "batch-triclinic-graph", "structure": {"kind": "triclinic"}, "batch": 4},
+    {"name": "native-neighbors", "scope": "neighbors", "structure": {"repeat": 2}}
+  ]
+}

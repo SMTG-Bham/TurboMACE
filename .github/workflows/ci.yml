@@ -8,6 +8,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1"
+      TURBOMACE_CUDA: "OFF"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -16,10 +20,19 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
       - if: runner.os == 'macOS'
         run: brew install libomp
-      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install mace-torch torch-sim-atomistic vesin ase safetensors pytest nanobind scikit-build-core
-      - run: pip install --no-build-isolation -e . -Ccmake.define.OpenMP_ROOT=$(brew --prefix libomp 2>/dev/null || echo /usr)
+      - run: pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r build_tools/requirements-dev.txt torch-sim-atomistic==0.5.0
+      - run: pip install --no-build-isolation -e . -Cbuild-dir=build/ci -Ccmake.define.OpenMP_ROOT=$(brew --prefix libomp 2>/dev/null || echo /usr)
+      - run: python build_tools/record_build.py --build-dir build/ci
       - run: python -m pytest -q -W ignore tests/
+      - name: Benchmark smoke and accuracy checks
+        run: python -m bench.suite run --config bench/configs/smoke.json --output bench/results/ci-smoke.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-smoke-${{ matrix.os }}
+          path: bench/results/
+          if-no-files-found: ignore
   cuda-compile:
     runs-on: ubuntu-latest
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04

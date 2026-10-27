@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "name": "scaling",
+  "defaults": {"device": "cpu", "threads": 4, "warmup": 3, "samples": 7, "iterations": 2},
+  "cases": [
+    {"name": "graph-1000", "structure": {"repeat": 5}},
+    {"name": "graph-4096", "structure": {"repeat": 8}},
+    {"name": "graph-10648", "structure": {"repeat": 11}},
+    {"name": "e2e-1000", "scope": "e2e", "structure": {"repeat": 5}},
+    {"name": "e2e-4096", "scope": "e2e", "structure": {"repeat": 8}},
+    {"name": "native-neighbors-10648", "scope": "neighbors", "structure": {"repeat": 11}},
+    {"name": "vesin-neighbors-10648", "scope": "neighbors", "structure": {"repeat": 11}, "neighbor_backend": "vesin"},
+    {"name": "graph-216-batch8", "structure": {"repeat": 3}, "batch": 8},
+    {"name": "very-wide-64", "structure": {"repeat": 2}, "model": {"variant": "very_wide"}, "spline_tol": 1e-10}
+  ]
+}

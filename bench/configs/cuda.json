@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "name": "cuda",
+  "defaults": {"device": "cuda:0", "threads": 1, "warmup": 5, "samples": 9, "iterations": 10},
+  "cases": [
+    {"name": "cuda-64-fp64", "structure": {"repeat": 2}},
+    {"name": "cuda-216-fp64", "structure": {"repeat": 3}},
+    {"name": "cuda-512-fp64", "structure": {"repeat": 4}},
+    {"name": "cuda-64-fp32", "structure": {"repeat": 2}, "precision": "fp32"},
+    {"name": "cuda-216-fp32", "structure": {"repeat": 3}, "precision": "fp32"},
+    {"name": "cuda-512-fp32", "structure": {"repeat": 4}, "precision": "fp32"},
+    {"name": "cuda-64-batch8", "structure": {"repeat": 2}, "batch": 8},
+    {"name": "cuda-64-batch8-fp32", "structure": {"repeat": 2}, "batch": 8, "precision": "fp32"},
+    {"name": "cuda-64-energy", "structure": {"repeat": 2}, "outputs": "e"},
+    {"name": "cuda-64-forces", "structure": {"repeat": 2}, "outputs": "ef"},
+    {"name": "cuda-64-rebuild", "structure": {"repeat": 2}, "cache": false},
+    {"name": "cuda-density-64", "structure": {"repeat": 2}, "model": {"variant": "density"}, "spline_tol": 1e-10},
+    {"name": "cuda-att-64", "structure": {"repeat": 2}, "model": {"variant": "att"}},
+    {"name": "cuda-e2e-64", "structure": {"repeat": 2}, "scope": "e2e"},
+    {"name": "cuda-ase-64", "structure": {"repeat": 2}, "scope": "ase"}
+  ]
+}
