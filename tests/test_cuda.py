@@ -11,9 +11,10 @@ pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
 
 from helpers import FEATURES, make_model, mace_oracle, sample_structures  # noqa: E402
 from test_engine_cpu import check, engine_on_oracle_graph  # noqa: E402
-from test_export_reference import VARIANTS  # noqa: E402
+from test_export_reference import ENERGY_ONLY, VARIANTS  # noqa: E402
 from turbomace import load  # noqa: E402
 from turbomace.export.mace_export import export_model  # noqa: E402
+from turbomace.reference.executor import compute as ref_compute  # noqa: E402
 
 
 @pytest.mark.parametrize("name", list(VARIANTS))
@@ -29,7 +30,13 @@ def test_cuda_matches_cpu_and_mace(name):
         a = engine_on_oracle_graph(cpu, o)
         b = engine_on_oracle_graph(gpu, o)
         for k in ("energy", "forces", "stress"):
-            assert np.abs(a[k] - b[k]).max() < 1e-11, (name, k)
+            # 1e-11 absolute, scaled up only for models with huge outputs (summation order differs)
+            tol = 1e-11 * max(1.0, np.abs(a[k]).max())
+            assert np.abs(a[k] - b[k]).max() < tol, (name, k)
+        if name in ENERGY_ONLY:  # mace-torch forces are wrong here: use the FD-checked reference
+            ref = ref_compute(prog, o["positions"], o["species"], o["edge_index"],
+                              o["unit_shifts"], o["cell"], o["batch"], o["n_systems"])
+            o = dict(o, forces=ref["forces"], stress=ref["stress"])
         check(o, b, 1e-6, 1e-5, 1e-6)
 
 

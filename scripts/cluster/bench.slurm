@@ -5,6 +5,7 @@
 #SBATCH --output=turbomace-bench-%j.out
 set -euo pipefail
 ROOT=${SLURM_SUBMIT_DIR:-$(pwd)}
+source "$ROOT/scripts/cluster/env.sh"
 source "${TURBOMACE_VENV:-$ROOT/.venv-cluster}/bin/activate"
 cd "$ROOT"
 export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1

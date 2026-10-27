@@ -6,6 +6,7 @@
 # Set --account/--qos for your cluster, e.g. sbatch --account=<proj> scripts/cluster/test.slurm
 set -euo pipefail
 ROOT=${SLURM_SUBMIT_DIR:-$(pwd)}
+source "$ROOT/scripts/cluster/env.sh"
 source "${TURBOMACE_VENV:-$ROOT/.venv-cluster}/bin/activate"
 cd "$ROOT"
 nvidia-smi
