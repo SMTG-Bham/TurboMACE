@@ -203,7 +203,7 @@ struct CudaEngineImpl {
   bool prepared = false;
   cudaStream_t stream = nullptr;
   cublasHandle_t blas = nullptr;
-  DBuf<double> g_vec;
+  DBuf<double> g_vec, vir_part;
   DBuf<fp> scratch;
   int Y_id = 0, r_id = 1, E_id = 2;
   size_t max_shared = 48 * 1024;
@@ -335,6 +335,37 @@ __global__ void k_sys_virial(const int64_t* __restrict__ ptr, const int32_t* __r
   if (threadIdx.x == 0)
     for (int a = 0; a < 3; ++a)
       for (int b = 0; b < 3; ++b) virial[9 * s + 3 * a + b] = 0.5 * (W[3 * a + b] + W[3 * b + a]);
+}
+
+// virial in two stages so a single large system uses many blocks: partial sums per (system, chunk), then a
+// fixed-order sum over the chunks (deterministic; the chunk count depends only on the problem size)
+__global__ void k_sys_virial_part(const int64_t* __restrict__ ptr, const int32_t* __restrict__ edges,
+                                  const double* __restrict__ vec, const double* __restrict__ gvec,
+                                  int chunks, double* part) {
+  extern __shared__ double sh[];
+  const int64_t s = blockIdx.x / chunks;
+  const int c = blockIdx.x % chunks;
+  double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  for (int64_t q = ptr[s] + int64_t(c) * blockDim.x + threadIdx.x; q < ptr[s + 1];
+       q += int64_t(chunks) * blockDim.x) {
+    const int64_t e = edges[q];
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) W[3 * a + b] += vec[3 * e + a] * gvec[3 * e + b];
+  }
+  block_reduce<9>(W, sh);
+  if (threadIdx.x == 0)
+    for (int k = 0; k < 9; ++k) part[blockIdx.x * 9 + k] = W[k];
+}
+__global__ void k_sys_virial_fin(int chunks, const double* __restrict__ part, double* virial) {
+  const int64_t s = blockIdx.x;
+  if (threadIdx.x >= 9) return;
+  const int a = threadIdx.x / 3, b = threadIdx.x % 3;
+  double wab = 0, wba = 0;
+  for (int c = 0; c < chunks; ++c) {
+    wab += part[(s * chunks + c) * 9 + 3 * a + b];
+    wba += part[(s * chunks + c) * 9 + 3 * b + a];
+  }
+  virial[9 * s + 3 * a + b] = 0.5 * (wab + wba);
 }
 
 __global__ void k_cvt(int64_t n, const double* x, fp* y) {
@@ -2615,8 +2646,13 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     k_forces<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
                                                     g.node_perm.p, E.g_vec.p, (double*)fo_p);
   if (need_virial && vi_p && S)
-    k_sys_virial<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(
-        g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, E.g_vec.p, (double*)vi_p);
+  {
+    const int chunks = int(std::max<int64_t>(1, std::min<int64_t>(64, (Ne / std::max<int64_t>(S, 1)) / 2048)));
+    E.vir_part.ensure(size_t(S) * chunks * 9);
+    k_sys_virial_part<<<unsigned(S * chunks), 128, 9 * 128 * sizeof(double), E.stream>>>(
+        g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, E.g_vec.p, chunks, E.vir_part.p);
+    k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p);
+  }
   prof.end();
   };
   // Graph replay removes per-kernel launch cost; it only pays off when the CPU cannot launch the ~200 kernels
