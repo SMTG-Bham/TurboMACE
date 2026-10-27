@@ -49,3 +49,22 @@ What did not work (reverted / left as is):
 Remaining profile at 1080 atoms (24.4 ms): conv bwd_recv 10.5, conv fwd 4.6, symcon bwd 3.1, conv bwd_send 3.0, symcon fwd 1.0.
 Next ideas: cheaper cross-channel reduction in bwd_recv (butterfly transpose-reduce, or channel-parallel blocks with per-slab partials), symcon stack/local-memory use (9-18 KB/thread), fp32 feature mode (symmetrix fp32 is 1.4-1.8x faster than its fp64), slab mapping for symcon.
 Dev scripts (outside the repo, in ../): dev_build.sh, dev_test2.sh, kt2.py (OMAT per-kernel), lap.py (device ms/call), bench_vs_symmetrix.py, run_symmetrix_only.sh (needs the BEAR CUDA/12.6.0 module for libcudart).
+
+
+## Update: fp32 feature mode (commit 8f6d16b) and where we stand vs symmetrix-xl
+`turbomace.load(path, device="cuda", precision="fp32")`. The CUDA source is compiled twice (cuda_engine.cu = fp64, cuda_engine_f32.cu
+defines TM_REAL=float, namespace f32, class CudaEngineF32). Features/activations/gradients are float32 and cuBLAS uses Sgemm; geometry
+(positions, r, vec, Y construction) and outputs (energy, forces, virial) stay float64, so the API is unchanged and energies accumulate in double.
+Accuracy (tests/test_cuda.py, 9 variants vs mace-torch fp64): energy <= 2e-5 eV/atom, forces <= 2e-4 eV/A, stress <= 2e-5 (tolerances scale with magnitude).
+
+Steady-state device time per energy+forces+stress call, SrTiO3, MACE-OMAT-0 medium, A100-40GB (symmetrix = `symmetrix bench` median):
+| atoms | symmetrix fp64 | symmetrix fp32 | TurboMACE fp64 | TurboMACE fp32 |
+| 320   | 8.09 ms (123.6/s) | 5.82 ms (171.7/s) | 8.42 ms (119/s) | 6.64 ms (151/s) |
+| 1080  | 18.27 ms (54.7/s) | 10.06 ms (99.4/s) | 24.4 ms (41/s)  | 17.6 ms (57/s)  |
+Same-precision serial ratio (TurboMACE/symmetrix): fp64 0.96x / 0.75x; fp32 0.88x / 0.57x. TurboMACE fp32 vs symmetrix fp64: 1.22x / 1.04x.
+Batched x8 through torch-sim (system-steps/s, includes warm-up noise): fp64 146 / 45.6, fp32 211 / 67.3.
+fp32 speedup over fp64 is only 1.27x / 1.39x (symmetrix: 1.39x / 1.82x) because the conv kernels are instruction/latency-bound, not FP-rate-bound:
+at 1080 atoms fp32 profile (17.5 ms): conv bwd_recv 6.8, conv fwd 3.9, conv bwd_send 2.5, symcon bwd 1.7, symcon fwd 0.7.
+Tried and dropped: `#pragma unroll 4` on the recv CG loop (+2.6% fp32, -3% fp64: noise level).
+Next: cut instruction count in conv recv/fwd (stage CG tables and h/gout in smem, process two edges per iteration, or a specialised path for the
+d1 <= 3 / small-l instruction shapes), fuse bwd_send into bwd_recv without atomics, use half the registers in symcon.

@@ -11,6 +11,7 @@ turbomace-export mace.model -o model.tmace        # needs torch + mace-torch, on
 import turbomace as tm
 model = tm.load("model.tmace", device="cpu")      # or "cuda"
 res = model.compute(positions, numbers, cell, pbc) # energy, forces, stress
+model32 = tm.load("model.tmace", device="cuda", precision="fp32")  # float32 features, float64 API
 calc = tm.TurboMACECalculator(model)              # ASE
 ts_model = tm.TorchSimModel(model)                # torch-sim
 ```
