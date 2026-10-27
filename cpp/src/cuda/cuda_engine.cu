@@ -1,0 +1,1339 @@
+// CUDA backend of the TurboMACE engine.
+//
+// Same op program and semantics as the CPU backend (see engine.hpp). Host-side
+// setup (graph sort, spline tables, polynomial coefficients) reuses the CPU
+// code and is uploaded once per neighbour-list version / element set.
+//
+// Kernel layout conventions: one thread block per node (receiver, sender or
+// atom), one thread per channel u. Node reductions are gathers; per-system
+// reductions are fixed-order block reductions, so results are deterministic.
+
+#undef TURBOMACE_OPENMP  // host helpers compiled here run single-threaded
+#include <cublas_v2.h>
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+
+#include "../cpu/conv_host.hpp"
+#include "../cpu/radial_host.hpp"
+#include "../cpu/symcon_host.hpp"
+#include "turbomace/cuda_engine.hpp"
+#include "turbomace/math/sph_harm_gen.hpp"
+
+namespace turbomace {
+
+#define CK(x)                                                                              \
+  do {                                                                                     \
+    cudaError_t e_ = (x);                                                                  \
+    if (e_ != cudaSuccess)                                                                 \
+      throw std::runtime_error(std::string("CUDA error: ") + cudaGetErrorString(e_) +     \
+                               " at " __FILE__ ":" + std::to_string(__LINE__));            \
+  } while (0)
+#define CB(x)                                                                              \
+  do {                                                                                     \
+    cublasStatus_t s_ = (x);                                                               \
+    if (s_ != CUBLAS_STATUS_SUCCESS)                                                       \
+      throw std::runtime_error("cuBLAS error " + std::to_string(int(s_)) +                 \
+                               " at " __FILE__ ":" + std::to_string(__LINE__));            \
+  } while (0)
+
+namespace {
+
+constexpr int kMaxComp = 128;   // symmetric contraction input components
+constexpr int kMaxStore = 1024; // stored (non-leaf) monomials
+constexpr int kMaxL = 6;        // output irrep l of a product block
+constexpr int kMaxY = (sph::kMaxL + 1) * (sph::kMaxL + 1);
+
+inline int pow2_at_least(int x) {
+  int p = 32;
+  while (p < x) p *= 2;
+  return p;
+}
+inline unsigned nblocks(int64_t n, int t) { return unsigned((n + t - 1) / t); }
+
+template <class T>
+struct DBuf {
+  T* p = nullptr;
+  size_t n = 0;
+  DBuf() = default;
+  DBuf(const DBuf&) = delete;
+  DBuf& operator=(const DBuf&) = delete;
+  DBuf(DBuf&& o) noexcept : p(o.p), n(o.n) { o.p = nullptr, o.n = 0; }
+  DBuf& operator=(DBuf&& o) noexcept {
+    std::swap(p, o.p);
+    std::swap(n, o.n);
+    return *this;
+  }
+  ~DBuf() {
+    if (p) cudaFree(p);
+  }
+  void ensure(size_t m) {  // grow-only
+    if (m <= n) return;
+    if (p) CK(cudaFree(p));
+    p = nullptr;
+    const size_t cap = std::max<size_t>(m + m / 4, 1);
+    CK(cudaMalloc(&p, cap * sizeof(T)));
+    n = cap;
+  }
+  void upload(const T* src, size_t m) {
+    ensure(m);
+    if (m) CK(cudaMemcpy(p, src, m * sizeof(T), cudaMemcpyHostToDevice));
+  }
+  template <class V>
+  void upload(const std::vector<V>& v) {
+    std::vector<T> tmp(v.begin(), v.end());
+    upload(tmp.data(), tmp.size());
+  }
+};
+
+// Radial spline evaluation on device (table built on host by RadialOp).
+struct DSpline {
+  const double* table = nullptr;
+  const int32_t* pair_table = nullptr;
+  int64_t n_int = 0, n_out = 0;
+  int n_el = 0;
+  double r_cut = 0, seg_len = 0, inv_seg_len = 0;
+  int64_t seg_start[RadialOp::kSeg + 1];
+  int32_t seg_n[RadialOp::kSeg];
+  double seg_inv_h[RadialOp::kSeg];
+
+  // locate the table row of (edge species pair, r); returns false beyond r_cut
+  __device__ __forceinline__ bool locate(int s, int t, double r, const double*& row, double& tt,
+                                         double& ih) const {
+    if (r >= r_cut) return false;
+    int sg = int(r * inv_seg_len);
+    if (sg >= RadialOp::kSeg) sg = RadialOp::kSeg - 1;
+    const double x = (r - sg * seg_len) * seg_inv_h[sg];
+    int64_t i = int64_t(x);
+    if (i >= seg_n[sg]) i = seg_n[sg] - 1;
+    tt = x - double(i);
+    ih = seg_inv_h[sg];
+    const int tab = pair_table[s * n_el + t];
+    row = table + (size_t(tab) * n_int + seg_start[sg] + i) * 4 * n_out;
+    return true;
+  }
+  __device__ __forceinline__ double val(const double* row, double t, int64_t c) const {
+    return row[c] + t * (row[n_out + c] + t * (row[2 * n_out + c] + t * row[3 * n_out + c]));
+  }
+  __device__ __forceinline__ double der(const double* row, double t, double ih, int64_t c) const {
+    return (row[n_out + c] + t * (2 * row[2 * n_out + c] + 3 * t * row[3 * n_out + c])) * ih;
+  }
+};
+
+}  // namespace
+
+// ============================================================================ engine state
+struct DValue {
+  Kind kind = Kind::NodeFeat;
+  Irreps ir;
+  int64_t cols = 1;
+  bool needs_grad = false;
+  DBuf<double> data, grad;
+  void* provider = nullptr;  // CudaRadial*
+  int64_t width() const { return kind == Kind::NodeFeat ? ir.dim : cols; }
+};
+
+struct DGraph {
+  int64_t N = 0, E = 0, S = 0;
+  std::vector<int64_t> elem_ptr_h;  // host copy
+  DBuf<int32_t> species, system, sender, receiver, send_edges32;
+  DBuf<int64_t> row_ptr, send_ptr, node_perm, edge_perm, sys_node_ptr, sys_edge_ptr;
+  DBuf<int32_t> sys_nodes, sys_edges;
+  DBuf<double> vec, r, unit;
+};
+
+struct CudaEngineImpl;
+
+struct COp {
+  std::vector<int> in;
+  int out = -1;
+  virtual ~COp() = default;
+  virtual void declare(CudaEngineImpl&) = 0;
+  virtual void prepare(CudaEngineImpl&) {}
+  virtual void forward(CudaEngineImpl&) = 0;
+  virtual void backward(CudaEngineImpl&) {}
+};
+
+struct CudaEngineImpl {
+  int device = 0;
+  int sh_lmax = 0, n_elements = 0;
+  double r_max = 0;
+  Options opt;
+  std::vector<int32_t> present;
+  double spline_err = 0;
+  std::vector<DValue> values;
+  std::vector<std::unique_ptr<COp>> ops;
+  Graph hg;  // host copy of the internal graph
+  std::vector<int64_t> node_perm, node_inv, edge_perm;
+  DGraph g;
+  int64_t version = -1;
+  bool prepared = false;
+  cudaStream_t stream = nullptr;
+  cublasHandle_t blas = nullptr;
+  DBuf<double> g_vec, scratch;
+  int Y_id = 0, r_id = 1, E_id = 2;
+  size_t max_shared = 48 * 1024;
+
+  DValue& val(int id) { return values.at(size_t(id)); }
+  void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, double alpha, const double* A,
+            int64_t lda, const double* B, int64_t ldb, double beta, double* C, int64_t ldc) {
+    if (m == 0 || n == 0) return;
+    // row-major C = op(A) op(B)  <=>  column-major C^T = op(B)^T op(A)^T
+    CB(cublasDgemm(blas, tB ? CUBLAS_OP_T : CUBLAS_OP_N, tA ? CUBLAS_OP_T : CUBLAS_OP_N, int(n),
+                   int(m), int(k), &alpha, B, int(ldb), A, int(lda), &beta, C, int(ldc)));
+  }
+};
+
+namespace {
+
+// ============================================================================ kernels
+__global__ void k_geom(int64_t E, const double* __restrict__ pos, const double* __restrict__ shifts,
+                       const int64_t* __restrict__ node_perm, const int64_t* __restrict__ edge_perm,
+                       const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv,
+                       double* vec, double* r, double* unit, double* Y, int L, int nY) {
+  const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (e >= E) return;
+  const int64_t ue = edge_perm[e];
+  const int64_t s = node_perm[snd[e]], t = node_perm[rcv[e]];
+  double v[3];
+  for (int k = 0; k < 3; ++k) v[k] = pos[3 * t + k] - pos[3 * s + k] + shifts[3 * ue + k];
+  const double len = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+  const double inv = len > 0 ? 1.0 / len : 0.0;
+  for (int k = 0; k < 3; ++k) {
+    vec[3 * e + k] = v[k];
+    unit[3 * e + k] = v[k] * inv;
+  }
+  r[e] = len;
+  sph::eval<double>(L, v[0] * inv, v[1] * inv, v[2] * inv, Y + e * nY);
+}
+
+__global__ void k_dvec(int64_t E, const double* __restrict__ unit, const double* __restrict__ r,
+                       const double* __restrict__ gY, const double* __restrict__ gr, double* gvec,
+                       int L, int nY) {
+  const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (e >= E) return;
+  double Yb[kMaxY], G[3 * kMaxY];
+  double out[3] = {0, 0, 0};
+  if (r[e] > 0) {
+    sph::eval_grad<double>(L, unit[3 * e], unit[3 * e + 1], unit[3 * e + 2], 1.0 / r[e], Yb, G);
+    for (int k = 0; k < nY; ++k) {
+      const double w = gY[e * nY + k];
+      out[0] += w * G[3 * k];
+      out[1] += w * G[3 * k + 1];
+      out[2] += w * G[3 * k + 2];
+    }
+    for (int k = 0; k < 3; ++k) out[k] += gr[e] * unit[3 * e + k];
+  }
+  for (int k = 0; k < 3; ++k) gvec[3 * e + k] = out[k];
+}
+
+__global__ void k_forces(int64_t N, const int64_t* __restrict__ row_ptr,
+                         const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
+                         const int64_t* __restrict__ node_perm, const double* __restrict__ gvec,
+                         double* forces) {
+  const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (j >= N) return;
+  double f[3] = {0, 0, 0};
+  for (int64_t e = row_ptr[j]; e < row_ptr[j + 1]; ++e)
+    for (int k = 0; k < 3; ++k) f[k] -= gvec[3 * e + k];
+  for (int64_t q = send_ptr[j]; q < send_ptr[j + 1]; ++q) {
+    const int64_t e = send_edges[q];
+    for (int k = 0; k < 3; ++k) f[k] += gvec[3 * e + k];
+  }
+  const int64_t u = node_perm[j];
+  for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
+}
+
+// fixed-order block reduction of NV values per thread into shared memory
+template <int NV>
+__device__ void block_reduce(double (&v)[NV], double* sh) {
+  const int t = threadIdx.x, B = blockDim.x;
+  for (int k = 0; k < NV; ++k) sh[k * B + t] = v[k];
+  __syncthreads();
+  for (int s = B / 2; s > 0; s >>= 1) {
+    if (t < s)
+      for (int k = 0; k < NV; ++k) sh[k * B + t] += sh[k * B + t + s];
+    __syncthreads();
+  }
+  for (int k = 0; k < NV; ++k) v[k] = sh[k * B];
+}
+
+// per-system energy: block per system over its nodes (internal order)
+__global__ void k_sys_energy(const int64_t* __restrict__ ptr, const int32_t* __restrict__ nodes,
+                             const double* __restrict__ node_e, double* energy) {
+  extern __shared__ double sh[];
+  const int64_t s = blockIdx.x;
+  double v[1] = {0};
+  for (int64_t q = ptr[s] + threadIdx.x; q < ptr[s + 1]; q += blockDim.x) v[0] += node_e[nodes[q]];
+  block_reduce<1>(v, sh);
+  if (threadIdx.x == 0) energy[s] = v[0];
+}
+
+__global__ void k_sys_virial(const int64_t* __restrict__ ptr, const int32_t* __restrict__ edges,
+                             const double* __restrict__ vec, const double* __restrict__ gvec,
+                             double* virial) {
+  extern __shared__ double sh[];
+  const int64_t s = blockIdx.x;
+  double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  for (int64_t q = ptr[s] + threadIdx.x; q < ptr[s + 1]; q += blockDim.x) {
+    const int64_t e = edges[q];
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) W[3 * a + b] += vec[3 * e + a] * gvec[3 * e + b];
+  }
+  block_reduce<9>(W, sh);
+  if (threadIdx.x == 0)
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) virial[9 * s + 3 * a + b] = 0.5 * (W[3 * a + b] + W[3 * b + a]);
+}
+
+__global__ void k_node_scatter(int64_t N, const int64_t* __restrict__ perm, const double* src,
+                               double* dst) {
+  const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (j < N) dst[perm[j]] = src[j];
+}
+
+// ---------------------------------------------------------------- simple node ops
+__global__ void k_embed(int64_t N, int64_t D, const int32_t* species, const double* table, double* o) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * D) return;
+  const int64_t n = i / D, d = i % D;
+  o[i] = table[int64_t(species[n]) * D + d];
+}
+__global__ void k_bias(int64_t N, int mul, const double* b, double* y) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < N * mul) y[i] += b[i % mul];
+}
+__global__ void k_axpy(int64_t n, double a, const double* x, double* y) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) y[i] += a * x[i];
+}
+__global__ void k_add(int64_t n, const double* a, const double* b, double* o) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) o[i] = a[i] + b[i];
+}
+
+__device__ __forceinline__ double d_act(int fn, double x) {
+  switch (fn) {
+    case 1: return x / (1.0 + exp(-x));
+    case 2: return tanh(x);
+    case 3: return fabs(x);
+    case 4: return 1.0 / (1.0 + exp(-x));
+    default: return x;
+  }
+}
+__device__ __forceinline__ double d_dact(int fn, double x) {
+  switch (fn) {
+    case 1: {
+      const double s = 1.0 / (1.0 + exp(-x));
+      return s * (1.0 + x * (1.0 - s));
+    }
+    case 2: {
+      const double t = tanh(x);
+      return 1.0 - t * t;
+    }
+    case 3: return x > 0 ? 1.0 : (x < 0 ? -1.0 : 0.0);
+    case 4: {
+      const double s = 1.0 / (1.0 + exp(-x));
+      return s * (1.0 - s);
+    }
+    default: return 1.0;
+  }
+}
+__global__ void k_act(int64_t n, int fn, double cst, const double* x, double* y) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) y[i] = cst * d_act(fn, x[i]);
+}
+__global__ void k_act_bwd(int64_t n, int fn, double cst, const double* x, const double* gy,
+                          double* gx) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) gx[i] += gy[i] * cst * d_dact(fn, x[i]);
+}
+
+// node_div over a whole feature value: nb blocks with (off, width) per node
+__global__ void k_node_div(int64_t N, int nb, const int64_t* boff, const int64_t* bw, double a,
+                           double b, const double* rho, const double* x, double* y) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= N) return;
+  const double inv = 1.0 / (a * rho[n] + b);
+  for (int k = 0; k < nb; ++k) {
+    const int64_t base = N * boff[k] + n * bw[k];
+    for (int64_t q = 0; q < bw[k]; ++q) y[base + q] = x[base + q] * inv;
+  }
+}
+__global__ void k_node_div_bwd(int64_t N, int nb, const int64_t* boff, const int64_t* bw, double a,
+                               double b, const double* rho, const double* y, const double* gy,
+                               double* gx, double* grho) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= N) return;
+  const double inv = 1.0 / (a * rho[n] + b);
+  double acc = 0;
+  for (int k = 0; k < nb; ++k) {
+    const int64_t base = N * boff[k] + n * bw[k];
+    for (int64_t q = 0; q < bw[k]; ++q) {
+      if (gx) gx[base + q] += gy[base + q] * inv;
+      acc += gy[base + q] * y[base + q];
+    }
+  }
+  if (grho) grho[n] += -a * acc * inv;
+}
+
+__global__ void k_edge_sum(int64_t N, DSpline sp, int64_t col, const int64_t* row_ptr,
+                           const int32_t* snd, const int32_t* species, const double* r,
+                           const double* go, double* rho, double* gr) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= N) return;
+  double s = 0;
+  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
+    const double* row;
+    double t, ih;
+    if (!sp.locate(species[snd[e]], species[n], r[e], row, t, ih)) continue;
+    if (go) gr[e] += go[n] * sp.der(row, t, ih, col);
+    else s += sp.val(row, t, col);
+  }
+  if (!go) rho[n] = s;
+}
+
+struct ZblParams {
+  double c[4];
+  double a_exp, a_pref, r_cut;
+  int p;
+  const double* radii;
+  const double* Z;
+};
+__device__ void d_poly_cutoff(double r, double r_max, int p, double& f, double& df) {
+  if (r >= r_max) {
+    f = df = 0;
+    return;
+  }
+  const double u = r / r_max, up = pow(u, double(p));
+  const double c1 = (p + 1.0) * (p + 2.0) / 2.0, c2 = p * (p + 2.0), c3 = p * (p + 1.0) / 2.0;
+  f = 1.0 - c1 * up + c2 * up * u - c3 * up * u * u;
+  df = u == 0 ? 0.0 : (-c1 * p * up / u + c2 * (p + 1) * up - c3 * (p + 2) * up * u) / r_max;
+}
+__device__ void d_zbl(const ZblParams& z, int si, int ri, double r, double& V, double& dV) {
+  V = dV = 0;
+  if (r >= z.r_cut) return;
+  const double B[4] = {3.2, 0.9423, 0.4028, 0.2016};
+  const double Zu = z.Z[si], Zv = z.Z[ri];
+  const double a = z.a_pref * 0.529 / (pow(Zu, z.a_exp) + pow(Zv, z.a_exp));
+  double phi = 0, dphi = 0;
+  for (int k = 0; k < 4; ++k) {
+    const double t = z.c[k] * exp(-B[k] * r / a);
+    phi += t;
+    dphi += -B[k] / a * t;
+  }
+  double env, denv;
+  d_poly_cutoff(r, z.radii[si] + z.radii[ri], z.p, env, denv);
+  const double pre = 0.5 * 14.3996 * Zu * Zv;
+  V = pre * phi / r * env;
+  dV = pre * ((dphi / r - phi / (r * r)) * env + phi / r * denv);
+}
+__global__ void k_zbl(int64_t N, ZblParams z, const int64_t* row_ptr, const int32_t* snd,
+                      const int32_t* species, const double* r, const double* go, double* o,
+                      double* gr) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= N) return;
+  double s = 0;
+  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
+    double V, dV;
+    d_zbl(z, species[snd[e]], species[n], r[e], V, dV);
+    if (go) gr[e] += go[n] * dV;
+    s += V;
+  }
+  if (!go) o[n] = s;
+}
+
+__global__ void k_energy_final(int64_t N, double scale, double shift, const double* e0,
+                               const int32_t* species, double* o) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n < N) o[n] = e0[species[n]] + scale * o[n] + shift;
+}
+
+// ---------------------------------------------------------------- convolution
+struct ConvDev {
+  int n_ins, C;
+  const int64_t *in_off, *out_off, *wcol;  // per instruction (per-node offsets)
+  const int32_t *d1, *d2, *sh_off, *q0;   // q0: [n_ins+1] entry ranges
+  const int32_t *eM, *em1, *em2;
+  const double* ecg;
+  int n_out_blk;
+  const int64_t *ob_off;  // out blocks: per-node offset
+  const int32_t* ob_d;    // and 2l+1
+  int64_t out_dim, in_dim;
+  int n_in_blk;
+  const int64_t* ib_off;
+  const int32_t* ib_d;
+};
+
+__global__ void k_conv_fwd(int64_t N, ConvDev c, DSpline sp, const int64_t* __restrict__ row_ptr,
+                           const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
+                           const double* __restrict__ r, const double* __restrict__ Y, int nY,
+                           const double* __restrict__ H, double* __restrict__ O) {
+  extern __shared__ double acc[];  // [out_dim] per node, layout comp*C + u
+  const int64_t n = blockIdx.x;
+  const int u = threadIdx.x;
+  const int C = c.C;
+  if (u < C)
+    for (int64_t k = u; k < c.out_dim; k += C) acc[k] = 0;
+  if (u < C) {
+    for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
+      const double* row;
+      double t, ih;
+      const int64_t s = snd[e];
+      if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
+      const double* Ye = Y + e * nY;
+      for (int k = 0; k < c.n_ins; ++k) {
+        const double w = sp.val(row, t, c.wcol[k] + u);
+        const double* hb = H + N * c.in_off[k] + s * c.d1[k] * C + u;
+        double* ab = acc + c.out_off[k] + u;
+        for (int q = c.q0[k]; q < c.q0[k + 1]; ++q)
+          ab[int64_t(c.eM[q]) * C] += c.ecg[q] * Ye[c.sh_off[k] + c.em2[q]] * hb[int64_t(c.em1[q]) * C] * w;
+      }
+    }
+    for (int b = 0; b < c.n_out_blk; ++b) {
+      const int64_t w_ = int64_t(c.ob_d[b]) * C;
+      double* dst = O + N * c.ob_off[b] + n * w_;
+      for (int64_t k = u; k < w_; k += C) dst[k] = acc[c.ob_off[b] + k];
+    }
+  }
+}
+
+// receiver pass of the backward: dE/dY[e] and dE/dr[e]
+__global__ void k_conv_bwd_recv(int64_t N, ConvDev c, DSpline sp, const int64_t* __restrict__ row_ptr,
+                                const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
+                                const double* __restrict__ r, const double* __restrict__ Y, int nY,
+                                const double* __restrict__ H, const double* __restrict__ GO,
+                                double* __restrict__ gY, double* __restrict__ gr) {
+  extern __shared__ double red[];  // [(nY+1) * blockDim]
+  const int64_t n = blockIdx.x;
+  const int u = threadIdx.x, B = blockDim.x;
+  const int C = c.C;
+  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
+    double gyl[kMaxY];
+    for (int k = 0; k < nY; ++k) gyl[k] = 0;
+    double grp = 0;
+    const double* row;
+    double t, ih;
+    const int64_t s = snd[e];
+    const bool active = sp.locate(species[s], species[n], r[e], row, t, ih);
+    if (active && u < C) {
+      const double* Ye = Y + e * nY;
+      for (int k = 0; k < c.n_ins; ++k) {
+        const double w = sp.val(row, t, c.wcol[k] + u);
+        const double dw = sp.der(row, t, ih, c.wcol[k] + u);
+        const double* hb = H + N * c.in_off[k] + s * c.d1[k] * C + u;
+        const double* gob = GO + N * c.out_off[k] + n * c.d2[k] * C + u;
+        double gw = 0;
+        for (int q = c.q0[k]; q < c.q0[k + 1]; ++q) {
+          const double hg = hb[int64_t(c.em1[q]) * C] * gob[int64_t(c.eM[q]) * C];
+          const int m2 = c.sh_off[k] + c.em2[q];
+          gw += c.ecg[q] * Ye[m2] * hg;
+          gyl[m2] += c.ecg[q] * hg * w;
+        }
+        grp += gw * dw;
+      }
+    }
+    // fixed-order block reduction of (gY[0..nY), gr)
+    for (int k = 0; k < nY; ++k) red[k * B + u] = gyl[k];
+    red[nY * B + u] = grp;
+    __syncthreads();
+    for (int st = B / 2; st > 0; st >>= 1) {
+      if (u < st)
+        for (int k = 0; k <= nY; ++k) red[k * B + u] += red[k * B + u + st];
+      __syncthreads();
+    }
+    if (u == 0 && active) {
+      for (int k = 0; k < nY; ++k) gY[e * nY + k] += red[k * B];
+      gr[e] += red[nY * B];
+    }
+    __syncthreads();
+  }
+}
+
+// sender pass of the backward: dE/dH (gather over edges grouped by sender)
+__global__ void k_conv_bwd_send(int64_t N, ConvDev c, DSpline sp, const int64_t* __restrict__ send_ptr,
+                                const int32_t* __restrict__ send_edges,
+                                const int32_t* __restrict__ rcv, const int32_t* __restrict__ species,
+                                const double* __restrict__ r, const double* __restrict__ Y, int nY,
+                                const double* __restrict__ GO, double* __restrict__ GH) {
+  extern __shared__ double acc[];  // [in_dim] per node
+  const int64_t s = blockIdx.x;
+  const int u = threadIdx.x;
+  const int C = c.C;
+  if (u >= C) return;
+  for (int64_t k = u; k < c.in_dim; k += C) acc[k] = 0;
+  for (int64_t q0 = send_ptr[s]; q0 < send_ptr[s + 1]; ++q0) {
+    const int64_t e = send_edges[q0];
+    const int64_t n = rcv[e];
+    const double* row;
+    double t, ih;
+    if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
+    const double* Ye = Y + e * nY;
+    for (int k = 0; k < c.n_ins; ++k) {
+      const double w = sp.val(row, t, c.wcol[k] + u);
+      const double* gob = GO + N * c.out_off[k] + n * c.d2[k] * C + u;
+      double* gh = acc + c.in_off[k] + u;
+      for (int q = c.q0[k]; q < c.q0[k + 1]; ++q)
+        gh[int64_t(c.em1[q]) * C] += c.ecg[q] * Ye[c.sh_off[k] + c.em2[q]] * w * gob[int64_t(c.eM[q]) * C];
+    }
+  }
+  for (int b = 0; b < c.n_in_blk; ++b) {
+    const int64_t w_ = int64_t(c.ib_d[b]) * C;
+    double* dst = GH + N * c.ib_off[b] + s * w_;
+    for (int64_t k = u; k < w_; k += C) dst[k] += acc[c.ib_off[b] + k];
+  }
+}
+
+// ---------------------------------------------------------------- symmetric contraction
+struct SymBlockDev {
+  int L, n_mono, n_store;
+  int64_t P, out_off;
+  const int32_t *parent, *last, *pM, *pmono;
+  const double* coef;  // [n_slots][P][C]
+};
+struct SymDev {
+  int C, n_comp, agnostic;
+  const int64_t* comp_off;  // per-node offset of the component's block
+  const int32_t *comp_d, *comp_m, *el_slot;
+};
+
+__device__ __forceinline__ void sym_gather(const SymDev& d, const double* in, int64_t N, int64_t n,
+                                           int u, double* X) {
+  for (int i = 0; i < d.n_comp; ++i)
+    X[i] = in[N * d.comp_off[i] + (n * d.comp_d[i] + d.comp_m[i]) * int64_t(d.C) + u];
+}
+
+__global__ void k_symcon_fwd(int64_t N, SymDev d, SymBlockDev b, const int32_t* species,
+                             const double* __restrict__ in, double* __restrict__ O) {
+  const int64_t n = blockIdx.x;
+  const int u = threadIdx.x;
+  if (u >= d.C) return;
+  double X[kMaxComp], V[kMaxStore], acc[2 * kMaxL + 1];
+  sym_gather(d, in, N, n, u, X);
+  for (int i = 0; i < b.n_store; ++i) V[i] = b.parent[i] < 0 ? X[b.last[i]] : V[b.parent[i]] * X[b.last[i]];
+  const int dd = 2 * b.L + 1;
+  for (int M = 0; M < dd; ++M) acc[M] = 0;
+  const int slot = d.el_slot[d.agnostic ? 0 : species[n]];
+  const double* cf = b.coef + int64_t(slot) * b.P * d.C + u;
+  for (int64_t q = 0; q < b.P; ++q) {
+    const int mo = b.pmono[q];
+    double v;
+    if (mo < b.n_store) v = V[mo];
+    else v = b.parent[mo] < 0 ? X[b.last[mo]] : V[b.parent[mo]] * X[b.last[mo]];
+    acc[b.pM[q]] += cf[q * d.C] * v;
+  }
+  double* o = O + N * b.out_off + n * dd * int64_t(d.C) + u;
+  for (int M = 0; M < dd; ++M) o[M * int64_t(d.C)] = acc[M];
+}
+
+__global__ void k_symcon_bwd(int64_t N, SymDev d, SymBlockDev b, const int32_t* species,
+                             const double* __restrict__ in, const double* __restrict__ GO,
+                             double* __restrict__ GX) {
+  const int64_t n = blockIdx.x;
+  const int u = threadIdx.x;
+  if (u >= d.C) return;
+  double X[kMaxComp], V[kMaxStore], GV[kMaxStore], gx[kMaxComp], go[2 * kMaxL + 1];
+  sym_gather(d, in, N, n, u, X);
+  for (int i = 0; i < b.n_store; ++i) {
+    V[i] = b.parent[i] < 0 ? X[b.last[i]] : V[b.parent[i]] * X[b.last[i]];
+    GV[i] = 0;
+  }
+  for (int i = 0; i < d.n_comp; ++i) gx[i] = 0;
+  const int dd = 2 * b.L + 1;
+  const double* gob = GO + N * b.out_off + n * dd * int64_t(d.C) + u;
+  for (int M = 0; M < dd; ++M) go[M] = gob[M * int64_t(d.C)];
+  const int slot = d.el_slot[d.agnostic ? 0 : species[n]];
+  const double* cf = b.coef + int64_t(slot) * b.P * d.C + u;
+  for (int64_t q = 0; q < b.P; ++q) {
+    const int mo = b.pmono[q];
+    const double gv = cf[q * d.C] * go[b.pM[q]];
+    if (mo < b.n_store) {
+      GV[mo] += gv;
+    } else if (b.parent[mo] < 0) {
+      gx[b.last[mo]] += gv;
+    } else {
+      gx[b.last[mo]] += gv * V[b.parent[mo]];
+      GV[b.parent[mo]] += gv * X[b.last[mo]];
+    }
+  }
+  for (int i = b.n_store - 1; i >= 0; --i) {
+    if (b.parent[i] < 0) {
+      gx[b.last[i]] += GV[i];
+    } else {
+      gx[b.last[i]] += GV[i] * V[b.parent[i]];
+      GV[b.parent[i]] += GV[i] * X[b.last[i]];
+    }
+  }
+  for (int i = 0; i < d.n_comp; ++i)
+    GX[N * d.comp_off[i] + (n * d.comp_d[i] + d.comp_m[i]) * int64_t(d.C) + u] += gx[i];
+}
+
+// ============================================================================ ops
+struct CEmbed : COp {
+  Irreps ir;
+  DBuf<double> table;
+  explicit CEmbed(const Params& p) : ir(Irreps::from(p.ints("irreps_out"))) {
+    table.upload(p.reals("table"));
+  }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = ir;
+  }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t n = E.g.N * ir.dim;
+    if (n)
+      k_embed<<<nblocks(n, 256), 256, 0, E.stream>>>(E.g.N, ir.dim, E.g.species.p, table.p,
+                                                     E.val(out).data.p);
+  }
+};
+
+struct CLinear : COp {
+  Irreps ir_in, ir_out;
+  std::vector<std::pair<int, int>> paths;
+  std::vector<DBuf<double>> W;
+  std::vector<std::pair<int, DBuf<double>>> bias;
+  bool per_elem;
+  CLinear(const Params& p, bool elem) : per_elem(elem) {
+    ir_in = Irreps::from(p.ints("irreps_in"));
+    ir_out = Irreps::from(p.ints("irreps_out"));
+    const auto& pp = p.ints("paths");
+    for (size_t k = 0; k < pp.size() / 2; ++k) {
+      paths.push_back({int(pp[2 * k]), int(pp[2 * k + 1])});
+      DBuf<double> w;
+      w.upload(p.reals("w" + std::to_string(k)));
+      W.push_back(std::move(w));
+    }
+    if (p.has("bias_blocks"))
+      for (auto bo : p.ints("bias_blocks")) {
+        DBuf<double> b;
+        b.upload(p.reals("b" + std::to_string(bo)));
+        bias.push_back({int(bo), std::move(b)});
+      }
+  }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = ir_out;
+  }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t N = E.g.N;
+    const double* x = E.val(in[0]).data.p;
+    double* y = E.val(out).data.p;
+    CK(cudaMemsetAsync(y, 0, sizeof(double) * N * ir_out.dim, E.stream));
+    for (size_t k = 0; k < paths.size(); ++k) {
+      auto [bi, bo] = paths[k];
+      const auto& Bi = ir_in.b[bi];
+      const auto& Bo = ir_out.b[bo];
+      const int64_t d = 2 * Bi.l + 1;
+      if (!per_elem) {
+        E.gemm(false, false, N * d, Bo.mul, Bi.mul, 1.0, x + N * Bi.off, Bi.mul, W[k].p, Bo.mul,
+               1.0, y + N * Bo.off, Bo.mul);
+      } else {
+        const auto& ep = E.g.elem_ptr_h;
+        for (size_t e = 0; e + 1 < ep.size(); ++e) {
+          const int64_t a = ep[e], b = ep[e + 1];
+          if (b == a) continue;
+          E.gemm(false, false, (b - a) * d, Bo.mul, Bi.mul, 1.0, x + N * Bi.off + a * d * Bi.mul,
+                 Bi.mul, W[k].p + int64_t(e) * Bi.mul * Bo.mul, Bo.mul, 1.0,
+                 y + N * Bo.off + a * d * Bo.mul, Bo.mul);
+        }
+      }
+    }
+    for (auto& bb : bias) {
+      const auto& Bo = ir_out.b[bb.first];
+      k_bias<<<nblocks(N * Bo.mul, 256), 256, 0, E.stream>>>(N, Bo.mul, bb.second.p,
+                                                             y + N * Bo.off);
+    }
+  }
+  void backward(CudaEngineImpl& E) override {
+    DValue& X = E.val(in[0]);
+    if (!X.needs_grad) return;
+    const int64_t N = E.g.N;
+    const double* gy = E.val(out).grad.p;
+    double* gx = X.grad.p;
+    for (size_t k = 0; k < paths.size(); ++k) {
+      auto [bi, bo] = paths[k];
+      const auto& Bi = ir_in.b[bi];
+      const auto& Bo = ir_out.b[bo];
+      const int64_t d = 2 * Bi.l + 1;
+      if (!per_elem) {
+        E.gemm(false, true, N * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off, Bo.mul, W[k].p, Bo.mul,
+               1.0, gx + N * Bi.off, Bi.mul);
+      } else {
+        const auto& ep = E.g.elem_ptr_h;
+        for (size_t e = 0; e + 1 < ep.size(); ++e) {
+          const int64_t a = ep[e], b = ep[e + 1];
+          if (b == a) continue;
+          E.gemm(false, true, (b - a) * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off + a * d * Bo.mul,
+                 Bo.mul, W[k].p + int64_t(e) * Bi.mul * Bo.mul, Bo.mul, 1.0,
+                 gx + N * Bi.off + a * d * Bi.mul, Bi.mul);
+        }
+      }
+    }
+  }
+};
+
+struct CAdd : COp {
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = E.val(in[0]).kind;
+    E.val(out).ir = E.val(in[0]).ir;
+    E.val(out).cols = E.val(in[0]).cols;
+  }
+  int64_t size(CudaEngineImpl& E) { return E.g.N * E.val(out).width(); }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t n = size(E);
+    k_add<<<nblocks(n, 256), 256, 0, E.stream>>>(n, E.val(in[0]).data.p, E.val(in[1]).data.p,
+                                                 E.val(out).data.p);
+  }
+  void backward(CudaEngineImpl& E) override {
+    const int64_t n = size(E);
+    for (int k = 0; k < 2; ++k)
+      if (E.val(in[k]).needs_grad)
+        k_axpy<<<nblocks(n, 256), 256, 0, E.stream>>>(n, 1.0, E.val(out).grad.p,
+                                                      E.val(in[k]).grad.p);
+  }
+};
+
+struct CAct : COp {
+  int fn;
+  double cst;
+  explicit CAct(const Params& p) : fn(int(p.i("fn"))), cst(p.f("cst")) {}
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = E.val(in[0]).ir;
+  }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t n = E.g.N * E.val(out).width();
+    k_act<<<nblocks(n, 256), 256, 0, E.stream>>>(n, fn, cst, E.val(in[0]).data.p, E.val(out).data.p);
+  }
+  void backward(CudaEngineImpl& E) override {
+    if (!E.val(in[0]).needs_grad) return;
+    const int64_t n = E.g.N * E.val(out).width();
+    k_act_bwd<<<nblocks(n, 256), 256, 0, E.stream>>>(n, fn, cst, E.val(in[0]).data.p,
+                                                     E.val(out).grad.p, E.val(in[0]).grad.p);
+  }
+};
+
+struct CudaRadial {
+  RadialOp host;
+  DBuf<double> table;
+  DBuf<int32_t> pair_table;
+  DSpline sp{};
+  explicit CudaRadial(const Params& p) : host(p) {}
+};
+
+struct CRadial : COp {
+  CudaRadial R;
+  explicit CRadial(const Params& p) : R(p) {}
+  void declare(CudaEngineImpl& E) override {
+    auto& v = E.val(out);
+    v.kind = Kind::Edge;
+    v.cols = 0;
+    v.provider = &R;
+  }
+  void prepare(CudaEngineImpl& E) override {
+    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err);
+    if (!R.host.use_spline)
+      throw std::runtime_error(
+          "CUDA backend needs radial spline tables: raise spline_mem_budget or spline_tol");
+    R.table.upload(R.host.table);
+    R.pair_table.upload(R.host.pair_table);
+    DSpline& s = R.sp;
+    s.table = R.table.p;
+    s.pair_table = R.pair_table.p;
+    s.n_int = R.host.n_int;
+    s.n_out = R.host.n_out;
+    s.n_el = R.host.n_el;
+    s.r_cut = R.host.cut_rmax;
+    s.seg_len = R.host.seg_len;
+    s.inv_seg_len = R.host.inv_seg_len;
+    for (int k = 0; k <= RadialOp::kSeg; ++k) s.seg_start[k] = R.host.seg_start[k];
+    for (int k = 0; k < RadialOp::kSeg; ++k) {
+      s.seg_n[k] = R.host.seg_n[k];
+      s.seg_inv_h[k] = R.host.seg_inv_h[k];
+    }
+  }
+  void forward(CudaEngineImpl&) override {}
+};
+const DSpline& spline_of(CudaEngineImpl& E, int id) {
+  auto* p = static_cast<CudaRadial*>(E.val(id).provider);
+  if (!p) throw std::runtime_error("value is not a radial function");
+  return p->sp;
+}
+
+struct CEdgeSum : COp {
+  int64_t col;
+  explicit CEdgeSum(const Params& p) : col(p.i("col")) {}
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeScalar;
+    E.val(out).cols = 1;
+  }
+  void forward(CudaEngineImpl& E) override {
+    k_edge_sum<<<nblocks(E.g.N, 128), 128, 0, E.stream>>>(
+        E.g.N, spline_of(E, in[0]), col, E.g.row_ptr.p, E.g.sender.p, E.g.species.p, E.g.r.p,
+        nullptr, E.val(out).data.p, nullptr);
+  }
+  void backward(CudaEngineImpl& E) override {
+    k_edge_sum<<<nblocks(E.g.N, 128), 128, 0, E.stream>>>(
+        E.g.N, spline_of(E, in[0]), col, E.g.row_ptr.p, E.g.sender.p, E.g.species.p, E.g.r.p,
+        E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p);
+  }
+};
+
+struct CNodeDiv : COp {
+  double a, b;
+  DBuf<int64_t> boff, bw;
+  int nb = 0;
+  explicit CNodeDiv(const Params& p) : a(p.f("a")), b(p.f("b")) {}
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = E.val(in[0]).ir;
+    std::vector<int64_t> o, w;
+    for (size_t k = 0; k < E.val(in[0]).ir.b.size(); ++k) {
+      o.push_back(E.val(in[0]).ir.b[k].off);
+      w.push_back(E.val(in[0]).ir.block_dim(int(k)));
+    }
+    nb = int(o.size());
+    boff.upload(o);
+    bw.upload(w);
+  }
+  void forward(CudaEngineImpl& E) override {
+    k_node_div<<<nblocks(E.g.N, 128), 128, 0, E.stream>>>(E.g.N, nb, boff.p, bw.p, a, b,
+                                                          E.val(in[1]).data.p, E.val(in[0]).data.p,
+                                                          E.val(out).data.p);
+  }
+  void backward(CudaEngineImpl& E) override {
+    DValue& X = E.val(in[0]);
+    DValue& Rho = E.val(in[1]);
+    k_node_div_bwd<<<nblocks(E.g.N, 128), 128, 0, E.stream>>>(
+        E.g.N, nb, boff.p, bw.p, a, b, Rho.data.p, E.val(out).data.p, E.val(out).grad.p,
+        X.needs_grad ? X.grad.p : nullptr, Rho.needs_grad ? Rho.grad.p : nullptr);
+  }
+};
+
+struct CZbl : COp {
+  ZblParams z{};
+  DBuf<double> radii, Z;
+  explicit CZbl(const Params& p) {
+    const auto& c = p.reals("c");
+    for (int k = 0; k < 4; ++k) z.c[k] = c[k];
+    z.p = int(p.i("p"));
+    z.a_exp = p.f("a_exp");
+    z.a_pref = p.f("a_prefactor");
+    radii.upload(p.reals("radii"));
+    Z.upload(p.reals("Z"));
+    z.radii = radii.p;
+    z.Z = Z.p;
+  }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeScalar;
+    E.val(out).cols = 1;
+    z.r_cut = E.r_max;
+  }
+  void forward(CudaEngineImpl& E) override {
+    k_zbl<<<nblocks(E.g.N, 128), 128, 0, E.stream>>>(E.g.N, z, E.g.row_ptr.p, E.g.sender.p,
+                                                     E.g.species.p, E.g.r.p, nullptr,
+                                                     E.val(out).data.p, nullptr);
+  }
+  void backward(CudaEngineImpl& E) override {
+    k_zbl<<<nblocks(E.g.N, 128), 128, 0, E.stream>>>(E.g.N, z, E.g.row_ptr.p, E.g.sender.p,
+                                                     E.g.species.p, E.g.r.p, E.val(out).grad.p,
+                                                     nullptr, E.val(E.r_id).grad.p);
+  }
+};
+
+struct CEnergy : COp {
+  double scale, shift;
+  DBuf<double> e0;
+  explicit CEnergy(const Params& p) : scale(p.f("scale")), shift(p.f("shift")) {
+    e0.upload(p.reals("e0"));
+  }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeScalar;
+    E.val(out).cols = 1;
+  }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t N = E.g.N;
+    double* o = E.val(out).data.p;
+    CK(cudaMemsetAsync(o, 0, sizeof(double) * N, E.stream));
+    for (int i : in)
+      k_axpy<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.val(i).data.p, o);
+    k_energy_final<<<nblocks(N, 256), 256, 0, E.stream>>>(N, scale, shift, e0.p, E.g.species.p, o);
+  }
+  void backward(CudaEngineImpl& E) override {
+    const int64_t N = E.g.N;
+    for (int i : in)
+      if (E.val(i).needs_grad)
+        k_axpy<<<nblocks(N, 256), 256, 0, E.stream>>>(N, scale, E.val(out).grad.p, E.val(i).grad.p);
+  }
+};
+
+struct CConv : COp {
+  ConvOp host;
+  ConvDev c{};
+  DBuf<int64_t> in_off, out_off, wcol, ob_off, ib_off;
+  DBuf<int32_t> d1, d2, sh_off, q0, eM, em1, em2, ob_d, ib_d;
+  DBuf<double> ecg;
+  int threads = 32;
+  explicit CConv(const Params& p) : host(p) {
+    std::vector<int64_t> vin, vout, vw, vob, vib;
+    std::vector<int32_t> vd1, vd2, vsh, vq0{0}, vM, vm1, vm2, vobd, vibd;
+    std::vector<double> vcg;
+    for (const auto& I : host.ins) {
+      vin.push_back(host.ir_in.b[I.in_block].off);
+      vout.push_back(host.ir_out.b[I.out_block].off);
+      vw.push_back(I.w_off);
+      vd1.push_back(2 * host.ir_in.b[I.in_block].l + 1);
+      vd2.push_back(2 * host.ir_out.b[I.out_block].l + 1);
+      vsh.push_back(I.sh_off);
+      for (size_t q = 0; q < I.cg.size(); ++q) {
+        vM.push_back(I.M[q]);
+        vm1.push_back(I.m1[q]);
+        vm2.push_back(I.m2[q]);
+        vcg.push_back(I.cg[q]);
+      }
+      vq0.push_back(int32_t(vcg.size()));
+    }
+    for (auto& B : host.ir_out.b) {
+      vob.push_back(B.off);
+      vobd.push_back(2 * B.l + 1);
+    }
+    for (auto& B : host.ir_in.b) {
+      vib.push_back(B.off);
+      vibd.push_back(2 * B.l + 1);
+    }
+    in_off.upload(vin); out_off.upload(vout); wcol.upload(vw); d1.upload(vd1); d2.upload(vd2);
+    sh_off.upload(vsh); q0.upload(vq0); eM.upload(vM); em1.upload(vm1); em2.upload(vm2);
+    ecg.upload(vcg); ob_off.upload(vob); ob_d.upload(vobd); ib_off.upload(vib); ib_d.upload(vibd);
+    c.n_ins = int(host.ins.size());
+    c.C = int(host.C);
+    c.in_off = in_off.p; c.out_off = out_off.p; c.wcol = wcol.p; c.d1 = d1.p; c.d2 = d2.p;
+    c.sh_off = sh_off.p; c.q0 = q0.p; c.eM = eM.p; c.em1 = em1.p; c.em2 = em2.p; c.ecg = ecg.p;
+    c.n_out_blk = int(vob.size()); c.ob_off = ob_off.p; c.ob_d = ob_d.p;
+    c.n_in_blk = int(vib.size()); c.ib_off = ib_off.p; c.ib_d = ib_d.p;
+    c.out_dim = host.ir_out.dim;
+    c.in_dim = host.ir_in.dim;
+    for (auto& B : host.ir_out.b)
+      if (B.mul != c.C) throw std::runtime_error("conv: non-uniform channel count");
+    threads = pow2_at_least(c.C);
+    if (threads > 1024) throw std::runtime_error("conv: more than 1024 channels");
+  }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = host.ir_out;
+  }
+  void prepare(CudaEngineImpl& E) override {
+    const size_t sh_f = sizeof(double) * size_t(c.out_dim);
+    const size_t sh_b = sizeof(double) * size_t(c.in_dim);
+    if (std::max(sh_f, sh_b) > E.max_shared)
+      throw std::runtime_error("conv: per-node accumulator exceeds shared memory");
+    CK(cudaFuncSetAttribute(k_conv_fwd, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_f)));
+    CK(cudaFuncSetAttribute(k_conv_bwd_send, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_b)));
+  }
+  void forward(CudaEngineImpl& E) override {
+    if (E.g.N == 0) return;
+    const DValue& Yv = E.val(in[1]);
+    k_conv_fwd<<<unsigned(E.g.N), threads, sizeof(double) * c.out_dim, E.stream>>>(
+        E.g.N, c, spline_of(E, in[2]), E.g.row_ptr.p, E.g.sender.p, E.g.species.p, E.g.r.p,
+        Yv.data.p, int(Yv.cols), E.val(in[0]).data.p, E.val(out).data.p);
+  }
+  void backward(CudaEngineImpl& E) override {
+    if (E.g.N == 0) return;
+    DValue& Hv = E.val(in[0]);
+    DValue& Yv = E.val(in[1]);
+    const int nY = int(Yv.cols);
+    k_conv_bwd_recv<<<unsigned(E.g.N), threads, sizeof(double) * (nY + 1) * threads, E.stream>>>(
+        E.g.N, c, spline_of(E, in[2]), E.g.row_ptr.p, E.g.sender.p, E.g.species.p, E.g.r.p,
+        Yv.data.p, nY, Hv.data.p, E.val(out).grad.p, Yv.grad.p, E.val(E.r_id).grad.p);
+    if (Hv.needs_grad)
+      k_conv_bwd_send<<<unsigned(E.g.N), threads, sizeof(double) * c.in_dim, E.stream>>>(
+          E.g.N, c, spline_of(E, in[2]), E.g.send_ptr.p, E.g.send_edges32.p, E.g.receiver.p,
+          E.g.species.p, E.g.r.p, Yv.data.p, nY, E.val(out).grad.p, Hv.grad.p);
+  }
+};
+
+struct CSymcon : COp {
+  SymconOp host;
+  SymDev d{};
+  DBuf<int64_t> comp_off;
+  DBuf<int32_t> comp_d, comp_m, el_slot;
+  struct Blk {
+    SymBlockDev dev{};
+    DBuf<int32_t> parent, last, pM, pmono;
+    DBuf<double> coef;
+  };
+  std::vector<Blk> blks;
+  int threads = 32;
+  explicit CSymcon(const Params& p) : host(p) {
+    std::vector<int64_t> co;
+    std::vector<int32_t> cd;
+    for (int i = 0; i < host.n_comp; ++i) {
+      co.push_back(host.ir_in.b[host.comp_block[i]].off);
+      cd.push_back(2 * host.ir_in.b[host.comp_block[i]].l + 1);
+    }
+    comp_off.upload(co);
+    comp_d.upload(cd);
+    comp_m.upload(host.comp_m);
+    d.C = int(host.C);
+    d.n_comp = int(host.n_comp);
+    d.agnostic = host.agnostic;
+    d.comp_off = comp_off.p;
+    d.comp_d = comp_d.p;
+    d.comp_m = comp_m.p;
+    if (host.n_comp > kMaxComp) throw std::runtime_error("symcon: too many input components");
+    threads = pow2_at_least(d.C);
+    blks.resize(host.blocks.size());
+  }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = host.ir_out;
+  }
+  void prepare(CudaEngineImpl& E) override {
+    host.prepare_coefs(E.n_elements, E.present);
+    el_slot.upload(host.el_slot);
+    d.el_slot = el_slot.p;
+    for (size_t b = 0; b < host.blocks.size(); ++b) {
+      const auto& B = host.blocks[b];
+      Blk& K = blks[b];
+      int n_store = 0;
+      for (auto pr : B.parent) n_store = std::max(n_store, pr + 1);
+      if (n_store > kMaxStore) throw std::runtime_error("symcon: too many stored monomials");
+      if (B.L > kMaxL) throw std::runtime_error("symcon: output l too large");
+      K.parent.upload(B.parent);
+      K.last.upload(B.last);
+      K.pM.upload(B.pM);
+      K.pmono.upload(B.pmono);
+      K.coef.upload(B.coef);
+      K.dev.L = B.L;
+      K.dev.n_mono = int(B.n_mono);
+      K.dev.n_store = n_store;
+      K.dev.P = int64_t(B.pM.size());
+      K.dev.out_off = host.ir_out.b[b].off;
+      K.dev.parent = K.parent.p;
+      K.dev.last = K.last.p;
+      K.dev.pM = K.pM.p;
+      K.dev.pmono = K.pmono.p;
+      K.dev.coef = K.coef.p;
+    }
+  }
+  void forward(CudaEngineImpl& E) override {
+    if (E.g.N == 0) return;
+    for (auto& K : blks)
+      k_symcon_fwd<<<unsigned(E.g.N), threads, 0, E.stream>>>(E.g.N, d, K.dev, E.g.species.p,
+                                                              E.val(in[0]).data.p, E.val(out).data.p);
+  }
+  void backward(CudaEngineImpl& E) override {
+    if (E.g.N == 0 || !E.val(in[0]).needs_grad) return;
+    for (auto& K : blks)
+      k_symcon_bwd<<<unsigned(E.g.N), threads, 0, E.stream>>>(
+          E.g.N, d, K.dev, E.g.species.p, E.val(in[0]).data.p, E.val(out).grad.p,
+          E.val(in[0]).grad.p);
+  }
+};
+
+std::unique_ptr<COp> make_cuda_op(const std::string& kind, const Params& p) {
+  if (kind == "embed") return std::make_unique<CEmbed>(p);
+  if (kind == "linear") return std::make_unique<CLinear>(p, false);
+  if (kind == "elem_linear") return std::make_unique<CLinear>(p, true);
+  if (kind == "add") return std::make_unique<CAdd>();
+  if (kind == "act") return std::make_unique<CAct>(p);
+  if (kind == "radial") return std::make_unique<CRadial>(p);
+  if (kind == "edge_sum") return std::make_unique<CEdgeSum>(p);
+  if (kind == "node_div") return std::make_unique<CNodeDiv>(p);
+  if (kind == "zbl") return std::make_unique<CZbl>(p);
+  if (kind == "energy") return std::make_unique<CEnergy>(p);
+  if (kind == "conv") return std::make_unique<CConv>(p);
+  if (kind == "symcon") return std::make_unique<CSymcon>(p);
+  throw std::runtime_error("CUDA backend: unknown op '" + kind + "'");
+}
+
+}  // namespace
+
+// ============================================================================ public API
+CudaEngine::CudaEngine(int n_values, int n_elements, int sh_lmax, double r_max, int device)
+    : impl(std::make_unique<CudaEngineImpl>()) {
+  auto& E = *impl;
+  E.device = device;
+  CK(cudaSetDevice(device));
+  CB(cublasCreate(&E.blas));
+  int optin = 0;
+  CK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
+  E.max_shared = size_t(std::max(optin, 48 * 1024));
+  if (sh_lmax > sph::kMaxL) throw std::runtime_error("sh_lmax above generated maximum");
+  E.sh_lmax = sh_lmax;
+  E.n_elements = n_elements;
+  E.r_max = r_max;
+  E.values.resize(size_t(n_values));
+  E.values[0].kind = Kind::Edge;
+  E.values[0].cols = int64_t(sh_lmax + 1) * (sh_lmax + 1);
+  E.values[0].needs_grad = true;
+  E.values[1].kind = Kind::Edge;
+  E.values[1].cols = 1;
+  E.values[1].needs_grad = true;
+}
+
+CudaEngine::~CudaEngine() {
+  if (impl && impl->blas) cublasDestroy(impl->blas);
+}
+
+void CudaEngine::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
+  CK(cudaSetDevice(impl->device));
+  auto op = make_cuda_op(kind, p);
+  op->in = std::move(in);
+  op->out = out;
+  op->declare(*impl);
+  bool ng = false;
+  for (int i : op->in) ng = ng || impl->val(i).needs_grad;
+  impl->val(out).needs_grad = impl->val(out).needs_grad || ng;
+  impl->ops.push_back(std::move(op));
+  impl->prepared = false;
+}
+void CudaEngine::set_options(const Options& o) {
+  impl->opt = o;
+  impl->prepared = false;
+}
+void CudaEngine::set_present_elements(const std::vector<int32_t>& els) {
+  impl->present = els;
+  std::sort(impl->present.begin(), impl->present.end());
+  impl->prepared = false;
+}
+double CudaEngine::spline_error() const { return impl->spline_err; }
+
+void CudaEngine::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, uintptr_t species,
+                         uintptr_t system, uintptr_t sender, uintptr_t receiver, uintptr_t shifts,
+                         int64_t nl_version, bool need_forces, bool need_virial, uintptr_t energy,
+                         uintptr_t forces, uintptr_t virial, uintptr_t node_energy,
+                         uintptr_t stream) {
+  auto& E = *impl;
+  CK(cudaSetDevice(E.device));
+  E.stream = reinterpret_cast<cudaStream_t>(stream);
+  CB(cublasSetStream(E.blas, E.stream));
+  DGraph& g = E.g;
+
+  // ------------------------------------------------ graph (host sort on NL change)
+  const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S;
+  if (rebuild) {
+    std::vector<int32_t> sp(N), sy(N), sn(Ne), rc(Ne);
+    if (N) {
+      CK(cudaMemcpyAsync(sp.data(), (const void*)species, N * 4, cudaMemcpyDeviceToHost, E.stream));
+      CK(cudaMemcpyAsync(sy.data(), (const void*)system, N * 4, cudaMemcpyDeviceToHost, E.stream));
+    }
+    if (Ne) {
+      CK(cudaMemcpyAsync(sn.data(), (const void*)sender, Ne * 4, cudaMemcpyDeviceToHost, E.stream));
+      CK(cudaMemcpyAsync(rc.data(), (const void*)receiver, Ne * 4, cudaMemcpyDeviceToHost, E.stream));
+    }
+    CK(cudaStreamSynchronize(E.stream));
+    build_graph_host(E.hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, N, Ne, S, sp.data(),
+                     sy.data(), sn.data(), rc.data());
+    // per-system node / edge lists (internal ids) for deterministic reductions
+    std::vector<int64_t> snp(S + 1, 0), sep(S + 1, 0);
+    for (int64_t j = 0; j < N; ++j) snp[E.hg.system[j] + 1]++;
+    for (int64_t e = 0; e < Ne; ++e) sep[E.hg.system[E.hg.receiver[e]] + 1]++;
+    for (int64_t s = 0; s < S; ++s) {
+      snp[s + 1] += snp[s];
+      sep[s + 1] += sep[s];
+    }
+    std::vector<int32_t> sn_list(N), se_list(Ne);
+    {
+      std::vector<int64_t> cn(snp.begin(), snp.end() - 1), ce(sep.begin(), sep.end() - 1);
+      for (int64_t j = 0; j < N; ++j) sn_list[cn[E.hg.system[j]]++] = int32_t(j);
+      for (int64_t e = 0; e < Ne; ++e) se_list[ce[E.hg.system[E.hg.receiver[e]]]++] = int32_t(e);
+    }
+    g.N = N;
+    g.E = Ne;
+    g.S = S;
+    g.elem_ptr_h = E.hg.elem_ptr;
+    g.species.upload(E.hg.species);
+    g.system.upload(E.hg.system);
+    g.sender.upload(E.hg.sender);
+    g.receiver.upload(E.hg.receiver);
+    g.row_ptr.upload(E.hg.row_ptr);
+    g.send_ptr.upload(E.hg.send_ptr);
+    g.send_edges32.upload(E.hg.send_edges);
+    g.node_perm.upload(E.node_perm);
+    g.edge_perm.upload(E.edge_perm);
+    g.sys_node_ptr.upload(snp);
+    g.sys_edge_ptr.upload(sep);
+    g.sys_nodes.upload(sn_list);
+    g.sys_edges.upload(se_list);
+    g.vec.ensure(3 * Ne);
+    g.r.ensure(Ne);
+    g.unit.ensure(3 * Ne);
+    E.version = nl_version;
+    // elements present in this graph extend the prepared set
+    std::vector<int32_t> need = E.present;
+    for (int el = 0; el < E.n_elements; ++el)
+      if (E.hg.elem_ptr[el + 1] > E.hg.elem_ptr[el] &&
+          !std::binary_search(E.present.begin(), E.present.end(), el))
+        need.push_back(el);
+    if (need.size() != E.present.size()) {
+      std::sort(need.begin(), need.end());
+      E.present = need;
+      E.prepared = false;
+    }
+  }
+  if (!E.prepared) {
+    for (auto& op : E.ops) op->prepare(E);
+    E.prepared = true;
+  }
+  for (auto& v : E.values) {
+    const size_t n = v.kind == Kind::Edge ? size_t(Ne * v.cols) : size_t(N * v.width());
+    v.data.ensure(n);
+    if (v.needs_grad) v.grad.ensure(n);
+  }
+
+  // ------------------------------------------------ forward
+  const int nY = int(E.values[0].cols);
+  if (Ne)
+    k_geom<<<nblocks(Ne, 128), 128, 0, E.stream>>>(
+        Ne, (const double*)positions, (const double*)shifts, g.node_perm.p, g.edge_perm.p,
+        g.sender.p, g.receiver.p, g.vec.p, g.r.p, g.unit.p, E.values[0].data.p, E.sh_lmax, nY);
+  if (Ne) CK(cudaMemcpyAsync(E.values[1].data.p, g.r.p, Ne * 8, cudaMemcpyDeviceToDevice, E.stream));
+  for (auto& op : E.ops) op->forward(E);
+  const double* node_e = E.values[E.E_id].data.p;
+  if (S)
+    k_sys_energy<<<unsigned(S), 256, 256 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
+                                                                       node_e, (double*)energy);
+  if (node_energy && N)
+    k_node_scatter<<<nblocks(N, 256), 256, 0, E.stream>>>(N, g.node_perm.p, node_e,
+                                                          (double*)node_energy);
+  if (!need_forces && !need_virial) return;
+
+  // ------------------------------------------------ backward
+  for (auto& v : E.values)
+    if (v.needs_grad) {
+      const size_t n = v.kind == Kind::Edge ? size_t(Ne * v.cols) : size_t(N * v.width());
+      if (n) CK(cudaMemsetAsync(v.grad.p, 0, n * sizeof(double), E.stream));
+    }
+  if (!E.values[E.E_id].needs_grad) {
+    if (forces && N) CK(cudaMemsetAsync((void*)forces, 0, 3 * N * sizeof(double), E.stream));
+    if (virial && S) CK(cudaMemsetAsync((void*)virial, 0, 9 * S * sizeof(double), E.stream));
+    return;
+  }
+  {
+    std::vector<double> ones(N, 1.0);  // TODO(perf): fill kernel
+    if (N)
+      CK(cudaMemcpyAsync(E.values[E.E_id].grad.p, ones.data(), N * 8, cudaMemcpyHostToDevice, E.stream));
+    CK(cudaStreamSynchronize(E.stream));
+  }
+  for (auto it = E.ops.rbegin(); it != E.ops.rend(); ++it) {
+    bool any = false;
+    for (int i : (*it)->in) any = any || E.val(i).needs_grad;
+    if (any) (*it)->backward(E);
+  }
+  E.g_vec.ensure(3 * Ne);
+  if (Ne)
+    k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.unit.p, g.r.p, E.values[0].grad.p,
+                                                   E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY);
+  if (need_forces && forces && N)
+    k_forces<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
+                                                    g.node_perm.p, E.g_vec.p, (double*)forces);
+  if (need_virial && virial && S)
+    k_sys_virial<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(
+        g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, E.g_vec.p, (double*)virial);
+  CK(cudaGetLastError());
+}
+
+}  // namespace turbomace

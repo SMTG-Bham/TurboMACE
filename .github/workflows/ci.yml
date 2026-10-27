@@ -1,0 +1,31 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  cpu-tests:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
+      - if: runner.os == 'macOS'
+        run: brew install libomp
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install mace-torch torch-sim-atomistic vesin ase safetensors pytest nanobind scikit-build-core
+      - run: pip install --no-build-isolation -e . -Ccmake.define.OpenMP_ROOT=$(brew --prefix libomp 2>/dev/null || echo /usr)
+      - run: python -m pytest -q -W ignore tests/
+  cuda-compile:
+    runs-on: ubuntu-latest
+    container: nvidia/cuda:12.6.3-devel-ubuntu24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y python3-pip python3-venv python3-dev cmake libopenblas-dev git
+      - run: python3 -m venv /venv && /venv/bin/pip install numpy nanobind scikit-build-core
+      - run: TURBOMACE_CUDA=ON /venv/bin/pip install -v --no-build-isolation . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"
+      - run: /venv/bin/python -c "import turbomace._core as c; assert c.has_cuda"

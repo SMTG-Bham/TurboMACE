@@ -60,9 +60,10 @@ void Engine::set_present_elements(const std::vector<int32_t>& els) {
   prepared = false;
 }
 
-void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
-                         const int32_t* system, const int32_t* sender,
-                         const int32_t* receiver) {
+void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
+                      std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E,
+                      int64_t S, const int32_t* species, const int32_t* system,
+                      const int32_t* sender, const int32_t* receiver) {
   g.N = N;
   g.E = E;
   g.S = S;
@@ -120,6 +121,13 @@ void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species
   g.vec.resize(3 * E);
   g.r.resize(E);
   g.unit.resize(3 * E);
+}
+
+void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
+                         const int32_t* system, const int32_t* sender,
+                         const int32_t* receiver) {
+  build_graph_host(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system,
+                   sender, receiver);
 }
 
 void Engine::compute(int64_t N, int64_t E, int64_t S, const real* positions,

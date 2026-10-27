@@ -1,0 +1,39 @@
+#pragma once
+// CUDA backend (plain C++ interface; implementation in cpp/src/cuda/).
+// All array arguments of compute() are *device* pointers on the given stream.
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "turbomace/engine.hpp"
+
+namespace turbomace {
+
+class CudaEngineImpl;
+
+class CudaEngine {
+ public:
+  CudaEngine(int n_values, int n_elements, int sh_lmax, double r_max, int device);
+  ~CudaEngine();
+  CudaEngine(const CudaEngine&) = delete;
+  CudaEngine& operator=(const CudaEngine&) = delete;
+
+  void add_op(const std::string& kind, std::vector<int> in, int out, const Params& p);
+  void set_options(const Options& o);
+  void set_present_elements(const std::vector<int32_t>& els);
+  double spline_error() const;
+
+  // positions [N,3] f64, species/system [N] i32, sender/receiver [E] i32,
+  // shifts [E,3] f64; outputs energy [S], forces [N,3], virial [S,3,3]
+  // (sym sum vec (x) dE/dvec), node_energy [N] (nullable).
+  void compute(int64_t N, int64_t E, int64_t S, uintptr_t positions, uintptr_t species,
+               uintptr_t system, uintptr_t sender, uintptr_t receiver, uintptr_t shifts,
+               int64_t nl_version, bool need_forces, bool need_virial, uintptr_t energy,
+               uintptr_t forces, uintptr_t virial, uintptr_t node_energy, uintptr_t stream);
+
+ private:
+  std::unique_ptr<CudaEngineImpl> impl;
+};
+
+}  // namespace turbomace

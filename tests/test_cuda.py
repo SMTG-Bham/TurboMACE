@@ -1,0 +1,52 @@
+"""CUDA backend: parity with the CPU engine and with mace-torch (run on a GPU node)."""
+
+import numpy as np
+import pytest
+import torch
+
+import turbomace._core as core
+
+pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
+    not (core.has_cuda and torch.cuda.is_available()), reason="needs CUDA build and device")]
+
+from helpers import make_model, mace_oracle, sample_structures  # noqa: E402
+from test_engine_cpu import check, engine_on_oracle_graph  # noqa: E402
+from test_export_reference import VARIANTS  # noqa: E402
+from turbomace import load  # noqa: E402
+from turbomace.export.mace_export import export_model  # noqa: E402
+
+
+@pytest.mark.parametrize("name", list(VARIANTS))
+def test_cuda_matches_cpu_and_mace(name):
+    kw = VARIANTS[name]
+    model = make_model(**kw)
+    for head in (kw.get("heads") or [None]):
+        prog = export_model(model, head=head)
+        cpu = load(prog, radial="spline", spline_tol=1e-10)
+        gpu = load(prog, device="cuda", spline_tol=1e-10)
+        o = mace_oracle(model, sample_structures(), head=head)
+        a = engine_on_oracle_graph(cpu, o)
+        b = engine_on_oracle_graph(gpu, o)
+        for k in ("energy", "forces", "stress"):
+            assert np.abs(a[k] - b[k]).max() < 1e-11, (name, k)
+        check(o, b, 1e-6, 1e-5, 1e-6)
+
+
+def test_cuda_deterministic():
+    model = make_model()
+    gpu = load(export_model(model), device="cuda")
+    o = mace_oracle(model, sample_structures())
+    r1 = engine_on_oracle_graph(gpu, o, version=3)
+    r2 = engine_on_oracle_graph(gpu, o, version=3)
+    assert np.array_equal(r1["forces"], r2["forces"])
+    assert np.array_equal(r1["energy"], r2["energy"])
+
+
+def test_cuda_torchsim():
+    import torch_sim as ts
+    from torch_sim.models.interface import validate_model_outputs
+    from turbomace.torchsim import TorchSimModel
+
+    model = make_model(zs=(1, 6, 8, 12, 14, 26))
+    gpu = load(export_model(model), device="cuda")
+    validate_model_outputs(TorchSimModel(gpu), torch.device("cuda"), torch.float64)

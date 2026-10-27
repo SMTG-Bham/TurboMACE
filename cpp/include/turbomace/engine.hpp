@@ -70,6 +70,13 @@ struct Graph {
 
 class Engine;
 
+// Build the internal graph (species-sorted nodes, receiver-sorted edges,
+// transpose CSR) from user-ordered arrays. Shared by all backends.
+void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
+                      std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E,
+                      int64_t S, const int32_t* species, const int32_t* system,
+                      const int32_t* sender, const int32_t* receiver);
+
 struct Op {
   std::vector<int> in;
   int out = -1;

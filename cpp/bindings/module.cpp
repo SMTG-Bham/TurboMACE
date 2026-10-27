@@ -6,6 +6,9 @@
 #include <nanobind/stl/vector.h>
 
 #include "turbomace/engine.hpp"
+#ifdef TURBOMACE_CUDA
+#include "turbomace/cuda_engine.hpp"
+#endif
 #include "turbomace/parallel.hpp"
 #include "../src/cpu/ops_common.hpp"
 
@@ -15,6 +18,31 @@ using namespace turbomace;
 using F64 = nb::ndarray<double, nb::c_contig, nb::device::cpu>;
 using I32 = nb::ndarray<int32_t, nb::c_contig, nb::device::cpu>;
 using I64 = nb::ndarray<int64_t, nb::c_contig, nb::device::cpu>;
+
+static Params to_params(std::map<std::string, I64>& ints, std::map<std::string, F64>& reals) {
+  Params p;
+  for (auto& [k, a] : ints) {
+    p.I[k].assign(a.data(), a.data() + a.size());
+    std::vector<int64_t> sh;
+    for (size_t d = 0; d < a.ndim(); ++d) sh.push_back(int64_t(a.shape(d)));
+    p.shape[k] = sh;
+  }
+  for (auto& [k, a] : reals) {
+    p.F[k].assign(a.data(), a.data() + a.size());
+    std::vector<int64_t> sh;
+    for (size_t d = 0; d < a.ndim(); ++d) sh.push_back(int64_t(a.shape(d)));
+    p.shape[k] = sh;
+  }
+  return p;
+}
+
+static Options make_options(bool spline, double tol, int64_t budget) {
+  Options o;
+  o.spline = spline;
+  o.spline_tol = tol;
+  o.spline_mem_budget = budget;
+  return o;
+}
 
 NB_MODULE(_core, m) {
   m.doc() = "TurboMACE engine (CPU backend)";
@@ -32,28 +60,11 @@ NB_MODULE(_core, m) {
           "add_op",
           [](Engine& e, const std::string& kind, std::vector<int> in, int out,
              std::map<std::string, I64> ints, std::map<std::string, F64> reals) {
-            Params p;
-            for (auto& [k, a] : ints) {
-              p.I[k].assign(a.data(), a.data() + a.size());
-              std::vector<int64_t> sh;
-              for (size_t d = 0; d < a.ndim(); ++d) sh.push_back(int64_t(a.shape(d)));
-              p.shape[k] = sh;
-            }
-            for (auto& [k, a] : reals) {
-              p.F[k].assign(a.data(), a.data() + a.size());
-              std::vector<int64_t> sh;
-              for (size_t d = 0; d < a.ndim(); ++d) sh.push_back(int64_t(a.shape(d)));
-              p.shape[k] = sh;
-            }
-            e.add_op(kind, std::move(in), out, p);
+            e.add_op(kind, std::move(in), out, to_params(ints, reals));
           })
       .def("set_options",
            [](Engine& e, bool spline, double tol, int64_t budget) {
-             Options o;
-             o.spline = spline;
-             o.spline_tol = tol;
-             o.spline_mem_budget = budget;
-             e.set_options(o);
+             e.set_options(make_options(spline, tol, budget));
            })
       .def("set_present_elements", &Engine::set_present_elements)
       .def("debug_value",
@@ -107,4 +118,31 @@ NB_MODULE(_core, m) {
           nb::arg("receiver"), nb::arg("shifts"), nb::arg("n_systems"), nb::arg("nl_version"),
           nb::arg("need_forces"), nb::arg("need_virial"), nb::arg("energy"),
           nb::arg("forces").none(), nb::arg("virial").none(), nb::arg("node_energy").none());
+
+#ifdef TURBOMACE_CUDA
+  nb::class_<CudaEngine>(m, "CudaEngine")
+      .def(nb::init<int, int, int, double, int>(), nb::arg("n_values"), nb::arg("n_elements"),
+           nb::arg("sh_lmax"), nb::arg("r_max"), nb::arg("device") = 0)
+      .def("add_op",
+           [](CudaEngine& e, const std::string& kind, std::vector<int> in, int out,
+              std::map<std::string, I64> ints, std::map<std::string, F64> reals) {
+             e.add_op(kind, std::move(in), out, to_params(ints, reals));
+           })
+      .def("set_options",
+           [](CudaEngine& e, bool spline, double tol, int64_t budget) {
+             e.set_options(make_options(spline, tol, budget));
+           })
+      .def("set_present_elements", &CudaEngine::set_present_elements)
+      .def_prop_ro("spline_error", &CudaEngine::spline_error)
+      .def(
+          "compute_ptr",
+          [](CudaEngine& e, int64_t N, int64_t E, int64_t S, uintptr_t pos, uintptr_t species,
+             uintptr_t system, uintptr_t sender, uintptr_t receiver, uintptr_t shifts,
+             int64_t version, bool need_forces, bool need_virial, uintptr_t energy,
+             uintptr_t forces, uintptr_t virial, uintptr_t node_energy, uintptr_t stream) {
+            nb::gil_scoped_release release;
+            e.compute(N, E, S, pos, species, system, sender, receiver, shifts, version,
+                      need_forces, need_virial, energy, forces, virial, node_energy, stream);
+          });
+#endif
 }

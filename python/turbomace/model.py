@@ -146,10 +146,10 @@ class TurboMACE:
 
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None):
-        if device != "cpu":
-            if not _core.has_cuda:
-                raise RuntimeError("turbomace was built without CUDA support")
-            raise NotImplementedError("use turbomace.cuda for the CUDA backend")
+        self.device = str(device)
+        self.is_cuda = self.device.startswith("cuda")
+        if self.is_cuda and not _core.has_cuda:
+            raise RuntimeError("turbomace was built without CUDA support (no nvcc at build time)")
         self.program = program
         self.meta = program.meta
         self.r_max = float(self.meta["r_max"])
@@ -157,7 +157,16 @@ class TurboMACE:
         self._z2idx = np.full(119, -1, dtype=np.int32)
         for i, z in enumerate(self.atomic_numbers):
             self._z2idx[z] = i
-        self.engine = lower(program, spline=(radial == "spline"), spline_tol=spline_tol)
+        engine_cls = None
+        if self.is_cuda:
+            import functools
+
+            idx = int(self.device.split(":")[1]) if ":" in self.device else 0
+            if radial != "spline":
+                raise ValueError("the CUDA backend evaluates radial functions from spline tables")
+            engine_cls = functools.partial(_core.CudaEngine, device=idx)
+        self.engine = lower(program, engine_cls=engine_cls, spline=(radial == "spline"),
+                            spline_tol=spline_tol)
         if elements is not None:
             self.engine.set_present_elements([int(self._z2idx[z]) for z in elements])
 
@@ -173,8 +182,53 @@ class TurboMACE:
             raise ValueError(f"elements {bad} are not supported by this model")
         return sp.astype(np.int32)
 
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
+                      version: int = -1, forces: bool = True, virial: bool = True):
+        """Zero-copy evaluation on torch tensors (CPU or CUDA, the model's device).
+
+        Index tensors must be int32, float tensors float64 and contiguous; outputs
+        are freshly allocated torch tensors on the same device.
+        """
+        import torch
+
+        N, S = int(positions.shape[0]), int(n_systems)
+        dev = positions.device
+        energy = torch.empty(S, dtype=torch.float64, device=dev)
+        F = torch.empty((N, 3), dtype=torch.float64, device=dev) if forces else None
+        W = torch.empty((S, 3, 3), dtype=torch.float64, device=dev) if virial else None
+        if self.is_cuda:
+            ptr = lambda t: 0 if t is None else t.data_ptr()  # noqa: E731
+            stream = torch.cuda.current_stream(dev).cuda_stream
+            self.engine.compute_ptr(N, int(sender.shape[0]), S, ptr(positions), ptr(species),
+                                    ptr(system), ptr(sender), ptr(receiver), ptr(shifts),
+                                    int(version), forces, virial, ptr(energy), ptr(F), ptr(W), 0,
+                                    stream)
+        else:
+            self.engine.compute(positions.numpy(), species.numpy(), system.numpy(),
+                                sender.numpy(), receiver.numpy(), shifts.numpy(), S, int(version),
+                                forces, virial, energy.numpy(),
+                                None if F is None else F.numpy(),
+                                None if W is None else W.numpy(), None)
+        out = {"energy": energy}
+        if forces:
+            out["forces"] = F
+        if virial:
+            out["dE_dstrain"] = W
+        return out
+
     def compute_graph(self, g: Graph, forces: bool = True, virial: bool = True,
                       node_energy: bool = False) -> Dict[str, np.ndarray]:
+        if self.is_cuda:
+            import torch
+
+            dev = torch.device(self.device)
+            t = lambda a, dt: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)  # noqa
+            res = self.compute_torch(
+                t(g.positions, torch.float64), t(g.species, torch.int32),
+                t(g.system, torch.int32), t(g.sender, torch.int32), t(g.receiver, torch.int32),
+                t(np.asarray(g.shifts).reshape(-1, 3), torch.float64), g.n_systems, g.version,
+                forces, virial)
+            return {k: v.cpu().numpy() for k, v in res.items()}
         N, S = len(g.positions), int(g.n_systems)
         out = {"energy": np.empty(S)}
         F = np.empty((N, 3)) if forces else None

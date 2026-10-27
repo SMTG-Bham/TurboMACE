@@ -13,7 +13,7 @@ from typing import Optional
 import numpy as np
 import torch
 
-from .model import Graph, TurboMACE, load
+from .model import TurboMACE, load
 
 try:
     from torch_sim.models.interface import ModelInterface
@@ -33,9 +33,9 @@ class TorchSimModel(ModelInterface):
         super().__init__()
         self.tm = model if isinstance(model, TurboMACE) else load(model, radial=radial,
                                                                   spline_tol=spline_tol)
-        self._device = torch.device(device or "cpu")
-        if self._device.type != "cpu":
-            raise NotImplementedError("CUDA torch-sim path: use device='cpu' for now")
+        self._device = torch.device(device or self.tm.device)
+        if self._device.type != torch.device(self.tm.device).type:
+            raise ValueError(f"model loaded on {self.tm.device}, torch-sim device {self._device}")
         self._dtype = dtype
         self._compute_forces = compute_forces
         self._compute_stress = compute_stress
@@ -85,7 +85,7 @@ class TorchSimModel(ModelInterface):
             "receiver": mapping[1].to(torch.int32).contiguous(),
             "sys_map": sys_map, "shifts_idx": shifts_idx.to(pos.dtype),
             "max_shift": float(shifts_idx.abs().max().item()) if shifts_idx.numel() else 0.0,
-            "species": torch.from_numpy(self.tm.species_of(numbers.numpy())),
+            "species": torch.from_numpy(self.tm.species_of(numbers.cpu().numpy())).to(pos.device),
             "version": next(_version),
         }
 
@@ -102,17 +102,16 @@ class TorchSimModel(ModelInterface):
             self._rebuild(pos, cell, pbc, numbers, system)
         c = self._cache
         shifts = compute_cell_shifts(cell, c["shifts_idx"], c["sys_map"]).contiguous()
-        g = Graph(positions=pos.numpy(), species=c["species"].numpy(),
-                  system=system.to(torch.int32).numpy(), sender=c["sender"].numpy(),
-                  receiver=c["receiver"].numpy(), shifts=shifts.numpy(),
-                  n_systems=int(cell.shape[0]), version=c["version"])
-        res = self.tm.compute_graph(g, forces=self._compute_forces, virial=self._compute_stress)
-        out = {"energy": torch.from_numpy(res["energy"]).to(self._dtype)}
+        res = self.tm.compute_torch(pos, c["species"], system.to(torch.int32).contiguous(),
+                                    c["sender"], c["receiver"], shifts,
+                                    int(cell.shape[0]), c["version"],
+                                    forces=self._compute_forces, virial=self._compute_stress)
+        out = {"energy": res["energy"].to(self._dtype)}
         if self._compute_forces:
-            out["forces"] = torch.from_numpy(res["forces"]).to(self._dtype)
+            out["forces"] = res["forces"].to(self._dtype)
         if self._compute_stress:
             vol = torch.linalg.det(cell).abs()
             periodic = bool(torch.as_tensor(pbc).all())
-            st = torch.from_numpy(res["dE_dstrain"]) / vol.clamp_min(1e-12).view(-1, 1, 1)
+            st = res["dE_dstrain"] / vol.clamp_min(1e-12).view(-1, 1, 1)
             out["stress"] = (st if periodic else torch.zeros_like(st)).to(self._dtype)
         return out
