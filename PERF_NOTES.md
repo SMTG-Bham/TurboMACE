@@ -129,3 +129,18 @@ serial torch-sim = skin-reuse MD path, batched x8 = 8 systems per call through t
   (split a node's edges over 2 warps with an in-block combine); each is worth a few percent. The remaining larger items are ~70 small GEMM launches (~0.9 ms) and the
   sender gout gather (1.4 ms).
 - Verified on the current head: 71 CPU tests, 39 CUDA/torch-sim tests (fp64, fp32, NVRTC kernels) pass.
+
+
+## Update: torch-sim wrapper overhead, negative results, current comparison
+- TorchSimModel.forward did ~4 device syncs and ~15 tiny torch ops per step; now one sync (fused displacement check), an identity fast path for numbers/system,
+  cached int32 system indices and periodicity. The torch-sim path is ~6% faster and within 0.3-0.5 ms of the bare engine call.
+- Tried and reverted: splitting a node's edges over J warps in the JIT forward/sender kernels (no change at 320 atoms: 2.68 -> 2.68 ms fp64), so those kernels were not
+  limited by warp count. CUDA graphs on the torch-sim path: +11% at 320 atoms fp64, +3-4% elsewhere (still automatic only for N < 256; TM_GRAPH=1 forces them).
+- bench_vs_symmetrix.py now warms up with 3 calls (the first torch-sim call per process occasionally stalled for ~10 ms and skewed one row).
+
+Current comparison (SrTiO3, MACE-OMAT-0 medium, A100-40GB, energy+forces+stress), atom-steps/s (multiplier over symmetrix serial of the same precision):
+| atoms | prec | symmetrix | TM engine | TM serial torch-sim | TM batched x8 torch-sim |
+| 320   | fp64 | 39.6k  | 108.7k (2.74x) | 97.0k (2.45x)  | 167.1k (4.22x) |
+| 320   | fp32 | 54.9k  | 130.3k (2.37x) | 115.2k (2.10x) | 240.4k (4.38x) |
+| 1080  | fp64 | 59.1k  | 159.3k (2.70x) | 148.3k (2.51x) | 178.3k (3.02x) |
+| 1080  | fp32 | 107.3k | 223.6k (2.08x) | 202.7k (1.89x) | 280.4k (2.61x) |
