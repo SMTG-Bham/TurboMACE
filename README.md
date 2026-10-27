@@ -25,7 +25,8 @@ See `CONTRIBUTING.md` for the speed-first and clean-room rules.
 | CPU engine (OpenMP + BLAS/Accelerate) | Exact mode within 1e-10 eV/atom of mace-torch. Spline mode ~1e-8 eV/atom, ~2e-6 eV/Å |
 | ASE calculator, torch-sim model (Verlet skin), torch autograd op, native cell-list neighbour list | Done and tested |
 | CUDA engine | Written, and passes clang host/device checks (`scripts/check_cuda_syntax.sh`). **Not yet compiled with nvcc or run.** Use `scripts/cluster/build.sh` then `test.slurm` |
-| Not supported yet | `embedding_specs` (charge/spin), AttResidual block, LAMMPS pair style, Metal backend, CUDA graphs |
+| Charge/spin `embedding_specs` (from `atoms.info`, torch-sim state, or `features=`), AttResidual block | Done (CPU tested; CUDA syntax-checked) |
+| Not supported yet | LAMMPS pair style, Metal backend, CUDA graphs |
 
 MACE-MP-medium, fp64, M1 Max (10 threads), energy + forces + stress:
 

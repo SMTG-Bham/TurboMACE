@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from helpers import make_model, mace_oracle, sample_structures
+from helpers import FEATURES, make_model, mace_oracle, sample_structures
 from test_export_reference import ENERGY_ONLY, VARIANTS
 from turbomace.reference.executor import compute as ref_compute
 from turbomace import Graph, load
@@ -18,7 +18,7 @@ def engine_on_oracle_graph(tm, o, version=-1):
               system=o["batch"].astype(np.int32), sender=snd.astype(np.int32),
               receiver=rcv.astype(np.int32), shifts=shifts, n_systems=o["n_systems"],
               version=version)
-    res = tm.compute_graph(g)
+    res = tm.compute_graph(g, features=o.get("features"))
     vol = np.abs(np.linalg.det(cell))
     res["stress"] = res["dE_dstrain"] / vol[:, None, None]
     return res
@@ -44,7 +44,8 @@ def test_engine_exact(name):
     for head in (kw.get("heads") or [None]):
         prog = export_model(model, head=head)
         tm = load(prog, radial="exact")
-        o = mace_oracle(model, sample_structures(), head=head)
+        feats = FEATURES if kw.get("embedding") else None
+        o = mace_oracle(model, sample_structures(), head=head, features=feats)
         if name in ENERGY_ONLY:  # mace-torch forces are wrong here: use the FD-checked reference
             ref = ref_compute(prog, o["positions"], o["species"], o["edge_index"],
                               o["unit_shifts"], o["cell"], o["batch"], o["n_systems"])
@@ -54,11 +55,13 @@ def test_engine_exact(name):
 
 @pytest.mark.parametrize("name", ["residual", "density", "agnesi_zbl", "no_apply_cutoff",
                                   "three_layers", "nonlinear", "nonlinear_mixed",
-                                  "gaussian_basis", "soft_transform"])
+                                  "gaussian_basis", "soft_transform", "att", "att_mixed",
+                                  "embedding"])
 def test_engine_spline(name):
     model = make_model(**VARIANTS[name])
     tm = load(export_model(model), radial="spline", spline_tol=1e-10)
-    o = mace_oracle(model, sample_structures())
+    o = mace_oracle(model, sample_structures(),
+                    features=FEATURES if VARIANTS[name].get("embedding") else None)
     de, df, ds = check(o, engine_on_oracle_graph(tm, o), 1e-6, 1e-5, 1e-6)
     assert tm.spline_error <= 1e-10
 

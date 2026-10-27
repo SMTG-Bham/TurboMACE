@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from helpers import make_model, mace_oracle, sample_structures
+from helpers import FEATURES, make_model, mace_oracle, sample_structures
 from turbomace.export.mace_export import export_model
 from turbomace.program import Program
 from turbomace.reference.executor import compute
@@ -36,6 +36,12 @@ VARIANTS = {
     # so its forces miss the radial term: compare energies only, forces by finite differences
     "chebyshev_basis": dict(radial_type="chebyshev", r_max=3.0),
     "soft_transform": dict(distance_transform="Soft"),
+    "att": dict(block="RealAgnosticAttResidualInteractionBlock",
+                first_block="RealAgnosticAttResidualInteractionBlock"),
+    "att_mixed": dict(block="RealAgnosticAttResidualInteractionBlock", apply_cutoff=False),
+    "embedding": dict(embedding=True),
+    "embedding_density": dict(embedding=True, block="RealAgnosticDensityResidualInteractionBlock",
+                              heads=["a", "b"]),
 }
 
 
@@ -67,9 +73,10 @@ def test_reference_matches_mace(name, tmp_path):
         path = tmp_path / f"{name}.tmace"
         prog.save(str(path))
         prog = Program.load(str(path))
-        o = mace_oracle(model, sample_structures(), head=head)
+        feats = FEATURES if kw.get("embedding") else None
+        o = mace_oracle(model, sample_structures(), head=head, features=feats)
         r = compute(prog, o["positions"], o["species"], o["edge_index"], o["unit_shifts"],
-                    o["cell"], o["batch"], o["n_systems"])
+                    o["cell"], o["batch"], o["n_systems"], features=o["features"])
         n_atoms = np.bincount(o["batch"])
         # absolute tolerances, scaled up only for models with huge outputs
         se = max(1.0, np.abs(o["energy"] / n_atoms).max())

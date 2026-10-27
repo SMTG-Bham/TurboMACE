@@ -82,5 +82,6 @@ std::unique_ptr<Op> make_basic_op(const std::string& kind, const Params& p);
 std::unique_ptr<Op> make_radial_op(const std::string& kind, const Params& p);
 std::unique_ptr<Op> make_conv_op(const std::string& kind, const Params& p);
 std::unique_ptr<Op> make_symcon_op(const std::string& kind, const Params& p);
+std::unique_ptr<Op> make_edge_mlp_op(const std::string& kind, const Params& p);
 
 }  // namespace turbomace

@@ -15,6 +15,14 @@ from ase.build import bulk
 torch.set_default_dtype(torch.float64)
 
 
+EMBEDDING_SPECS = {
+    "total_charge": {"type": "categorical", "per": "graph", "num_classes": 11, "offset": 5,
+                     "emb_dim": 6},
+    "total_spin": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4},
+}
+FEATURES = {"total_charge": [1.0, -2.0, 0.0], "total_spin": [1.0, 3.0, 2.0]}
+
+
 def make_model(
     *,
     block="RealAgnosticResidualInteractionBlock",
@@ -34,6 +42,7 @@ def make_model(
     seed=0,
     scale_shift=True,
     radial_type="bessel",
+    embedding=False,
 ):
     from e3nn import o3
     from mace import modules
@@ -69,6 +78,8 @@ def make_model(
         heads=heads,
         readout_cls=getattr(blocks, readout),
         radial_type=radial_type,
+        embedding_specs=EMBEDDING_SPECS if embedding else None,
+        use_embedding_readout=embedding,
     )
     if scale_shift:
         sc = [1.3 + 0.1 * i for i in range(n_heads)] if heads else 1.3
@@ -103,7 +114,7 @@ def sample_structures(zs=(1, 6, 8), seed=0):
     return out
 
 
-def mace_oracle(model, atoms_list, head=None):
+def mace_oracle(model, atoms_list, head=None, features=None):
     """Energies/forces/stresses and the graph from mace-torch itself."""
     from mace import data as mdata
     from mace.tools import torch_geometric, utils
@@ -115,6 +126,9 @@ def mace_oracle(model, atoms_list, head=None):
     for at in atoms_list:
         cfg = mdata.config_from_atoms(at)
         cfg.head = head
+        if features:
+            for k, v in features.items():
+                cfg.properties[k] = v[len(cfgs)]
         cfgs.append(mdata.AtomicData.from_config(cfg, z_table=z_table,
                                                  cutoff=float(model.r_max), heads=heads))
     batch = torch_geometric.batch.Batch.from_data_list(cfgs)
@@ -131,5 +145,5 @@ def mace_oracle(model, atoms_list, head=None):
         "batch": batch["batch"].numpy(),
         "positions": batch["positions"].detach().numpy(),
         "n_systems": len(atoms_list),
-        "e0_sum": None,
+        "features": {k: np.asarray(v[: len(atoms_list)]) for k, v in (features or {}).items()},
     }

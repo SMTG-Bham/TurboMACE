@@ -9,7 +9,7 @@ import turbomace._core as core
 pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
     not (core.has_cuda and torch.cuda.is_available()), reason="needs CUDA build and device")]
 
-from helpers import make_model, mace_oracle, sample_structures  # noqa: E402
+from helpers import FEATURES, make_model, mace_oracle, sample_structures  # noqa: E402
 from test_engine_cpu import check, engine_on_oracle_graph  # noqa: E402
 from test_export_reference import VARIANTS  # noqa: E402
 from turbomace import load  # noqa: E402
@@ -24,7 +24,8 @@ def test_cuda_matches_cpu_and_mace(name):
         prog = export_model(model, head=head)
         cpu = load(prog, radial="spline", spline_tol=1e-10)
         gpu = load(prog, device="cuda", spline_tol=1e-10)
-        o = mace_oracle(model, sample_structures(), head=head)
+        o = mace_oracle(model, sample_structures(), head=head,
+                        features=FEATURES if kw.get("embedding") else None)
         a = engine_on_oracle_graph(cpu, o)
         b = engine_on_oracle_graph(gpu, o)
         for k in ("energy", "forces", "stress"):

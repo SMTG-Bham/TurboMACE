@@ -175,6 +175,7 @@ struct CudaEngineImpl {
   DBuf<double> g_vec, scratch;
   int Y_id = 0, r_id = 1, E_id = 2;
   size_t max_shared = 48 * 1024;
+  std::map<int, std::pair<const double*, int64_t>> inputs;  // node_input: device ptr, size
 
   DValue& val(int id) { return values.at(size_t(id)); }
   void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, double alpha, const double* A,
@@ -489,6 +490,149 @@ __global__ void k_energy_final(int64_t N, double scale, double shift, const doub
   if (n < N) o[n] = e0[species[n]] + scale * o[n] + shift;
 }
 
+
+// ---------------------------------------------------------------- edge MLP (Att block)
+struct BasisDev {
+  int basis, n_basis, cut_p, transform, apply_cutoff;
+  double prefactor, gcoeff, cut_rmax, tq, tp, ta, talpha;
+  const double* bw;
+  const double* radii;
+};
+__device__ void d_basis(const BasisDev& B, double r, int s, int t, double* f, double* df) {
+  double c, dc;
+  d_poly_cutoff(r, B.cut_rmax, B.cut_p, c, dc);
+  double x = r, dx = 1;
+  if (B.transform == 1) {
+    const double r0 = 0.5 * (B.radii[s] + B.radii[t]), u = r / r0;
+    const double A = B.ta * pow(u, B.tq), Bq = 1 + pow(u, B.tq - B.tp);
+    const double dA = B.ta * B.tq * pow(u, B.tq - 1) / r0;
+    const double dB = (B.tq - B.tp) * pow(u, B.tq - B.tp - 1) / r0;
+    const double fq = A / Bq, dfq = (dA * Bq - A * dB) / (Bq * Bq);
+    x = 1 / (1 + fq);
+    dx = -dfq * x * x;
+  } else if (B.transform == 2) {
+    const double r0 = B.radii[s] + B.radii[t];
+    const double p0 = 0.75 * r0, p1 = (4.0 / 3.0) * r0, m = 0.5 * (p0 + p1);
+    const double al = B.talpha / (p1 - p0), th = tanh(al * (r - m)), sx = 0.5 * (1 + th);
+    x = p0 + (r - p0) * sx;
+    dx = sx + (r - p0) * 0.5 * al * (1 - th * th);
+  }
+  if (B.basis == 0) {
+    for (int k = 0; k < B.n_basis; ++k) {
+      const double w = B.bw[k], wx = w * x;
+      double b, db;
+      if (fabs(wx) < 1e-6) {
+        b = B.prefactor * w * (1 - wx * wx / 6);
+        db = B.prefactor * w * (-w * wx / 3);
+      } else {
+        b = B.prefactor * sin(wx) / x;
+        db = B.prefactor * (w * cos(wx) * x - sin(wx)) / (x * x);
+      }
+      f[k] = b;
+      df[k] = db;
+    }
+  } else if (B.basis == 1) {
+    for (int k = 0; k < B.n_basis; ++k) {
+      const double d = x - B.bw[k];
+      f[k] = exp(B.gcoeff * d * d);
+      df[k] = 2 * B.gcoeff * d * f[k];
+    }
+  } else {
+    double T0 = 1, T1 = x, U0 = 1, U1 = 2 * x;
+    for (int n = 1; n <= B.n_basis; ++n) {
+      f[n - 1] = T1;
+      df[n - 1] = n * U0;
+      const double T2 = 2 * x * T1 - T0, U2 = 2 * x * U1 - U0;
+      T0 = T1; T1 = T2; U0 = U1; U1 = U2;
+    }
+  }
+  for (int k = 0; k < B.n_basis; ++k) {
+    const double b = f[k], db = df[k] * dx;
+    if (B.apply_cutoff) {
+      f[k] = b * c;
+      df[k] = db * c + b * dc;
+    } else {
+      df[k] = db;
+    }
+  }
+}
+__global__ void k_mlp_feats(int64_t E, BasisDev B, const int32_t* snd, const int32_t* rcv,
+                            const int32_t* species, const double* r, double* F, double* dF,
+                            double* cut, double* dcut) {
+  const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (e >= E) return;
+  d_basis(B, r[e], species[snd[e]], species[rcv[e]], F + e * B.n_basis, dF + e * B.n_basis);
+  double c, dc;
+  d_poly_cutoff(r[e], B.cut_rmax, B.cut_p, c, dc);
+  cut[e] = c;
+  dcut[e] = dc;
+}
+__global__ void k_mlp_addnodes(int64_t E, int64_t H, const int32_t* snd, const int32_t* rcv,
+                               const double* A, const double* Bn, double* Z) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= E * H) return;
+  const int64_t e = i / H, k = i % H;
+  Z[i] += A[int64_t(snd[e]) * H + k] + Bn[int64_t(rcv[e]) * H + k];
+}
+__global__ void k_mlp_out(int64_t E, int64_t K, double r_max, int apply_cutoff, const double* r,
+                          const double* cut, const double* Hl, double* R) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= E * K) return;
+  const int64_t e = i / K;
+  const double m = r[e] < r_max ? (apply_cutoff ? 1.0 : cut[e]) : 0.0;
+  R[i] = m * Hl[i];
+}
+// G = mask * GR; dE/dr += dcut * <GR, Hl> (when the cutoff multiplies the output)
+__global__ void k_mlp_gout(int64_t E, int64_t K, double r_max, int apply_cutoff, const double* r,
+                           const double* cut, const double* dcut, const double* GR,
+                           const double* Hl, double* G, double* gr) {
+  const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (e >= E) return;
+  const bool on = r[e] < r_max;
+  const double m = on ? (apply_cutoff ? 1.0 : cut[e]) : 0.0;
+  double acc = 0;
+  for (int64_t k = 0; k < K; ++k) {
+    G[e * K + k] = m * GR[e * K + k];
+    acc += GR[e * K + k] * Hl[e * K + k];
+  }
+  if (on && !apply_cutoff) gr[e] += dcut[e] * acc;
+}
+__global__ void k_mlp_dact(int64_t n, int fn, double cst, const double* Z, double* G) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) G[i] *= cst * d_dact(fn, Z[i]);
+}
+__global__ void k_mlp_gr(int64_t E, int nb, const double* gF, const double* dF, double* gr) {
+  const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (e >= E) return;
+  double acc = 0;
+  for (int k = 0; k < nb; ++k) acc += gF[e * nb + k] * dF[e * nb + k];
+  gr[e] += acc;
+}
+// gA[n] += sum over edges sent by n; gB[n] += sum over edges received by n
+__global__ void k_mlp_gnodes(int64_t N, int64_t H, const int64_t* send_ptr, const int32_t* send_edges,
+                             const int64_t* row_ptr, const double* G, double* gA, double* gB) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * H) return;
+  const int64_t n = i / H, k = i % H;
+  if (gA) {
+    double a = 0;
+    for (int64_t q = send_ptr[n]; q < send_ptr[n + 1]; ++q) a += G[int64_t(send_edges[q]) * H + k];
+    gA[i] += a;
+  }
+  if (gB) {
+    double b = 0;
+    for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) b += G[e * H + k];
+    gB[i] += b;
+  }
+}
+__global__ void k_node_input(int64_t N, int64_t D, const int64_t* node_perm, const double* src,
+                             double* dst) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * D) return;
+  const int64_t j = i / D, k = i % D;
+  dst[i] = src[node_perm[j] * D + k];
+}
+
 // ---------------------------------------------------------------- convolution
 struct ConvDev {
   int n_ins, C;
@@ -505,7 +649,16 @@ struct ConvDev {
   const int32_t* ib_d;
 };
 
-__global__ void k_conv_fwd(int64_t N, ConvDev c, DSpline sp, const int64_t* __restrict__ row_ptr,
+// Weights come from the spline table, or (Wm != nullptr) from a materialised
+// [E, wstride] edge value (feature-dependent radial weights, Att block).
+struct WSrc {
+  const double* Wm = nullptr;
+  double* gWm = nullptr;
+  int64_t wstride = 0;
+};
+
+__global__ void k_conv_fwd(int64_t N, ConvDev c, DSpline sp, WSrc ws,
+                           const int64_t* __restrict__ row_ptr,
                            const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                            const double* __restrict__ r, const double* __restrict__ Y, int nY,
                            const double* __restrict__ H, double* __restrict__ O) {
@@ -517,13 +670,13 @@ __global__ void k_conv_fwd(int64_t N, ConvDev c, DSpline sp, const int64_t* __re
     for (int64_t k = u; k < c.out_dim; k += C) acc[k] = 0;
   if (u < C) {
     for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
-      const float* row;
-      double t, ih;
+      const float* row = nullptr;
+      double t = 0, ih = 0;
       const int64_t s = snd[e];
-      if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
+      if (!ws.Wm && !sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
       const double* Ye = Y + e * nY;
       for (int k = 0; k < c.n_ins; ++k) {
-        const double w = sp.val(row, t, c.wcol[k] + u);
+        const double w = ws.Wm ? ws.Wm[e * ws.wstride + c.wcol[k] + u] : sp.val(row, t, c.wcol[k] + u);
         const double* hb = H + N * c.in_off[k] + s * c.d1[k] * C + u;
         double* ab = acc + c.out_off[k] + u;
         for (int q = c.q0[k]; q < c.q0[k + 1]; ++q)
@@ -539,7 +692,8 @@ __global__ void k_conv_fwd(int64_t N, ConvDev c, DSpline sp, const int64_t* __re
 }
 
 // receiver pass of the backward: dE/dY[e] and dE/dr[e]
-__global__ void k_conv_bwd_recv(int64_t N, ConvDev c, DSpline sp, const int64_t* __restrict__ row_ptr,
+__global__ void k_conv_bwd_recv(int64_t N, ConvDev c, DSpline sp, WSrc ws,
+                                const int64_t* __restrict__ row_ptr,
                                 const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                 const double* __restrict__ r, const double* __restrict__ Y, int nY,
                                 const double* __restrict__ H, const double* __restrict__ GO,
@@ -552,15 +706,16 @@ __global__ void k_conv_bwd_recv(int64_t N, ConvDev c, DSpline sp, const int64_t*
     double gyl[kMaxY];
     for (int k = 0; k < nY; ++k) gyl[k] = 0;
     double grp = 0;
-    const float* row;
-    double t, ih;
+    const float* row = nullptr;
+    double t = 0, ih = 0;
     const int64_t s = snd[e];
-    const bool active = sp.locate(species[s], species[n], r[e], row, t, ih);
+    const bool active = ws.Wm ? true : sp.locate(species[s], species[n], r[e], row, t, ih);
     if (active && u < C) {
       const double* Ye = Y + e * nY;
       for (int k = 0; k < c.n_ins; ++k) {
-        const double w = sp.val(row, t, c.wcol[k] + u);
-        const double dw = sp.der(row, t, ih, c.wcol[k] + u);
+        const int64_t col = c.wcol[k] + u;
+        const double w = ws.Wm ? ws.Wm[e * ws.wstride + col] : sp.val(row, t, col);
+        const double dw = ws.Wm ? 0.0 : sp.der(row, t, ih, col);
         const double* hb = H + N * c.in_off[k] + s * c.d1[k] * C + u;
         const double* gob = GO + N * c.out_off[k] + n * c.d2[k] * C + u;
         double gw = 0;
@@ -570,7 +725,11 @@ __global__ void k_conv_bwd_recv(int64_t N, ConvDev c, DSpline sp, const int64_t*
           gw += c.ecg[q] * Ye[m2] * hg;
           gyl[m2] += c.ecg[q] * hg * w;
         }
-        grp += gw * dw;
+        if (ws.Wm) {
+          if (ws.gWm) ws.gWm[e * ws.wstride + col] += gw;  // thread-exclusive column
+        } else {
+          grp += gw * dw;
+        }
       }
     }
     // fixed-order block reduction of (gY[0..nY), gr)
@@ -591,7 +750,8 @@ __global__ void k_conv_bwd_recv(int64_t N, ConvDev c, DSpline sp, const int64_t*
 }
 
 // sender pass of the backward: dE/dH (gather over edges grouped by sender)
-__global__ void k_conv_bwd_send(int64_t N, ConvDev c, DSpline sp, const int64_t* __restrict__ send_ptr,
+__global__ void k_conv_bwd_send(int64_t N, ConvDev c, DSpline sp, WSrc ws,
+                                const int64_t* __restrict__ send_ptr,
                                 const int32_t* __restrict__ send_edges,
                                 const int32_t* __restrict__ rcv, const int32_t* __restrict__ species,
                                 const double* __restrict__ r, const double* __restrict__ Y, int nY,
@@ -605,12 +765,12 @@ __global__ void k_conv_bwd_send(int64_t N, ConvDev c, DSpline sp, const int64_t*
   for (int64_t q0 = send_ptr[s]; q0 < send_ptr[s + 1]; ++q0) {
     const int64_t e = send_edges[q0];
     const int64_t n = rcv[e];
-    const float* row;
-    double t, ih;
-    if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
+    const float* row = nullptr;
+    double t = 0, ih = 0;
+    if (!ws.Wm && !sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
     const double* Ye = Y + e * nY;
     for (int k = 0; k < c.n_ins; ++k) {
-      const double w = sp.val(row, t, c.wcol[k] + u);
+      const double w = ws.Wm ? ws.Wm[e * ws.wstride + c.wcol[k] + u] : sp.val(row, t, c.wcol[k] + u);
       const double* gob = GO + N * c.out_off[k] + n * c.d2[k] * C + u;
       double* gh = acc + c.in_off[k] + u;
       for (int q = c.q0[k]; q < c.q0[k + 1]; ++q)
@@ -1027,8 +1187,10 @@ struct CZbl : COp {
 
 struct CEnergy : COp {
   double scale, shift;
+  int64_t n_scaled;
   DBuf<double> e0;
-  explicit CEnergy(const Params& p) : scale(p.f("scale")), shift(p.f("shift")) {
+  explicit CEnergy(const Params& p)
+      : scale(p.f("scale")), shift(p.f("shift")), n_scaled(p.i("n_scaled")) {
     e0.upload(p.reals("e0"));
   }
   void declare(CudaEngineImpl& E) override {
@@ -1039,15 +1201,18 @@ struct CEnergy : COp {
     const int64_t N = E.g.N;
     double* o = E.val(out).data.p;
     CK(cudaMemsetAsync(o, 0, sizeof(double) * N, E.stream));
-    for (int i : in)
-      k_axpy<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.val(i).data.p, o);
+    for (int64_t k = 0; k < n_scaled; ++k)
+      k_axpy<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.val(in[k]).data.p, o);
     k_energy_final<<<nblocks(N, 256), 256, 0, E.stream>>>(N, scale, shift, e0.p, E.g.species.p, o);
+    for (size_t k = size_t(n_scaled); k < in.size(); ++k)
+      k_axpy<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.val(in[k]).data.p, o);
   }
   void backward(CudaEngineImpl& E) override {
     const int64_t N = E.g.N;
-    for (int i : in)
-      if (E.val(i).needs_grad)
-        k_axpy<<<nblocks(N, 256), 256, 0, E.stream>>>(N, scale, E.val(out).grad.p, E.val(i).grad.p);
+    for (size_t k = 0; k < in.size(); ++k)
+      if (E.val(in[k]).needs_grad)
+        k_axpy<<<nblocks(N, 256), 256, 0, E.stream>>>(
+            N, int64_t(k) < n_scaled ? scale : 1.0, E.val(out).grad.p, E.val(in[k]).grad.p);
   }
 };
 
@@ -1113,11 +1278,22 @@ struct CConv : COp {
     CK(cudaFuncSetAttribute(k_conv_fwd, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_f)));
     CK(cudaFuncSetAttribute(k_conv_bwd_send, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_b)));
   }
+  WSrc wsrc(CudaEngineImpl& E) {
+    WSrc w;
+    DValue& v = E.val(in[2]);
+    if (!v.provider) {
+      w.Wm = v.data.p;
+      w.gWm = v.needs_grad ? v.grad.p : nullptr;
+      w.wstride = v.cols;
+    }
+    return w;
+  }
+  DSpline spl(CudaEngineImpl& E) { return E.val(in[2]).provider ? spline_of(E, in[2]) : DSpline{}; }
   void forward(CudaEngineImpl& E) override {
     if (E.g.N == 0) return;
     const DValue& Yv = E.val(in[1]);
     k_conv_fwd<<<unsigned(E.g.N), threads, sizeof(double) * c.out_dim, E.stream>>>(
-        E.g.N, c, spline_of(E, in[2]), E.g.row_ptr.p, E.g.sender.p, E.g.species.p, E.g.r.p,
+        E.g.N, c, spl(E), wsrc(E), E.g.row_ptr.p, E.g.sender.p, E.g.species.p, E.g.r.p,
         Yv.data.p, int(Yv.cols), E.val(in[0]).data.p, E.val(out).data.p);
   }
   void backward(CudaEngineImpl& E) override {
@@ -1126,11 +1302,11 @@ struct CConv : COp {
     DValue& Yv = E.val(in[1]);
     const int nY = int(Yv.cols);
     k_conv_bwd_recv<<<unsigned(E.g.N), threads, sizeof(double) * (nY + 1) * threads, E.stream>>>(
-        E.g.N, c, spline_of(E, in[2]), E.g.row_ptr.p, E.g.sender.p, E.g.species.p, E.g.r.p,
+        E.g.N, c, spl(E), wsrc(E), E.g.row_ptr.p, E.g.sender.p, E.g.species.p, E.g.r.p,
         Yv.data.p, nY, Hv.data.p, E.val(out).grad.p, Yv.grad.p, E.val(E.r_id).grad.p);
     if (Hv.needs_grad)
       k_conv_bwd_send<<<unsigned(E.g.N), threads, sizeof(double) * c.in_dim, E.stream>>>(
-          E.g.N, c, spline_of(E, in[2]), E.g.send_ptr.p, E.g.send_edges32.p, E.g.receiver.p,
+          E.g.N, c, spl(E), wsrc(E), E.g.send_ptr.p, E.g.send_edges32.p, E.g.receiver.p,
           E.g.species.p, E.g.r.p, Yv.data.p, nY, E.val(out).grad.p, Hv.grad.p);
   }
 };
@@ -1214,6 +1390,123 @@ struct CSymcon : COp {
   }
 };
 
+struct CEdgeMlp : COp {
+  RadialOp host;  // basis parameters
+  BasisDev B{};
+  DBuf<double> bw, radii;
+  std::vector<DBuf<double>> W;
+  std::vector<int64_t> width;
+  std::vector<int> act;
+  std::vector<double> cst;
+  int64_t nb, K;
+  double r_max;
+  DBuf<double> F, dF, cut, dcut, G, Gp, gF;
+  std::vector<DBuf<double>> Z, Hs;
+  explicit CEdgeMlp(const Params& p) : host(p) {
+    nb = host.n_basis;
+    K = p.i("n_out");
+    r_max = p.f("r_max");
+    const auto& a = p.ints("mlp_acts");
+    const auto& c = p.reals("mlp_csts");
+    for (size_t j = 0; j < a.size(); ++j) {
+      const std::string key = j == 0 ? "w_r" : "w" + std::to_string(j);
+      DBuf<double> w;
+      w.upload(p.reals(key));
+      W.push_back(std::move(w));
+      width.push_back(p.shape.at(key)[1]);
+      act.push_back(int(a[j]));
+      cst.push_back(c[j]);
+    }
+    Z.resize(W.size());
+    Hs.resize(W.size());
+    if (!host.bw.empty()) bw.upload(host.bw);
+    if (!host.radii.empty()) radii.upload(host.radii);
+    B.basis = host.basis; B.n_basis = int(nb); B.cut_p = host.cut_p; B.transform = host.transform;
+    B.apply_cutoff = host.apply_cutoff; B.prefactor = host.prefactor; B.gcoeff = host.gcoeff;
+    B.cut_rmax = host.cut_rmax; B.tq = host.tq; B.tp = host.tp; B.ta = host.ta;
+    B.talpha = host.talpha; B.bw = bw.p; B.radii = radii.p;
+  }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::Edge;
+    E.val(out).cols = K;
+  }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t Ne = E.g.E;
+    if (Ne == 0) return;
+    F.ensure(Ne * nb); dF.ensure(Ne * nb); cut.ensure(Ne); dcut.ensure(Ne);
+    k_mlp_feats<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, B, E.g.sender.p, E.g.receiver.p,
+                                                        E.g.species.p, E.g.r.p, F.p, dF.p, cut.p, dcut.p);
+    const size_t L = W.size();
+    Z[0].ensure(Ne * width[0]);
+    E.gemm(false, false, Ne, width[0], nb, 1.0, F.p, nb, W[0].p, width[0], 0.0, Z[0].p, width[0]);
+    k_mlp_addnodes<<<nblocks(Ne * width[0], 256), 256, 0, E.stream>>>(
+        Ne, width[0], E.g.sender.p, E.g.receiver.p, E.val(in[1]).data.p, E.val(in[2]).data.p, Z[0].p);
+    for (size_t j = 0; j < L; ++j) {
+      const int64_t n = Ne * width[j];
+      Hs[j].ensure(n);
+      if (act[j] >= 0)
+        k_act<<<nblocks(n, 256), 256, 0, E.stream>>>(n, act[j], cst[j], Z[j].p, Hs[j].p);
+      else
+        CK(cudaMemcpyAsync(Hs[j].p, Z[j].p, n * 8, cudaMemcpyDeviceToDevice, E.stream));
+      if (j + 1 < L) {
+        Z[j + 1].ensure(Ne * width[j + 1]);
+        E.gemm(false, false, Ne, width[j + 1], width[j], 1.0, Hs[j].p, width[j], W[j + 1].p,
+               width[j + 1], 0.0, Z[j + 1].p, width[j + 1]);
+      }
+    }
+    k_mlp_out<<<nblocks(Ne * K, 256), 256, 0, E.stream>>>(Ne, K, r_max, B.apply_cutoff, E.g.r.p,
+                                                          cut.p, Hs[L - 1].p, E.val(out).data.p);
+  }
+  void backward(CudaEngineImpl& E) override {
+    const int64_t Ne = E.g.E, N = E.g.N;
+    if (Ne == 0) return;
+    const size_t L = W.size();
+    double* gr = E.val(E.r_id).grad.p;
+    int64_t maxw = 0;
+    for (auto w : width) maxw = std::max(maxw, w);
+    G.ensure(Ne * maxw);
+    Gp.ensure(Ne * maxw);
+    k_mlp_gout<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, K, r_max, B.apply_cutoff, E.g.r.p, cut.p,
+                                                       dcut.p, E.val(out).grad.p, Hs[L - 1].p, G.p, gr);
+    for (size_t j = L; j-- > 0;) {
+      if (act[j] >= 0)
+        k_mlp_dact<<<nblocks(Ne * width[j], 256), 256, 0, E.stream>>>(Ne * width[j], act[j], cst[j],
+                                                                      Z[j].p, G.p);
+      if (j == 0) break;
+      E.gemm(false, true, Ne, width[j - 1], width[j], 1.0, G.p, width[j], W[j].p, width[j], 0.0,
+             Gp.p, width[j - 1]);
+      std::swap(G, Gp);
+    }
+    gF.ensure(Ne * nb);
+    E.gemm(false, true, Ne, nb, width[0], 1.0, G.p, width[0], W[0].p, width[0], 0.0, gF.p, nb);
+    k_mlp_gr<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, int(nb), gF.p, dF.p, gr);
+    DValue& Av = E.val(in[1]);
+    DValue& Bv = E.val(in[2]);
+    if (N && (Av.needs_grad || Bv.needs_grad))
+      k_mlp_gnodes<<<nblocks(N * width[0], 256), 256, 0, E.stream>>>(
+          N, width[0], E.g.send_ptr.p, E.g.send_edges32.p, E.g.row_ptr.p, G.p,
+          Av.needs_grad ? Av.grad.p : nullptr, Bv.needs_grad ? Bv.grad.p : nullptr);
+  }
+};
+
+struct CNodeInput : COp {
+  Irreps ir;
+  explicit CNodeInput(const Params& p) : ir(Irreps::from(p.ints("irreps_out"))) {}
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = ir;
+  }
+  void forward(CudaEngineImpl& E) override {
+    auto it = E.inputs.find(out);
+    if (it == E.inputs.end() || it->second.second != E.g.N * ir.dim)
+      throw std::runtime_error("node_input: missing or wrong-size input");
+    const int64_t n = E.g.N * ir.dim;
+    if (n)
+      k_node_input<<<nblocks(n, 256), 256, 0, E.stream>>>(E.g.N, ir.dim, E.g.node_perm.p,
+                                                          it->second.first, E.val(out).data.p);
+  }
+};
+
 std::unique_ptr<COp> make_cuda_op(const std::string& kind, const Params& p) {
   if (kind == "embed") return std::make_unique<CEmbed>(p);
   if (kind == "linear") return std::make_unique<CLinear>(p, false);
@@ -1228,6 +1521,8 @@ std::unique_ptr<COp> make_cuda_op(const std::string& kind, const Params& p) {
   if (kind == "energy") return std::make_unique<CEnergy>(p);
   if (kind == "conv") return std::make_unique<CConv>(p);
   if (kind == "symcon") return std::make_unique<CSymcon>(p);
+  if (kind == "edge_mlp") return std::make_unique<CEdgeMlp>(p);
+  if (kind == "node_input") return std::make_unique<CNodeInput>(p);
   throw std::runtime_error("CUDA backend: unknown op '" + kind + "'");
 }
 
@@ -1282,6 +1577,9 @@ void CudaEngine::set_present_elements(const std::vector<int32_t>& els) {
   impl->prepared = false;
 }
 double CudaEngine::spline_error() const { return impl->spline_err; }
+void CudaEngine::set_input_ptr(int id, uintptr_t ptr, int64_t n) {
+  impl->inputs[id] = {reinterpret_cast<const double*>(ptr), n};
+}
 
 void CudaEngine::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, uintptr_t species,
                          uintptr_t system, uintptr_t sender, uintptr_t receiver, uintptr_t shifts,

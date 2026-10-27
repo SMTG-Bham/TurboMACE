@@ -62,7 +62,7 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
                 ints["bias_blocks"] = _i64(a["bias_blocks"])
                 for bo in a["bias_blocks"]:
                     reals[f"b{bo}"] = _f64(T[prm[f"b{bo}"]])
-        elif k == "radial":
+        elif k in ("radial", "edge_mlp"):
             b, c, t = a["basis"], a["cutoff"], a["transform"]
             ints["basis"] = _i64([{"bessel": 0, "gaussian": 1, "chebyshev": 2}[b["type"]]])
             if b["type"] == "bessel":
@@ -86,7 +86,14 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
             ints["apply_cutoff"] = _i64([int(a["apply_cutoff"])])
             ints["n_out"] = _i64([a["n_out"]])
             groups, acts, csts, flags, eps = [], [], [], [], []
-            for g, grp in enumerate(a["groups"]):
+            if k == "edge_mlp":
+                reals["r_max"] = _f64([a["r_max"]])
+                ints["mlp_acts"] = _i64([-1 if x is None else ACT_CODES[x["fn"]] for x in a["acts"]])
+                reals["mlp_csts"] = _f64([1.0 if x is None else x["cst"] for x in a["acts"]])
+                reals["w_r"] = _f64(T[prm["w_r"]])
+                for j in range(1, len(a["acts"])):
+                    reals[f"w{j}"] = _f64(T[prm[f"w{j}"]])
+            for g, grp in enumerate(a.get("groups", [])):
                 pair = bool(grp.get("pair_inputs", False))
                 groups += [len(grp["acts"]), 1 if grp["post"] == "tanh_sq" else 0,
                            grp["col"], grp["ncol"], int(pair)]
@@ -150,13 +157,16 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
                 ints[f"uidx{j}"] = _i64(T[prm[f"uidx{j}"]])
                 reals[f"uval{j}"] = _f64(T[prm[f"uval{j}"]])
                 reals[f"w{j}"] = _f64(T[prm[f"w{j}"]])
+        elif k == "node_input":
+            ints["irreps_out"] = _flat(a["irreps_out"])
         elif k == "energy":
+            ints["n_scaled"] = _i64([a.get("n_scaled", len(op.inputs))])
             reals["scale"], reals["shift"] = _f64([a["scale"]]), _f64([a["shift"]])
             reals["e0"] = _f64(T[prm["e0"]])
         else:
             raise ValueError(f"cannot lower op {k}")
         eng.add_op(k, [ids[i] for i in op.inputs], ids[op.output], ints, reals)
-    return eng
+    return eng, ids
 
 
 @dataclass
@@ -197,8 +207,9 @@ class TurboMACE:
             if radial != "spline":
                 raise ValueError("the CUDA backend evaluates radial functions from spline tables")
             engine_cls = functools.partial(_core.CudaEngine, device=idx)
-        self.engine = lower(program, engine_cls=engine_cls, spline=(radial == "spline"),
-                            spline_tol=spline_tol)
+        self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
+                                            spline=(radial == "spline"), spline_tol=spline_tol)
+        self._hx_id = self.value_ids.get("hx")
         if elements is not None:
             self.engine.set_present_elements([int(self._z2idx[z]) for z in elements])
 
@@ -214,8 +225,28 @@ class TurboMACE:
             raise ValueError(f"elements {bad} are not supported by this model")
         return sp.astype(np.int32)
 
+    def _set_features(self, system, n_systems, features):
+        """Evaluate the joint embedding (if any) and hand it to the engine."""
+        if self._hx_id is None:
+            return None
+        from .embedding import joint_embedding
+
+        sys_np = system.cpu().numpy() if hasattr(system, "cpu") else np.asarray(system)
+        feats = {k: (v.cpu().numpy() if hasattr(v, "cpu") else np.asarray(v))
+                 for k, v in (features or {}).items()}
+        hx = joint_embedding(self.program, sys_np, n_systems, feats)
+        if self.is_cuda:
+            import torch
+
+            t = torch.as_tensor(hx, dtype=torch.float64, device=self.device).contiguous()
+            self.engine.set_input_ptr(self._hx_id, t.data_ptr(), t.numel())
+            return t  # keep alive for the call
+        self.engine.set_input(self._hx_id, _f64(hx))
+        return None
+
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
-                      version: int = -1, forces: bool = True, virial: bool = True):
+                      version: int = -1, forces: bool = True, virial: bool = True,
+                      features=None):
         """Zero-copy evaluation on torch tensors (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
@@ -225,6 +256,7 @@ class TurboMACE:
 
         N, S = int(positions.shape[0]), int(n_systems)
         dev = positions.device
+        _keep = self._set_features(system, S, features)  # noqa: F841
         energy = torch.empty(S, dtype=torch.float64, device=dev)
         F = torch.empty((N, 3), dtype=torch.float64, device=dev) if forces else None
         W = torch.empty((S, 3, 3), dtype=torch.float64, device=dev) if virial else None
@@ -249,7 +281,7 @@ class TurboMACE:
         return out
 
     def compute_graph(self, g: Graph, forces: bool = True, virial: bool = True,
-                      node_energy: bool = False) -> Dict[str, np.ndarray]:
+                      node_energy: bool = False, features=None) -> Dict[str, np.ndarray]:
         if self.is_cuda:
             import torch
 
@@ -259,9 +291,10 @@ class TurboMACE:
                 t(g.positions, torch.float64), t(g.species, torch.int32),
                 t(g.system, torch.int32), t(g.sender, torch.int32), t(g.receiver, torch.int32),
                 t(np.asarray(g.shifts).reshape(-1, 3), torch.float64), g.n_systems, g.version,
-                forces, virial)
+                forces, virial, features)
             return {k: v.cpu().numpy() for k, v in res.items()}
         N, S = len(g.positions), int(g.n_systems)
+        self._set_features(g.system, S, features)
         out = {"energy": np.empty(S)}
         F = np.empty((N, 3)) if forces else None
         W = np.empty((S, 3, 3)) if virial else None
@@ -287,8 +320,11 @@ class TurboMACE:
         single = not isinstance(atoms_list, (list, tuple))
         if single:
             atoms_list = [atoms_list]
+        from .embedding import features_from_atoms
+
         g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
-        res = self.compute_graph(g, forces=forces, virial=stress)
+        res = self.compute_graph(g, forces=forces, virial=stress,
+                                 features=features_from_atoms(self.program, atoms_list))
         out = {"energy": res["energy"]}
         if forces:
             out["forces"] = res["forces"]

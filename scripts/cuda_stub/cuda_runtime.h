@@ -31,3 +31,4 @@ extern "C" unsigned __cudaPushCallConfiguration(dim3, dim3, size_t = 0, void* = 
 extern "C" int cudaConfigureCall(dim3, dim3, size_t = 0, cudaStream_t = 0);
 __device__ double exp(double); __device__ double sqrt(double); __device__ double tanh(double);
 __device__ double fabs(double); __device__ double pow(double, double);
+__device__ double sin(double); __device__ double cos(double);

@@ -118,6 +118,13 @@ class Engine {
 
   Value& val(int id) { return values.at(id); }
   const std::vector<int64_t>& internal_to_user_nodes() const { return node_perm; }
+  // per-atom inputs (user order) for node_input ops, keyed by value id
+  void set_input(int id, std::vector<real> v) { inputs[id] = std::move(v); }
+  const std::vector<real>& input(int id) const {
+    auto it = inputs.find(id);
+    static const std::vector<real> empty;
+    return it == inputs.end() ? empty : it->second;
+  }
   Options opt;
   int sh_lmax;
   double r_max;
@@ -136,6 +143,7 @@ class Engine {
   std::vector<int64_t> node_perm, node_inv;  // internal <- user, user <- internal
   std::vector<int64_t> edge_perm;            // internal edge -> user edge
   std::vector<real> g_vec;                   // dE/dvec per internal edge
+  std::map<int, std::vector<real>> inputs;
   bool prepared = false;
 };
 

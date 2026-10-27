@@ -38,8 +38,9 @@ def poly_cutoff(r: torch.Tensor, r_max, p: int) -> torch.Tensor:
 
 
 class ReferenceExecutor:
-    def __init__(self, program: Program, dtype=torch.float64):
+    def __init__(self, program: Program, dtype=torch.float64, inputs=None):
         self.p = program
+        self.inputs = inputs or {}
         self.dtype = dtype
         self.T = {k: torch.as_tensor(v) for k, v in program.tensors.items()}
         self.Tf = {k: (v.to(dtype) if v.is_floating_point() else v.long())
@@ -74,9 +75,8 @@ class ReferenceExecutor:
         (mul, l, _), = op.attrs["irreps_out"]
         return [x.reshape(-1, 1, mul)]
 
-    def op_radial(self, op, V, species, snd, rcv, **kw):
-        a = op.attrs
-        r = V["r"]
+    def _radial_feats(self, a, r, species, snd, rcv):
+        """Radial basis (x cutoff if apply_cutoff) and the cutoff, per edge."""
         rr = r.unsqueeze(-1)
         cut = poly_cutoff(rr, a["cutoff"]["r_max"], a["cutoff"]["p"])
         x = rr
@@ -106,6 +106,12 @@ class ReferenceExecutor:
                 Ts.append(2 * x * Ts[-1] - Ts[-2])
             basis = torch.cat(Ts[1: b["n"] + 1], dim=-1)
         feats = basis * cut if a["apply_cutoff"] else basis
+        return feats, cut
+
+    def op_radial(self, op, V, species, snd, rcv, **kw):
+        a = op.attrs
+        r = V["r"]
+        feats, cut = self._radial_feats(a, r, species, snd, rcv)
         cols = []
         for g, grp in enumerate(a["groups"]):
             h = feats
@@ -201,6 +207,27 @@ class ReferenceExecutor:
     def op_act(self, op, V, **kw):
         return [_act(x, op.attrs) for x in V[op.inputs[0]]]
 
+    def op_edge_mlp(self, op, V, species, snd, rcv, **kw):
+        a = op.attrs
+        r = V["r"]
+        feats, cut = self._radial_feats(a, r, species, snd, rcv)
+        A = V[op.inputs[1]][0][:, 0, :]
+        B = V[op.inputs[2]][0][:, 0, :]
+        h = feats @ self.t(op.params["w_r"]) + A[snd] + B[rcv]
+        for j, act in enumerate(a["acts"]):
+            if j > 0:
+                h = h @ self.t(op.params[f"w{j}"])
+            if act is not None:
+                h = _act(h, act)
+        if not a["apply_cutoff"]:
+            h = h * cut
+        return h * (r < a["r_max"]).unsqueeze(-1)
+
+    def op_node_input(self, op, V, **kw):
+        x = torch.as_tensor(self.inputs[op.attrs["slot"]], dtype=self.dtype)
+        (mul, l, _), = op.attrs["irreps_out"]
+        return [x.reshape(-1, 1, mul)]
+
     def op_gate(self, op, V, **kw):
         a = op.attrs
         xs = V[op.inputs[0]]
@@ -242,19 +269,28 @@ class ReferenceExecutor:
 
     def op_energy(self, op, V, species, batch, n_systems, N, **kw):
         tot = torch.zeros(N, dtype=V["r"].dtype)
-        for name in op.inputs:
+        uns = torch.zeros(N, dtype=V["r"].dtype)
+        n_scaled = op.attrs.get("n_scaled", len(op.inputs))
+        for k, name in enumerate(op.inputs):
             v = V[name]
             if isinstance(v, list):
                 v = v[0].reshape(N)
-            tot = tot + v
-        node_e = self.t(op.params["e0"])[species] + op.attrs["scale"] * tot + op.attrs["shift"]
+            if k < n_scaled:
+                tot = tot + v
+            else:
+                uns = uns + v
+        node_e = (self.t(op.params["e0"])[species] + op.attrs["scale"] * tot + op.attrs["shift"]
+                  + uns)
         return torch.zeros(n_systems, dtype=tot.dtype).index_add(0, batch, node_e)
 
 
 def compute(program: Program, positions, species, edge_index, shifts_unit, cell, batch,
-            n_systems, compute_stress=True):
+            n_systems, compute_stress=True, features=None):
     """Energy, forces and stress with autograd (reference)."""
-    ex = ReferenceExecutor(program)
+    from ..embedding import joint_embedding
+
+    hx = joint_embedding(program, np.asarray(batch), n_systems, features)
+    ex = ReferenceExecutor(program, inputs={"joint_embedding": hx})
     pos = torch.as_tensor(positions, dtype=torch.float64).clone().requires_grad_(True)
     cell = torch.as_tensor(cell, dtype=torch.float64).reshape(n_systems, 3, 3)
     batch = torch.as_tensor(batch, dtype=torch.long)

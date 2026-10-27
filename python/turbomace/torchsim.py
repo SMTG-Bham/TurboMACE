@@ -89,6 +89,20 @@ class TorchSimModel(ModelInterface):
             "version": next(_version),
         }
 
+    def _features(self, state):
+        spec = self.tm.program.meta.get("embedding")
+        if not spec:
+            return None
+        out = {}
+        for f in spec["features"]:
+            name = f["name"]
+            v = getattr(state, name, None)
+            if v is None:  # torch-sim names (charge / spin), possibly in extras
+                v = getattr(state, name.replace("total_", ""), None)
+            if v is not None:
+                out[name] = v
+        return out
+
     # ------------------------------------------------------------ forward
     def forward(self, state, **_):
         pos = state.positions.detach().to(torch.float64).contiguous()
@@ -105,7 +119,8 @@ class TorchSimModel(ModelInterface):
         res = self.tm.compute_torch(pos, c["species"], system.to(torch.int32).contiguous(),
                                     c["sender"], c["receiver"], shifts,
                                     int(cell.shape[0]), c["version"],
-                                    forces=self._compute_forces, virial=self._compute_stress)
+                                    forces=self._compute_forces, virial=self._compute_stress,
+                                    features=self._features(state))
         out = {"energy": res["energy"].to(self._dtype)}
         if self._compute_forces:
             out["forces"] = res["forces"].to(self._dtype)

@@ -1,0 +1,202 @@
+// Edge MLP with node-feature inputs (AttResidual block):
+//   z1 = basis(r) W_r + A[sender] + B[receiver];  h = act(z) ...;  R = z_L
+// A and B are per-node projections computed by ordinary linear ops. R is
+// materialised [E, K]; the backward chains to dE/dr and to dE/dA, dE/dB
+// (gathers over the receiver CSR and the transpose sender CSR: deterministic).
+#include <algorithm>
+#include <cstring>
+
+#include "radial_host.hpp"
+
+namespace turbomace {
+namespace {
+
+struct EdgeMlpOp : Op {
+  RadialOp basis;  // basis / cutoff / transform only (no groups)
+  std::vector<std::vector<real>> W;  // W[0] = W_r [nb, H]; W[j] [H_j, H_{j+1}]
+  std::vector<int64_t> width;        // output width per layer
+  std::vector<int> act;
+  std::vector<real> cst;
+  int64_t nb, K;
+  real r_max;
+  // per-call storage
+  std::vector<real> F, dF;               // [E, nb] features and d/dr
+  std::vector<std::vector<real>> Z, Hs;  // pre-activations / activations per layer
+  std::vector<real> cut, dcut;
+
+  explicit EdgeMlpOp(const Params& p) : basis(p) {
+    nb = basis.n_basis;
+    K = p.i("n_out");
+    r_max = p.f("r_max");
+    const auto& a = p.ints("mlp_acts");
+    const auto& c = p.reals("mlp_csts");
+    for (size_t j = 0; j < a.size(); ++j) {
+      const std::string key = j == 0 ? "w_r" : "w" + std::to_string(j);
+      W.push_back(p.reals(key));
+      width.push_back(p.shape.at(key)[1]);
+      act.push_back(int(a[j]));
+      cst.push_back(c[j]);
+    }
+    if (width.back() != K) throw std::runtime_error("edge_mlp: output width mismatch");
+  }
+  std::string name() const override { return "edge_mlp"; }
+  void declare(Engine& eng) override {
+    eng.val(out).kind = Kind::Edge;
+    eng.val(out).cols = K;
+  }
+
+  void forward(Engine& eng, const Graph& g) override {
+    const int64_t E = g.E;
+    const real* A = eng.val(in[1]).data.data();
+    const real* B = eng.val(in[2]).data.data();
+    const int64_t H0 = width[0];
+    F.resize(size_t(E * nb));
+    dF.resize(size_t(E * nb));
+    cut.resize(size_t(E));
+    dcut.resize(size_t(E));
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e) {
+      const int s = g.species[g.sender[e]], t = g.species[g.receiver[e]];
+      real c, dc, x, dx;
+      poly_cutoff(g.r[e], basis.cut_rmax, basis.cut_p, c, dc);
+      basis.transformed(g.r[e], s, t, x, dx);
+      real* f = F.data() + e * nb;
+      real* df = dF.data() + e * nb;
+      basis.basis_eval(x, f, df);
+      for (int64_t k = 0; k < nb; ++k) {
+        const real b = f[k], db = df[k] * dx;
+        if (basis.apply_cutoff) {
+          f[k] = b * c;
+          df[k] = db * c + b * dc;
+        } else {
+          df[k] = db;
+        }
+      }
+      cut[e] = c;
+      dcut[e] = dc;
+    }
+    const size_t L = W.size();
+    Z.resize(L);
+    Hs.resize(L);
+    Z[0].resize(size_t(E * H0));
+    blas::gemm(false, false, E, H0, nb, 1.0, F.data(), nb, W[0].data(), H0, 0.0, Z[0].data(), H0);
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e) {
+      const real* a = A + int64_t(g.sender[e]) * H0;
+      const real* b = B + int64_t(g.receiver[e]) * H0;
+      real* z = Z[0].data() + e * H0;
+      for (int64_t k = 0; k < H0; ++k) z[k] += a[k] + b[k];
+    }
+    for (size_t j = 0; j < L; ++j) {
+      const int64_t w = width[j];
+      Hs[j].resize(size_t(E * w));
+      const int64_t n = E * w;
+      if (act[j] >= 0) {
+        TM_PARALLEL_FOR
+        for (int64_t i = 0; i < n; ++i) Hs[j][i] = cst[j] * act_f(act[j], Z[j][i]);
+      } else {
+        std::copy(Z[j].begin(), Z[j].begin() + n, Hs[j].begin());
+      }
+      if (j + 1 < L) {
+        Z[j + 1].resize(size_t(E * width[j + 1]));
+        blas::gemm(false, false, E, width[j + 1], w, 1.0, Hs[j].data(), w, W[j + 1].data(),
+                   width[j + 1], 0.0, Z[j + 1].data(), width[j + 1]);
+      }
+    }
+    real* R = eng.val(out).data.data();
+    const real* Hl = Hs[L - 1].data();
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e) {
+      const real m = g.r[e] < r_max ? (basis.apply_cutoff ? real(1) : cut[e]) : real(0);
+      for (int64_t k = 0; k < K; ++k) R[e * K + k] = m * Hl[e * K + k];
+    }
+  }
+
+  void backward(Engine& eng, const Graph& g) override {
+    const int64_t E = g.E, N = g.N;
+    const real* GR = eng.val(out).grad.data();
+    real* gr = eng.val(eng.r_id).grad.data();
+    const size_t L = W.size();
+    const real* Hl = Hs[L - 1].data();
+    // dE/d(last activations) and the cutoff term of dE/dr
+    std::vector<real> G(size_t(E * K));
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e) {
+      const bool on = g.r[e] < r_max;
+      const real m = on ? (basis.apply_cutoff ? real(1) : cut[e]) : real(0);
+      for (int64_t k = 0; k < K; ++k) G[e * K + k] = m * GR[e * K + k];
+      if (on && !basis.apply_cutoff) gr[e] += dcut[e] * dot8(GR + e * K, Hl + e * K, K);
+    }
+    for (size_t j = L; j-- > 0;) {
+      const int64_t w = width[j];
+      if (act[j] >= 0) {
+        const int64_t n = E * w;
+        TM_PARALLEL_FOR
+        for (int64_t i = 0; i < n; ++i) G[i] *= cst[j] * act_df(act[j], Z[j][i]);
+      }
+      if (j == 0) break;
+      std::vector<real> Gp(size_t(E * width[j - 1]));
+      blas::gemm(false, true, E, width[j - 1], w, 1.0, G.data(), w, W[j].data(), w, 0.0,
+                 Gp.data(), width[j - 1]);
+      G.swap(Gp);
+    }
+    // G = dE/dz1 [E, H0]
+    const int64_t H0 = width[0];
+    std::vector<real> gF(size_t(E * nb));
+    blas::gemm(false, true, E, nb, H0, 1.0, G.data(), H0, W[0].data(), H0, 0.0, gF.data(), nb);
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e) gr[e] += dot8(gF.data() + e * nb, dF.data() + e * nb, nb);
+    Value& Av = eng.val(in[1]);
+    Value& Bv = eng.val(in[2]);
+    if (Av.needs_grad) {
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < N; ++n) {
+        real* ga = Av.grad.data() + n * H0;
+        for (int64_t q = g.send_ptr[n]; q < g.send_ptr[n + 1]; ++q) {
+          const real* gz = G.data() + g.send_edges[q] * H0;
+          for (int64_t k = 0; k < H0; ++k) ga[k] += gz[k];
+        }
+      }
+    }
+    if (Bv.needs_grad) {
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < N; ++n) {
+        real* gb = Bv.grad.data() + n * H0;
+        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+          const real* gz = G.data() + e * H0;
+          for (int64_t k = 0; k < H0; ++k) gb[k] += gz[k];
+        }
+      }
+    }
+  }
+};
+
+// per-atom input supplied at compute time (user atom order)
+struct NodeInputOp : Op {
+  Irreps ir;
+  explicit NodeInputOp(const Params& p) : ir(Irreps::from(p.ints("irreps_out"))) {}
+  std::string name() const override { return "node_input"; }
+  void declare(Engine& eng) override {
+    eng.val(out).kind = Kind::NodeFeat;
+    eng.val(out).ir = ir;
+  }
+  void forward(Engine& eng, const Graph& g) override {
+    const auto& src = eng.input(out);
+    const auto& perm = eng.internal_to_user_nodes();
+    const int64_t D = ir.dim;
+    if (int64_t(src.size()) != g.N * D) throw std::runtime_error("node_input: missing or wrong-size input");
+    real* o = eng.val(out).data.data();
+    for (int64_t j = 0; j < g.N; ++j)
+      std::memcpy(o + j * D, src.data() + perm[j] * D, size_t(D) * sizeof(real));
+  }
+};
+
+}  // namespace
+
+std::unique_ptr<Op> make_edge_mlp_op(const std::string& kind, const Params& p) {
+  if (kind == "edge_mlp") return std::make_unique<EdgeMlpOp>(p);
+  if (kind == "node_input") return std::make_unique<NodeInputOp>(p);
+  return nullptr;
+}
+
+}  // namespace turbomace

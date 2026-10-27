@@ -425,7 +425,9 @@ struct ZblOp : Op {
 struct EnergyOp : Op {
   real scale, shift;
   std::vector<real> e0;
-  EnergyOp(const Params& p) : scale(p.f("scale")), shift(p.f("shift")), e0(p.reals("e0")) {}
+  int64_t n_scaled;  // inputs [0, n_scaled) are scaled; the rest added as is
+  EnergyOp(const Params& p)
+      : scale(p.f("scale")), shift(p.f("shift")), e0(p.reals("e0")), n_scaled(p.i("n_scaled")) {}
   std::string name() const override { return "energy"; }
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeScalar;
@@ -434,18 +436,23 @@ struct EnergyOp : Op {
   void forward(Engine& eng, const Graph& g) override {
     real* o = eng.val(out).data.data();
     for (int64_t n = 0; n < g.N; ++n) o[n] = 0;
-    for (int i : in) {
-      const real* x = eng.val(i).data.data();  // scalar per node (width 1)
+    for (int64_t k = 0; k < n_scaled; ++k) {
+      const real* x = eng.val(in[k]).data.data();  // scalar per node (width 1)
       for (int64_t n = 0; n < g.N; ++n) o[n] += x[n];
     }
     for (int64_t n = 0; n < g.N; ++n) o[n] = e0[g.species[n]] + scale * o[n] + shift;
+    for (size_t k = size_t(n_scaled); k < in.size(); ++k) {
+      const real* x = eng.val(in[k]).data.data();
+      for (int64_t n = 0; n < g.N; ++n) o[n] += x[n];
+    }
   }
   void backward(Engine& eng, const Graph& g) override {
     const real* go = eng.val(out).grad.data();
-    for (int i : in) {
-      Value& v = eng.val(i);
+    for (size_t k = 0; k < in.size(); ++k) {
+      Value& v = eng.val(in[k]);
       if (!v.needs_grad) continue;
-      for (int64_t n = 0; n < g.N; ++n) v.grad[n] += scale * go[n];
+      const real f = int64_t(k) < n_scaled ? scale : real(1);
+      for (int64_t n = 0; n < g.N; ++n) v.grad[n] += f * go[n];
     }
   }
 };
@@ -472,6 +479,7 @@ std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int ou
   if (!op) op = make_radial_op(kind, p);
   if (!op) op = make_conv_op(kind, p);
   if (!op) op = make_symcon_op(kind, p);
+  if (!op) op = make_edge_mlp_op(kind, p);
   if (!op) throw std::runtime_error("unknown op kind '" + kind + "'");
   op->in = std::move(in);
   op->out = out;

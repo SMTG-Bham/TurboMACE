@@ -33,6 +33,7 @@ DENSITY_BLOCKS = (
     "RealAgnosticDensityResidualInteractionBlock",
 )
 NONLINEAR_BLOCKS = ("RealAgnosticResidualNonLinearInteractionBlock",)
+ATT_BLOCKS = ("RealAgnosticAttResidualInteractionBlock",)
 
 
 class UnsupportedModelError(ValueError):
@@ -321,7 +322,7 @@ class Exporter:
         assert woff == wnumel
         attrs = {"irreps_in": irreps_in1, "irreps_out": irreps_out,
                  "sh_lmax": sh_lmax, "instructions": instr}
-        return self.prog.add_op("conv", [h, "Y", w], out, attrs, params)
+        return self.prog.add_op("conv", [h, "Y", w], out, attrs, params)  # w: radial or edge_mlp
 
     # ------------------------------------------------------------------ product
     def emit_symcon(self, x: str, out: str, sc_mod, irreps_in: Irreps,
@@ -398,10 +399,6 @@ class Exporter:
         sh_lmax = int(sh._lmax) if hasattr(sh, "_lmax") else int(max(sh.irreps_out.ls))
         if not getattr(sh, "normalize", True):
             raise UnsupportedModelError("unnormalised spherical harmonics")
-        for name in ("joint_embedding", "embedding_readout"):
-            if hasattr(m, name):
-                raise UnsupportedModelError(f"{name} (embedding_specs) not supported yet")
-
         radial = self.emit_radial_basis()
 
         # E0, scale/shift for the selected head
@@ -419,8 +416,21 @@ class Exporter:
         emb_irreps = _irreps(m.node_embedding.linear.irreps_out)
         with torch.no_grad():
             table = _np(m.node_embedding(torch.eye(self.n_el, dtype=torch.float64)))
-        P.add_op("embed", [], "h0", {"irreps_out": emb_irreps},
-                 {"table": P.add_tensor("embed", table)})
+        embedding_meta = None
+        unscaled = []
+        if hasattr(m, "joint_embedding"):
+            # node_feats += joint_embedding(per-system/per-node features): position
+            # independent, evaluated by the python front-end into input "hx"
+            embedding_meta = self.export_joint_embedding(m.joint_embedding, m.embedding_specs)
+            P.add_op("embed", [], "h0e", {"irreps_out": emb_irreps},
+                     {"table": P.add_tensor("embed", table)})
+            P.add_op("node_input", [], "hx", {"irreps_out": emb_irreps, "slot": "joint_embedding"})
+            P.add_op("add", ["h0e", "hx"], "h0", {})
+            if hasattr(m, "embedding_readout"):  # energy added outside scale/shift
+                unscaled.append(self.emit_readout(m.embedding_readout, "h0", emb_irreps, "e_emb"))
+        else:
+            P.add_op("embed", [], "h0", {"irreps_out": emb_irreps},
+                     {"table": P.add_tensor("embed", table)})
 
         # radial: all per-layer edge MLPs evaluated from one basis
         groups = []
@@ -428,8 +438,11 @@ class Exporter:
         layer_cols = []
         for i, inter in enumerate(m.interactions):
             cname = type(inter).__name__
-            if cname not in RESIDUAL_BLOCKS + PLAIN_BLOCKS + NONLINEAR_BLOCKS:
-                raise UnsupportedModelError(f"interaction block {cname} not supported yet")
+            if cname not in RESIDUAL_BLOCKS + PLAIN_BLOCKS + NONLINEAR_BLOCKS + ATT_BLOCKS:
+                raise UnsupportedModelError(f"interaction block {cname} not supported")
+            if cname in ATT_BLOCKS:  # feature-dependent radial weights: own edge_mlp op
+                layer_cols.append(None)
+                continue
             pair = None
             if cname in NONLINEAR_BLOCKS:  # radial input = [basis, src_emb(Z_s), tgt_emb(Z_t)]
                 eye = torch.eye(self.n_el, dtype=torch.float64)
@@ -469,7 +482,8 @@ class Exporter:
                 rparams[f"g{g}_src"] = P.add_tensor("radial_src", grp["pair"][0])
                 rparams[f"g{g}_tgt"] = P.add_tensor("radial_tgt", grp["pair"][1])
         rattrs["n_out"] = col
-        P.add_op("radial", ["r"], "R", rattrs, rparams)
+        if groups:
+            P.add_op("radial", ["r"], "R", rattrs, rparams)
 
         if hasattr(m, "pair_repulsion"):
             zb = m.pair_repulsion_fn
@@ -489,6 +503,11 @@ class Exporter:
             density = cname in DENSITY_BLOCKS
             node_irreps = _irreps(inter.node_feats_irreps)
             assert node_irreps == h_irreps, (node_irreps, h_irreps)
+            if cname in ATT_BLOCKS:
+                msg, target, sc = self.emit_att_block(i, inter, h, node_irreps, radial, sh_lmax)
+                h, h_irreps = self.emit_product(i, prod, msg, target, sc)
+                feats.append((h, h_irreps))
+                continue
             if cname in NONLINEAR_BLOCKS:
                 msg, target, sc = self.emit_nonlinear_block(i, inter, h, node_irreps,
                                                             layer_cols[i], sh_lmax)
@@ -523,7 +542,8 @@ class Exporter:
             fh, f_irreps = feats[-1] if len(m.readouts) == 1 else feats[i]
             energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
 
-        P.add_op("energy", energy_terms, "E", {"scale": scale, "shift": shift},
+        P.add_op("energy", energy_terms + unscaled, "E",
+                 {"scale": scale, "shift": shift, "n_scaled": len(energy_terms)},
                  {"e0": P.add_tensor("e0", e0)})
         P.meta = {
             "model_class": self.cls,
@@ -533,8 +553,34 @@ class Exporter:
             "head": self.head,
             "heads": self.heads,
             "num_interactions": len(m.interactions),
+            "embedding": embedding_meta,
         }
         return P
+
+    def export_joint_embedding(self, je, specs) -> Dict:
+        """Weights of mace's GenericJointEmbedding (evaluated in python at run time)."""
+        P = self.prog
+        feats = []
+        for name, spec in specs.items():
+            f = {"name": name, "type": spec["type"], "per": spec["per"],
+                 "offset": float(spec.get("offset", 0)), "emb_dim": int(spec["emb_dim"])}
+            emb = je.embedders[name]
+            if spec["type"] == "categorical":
+                f["table"] = P.add_tensor("emb_table", _np(emb.weight))
+            else:
+                l1, act, l2 = emb[0], emb[1], emb[2]
+                f["w1"] = P.add_tensor("emb_w", _np(l1.weight).T)
+                f["w2"] = P.add_tensor("emb_w", _np(l2.weight).T)
+                if l1.bias is not None:
+                    f["b1"] = P.add_tensor("emb_b", _np(l1.bias))
+                if l2.bias is not None:
+                    f["b2"] = P.add_tensor("emb_b", _np(l2.bias))
+                f["act"] = _activation_spec(act)
+            feats.append(f)
+        proj = je.project
+        out = {"features": feats, "proj": P.add_tensor("emb_proj", _np(proj[0].weight).T),
+               "proj_act": _activation_spec(proj[1])}
+        return out
 
     def emit_product(self, i, prod, msg, target, sc):
         agnostic = bool(getattr(prod, "use_agnostic_product", False))
@@ -567,6 +613,49 @@ class Exporter:
         target = _irreps(inter.linear_2.irreps_out)
         gate_out = _irreps(inter.equivariant_nonlin.irreps_out)
         msg = self.emit_linear(gated, f"msg{i}", inter.linear_2, gate_out, target)
+        return msg, target, sc
+
+    def emit_att_block(self, i, inter, h, node_irreps, radial, sh_lmax):
+        """RealAgnosticAttResidualInteractionBlock.
+
+        Radial weights = MLP([basis(r), down[sender], down[receiver]]) with
+        down = linear_down(h). The first MLP layer is split into
+        W_r basis(r) + (down W_s)[sender] + (down W_t)[receiver], so the node
+        projections are ordinary linears and only the rest runs per edge.
+        """
+        P = self.prog
+        hid_out = _irreps(inter.skip_linear.irreps_out)
+        sc = self.emit_linear(h, f"sc{i}", inter.skip_linear, node_irreps, hid_out)
+        up_out = _irreps(inter.linear_up.irreps_out)
+        up = self.emit_linear(h, f"up{i}", inter.linear_up, node_irreps, up_out)
+        down_irreps = _irreps(inter.linear_down.irreps_out)
+        down = self.emit_linear(h, f"down{i}", inter.linear_down, node_irreps, down_irreps)
+        layers = self.fcn_spec(inter.conv_tp_weights)
+        nb = len(radial["basis"]["w"]) if "w" in radial["basis"] else radial["basis"]["n"]
+        nd = down_irreps[0][0]
+        W1 = layers[0]["w"]
+        assert W1.shape[0] == nb + 2 * nd
+        hid = W1.shape[1]
+        hid_irreps = [[hid, 0, 1]]
+        a = P.add_op("linear", [down], f"att_src{i}",
+                     {"irreps_in": down_irreps, "irreps_out": hid_irreps, "paths": [[0, 0]]},
+                     {"w0": P.add_tensor("linear_w", W1[nb: nb + nd])})
+        b = P.add_op("linear", [down], f"att_tgt{i}",
+                     {"irreps_in": down_irreps, "irreps_out": hid_irreps, "paths": [[0, 0]]},
+                     {"w0": P.add_tensor("linear_w", W1[nb + nd:])})
+        attrs = dict(radial)
+        attrs["acts"] = [L["act"] for L in layers]
+        params = {"w_r": P.add_tensor("att_wr", W1[:nb])}
+        for j, L in enumerate(layers[1:], start=1):
+            params[f"w{j}"] = P.add_tensor("att_w", L["w"])
+        attrs["n_out"] = int(layers[-1]["w"].shape[1])
+        attrs["r_max"] = radial["cutoff"]["r_max"]
+        R = P.add_op("edge_mlp", ["r", a, b], f"Ratt{i}", attrs, params)
+        conv = self.emit_conv(up, f"conv{i}", inter.conv_tp, R, 0, sh_lmax)
+        mid = _irreps(inter.conv_tp.irreps_out)
+        target = _irreps(inter.linear.irreps_out)
+        msg = self.emit_linear(conv, f"msg{i}", inter.linear, mid, target,
+                               scale=1.0 / float(inter.avg_num_neighbors))
         return msg, target, sc
 
     def emit_gate(self, gate, x: str, out: str, irreps_in: Irreps) -> str:

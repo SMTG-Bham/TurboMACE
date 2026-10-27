@@ -78,6 +78,8 @@ NB_MODULE(_core, m) {
              e.set_options(make_options(spline, tol, budget));
            })
       .def("set_present_elements", &Engine::set_present_elements)
+      .def("set_input",
+           [](Engine& e, int id, F64 a) { e.set_input(id, std::vector<double>(a.data(), a.data() + a.size())); })
       .def("debug_value",
            [](Engine& e, int id) {
              // (data, grad) of a value, node rows in user order (debugging only)
@@ -145,6 +147,7 @@ NB_MODULE(_core, m) {
            })
       .def("set_present_elements", &CudaEngine::set_present_elements)
       .def_prop_ro("spline_error", &CudaEngine::spline_error)
+      .def("set_input_ptr", &CudaEngine::set_input_ptr)
       .def(
           "compute_ptr",
           [](CudaEngine& e, int64_t N, int64_t E, int64_t S, uintptr_t pos, uintptr_t species,

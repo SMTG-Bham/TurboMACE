@@ -11,6 +11,37 @@
 
 namespace turbomace {
 
+// Per-edge convolution weights: a radial function evaluated on the fly, or a
+// materialised edge value (feature-dependent weights, e.g. the Att block).
+struct WeightSource {
+  const RadialFn* R = nullptr;
+  Value* V = nullptr;
+  int64_t col0, ncol;
+  WeightSource(Engine& eng, int id, int64_t c0, int64_t nc) : col0(c0), ncol(nc) {
+    Value& v = eng.val(id);
+    if (v.provider) R = static_cast<const RadialFn*>(v.provider);
+    else V = &v;
+  }
+  inline void get(const Graph& g, int64_t e, real* w, real* dw) const {
+    if (R) {
+      R->eval(g, e, col0, ncol, w, dw);
+    } else {
+      std::memcpy(w, V->data.data() + e * V->cols + col0, size_t(ncol) * sizeof(real));
+      if (dw) std::fill(dw, dw + ncol, real(0));
+    }
+  }
+  // dE/dweights of edge e: chain to dE/dr (radial) or store (materialised)
+  inline void add_grad(int64_t e, const real* gw, const real* dw, real* gr) const {
+    if (R) {
+      gr[e] += dot8(gw, dw, ncol);
+    } else if (V->needs_grad) {
+      real* dst = V->grad.data() + e * V->cols + col0;
+      for (int64_t c = 0; c < ncol; ++c) dst[c] += gw[c];
+    }
+  }
+};
+
+
 
 struct Instr {
   int in_block, out_block, sh_off;
@@ -72,7 +103,7 @@ struct ConvOp : Op {
     const int64_t N = g.N;
     const real* H = eng.val(in[0]).data.data();
     const Value& Yv = eng.val(in[1]);
-    const RadialFn* R = get_radial(eng, in[2]);
+    const WeightSource R(eng, in[2], wcol0, wncol);
     real* O = eng.val(out).data.data();
     const int64_t nY = Yv.cols;
     TM_PARALLEL_FOR_DYN
@@ -83,7 +114,7 @@ struct ConvOp : Op {
       w.resize(size_t(wncol));
       hw.resize(size_t(C));
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-        R->eval(g, e, wcol0, wncol, w.data(), nullptr);
+        R.get(g, e, w.data(), nullptr);
         const real* Y = Yv.data.data() + e * nY;
         const int64_t s = g.sender[e];
         for (const Instr& I : ins) {
@@ -118,7 +149,7 @@ struct ConvOp : Op {
     const int64_t N = g.N;
     Value& Hv = eng.val(in[0]);
     Value& Yv = eng.val(in[1]);
-    const RadialFn* R = get_radial(eng, in[2]);
+    const WeightSource R(eng, in[2], wcol0, wncol);
     const real* H = Hv.data.data();
     const real* GO = eng.val(out).grad.data();
     const int64_t nY = Yv.cols;
@@ -133,7 +164,7 @@ struct ConvOp : Op {
       gw.resize(size_t(wncol));
       t.resize(size_t(C));
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-        R->eval(g, e, wcol0, wncol, w.data(), dw.data());
+        R.get(g, e, w.data(), dw.data());
         std::fill(gw.begin(), gw.end(), real(0));
         const real* Y = Yv.data.data() + e * nY;
         real* gY = Yv.grad.data() + e * nY;
@@ -160,7 +191,7 @@ struct ConvOp : Op {
             }
           }
         }
-        gr[e] += dot8(gw.data(), dw.data(), wncol);
+        R.add_grad(e, gw.data(), dw.data(), gr);
       }
     }
 
@@ -175,7 +206,7 @@ struct ConvOp : Op {
       for (int64_t q0 = g.send_ptr[s]; q0 < g.send_ptr[s + 1]; ++q0) {
         const int64_t e = g.send_edges[q0];
         const int64_t n = g.receiver[e];
-        R->eval(g, e, wcol0, wncol, w.data(), nullptr);
+        R.get(g, e, w.data(), nullptr);
         const real* Y = Yv.data.data() + e * nY;
         for (const Instr& I : ins) {
           const auto& Bi = ir_in.b[I.in_block];

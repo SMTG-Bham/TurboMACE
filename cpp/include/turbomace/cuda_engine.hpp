@@ -23,6 +23,8 @@ class CudaEngine {
   void set_options(const Options& o);
   void set_present_elements(const std::vector<int32_t>& els);
   double spline_error() const;
+  // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
+  void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
 
   // positions [N,3] f64, species/system [N] i32, sender/receiver [E] i32,
   // shifts [E,3] f64; outputs energy [S], forces [N,3], virial [S,3,3]
