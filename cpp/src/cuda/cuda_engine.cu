@@ -1435,7 +1435,7 @@ struct CConv : COp {
   DBuf<int32_t> tptr, pm2, gk_ptr, gM, gt_ptr, tm1, sk_ptr, sm1, sg_ptr, sord_t, sord_M;
   DBuf<fp> pcg;
   CUmodule jit_mod = nullptr;  // NVRTC-specialised receiver backward (paths and CG baked in)
-  CUfunction jit_recv = nullptr;
+  CUfunction jit_recv = nullptr, jit_fwd = nullptr, jit_send = nullptr;
   bool jit_tried = false;
   DBuf<int32_t> comp_ptr, grp_k, grp_t0, grp_t1, ic_d, ic_m, oc_d, oc_m;
   DBuf<int64_t> ic_off, oc_off;
@@ -1689,11 +1689,114 @@ extern "C" __global__ void conv_recv_jit(long long N, int C, int J, DSpline sp,
 )SRC";
     return o.str();
   }
+
+  // Forward / sender-backward: a warp owns (node, 32-channel slab); every accumulator is a register, no barriers.
+  std::string gen_fwd_kernel(int NY) const {
+    std::ostringstream o;
+    o.precision(17);
+    const int64_t Cc = host.C;
+    const int nco = int(host.ir_out.dim / Cc);
+    o << "#define NCO " << nco << "\n";
+    o << R"SRC(
+extern "C" __global__ void conv_fwd_jit(long long N, int C, DSpline sp, const long long* __restrict__ row_ptr,
+    const int* __restrict__ snd, const int* __restrict__ species, const double* __restrict__ r,
+    const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O) {
+  const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  const int slabs = (C + 31) >> 5;
+  const long long n = wid / slabs;
+  if (n >= N) return;
+  const int u = (int)(wid % slabs) * 32 + lane;
+  if (u >= C) return;
+  fp acc[NCO];
+#pragma unroll
+  for (int k = 0; k < NCO; ++k) acc[k] = 0;
+  for (long long e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
+    const float* row = nullptr;
+    fp t = 0, ih = 0;
+    const long long s = snd[e];
+    if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
+    const fp* Ye = Y + e * NY;
+)SRC";
+    for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
+    for (const auto& I : host.ins) {
+      const int in_off = int(host.ir_in.b[I.in_block].off), d1 = 2 * host.ir_in.b[I.in_block].l + 1;
+      const int cbase = int(host.ir_out.b[I.out_block].off / Cc);
+      std::set<int> m1s;
+      for (size_t q = 0; q < I.cg.size(); ++q) m1s.insert(I.m1[q]);
+      o << "    {\n      const fp w = sp.val(row, t, " << I.w_off << "LL + u);\n";
+      o << "      const fp* hb = H + N * " << in_off << "LL + s * " << d1 << "LL * C + u;\n";
+      for (int m : m1s) o << "      const fp h" << m << " = hb[" << m << "LL * C];\n";
+      for (size_t q = 0; q < I.cg.size(); ++q)
+        o << "      acc[" << cbase + I.M[q] << "] += w * ((fp)" << I.cg[q] << " * y" << I.sh_off + I.m2[q] << " * h"
+          << I.m1[q] << ");\n";
+      o << "    }\n";
+    }
+    o << "  }\n";
+    for (const auto& B : host.ir_out.b) {
+      const int d = 2 * B.l + 1;
+      for (int m = 0; m < d; ++m)
+        o << "  O[N * " << B.off << "LL + (n * " << d << "LL + " << m << ") * C + u] = acc[" << B.off / Cc + m << "];\n";
+    }
+    o << "}\n";
+    return o.str();
+  }
+  std::string gen_send_kernel(int NY) const {
+    std::ostringstream o;
+    o.precision(17);
+    const int64_t Cc = host.C;
+    const int nci = int(host.ir_in.dim / Cc);
+    o << "#define NCI " << nci << "\n";
+    o << R"SRC(
+extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const long long* __restrict__ send_ptr,
+    const int* __restrict__ send_edges, const int* __restrict__ rcv, const int* __restrict__ species,
+    const double* __restrict__ r, const fp* __restrict__ Y, const fp* __restrict__ GO, fp* __restrict__ GH) {
+  const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  const int slabs = (C + 31) >> 5;
+  const long long s = wid / slabs;
+  if (s >= N) return;
+  const int u = (int)(wid % slabs) * 32 + lane;
+  if (u >= C) return;
+  fp acc[NCI];
+#pragma unroll
+  for (int k = 0; k < NCI; ++k) acc[k] = 0;
+  for (long long q0 = send_ptr[s]; q0 < send_ptr[s + 1]; ++q0) {
+    const long long e = send_edges[q0];
+    const long long n = rcv[e];
+    const float* row = nullptr;
+    fp t = 0, ih = 0;
+    if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
+    const fp* Ye = Y + e * NY;
+)SRC";
+    for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
+    for (const auto& I : host.ins) {
+      const int out_off = int(host.ir_out.b[I.out_block].off), d2 = 2 * host.ir_out.b[I.out_block].l + 1;
+      const int ibase = int(host.ir_in.b[I.in_block].off / Cc);
+      std::set<int> Ms;
+      for (size_t q = 0; q < I.cg.size(); ++q) Ms.insert(I.M[q]);
+      o << "    {\n      const fp w = sp.val(row, t, " << I.w_off << "LL + u);\n";
+      o << "      const fp* gb = GO + N * " << out_off << "LL + n * " << d2 << "LL * C + u;\n";
+      for (int m : Ms) o << "      const fp g" << m << " = gb[" << m << "LL * C];\n";
+      for (size_t q = 0; q < I.cg.size(); ++q)
+        o << "      acc[" << ibase + I.m1[q] << "] += w * ((fp)" << I.cg[q] << " * y" << I.sh_off + I.m2[q] << " * g"
+          << I.M[q] << ");\n";
+      o << "    }\n";
+    }
+    o << "  }\n";
+    for (const auto& B : host.ir_in.b) {
+      const int d = 2 * B.l + 1;
+      for (int m = 0; m < d; ++m)
+        o << "  GH[N * " << B.off << "LL + (s * " << d << "LL + " << m << ") * C + u] += acc[" << B.off / Cc + m << "];\n";
+    }
+    o << "}\n";
+    return o.str();
+  }
   void build_jit_recv(CudaEngineImpl& E) {
     const char* en = std::getenv("TM_JIT");
     if (en && std::string(en) == "0") return;
     const int NY = int(E.values[0].cols);
-    const std::string src = gen_recv_src(NY);
+    const std::string src = gen_recv_src(NY) + gen_fwd_kernel(NY) + gen_send_kernel(NY);
     int maj = 0, mnr = 0;
     cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, E.device);
     cudaDeviceGetAttribute(&mnr, cudaDevAttrComputeCapabilityMinor, E.device);
@@ -1718,9 +1821,11 @@ extern "C" __global__ void conv_recv_jit(long long N, int C, int J, DSpline sp,
     nvrtcDestroyProgram(&prog);
     cudaFree(nullptr);  // make sure the primary context is current for the driver API
     if (cuModuleLoadData(&jit_mod, cubin.data()) != CUDA_SUCCESS ||
-        cuModuleGetFunction(&jit_recv, jit_mod, "conv_recv_jit") != CUDA_SUCCESS) {
+        cuModuleGetFunction(&jit_recv, jit_mod, "conv_recv_jit") != CUDA_SUCCESS ||
+        cuModuleGetFunction(&jit_fwd, jit_mod, "conv_fwd_jit") != CUDA_SUCCESS ||
+        cuModuleGetFunction(&jit_send, jit_mod, "conv_send_jit") != CUDA_SUCCESS) {
       fprintf(stderr, "turbomace: loading the NVRTC receiver kernel failed (using the generic kernel)\n");
-      jit_recv = nullptr;
+      jit_recv = jit_fwd = jit_send = nullptr;
     }
     if (std::getenv("TM_DEBUG") && jit_recv) fprintf(stderr, "conv: NVRTC receiver kernel ready (%zu entries)\n", src.size());
   }
@@ -1777,6 +1882,19 @@ extern "C" __global__ void conv_recv_jit(long long N, int C, int J, DSpline sp,
   void forward(CudaEngineImpl& E) override {
     if (E.g.N == 0) return;
     const DValue& Yv = E.val(in[1]);
+    if (jit_fwd && E.val(in[2]).provider) {
+      long long Nn = E.g.N;
+      int Ci = int(c.C);
+      DSpline sp = spl(E);
+      const void* a_row = E.g.row_ptr.p; const void* a_snd = E.g.sender.p; const void* a_sp = E.g.species.p;
+      const void* a_r = E.g.r.p; const void* a_Y = Yv.data.p; const void* a_H = E.val(in[0]).data.p;
+      void* a_O = E.val(out).data.p;
+      void* args[] = {&Nn, &Ci, &sp, &a_row, &a_snd, &a_sp, &a_r, &a_Y, &a_H, &a_O};
+      const long long warps = Nn * c.slabs;
+      if (cuLaunchKernel(jit_fwd, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
+        throw std::runtime_error("NVRTC forward kernel launch failed");
+      return;
+    }
     k_conv_fwd<<<unsigned(E.g.N * c.slabs), 128, sh_fwd(), E.stream>>>(
         E.g.N, c, spl(E), wsrc(E), E.g.row_ptr.p, E.g.sender.p, E.g.species.p, E.g.r.p,
         Yv.data.p, int(Yv.cols), E.val(in[0]).data.p, E.val(out).data.p);
@@ -1813,7 +1931,18 @@ extern "C" __global__ void conv_recv_jit(long long N, int C, int J, DSpline sp,
     else TM_RECV(1);
 #undef TM_RECV
     }
-    if (Hv.needs_grad) {
+    if (Hv.needs_grad && jit_send && E.val(in[2]).provider) {
+      long long Nn = E.g.N;
+      int Ci = int(c.C);
+      DSpline sp = spl(E);
+      const void* a_sptr = E.g.send_ptr.p; const void* a_se = E.g.send_edges32.p; const void* a_rcv = E.g.receiver.p;
+      const void* a_sp = E.g.species.p; const void* a_r = E.g.r.p; const void* a_Y = Yv.data.p;
+      const void* a_GO = E.val(out).grad.p; void* a_GH = Hv.grad.p;
+      void* args[] = {&Nn, &Ci, &sp, &a_sptr, &a_se, &a_rcv, &a_sp, &a_r, &a_Y, &a_GO, &a_GH};
+      const long long warps = Nn * c.slabs;
+      if (cuLaunchKernel(jit_send, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
+        throw std::runtime_error("NVRTC sender kernel launch failed");
+    } else if (Hv.needs_grad) {
       if (E.g.N < 5 * E.n_sm)  // small systems: (sender, slab) blocks fill the GPU
         k_conv_bwd_send<<<unsigned(E.g.N * c.slabs), 128, sh_send(), E.stream>>>(
             E.g.N, c, spl(E), wsrc(E), E.g.send_ptr.p, E.g.send_edges32.p, E.g.receiver.p,
