@@ -86,3 +86,28 @@ def test_cuda_fp32_deterministic():
     r2 = engine_on_oracle_graph(gpu, o, version=3)
     assert np.array_equal(r1["forces"], r2["forces"])
     assert np.array_equal(r1["energy"], r2["energy"])
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_atomic_energy_output_and_capture(precision, monkeypatch):
+    from turbomace.neighbors import build_graph
+
+    monkeypatch.setenv("TM_GRAPH", "1")
+    prog = export_model(make_model())
+    gpu = load(prog, device="cuda", precision=precision)
+    cpu = load(prog)
+    structures = sample_structures()[::-1]
+    graph, _, _ = build_graph(structures, gpu.r_max, gpu.species_of)
+    graph.version = 19
+    expected = cpu.compute_graph(graph, node_energy=True)
+    # Both output modes must survive capture, replay and switching modes.
+    for derivatives in (False, True):
+        for want_atomic in (False, True, True, False):
+            result = gpu.compute_graph(graph, forces=derivatives, virial=derivatives,
+                                       node_energy=want_atomic)
+            assert ("node_energy" in result) == want_atomic
+            if want_atomic:
+                np.testing.assert_allclose(result["node_energy"], expected["node_energy"],
+                                           rtol=0, atol=2e-5 if precision == "fp32" else 1e-11)
+                totals = np.bincount(graph.system, weights=result["node_energy"])
+                np.testing.assert_allclose(totals, result["energy"], rtol=0, atol=1e-10)

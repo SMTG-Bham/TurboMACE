@@ -21,6 +21,8 @@ def test_ase_calculator_matches_mace():
         assert abs(a.get_potential_energy() - b.get_potential_energy()) < 1e-9
         assert np.abs(a.get_forces() - b.get_forces()).max() < 1e-9
         assert np.abs(a.get_stress() - b.get_stress()).max() < 1e-10
+        np.testing.assert_allclose(a.get_potential_energies(), b.get_potential_energies(),
+                                   rtol=0, atol=1e-10)
 
 
 def test_ase_embedding_from_info():

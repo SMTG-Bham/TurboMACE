@@ -33,9 +33,13 @@ class TurboMACECalculator(Calculator):
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
         want_stress = "stress" in properties and bool(np.all(self.atoms.pbc))
-        res = self.model.compute(self.atoms, forces=True, stress=want_stress)
+        want_energies = "energies" in properties
+        res = self.model.compute(self.atoms, forces=True, stress=want_stress,
+                                 node_energy=want_energies)
         self.results["energy"] = self.results["free_energy"] = float(res["energy"])
         self.results["forces"] = res["forces"]
+        if want_energies:
+            self.results["energies"] = res["node_energy"]
         if want_stress:
             self.results["stress"] = full_3x3_to_voigt_6_stress(res["stress"])
         # ASE's atom comparison omits atoms.info, whose values can also be

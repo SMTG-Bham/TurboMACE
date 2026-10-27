@@ -248,7 +248,7 @@ class TurboMACE:
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True,
-                      features=None):
+                      features=None, node_energy: bool = False):
         """Zero-copy evaluation on torch tensors (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
@@ -262,24 +262,28 @@ class TurboMACE:
         energy = torch.empty(S, dtype=torch.float64, device=dev)
         F = torch.empty((N, 3), dtype=torch.float64, device=dev) if forces else None
         W = torch.empty((S, 3, 3), dtype=torch.float64, device=dev) if virial else None
+        NE = torch.empty(N, dtype=torch.float64, device=dev) if node_energy else None
         if self.is_cuda:
             ptr = lambda t: 0 if t is None else t.data_ptr()  # noqa: E731
             stream = torch.cuda.current_stream(dev).cuda_stream
             self.engine.compute_ptr(N, int(sender.shape[0]), S, ptr(positions), ptr(species),
                                     ptr(system), ptr(sender), ptr(receiver), ptr(shifts),
-                                    int(version), forces, virial, ptr(energy), ptr(F), ptr(W), 0,
+                                    int(version), forces, virial, ptr(energy), ptr(F), ptr(W), ptr(NE),
                                     stream)
         else:
             self.engine.compute(positions.numpy(), species.numpy(), system.numpy(),
                                 sender.numpy(), receiver.numpy(), shifts.numpy(), S, int(version),
                                 forces, virial, energy.numpy(),
                                 None if F is None else F.numpy(),
-                                None if W is None else W.numpy(), None)
+                                None if W is None else W.numpy(),
+                                None if NE is None else NE.numpy())
         out = {"energy": energy}
         if forces:
             out["forces"] = F
         if virial:
             out["dE_dstrain"] = W
+        if node_energy:
+            out["node_energy"] = NE
         return out
 
     def compute_graph(self, g: Graph, forces: bool = True, virial: bool = True,
@@ -293,7 +297,7 @@ class TurboMACE:
                 t(g.positions, torch.float64), t(g.species, torch.int32),
                 t(g.system, torch.int32), t(g.sender, torch.int32), t(g.receiver, torch.int32),
                 t(np.asarray(g.shifts).reshape(-1, 3), torch.float64), g.n_systems, g.version,
-                forces, virial, features)
+                forces, virial, features, node_energy=node_energy)
             return {k: v.cpu().numpy() for k, v in res.items()}
         N, S = len(g.positions), int(g.n_systems)
         self._set_features(g.system, S, features)
@@ -315,8 +319,13 @@ class TurboMACE:
             out["node_energy"] = NE
         return out
 
-    def compute(self, atoms_list, forces: bool = True, stress: bool = True):
-        """Energies/forces/stresses for one or several ase.Atoms."""
+    def compute(self, atoms_list, forces: bool = True, stress: bool = True,
+                node_energy: bool = False):
+        """Energies/forces/stresses for one or several ase.Atoms.
+
+        Optional ``node_energy`` is a flat array in input atom order, including
+        for batches, whose per-system sums equal the total energies.
+        """
         from .neighbors import build_graph
 
         single = not isinstance(atoms_list, (list, tuple))
@@ -326,8 +335,11 @@ class TurboMACE:
 
         g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
         res = self.compute_graph(g, forces=forces, virial=stress,
-                                 features=features_from_atoms(self.program, atoms_list))
+                                 features=features_from_atoms(self.program, atoms_list),
+                                 node_energy=node_energy)
         out = {"energy": res["energy"]}
+        if node_energy:
+            out["node_energy"] = res["node_energy"]
         if forces:
             out["forces"] = res["forces"]
         if stress:
