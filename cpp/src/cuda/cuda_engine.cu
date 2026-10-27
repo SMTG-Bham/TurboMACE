@@ -808,7 +808,8 @@ struct WSrc {
 // Forward convolution. A block is (node n, 32-channel slab); lane = channel, warp = owner of a subset of
 // the output components (cid % 4 == warp), so accumulators never conflict and live in a small shared array.
 // Per edge the block cooperatively stages T[M,m1] (all threads), this slab's input components (warp w loads
-// components w, w+4, ...) and the path weights (warp w evaluates paths w, w+4, ...), then one barrier.
+// components w, w+4, ...) and the path weights (warp w evaluates paths w, w+4, ...). Barriers separate
+// staging from consumption and prevent the next edge from overwriting the single-buffered inputs.
 __global__ void k_conv_fwd(int64_t N, ConvDev c, DSpline sp, WSrc ws,
                            const int64_t* __restrict__ row_ptr,
                            const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
@@ -853,6 +854,7 @@ __global__ void k_conv_fwd(int64_t N, ConvDev c, DSpline sp, WSrc ws,
       }
       acc[cid * 32 + lane] += a;
     }
+    __syncthreads();  // all warps must finish reading hs/wsm before the next edge stages them
   }
   if (ok) {
     for (int cid = wid; cid < nco; cid += 4)

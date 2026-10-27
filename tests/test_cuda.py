@@ -1,5 +1,10 @@
 """CUDA backend: parity with the CPU engine and with mace-torch (run on a GPU node)."""
 
+import os
+from pathlib import Path
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 import torch
@@ -112,3 +117,28 @@ def test_cuda_atomic_energy_output_modes(precision):
                                            rtol=0, atol=2e-5 if precision == "fp32" else 1e-11)
                 totals = np.bincount(graph.system, weights=result["node_energy"])
                 np.testing.assert_allclose(totals, result["energy"], rtol=0, atol=1e-10)
+
+
+def test_cuda_generic_convolution_fallback():
+    """Keep generic kernels qualified even when JIT kernels are the default."""
+    test_file = Path(__file__).resolve()
+    cases = [
+        "test_cuda_fp32_matches_mace[corr4]",
+        "test_cuda_fp32_matches_mace[residual]",
+        "test_cuda_matches_cpu_and_mace[corr4]",
+        "test_cuda_matches_cpu_and_mace[att]",
+    ]
+    env = os.environ.copy()
+    env.update(TM_JIT="0", TM_GRAPH="0")
+    env.pop("TM_PROFILE", None)
+    # Kernel switches can be cached on first use, so isolate this configuration.
+    # Explicit existing node IDs also prevent recursive execution of this test.
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-W", "ignore",
+         *(f"{test_file}::{case}" for case in cases)],
+        cwd=test_file.parent.parent, env=env, capture_output=True, text=True, timeout=300,
+    )
+    assert result.returncode == 0, (
+        f"Generic CUDA convolution parity failed (exit {result.returncode}).\n"
+        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
