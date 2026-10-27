@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import itertools
+import operator
+import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence
 
@@ -190,7 +192,15 @@ class TurboMACE:
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
                  precision: str = "fp64"):
         self.device = str(device)
+        if self.device != "cpu" and re.fullmatch(r"cuda(?::[0-9]+)?", self.device) is None:
+            raise ValueError("device must be 'cpu', 'cuda', or 'cuda:<nonnegative index>'")
+        if radial not in ("exact", "spline"):
+            raise ValueError("radial must be 'exact' or 'spline'")
+        if precision not in ("fp64", "fp32"):
+            raise ValueError("precision must be 'fp64' or 'fp32'")
         self.is_cuda = self.device.startswith("cuda")
+        if not self.is_cuda and precision != "fp64":
+            raise ValueError("the CPU backend supports only precision='fp64'")
         if self.is_cuda and not _core.has_cuda:
             raise RuntimeError("turbomace was built without CUDA support (no nvcc at build time)")
         self.program = program
@@ -252,11 +262,48 @@ class TurboMACE:
         """Zero-copy evaluation on torch tensors (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
-        are freshly allocated torch tensors on the same device.
+        are freshly allocated torch tensors on the same device. Tensor metadata
+        is checked without copying or synchronizing device data. Callers must
+        provide valid geometry and update ``version`` when graph metadata changes.
         """
         import torch
 
-        N, S = int(positions.shape[0]), int(n_systems)
+        try:
+            S = operator.index(n_systems)
+        except TypeError:
+            raise TypeError("n_systems must be an integer") from None
+        if isinstance(n_systems, bool) or S < 0 or S > np.iinfo(np.int32).max:
+            raise ValueError("n_systems must be a nonnegative int32-sized integer")
+        if self.is_cuda:
+            device_index = int(self.device.split(":")[1]) if ":" in self.device else 0
+            expected_device = torch.device("cuda", device_index)
+        else:
+            expected_device = torch.device("cpu")
+        tensors = (("positions", positions, torch.float64), ("species", species, torch.int32),
+                   ("system", system, torch.int32), ("sender", sender, torch.int32),
+                   ("receiver", receiver, torch.int32), ("shifts", shifts, torch.float64))
+        for name, tensor, dtype in tensors:
+            if not isinstance(tensor, torch.Tensor):
+                raise TypeError(f"{name} must be a torch.Tensor")
+            if tensor.device != expected_device:
+                raise ValueError(f"{name} must be on {expected_device}, got {tensor.device}")
+            if tensor.dtype != dtype:
+                raise TypeError(f"{name} must have dtype {dtype}, got {tensor.dtype}")
+            if tensor.layout != torch.strided or not tensor.is_contiguous():
+                raise ValueError(f"{name} must be a contiguous strided tensor")
+        if positions.ndim != 2 or positions.shape[1] != 3:
+            raise ValueError("positions must have shape (N, 3)")
+        if sender.ndim != 1:
+            raise ValueError("sender must have shape (E,)")
+        N, E = positions.shape[0], sender.shape[0]
+        if max(N, E) > np.iinfo(np.int32).max:
+            raise ValueError("atom and edge counts must fit int32 indices")
+        if N and S == 0:
+            raise ValueError("n_systems must be positive for nonempty positions")
+        for name, tensor, shape in (("species", species, (N,)), ("system", system, (N,)),
+                                    ("receiver", receiver, (E,)), ("shifts", shifts, (E, 3))):
+            if tensor.shape != shape:
+                raise ValueError(f"{name} must have shape {shape}, got {tuple(tensor.shape)}")
         dev = positions.device
         _keep = self._set_features(system, S, features)  # noqa: F841
         energy = torch.empty(S, dtype=torch.float64, device=dev)
@@ -266,7 +313,7 @@ class TurboMACE:
         if self.is_cuda:
             ptr = lambda t: 0 if t is None else t.data_ptr()  # noqa: E731
             stream = torch.cuda.current_stream(dev).cuda_stream
-            self.engine.compute_ptr(N, int(sender.shape[0]), S, ptr(positions), ptr(species),
+            self.engine.compute_ptr(N, E, S, ptr(positions), ptr(species),
                                     ptr(system), ptr(sender), ptr(receiver), ptr(shifts),
                                     int(version), forces, virial, ptr(energy), ptr(F), ptr(W), ptr(NE),
                                     stream)
