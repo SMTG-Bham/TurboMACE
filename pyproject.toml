@@ -1,0 +1,36 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.4"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "turbomace"
+version = "0.1.0"
+description = "Fast standalone inference engine for MACE interatomic potentials (CPU + CUDA)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+export = ["torch>=2.3", "mace-torch>=0.3.10", "safetensors"]
+ase = ["ase>=3.23", "vesin>=0.3"]
+torchsim = ["torch>=2.3", "torch-sim-atomistic>=0.5"]
+test = ["pytest", "ase>=3.23", "vesin>=0.3", "torch>=2.3", "mace-torch>=0.3.10", "safetensors"]
+
+[project.scripts]
+turbomace-export = "turbomace.export.cli:main"
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.build-type = "Release"
+wheel.packages = ["python/turbomace"]
+build-dir = "build/{wheel_tag}"
+
+[tool.scikit-build.cmake.define]
+TURBOMACE_CUDA = { env = "TURBOMACE_CUDA", default = "AUTO" }
+TURBOMACE_OPENMP = { env = "TURBOMACE_OPENMP", default = "ON" }
+TURBOMACE_NATIVE = { env = "TURBOMACE_NATIVE", default = "OFF" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: needs foundation-model downloads", "cuda: needs a CUDA device"]

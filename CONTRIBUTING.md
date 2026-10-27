@@ -1,0 +1,32 @@
+# Contributing to TurboMACE
+
+## 1. Speed first, at every stage
+Efficiency and speed are the top priority. Only correctness against the accuracy targets outranks them.
+
+- **Hot-path layouts and kernels.** Contiguous layouts, no per-call allocation, no host-device syncs, no Python in the per-step loop beyond one binding call.
+- **Simple vs fast.** When a simpler and a faster implementation compete, the faster one wins unless it costs accuracy. Temporary simplifications are tracked as `TODO(perf)` with the expected cost.
+- **Benchmarks.** Every PR that touches the engine runs `bench/` and reports wall time, atoms·steps/s and peak memory. A regression of more than 3% must be justified.
+- **Profiling.** Profile before and after any non-trivial change (perf/Instruments/VTune on CPU; Nsight Systems/Compute on GPU).
+- **Competing designs.** Implement both behind a switch, benchmark them, and keep the winner per backend.
+- **Validation code stays off the default path.** That means the exact radial-MLP mode and the torch reference executor.
+
+## 2. Clean-room provenance
+TurboMACE is written only from:
+- the mathematical specifications in `docs/` and in the design plan;
+- the MACE and e3nn papers;
+- the public mace-torch and e3nn model APIs, which the exporter calls.
+
+**Do not open or copy code** from symmetrix, torch-sim internals, cuEquivariance or openEquivariance. You may still:
+- use mace-torch as the numerical oracle in tests and as the export-time API;
+- use torch-sim's public `ModelInterface` and neighbour-list signatures;
+- benchmark other implementations as black boxes.
+
+## 3. Accuracy
+**Exact mode vs mace-torch (fp64), absolute tolerances:**
+- Interaction energy within 1e-10 eV/atom.
+- Forces within 1e-9 eV/Å.
+- Stress within 1e-10 eV/Å³.
+
+**Spline mode:** report the error achieved. Default targets are 1e-6 eV/atom and 1e-5 eV/Å.
+
+**Backward passes:** every op's backward is checked against fp64 central finite differences.

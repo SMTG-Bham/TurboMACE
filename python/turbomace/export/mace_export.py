@@ -1,0 +1,559 @@
+"""Compile a mace-torch model into a TurboMACE op program.
+
+Every linear map is recovered by *probing* the model's own modules on basis
+inputs; constant buffers (coupling tensors, normalisation constants) are read
+as stored. Nothing about e3nn's normalisation conventions is re-derived.
+"""
+
+from __future__ import annotations
+
+import itertools
+import logging
+from collections import defaultdict
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+import torch
+
+from ..program import Irreps, Program, block_offsets, irreps_dim
+
+log = logging.getLogger(__name__)
+
+SUPPORTED_MODELS = ("MACE", "ScaleShiftMACE")
+RESIDUAL_BLOCKS = (
+    "RealAgnosticResidualInteractionBlock",
+    "RealAgnosticDensityResidualInteractionBlock",
+)
+PLAIN_BLOCKS = (
+    "RealAgnosticInteractionBlock",
+    "RealAgnosticDensityInteractionBlock",
+)
+DENSITY_BLOCKS = (
+    "RealAgnosticDensityInteractionBlock",
+    "RealAgnosticDensityResidualInteractionBlock",
+)
+
+
+class UnsupportedModelError(ValueError):
+    pass
+
+
+# ======================================================================== utils
+def _irreps(ir) -> Irreps:
+    return [[int(mul), int(irrep.l), int(irrep.p)] for mul, irrep in ir]
+
+
+def _np(t: torch.Tensor) -> np.ndarray:
+    return t.detach().cpu().to(torch.float64).numpy()
+
+
+def _blocks_match(a, b) -> bool:
+    return a[1] == b[1] and a[2] == b[2]
+
+
+def _dense_to_paths(
+    M: np.ndarray, irreps_in: Irreps, irreps_out: Irreps, tol: float = 1e-11
+) -> List[Tuple[int, int, np.ndarray]]:
+    """Split a dense equivariant matrix (mul_ir layout) into per-block weights.
+
+    Returns a list of (in_block, out_block, W[mul_in, mul_out]) and checks that
+    the reconstruction reproduces ``M`` (i.e. that the map really is
+    block-diagonal in irreps and acts as identity on the m index).
+    """
+    oi, oo = block_offsets(irreps_in), block_offsets(irreps_out)
+    paths = []
+    recon = np.zeros_like(M)
+    for bi, (mi, li, pi) in enumerate(irreps_in):
+        for bo, (mo, lo, po) in enumerate(irreps_out):
+            if (li, pi) != (lo, po):
+                continue
+            d = 2 * li + 1
+            rows = oi[bi] + np.arange(mi) * d
+            cols = oo[bo] + np.arange(mo) * d
+            W = M[np.ix_(rows, cols)].copy()  # m = 0 component
+            if np.abs(W).max(initial=0.0) == 0.0:
+                continue
+            paths.append((bi, bo, W))
+            for m in range(d):
+                recon[np.ix_(rows + m, cols + m)] = W
+    err = np.abs(recon - M).max(initial=0.0)
+    scale = max(np.abs(M).max(initial=0.0), 1.0)
+    if err > tol * scale:
+        raise RuntimeError(f"probed linear map is not irrep-block structured (err={err:.3e})")
+    return paths
+
+
+def _activation_spec(act_module) -> Dict:
+    """Identify a (normalised) scalar activation by evaluating it."""
+    x = torch.linspace(-3.0, 3.0, 61, dtype=torch.float64)
+    with torch.no_grad():
+        y = act_module(x)
+    candidates = {
+        "silu": torch.nn.functional.silu,
+        "tanh": torch.tanh,
+        "abs": torch.abs,
+        "sigmoid": torch.sigmoid,
+    }
+    for name, f in candidates.items():
+        base = f(x)
+        mask = base.abs() > 1e-3
+        cst = (y[mask] / base[mask]).mean()
+        if torch.allclose(y, cst * base, rtol=1e-12, atol=1e-12):
+            return {"fn": name, "cst": float(cst)}
+    if torch.allclose(y, x, rtol=1e-12, atol=1e-12):
+        return {"fn": "identity", "cst": 1.0}
+    raise UnsupportedModelError(f"unrecognised activation {act_module!r}")
+
+
+class Exporter:
+    def __init__(self, model: torch.nn.Module, head: Optional[str] = None):
+        cls = type(model).__name__
+        if cls not in SUPPORTED_MODELS:
+            raise UnsupportedModelError(f"model class {cls} is not supported")
+        self.model = model.double().eval()
+        for p in self.model.parameters():
+            p.requires_grad_(False)
+        self.cls = cls
+        self.prog = Program(meta={}, ops=[], tensors={})
+        self.n_el = len(model.atomic_numbers)
+        heads = list(getattr(model, "heads", ["Default"]) or ["Default"])
+        if head is None:
+            if len(heads) > 1:
+                default = [h for h in heads if h.lower() == "default"]
+                head = default[0] if default else heads[0]
+                log.warning("multihead model: exporting head %r of %s", head, heads)
+            else:
+                head = heads[0]
+        if head not in heads:
+            raise ValueError(f"head {head!r} not in {heads}")
+        self.heads = heads
+        self.head = head
+        self.head_idx = heads.index(head)
+        self.n_heads = len(heads)
+
+    # ------------------------------------------------------------------ probes
+    def probe_linear(self, fn, irreps_in: Irreps, irreps_out: Irreps):
+        """Probe ``fn`` (a linear map, possibly with bias) on basis inputs."""
+        D = irreps_dim(irreps_in)
+        with torch.no_grad():
+            zero = fn(torch.zeros(1, D, dtype=torch.float64))
+            M = fn(torch.eye(D, dtype=torch.float64)) - zero
+        bias = _np(zero[0])
+        paths = _dense_to_paths(_np(M), irreps_in, irreps_out)
+        return paths, bias
+
+    def emit_linear(self, x: str, out: str, fn, irreps_in, irreps_out, scale=1.0,
+                    col_select=None) -> str:
+        paths, bias = self.probe_linear(fn, irreps_in, irreps_out)
+        if col_select is not None:  # restrict output irreps (head slicing)
+            paths, bias, irreps_out = col_select(paths, bias, irreps_out)
+        attrs = {"irreps_in": irreps_in, "irreps_out": irreps_out, "paths": []}
+        params = {}
+        for k, (bi, bo, W) in enumerate(paths):
+            attrs["paths"].append([bi, bo])
+            params[f"w{k}"] = self.prog.add_tensor("linear_w", W * scale)
+        oo = block_offsets(irreps_out)
+        bias_blocks = {}
+        for bo, (mo, lo, _) in enumerate(irreps_out):
+            b = bias[oo[bo]: oo[bo] + mo * (2 * lo + 1)]
+            if np.abs(b).max(initial=0.0) > 0:
+                if lo != 0:
+                    raise RuntimeError("non-scalar bias in linear map")
+                bias_blocks[bo] = b * scale
+        if bias_blocks:
+            attrs["bias_blocks"] = sorted(bias_blocks)
+            for bo, b in bias_blocks.items():
+                params[f"b{bo}"] = self.prog.add_tensor("linear_b", b)
+        return self.prog.add_op("linear", [x], out, attrs, params)
+
+    def emit_elem_linear(self, x: str, out: str, fctp, irreps_in, irreps_out,
+                         n_el: int) -> str:
+        """One-hot "selector" tensor product -> per-element linear map."""
+        D = irreps_dim(irreps_in)
+        per_el = []
+        for e in range(n_el):
+            attrs = torch.zeros(D, n_el, dtype=torch.float64)
+            attrs[:, e] = 1.0
+            with torch.no_grad():
+                M = fctp(torch.eye(D, dtype=torch.float64), attrs)
+                z = fctp(torch.zeros(1, D, dtype=torch.float64), attrs[:1])
+            if np.abs(_np(z)).max() > 0:
+                raise RuntimeError("element linear map has a bias")
+            per_el.append(_dense_to_paths(_np(M), irreps_in, irreps_out))
+        keys = sorted({(bi, bo) for paths in per_el for bi, bo, _ in paths})
+        attrs = {"irreps_in": irreps_in, "irreps_out": irreps_out, "paths": []}
+        params = {}
+        for k, (bi, bo) in enumerate(keys):
+            mi, mo = irreps_in[bi][0], irreps_out[bo][0]
+            W = np.zeros((n_el, mi, mo))
+            for e, paths in enumerate(per_el):
+                for pbi, pbo, w in paths:
+                    if (pbi, pbo) == (bi, bo):
+                        W[e] = w
+            attrs["paths"].append([bi, bo])
+            params[f"w{k}"] = self.prog.add_tensor("elem_linear_w", W)
+        return self.prog.add_op("elem_linear", [x], out, attrs, params)
+
+    # ------------------------------------------------------------------ radial
+    def fcn_spec(self, fcn) -> List[Dict]:
+        """Layers of an e3nn FullyConnectedNet as (effective weight, act)."""
+        layers = []
+        for layer in fcn:
+            W = layer.weight.detach().to(torch.float64)
+            h_in = W.shape[0]
+            var_in = float(getattr(layer, "var_in", 1.0))
+            var_out = float(getattr(layer, "var_out", 1.0))
+            if layer.act is not None:
+                Weff = W / (h_in * var_in) ** 0.5
+                act = _activation_spec(layer.act)
+                act["cst"] *= var_out ** 0.5
+            else:
+                Weff = W / (h_in * var_in / var_out) ** 0.5
+                act = None
+            layers.append({"w": _np(Weff), "act": act})
+        # Self-check against the module itself.
+        x = torch.randn(17, layers[0]["w"].shape[0], dtype=torch.float64)
+        with torch.no_grad():
+            ref = _np(fcn(x))
+        h = _np(x)
+        for L in layers:
+            h = h @ L["w"]
+            if L["act"] is not None:
+                h = _np_act(h, L["act"])
+        if not np.allclose(h, ref, rtol=1e-12, atol=1e-12):
+            raise RuntimeError("FullyConnectedNet layout not understood")
+        return layers
+
+    def emit_radial_basis(self):
+        re = self.model.radial_embedding
+        bf = re.bessel_fn
+        bname = type(bf).__name__
+        if bname != "BesselBasis":
+            raise UnsupportedModelError(f"radial basis {bname} not supported yet")
+        basis = {
+            "type": "bessel",
+            "w": _np(bf.bessel_weights).tolist(),
+            "prefactor": float(bf.prefactor),
+        }
+        cutoff = {"p": int(re.cutoff_fn.p), "r_max": float(re.cutoff_fn.r_max)}
+        transform = {"type": "none"}
+        if hasattr(re, "distance_transform"):
+            tname = type(re.distance_transform).__name__
+            if tname != "AgnesiTransform":
+                raise UnsupportedModelError(f"distance transform {tname} not supported yet")
+            dt = re.distance_transform
+            Z = [int(z) for z in self.model.atomic_numbers]
+            radii = _np(dt.covalent_radii)[Z]
+            transform = {
+                "type": "agnesi",
+                "q": float(dt.q), "p": float(dt.p), "a": float(dt.a),
+                "radii": radii.tolist(),
+            }
+        apply_cutoff = bool(getattr(re, "apply_cutoff", True))
+        return {"basis": basis, "cutoff": cutoff, "transform": transform,
+                "apply_cutoff": apply_cutoff}
+
+    # ------------------------------------------------------------------ conv
+    def emit_conv(self, h: str, out: str, tp, w: str, w_off: int, sh_lmax: int):
+        irreps_in1 = _irreps(tp.irreps_in1)
+        irreps_in2 = _irreps(tp.irreps_in2)
+        irreps_out = _irreps(tp.irreps_out)
+        o1, o2, oo = (block_offsets(irreps_in1), block_offsets(irreps_in2),
+                      block_offsets(irreps_out))
+        wnumel = tp.weight_numel
+        instr = []
+        params = {}
+        woff = 0
+        for k, ins in enumerate(tp.instructions):
+            if ins.connection_mode != "uvu" or not ins.has_weight:
+                raise UnsupportedModelError(f"conv instruction {ins} not supported")
+            mul1, l1, _ = irreps_in1[ins.i_in1]
+            mul2, l2, _ = irreps_in2[ins.i_in2]
+            mulo, lo, _ = irreps_out[ins.i_out]
+            assert mul2 == 1 and mulo == mul1
+            d1, d2, do = 2 * l1 + 1, 2 * l2 + 1, 2 * lo + 1
+            B = d1 * d2
+            x = torch.zeros(B, irreps_dim(irreps_in1), dtype=torch.float64)
+            y = torch.zeros(B, irreps_dim(irreps_in2), dtype=torch.float64)
+            wt = torch.zeros(B, wnumel, dtype=torch.float64)
+            for m1, m2 in itertools.product(range(d1), range(d2)):
+                b = m1 * d2 + m2
+                x[b, o1[ins.i_in1] + m1] = 1.0  # channel u = 0
+                y[b, o2[ins.i_in2] + m2] = 1.0
+            wt[:, woff] = 1.0
+            with torch.no_grad():
+                res = _np(tp(x, y, wt))
+            cg = res[:, oo[ins.i_out]: oo[ins.i_out] + do].reshape(d1, d2, do)
+            nz = np.argwhere(np.abs(cg) > 1e-14)
+            entries = np.array(
+                [[M, m1, m2] for m1, m2, M in nz], dtype=np.int32
+            ).reshape(-1, 3)
+            vals = np.array([cg[m1, m2, M] for m1, m2, M in nz])
+            instr.append({
+                "in_block": int(ins.i_in1), "sh_l": int(l2), "sh_off": int(o2[ins.i_in2]),
+                "out_block": int(ins.i_out), "w_off": int(w_off + woff),
+            })
+            params[f"cg_idx{k}"] = self.prog.add_tensor("cg_idx", entries, np.int32)
+            params[f"cg_val{k}"] = self.prog.add_tensor("cg_val", vals)
+            woff += mul1
+        assert woff == wnumel
+        attrs = {"irreps_in": irreps_in1, "irreps_out": irreps_out,
+                 "sh_lmax": sh_lmax, "instructions": instr}
+        return self.prog.add_op("conv", [h, "Y", w], out, attrs, params)
+
+    # ------------------------------------------------------------------ product
+    def emit_symcon(self, x: str, out: str, sc_mod, irreps_in: Irreps,
+                    irreps_out: Irreps, agnostic: bool):
+        """Symmetric contraction -> per-output-block sparse polynomial."""
+        if type(sc_mod).__name__ != "SymmetricContraction":
+            raise UnsupportedModelError(
+                f"{type(sc_mod).__name__}: convert cuEquivariance models back to e3nn first"
+            )
+        C = irreps_in[0][0]
+        assert all(m == C for m, _, _ in irreps_in)
+        assert all(m == C for m, _, _ in irreps_out)
+        n_comp = sum(2 * l + 1 for _, l, _ in irreps_in)
+        blocks = []
+        params = {}
+        for b, contraction in enumerate(sc_mod.contractions):
+            L = irreps_out[b][1]
+            corr = contraction.correlation
+            # weights for each nu: weights_max (nu = corr), weights[i] (nu = corr-1-i)
+            W_by_nu = {corr: contraction.weights_max}
+            for i, w in enumerate(contraction.weights):
+                W_by_nu[corr - 1 - i] = w
+            mono_index: Dict[Tuple[int, ...], int] = {}
+            entries = defaultdict(float)  # (M, mono, k_global) -> value
+            W_all = []
+            k0 = 0
+            for nu in range(1, corr + 1):
+                U = _np(contraction.U_tensors(nu))
+                if L == 0:
+                    U = U[None]
+                W = _np(W_by_nu[nu])  # [n_el, K, C]
+                K = W.shape[1]
+                assert U.shape[-1] == K and U.shape[1] == n_comp
+                nz = np.argwhere(np.abs(U) > 0)
+                for idx in nz:
+                    M, comps, k = int(idx[0]), tuple(sorted(int(i) for i in idx[1:-1])), int(idx[-1])
+                    mono = mono_index.setdefault(comps, len(mono_index))
+                    entries[(M, mono, k0 + k)] += float(U[tuple(idx)])
+                W_all.append(W)
+                k0 += K
+            W_all = np.concatenate(W_all, axis=1)  # [n_el, K_total, C]
+            # drop numerically-zero symmetrised coefficients
+            vmax = max((abs(v) for v in entries.values()), default=0.0)
+            keep = [(k, v) for k, v in entries.items() if abs(v) > 1e-14 * vmax]
+            monos = sorted(mono_index, key=lambda t: (len(t), t))
+            remap = {mono_index[t]: i for i, t in enumerate(monos)}
+            deg = max(len(t) for t in monos)
+            mono_arr = -np.ones((len(monos), deg), dtype=np.int32)
+            for i, t in enumerate(monos):
+                mono_arr[i, : len(t)] = t
+            ent = np.array([[M, remap[mo], k] for (M, mo, k), _ in keep], dtype=np.int32)
+            val = np.array([v for _, v in keep])
+            order = np.lexsort((ent[:, 2], ent[:, 0], ent[:, 1]))
+            params[f"mono{b}"] = self.prog.add_tensor("sc_mono", mono_arr, np.int32)
+            params[f"uidx{b}"] = self.prog.add_tensor("sc_uidx", ent[order], np.int32)
+            params[f"uval{b}"] = self.prog.add_tensor("sc_uval", val[order])
+            params[f"w{b}"] = self.prog.add_tensor("sc_w", W_all)
+            blocks.append({"L": L, "correlation": corr, "n_mono": len(monos)})
+        attrs = {"irreps_in": irreps_in, "irreps_out": irreps_out, "blocks": blocks,
+                 "n_comp": n_comp, "agnostic": agnostic}
+        return self.prog.add_op("symcon", [x], out, attrs, params)
+
+    # ------------------------------------------------------------------ main
+    def export(self) -> Program:
+        m = self.model
+        P = self.prog
+        Z = [int(z) for z in m.atomic_numbers]
+        r_max = float(m.r_max)
+        sh = m.spherical_harmonics
+        sh_lmax = int(sh._lmax) if hasattr(sh, "_lmax") else int(max(sh.irreps_out.ls))
+        if not getattr(sh, "normalize", True):
+            raise UnsupportedModelError("unnormalised spherical harmonics")
+        for name in ("joint_embedding", "embedding_readout"):
+            if hasattr(m, name):
+                raise UnsupportedModelError(f"{name} (embedding_specs) not supported yet")
+
+        radial = self.emit_radial_basis()
+
+        # E0, scale/shift for the selected head
+        # mace stores E0 as [n_el] or [n_heads, n_el] (it uses atleast_2d(.).T)
+        e0 = np.atleast_2d(_np(m.atomic_energies_fn.atomic_energies)).T
+        e0 = e0[:, self.head_idx if e0.shape[1] > 1 else 0].copy()
+        scale, shift = 1.0, 0.0
+        if self.cls == "ScaleShiftMACE":
+            s = np.atleast_1d(_np(m.scale_shift.scale))
+            t = np.atleast_1d(_np(m.scale_shift.shift))
+            scale = float(s[self.head_idx] if s.size > 1 else s[0])
+            shift = float(t[self.head_idx] if t.size > 1 else t[0])
+
+        # node embedding (one-hot linear) -> element table
+        emb_irreps = _irreps(m.node_embedding.linear.irreps_out)
+        with torch.no_grad():
+            table = _np(m.node_embedding(torch.eye(self.n_el, dtype=torch.float64)))
+        P.add_op("embed", [], "h0", {"irreps_out": emb_irreps},
+                 {"table": P.add_tensor("embed", table)})
+
+        # radial: all per-layer edge MLPs evaluated from one basis
+        groups = []
+        col = 0
+        layer_cols = []
+        for i, inter in enumerate(m.interactions):
+            cname = type(inter).__name__
+            if cname not in RESIDUAL_BLOCKS + PLAIN_BLOCKS:
+                raise UnsupportedModelError(f"interaction block {cname} not supported yet")
+            tw = self.fcn_spec(inter.conv_tp_weights)
+            ncol = tw[-1]["w"].shape[1]
+            groups.append({"layers": tw, "post": "none", "col": col, "ncol": ncol})
+            entry = {"w": col}
+            col += ncol
+            if cname in DENSITY_BLOCKS:
+                dl = self.fcn_spec(inter.density_fn)
+                groups.append({"layers": dl, "post": "tanh_sq", "col": col, "ncol": 1})
+                entry["density"] = col
+                col += 1
+            layer_cols.append(entry)
+        rattrs = dict(radial)
+        rattrs["groups"] = []
+        rparams = {}
+        for g, grp in enumerate(groups):
+            rattrs["groups"].append({
+                "post": grp["post"], "col": grp["col"], "ncol": grp["ncol"],
+                "acts": [L["act"] for L in grp["layers"]],
+            })
+            for j, L in enumerate(grp["layers"]):
+                rparams[f"g{g}_w{j}"] = P.add_tensor("radial_w", L["w"])
+        rattrs["n_out"] = col
+        P.add_op("radial", ["r"], "R", rattrs, rparams)
+
+        if hasattr(m, "pair_repulsion"):
+            zb = m.pair_repulsion_fn
+            P.add_op("zbl", ["r"], "e_zbl", {
+                "c": _np(zb.c).tolist(), "p": int(zb.p),
+                "a_exp": float(zb.a_exp), "a_prefactor": float(zb.a_prefactor),
+                "radii": _np(zb.covalent_radii)[Z].tolist(), "Z": Z,
+            })
+
+        h = "h0"
+        h_irreps = emb_irreps
+        energy_terms = ["e_zbl"] if hasattr(m, "pair_repulsion") else []
+        feats = []
+        for i, (inter, prod) in enumerate(zip(m.interactions, m.products)):
+            cname = type(inter).__name__
+            residual = cname in RESIDUAL_BLOCKS
+            density = cname in DENSITY_BLOCKS
+            node_irreps = _irreps(inter.node_feats_irreps)
+            assert node_irreps == h_irreps, (node_irreps, h_irreps)
+            sc = None
+            if residual:
+                sc = self.emit_elem_linear(
+                    h, f"sc{i}", inter.skip_tp, node_irreps,
+                    _irreps(inter.skip_tp.irreps_out), self.n_el)
+            up_out = _irreps(inter.linear_up.irreps_out)
+            up = self.emit_linear(h, f"up{i}", inter.linear_up, node_irreps, up_out)
+            msg = self.emit_conv(up, f"conv{i}", inter.conv_tp, "R",
+                                 layer_cols[i]["w"], sh_lmax)
+            mid = _irreps(inter.conv_tp.irreps_out)
+            target = _irreps(inter.linear.irreps_out)
+            avg = float(inter.avg_num_neighbors)
+            msg = self.emit_linear(msg, f"msg{i}", inter.linear, mid, target,
+                                   scale=1.0 if density else 1.0 / avg)
+            if density:
+                P.add_op("edge_sum", ["R"], f"rho{i}", {"col": layer_cols[i]["density"]})
+                msg = P.add_op("node_div", [msg, f"rho{i}"], f"msgd{i}", {"a": 1.0, "b": 1.0})
+            if not residual:
+                msg = self.emit_elem_linear(msg, f"msgs{i}", inter.skip_tp, target,
+                                            _irreps(inter.skip_tp.irreps_out), self.n_el)
+            # product basis
+            agnostic = bool(getattr(prod, "use_agnostic_product", False))
+            sc_irreps_out = _irreps(prod.linear.irreps_in)
+            pc = self.emit_symcon(msg, f"pc{i}", prod.symmetric_contractions,
+                                  target, sc_irreps_out, agnostic)
+            hid = _irreps(prod.linear.irreps_out)
+            hn = self.emit_linear(pc, f"pl{i}", prod.linear, sc_irreps_out, hid)
+            if prod.use_sc and sc is not None:
+                hn = P.add_op("add", [hn, sc], f"h{i+1}", {})
+            h, h_irreps = hn, hid
+            feats.append((h, h_irreps))
+
+        # readouts
+        for i, ro in enumerate(m.readouts):
+            fh, f_irreps = feats[-1] if len(m.readouts) == 1 else feats[i]
+            energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
+
+        P.add_op("energy", energy_terms, "E", {"scale": scale, "shift": shift},
+                 {"e0": P.add_tensor("e0", e0)})
+        P.meta = {
+            "model_class": self.cls,
+            "atomic_numbers": Z,
+            "r_max": r_max,
+            "sh_lmax": sh_lmax,
+            "head": self.head,
+            "heads": self.heads,
+            "num_interactions": len(m.interactions),
+        }
+        return P
+
+    def emit_readout(self, ro, x: str, irreps_in: Irreps, out: str) -> str:
+        P = self.prog
+        name = type(ro).__name__
+        nh, hi = self.n_heads, self.head_idx
+
+        def pick_out_col(paths, bias, irreps_out):
+            # keep only this head's scalar output channel
+            new = [(bi, bo, W[:, hi: hi + 1]) for bi, bo, W in paths]
+            return new, bias[hi: hi + 1], [[1, 0, 1]]
+
+        if name == "LinearReadoutBlock":
+            return self.emit_linear(x, out, ro.linear, irreps_in,
+                                    _irreps(ro.linear.irreps_out), col_select=pick_out_col)
+        if name not in ("NonLinearReadoutBlock", "NonLinearBiasReadoutBlock"):
+            raise UnsupportedModelError(f"readout {name} not supported")
+        hidden = _irreps(ro.linear_1.irreps_out)
+        assert len(hidden) == 1 and hidden[0][1] == 0
+        H = hidden[0][0]
+        Hh = H // nh
+        sel = slice(hi * Hh, (hi + 1) * Hh) if nh > 1 else slice(0, H)
+        hid_irreps = [[sel.stop - sel.start, 0, 1]]
+
+        def pick_hidden_cols(paths, bias, irreps_out):
+            return [(bi, bo, W[:, sel]) for bi, bo, W in paths], bias[sel], hid_irreps
+
+        def pick_hidden_both(paths, bias, irreps_out):
+            return [(bi, bo, W[sel][:, sel]) for bi, bo, W in paths], bias[sel], hid_irreps
+
+        def pick_rows_out(paths, bias, irreps_out):
+            return [(bi, bo, W[sel][:, hi: hi + 1]) for bi, bo, W in paths], \
+                bias[hi: hi + 1], [[1, 0, 1]]
+
+        act = _activation_spec(ro.non_linearity.acts[0])
+        a = self.emit_linear(x, out + "_l1", ro.linear_1, irreps_in, hidden,
+                             col_select=pick_hidden_cols)
+        a = P.add_op("act", [a], out + "_a1", act)
+        if name == "NonLinearBiasReadoutBlock":
+            a = self.emit_linear(a, out + "_lm", ro.linear_mid, hidden, hidden,
+                                 col_select=pick_hidden_both)
+            a = P.add_op("act", [a], out + "_a2", act)
+        return self.emit_linear(a, out, ro.linear_2, hidden,
+                                _irreps(ro.linear_2.irreps_out), col_select=pick_rows_out)
+
+
+def _np_act(x: np.ndarray, act: Dict) -> np.ndarray:
+    f = act["fn"]
+    if f == "silu":
+        y = x / (1.0 + np.exp(-x))
+    elif f == "tanh":
+        y = np.tanh(x)
+    elif f == "abs":
+        y = np.abs(x)
+    elif f == "sigmoid":
+        y = 1.0 / (1.0 + np.exp(-x))
+    else:
+        y = x
+    return act["cst"] * y
+
+
+def export_model(model, head: Optional[str] = None) -> Program:
+    return Exporter(model, head).export()
