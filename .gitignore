@@ -7,3 +7,4 @@ __pycache__/
 *.tmace
 bench/results/
 .venv-cluster/
+.conda/

@@ -18,6 +18,21 @@ ts_model = tm.TorchSimModel(model)                # torch-sim
 
 See `CONTRIBUTING.md` for the speed-first and clean-room rules, and `PERF_NOTES.md` for profiling notes and what was tried.
 
+## Local development with Conda
+
+```bash
+bash build_tools/create_env.sh
+conda activate "$PWD/.conda/dev"
+make test
+make bench-smoke
+```
+
+This creates a repository-local CPU environment and builds an editable install.
+See [build_tools/README.md](build_tools/README.md) for dependency snapshots,
+rebuilding, optional torch-sim, and CUDA setup. The
+[benchmark suite](bench/README.md) provides deterministic workloads, machine-readable
+results, accuracy checks, and revision-to-revision regression comparisons.
+
 ## Status
 
 | Area | State |

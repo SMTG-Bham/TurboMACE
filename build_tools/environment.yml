@@ -1,0 +1,14 @@
+# Portable CPU development specification. Exact, platform-specific snapshots live in locks/.
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - pip
+  - numpy=2.2
+  - cmake>=3.24,<5
+  - ninja
+  - cxx-compiler
+  - openblas
+  - libblas=*=*openblas
+  - libcblas=*=*openblas

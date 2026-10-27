@@ -1,0 +1,7 @@
+{
+  "platform": "Linux-7.1.5-070105-generic-x86_64-with-glibc2.43",
+  "machine": "x86_64",
+  "python": "3.12.16",
+  "conda": "conda 26.5.3",
+  "note": "Conda URLs include MD5; pip requirements pin versions, not wheel hashes. Editable checkout excluded."
+}
