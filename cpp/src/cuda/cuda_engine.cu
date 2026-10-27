@@ -2483,6 +2483,7 @@ void TM_ENGINE::add_op(const std::string& kind, std::vector<int> in, int out, co
   impl->drop_graph();
 }
 void TM_ENGINE::set_options(const Options& o) {
+  o.validate();
   impl->opt = o;
   impl->prepared = false;
   impl->drop_graph();
@@ -2575,6 +2576,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     }
   }
   if (!E.prepared) {
+    E.spline_err = 0.0;
     for (auto& op : E.ops) op->prepare(E);
     E.prepared = true;
   }

@@ -9,6 +9,7 @@
 // Feature values are block-major: block b of irreps (mul, l) is a contiguous
 // [N, 2l+1, mul] array starting at N * off[b].
 
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -96,6 +97,13 @@ struct Options {
   double spline_tol = 1e-7;   // max error of the radial splines relative to column max
   double spline_rmin = 0.4;   // below this (unphysical) distance accuracy is not enforced
   int64_t spline_mem_budget = int64_t(512) << 20;
+
+  void validate() const {
+    if (!std::isfinite(spline_tol) || spline_tol <= 0)
+      throw std::invalid_argument("spline_tol must be finite and positive");
+    if (spline_mem_budget < 0)
+      throw std::invalid_argument("spline_mem_budget must be nonnegative");
+  }
 };
 
 class Engine {
@@ -104,7 +112,11 @@ class Engine {
   Engine(const Engine&) = delete;
   Engine& operator=(const Engine&) = delete;
   void add_op(const std::string& kind, std::vector<int> in, int out, const Params& p);
-  void set_options(const Options& o) { opt = o; }
+  void set_options(const Options& o) {
+    o.validate();
+    opt = o;
+    prepared = false;
+  }
   void set_present_elements(const std::vector<int32_t>& els);
 
   // positions [N,3], species [N] (model element index), system [N] (sorted not

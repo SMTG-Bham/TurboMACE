@@ -158,6 +158,7 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const real* positions,
     }
   }
   if (!prepared) {
+    last_spline_error = 0.0;
     for (auto& op : ops) op->prepare(*this, g);
     prepared = true;
   }
