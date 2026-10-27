@@ -63,8 +63,11 @@ Run `pytest -m "not cuda and not slow"` for CPU validation and
 `pytest tests/test_cuda.py tests/test_torchsim.py` on a GPU node for CUDA and
 adapter validation. Run atomic-energy capture/replay checks in a fresh process:
 `TM_GRAPH=1 pytest tests/test_cuda.py -k atomic_energy_output_modes`.
-The latest adapter fixes passed 220 tests locally; 38 CUDA tests were skipped
-because the local environment has no CUDA build/device.
+The latest full suite passed **259 tests with no skips** on an RTX 4080 SUPER.
+All 39 CUDA tests also passed with JIT and graphs disabled; both explicit
+atomic-energy capture/replay cases passed. See the
+[audit validation record](docs/audits/fixes-2026-10-27.md) for the generic-kernel
+race fix, sanitizer results and build details.
 
 ## Performance
 
