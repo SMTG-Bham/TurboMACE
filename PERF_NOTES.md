@@ -118,3 +118,14 @@ serial torch-sim = skin-reuse MD path, batched x8 = 8 systems per call through t
 - Remaining at 1080 atoms fp64: conv recv ~2.3 ms, send 1.4, fwd 1.3, ~70 small cuBLAS GEMM launches ~0.9 (launch/tail-bound; grouped GEMM or a fused JIT linear
   could cut it), small node/edge kernels ~0.5. The send kernel is memory-bound on the gout[n(e)] gather; a per-edge gH buffer written by recv would replace it
   (E x nci x C scalars, needs a size guard). Tests: 39 pass (3 min).
+
+
+## Update: what is NOT limiting the conv kernels now (measured, 1080 atoms, OMAT-medium, fp64)
+- Spline-table traffic: 219 MB (tol 1e-7) -> 65 MB (1e-5) -> 28 MB (1e-3) changes the step only 6.78 -> 6.63 -> 6.61 ms, so the table is not the limit.
+- Launch overhead: CPU launch (~2.0 ms at 320 atoms, ~5.0 ms at 1080) is below device time; CUDA graphs save 2-5% (2.67 -> 2.53 ms, 6.77 -> 6.63 ms), roughly the cost of one
+  capture per neighbour-list version, so they stay automatic only for N < 256 (TM_GRAPH=1 forces them on).
+- Occupancy/issue: layer-2 forward at 1080 atoms is ~33% of peak warp-instruction issue (about 450 instructions per warp per edge: 10 spline evaluations, 86 CG entries).
+  Further gains need fewer instructions per edge (2 channels per thread to amortise the uniform cg*y work, T-entry factorisation) or more warps at small N
+  (split a node's edges over 2 warps with an in-block combine); each is worth a few percent. The remaining larger items are ~70 small GEMM launches (~0.9 ms) and the
+  sender gout gather (1.4 ms).
+- Verified on the current head: 71 CPU tests, 39 CUDA/torch-sim tests (fp64, fp32, NVRTC kernels) pass.
