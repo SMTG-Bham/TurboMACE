@@ -1,0 +1,104 @@
+#include "cuda_buffer.hpp"
+
+#include <cassert>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <unordered_map>
+
+namespace {
+std::unordered_map<void*, size_t> allocations;
+size_t malloc_calls = 0, free_calls = 0;
+bool fail_next_allocation = false;
+}  // namespace
+
+const char* cudaGetErrorString(cudaError_t) { return "injected allocation failure"; }
+
+cudaError_t cudaMalloc(void** ptr, size_t bytes) {
+  ++malloc_calls;
+  // Simulate a memory budget that cannot hold the old and new buffers together.
+  assert(allocations.empty());
+  if (fail_next_allocation) {
+    fail_next_allocation = false;
+    return cudaErrorMemoryAllocation;
+  }
+  *ptr = std::malloc(bytes);
+  assert(*ptr);
+  allocations.emplace(*ptr, bytes);
+  return cudaSuccess;
+}
+
+cudaError_t cudaFree(void* ptr) {
+  ++free_calls;
+  assert(allocations.erase(ptr) == 1);
+  std::free(ptr);
+  return cudaSuccess;
+}
+
+cudaError_t cudaMemcpy(void* dst, const void* src, size_t bytes, cudaMemcpyKind) {
+  assert(allocations.at(dst) >= bytes);
+  std::memcpy(dst, src, bytes);
+  return cudaSuccess;
+}
+
+template <class T>
+void check_overflow_preserves_buffer(size_t requested) {
+  turbomace::cuda_detail::DeviceBuffer<T> buffer;
+  const T value = T(7);
+  buffer.upload(&value, 1);
+  T* original = buffer.p;
+  const size_t capacity = buffer.n;
+  const size_t before_malloc = malloc_calls, before_free = free_calls;
+  bool rejected = false;
+  try {
+    buffer.ensure(requested);
+  } catch (const std::overflow_error&) {
+    rejected = true;
+  }
+  assert(rejected);
+  assert(buffer.p == original && buffer.n == capacity && buffer.p[0] == value);
+  assert(malloc_calls == before_malloc && free_calls == before_free);
+}
+
+int main() {
+  using turbomace::cuda_detail::DeviceBuffer;
+  {
+    DeviceBuffer<int> buffer;
+    buffer.ensure(0);
+    assert(buffer.p == nullptr && buffer.n == 0 && malloc_calls == 0);
+    buffer.ensure(8);
+    assert(buffer.p && buffer.n >= 8);
+    const size_t before_free = free_calls;
+    fail_next_allocation = true;
+    bool failed = false;
+    try {
+      buffer.ensure(32);
+    } catch (const std::runtime_error&) {
+      failed = true;
+    }
+    assert(failed && free_calls == before_free + 1 && allocations.empty());
+    assert(buffer.p == nullptr && buffer.n == 0);
+
+    // A smaller retry must allocate instead of trusting the old capacity.
+    const size_t before_malloc = malloc_calls;
+    buffer.upload(std::vector<int>{3, 5, 7, 11});
+    assert(malloc_calls == before_malloc + 1 && buffer.p && buffer.n >= 4);
+    assert(buffer.p[0] == 3 && buffer.p[3] == 11);
+    buffer.ensure(16);
+    assert(buffer.p && buffer.n >= 16);
+    const size_t after_growth = malloc_calls;
+    buffer.ensure(buffer.n);
+    assert(malloc_calls == after_growth);
+
+    DeviceBuffer<int> moved(std::move(buffer));
+    assert(buffer.p == nullptr && buffer.n == 0);
+    assert(moved.p && moved.n >= 16);
+  }
+  assert(allocations.empty());
+  // Overflow in the requested byte count, growth headroom, or its byte count.
+  const size_t maximum = std::numeric_limits<size_t>::max();
+  check_overflow_preserves_buffer<int>(maximum / sizeof(int) + 1);
+  check_overflow_preserves_buffer<char>(maximum);
+  check_overflow_preserves_buffer<int>(maximum / sizeof(int));
+  assert(allocations.empty());
+}

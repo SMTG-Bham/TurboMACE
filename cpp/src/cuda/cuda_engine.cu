@@ -31,6 +31,7 @@
 #include "../cpu/symcon_host.hpp"
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
+#include "cuda_buffer.hpp"
 
 #ifndef TM_REAL
 #define TM_REAL double
@@ -83,39 +84,7 @@ inline cublasStatus_t tm_gemm(cublasHandle_t h, cublasOperation_t a, cublasOpera
 }
 
 template <class T>
-struct DBuf {
-  T* p = nullptr;
-  size_t n = 0;
-  DBuf() = default;
-  DBuf(const DBuf&) = delete;
-  DBuf& operator=(const DBuf&) = delete;
-  DBuf(DBuf&& o) noexcept : p(o.p), n(o.n) { o.p = nullptr, o.n = 0; }
-  DBuf& operator=(DBuf&& o) noexcept {
-    std::swap(p, o.p);
-    std::swap(n, o.n);
-    return *this;
-  }
-  ~DBuf() {
-    if (p) cudaFree(p);
-  }
-  void ensure(size_t m) {  // grow-only
-    if (m <= n) return;
-    if (p) CK(cudaFree(p));
-    p = nullptr;
-    const size_t cap = std::max<size_t>(m + m / 4, 1);
-    CK(cudaMalloc(&p, cap * sizeof(T)));
-    n = cap;
-  }
-  void upload(const T* src, size_t m) {
-    ensure(m);
-    if (m) CK(cudaMemcpy(p, src, m * sizeof(T), cudaMemcpyHostToDevice));
-  }
-  template <class V>
-  void upload(const std::vector<V>& v) {
-    std::vector<T> tmp(v.begin(), v.end());
-    upload(tmp.data(), tmp.size());
-  }
-};
+using DBuf = cuda_detail::DeviceBuffer<T>;
 
 // Radial spline evaluation on device (table built on host by RadialOp). Interval location is done in
 // float64; the cubic is evaluated in the feature type.
