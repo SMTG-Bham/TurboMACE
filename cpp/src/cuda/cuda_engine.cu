@@ -1623,7 +1623,10 @@ struct CConv : COp {
     std::ostringstream o;
     o.precision(17);
     o << "typedef " << (std::is_same_v<fp, float> ? "float" : "double") << " fp;\n";
-    o << "#define NY " << NY << "\n#define KSEG " << RadialOp::kSeg << "\n";
+    int nyp = 16;
+    while (nyp < NY) nyp *= 2;
+    if (nyp > 32) nyp = 0;  // very large lmax: plain shuffle trees
+    o << "#define NY " << NY << "\n#define NYP " << (nyp ? nyp : NY) << "\n#define KSEG " << RadialOp::kSeg << "\n";
     o << R"SRC(
 struct DSpline {
   const float* table; const int* pair_table; long long n_int, n_out; int n_el;
@@ -1663,9 +1666,9 @@ extern "C" __global__ void conv_recv_jit(long long N, int C, int J, DSpline sp,
     fp t = 0, ih = 0;
     const long long s = snd[e];
     if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;  // uniform
-    fp gyl[NY];
+    fp gyl[NYP];
 #pragma unroll
-    for (int k = 0; k < NY; ++k) gyl[k] = 0;
+    for (int k = 0; k < NYP; ++k) gyl[k] = 0;
     fp grp = 0;
     if (u < C) {
       const fp* Ye = Y + e * NY;
@@ -1693,16 +1696,24 @@ extern "C" __global__ void conv_recv_jit(long long N, int C, int J, DSpline sp,
       }
       o << "        grp += gw * dw;\n      }\n";
     }
-    o << R"SRC(    }
-    fp* pp = part + par * ((NY + 1) * nw);
-#pragma unroll
-    for (int k = 0; k < NY; ++k) {
-      fp v = gyl[k];
-#pragma unroll
-      for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);
-      if (lane == 0) pp[k * nw + wid] = v;
+    o << "    }\n    fp* pp = part + par * ((NY + 1) * nw);\n";
+    if (nyp) {
+      // butterfly transpose-reduce: after log2(NYP) exchange stages lane l holds the lane-sum of component l
+      for (int ob = nyp / 2; ob >= 1; ob >>= 1) {
+        o << "    {\n      const bool up = (lane & " << ob << ") != 0;\n";
+        for (int i = 0; i < ob; ++i)
+          o << "      { const fp snd = up ? gyl[" << i << "] : gyl[" << i + ob << "]; const fp keep = up ? gyl[" << i + ob
+            << "] : gyl[" << i << "]; gyl[" << i << "] = keep + __shfl_xor_sync(0xffffffffu, snd, " << ob << "); }\n";
+        o << "    }\n";
+      }
+      if (nyp == 16) o << "    gyl[0] += __shfl_xor_sync(0xffffffffu, gyl[0], 16);\n";
+      o << "    if (lane < NY) pp[lane * nw + wid] = gyl[0];\n";
+    } else {
+      o << "#pragma unroll\n    for (int k = 0; k < NY; ++k) {\n      fp v = gyl[k];\n#pragma unroll\n"
+           "      for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);\n"
+           "      if (lane == 0) pp[k * nw + wid] = v;\n    }\n";
     }
-    {
+    o << R"SRC(    {
       fp v = grp;
 #pragma unroll
       for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);
