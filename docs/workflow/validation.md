@@ -39,6 +39,37 @@ On a GPU node, run `tests/test_cuda.py` and `tests/test_torchsim.py` as well. At
 
 After any change to the CUDA convolution kernels, the generic path must be exercised too, in a fresh process with `TM_JIT=0 TM_GRAPH=0`. The default NVRTC path can hide bugs in the generic kernels.
 
+## Qualification set
+
+`tests/qualification/` is one named set with fixed pass criteria, meant to be run on every release and after any engine change. Each check records its achieved error next to its criterion, and the table is written to `build/qualification/results.md` (and `results.json`), so a shrinking margin is visible while the tests still pass.
+
+| Item | File | What it checks | Cost |
+| --- | --- | --- | --- |
+| 1 Parity | `test_q1_parity.py` | CPU exact and spline against mace-torch for the 24 variants; CUDA fp64 against the CPU engine and fp32 against mace-torch; JIT against generic kernels and graph replay against eager (fresh processes); bitwise repeatability on CPU and CUDA; a real checkpoint via `TM_QUAL_CHECKPOINT` | default; `cuda`; `slow` |
+| 2 Consistency | `test_q2_consistency.py` | Finite-difference forces at 1e-2 to 1e-6 Å and stress at strain 1e-4, exact and spline, cubic and triclinic | default |
+| 3 Smoothness | `test_q3_smoothness.py` | Dimer and crowded-bond scans: spline against exact without steps, continuity at the cutoff, force work against the energy change, edge-count changes, mace-torch scan | default |
+| 4 Invariances | `test_q4_invariances.py` | Translation, rotation, permutation, batch splitting (all at 1e-11), offsets of 1e6 and 1e9 Å, wrapped coordinates | default |
+| 5 Rejection | `test_q5_rejection.py` | Each invalid structure raises, and the next valid call is bitwise identical to the one before | default |
+| 6 Dynamics | `test_q6_dynamics.py` | NVE drift (exact and spline, fp64 and fp32), NPT with and without list reuse, Langevin against mace-torch | `slow` |
+| 7 Performance | `bench/baselines/` | Recorded `bench.suite` baselines for CUDA and CPU including 1000-atom cases | see its README |
+
+```bash
+python -m pytest -q tests/qualification                       # default items, CPU
+python -m pytest -q tests/qualification -m "cuda"             # on a GPU node
+python -m pytest -q tests/qualification -m "slow"             # dynamics
+cat build/qualification/results.md
+```
+
+What the first run showed (synthetic seeded model, so these are starting points, not limits for a real checkpoint):
+
+- Spline finite-difference forces stop improving around a displacement of 1e-4 Å (error about 5e-6 eV/Å at `spline_tol=1e-10`), while exact mode keeps converging to round-off (about 1e-10 eV/Å at 1e-5 Å). That is the knot discontinuity described under Known limits.
+- At the default `spline_tol=1e-7` the spline stress differs from mace-torch by up to 6e-5 eV/Å³ on a randomised model with very large outputs. The parity gate uses `spline_tol=1e-10`; the default-tolerance errors are only recorded.
+- The CUDA fp64 engine differs from the CPU engine by about 2e-11 relative with the AVX modules (`TM_ISA=v3`, `v4`) and up to 1e-9 relative on models whose outputs reach 1e29; the baseline module meets 1e-11. The CUDA-versus-CPU gate in `tests/test_cuda.py` is therefore relative, at 1e-9.
+- Over 150 NPT steps the list was built 6 times with `skin=0.5` and 301 times with `skin=0`, and the two trajectories were identical.
+- Forces at a 1e9 Å offset move by about 2e-7 eV/Å.
+
+Not covered by the set yet: a real-checkpoint spline run (needs a checkpoint file), per-knot jumps (knots are not exposed to Python), pressure bias over long NPT runs, and an ensemble comparison over many independent trajectories.
+
 ## Determinism
 
 Reductions in the engine are deterministic, and CUDA results repeat from run to run (tested). The CPU engine's reductions are deterministic as well.

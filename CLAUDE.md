@@ -129,6 +129,9 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - **Per-atom energies** are available from `compute()`, the ASE `energies` property and the CUDA `compute_torch` path.
 - **Spline options:** changing the radial mode or options on a prepared engine now rebuilds the tables (before, a prepared CPU engine kept the old spline tables, about 1.8e-6 eV/Å off).
 
+## Qualification set (issue #7)
+`tests/qualification/` holds the named set with fixed criteria (parity, finite-difference consistency, smoothness scans, invariances, rejection, dynamics; baselines in `bench/baselines/`). Use `qual.check(item, case, achieved, tol)` so the margin lands in `build/qualification/results.md`. Run it after any engine change; see `docs/workflow/validation.md`. CUDA-versus-CPU parity is relative (1e-9) because the AVX CPU modules sum in a different order from CUDA.
+
 ## Qualification backlog (27 Oct 2026 audits)
 Correctness and qualification first, then performance experiments. The original audit files were folded into this section.
 1. **E16, spline continuity after storage.** Coefficients are rounded to float, so adjacent polynomials do not share endpoint values and derivatives. At the default `spline_tol=1e-7` the knot jumps are about 7.6e-8 in value and 1.9e-7 in derivative, giving centred finite-difference forces that diverge from the reported force as the displacement shrinks (3.5e-5 eV/Å at 1e-4 Å, 3.6e-3 at 1e-6 Å; exact mode is about 1e-8 and 1e-11). `spline_error` estimates sampled interpolation error before quantisation, not achieved stored-table error. Compare FP64 coefficients and the Hermite basis at matched achieved error; sample the error after storage.
