@@ -1,4 +1,6 @@
 // BLAS wrappers shared by the float64 and float32 CPU engines (compiled once).
+#include <algorithm>
+
 #include "turbomace/parallel.hpp"
 
 #ifdef TURBOMACE_ACCELERATE
@@ -6,6 +8,8 @@
 #else
 #include <cblas.h>
 #endif
+
+extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 
 namespace turbomace::blas {
 
@@ -33,6 +37,35 @@ void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, double alpha, const
   cblas_sgemm(CblasRowMajor, tA ? CblasTrans : CblasNoTrans, tB ? CblasTrans : CblasNoTrans,
               int(m), int(n), int(k), float(alpha), A, int(lda), B, int(ldb), float(beta), C,
               int(ldc));
+}
+
+namespace {
+template <class T>
+void rows_impl(bool tB, int64_t m, int64_t n, int64_t k, double alpha, const T* A, int64_t lda,
+               const T* B, int64_t ldb, double beta, T* C, int64_t ldc) {
+  // our own threads do the splitting; keep OpenBLAS from spawning a second layer of threads
+  static const bool once = [] {
+    if (openblas_set_num_threads) openblas_set_num_threads(1);
+    return true;
+  }();
+  (void)once;
+  const int64_t nchunk = std::min<int64_t>(tm_max_threads(), m / 64);
+  if (nchunk <= 1) return gemm(false, tB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+  TM_PARALLEL_FOR
+  for (int64_t c = 0; c < nchunk; ++c) {
+    const int64_t r0 = m * c / nchunk, r1 = m * (c + 1) / nchunk;
+    gemm(false, tB, r1 - r0, n, k, alpha, A + r0 * lda, lda, B, ldb, beta, C + r0 * ldc, ldc);
+  }
+}
+}  // namespace
+
+void gemm_rows(bool tB, int64_t m, int64_t n, int64_t k, double alpha, const double* A, int64_t lda,
+               const double* B, int64_t ldb, double beta, double* C, int64_t ldc) {
+  rows_impl(tB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+void gemm_rows(bool tB, int64_t m, int64_t n, int64_t k, double alpha, const float* A, int64_t lda,
+               const float* B, int64_t ldb, double beta, float* C, int64_t ldc) {
+  rows_impl(tB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
 }
 
 }  // namespace turbomace::blas

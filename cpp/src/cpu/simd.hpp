@@ -4,21 +4,25 @@
 // without 256-bit registers lower them to narrower instructions.
 #include <cstdint>
 
+#ifndef TM_SIMD_BYTES
+#define TM_SIMD_BYTES 32
+#endif
+
 namespace turbomace::simd {
 
 template <class T>
 struct Vec;
 template <>
 struct Vec<float> {
-  typedef float v __attribute__((vector_size(32)));
-  typedef float vu __attribute__((vector_size(32), aligned(4), may_alias));
-  static constexpr int W = 8;
+  typedef float v __attribute__((vector_size(TM_SIMD_BYTES)));
+  typedef float vu __attribute__((vector_size(TM_SIMD_BYTES), aligned(4), may_alias));
+  static constexpr int W = TM_SIMD_BYTES / 4;
 };
 template <>
 struct Vec<double> {
-  typedef double v __attribute__((vector_size(32)));
-  typedef double vu __attribute__((vector_size(32), aligned(8), may_alias));
-  static constexpr int W = 4;
+  typedef double v __attribute__((vector_size(TM_SIMD_BYTES)));
+  typedef double vu __attribute__((vector_size(TM_SIMD_BYTES), aligned(8), may_alias));
+  static constexpr int W = TM_SIMD_BYTES / 8;
 };
 
 template <class T>
@@ -42,8 +46,13 @@ inline typename Vec<T>::v zero() {
 // fixed-order horizontal sum (deterministic)
 template <class T>
 inline T hsum(typename Vec<T>::v x) {
-  if constexpr (Vec<T>::W == 8) return ((x[0] + x[4]) + (x[1] + x[5])) + ((x[2] + x[6]) + (x[3] + x[7]));
-  else return (x[0] + x[2]) + (x[1] + x[3]);
+  // pairwise tree over lanes: fixed order for a given vector width
+  constexpr int W = Vec<T>::W;
+  T t[W];
+  for (int i = 0; i < W; ++i) t[i] = x[i];
+  for (int n = W / 2; n >= 1; n /= 2)
+    for (int i = 0; i < n; ++i) t[i] += t[i + n];
+  return t[0];
 }
 
 }  // namespace turbomace::simd

@@ -74,13 +74,13 @@ struct LinearOp : Op {
       const real* X = x + N * Bi.off;
       real* Yb = y + N * Bo.off;
       if (!per_elem) {
-        blas::gemm(false, false, N * d, Bo.mul, Bi.mul, 1.0, X, Bi.mul, W[k].data(), Bo.mul,
+        blas::gemm_rows(false, N * d, Bo.mul, Bi.mul, 1.0, X, Bi.mul, W[k].data(), Bo.mul,
                    1.0, Yb, Bo.mul);
       } else {
         for (int e = 0; e < g.n_el; ++e) {
           const int64_t a = g.elem_ptr[e], b = g.elem_ptr[e + 1];
           if (b == a) continue;
-          blas::gemm(false, false, (b - a) * d, Bo.mul, Bi.mul, 1.0, X + a * d * Bi.mul, Bi.mul,
+          blas::gemm_rows(false, (b - a) * d, Bo.mul, Bi.mul, 1.0, X + a * d * Bi.mul, Bi.mul,
                      W[k].data() + int64_t(e) * Bi.mul * Bo.mul, Bo.mul, 1.0,
                      Yb + a * d * Bo.mul, Bo.mul);
         }
@@ -107,13 +107,13 @@ struct LinearOp : Op {
       const auto& Bo = ir_out.b[bo];
       const int64_t d = 2 * Bi.l + 1;
       if (!per_elem) {
-        blas::gemm(false, true, N * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off, Bo.mul,
+        blas::gemm_rows(true, N * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off, Bo.mul,
                    W[k].data(), Bo.mul, 1.0, gx + N * Bi.off, Bi.mul);
       } else {
         for (int e = 0; e < g.n_el; ++e) {
           const int64_t a = g.elem_ptr[e], b = g.elem_ptr[e + 1];
           if (b == a) continue;
-          blas::gemm(false, true, (b - a) * d, Bi.mul, Bo.mul, 1.0,
+          blas::gemm_rows(true, (b - a) * d, Bi.mul, Bo.mul, 1.0,
                      gy + N * Bo.off + a * d * Bo.mul, Bo.mul,
                      W[k].data() + int64_t(e) * Bi.mul * Bo.mul, Bo.mul, 1.0,
                      gx + N * Bi.off + a * d * Bi.mul, Bi.mul);

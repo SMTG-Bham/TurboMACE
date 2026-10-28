@@ -84,7 +84,7 @@ struct EdgeMlpOp : Op {
     Z.resize(L);
     Hs.resize(L);
     Z[0].resize(size_t(E * H0));
-    blas::gemm(false, false, E, H0, nb, 1.0, F.data(), nb, W[0].data(), H0, 0.0, Z[0].data(), H0);
+    blas::gemm_rows(false, E, H0, nb, 1.0, F.data(), nb, W[0].data(), H0, 0.0, Z[0].data(), H0);
     TM_PARALLEL_FOR
     for (int64_t e = 0; e < E; ++e) {
       const real* a = A + int64_t(g.sender[e]) * H0;
@@ -104,7 +104,7 @@ struct EdgeMlpOp : Op {
       }
       if (j + 1 < L) {
         Z[j + 1].resize(size_t(E * width[j + 1]));
-        blas::gemm(false, false, E, width[j + 1], w, 1.0, Hs[j].data(), w, W[j + 1].data(),
+        blas::gemm_rows(false, E, width[j + 1], w, 1.0, Hs[j].data(), w, W[j + 1].data(),
                    width[j + 1], 0.0, Z[j + 1].data(), width[j + 1]);
       }
     }
@@ -141,14 +141,14 @@ struct EdgeMlpOp : Op {
       }
       if (j == 0) break;
       std::vector<real> Gp(size_t(E * width[j - 1]));
-      blas::gemm(false, true, E, width[j - 1], w, 1.0, G.data(), w, W[j].data(), w, 0.0,
+      blas::gemm_rows(true, E, width[j - 1], w, 1.0, G.data(), w, W[j].data(), w, 0.0,
                  Gp.data(), width[j - 1]);
       G.swap(Gp);
     }
     // G = dE/dz1 [E, H0]
     const int64_t H0 = width[0];
     std::vector<real> gF(size_t(E * nb));
-    blas::gemm(false, true, E, nb, H0, 1.0, G.data(), H0, W[0].data(), H0, 0.0, gF.data(), nb);
+    blas::gemm_rows(true, E, nb, H0, 1.0, G.data(), H0, W[0].data(), H0, 0.0, gF.data(), nb);
     TM_PARALLEL_FOR
     for (int64_t e = 0; e < E; ++e) gr[e] += dot8(gF.data() + e * nb, dF.data() + e * nb, nb);
     Value& Av = eng.val(in[1]);

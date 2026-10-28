@@ -241,7 +241,12 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
   // ------------------------------------------------------------ backward
   for (auto& v : values) {
     if (!v.needs_grad) continue;
-    v.grad.assign(v.data.size(), real(0));
+    v.grad.resize(v.data.size());
+    real* gp = v.grad.data();
+    const int64_t n = int64_t(v.grad.size()), blk = int64_t(1) << 16;
+    const int64_t nblk = (n + blk - 1) / blk;
+    TM_PARALLEL_FOR  // gradient buffers are tens of MB: zero them with all threads
+    for (int64_t c = 0; c < nblk; ++c) std::fill(gp + c * blk, gp + std::min(n, (c + 1) * blk), real(0));
   }
   if (!values[E_id].needs_grad) {  // energy independent of positions
     if (forces) std::fill(forces, forces + 3 * N, 0.0);
