@@ -67,3 +67,59 @@ def test_cuda_normal_run_is_silent(case):
             tm = load(prog, device="cuda", precision=precision)
             engine_on_oracle_graph(tm, o)
             assert tm.notices == []
+
+
+# ---------------------------------------------------------------- Metal
+def _metal_available():
+    import turbomace._core as core
+
+    return core.has_metal and bool(core.metal_devices())
+
+
+metal_only = pytest.mark.skipif(not _metal_available(), reason="needs a Metal device")
+
+
+@pytest.mark.metal
+@metal_only
+def test_metal_normal_run_is_silent(case):
+    prog, o = case
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        tm = load(prog, device="metal", precision="fp32")
+        engine_on_oracle_graph(tm, o)
+        assert tm.notices == []
+
+
+@pytest.mark.metal
+@metal_only
+def test_metal_symcon_fallback_warns_once_and_stays_correct():
+    """A symmetric contraction beyond the specialised-kernel limits (16 components, correlation 4: 968
+    stored monomials > 160) runs on the generic Metal kernels, says so once, and agrees with the CPU engine."""
+    model = make_model(hidden="8x0e+8x1o", max_ell=3, correlation=4)
+    prog = export_model(model)
+    o = mace_oracle(model, sample_structures())
+    tm = load(prog, device="metal", precision="fp32")
+    assert tm.notices == []  # nothing is prepared before the first call
+    with pytest.warns(TurboMACEWarning, match="too large for the model-specialised Metal kernels") as rec:
+        res = engine_on_oracle_graph(tm, o, version=1)
+    assert len(rec) == 1
+    assert tm.notices and "generic Metal kernels" in tm.notices[0]
+    with warnings.catch_warnings():  # not repeated
+        warnings.simplefilter("error", TurboMACEWarning)
+        engine_on_oracle_graph(tm, o, version=2)
+    ref = engine_on_oracle_graph(load(prog, precision="fp32"), o)
+    for key, tol in (("energy", 2e-5), ("forces", 2e-4), ("stress", 2e-5)):
+        scale = max(1.0, np.abs(ref[key]).max())
+        assert np.abs(res[key] - ref[key]).max() < tol * scale, key
+
+
+@pytest.mark.metal
+@metal_only
+def test_metal_tm_jit_off_is_a_choice_not_a_fallback(case, monkeypatch):
+    prog, o = case
+    monkeypatch.setenv("TM_JIT", "0")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        tm = load(prog, device="metal", precision="fp32")
+        engine_on_oracle_graph(tm, o)
+        assert tm.notices == []
