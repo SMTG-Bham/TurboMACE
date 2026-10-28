@@ -97,7 +97,7 @@ class TorchSimModel(ModelInterface):
     def __init__(self, model, device: Optional[torch.device] = None,
                  dtype: torch.dtype = torch.float64, compute_forces: bool = True,
                  compute_stress: bool = True, skin: float = 0.5, radial: Optional[str] = None,
-                 spline_tol: Optional[float] = None, neighbor_list_fn=None):
+                 spline_tol: Optional[float] = None, neighbor_list_fn=None, dispersion=None):
         super().__init__()
         if (device is not None and torch.device(device).type == "mps"
                 and not isinstance(model, TurboMACE)):
@@ -105,10 +105,11 @@ class TorchSimModel(ModelInterface):
             from .model import load
             model = load(model, device="metal", precision="fp32",
                          radial="spline" if radial is None else radial,
-                         spline_tol=1e-7 if spline_tol is None else spline_tol)
+                         spline_tol=1e-7 if spline_tol is None else spline_tol,
+                         dispersion=dispersion)
         self.tm = as_model(model, radial=radial, spline_tol=spline_tol,
                            device=None if device is None or isinstance(model, TurboMACE)
-                           else str(torch.device(device)))
+                           else str(torch.device(device)), dispersion=dispersion)
         # torch's name for the Metal device is "mps"
         tm_device = torch.device("mps") if self.tm.is_metal else torch.device(self.tm.device)
         self._device = torch.device(device or tm_device)
@@ -310,6 +311,13 @@ class TorchSimModel(ModelInterface):
             self._rebuild(pos, cell, pbc, numbers, system)
         c = self._cache
         shifts = compute_cell_shifts(cell, c["shifts_idx"], c["sys_map"]).contiguous()
+        dispersion_inputs = {}
+        if self.tm.dispersion is not None:
+            charge = getattr(state, "total_charge", None)
+            if charge is None:
+                charge = getattr(state, "charge", None)
+            dispersion_inputs = {"cells": cell, "pbc": pbc,
+                                 "total_charges": charge if self.tm.dispersion.model == "d4" else None}
         if mps:
             res = self.tm.compute_torch(
                 state.positions.detach().to(torch.float32).contiguous(), c["dev_species"],
@@ -323,7 +331,7 @@ class TorchSimModel(ModelInterface):
                                         c["sender"], c["receiver"], shifts,
                                         int(cell.shape[0]), c["version"],
                                         forces=self._compute_forces, virial=self._compute_stress,
-                                        features=self._features(state))
+                                        features=self._features(state), **dispersion_inputs)
         out = {"energy": res["energy"].to(self._dtype)}
         if self._compute_forces:
             out["forces"] = res["forces"].to(self._dtype)

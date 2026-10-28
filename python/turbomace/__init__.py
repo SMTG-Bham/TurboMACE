@@ -22,8 +22,9 @@ next_graph_version
 
 from ._graph_version import next_graph_version
 from ._warn import TurboMACEWarning
+from .dispersion import Dispersion
 from .model import Graph, TurboMACE, load
 from .program import Program
 
-__all__ = ["Graph", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version"]
+__all__ = ["Dispersion", "Graph", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version"]
 __version__ = "0.1.0"

@@ -282,6 +282,9 @@ class TurboMACE:
         ``"fp64"`` (default) or ``"fp32"``. ``"fp32"`` uses the single-precision engine
         (float32 node features and spline tables). Positions, shifts and outputs remain
         float64 on CPU/CUDA and the Metal host-array path; resident MPS tensors are float32.
+    dispersion : Dispersion, optional
+        Optional CUDA D3(BJ) or D4 correction. Geometry and outputs remain in Angstrom/eV;
+        the correction is added within the native evaluation call.
 
     Attributes
     ----------
@@ -322,10 +325,11 @@ class TurboMACE:
     """
 
     is_metal = False  # set per instance; a class default keeps partially built test doubles valid
+    dispersion = None
 
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
-                 precision: str = "fp64"):
+                 precision: str = "fp64", dispersion=None):
         self.device = str(device)
         if self.device not in ("cpu", "metal") and re.fullmatch(r"cuda(?::[0-9]+)?", self.device) is None:
             raise ValueError("device must be 'cpu', 'cuda', 'cuda:<nonnegative index>' or 'metal'")
@@ -334,6 +338,15 @@ class TurboMACE:
         if precision not in ("fp64", "fp32"):
             raise ValueError("precision must be 'fp64' or 'fp32'")
         self.is_cuda = self.device.startswith("cuda")
+        if dispersion is not None:
+            from .dispersion import Dispersion
+            if not isinstance(dispersion, Dispersion):
+                raise TypeError("dispersion must be a turbomace.Dispersion configuration or None")
+            if not self.is_cuda:
+                raise ValueError("dispersion requires a CUDA model; pass device='cuda'")
+            if not getattr(_core, "has_dispersion", False):
+                raise RuntimeError("turbomace was built without CUDA dispersion support")
+        self.dispersion = dispersion
         if self.is_cuda:
             idx = int(self.device.split(":")[1]) if ":" in self.device else 0
             self.device = f"cuda:{idx}"  # match the native engine even if the current device changes
@@ -373,6 +386,10 @@ class TurboMACE:
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol)
         self._hx_id = self.value_ids.get("hx")
+        self._dispersion_state = None
+        if dispersion is not None:
+            from .dispersion import _DispersionState
+            self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers, idx)
         if elements is not None:
             self.engine.set_present_elements([int(self._z2idx[z]) for z in elements])
 
@@ -408,6 +425,12 @@ class TurboMACE:
             if msg not in self._warned:
                 self._warned.add(msg)
                 warnings.warn(msg, TurboMACEWarning, stacklevel=3)
+
+    @property
+    def dispersion_stats(self):
+        """Per-system native dispersion cache/allocation statistics, or an empty list."""
+        state = getattr(self, "_dispersion_state", None)
+        return [] if state is None else state.stats
 
     def species_of(self, numbers) -> np.ndarray:
         """Convert atomic numbers to model element indices.
@@ -458,7 +481,8 @@ class TurboMACE:
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True,
-                      features=None, node_energy: bool = False, *, check_geometry: bool = False):
+                      features=None, node_energy: bool = False, *, check_geometry: bool = False,
+                      cells=None, pbc=None, atomic_numbers=None, total_charges=None):
         """Evaluate the model on torch tensors without copying (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
@@ -505,6 +529,15 @@ class TurboMACE:
             edge displacements and squared distances that underflow or overflow. Default ``False``
             preserves asynchronous execution and requires valid geometry from the caller.
             CPU and Metal always validate geometry, independently of this option.
+        cells, pbc : array_like, optional
+            Required with dispersion: row-vector cells in Angstrom, shape ``(S, 3, 3)``,
+            and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
+            device-to-host transfer. D4 requires all or no periodic directions per system.
+        atomic_numbers : array_like, optional
+            Atomic numbers in input atom order. If omitted, reconstructed from the model's
+            species table on graph rebuild. Explicit values must agree with that table.
+        total_charges : array_like, optional
+            D4 total charge per system; defaults to the configured charge or zero.
 
         Returns
         -------
@@ -602,10 +635,15 @@ class TurboMACE:
         elif self.is_cuda:
             ptr = lambda t: 0 if t is None else t.data_ptr()  # noqa: E731
             stream = torch.cuda.current_stream(dev).cuda_stream
-            self.engine.compute_ptr(N, E, S, ptr(positions), ptr(species),
-                                    ptr(system), ptr(sender), ptr(receiver), ptr(shifts),
-                                    int(version), forces, virial, ptr(energy), ptr(F), ptr(W), ptr(NE),
-                                    stream)
+            args = (N, E, S, ptr(positions), ptr(species), ptr(system), ptr(sender),
+                    ptr(receiver), ptr(shifts), int(version), forces, virial,
+                    ptr(energy), ptr(F), ptr(W), ptr(NE), stream)
+            if self.dispersion is not None:
+                contexts, host_cells, host_pbc = self._dispersion_state.prepare(
+                    species, system, S, int(version), cells, pbc, atomic_numbers, total_charges)
+                self.engine.compute_dispersion_ptr(*args, contexts, host_cells, host_pbc)
+            else:
+                self.engine.compute_ptr(*args)
             if check_geometry:
                 self.engine.check_geometry()
         else:
@@ -626,7 +664,8 @@ class TurboMACE:
         return out
 
     def compute_graph(self, g: Graph, forces: bool = True, virial: bool = True,
-                      node_energy: bool = False, features=None) -> Dict[str, np.ndarray]:
+                      node_energy: bool = False, features=None, *, cells=None, pbc=None,
+                      atomic_numbers=None, total_charges=None) -> Dict[str, np.ndarray]:
         """Evaluate the model on a prebuilt neighbour graph.
 
         Parameters
@@ -641,6 +680,9 @@ class TurboMACE:
             Return per-atom energies (default ``False``).
         features : dict of str to array_like, optional
             Input features for models with a joint embedding, as in :meth:`compute_torch`.
+        cells, pbc, atomic_numbers, total_charges : optional
+            Dispersion geometry and charge metadata, as in :meth:`compute_torch`.
+            ``cells`` and ``pbc`` are required when dispersion is configured.
 
         Returns
         -------
@@ -676,7 +718,8 @@ class TurboMACE:
                 t(g.positions, torch.float64), t(g.species, torch.int32),
                 t(g.system, torch.int32), t(g.sender, torch.int32), t(g.receiver, torch.int32),
                 t(np.asarray(g.shifts).reshape(-1, 3), torch.float64), g.n_systems, g.version,
-                forces, virial, features, node_energy=node_energy)
+                forces, virial, features, node_energy=node_energy, cells=cells, pbc=pbc,
+                atomic_numbers=atomic_numbers, total_charges=total_charges)
             out = {k: v.cpu().numpy() for k, v in res.items()}
             self.engine.check_geometry()
             return out
@@ -762,7 +805,9 @@ class TurboMACE:
 
         res = self.compute_graph(g, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
-                                 node_energy=node_energy)
+                                 node_energy=node_energy, cells=cells, pbc=pbcs,
+                                 total_charges=(None if self.dispersion is None else
+                                                self.dispersion.charges_from_atoms(atoms_list)))
         out = {"energy": res["energy"]}
         if node_energy:
             out["node_energy"] = res["node_energy"]
@@ -781,7 +826,7 @@ class TurboMACE:
 
 
 def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
-             device: Optional[str] = None) -> TurboMACE:
+             device: Optional[str] = None, dispersion=None) -> TurboMACE:
     """Return a ``TurboMACE`` for an adapter argument that is either a loaded model or a path.
 
     ``radial``, ``spline_tol`` and ``device`` configure a model that is loaded from a path (the
@@ -812,7 +857,8 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
     """
     if isinstance(model, TurboMACE):
         for name, value, have in (("radial", radial, model.radial),
-                                  ("spline_tol", spline_tol, model.spline_tol)):
+                                  ("spline_tol", spline_tol, model.spline_tol),
+                                  ("dispersion", dispersion, model.dispersion)):
             if value is not None and value != have:
                 raise ValueError(
                     f"{name}={value!r} was passed with an already loaded model that uses "
@@ -820,11 +866,11 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
         return model
     return load(model, device="cpu" if device is None else device,
                 radial="spline" if radial is None else radial,
-                spline_tol=1e-7 if spline_tol is None else spline_tol)
+                spline_tol=1e-7 if spline_tol is None else spline_tol, dispersion=dispersion)
 
 
 def load(path_or_program, device: str = "cpu", radial: str = "spline",
-         spline_tol: float = 1e-7, elements=None, precision: str = "fp64") -> TurboMACE:
+         spline_tol: float = 1e-7, elements=None, precision: str = "fp64", dispersion=None) -> TurboMACE:
     """Load a ``.tmace`` file or a program into a :class:`TurboMACE`.
 
     Parameters
@@ -843,6 +889,9 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     precision : str, optional
         ``"fp64"`` (default) or ``"fp32"`` (float32 features and spline tables).
         Geometry and outputs stay float64 except for resident MPS tensors, which are float32.
+    dispersion : Dispersion, optional
+        Add native CUDA D3(BJ) or D4 energy, forces and strain derivatives. For example,
+        ``Dispersion(model="d3", method="pbe", atm=False)``. Requires ``device="cuda"``.
 
     Returns
     -------
@@ -860,4 +909,4 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
         str(path_or_program))
     return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
-                     elements=elements)
+                     elements=elements, dispersion=dispersion)
