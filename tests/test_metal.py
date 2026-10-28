@@ -75,3 +75,142 @@ def test_metal_option_contracts():
         load(prog, device="metal", precision="fp32", radial="exact")
     with pytest.raises(ValueError, match="device must be"):
         load(prog, device="mps", precision="fp32")  # torch MPS tensors are not supported yet
+
+
+# ---------------------------------------------------------------- zero-copy MPS tensors (float32)
+def mps_graph(o):
+    snd, rcv = o["edge_index"]
+    cell = o["cell"]
+    shifts = np.einsum("ei,eij->ej", o["unit_shifts"], cell[o["batch"][snd]])
+    dev = torch.device("mps")
+    t = lambda a, dt: torch.as_tensor(np.ascontiguousarray(a)).to(dtype=dt, device=dev)  # noqa: E731
+    return dict(positions=t(o["positions"], torch.float32), species=t(o["species"], torch.int32),
+                system=t(o["batch"], torch.int32), sender=t(snd, torch.int32),
+                receiver=t(rcv, torch.int32), shifts=t(shifts, torch.float32),
+                n_systems=o["n_systems"])
+
+
+def engine_on_mps(tm, o, version=-1, **kw):
+    res = tm.compute_torch(**mps_graph(o), version=version, **kw)
+    vol = np.abs(np.linalg.det(o["cell"]))
+    out = {k: v.cpu().double().numpy() for k, v in res.items()}
+    out["stress"] = out["dE_dstrain"] / vol[:, None, None]
+    return out
+
+
+@mps
+@pytest.mark.parametrize("name", ["residual", "agnesi_zbl", "corr4", "nonlinear", "att", "embedding"])
+def test_metal_mps_tensors_match_mace(name):
+    """Zero-copy float32 path (geometry, forces, virial on the GPU) against mace-torch."""
+    kw = VARIANTS[name]
+    model = make_model(**kw)
+    tm = load(export_model(model), device="metal", precision="fp32")
+    o = mace_oracle(model, sample_structures(), features=FEATURES if kw.get("embedding") else None)
+    res = tm.compute_torch(**mps_graph(o), version=-1, features=o.get("features"))
+    assert all(v.device.type == "mps" and v.dtype == torch.float32 for v in res.values())
+    check(o, engine_on_mps_result(res, o), 5e-5, 5e-4, 5e-5)
+
+
+def engine_on_mps_result(res, o):
+    vol = np.abs(np.linalg.det(o["cell"]))
+    out = {k: v.cpu().double().numpy() for k, v in res.items()}
+    out["stress"] = out["dE_dstrain"] / vol[:, None, None]
+    return out
+
+
+@mps
+def test_metal_mps_matches_host_path_and_is_deterministic():
+    model = make_model()
+    tm = load(export_model(model), device="metal", precision="fp32")
+    o = mace_oracle(model, sample_structures())
+    host = engine_on_oracle_graph(tm, o, version=1)
+    a = engine_on_mps(tm, o, version=2)
+    b = engine_on_mps(tm, o, version=2)
+    for k, tol in (("energy", 2e-5), ("forces", 2e-4), ("stress", 2e-5)):
+        scale = max(1.0, np.abs(host[k]).max())
+        assert np.abs(host[k] - a[k]).max() < tol * scale, k
+    assert np.array_equal(a["forces"], b["forces"]) and np.array_equal(a["energy"], b["energy"])
+
+
+@mps
+def test_metal_mps_node_energy_and_offsets():
+    """Outputs and inputs may be views with a storage offset."""
+    model = make_model()
+    tm = load(export_model(model), device="metal", precision="fp32")
+    o = mace_oracle(model, sample_structures())
+    g = mps_graph(o)
+    base = engine_on_mps(tm, o, version=1, node_energy=True)
+    pos_big = torch.cat([torch.zeros(7, 3, dtype=torch.float32, device="mps"), g["positions"]])
+    g["positions"] = pos_big[7:]
+    res = tm.compute_torch(**g, version=1, node_energy=True)
+    np.testing.assert_allclose(res["forces"].cpu().double().numpy(), base["forces"], atol=1e-6)
+    sizes = np.cumsum([0] + list(np.bincount(o["batch"])))
+    ne = res["node_energy"].cpu().double().numpy()
+    sums = [ne[i:j].sum() for i, j in zip(sizes[:-1], sizes[1:])]
+    np.testing.assert_allclose(sums, res["energy"].cpu().double().numpy(), atol=1e-4)
+
+
+@mps
+def test_metal_mps_rejects_wrong_dtype():
+    model = make_model()
+    tm = load(export_model(model), device="metal", precision="fp32")
+    o = mace_oracle(model, sample_structures())
+    g = mps_graph(o)
+    g["shifts"] = g["shifts"].to(torch.int32)
+    with pytest.raises(TypeError, match="shifts must have dtype"):
+        tm.compute_torch(**g)
+
+
+@mps
+def test_metal_torch_op_gradient_matches_forces():
+    from turbomace.torch_op import energy
+
+    model = make_model()
+    tm = load(export_model(model), device="metal", precision="fp32")
+    o = mace_oracle(model, sample_structures())
+    g = mps_graph(o)
+    pos = g["positions"].clone().requires_grad_(True)
+    e = energy(tm, pos, g["species"], g["system"], g["sender"], g["receiver"], g["shifts"], g["n_systems"])
+    e.sum().backward()
+    np.testing.assert_allclose(-pos.grad.cpu().double().numpy(), o["forces"], atol=5e-4 * max(1.0, np.abs(o["forces"]).max()))
+
+
+# ---------------------------------------------------------------- torch-sim on the Apple GPU
+@mps
+def test_metal_torchsim_matches_cpu_model_and_reuses_skin():
+    ts = pytest.importorskip("torch_sim")
+    from turbomace.torchsim import TorchSimModel
+
+    model = make_model(zs=(1, 6, 8, 12, 14, 26))
+    prog = export_model(model)
+    atoms = sample_structures(zs=(1, 6, 8))[:2]
+    cpu_state = ts.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
+    mps_state = ts.io.atoms_to_state(atoms, device=torch.device("mps"), dtype=torch.float32)
+    ref = TorchSimModel(load(prog, precision="fp32", spline_tol=1e-10), skin=0.6)
+    ours = TorchSimModel(load(prog, device="metal", precision="fp32", spline_tol=1e-10),
+                         device=torch.device("mps"), dtype=torch.float32, skin=0.6)
+    rng = np.random.default_rng(0)
+    rebuilds = 0
+    for step in range(6):
+        a, b = ours(mps_state), ref(cpu_state)
+        for k, tol in (("energy", 2e-5), ("forces", 2e-4), ("stress", 2e-5)):
+            x, y = a[k].cpu().double(), b[k]
+            assert (x - y).abs().max() < tol * max(1.0, y.abs().max()), (step, k)
+        assert all(v.device.type == "mps" and v.dtype == torch.float32 for v in a.values())
+        v_before = ours._cache["version"]
+        d = 0.03 * rng.normal(size=(cpu_state.n_atoms, 3))
+        cpu_state.positions = cpu_state.positions + torch.from_numpy(d)
+        mps_state.positions = mps_state.positions + torch.from_numpy(d).to(torch.float32).to("mps")
+        ours(mps_state)
+        rebuilds += ours._cache["version"] != v_before
+    assert rebuilds < 6  # the skin was actually reused
+
+
+@mps
+def test_metal_torchsim_dtype_contract():
+    pytest.importorskip("torch_sim")
+    from turbomace.torchsim import TorchSimModel
+
+    tm = load(export_model(make_model()), device="metal", precision="fp32")
+    with pytest.raises(ValueError, match="float32"):
+        TorchSimModel(tm, device=torch.device("mps"))  # default dtype is float64
