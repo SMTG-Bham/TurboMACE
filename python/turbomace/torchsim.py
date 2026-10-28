@@ -4,6 +4,9 @@ Neighbour lists are built with torch-sim's ``torchsim_nl`` at ``r_max + skin``
 and reused while atoms remain within the Verlet skin at a fixed cell and PBC.
 Any cell or PBC change rebuilds the list, including newly reachable periodic
 images. Edges beyond ``r_max`` contribute exactly zero, so reuse is exact.
+
+Positions and cell are evaluated in float64; the returned tensors are cast to the ``dtype`` of
+the model. Energies are in eV, forces in eV/Angstrom and stresses in eV/Angstrom^3.
 """
 
 from __future__ import annotations
@@ -13,7 +16,7 @@ from typing import Optional
 import numpy as np
 import torch
 
-from .model import TurboMACE, load
+from .model import TurboMACE, as_model
 
 try:
     from torch_sim.models.interface import ModelInterface
@@ -26,13 +29,76 @@ _version = iter(range(1, 1 << 62))
 
 
 class TorchSimModel(ModelInterface):
+    """Wrap a TurboMACE model as a torch-sim ``ModelInterface``.
+
+    The neighbour list is built for the cutoff ``r_max + skin`` and cached. On each call the
+    cached list is reused unless one of the following holds, in which case it is rebuilt:
+
+    * there is no cache yet, or ``skin <= 0`` (always rebuild);
+    * the number of atoms or systems, or the shape of ``pbc``, changed;
+    * the atomic numbers or the system indices changed;
+    * the cell or the ``pbc`` flags changed in any way (even slightly, because newly reachable
+      periodic images cannot be bounded by the old shifts);
+    * twice the largest atomic displacement since the last rebuild is at least ``skin``.
+
+    Parameters
+    ----------
+    model : TurboMACE or str or path-like
+        A loaded :class:`~turbomace.model.TurboMACE`, or the path of a ``.tmace`` file that is
+        loaded with ``radial``, ``spline_tol`` and ``device``.
+    device : torch.device, optional
+        Device of the torch-sim state. For a model given as a path it is also the device the
+        model is loaded on; for a loaded model it is not applied and, if omitted, the model's
+        device is used. Defaults to the model's device.
+    dtype : torch.dtype, optional
+        Floating dtype of the returned energy, forces and stress (default ``torch.float64``).
+        The calculation itself is always float64.
+    compute_forces : bool, optional
+        Return forces (default ``True``). Can be changed later through the property of the same
+        name.
+    compute_stress : bool, optional
+        Return the stress (default ``True``). Can be changed later through the property of the
+        same name.
+    skin : float, optional
+        Verlet skin in Angstrom added to ``r_max`` when building the neighbour list (default
+        ``0.5``). ``0`` disables reuse.
+    radial : str, optional
+        ``"spline"`` or ``"exact"``, as for :func:`~turbomace.model.as_model`.
+    spline_tol : float, optional
+        Spline tolerance, as for :func:`~turbomace.model.as_model`.
+    neighbor_list_fn : callable, optional
+        Neighbour list function with the signature of ``torch_sim.neighbors.torchsim_nl``:
+        ``fn(positions, cell, pbc, cutoff, system_idx) -> (mapping, system_mapping,
+        shifts_idx)``. Defaults to ``torchsim_nl``.
+
+    Attributes
+    ----------
+    tm : TurboMACE
+        The wrapped model.
+    skin : float
+        Verlet skin in Angstrom.
+    r_max : float
+        Model cutoff in Angstrom.
+    nl_fn : callable
+        The neighbour list function in use.
+
+    Raises
+    ------
+    ValueError
+        If the device type differs from the model's device type, if ``skin`` is negative or not
+        finite, or if ``radial`` or ``spline_tol`` conflicts with an already loaded model.
+    ImportError
+        When the module is imported, if ``torch-sim-atomistic`` is not installed.
+    """
+
     def __init__(self, model, device: Optional[torch.device] = None,
                  dtype: torch.dtype = torch.float64, compute_forces: bool = True,
-                 compute_stress: bool = True, skin: float = 0.5, radial: str = "spline",
-                 spline_tol: float = 1e-7, neighbor_list_fn=None):
+                 compute_stress: bool = True, skin: float = 0.5, radial: Optional[str] = None,
+                 spline_tol: Optional[float] = None, neighbor_list_fn=None):
         super().__init__()
-        self.tm = model if isinstance(model, TurboMACE) else load(model, radial=radial,
-                                                                  spline_tol=spline_tol)
+        self.tm = as_model(model, radial=radial, spline_tol=spline_tol,
+                           device=None if device is None or isinstance(model, TurboMACE)
+                           else str(torch.device(device)))
         self._device = torch.device(device or self.tm.device)
         if self._device.type != torch.device(self.tm.device).type:
             raise ValueError(f"model loaded on {self.tm.device}, torch-sim device {self._device}")
@@ -50,6 +116,7 @@ class TorchSimModel(ModelInterface):
     # ------------------------------------------------------------ properties
     @property
     def compute_stress(self) -> bool:
+        """bool: Whether :meth:`forward` returns the stress."""
         return self._compute_stress
 
     @compute_stress.setter
@@ -58,6 +125,7 @@ class TorchSimModel(ModelInterface):
 
     @property
     def compute_forces(self) -> bool:
+        """bool: Whether :meth:`forward` returns the forces."""
         return self._compute_forces
 
     @compute_forces.setter
@@ -135,6 +203,37 @@ class TorchSimModel(ModelInterface):
 
     # ------------------------------------------------------------ forward
     def forward(self, state, **_):
+        """Evaluate energies, and optionally forces and stresses, of a torch-sim state.
+
+        Parameters
+        ----------
+        state : torch_sim.state.SimState
+            State with ``positions`` (shape ``(N, 3)``), ``row_vector_cell`` (``(S, 3, 3)`` or
+            ``(3, 3)``), ``pbc``, ``atomic_numbers`` and ``system_idx``. For models with a joint
+            embedding, ``charge`` and ``spin`` (or ``total_charge`` and ``total_spin``)
+            attributes are used if present; otherwise the defaults apply.
+        **_
+            Ignored.
+
+        Returns
+        -------
+        dict of str to torch.Tensor
+            Tensors of dtype ``dtype`` on the device of ``state``:
+
+            ``"energy"``
+                Shape ``(S,)``, eV.
+            ``"forces"``
+                Shape ``(N, 3)``, eV/Angstrom (only if ``compute_forces``).
+            ``"stress"``
+                Shape ``(S, 3, 3)``, eV/Angstrom^3 (only if ``compute_stress``). Zero unless
+                periodic boundary conditions are enabled in all directions.
+
+        Raises
+        ------
+        ValueError
+            If the state contains an element the model does not support, or the model needs an
+            input feature that is missing.
+        """
         pos = state.positions.detach().to(torch.float64).contiguous()
         cell = state.row_vector_cell.detach().to(torch.float64)
         if cell.ndim == 2:

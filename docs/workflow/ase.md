@@ -23,7 +23,7 @@ The first argument is a `TurboMACE` instance or a path to a `.tmace` file. Given
 calc = TurboMACECalculator("model.tmace", radial="exact", spline_tol=1e-7)
 ```
 
-When you pass an already-loaded `TurboMACE`, `radial` and `spline_tol` are ignored: set them in `tm.load`. To use a GPU or fp32, load the model yourself and pass it in.
+When you pass a path, `radial` and `spline_tol` configure the model that is loaded (on the CPU, in fp64). When you pass an already-loaded `TurboMACE`, leave them unset: a value that differs from how the model was loaded raises `ValueError` instead of being silently ignored, so set them in `tm.load`. To use a GPU or fp32, load the model yourself and pass it in.
 
 ## Stress
 

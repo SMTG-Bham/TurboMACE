@@ -8,6 +8,7 @@
 #include <limits>
 #include <numeric>
 
+#include "turbomace/env.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "turbomace/parallel.hpp"
 
@@ -221,7 +222,7 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
   }
 
   // ------------------------------------------------------------ forward
-  static const bool prof = std::getenv("TM_PROFILE") != nullptr;
+  static const bool prof = env_flag("TM_PROFILE");
   auto now = [] { return std::chrono::steady_clock::now(); };
   for (auto& op : ops) {
     auto t0 = now();

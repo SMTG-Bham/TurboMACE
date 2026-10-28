@@ -37,7 +37,7 @@ ATT_BLOCKS = ("RealAgnosticAttResidualInteractionBlock",)
 
 
 class UnsupportedModelError(ValueError):
-    pass
+    """Raised when a mace-torch model uses a feature that the exporter cannot represent."""
 
 
 # ======================================================================== utils
@@ -108,6 +108,41 @@ def _activation_spec(act_module) -> Dict:
 
 
 class Exporter:
+    """Translate one mace-torch model into a :class:`~turbomace.program.Program`.
+
+    The model is converted to float64, switched to eval mode and its parameters are frozen (this
+    modifies the model object that is passed in). Use :func:`export_model` for the common case;
+    call :meth:`export` to run the conversion. The ``emit_*`` methods are the building blocks
+    used by :meth:`export` and append ops to ``self.prog``.
+
+    Parameters
+    ----------
+    model : torch.nn.Module
+        A mace-torch ``MACE`` or ``ScaleShiftMACE`` model.
+    head : str, optional
+        Head to export for a multihead model. If omitted, the head named ``"Default"``
+        (case-insensitive) is used if present, else the first head, with a warning. Ignored
+        for single-head models.
+
+    Attributes
+    ----------
+    model : torch.nn.Module
+        The (converted) model.
+    prog : Program
+        The program under construction.
+    head : str
+        Name of the exported head.
+    heads : list of str
+        All heads of the model.
+
+    Raises
+    ------
+    UnsupportedModelError
+        If the model class is not ``MACE`` or ``ScaleShiftMACE``.
+    ValueError
+        If ``head`` is not one of the model's heads.
+    """
+
     def __init__(self, model: torch.nn.Module, head: Optional[str] = None):
         cls = type(model).__name__
         if cls not in SUPPORTED_MODELS:
@@ -146,6 +181,7 @@ class Exporter:
 
     def emit_linear(self, x: str, out: str, fn, irreps_in, irreps_out, scale=1.0,
                     col_select=None, record_in=None) -> str:
+        """Append a ``linear`` op for the linear module ``fn`` and return its output name."""
         paths, bias = self.probe_linear(fn, irreps_in, irreps_out)
         if col_select is not None:  # restrict output irreps (head slicing)
             paths, bias, irreps_out = col_select(paths, bias, irreps_out)
@@ -245,6 +281,7 @@ class Exporter:
         return layers
 
     def emit_radial_basis(self):
+        """Return the radial basis, cutoff and distance transform of the model as a dict."""
         re = self.model.radial_embedding
         bf = re.bessel_fn
         bname = type(bf).__name__
@@ -278,6 +315,7 @@ class Exporter:
 
     # ------------------------------------------------------------------ conv
     def emit_conv(self, h: str, out: str, tp, w: str, w_off: int, sh_lmax: int):
+        """Append the ops of the convolution tensor product ``tp`` and return the output name."""
         irreps_in1 = _irreps(tp.irreps_in1)
         irreps_in2 = _irreps(tp.irreps_in2)
         irreps_out = _irreps(tp.irreps_out)
@@ -391,6 +429,21 @@ class Exporter:
 
     # ------------------------------------------------------------------ main
     def export(self) -> Program:
+        """Convert the model to a program.
+
+        Returns
+        -------
+        Program
+            Program with the model's ops, weights and metadata (including ``atomic_numbers``,
+            ``r_max`` and ``sh_lmax``).
+
+        Raises
+        ------
+        UnsupportedModelError
+            If the model uses an unsupported radial basis, interaction block, readout,
+            activation, tensor-product instruction or symmetric contraction implementation
+            (for example cuEquivariance models, which must be converted back to e3nn first).
+        """
         m = self.model
         P = self.prog
         Z = [int(z) for z in m.atomic_numbers]
@@ -583,6 +636,7 @@ class Exporter:
         return out
 
     def emit_product(self, i, prod, msg, target, sc):
+        """Append the symmetric contraction, linear and skip connection of layer ``i``."""
         agnostic = bool(getattr(prod, "use_agnostic_product", False))
         sc_irreps_out = _irreps(prod.linear.irreps_in)
         pc = self.emit_symcon(msg, f"pc{i}", prod.symmetric_contractions, target,
@@ -695,6 +749,7 @@ class Exporter:
         return self.prog.add_op("gate", [x], out, attrs)
 
     def emit_readout(self, ro, x: str, irreps_in: Irreps, out: str) -> str:
+        """Append the ops of readout block ``ro`` for the exported head; return the output name."""
         P = self.prog
         name = type(ro).__name__
         nh, hi = self.n_heads, self.head_idx
@@ -794,4 +849,28 @@ def _np_act(x: np.ndarray, act: Dict) -> np.ndarray:
 
 
 def export_model(model, head: Optional[str] = None) -> Program:
+    """Compile a mace-torch model into a TurboMACE op program.
+
+    Parameters
+    ----------
+    model : torch.nn.Module
+        A ``MACE`` or ``ScaleShiftMACE`` model. It is converted to float64, set to eval mode
+        and its parameters are frozen in place.
+    head : str, optional
+        Head to export for a multihead model. Defaults to the head named ``"Default"`` if
+        there is one, otherwise the first head (a warning is logged).
+
+    Returns
+    -------
+    Program
+        Program that can be saved with :meth:`~turbomace.program.Program.save` and loaded
+        with :func:`turbomace.load`.
+
+    Raises
+    ------
+    UnsupportedModelError
+        If the model or one of its components is not supported (a subclass of ``ValueError``).
+    ValueError
+        If ``head`` is not one of the model's heads.
+    """
     return Exporter(model, head).export()

@@ -58,7 +58,7 @@ Everything you can switch, and where. Defaults are in bold.
 
 | Adapter | Options |
 |---|---|
-| `TurboMACECalculator(model, radial=, spline_tol=)` | As above. Stress is only computed when the cell is periodic in all directions. |
+| `TurboMACECalculator(model, radial=, spline_tol=)` | As above, applied when `model` is a path (CPU, fp64); with an already loaded model a conflicting value raises `ValueError`. Stress is only computed when the cell is periodic in all directions. |
 | `TorchSimModel(model, ...)` | `skin` (**0.5** Å; `0` rebuilds the neighbour list every call), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `dtype`, `neighbor_list_fn` (a custom neighbour-list function). |
 
 **Engine:** `model.engine.set_options(spline, tol, mem_budget)` also sets the spline memory budget (**512 MB**). Past it the CPU falls back to the exact radial MLP, and CUDA raises an error.
@@ -156,7 +156,7 @@ How it gets there on CUDA: each convolution layer and the symmetric contraction 
 
 | Variable | Effect |
 |---|---|
-| `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine |
+| `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine; on for any value except empty or `0`, on both backends |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (use the generic CUDA kernels) |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic for systems under 256 atoms) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |

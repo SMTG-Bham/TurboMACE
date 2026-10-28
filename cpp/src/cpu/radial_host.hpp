@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "ops_common.hpp"
+#include "turbomace/env.hpp"
 
 namespace turbomace {
 
@@ -438,7 +439,7 @@ struct RadialOp : Op, RadialFn {
       for (int64_t c = 0; c < 4 * n_out; ++c) dst[c] = float(Tq[c]);
     }
     last_err = std::max(last_err, err_all);
-    if (getenv("TM_DEBUG"))
+    if (env_flag("TM_DEBUG"))
       fprintf(stderr, "radial: %lld pair tables x %lld intervals x %lld cols, err %.2e, %.1f MB\n",
               (long long)P, (long long)n_int, (long long)n_out, err_all, bytes / 1048576.0);
   }

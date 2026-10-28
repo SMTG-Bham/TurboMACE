@@ -5,6 +5,13 @@ The wheel contains the same CPU engine compiled three times: ``_core`` (baseline
 the CPU can run is imported. ``TM_ISA=base|v3|v4`` forces a choice (an unavailable or
 unsupported choice falls back to ``base``). Only the CPU engine classes come from the selected
 module; CUDA and the neighbour list always use ``_core``.
+
+Attributes
+----------
+name : str
+    Name of the selected module (``"base"``, ``"v3"`` or ``"v4"``), chosen at import time.
+cpu : module
+    The selected engine module; its ``Engine`` and ``EngineF32`` classes are the CPU engines.
 """
 
 from __future__ import annotations
@@ -33,7 +40,29 @@ def _supported(name: str, flags: set) -> bool:
 
 
 def select(choice: Optional[str] = None):
-    """Return ``(name, module)`` of the engine module to use."""
+    """Return the name and module of the CPU engine to use.
+
+    The candidates are tried from the newest instruction set to ``base`` and the first one that
+    the CPU supports (according to the flags in ``/proc/cpuinfo``) and that imports is returned.
+    A forced choice that is unsupported or fails to import falls back to ``base``.
+
+    Parameters
+    ----------
+    choice : str, optional
+        One of ``"auto"``, ``"base"``, ``"v3"`` or ``"v4"`` (case-insensitive). If omitted, the
+        ``TM_ISA`` environment variable is used, and ``"auto"`` if that is unset.
+
+    Returns
+    -------
+    tuple of (str, module)
+        Name of the selected instruction set (``"base"``, ``"v3"`` or ``"v4"``) and the imported
+        ``turbomace._core`` module built for it.
+
+    Raises
+    ------
+    ValueError
+        If the choice is not one of ``auto``, ``base``, ``v3`` or ``v4``.
+    """
     choice = (choice or os.environ.get("TM_ISA", "auto")).lower()
     if choice not in ("auto", "base", "v3", "v4"):
         raise ValueError("TM_ISA must be one of auto, base, v3, v4")

@@ -21,7 +21,7 @@ performance gates belong on an otherwise idle, controlled machine.
 
 ## 2. Clean-room provenance
 TurboMACE is written only from:
-- the mathematical specifications in `docs/` and in the design plan;
+- the design notes kept in the repository (`CLAUDE.md`, `PERF_NOTES.md`) and the user documentation in `docs/` (usage and configuration, not a derivation of the model);
 - the MACE and e3nn papers;
 - the public mace-torch and e3nn model APIs, which the exporter calls.
 

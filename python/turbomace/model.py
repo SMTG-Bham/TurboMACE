@@ -1,4 +1,17 @@
-"""Python front-end of the TurboMACE engine."""
+"""Python front-end of the TurboMACE engine.
+
+Loads a :class:`~turbomace.program.Program` into the C++ engine and evaluates it. Geometry
+(positions, cell, shifts) and all outputs are float64 whatever the engine precision. Energies are
+in eV, forces in eV/Angstrom, stresses in eV/Angstrom^3 and the virial ``dE_dstrain`` in eV.
+
+Attributes
+----------
+ACT_CODES : dict of str to int
+    Integer codes of the activation functions understood by the engine.
+RESERVED : dict of str to int
+    Value ids reserved by the engine for the spherical harmonics (``"Y"``), the edge lengths
+    (``"r"``) and the radial basis (``"E"``).
+"""
 
 from __future__ import annotations
 
@@ -33,7 +46,37 @@ def _f64(x) -> np.ndarray:
 
 def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: float = 1e-7,
           spline_mem_budget: int = 512 << 20):
-    """Build a C++ engine from a program."""
+    """Build a C++ engine from a program.
+
+    Parameters
+    ----------
+    program : Program
+        Model program. ``program.meta`` must provide ``atomic_numbers``, ``sh_lmax`` and
+        ``r_max``.
+    engine_cls : callable, optional
+        Constructor of the engine, called as ``engine_cls(n_values, n_elements, sh_lmax, r_max)``.
+        The default is the double-precision CPU ``Engine`` of the selected instruction set.
+    spline : bool, optional
+        Evaluate the radial functions from splines (default) instead of the exact MLP.
+    spline_tol : float, optional
+        Target accuracy of the splines relative to the column maximum (default ``1e-7``);
+        must be finite and positive.
+    spline_mem_budget : int, optional
+        Maximum size in bytes of the spline tables (default 512 MiB). If the tables would be
+        larger the CPU engine falls back to the exact MLP, and the CUDA engine raises an error.
+
+    Returns
+    -------
+    engine : object
+        The engine with all ops added.
+    ids : dict of str to int
+        Maps value names (including the reserved ``Y``, ``r`` and ``E``) to engine value ids.
+
+    Raises
+    ------
+    ValueError
+        If the program contains an op kind that cannot be lowered.
+    """
     ids: Dict[str, int] = dict(RESERVED)
     for op in program.ops:
         for name in list(op.inputs) + [op.output]:
@@ -174,7 +217,31 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
 
 @dataclass
 class Graph:
-    """A (batched) neighbour graph in the engine's input convention."""
+    """A (batched) neighbour graph in the engine's input convention.
+
+    Parameters
+    ----------
+    positions : numpy.ndarray
+        Atom positions of all systems, shape ``(N, 3)``, in Angstrom.
+    species : numpy.ndarray
+        Model element index of each atom (not the atomic number), shape ``(N,)``, int32.
+    system : numpy.ndarray
+        Index of the system each atom belongs to, shape ``(N,)``, int32.
+    sender : numpy.ndarray
+        Sender atom of each edge, shape ``(E,)``, int32. Atom indices are global in the batch.
+    receiver : numpy.ndarray
+        Receiver atom of each edge, shape ``(E,)``, int32. The edge vector is
+        ``positions[receiver] - positions[sender] + shifts``.
+    shifts : numpy.ndarray
+        Cartesian periodic-image shift vector of each edge, shape ``(E, 3)``, in Angstrom.
+    n_systems : int
+        Number of systems in the batch.
+    version : int, optional
+        Neighbour-list version. The engine reuses its cached graph metadata when the version
+        is non-negative and equal to the previous call (and the atom, edge and system counts
+        match); a negative value (default ``-1``) rebuilds it on every call. Change it whenever
+        the sender, receiver, species or system arrays change.
+    """
 
     positions: np.ndarray  # [N, 3]
     species: np.ndarray    # [N] model element index (int32)
@@ -187,7 +254,66 @@ class Graph:
 
 
 class TurboMACE:
-    """A loaded TurboMACE model."""
+    """A loaded TurboMACE model that evaluates energies, forces and stresses.
+
+    Parameters
+    ----------
+    program : Program
+        Model program, usually from :meth:`Program.load` or the exporter.
+    device : str, optional
+        ``"cpu"`` (default), ``"cuda"`` or ``"cuda:<index>"``.
+    radial : str, optional
+        ``"spline"`` (default) evaluates the radial functions from splines; ``"exact"`` evaluates
+        the radial MLP directly. The CUDA backend only supports ``"spline"``.
+    spline_tol : float, optional
+        Spline accuracy relative to the column maximum (default ``1e-7``). Ignored for
+        ``radial="exact"``.
+    elements : sequence of int, optional
+        Atomic numbers of the elements to prepare the engine for in advance. Elements that
+        appear in a graph are always added automatically, so this only avoids re-preparing the
+        engine when a new element shows up. Entries must be elements of the model; this is not
+        checked here (see Notes).
+    precision : str, optional
+        ``"fp64"`` (default) or ``"fp32"``. ``"fp32"`` uses the single-precision engine
+        (float32 node features); positions, shifts and all outputs remain float64.
+
+    Attributes
+    ----------
+    device : str
+        Normalised device name, ``"cpu"`` or ``"cuda:<index>"``.
+    is_cuda : bool
+        Whether the model runs on a CUDA device.
+    radial : str
+        Radial mode, ``"spline"`` or ``"exact"``.
+    spline_tol : float
+        Spline tolerance as a float.
+    program : Program
+        The program the model was built from.
+    meta : dict
+        ``program.meta``.
+    r_max : float
+        Cutoff radius in Angstrom.
+    atomic_numbers : list of int
+        Atomic numbers supported by the model, in model element order.
+    engine : object
+        The underlying C++ engine.
+    value_ids : dict of str to int
+        Engine value ids by value name.
+
+    Raises
+    ------
+    ValueError
+        If ``device``, ``radial`` or ``precision`` is invalid, or ``radial="exact"`` is requested
+        on CUDA.
+    RuntimeError
+        If a CUDA device is requested but the package was built without CUDA support.
+
+    Notes
+    -----
+    ``elements`` entries are converted to model element indices through a table indexed by
+    atomic number (0 to 118). An element that the model does not contain maps to ``-1``, which
+    is passed on to the engine without validation.
+    """
 
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
@@ -205,6 +331,8 @@ class TurboMACE:
             self.device = f"cuda:{idx}"  # match the native engine even if the current device changes
         if self.is_cuda and not _core.has_cuda:
             raise RuntimeError("turbomace was built without CUDA support (no nvcc at build time)")
+        self.radial = radial
+        self.spline_tol = float(spline_tol)
         self.program = program
         self.meta = program.meta
         self.r_max = float(self.meta["r_max"])
@@ -230,9 +358,34 @@ class TurboMACE:
 
     @property
     def spline_error(self) -> float:
+        """float: Largest radial spline error measured when the engine was last prepared.
+
+        The error is relative to the column maximum, so it can be compared with ``spline_tol``.
+        It is ``0.0`` before the first evaluation and when splines are not in use.
+        """
         return float(self.engine.spline_error)
 
     def species_of(self, numbers) -> np.ndarray:
+        """Convert atomic numbers to model element indices.
+
+        Parameters
+        ----------
+        numbers : array_like of int
+            Atomic numbers, for example ``atoms.numbers``. Values must lie in ``[0, 118]``.
+
+        Returns
+        -------
+        numpy.ndarray
+            int32 array of the same shape with the index of each element in
+            :attr:`atomic_numbers`.
+
+        Raises
+        ------
+        ValueError
+            If an element is not supported by the model.
+        IndexError
+            If an atomic number is outside ``[0, 118]``.
+        """
         numbers = np.asarray(numbers)
         sp = self._z2idx[numbers]
         if (sp < 0).any():
@@ -262,12 +415,69 @@ class TurboMACE:
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True,
                       features=None, node_energy: bool = False):
-        """Zero-copy evaluation on torch tensors (CPU or CUDA, the model's device).
+        """Evaluate the model on torch tensors without copying (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
         are freshly allocated torch tensors on the same device. Tensor metadata
         is checked without copying or synchronizing device data. Callers must
         provide valid geometry and update ``version`` when graph metadata changes.
+
+        Parameters
+        ----------
+        positions : torch.Tensor
+            Atom positions, float64, shape ``(N, 3)``, in Angstrom.
+        species : torch.Tensor
+            Model element index of each atom, int32, shape ``(N,)``.
+        system : torch.Tensor
+            System index of each atom, int32, shape ``(N,)``.
+        sender : torch.Tensor
+            Edge sender atoms, int32, shape ``(E,)``.
+        receiver : torch.Tensor
+            Edge receiver atoms, int32, shape ``(E,)``.
+        shifts : torch.Tensor
+            Cartesian edge shift vectors, float64, shape ``(E, 3)``, in Angstrom.
+        n_systems : int
+            Number of systems; a host integer (not a tensor), nonnegative and positive if there
+            are atoms.
+        version : int, optional
+            Neighbour-list version, with the meaning given in :class:`Graph` (default ``-1``
+            rebuilds the cached graph metadata on every call).
+        forces : bool, optional
+            Return the forces (default ``True``).
+        virial : bool, optional
+            Return the virial ``dE_dstrain`` (default ``True``).
+        features : dict of str to array_like, optional
+            Per-system or per-atom input features for models with a joint embedding (see
+            :func:`turbomace.embedding.joint_embedding`). Tensors are converted to numpy.
+        node_energy : bool, optional
+            Return per-atom energies (default ``False``).
+
+        Returns
+        -------
+        dict of str to torch.Tensor
+            All float64, on the model's device:
+
+            ``"energy"``
+                Shape ``(n_systems,)``, eV.
+            ``"forces"``
+                Shape ``(N, 3)``, eV/Angstrom (only if ``forces``).
+            ``"dE_dstrain"``
+                Shape ``(n_systems, 3, 3)``, eV (only if ``virial``). Divide by the cell volume
+                to obtain the stress.
+            ``"node_energy"``
+                Shape ``(N,)``, eV, in input atom order, summing to ``"energy"`` per system
+                (only if ``node_energy``).
+
+        Raises
+        ------
+        TypeError
+            If ``n_systems`` is not a host integer, or an argument is not a torch tensor or has
+            the wrong dtype.
+        ValueError
+            If a tensor is on the wrong device, is not contiguous and strided, has unresolved
+            negative or conjugate bits or the wrong shape; if ``n_systems`` is negative, too
+            large, or zero for a nonempty system; or if the atom or edge count exceeds the int32
+            range. Invalid embedding features also raise ``ValueError``.
         """
         import torch
 
@@ -342,6 +552,42 @@ class TurboMACE:
 
     def compute_graph(self, g: Graph, forces: bool = True, virial: bool = True,
                       node_energy: bool = False, features=None) -> Dict[str, np.ndarray]:
+        """Evaluate the model on a prebuilt neighbour graph.
+
+        Parameters
+        ----------
+        g : Graph
+            Batched graph; arrays are converted to the required dtypes if necessary.
+        forces : bool, optional
+            Return the forces (default ``True``).
+        virial : bool, optional
+            Return the virial ``dE_dstrain`` (default ``True``).
+        node_energy : bool, optional
+            Return per-atom energies (default ``False``).
+        features : dict of str to array_like, optional
+            Input features for models with a joint embedding, as in :meth:`compute_torch`.
+
+        Returns
+        -------
+        dict of str to numpy.ndarray
+            All float64:
+
+            ``"energy"``
+                Shape ``(n_systems,)``, eV.
+            ``"forces"``
+                Shape ``(N, 3)``, eV/Angstrom (only if ``forces``).
+            ``"dE_dstrain"``
+                Shape ``(n_systems, 3, 3)``, eV (only if ``virial``): the symmetrised
+                ``sum_e vec_e (x) dE/dvec_e`` of each system, where ``vec_e`` is the vector of
+                edge ``e``.
+            ``"node_energy"``
+                Shape ``(N,)``, eV (only if ``node_energy``).
+
+        Raises
+        ------
+        ValueError
+            If the input arrays are invalid; on CUDA, see :meth:`compute_torch`.
+        """
         if self.is_cuda:
             import torch
 
@@ -375,10 +621,48 @@ class TurboMACE:
 
     def compute(self, atoms_list, forces: bool = True, stress: bool = True,
                 node_energy: bool = False):
-        """Energies/forces/stresses for one or several ase.Atoms.
+        """Evaluate energies, forces and stresses of one or several ``ase.Atoms``.
 
+        A neighbour list within ``r_max`` is built for every structure (honouring its cell and
+        pbc) and the structures are evaluated as one batch. Models with a joint embedding read
+        ``total_charge`` and ``total_spin`` (or ``charge``, ``spin``) from ``atoms.info``.
         Optional ``node_energy`` is a flat array in input atom order, including
         for batches, whose per-system sums equal the total energies.
+
+        Parameters
+        ----------
+        atoms_list : ase.Atoms or list or tuple of ase.Atoms
+            One structure, or a list or tuple of structures.
+        forces : bool, optional
+            Return the forces (default ``True``).
+        stress : bool, optional
+            Return the stress (default ``True``).
+        node_energy : bool, optional
+            Return per-atom energies (default ``False``).
+
+        Returns
+        -------
+        dict of str to numpy.ndarray or float
+            For a single ``Atoms`` object the batch axis is dropped from ``"energy"`` and
+            ``"stress"``. For a list or tuple of ``B`` structures with ``N`` atoms in total:
+
+            ``"energy"``
+                Shape ``(B,)`` (scalar for a single structure), eV.
+            ``"forces"``
+                Shape ``(N, 3)``, eV/Angstrom, in the order of the concatenated atoms (only if
+                ``forces``).
+            ``"stress"``
+                Shape ``(B, 3, 3)`` (``(3, 3)`` for a single structure), eV/Angstrom^3 (only if
+                ``stress``). Zero for a structure that is not periodic in all three directions
+                or whose cell volume is below ``1e-10`` Angstrom^3.
+            ``"node_energy"``
+                Shape ``(N,)``, eV (only if ``node_energy``).
+
+        Raises
+        ------
+        ValueError
+            If a structure contains an element the model does not support, or the model needs an
+            input feature that is missing or invalid.
         """
         from .neighbors import build_graph
 
@@ -408,8 +692,81 @@ class TurboMACE:
         return out
 
 
+def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
+             device: Optional[str] = None) -> TurboMACE:
+    """Return a ``TurboMACE`` for an adapter argument that is either a loaded model or a path.
+
+    ``radial``, ``spline_tol`` and ``device`` configure a model that is loaded from a path (the
+    defaults are ``"spline"``, ``1e-7`` and ``"cpu"``). A model that is already loaded cannot be
+    reconfigured: a ``radial`` or ``spline_tol`` that differs from how it was loaded raises
+    ``ValueError`` (``None`` means "not specified"); ``device`` is ignored for a loaded model.
+
+    Parameters
+    ----------
+    model : TurboMACE or str or path-like
+        A loaded model (returned unchanged) or the path of a ``.tmace`` file.
+    radial : str, optional
+        ``"spline"`` or ``"exact"``.
+    spline_tol : float, optional
+        Spline tolerance.
+    device : str, optional
+        Device of a model loaded from a path.
+
+    Returns
+    -------
+    TurboMACE
+        The given model, or the model loaded from the path in double precision.
+
+    Raises
+    ------
+    ValueError
+        If ``radial`` or ``spline_tol`` differs from the settings of an already loaded model.
+    """
+    if isinstance(model, TurboMACE):
+        for name, value, have in (("radial", radial, model.radial),
+                                  ("spline_tol", spline_tol, model.spline_tol)):
+            if value is not None and value != have:
+                raise ValueError(
+                    f"{name}={value!r} was passed with an already loaded model that uses "
+                    f"{have!r}; set it when calling turbomace.load()")
+        return model
+    return load(model, device="cpu" if device is None else device,
+                radial="spline" if radial is None else radial,
+                spline_tol=1e-7 if spline_tol is None else spline_tol)
+
+
 def load(path_or_program, device: str = "cpu", radial: str = "spline",
          spline_tol: float = 1e-7, elements=None, precision: str = "fp64") -> TurboMACE:
+    """Load a ``.tmace`` file or a program into a :class:`TurboMACE`.
+
+    Parameters
+    ----------
+    path_or_program : str or path-like or Program
+        Path of a ``.tmace`` file (see :meth:`Program.save`), or a program in memory.
+    device : str, optional
+        ``"cpu"`` (default), ``"cuda"`` or ``"cuda:<index>"``.
+    radial : str, optional
+        ``"spline"`` (default) or ``"exact"``.
+    spline_tol : float, optional
+        Spline accuracy relative to the column maximum (default ``1e-7``).
+    elements : sequence of int, optional
+        Atomic numbers to prepare the engine for in advance.
+    precision : str, optional
+        ``"fp64"`` (default) or ``"fp32"`` (float32 features; geometry and outputs stay float64).
+
+    Returns
+    -------
+    TurboMACE
+        The loaded model.
+
+    Raises
+    ------
+    ValueError
+        If the file uses a newer format version, or the options are invalid (see
+        :class:`TurboMACE`).
+    RuntimeError
+        If CUDA is requested but not available in this build.
+    """
     prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
         str(path_or_program))
     return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,

@@ -1,25 +1,92 @@
-"""ASE calculator."""
+"""ASE calculator backed by a TurboMACE model.
+
+Energies are in eV, forces in eV/Angstrom and stresses in eV/Angstrom^3 (ASE units).
+"""
 
 from __future__ import annotations
+
+from typing import Optional
 
 import numpy as np
 from ase.calculators.calculator import Calculator, all_changes
 from ase.stress import full_3x3_to_voigt_6_stress
 
 from .embedding import features_from_atoms
-from .model import TurboMACE, load
+from .model import as_model
 
 
 class TurboMACECalculator(Calculator):
+    """Evaluate a TurboMACE model through the ASE calculator interface.
+
+    The calculator recomputes when ASE detects a change of positions, cell, numbers or pbc, or
+    when the model's per-system input features (for models with a joint embedding, e.g.
+    ``total_charge`` and ``total_spin`` read from ``atoms.info``) have changed. Geometry and
+    outputs are float64.
+
+    Parameters
+    ----------
+    model : TurboMACE or str or path-like
+        A loaded :class:`~turbomace.model.TurboMACE`, or the path of a ``.tmace`` file that is
+        loaded on the CPU.
+    radial : str, optional
+        Radial evaluation, ``"spline"`` or ``"exact"``. Only used when ``model`` is a path
+        (default ``"spline"``). For a loaded model, a value that differs from the one it was
+        loaded with raises ``ValueError``.
+    spline_tol : float, optional
+        Spline tolerance, with the same rules as ``radial`` (default ``1e-7`` for a path).
+    **kwargs
+        Passed to :class:`ase.calculators.calculator.Calculator` (for example ``atoms`` or
+        ``label``).
+
+    Attributes
+    ----------
+    model : TurboMACE
+        The model used for the evaluation.
+    results : dict
+        ASE results after a calculation. ``"energy"`` and ``"free_energy"`` are floats in eV,
+        ``"forces"`` has shape ``(N, 3)`` in eV/Angstrom, ``"energies"`` (per-atom energies, shape
+        ``(N,)``, eV) is stored only when requested, and ``"stress"`` (Voigt, shape ``(6,)``,
+        eV/Angstrom^3) is stored only when requested and all periodic boundary conditions are
+        enabled.
+
+    Raises
+    ------
+    ValueError
+        If ``radial`` or ``spline_tol`` conflicts with an already loaded model.
+
+    Notes
+    -----
+    For a non-periodic system the stress is not computed, so asking for it makes ASE raise its
+    usual error for a missing property. Systems that are periodic only along some axes are
+    treated the same way.
+    """
+
     implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"]
 
-    def __init__(self, model, radial: str = "spline", spline_tol: float = 1e-7, **kwargs):
+    def __init__(self, model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
+                 **kwargs):
         super().__init__(**kwargs)
-        self.model = model if isinstance(model, TurboMACE) else load(
-            model, radial=radial, spline_tol=spline_tol)
+        self.model = as_model(model, radial=radial, spline_tol=spline_tol)
         self._feature_state = None
 
     def check_state(self, atoms, tol=1e-15):
+        """Return the list of changes that require a new calculation.
+
+        Extends ASE's check with the model's per-system input features: ``"features"`` is added
+        if they differ from those used in the last calculation.
+
+        Parameters
+        ----------
+        atoms : ase.Atoms
+            Structure about to be evaluated.
+        tol : float, optional
+            Tolerance of ASE's comparison of positions and cell.
+
+        Returns
+        -------
+        list of str
+            ASE change names, plus ``"features"`` if the input features changed.
+        """
         changes = super().check_state(atoms, tol=tol)
         if self.atoms is not None and self.model.program.meta.get("embedding"):
             features = features_from_atoms(self.model.program, [atoms])
@@ -31,6 +98,18 @@ class TurboMACECalculator(Calculator):
         return changes
 
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+        """Evaluate energy and forces, and stress or per-atom energies if requested.
+
+        Parameters
+        ----------
+        atoms : ase.Atoms, optional
+            Structure to evaluate.
+        properties : sequence of str, optional
+            Requested properties. ``"stress"`` triggers the stress calculation only if all
+            periodic boundary conditions are enabled; ``"energies"`` returns per-atom energies.
+        system_changes : list of str, optional
+            Changes since the last calculation, as given by ASE.
+        """
         super().calculate(atoms, properties, system_changes)
         want_stress = "stress" in properties and bool(np.all(self.atoms.pbc))
         want_energies = "energies" in properties

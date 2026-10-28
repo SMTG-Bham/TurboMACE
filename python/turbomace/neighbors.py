@@ -1,4 +1,7 @@
-"""Neighbour lists: vesin for ase.Atoms, plus a Verlet-skin cache."""
+"""Neighbour lists for ``ase.Atoms``, in the graph convention of the engine.
+
+Lists are built with the native C++ neighbour list or, optionally, with vesin.
+"""
 
 from __future__ import annotations
 
@@ -35,7 +38,35 @@ def _single_nl(atoms, cutoff: float, backend: str = "native"):
 
 
 def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backend: str = "native"):
-    """Batched engine graph for a list of ase.Atoms (edges j -> i within cutoff)."""
+    """Build one batched engine graph for a list of structures.
+
+    Each structure gets a full neighbour list within ``cutoff``; atoms of later structures are
+    offset in the concatenated arrays, so edges never connect different structures. An edge
+    runs from sender ``i`` to receiver ``j`` with vector ``pos[j] - pos[i] + shift``.
+
+    Parameters
+    ----------
+    atoms_list : sequence of ase.Atoms
+        Structures to batch.
+    cutoff : float
+        Neighbour cutoff in Angstrom.
+    species_of : callable
+        Maps an array of atomic numbers to model element indices, for example
+        :meth:`~turbomace.model.TurboMACE.species_of`.
+    backend : str, optional
+        ``"native"`` (default) for the C++ neighbour list; any other value selects ``vesin``,
+        which must then be installed.
+
+    Returns
+    -------
+    graph : Graph
+        Batched graph with float64 positions and shifts (Angstrom), int32 indices and
+        ``version=-1`` (so the engine rebuilds its cached metadata on every call).
+    cells : list of numpy.ndarray
+        Float64 cell matrix of shape ``(3, 3)`` of each structure.
+    pbcs : list of numpy.ndarray
+        Boolean periodic-boundary flags of shape ``(3,)`` of each structure.
+    """
     from .model import Graph
 
     pos, sp, sysi, snd, rcv, shifts, cells, pbcs = [], [], [], [], [], [], [], []

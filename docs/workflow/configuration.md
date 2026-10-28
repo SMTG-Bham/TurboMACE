@@ -33,7 +33,7 @@ This page lists every option and environment variable. Defaults are shown in the
 
 | Adapter | Options |
 | --- | --- |
-| `TurboMACECalculator(model, radial=, spline_tol=)` | `radial` and `spline_tol` apply only when `model` is a path. Stress is only computed when the cell is periodic in all directions. |
+| `TurboMACECalculator(model, radial=, spline_tol=)` | `radial` and `spline_tol` apply when `model` is a path (default `"spline"`, `1e-7`; loaded on the CPU in fp64). With an already loaded model, leave them unset: a value that differs from how the model was loaded raises `ValueError`. Stress is only computed when the cell is periodic in all directions. |
 | `TorchSimModel(model, ...)` | `device`, `dtype` (default `torch.float64`), `skin` (default `0.5` Å; `0` rebuilds the neighbour list every call), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `neighbor_list_fn`. See {doc}`torchsim`. |
 
 ## Engine
@@ -55,7 +55,7 @@ The spline memory budget behaviour for models with many elements or element-pair
 | `OMP_NUM_THREADS` | Number of CPU threads. |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Needed to load some mace-torch checkpoints with torch 2.6 or later. The tests and the export command set it. |
 
-`TM_PROFILE` is read once per process, before the first call. On the CUDA engine `0` or an empty value means off; the CPU engine treats any set value, including `0`, as on. Leave the variable unset to disable it. `TM_JIT` disables NVRTC only for the exact value `0`. `TM_GRAPH` is parsed as an integer; unset means automatic.
+`TM_PROFILE` and `TM_DEBUG` are read once per process, before the first call, and behave the same on the CPU and CUDA engines: they are on when set to anything except an empty value or `0`. `TM_JIT` disables NVRTC only for the exact value `0`. `TM_GRAPH` is parsed as an integer; unset means automatic.
 
 ## Build time
 

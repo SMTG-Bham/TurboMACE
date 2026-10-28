@@ -1,9 +1,46 @@
-# CUDA performance work: status notes (2026-10-27)
+# Performance notes (CUDA and CPU)
+
+This file is a chronological log: older sections keep the numbers they were written with, and later sections supersede them. Read **Current status** first; the sections after it are the history of what was tried (including what did not work).
+
+## Current status (2026-10-28)
+
+### CUDA (A100-40GB, SrTiO3, MACE-OMAT-0 medium, energy + forces + stress)
+Atom-steps/s, with the multiplier over `symmetrix bench` serial at the same precision (symmetrix-xl 0.1.1, used as a black box); "TM engine" is the bare engine call, "torch-sim" the Verlet-skin MD path, "batched x8" eight systems per call:
+
+| atoms | prec | symmetrix | TM engine | TM serial torch-sim | TM batched x8 torch-sim |
+|---|---|---|---|---|---|
+| 320 | fp64 | 39.6k | 108.7k (2.74x) | 97.0k (2.45x) | 167.1k (4.22x) |
+| 320 | fp32 | 54.9k | 130.3k (2.37x) | 115.2k (2.10x) | 240.4k (4.38x) |
+| 1080 | fp64 | 59.1k | 159.3k (2.70x) | 148.3k (2.51x) | 178.3k (3.02x) |
+| 1080 | fp32 | 107.3k | 223.6k (2.08x) | 202.7k (1.89x) | 280.4k (2.61x) |
+
+Both precisions are NVRTC-specialised (conv and symmetric contraction), CUDA graphs are automatic below 256 atoms, and the torch-sim path does one device sync per step. The conv kernels are instruction-bound, not table- or launch-bound. Remaining ideas (each a few percent): batching the ~70 small cuBLAS GEMMs (~0.9 ms at 1080 atoms), a per-edge gH buffer so the sender pass becomes a plain sum, two channels per thread, device neighbour list, making libnvrtc an optional dependency.
+
+### CPU (Ice Lake Xeon 8360Y, one node, OpenMP threads pinned to cores, MACE-OMAT-0 medium, graph-only)
+Median ms per step, measured against symmetrix-xl 0.1.1 (`capacity` profile) on the same node; TurboMACE is the `-march=native` build:
+
+| threads | atoms | symmetrix fp64 | TurboMACE fp64 | symmetrix fp32 | TurboMACE fp32 |
+|---|---|---|---|---|---|
+| 1 | 40 | 80.9 | 48.9 | 55.4 | 31.5 |
+| 1 | 320 | 471.5 | 396.6 | 263.6 | 238.1 |
+| 4 | 320 | 155.7 | 112.1 | 92.8 | 65.4 |
+| 4 | 1080 | 461.0 | 364.3 | 243.5 | 215.7 |
+| 16 | 40 | 32.1 | 23.6 | 30.2 | 14.4 |
+| 16 | 320 | 60.5 | 45.4 | 45.1 | 26.9 |
+| 16 | 1080 | 141.4 | 111.2 | 84.5 | 66.7 |
+
+TurboMACE is 1.11x-2.5x faster than symmetrix in every case measured, and its fp32 mode is 1.9x faster than its own fp64. The shipped wheel imports one of three modules (baseline x86-64, AVX2+FMA, AVX-512): the baseline is 1.4-1.7x slower than native, the other two are within 2-9% of it (details in the CPU section at the end). The profile is dominated by the conv layers (55-80% of a step): see the CPU section.
+
+The CPU benchmark scripts are outside the repository (`cpu_dev_*.sh`, `cpu_lap.py`, `cpu_prof.py`); the loop is described in `CLAUDE.md` ("CPU optimisation loop").
+
+---
+
+## History: CUDA performance work, first session (2026-10-27)
 
 Hardware used: BlueBEAR A100 (sm_80), MACE-MP-0 medium, fp64. Build with `scripts/cluster/build.sh`
 (modules in `scripts/cluster/env.sh`: CUDA 12.6, GCC 13.3, OpenBLAS, BEAR PyTorch 2.7.1).
 
-## Verified
+## Verified (first session; later sections supersede these numbers)
 - CUDA backend compiles with nvcc 12.6 and passes `tests/test_cuda.py` (26/26) after the changes below.
 - Linux CPU build (OpenBLAS + gcc) passes the CPU tests. torch-sim on GPU: validator + parity vs mace-torch pass.
 - Direct CUDA call: 24.8x (216 atoms) / 12.1x (1000 atoms) faster than eager mace-torch.
@@ -11,7 +48,7 @@ Hardware used: BlueBEAR A100 (sm_80), MACE-MP-0 medium, fp64. Build with `script
 
 ## Changes made this session
 - `tests/test_cuda.py`: CPU-vs-GPU tolerance scales with output magnitude; energy-only variants (chebyshev) use the FD-checked reference executor, like `test_engine_cpu.py`.
-- `TM_PROFILE=1` now also times every CUDA op (events) and prints a per-call table to stderr (`0`/empty = off).
+- `TM_PROFILE=1` now also times every CUDA op (events) and prints a per-call table to stderr (`0`/empty = off; the CPU engine follows the same rule since 2026-10-28, via `env_flag` in `turbomace/env.hpp`).
 - `k_conv_bwd_recv`: shared-memory accumulation + warp-shuffle channel reduction, 1 sync/edge. 1.7x faster (34 -> 20 ms at 4096 atoms; step 75 -> 61 ms). Also sets the shared-memory opt-in attribute.
 - `k_conv_fwd` / `k_conv_bwd_send`: per-edge T[M,m1] = sum_m2 cg*Y staged in shared memory (tables built in `CConv::build_T_tables`). Correct, but fwd time unchanged and send only ~12% faster.
 
@@ -23,8 +60,8 @@ conv bwd_recv 20 ms, conv fwd 13 ms, symcon bwd 12 ms, conv bwd_send 7 ms, symco
 - symcon kernels use 9-18 KB of per-thread stack (kMaxStore=1024 arrays); untouched so far.
 - Memory: TurboMACE's CUDA workspace is allocated with cudaMalloc, outside torch's allocator, so `torch.cuda.max_memory_allocated` under-reports it.
 
-## Not done yet (from the original list)
-CUDA graphs (low value at current sizes), device neighbour list (CUB), torch-allocator workspace callback, kernel fusion, threads-per-block autotune, fp32-feature mode, CPU ideas (symcon non-leaf monomials, fuse sender into receiver pass, skin reuse in ASE path), parallel native neighbour list; also: replace host `ones` copy + stream sync in the backward init with a fill kernel, batch the per-value gradient memsets, multi-block `k_sys_virial` (0.9 ms at 4096 atoms, single block per system).
+## Not done yet (the first-session list; since then done: CUDA graphs, fp32 feature mode, batched gradient memsets, multi-block virial, NVRTC kernels)
+Still open: device neighbour list (CUB), torch-allocator workspace callback, kernel fusion, threads-per-block autotune, CPU ideas (symcon non-leaf monomials, skin reuse in the ASE path), parallel native neighbour list; also replace the host `ones` copy + stream sync in the backward init with a fill kernel.
 Large-system runs (4096+ atoms) need the mace-torch reference made skippable on OOM in `bench/bench_gpu.py`.
 
 ## Dev loop used (scripts live outside the repo in ../ and need a GPU reservation)
@@ -144,3 +181,34 @@ Current comparison (SrTiO3, MACE-OMAT-0 medium, A100-40GB, energy+forces+stress)
 | 320   | fp32 | 54.9k  | 130.3k (2.37x) | 115.2k (2.10x) | 240.4k (4.38x) |
 | 1080  | fp64 | 59.1k  | 159.3k (2.70x) | 148.3k (2.51x) | 178.3k (3.02x) |
 | 1080  | fp32 | 107.3k | 223.6k (2.08x) | 202.7k (1.89x) | 280.4k (2.61x) |
+
+
+## CPU performance work (2026-10-28)
+Setup: BlueBEAR Ice Lake node (2x Xeon Platinum 8360Y, exclusive), MACE-OMAT-0 medium on SrTiO3 supercells (40 / 320 / 1080 atoms), engine call on a prepared graph (symmetrix `bench` reuses its neighbour list with a 0.5 A skin, so graph-only is the like-for-like scope). Dev loop: reserved node on `icelake-shared`, `srun --jobid=<id> --overlap -n 1 -c 16 <script>` (without `-n 1` srun launches several copies and the timings are garbage), `TM_PROFILE=1` per-op times aggregated over calls, native builds with `-march=native`.
+
+Starting point (native build, graph-only): fp64 496 ms (1 thread, 320 atoms) / 158 ms (16 threads, 1080), fp32 288 / 90 ms. Profile (1 thread, fp64): bwd conv 58%, fwd conv 23%, bwd symcon 7%, linear ~5%, rest small.
+
+Measured and ruled out:
+- Spline-table traffic: replacing the table reads and the spline evaluation by a constant fill saved only 12% (fp64) / 5% (fp32) at that point, so the table was not the limit. Once the conv loops were faster, spline evaluation became ~20% of the step (fp32, 1 thread: ~50 of 247 ms over the forward, receiver and sender passes). It is bound by L2 bandwidth (~20 KB of coefficients per edge and call); caching the weights does not pay at one thread (as many bytes as recomputing).
+- `T[M,m1]` staging (the CUDA trick): conv0 has 16 triples = 16 pairs per edge and conv1 86 triples vs 76 pairs, so it removes at most ~12% of the vector work on the CPU. It is used only to form the pair coefficients, not as the speed-up.
+- 512-bit vectors: `-mprefer-vector-width=512` made the auto-vectorised build 1.4-1.8x slower, and explicit 64-byte vectors in the SIMD kernels were slower too (fp32 250 -> 301 ms). 256-bit vectors everywhere.
+
+What worked (all numbers native, graph-only, medians):
+1. Conv restructure: CG entries grouped by (M, m1) pair, channel count as a template constant (C = 128/64/32) so the inner loops have no alias checks or epilogues, fused per-output-component kernels (np = 1..3 and a generic path). Forward conv 117 -> 84 ms (fp64, 1 thread, 320 atoms).
+2. The compiler's `-fopt-info-vec-missed` report showed the fused receiver-pass loops with `d0[8]` accumulator arrays were not vectorised at all ("complicated access pattern"; scalar): the conv1 receiver loop alone was 95 of 190 ms. Rewritten with explicit portable SIMD (GCC/Clang vector extensions, `cpu/simd.hpp`), two accumulator chains per dot product, fixed-order reductions: bwd conv 190 -> 139 ms (fp32). fp64 496 -> 413 ms, fp32 288 -> 250 ms.
+3. GEMMs split by rows over the OpenMP threads (`blas::gemm_rows`, OpenBLAS forced single-threaded) and gradient buffers zeroed with all threads (they are tens of MB): 16 threads, 1080 atoms: fp64 132 -> 111 ms, fp32 75 -> 67 ms.
+4. Runtime ISA modules (below).
+
+Current profile (fp32, 1 thread, 320 atoms, 246 ms in ops): bwd conv 135 (55%), fwd conv 54 (22%), bwd symcon 19.5 (8%), fwd symcon 7.4, linear ~13, zbl ~7.5, everything else < 2 each. Inside the conv (1 thread, fp32): spline evaluation ~50 ms in total (fwd 14 + receiver 19 + sender ~17), conv loops ~137 ms (forward 36, receiver 56, sender ~45), `add_grad` ~5. At 16 threads and 1080 atoms (67 ms): bwd conv 33, fwd conv 12.6, bwd symcon 4.8, linear ~6, ~4 ms outside the ops.
+
+Instruction-set modules: the same sources are built as `_core` (baseline x86-64), `_core_v3` (x86-64-v3) and `_core_v4` (x86-64-v4, 256-bit vectors) and `turbomace/_isa.py` imports the best the CPU supports (`TM_ISA` overrides). Separate modules, because inline functions compiled with different `-march` flags would be merged by the linker. Slowdown relative to a native build, graph-only:
+
+| module | 1 thread, 320 atoms fp64 / fp32 | 16 threads, 1080 atoms fp64 / fp32 |
+|---|---|---|
+| base (SSE2) | 1.70x / 1.47x | 1.57x / 1.38x |
+| v3 (AVX2+FMA) | 1.08x / 1.08x | 1.02x / 1.06x |
+| v4 (AVX-512) | 1.03x / 1.09x | 1.02x / 1.02x |
+
+v4 is at most ~4% faster than v3 on Ice Lake (v3 is ahead in the fp32 one-thread case); drop `_core_v4` if the wheel size matters. fp32 is 1.9x faster than fp64 at every size and thread count; the fp32 engine differs from fp64 by ~1e-7 eV/atom in energy and ~4e-6 eV/A in forces on OMAT-medium.
+
+Next ideas (each estimated at a few percent): block several edges per node so the accumulator rows are loaded and stored once per block (the forward and sender loops are load/store bound, ~1 cycle per vector op); a cheaper spline evaluation (fewer bytes per column); symcon (~8%) with non-leaf monomials only; a threaded native neighbour list; tune `schedule(dynamic, 16)` for small node counts.

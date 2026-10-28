@@ -16,13 +16,13 @@ An integrator example is in {doc}`../examples/index`.
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `model` | | A `TurboMACE` instance or a `.tmace` path (loaded on the CPU with `radial` and `spline_tol`) |
+| `model` | | A `TurboMACE` instance or a `.tmace` path (loaded on `device`, default the CPU, with `radial` and `spline_tol`) |
 | `device` | the model's device | torch device; its type must match the model's device type, otherwise `ValueError` |
 | `dtype` | `torch.float64` | dtype of the returned tensors |
 | `compute_forces` | `True` | Return forces |
 | `compute_stress` | `True` | Return stress |
 | `skin` | `0.5` (Å) | Verlet skin; `0` rebuilds the neighbour list on every call |
-| `radial`, `spline_tol` | `"spline"`, `1e-7` | Used only when `model` is a path |
+| `radial`, `spline_tol` | unset (`"spline"`, `1e-7` for a path) | Applied when `model` is a path. With a loaded model a differing value raises `ValueError`; set them in `tm.load` |
 | `neighbor_list_fn` | torch-sim's `torchsim_nl` | A custom neighbour-list function with the torch-sim signature |
 
 `skin` must be finite and non-negative, otherwise `ValueError`. `compute_forces` and `compute_stress` can also be changed afterwards as attributes.

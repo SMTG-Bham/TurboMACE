@@ -50,14 +50,14 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - **CUDA tests (GPU node):** `python -m pytest -q -W ignore tests/test_cuda.py` (CUDA vs CPU engine, fp32 vs mace-torch, determinism, graph replay) and `tests/test_torchsim.py`.
 - **One test:** `python -m pytest -q -W ignore tests/test_cuda.py -k <name>`.
 - **Benchmarks:** `python -m bench.suite list|run|compare --config bench/configs/<name>.json`. Configs: `smoke` (5 cases), `cpu` (22), `cuda` (15), `torchsim` (7, mixed CPU/GPU), `scaling` (9, heavy CPU). Seeded synthetic models need no download. Compare the same scope (`graph`, `e2e`, `ase`, `torchsim`, `neighbors`), outputs, batch size, device and precision. The older scripts `bench/bench_cpu.py`, `bench_gpu.py`, `bench_torchsim.py` are what `bench.suite` wraps. Profile with `TM_PROFILE=1`.
-- **Expected test counts:** CPU-only environment 390 passed and 75 deselected (CUDA and model-download tests). A GPU environment passed 445 with no skips before the CPU fp32 and ISA tests were added (and one obsolete contract test removed). Run the suite under each module too: `TM_ISA=base`, `TM_ISA=v3` (the default picks `v4` on AVX-512 machines).
+- **Expected test counts:** CPU-only environment 399 passed and 75 deselected (CUDA and model-download tests). A GPU environment passed 445 with no skips before the CPU fp32 and ISA tests were added (and one obsolete contract test removed). Run the suite under each module too: `TM_ISA=base`, `TM_ISA=v3` (the default picks `v4` on AVX-512 machines).
 - **CPU optimisation loop:** reserve an exclusive node on `icelake-shared` (the PyTorch module only exists for Ice Lake and A100 nodes) and run steps with `srun --jobid=<id> --overlap -n 1 -c 16 <script>`. **Always pass `-n 1`**: without it `srun` launches several copies of the command and the benchmarks fight each other. Profile with `TM_PROFILE=1` aggregated over calls; check why a loop is slow with `g++ -O3 -march=native -fopt-info-vec-missed` (fused 8-lane accumulator loops were silently scalar). Compare against symmetrix on the same node, not across jobs.
 - **Timing GPU changes:** use event-timed steady-state loops (30+ calls after warm-up). A single first call per process can stall about 10 ms. Nsight counters are not permitted on BlueBEAR (`ERR_NVGPUCTRPERM`); use torch.profiler/CUPTI kernel times or `TM_PROFILE=1`.
 
 ## Environment variables
 | Variable | Effect |
 |---|---|
-| `TM_PROFILE=1` | Per-op timings (CPU) and CUDA-event timings per op (GPU) |
+| `TM_PROFILE=1` | Per-op timings (CPU) and CUDA-event timings per op (GPU). `TM_PROFILE` and `TM_DEBUG` are on unless unset, empty or `0`, on both backends (`env_flag` in `turbomace/env.hpp`) |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels and use the generic CUDA kernels |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
@@ -118,6 +118,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - **Run the generic CUDA path too.** A fresh process with `TM_JIT=0 TM_GRAPH=0` exposed a race in `k_conv_fwd`: warps could overwrite the single-buffered input features and weights for the next edge while others still read the previous one (fp32 `corr4` error 0.0055 eV/atom). The default JIT path hid it. A block barrier after consumption fixed it. After any conv-kernel change, run the CUDA tests on both paths and run `compute-sanitizer --tool racecheck` on fp32 `corr4`, fp64 `corr4` and fp64 `att`.
 - **Behaviour contracts** (these raise now; do not loosen them silently):
   - `precision` other than `"fp64"`/`"fp32"`, an unsupported `device` or `radial`;
+  - `radial=` / `spline_tol=` on the ASE calculator or the torch-sim model that conflict with an already loaded model (they used to be silently ignored; `as_model` in `model.py` is the single rule);
   - coincident atoms, including periodic images (exact zero displacement from the original positions, not after wrapping);
   - a missing `atoms.info` model feature with no default (it used to be filled with 0);
   - `create_graph=True` / Hessians (higher-order autograd is unsupported);

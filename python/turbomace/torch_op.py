@@ -39,10 +39,53 @@ class _Energy(torch.autograd.Function):
 
 def energy(model, positions, species, system, sender, receiver, shifts, n_systems: int,
            version: int = -1) -> torch.Tensor:
-    """Per-system energy with first-order position gradients only.
+    """Evaluate per-system energies as a differentiable torch op.
 
     Index tensors must be int32 and shifts float64. Backward requests with
     ``create_graph=True`` and higher-derivative APIs raise ``RuntimeError``.
+
+    Parameters
+    ----------
+    model : TurboMACE
+        Loaded model, on the device of the tensors.
+    positions : torch.Tensor
+        Atom positions of shape ``(N, 3)`` in Angstrom. They are converted to contiguous float64
+        for the engine; gradients flow to this tensor.
+    species : torch.Tensor
+        Model element index of each atom, int32, shape ``(N,)``.
+    system : torch.Tensor
+        System index of each atom, int32, shape ``(N,)``.
+    sender : torch.Tensor
+        Edge sender atom indices, int32, shape ``(E,)``.
+    receiver : torch.Tensor
+        Edge receiver atom indices, int32, shape ``(E,)``.
+    shifts : torch.Tensor
+        Cartesian edge shift vectors in Angstrom, float64, shape ``(E, 3)``.
+    n_systems : int
+        Number of systems.
+    version : int, optional
+        Neighbour-list version. A negative value (default ``-1``) makes the engine rebuild its
+        cached graph metadata on every call; otherwise reuse the cache while the value is
+        unchanged and the sizes match.
+
+    Returns
+    -------
+    torch.Tensor
+        Energies of shape ``(n_systems,)`` in eV, with the dtype of ``positions``.
+
+    Raises
+    ------
+    TypeError, ValueError
+        From :meth:`~turbomace.model.TurboMACE.compute_torch` if a tensor has the wrong type,
+        dtype, device, layout or shape, or ``n_systems`` is invalid.
+    RuntimeError
+        During backward, if gradient mode is enabled (``create_graph=True`` or a higher
+        derivative is requested).
+
+    Notes
+    -----
+    The backward pass returns ``-forces`` weighted by the incoming gradient, which gives
+    dE/dpositions in eV/Angstrom. Gradients with respect to model weights are not provided.
     """
     return _Energy.apply(positions, model, species, system, sender, receiver, shifts,
                          int(n_systems), int(version))

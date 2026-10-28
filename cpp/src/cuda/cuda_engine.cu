@@ -32,6 +32,7 @@
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "cuda_buffer.hpp"
+#include "turbomace/env.hpp"
 
 #ifndef TM_REAL
 #define TM_REAL double
@@ -1857,7 +1858,7 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
       fprintf(stderr, "turbomace: loading the NVRTC receiver kernel failed (using the generic kernel)\n");
       jit_recv = jit_fwd = jit_send = nullptr;
     }
-    if (std::getenv("TM_DEBUG") && jit_recv) fprintf(stderr, "conv: NVRTC receiver kernel ready (%zu entries)\n", src.size());
+    if (env_flag("TM_DEBUG") && jit_recv) fprintf(stderr, "conv: NVRTC receiver kernel ready (%zu entries)\n", src.size());
   }
   size_t sh_send_blk() const { return sizeof(fp) * (size_t(c.in_dim) + 2 * size_t(c.nT)); }
   size_t sh_send() const {
@@ -1882,7 +1883,7 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
         CK(cudaFuncSetAttribute(k_conv_bwd_recv<8>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
       }
     }
-    if (std::getenv("TM_DEBUG")) {
+    if (env_flag("TM_DEBUG")) {
       int nb_f = 0, nb_s = 0, nb_r = 0;
       const size_t sh_r = sizeof(fp) * size_t(E.values[0].cols + 1) * (threads + 2 * (threads / 32));
       CK(cudaFuncSetAttribute(k_conv_bwd_recv<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
@@ -2197,7 +2198,7 @@ struct CSymcon : COp {
     if (cuModuleGetFunction(&jit_fwd, jit_mod, "symcon_fwd_jit") != CUDA_SUCCESS ||
         cuModuleGetFunction(&jit_bwd, jit_mod, "symcon_bwd_jit") != CUDA_SUCCESS)
       jit_fwd = jit_bwd = nullptr;
-    if (std::getenv("TM_DEBUG") && jit_fwd) fprintf(stderr, "symcon: NVRTC kernels ready\n");
+    if (env_flag("TM_DEBUG") && jit_fwd) fprintf(stderr, "symcon: NVRTC kernels ready\n");
   }
   void forward(CudaEngineImpl& E) override {
     if (E.g.N == 0) return;
@@ -2386,10 +2387,7 @@ std::unique_ptr<COp> make_cuda_op(const std::string& kind, const Params& p) {
 // printed to stderr after each compute() call. Forces a stream sync per call, so it is off by default.
 namespace {
 inline bool profile_enabled() {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_PROFILE");
-    return v && *v && std::string(v) != "0";
-  }();
+  static const bool on = env_flag("TM_PROFILE");
   return on;
 }
 struct CudaProf {
