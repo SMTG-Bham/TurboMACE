@@ -32,8 +32,8 @@ The checked-in JSON configurations are the workload definitions. Use `list` to
 inspect the cases before starting a long run. The smoke configuration is a quick
 installation check; use the CPU or CUDA matrix for performance work. Coverage
 includes multiple model architectures, system sizes, periodic and nonperiodic
-structures, batching, radial modes and thread counts. The CUDA matrix also
-exercises precision and graph-cache choices. Synthetic models exercise supported
+structures, batching, radial modes and thread counts. The CUDA and Metal matrices also
+exercise precision and graph-cache choices. Synthetic models exercise supported
 architectures; their timings do not predict the performance of every trained
 foundation model.
 
@@ -42,6 +42,7 @@ foundation model.
 | `smoke.json` | 5 | Exact/spline graph calls, a molecule, a periodic batch and neighbors |
 | `cpu.json` | 22 | 8–512 atoms per bulk system, 1/4 threads, batches of 1/4/8, six architectures, outputs `e`/`ef`/`efs`, both neighbor backends and ASE |
 | `cuda.json` | 15 | 64–512 atoms, fp64/fp32, batches up to 8, graph reuse/rebuild, density/attention blocks, end-to-end and ASE |
+| `metal.json` | 20 | Apple GPU, fp32: 64–1000 atoms, batches of 8, outputs, graph reuse/rebuild, density/attention/three-layer blocks, 32- and 128-channel models, resident MPS tensors (`scope: mps`), end-to-end, ASE and torch-sim on `mps` |
 | `torchsim.json` | 7 | Optional CPU/CUDA fixed-state calls, cached/rebuilt neighbors, batching and CUDA fp32 |
 | `scaling.json` | 9 | Larger CPU workloads: 1,000/4,096/10,648 atoms, batches of eight 216-atom systems, and a model with 128 scalar/vector channels |
 

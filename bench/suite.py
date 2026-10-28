@@ -48,7 +48,8 @@ VARIANTS = {
 THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
                     "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS")
 TRACKED_ENV = THREAD_VARIABLES + ("OMP_PROC_BIND", "OMP_PLACES", "TM_JIT", "TM_GRAPH",
-                                 "TM_PROFILE", "TM_DEBUG", "CUDA_VISIBLE_DEVICES",
+                                 "TM_PROFILE", "TM_DEBUG", "CUDA_VISIBLE_DEVICES", "TM_FASTMATH",
+                                 "TM_FUSE", "TM_GPU_FORCES", "TM_RECV_J",
                                  "TURBOMACE_CUDA", "TURBOMACE_NATIVE", "TURBOMACE_OPENMP")
 
 
@@ -109,14 +110,14 @@ def load_config(path, model_override=None):
                 raise ValueError(f"{name}: {key} must be a positive integer")
         if type(case["warmup"]) is not int or case["warmup"] < 1:
             raise ValueError(f"{name}: warmup must be a positive integer")
-        choices = {"scope": {"graph", "e2e", "ase", "torchsim", "neighbors"},
+        choices = {"scope": {"graph", "mps", "e2e", "ase", "torchsim", "neighbors"},
                    "radial": {"spline", "exact"}, "precision": {"fp64", "fp32"},
                    "outputs": {"e", "ef", "efs"}, "neighbor_backend": {"native", "vesin"}}
         for key, allowed in choices.items():
             if case[key] not in allowed:
                 raise ValueError(f"{name}: invalid {key}: {case[key]}")
-        if not isinstance(case["device"], str) or not re.fullmatch(r"cpu|cuda(?::[0-9]+)?", case["device"]):
-            raise ValueError(f"{name}: device must be cpu or cuda[:index]")
+        if not isinstance(case["device"], str) or not re.fullmatch(r"cpu|metal|cuda(?::[0-9]+)?", case["device"]):
+            raise ValueError(f"{name}: device must be cpu, metal or cuda[:index]")
         if type(case["cache"]) is not bool:
             raise ValueError(f"{name}: cache must be boolean")
         if not isinstance(case["spline_tol"], (int, float)) or not math.isfinite(case["spline_tol"]) or case["spline_tol"] <= 0:
@@ -218,6 +219,7 @@ def _runtime_metadata(torch, core, device):
                 "cpu_affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
                 "packages": packages, "engine_threads": core.num_threads(),
                 "torch_threads": torch.get_num_threads(), "cuda_build": bool(core.has_cuda),
+                "metal_build": bool(getattr(core, "has_metal", False)),
                 "torch_cuda": torch.version.cuda,
                 "environment": {k: os.environ.get(k) for k in TRACKED_ENV}}
     if device.startswith("cuda"):
@@ -226,6 +228,10 @@ def _runtime_metadata(torch, core, device):
                            "compute_capability": [prop.major, prop.minor],
                            "multiprocessors": prop.multi_processor_count,
                            "driver": _command(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"])}
+    if device == "metal":
+        names = core.metal_devices()
+        metadata["gpu"] = {"name": names[0] if names else None, "backend": "metal", "devices": names,
+                           "unified_memory": True}
     extension_sha = _file_hash(core.__file__)
     metadata["extension_sha256"] = extension_sha
     manifest_path = ROOT / "build" / "provenance" / f"{extension_sha}.json"
@@ -401,21 +407,33 @@ def _worker(case):
     torch.set_num_interop_threads(1)
     device = case["device"]
     cuda = device.startswith("cuda")
+    metal = device == "metal"
     if cuda and (not core.has_cuda or not torch.cuda.is_available()):
         raise UnsupportedCase("CUDA build and usable CUDA device are required")
-    if cuda and case["radial"] != "spline":
-        raise UnsupportedCase("CUDA supports spline radial evaluation only")
-    if not cuda and case["precision"] != "fp64":
+    if metal and (not getattr(core, "has_metal", False) or not core.metal_devices()):
+        raise UnsupportedCase("Metal build and a Metal device are required")
+    if (cuda or metal) and case["radial"] != "spline":
+        raise UnsupportedCase("GPU backends support spline radial evaluation only")
+    if metal and case["precision"] != "fp32":
+        raise UnsupportedCase("Metal computes in fp32 (Apple GPUs have no float64)")
+    if not cuda and not metal and case["precision"] != "fp64":
         raise UnsupportedCase("CPU supports fp64 only")
-    if case["scope"] == "neighbors" and cuda:
+    if case["scope"] == "neighbors" and (cuda or metal):
         raise UnsupportedCase("native/vesin neighbor-list benchmarks run on CPU")
+    if case["scope"] == "mps" and (not metal or not torch.backends.mps.is_available()):
+        raise UnsupportedCase("scope mps needs a Metal model and torch MPS")
     if case["scope"] == "ase" and case["outputs"] == "e":
         raise UnsupportedCase("ASE calculator always computes forces; use ef or efs")
     if "TM_PROFILE" in os.environ:
         raise ValueError("TM_PROFILE changes synchronization/timing; unset it for benchmark runs")
     if cuda:
         torch.cuda.set_device("cuda:0" if device == "cuda" else device)
-    sync = (lambda: torch.cuda.synchronize(device)) if cuda else (lambda: None)
+    if cuda:
+        sync = lambda: torch.cuda.synchronize(device)  # noqa: E731
+    elif case["scope"] in ("mps", "torchsim") and metal:
+        sync = torch.mps.synchronize
+    else:
+        sync = lambda: None  # noqa: E731
     setup_start = time.perf_counter()
     program, mace_model, model_source = _model(case)
     if program.meta.get("embedding"):
@@ -435,7 +453,16 @@ def _worker(case):
     force, stress = case["outputs"] != "e", case["outputs"] == "efs"
     scope = case["scope"]
     scope_description = ""
-    if scope == "graph":
+    if scope == "mps":
+        tensors = [torch.as_tensor(np.ascontiguousarray(value)).to(device="mps", dtype=dtype)
+                   for value, dtype in ((graph.positions, torch.float32), (graph.species, torch.int32),
+                                        (graph.system, torch.int32), (graph.sender, torch.int32),
+                                        (graph.receiver, torch.int32), (graph.shifts, torch.float32))]
+        run = lambda: model.compute_torch(*tensors, graph.n_systems, version=graph.version, forces=force, virial=stress)
+        scope_description = ("resident float32 MPS tensors used in place by the Metal engine; output allocation and "
+                             "the torch.mps.synchronize before each call included; graph construction excluded")
+        scope_description += "; graph metadata " + ("cached" if case["cache"] else "rebuilt per call")
+    elif scope == "graph":
         if cuda:
             tensors = [torch.as_tensor(np.ascontiguousarray(value), dtype=dtype, device=device)
                        for value, dtype in ((graph.positions, torch.float64), (graph.species, torch.int32),
@@ -478,9 +505,14 @@ def _worker(case):
             from turbomace.torchsim import TorchSimModel
         except ImportError as exc:
             raise UnsupportedCase("torch-sim-atomistic optional dependency unavailable") from exc
-        state = ts.io.atoms_to_state(atoms, device=torch.device(device), dtype=torch.float64)
-        adapter = TorchSimModel(model, compute_forces=force, compute_stress=stress,
-                                skin=0.5 if case["cache"] else 0.0)
+        if metal:
+            state = ts.io.atoms_to_state(atoms, device=torch.device("mps"), dtype=torch.float32)
+            adapter = TorchSimModel(model, device=torch.device("mps"), dtype=torch.float32, compute_forces=force,
+                                    compute_stress=stress, skin=0.5 if case["cache"] else 0.0)
+        else:
+            state = ts.io.atoms_to_state(atoms, device=torch.device(device), dtype=torch.float64)
+            adapter = TorchSimModel(model, compute_forces=force, compute_stress=stress,
+                                    skin=0.5 if case["cache"] else 0.0)
         run = lambda: adapter(state)
         scope_description = "torch-sim fixed-state forward; " + ("Verlet skin reused" if case["cache"] else "neighbors rebuilt every call") + "; excludes MD integration"
     else:
@@ -559,7 +591,8 @@ def _worker(case):
     timing.update({"sample_elapsed_ns": sample_ns, "iterations_per_sample": case["iterations"],
                    "warmup_calls": case["warmup"], "first_call_seconds": first_call_seconds,
                    "setup_seconds": setup_seconds, "scope_description": scope_description,
-                   "clock": "perf_counter_ns; CUDA synchronized before/after each sample" if cuda else "perf_counter_ns"})
+                   "clock": "perf_counter_ns; CUDA synchronized before/after each sample" if cuda else
+                            "perf_counter_ns; each Metal call waits for its command buffer" if metal else "perf_counter_ns"})
     return {"status": "success" if accuracy["passed"] else "error",
             "error": None if accuracy["passed"] else "accuracy tolerance exceeded",
             "atoms": sum(map(len, atoms)), "systems": len(atoms), "edges_at_cutoff": len(graph.sender),
@@ -596,7 +629,7 @@ def _provenance_problem(row):
     build = runtime["build_provenance"]
     if not isinstance(build, dict) or build.get("status") != "recorded" or not build.get("settings"):
         return "build provenance unrecorded; rebuild with build_tools/build.sh or record the exact build with build_tools/record_build.py"
-    if row.get("case", {}).get("device", "").startswith("cuda") and not runtime.get("gpu"):
+    if row.get("case", {}).get("device", "").startswith(("cuda", "metal")) and not runtime.get("gpu"):
         return "benchmark GPU provenance missing"
     return None
 
