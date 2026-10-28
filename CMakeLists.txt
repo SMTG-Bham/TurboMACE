@@ -32,6 +32,8 @@ endif()
 # ---------------------------------------------------------------- BLAS
 if(APPLE)
   target_link_libraries(_core PRIVATE "-framework Accelerate")
+  # blas.cpp declares openblas_set_num_threads weak; Mach-O needs the undefined symbol allowed explicitly
+  target_link_options(_core PRIVATE "LINKER:-U,_openblas_set_num_threads")
   target_compile_definitions(_core PRIVATE TURBOMACE_ACCELERATE ACCELERATE_NEW_LAPACK)
 else()
   set(BLA_VENDOR_SAVE ${BLA_VENDOR})
