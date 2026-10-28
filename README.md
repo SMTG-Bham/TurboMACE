@@ -126,13 +126,14 @@ Run `pytest -m "not cuda and not slow"` for CPU validation and
 `pytest tests/test_cuda.py tests/test_torchsim.py` on a GPU node for CUDA and
 adapter validation. Run atomic-energy capture/replay checks in a fresh process:
 `TM_GRAPH=1 pytest tests/test_cuda.py -k atomic_energy_output_modes`.
-The 27 October audit run passed **445 tests with no skips** on an RTX 4080 SUPER;
-all 22 CPU and 15 CUDA benchmark cases then passed execution and accuracy checks.
-That run predates CPU fp32, ISA variants, the qualification suite and Metal support;
-it is a historical result, not validation of the current revision.
-The generic-kernel race fix, the input-validation contracts and the open
-qualification backlog (spline continuity, geometry rejection, allocation failure,
-timing limitations) are summarised in `CLAUDE.md`.
+The [28 October follow-up](docs/workflow/validation-2026-10-28.md) passed **885 tests
+with 88 skips** in the CUDA environment and **651 with 322 skips** on each CPU ISA
+variant (base, v3, v4). GPU-environment skips are Metal/MPS and one optional
+`alchemiops` comparison. All 23 CPU and 17 CUDA benchmark cases passed execution
+and accuracy checks; the 3% timing gate flagged 8 CPU and 4 CUDA cases on this
+shared host. The report records the measurements and remaining qualification.
+The earlier 27 October run of 445 tests predates these features and fixes.
+`CLAUDE.md` tracks the remaining research and implementation backlog.
 
 ## Performance
 

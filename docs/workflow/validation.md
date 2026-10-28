@@ -2,6 +2,17 @@
 
 TurboMACE is validated against mace-torch, which is used as the numerical oracle in the tests. This page lists what is checked, to what tolerance, and what is known not to hold.
 
+The {doc}`28 October 2026 follow-up <validation-2026-10-28>` records the current
+CPU/CUDA numerical fixes, full-suite results, checkpoint and dynamics qualification,
+and the timing regressions that still need controlled measurement. Metal changes
+in that follow-up were source-reviewed only.
+
+```{toctree}
+:hidden:
+
+validation-2026-10-28
+```
+
 ## Tolerances
 
 Absolute tolerances against mace-torch (fp64 reference), from the benchmark suite defaults and `CONTRIBUTING.md`:
@@ -60,7 +71,7 @@ python -m pytest -q tests/qualification -m "slow"             # dynamics
 cat build/qualification/results.md
 ```
 
-What the first run showed (synthetic seeded model, so these are starting points, not limits for a real checkpoint):
+What the first run showed, before the FP64 coefficient-storage fix (synthetic seeded model, so these are historical observations, not limits for a real checkpoint):
 
 - Spline finite-difference forces stop improving around a displacement of 1e-4 Å (error about 5e-6 eV/Å at `spline_tol=1e-10`), while exact mode keeps converging to round-off (about 1e-10 eV/Å at 1e-5 Å). That is the knot discontinuity described under Known limits.
 - At the default `spline_tol=1e-7` the spline stress differs from mace-torch by up to 6e-5 eV/Å³ on a randomised model with very large outputs. The parity gate uses `spline_tol=1e-10`; the default-tolerance errors are only recorded.

@@ -1,0 +1,5561 @@
+{
+ "schema_version": 1,
+ "date": "2026-10-28",
+ "baseline_commit": "e50c10bf60ff0bea6a4bb4c9f0bf19ced1e0d3c8",
+ "candidate_commit": "9722ef6",
+ "raw_artifact_directory": "build/followup-validation",
+ "note": "Overlapping test suites are not additive. Performance comparisons were on a shared host; a failed timing gate is not a controlled causal measurement.",
+ "tests": [
+  {
+   "name": "extended-dynamics",
+   "status": "passed",
+   "tests": 2,
+   "passed": 2,
+   "skipped": 0,
+   "failed": 0,
+   "errors": 0,
+   "time_seconds": 227.733,
+   "skip_reasons": []
+  },
+  {
+   "name": "foundation-spline",
+   "status": "passed",
+   "tests": 2,
+   "passed": 2,
+   "skipped": 0,
+   "failed": 0,
+   "errors": 0,
+   "time_seconds": 22.104,
+   "skip_reasons": []
+  },
+  {
+   "name": "full-cpu-base",
+   "status": "passed",
+   "tests": 973,
+   "passed": 651,
+   "skipped": 322,
+   "failed": 0,
+   "errors": 0,
+   "time_seconds": 305.723,
+   "skip_reasons": [
+    {
+     "reason": "needs CUDA",
+     "occurrences": 8
+    },
+    {
+     "reason": "needs CUDA build and device",
+     "occurrences": 198
+    },
+    {
+     "reason": "needs Metal",
+     "occurrences": 4
+    },
+    {
+     "reason": "needs Metal build and device",
+     "occurrences": 49
+    },
+    {
+     "reason": "needs a CUDA build and device",
+     "occurrences": 29
+    },
+    {
+     "reason": "needs a Metal device",
+     "occurrences": 20
+    },
+    {
+     "reason": "needs torch MPS",
+     "occurrences": 14
+    }
+   ]
+  },
+  {
+   "name": "full-cpu-v3",
+   "status": "passed",
+   "tests": 973,
+   "passed": 651,
+   "skipped": 322,
+   "failed": 0,
+   "errors": 0,
+   "time_seconds": 284.185,
+   "skip_reasons": [
+    {
+     "reason": "needs CUDA",
+     "occurrences": 8
+    },
+    {
+     "reason": "needs CUDA build and device",
+     "occurrences": 198
+    },
+    {
+     "reason": "needs Metal",
+     "occurrences": 4
+    },
+    {
+     "reason": "needs Metal build and device",
+     "occurrences": 49
+    },
+    {
+     "reason": "needs a CUDA build and device",
+     "occurrences": 29
+    },
+    {
+     "reason": "needs a Metal device",
+     "occurrences": 20
+    },
+    {
+     "reason": "needs torch MPS",
+     "occurrences": 14
+    }
+   ]
+  },
+  {
+   "name": "full-cpu",
+   "status": "passed",
+   "tests": 973,
+   "passed": 651,
+   "skipped": 322,
+   "failed": 0,
+   "errors": 0,
+   "time_seconds": 257.227,
+   "skip_reasons": [
+    {
+     "reason": "needs CUDA",
+     "occurrences": 8
+    },
+    {
+     "reason": "needs CUDA build and device",
+     "occurrences": 198
+    },
+    {
+     "reason": "needs Metal",
+     "occurrences": 4
+    },
+    {
+     "reason": "needs Metal build and device",
+     "occurrences": 49
+    },
+    {
+     "reason": "needs a CUDA build and device",
+     "occurrences": 29
+    },
+    {
+     "reason": "needs a Metal device",
+     "occurrences": 20
+    },
+    {
+     "reason": "needs torch MPS",
+     "occurrences": 14
+    }
+   ]
+  },
+  {
+   "name": "full-cuda",
+   "status": "passed",
+   "tests": 973,
+   "passed": 885,
+   "skipped": 88,
+   "failed": 0,
+   "errors": 0,
+   "time_seconds": 597.518,
+   "skip_reasons": [
+    {
+     "reason": "alchemiops is not available",
+     "occurrences": 1
+    },
+    {
+     "reason": "needs Metal",
+     "occurrences": 4
+    },
+    {
+     "reason": "needs Metal build and device",
+     "occurrences": 49
+    },
+    {
+     "reason": "needs a Metal device",
+     "occurrences": 20
+    },
+    {
+     "reason": "needs torch MPS",
+     "occurrences": 14
+    }
+   ]
+  },
+  {
+   "name": "generic-cuda",
+   "status": "passed",
+   "tests": 39,
+   "passed": 39,
+   "skipped": 0,
+   "failed": 0,
+   "errors": 0,
+   "time_seconds": 57.607,
+   "skip_reasons": []
+  },
+  {
+   "name": "warning-contract",
+   "status": "passed",
+   "tests": 18,
+   "passed": 14,
+   "skipped": 4,
+   "failed": 0,
+   "errors": 0,
+   "time_seconds": 8.352,
+   "skip_reasons": [
+    {
+     "reason": "needs Metal build and device",
+     "occurrences": 1
+    },
+    {
+     "reason": "needs a Metal device",
+     "occurrences": 3
+    }
+   ]
+  }
+ ],
+ "benchmarks": {
+  "cpu": {
+   "status": "fail",
+   "threshold_fraction": 0.03,
+   "comparison_counts": {
+    "regression": 8,
+    "pass": 15
+   },
+   "regression_cases": [
+    "ase-64",
+    "att-64",
+    "e2e-64",
+    "graph-1000-spline",
+    "graph-64-batch4",
+    "graph-8-spline",
+    "vesin-neighbors-512",
+    "wide-64"
+   ],
+   "groups": {
+    "all_comparable": {
+     "cases": 23,
+     "regressions": 8,
+     "median_wall_time_ratio": 1.0085904067512492
+    },
+    "precision=fp64": {
+     "cases": 23,
+     "regressions": 8,
+     "median_wall_time_ratio": 1.0085904067512492
+    },
+    "scope=ase": {
+     "cases": 1,
+     "regressions": 1,
+     "median_wall_time_ratio": 1.0312320304788412
+    },
+    "scope=e2e": {
+     "cases": 1,
+     "regressions": 1,
+     "median_wall_time_ratio": 1.0350462418180482
+    },
+    "scope=graph": {
+     "cases": 19,
+     "regressions": 5,
+     "median_wall_time_ratio": 1.0045278235632529
+    },
+    "scope=neighbors": {
+     "cases": 2,
+     "regressions": 1,
+     "median_wall_time_ratio": 1.298242928353587
+    }
+   },
+   "cases": [
+    {
+     "case_id": "ase-64-df3a540c9cf6",
+     "name": "ase-64",
+     "scope": "ase",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "regression",
+     "baseline_seconds": 0.0043424223333333335,
+     "candidate_seconds": 0.004478045000000001,
+     "change_fraction": 0.031232030478841155,
+     "baseline_mad_seconds": 2.9812666666666904e-05,
+     "candidate_mad_seconds": 1.3767333333333624e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0043424223333333335,
+       0.004307589333333334,
+       0.004344586333333333,
+       0.004331172,
+       0.0043028856666666665,
+       0.004648326666666667,
+       0.004372235
+      ],
+      "candidate": [
+       0.004500375333333333,
+       0.004478045000000001,
+       0.004466424333333334,
+       0.004464277666666667,
+       0.004464502666666667,
+       0.004513144333333333,
+       0.004504288
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.298649686733768e-10,
+        "forces": 4.5987737949670926e-07,
+        "stress": 2.6292529687731853e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.296912825552113e-11,
+        "forces": 5.4884565933721596e-08,
+        "stress": 3.4942316358074765e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 14738.317714682596,
+       "candidate": 14291.95106346631
+      },
+      "systems_per_second": {
+       "baseline": 230.28621429191557,
+       "candidate": 223.31173536666108
+      },
+      "setup_seconds": {
+       "baseline": 1.6738867749999145,
+       "candidate": 1.7773744020000777
+      },
+      "first_call_seconds": {
+       "baseline": 0.010781058000000001,
+       "candidate": 0.034090639
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 902770688,
+       "candidate": 904486912
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 922980352,
+       "candidate": 924766208
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "att-64-d04f23f2d1e7",
+     "name": "att-64",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "regression",
+     "baseline_seconds": 0.042893249333333335,
+     "candidate_seconds": 0.045203183,
+     "change_fraction": 0.053853081838487915,
+     "baseline_mad_seconds": 6.4508333333331e-05,
+     "candidate_mad_seconds": 0.0012679530000000022,
+     "samples_seconds": {
+      "baseline": [
+       0.043473838666666674,
+       0.045206345,
+       0.042828741000000004,
+       0.042780636000000004,
+       0.04283429933333333,
+       0.042893249333333335,
+       0.042910394
+      ],
+      "candidate": [
+       0.045203183,
+       0.04352846700000001,
+       0.044565807000000006,
+       0.045443179,
+       0.04772375433333334,
+       0.049914840666666675,
+       0.04393523
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.1657341758564144e-15,
+        "forces": 4.218847493575595e-15,
+        "stress": 2.7755575615628914e-17
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.1657341758564144e-15,
+        "forces": 4.218847493575595e-15,
+        "stress": 2.7755575615628914e-17
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 1492.0762822755917,
+       "candidate": 1415.8295003252315
+      },
+      "systems_per_second": {
+       "baseline": 23.31369191055612,
+       "candidate": 22.122335942581742
+      },
+      "setup_seconds": {
+       "baseline": 1.7066301050000448,
+       "candidate": 1.9368543690002298
+      },
+      "first_call_seconds": {
+       "baseline": 0.044473179,
+       "candidate": 0.044747403000000005
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 901611520,
+       "candidate": 905768960
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 932192256,
+       "candidate": 934166528
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "density-64-9e79f527e80c",
+     "name": "density-64",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0037433033333333335,
+     "candidate_seconds": 0.0038449206666666667,
+     "change_fraction": 0.02714643305244646,
+     "baseline_mad_seconds": 9.755333333333338e-06,
+     "candidate_mad_seconds": 1.485100000000062e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.003828159,
+       0.0037433033333333335,
+       0.0037474396666666667,
+       0.003721731666666667,
+       0.0037685673333333336,
+       0.003733548,
+       0.0037343533333333337
+      ],
+      "candidate": [
+       0.0038342626666666665,
+       0.0038449206666666667,
+       0.0038245923333333335,
+       0.0038443623333333336,
+       0.0038597716666666673,
+       0.003914802666666667,
+       0.004013403666666667
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.0608091037533907e-09,
+        "forces": 1.9646735993639197e-07,
+        "stress": 9.096568746739045e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 8.826273045769994e-14,
+        "forces": 1.2171254004655907e-09,
+        "stress": 3.171338192053952e-12
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 17097.19846374548,
+       "candidate": 16645.33693889826
+      },
+      "systems_per_second": {
+       "baseline": 267.14372599602314,
+       "candidate": 260.0833896702853
+      },
+      "setup_seconds": {
+       "baseline": 1.717705998999918,
+       "candidate": 1.8678227180002978
+      },
+      "first_call_seconds": {
+       "baseline": 0.033369227,
+       "candidate": 0.165379291
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 900943872,
+       "candidate": 977199104
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 917381120,
+       "candidate": 993329152
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "e2e-64-3d3894e243b0",
+     "name": "e2e-64",
+     "scope": "e2e",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "regression",
+     "baseline_seconds": 0.003625866666666667,
+     "candidate_seconds": 0.003752939666666667,
+     "change_fraction": 0.03504624181804816,
+     "baseline_mad_seconds": 3.598000000000056e-06,
+     "candidate_mad_seconds": 7.790999999999614e-06,
+     "samples_seconds": {
+      "baseline": [
+       0.003740956666666667,
+       0.003625866666666667,
+       0.003629464666666667,
+       0.0036253243333333337,
+       0.0036898400000000002,
+       0.0036235280000000004,
+       0.003599094666666667
+      ],
+      "candidate": [
+       0.003752939666666667,
+       0.0037607306666666666,
+       0.003749985666666667,
+       0.0037952136666666667,
+       0.0037631453333333334,
+       0.0037471643333333335,
+       0.003744266333333333
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.298649686733768e-10,
+        "forces": 4.5987737949670926e-07,
+        "stress": 2.6292529687731853e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.296912825552113e-11,
+        "forces": 5.4884565933721596e-08,
+        "stress": 3.4942316358074765e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 17650.952415974112,
+       "candidate": 17053.2983965725
+      },
+      "systems_per_second": {
+       "baseline": 275.7961314995955,
+       "candidate": 266.4577874464453
+      },
+      "setup_seconds": {
+       "baseline": 1.6587747949999994,
+       "candidate": 1.7282506110000213
+      },
+      "first_call_seconds": {
+       "baseline": 0.01837486,
+       "candidate": 0.037757621000000005
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 900653056,
+       "candidate": 903385088
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 916770816,
+       "candidate": 919719936
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-1000-spline-a486c1a2f195",
+     "name": "graph-1000-spline",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "regression",
+     "baseline_seconds": 0.05713492233333334,
+     "candidate_seconds": 0.05916230466666667,
+     "change_fraction": 0.03548411812840646,
+     "baseline_mad_seconds": 0.00010721133333333605,
+     "candidate_mad_seconds": 0.0003050990000000031,
+     "samples_seconds": {
+      "baseline": [
+       0.05823992366666667,
+       0.057027711,
+       0.05689192900000001,
+       0.056950206,
+       0.05713492233333334,
+       0.05714367866666667,
+       0.057136754000000005
+      ],
+      "candidate": [
+       0.05916230466666667,
+       0.05983544700000001,
+       0.05885720566666667,
+       0.05896180533333334,
+       0.06055553633333333,
+       0.060436809666666674,
+       0.05914433833333333
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.0526042615310871e-10,
+        "forces": 6.156563445713914e-07,
+        "stress": 9.090462302788834e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.890776957225171e-11,
+        "forces": 8.530914649695909e-08,
+        "stress": 6.669765933130234e-11
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 17502.43037289622,
+       "candidate": 16902.654581058294
+      },
+      "systems_per_second": {
+       "baseline": 17.50243037289622,
+       "candidate": 16.902654581058297
+      },
+      "setup_seconds": {
+       "baseline": 1.6630667009999343,
+       "candidate": 1.701605840999946
+      },
+      "first_call_seconds": {
+       "baseline": 0.064400627,
+       "candidate": 0.097085233
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 900362240,
+       "candidate": 883556352
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1548472320,
+       "candidate": 1531756544
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-216-spline-5a81868ba823",
+     "name": "graph-216-spline",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.012514955000000001,
+     "candidate_seconds": 0.012232449000000001,
+     "change_fraction": -0.022573473096787033,
+     "baseline_mad_seconds": 0.00019322333333333247,
+     "candidate_mad_seconds": 0.00010597466666666805,
+     "samples_seconds": {
+      "baseline": [
+       0.012368615000000001,
+       0.012708178333333334,
+       0.012614768666666666,
+       0.012514955000000001,
+       0.012980308333333334,
+       0.012293454333333334,
+       0.012223401333333335
+      ],
+      "candidate": [
+       0.012045640666666668,
+       0.012126474333333333,
+       0.012149723666666667,
+       0.012232449000000001,
+       0.012356149666666668,
+       0.012347602000000001,
+       0.012278553
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 2.194392815605776e-12,
+        "forces": 5.17547997833101e-07,
+        "stress": 1.235187827236875e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 2.4622772956364416e-11,
+        "forces": 6.106875784228638e-08,
+        "stress": 2.8134549898140016e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 17259.350912568203,
+       "candidate": 17657.952221995773
+      },
+      "systems_per_second": {
+       "baseline": 79.90440237300093,
+       "candidate": 81.749778805536
+      },
+      "setup_seconds": {
+       "baseline": 1.7479397859999608,
+       "candidate": 1.6911500470000647
+      },
+      "first_call_seconds": {
+       "baseline": 0.025315704,
+       "candidate": 0.042031892
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 900366336,
+       "candidate": 903999488
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 976064512,
+       "candidate": 981213184
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-512-spline-ca05f62431df",
+     "name": "graph-512-spline",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.035472825000000006,
+     "candidate_seconds": 0.030522134333333336,
+     "change_fraction": -0.13956290954178785,
+     "baseline_mad_seconds": 0.0005180910000000052,
+     "candidate_mad_seconds": 0.00015167866666666863,
+     "samples_seconds": {
+      "baseline": [
+       0.035472825000000006,
+       0.035181823333333334,
+       0.03509480933333334,
+       0.03694659966666667,
+       0.04268320866666667,
+       0.043766018999999996,
+       0.034954734
+      ],
+      "candidate": [
+       0.030397757666666667,
+       0.030664024,
+       0.030874250000000002,
+       0.030286769333333335,
+       0.030181238333333336,
+       0.030673813000000005,
+       0.030522134333333336
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 8.898409786795014e-11,
+        "forces": 5.657829357935684e-07,
+        "stress": 7.863834483763654e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 2.0632995312297453e-11,
+        "forces": 7.394588991127549e-08,
+        "stress": 4.469896458178524e-11
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 14433.584018188569,
+       "candidate": 16774.711571885156
+      },
+      "systems_per_second": {
+       "baseline": 28.19059378552455,
+       "candidate": 32.763108538838196
+      },
+      "setup_seconds": {
+       "baseline": 1.9051685700000007,
+       "candidate": 1.786117727999681
+      },
+      "first_call_seconds": {
+       "baseline": 0.046956210000000005,
+       "candidate": 0.06495086500000001
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 897998848,
+       "candidate": 903335936
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1172426752,
+       "candidate": 1186607104
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-64-4threads-2c088e6596c9",
+     "name": "graph-64-4threads",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0010903916666666668,
+     "candidate_seconds": 0.0011075973333333335,
+     "change_fraction": 0.0157793453422701,
+     "baseline_mad_seconds": 1.2848666666666732e-05,
+     "candidate_mad_seconds": 9.825333333333356e-06,
+     "samples_seconds": {
+      "baseline": [
+       0.0010736113333333333,
+       0.0010898816666666668,
+       0.0011073543333333334,
+       0.0010962136666666667,
+       0.0011039163333333333,
+       0.0010903916666666668,
+       0.001077543
+      ],
+      "candidate": [
+       0.0013144016666666667,
+       0.001109764,
+       0.0011075973333333335,
+       0.0010942313333333334,
+       0.0010977720000000001,
+       0.0010780313333333335,
+       0.0011087283333333334
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.298649686733768e-10,
+        "forces": 4.59877379579976e-07,
+        "stress": 2.6292529677974033e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.296912825552113e-11,
+        "forces": 5.488456601698832e-08,
+        "stress": 3.4942316488179026e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 58694.50579684669,
+       "candidate": 57782.73211203108
+      },
+      "systems_per_second": {
+       "baseline": 917.1016530757296,
+       "candidate": 902.8551892504856
+      },
+      "setup_seconds": {
+       "baseline": 1.661483948999944,
+       "candidate": 1.8360092190000614
+      },
+      "first_call_seconds": {
+       "baseline": 0.009370774,
+       "candidate": 0.019149618
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 901480448,
+       "candidate": 903086080
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 922677248,
+       "candidate": 924459008
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-64-batch4-48fa835160ff",
+     "name": "graph-64-batch4",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "regression",
+     "baseline_seconds": 0.014127086000000002,
+     "candidate_seconds": 0.015050340666666669,
+     "change_fraction": 0.06535351074288531,
+     "baseline_mad_seconds": 3.664999999999918e-05,
+     "candidate_mad_seconds": 0.0005488273333333349,
+     "samples_seconds": {
+      "baseline": [
+       0.01424064,
+       0.014084749,
+       0.014127086000000002,
+       0.014146706333333335,
+       0.014091693333333334,
+       0.014060268333333334,
+       0.014163736000000001
+      ],
+      "candidate": [
+       0.015050340666666669,
+       0.014819630333333333,
+       0.014895834000000002,
+       0.014501513333333334,
+       0.016916880333333335,
+       0.016278918333333333,
+       0.015640622
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.3477138556013983e-10,
+        "forces": 5.036066166586028e-07,
+        "stress": 3.0866907849147474e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.296912825552113e-11,
+        "forces": 7.585982861324503e-08,
+        "stress": 4.280268422682254e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 18121.217638230555,
+       "candidate": 17009.58175431776
+      },
+      "systems_per_second": {
+       "baseline": 283.1440255973524,
+       "candidate": 265.774714911215
+      },
+      "setup_seconds": {
+       "baseline": 1.6670555000000604,
+       "candidate": 1.77299948100017
+      },
+      "first_call_seconds": {
+       "baseline": 0.027721282000000003,
+       "candidate": 0.045557387000000005
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 901054464,
+       "candidate": 902787072
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1002311680,
+       "candidate": 1012637696
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-64-energy-c573f2ead758",
+     "name": "graph-64-energy",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0008423750000000001,
+     "candidate_seconds": 0.0008503726666666667,
+     "change_fraction": 0.00949418805955382,
+     "baseline_mad_seconds": 6.144000000000028e-06,
+     "candidate_mad_seconds": 3.4723333333333984e-06,
+     "samples_seconds": {
+      "baseline": [
+       0.0008362310000000001,
+       0.000838204,
+       0.0008423750000000001,
+       0.0008432126666666667,
+       0.0008315000000000001,
+       0.000890312,
+       0.0008518163333333333
+      ],
+      "candidate": [
+       0.0008612073333333334,
+       0.0008538450000000001,
+       0.0008482603333333335,
+       0.0008503726666666667,
+       0.00085605,
+       0.0008481076666666667,
+       0.0008346193333333335
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.298649686733768e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.296912825552113e-11
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 75975.66404511053,
+       "candidate": 75261.12081056226
+      },
+      "systems_per_second": {
+       "baseline": 1187.119750704852,
+       "candidate": 1175.9550126650354
+      },
+      "setup_seconds": {
+       "baseline": 2.0757793520000405,
+       "candidate": 1.7853996399999232
+      },
+      "first_call_seconds": {
+       "baseline": 0.009083534,
+       "candidate": 0.036706294
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 896393216,
+       "candidate": 901214208
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 911581184,
+       "candidate": 916615168
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-64-forces-17b3488c867d",
+     "name": "graph-64-forces",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0035657993333333333,
+     "candidate_seconds": 0.003596431,
+     "change_fraction": 0.008590406751249224,
+     "baseline_mad_seconds": 1.2196333333333066e-05,
+     "candidate_mad_seconds": 3.029033333333325e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0035657993333333333,
+       0.0035536030000000002,
+       0.0036420520000000002,
+       0.003559467666666667,
+       0.0035532940000000002,
+       0.0035857946666666665,
+       0.003566287333333333
+      ],
+      "candidate": [
+       0.0035851570000000003,
+       0.003596431,
+       0.003566140666666667,
+       0.0035736673333333336,
+       0.0036267736666666666,
+       0.0036341733333333337,
+       0.0036946503333333334
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.298649686733768e-10,
+        "forces": 4.5987737949670926e-07
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.296912825552113e-11,
+        "forces": 5.4884565933721596e-08
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 17948.28985515917,
+       "candidate": 17795.419959398638
+      },
+      "systems_per_second": {
+       "baseline": 280.44202898686206,
+       "candidate": 278.0534368656037
+      },
+      "setup_seconds": {
+       "baseline": 1.7074976330000027,
+       "candidate": 1.9227490100001887
+      },
+      "first_call_seconds": {
+       "baseline": 0.013074820000000001,
+       "candidate": 0.034215877
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 899432448,
+       "candidate": 903249920
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 915755008,
+       "candidate": 919597056
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-64-rebuild-17685cb95ec3",
+     "name": "graph-64-rebuild",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.003544387666666667,
+     "candidate_seconds": 0.003539994333333334,
+     "change_fraction": -0.001239518288208341,
+     "baseline_mad_seconds": 5.076333333333717e-06,
+     "candidate_mad_seconds": 7.872666666667097e-06,
+     "samples_seconds": {
+      "baseline": [
+       0.003670668666666667,
+       0.0035393113333333334,
+       0.0035461633333333333,
+       0.0035481063333333337,
+       0.003536987666666667,
+       0.003528196666666667,
+       0.003544387666666667
+      ],
+      "candidate": [
+       0.003540350333333334,
+       0.0035304353333333333,
+       0.003552965,
+       0.0035344196666666668,
+       0.003539994333333334,
+       0.003532121666666667,
+       0.0036608550000000006
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.298649686733768e-10,
+        "forces": 4.5987737949670926e-07,
+        "stress": 2.6292529687731853e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.296912825552113e-11,
+        "forces": 5.4884565933721596e-08,
+        "stress": 3.4942316358074765e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 18056.71557936241,
+       "candidate": 18079.12498541664
+      },
+      "systems_per_second": {
+       "baseline": 282.1361809275377,
+       "candidate": 282.486327897135
+      },
+      "setup_seconds": {
+       "baseline": 1.6597118249999312,
+       "candidate": 1.793101907000164
+      },
+      "first_call_seconds": {
+       "baseline": 0.014199166000000001,
+       "candidate": 0.034605957
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 900677632,
+       "candidate": 903282688
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 920272896,
+       "candidate": 923758592
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-64-spline-e5d89e7d1a4a",
+     "name": "graph-64-spline",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.003684271333333334,
+     "candidate_seconds": 0.0035933846666666666,
+     "change_fraction": -0.024668830942057074,
+     "baseline_mad_seconds": 2.2620333333333697e-05,
+     "candidate_mad_seconds": 1.0861333333332755e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.003676839666666667,
+       0.003684271333333334,
+       0.0037833000000000003,
+       0.003722195666666667,
+       0.0036813460000000003,
+       0.003661651,
+       0.003805728666666667
+      ],
+      "candidate": [
+       0.003618317666666667,
+       0.0035933846666666666,
+       0.003582523333333334,
+       0.003600936666666667,
+       0.0035728256666666667,
+       0.0035913993333333335,
+       0.0036637630000000004
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.298649686733768e-10,
+        "forces": 4.5987737949670926e-07,
+        "stress": 2.6292529687731853e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.296912825552113e-11,
+        "forces": 5.4884565933721596e-08,
+        "stress": 3.4942316358074765e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 17371.141864868074,
+       "candidate": 17810.50623210021
+      },
+      "systems_per_second": {
+       "baseline": 271.42409163856365,
+       "candidate": 278.2891598765658
+      },
+      "setup_seconds": {
+       "baseline": 1.7004914379999718,
+       "candidate": 1.7953994989998137
+      },
+      "first_call_seconds": {
+       "baseline": 0.013182928,
+       "candidate": 0.036639985
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 899010560,
+       "candidate": 903467008
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 914931712,
+       "candidate": 924028928
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-8-batch8-78c3e22f653d",
+     "name": "graph-8-batch8",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.003608558333333333,
+     "candidate_seconds": 0.003541437,
+     "change_fraction": -0.018600595343939208,
+     "baseline_mad_seconds": 1.742566666666735e-05,
+     "candidate_mad_seconds": 6.95933333333355e-06,
+     "samples_seconds": {
+      "baseline": [
+       0.003562214666666667,
+       0.0036259840000000005,
+       0.0036083606666666673,
+       0.0036424416666666665,
+       0.003598586666666667,
+       0.004015230333333334,
+       0.003608558333333333
+      ],
+      "candidate": [
+       0.0035483963333333337,
+       0.003541437,
+       0.003544912666666667,
+       0.0035008176666666666,
+       0.0035229793333333335,
+       0.0035395373333333337,
+       0.003554087666666667
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.6985210182784982e-09,
+        "forces": 6.116386110921468e-07,
+        "stress": 1.3844090936999953e-08
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.4168377582279845e-10,
+        "forces": 7.161172302372343e-08,
+        "stress": 9.853012138821837e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 17735.614638348186,
+       "candidate": 18071.760135786688
+      },
+      "systems_per_second": {
+       "baseline": 2216.9518297935233,
+       "candidate": 2258.970016973336
+      },
+      "setup_seconds": {
+       "baseline": 1.6873001790000899,
+       "candidate": 1.8213356629998998
+      },
+      "first_call_seconds": {
+       "baseline": 0.010478181000000001,
+       "candidate": 0.032231443000000005
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 900894720,
+       "candidate": 900759552
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 917250048,
+       "candidate": 921477120
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-8-exact-358366c45361",
+     "name": "graph-8-exact",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0018566786666666668,
+     "candidate_seconds": 0.001762436,
+     "change_fraction": -0.050758738363629985,
+     "baseline_mad_seconds": 2.6369999999999953e-06,
+     "candidate_mad_seconds": 7.25133333333316e-06,
+     "samples_seconds": {
+      "baseline": [
+       0.0018588170000000002,
+       0.0018566786666666668,
+       0.0018612423333333333,
+       0.0018524753333333335,
+       0.001853339,
+       0.0018578800000000001,
+       0.0018540416666666668
+      ],
+      "candidate": [
+       0.0017723266666666668,
+       0.001762436,
+       0.001748217,
+       0.0017789260000000001,
+       0.0017677133333333336,
+       0.0017577753333333334,
+       0.0017551846666666669
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-10,
+        "forces": 1e-09,
+        "stress": 1e-10
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.1102230246251565e-16,
+        "forces": 2.8449465006019636e-15,
+        "stress": 6.564844154399729e-17
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-10,
+        "forces": 1e-09,
+        "stress": 1e-10
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.1102230246251565e-16,
+        "forces": 2.8449465006019636e-15,
+        "stress": 6.564844154399729e-17
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 4308.769279049543,
+       "candidate": 4539.171918866841
+      },
+      "systems_per_second": {
+       "baseline": 538.5961598811929,
+       "candidate": 567.3964898583552
+      },
+      "setup_seconds": {
+       "baseline": 2.5227904959999705,
+       "candidate": 1.8046123479998641
+      },
+      "first_call_seconds": {
+       "baseline": 0.002274782,
+       "candidate": 0.0021133130000000003
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 892801024,
+       "candidate": 902938624
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 913444864,
+       "candidate": 919298048
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-8-spline-47456ea4a5c1",
+     "name": "graph-8-spline",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "regression",
+     "baseline_seconds": 0.00045824600000000004,
+     "candidate_seconds": 0.000472962,
+     "change_fraction": 0.03211375549377404,
+     "baseline_mad_seconds": 5.786000000000029e-06,
+     "candidate_mad_seconds": 7.080999999999982e-06,
+     "samples_seconds": {
+      "baseline": [
+       0.00045114766666666674,
+       0.00045246,
+       0.0004661416666666667,
+       0.000458265,
+       0.00045824666666666674,
+       0.000451812,
+       0.00045824600000000004
+      ],
+      "candidate": [
+       0.00048683300000000005,
+       0.00047383933333333336,
+       0.000465881,
+       0.00046078700000000005,
+       0.0004646796666666667,
+       0.0004772436666666667,
+       0.000472962
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.6985210182784982e-09,
+        "forces": 2.614195878380965e-07,
+        "stress": 7.3946024143310696e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.463202030180469e-11,
+        "forces": 4.1651215122728846e-08,
+        "stress": 5.029528388005803e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 17457.871972695888,
+       "candidate": 16914.67813481844
+      },
+      "systems_per_second": {
+       "baseline": 2182.233996586986,
+       "candidate": 2114.334766852305
+      },
+      "setup_seconds": {
+       "baseline": 1.8045436809999273,
+       "candidate": 1.7546689020000485
+      },
+      "first_call_seconds": {
+       "baseline": 0.008221065000000001,
+       "candidate": 0.031819904
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 900362240,
+       "candidate": 903872512
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 916652032,
+       "candidate": 919957504
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-molecule-ffa5114c4450",
+     "name": "graph-molecule",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 7.814433333333334e-05,
+     "candidate_seconds": 7.737133333333334e-05,
+     "change_fraction": -0.00989195207159399,
+     "baseline_mad_seconds": 5.513333333333361e-07,
+     "candidate_mad_seconds": 4.890000000000016e-07,
+     "samples_seconds": {
+      "baseline": [
+       8.3999e-05,
+       7.814433333333334e-05,
+       7.869566666666667e-05,
+       7.775366666666667e-05,
+       7.756433333333334e-05,
+       7.772666666666668e-05,
+       7.885433333333333e-05
+      ],
+      "candidate": [
+       7.861166666666668e-05,
+       7.897100000000001e-05,
+       7.713966666666668e-05,
+       7.706566666666668e-05,
+       7.688233333333333e-05,
+       7.800866666666667e-05,
+       7.737133333333334e-05
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.8343051783916735e-11,
+        "forces": 2.471401318870914e-07
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 5.726086271806707e-12,
+        "forces": 7.279002345317309e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 51187.33284136619,
+       "candidate": 51698.734242656625
+      },
+      "systems_per_second": {
+       "baseline": 12796.833210341547,
+       "candidate": 12924.683560664156
+      },
+      "setup_seconds": {
+       "baseline": 1.687028156999986,
+       "candidate": 1.7400468789996921
+      },
+      "first_call_seconds": {
+       "baseline": 0.005960352,
+       "candidate": 0.030695026
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 900677632,
+       "candidate": 904278016
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 916869120,
+       "candidate": 920604672
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "graph-triclinic-3d021ddf2f56",
+     "name": "graph-triclinic",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.000217014,
+     "candidate_seconds": 0.00021527866666666668,
+     "change_fraction": -0.007996411905836998,
+     "baseline_mad_seconds": 2.157666666666668e-06,
+     "candidate_mad_seconds": 3.5733333333333624e-06,
+     "samples_seconds": {
+      "baseline": [
+       0.00022055733333333337,
+       0.00021927466666666666,
+       0.00021485633333333332,
+       0.000217014,
+       0.00021036466666666666,
+       0.00021597833333333337,
+       0.00021882766666666667
+      ],
+      "candidate": [
+       0.00021885200000000004,
+       0.00021634500000000003,
+       0.00021527866666666668,
+       0.00021157633333333334,
+       0.0002107036666666667,
+       0.00022391166666666667,
+       0.00021209600000000002
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 6.2887670349009994e-09,
+        "forces": 1.6491621732672712e-06,
+        "stress": 1.7098022841999239e-07
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.0331543953689959e-10,
+        "forces": 7.482418836607385e-08,
+        "stress": 1.6000098509993954e-08
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 9215.995281410416,
+       "candidate": 9290.284220761927
+      },
+      "systems_per_second": {
+       "baseline": 4607.997640705208,
+       "candidate": 4645.1421103809635
+      },
+      "setup_seconds": {
+       "baseline": 1.6672295659999463,
+       "candidate": 1.8391349309999896
+      },
+      "first_call_seconds": {
+       "baseline": 0.0077271150000000005,
+       "candidate": 0.029863707000000003
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 900399104,
+       "candidate": 903159808
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 916963328,
+       "candidate": 919584768
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "native-neighbors-512-f37e81c1e4f2",
+     "name": "native-neighbors-512",
+     "scope": "neighbors",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0007022216666666667,
+     "candidate_seconds": 0.0007054623333333333,
+     "change_fraction": 0.00461487706873176,
+     "baseline_mad_seconds": 5.177333333333356e-06,
+     "candidate_mad_seconds": 6.473666666666645e-06,
+     "samples_seconds": {
+      "baseline": [
+       0.000705496,
+       0.0007195530000000001,
+       0.0006975043333333334,
+       0.000692141,
+       0.0007022216666666667,
+       0.0006942710000000001,
+       0.000707399
+      ],
+      "candidate": [
+       0.000707026,
+       0.0006989886666666666,
+       0.0006992053333333333,
+       0.0007313196666666667,
+       0.0007134896666666667,
+       0.0007054623333333333,
+       0.000693191
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "edge_count": 11166,
+       "oracle": "vesin",
+       "passed": true
+      },
+      "candidate": {
+       "edge_count": 11166,
+       "oracle": "vesin",
+       "passed": true
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 729114.5008817253,
+       "candidate": 725765.1837778252
+      },
+      "systems_per_second": {
+       "baseline": 1424.0517595346198,
+       "candidate": 1417.5101245660649
+      },
+      "setup_seconds": {
+       "baseline": 1.6458165749999125,
+       "candidate": 1.7103378249998968
+      },
+      "first_call_seconds": {
+       "baseline": 0.000767492,
+       "candidate": 0.000808779
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 900341760,
+       "candidate": 883789824
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 905846784,
+       "candidate": 889765888
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "three-layers-64-fe3626c90af9",
+     "name": "three-layers-64",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.006887676333333335,
+     "candidate_seconds": 0.006505556666666666,
+     "change_fraction": -0.055478749025615004,
+     "baseline_mad_seconds": 6.315933333333502e-05,
+     "candidate_mad_seconds": 1.4008333333334275e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.006887676333333335,
+       0.0068185070000000006,
+       0.007056026333333334,
+       0.007017904000000001,
+       0.006884451666666667,
+       0.0069153420000000005,
+       0.0068245169999999996
+      ],
+      "candidate": [
+       0.006504193000000001,
+       0.006508313333333334,
+       0.006519565000000001,
+       0.0064806203333333335,
+       0.006505556666666666,
+       0.006474422333333334,
+       0.0067129166666666665
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.2494119334435254e-11,
+        "forces": 1.5358137422927243e-06,
+        "stress": 5.879122133567449e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.0927677086012295e-11,
+        "forces": 4.6285423705577644e-08,
+        "stress": 2.607877091359567e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 9291.958115143718,
+       "candidate": 9837.743836422915
+      },
+      "systems_per_second": {
+       "baseline": 145.1868455491206,
+       "candidate": 153.71474744410804
+      },
+      "setup_seconds": {
+       "baseline": 1.992376118999914,
+       "candidate": 2.0376889389999633
+      },
+      "first_call_seconds": {
+       "baseline": 0.029604316000000002,
+       "candidate": 0.048512443
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 907874304,
+       "candidate": 913801216
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 927617024,
+       "candidate": 934539264
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "vesin-neighbors-512-577fa4d4d8c6",
+     "name": "vesin-neighbors-512",
+     "scope": "neighbors",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "regression",
+     "baseline_seconds": 0.000705005,
+     "candidate_seconds": 0.001122277,
+     "change_fraction": 0.5918709796384425,
+     "baseline_mad_seconds": 1.238400000000005e-05,
+     "candidate_mad_seconds": 1.632400000000007e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0007182536666666667,
+       0.0007436876666666667,
+       0.000717389,
+       0.0007012613333333334,
+       0.000705005,
+       0.0007028140000000001,
+       0.0006913283333333333
+      ],
+      "candidate": [
+       0.0011386010000000002,
+       0.0011700800000000002,
+       0.0011314406666666668,
+       0.0011214863333333335,
+       0.001122277,
+       0.0010468390000000001,
+       0.0007535440000000001
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "edge_count": 11166,
+       "oracle": "native",
+       "passed": true
+      },
+      "candidate": {
+       "edge_count": 11166,
+       "oracle": "native",
+       "passed": true
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 726235.9841419564,
+       "candidate": 456215.35503267014
+      },
+      "systems_per_second": {
+       "baseline": 1418.4296565272587,
+       "candidate": 891.0456152981839
+      },
+      "setup_seconds": {
+       "baseline": 1.6526898140000412,
+       "candidate": 1.7479746540002452
+      },
+      "first_call_seconds": {
+       "baseline": 0.0008194200000000001,
+       "candidate": 0.0013767030000000002
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 900755456,
+       "candidate": 902664192
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 906489856,
+       "candidate": 908169216
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "wide-64-071b5c43dda8",
+     "name": "wide-64",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "regression",
+     "baseline_seconds": 0.004391470000000001,
+     "candidate_seconds": 0.004714758,
+     "change_fraction": 0.07361726255672929,
+     "baseline_mad_seconds": 1.72733333333331e-05,
+     "candidate_mad_seconds": 3.4000333333333334e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.004391470000000001,
+       0.004403409333333334,
+       0.0044790356666666665,
+       0.004401196333333334,
+       0.004370481333333334,
+       0.0043741966666666675,
+       0.004331119666666667
+      ],
+      "candidate": [
+       0.0045464983333333335,
+       0.004689667000000001,
+       0.004660137333333334,
+       0.004714758,
+       0.004748758333333334,
+       0.004738372333333333,
+       0.004768486333333334
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.0284878504407402e-10,
+        "forces": 8.952731007927373e-07,
+        "stress": 5.3362117836985336e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.2161383011743965e-11,
+        "forces": 1.3987731445341822e-07,
+        "stress": 6.329180109697352e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 14573.707665087088,
+       "candidate": 13574.39766791848
+      },
+      "systems_per_second": {
+       "baseline": 227.71418226698574,
+       "candidate": 212.09996356122625
+      },
+      "setup_seconds": {
+       "baseline": 1.7026655810000193,
+       "candidate": 1.722208887999841
+      },
+      "first_call_seconds": {
+       "baseline": 0.015178867,
+       "candidate": 0.050124102000000004
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 901292032,
+       "candidate": 903843840
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 933703680,
+       "candidate": 936165376
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    },
+    {
+     "case_id": "zbl-64-029ab5087ee7",
+     "name": "zbl-64",
+     "scope": "graph",
+     "device": "cpu",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0038304643333333336,
+     "candidate_seconds": 0.003847808,
+     "change_fraction": 0.004527823563252875,
+     "baseline_mad_seconds": 1.484766666666644e-05,
+     "candidate_mad_seconds": 4.33366666666591e-06,
+     "samples_seconds": {
+      "baseline": [
+       0.003834567666666667,
+       0.003815616666666667,
+       0.0038304643333333336,
+       0.0038961830000000005,
+       0.0038064453333333335,
+       0.0037993890000000002,
+       0.003835871666666667
+      ],
+      "candidate": [
+       0.0038988910000000002,
+       0.003856835,
+       0.003845825666666667,
+       0.0038863360000000002,
+       0.003847808,
+       0.003846676666666667,
+       0.003843474333333334
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.3581758384617615e-08,
+        "forces": 3.013626413417292e-06,
+        "stress": 2.7124007033474395e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 7.157789916334423e-10,
+        "forces": 5.412822255274063e-07,
+        "stress": 7.742681652073147e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 16708.157139869814,
+       "candidate": 16632.846545357774
+      },
+      "systems_per_second": {
+       "baseline": 261.06495531046585,
+       "candidate": 259.8882272712152
+      },
+      "setup_seconds": {
+       "baseline": 1.6957252800000333,
+       "candidate": 1.710692574999939
+      },
+      "first_call_seconds": {
+       "baseline": 0.033520776,
+       "candidate": 0.13756737500000002
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 900837376,
+       "candidate": 942665728
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 917147648,
+       "candidate": 959000576
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": null,
+       "candidate": null
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": null,
+       "candidate": null
+      }
+     }
+    }
+   ],
+   "notes": [
+    "Timing gates use the official bench.suite comparison, including provenance and accuracy checks.",
+    "Aggregate ratios are unweighted medians across comparable cases, not total-workload speedups or confidence intervals.",
+    "RSS is the isolated worker lifetime peak, including imports/setup; before_validation excludes the accuracy oracle, final RSS includes it.",
+    "CUDA device-used measurements are device-wide snapshots, include other processes and native cudaMalloc, and are not allocation peaks.",
+    "Torch allocator peaks exclude the native engine's cudaMalloc workspace. No native GPU allocation peak is available in these reports.",
+    "Setup and first-call measurements are single observations per case, separate from repeated warm timing samples.",
+    "Atoms/s for neighbor-only cases measures neighbor construction, not model evaluation; scopes must not be conflated."
+   ],
+   "baseline_report_sha256": "2cd47b38a0fcf05a09c11473c86e9b9bc43dd4d778a1bed150a03919cfe9e009",
+   "candidate_report_sha256": "f96b76d2f448ab095d5a1e6e1dd10521099e3a6f864c092d0a4465fc6d91f53b"
+  },
+  "cuda": {
+   "status": "fail",
+   "threshold_fraction": 0.03,
+   "comparison_counts": {
+    "regression": 4,
+    "pass": 13
+   },
+   "regression_cases": [
+    "cuda-1000-fp32",
+    "cuda-216-fp32",
+    "cuda-512-fp32",
+    "cuda-att-64"
+   ],
+   "groups": {
+    "all_comparable": {
+     "cases": 17,
+     "regressions": 4,
+     "median_wall_time_ratio": 0.9337822581214756
+    },
+    "precision=fp32": {
+     "cases": 5,
+     "regressions": 3,
+     "median_wall_time_ratio": 1.0549842726274803
+    },
+    "precision=fp64": {
+     "cases": 12,
+     "regressions": 1,
+     "median_wall_time_ratio": 0.9241078278028036
+    },
+    "scope=ase": {
+     "cases": 1,
+     "regressions": 0,
+     "median_wall_time_ratio": 0.9189118186281248
+    },
+    "scope=e2e": {
+     "cases": 1,
+     "regressions": 0,
+     "median_wall_time_ratio": 0.9337822581214756
+    },
+    "scope=graph": {
+     "cases": 15,
+     "regressions": 4,
+     "median_wall_time_ratio": 0.9413501491394348
+    }
+   },
+   "cases": [
+    {
+     "case_id": "cuda-1000-fp32-9141bc88fe78",
+     "name": "cuda-1000-fp32",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp32",
+     "status": "regression",
+     "baseline_seconds": 0.0007516513000000001,
+     "candidate_seconds": 0.0007929803000000001,
+     "change_fraction": 0.05498427262748029,
+     "baseline_mad_seconds": 2.7773699999999947e-05,
+     "candidate_mad_seconds": 2.1101999999999948e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0007244761000000001,
+       0.0007237759,
+       0.0007857570000000001,
+       0.000779425,
+       0.000724756,
+       0.0007248640000000001,
+       0.0007862451000000001,
+       0.0007795215,
+       0.0007516513000000001
+      ],
+      "candidate": [
+       0.0007851412,
+       0.0007853839000000002,
+       0.0008441238000000001,
+       0.0008565347000000001,
+       0.0008140823,
+       0.0008588853000000001,
+       0.0007920741000000001,
+       0.0007929803000000001,
+       0.0007570404
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 2e-05,
+        "forces": 0.0002,
+        "stress": 2e-05
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.0630204087647143e-08,
+        "forces": 6.283369354057045e-07,
+        "stress": 1.389001550063107e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 2e-05,
+        "forces": 0.0002,
+        "stress": 2e-05
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 2.297075479873456e-08,
+        "forces": 1.724854211439253e-07,
+        "stress": 9.436405514406596e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 1330404.1381954637,
+       "candidate": 1261065.375772891
+      },
+      "systems_per_second": {
+       "baseline": 1330.4041381954637,
+       "candidate": 1261.065375772891
+      },
+      "setup_seconds": {
+       "baseline": 1.627692715999956,
+       "candidate": 1.6100564530001975
+      },
+      "first_call_seconds": {
+       "baseline": 1.3509840750000002,
+       "candidate": 1.3763257720000002
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1139064832,
+       "candidate": 1141653504
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1886453760,
+       "candidate": 1894014976
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1685979136,
+       "candidate": 1792409600
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1685979136,
+       "candidate": 1774583808
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 780288,
+       "candidate": 780288
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-1000-fp64-68e8f6398764",
+     "name": "cuda-1000-fp64",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0042725374,
+     "candidate_seconds": 0.0039609357,
+     "change_fraction": -0.07293129838957046,
+     "baseline_mad_seconds": 2.1698599999999887e-05,
+     "candidate_mad_seconds": 5.132530000000017e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0043975076,
+       0.0042843643,
+       0.004267729400000001,
+       0.0042508388,
+       0.0041868429,
+       0.004262357,
+       0.0042725374,
+       0.004632745400000001,
+       0.004795335600000001
+      ],
+      "candidate": [
+       0.0041872828,
+       0.0040122610000000005,
+       0.0039609357,
+       0.0039105286,
+       0.0041008494,
+       0.003928618300000001,
+       0.0040921144,
+       0.0039129786,
+       0.0039018152
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.0526048299652757e-10,
+        "forces": 6.156563502335288e-07,
+        "stress": 9.090460573486368e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.890862222353462e-11,
+        "forces": 8.530914467202999e-08,
+        "stress": 6.669766800491972e-11
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 234052.95410638183,
+       "candidate": 252465.59796464254
+      },
+      "systems_per_second": {
+       "baseline": 234.05295410638183,
+       "candidate": 252.46559796464254
+      },
+      "setup_seconds": {
+       "baseline": 1.616639804999977,
+       "candidate": 1.5865462479996495
+      },
+      "first_call_seconds": {
+       "baseline": 1.403308781,
+       "candidate": 1.4310771130000002
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1127862272,
+       "candidate": 1129676800
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1818112000,
+       "candidate": 1828306944
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1676410880,
+       "candidate": 1801781248
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1701969920,
+       "candidate": 1802829824
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 780288,
+       "candidate": 780288
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-216-fp32-a763f3357189",
+     "name": "cuda-216-fp32",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp32",
+     "status": "regression",
+     "baseline_seconds": 0.0004363334,
+     "candidate_seconds": 0.0004684774,
+     "change_fraction": 0.07366843794217903,
+     "baseline_mad_seconds": 3.6229999999999618e-06,
+     "candidate_mad_seconds": 1.627449999999994e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.00043382830000000003,
+       0.00047262200000000007,
+       0.0004751563,
+       0.0004327104,
+       0.0004329235,
+       0.0004334978000000001,
+       0.0004363334,
+       0.00047711840000000004,
+       0.0004781844
+      ],
+      "candidate": [
+       0.00045220290000000005,
+       0.0004497087,
+       0.00046725280000000003,
+       0.0004684774,
+       0.0004380253000000001,
+       0.00047008140000000004,
+       0.0005210651000000001,
+       0.0005164938,
+       0.00047890780000000004
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 2e-05,
+        "forces": 0.0002,
+        "stress": 2e-05
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 7.85887960469617e-09,
+        "forces": 5.357644363990222e-07,
+        "stress": 1.0258069177079832e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 2e-05,
+        "forces": 0.0002,
+        "stress": 2e-05
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.0186481123629097e-09,
+        "forces": 1.4902588930942873e-07,
+        "stress": 7.165929113116254e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 495034.30175182555,
+       "candidate": 461068.1326356405
+      },
+      "systems_per_second": {
+       "baseline": 2291.8254710732667,
+       "candidate": 2134.574688127965
+      },
+      "setup_seconds": {
+       "baseline": 1.646286539000016,
+       "candidate": 2.0654309279998415
+      },
+      "first_call_seconds": {
+       "baseline": 1.3497236570000002,
+       "candidate": 1.587691902
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1173204992,
+       "candidate": 1177403392
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1367633920,
+       "candidate": 1373175808
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1690894336,
+       "candidate": 1617625088
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1690894336,
+       "candidate": 1617625088
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 172032,
+       "candidate": 172032
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-216-fp64-bcdd40fbe11b",
+     "name": "cuda-216-fp64",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0013842526,
+     "candidate_seconds": 0.0013484403000000001,
+     "change_fraction": -0.02587121743531484,
+     "baseline_mad_seconds": 2.5865199999999984e-05,
+     "candidate_mad_seconds": 5.84559000000001e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0014092535000000002,
+       0.0013378303,
+       0.0014345828,
+       0.0013869673000000001,
+       0.0013583874,
+       0.0013842526,
+       0.001348725,
+       0.0013976629000000001,
+       0.0012841198
+      ],
+      "candidate": [
+       0.0013545065,
+       0.0015165010000000002,
+       0.0014491385000000002,
+       0.0013484403000000001,
+       0.0012886499,
+       0.0013349035,
+       0.0012899844,
+       0.0013081444000000002,
+       0.0014269318
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 2.1945572930909056e-12,
+        "forces": 5.175479979580011e-07,
+        "stress": 1.2351880076481164e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 2.462290453835252e-11,
+        "forces": 6.106877714628922e-08,
+        "stress": 2.8134546884057976e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 156040.88444551232,
+       "candidate": 160185.06714757782
+      },
+      "systems_per_second": {
+       "baseline": 722.411502062557,
+       "candidate": 741.5975330906381
+      },
+      "setup_seconds": {
+       "baseline": 1.621392046999972,
+       "candidate": 1.9321891959998538
+      },
+      "first_call_seconds": {
+       "baseline": 1.3972991490000002,
+       "candidate": 1.619818828
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1128468480,
+       "candidate": 1127329792
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1268871168,
+       "candidate": 1272107008
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1660944384,
+       "candidate": 1580400640
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1660682240,
+       "candidate": 1579876352
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 172032,
+       "candidate": 172032
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-512-fp32-0dca4c059afa",
+     "name": "cuda-512-fp32",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp32",
+     "status": "regression",
+     "baseline_seconds": 0.0005705484000000001,
+     "candidate_seconds": 0.0006072621,
+     "change_fraction": 0.06434809036358691,
+     "baseline_mad_seconds": 1.0652000000000317e-06,
+     "candidate_mad_seconds": 3.0851199999999994e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0005707873,
+       0.0005705484000000001,
+       0.0005730741000000001,
+       0.000652145,
+       0.0006458126,
+       0.0005692681000000001,
+       0.0005698689,
+       0.0005694832,
+       0.0005698079
+      ],
+      "candidate": [
+       0.0005738206,
+       0.0005764109000000001,
+       0.0006192224,
+       0.0006227155000000001,
+       0.0005732034,
+       0.0006072621,
+       0.0005928752,
+       0.0006736916000000001,
+       0.0006604172
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 2e-05,
+        "forces": 0.0002,
+        "stress": 2e-05
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 7.351895536800157e-09,
+        "forces": 5.824862217423954e-07,
+        "stress": 2.2632963474298468e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 2e-05,
+        "forces": 0.0002,
+        "stress": 2e-05
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.1129671063112596e-10,
+        "forces": 1.9689526065125307e-07,
+        "stress": 1.5319904685118235e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 897382.2378609772,
+       "candidate": 843128.5272043159
+      },
+      "systems_per_second": {
+       "baseline": 1752.699683322221,
+       "candidate": 1646.7354046959294
+      },
+      "setup_seconds": {
+       "baseline": 1.597242581000046,
+       "candidate": 1.980098671000178
+      },
+      "first_call_seconds": {
+       "baseline": 1.3765826920000002,
+       "candidate": 1.547015889
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1137983488,
+       "candidate": 1140146176
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1541480448,
+       "candidate": 1543700480
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1669136384,
+       "candidate": 1579876352
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1669136384,
+       "candidate": 1579876352
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 401408,
+       "candidate": 401408
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-512-fp64-adaa4c976466",
+     "name": "cuda-512-fp64",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0024637492,
+     "candidate_seconds": 0.0022502262,
+     "change_fraction": -0.08666588303712075,
+     "baseline_mad_seconds": 2.2022300000000116e-05,
+     "candidate_mad_seconds": 5.081939999999983e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0024759189,
+       0.0024123553000000002,
+       0.0024857715,
+       0.0025161892000000003,
+       0.0023764436,
+       0.0025058512,
+       0.0024570982,
+       0.0024637492,
+       0.0024587228000000003
+      ],
+      "candidate": [
+       0.0022551882,
+       0.002319377,
+       0.0021994068000000004,
+       0.0021958711000000003,
+       0.0022515659,
+       0.0021655784,
+       0.0022628439,
+       0.0022502262,
+       0.0020929971
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 8.898415337910137e-11,
+        "forces": 5.657829376462531e-07,
+        "stress": 7.863833828905542e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 2.0633050823448684e-11,
+        "forces": 7.39459026510847e-08,
+        "stress": 4.469895417344438e-11
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 207813.36022351627,
+       "candidate": 227532.68093669869
+      },
+      "systems_per_second": {
+       "baseline": 405.8854691865552,
+       "candidate": 444.3997674544896
+      },
+      "setup_seconds": {
+       "baseline": 1.6630860770000027,
+       "candidate": 1.9740928420001183
+      },
+      "first_call_seconds": {
+       "baseline": 1.407245142,
+       "candidate": 1.582434925
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1126645760,
+       "candidate": 1128833024
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1482211328,
+       "candidate": 1488756736
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1651572736,
+       "candidate": 1595604992
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1651572736,
+       "candidate": 1594556416
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 401408,
+       "candidate": 401408
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-64-batch8-2871167bf4f4",
+     "name": "cuda-64-batch8",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0024365361,
+     "candidate_seconds": 0.0022518085,
+     "change_fraction": -0.07581566306364196,
+     "baseline_mad_seconds": 2.575510000000017e-05,
+     "candidate_mad_seconds": 8.937890000000051e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0023536137000000003,
+       0.0025194778000000003,
+       0.0024305622000000003,
+       0.0024788294000000002,
+       0.002410781,
+       0.0024432521000000004,
+       0.0024669581000000005,
+       0.0024365361,
+       0.0024346184
+      ],
+      "candidate": [
+       0.0025547211,
+       0.0025721328000000003,
+       0.0025342219000000004,
+       0.0023411874000000004,
+       0.002202869,
+       0.0022518085,
+       0.0021972144000000004,
+       0.002095296,
+       0.0021752559
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.347711635155349e-10,
+        "forces": 5.849352090643578e-07,
+        "stress": 3.347763205649619e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.2969072744369896e-11,
+        "forces": 7.58598512895503e-08,
+        "stress": 4.2802698017874174e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 210134.37888320227,
+       "candidate": 227372.7983529683
+      },
+      "systems_per_second": {
+       "baseline": 3283.3496700500355,
+       "candidate": 3552.6999742651296
+      },
+      "setup_seconds": {
+       "baseline": 1.6176449460000413,
+       "candidate": 1.9733966270000565
+      },
+      "first_call_seconds": {
+       "baseline": 1.3976089580000002,
+       "candidate": 1.564958639
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1128124416,
+       "candidate": 1126649856
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1480908800,
+       "candidate": 1475710976
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1675165696,
+       "candidate": 1871642624
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1669267456,
+       "candidate": 1871642624
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 399872,
+       "candidate": 399872
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-64-batch8-fp32-29b13c4856e2",
+     "name": "cuda-64-batch8-fp32",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp32",
+     "status": "pass",
+     "baseline_seconds": 0.0005829424000000001,
+     "candidate_seconds": 0.0005720283,
+     "change_fraction": -0.01872243295392484,
+     "baseline_mad_seconds": 1.780810000000005e-05,
+     "candidate_mad_seconds": 7.660000000000262e-07,
+     "samples_seconds": {
+      "baseline": [
+       0.0005768823,
+       0.0005652389000000001,
+       0.0005829424000000001,
+       0.0006181919,
+       0.0005840098,
+       0.0005647738,
+       0.0006095886,
+       0.0005651343,
+       0.0006195955000000001
+      ],
+      "candidate": [
+       0.0005726268000000001,
+       0.0005726177000000001,
+       0.0005711463,
+       0.0005720283,
+       0.0005720006,
+       0.0006101214000000001,
+       0.0006080333,
+       0.000570739,
+       0.0005712623
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 2e-05,
+        "forces": 0.0002,
+        "stress": 2e-05
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 2.094414097708608e-08,
+        "forces": 6.654735673489176e-07,
+        "stress": 3.923561211767023e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 2e-05,
+        "forces": 0.0002,
+        "stress": 2e-05
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.8044185479126895e-08,
+        "forces": 1.8050524247525956e-07,
+        "stress": 2.1640596814531676e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 878302.8992229763,
+       "candidate": 895060.6115117031
+      },
+      "systems_per_second": {
+       "baseline": 13723.482800359005,
+       "candidate": 13985.322054870361
+      },
+      "setup_seconds": {
+       "baseline": 1.645570680999981,
+       "candidate": 1.7023177639998721
+      },
+      "first_call_seconds": {
+       "baseline": 1.362035613,
+       "candidate": 1.364567933
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1137061888,
+       "candidate": 1142239232
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1549467648,
+       "candidate": 1554923520
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1662976000,
+       "candidate": 1599340544
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1662976000,
+       "candidate": 1599340544
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 399872,
+       "candidate": 399872
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-64-energy-98af25a73af0",
+     "name": "cuda-64-energy",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0004916684,
+     "candidate_seconds": 0.000454317,
+     "change_fraction": -0.07596868133075063,
+     "baseline_mad_seconds": 1.047799999999953e-06,
+     "candidate_mad_seconds": 4.0129999999996514e-07,
+     "samples_seconds": {
+      "baseline": [
+       0.0004913133,
+       0.0004906206000000001,
+       0.0005161352,
+       0.0005743664000000001,
+       0.0005052738,
+       0.0005250821,
+       0.0004912683,
+       0.0004912982000000001,
+       0.0004916684
+      ],
+      "candidate": [
+       0.0004821077,
+       0.00045438330000000004,
+       0.000454317,
+       0.000454097,
+       0.0004541615000000001,
+       0.0004539157,
+       0.0004538872,
+       0.00047736690000000005,
+       0.0005075426
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.298649686733768e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.2969072744369896e-11
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 130169.03262442735,
+       "candidate": 140870.8016649168
+      },
+      "systems_per_second": {
+       "baseline": 2033.8911347566773,
+       "candidate": 2201.106276014325
+      },
+      "setup_seconds": {
+       "baseline": 1.612551235000069,
+       "candidate": 1.6423907759999565
+      },
+      "first_call_seconds": {
+       "baseline": 1.4153751190000001,
+       "candidate": 1.4086703360000001
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1126617088,
+       "candidate": 1128542208
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1145511936,
+       "candidate": 1148116992
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1598029824,
+       "candidate": 1500839936
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1598029824,
+       "candidate": 1500839936
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 50176,
+       "candidate": 50176
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-64-forces-d8ba0484bcf6",
+     "name": "cuda-64-forces",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0010965164000000002,
+     "candidate_seconds": 0.0009612231,
+     "change_fraction": -0.12338465708310442,
+     "baseline_mad_seconds": 3.567340000000009e-05,
+     "candidate_mad_seconds": 8.396000000000792e-07,
+     "samples_seconds": {
+      "baseline": [
+       0.0010808719,
+       0.0011381993,
+       0.0010965164000000002,
+       0.0010499506,
+       0.0010608430000000001,
+       0.00118449,
+       0.0011089517,
+       0.0010882562,
+       0.001151794
+      ],
+      "candidate": [
+       0.0009612231,
+       0.0009608031000000001,
+       0.0009603834999999999,
+       0.0010199488000000002,
+       0.0009756522,
+       0.0009610125000000001,
+       0.0010031776,
+       0.000998629,
+       0.0009608725
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.298649686733768e-10,
+        "forces": 4.5987737802566375e-07
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.2969072744369896e-11,
+        "forces": 5.48845694586797e-08
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 58366.660088257675,
+       "candidate": 66581.83724465215
+      },
+      "systems_per_second": {
+       "baseline": 911.9790638790262,
+       "candidate": 1040.34120694769
+      },
+      "setup_seconds": {
+       "baseline": 1.6367147169999043,
+       "candidate": 1.6774714459997995
+      },
+      "first_call_seconds": {
+       "baseline": 1.3802614260000001,
+       "candidate": 1.3981310980000001
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1125552128,
+       "candidate": 1129013248
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1148260352,
+       "candidate": 1153265664
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1644560384,
+       "candidate": 1543176192
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1644560384,
+       "candidate": 1543176192
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 53248,
+       "candidate": 53248
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-64-fp32-5fdc218bf6d4",
+     "name": "cuda-64-fp32",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp32",
+     "status": "pass",
+     "baseline_seconds": 0.000423094,
+     "candidate_seconds": 0.0003982796,
+     "change_fraction": -0.05864985086056518,
+     "baseline_mad_seconds": 3.479249999999997e-05,
+     "candidate_mad_seconds": 5.94619999999996e-06,
+     "samples_seconds": {
+      "baseline": [
+       0.00038830150000000003,
+       0.00038793670000000004,
+       0.0003879136,
+       0.0004267871,
+       0.000423094,
+       0.0003879171,
+       0.00042749730000000004,
+       0.0004588676,
+       0.00043300200000000004
+      ],
+      "candidate": [
+       0.0003934771,
+       0.0003922942,
+       0.0003926995,
+       0.0003994565,
+       0.0004177613,
+       0.0003982796,
+       0.00039233340000000005,
+       0.00043493840000000003,
+       0.0004287067
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 2e-05,
+        "forces": 0.0002,
+        "stress": 2e-05
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.248468687961804e-09,
+        "forces": 4.659855728575413e-07,
+        "stress": 2.856245749464914e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 2e-05,
+        "forces": 0.0002,
+        "stress": 2e-05
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 2.815926658517043e-09,
+        "forces": 1.8419915133460751e-07,
+        "stress": 8.611229962603162e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 151266.62160181897,
+       "candidate": 160691.13256114547
+      },
+      "systems_per_second": {
+       "baseline": 2363.5409625284215,
+       "candidate": 2510.798946267898
+      },
+      "setup_seconds": {
+       "baseline": 1.6299741180000638,
+       "candidate": 2.020137456000157
+      },
+      "first_call_seconds": {
+       "baseline": 1.365214039,
+       "candidate": 1.580804241
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1174327296,
+       "candidate": 1177108480
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1256898560,
+       "candidate": 1260027904
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1676869632,
+       "candidate": 1599275008
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1676869632,
+       "candidate": 1599275008
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 54272,
+       "candidate": 54272
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-64-fp64-3be6d488b085",
+     "name": "cuda-64-fp64",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0010874742000000002,
+     "candidate_seconds": 0.0010253266,
+     "change_fraction": -0.057148574191461465,
+     "baseline_mad_seconds": 1.8642600000000125e-05,
+     "candidate_mad_seconds": 1.1718699999999993e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0010682337,
+       0.0011378442000000001,
+       0.0010688316000000001,
+       0.0010811054,
+       0.0010948619000000002,
+       0.0010874742000000002,
+       0.0010941656,
+       0.0011729853,
+       0.0010434024
+      ],
+      "candidate": [
+       0.0010426537000000002,
+       0.0010272775000000002,
+       0.0010155627,
+       0.0010370453,
+       0.0010413543,
+       0.0010253266,
+       0.00099769,
+       0.0010164822,
+       0.0009999777000000002
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.298649686733768e-10,
+        "forces": 4.5987737802566375e-07,
+        "stress": 2.6292546656580054e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.2969072744369896e-11,
+        "forces": 5.48845694586797e-08,
+        "stress": 3.4942303607857217e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 58851.9709249194,
+       "candidate": 62419.13552228139
+      },
+      "systems_per_second": {
+       "baseline": 919.5620457018656,
+       "candidate": 975.2989925356467
+      },
+      "setup_seconds": {
+       "baseline": 1.6591632920000166,
+       "candidate": 1.6452530649999062
+      },
+      "first_call_seconds": {
+       "baseline": 1.484575336,
+       "candidate": 1.4898450140000001
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1126023168,
+       "candidate": 1128706048
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1142726656,
+       "candidate": 1149165568
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1639448576,
+       "candidate": 1571487744
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1658388480,
+       "candidate": 1571487744
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 54272,
+       "candidate": 54272
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-64-rebuild-06eed3d4aebe",
+     "name": "cuda-64-rebuild",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0012400092,
+     "candidate_seconds": 0.0011055169,
+     "change_fraction": -0.1084607275494408,
+     "baseline_mad_seconds": 3.7575200000000046e-05,
+     "candidate_mad_seconds": 1.2089299999999952e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0012057009,
+       0.0013220109,
+       0.0011716297,
+       0.0013992507000000001,
+       0.0012500356,
+       0.0011683750000000001,
+       0.0012426382000000002,
+       0.001202434,
+       0.0012400092
+      ],
+      "candidate": [
+       0.0011588447,
+       0.0010963388000000001,
+       0.0010934276,
+       0.0010952461,
+       0.0011547862000000002,
+       0.0010935180000000001,
+       0.0011584195000000001,
+       0.0011449983,
+       0.0011055169
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.298649686733768e-10,
+        "forces": 4.5987737802566375e-07,
+        "stress": 2.6292546656580054e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.2969072744369896e-11,
+        "forces": 5.48845694586797e-08,
+        "stress": 3.4942303607857217e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 51612.52029420427,
+       "candidate": 57891.471401296534
+      },
+      "systems_per_second": {
+       "baseline": 806.4456295969417,
+       "candidate": 904.5542406452583
+      },
+      "setup_seconds": {
+       "baseline": 1.6136806290001005,
+       "candidate": 1.6014732759999788
+      },
+      "first_call_seconds": {
+       "baseline": 1.4039779270000001,
+       "candidate": 1.391280274
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1127100416,
+       "candidate": 1128464384
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1147588608,
+       "candidate": 1149059072
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1644560384,
+       "candidate": 1542520832
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1644560384,
+       "candidate": 1542586368
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 54272,
+       "candidate": 54272
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-ase-64-980ada554aed",
+     "name": "cuda-ase-64",
+     "scope": "ase",
+     "device": "cuda:0",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0012991474000000002,
+     "candidate_seconds": 0.0011938019,
+     "change_fraction": -0.08108818137187523,
+     "baseline_mad_seconds": 1.784230000000022e-05,
+     "candidate_mad_seconds": 9.927500000000023e-06,
+     "samples_seconds": {
+      "baseline": [
+       0.0013107999,
+       0.0012920144,
+       0.0013584568,
+       0.0013225871,
+       0.0012991474000000002,
+       0.0012813051,
+       0.0012907748,
+       0.0013602574,
+       0.0012235263
+      ],
+      "candidate": [
+       0.0012041865,
+       0.0012327712000000002,
+       0.0011938019,
+       0.0011920551,
+       0.0012304952000000001,
+       0.0011870478,
+       0.0011912193000000002,
+       0.0012101916,
+       0.0011838744
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.298649686733768e-10,
+        "forces": 4.5987737802566375e-07,
+        "stress": 2.629254665549585e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.2969072744369896e-11,
+        "forces": 5.48845694586797e-08,
+        "stress": 3.4942303521121043e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 49263.07823115375,
+       "candidate": 53610.234662886694
+      },
+      "systems_per_second": {
+       "baseline": 769.7355973617773,
+       "candidate": 837.6599166076046
+      },
+      "setup_seconds": {
+       "baseline": 1.6214375270000119,
+       "candidate": 1.6325447730000633
+      },
+      "first_call_seconds": {
+       "baseline": 1.4702887550000001,
+       "candidate": 1.474227246
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1301704704,
+       "candidate": 1310224384
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1384099840,
+       "candidate": 1398255616
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1667432448,
+       "candidate": 1679884288
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1667432448,
+       "candidate": 1679884288
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 62464,
+       "candidate": 62464
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-att-64-621a5010640a",
+     "name": "cuda-att-64",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp64",
+     "status": "regression",
+     "baseline_seconds": 0.005227858300000001,
+     "candidate_seconds": 0.005658794700000001,
+     "change_fraction": 0.08243077284631073,
+     "baseline_mad_seconds": 4.211550000000029e-05,
+     "candidate_mad_seconds": 9.037999999999928e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0054317195,
+       0.0052364341,
+       0.0051857428,
+       0.0051818853,
+       0.0052886240000000004,
+       0.0052054144,
+       0.0052004727,
+       0.0053888123,
+       0.005227858300000001
+      ],
+      "candidate": [
+       0.0064614167,
+       0.005219533300000001,
+       0.0055276254000000006,
+       0.0055796817,
+       0.005658794700000001,
+       0.005684314500000001,
+       0.005619147400000001,
+       0.005754312700000001,
+       0.0057491747
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.3600232051658168e-15,
+        "forces": 4.3298697960381105e-15,
+        "stress": 2.949029909160572e-17
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.3600232051658168e-15,
+        "forces": 4.3298697960381105e-15,
+        "stress": 2.949029909160572e-17
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 12242.106868122266,
+       "candidate": 11309.828928764635
+      },
+      "systems_per_second": {
+       "baseline": 191.2829198144104,
+       "candidate": 176.71607701194742
+      },
+      "setup_seconds": {
+       "baseline": 1.617200450999917,
+       "candidate": 1.7063936109998394
+      },
+      "first_call_seconds": {
+       "baseline": 1.387858803,
+       "candidate": 1.377468563
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1130389504,
+       "candidate": 1130123264
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1166876672,
+       "candidate": 1164828672
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1754791936,
+       "candidate": 2097479680
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1754791936,
+       "candidate": 2099445760
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 54272,
+       "candidate": 54272
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-density-64-4cf6e82b3296",
+     "name": "cuda-density-64",
+     "scope": "graph",
+     "device": "cuda:0",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0012239696,
+     "candidate_seconds": 0.0011221806000000002,
+     "change_fraction": -0.08316301319902053,
+     "baseline_mad_seconds": 2.7442099999999952e-05,
+     "candidate_mad_seconds": 1.726060000000005e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0012239696,
+       0.0013175924,
+       0.0012633400000000002,
+       0.0012225692000000002,
+       0.0012401709,
+       0.0011965275000000001,
+       0.0011781253,
+       0.0013001544000000001,
+       0.0012125911
+      ],
+      "candidate": [
+       0.0011057850000000002,
+       0.0011049836000000001,
+       0.0011654425000000002,
+       0.0011221806000000002,
+       0.0011046053,
+       0.0011863331000000002,
+       0.0011049200000000001,
+       0.0011281394,
+       0.0011580578000000002
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 1.0608089788533004e-09,
+        "forces": 1.9647181037640848e-07,
+        "stress": 9.096448910957122e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 8.837028331321051e-14,
+        "forces": 1.215699874101972e-09,
+        "stress": 3.170718895773028e-12
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 52288.880377421134,
+       "candidate": 57031.81822961473
+      },
+      "systems_per_second": {
+       "baseline": 817.0137558972052,
+       "candidate": 891.1221598377301
+      },
+      "setup_seconds": {
+       "baseline": 1.6541643120000344,
+       "candidate": 1.678230158000133
+      },
+      "first_call_seconds": {
+       "baseline": 1.425962168,
+       "candidate": 1.566282879
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1127432192,
+       "candidate": 1239773184
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1147973632,
+       "candidate": 1239773184
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1654718464,
+       "candidate": 1626406912
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1654652928,
+       "candidate": 1626406912
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 54272,
+       "candidate": 54272
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    },
+    {
+     "case_id": "cuda-e2e-64-3d73200c538b",
+     "name": "cuda-e2e-64",
+     "scope": "e2e",
+     "device": "cuda:0",
+     "precision": "fp64",
+     "status": "pass",
+     "baseline_seconds": 0.0014724664,
+     "candidate_seconds": 0.001374963,
+     "change_fraction": -0.06621774187852436,
+     "baseline_mad_seconds": 2.487460000000002e-05,
+     "candidate_mad_seconds": 2.1612899999999937e-05,
+     "samples_seconds": {
+      "baseline": [
+       0.0014724664,
+       0.0014475918,
+       0.0014936591,
+       0.0014258675,
+       0.0014868879000000002,
+       0.0014430737,
+       0.0015293802,
+       0.0014299889000000002,
+       0.0014788948000000002
+      ],
+      "candidate": [
+       0.001374963,
+       0.0013605796000000002,
+       0.0014075694000000001,
+       0.0013575749000000002,
+       0.0014004752,
+       0.0013965759,
+       0.0013593538,
+       0.0014064184000000001,
+       0.0013530916
+      ]
+     },
+     "accuracy": {
+      "baseline": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 3.298649686733768e-10,
+        "forces": 4.5987737802566375e-07,
+        "stress": 2.6292546656580054e-09
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      },
+      "candidate": {
+       "absolute_tolerances": {
+        "energy_per_atom": 1e-06,
+        "forces": 1e-05,
+        "stress": 1e-06
+       },
+       "max_absolute_error": {
+        "energy_per_atom": 4.2969072744369896e-11,
+        "forces": 5.48845694586797e-08,
+        "stress": 3.4942303607857217e-10
+       },
+       "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+       "passed": true,
+       "repeat_bitwise_equal": true,
+       "units": {
+        "energy_per_atom": "eV/atom",
+        "forces": "eV/angstrom",
+        "stress": "eV/angstrom^3"
+       }
+      }
+     },
+     "additional_timing": {
+      "atoms_per_second": {
+       "baseline": 43464.48924063734,
+       "candidate": 46546.707075026745
+      },
+      "systems_per_second": {
+       "baseline": 679.1326443849584,
+       "candidate": 727.2922980472929
+      },
+      "setup_seconds": {
+       "baseline": 1.612443436000035,
+       "candidate": 1.6398359849999906
+      },
+      "first_call_seconds": {
+       "baseline": 1.38270548,
+       "candidate": 1.401074804
+      }
+     },
+     "memory": {
+      "process_peak_rss_before_validation_bytes": {
+       "baseline": 1126412288,
+       "candidate": 1128214528
+      },
+      "process_peak_rss_bytes": {
+       "baseline": 1146519552,
+       "candidate": 1153265664
+      },
+      "cuda_device_used_before_timing_bytes": {
+       "baseline": 1662517248,
+       "candidate": 1612513280
+      },
+      "cuda_device_used_after_timing_bytes": {
+       "baseline": 1656619008,
+       "candidate": 1612513280
+      },
+      "torch_peak_allocated_bytes": {
+       "baseline": 51712,
+       "candidate": 51712
+      },
+      "torch_peak_reserved_bytes": {
+       "baseline": 2097152,
+       "candidate": 2097152
+      }
+     }
+    }
+   ],
+   "notes": [
+    "Timing gates use the official bench.suite comparison, including provenance and accuracy checks.",
+    "Aggregate ratios are unweighted medians across comparable cases, not total-workload speedups or confidence intervals.",
+    "RSS is the isolated worker lifetime peak, including imports/setup; before_validation excludes the accuracy oracle, final RSS includes it.",
+    "CUDA device-used measurements are device-wide snapshots, include other processes and native cudaMalloc, and are not allocation peaks.",
+    "Torch allocator peaks exclude the native engine's cudaMalloc workspace. No native GPU allocation peak is available in these reports.",
+    "Setup and first-call measurements are single observations per case, separate from repeated warm timing samples.",
+    "Atoms/s for neighbor-only cases measures neighbor construction, not model evaluation; scopes must not be conflated."
+   ],
+   "baseline_report_sha256": "71c8e1fbf2cb98184d206677b04a36f76623f4ad530c743fe9d31e4bea68e784",
+   "candidate_report_sha256": "b64f799016fcb12c3ce5bcdc4732b4bae2de30f19c8c372d83ed7e49b2c4d19f"
+  }
+ },
+ "qualification": {
+  "cpu": [
+   {
+    "item": "1 foundation model",
+    "case": "spline energy",
+    "criterion": 1e-08,
+    "achieved": 5.321734164454028e-10,
+    "unit": "eV/atom",
+    "pass": true
+   },
+   {
+    "item": "1 foundation model",
+    "case": "spline forces",
+    "criterion": 2e-06,
+    "achieved": 1.0831814079015345e-07,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "1 foundation scan",
+    "case": "spline energy per atom",
+    "criterion": 1e-07,
+    "achieved": 9.302631998053812e-10,
+    "unit": "eV/atom",
+    "pass": true
+   },
+   {
+    "item": "1 foundation scan",
+    "case": "spline forces",
+    "criterion": 1e-05,
+    "achieved": 3.65265867538489e-07,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "1 foundation scan",
+    "case": "source cutoff energy difference",
+    "criterion": null,
+    "achieved": 0.0,
+    "unit": "eV",
+    "pass": true
+   },
+   {
+    "item": "1 foundation scan",
+    "case": "source cutoff force difference",
+    "criterion": null,
+    "achieved": 2.193480170189629e-15,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "1 foundation scan",
+    "case": "spline cutoff energy difference",
+    "criterion": null,
+    "achieved": 0.0,
+    "unit": "eV",
+    "pass": true
+   },
+   {
+    "item": "1 foundation scan",
+    "case": "spline cutoff force difference",
+    "criterion": null,
+    "achieved": 2.159160205028908e-10,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "exact h=0.01",
+    "criterion": null,
+    "achieved": 6.226276711995826e-05,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "exact h=0.001",
+    "criterion": null,
+    "achieved": 6.2274381218419e-07,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "exact h=0.0001",
+    "criterion": null,
+    "achieved": 6.2338579853715714e-09,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "exact h=1e-05",
+    "criterion": null,
+    "achieved": 2.8751051539543937e-10,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "exact h=1e-06",
+    "criterion": null,
+    "achieved": 2.8687170972041542e-09,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "exact best h",
+    "criterion": null,
+    "achieved": 1e-05,
+    "unit": "A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "exact best over h",
+    "criterion": 1e-06,
+    "achieved": 2.8751051539543937e-10,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "exact h=1e-3",
+    "criterion": 1e-06,
+    "achieved": 6.2274381218419e-07,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "spline h=0.01",
+    "criterion": null,
+    "achieved": 6.226280730339817e-05,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "spline h=0.001",
+    "criterion": null,
+    "achieved": 6.227899464195108e-07,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "spline h=0.0001",
+    "criterion": null,
+    "achieved": 6.228921961559664e-09,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "spline h=1e-05",
+    "criterion": null,
+    "achieved": 2.8800561935327096e-10,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "spline h=1e-06",
+    "criterion": null,
+    "achieved": 1.5215763371489999e-09,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "spline best h",
+    "criterion": null,
+    "achieved": 1e-05,
+    "unit": "A",
+    "pass": true
+   },
+   {
+    "item": "2 fd forces",
+    "case": "spline best over h",
+    "criterion": 0.0001,
+    "achieved": 2.8800561935327096e-10,
+    "unit": "eV/A",
+    "pass": true
+   }
+  ],
+  "cpu_note": "CPU fp64 versus CPU mace-torch or finite differences; see report for exact scope",
+  "extended": [
+   {
+    "item": "6 npt",
+    "case": "trajectory length",
+    "criterion": null,
+    "achieved": 2000.0,
+    "unit": "steps",
+    "pass": true
+   },
+   {
+    "item": "6 npt",
+    "case": "list builds with skin=0.5",
+    "criterion": null,
+    "achieved": 87.0,
+    "unit": "",
+    "pass": true
+   },
+   {
+    "item": "6 npt",
+    "case": "list builds with skin=0",
+    "criterion": null,
+    "achieved": 4001.0,
+    "unit": "",
+    "pass": true
+   },
+   {
+    "item": "6 npt",
+    "case": "positions skin=0.5 vs 0",
+    "criterion": 1e-07,
+    "achieved": 0.0,
+    "unit": "A",
+    "pass": true
+   },
+   {
+    "item": "6 npt",
+    "case": "cell skin=0.5 vs 0",
+    "criterion": 1e-07,
+    "achieved": 0.0,
+    "unit": "A",
+    "pass": true
+   },
+   {
+    "item": "6 npt",
+    "case": "pressure series skin=0.5 vs 0",
+    "criterion": 1e-08,
+    "achieved": 0.0,
+    "unit": "eV/A^3",
+    "pass": true
+   },
+   {
+    "item": "6 npt",
+    "case": "mean pressure skin=0.5 vs 0",
+    "criterion": 1e-09,
+    "achieved": 0.0,
+    "unit": "eV/A^3",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "independent paired replicas",
+    "criterion": null,
+    "achieved": 8.0,
+    "unit": "",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "steps per trajectory",
+    "criterion": null,
+    "achieved": 1000.0,
+    "unit": "",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "discarded steps per trajectory",
+    "criterion": null,
+    "achieved": 250.0,
+    "unit": "",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "mean temperature paired SEM",
+    "criterion": null,
+    "achieved": 5.414581332198604e-06,
+    "unit": "K",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "mean temperature backend difference",
+    "criterion": 0.001027072906660993,
+    "achieved": 3.813066058455661e-06,
+    "unit": "K",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "mean potential energy paired SEM",
+    "criterion": null,
+    "achieved": 1.0214400919546525e-09,
+    "unit": "eV/atom",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "mean potential energy backend difference",
+    "criterion": 1.0510720045977326e-07,
+    "achieved": 8.673077256382555e-10,
+    "unit": "eV/atom",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "10th percentile temperature paired SEM",
+    "criterion": null,
+    "achieved": 1.7820888862119093e-05,
+    "unit": "K",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "10th percentile temperature backend difference",
+    "criterion": 0.0010891044443105955,
+    "achieved": 1.3118877994600098e-05,
+    "unit": "K",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "10th percentile potential energy paired SEM",
+    "criterion": null,
+    "achieved": 4.564561574896978e-09,
+    "unit": "eV/atom",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "10th percentile potential energy backend difference",
+    "criterion": 1.228228078744849e-07,
+    "achieved": 4.837814433777954e-09,
+    "unit": "eV/atom",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "90th percentile temperature paired SEM",
+    "criterion": null,
+    "achieved": 2.217896703235227e-05,
+    "unit": "K",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "90th percentile temperature backend difference",
+    "criterion": 0.0011108948351617614,
+    "achieved": 1.982095334085443e-05,
+    "unit": "K",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "90th percentile potential energy paired SEM",
+    "criterion": null,
+    "achieved": 3.0252477954148434e-09,
+    "unit": "eV/atom",
+    "pass": true
+   },
+   {
+    "item": "6 ensembles",
+    "case": "90th percentile potential energy backend difference",
+    "criterion": 1.1512623897707421e-07,
+    "achieved": 3.024415440311401e-09,
+    "unit": "eV/atom",
+    "pass": true
+   }
+  ],
+  "extended_note": "CPU FP64: NPT skin reuse versus fresh lists; paired Langevin replicas versus CPU mace-torch.",
+  "foundation": [
+   {
+    "item": "1 foundation model",
+    "case": "spline energy",
+    "criterion": 1e-08,
+    "achieved": 5.321734164454028e-10,
+    "unit": "eV/atom",
+    "pass": true
+   },
+   {
+    "item": "1 foundation model",
+    "case": "spline forces",
+    "criterion": 2e-06,
+    "achieved": 1.0831814079015345e-07,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "1 foundation scan",
+    "case": "spline energy per atom",
+    "criterion": 1e-07,
+    "achieved": 9.302631998053812e-10,
+    "unit": "eV/atom",
+    "pass": true
+   },
+   {
+    "item": "1 foundation scan",
+    "case": "spline forces",
+    "criterion": 1e-05,
+    "achieved": 3.65265867538489e-07,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "1 foundation scan",
+    "case": "source cutoff energy difference",
+    "criterion": null,
+    "achieved": 0.0,
+    "unit": "eV",
+    "pass": true
+   },
+   {
+    "item": "1 foundation scan",
+    "case": "source cutoff force difference",
+    "criterion": null,
+    "achieved": 2.193480170189629e-15,
+    "unit": "eV/A",
+    "pass": true
+   },
+   {
+    "item": "1 foundation scan",
+    "case": "spline cutoff energy difference",
+    "criterion": null,
+    "achieved": 0.0,
+    "unit": "eV",
+    "pass": true
+   },
+   {
+    "item": "1 foundation scan",
+    "case": "spline cutoff force difference",
+    "criterion": null,
+    "achieved": 2.159160205028908e-10,
+    "unit": "eV/A",
+    "pass": true
+   }
+  ],
+  "foundation_note": "CPU fp64 versus CPU mace-torch or finite differences; see report for exact scope"
+ },
+ "sanitizers": {
+  "generic_racecheck": {
+   "passed": 3,
+   "hazards": 0,
+   "errors": 0,
+   "exit_code": 0
+  },
+  "geometry_energy_memcheck": {
+   "passed": 8,
+   "errors": 0,
+   "exit_code": 0
+  }
+ },
+ "resolved_initial_failures": [
+  {
+   "run": "focused-cuda",
+   "failed": 3,
+   "cause": "Double spline tables exceeded the 512 MiB per-operation test budget at tolerance 1e-10",
+   "resolution": "Strict tests explicitly use 1536 MiB and reject exact fallback; production budget and accuracy criteria unchanged"
+  },
+  {
+   "run": "full-cuda-initial",
+   "failed": 1,
+   "cause": "Obsolete blanket-silence test rejected an honest float32 accuracy notice",
+   "resolution": "Achievable-target silence test and unchanged rounding-floor warning tests; final full suite passes"
+  }
+ ],
+ "checkpoint_sha256": "01bfe22100139f424713cf921144e5509cbe353d67aa9fa1be9c6e1e0ed35845",
+ "extension_sha256": {
+  "baseline_cuda": "d420c23f75c2c4f4259680867ff3f800cbb65f0bd91b481288b9a023d52b909e",
+  "candidate_cuda": "3237da57e607c3f656fe0cf07da25f979316a1e4419272c56275b7c1b149de42",
+  "candidate_cpu": "4aeafa569b1e28a654e0ad4feab3afbd63474934afd0479da57f63a29ac4846e"
+ }
+}

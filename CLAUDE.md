@@ -50,7 +50,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - **CUDA tests (GPU node):** `python -m pytest -q -W ignore tests/test_cuda.py` (CUDA vs CPU engine, fp32 vs mace-torch, determinism, graph replay) and `tests/test_torchsim.py`.
 - **One test:** `python -m pytest -q -W ignore tests/test_cuda.py -k <name>`.
 - **Benchmarks:** `python -m bench.suite list|run|compare --config bench/configs/<name>.json`. Configs: `smoke` (5 cases), `cpu` (22), `cuda` (15), `torchsim` (7, mixed CPU/GPU), `scaling` (9, heavy CPU). Seeded synthetic models need no download. Compare the same scope (`graph`, `e2e`, `ase`, `torchsim`, `neighbors`), outputs, batch size, device and precision. The older scripts `bench/bench_cpu.py`, `bench_gpu.py`, `bench_torchsim.py` are what `bench.suite` wraps. Profile with `TM_PROFILE=1`.
-- **Expected test counts:** CPU-only environment 399 passed and 75 deselected (CUDA and model-download tests). A GPU environment passed 445 with no skips before the CPU fp32 and ISA tests were added (and one obsolete contract test removed). Run the suite under each module too: `TM_ISA=base`, `TM_ISA=v3` (the default picks `v4` on AVX-512 machines).
+- **Latest full test counts (28 October follow-up):** CPU-only environment 651 passed/322 skipped under each of `base`, `v3`, `v4`; CUDA environment 885 passed/88 skipped (87 Metal/MPS, one optional alchemiops comparison). Includes slow qualification and a cached checkpoint. See `docs/workflow/validation-2026-10-28.md` for scope, commands and unresolved timing gates. Run the suite under each module too: `TM_ISA=base`, `TM_ISA=v3` (the default picks `v4` on AVX-512 machines).
 - **CPU optimisation loop:** reserve an exclusive node on `icelake-shared` (the PyTorch module only exists for Ice Lake and A100 nodes) and run steps with `srun --jobid=<id> --overlap -n 1 -c 16 <script>`. **Always pass `-n 1`**: without it `srun` launches several copies of the command and the benchmarks fight each other. Profile with `TM_PROFILE=1` aggregated over calls; check why a loop is slow with `g++ -O3 -march=native -fopt-info-vec-missed` (fused 8-lane accumulator loops were silently scalar). Compare against symmetrix on the same node, not across jobs.
 - **Timing GPU changes:** use event-timed steady-state loops (30+ calls after warm-up). A single first call per process can stall about 10 ms. Nsight counters are not permitted on BlueBEAR (`ERR_NVGPUCTRPERM`); use torch.profiler/CUPTI kernel times or `TM_PROFILE=1`.
 
@@ -137,6 +137,13 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 
 ## Qualification set (issue #7)
 `tests/qualification/` holds the named set with fixed criteria (parity, finite-difference consistency, smoothness scans, invariances, rejection, dynamics; baselines in `bench/baselines/`). Use `qual.check(item, case, achieved, tol)` so the margin lands in `build/qualification/results.md`. Run it after any engine change; see `docs/workflow/validation.md`. CUDA-versus-CPU parity is relative (1e-9) because the AVX CPU modules sum in a different order from CUDA.
+
+The [28 October follow-up](docs/workflow/validation-2026-10-28.md) records stored-spline,
+offset and geometry fixes, allocation-failure injection, the checkpoint bond scan,
+2000-step CPU Berendsen NPT list agreement, and eight independent paired CPU
+Langevin replicas. The 23 CPU/17 CUDA benchmark cases pass accuracy/execution;
+8 CPU/4 CUDA timings exceed the 3% gate on the shared desktop host. Retain these
+correctness fixes, but obtain controlled measurements before performance sign-off.
 
 ## Qualification backlog (27 Oct 2026 audits)
 Correctness and qualification first, then performance experiments. The original audit files were folded into this section.
