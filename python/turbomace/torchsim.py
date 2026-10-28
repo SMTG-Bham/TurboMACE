@@ -18,6 +18,7 @@ from typing import Optional
 import numpy as np
 import torch
 
+from ._graph_version import next_graph_version
 from .model import TurboMACE, as_model
 
 try:
@@ -27,7 +28,6 @@ try:
 except ImportError as exc:  # pragma: no cover
     raise ImportError("turbomace.torchsim needs torch-sim-atomistic") from exc
 
-_version = iter(range(1, 1 << 62))
 
 
 class TorchSimModel(ModelInterface):
@@ -241,7 +241,7 @@ class TorchSimModel(ModelInterface):
             "receiver": mapping[1].to(torch.int32).contiguous(),
             "sys_map": sys_map, "shifts_idx": shifts_idx.to(pos.dtype),
             "species": torch.from_numpy(self.tm.species_of(numbers.cpu().numpy())).to(pos.device),
-            "version": next(_version),
+            "version": next_graph_version(),
         }
         if self._device.type == "mps":  # the engine reads these in place; the list itself is built on the host
             c = self._cache

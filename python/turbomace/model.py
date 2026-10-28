@@ -16,7 +16,6 @@ RESERVED : dict of str to int
 
 from __future__ import annotations
 
-import itertools
 import operator
 import re
 import warnings
@@ -32,7 +31,6 @@ from .program import Program
 
 ACT_CODES = {"identity": 0, "silu": 1, "tanh": 2, "abs": 3, "sigmoid": 4}
 RESERVED = {"Y": 0, "r": 1, "E": 2}
-_nl_versions = itertools.count(1)
 
 
 def _flat(irreps) -> np.ndarray:
@@ -243,7 +241,10 @@ class Graph:
         Neighbour-list version. The engine reuses its cached graph metadata when the version
         is non-negative and equal to the previous call (and the atom, edge and system counts
         match); a negative value (default ``-1``) rebuilds it on every call. Change it whenever
-        the sender, receiver, species or system arrays change.
+        the sender, receiver, species or system arrays change. Take new versions from
+        :func:`turbomace.next_graph_version`: the ASE calculator and the torch-sim model use the same
+        process-wide counter, so one model can serve several front ends without them being handed each
+        other's cached graph. Versions chosen by hand can collide with theirs.
     """
 
     positions: np.ndarray  # [N, 3]
