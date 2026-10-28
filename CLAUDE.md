@@ -50,7 +50,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - **CUDA tests (GPU node):** `python -m pytest -q -W ignore tests/test_cuda.py` (CUDA vs CPU engine, fp32 vs mace-torch, determinism, graph replay) and `tests/test_torchsim.py`.
 - **One test:** `python -m pytest -q -W ignore tests/test_cuda.py -k <name>`.
 - **Benchmarks:** `python -m bench.suite list|run|compare --config bench/configs/<name>.json`. Configs: `smoke` (5 cases), `cpu` (22), `cuda` (15), `torchsim` (7, mixed CPU/GPU), `scaling` (9, heavy CPU). Seeded synthetic models need no download. Compare the same scope (`graph`, `e2e`, `ase`, `torchsim`, `neighbors`), outputs, batch size, device and precision. The older scripts `bench/bench_cpu.py`, `bench_gpu.py`, `bench_torchsim.py` are what `bench.suite` wraps. Profile with `TM_PROFILE=1`.
-- **Expected test counts:** CPU-only environment 370 passed and 75 skipped (CUDA and model-download tests); a GPU environment 445 passed with no skips.
+- **Expected test counts:** CPU-only environment 385 passed and 75 deselected (CUDA and model-download tests). A GPU environment passed 445 with no skips before the 16 CPU fp32 tests were added (and one obsolete contract test removed).
 - **Timing GPU changes:** use event-timed steady-state loops (30+ calls after warm-up). A single first call per process can stall about 10 ms. Nsight counters are not permitted on BlueBEAR (`ERR_NVGPUCTRPERM`); use torch.profiler/CUPTI kernel times or `TM_PROFILE=1`.
 
 ## Environment variables
@@ -64,7 +64,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 ## Layout
 - `python/turbomace/export/mace_export.py`: the exporter. It probes linear maps, CG coefficients and gates, and reads stored U buffers.
 - `python/turbomace/reference/executor.py`: torch reference executor for the op program (validation only).
-- `python/turbomace/model.py`: program-to-engine lowering and the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`). `precision` picks `CudaEngine` or `CudaEngineF32`.
+- `python/turbomace/model.py`: program-to-engine lowering and the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`). `precision` picks `Engine`/`EngineF32` (CPU) or `CudaEngine`/`CudaEngineF32` (CUDA).
 - `python/turbomace/{ase,torchsim,torch_op,neighbors,embedding}.py`: front ends.
   - `torchsim.py` keeps a Verlet-skin neighbour list, does one device sync per step, and caches the system/species keys.
 - `cpp/src/engine.cpp`: the executor.
@@ -74,6 +74,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - `cpp/src/cpu/*`: CPU ops. The `*_host.hpp` headers are shared with CUDA for host-side setup.
 - `cpp/src/cuda/cuda_engine.cu`: the CUDA backend (all ops in one file, about 2800 lines).
   - It is compiled twice: `cuda_engine_f32.cu` defines `TM_REAL float` and includes it, so fp64 lives in namespace `d64` and fp32 in `f32`. A change to one is a change to both; build and test both.
+- **CPU fp32:** every CPU translation unit is compiled twice. `engine.cpp` and `cpu/*.cpp` build the float64 engine in `turbomace`; the `*_f32.cpp` twins define `TM_CPU_F32` first and build the float32 engine in `turbomace::f32` (`precision.hpp`: `TM_PREC_BEGIN/END`). Type-independent code (`Irreps`, `Params`, `Options`, `Graph`, `build_graph_host`, `poly_cutoff`, the activation templates) stays outside those markers and is defined once. Host-side setup (spline tables, radial MLP, ZBL, symcon coefficient tables, weights) is float64 in both builds and is converted on load (`cvt<real>`). BLAS lives in `cpu/blas.cpp` (compiled once, double and float overloads). The Python binding is instantiated per precision from `engine_binding.hpp`. CUDA TUs never define `TM_CPU_F32`, so they still see `real = double`. A change to a CPU op is a change to both builds; build and test both.
   - Conv layers and the symmetric contraction have NVRTC-generated, model-specialised kernels (`gen_recv_src`, `gen_fwd_kernel`, `gen_send_kernel`, `gen_src`). The generic kernels are the fallback and the reference.
   - CUDA graph capture runs on an engine-owned non-blocking stream; do not capture on the legacy default stream.
 - `scripts/cluster/`: `env.sh`, `build.sh`, `test.slurm`, `bench.slurm` for BlueBEAR.
@@ -85,6 +86,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
   - Exact mode: within 1e-10 eV/atom and 1e-9 eV/Å.
   - Spline mode: within about 1e-8 eV/atom and 2e-6 eV/Å on MACE-MP-medium.
 - **CUDA (nvcc 12.6, A100):** all CUDA and torch-sim GPU tests pass. CUDA agrees with the CPU engine (magnitude-scaled tolerance) and with mace-torch, and results are deterministic run to run. fp32 mode matches mace-torch to about 2e-5 eV/atom and 2e-4 eV/Å (`test_cuda_fp32_matches_mace`).
+- **CPU fp32 (`precision="fp32"`):** 16 tests pass (nine model variants against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å, 2e-5 on stress; agreement with the fp64 engine; exact radial mode; determinism), and the CUDA suite still passes with the shared headers changed. Only synthetic models so far; accuracy on real checkpoints and the speed-up are measured separately.
 - **Linux CPU build** (OpenBLAS + gcc OpenMP) builds and passes the CPU tests.
 - **Speed:**
   - MACE-MP-medium fp64 on CPU: 20–33× faster than mace-torch for 64–1000 atoms.
@@ -110,7 +112,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 ## Validation gotchas and contracts
 - **Run the generic CUDA path too.** A fresh process with `TM_JIT=0 TM_GRAPH=0` exposed a race in `k_conv_fwd`: warps could overwrite the single-buffered input features and weights for the next edge while others still read the previous one (fp32 `corr4` error 0.0055 eV/atom). The default JIT path hid it. A block barrier after consumption fixed it. After any conv-kernel change, run the CUDA tests on both paths and run `compute-sanitizer --tool racecheck` on fp32 `corr4`, fp64 `corr4` and fp64 `att`.
 - **Behaviour contracts** (these raise now; do not loosen them silently):
-  - `precision="fp32"` with `device="cpu"`;
+  - `precision` other than `"fp64"`/`"fp32"`, an unsupported `device` or `radial`;
   - coincident atoms, including periodic images (exact zero displacement from the original positions, not after wrapping);
   - a missing `atoms.info` model feature with no default (it used to be filled with 0);
   - `create_graph=True` / Hessians (higher-order autograd is unsupported);

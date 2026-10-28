@@ -14,7 +14,7 @@ from turbomace.torchsim import TorchSimModel     # needs the torchsim extra
 
 model = tm.load("model.tmace", device="cpu")      # or "cuda"
 res = model.compute(atoms, node_energy=True)      # atoms is an ase.Atoms or list of them
-model32 = tm.load("model.tmace", device="cuda", precision="fp32")  # float32 features, float64 API
+model32 = tm.load("model.tmace", device="cuda", precision="fp32")  # float32 features, float64 API (CPU too)
 calc = TurboMACECalculator(model)                # ASE
 ts_model = TorchSimModel(model)                  # torch-sim
 ```
@@ -31,6 +31,47 @@ PBC. Any cell or PBC change rebuilds the list; `skin=0` rebuilds every call.
 Skin values must be finite and nonnegative. The torch autograd wrapper supports
 first-order position derivatives and rejects `create_graph=True` and higher
 derivatives explicitly.
+
+## Options
+
+Everything you can switch, and where. Defaults are in bold.
+
+**When loading a model:** `tm.load(path, ...)`
+
+| Option | Values | Effect |
+|---|---|---|
+| `device` | **`"cpu"`**, `"cuda"`, `"cuda:N"` | Backend. |
+| `precision` | **`"fp64"`**, `"fp32"` | Feature and activation precision, on CPU and CUDA. Geometry, spline tables and outputs are float64 either way. |
+| `radial` | **`"spline"`**, `"exact"` | Spline tables, or the exact radial MLP. CUDA supports only `"spline"`. |
+| `spline_tol` | float, **`1e-7`** | Spline accuracy relative to the column maximum. Smaller means larger tables. |
+| `elements` | list of atomic numbers, **all** | Builds the spline tables only for these elements. |
+
+**Per call:** `model.compute(atoms, ...)`, and the graph-level `compute_graph` / `compute_torch`
+
+| Option | Effect |
+|---|---|
+| `forces=True/False` | Skip forces to make the call cheaper. |
+| `stress=True/False` (`virial=` in `compute_graph` and `compute_torch`) | Skip the stress. |
+| `node_energy=True/False` | Also return atomic energies, in input atom order. |
+
+**Adapters**
+
+| Adapter | Options |
+|---|---|
+| `TurboMACECalculator(model, radial=, spline_tol=)` | As above. Stress is only computed when the cell is periodic in all directions. |
+| `TorchSimModel(model, ...)` | `skin` (**0.5** Å; `0` rebuilds the neighbour list every call), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `dtype`, `neighbor_list_fn` (a custom neighbour-list function). |
+
+**Engine:** `model.engine.set_options(spline, tol, mem_budget)` also sets the spline memory budget (**512 MB**). Past it the CPU falls back to the exact radial MLP, and CUDA raises an error.
+
+**Environment variables:** see [Environment variables](#environment-variables) below. `OMP_NUM_THREADS` sets the CPU thread count.
+
+**Build time** (set as an environment variable of the same name, e.g. `TURBOMACE_CUDA=OFF pip install -e .`, or as `-Ccmake.define.<NAME>=<VALUE>`):
+
+| Option | Values | Effect |
+|---|---|---|
+| `TURBOMACE_CUDA` | **`AUTO`**, `ON`, `OFF` | Build the CUDA backend (`AUTO` builds it when `nvcc` is found). |
+| `TURBOMACE_OPENMP` | **`ON`**, `OFF` | OpenMP threading on the CPU backend. |
+| `TURBOMACE_NATIVE` | `ON`, **`OFF`** | Compile with `-march=native`, for local builds only. |
 
 ## Local development with Conda
 
@@ -54,6 +95,7 @@ results, accuracy checks, and revision-to-revision regression comparisons.
 | Exporter + torch reference executor | 24 architecture variants match mace-torch to ~1e-15 |
 | CPU engine (OpenMP + BLAS/Accelerate/OpenBLAS) | Exact mode within 1e-10 eV/atom of mace-torch. Spline mode ~1e-8 eV/atom, ~2e-6 eV/Å. Tested on macOS (Accelerate) and Linux (OpenBLAS + gcc) |
 | CUDA engine, fp64 | Compiled with nvcc 12.6 and tested on an A100: matches the CPU engine to 1e-11 (scaled with output magnitude) and mace-torch within the spline tolerances; deterministic run to run |
+| CPU engine, fp32 (`precision="fp32"`) | Float32 features, activations and gradients with `sgemm`; geometry, spline tables, ZBL and the force/virial accumulation stay float64. Same tolerances as CUDA fp32 against mace-torch on the tested variants. Built as a second copy of the CPU engine (`turbomace::f32`) |
 | CUDA engine, fp32 (`precision="fp32"`) | Float32 features, activations and gradients with cuBLAS Sgemm; geometry and outputs stay float64. Within ~2e-5 eV/atom, ~2e-4 eV/Å of mace-torch on the tested variants |
 | ASE calculator, torch-sim model (Verlet skin, batching, autobatchers), torch autograd op, native cell-list neighbour list | Done and tested (torch-sim also on GPU) |
 | Charge/spin `embedding_specs`, AttResidual block | Done on CPU and CUDA |
@@ -102,5 +144,7 @@ How it gets there on CUDA: each convolution layer and the symmetric contraction 
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (use the generic CUDA kernels) |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic for systems under 256 atoms) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
+| `OMP_NUM_THREADS` | Number of CPU threads |
+| `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Needed to load some mace-torch checkpoints with torch 2.6 or later (the tests and the export CLI set it) |
 
 Note: mace-torch's Chebyshev radial basis has no autograd, so its forces omit the radial term. TurboMACE's forces are the true derivative, checked against finite differences.
