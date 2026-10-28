@@ -9,13 +9,13 @@ This page lists every option and environment variable. Defaults are shown in the
 | Option | Values | Default | Effect |
 | --- | --- | --- | --- |
 | `device` | `"cpu"`, `"cuda"`, `"cuda:N"` | `"cpu"` | Backend. Anything else raises `ValueError`. `"cuda"` is normalised to `"cuda:0"`. |
-| `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Feature and activation precision. Geometry, spline tables and outputs are float64 either way. fp32 on the CPU is available from the next release. |
+| `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Feature and activation precision. Geometry, spline tables and outputs are float64 either way. fp32 works on the CPU and on CUDA. |
 | `radial` | `"spline"`, `"exact"` | `"spline"` | Spline tables, or the exact radial MLP. CUDA supports only `"spline"`. |
 | `spline_tol` | float | `1e-7` | Spline accuracy relative to the column maximum. Smaller means larger tables. |
 | `elements` | list of atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements in the structure, so this neither shrinks them nor speeds up steps; it only avoids a rebuild when a new element appears. Extra elements add pair-tables and can exceed the memory budget. |
 
 :::{note}
-`precision="fp32"` with `device="cpu"` is available from the next release. Until then it raises `ValueError`. Other invalid `precision` values raise `ValueError` in all releases.
+`precision="fp32"` runs on the CPU (with `sgemm`) and on CUDA. Values other than `"fp64"` and `"fp32"` raise `ValueError`.
 :::
 
 ## Per call
@@ -43,6 +43,26 @@ This page lists every option and environment variable. Defaults are shown in the
 :::{note}
 The spline memory budget behaviour for models with many elements or element-pair-dependent radials has not been tested at scale.
 :::
+
+## Warnings
+
+When the engine has to use a slower fallback it still returns correct results, and says so with a `turbomace.TurboMACEWarning` (a `UserWarning`), once per model. The messages are also available as `model.notices` (empty before the first call, because the engine prepares lazily). The cases are:
+
+| Where | Condition | Fallback |
+|---|---|---|
+| CPU | The spline tables exceed the memory budget (512 MB by default) | The exact radial MLP, much slower (about 20 times on MACE-OMAT-0 medium with eight listed elements) |
+| CUDA | A convolution or symmetric-contraction layer cannot use the NVRTC-specialised kernels (the model exceeds the size limits, or NVRTC fails or `libnvrtc` is missing) | The generic CUDA kernels, several times slower |
+| CPU | `TM_ISA=v3` or `v4` is set but the CPU does not support it or the module was not built; or a module exists but fails to import | The next best instruction-set module (the baseline one is 1.4-1.7 times slower) |
+
+Choices you make yourself do not warn: `radial="exact"`, `TM_JIT=0`, and the CUDA convolution with feature-dependent (Att block) weights, which has no specialised kernel. To fail on a fallback, or to silence the messages:
+
+```python
+import warnings
+import turbomace
+
+warnings.simplefilter("error", turbomace.TurboMACEWarning)    # raise instead of falling back silently
+warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
+```
 
 ## Environment variables
 

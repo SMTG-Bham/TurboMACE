@@ -36,13 +36,13 @@ model = tm.load("model.tmace", device="cuda", precision="fp32")
 :::
 :::{tab-item} fp32 (CPU)
 ```python
-model = tm.load("model.tmace", device="cpu", precision="fp32")   # next release
+model = tm.load("model.tmace", device="cpu", precision="fp32")
 ```
 :::
 ::::
 
 :::{note}
-fp32 on the **CPU** is available from the next release. In the current release, `precision="fp32"` with `device="cpu"` raises `ValueError`. fp32 on CUDA works now. See the {doc}`../faq`.
+fp32 works on the CPU and on CUDA: features, activations and gradients are float32, while geometry, spline tables and outputs stay float64. See the {doc}`../faq`.
 :::
 
 fp32 agrees with mace-torch to about 2e-5 eV/atom and 2e-4 eV/Å on the tested variants; see {doc}`validation`.

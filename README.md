@@ -61,7 +61,9 @@ Everything you can switch, and where. Defaults are in bold.
 | `TurboMACECalculator(model, radial=, spline_tol=)` | As above, applied when `model` is a path (CPU, fp64); with an already loaded model a conflicting value raises `ValueError`. Stress is only computed when the cell is periodic in all directions. |
 | `TorchSimModel(model, ...)` | `skin` (**0.5** Å; `0` rebuilds the neighbour list every call), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `dtype`, `neighbor_list_fn` (a custom neighbour-list function). |
 
-**Engine:** `model.engine.set_options(spline, tol, mem_budget)` also sets the spline memory budget (**512 MB**). Past it the CPU falls back to the exact radial MLP, and CUDA raises an error.
+**Engine:** `model.engine.set_options(spline, tol, mem_budget)` also sets the spline memory budget (**512 MB**). Past it the CPU falls back to the exact radial MLP (much slower) and emits a `turbomace.TurboMACEWarning`, and CUDA raises an error.
+
+**Warnings:** whenever a slower fallback is used (spline tables over budget on the CPU, generic instead of NVRTC-specialised CUDA kernels, a forced `TM_ISA` that cannot be honoured) the result is still correct and a `turbomace.TurboMACEWarning` is emitted once per model; the messages are in `model.notices`. Turn them into errors with `warnings.simplefilter("error", turbomace.TurboMACEWarning)`.
 
 **Environment variables:** see [Environment variables](#environment-variables) below. `OMP_NUM_THREADS` sets the CPU thread count.
 

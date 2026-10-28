@@ -123,6 +123,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
   - a missing `atoms.info` model feature with no default (it used to be filled with 0);
   - `create_graph=True` / Hessians (higher-order autograd is unsupported);
   - invalid tensor metadata (device, dtype, layout, shapes), invalid spline options and out-of-range graph indices, all checked before raw pointers reach native code.
+- **Fallbacks must warn.** Any path that silently takes a slower fallback (spline tables over budget, generic CUDA kernels, a lower ISA module) records a notice in the engine (`Engine::notify` / `CudaEngineImpl::notify`) which `TurboMACE._flush_notices` emits once as a `TurboMACEWarning` (`TurboMACE.notices`). Add a notice, a test in `tests/test_fallback_warnings.py` and a row in `docs/workflow/configuration.md` when you add a fallback. Choices the user made (`radial="exact"`, `TM_JIT=0`) do not warn.
 - **Cache keys:** ASE results are invalidated when charge/spin or other embedding features change. Callers must advance the graph version when topology, species or system mappings change. The low-level CUDA pointer API is a trusted interface.
 - **Per-atom energies** are available from `compute()`, the ASE `energies` property and the CUDA `compute_torch` path.
 - **Spline options:** changing the radial mode or options on a prepared engine now rebuilds the tables (before, a prepared CPU engine kept the old spline tables, about 1.8e-6 eV/Å off).

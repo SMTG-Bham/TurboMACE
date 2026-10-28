@@ -1,8 +1,12 @@
 # Troubleshooting
 
-## Why does `precision="fp32"` fail on the CPU?
+## Can I use fp32 on the CPU?
 
-CPU fp32 is available from the next release. In the current release it raises `ValueError`; fp32 works on CUDA (`device="cuda"`). From the next release, `load(..., device="cpu", precision="fp32")` runs float32 features and activations with `sgemm`, while geometry, spline tables and outputs remain float64.
+Yes: `load(..., device="cpu", precision="fp32")` runs float32 features and activations with `sgemm`, while geometry, spline tables and outputs remain float64. It is about 1.9 times faster than fp64 and agrees with fp64 to about 1e-7 eV/atom in energy and 4e-6 eV/Å in forces on MACE-OMAT-0 medium. An installation from before CPU fp32 was added raises `ValueError` for this combination.
+
+## I see a `TurboMACEWarning`
+
+The engine used a slower fallback and tells you once per model: the exact radial MLP because the spline tables exceed the memory budget, generic CUDA kernels because NVRTC specialisation was not possible, or a lower CPU instruction-set module than the one you forced with `TM_ISA`. Results are still correct. See {doc}`workflow/configuration` for the cases and how to turn the warning into an error.
 
 ## Why is the radial network a spline?
 
@@ -46,7 +50,7 @@ Only first-order derivatives are supported. Remove `create_graph=True` and Hessi
 
 ## The spline table is too large
 
-The tables have a memory budget (512 MB by default). Past it the CPU falls back to the exact radial MLP, without a warning (a test on SrTiO3 with MACE-OMAT-0 medium and eight listed elements made the step about 20 times slower: 1.5 s instead of 76 ms for 40 atoms on one thread), and CUDA raises an error. The tables are already built only for the elements that are in the structure, so passing `elements=[...]` does not help and a longer list makes it worse. Raise `spline_tol`, or use fewer distinct elements. If steps suddenly become much slower after adding an element, this is the likely cause.
+The tables have a memory budget (512 MB by default). Past it the CPU falls back to the exact radial MLP and emits a `TurboMACEWarning` (a test on SrTiO3 with MACE-OMAT-0 medium and eight listed elements made the step about 20 times slower: 1.5 s instead of 76 ms for 40 atoms on one thread), and CUDA raises an error. The tables are already built only for the elements that are in the structure, so passing `elements=[...]` does not help and a longer list makes it worse. Raise `spline_tol`, or use fewer distinct elements. If steps suddenly become much slower after adding an element, this is the likely cause; `model.notices` holds the message.
 
 ## How do I reproduce a benchmark?
 

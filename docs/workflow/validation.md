@@ -24,7 +24,7 @@ Only requested outputs are checked, and stress is checked for fully periodic sys
 | CPU engine, fp64 | Exact mode within 1e-10 eV/atom; spline mode about 1e-8 eV/atom. Tested on macOS (Accelerate) and Linux (OpenBLAS and gcc). |
 | CUDA engine, fp64 | Matches the CPU engine to 1e-11 (scaled with output magnitude) and mace-torch within the spline tolerances on an A100 |
 | CUDA engine, fp32 | Within about 2e-5 eV/atom and 2e-4 eV/Å of mace-torch on the tested variants |
-| CPU engine, fp32 (next release) | Nine model variants against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å and 2e-5 on stress, agreement with the fp64 engine, exact radial mode and determinism; synthetic models only so far |
+| CPU engine, fp32 | Nine model variants against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å and 2e-5 on stress, agreement with the fp64 engine, exact radial mode and determinism; synthetic models only so far |
 | ASE calculator, torch-sim model, torch op, native neighbour list | Tested; the torch-sim model is also tested on GPU |
 | Charge and spin features | Done on CPU and CUDA |
 
@@ -53,7 +53,6 @@ These conditions raise instead of returning a number. They are tested and should
 | Invalid tensor dtype (`compute_torch`) | `TypeError` |
 | Wrong device, layout, shape or system count | `ValueError` |
 | Invalid `device`, `radial` or `precision`; `radial="exact"` on CUDA | `ValueError` |
-| `precision="fp32"` on the CPU, in the current release | `ValueError` (accepted from the next release) |
 | A model feature missing from `atoms.info` with no default | `ValueError` |
 | Feature values that are non-finite, wrongly shaped or out of range | `ValueError` |
 | Out-of-range graph indices (species, system, sender, receiver) | `RuntimeError` from the engine, before cached metadata changes |

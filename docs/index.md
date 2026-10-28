@@ -40,7 +40,7 @@ flowchart LR
 * - Backends
   - CPU (OpenMP, BLAS); CUDA (cuBLAS, NVRTC kernels)
 * - Precision
-  - `fp64` (default); `fp32` features on CUDA, and on the CPU from the next release
+  - `fp64` (default); `fp32` features on the CPU and on CUDA
 * - Radial mode
   - Spline tables (default, CPU and CUDA); exact radial MLP (CPU only)
 * - Batching
