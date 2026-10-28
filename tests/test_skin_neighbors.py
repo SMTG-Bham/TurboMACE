@@ -115,21 +115,30 @@ def test_no_pair_is_ever_missed_under_random_motion_and_strain(seed):
     assert reused >= 4  # the test really exercises reuse
 
 
-def test_pair_pushed_into_the_cutoff_by_compression_alone_forces_a_rebuild():
-    """A pair outside the list (|d| just beyond cutoff + skin) is pulled inside by shrinking the cell."""
-    cell = np.diag([7.0, 7.0, 7.0])
-    at = Atoms("H2", positions=[[0.0, 0.0, 0.0], [3.55, 0.0, 0.0]], cell=cell, pbc=True)
+def test_image_pair_pulled_into_the_cutoff_by_cell_shrinkage_alone_forces_a_rebuild():
+    """A periodic-image pair outside the list enters the cutoff although no atom moves.
+
+    The atoms keep their Cartesian positions while the cell shrinks; the image distance
+    ``L - 3.55`` drops from 3.55 (outside the list) below the cutoff at ``L = 6.55``. Only the
+    strain term can detect this: a rule based on atomic displacements alone would keep the stale list.
+    """
+    L0 = 7.1
+    at = Atoms("H2", positions=[[0.0, 0.0, 0.0], [3.55, 0.0, 0.0]], cell=np.eye(3) * L0, pbc=True)
     b = SkinGraphBuilder(CUT, species_of, skin=SKIN)
+    assert pairs_within(b, at) == fresh_pairs(at)
     rebuilt_at = None
-    for k in range(0, 40):
-        comp = 1.0 - 0.005 * k
-        cur = strained(at, np.eye(3) * comp)
+    for k in range(1, 60):
+        delta = 0.02 * k
+        cur = at.copy()
+        cur.set_cell(np.eye(3) * (L0 - delta), scale_atoms=False)  # positions stay where they are
         before = b.n_builds
-        assert pairs_within(b, cur) == fresh_pairs(cur), f"compression {comp:.3f}"
-        if b.n_builds > before and rebuilt_at is None and k > 0:
-            rebuilt_at = comp
-    # the pair (|d| = 3.55 * comp) enters the cutoff at comp = 3.0 / 3.55 = 0.845; the rule fires earlier
-    assert rebuilt_at is not None and rebuilt_at > 3.0 / 3.55
+        assert pairs_within(b, cur) == fresh_pairs(cur), f"shrinkage {delta:.2f}"
+        if b.n_builds > before and rebuilt_at is None:
+            rebuilt_at = delta
+        if delta > 0.9:
+            break
+    # the image pair enters the cutoff at delta = L0 - 3.55 - CUT = 0.55: the rule fires earlier
+    assert rebuilt_at is not None and rebuilt_at < 0.55
 
 
 # ------------------------------------------------------------------ calculator
