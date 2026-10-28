@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "name": "metal",
+  "defaults": {"device": "metal", "precision": "fp32", "threads": 1, "warmup": 3, "samples": 7, "iterations": 5},
+  "cases": [
+    {"name": "metal-64", "structure": {"repeat": 2}},
+    {"name": "metal-216", "structure": {"repeat": 3}},
+    {"name": "metal-512", "structure": {"repeat": 4}},
+    {"name": "metal-1000", "structure": {"repeat": 5}},
+    {"name": "metal-64-batch8", "structure": {"repeat": 2}, "batch": 8},
+    {"name": "metal-64-energy", "structure": {"repeat": 2}, "outputs": "e"},
+    {"name": "metal-64-forces", "structure": {"repeat": 2}, "outputs": "ef"},
+    {"name": "metal-64-rebuild", "structure": {"repeat": 2}, "cache": false},
+    {"name": "metal-density-64", "structure": {"repeat": 2}, "model": {"variant": "density"}, "spline_tol": 1e-10},
+    {"name": "metal-att-64", "structure": {"repeat": 2}, "model": {"variant": "att"}},
+    {"name": "metal-three-layers-216", "structure": {"repeat": 3}, "model": {"variant": "three_layers"}},
+    {"name": "metal-wide-512", "structure": {"repeat": 4}, "model": {"variant": "wide"}},
+    {"name": "metal-very-wide-216", "structure": {"repeat": 3}, "model": {"variant": "very_wide"}},
+    {"name": "metal-very-wide-512", "structure": {"repeat": 4}, "model": {"variant": "very_wide"}},
+    {"name": "metal-very-wide-1000", "structure": {"repeat": 5}, "model": {"variant": "very_wide"}},
+    {"name": "metal-mps-216", "structure": {"repeat": 3}, "scope": "mps"},
+    {"name": "metal-mps-very-wide-512", "structure": {"repeat": 4}, "scope": "mps", "model": {"variant": "very_wide"}},
+    {"name": "metal-e2e-64", "structure": {"repeat": 2}, "scope": "e2e"},
+    {"name": "metal-ase-64", "structure": {"repeat": 2}, "scope": "ase"},
+    {"name": "metal-torchsim-64", "structure": {"repeat": 2}, "scope": "torchsim"}
+  ]
+}

@@ -33,7 +33,7 @@ TURBOMACE_NATIVE = { env = "TURBOMACE_NATIVE", default = "OFF" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["slow: needs foundation-model downloads", "cuda: needs a CUDA device"]
+markers = ["slow: needs foundation-model downloads", "cuda: needs a CUDA device", "metal: needs a Metal device"]
 
 [tool.cibuildwheel]
 build = "cp310-* cp311-* cp312-* cp313-*"

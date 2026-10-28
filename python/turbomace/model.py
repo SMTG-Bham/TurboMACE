@@ -263,7 +263,8 @@ class TurboMACE:
     program : Program
         Model program, usually from :meth:`Program.load` or the exporter.
     device : str, optional
-        ``"cpu"`` (default), ``"cuda"`` or ``"cuda:<index>"``.
+        ``"cpu"`` (default), ``"cuda"``, ``"cuda:<index>"`` or ``"metal"`` (Apple GPU; needs
+        ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
     radial : str, optional
         ``"spline"`` (default) evaluates the radial functions from splines; ``"exact"`` evaluates
         the radial MLP directly. The CUDA backend only supports ``"spline"``.
@@ -317,12 +318,14 @@ class TurboMACE:
     is passed on to the engine without validation.
     """
 
+    is_metal = False  # set per instance; a class default keeps partially built test doubles valid
+
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
                  precision: str = "fp64"):
         self.device = str(device)
-        if self.device != "cpu" and re.fullmatch(r"cuda(?::[0-9]+)?", self.device) is None:
-            raise ValueError("device must be 'cpu', 'cuda', or 'cuda:<nonnegative index>'")
+        if self.device not in ("cpu", "metal") and re.fullmatch(r"cuda(?::[0-9]+)?", self.device) is None:
+            raise ValueError("device must be 'cpu', 'cuda', 'cuda:<nonnegative index>' or 'metal'")
         if radial not in ("exact", "spline"):
             raise ValueError("radial must be 'exact' or 'spline'")
         if precision not in ("fp64", "fp32"):
@@ -333,6 +336,15 @@ class TurboMACE:
             self.device = f"cuda:{idx}"  # match the native engine even if the current device changes
         if self.is_cuda and not _core.has_cuda:
             raise RuntimeError("turbomace was built without CUDA support (no nvcc at build time)")
+        self.is_metal = self.device == "metal"
+        if self.is_metal:
+            if not _core.has_metal:
+                raise RuntimeError("turbomace was built without Metal support (macOS only)")
+            if radial != "spline":
+                raise ValueError("the Metal backend evaluates radial functions from spline tables")
+            if precision != "fp32":
+                raise ValueError("the Metal backend computes in float32 (Apple GPUs have no float64): "
+                                 "pass precision='fp32'")
         self.radial = radial
         self.spline_tol = float(spline_tol)
         self._warned: set = set()
@@ -351,6 +363,8 @@ class TurboMACE:
                 raise ValueError("the CUDA backend evaluates radial functions from spline tables")
             cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[precision]
             engine_cls = functools.partial(getattr(_core, cls), device=idx)
+        elif self.is_metal:
+            engine_cls = _core.MetalEngine
         elif precision == "fp32":
             engine_cls = _isa.cpu.EngineF32
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
@@ -442,7 +456,10 @@ class TurboMACE:
         """Evaluate the model on torch tensors without copying (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
-        are freshly allocated torch tensors on the same device. Tensor metadata
+        are freshly allocated torch tensors on the same device. On a Metal model, tensors on the
+        ``mps`` device are used in place (zero copy) and must be float32 (Apple GPUs have no
+        float64); geometry, forces and the virial are then computed in float32 on the GPU, and the
+        outputs are float32 MPS tensors. CPU tensors (float64) go through unified memory. Tensor metadata
         is checked without copying or synchronizing device data. Callers must
         provide valid geometry and update ``version`` when graph metadata changes.
 
@@ -513,14 +530,19 @@ class TurboMACE:
             raise TypeError("n_systems must be an integer") from None
         if isinstance(n_systems, (bool, np.bool_)) or S < 0 or S > np.iinfo(np.int32).max:
             raise ValueError("n_systems must be a nonnegative int32-sized integer")
+        on_mps = (self.is_metal and isinstance(positions, torch.Tensor)
+                  and positions.device.type == "mps")
         if self.is_cuda:
             device_index = int(self.device.split(":")[1]) if ":" in self.device else 0
             expected_device = torch.device("cuda", device_index)
+        elif on_mps:
+            expected_device = positions.device  # zero-copy path: float32 tensors in Metal buffers
         else:
             expected_device = torch.device("cpu")
-        tensors = (("positions", positions, torch.float64), ("species", species, torch.int32),
+        real = torch.float32 if on_mps else torch.float64  # Apple GPUs have no float64
+        tensors = (("positions", positions, real), ("species", species, torch.int32),
                    ("system", system, torch.int32), ("sender", sender, torch.int32),
-                   ("receiver", receiver, torch.int32), ("shifts", shifts, torch.float64))
+                   ("receiver", receiver, torch.int32), ("shifts", shifts, real))
         for name, tensor, dtype in tensors:
             if not isinstance(tensor, torch.Tensor):
                 raise TypeError(f"{name} must be a torch.Tensor")
@@ -547,11 +569,18 @@ class TurboMACE:
                 raise ValueError(f"{name} must have shape {shape}, got {tuple(tensor.shape)}")
         dev = positions.device
         _keep = self._set_features(system, S, features)  # noqa: F841
-        energy = torch.empty(S, dtype=torch.float64, device=dev)
-        F = torch.empty((N, 3), dtype=torch.float64, device=dev) if forces else None
-        W = torch.empty((S, 3, 3), dtype=torch.float64, device=dev) if virial else None
-        NE = torch.empty(N, dtype=torch.float64, device=dev) if node_energy else None
-        if self.is_cuda:
+        energy = torch.empty(S, dtype=real, device=dev)
+        F = torch.empty((N, 3), dtype=real, device=dev) if forces else None
+        W = torch.empty((S, 3, 3), dtype=real, device=dev) if virial else None
+        NE = torch.empty(N, dtype=real, device=dev) if node_energy else None
+        if on_mps:
+            torch.mps.synchronize()  # the producers of the inputs must have finished before the engine reads them
+            ref = lambda t: (0, 0) if t is None else (t.untyped_storage().data_ptr(),  # noqa: E731
+                                                    t.storage_offset() * t.element_size())
+            self.engine.compute_device(N, E, S, ref(positions), ref(species), ref(system), ref(sender),
+                                       ref(receiver), ref(shifts), int(version), forces, virial,
+                                       ref(energy), ref(F), ref(W), ref(NE))
+        elif self.is_cuda:
             ptr = lambda t: 0 if t is None else t.data_ptr()  # noqa: E731
             stream = torch.cuda.current_stream(dev).cuda_stream
             self.engine.compute_ptr(N, E, S, ptr(positions), ptr(species),
@@ -776,7 +805,8 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     path_or_program : str or path-like or Program
         Path of a ``.tmace`` file (see :meth:`Program.save`), or a program in memory.
     device : str, optional
-        ``"cpu"`` (default), ``"cuda"`` or ``"cuda:<index>"``.
+        ``"cpu"`` (default), ``"cuda"``, ``"cuda:<index>"`` or ``"metal"`` (Apple GPU; needs
+        ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
     radial : str, optional
         ``"spline"`` (default) or ``"exact"``.
     spline_tol : float, optional

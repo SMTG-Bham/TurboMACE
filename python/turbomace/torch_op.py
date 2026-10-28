@@ -18,9 +18,12 @@ class _Energy(torch.autograd.Function):
     @staticmethod
     def forward(ctx, positions, model, species, system, sender, receiver, shifts, n_systems,
                 version):
-        res = model.compute_torch(positions.detach().to(torch.float64).contiguous(), species,
-                                  system, sender, receiver, shifts, n_systems, version,
-                                  forces=True, virial=False)
+        # mps tensors are float32 (Apple GPUs have no float64); CPU and CUDA tensors stay float64 and the
+        # dtype checks of compute_torch still reject any other shifts dtype
+        real = torch.float32 if positions.device.type == "mps" else torch.float64
+        res = model.compute_torch(positions.detach().to(real).contiguous(), species,
+                                  system, sender, receiver, shifts, n_systems,
+                                  version, forces=True, virial=False)
         ctx.save_for_backward(res["forces"], system.long())
         return res["energy"].to(positions.dtype)
 
@@ -41,7 +44,8 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
            version: int = -1) -> torch.Tensor:
     """Evaluate per-system energies as a differentiable torch op.
 
-    Index tensors must be int32 and shifts float64. Backward requests with
+    Index tensors must be int32 and shifts float64 (float32 for tensors on the ``mps`` device of a
+    Metal model, which are evaluated in place without copies). Backward requests with
     ``create_graph=True`` and higher-derivative APIs raise ``RuntimeError``.
 
     Parameters
@@ -50,7 +54,7 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
         Loaded model, on the device of the tensors.
     positions : torch.Tensor
         Atom positions of shape ``(N, 3)`` in Angstrom. They are converted to contiguous float64
-        for the engine; gradients flow to this tensor.
+        for the engine (float32 on ``mps``); gradients flow to this tensor.
     species : torch.Tensor
         Model element index of each atom, int32, shape ``(N,)``.
     system : torch.Tensor

@@ -7,7 +7,8 @@ Any cell or PBC change rebuilds the list, including newly reachable periodic
 images. Edges beyond ``r_max`` contribute exactly zero, so reuse is exact.
 
 Positions and cell are evaluated in float64; the returned tensors are cast to the ``dtype`` of
-the model. Energies are in eV, forces in eV/Angstrom and stresses in eV/Angstrom^3.
+the model. On the Apple GPU (``device="mps"``, a Metal model) the state tensors are float32 and are
+read in place by the engine; the neighbour list and the skin test run on the host in float64. Energies are in eV, forces in eV/Angstrom and stresses in eV/Angstrom^3.
 """
 
 from __future__ import annotations
@@ -98,12 +99,23 @@ class TorchSimModel(ModelInterface):
                  compute_stress: bool = True, skin: float = 0.5, radial: Optional[str] = None,
                  spline_tol: Optional[float] = None, neighbor_list_fn=None):
         super().__init__()
+        if (device is not None and torch.device(device).type == "mps"
+                and not isinstance(model, TurboMACE)):
+            # Apple GPU: the model is loaded for Metal in float32 (the GPU has no float64)
+            from .model import load
+            model = load(model, device="metal", precision="fp32",
+                         radial="spline" if radial is None else radial,
+                         spline_tol=1e-7 if spline_tol is None else spline_tol)
         self.tm = as_model(model, radial=radial, spline_tol=spline_tol,
                            device=None if device is None or isinstance(model, TurboMACE)
                            else str(torch.device(device)))
-        self._device = torch.device(device or self.tm.device)
-        if self._device.type != torch.device(self.tm.device).type:
+        # torch's name for the Metal device is "mps"
+        tm_device = torch.device("mps") if self.tm.is_metal else torch.device(self.tm.device)
+        self._device = torch.device(device or tm_device)
+        if self._device.type != tm_device.type:
             raise ValueError(f"model loaded on {self.tm.device}, torch-sim device {self._device}")
+        if self._device.type == "mps" and dtype != torch.float32:
+            raise ValueError("on the mps device dtype must be torch.float32 (Apple GPUs have no float64)")
         self._dtype = dtype
         self._compute_forces = compute_forces
         self._compute_stress = compute_stress
@@ -231,6 +243,10 @@ class TorchSimModel(ModelInterface):
             "species": torch.from_numpy(self.tm.species_of(numbers.cpu().numpy())).to(pos.device),
             "version": next(_version),
         }
+        if self._device.type == "mps":  # the engine reads these in place; the list itself is built on the host
+            c = self._cache
+            for k in ("species", "system32", "sender", "receiver"):
+                c["dev_" + k] = c[k].to(self._device)
 
     def _features(self, state):
         spec = self.tm.program.meta.get("embedding")
@@ -279,22 +295,35 @@ class TorchSimModel(ModelInterface):
             If the state contains an element the model does not support, or the model needs an
             input feature that is missing.
         """
-        pos = state.positions.detach().to(torch.float64).contiguous()
-        cell = state.row_vector_cell.detach().to(torch.float64)
+        mps = self._device.type == "mps"
+        # On mps the neighbour list, the Verlet-skin test and the cell shifts are handled on the host in
+        # float64 (unified memory); the engine then reads the float32 MPS tensors in place.
+        host = (lambda t: t.detach().cpu()) if mps else (lambda t: t.detach())  # noqa: E731
+        pos = host(state.positions).to(torch.float64).contiguous()
+        cell = host(state.row_vector_cell).to(torch.float64)
         if cell.ndim == 2:
             cell = cell.unsqueeze(0)
-        pbc = torch.as_tensor(state.pbc, dtype=torch.bool).detach()
-        numbers = state.atomic_numbers.detach()
-        system = state.system_idx.detach().to(torch.int64)
+        pbc = host(torch.as_tensor(state.pbc, dtype=torch.bool))
+        numbers = host(state.atomic_numbers)
+        system = host(state.system_idx).to(torch.int64)
         if self._needs_rebuild(pos, cell, pbc, numbers, system):
             self._rebuild(pos, cell, pbc, numbers, system)
         c = self._cache
         shifts = compute_cell_shifts(cell, c["shifts_idx"], c["sys_map"]).contiguous()
-        res = self.tm.compute_torch(pos, c["species"], c["system32"],
-                                    c["sender"], c["receiver"], shifts,
-                                    int(cell.shape[0]), c["version"],
-                                    forces=self._compute_forces, virial=self._compute_stress,
-                                    features=self._features(state))
+        if mps:
+            res = self.tm.compute_torch(
+                state.positions.detach().to(torch.float32).contiguous(), c["dev_species"],
+                c["dev_system32"], c["dev_sender"], c["dev_receiver"],
+                shifts.to(device=self._device, dtype=torch.float32), int(cell.shape[0]), c["version"],
+                forces=self._compute_forces, virial=self._compute_stress,
+                features=self._features(state))
+            cell = cell.to(device=self._device, dtype=torch.float32)
+        else:
+            res = self.tm.compute_torch(pos, c["species"], c["system32"],
+                                        c["sender"], c["receiver"], shifts,
+                                        int(cell.shape[0]), c["version"],
+                                        forces=self._compute_forces, virial=self._compute_stress,
+                                        features=self._features(state))
         out = {"energy": res["energy"].to(self._dtype)}
         if self._compute_forces:
             out["forces"] = res["forces"].to(self._dtype)
