@@ -145,4 +145,32 @@ def test_native_rejects_nonfinite_search_extent():
 def test_native_caps_large_finite_bin_counts_before_integer_conversion():
     sender, _, _ = _core.neighbor_list(np.array([[0.0, 0.0, 0.0], [1e12, 0.0, 0.0]]),
                                       np.zeros((3, 3)), [False] * 3, 1.0)
-    assert not sender
+    assert len(sender) == 0
+
+
+def test_native_returns_owned_int32_arrays():
+    pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]])
+    i, j, S = _core.neighbor_list(pos, np.eye(3) * 10, [True] * 3, 3.0)
+    for a in (i, j, S):
+        assert isinstance(a, np.ndarray) and a.dtype == np.int32 and a.flags.c_contiguous
+    assert i.shape == j.shape == (len(i),) and S.shape == (len(i), 3) and len(i) == 6
+    e = _core.neighbor_list(np.zeros((1, 3)), np.eye(3) * 10, [True] * 3, 3.0)
+    assert [a.shape for a in e] == [(0,), (0,), (0, 3)]  # empty results are well-formed arrays
+
+
+def test_native_large_system_matches_vesin_and_is_deterministic():
+    at = bulk("Li", "bcc", a=3.5, cubic=True) * (7, 8, 8)  # 896 atoms: exercises the threaded search
+    at.rattle(0.1, seed=0)
+    assert _pairs(at, "native", 6.5) == _pairs(at, "vesin", 6.5)
+    first = _single_nl(at, 6.5, "native")
+    second = _single_nl(at, 6.5, "native")
+    assert all(np.array_equal(a, b) for a, b in zip(first, second))  # same order every call
+
+
+def test_native_partial_pbc_and_triclinic_match_vesin():
+    rng = np.random.default_rng(1)
+    cell = np.array([[7.0, 0.0, 0.0], [2.0, 6.5, 0.0], [1.0, 1.5, 8.0]])
+    at = Atoms("H64", positions=rng.uniform(0, 1, size=(64, 3)) @ cell, cell=cell, pbc=True)
+    assert _pairs(at, "native", 4.0) == _pairs(at, "vesin", 4.0)
+    mol = Atoms("H30", positions=rng.normal(size=(30, 3)) * 3, pbc=False)
+    assert _pairs(mol, "native", 3.5) == _pairs(mol, "vesin", 3.5)

@@ -96,6 +96,7 @@ void neighbor_list(int64_t N, const double* pos, const double* cell, const bool*
     int32_t S[3];
   };
   std::vector<Pt> pts;
+  pts.reserve(size_t(2 * nrep[0] + 1) * size_t(2 * nrep[1] + 1) * size_t(2 * nrep[2] + 1) * size_t(N));
   for (int a = -nrep[0]; a <= nrep[0]; ++a)
     for (int b = -nrep[1]; b <= nrep[1]; ++b)
       for (int c = -nrep[2]; c <= nrep[2]; ++c)
@@ -121,10 +122,27 @@ void neighbor_list(int64_t N, const double* pos, const double* cell, const bool*
         !std::isfinite(hi[k] - lo[k]) || hi[k] <= lo[k])
       throw std::runtime_error("neighbour list: coordinate range cannot represent a finite search box");
   }
+  // Bins of half a cutoff (a full cutoff would scan about 6.5x more candidates than needed). The
+  // number of bins is capped by the number of candidate points, so a very sparse system cannot
+  // allocate an enormous grid; the number of neighbouring bins to scan follows from the bin width.
+  constexpr double kSub = 2.0;
   int nb[3];
   for (int k = 0; k < 3; ++k) {
-    const double count = (hi[k] - lo[k]) / cutoff;
+    const double count = (hi[k] - lo[k]) / (cutoff / kSub);
     nb[k] = count >= 1024 ? 1024 : std::max(1, int(count));
+  }
+  {
+    const double max_bins = 8.0 * double(pts.size()) + 64.0;
+    const double total = double(nb[0]) * nb[1] * nb[2];
+    if (total > max_bins) {
+      const double f = std::cbrt(max_bins / total);
+      for (int k = 0; k < 3; ++k) nb[k] = std::max(1, int(nb[k] * f));
+    }
+  }
+  int reach[3];  // neighbouring bins to scan on each side: ceil(cutoff / bin width)
+  for (int k = 0; k < 3; ++k) {
+    const double width = (hi[k] - lo[k]) / nb[k];
+    reach[k] = std::min(nb[k], std::max(1, int(std::ceil(cutoff / width))));
   }
   auto bin_of = [&](const double* p, int* b) {
     for (int k = 0; k < 3; ++k) {
@@ -153,48 +171,80 @@ void neighbor_list(int64_t N, const double* pos, const double* cell, const bool*
     for (size_t q = 0; q < pts.size(); ++q)
       if (pbin[q] >= 0) items[cur[pbin[q]]++] = int64_t(q);
   }
-  for (int64_t i = 0; i < N; ++i) {
-    int b[3];
-    bin_of(&x[3 * i], b);
-    for (int da = -1; da <= 1; ++da)
-      for (int db = -1; db <= 1; ++db)
-        for (int dc = -1; dc <= 1; ++dc) {
-          const int ba = b[0] + da, bb = b[1] + db, bc = b[2] + dc;
-          if (ba < 0 || bb < 0 || bc < 0 || ba >= nb[0] || bb >= nb[1] || bc >= nb[2]) continue;
-          const int64_t bin = (int64_t(ba) * nb[1] + bb) * nb[2] + bc;
-          for (int64_t t = head[bin]; t < head[bin + 1]; ++t) {
-            const Pt& q = pts[items[t]];
-            const int64_t j = q.atom;
-            if (j == i && q.S[0] == 0 && q.S[1] == 0 && q.S[2] == 0) continue;
-            double d2 = 0;
-            for (int k = 0; k < 3; ++k) {
-              const double d = q.p[k] - x[3 * i + k];
-              d2 += d * d;
+  // Pair search, parallel over fixed chunks of atoms. The chunks do not depend on the number of
+  // threads and are concatenated in order, so the edge order (and any error reported: the one of
+  // the lowest chunk) is deterministic.
+  const int64_t nchunk = std::min<int64_t>(N, 256);
+  std::vector<std::vector<int32_t>> csnd(nchunk), crcv(nchunk), cshift(nchunk);
+  std::vector<std::string> cerr(nchunk);
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(dynamic, 1) if (N >= 256)
+#endif
+  for (int64_t chunk = 0; chunk < nchunk; ++chunk) {
+    const int64_t i0 = N * chunk / nchunk, i1 = N * (chunk + 1) / nchunk;
+    auto& csn = csnd[chunk];
+    auto& crc = crcv[chunk];
+    auto& csh = cshift[chunk];
+    try {
+      for (int64_t i = i0; i < i1; ++i) {
+        int b[3];
+        bin_of(&x[3 * i], b);
+        for (int da = -reach[0]; da <= reach[0]; ++da)
+          for (int db = -reach[1]; db <= reach[1]; ++db)
+            for (int dc = -reach[2]; dc <= reach[2]; ++dc) {
+              const int ba = b[0] + da, bb = b[1] + db, bc = b[2] + dc;
+              if (ba < 0 || bb < 0 || bc < 0 || ba >= nb[0] || bb >= nb[1] || bc >= nb[2]) continue;
+              const int64_t bin = (int64_t(ba) * nb[1] + bb) * nb[2] + bc;
+              for (int64_t t = head[bin]; t < head[bin + 1]; ++t) {
+                const Pt& q = pts[items[t]];
+                const int64_t j = q.atom;
+                if (j == i && q.S[0] == 0 && q.S[1] == 0 && q.S[2] == 0) continue;
+                double d2 = 0;
+                for (int k = 0; k < 3; ++k) {
+                  const double d = q.p[k] - x[3 * i + k];
+                  d2 += d * d;
+                }
+                if (d2 >= rc2) continue;
+                int64_t S[3];
+                for (int k = 0; k < 3; ++k)
+                  S[k] = int64_t(q.S[k]) - wrap[3 * j + k] + wrap[3 * i + k];
+                // Wrapping can round distinct input positions onto the same point.
+                // Check the original displacement, not its squared norm (which can underflow).
+                bool coincident = true;
+                for (int k = 0; k < 3; ++k) {
+                  const double image = S[0] * cell[k] + S[1] * cell[3 + k] + S[2] * cell[6 + k];
+                  coincident = coincident && pos[3 * j + k] - pos[3 * i + k] + image == 0;
+                }
+                if (coincident)
+                  throw std::runtime_error("neighbour list: coincident atoms " + std::to_string(i) +
+                      " and " + std::to_string(j) + " with image shift [" + std::to_string(S[0]) +
+                      ", " + std::to_string(S[1]) + ", " + std::to_string(S[2]) + "]");
+                for (int k = 0; k < 3; ++k)
+                  if (S[k] < std::numeric_limits<int32_t>::min() || S[k] > std::numeric_limits<int32_t>::max())
+                    throw std::runtime_error("neighbour list: image shift exceeds int32 range");
+                csn.push_back(int32_t(i));
+                crc.push_back(int32_t(j));
+                // shift for the *unwrapped* input positions
+                for (int k = 0; k < 3; ++k) csh.push_back(int32_t(S[k]));
+              }
             }
-            if (d2 >= rc2) continue;
-            int64_t S[3];
-            for (int k = 0; k < 3; ++k)
-              S[k] = int64_t(q.S[k]) - wrap[3 * j + k] + wrap[3 * i + k];
-            // Wrapping can round distinct input positions onto the same point.
-            // Check the original displacement, not its squared norm (which can underflow).
-            bool coincident = true;
-            for (int k = 0; k < 3; ++k) {
-              const double image = S[0] * cell[k] + S[1] * cell[3 + k] + S[2] * cell[6 + k];
-              coincident = coincident && pos[3 * j + k] - pos[3 * i + k] + image == 0;
-            }
-            if (coincident)
-              throw std::runtime_error("neighbour list: coincident atoms " + std::to_string(i) +
-                  " and " + std::to_string(j) + " with image shift [" + std::to_string(S[0]) +
-                  ", " + std::to_string(S[1]) + ", " + std::to_string(S[2]) + "]");
-            for (int k = 0; k < 3; ++k)
-              if (S[k] < std::numeric_limits<int32_t>::min() || S[k] > std::numeric_limits<int32_t>::max())
-                throw std::runtime_error("neighbour list: image shift exceeds int32 range");
-            snd.push_back(int32_t(i));
-            rcv.push_back(int32_t(j));
-            // shift for the *unwrapped* input positions
-            for (int k = 0; k < 3; ++k) shift.push_back(int32_t(S[k]));
-          }
-        }
+      }
+    } catch (const std::exception& e) {
+      cerr[chunk] = e.what();
+    }
+  }
+  size_t total = 0;
+  for (int64_t c = 0; c < nchunk; ++c) {
+    if (!cerr[c].empty()) throw std::runtime_error(cerr[c]);
+    total += csnd[c].size();
+  }
+  snd.reserve(total);
+  rcv.reserve(total);
+  shift.reserve(3 * total);
+  for (int64_t c = 0; c < nchunk; ++c) {
+    snd.insert(snd.end(), csnd[c].begin(), csnd[c].end());
+    rcv.insert(rcv.end(), crcv[c].begin(), crcv[c].end());
+    shift.insert(shift.end(), cshift[c].begin(), cshift[c].end());
   }
 }
 

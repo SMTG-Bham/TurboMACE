@@ -9,6 +9,19 @@ using namespace turbomace;
 
 void bind_engine_f32(nb::module_& m);  // engine_f32_binding.cpp
 
+// A 1-D (or [n, 3]) int32 NumPy array that takes ownership of ``v``. The first entry of ``shape``
+// is replaced by the number of rows.
+static nb::ndarray<nb::numpy, int32_t> own_array(std::vector<int32_t>&& v,
+                                                std::initializer_list<size_t> shape) {
+  auto* owner_vec = new std::vector<int32_t>(std::move(v));
+  if (owner_vec->capacity() == 0) owner_vec->reserve(1);  // a non-null data pointer for empty arrays
+  nb::capsule owner(owner_vec, [](void* p) noexcept { delete static_cast<std::vector<int32_t>*>(p); });
+  const size_t cols = shape.size() > 1 ? *(shape.begin() + 1) : 1;
+  const size_t rows = owner_vec->size() / cols;
+  if (shape.size() > 1) return nb::ndarray<nb::numpy, int32_t>(owner_vec->data(), {rows, cols}, owner);
+  return nb::ndarray<nb::numpy, int32_t>(owner_vec->data(), {rows}, owner);
+}
+
 // Each ISA variant is its own extension module (see CMakeLists.txt): the module name is a macro.
 #ifndef TM_MODULE_NAME
 #define TM_MODULE_NAME _core
@@ -35,7 +48,10 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       nb::gil_scoped_release release;
       neighbor_list(int64_t(pos.shape(0)), pos.data(), cell.data(), p, cutoff, s, r, sh);
     }
-    return std::make_tuple(s, r, sh);
+    // NumPy arrays that own the vectors (no per-element Python objects: converting 100k+ ints to a
+    // list and back cost more than the search itself)
+    return std::make_tuple(own_array(std::move(s), {size_t(0)}), own_array(std::move(r), {size_t(0)}),
+                           own_array(std::move(sh), {size_t(0), size_t(3)}));
   });
 
   bind_engine(m, "Engine");
