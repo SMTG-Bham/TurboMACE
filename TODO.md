@@ -32,15 +32,17 @@ has the detail behind most items; this list is the order to work through them in
 
 ## Known correctness gaps (`CLAUDE.md`, "Qualification backlog")
 - [ ] E16: spline continuity after float storage (finite-difference forces diverge at small displacements).
-- [ ] E17: reject undefined geometry on every entry point (`compute_graph`, `compute_torch`, external torch-sim
-      neighbour lists, GPU-resident paths) without per-step host syncs.
+- [x] E17: reject undefined geometry on every entry point: CPU engines and Metal (host and zero-copy) done.
+- [ ] E17 on CUDA: the same check without a per-step host sync (flag read at the next call).
 - [ ] E18: bond scans (dimers, crowded bonds) per real checkpoint through mace-torch, CPU, spline and GPU.
 - [ ] Whole-engine allocation-failure recovery; resource limits for very large image enumerations.
-- [ ] fp32 total energies with large atomic offsets.
+- [x] fp32 total energies with large atomic offsets: CPU fp32 and Metal done (reference energies added in float64).
+- [ ] The same offset fix in the CUDA fp32 engine (`CEnergy`, `k_sys_energy`).
 - [ ] E19-E21 before trusting accelerated simulations: phonon/Hessian convergence, pressure bias across neighbour
       rebuilds (needed before NPT), ensemble distributions and effective samples per second.
-- [ ] Scale tests: more than 10k atoms on CPU, more than 2^31 flat feature elements on GPU, spline-table memory
-      with many elements and pair-dependent radials.
+- [x] Scale test above 10k atoms on CPU and Metal (27k atoms in `tests/test_scale.py`, 64k checked).
+- [ ] Scale tests still open: more than 2^31 flat feature elements on GPU (CUDA), spline-table memory with many
+      elements and pair-dependent radials.
 - [ ] torch-sim on GPU in long runs: autobatching with the Verlet skin, NPT and cell filters.
 
 ## Metal backend follow-ups
