@@ -4,14 +4,21 @@
 //
 //   m[n][out][M][u] = sum_{e in row n} sum_ins sum_{(M,m1,m2)} cg * H[snd][in][m1][u]
 //                                                   * Y[e][m2] * R[e][w_off+u]
+//
+// CPU schedule: the CG entries of an instruction are grouped by (M, m1) ("pairs"); per edge the
+// scalar T[p] = sum_{m2} cg * Y[m2] is formed once per pair, and the channel loops (length C, a
+// compile-time constant for the common widths) then run over pairs, grouped by output component
+// so that each output row is read and written once per edge and instruction.
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 
 #include "ops_common.hpp"
+#include "simd.hpp"
 
 namespace turbomace {
-
 TM_PREC_BEGIN
+
 // Per-edge convolution weights: a radial function evaluated on the fly, or a
 // materialised edge value (feature-dependent weights, e.g. the Att block).
 struct WeightSource {
@@ -42,15 +49,80 @@ struct WeightSource {
   }
 };
 
+// 64-byte aligned per-thread scratch memory
+struct ScratchBuf {
+  std::vector<real> v;
+  real* p = nullptr;
+  void resize(size_t n) {
+    v.resize(n + 64);
+    p = reinterpret_cast<real*>((reinterpret_cast<uintptr_t>(v.data()) + 63) & ~uintptr_t(63));
+  }
+  void zero(size_t n) { std::fill(p, p + n, real(0)); }
+};
 
+// Receiver-pass kernel for one output component: NP pairs (h[i], t[i]) feed the same grad-output row go.
+//   gw += go * sum_i t[i] h[i];   gt[i] = sum_u wb * go * h[i]
+// Explicit SIMD with two accumulator chains per dot product and fixed-order reductions.
+template <int NP>
+inline void recv_group(const real* __restrict go, const real* const* h, const real* t,
+                       const real* __restrict wb, real* __restrict gwb, real* gt, int64_t Cn) {
+  using V = simd::Vec<real>;
+  constexpr int W = V::W;
+  typename V::v tv[NP], d[NP][2];
+  for (int i = 0; i < NP; ++i) {
+    tv[i] = simd::splat<real>(t[i]);
+    d[i][0] = d[i][1] = simd::zero<real>();
+  }
+  int64_t u = 0;
+  for (; u + 2 * W <= Cn; u += 2 * W)
+    for (int c = 0; c < 2; ++c) {
+      const int64_t o = u + c * W;
+      const auto gl = simd::load(go + o);
+      const auto wg = simd::load(wb + o) * gl;
+      typename V::v hv[NP];
+      for (int i = 0; i < NP; ++i) hv[i] = simd::load(h[i] + o);
+      auto sum = tv[0] * hv[0];
+      for (int i = 1; i < NP; ++i) sum += tv[i] * hv[i];
+      simd::store(gwb + o, simd::load(gwb + o) + gl * sum);
+      for (int i = 0; i < NP; ++i) d[i][c] += wg * hv[i];
+    }
+  for (; u + W <= Cn; u += W) {
+    const auto gl = simd::load(go + u);
+    const auto wg = simd::load(wb + u) * gl;
+    typename V::v hv[NP];
+    for (int i = 0; i < NP; ++i) hv[i] = simd::load(h[i] + u);
+    auto sum = tv[0] * hv[0];
+    for (int i = 1; i < NP; ++i) sum += tv[i] * hv[i];
+    simd::store(gwb + u, simd::load(gwb + u) + gl * sum);
+    for (int i = 0; i < NP; ++i) d[i][0] += wg * hv[i];
+  }
+  real r[NP];
+  for (int i = 0; i < NP; ++i) r[i] = simd::hsum<real>(d[i][0]) + simd::hsum<real>(d[i][1]);
+  for (; u < Cn; ++u) {
+    const real gl = go[u], wg = wb[u] * gl;
+    real sum = t[0] * h[0][u];
+    for (int i = 1; i < NP; ++i) sum += t[i] * h[i][u];
+    gwb[u] += gl * sum;
+    for (int i = 0; i < NP; ++i) r[i] += wg * h[i][u];
+  }
+  for (int i = 0; i < NP; ++i) gt[i] = r[i];
+}
 
 struct Instr {
   int in_block, out_block, sh_off;
   int64_t w_off;  // column in the radial function
-  // entries sorted by m1: (M, m1, m2, cg)
+  // entries sorted by m1: (M, m1, m2, cg); also read by the CUDA backend
   std::vector<int32_t> M, m1, m2;
   std::vector<real> cg;
   std::vector<int32_t> m1_ptr;  // entries for m1 = k are [m1_ptr[k], m1_ptr[k+1])
+
+  // CPU schedule. Pair p = (pM[p], pm1[p]) owns the triples [pair_k[p], pair_k[p+1]) of
+  // (tm2, tcg); T[p] = sum_k tcg[k] * Y[sh_off + tm2[k]].
+  int d1 = 0, d2 = 0;
+  std::vector<int32_t> pM, pm1, pair_k, tm2;
+  std::vector<real> tcg;
+  std::vector<int32_t> grp_M, grp_p;  // pairs [grp_p[g], grp_p[g+1]) share output component grp_M[g]
+  std::vector<int32_t> mm_ptr, mm_pairs;  // pair ids with input component m1: mm_pairs[mm_ptr[m1]..)
 };
 
 struct ConvOp : Op {
@@ -58,6 +130,9 @@ struct ConvOp : Op {
   std::vector<Instr> ins;
   int64_t C = 0;
   int64_t wcol0 = 0, wncol = 0;
+  int max_d1 = 1;
+  int64_t n_pairs_total = 0;
+  std::vector<int64_t> t_off;  // offset of each instruction's pairs in the per-edge T buffer
 
   ConvOp(const Params& p) {
     ir_in = Irreps::from(p.ints("irreps_in"));
@@ -73,6 +148,8 @@ struct ConvOp : Op {
       const auto& idx = p.ints("cg_idx" + std::to_string(k));
       const auto& val = p.reals("cg_val" + std::to_string(k));
       const int d1 = 2 * ir_in.b[I.in_block].l + 1;
+      I.d1 = d1;
+      I.d2 = 2 * ir_out.b[I.out_block].l + 1;
       std::vector<size_t> order(val.size());
       for (size_t q = 0; q < order.size(); ++q) order[q] = q;
       std::stable_sort(order.begin(), order.end(),
@@ -82,10 +159,43 @@ struct ConvOp : Op {
         I.M.push_back(int32_t(idx[3 * q]));
         I.m1.push_back(int32_t(idx[3 * q + 1]));
         I.m2.push_back(int32_t(idx[3 * q + 2]));
-        I.cg.push_back(val[q]);
+        I.cg.push_back(real(val[q]));
         I.m1_ptr[idx[3 * q + 1] + 1]++;
       }
       for (int m = 0; m < d1; ++m) I.m1_ptr[m + 1] += I.m1_ptr[m];
+      // pairs: triples grouped by (M, m1)
+      std::vector<size_t> byp(I.cg.size());
+      for (size_t q = 0; q < byp.size(); ++q) byp[q] = q;
+      std::stable_sort(byp.begin(), byp.end(), [&](size_t a, size_t b) {
+        return I.M[a] != I.M[b] ? I.M[a] < I.M[b] : I.m1[a] < I.m1[b];
+      });
+      for (size_t i = 0; i < byp.size(); ++i) {
+        const size_t q = byp[i];
+        if (i == 0 || I.M[q] != I.pM.back() || I.m1[q] != I.pm1.back()) {
+          if (i == 0 || I.M[q] != I.pM.back()) {
+            I.grp_M.push_back(I.M[q]);
+            I.grp_p.push_back(int32_t(I.pM.size()));
+          }
+          I.pM.push_back(I.M[q]);
+          I.pm1.push_back(I.m1[q]);
+          I.pair_k.push_back(int32_t(I.tm2.size()));
+        }
+        I.tm2.push_back(I.m2[q]);
+        I.tcg.push_back(I.cg[q]);
+      }
+      I.pair_k.push_back(int32_t(I.tm2.size()));
+      I.grp_p.push_back(int32_t(I.pM.size()));
+      I.mm_ptr.assign(d1 + 1, 0);
+      for (size_t pi = 0; pi < I.pM.size(); ++pi) I.mm_ptr[I.pm1[pi] + 1]++;
+      for (int m = 0; m < d1; ++m) I.mm_ptr[m + 1] += I.mm_ptr[m];
+      I.mm_pairs.resize(I.pM.size());
+      {
+        std::vector<int32_t> cur(I.mm_ptr.begin(), I.mm_ptr.end() - 1);
+        for (size_t pi = 0; pi < I.pM.size(); ++pi) I.mm_pairs[cur[I.pm1[pi]]++] = int32_t(pi);
+      }
+      max_d1 = std::max(max_d1, d1);
+      t_off.push_back(n_pairs_total);
+      n_pairs_total += int64_t(I.pM.size());
       C = ir_in.b[I.in_block].mul;
       lo = std::min(lo, I.w_off);
       hi = std::max(hi, I.w_off + C);
@@ -100,40 +210,95 @@ struct ConvOp : Op {
     eng.val(out).ir = ir_out;
   }
 
+  static inline void pair_T(const Instr& I, const real* Y, real* T) {
+    const int np = int(I.pM.size());
+    for (int p = 0; p < np; ++p) {
+      real t = 0;
+      for (int k = I.pair_k[p]; k < I.pair_k[p + 1]; ++k) t += I.tcg[k] * Y[I.sh_off + I.tm2[k]];
+      T[p] = t;
+    }
+  }
+
   void forward(Engine& eng, const Graph& g) override {
+    switch (C) {
+      case 128: return forward_impl<128>(eng, g);
+      case 64: return forward_impl<64>(eng, g);
+      case 32: return forward_impl<32>(eng, g);
+      default: return forward_impl<0>(eng, g);
+    }
+  }
+  void backward(Engine& eng, const Graph& g) override {
+    switch (C) {
+      case 128: return backward_impl<128>(eng, g);
+      case 64: return backward_impl<64>(eng, g);
+      case 32: return backward_impl<32>(eng, g);
+      default: return backward_impl<0>(eng, g);
+    }
+  }
+
+  // CC = channel count as a compile-time constant (0: use the runtime value C)
+  template <int CC>
+  void forward_impl(Engine& eng, const Graph& g) {
     const int64_t N = g.N;
+    const int64_t Cn = CC ? CC : C;
     const real* H = eng.val(in[0]).data.data();
     const Value& Yv = eng.val(in[1]);
     const WeightSource R(eng, in[2], wcol0, wncol);
     real* O = eng.val(out).data.data();
     const int64_t nY = Yv.cols;
+    const int64_t odim = ir_out.dim;
     TM_PARALLEL_FOR_DYN
     for (int64_t n = 0; n < N; ++n) {
-      // thread-local accumulators
-      thread_local std::vector<real> acc, w, hw;
-      acc.assign(size_t(ir_out.dim), real(0));
+      thread_local ScratchBuf acc, w, hw, Tb;
+      acc.resize(size_t(odim));
+      acc.zero(size_t(odim));
       w.resize(size_t(wncol));
-      hw.resize(size_t(C));
+      hw.resize(size_t(max_d1 * Cn));
+      Tb.resize(size_t(n_pairs_total));
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-        R.get(g, e, w.data(), nullptr);
+        R.get(g, e, w.p, nullptr);
         const real* Y = Yv.data.data() + e * nY;
         const int64_t s = g.sender[e];
-        for (const Instr& I : ins) {
+        for (size_t ii = 0; ii < ins.size(); ++ii) {
+          const Instr& I = ins[ii];
           const auto& Bi = ir_in.b[I.in_block];
           const auto& Bo = ir_out.b[I.out_block];
-          const int64_t d1 = 2 * Bi.l + 1;
-          const real* hb = H + N * Bi.off + s * d1 * C;
-          const real* wb = w.data() + (I.w_off - wcol0);
-          real* ab = acc.data() + Bo.off;  // per-node layout [M][u]
-          for (int64_t m1 = 0; m1 < d1; ++m1) {
-            const int32_t q0 = I.m1_ptr[m1], q1 = I.m1_ptr[m1 + 1];
-            if (q0 == q1) continue;
-            const real* h = hb + m1 * C;
-            for (int64_t u = 0; u < C; ++u) hw[u] = h[u] * wb[u];
-            for (int32_t q = q0; q < q1; ++q) {
-              const real coef = I.cg[q] * Y[I.sh_off + I.m2[q]];
-              real* a = ab + int64_t(I.M[q]) * C;
-              for (int64_t u = 0; u < C; ++u) a[u] += coef * hw[u];
+          const real* hb = H + N * Bi.off + s * I.d1 * Cn;
+          const real* __restrict wb = w.p + (I.w_off - wcol0);
+          real* T = Tb.p + t_off[ii];
+          pair_T(I, Y, T);
+          for (int m1 = 0; m1 < I.d1; ++m1) {
+            if (I.mm_ptr[m1] == I.mm_ptr[m1 + 1]) continue;
+            const real* __restrict h = hb + m1 * Cn;
+            real* __restrict x = hw.p + m1 * Cn;
+            for (int64_t u = 0; u < Cn; ++u) x[u] = h[u] * wb[u];
+          }
+          real* ab = acc.p + Bo.off;
+          const int ng = int(I.grp_M.size());
+          for (int gi = 0; gi < ng; ++gi) {
+            real* __restrict a = ab + int64_t(I.grp_M[gi]) * Cn;
+            const int p0 = I.grp_p[gi], np = I.grp_p[gi + 1] - p0;
+            if (np == 1) {
+              const real t0 = T[p0];
+              const real* __restrict x0 = hw.p + I.pm1[p0] * Cn;
+              for (int64_t u = 0; u < Cn; ++u) a[u] += t0 * x0[u];
+            } else if (np == 2) {
+              const real t0 = T[p0], t1 = T[p0 + 1];
+              const real* __restrict x0 = hw.p + I.pm1[p0] * Cn;
+              const real* __restrict x1 = hw.p + I.pm1[p0 + 1] * Cn;
+              for (int64_t u = 0; u < Cn; ++u) a[u] += t0 * x0[u] + t1 * x1[u];
+            } else if (np == 3) {
+              const real t0 = T[p0], t1 = T[p0 + 1], t2 = T[p0 + 2];
+              const real* __restrict x0 = hw.p + I.pm1[p0] * Cn;
+              const real* __restrict x1 = hw.p + I.pm1[p0 + 1] * Cn;
+              const real* __restrict x2 = hw.p + I.pm1[p0 + 2] * Cn;
+              for (int64_t u = 0; u < Cn; ++u) a[u] += t0 * x0[u] + t1 * x1[u] + t2 * x2[u];
+            } else {
+              for (int q = p0; q < p0 + np; ++q) {
+                const real tq = T[q];
+                const real* __restrict xq = hw.p + I.pm1[q] * Cn;
+                for (int64_t u = 0; u < Cn; ++u) a[u] += tq * xq[u];
+              }
             }
           }
         }
@@ -141,13 +306,15 @@ struct ConvOp : Op {
       for (size_t b = 0; b < ir_out.b.size(); ++b) {
         const auto& Bo = ir_out.b[b];
         const int64_t w_ = ir_out.block_dim(int(b));
-        std::memcpy(O + N * Bo.off + n * w_, acc.data() + Bo.off, w_ * sizeof(real));
+        std::memcpy(O + N * Bo.off + n * w_, acc.p + Bo.off, w_ * sizeof(real));
       }
     }
   }
 
-  void backward(Engine& eng, const Graph& g) override {
+  template <int CC>
+  void backward_impl(Engine& eng, const Graph& g) {
     const int64_t N = g.N;
+    const int64_t Cn = CC ? CC : C;
     Value& Hv = eng.val(in[0]);
     Value& Yv = eng.val(in[1]);
     const WeightSource R(eng, in[2], wcol0, wncol);
@@ -159,68 +326,125 @@ struct ConvOp : Op {
     // receiver pass: dE/dY and dE/dr per edge
     TM_PARALLEL_FOR_DYN
     for (int64_t n = 0; n < N; ++n) {
-      thread_local std::vector<real> w, dw, gw, t;
+      thread_local ScratchBuf w, dw, gw, Tb, gT;
       w.resize(size_t(wncol));
       dw.resize(size_t(wncol));
       gw.resize(size_t(wncol));
-      t.resize(size_t(C));
+      Tb.resize(size_t(n_pairs_total));
+      gT.resize(size_t(n_pairs_total));
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-        R.get(g, e, w.data(), dw.data());
-        std::fill(gw.begin(), gw.end(), real(0));
+        R.get(g, e, w.p, dw.p);
+        gw.zero(size_t(wncol));
         const real* Y = Yv.data.data() + e * nY;
         real* gY = Yv.grad.data() + e * nY;
         const int64_t s = g.sender[e];
-        for (const Instr& I : ins) {
+        for (size_t ii = 0; ii < ins.size(); ++ii) {
+          const Instr& I = ins[ii];
           const auto& Bi = ir_in.b[I.in_block];
           const auto& Bo = ir_out.b[I.out_block];
-          const int64_t d1 = 2 * Bi.l + 1, d2 = 2 * Bo.l + 1;
-          const real* hb = H + N * Bi.off + s * d1 * C;
-          const real* gob = GO + N * Bo.off + n * d2 * C;
-          const real* wb = w.data() + (I.w_off - wcol0);
-          real* gwb = gw.data() + (I.w_off - wcol0);
-          // per m1: hw = h * w once; per entry: gw += cy * h*go, gY += cg * <hw, go>
-          for (int64_t m1 = 0; m1 < d1; ++m1) {
-            const int32_t q0 = I.m1_ptr[m1], q1 = I.m1_ptr[m1 + 1];
-            if (q0 == q1) continue;
-            const real* h = hb + m1 * C;
-            for (int64_t u = 0; u < C; ++u) t[u] = h[u] * wb[u];
-            for (int32_t q = q0; q < q1; ++q) {
-              const real* go = gob + int64_t(I.M[q]) * C;
-              const real cy = I.cg[q] * Y[I.sh_off + I.m2[q]];
-              for (int64_t u = 0; u < C; ++u) gwb[u] += cy * h[u] * go[u];
-              gY[I.sh_off + I.m2[q]] += I.cg[q] * dot8(t.data(), go, C);
+          const real* hb = H + N * Bi.off + s * I.d1 * Cn;
+          const real* gob = GO + N * Bo.off + n * I.d2 * Cn;
+          const real* __restrict wb = w.p + (I.w_off - wcol0);
+          real* __restrict gwb = gw.p + (I.w_off - wcol0);
+          real* T = Tb.p + t_off[ii];
+          real* gt = gT.p + t_off[ii];
+          pair_T(I, Y, T);
+          const int ng = int(I.grp_M.size());
+          for (int gi = 0; gi < ng; ++gi) {
+            const real* __restrict go = gob + int64_t(I.grp_M[gi]) * Cn;
+            const int p0 = I.grp_p[gi], np = I.grp_p[gi + 1] - p0;
+            const real* hp[8];
+            real tp[8];
+            const int nn = np < 8 ? np : 8;
+            for (int q = 0; q < nn; ++q) {
+              hp[q] = hb + I.pm1[p0 + q] * Cn;
+              tp[q] = T[p0 + q];
+            }
+            switch (np) {
+              case 1: recv_group<1>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
+              case 2: recv_group<2>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
+              case 3: recv_group<3>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
+              case 4: recv_group<4>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
+              case 5: recv_group<5>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
+              case 6: recv_group<6>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
+              case 7: recv_group<7>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
+              case 8: recv_group<8>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
+              default:
+                for (int q = 0; q < np; ++q) {
+                  const real* h1p = hb + I.pm1[p0 + q] * Cn;
+                  const real t1p = T[p0 + q];
+                  recv_group<1>(go, &h1p, &t1p, wb, gwb, gt + p0 + q, Cn);
+                }
             }
           }
+          const int npair = int(I.pM.size());
+          for (int pi = 0; pi < npair; ++pi) {
+            const real gp = gt[pi];
+            for (int k = I.pair_k[pi]; k < I.pair_k[pi + 1]; ++k)
+              gY[I.sh_off + I.tm2[k]] += I.tcg[k] * gp;
+          }
         }
-        R.add_grad(e, gw.data(), dw.data(), gr);
+        R.add_grad(e, gw.p, dw.p, gr);
       }
     }
 
     // sender pass: dE/dH (gathers over edges grouped by sender; deterministic)
     if (!Hv.needs_grad) return;
     real* GH = Hv.grad.data();
+    const int64_t idim = ir_in.dim;
     TM_PARALLEL_FOR_DYN
     for (int64_t s = 0; s < N; ++s) {
-      thread_local std::vector<real> w, gacc;
+      thread_local ScratchBuf w, gacc, Tb, tmp;
       w.resize(size_t(wncol));
-      gacc.assign(size_t(ir_in.dim), real(0));
+      gacc.resize(size_t(idim));
+      gacc.zero(size_t(idim));
+      Tb.resize(size_t(n_pairs_total));
+      tmp.resize(size_t(Cn));
       for (int64_t q0 = g.send_ptr[s]; q0 < g.send_ptr[s + 1]; ++q0) {
         const int64_t e = g.send_edges[q0];
         const int64_t n = g.receiver[e];
-        R.get(g, e, w.data(), nullptr);
+        R.get(g, e, w.p, nullptr);
         const real* Y = Yv.data.data() + e * nY;
-        for (const Instr& I : ins) {
+        for (size_t ii = 0; ii < ins.size(); ++ii) {
+          const Instr& I = ins[ii];
           const auto& Bi = ir_in.b[I.in_block];
           const auto& Bo = ir_out.b[I.out_block];
-          const int64_t d2 = 2 * Bo.l + 1;
-          const real* gob = GO + N * Bo.off + n * d2 * C;
-          const real* wb = w.data() + (I.w_off - wcol0);
-          real* gh = gacc.data() + Bi.off;
-          for (size_t q = 0; q < I.cg.size(); ++q) {
-            const real cy = I.cg[q] * Y[I.sh_off + I.m2[q]];
-            const real* go = gob + int64_t(I.M[q]) * C;
-            real* gm = gh + int64_t(I.m1[q]) * C;
-            for (int64_t u = 0; u < C; ++u) gm[u] += cy * wb[u] * go[u];
+          const real* gob = GO + N * Bo.off + n * I.d2 * Cn;
+          const real* __restrict wb = w.p + (I.w_off - wcol0);
+          real* T = Tb.p + t_off[ii];
+          pair_T(I, Y, T);
+          real* gh = gacc.p + Bi.off;
+          for (int m1 = 0; m1 < I.d1; ++m1) {
+            const int a0 = I.mm_ptr[m1], np = I.mm_ptr[m1 + 1] - a0;
+            if (np == 0) continue;
+            real* __restrict gm = gh + m1 * Cn;
+            const int32_t* pp = I.mm_pairs.data() + a0;
+            if (np == 1) {
+              const real t0 = T[pp[0]];
+              const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
+              for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * (t0 * g0[u]);
+            } else if (np == 2) {
+              const real t0 = T[pp[0]], t1 = T[pp[1]];
+              const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
+              const real* __restrict g1 = gob + int64_t(I.pM[pp[1]]) * Cn;
+              for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * (t0 * g0[u] + t1 * g1[u]);
+            } else if (np == 3) {
+              const real t0 = T[pp[0]], t1 = T[pp[1]], t2 = T[pp[2]];
+              const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
+              const real* __restrict g1 = gob + int64_t(I.pM[pp[1]]) * Cn;
+              const real* __restrict g2 = gob + int64_t(I.pM[pp[2]]) * Cn;
+              for (int64_t u = 0; u < Cn; ++u)
+                gm[u] += wb[u] * (t0 * g0[u] + t1 * g1[u] + t2 * g2[u]);
+            } else {
+              real* __restrict tp = tmp.p;
+              for (int64_t u = 0; u < Cn; ++u) tp[u] = 0;
+              for (int q = 0; q < np; ++q) {
+                const real tq = T[pp[q]];
+                const real* __restrict gq = gob + int64_t(I.pM[pp[q]]) * Cn;
+                for (int64_t u = 0; u < Cn; ++u) tp[u] += tq * gq[u];
+              }
+              for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * tp[u];
+            }
           }
         }
       }
@@ -228,7 +452,7 @@ struct ConvOp : Op {
         const auto& Bi = ir_in.b[b];
         const int64_t w_ = ir_in.block_dim(int(b));
         real* dst = GH + N * Bi.off + s * w_;
-        const real* src = gacc.data() + Bi.off;
+        const real* src = gacc.p + Bi.off;
         for (int64_t k = 0; k < w_; ++k) dst[k] += src[k];
       }
     }
