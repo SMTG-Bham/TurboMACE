@@ -698,6 +698,12 @@ class TurboMACE:
         from .embedding import features_from_atoms
 
         g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
+        return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
+
+    def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):
+        """Evaluate a graph built for ``atoms_list`` and convert the result like :meth:`compute`."""
+        from .embedding import features_from_atoms
+
         res = self.compute_graph(g, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
                                  node_energy=node_energy)

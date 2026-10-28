@@ -1,0 +1,183 @@
+"""Verlet-skin neighbour list reuse for ase.Atoms (SkinGraphBuilder) and the ASE calculator."""
+
+import numpy as np
+import pytest
+from ase import Atoms
+from ase.build import bulk
+
+from helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.ase import TurboMACECalculator
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import SkinGraphBuilder, _single_nl
+
+CUT, SKIN = 3.0, 0.5
+
+
+def species_of(numbers):
+    return np.zeros(len(numbers), dtype=np.int32)
+
+
+def cu(rattle=0.05, seed=0):
+    at = bulk("Cu", cubic=True) * (2, 2, 2)
+    at.rattle(rattle, seed=seed)
+    return at
+
+
+def strained(at, F):
+    new = at.copy()
+    new.set_cell(at.cell.array @ F, scale_atoms=True)
+    return new
+
+
+def pair_set(i, j, S):
+    return set(map(tuple, np.column_stack([i, j, np.rint(S).astype(int)]).tolist()))
+
+
+def pairs_within(builder, atoms):
+    """Pairs of the (possibly reused) list that are inside the cutoff for the current geometry."""
+    g, cells, _ = builder(atoms)
+    ref = builder._ref
+    vec = g.positions[g.receiver] - g.positions[g.sender] + g.shifts
+    inside = np.linalg.norm(vec, axis=1) < CUT
+    return pair_set(ref["i"][inside], ref["j"][inside], ref["S"][inside])
+
+
+def fresh_pairs(atoms):
+    i, j, S = _single_nl(atoms, CUT)
+    return pair_set(i, j, S)
+
+
+def test_reuse_and_rebuild_rules():
+    b = SkinGraphBuilder(CUT, species_of, skin=SKIN)
+    at = cu()
+    g0, _, _ = b(at)
+    assert b.n_builds == 1 and g0.version > 0
+    assert b(at)[0].version == g0.version and b.n_builds == 1  # unchanged: reused
+    moved = at.copy()
+    moved.positions[0] += [0.2, 0.0, 0.0]  # 2 * 0.2 < 0.5
+    assert b(moved)[0].version == g0.version
+    moved.positions[0] += [0.1, 0.0, 0.0]  # 2 * 0.3 > 0.5
+    assert b(moved)[0].version != g0.version and b.n_builds == 2
+    v = b.version
+    assert b(strained(moved, np.diag([1.001] * 3)))[0].version == v  # tiny strain: reused
+    assert b(strained(moved, np.diag([1.2] * 3)))[0].version != v  # large strain: rebuilt
+    n = b.n_builds
+    other = at.copy()
+    other.numbers[0] = 29
+    other.numbers[1] = 30  # numbers change
+    b(other)
+    assert b.n_builds == n + 1
+    p = other.copy()
+    p.pbc = [True, True, False]
+    b(p)
+    assert b.n_builds == n + 2
+
+
+def test_zero_skin_rebuilds_every_call():
+    b = SkinGraphBuilder(CUT, species_of, skin=0.0)
+    at = cu()
+    assert b(at)[0].version == -1 and b(at)[0].version == -1 and b.n_builds == 2
+
+
+def test_non_periodic_ignores_the_cell():
+    b = SkinGraphBuilder(CUT, species_of, skin=SKIN)
+    mol = Atoms("H4", positions=np.random.default_rng(0).normal(size=(4, 3)) * 1.2, pbc=False)
+    mol.cell = np.eye(3) * 20
+    v = b(mol)[0].version
+    mol.cell = np.eye(3) * 55  # irrelevant without periodic directions
+    mol.positions[0] += 0.1
+    assert b(mol)[0].version == v and b.n_builds == 1
+
+
+def test_invalid_skin_rejected():
+    for bad in (-0.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="skin"):
+            SkinGraphBuilder(CUT, species_of, skin=bad)
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_no_pair_is_ever_missed_under_random_motion_and_strain(seed):
+    """After every step the reused list holds exactly the pairs a fresh list finds within the cutoff."""
+    rng = np.random.default_rng(seed)
+    at = bulk("Cu", cubic=True) * (2, 2, 2)
+    at.rattle(0.1, seed=seed)
+    b = SkinGraphBuilder(CUT, species_of, skin=SKIN)
+    reused = 0
+    for _ in range(40):
+        F = np.eye(3) + rng.normal(scale=0.004, size=(3, 3))  # random strain incl. shear and rotation
+        at = strained(at, F)
+        at.positions += rng.normal(scale=0.05, size=at.positions.shape)
+        before = b.n_builds
+        got = pairs_within(b, at)
+        reused += b.n_builds == before
+        assert got == fresh_pairs(at)
+    assert reused >= 4  # the test really exercises reuse
+
+
+def test_pair_pushed_into_the_cutoff_by_compression_alone_forces_a_rebuild():
+    """A pair outside the list (|d| just beyond cutoff + skin) is pulled inside by shrinking the cell."""
+    cell = np.diag([7.0, 7.0, 7.0])
+    at = Atoms("H2", positions=[[0.0, 0.0, 0.0], [3.55, 0.0, 0.0]], cell=cell, pbc=True)
+    b = SkinGraphBuilder(CUT, species_of, skin=SKIN)
+    rebuilt_at = None
+    for k in range(0, 40):
+        comp = 1.0 - 0.005 * k
+        cur = strained(at, np.eye(3) * comp)
+        before = b.n_builds
+        assert pairs_within(b, cur) == fresh_pairs(cur), f"compression {comp:.3f}"
+        if b.n_builds > before and rebuilt_at is None and k > 0:
+            rebuilt_at = comp
+    # the pair (|d| = 3.55 * comp) enters the cutoff at comp = 3.0 / 3.55 = 0.845; the rule fires earlier
+    assert rebuilt_at is not None and rebuilt_at > 3.0 / 3.55
+
+
+# ------------------------------------------------------------------ calculator
+@pytest.fixture(scope="module")
+def model():
+    return load(export_model(make_model()))
+
+
+def periodic_atoms():
+    return sample_structures()[0]
+
+
+def test_stress_comes_from_the_same_engine_call_as_the_forces(model):
+    calls = []
+    original = model.compute_graph
+    model.compute_graph = lambda *a, **k: (calls.append(1), original(*a, **k))[1]
+    try:
+        at = periodic_atoms()
+        at.calc = TurboMACECalculator(model)
+        at.get_forces()
+        at.get_stress()
+        at.get_potential_energy()
+        assert len(calls) == 1
+    finally:
+        model.compute_graph = original
+
+
+def test_skin_reuse_matches_fresh_lists_along_a_trajectory_with_cell_changes(model):
+    rng = np.random.default_rng(3)
+    at = periodic_atoms()
+    calc = TurboMACECalculator(model, skin=0.5)
+    ref = TurboMACECalculator(model, skin=0.0)
+    steps = 25
+    for _ in range(steps):
+        at = strained(at, np.eye(3) + rng.normal(scale=0.002, size=(3, 3)))
+        at.positions += rng.normal(scale=0.02, size=at.positions.shape)
+        at.calc = calc  # copy() drops the calculator; the same object (and its list) is reused
+        e, f, s = at.get_potential_energy(), at.get_forces(), at.get_stress()
+        other = at.copy()
+        other.calc = ref
+        np.testing.assert_allclose(e, other.get_potential_energy(), atol=1e-9)
+        np.testing.assert_allclose(f, other.get_forces(), atol=1e-9)
+        np.testing.assert_allclose(s, other.get_stress(), atol=1e-10)
+    assert calc.neighbors.n_builds < steps  # the list was reused
+    assert ref.neighbors.n_builds == steps
+
+
+def test_non_periodic_structures_still_work(model):
+    mol = sample_structures()[2]
+    mol.calc = TurboMACECalculator(model)
+    assert mol.get_forces().shape == (len(mol), 3)

@@ -13,6 +13,7 @@ from ase.stress import full_3x3_to_voigt_6_stress
 
 from .embedding import features_from_atoms
 from .model import as_model
+from .neighbors import SkinGraphBuilder
 
 
 class TurboMACECalculator(Calculator):
@@ -34,6 +35,15 @@ class TurboMACECalculator(Calculator):
         loaded with raises ``ValueError``.
     spline_tol : float, optional
         Spline tolerance, with the same rules as ``radial`` (default ``1e-7`` for a path).
+    skin : float, optional
+        Verlet skin in Angstrom (default 0.5). The neighbour list is built out to
+        ``r_max + skin`` and reused across calls while no pair can have entered the cutoff,
+        including under a changing cell (see :class:`~turbomace.neighbors.SkinGraphBuilder`), so
+        MD, relaxations and finite-difference loops rebuild it only now and then. The extra edges
+        between ``r_max`` and ``r_max + skin`` cost a little engine time. ``0`` rebuilds the
+        list on every call.
+    neighbor_backend : str, optional
+        ``"native"`` (default) or ``"vesin"``, as for :func:`~turbomace.neighbors.build_graph`.
     **kwargs
         Passed to :class:`ase.calculators.calculator.Calculator` (for example ``atoms`` or
         ``label``).
@@ -56,7 +66,8 @@ class TurboMACECalculator(Calculator):
 
     Notes
     -----
-    For a non-periodic system the stress is not computed, so asking for it makes ASE raise its
+    Stress is evaluated together with the forces whenever all periodic boundary conditions are
+    enabled. For a non-periodic system the stress is not computed, so asking for it makes ASE raise its
     usual error for a missing property. Systems that are periodic only along some axes are
     treated the same way.
     """
@@ -64,9 +75,11 @@ class TurboMACECalculator(Calculator):
     implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"]
 
     def __init__(self, model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
-                 **kwargs):
+                 skin: float = 0.5, neighbor_backend: str = "native", **kwargs):
         super().__init__(**kwargs)
         self.model = as_model(model, radial=radial, spline_tol=spline_tol)
+        self.neighbors = SkinGraphBuilder(self.model.r_max, self.model.species_of, skin=skin,
+                                          backend=neighbor_backend)
         self._feature_state = None
 
     def check_state(self, atoms, tol=1e-15):
@@ -105,16 +118,19 @@ class TurboMACECalculator(Calculator):
         atoms : ase.Atoms, optional
             Structure to evaluate.
         properties : sequence of str, optional
-            Requested properties. ``"stress"`` triggers the stress calculation only if all
-            periodic boundary conditions are enabled; ``"energies"`` returns per-atom energies.
+            Requested properties. The stress is always computed together with the forces when all
+            periodic boundary conditions are enabled, so that ASE caches it and a later
+            ``get_stress()`` (for example from a barostat) does not trigger a second evaluation;
+            ``"energies"`` returns per-atom energies.
         system_changes : list of str, optional
             Changes since the last calculation, as given by ASE.
         """
         super().calculate(atoms, properties, system_changes)
-        want_stress = "stress" in properties and bool(np.all(self.atoms.pbc))
+        want_stress = bool(np.all(self.atoms.pbc))
         want_energies = "energies" in properties
-        res = self.model.compute(self.atoms, forces=True, stress=want_stress,
-                                 node_energy=want_energies)
+        g, cells, pbcs = self.neighbors(self.atoms)
+        res = self.model._compute_built([self.atoms], g, cells, pbcs, True, want_stress,
+                                        want_energies, True)
         self.results["energy"] = self.results["free_energy"] = float(res["energy"])
         self.results["forces"] = res["forces"]
         if want_energies:
