@@ -1,0 +1,82 @@
+# Validation and accuracy
+
+TurboMACE is validated against mace-torch, which is used as the numerical oracle in the tests. This page lists what is checked, to what tolerance, and what is known not to hold.
+
+## Tolerances
+
+Absolute tolerances against mace-torch (fp64 reference), from the benchmark suite defaults and `CONTRIBUTING.md`:
+
+| Mode | Energy, eV/atom | Force, eV/Å | Stress, eV/Å³ |
+| --- | ---: | ---: | ---: |
+| fp64 exact | 1e-10 | 1e-9 | 1e-10 |
+| fp64 spline | 1e-6 | 1e-5 | 1e-6 |
+| fp32 | 2e-5 | 2e-4 | 2e-5 |
+
+In practice the achieved errors are tighter than the gates: exact mode is within 1e-10 eV/atom of mace-torch; spline mode at the default `spline_tol=1e-7` is about 1e-8 eV/atom and 2e-6 eV/Å on MACE-MP-medium; fp32 is within about 2e-5 eV/atom and 2e-4 eV/Å on the tested variants. The spline values are measured on MACE-MP-medium and may differ for other models.
+
+Only requested outputs are checked, and stress is checked for fully periodic systems. Every operation's backward pass is checked against fp64 central finite differences.
+
+## What is tested
+
+| Area | Result |
+| --- | --- |
+| Exporter and torch reference executor | 24 architecture variants match mace-torch to about 1e-15 |
+| CPU engine, fp64 | Exact mode within 1e-10 eV/atom; spline mode about 1e-8 eV/atom. Tested on macOS (Accelerate) and Linux (OpenBLAS and gcc). |
+| CUDA engine, fp64 | Matches the CPU engine to 1e-11 (scaled with output magnitude) and mace-torch within the spline tolerances on an A100 |
+| CUDA engine, fp32 | Within about 2e-5 eV/atom and 2e-4 eV/Å of mace-torch on the tested variants |
+| CPU engine, fp32 (next release) | Nine model variants against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å and 2e-5 on stress, agreement with the fp64 engine, exact radial mode and determinism; synthetic models only so far |
+| ASE calculator, torch-sim model, torch op, native neighbour list | Tested; the torch-sim model is also tested on GPU |
+| Charge and spin features | Done on CPU and CUDA |
+
+Run the CPU validation with:
+
+```bash
+python -m pytest -q -m "not cuda and not slow" tests/
+```
+
+On a GPU node, run `tests/test_cuda.py` and `tests/test_torchsim.py` as well. Atomic-energy capture and replay checks need a fresh process: `TM_GRAPH=1 pytest tests/test_cuda.py -k atomic_energy_output_modes`.
+
+After any change to the CUDA convolution kernels, the generic path must be exercised too, in a fresh process with `TM_JIT=0 TM_GRAPH=0`. The default NVRTC path can hide bugs in the generic kernels.
+
+## Determinism
+
+Reductions in the engine are deterministic, and CUDA results repeat from run to run (tested). The CPU engine's reductions are deterministic as well.
+
+## Behaviour contracts
+
+These conditions raise instead of returning a number. They are tested and should not be relaxed silently.
+
+| Condition | Result |
+| --- | --- |
+| Coincident atoms, including periodic images (exact zero displacement from the original positions, not after wrapping), in the native neighbour list | `RuntimeError` |
+| Non-finite positions or cell, singular periodic cell, invalid cutoff | `RuntimeError` |
+| Invalid tensor dtype (`compute_torch`) | `TypeError` |
+| Wrong device, layout, shape or system count | `ValueError` |
+| Invalid `device`, `radial` or `precision`; `radial="exact"` on CUDA | `ValueError` |
+| `precision="fp32"` on the CPU, in the current release | `ValueError` (accepted from the next release) |
+| A model feature missing from `atoms.info` with no default | `ValueError` |
+| Feature values that are non-finite, wrongly shaped or out of range | `ValueError` |
+| Out-of-range graph indices (species, system, sender, receiver) | `RuntimeError` from the engine, before cached metadata changes |
+| `create_graph=True` or Hessians through the torch op | `RuntimeError` |
+| `skin` negative or non-finite in `TorchSimModel` | `ValueError` |
+| Elements not in the model | `ValueError` |
+| Spline tables over the memory budget on CUDA | `RuntimeError` |
+
+All tensor metadata is checked before raw pointers reach native code. The low-level CUDA pointer API is a trusted interface and is not validated.
+
+## Known limits
+
+:::{warning}
+Review these before using TurboMACE in a production simulation.
+:::
+
+- **Spline continuity at knots.** Spline coefficients are rounded to float, so adjacent polynomials do not share endpoint values and derivatives exactly. At the default `spline_tol=1e-7` the knot jumps are about 7.6e-8 in value and 1.9e-7 in derivative. Centred finite-difference forces therefore diverge from the reported force as the displacement shrinks (3.5e-5 eV/Å at 1e-4 Å, 3.6e-3 at 1e-6 Å; exact mode is about 1e-8 and 1e-11). `spline_error` estimates the sampled interpolation error before quantisation, not the error of the stored tables. Phonon and Hessian convergence (the splines are not generally C2) has not been qualified.
+- **Chebyshev radial basis.** mace-torch's Chebyshev basis has no autograd, so its forces omit the radial term. TurboMACE's forces are the true derivative, checked against finite differences, and therefore differ from mace-torch's forces for such models.
+- **fp32 total energies with large atomic offsets** need qualifying separately from interaction energies, forces and virials. Prefer fp64 when the absolute total energy matters to high precision.
+- **Undefined geometry.** Rejection of coincident atoms covers the native neighbour route and the default ASE route. It does not cover direct `compute_graph`, `compute_torch`, external torch-sim neighbour backends or GPU-resident paths. Positive but tiny distances can still underflow.
+- **Cutoff behaviour of source models.** Some synthetic source models (nonlinear, nonlinear_mixed, attention) already jump at the cutoff in the original MACE; that is source-model behaviour, not a conversion error. Real checkpoints have not all been bond-scanned.
+- **Variable-cell simulations.** The torch-sim neighbour list rebuilds on every cell change. Pressure bias across neighbour rebuild cycles has not been qualified, so treat NPT results with care.
+- **Translations far from the origin.** Translating a system by 1e9 Å moves exact forces by about 3e-8 eV/Å (conditioning from subtracting large coordinates, not broken invariance). Use wrapped coordinates for long trajectories.
+- **Allocation failure.** Out-of-memory recovery is consistent at the device-buffer level only; do not rely on recovering the engine after a failed large allocation.
+- **Models not yet run.** Only MACE-MP-0 medium and MACE-OMAT-0 medium have been run as real foundation models; MP-0 small, MPA-0, OFF23, multihead models and models using the NonLinear block or embeddings are covered by synthetic models only.
+- **Scale.** Systems over 10k atoms on CPU, and over 2^31 flat feature elements on GPU, have not been tested.

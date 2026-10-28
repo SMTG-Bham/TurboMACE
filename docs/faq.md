@@ -1,0 +1,72 @@
+# Troubleshooting
+
+## Why does `precision="fp32"` fail on the CPU?
+
+CPU fp32 is available from the next release. In the current release it raises `ValueError`; fp32 works on CUDA (`device="cuda"`). From the next release, `load(..., device="cpu", precision="fp32")` runs float32 features and activations with `sgemm`, while geometry, spline tables and outputs remain float64.
+
+## Why is the radial network a spline?
+
+Evaluating the radial MLP per edge is a large part of the cost, so TurboMACE tabulates it at load time. The default `spline_tol=1e-7` keeps the error far below the model's own accuracy (about 1e-8 eV/atom on MACE-MP-medium). The exact MLP (`radial="exact"`, CPU only) is the validation reference. CUDA supports only the spline mode.
+
+## Why does the first call take longer?
+
+On CUDA the first call on a model compiles specialised NVRTC kernels, which costs about one to three seconds, and a single first call in a process can stall a further 10 ms or so. Warm up with a few calls before timing. On any backend the first call also prepares the engine and spline tables.
+
+## How do I disable the NVRTC kernels?
+
+Set `TM_JIT=0`. The generic CUDA kernels are used instead. This is useful for debugging; it is slower. The engine also falls back to them automatically if NVRTC compilation fails or the model is too large for the specialised kernels.
+
+## Why does the neighbour list rebuild every step with a changing cell?
+
+`TorchSimModel` rebuilds the neighbour list on any change to the cell or periodic boundary conditions, because old image shifts cannot bound newly reachable periodic images after a deformation. NPT and cell-filter runs therefore rebuild every step. With `skin=0` it rebuilds every call. At a fixed cell and PBC, the list is reused while atoms stay within the skin.
+
+## `import turbomace` fails with a missing CUDA library
+
+The CUDA build links `libnvrtc` and the driver library. Load the CUDA module (on BlueBEAR, `source scripts/cluster/env.sh`) and run on a node with a GPU driver. See {doc}`installation`.
+
+## `RuntimeError`: turbomace was built without CUDA support
+
+The extension was built without `nvcc`, or with `TURBOMACE_CUDA=OFF`. Rebuild with `TURBOMACE_CUDA=ON` and check `import turbomace._core as c; c.has_cuda`.
+
+## `ValueError: elements [...] are not supported by this model`
+
+The structure contains an element that the exported model was not trained on. Check `model.atomic_numbers`.
+
+## A coincident-atoms error
+
+`RuntimeError: neighbour list: coincident atoms ...` means two atoms (or an atom and a periodic image) sit at exactly the same position. Fix the structure.
+
+## `ValueError: model needs per-graph feature ...`
+
+The model needs a feature (for example a charge or spin embedding) that has no default. Set it in `atoms.info`; see {doc}`workflow/features`.
+
+## The torch op raises `RuntimeError` in backward
+
+Only first-order derivatives are supported. Remove `create_graph=True` and Hessian calls; see {doc}`workflow/torch_op`.
+
+## The spline table is too large
+
+The tables have a memory budget (512 MB by default). Past it the CPU falls back to the exact radial MLP and CUDA raises an error. Raise `spline_tol`, or restrict the tables with `elements=[...]`.
+
+## How do I reproduce a benchmark?
+
+Use the suite, not ad hoc scripts. Keep the result JSON, the configuration, the Git revision and the environment snapshot, and run on an otherwise idle machine:
+
+```bash
+python -m bench.suite run --config bench/configs/cpu.json --output bench/results/cpu.json --require-all
+```
+
+See {doc}`workflow/performance`.
+
+## A model export fails
+
+Only `MACE` and `ScaleShiftMACE` models are exported. With torch 2.6 or later, set `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` (the export command does this by default).
+
+## Documentation does not build
+
+```bash
+python -m pip install -r docs/requirements.txt
+make -C docs clean html
+```
+
+The documentation build treats warnings as errors. Fix broken cross-references and import failures instead of suppressing them.

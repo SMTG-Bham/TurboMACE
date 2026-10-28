@@ -8,3 +8,4 @@ __pycache__/
 bench/results/
 .venv-cluster/
 .conda/
+docs/_build/

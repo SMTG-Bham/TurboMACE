@@ -1,0 +1,8 @@
+# Keep this list aligned with the documentation build in CI, if one is added.
+# Build the docs without compiling the C++ extension: autodoc mocks the native
+# module and the heavy optional dependencies (see conf.py).
+myst-nb>=1.2,<2
+pydata-sphinx-theme>=0.16,<0.21
+sphinx>=8,<10
+sphinx-design>=0.6,<1
+sphinxcontrib-mermaid>=1,<2
