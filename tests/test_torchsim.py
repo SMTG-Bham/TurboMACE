@@ -187,6 +187,29 @@ def test_pair_pulled_into_the_cutoff_by_cell_shrinkage_alone_forces_a_rebuild(mo
     assert rebuilt_at is not None and rebuilt_at < crossing  # rebuilt before the pair entered r_max
 
 
+@pytest.mark.parametrize("how", ["data", "numpy"])
+def test_cell_written_without_bumping_the_version_counter_still_rebuilds(models, how):
+    """A write through .data or a numpy view does not change tensor._version (#2)."""
+    _, tm = models
+    atoms = Atoms("H", positions=[[0, 0, 0]], cell=[6, 6, 6], pbc=True)
+    state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
+    cached = TorchSimModel(tm, skin=0.5)
+    cached(state)
+    version = cached._cache["version"]
+    counter = state.cell._version
+    if how == "data":
+        state.cell.data.mul_(0.5)
+    else:
+        state.cell.numpy()[...] *= 0.5
+    assert state.cell._version == counter  # the write really is invisible to the counter
+    actual = cached(state)
+    assert cached._cache["version"] != version
+    assert cached._cache["sender"].numel() > 0
+    expected = TorchSimModel(tm, skin=0)(state)
+    for name in ("energy", "forces", "stress"):
+        torch.testing.assert_close(actual[name], expected[name], atol=1e-10, rtol=0)
+
+
 def test_singular_cell_with_periodic_directions_rebuilds_on_cell_changes(models):
     _, tm = models
     atoms = Atoms("H2", positions=[[0, 0, 0], [1.0, 0, 0]], cell=[[6, 0, 0], [0, 6, 0], [0, 0, 0]],
