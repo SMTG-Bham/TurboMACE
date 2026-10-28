@@ -18,9 +18,11 @@ class _Energy(torch.autograd.Function):
     @staticmethod
     def forward(ctx, positions, model, species, system, sender, receiver, shifts, n_systems,
                 version):
+        # mps tensors are float32 (Apple GPUs have no float64); CPU and CUDA tensors stay float64 and the
+        # dtype checks of compute_torch still reject any other shifts dtype
         real = torch.float32 if positions.device.type == "mps" else torch.float64
         res = model.compute_torch(positions.detach().to(real).contiguous(), species,
-                                  system, sender, receiver, shifts.to(real).contiguous(), n_systems,
+                                  system, sender, receiver, shifts, n_systems,
                                   version, forces=True, virial=False)
         ctx.save_for_backward(res["forces"], system.long())
         return res["energy"].to(positions.dtype)
