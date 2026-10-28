@@ -12,7 +12,7 @@ This page lists every option and environment variable. Defaults are shown in the
 | `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Feature and activation precision. Geometry, spline tables and outputs are float64 either way. fp32 on the CPU is available from the next release. |
 | `radial` | `"spline"`, `"exact"` | `"spline"` | Spline tables, or the exact radial MLP. CUDA supports only `"spline"`. |
 | `spline_tol` | float | `1e-7` | Spline accuracy relative to the column maximum. Smaller means larger tables. |
-| `elements` | list of atomic numbers | all | Builds the spline tables only for these elements. |
+| `elements` | list of atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements in the structure, so this neither shrinks them nor speeds up steps; it only avoids a rebuild when a new element appears. Extra elements add pair-tables and can exceed the memory budget. |
 
 :::{note}
 `precision="fp32"` with `device="cpu"` is available from the next release. Until then it raises `ValueError`. Other invalid `precision` values raise `ValueError` in all releases.

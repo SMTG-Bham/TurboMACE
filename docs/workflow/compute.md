@@ -51,7 +51,7 @@ fp32 agrees with mace-torch to about 2e-5 eV/atom and 2e-4 eV/Å on the tested v
 
 By default the radial network is evaluated from spline tables built at load time. `spline_tol` (default `1e-7`) sets the accuracy relative to the column maximum; smaller values mean larger tables. `radial="exact"` evaluates the radial MLP itself: it is the validation mode, it is CPU only, and it is slower. `model.spline_error` reports the estimated sampled interpolation error before the tables are stored in float, not the achieved error of the stored tables; see {doc}`validation`.
 
-`elements=[...]` (a list of atomic numbers) builds the spline tables only for those elements.
+The spline tables are built, on the first call, only for the elements that are in the structure (for a model with element-pair-dependent radials such as OMAT, one table per pair of those elements). `elements=[...]` (a list of atomic numbers) prepares for more elements in advance: it does not make the tables smaller or the steps faster, it only avoids rebuilding them when a new element shows up later. A longer list than the structure needs adds tables, and past the memory budget the CPU falls back to the exact radial MLP (about 20 times slower for MACE-OMAT-0 medium with eight elements, in a test on SrTiO3); see {doc}`../faq`.
 
 ## Computing for ASE atoms
 

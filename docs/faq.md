@@ -46,7 +46,7 @@ Only first-order derivatives are supported. Remove `create_graph=True` and Hessi
 
 ## The spline table is too large
 
-The tables have a memory budget (512 MB by default). Past it the CPU falls back to the exact radial MLP and CUDA raises an error. Raise `spline_tol`, or restrict the tables with `elements=[...]`.
+The tables have a memory budget (512 MB by default). Past it the CPU falls back to the exact radial MLP, without a warning (a test on SrTiO3 with MACE-OMAT-0 medium and eight listed elements made the step about 20 times slower: 1.5 s instead of 76 ms for 40 atoms on one thread), and CUDA raises an error. The tables are already built only for the elements that are in the structure, so passing `elements=[...]` does not help and a longer list makes it worse. Raise `spline_tol`, or use fewer distinct elements. If steps suddenly become much slower after adding an element, this is the likely cause.
 
 ## How do I reproduce a benchmark?
 

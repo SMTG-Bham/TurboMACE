@@ -44,7 +44,7 @@ Everything you can switch, and where. Defaults are in bold.
 | `precision` | **`"fp64"`**, `"fp32"` | Feature and activation precision, on CPU and CUDA. Geometry, spline tables and outputs are float64 either way. |
 | `radial` | **`"spline"`**, `"exact"` | Spline tables, or the exact radial MLP. CUDA supports only `"spline"`. |
 | `spline_tol` | float, **`1e-7`** | Spline accuracy relative to the column maximum. Smaller means larger tables. |
-| `elements` | list of atomic numbers, **all** | Builds the spline tables only for these elements. |
+| `elements` | list of atomic numbers, **none** | Prepare for these elements in advance. The spline tables are always built for the elements that are in the structure, so this does not make them smaller or the steps faster; it only avoids rebuilding them when a new element appears later. A list longer than the structure needs adds pair-tables and can exceed the memory budget (see below). |
 
 **Per call:** `model.compute(atoms, ...)`, and the graph-level `compute_graph` / `compute_torch`
 
