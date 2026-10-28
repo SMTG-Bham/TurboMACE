@@ -1,6 +1,7 @@
 #include "turbomace/engine.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <cstdio>
@@ -192,6 +193,7 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
   // ------------------------------------------------------------ geometry
   {
     const double* pos = positions;
+    std::atomic<int64_t> bad_edge{-1};  // an edge with undefined geometry (see kMinEdgeLength)
     TM_PARALLEL_FOR
     for (int64_t e = 0; e < E; ++e) {
       const int64_t ue = edge_perm[e];
@@ -199,12 +201,22 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
       double v[3];
       for (int k = 0; k < 3; ++k) v[k] = pos[3 * r + k] - pos[3 * s + k] + shifts[3 * ue + k];
       const double len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+      if (!(len >= kMinEdgeLength) || !std::isfinite(len)) {  // also catches NaN
+        int64_t none = -1;
+        bad_edge.compare_exchange_strong(none, ue);
+      }
       const double inv = len > 0 ? 1.0 / len : 0.0;
       for (int k = 0; k < 3; ++k) {
         g.vec[3 * e + k] = v[k];
         g.unit[3 * e + k] = v[k] * inv;
       }
       g.r[e] = len;
+    }
+    if (bad_edge.load() >= 0) {
+      const int64_t ue = bad_edge.load();
+      throw std::runtime_error("edge " + std::to_string(ue) + " has undefined geometry: its length is zero, below " +
+                               std::to_string(kMinEdgeLength) + " A or not finite (coincident atoms, a NaN position, "
+                               "or a missing periodic shift)");
     }
   }
   for (auto& v : values) {

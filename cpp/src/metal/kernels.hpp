@@ -917,7 +917,7 @@ kernel void k_geom(constant long& E [[buffer(0)]], constant int& L [[buffer(1)]]
                    device const int* snd [[buffer(7)]], device const int* rcv [[buffer(8)]],
                    device float* vec [[buffer(9)]], device float* unit [[buffer(10)]],
                    device float* rbuf [[buffer(11)]], device float* Y [[buffer(12)]],
-                   uint gi [[thread_position_in_grid]]) {
+                   device int* bad [[buffer(13)]], uint gi [[thread_position_in_grid]]) {
   const long e = long(gi);
   if (e >= E) return;
   const int ue = edge_perm[e];
@@ -925,6 +925,7 @@ kernel void k_geom(constant long& E [[buffer(0)]], constant int& L [[buffer(1)]]
   float v[3];
   for (int k = 0; k < 3; ++k) v[k] = pos[3 * t + k] - pos[3 * s + k] + shifts[3 * ue + k];
   const float len = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+  if (!(len >= 1e-12f) || isinf(len)) bad[0] = ue + 1;  // undefined geometry (also NaN); any writer will do
   const float inv = len > 0 ? 1.0f / len : 0.0f;
   for (int k = 0; k < 3; ++k) {
     vec[3 * e + k] = v[k];

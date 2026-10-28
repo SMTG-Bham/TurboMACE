@@ -25,6 +25,11 @@ namespace turbomace {
 using real = double;  // feature type of the float64 CPU engine (and host-side CUDA setup)
 #endif
 
+// Edges shorter than this (or with a non-finite length) have no defined direction: the engines reject them
+// instead of evaluating garbage (zero vector, NaN, or a length that underflows to 0 although the components
+// do not).
+constexpr double kMinEdgeLength = 1e-12;
+
 struct Irreps {
   struct Block {
     int mul, l, p;

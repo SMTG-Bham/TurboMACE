@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -252,6 +253,7 @@ struct MetalEngineImpl {
   MBuf<float> dvec, dunit, dgvec, dforces, dvirial;
   MBuf<float> he;  // per-edge dE/dh shared by the convolution layers (receiver pass output)
   MBuf<float> grad_arena;  // storage of every value's gradient
+  MBuf<int32_t> dbad;      // device-path geometry check: set by k_geom to 1 + the user index of a bad edge
   int64_t grad_arena_used = 0;
   id<MTLLibrary> dlib = nil;
 
@@ -1402,6 +1404,12 @@ void MetalEngine::set_input(int id, const std::vector<double>& v) { impl->inputs
 
 // graph (host sort on neighbour-list change), op preparation and value buffers
 static void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
+static std::string undefined_geometry_message(int64_t edge) {
+  return "edge " + std::to_string(edge) + " has undefined geometry: its length is zero, below " +
+         std::to_string(kMinEdgeLength) + " A or not finite (coincident atoms, a NaN position, or a missing periodic "
+         "shift)";
+}
+
                         const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version) {
   MGraph& g = E.g;
   Graph& hg = E.hg;
@@ -1571,12 +1579,17 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       const int L_ = E.sh_lmax;
       par_for(Ne, [&](int64_t e) {
         const int64_t ue = eperm[e];
+      std::atomic<int64_t> bad_edge{-1};
         const int64_t s = nperm[hg.sender[size_t(e)]], t = nperm[hg.receiver[size_t(e)]];
         double v[3];
         for (int k = 0; k < 3; ++k) v[k] = positions[3 * t + k] - positions[3 * s + k] + shifts[3 * ue + k];
         const double len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
         const double inv = len > 0 ? 1.0 / len : 0.0;
         for (int k = 0; k < 3; ++k) {
+        if (!(len >= kMinEdgeLength) || !std::isfinite(len)) {
+          int64_t none = -1;
+          bad_edge.compare_exchange_strong(none, ue);
+        }
           hg.vec[size_t(3 * e + k)] = v[k];
           hg.unit[size_t(3 * e + k)] = v[k] * inv;
         }
@@ -1593,6 +1606,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       });
     }
     for (auto& op : E.ops)
+      if (bad_edge.load() >= 0) fail(undefined_geometry_message(bad_edge.load()));
       if (auto* r = dynamic_cast<MRadialOp*>(op.get())) r->R.locate_edges(hg, Ne);
     const double host_ms = prof ? ms(t_host0, now()) : 0.0;
 
@@ -1774,13 +1788,15 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
     const MBuf<float>& Yv = E.values[0].data;
     const MBuf<float>& rv = E.values[1].data;
     E.run_1d(E.pso("k_geom", E.dlib), Ne, L(Ne), I(L_), I(nY), sl(bpos, positions), sl(bsh, shifts), g.node_perm32,
-             g.edge_perm32, g.sender, g.receiver, E.dvec, E.dunit, rv, Yv);
+             g.edge_perm32, g.sender, g.receiver, E.dvec, E.dunit, rv, Yv, E.dbad);
     for (auto& op : E.ops)
       if (auto* r = dynamic_cast<MRadialOp*>(op.get())) {
         MRadial& R = r->R;
         R.loc_idx.ensure(size_t(Ne));
         R.loc_t.ensure(size_t(Ne));
         R.loc_ih.ensure(size_t(Ne));
+    E.dbad.ensure(1);
+    E.dbad.p()[0] = 0;
         E.run_1d(E.pso("k_locate", E.dlib), Ne, L(Ne), R.sploc, R.pair_table, g.sender, g.receiver, g.species, rv,
                  R.loc_idx, R.loc_t, R.loc_ih);
       }
@@ -1812,3 +1828,5 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
 }
 
 }  // namespace turbomace
+    // checked after our own wait, so the zero-copy path needs no extra synchronisation
+    if (E.dbad.p()[0] > 0) fail(undefined_geometry_message(E.dbad.p()[0] - 1));
