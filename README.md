@@ -26,9 +26,12 @@ ragged batches. ASE exposes these through `atoms.get_potential_energies()`.
 Charge/spin features are validated before embedding, and changes to their
 effective values invalidate ASE's cached results.
 
-The torch-sim adapter reuses neighbors within the skin only at a fixed cell and
-PBC. Any cell or PBC change rebuilds the list; `skin=0` rebuilds every call.
-Skin values must be finite and nonnegative. The torch autograd wrapper supports
+The torch-sim adapter and the ASE calculator reuse a neighbour list built out to
+`r_max + skin` while no pair can have entered the cutoff, including under a changing
+cell: the rule is `2u + eps (r_max + skin) < skin` with `u` the displacement relative to
+the affinely deformed reference positions and `eps` the strain since the last build.
+A change of the atoms, numbers, system assignment or periodic flags rebuilds; `skin=0`
+rebuilds every call. Skin values must be finite and nonnegative. The torch autograd wrapper supports
 first-order position derivatives and rejects `create_graph=True` and higher
 derivatives explicitly.
 
@@ -58,7 +61,7 @@ Everything you can switch, and where. Defaults are in bold.
 
 | Adapter | Options |
 |---|---|
-| `TurboMACECalculator(model, radial=, spline_tol=)` | As above, applied when `model` is a path (CPU, fp64); with an already loaded model a conflicting value raises `ValueError`. Stress is only computed when the cell is periodic in all directions. |
+| `TurboMACECalculator(model, radial=, spline_tol=, skin=, neighbor_backend=)` | `radial`, `spline_tol`: as above, applied when `model` is a path (CPU, fp64); with an already loaded model a conflicting value raises `ValueError`. `skin` (**0.5** Å; `0` rebuilds the list every call) enables the neighbour-list reuse above; `neighbor_backend` is `"native"` or `"vesin"`. When the cell is periodic in all directions the stress is computed with the forces in one engine call (so a barostat's `get_stress()` does not trigger a second evaluation). |
 | `TorchSimModel(model, ...)` | `skin` (**0.5** Å; `0` rebuilds the neighbour list every call), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `dtype`, `neighbor_list_fn` (a custom neighbour-list function). |
 
 **Engine:** `model.engine.set_options(spline, tol, mem_budget)` also sets the spline memory budget (**512 MB**). Past it the CPU falls back to the exact radial MLP (much slower) and emits a `turbomace.TurboMACEWarning`, and CUDA raises an error.

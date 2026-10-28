@@ -20,9 +20,9 @@ On CUDA the first call on a model compiles specialised NVRTC kernels, which cost
 
 Set `TM_JIT=0`. The generic CUDA kernels are used instead. This is useful for debugging; it is slower. The engine also falls back to them automatically if NVRTC compilation fails or the model is too large for the specialised kernels.
 
-## Why does the neighbour list rebuild every step with a changing cell?
+## How often is the neighbour list rebuilt in an NPT or cell-relaxation run?
 
-`TorchSimModel` rebuilds the neighbour list on any change to the cell or periodic boundary conditions, because old image shifts cannot bound newly reachable periodic images after a deformation. NPT and cell-filter runs therefore rebuild every step. With `skin=0` it rebuilds every call. At a fixed cell and PBC, the list is reused while atoms stay within the skin.
+Only when a pair could have entered the cutoff: `TorchSimModel` and `TurboMACECalculator` reuse the list while `2u + eps (r_max + skin) < skin`, with `u` the displacement relative to the affinely deformed reference positions and `eps` the strain since the last build (see {doc}`workflow/torchsim`). Slow barostat or cell-filter steps use up the skin much more slowly than atomic motion does. With `skin=0` the list is rebuilt on every call, and it is also rebuilt when the periodic flags, the atomic numbers or the number of atoms change. If you see a rebuild on every step, the skin is too small for the motion per step (try a larger `skin`), or the cell is singular in a periodic direction.
 
 ## `import turbomace` fails with a missing CUDA library
 

@@ -212,3 +212,19 @@ Instruction-set modules: the same sources are built as `_core` (baseline x86-64)
 v4 is at most ~4% faster than v3 on Ice Lake (v3 is ahead in the fp32 one-thread case); drop `_core_v4` if the wheel size matters. fp32 is 1.9x faster than fp64 at every size and thread count; the fp32 engine differs from fp64 by ~1e-7 eV/atom in energy and ~4e-6 eV/A in forces on OMAT-medium.
 
 Next ideas (each estimated at a few percent): block several edges per node so the accumulator rows are loaded and stored once per block (the forward and sender loops are load/store bound, ~1 cycle per vector op); a cheaper spline evaluation (fewer bytes per column); symcon (~8%) with non-leaf monomials only; a threaded native neighbour list; tune `schedule(dynamic, 16)` for small node counts.
+
+
+## Neighbour list and the ASE path (2026-10-28, issue #12)
+- The native neighbour list took ~17.5 ms for 896 atoms (Li bcc supercell, cutoff 6.5 A, one Ice Lake core; vesin 5.0 ms) and did not speed up with threads. A split of the call showed ~14 ms were converting the three result vectors (~260k ints) to Python lists and back to arrays; the search itself was a few ms. The binding now returns int32 NumPy arrays that own the vectors, the search uses half-cutoff bins (a cutoff-wide bin scanned ~6.5x more candidates than needed) and runs over fixed chunks of atoms in parallel (concatenated in order, so the edge order does not depend on the thread count): 3.5 ms (1 thread), 3.2 ms (4), 2.1 ms (16). vesin: 5.0-5.5 ms.
+- `TurboMACECalculator` now computes the stress with the forces (one engine call per step under a barostat instead of two) and reuses the neighbour list under a changing cell (`SkinGraphBuilder`, `skin=0.5`).
+- ASE NPT-like MD step (`ase.md.nptberendsen.NPTBerendsen`, SrTiO3 6x6x6 = 1080 atoms, MACE-OMAT-0 medium, A100, fp32, 600 K, 30 steps after 3 warm-up steps, median of one run; the "before" variant reproduces the old calculator: stress only when requested, a fresh list per call, but with the faster native list of this branch, so the true baseline was slower still):
+
+| variant | ms per step | engine evaluations per step | neighbour-list builds |
+|---|---|---|---|
+| before #12: stress as a separate evaluation, fresh list | 36.3 | 3 | one per evaluation |
+| stress with the forces, fresh list (`skin=0`) | 23.9 | 2 | 67 |
+| stress with the forces, `skin=0.5`, native list | 14.2 | 2 | 3 |
+| stress with the forces, `skin=0.5`, vesin | 13.9 | 2 | 3 |
+
+  NPTBerendsen evaluates at two geometries per step (before and after the cell and position scaling); the stress at the first one used to be a third evaluation. Together with the list reuse this is 2.6x faster per step. Not measured: the Li-N-S MACE fine-tune and the LangevinBAOAB integrator of the issue (no model or script on hand), and 1000 K Li, where the list rebuilds every few steps.
+

@@ -33,9 +33,9 @@ The neighbour list is built at `r_max + skin` and reused while no atom has moved
 
 - the largest displacement since the last build, doubled, reaches the skin;
 - the number of atoms or systems changes, or the atomic numbers or the system assignment change;
-- **the cell changes, or the periodic boundary conditions change.**
+- the cell has changed so much that a pair could have entered the cutoff (the strain rule below), or the periodic boundary conditions change.
 
-Any cell or PBC change rebuilds the list, because a bound based on old image shifts cannot guarantee that newly reachable periodic images are included after a cell deformation. As a consequence, variable-cell runs (NPT, cell filters) rebuild every step. A proven strain bound that would allow reuse is tracked as a GitHub issue. Writing identical values back into the cell tensor does not trigger a rebuild; only an actual change of the cell or PBC values does. With `skin=0` every call rebuilds. See the {doc}`../faq`.
+The list is built out to `r_max + skin` and reused while `2u + eps (r_max + skin) < skin`, where `u` is the largest displacement of any atom relative to its affinely deformed position at the last build (`x - f0 C`, with `f0` the fractional coordinates then) and `eps = ||C0^-1 (C - C0)||` is the strain relative to the cell at the last build. A pair that was not in the list was at least `r_max + skin` long when the list was built and its length changes by at most `eps` times that plus `2u`, so none can have entered `r_max` while the inequality holds: reuse is exact, also under a changing cell (barostat, cell filter). The cell and the positions are compared by value on every step, so writes that bypass a tensor's version counter (through `.data` or a numpy view) are seen. Two fallbacks: with no periodic direction the cell is ignored, and with a singular cell and a periodic direction (where `C0^-1` does not exist) any change of the cell rebuilds. With `skin=0` every call rebuilds. The ASE calculator uses the same rule (see {doc}`ase`). See the {doc}`../faq`.
 
 ## Batching
 

@@ -15,7 +15,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
   - mace-torch is allowed only as the export-time API and the numerical oracle in tests.
   - symmetrix and torch-sim may be used as black boxes (public API, benchmark numbers) only.
   - The reference clones live in `../` (fastMACE/).
-- **Git:** do not add AI co-author or "generated with" lines to commits, PRs or issues.
+- **Git:** do not add AI co-author or "generated with" lines to commits, PRs or issues. A commit that works on a GitHub issue ends its title with `#<issue number>` (one commit per issue where practical).
 
 ## Environments
 
@@ -111,7 +111,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
    - more than 2^31 flat feature elements on GPU (int64 offsets);
    - spline table memory with many present elements and element-pair-dependent radials (Agnesi/Soft/NonLinear build ordered or unordered pair tables). The default budget is 512 MB; past it, the CPU falls back to the exact MLP and CUDA throws.
 4. **AttResidual performance:** it materialises E×K weights plus stored activations, and that has not been benchmarked. Memory could be large.
-5. **torch-sim on GPU in long runs:** autobatching with the Verlet skin, and NPT/cell filters. The old strain-based bound could miss newly reachable periodic images when the cell shrank, so the neighbour list now rebuilds on any cell or PBC change. That makes variable-cell runs rebuild every step; a proven strain bound is GitHub issue #1.
+5. **torch-sim on GPU in long runs:** autobatching with the Verlet skin, and NPT/cell filters. The neighbour list is reused under a changing cell with the rule `2u + eps (r_max + skin) < skin` (`u` = displacement relative to the affinely deformed reference positions, `eps` = ||C0^-1 (C - C0)||); it is rigorous for every pair not in the list (the old bound based on stored image shifts was not). Long-run pressure bias across rebuilds is not qualified (see `docs/workflow/validation.md`). The same rule is `SkinGraphBuilder` on the ASE path; change them together and keep the mutation-checked adversarial tests (`tests/test_skin_neighbors.py`, `tests/test_torchsim.py`).
 6. **NVRTC fallback paths:** a fresh-process regression runs the generic kernels (`TM_JIT=0 TM_GRAPH=0`) for fp32 `corr4`/`residual` and fp64 `corr4`/`att`. The automatic fallback for very large monomial sets (`cuda_engine.cu`, `gen_src`) is still not exercised.
 
 ## Validation gotchas and contracts
