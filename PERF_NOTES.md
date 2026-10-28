@@ -228,3 +228,20 @@ Next ideas (each estimated at a few percent): block several edges per node so th
 
   NPTBerendsen evaluates at two geometries per step (before and after the cell and position scaling); the stress at the first one used to be a third evaluation. Together with the list reuse this is 2.6x faster per step. Not measured: the Li-N-S MACE fine-tune and the LangevinBAOAB integrator of the issue (no model or script on hand), and 1000 K Li, where the list rebuilds every few steps.
 
+
+## GPU neighbour list (A100-40GB, cutoff 6.5 A, wall clock with sync)
+
+`turbomace.neighbors.cuda_neighbor_list` against `torch_sim.neighbors.alchemiops_nl_cell_list` (used as a black box). Edge sets are identical in every case (`bench/bench_neighbors.py`).
+
+| system | edges | ours ms | alchemiops ms | speedup | CPU native ms |
+|---|---:|---:|---:|---:|---:|
+| Li bcc 128 | 7424 | 0.759 | 2.453 | 3.23x | 0.59 |
+| Li bcc 1024 | 59390 | 0.769 | 2.461 | 3.20x | 3.97 |
+| Li bcc 3456 | 200422 | 0.819 | 2.402 | 2.93x | 12.47 |
+| Li bcc 16000 | 927868 | 1.310 | 2.587 | 1.97x | 69.53 |
+| Cu fcc 1000, triclinic | 81954 | 0.764 | 2.694 | 3.53x | 5.24 |
+| 8 x Li bcc 128, batched | 59384 | 0.856 | 2.471 | 2.89x | - |
+
+End to end (1080 atoms SrTiO3, MACE-OMAT-0 medium, fp32): torch-sim step rebuilding every call 10.67 ms (default list), 10.29 ms (alchemiops), 8.27 ms (ours); list reused 5.51 ms. ASE evaluation with a fresh list: 13.38 ms native, 19.03 ms vesin, 9.51 ms cuda.
+
+The first version (thread per atom) was only 1.04-1.2x alchemiops because ~1000 threads left the GPU idle; warp per atom fixed it. GPU time is about 0.4 ms per call (pair kernels 115 us, sort 49 us); the rest of the 0.75 ms is small torch launches and one sync. Compute-sanitizer (memcheck, racecheck, synccheck, initcheck): 0 errors.

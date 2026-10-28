@@ -33,7 +33,7 @@ This page lists every option and environment variable. Defaults are shown in the
 
 | Adapter | Options |
 | --- | --- |
-| `TurboMACECalculator(model, radial=, spline_tol=, skin=, neighbor_backend=)` | `radial` and `spline_tol` apply when `model` is a path (default `"spline"`, `1e-7`; loaded on the CPU in fp64). With an already loaded model, leave them unset: a value that differs from how the model was loaded raises `ValueError`. `skin` (default `0.5` Å; `0` rebuilds the neighbour list on every call) enables reuse of the neighbour list, also under a changing cell; `neighbor_backend` is `"native"` or `"vesin"`. When the cell is periodic in all directions the stress is computed together with the forces. |
+| `TurboMACECalculator(model, radial=, spline_tol=, skin=, neighbor_backend=)` | `radial` and `spline_tol` apply when `model` is a path (default `"spline"`, `1e-7`; loaded on the CPU in fp64). With an already loaded model, leave them unset: a value that differs from how the model was loaded raises `ValueError`. `skin` (default `0.5` Å; `0` rebuilds the neighbour list on every call) enables reuse of the neighbour list, also under a changing cell; `neighbor_backend` is `"native"`, `"vesin"` or `"cuda"` (the GPU cell list, needs a CUDA build and a GPU). When the cell is periodic in all directions the stress is computed together with the forces. |
 | `TorchSimModel(model, ...)` | `device`, `dtype` (default `torch.float64`), `skin` (default `0.5` Å; `0` rebuilds the neighbour list every call; reuse under a changing cell follows the strain rule in {doc}`torchsim`), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `neighbor_list_fn`. See {doc}`torchsim`. |
 
 ## Engine
