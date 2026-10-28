@@ -4,79 +4,151 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 
 - **Exporter:** converts a mace-torch model into an op program (a `.tmace` file).
 - **Engine:** a C++ engine runs that program with hand-written backward passes.
-- **Backends:** CPU (OpenMP + BLAS/Accelerate) and CUDA.
+- **Backends:** CPU (OpenMP + BLAS/Accelerate) and CUDA, in fp64 or fp32 feature precision (`precision="fp64"|"fp32"`; geometry and outputs stay float64 at the API).
 - **Front ends:** a Python API, an ASE calculator, a torch-sim model and a torch autograd op.
 
 ## Rules (see CONTRIBUTING.md)
 - **Speed first** at every stage; correctness against the accuracy targets is the only thing that outranks it. Benchmark and profile every engine change. `TM_PROFILE=1` prints per-op timings.
+- **3% gate:** a PR that touches the engine reports wall time, atom-steps/s and peak memory, and a regression above 3% must be justified. Check it with `python -m bench.suite compare baseline.json candidate.json` on the same hardware and configuration, on an otherwise idle machine. Shared CI runners check execution and accuracy, not timing.
 - **Clean room.**
   - Do not read or copy code from symmetrix, torch-sim internals, cuEquivariance or openEquivariance.
   - mace-torch is allowed only as the export-time API and the numerical oracle in tests.
+  - symmetrix and torch-sim may be used as black boxes (public API, benchmark numbers) only.
   - The reference clones live in `../` (fastMACE/).
+- **Git:** do not add AI co-author or "generated with" lines to commits, PRs or issues.
 
-## Environment (developer Mac, M1 Max)
+## Environments
+
+### Developer Mac (M1 Max)
 - **Conda env:** `turbomace` (arm64, Python 3.12, torch 2.14, mace-torch 0.3.16). Use `/opt/anaconda3/envs/turbomace/bin/python`.
 - **OpenMP workaround:** torch's bundled `libomp.dylib` was replaced by a symlink to conda's copy. This avoids the "OMP Error #15" crash from two OpenMP runtimes.
 - **Build:** `CONDA_PREFIX=/opt/anaconda3/envs/turbomace pip install --no-build-isolation -e . -Cbuild-dir=build/dev`
-- **Tests:** `python -m pytest -q -W ignore tests/`. Currently 71 pass; 26 CUDA tests are skipped on the Mac.
+- **No CUDA on the Mac.** `scripts/check_cuda_syntax.sh` runs a clang host+device semantic check of `cpp/src/cuda/*.cu` against stubs in `scripts/cuda_stub/`. It is NOT an nvcc build and cannot catch NVRTC or runtime issues.
+
+### BlueBEAR (Linux, A100)
+- **Modules:** `source scripts/cluster/env.sh` (bear-apps 2024a: CUDA 12.6.0, CMake, OpenBLAS, PyTorch 2.7.1 CUDA). Torch, CUDA and OpenBLAS must come from BEAR Apps, not pip. Do not `module purge` without reloading `bear-apps/2024a/live`.
+- **Venv:** `.venv-cluster/` (git-ignored) layered on the module PyTorch. mace-torch is installed in it.
+- **Build:** `bash scripts/cluster/build.sh` (CPU+CUDA, sm_80). Incremental rebuild: `TURBOMACE_CUDA=ON pip install --no-build-isolation -e . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=80 -Ccmake.define.BLAS_LIBRARIES="$EBROOTOPENBLAS/lib/libopenblas.so" -Cbuild-dir=$PWD/build/cuda`.
+- **GPU jobs:** account `scanlodo-sse-workflows`, QOS `bbgpu`, one A100 (`--gpus=1`). Login nodes have no GPU. Per-user GPU limits apply.
+  - Batch: `sbatch scripts/cluster/test.slurm`, `sbatch scripts/cluster/bench.slurm`.
+  - Dev loop: reserve once with `sbatch --wrap "sleep 14400"`, then run each step with `srun --jobid=<id> --overlap <script>`. Cancel the reservation when done.
+  - Scripts must live on RDS, not node-local `/tmp`, or compute nodes will not see them.
+- **Runtime libraries:** the CUDA module needs `libnvrtc` and `libcuda` at import time.
+- **Git push from a node without `credential-manager-core`:** `GIT_TERMINAL_PROMPT=0 git -c credential.helper='!gh auth git-credential' push`.
+
+### Conda CPU workflow (Linux or Apple Silicon)
+- `make dev` (or `bash build_tools/create_env.sh`) creates `.conda/dev` (Python 3.12, OpenBLAS, torch 2.8 CPU, mace-torch 0.3.16). `make build` rebuilds the extension, `make test` runs the CPU tests on one thread, `make bench-smoke` / `make bench-cpu` run the benchmark matrices, `make snapshot` records the exact dependencies.
+- The build is a portable Release CPU build by default (`TURBOMACE_CUDA=OFF`, `TURBOMACE_NATIVE=OFF`). Builds record compiler and BLAS/OpenMP hashes under `build/provenance/`; `bench.suite compare` requires that record. After a plain `pip install -e .`, run `python build_tools/record_build.py --build-dir <dir>`.
+- Reports under `bench/results/` and logs under `build/` are git-ignored; archive useful baselines deliberately.
+
+### Both
 - **e3nn with torch>=2.6:** set `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`. The tests and the CLI already set it.
-- **No CUDA on this Mac.** `scripts/check_cuda_syntax.sh` runs a clang host+device semantic check of `cpp/src/cuda/*.cu` against stubs in `scripts/cuda_stub/`. It is NOT an nvcc build.
+- **Models:** MACE-MP-0 medium is fetched into `~/.cache/mace/` by `mace_mp(model='medium')`. The GPU benchmarks use a MACE-OMAT-0 medium model.
+
+## Commands
+- **All CPU tests:** `python -m pytest -q -W ignore tests/ -m "not cuda and not slow"`.
+- **CUDA tests (GPU node):** `python -m pytest -q -W ignore tests/test_cuda.py` (CUDA vs CPU engine, fp32 vs mace-torch, determinism, graph replay) and `tests/test_torchsim.py`.
+- **One test:** `python -m pytest -q -W ignore tests/test_cuda.py -k <name>`.
+- **Benchmarks:** `python -m bench.suite list|run|compare --config bench/configs/<name>.json`. Configs: `smoke` (5 cases), `cpu` (22), `cuda` (15), `torchsim` (7, mixed CPU/GPU), `scaling` (9, heavy CPU). Seeded synthetic models need no download. Compare the same scope (`graph`, `e2e`, `ase`, `torchsim`, `neighbors`), outputs, batch size, device and precision. The older scripts `bench/bench_cpu.py`, `bench_gpu.py`, `bench_torchsim.py` are what `bench.suite` wraps. Profile with `TM_PROFILE=1`.
+- **Expected test counts:** CPU-only environment 370 passed and 75 skipped (CUDA and model-download tests); a GPU environment 445 passed with no skips.
+- **Timing GPU changes:** use event-timed steady-state loops (30+ calls after warm-up). A single first call per process can stall about 10 ms. Nsight counters are not permitted on BlueBEAR (`ERR_NVGPUCTRPERM`); use torch.profiler/CUPTI kernel times or `TM_PROFILE=1`.
+
+## Environment variables
+| Variable | Effect |
+|---|---|
+| `TM_PROFILE=1` | Per-op timings (CPU) and CUDA-event timings per op (GPU) |
+| `TM_JIT=0` | Disable the NVRTC-specialised kernels and use the generic CUDA kernels |
+| `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
+| `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
 
 ## Layout
 - `python/turbomace/export/mace_export.py`: the exporter. It probes linear maps, CG coefficients and gates, and reads stored U buffers.
 - `python/turbomace/reference/executor.py`: torch reference executor for the op program (validation only).
-- `python/turbomace/model.py`: program-to-engine lowering and the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`).
+- `python/turbomace/model.py`: program-to-engine lowering and the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`). `precision` picks `CudaEngine` or `CudaEngineF32`.
 - `python/turbomace/{ase,torchsim,torch_op,neighbors,embedding}.py`: front ends.
+  - `torchsim.py` keeps a Verlet-skin neighbour list, does one device sync per step, and caches the system/species keys.
 - `cpp/src/engine.cpp`: the executor.
   - Nodes are sorted by species.
   - Edges are sorted by receiver (CSR) with a transpose CSR by sender.
   - Reductions are deterministic.
 - `cpp/src/cpu/*`: CPU ops. The `*_host.hpp` headers are shared with CUDA for host-side setup.
-- `cpp/src/cuda/cuda_engine.cu`: the CUDA backend (all ops in one file).
-- `scripts/cluster/`: `build.sh`, `test.slurm`, `bench.slurm` for the GPU cluster.
-- `bench/`: `bench_cpu.py`, `bench_torchsim.py`, `bench_gpu.py`.
+- `cpp/src/cuda/cuda_engine.cu`: the CUDA backend (all ops in one file, about 2800 lines).
+  - It is compiled twice: `cuda_engine_f32.cu` defines `TM_REAL float` and includes it, so fp64 lives in namespace `d64` and fp32 in `f32`. A change to one is a change to both; build and test both.
+  - Conv layers and the symmetric contraction have NVRTC-generated, model-specialised kernels (`gen_recv_src`, `gen_fwd_kernel`, `gen_send_kernel`, `gen_src`). The generic kernels are the fallback and the reference.
+  - CUDA graph capture runs on an engine-owned non-blocking stream; do not capture on the legacy default stream.
+- `scripts/cluster/`: `env.sh`, `build.sh`, `test.slurm`, `bench.slurm` for BlueBEAR.
+- `bench/`: the benchmark suite and configs. `PERF_NOTES.md` has profiles, results and what did not work.
+- `build_tools/`: Conda environment, build and provenance scripts. `Makefile`: the targets above.
 
 ## Verified so far
 - **CPU engine vs mace-torch:** 24 architecture variants pass (see `tests/test_export_reference.py::VARIANTS`).
   - Exact mode: within 1e-10 eV/atom and 1e-9 eV/Å.
   - Spline mode: within about 1e-8 eV/atom and 2e-6 eV/Å on MACE-MP-medium.
-- **Speed:** MACE-MP-medium fp64 on CPU is 20–33× faster than mace-torch for 64–1000 atoms, and 24–29× per step in torch-sim NVT.
+- **CUDA (nvcc 12.6, A100):** all CUDA and torch-sim GPU tests pass. CUDA agrees with the CPU engine (magnitude-scaled tolerance) and with mace-torch, and results are deterministic run to run. fp32 mode matches mace-torch to about 2e-5 eV/atom and 2e-4 eV/Å (`test_cuda_fp32_matches_mace`).
+- **Linux CPU build** (OpenBLAS + gcc OpenMP) builds and passes the CPU tests.
+- **Speed:**
+  - MACE-MP-medium fp64 on CPU: 20–33× faster than mace-torch for 64–1000 atoms.
+  - MACE-OMAT medium on one A100, atom-steps/s against the symmetrix serial figure at the same precision: 1.9–2.5× serial and 2.6–4.4× batched ×8 through torch-sim. The README has the table; the numbers are from one GPU model and one system.
+- **Validation history (Louie's audit, 27 Oct 2026, RTX 4080 SUPER, CUDA 12.4):** 445 tests pass on GPU, both benchmark matrices pass their execution and accuracy gates, and the `k_conv_fwd` race (below) is fixed. The audit's timing comparison against older reports flagged 9 of 15 CUDA and 2 of 22 CPU cases above 3%, but it ran on a shared, busy host and is not evidence either way; use a controlled `bench.suite compare`.
 - **Chebyshev basis:** mace-torch's version has no autograd, so its forces are wrong. Our Chebyshev forces are checked by finite differences instead.
 
 ## NEEDS TESTING
-1. **The whole CUDA backend has never been compiled with nvcc or run.** On the cluster:
-   - `scripts/cluster/build.sh`, then `sbatch scripts/cluster/test.slurm` (runs `tests/test_cuda.py`), then `bench.slurm`.
-   - **Expect compile fixes.** Likely issues: CUDA C++20 flags; the OpenMP flags in the `turbomace_cuda` library (`-Xcompiler=${OpenMP_CXX_FLAGS}`); the large per-thread local arrays in `k_symcon_*` (`kMaxStore=1024`); and shared-memory opt-in sizes in `CConv::prepare`.
-   - **Check:** CUDA vs CPU agree to 1e-11; results are deterministic run to run; `TorchSimModel` works on `device="cuda"`.
-   - **CUDA paths added after the first CUDA pass:** gate op, `edge_mlp` (Att block), `node_input` (embeddings), materialised conv weights (`WSrc`), and the `n_scaled` energy split.
-2. **The CI workflows** (`.github/workflows/ci.yml`, `wheels.yml`) have never run. That covers CPU tests on Linux and macOS, the CUDA compile job in the `nvidia/cuda` container, and cibuildwheel (Linux OpenBLAS, macOS libomp).
-3. **Linux CPU build** (OpenBLAS + gcc OpenMP) is untested; only macOS + Accelerate has been built.
-4. **Real foundation models beyond MACE-MP-0 medium** have not been run. Missing:
-   - MP-0 small, MPA-0 (Density + Agnesi + ZBL), OMAT, OFF23;
+1. **The CI workflows** (`.github/workflows/ci.yml`, `wheels.yml`) have never run. That covers CPU tests on Linux and macOS, the CUDA compile job in the `nvidia/cuda` container, and cibuildwheel (Linux OpenBLAS, macOS libomp).
+2. **Real foundation models beyond MACE-MP-0 medium and OMAT medium** have not been run. Missing:
+   - MP-0 small, MPA-0 (Density + Agnesi + ZBL), OFF23;
    - a real multihead model (e.g. MH-1);
    - a real model using embedding_specs (e.g. OMOL) or the NonLinear block.
    - Synthetic models cover these code paths, but trained weights have not been tried.
-5. **Large-system and scale tests:**
+3. **Large-system and scale tests:**
    - more than 10k atoms on CPU;
    - more than 2^31 flat feature elements on GPU (int64 offsets);
    - spline table memory with many present elements and element-pair-dependent radials (Agnesi/Soft/NonLinear build ordered or unordered pair tables). The default budget is 512 MB; past it, the CPU falls back to the exact MLP and CUDA throws.
-6. **AttResidual performance:** it materialises E×K weights plus stored activations, and that has not been benchmarked. Memory could be large.
-7. **torch-sim on GPU** with the Verlet skin and autobatching; **NPT/cell filters** with the skin rebuild criterion (the strain bound in `torchsim.py`).
+4. **AttResidual performance:** it materialises E×K weights plus stored activations, and that has not been benchmarked. Memory could be large.
+5. **torch-sim on GPU in long runs:** autobatching with the Verlet skin, and NPT/cell filters. The old strain-based bound could miss newly reachable periodic images when the cell shrank, so the neighbour list now rebuilds on any cell or PBC change. That makes variable-cell runs rebuild every step; a proven strain bound is GitHub issue #1.
+6. **NVRTC fallback paths:** a fresh-process regression runs the generic kernels (`TM_JIT=0 TM_GRAPH=0`) for fp32 `corr4`/`residual` and fp64 `corr4`/`att`. The automatic fallback for very large monomial sets (`cuda_engine.cu`, `gen_src`) is still not exercised.
+
+## Validation gotchas and contracts
+- **Run the generic CUDA path too.** A fresh process with `TM_JIT=0 TM_GRAPH=0` exposed a race in `k_conv_fwd`: warps could overwrite the single-buffered input features and weights for the next edge while others still read the previous one (fp32 `corr4` error 0.0055 eV/atom). The default JIT path hid it. A block barrier after consumption fixed it. After any conv-kernel change, run the CUDA tests on both paths and run `compute-sanitizer --tool racecheck` on fp32 `corr4`, fp64 `corr4` and fp64 `att`.
+- **Behaviour contracts** (these raise now; do not loosen them silently):
+  - `precision="fp32"` with `device="cpu"`;
+  - coincident atoms, including periodic images (exact zero displacement from the original positions, not after wrapping);
+  - a missing `atoms.info` model feature with no default (it used to be filled with 0);
+  - `create_graph=True` / Hessians (higher-order autograd is unsupported);
+  - invalid tensor metadata (device, dtype, layout, shapes), invalid spline options and out-of-range graph indices, all checked before raw pointers reach native code.
+- **Cache keys:** ASE results are invalidated when charge/spin or other embedding features change. Callers must advance the graph version when topology, species or system mappings change. The low-level CUDA pointer API is a trusted interface.
+- **Per-atom energies** are available from `compute()`, the ASE `energies` property and the CUDA `compute_torch` path.
+- **Spline options:** changing the radial mode or options on a prepared engine now rebuilds the tables (before, a prepared CPU engine kept the old spline tables, about 1.8e-6 eV/Å off).
+
+## Qualification backlog (27 Oct 2026 audits)
+Correctness and qualification first, then performance experiments. The original audit files were folded into this section.
+1. **E16, spline continuity after storage.** Coefficients are rounded to float, so adjacent polynomials do not share endpoint values and derivatives. At the default `spline_tol=1e-7` the knot jumps are about 7.6e-8 in value and 1.9e-7 in derivative, giving centred finite-difference forces that diverge from the reported force as the displacement shrinks (3.5e-5 eV/Å at 1e-4 Å, 3.6e-3 at 1e-6 Å; exact mode is about 1e-8 and 1e-11). `spline_error` estimates sampled interpolation error before quantisation, not achieved stored-table error. Compare FP64 coefficients and the Hermite basis at matched achieved error; sample the error after storage.
+2. **E17, undefined geometry.** Rejection covers the native neighbour route and the default ASE route. It does not cover direct `compute_graph`, `compute_torch`, external torch-sim neighbour backends or GPU-resident paths. Positive but tiny distances can still underflow. Do it without per-step host syncs.
+3. **E18, checkpoint cutoff screening.** Some synthetic source models (nonlinear, nonlinear_mixed, attention) already jump at the cutoff in original MACE; that is source-model behaviour, not a conversion error. Run bond scans (dimers and crowded bonds) through mace-torch, CPU exact, spline and GPU for each real checkpoint, tracking energy, force, work consistency and topology changes.
+4. **Allocation failure** is only consistent at the device-buffer level. Whole-engine OOM recovery (partial uploads, cached graph state, captured graphs, constructor cleanup, NVRTC module lifetime) is not transactional. Caller arithmetic can still overflow before `ensure`. Very large valid image enumerations need resource-admission limits; partial-PBC native cells still need a fully invertible cell.
+5. **fp32 total energies with large atomic offsets** need qualifying separately from interaction energies, forces and virials.
+6. **Before trusting accelerated simulations:** E19 phonon/Hessian convergence with displacement sweeps (cubic Hermite is not generally C2); E20 pressure bias across neighbour rebuild cycles (needed before NPT); E21 ensemble distributions and effective samples per second, not mean temperature or short NVE runs.
+7. **Numerical controls worth keeping in the qualification suite:** independent-system translation, rotation, permutation and batch-splitting tests. Translating by 1e9 Å moves exact forces about 3e-8 eV/Å (conditioning from subtracting large coordinates, not broken invariance); compare wrapped coordinates plus image counters for long trajectories.
+
+### Research experiments (unscheduled)
+- **E22 two channels per CUDA thread** (reuse spline location, spherical harmonics and CG-times-harmonic terms across channel u and u+32). Already on the CUDA list below. Compare 1, 2 and (if registers allow) 4 channels per thread, collecting registers, spills, occupancy and L2/DRAM traffic. Keep it only for at least 5% complete-call gain beyond noise, otherwise retain the existing path.
+- **E23 exact edge-aligned SO(2) convolution** (Passaro and Zitnick, ICML 2023). It is algebraically equivalent to the full convolution only if every angular component, path and learned weight is kept; truncating orders or changing the radial network/nonlinearity changes the model. Low-order, channelwise specialised kernels may beat it. Build a one-operator reference prototype first.
+- **Exploratory:** E24 Wigner-6j recoupling eligibility, E25 grid contractions (SCALE-CG assumes fixed CP rank), E26 shared geometry for committees and calibrated uncertainty, E27 heat current and seeded reverse passes, E28 multiple time stepping with an exact residual split, E29 explicit long-range capability (charge-conditioned local MACE is not an electrostatic model).
+- Require any improvement to show up in the complete declared workload at the same numerical budget, including memory and repeated-timing uncertainty.
 
 ## STILL NEEDS WRITING
-1. **Metal backend (Apple GPU).** This can be developed and tested on this M1 Max.
-   - Apple GPUs have **no fp64**, so compute must be fp32, with compensated or fp64-emulated accumulation of energy, forces and stress.
+1. **Metal backend (Apple GPU).** This can be developed and tested on the M1 Max.
+   - Apple GPUs have **no fp64**, so compute must be fp32, with compensated or fp64-emulated accumulation of energy, forces and stress. The fp32 feature type used by the CUDA backend is the starting point.
    - Plan: metal-cpp kernels mirroring the CUDA ones (threadgroup per atom, thread per channel); MPS GEMMs; the fp32 spline tables reuse directly.
    - Expose it as `device="mps"` with zero-copy torch MPS tensors.
    - Parity tests against the CPU engine with fp32 tolerances (expected 1e-6 to 1e-5 eV/atom), plus benchmarks against the CPU engine and against mace-torch on MPS.
 2. **LAMMPS pair style.** Multi-layer message passing needs ghost-atom feature exchange between layers, or a 2×cutoff ghost recompute.
-3. **CUDA performance work** (after the CUDA backend is verified):
-   - CUDA graphs for fixed-size steps;
+3. **Remaining CUDA performance ideas** (each worth single-digit percent; see `PERF_NOTES.md`):
+   - batch the roughly 70 small cuBLAS GEMM launches (about 0.9 ms at 1080 atoms);
+   - a per-edge gH buffer so the conv sender pass becomes a plain sum (needs a size guard);
+   - two channels per thread in the conv kernels;
    - neighbour-list graph build on device with CUB, instead of the host sort on rebuild;
    - a torch-allocator workspace callback;
-   - fusing small kernels;
-   - autotuning threads per block;
-   - fp32-feature mode (the engine is fp64-only; plan: template on feature type with fp64 accumulation). This matters most on consumer GPUs.
+   - make `libnvrtc` an optional `dlopen` dependency, falling back to the generic kernels.
 4. **CPU performance ideas:**
    - store only non-leaf monomials in `symcon` (the CUDA version already does);
    - fuse the sender pass of the conv backward into the receiver pass;
