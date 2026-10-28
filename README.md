@@ -117,14 +117,17 @@ results, accuracy checks, and revision-to-revision regression comparisons.
 | CUDA engine, fp32 (`precision="fp32"`) | Float32 features, activations and gradients with cuBLAS Sgemm; geometry and outputs stay float64. Within ~2e-5 eV/atom, ~2e-4 eV/Å of mace-torch on the tested variants |
 | ASE calculator, torch-sim model (Verlet skin, batching, autobatchers), torch autograd op, native cell-list neighbour list | Done and tested (torch-sim also on GPU) |
 | Charge/spin `embedding_specs`, AttResidual block | Done on CPU and CUDA |
-| Not supported yet | LAMMPS pair style, Metal backend |
+| Metal engine, fp32 | Apple GPU backend with host-array and resident MPS tensor interfaces; tested and benchmarked on M1 Max |
+| Not supported yet | LAMMPS pair style |
 
 Run `pytest -m "not cuda and not slow"` for CPU validation and
 `pytest tests/test_cuda.py tests/test_torchsim.py` on a GPU node for CUDA and
 adapter validation. Run atomic-energy capture/replay checks in a fresh process:
 `TM_GRAPH=1 pytest tests/test_cuda.py -k atomic_energy_output_modes`.
-The latest full suite passed **445 tests with no skips** on an RTX 4080 SUPER;
-all 22 CPU and 15 CUDA benchmark cases passed execution and accuracy checks.
+The 27 October audit run passed **445 tests with no skips** on an RTX 4080 SUPER;
+all 22 CPU and 15 CUDA benchmark cases then passed execution and accuracy checks.
+That run predates CPU fp32, ISA variants, the qualification suite and Metal support;
+it is a historical result, not validation of the current revision.
 The generic-kernel race fix, the input-validation contracts and the open
 qualification backlog (spline continuity, geometry rejection, allocation failure,
 timing limitations) are summarised in `CLAUDE.md`.
