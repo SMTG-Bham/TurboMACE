@@ -1,0 +1,41 @@
+#pragma once
+// Batched CUDA cell-list neighbour search (plain C++ interface; implementation in
+// cpp/src/cuda/cuda_neighbors.cu). All pointers are device pointers, ``stream`` is a cudaStream_t.
+//
+// The Python layer (turbomace.neighbors.cuda_neighbor_list) builds one NlSys per system on the host
+// (frame, bin grid, reach), assigns atoms to bins, sorts them with torch (stable, hence
+// deterministic) and calls cuda_nl_pairs twice: once to count the neighbours of each atom and once
+// to fill the edges. Edge order is therefore fixed: atoms in index order, then neighbouring bins in
+// loop order, then atoms in a bin in index order.
+#include <cstdint>
+
+namespace turbomace {
+
+// Per-system search frame. The layout is mirrored by a numpy dtype in neighbors.py (240 bytes).
+struct NlSys {
+  double cell[9];    // row-vector cell of the frame (identity if the system is not periodic)
+  double cinv[9];    // its inverse: frac = pos @ cinv
+  double fmin[3];    // first bin edge along non-periodic axes (fractional coordinate)
+  double fscale[3];  // bins per unit fractional coordinate along non-periodic axes
+  int64_t bin_off;   // first global bin id of this system
+  int32_t n[3];      // bins per axis
+  int32_t reach[3];  // neighbouring bins to scan on each side
+  int32_t periodic[3];
+  int32_t pad;
+};
+static_assert(sizeof(NlSys) == 240, "NlSys must match the numpy dtype in neighbors.py");
+
+// error bits written to ``err`` (int32[1]): 1 nonfinite position, 2 periodic wrap overflows int32,
+// 4 coincident atoms (``bad_pair`` holds the smallest i * n_atoms + j), 8 image shift overflows int32
+void cuda_nl_assign(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
+                    uintptr_t wrap, uintptr_t xw, uintptr_t err, uintptr_t stream);
+
+// fill == false: write the neighbour count of every atom to ``counts_or_offsets`` (int64[n_atoms]);
+// fill == true: read the exclusive scan of those counts from it and write snd/rcv (int32[E]) and
+// shift (int32[E, 3]); vec = pos[rcv] - pos[snd] + shift @ cell.
+void cuda_nl_pairs(bool fill, int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t tab,
+                   uintptr_t bin_id, uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start,
+                   double cutoff, bool self_interaction, uintptr_t counts_or_offsets, uintptr_t snd,
+                   uintptr_t rcv, uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream);
+
+}  // namespace turbomace

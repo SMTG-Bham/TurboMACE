@@ -6,6 +6,7 @@ Lists are built with the native C++ neighbour list or, optionally, with vesin.
 from __future__ import annotations
 
 import itertools
+import math
 from typing import Callable, List, Sequence, Tuple
 
 import numpy as np
@@ -15,6 +16,8 @@ _versions = itertools.count(1)
 
 def _single_nl(atoms, cutoff: float, backend: str = "native"):
     """Full neighbour list: (i, j, S) with vec = pos[j] - pos[i] + S @ cell."""
+    if backend == "cuda":
+        return _cuda_nl_numpy(atoms, cutoff)
     if backend == "native":
         from . import _core
 
@@ -37,6 +40,216 @@ def _single_nl(atoms, cutoff: float, backend: str = "native"):
     return i.astype(np.int64), j.astype(np.int64), S.astype(np.float64)
 
 
+# per-system search frame; the layout mirrors turbomace::NlSys (240 bytes) in cuda_neighbors.hpp
+_NLSYS = np.dtype([("cell", "f8", 9), ("cinv", "f8", 9), ("fmin", "f8", 3), ("fscale", "f8", 3),
+                   ("bin_off", "i8"), ("n", "i4", 3), ("reach", "i4", 3), ("periodic", "i4", 3),
+                   ("pad", "i4")])
+assert _NLSYS.itemsize == 240
+
+
+def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False):
+    """Cell-list neighbour search on the GPU. Returns ``(snd, rcv, shift)`` int32 CUDA tensors.
+
+    ``pos`` is a float64 CUDA tensor ``(N, 3)``, ``cell_np`` the row-vector cells ``(S, 3, 3)`` and
+    ``pbc_np`` the periodic flags ``(S, 3)`` as host numpy arrays, ``sysidx`` the system of every atom
+    (int64 CUDA tensor, any order). The edge ``k`` runs from atom ``snd[k]`` to ``rcv[k]`` with the
+    vector ``pos[rcv] - pos[snd] + shift @ cell``.
+    """
+    import torch
+
+    from . import _core
+
+    if not getattr(_core, "has_cuda", False):
+        raise RuntimeError("turbomace was built without CUDA support (no nvcc at build time)")
+    if not (math.isfinite(cutoff) and cutoff > 0 and math.isfinite(cutoff * cutoff) and cutoff * cutoff > 0):
+        raise RuntimeError("neighbour list: cutoff and its square must be finite and positive")
+    dev = pos.device
+    N, S = int(pos.shape[0]), int(cell_np.shape[0])
+    empty = (torch.empty(0, dtype=torch.int32, device=dev), torch.empty(0, dtype=torch.int32, device=dev),
+             torch.empty((0, 3), dtype=torch.int32, device=dev))
+    if N == 0:
+        return empty
+    if S == 0:
+        raise ValueError("neighbour list: system_idx must be in [0, number of cells)")
+    if not np.isfinite(cell_np).all():
+        raise RuntimeError("neighbour list: cell must contain only finite values")
+    # frames: the cell itself where something is periodic (it must be invertible), else the identity
+    frame, cinv = cell_np.copy(), np.empty_like(cell_np)
+    for s in range(S):
+        if pbc_np[s].any():
+            if not abs(np.linalg.det(cell_np[s])) > 1e-12:
+                raise RuntimeError("neighbour list: singular cell")
+            cinv[s] = np.linalg.inv(cell_np[s])
+        else:
+            frame[s], cinv[s] = np.eye(3), np.eye(3)
+    all_periodic = bool(pbc_np.all())
+    with torch.cuda.device(dev):
+        stream = torch.cuda.current_stream(dev).cuda_stream
+        # The range of system_idx is checked after the kernels (together with their error flags): the
+        # kernels and the indexing below use a clamped copy so that a bad index cannot fault the device.
+        safe = sysidx.clamp(0, max(S - 1, 0))
+        bad_sys = ((sysidx < 0) | (sysidx >= S)).any()
+        if all_periodic:  # every axis wraps into [0, 1): nothing to learn from the positions
+            fmin_h = fmax_h = np.zeros((S, 3))
+            used = np.ones(S, dtype=bool)
+        else:  # non-periodic axes are binned over the extent of the atoms
+            cinv_t = torch.from_numpy(cinv).to(dev)
+            f = torch.einsum("ni,nij->nj", pos, cinv_t[safe])
+            idx = safe[:, None].expand(-1, 3)
+            inf = torch.full((S, 3), float("inf"), dtype=torch.float64, device=dev)
+            fmin = inf.scatter_reduce(0, idx, f, "amin", include_self=True)
+            fmax = (-inf).scatter_reduce(0, idx, f, "amax", include_self=True)
+            count = torch.bincount(safe, minlength=S)
+            meta = torch.cat([fmin.flatten(), fmax.flatten(), count.double()]).cpu().numpy()  # synchronises
+            fmin_h, fmax_h, count_h = meta[:3 * S].reshape(S, 3), meta[3 * S:6 * S].reshape(S, 3), meta[6 * S:]
+            used = count_h > 0
+            if not (np.isfinite(fmin_h[used]).all() and np.isfinite(fmax_h[used]).all()):
+                raise RuntimeError("neighbour list: nonfinite position")
+        # bin grid per system: half-cutoff bins along the lattice directions (a full cutoff scans about
+        # 6.5x more candidates than needed); the number of bins is capped by the number of atoms
+        h = 1.0 / np.linalg.norm(cinv, axis=1)  # distance between lattice planes, (S, 3)
+        extent = np.where(used[:, None], np.where(pbc_np, 1.0, np.maximum(fmax_h - fmin_h, 0.0)), 0.0)
+        length = extent * h
+        n = np.clip(np.floor(length / (cutoff / 2.0)), 1, 1024).astype(np.int64)
+        total = float(n.prod(axis=1).sum())
+        max_bins = 8.0 * N + 64.0 * S
+        if total > max_bins:
+            n = np.maximum(1, (n * np.cbrt(max_bins / total)).astype(np.int64))
+        width = length / n
+        with np.errstate(divide="ignore", invalid="ignore"):
+            reach = np.where(width > 0, np.ceil(cutoff / width), 1.0)
+        reach = np.where(pbc_np, np.maximum(reach, 1.0), np.clip(reach, 1.0, n))
+        if (reach > (1 << 20)).any():
+            raise RuntimeError("neighbour list: periodic image count exceeds integer range")
+        fscale = np.where(pbc_np | (extent <= 0), 0.0, n / np.where(extent > 0, extent, 1.0))
+        nbins = n.prod(axis=1)
+        tab = np.zeros(S, dtype=_NLSYS)
+        tab["cell"], tab["cinv"] = frame.reshape(S, 9), cinv.reshape(S, 9)
+        tab["fmin"] = np.where(used[:, None] & ~pbc_np, fmin_h, 0.0)
+        tab["fscale"], tab["n"], tab["reach"], tab["periodic"] = fscale, n, reach.astype(np.int64), pbc_np
+        tab["bin_off"] = np.concatenate([[0], np.cumsum(nbins)[:-1]])
+        total_bins = int(nbins.sum())
+        tab_t = torch.from_numpy(tab.view(np.uint8)).to(dev)
+        # assign atoms to bins, sort them (stable, so the order inside a bin is the atom order)
+        bin_id = torch.empty(N, dtype=torch.int64, device=dev)
+        wrap = torch.empty((N, 3), dtype=torch.int32, device=dev)
+        xw = torch.empty((N, 3), dtype=torch.float64, device=dev)
+        err = torch.zeros(1, dtype=torch.int32, device=dev)
+        bad = torch.full((1,), 1 << 62, dtype=torch.int64, device=dev)
+        _core.nl_assign(N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), bin_id.data_ptr(),
+                        wrap.data_ptr(), xw.data_ptr(), err.data_ptr(), stream)
+        order = torch.argsort(bin_id, stable=True)
+        bin_start = torch.searchsorted(bin_id[order], torch.arange(total_bins + 1, dtype=torch.int64, device=dev))
+        counts = torch.empty(N, dtype=torch.int64, device=dev)
+        dummy = counts.data_ptr()
+        common = (N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), bin_id.data_ptr(), wrap.data_ptr(),
+                  xw.data_ptr(), order.data_ptr(), bin_start.data_ptr(), float(cutoff), bool(self_interaction))
+        _core.nl_pairs(False, *common, counts.data_ptr(), dummy, dummy, dummy, err.data_ptr(), bad.data_ptr(), stream)
+        offsets = torch.cumsum(counts, 0)
+        status = torch.stack([err[0].to(torch.int64), offsets[-1], bad[0], bad_sys.to(torch.int64)]).cpu().numpy()
+        flags, n_edges, bad_pair = int(status[0]), int(status[1]), int(status[2])  # (one synchronisation)
+        if status[3]:
+            raise ValueError("neighbour list: system_idx must be in [0, number of cells)")
+        if flags & 1:
+            raise RuntimeError("neighbour list: nonfinite position")
+        if flags & 2:
+            raise RuntimeError("neighbour list: periodic wrap count exceeds int32 range")
+        if flags & 4:
+            raise RuntimeError(f"neighbour list: coincident atoms {bad_pair // N} and {bad_pair % N}")
+        if flags & 8:
+            raise RuntimeError("neighbour list: image shift exceeds int32 range")
+        snd = torch.empty(n_edges, dtype=torch.int32, device=dev)
+        rcv = torch.empty(n_edges, dtype=torch.int32, device=dev)
+        shift = torch.empty((n_edges, 3), dtype=torch.int32, device=dev)
+        if n_edges:
+            starts = offsets - counts
+            _core.nl_pairs(True, *common, starts.data_ptr(), snd.data_ptr(), rcv.data_ptr(), shift.data_ptr(),
+                           err.data_ptr(), bad.data_ptr(), stream)
+        return snd, rcv, shift
+
+
+def cuda_neighbor_list(positions, cell, pbc, cutoff, system_idx, self_interaction: bool = False):
+    """Batched neighbour list on the GPU, with the signature of torch-sim's neighbour lists.
+
+    A cell list with half-cutoff bins along the lattice directions; the systems of a batch may be in
+    any order and have different cells. It is deterministic (same inputs give the same edges in the
+    same order) and works for periodic, partially periodic and non-periodic systems, including cells
+    shorter than the cutoff. Pass it as ``TorchSimModel(..., neighbor_list_fn=cuda_neighbor_list)``.
+
+    Parameters
+    ----------
+    positions : torch.Tensor
+        Atomic positions ``(N, 3)`` on a CUDA device (any float dtype; evaluated in float64).
+    cell : torch.Tensor
+        Row-vector cells ``(S, 3, 3)`` or ``(3, 3)``. Ignored (may be zero) for a system without
+        periodic directions.
+    pbc : torch.Tensor or sequence of bool
+        Periodic flags ``(3,)`` (all systems) or ``(S, 3)``.
+    cutoff : float or torch.Tensor
+        Neighbour cutoff in the units of ``positions``; pairs with ``|d| < cutoff`` are listed.
+    system_idx : torch.Tensor
+        System of every atom ``(N,)``, values in ``[0, S)``, in any order. Atoms of different systems
+        are never paired.
+    self_interaction : bool, optional
+        Also list each atom paired with itself (zero shift). Periodic self-images are always listed.
+
+    Returns
+    -------
+    mapping : torch.Tensor
+        ``(2, E)`` int64: sender ``mapping[0]`` and receiver ``mapping[1]`` of each edge. Both
+        directions of every pair are listed.
+    system_mapping : torch.Tensor
+        ``(E,)`` int64: system of each edge.
+    shifts_idx : torch.Tensor
+        ``(E, 3)`` int64 integer lattice shifts: the edge vector is
+        ``positions[mapping[1]] - positions[mapping[0]] + shifts_idx @ cell[system]``.
+
+    Raises
+    ------
+    RuntimeError
+        If turbomace was built without CUDA, the cutoff is not finite and positive, a cell or position
+        is not finite, a periodic cell is singular, two atoms coincide exactly (also across a periodic
+        image), or a periodic wrap or image shift does not fit into int32.
+    ValueError
+        If the shapes are wrong, ``positions`` is not on a CUDA device or ``system_idx`` is out of range.
+    """
+    import torch
+
+    if not torch.is_tensor(positions) or not positions.is_cuda:
+        raise ValueError("positions must be a CUDA tensor")
+    if positions.ndim != 2 or positions.shape[1] != 3:
+        raise ValueError("positions must have shape (N, 3)")
+    dev = positions.device
+    pos = positions.detach().to(torch.float64).contiguous()
+    cell_np = np.ascontiguousarray(cell.detach().to(torch.float64).cpu().numpy() if torch.is_tensor(cell)
+                                   else np.asarray(cell, dtype=np.float64)).reshape(-1, 3, 3)
+    S = cell_np.shape[0]
+    pbc_arr = np.asarray(pbc.detach().cpu().numpy() if torch.is_tensor(pbc) else pbc, dtype=bool)
+    if pbc_arr.shape == (3,):
+        pbc_arr = np.tile(pbc_arr, (S, 1))
+    if pbc_arr.shape != (S, 3):
+        raise ValueError("pbc must have shape (3,) or (n_systems, 3)")
+    sysidx = system_idx.detach().to(device=dev, dtype=torch.int64).contiguous()
+    if sysidx.shape != (pos.shape[0],):
+        raise ValueError("system_idx must have shape (N,)")
+    snd, rcv, shift = _cuda_nl_core(pos, cell_np, pbc_arr, float(cutoff), sysidx, bool(self_interaction))
+    mapping = torch.stack([snd, rcv]).to(torch.int64)
+    return mapping, sysidx[mapping[0]], shift.to(torch.int64)
+
+
+def _cuda_nl_numpy(atoms, cutoff: float):
+    """``(i, j, S)`` numpy arrays of one ``ase.Atoms`` from the GPU list (the ``"cuda"`` backend)."""
+    import torch
+
+    pos = torch.as_tensor(np.ascontiguousarray(atoms.positions, dtype=np.float64), device="cuda")
+    cell = np.asarray(atoms.cell.array, dtype=np.float64)[None]
+    pbc = np.asarray(atoms.pbc, dtype=bool)[None]
+    sysidx = torch.zeros(len(atoms), dtype=torch.int64, device="cuda")
+    snd, rcv, shift = _cuda_nl_core(pos, cell, pbc, float(cutoff), sysidx)
+    return (snd.cpu().numpy().astype(np.int64), rcv.cpu().numpy().astype(np.int64),
+            shift.cpu().numpy().astype(np.float64))
+
+
 def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backend: str = "native"):
     """Build one batched engine graph for a list of structures.
 
@@ -54,8 +267,9 @@ def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backe
         Maps an array of atomic numbers to model element indices, for example
         :meth:`~turbomace.model.TurboMACE.species_of`.
     backend : str, optional
-        ``"native"`` (default) for the C++ neighbour list; any other value selects ``vesin``,
-        which must then be installed.
+        ``"native"`` (default) for the C++ neighbour list, ``"cuda"`` for the GPU cell list
+        (:func:`cuda_neighbor_list`; CUDA build and device required); any other value selects
+        ``vesin``, which must then be installed.
 
     Returns
     -------

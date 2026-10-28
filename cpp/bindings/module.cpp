@@ -3,6 +3,7 @@
 #include "turbomace/neighbors.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
+#include "turbomace/cuda_neighbors.hpp"
 #endif
 
 using namespace turbomace;
@@ -58,6 +59,23 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   bind_engine_f32(m);
 
 #ifdef TURBOMACE_CUDA
+  // batched CUDA cell list; driven by turbomace.neighbors.cuda_neighbor_list (device pointers)
+  m.def("nl_assign",
+        [](int64_t n, uintptr_t pos, uintptr_t system, uintptr_t tab, uintptr_t bin_id, uintptr_t wrap,
+           uintptr_t xw, uintptr_t err, uintptr_t stream) {
+          nb::gil_scoped_release release;
+          cuda_nl_assign(n, pos, system, tab, bin_id, wrap, xw, err, stream);
+        });
+  m.def("nl_pairs",
+        [](bool fill, int64_t n, uintptr_t pos, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
+           uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, double cutoff,
+           bool self_interaction, uintptr_t counts_or_offsets, uintptr_t snd, uintptr_t rcv,
+           uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream) {
+          nb::gil_scoped_release release;
+          cuda_nl_pairs(fill, n, pos, system, tab, bin_id, wrap, xw, order, bin_start, cutoff,
+                        self_interaction, counts_or_offsets, snd, rcv, shift, err, bad_pair, stream);
+        });
+
   nb::class_<CudaEngine>(m, "CudaEngine")
       .def(nb::init<int, int, int, double, int>(), nb::arg("n_values"), nb::arg("n_elements"),
            nb::arg("sh_lmax"), nb::arg("r_max"), nb::arg("device") = 0)

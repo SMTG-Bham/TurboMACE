@@ -43,7 +43,8 @@ class TurboMACECalculator(Calculator):
         between ``r_max`` and ``r_max + skin`` cost a little engine time. ``0`` rebuilds the
         list on every call.
     neighbor_backend : str, optional
-        ``"native"`` (default) or ``"vesin"``, as for :func:`~turbomace.neighbors.build_graph`.
+        ``"native"`` (default, C++ on the CPU), ``"vesin"`` or ``"cuda"`` (the GPU cell list, needs a
+        CUDA build and device), as for :func:`~turbomace.neighbors.build_graph`.
     **kwargs
         Passed to :class:`ase.calculators.calculator.Calculator` (for example ``atoms`` or
         ``label``).
