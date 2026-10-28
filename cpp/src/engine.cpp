@@ -245,10 +245,16 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
   }
 
   const Value& Ev = values[E_id];
+  const Op* energy_op = nullptr;  // supplies the per-atom reference energies, added here in float64
+  for (auto& op : ops)
+    if (op->out == E_id) energy_op = op.get();
+  auto atom_energy = [&](int64_t j) {
+    return double(Ev.data[j]) + (energy_op ? energy_op->node_offset(g.species[j]) : 0.0);
+  };
   std::fill(energy, energy + S, 0.0);
-  for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += double(Ev.data[j]);
+  for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += atom_energy(j);
   if (node_energy)
-    for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = Ev.data[j];
+    for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = atom_energy(j);
   if (!need_forces && !need_virial) return;
 
   // ------------------------------------------------------------ backward

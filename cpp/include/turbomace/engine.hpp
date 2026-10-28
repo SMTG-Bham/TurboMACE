@@ -105,6 +105,10 @@ struct Op {
   virtual void forward(Engine& eng, const Graph& g) = 0;
   virtual void backward(Engine&, const Graph&) {}
   virtual std::string name() const = 0;
+  // Per-atom energy (by model element) that the op leaves out of its feature-precision output so that the
+  // engine adds it in float64: element reference energies and the shift can be thousands of eV, which would
+  // cost a float32 node energy most of its resolution.
+  virtual double node_offset(int /*species*/) const { return 0.0; }
 };
 
 std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int out,

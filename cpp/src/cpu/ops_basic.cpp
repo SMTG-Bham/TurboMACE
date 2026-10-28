@@ -406,12 +406,14 @@ struct ZblOp : Op {
 
 // ---------------------------------------------------------------- energy
 struct EnergyOp : Op {
-  real scale, shift;
-  std::vector<real> e0;
+  real scale;
+  std::vector<double> offset;  // e0[element] + shift, added by the engine in float64 (see Op::node_offset)
   int64_t n_scaled;  // inputs [0, n_scaled) are scaled; the rest added as is
-  EnergyOp(const Params& p)
-      : scale(p.f("scale")), shift(p.f("shift")), e0(cvt<real>(p.reals("e0"))),
-        n_scaled(p.i("n_scaled")) {}
+  EnergyOp(const Params& p) : scale(p.f("scale")), n_scaled(p.i("n_scaled")) {
+    offset = p.reals("e0");
+    for (double& v : offset) v += p.f("shift");
+  }
+  double node_offset(int species) const override { return offset[size_t(species)]; }
   std::string name() const override { return "energy"; }
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeScalar;
@@ -424,7 +426,7 @@ struct EnergyOp : Op {
       const real* x = eng.val(in[k]).data.data();  // scalar per node (width 1)
       for (int64_t n = 0; n < g.N; ++n) o[n] += x[n];
     }
-    for (int64_t n = 0; n < g.N; ++n) o[n] = e0[g.species[n]] + scale * o[n] + shift;
+    for (int64_t n = 0; n < g.N; ++n) o[n] = scale * o[n];
     for (size_t k = size_t(n_scaled); k < in.size(); ++k) {
       const real* x = eng.val(in[k]).data.data();
       for (int64_t n = 0; n < g.N; ++n) o[n] += x[n];

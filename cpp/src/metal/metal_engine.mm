@@ -388,6 +388,8 @@ struct MOp {
   virtual void prepare(MetalEngineImpl&) {}
   virtual void forward(MetalEngineImpl&) = 0;
   virtual void backward(MetalEngineImpl&) {}
+  // per-atom energy kept out of the float32 node energy and added in float64 (see Op::node_offset)
+  virtual double node_offset(int /*species*/) const { return 0.0; }
 };
 
 namespace {
@@ -737,13 +739,14 @@ struct MZbl : MOp {
 };
 
 struct MEnergy : MOp {
-  float scale, shift;
+  float scale;
   int64_t n_scaled;
-  MBuf<float> e0;
-  explicit MEnergy(const Params& p)
-      : scale(float(p.f("scale"))), shift(float(p.f("shift"))), n_scaled(p.i("n_scaled")) {
-    e0.upload(p.reals("e0"));
+  std::vector<double> offset;  // e0[element] + shift
+  explicit MEnergy(const Params& p) : scale(float(p.f("scale"))), n_scaled(p.i("n_scaled")) {
+    offset = p.reals("e0");
+    for (double& v : offset) v += p.f("shift");
   }
+  double node_offset(int species) const override { return offset[size_t(species)]; }
   void declare(Eng& E) override {
     E.val(out).kind = Kind::NodeScalar;
     E.val(out).cols = 1;
@@ -752,8 +755,7 @@ struct MEnergy : MOp {
     const int64_t N = E.g.N;
     const MBuf<float>& o = E.val(out).data;
     E.zero(o, 0, N);
-    for (int64_t k = 0; k < n_scaled; ++k) E.run_1d(E.pso("k_axpy"), N, L(N), F(1.0), E.val(in[size_t(k)]).data, o);
-    E.run_1d(E.pso("k_energy_final"), N, L(N), scale, shift, e0, E.g.species, o);
+    for (int64_t k = 0; k < n_scaled; ++k) E.run_1d(E.pso("k_axpy"), N, L(N), scale, E.val(in[size_t(k)]).data, o);
     for (size_t k = size_t(n_scaled); k < in.size(); ++k)
       E.run_1d(E.pso("k_axpy"), N, L(N), F(1.0), E.val(in[k]).data, o);
   }
@@ -1402,14 +1404,14 @@ double MetalEngine::spline_error() const { return impl->spline_err; }
 std::vector<std::string> MetalEngine::notices() const { return impl->notices; }
 void MetalEngine::set_input(int id, const std::vector<double>& v) { impl->inputs[id] = v; }
 
-// graph (host sort on neighbour-list change), op preparation and value buffers
-static void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
 static std::string undefined_geometry_message(int64_t edge) {
   return "edge " + std::to_string(edge) + " has undefined geometry: its length is zero, below " +
          std::to_string(kMinEdgeLength) + " A or not finite (coincident atoms, a NaN position, or a missing periodic "
          "shift)";
 }
 
+// graph (host sort on neighbour-list change), op preparation and value buffers
+static void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
                         const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version) {
   MGraph& g = E.g;
   Graph& hg = E.hg;
@@ -1577,19 +1579,19 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       const int64_t* nperm = E.node_perm.data();
       const int64_t* eperm = E.edge_perm.data();
       const int L_ = E.sh_lmax;
+      std::atomic<int64_t> bad_edge{-1};
       par_for(Ne, [&](int64_t e) {
         const int64_t ue = eperm[e];
-      std::atomic<int64_t> bad_edge{-1};
         const int64_t s = nperm[hg.sender[size_t(e)]], t = nperm[hg.receiver[size_t(e)]];
         double v[3];
         for (int k = 0; k < 3; ++k) v[k] = positions[3 * t + k] - positions[3 * s + k] + shifts[3 * ue + k];
         const double len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-        const double inv = len > 0 ? 1.0 / len : 0.0;
-        for (int k = 0; k < 3; ++k) {
         if (!(len >= kMinEdgeLength) || !std::isfinite(len)) {
           int64_t none = -1;
           bad_edge.compare_exchange_strong(none, ue);
         }
+        const double inv = len > 0 ? 1.0 / len : 0.0;
+        for (int k = 0; k < 3; ++k) {
           hg.vec[size_t(3 * e + k)] = v[k];
           hg.unit[size_t(3 * e + k)] = v[k] * inv;
         }
@@ -1604,9 +1606,9 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
         for (int k = 0; k < nY; ++k) Yp[e * nY + k] = float(Yl[k]);
         rp[e] = float(len);
       });
+      if (bad_edge.load() >= 0) fail(undefined_geometry_message(bad_edge.load()));
     }
     for (auto& op : E.ops)
-      if (bad_edge.load() >= 0) fail(undefined_geometry_message(bad_edge.load()));
       if (auto* r = dynamic_cast<MRadialOp*>(op.get())) r->R.locate_edges(hg, Ne);
     const double host_ms = prof ? ms(t_host0, now()) : 0.0;
 
@@ -1648,10 +1650,16 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
 
     // ------------------------------------------------ energies (float64 sums of the float32 node energies)
     const float* node_e = E.values[size_t(E.E_id)].data.p();
+    const MOp* energy_op = nullptr;  // supplies the per-atom reference energies, added here in float64
+    for (auto& op : E.ops)
+      if (op->out == E.E_id) energy_op = op.get();
+    auto atom_energy = [&](int64_t j) {
+      return double(node_e[j]) + (energy_op ? energy_op->node_offset(hg.species[size_t(j)]) : 0.0);
+    };
     std::fill(energy, energy + S, 0.0);
-    for (int64_t j = 0; j < N; ++j) energy[hg.system[size_t(j)]] += double(node_e[j]);
+    for (int64_t j = 0; j < N; ++j) energy[hg.system[size_t(j)]] += atom_energy(j);
     if (node_energy)
-      for (int64_t j = 0; j < N; ++j) node_energy[E.node_perm[size_t(j)]] = double(node_e[j]);
+      for (int64_t j = 0; j < N; ++j) node_energy[E.node_perm[size_t(j)]] = atom_energy(j);
     if (!need_forces && !need_virial) return;
     if (!E.values[size_t(E.E_id)].needs_grad) {  // energy independent of positions
       if (forces) std::fill(forces, forces + 3 * N, 0.0);
@@ -1787,6 +1795,8 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
     const int L_ = E.sh_lmax;
     const MBuf<float>& Yv = E.values[0].data;
     const MBuf<float>& rv = E.values[1].data;
+    E.dbad.ensure(1);
+    E.dbad.p()[0] = 0;
     E.run_1d(E.pso("k_geom", E.dlib), Ne, L(Ne), I(L_), I(nY), sl(bpos, positions), sl(bsh, shifts), g.node_perm32,
              g.edge_perm32, g.sender, g.receiver, E.dvec, E.dunit, rv, Yv, E.dbad);
     for (auto& op : E.ops)
@@ -1795,8 +1805,6 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
         R.loc_idx.ensure(size_t(Ne));
         R.loc_t.ensure(size_t(Ne));
         R.loc_ih.ensure(size_t(Ne));
-    E.dbad.ensure(1);
-    E.dbad.p()[0] = 0;
         E.run_1d(E.pso("k_locate", E.dlib), Ne, L(Ne), R.sploc, R.pair_table, g.sender, g.receiver, g.species, rv,
                  R.loc_idx, R.loc_t, R.loc_ih);
       }
@@ -1821,6 +1829,28 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
       if (need_virial) E.run_1d(E.pso("k_zero"), 9 * S, sl(bvi, virial), L(9 * S));
     }
     E.flush();
+    // checked after our own wait, so the zero-copy path needs no extra synchronisation
+    if (E.dbad.p()[0] > 0) fail(undefined_geometry_message(E.dbad.p()[0] - 1));
+    {  // add the per-atom reference energies in float64 to the float32 outputs (unified memory: written in place)
+      const MOp* energy_op = nullptr;
+      for (auto& op : E.ops)
+        if (op->out == E.E_id) energy_op = op.get();
+      if (energy_op) {
+        const Graph& hg = E.hg;
+        std::vector<double> off(size_t(S), 0.0);
+        float* en = reinterpret_cast<float*>(static_cast<char*>([ben contents]) + energy.offset);
+        float* ne = bne ? reinterpret_cast<float*>(static_cast<char*>([bne contents]) + node_energy.offset) : nullptr;
+        for (int64_t j = 0; j < N; ++j) {
+          const double o = energy_op->node_offset(hg.species[size_t(j)]);
+          off[size_t(hg.system[size_t(j)])] += o;
+          if (ne) {
+            float& dst = ne[E.node_perm[size_t(j)]];
+            dst = float(double(dst) + o);
+          }
+        }
+        for (int64_t k = 0; k < S; ++k) en[k] = float(double(en[k]) + off[size_t(k)]);
+      }
+    }
     if (prof) {
       for (auto& [n, t] : times) fprintf(stderr, "metal %-18s %8.3f ms\n", n.c_str(), t);
     }
@@ -1828,5 +1858,3 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
 }
 
 }  // namespace turbomace
-    // checked after our own wait, so the zero-copy path needs no extra synchronisation
-    if (E.dbad.p()[0] > 0) fail(undefined_geometry_message(E.dbad.p()[0] - 1));
