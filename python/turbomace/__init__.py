@@ -15,7 +15,7 @@ TurboMACE
 load
     Load a ``.tmace`` file or :class:`Program` into a :class:`TurboMACE`.
 TurboMACEWarning
-    Category of the warnings emitted when a slower fallback is used.
+    Warning category for slower fallbacks and unmet spline-accuracy targets.
 """
 
 from ._warn import TurboMACEWarning
