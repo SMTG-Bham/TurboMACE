@@ -1,0 +1,50 @@
+# Native dispersion is built into TurboMACE; no Python Vanderfast dependency.
+set(VANDERFAST_VERSION "1.1.2-turbomace")
+set(VANDERFAST_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${VANDERFAST_GENERATED}/vanderfast")
+foreach(model d3 d4)
+  set(blob "${CMAKE_CURRENT_SOURCE_DIR}/data/${model}_reference.bin")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${blob}")
+  file(SHA256 "${blob}" hash)
+  if(model STREQUAL "d3")
+    set(VANDERFAST_REFERENCE_SHA256 "${hash}")
+  else()
+    set(VANDERFAST_D4_REFERENCE_SHA256 "${hash}")
+  endif()
+  add_custom_command(
+    OUTPUT "${VANDERFAST_GENERATED}/embedded_${model}.cpp"
+    COMMAND "${CMAKE_COMMAND}" -DINPUT=${blob}
+      -DOUTPUT=${VANDERFAST_GENERATED}/embedded_${model}.cpp
+      -DSYMBOL=${model}_reference_blob -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedBinary.cmake"
+    DEPENDS "${blob}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedBinary.cmake"
+    VERBATIM)
+endforeach()
+set(VANDERFAST_CUDA_HOST_COMPILER "${CMAKE_CUDA_HOST_COMPILER}")
+set(VANDERFAST_CUDA_ARCHITECTURES_RESOLVED "${CMAKE_CUDA_ARCHITECTURES}")
+set(VANDERFAST_CUDA_FMAD_VALUE 1)
+configure_file(cmake/build_info.hpp.in "${VANDERFAST_GENERATED}/vanderfast/build_info.hpp" @ONLY)
+file(GLOB host_sources CONFIGURE_DEPENDS src/core/*.cpp)
+file(GLOB cuda_sources CONFIGURE_DEPENDS src/cuda/*.cu)
+add_library(turbomace_dispersion STATIC ${host_sources} ${cuda_sources} bridge.cu
+  "${VANDERFAST_GENERATED}/embedded_d3.cpp" "${VANDERFAST_GENERATED}/embedded_d4.cpp")
+target_include_directories(turbomace_dispersion PUBLIC include ../include
+  PRIVATE src "${VANDERFAST_GENERATED}")
+set_target_properties(turbomace_dispersion PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON
+  CUDA_RUNTIME_LIBRARY Shared CUDA_SEPARABLE_COMPILATION OFF POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(turbomace_dispersion PUBLIC CUDA::cudart)
+# NaN/Inf handling and the EEQ residual checks require IEEE arithmetic.
+target_compile_options(turbomace_dispersion PRIVATE
+  $<$<COMPILE_LANGUAGE:CXX>:-O3 -fno-fast-math>
+  $<$<COMPILE_LANGUAGE:CUDA>:-O3 -lineinfo --prec-div=true --prec-sqrt=true --ftz=false --fmad=true -Xcompiler=-fno-fast-math>)
+message(STATUS "turbomace: integrated D3/D4 CUDA dispersion enabled")
+
+option(TURBOMACE_BUILD_DISPERSION_TESTS "Build native CUDA dispersion qualification tests" OFF)
+if(TURBOMACE_BUILD_DISPERSION_TESTS)
+  enable_testing()
+  add_executable(turbomace_dispersion_device_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/cpp/test_dispersion_device.cpp")
+  target_compile_features(turbomace_dispersion_device_test PRIVATE cxx_std_17)
+  target_link_libraries(turbomace_dispersion_device_test PRIVATE turbomace_dispersion)
+  add_test(NAME dispersion_device COMMAND turbomace_dispersion_device_test)
+  set_tests_properties(dispersion_device PROPERTIES LABELS "cuda;dispersion" TIMEOUT 120)
+endif()

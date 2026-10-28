@@ -9,6 +9,7 @@ set(TURBOMACE_CUDA "AUTO" CACHE STRING "Build the CUDA backend (ON/OFF/AUTO)")
 set(TURBOMACE_METAL "AUTO" CACHE STRING "Build the Metal backend (ON/OFF/AUTO; AUTO = on for macOS)")
 option(TURBOMACE_OPENMP "Use OpenMP on the CPU backend" ON)
 option(TURBOMACE_NATIVE "Compile with -march=native (local builds only)" OFF)
+option(TURBOMACE_DISPERSION "Build the integrated D3/D4 dispersion backend with CUDA" ON)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
@@ -130,6 +131,12 @@ if(TM_WITH_CUDA)
   endif()
   target_compile_definitions(_core PRIVATE TURBOMACE_CUDA)
   target_link_libraries(_core PRIVATE turbomace_cuda)
+  if(TURBOMACE_DISPERSION)
+    add_subdirectory(cpp/dispersion)
+    target_sources(_core PRIVATE cpp/bindings/dispersion_binding.cpp)
+    target_compile_definitions(_core PRIVATE TURBOMACE_DISPERSION)
+    target_link_libraries(_core PRIVATE turbomace_dispersion)
+  endif()
   message(STATUS "turbomace: CUDA backend enabled (${CMAKE_CUDA_ARCHITECTURES})")
 endif()
 
@@ -172,3 +179,7 @@ if(TM_WITH_METAL)
 endif()
 
 install(TARGETS _core LIBRARY DESTINATION turbomace)
+# Parameter tables ship on CPU-only builds too, so their notices always ship.
+install(FILES cpp/dispersion/LICENSE cpp/dispersion/THIRD_PARTY_NOTICES.md
+  cpp/dispersion/UPSTREAM.json DESTINATION turbomace/licenses/dispersion)
+install(DIRECTORY cpp/dispersion/data/licenses/ DESTINATION turbomace/licenses/dispersion)

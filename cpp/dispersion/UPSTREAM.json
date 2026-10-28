@@ -1,0 +1,177 @@
+{
+  "upstream": "vanderfast",
+  "commit": "7b4afa90c4f0f9f4302015858607440c7590632a",
+  "version": "1.1.2",
+  "files": {
+    "LICENSE": "fc53447969a224bf5e24b5cbb8460cf3beed68c774ea35124fe46834dc52e76b",
+    "THIRD_PARTY_NOTICES.md": "6dbe83848f92bf4f5ebf09565bacbf8a721d51c5a342ded8d45e7d6be5c80723",
+    "cmake/EmbedBinary.cmake": "12ee2cc279e204fc3df6e905c219cd62a72655da41f1131936f997372abad1c0",
+    "cmake/build_info.hpp.in": "a55211373399456b748a4573fe5d7d68bae3b16473089aec776ab166e74bbc9f",
+    "data/d3_reference.bin": "1361e7e437052c4f21759518cb53303c399be2be78caea0afaf9bb0450ea3507",
+    "data/d4_manifest.json": "cde3eb0fe4910aeb648de6cdc8d00e6c4bf0b48d7981731bf75525cea8ad9f81",
+    "data/d4_reference.bin": "d6834c8806236dcfa90c5e61e3157696e8144565bbce1d68d78ba27e81bc2242",
+    "data/licenses/dftd4-COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+    "data/licenses/dftd4-COPYING.LESSER": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+    "data/licenses/mctc-lib-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "data/licenses/multicharge-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "data/licenses/simple-dftd3-COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+    "data/licenses/simple-dftd3-COPYING.LESSER": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+    "data/manifest.json": "d873084f4a8551fac32774c9f88d890c70286ef954dedc84d336b507a19df319",
+    "data/sources-d4.toml": "d07e7b13518a175ad3dd278c100066ee7e98a5becca83ffbb774330eca35649a",
+    "data/sources.toml": "7c7b85217356ab4b32d49cd58827724932b9a141aa945bd94c51d70f99aa0091",
+    "docs/data-provenance.md": "4e2f58e1497be3c7ad9c887ad709b252dafcfd38558d43aa366595fa81916b44",
+    "include/vanderfast/context.hpp": "3215ebe40ee5324f66b5d621959eda1ffeb9d7efb5c449abf4f932810e7e8307",
+    "include/vanderfast/d4_context.hpp": "a3871922a00825ca785df836c440aa9bd67581a0e0d930a6a96d323e350f89a4",
+    "include/vanderfast/d4_parameters.hpp": "33ff533301b08e3efe19fb4e14e14653af2134fdbea3abcb32857006f8d654db",
+    "include/vanderfast/d4_reference_data.hpp": "d0617939b01b94ef0aceda44bf8f749277e97857aa3bb99e0eb22056f235fa2e",
+    "include/vanderfast/error.hpp": "efde2638726d17770c970e8a2fc443f56a2a74df8dc7784305ed84ba3fbb25a2",
+    "include/vanderfast/parameters.hpp": "61995f19ceec8e4c2befdbd61a9f453a23c894565ab18bd7b83a25436813b2b4",
+    "include/vanderfast/reference_data.hpp": "cb5d9cdec4ed8369b8ed793832116e35dbf0cb5f36c3a93c331212b806692072",
+    "src/common/checked_math.hpp": "c483799707bfc82f56fcb2e7a3e76fa98cee7bb6dfa588d561d94c1b131391df",
+    "src/common/d3_math.hpp": "d0a31cb2533f12ff0e668202d88f5a762c4939f4b864a69425ded01c99350e4a",
+    "src/core/build_metadata.cpp": "6738508ee737adf7a5d8726b404a7a44fbbb3aac8e293a5b52b50d00673b3138",
+    "src/core/build_metadata.hpp": "319e4f2bd17df675f99a5c1c3027c9f0603f26afba1f44021e5ae6933f828a1b",
+    "src/core/d4_model.cpp": "02b6bebeca7c8303bb83206e52d19e36105b92dbf1635488992478cb9364f996",
+    "src/core/d4_model.hpp": "2ca097fc163983a7f3b37ef4d9d4ee494e6441e1778751c173106c1034c8c7b0",
+    "src/core/d4_parameters.cpp": "0fa80a05ac90a8bde89f66e2958852b0f697a59bcdaefa2318d2df5f55c695d0",
+    "src/core/d4_reference_data.cpp": "fcd30b87817b3778a55cc9b1a6948b23db7798f57762891b59084e513ab2aff9",
+    "src/core/error.cpp": "0a48577a8b81898ab7ded5bd21799abaa54ec75f695445d9a81a3bd8e1b8c752",
+    "src/core/ewald.cpp": "5f3c3d9db09a8f228d8c06f6bfd5171d26422b7606f6480f2974fbc0f8795d6f",
+    "src/core/ewald.hpp": "0b12b4b3d50ddc9041439e2c5e3113bd64fd4add1ff0d000e2075e18c5b0c057",
+    "src/core/lattice.cpp": "a2ebee5f9f43270f06dcf52906be5887c81fb8286944f4205f47ea0bcaa7a587",
+    "src/core/lattice.hpp": "c490a79283756946673dcb0f513c0c781d76f84c4864e96fdd62b1ad0ad8326d",
+    "src/core/neighbor_cpu.cpp": "60e0fd6f5db01c3f9c5a58bf1a41111a8a5c4187a49b47b60aee7600b100d169",
+    "src/core/neighbor_cpu.hpp": "3f43f876991c2798ce58308dda78d8075396d05422ec6e878f75cff84461e5a0",
+    "src/core/parameters.cpp": "2e1efe051a46f98c99e9bbf272155e7bd6c95cbfa1d92223592c07894d3a748b",
+    "src/core/reference_data.cpp": "aa6b805e02b89f45cd41746c55d8f86b46980b410e7b775b5a0ef327d013af48",
+    "src/cuda/context.cu": "68d973ec0bb307ec2a160e4e5205d6c58f6dd8ffed6caae254b6225593386c6b",
+    "src/cuda/cub_primitives.cu": "673fd890b61b159b3194f2bee8b8e1070e3daf44ac0d73ba0a230f032025defc",
+    "src/cuda/cub_primitives.cuh": "1328474a9aa358a4d25429830e0d7e27ab779338baeef237cdda9a17fe3daee6",
+    "src/cuda/cuda_check.cu": "fe51b232f8caf9cdac1924aa3dca874d7daa33bbd3f5f1ab748f14537ba75aeb",
+    "src/cuda/cuda_check.cuh": "1b5442dd0daaab5691b4846a85b3238874a3994ba74287222e7009072f8e928a",
+    "src/cuda/d4_context.cu": "6d52a245f149c6a273a5bf5f2495a68fc9c668096795cdad7d9a5afefb198ee6",
+    "src/cuda/d4_kernels.cuh": "8f35e90df305e498f04901ade0041f12abfe2117b422648ecd76305f86131de6",
+    "src/cuda/d4_model.cu": "83fb3b97e2f0c30fa2cfd752198dff02b163d102d311b768d30adf3d9d552074",
+    "src/cuda/d4_model.cuh": "1304dcec1fc826a9645e8d8f23819eba24a2651a163b8da25bd38bbfaa354cb9",
+    "src/cuda/device_model.cu": "dbcf4d9d3849b298668243fc4c9af557e976124079f3570c5961e2c2a23a98d0",
+    "src/cuda/device_model.cuh": "12c7adf285a46ddaa6220917cb5183f3e5aa63a80f4bd3e5cb5640caa3e1ef31",
+    "src/cuda/device_util.cuh": "d611426bf8a6e44a04f113e844d229d19935db751a5a82a43d19831219335224",
+    "src/cuda/eeq_device.cuh": "519f213aaf577823d2e67591d2df3f3ec63562843592356a44e91c1aacd95670",
+    "src/cuda/k_atm.cu": "b403ab46b4349b80063e5dc964c37656814304f619a0f3589a42d107d8e169c9",
+    "src/cuda/k_cn.cu": "4479eddb59ff48beff90c06307b9d9e33ef82659bad6e26f739d8b2070430bab",
+    "src/cuda/k_contract.cu": "e08c2bfe1bc20b89ecbbac9732bf3f8a0ae9aa1436b07b31a25f50500ca19f7f",
+    "src/cuda/k_d4.cu": "1b5cbb088e48ff80bbc84b90898b98354df75b98e272f441fa68114dbc95af4b",
+    "src/cuda/k_eeq.cu": "18777a36709c5db33751b23093ffe89c697f378c0d4a5eec0873ff535e5b950a",
+    "src/cuda/k_eeq_solver.cu": "a1154aa07a3c73439ece995c9c54e1c0b4aa31d866c1aefebfb4f86ca4f60e71",
+    "src/cuda/k_eeq_tiles.cu": "1e29cc49afad2a3fecdd97e4b441225c34755742f662b5724bcfb79232d44e25",
+    "src/cuda/k_geometry.cu": "5a5eb853a84cc3325c16dea128205225aea5ecb85a42b987f119ad4946a4ec1c",
+    "src/cuda/k_pair.cu": "d2d1fa1f887aaac2ee03ff02162424c1c022aa92b21d0598de95a3bba17191f2",
+    "src/cuda/k_reduce.cu": "750727b05e8a2e1d52b0bb317ec88e703df2bec551c49136a02df2efadfb8273",
+    "src/cuda/k_rows.cu": "2eb4e3b9494f60c4b08301eb4c3a0bf090e7e9f502726a87ead13d03dd767f19",
+    "src/cuda/k_weights.cu": "0e7ef2a11b0b45f6346d48b6a716d6a87bf03114f3d48b4ca16fa3b32427d58f",
+    "src/cuda/kernels.cuh": "67d3c6698357ebf7c67cccb84ab02e0560f52bc1f6975874348cfd4be3287ded",
+    "src/cuda/neighbor.cu": "a5c863bc872514b6a35a65f50c0b0dca2a6f12003eec396a8a64f16c2cd10181",
+    "src/cuda/neighbor.cuh": "34bb8e7024f60c4dbf1cd2c89e764adb1f33c478c63d3b2fc2775fc0c751ac43",
+    "src/cuda/pipeline.cu": "a73134dbe91dc5fc0b0accdb5dba9d92e3131e4f70532dee79777cdc3fe2f00f",
+    "src/cuda/pipeline.cuh": "3e8f439acb9c6e4b982c64cda4631fd5ba6ecfebc70eaf80036ae7a00bee3733",
+    "src/cuda/resources.cuh": "debaa73ee9da99d209a3a1723d8f6fe4ac78442024406f304f811029db53c09c",
+    "src/cuda/row_items.cuh": "40f05511f027216e1b91078c57a1f5faee859ce61544135f244a80f0f99558c5",
+    "src/cuda/views.cuh": "274cd78c169c7fd2acba132d1cc44e7ce942e34a947839ba4dce8fcb01aef817",
+    "tools/datagen_common.py": "f7ea931a6907e69f95909b969d847cf59b8b8f8298e621d3474ea8c19d7955f4",
+    "tools/generate_d3_data.py": "2f8e4136f7a28c7505c0e135a15df31d7b8200c9ba8c5921f4e374a6a664529a",
+    "tools/generate_d4_data.py": "b2c34b7c6e6983e225b4b38f4dec18b78828b39e7ed1fd62b14abf294505d711"
+  },
+  "hash_semantics": "All SHA-256 values identify original Vanderfast file bytes at the recorded commit, before TurboMACE migration edits. They are provenance records, not checksums of the current integrated files. Keys in files are relative to cpp/dispersion; upstream_path_overrides records relocated origins, otherwise paths are unchanged. Keys in repository_files are relative to the TurboMACE repository root.",
+  "upstream_path_overrides": {
+    "data/d3_reference.bin": "src/vanderfast/data/d3_reference.bin",
+    "data/d4_reference.bin": "src/vanderfast/data/d4_reference.bin",
+    "data/manifest.json": "src/vanderfast/data/manifest.json",
+    "data/d4_manifest.json": "src/vanderfast/data/d4_manifest.json"
+  },
+  "repository_files": {
+    "python/turbomace/data/dispersion/d3bj_methods.json": {
+      "upstream_path": "src/vanderfast/data/d3bj_methods.json",
+      "sha256": "cfbaf25b26934b5a9aa21da7b7de34c53ca34b322fb632d5e82a2c953f2b8a6c"
+    },
+    "python/turbomace/data/dispersion/d4_methods.json": {
+      "upstream_path": "src/vanderfast/data/d4_methods.json",
+      "sha256": "47b5bd38c8a18fd557e513831876697d71981f154b5b1110e4ca1e1140762568"
+    },
+    "tests/fixtures/dispersion/dftd3-1.6.0/coverage.jsonl": {
+      "upstream_path": "tests/fixtures/dftd3-1.6.0/coverage.jsonl",
+      "sha256": "8b381643ffb2a571c5a46dfcb0302a7c13585ef22d112fac881e4ac724287829"
+    },
+    "tests/fixtures/dispersion/dftd3-1.6.0/dimers.jsonl": {
+      "upstream_path": "tests/fixtures/dftd3-1.6.0/dimers.jsonl",
+      "sha256": "47c1590fa62007825246afaddbfbece86b0ed2d6df9f840a09fe5001bcffceac"
+    },
+    "tests/fixtures/dispersion/dftd3-1.6.0/extreme_cn.jsonl": {
+      "upstream_path": "tests/fixtures/dftd3-1.6.0/extreme_cn.jsonl",
+      "sha256": "7052201e1d15eabb42eea19eba20606adba60b95dec3c887fffdad8848d414d9"
+    },
+    "tests/fixtures/dispersion/dftd3-1.6.0/molecules.jsonl": {
+      "upstream_path": "tests/fixtures/dftd3-1.6.0/molecules.jsonl",
+      "sha256": "f88b92e997b6cf3ea81737f94c8c240c40ff3646193672c9df9eef4aea95373a"
+    },
+    "tests/fixtures/dispersion/dftd3-1.6.0/partial_pbc.jsonl": {
+      "upstream_path": "tests/fixtures/dftd3-1.6.0/partial_pbc.jsonl",
+      "sha256": "72a63c1e8a19ee22e528376b8c286941a106100521f9f2135fc29910926ccddf"
+    },
+    "tests/fixtures/dispersion/dftd3-1.6.0/periodic.jsonl": {
+      "upstream_path": "tests/fixtures/dftd3-1.6.0/periodic.jsonl",
+      "sha256": "c0ae2d6fce84231373688ebe132b438f30fca7a1e4829fc8ae0eec544659bb25"
+    },
+    "tests/fixtures/dispersion/dftd3-1.6.0/trimers.jsonl": {
+      "upstream_path": "tests/fixtures/dftd3-1.6.0/trimers.jsonl",
+      "sha256": "83dcfa62545dff78270d032eda4eb9787ce75a821728ac6d658a61a1ebab52dc"
+    },
+    "tests/fixtures/dispersion/dftd4-4.2.0/actinides.jsonl": {
+      "upstream_path": "tests/fixtures/dftd4-4.2.0/actinides.jsonl",
+      "sha256": "06a6a94d460042b0a822c58e0f2bfedf5aadec7b88a4c7d7d6afd8a89f2020a9"
+    },
+    "tests/fixtures/dispersion/dftd4-4.2.0/cell_dependence.jsonl": {
+      "upstream_path": "tests/fixtures/dftd4-4.2.0/cell_dependence.jsonl",
+      "sha256": "8f3afc16d19596a23ed4ca63c9ff5888acb11d7cfd47e088dd40d29ccee619cf"
+    },
+    "tests/fixtures/dispersion/dftd4-4.2.0/coverage.jsonl": {
+      "upstream_path": "tests/fixtures/dftd4-4.2.0/coverage.jsonl",
+      "sha256": "0b2c788b290bc70620e222ce5c24af822aec6ff40aa65b45e8a8cde6635e1196"
+    },
+    "tests/fixtures/dispersion/dftd4-4.2.0/dimers.jsonl": {
+      "upstream_path": "tests/fixtures/dftd4-4.2.0/dimers.jsonl",
+      "sha256": "ba6f0ca62d3311c8ca22b49a463cfa00123370d2002fb55f52e597b93dcde234"
+    },
+    "tests/fixtures/dispersion/dftd4-4.2.0/eeq_stress.jsonl": {
+      "upstream_path": "tests/fixtures/dftd4-4.2.0/eeq_stress.jsonl",
+      "sha256": "9bdc1a163e13d4dc3519d2acab60aab244df45ac8d1f85b769eafdd9c9817130"
+    },
+    "tests/fixtures/dispersion/dftd4-4.2.0/extreme_cn.jsonl": {
+      "upstream_path": "tests/fixtures/dftd4-4.2.0/extreme_cn.jsonl",
+      "sha256": "945f4ec693a5356321b9778aca5238e3a79306d1ac06aa2dcbcf89175c5ba63c"
+    },
+    "tests/fixtures/dispersion/dftd4-4.2.0/ions.jsonl": {
+      "upstream_path": "tests/fixtures/dftd4-4.2.0/ions.jsonl",
+      "sha256": "1638a9d4c10d4b73665618172208c98bc7348f3f331aaff92d9044de7838ef1c"
+    },
+    "tests/fixtures/dispersion/dftd4-4.2.0/molecules.jsonl": {
+      "upstream_path": "tests/fixtures/dftd4-4.2.0/molecules.jsonl",
+      "sha256": "003013307456ac7699808258b16da234054ee448b19b59818de882f100940840"
+    },
+    "tests/fixtures/dispersion/dftd4-4.2.0/partial_pbc.jsonl": {
+      "upstream_path": "tests/fixtures/dftd4-4.2.0/partial_pbc.jsonl",
+      "sha256": "df796d439b455cab610008ce34e61bce8e06b50b87ab4faaa6ae3f0c89f17166"
+    },
+    "tests/fixtures/dispersion/dftd4-4.2.0/periodic.jsonl": {
+      "upstream_path": "tests/fixtures/dftd4-4.2.0/periodic.jsonl",
+      "sha256": "f340f1a36141d1f9c1125f11a9323722d79bdd8f103e59cbace9a5f5e2c827f7"
+    },
+    "tests/fixtures/dispersion/dftd4-4.2.0/trimers.jsonl": {
+      "upstream_path": "tests/fixtures/dftd4-4.2.0/trimers.jsonl",
+      "sha256": "8e037f6e6b753edd74b0ee598b1d4ec6b4504993607090bf428c50ea07170047"
+    },
+    "tests/fixtures/dispersion/dftd4-4.2.0/zeta.jsonl": {
+      "upstream_path": "tests/fixtures/dftd4-4.2.0/zeta.jsonl",
+      "sha256": "1ddcc6f47cecccf556b2b23b6cacf944d713de310958fecb61911041d933e2dc"
+    }
+  }
+}

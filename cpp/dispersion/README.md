@@ -1,0 +1,65 @@
+# Integrated dispersion
+
+This directory contains the D3(BJ), D4/EEQ and ATM implementation migrated from
+Vanderfast 1.1.2. TurboMACE compiles and links it directly into `_core`; neither
+the `vanderfast` Python package nor a sibling checkout is used at runtime or
+build time. The original `vanderfast` C++ namespace is retained to make provenance
+clear and keep numerical code separate from MACE operators.
+
+`UPSTREAM.json` records the source revision and original upstream file hashes,
+before migration edits. It also maps the relocated parameter and fixture files
+back to their upstream paths; those hashes do not describe modified native files.
+`src/` and `include/` preserve the original layout. The two reference binaries
+are in `data/` and embedded at build time. Functional parameter JSON tables are
+in `python/turbomace/data/dispersion/` at the repository root. Independent
+simple-dftd3 1.6.0 and dftd4 4.2.0 fixtures are in `tests/fixtures/dispersion/`.
+
+The source code is MIT. The scientific reference tables and parameters carry
+the provenance described in `THIRD_PARTY_NOTICES.md`; complete licence texts
+are retained in `data/licenses/` and included in installed packages.
+
+TurboMACE adds resident device interfaces to both contexts, shared strain-aware
+neighbour caching, and `bridge.cu` for GPU coordinate conversion, gathering,
+output conversion and accumulation. Public TurboMACE quantities use Å/eV;
+the numerical dispersion kernels retain bohr/hartree and positive gradients.
+The synchronous native `evaluate` interface remains available as an independent
+integration baseline. All paths evaluate the same dispersion model and cutoffs.
+
+The device cache returns one small validity/rebuild decision to the host per
+system. It downloads coordinates only on a rebuild. D4 also retains convergence
+checks for its charge solver and updates cell-dependent Ewald data when needed.
+These paths cannot currently be captured in an external CUDA graph. MACE's own
+internal CUDA graph replay remains available.
+
+Cache reuse accounts for both atomic motion and cell strain. With row-vector
+coordinates and cell matrices, let `F = H_ref^-1 H`,
+`u = max_i ||x_i - x_ref,i F||`, and `epsilon = ||F - I||_F`. The cache preserves
+each edge's integer image shift and requires `2u + epsilon R < skin`, where
+`R = max(cutoff + skin)` over its neighbour lists. For a list with cutoff `c`
+and reference radius `R_c = c + skin`, an omitted edge has reference length
+`r >= R_c`. Its current length is at least
+`(1 - epsilon)r - 2u >= R_c - epsilon R_c - 2u > c` under the shared bound.
+Thus an omitted edge cannot enter any active cutoff before a rebuild, including under shear or
+compression. The Frobenius norm bounds the deformation's operator norm.
+Coordinate wrapping is checked as an actual lattice-vector jump rather than a
+minimum-image displacement, conservatively triggering a rebuild; reuse is also
+disabled when the skin could conceal such a jump.
+
+The table generators and their shared standard-library helper are retained in
+`tools/`. With Python 3.11 or newer, run these commands from the repository root
+to verify the binaries, parameters and provenance manifests byte for byte:
+
+```bash
+python -I cpp/dispersion/tools/generate_d3_data.py --check
+python -I cpp/dispersion/tools/generate_d4_data.py --check
+```
+
+Each generator verifies the source commits and SHA-256 pins in `data/sources*.toml`.
+It reads hash-checked local sources with `--source-dir NAME=DIR`, or uses the
+shared `~/.cache/vanderfast/upstream` cache and downloads missing files from the
+pinned commits. `--cache DIR` selects another cache. Omitting `--check` regenerates
+the artifacts at their migrated locations; `--output-dir DIR` instead writes or
+checks all three outputs together in a staging directory. No compiled scientific
+library, Python dispersion package, CUDA runtime, or sibling checkout is needed
+for regeneration. See [data provenance](docs/data-provenance.md) for the exact
+layout, numerical conventions and optional compiled-reference verification.
