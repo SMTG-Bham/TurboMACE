@@ -43,8 +43,9 @@ class TurboMACECalculator(Calculator):
         between ``r_max`` and ``r_max + skin`` cost a little engine time. ``0`` rebuilds the
         list on every call.
     neighbor_backend : str, optional
-        ``"native"`` (default, C++ on the CPU), ``"vesin"`` or ``"cuda"`` (the GPU cell list, needs a
-        CUDA build and device), as for :func:`~turbomace.neighbors.build_graph`.
+        ``"native"`` (C++ on the CPU), ``"vesin"`` or ``"cuda"`` (the GPU cell list, needs a
+        CUDA build and device). The default is ``"cuda"`` for a model on the GPU and ``"native"``
+        otherwise. See :func:`~turbomace.neighbors.build_graph`.
     **kwargs
         Passed to :class:`ase.calculators.calculator.Calculator` (for example ``atoms`` or
         ``label``).
@@ -76,9 +77,11 @@ class TurboMACECalculator(Calculator):
     implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"]
 
     def __init__(self, model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
-                 skin: float = 0.5, neighbor_backend: str = "native", **kwargs):
+                 skin: float = 0.5, neighbor_backend: Optional[str] = None, **kwargs):
         super().__init__(**kwargs)
         self.model = as_model(model, radial=radial, spline_tol=spline_tol)
+        if neighbor_backend is None:
+            neighbor_backend = "cuda" if str(self.model.device).startswith("cuda") else "native"
         self.neighbors = SkinGraphBuilder(self.model.r_max, self.model.species_of, skin=skin,
                                           backend=neighbor_backend)
         self._feature_state = None

@@ -229,3 +229,12 @@ def test_torchsim_model_defaults_to_the_gpu_list_on_cuda():
     tm = load(export_model(make_model()), device="cuda", radial="spline")
     assert TorchSimModel(tm).nl_fn is cuda_neighbor_list
     assert TorchSimModel(tm, neighbor_list_fn=len).nl_fn is len
+
+
+def test_ase_calculator_picks_the_backend_from_the_model_device():
+    gpu = TurboMACECalculator(load(export_model(make_model()), device="cuda"))
+    cpu = TurboMACECalculator(load(export_model(make_model()), device="cpu"))
+    assert gpu.neighbors.backend == "cuda"
+    assert cpu.neighbors.backend == "native"
+    assert TurboMACECalculator(load(export_model(make_model()), device="cuda"),
+                               neighbor_backend="native").neighbors.backend == "native"
