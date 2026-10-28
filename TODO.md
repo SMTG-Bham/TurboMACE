@@ -1,0 +1,67 @@
+# TODO: what is still needed to publish TurboMACE
+
+Status as of 28 October 2026. `CLAUDE.md` ("NEEDS TESTING", "Qualification backlog", "STILL NEEDS WRITING")
+has the detail behind most items; this list is the order to work through them in.
+
+## Blocking any release
+- [ ] Fix GitHub Actions billing so CI can start (jobs currently fail in 2-4 s: "recent account payments have
+      failed or your spending limit needs to be increased"), then get `ci.yml` green: CPU tests on Linux and
+      macOS, the `nvidia/cuda` compile job.
+- [ ] Add a `LICENSE` file (`pyproject.toml` declares MIT; the repo has no file) and complete the package
+      metadata: authors, project URLs, classifiers, keywords.
+- [ ] Run the CUDA suite and the CUDA benchmark matrix on the A100 against current `main` (the shared Python
+      files changed with the Metal work and no CUDA test has run since). `bench/baselines/a100-cuda.json` is the
+      reference.
+- [ ] Run `wheels.yml` (cibuildwheel) and install the wheels into clean Linux and macOS environments; check the
+      macOS wheel with and without a Metal device (Metal is built by default on macOS).
+- [ ] Tag a first release (0.1.0) and write a changelog.
+
+## Needed to back the accuracy and speed claims
+- [ ] Run real trained models, not only synthetic ones: MACE-MP-0 small, MPA-0 (Density + Agnesi + ZBL), OFF23, a
+      real multihead model, a real embedding-spec model (OMOL) or NonLinear block. Check accuracy against
+      mace-torch and speed on CPU, CUDA and Metal.
+- [ ] Run the qualification set (`tests/qualification/`) on Metal and on the real checkpoints.
+- [ ] Re-record the benchmark baselines on idle, controlled hardware: the M1 Max baseline
+      (`bench/baselines/m1max-metal.json`) was taken on a busy laptop (up to 2x run-to-run variation) and the
+      Ice Lake CPU baseline on a shared node. Use repeats and report spread.
+- [ ] Redo the symmetrix-xl comparison on one machine with matched threads and precision, ideally with a CUDA
+      comparison on the A100 (symmetrix has no Metal backend); keep the setup notes in `bench/README.md` current.
+- [ ] Run `bench/compare_serial.py` and `bench/compare_batched.py` with a real checkpoint (e.g. MACE-MP-0 medium) on
+      CPU, CUDA and Metal; archive the JSON next to the baselines.
+- [ ] Benchmark the AttResidual block (it materialises E x K weights; memory could be large).
+
+## Known correctness gaps (`CLAUDE.md`, "Qualification backlog")
+- [ ] E16: spline continuity after float storage (finite-difference forces diverge at small displacements).
+- [ ] E17: reject undefined geometry on every entry point (`compute_graph`, `compute_torch`, external torch-sim
+      neighbour lists, GPU-resident paths) without per-step host syncs.
+- [ ] E18: bond scans (dimers, crowded bonds) per real checkpoint through mace-torch, CPU, spline and GPU.
+- [ ] Whole-engine allocation-failure recovery; resource limits for very large image enumerations.
+- [ ] fp32 total energies with large atomic offsets.
+- [ ] E19-E21 before trusting accelerated simulations: phonon/Hessian convergence, pressure bias across neighbour
+      rebuilds (needed before NPT), ensemble distributions and effective samples per second.
+- [ ] Scale tests: more than 10k atoms on CPU, more than 2^31 flat feature elements on GPU, spline-table memory
+      with many elements and pair-dependent radials.
+- [ ] torch-sim on GPU in long runs: autobatching with the Verlet skin, NPT and cell filters.
+
+## Metal backend follow-ups
+- [ ] Layer-2 conv receiver pass is ALU/latency bound: move the per-edge T[M,m1] sums out of the per-channel loop.
+- [ ] Grouped multi-path GEMM (a custom in-encoder GEMM was no faster than MPS).
+- [ ] Compare against mace-torch on MPS (mace-torch currently cannot run on the Apple GPU: its model casts
+      energies to float64).
+- [ ] torch-sim's own `validate_model_outputs` fails on MPS inside torch-sim (int64 `allclose` under a float64
+      default dtype); report upstream or work around.
+- [ ] A test for the conv compile-failure fallback notice (no trigger exists yet).
+
+## Features and scope
+- [ ] LAMMPS pair style (needs ghost-atom feature exchange between layers or a 2x cutoff ghost recompute, and a
+      C++ `.tmace` reader). Decide whether the first release claims MD use without it.
+- [ ] Exact radial mode on CUDA and Metal (both require splines); mixed heads in one batch; per-atom virials.
+- [ ] Remaining CUDA and CPU performance ideas in `CLAUDE.md` and `PERF_NOTES.md`.
+
+## Documentation and housekeeping
+- [ ] Build the docs (`docs/`, Read the Docs config exists) and fix warnings; add a Metal page and a comparison
+      benchmarks page.
+- [ ] Add `CITATION.cff` and a short statement of how the engine was developed independently of symmetrix and the
+      other reference code (clean room, see `CLAUDE.md`).
+- [ ] Decide the paper or preprint scope: engine design, accuracy qualification, benchmarks on named hardware,
+      comparison with mace-torch and symmetrix-xl.
