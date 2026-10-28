@@ -62,6 +62,21 @@ inline Options make_options(bool spline, double tol, int64_t budget, double rmin
   return o;
 }
 
+// An output array that is written in place. It must be exactly a writable, C-contiguous float64 array
+// of the given shape; anything else (which nanobind would silently copy) is rejected.
+inline F64 require_output(nb::handle obj, std::initializer_list<size_t> shape, const char* name,
+                          const char* expected) {
+  const std::string what(name);
+  if (nb::hasattr(obj, "flags") && !nb::cast<bool>(obj.attr("flags").attr("writeable")))
+    throw nb::value_error((what + " must be writable").c_str());
+  F64 a;
+  if (!nb::try_cast(obj, a, /*convert=*/false))
+    throw nb::value_error(
+        (what + " must be a C-contiguous float64 array (it is written in place)").c_str());
+  require_shape(a, shape, name, expected);
+  return a;
+}
+
 TM_PREC_BEGIN
 inline void bind_engine(nb::module_& m, const char* name) {
   nb::class_<Engine>(m, name)
@@ -140,20 +155,12 @@ inline void bind_engine(nb::module_& m, const char* name) {
             require_shape(receiver, {E}, "receiver", "[E]");
             require_shape(shifts, {E, 3}, "shifts", "[E, 3]");
             require_shape(energy, {S}, "energy", "[S]");
-            // Keep converted ndarray owners alive until the native call has completed.
+            // Outputs are written in place, so they must be the caller's own arrays: a converted copy
+            // (other dtype, non-contiguous) would receive the results and the caller would see nothing.
             F64 f, v, ne;
-            if (!forces.is_none()) {
-              f = nb::cast<F64>(forces);
-              require_shape(f, {N, 3}, "forces", "[N, 3]");
-            }
-            if (!virial.is_none()) {
-              v = nb::cast<F64>(virial);
-              require_shape(v, {S, 3, 3}, "virial", "[S, 3, 3]");
-            }
-            if (!node_energy.is_none()) {
-              ne = nb::cast<F64>(node_energy);
-              require_shape(ne, {N}, "node_energy", "[N]");
-            }
+            if (!forces.is_none()) f = require_output(forces, {N, 3}, "forces", "[N, 3]");
+            if (!virial.is_none()) v = require_output(virial, {S, 3, 3}, "virial", "[S, 3, 3]");
+            if (!node_energy.is_none()) ne = require_output(node_energy, {N}, "node_energy", "[N]");
             nb::gil_scoped_release release;
             e.compute(N, E, n_systems, pos.data(), species.data(), system.data(), sender.data(),
                       receiver.data(), shifts.data(), nl_version, need_forces, need_virial,
@@ -162,7 +169,7 @@ inline void bind_engine(nb::module_& m, const char* name) {
           },
           nb::arg("positions"), nb::arg("species"), nb::arg("system"), nb::arg("sender"),
           nb::arg("receiver"), nb::arg("shifts"), nb::arg("n_systems"), nb::arg("nl_version"),
-          nb::arg("need_forces"), nb::arg("need_virial"), nb::arg("energy"),
+          nb::arg("need_forces"), nb::arg("need_virial"), nb::arg("energy").noconvert(),
           nb::arg("forces").none(), nb::arg("virial").none(), nb::arg("node_energy").none());
 }
 TM_PREC_END

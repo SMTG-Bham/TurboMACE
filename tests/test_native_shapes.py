@@ -76,3 +76,36 @@ def test_compute_graph_rejects_short_input_before_native_read(model, inputs):
     graph.receiver = np.array([1], dtype=np.int32)
     with pytest.raises(ValueError, match="receiver must have shape"):
         model.compute_graph(graph)
+
+
+@pytest.mark.parametrize("name", ["forces", "virial", "node_energy"])
+def test_cpu_binding_rejects_output_arrays_it_would_have_to_copy(model, inputs, name):
+    """Outputs are written in place: a converted copy would receive the results silently."""
+    shape = inputs[name].shape
+    good = inputs[name]
+    bad = {
+        "float32": np.zeros(shape, dtype=np.float32),
+        "non-contiguous": np.zeros(shape[:-1] + (2 * shape[-1],))[..., ::2],
+    }
+    for label, array in bad.items():
+        assert array.shape == shape
+        inputs[name] = array
+        with pytest.raises(ValueError, match=rf"{name} must be a C-contiguous float64"):
+            model.engine.compute(**inputs)
+        assert not array.any(), label  # nothing was written anywhere
+    readonly = np.zeros(shape)
+    readonly.flags.writeable = False
+    inputs[name] = readonly
+    with pytest.raises(ValueError, match=rf"{name} must be writable"):
+        model.engine.compute(**inputs)
+    inputs[name] = good
+    model.engine.compute(**inputs)  # the caller's own array is accepted and filled in place
+    assert np.isfinite(good).all() and good.any()
+
+
+def test_cpu_binding_rejects_an_energy_array_it_would_have_to_copy(model, inputs):
+    inputs["energy"] = np.zeros(1, dtype=np.float32)
+    with pytest.raises(TypeError):
+        model.engine.compute(**inputs)
+    assert inputs["energy"][0] == 0.0
+
