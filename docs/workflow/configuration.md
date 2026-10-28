@@ -1,0 +1,70 @@
+# Configuration reference
+
+This page lists every option and environment variable. Defaults are shown in the tables. All names were checked against the source.
+
+## Loading a model
+
+`turbomace.load(path_or_program, device="cpu", radial="spline", spline_tol=1e-7, elements=None, precision="fp64")`
+
+| Option | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `device` | `"cpu"`, `"cuda"`, `"cuda:N"` | `"cpu"` | Backend. Anything else raises `ValueError`. `"cuda"` is normalised to `"cuda:0"`. |
+| `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Feature and activation precision. Geometry, spline tables and outputs are float64 either way. fp32 on the CPU is available from the next release. |
+| `radial` | `"spline"`, `"exact"` | `"spline"` | Spline tables, or the exact radial MLP. CUDA supports only `"spline"`. |
+| `spline_tol` | float | `1e-7` | Spline accuracy relative to the column maximum. Smaller means larger tables. |
+| `elements` | list of atomic numbers | all | Builds the spline tables only for these elements. |
+
+:::{note}
+`precision="fp32"` with `device="cpu"` is available from the next release. Until then it raises `ValueError`. Other invalid `precision` values raise `ValueError` in all releases.
+:::
+
+## Per call
+
+`TurboMACE.compute(atoms, forces=True, stress=True, node_energy=False)` and the graph-level calls `compute_graph(g, forces=True, virial=True, node_energy=False, features=None)` and `compute_torch(..., forces=True, virial=True, features=None, node_energy=False)`.
+
+| Option | Effect |
+| --- | --- |
+| `forces=True/False` | Skip forces to make the call cheaper. |
+| `stress=True/False` (`virial=` in `compute_graph` and `compute_torch`) | Skip the stress. |
+| `node_energy=True/False` | Also return atomic energies, in input atom order. |
+| `features` | Per-system features for models with embeddings; see {doc}`features`. |
+
+## Adapters
+
+| Adapter | Options |
+| --- | --- |
+| `TurboMACECalculator(model, radial=, spline_tol=)` | `radial` and `spline_tol` apply only when `model` is a path. Stress is only computed when the cell is periodic in all directions. |
+| `TorchSimModel(model, ...)` | `device`, `dtype` (default `torch.float64`), `skin` (default `0.5` Å; `0` rebuilds the neighbour list every call), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `neighbor_list_fn`. See {doc}`torchsim`. |
+
+## Engine
+
+`model.engine.set_options(spline, tol, mem_budget)` sets the radial mode, tolerance and the spline memory budget (default 512 MB). Past the budget the CPU falls back to the exact radial MLP, and CUDA raises an error asking you to raise the budget or `spline_tol`. Changing the radial mode or options on a prepared engine rebuilds the tables.
+
+:::{note}
+The spline memory budget behaviour for models with many elements or element-pair-dependent radials has not been tested at scale.
+:::
+
+## Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine. See below. |
+| `TM_JIT=0` | Disable the NVRTC-specialised kernels and use the generic CUDA kernels. |
+| `TM_GRAPH=0/1` | Force CUDA graph replay off or on. Default: automatic for systems under 256 atoms. |
+| `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy. |
+| `OMP_NUM_THREADS` | Number of CPU threads. |
+| `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Needed to load some mace-torch checkpoints with torch 2.6 or later. The tests and the export command set it. |
+
+`TM_PROFILE` is read once per process, before the first call. On the CUDA engine `0` or an empty value means off; the CPU engine treats any set value, including `0`, as on. Leave the variable unset to disable it. `TM_JIT` disables NVRTC only for the exact value `0`. `TM_GRAPH` is parsed as an integer; unset means automatic.
+
+## Build time
+
+Set as an environment variable of the same name, for example `TURBOMACE_CUDA=OFF pip install -e .`, or as `-Ccmake.define.<NAME>=<VALUE>`.
+
+| Option | Values | Effect |
+| --- | --- | --- |
+| `TURBOMACE_CUDA` | `AUTO` (default), `ON`, `OFF` | Build the CUDA backend (`AUTO` builds it when `nvcc` is found). |
+| `TURBOMACE_OPENMP` | `ON` (default), `OFF` | OpenMP threading on the CPU backend. |
+| `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native`, for local builds only. |
+| `TURBOMACE_CUDA_ARCH` | for example `80;90` | Read by `build_tools/build.sh`, which forwards it as `CMAKE_CUDA_ARCHITECTURES`. Also read by `scripts/cluster/build.sh`. |
+| `CMAKE_BUILD_PARALLEL_LEVEL` | integer | Build parallelism for `build_tools/build.sh` (default 4). |
