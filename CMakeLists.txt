@@ -22,7 +22,7 @@ find_package(nanobind CONFIG REQUIRED)
 
 # ---------------------------------------------------------------- core sources
 file(GLOB TM_CPU_SOURCES CONFIGURE_DEPENDS cpp/src/*.cpp cpp/src/cpu/*.cpp)
-nanobind_add_module(_core NB_STATIC cpp/bindings/module.cpp ${TM_CPU_SOURCES})
+nanobind_add_module(_core NB_STATIC cpp/bindings/module.cpp cpp/bindings/engine_f32_binding.cpp ${TM_CPU_SOURCES})
 target_include_directories(_core PRIVATE cpp/include)
 target_compile_options(_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wno-unknown-pragmas>)
 if(TURBOMACE_NATIVE)

@@ -21,4 +21,7 @@ namespace turbomace::blas {
 void gemm(bool transA, bool transB, int64_t m, int64_t n, int64_t k, double alpha,
           const double* A, int64_t lda, const double* B, int64_t ldb, double beta, double* C,
           int64_t ldc);
+void gemm(bool transA, bool transB, int64_t m, int64_t n, int64_t k, double alpha,
+          const float* A, int64_t lda, const float* B, int64_t ldb, double beta, float* C,
+          int64_t ldc);
 }  // namespace turbomace::blas

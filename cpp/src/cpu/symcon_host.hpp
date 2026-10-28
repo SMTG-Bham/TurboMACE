@@ -14,14 +14,15 @@
 namespace turbomace {
 
 
+TM_PREC_BEGIN
 struct Block {
   int L = 0;
   int64_t n_mono = 0;
   std::vector<int32_t> parent, last;   // per monomial; parent -1 = constant 1
   // sparse U entries (M, mono, k, val) and weights W [n_el, K, C]
   std::vector<int32_t> uM, umono, uk;
-  std::vector<real> uval;
-  std::vector<real> W;
+  std::vector<double> uval;  // host tables stay float64 in every build
+  std::vector<double> W;
   int64_t K = 0;
   // prepared: unique (M, mono) pairs sorted by mono; coef per present element
   std::vector<int32_t> pM, pmono;
@@ -121,15 +122,18 @@ struct SymconOp : Op {
       }
       const int64_t P = int64_t(B.pM.size());
       B.coef.assign(size_t(els.size() * P * C), real(0));
+      std::vector<double> cf64(size_t(P * C));  // accumulate in float64, store in the feature type
       for (size_t ei = 0; ei < els.size(); ++ei) {
-        real* cf = B.coef.data() + ei * P * C;
-        const real* W = B.W.data() + int64_t(els[ei]) * B.K * C;
+        std::fill(cf64.begin(), cf64.end(), 0.0);
+        const double* W = B.W.data() + int64_t(els[ei]) * B.K * C;
         for (size_t q = 0; q < B.uval.size(); ++q) {
           const int32_t pi = pid[{B.umono[q], B.uM[q]}];
-          const real v = B.uval[q];
-          const real* w = W + int64_t(B.uk[q]) * C;
-          for (int64_t u = 0; u < C; ++u) cf[pi * C + u] += v * w[u];
+          const double v = B.uval[q];
+          const double* w = W + int64_t(B.uk[q]) * C;
+          for (int64_t u = 0; u < C; ++u) cf64[pi * C + u] += v * w[u];
         }
+        real* cf = B.coef.data() + ei * P * C;
+        for (size_t k = 0; k < cf64.size(); ++k) cf[k] = real(cf64[k]);
       }
     }
   }
@@ -246,5 +250,7 @@ struct SymconOp : Op {
     }
   }
 };
+
+TM_PREC_END
 
 }  // namespace turbomace

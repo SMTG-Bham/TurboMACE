@@ -11,22 +11,23 @@
 
 namespace turbomace {
 
-
+TM_PREC_BEGIN
+// Host-side radial setup is float64 in every build; only eval() writes the feature type.
 struct Layer {
   int64_t n_in, n_out;
-  std::vector<real> W;  // [n_in, n_out]
-  std::vector<real> b;  // bias (optional)
-  std::vector<real> ln_g, ln_b;  // LayerNorm (optional)
-  real ln_eps = 0;
+  std::vector<double> W;  // [n_in, n_out]
+  std::vector<double> b;  // bias (optional)
+  std::vector<double> ln_g, ln_b;  // LayerNorm (optional)
+  double ln_eps = 0;
   int act = -1;         // -1: none
-  real cst = 1;
+  double cst = 1;
 };
 struct Group {
   std::vector<Layer> layers;
   int post = 0;  // 0 none, 1 tanh(x^2)
   int64_t col = 0, ncol = 0;
   bool pair_inputs = false;     // input = [basis, src[Z_s], tgt[Z_t]]
-  std::vector<real> src, tgt;   // [n_el, width]
+  std::vector<double> src, tgt;   // [n_el, width]
   int64_t pair_w = 0;
 };
 
@@ -35,14 +36,14 @@ enum Transform { TRANSFORM_NONE = 0, TRANSFORM_AGNESI = 1, TRANSFORM_SOFT = 2 };
 
 struct RadialOp : Op, RadialFn {
   int basis = BASIS_BESSEL;
-  std::vector<real> bw;  // bessel frequencies / gaussian centres
-  real prefactor = 1, gcoeff = 0;
+  std::vector<double> bw;  // bessel frequencies / gaussian centres
+  double prefactor = 1, gcoeff = 0;
   int64_t n_basis = 0;
   int cut_p;
-  real cut_rmax;
+  double cut_rmax;
   int transform;
-  real tq = 0, tp = 0, ta = 0, talpha = 0;
-  std::vector<real> radii;
+  double tq = 0, tp = 0, ta = 0, talpha = 0;
+  std::vector<double> radii;
   bool apply_cutoff;
   std::vector<Group> groups;
   int64_t n_out;
@@ -55,11 +56,11 @@ struct RadialOp : Op, RadialFn {
   static constexpr int kSeg = 32;
   bool use_spline = false;
   int64_t n_int = 0;                 // total intervals per table
-  real seg_len = 0, inv_seg_len = 0;
+  double seg_len = 0, inv_seg_len = 0;
   int64_t seg_start[kSeg + 1] = {};  // first interval of each segment
   int32_t seg_n[kSeg] = {};          // intervals in each segment
-  real seg_inv_h[kSeg] = {};
-  // coefficients stored in fp32 (halves memory traffic; evaluation in fp64)
+  double seg_inv_h[kSeg] = {};
+  // coefficients stored in fp32 (halves memory traffic); interval location is always float64
   std::vector<float> table;          // [n_tables][n_int][4][n_out]
   std::vector<int32_t> pair_table;   // [n_el*n_el] -> table id (or -1)
   int n_el = 0;
@@ -143,34 +144,34 @@ struct RadialOp : Op, RadialFn {
   }
 
   // transformed distance x(r) and dx/dr
-  void transformed(real r, int s, int t, real& x, real& dx) const {
+  void transformed(double r, int s, int t, double& x, double& dx) const {
     x = r;
     dx = 1;
     if (transform == TRANSFORM_AGNESI) {
-      const real r0 = 0.5 * (radii[s] + radii[t]);
-      const real u = r / r0;
-      const real A = ta * std::pow(u, tq), B = 1 + std::pow(u, tq - tp);
-      const real dA = ta * tq * std::pow(u, tq - 1) / r0;
-      const real dB = (tq - tp) * std::pow(u, tq - tp - 1) / r0;
-      const real f = A / B, df = (dA * B - A * dB) / (B * B);
+      const double r0 = 0.5 * (radii[s] + radii[t]);
+      const double u = r / r0;
+      const double A = ta * std::pow(u, tq), B = 1 + std::pow(u, tq - tp);
+      const double dA = ta * tq * std::pow(u, tq - 1) / r0;
+      const double dB = (tq - tp) * std::pow(u, tq - tp - 1) / r0;
+      const double f = A / B, df = (dA * B - A * dB) / (B * B);
       x = 1 / (1 + f);
       dx = -df * x * x;
     } else if (transform == TRANSFORM_SOFT) {
-      const real r0 = radii[s] + radii[t];
-      const real p0 = 0.75 * r0, p1 = (4.0 / 3.0) * r0, m = 0.5 * (p0 + p1);
-      const real al = talpha / (p1 - p0);
-      const real th = std::tanh(al * (r - m));
-      const real sx = 0.5 * (1 + th);
+      const double r0 = radii[s] + radii[t];
+      const double p0 = 0.75 * r0, p1 = (4.0 / 3.0) * r0, m = 0.5 * (p0 + p1);
+      const double al = talpha / (p1 - p0);
+      const double th = std::tanh(al * (r - m));
+      const double sx = 0.5 * (1 + th);
       x = p0 + (r - p0) * sx;
       dx = sx + (r - p0) * 0.5 * al * (1 - th * th);
     }
   }
 
   // basis values and d/dx at x
-  void basis_eval(real x, real* b, real* db) const {
+  void basis_eval(double x, double* b, double* db) const {
     if (basis == BASIS_BESSEL) {
       for (int64_t k = 0; k < n_basis; ++k) {
-        const real wx = bw[k] * x;
+        const double wx = bw[k] * x;
         if (std::abs(wx) < 1e-6) {
           b[k] = prefactor * bw[k] * (1 - wx * wx / 6);
           db[k] = prefactor * bw[k] * (-bw[k] * wx / 3);
@@ -181,16 +182,16 @@ struct RadialOp : Op, RadialFn {
       }
     } else if (basis == BASIS_GAUSSIAN) {
       for (int64_t k = 0; k < n_basis; ++k) {
-        const real d = x - bw[k];
+        const double d = x - bw[k];
         b[k] = std::exp(gcoeff * d * d);
         db[k] = 2 * gcoeff * d * b[k];
       }
     } else {  // Chebyshev T_n(x), n = 1..N; dT_n/dx = n U_{n-1}(x)
-      real T0 = 1, T1 = x, U0 = 1, U1 = 2 * x;
+      double T0 = 1, T1 = x, U0 = 1, U1 = 2 * x;
       for (int64_t n = 1; n <= n_basis; ++n) {
         b[n - 1] = T1;
-        db[n - 1] = real(n) * U0;
-        const real T2 = 2 * x * T1 - T0, U2 = 2 * x * U1 - U0;
+        db[n - 1] = double(n) * U0;
+        const double T2 = 2 * x * T1 - T0, U2 = 2 * x * U1 - U0;
         T0 = T1;
         T1 = T2;
         U0 = U1;
@@ -201,17 +202,17 @@ struct RadialOp : Op, RadialFn {
 
   // ------------------------------------------------------------ exact
   // value and d/dr of all n_out columns at distance r for species (s, t)
-  void exact(real r, int s, int t, real* out, real* dout) const {
+  void exact(double r, int s, int t, double* out, double* dout) const {
     const int64_t W = max_width;
-    std::vector<real> h0(W), d0(W), h1(W), d1(W), hz(W), dz(W);
-    real cut, dcut;
+    std::vector<double> h0(W), d0(W), h1(W), d1(W), hz(W), dz(W);
+    double cut, dcut;
     poly_cutoff(r, cut_rmax, cut_p, cut, dcut);
-    real x, dx;
+    double x, dx;
     transformed(r, s, t, x, dx);
     const int64_t nb = n_basis;
     basis_eval(x, h0.data(), d0.data());
     for (int64_t k = 0; k < nb; ++k) {
-      const real b = h0[k], db = d0[k] * dx;
+      const double b = h0[k], db = d0[k] * dx;
       if (apply_cutoff) {
         h0[k] = b * cut;
         d0[k] = db * cut + b * dcut;
@@ -238,32 +239,32 @@ struct RadialOp : Op, RadialFn {
           dz[o] = 0;
         }
         for (int64_t i = 0; i < w; ++i) {
-          const real a = h1[i], da = d1[i];
-          const real* Wr = L.W.data() + i * L.n_out;
+          const double a = h1[i], da = d1[i];
+          const double* Wr = L.W.data() + i * L.n_out;
           for (int64_t o = 0; o < L.n_out; ++o) {
             hz[o] += a * Wr[o];
             dz[o] += da * Wr[o];
           }
         }
         if (!L.ln_g.empty()) {  // LayerNorm with its forward-mode derivative
-          real mu = 0, dmu = 0;
+          double mu = 0, dmu = 0;
           for (int64_t o = 0; o < L.n_out; ++o) {
             mu += hz[o];
             dmu += dz[o];
           }
           mu /= L.n_out;
           dmu /= L.n_out;
-          real var = 0, cov = 0;
+          double var = 0, cov = 0;
           for (int64_t o = 0; o < L.n_out; ++o) {
             var += (hz[o] - mu) * (hz[o] - mu);
             cov += (hz[o] - mu) * (dz[o] - dmu);
           }
           var /= L.n_out;
           cov /= L.n_out;
-          const real inv = 1 / std::sqrt(var + L.ln_eps);
+          const double inv = 1 / std::sqrt(var + L.ln_eps);
           for (int64_t o = 0; o < L.n_out; ++o) {
-            const real xh = (hz[o] - mu) * inv;
-            const real dxh = (dz[o] - dmu) * inv - xh * cov * inv * inv;
+            const double xh = (hz[o] - mu) * inv;
+            const double dxh = (dz[o] - dmu) * inv - xh * cov * inv * inv;
             hz[o] = xh * L.ln_g[o] + L.ln_b[o];
             dz[o] = dxh * L.ln_g[o];
           }
@@ -280,9 +281,9 @@ struct RadialOp : Op, RadialFn {
         w = L.n_out;
       }
       for (int64_t o = 0; o < G.ncol; ++o) {
-        real v = h1[o], dv = d1[o];
+        double v = h1[o], dv = d1[o];
         if (G.post == 1) {
-          const real tt = std::tanh(v * v);
+          const double tt = std::tanh(v * v);
           dv = (1 - tt * tt) * 2 * v * dv;
           v = tt;
         }
@@ -298,16 +299,16 @@ struct RadialOp : Op, RadialFn {
 
   // ------------------------------------------------------------ spline tables
   // Hermite coefficients of one interval [r0, r0+hh] from exact knot data.
-  void interval_coefs(int s, int t, real r0, real hh, real* T, std::vector<real>& y0,
-                      std::vector<real>& d0, std::vector<real>& y1, std::vector<real>& d1) const {
-    auto knot = [&](real r, std::vector<real>& y, std::vector<real>& d) {
-      exact(std::min<real>(std::max<real>(r, 1e-4), cut_rmax * (1 - 1e-12)), s, t, y.data(),
+  void interval_coefs(int s, int t, double r0, double hh, double* T, std::vector<double>& y0,
+                      std::vector<double>& d0, std::vector<double>& y1, std::vector<double>& d1) const {
+    auto knot = [&](double r, std::vector<double>& y, std::vector<double>& d) {
+      exact(std::min<double>(std::max<double>(r, 1e-4), cut_rmax * (1 - 1e-12)), s, t, y.data(),
             d.data());
     };
     knot(r0, y0, d0);
     knot(r0 + hh, y1, d1);
     for (int64_t c = 0; c < n_out; ++c) {
-      const real a = y0[c], m0 = hh * d0[c], b = y1[c], m1 = hh * d1[c];
+      const double a = y0[c], m0 = hh * d0[c], b = y1[c], m1 = hh * d1[c];
       T[c] = a;
       T[n_out + c] = m0;
       T[2 * n_out + c] = 3 * (b - a) - 2 * m0 - m1;
@@ -356,18 +357,18 @@ struct RadialOp : Op, RadialFn {
     seg_len = cut_rmax / kSeg;
     inv_seg_len = 1 / seg_len;
     // column scale: max |R| over the physical range, per column
-    std::vector<real> colmax(n_out, real(0));
+    std::vector<double> colmax(n_out, double(0));
     {
-      std::vector<real> y(n_out);
+      std::vector<double> y(n_out);
       for (auto& pr : pairs)
         for (int k = 0; k < 600; ++k) {
-          const real r = eng.opt.spline_rmin + (cut_rmax - eng.opt.spline_rmin) * (k + 0.5) / 600;
+          const double r = eng.opt.spline_rmin + (cut_rmax - eng.opt.spline_rmin) * (k + 0.5) / 600;
           exact(r, pr.first, pr.second, y.data(), nullptr);
           for (int64_t c = 0; c < n_out; ++c) colmax[c] = std::max(colmax[c], std::abs(y[c]));
         }
-      real gmax = 0;
-      for (real v : colmax) gmax = std::max(gmax, v);
-      for (real& v : colmax) v = std::max(v, 1e-6 * gmax);  // ignore all-but-zero columns
+      double gmax = 0;
+      for (double v : colmax) gmax = std::max(gmax, v);
+      for (double& v : colmax) v = std::max(v, 1e-6 * gmax);  // ignore all-but-zero columns
     }
     // choose intervals per segment: smallest power of two meeting the tolerance
     // at interval midpoints, for every pair (segments below spline_rmin: coarse)
@@ -375,26 +376,26 @@ struct RadialOp : Op, RadialFn {
     double err_all = 0;
     TM_PARALLEL_FOR_DYN
     for (int sgi = 0; sgi < kSeg; ++sgi) {
-      const real a = sgi * seg_len;
+      const double a = sgi * seg_len;
       if (a + seg_len <= eng.opt.spline_rmin) continue;
-      std::vector<real> y0(n_out), d0(n_out), y1(n_out), d1(n_out), T(4 * n_out), ye(n_out), de(n_out);
+      std::vector<double> y0(n_out), d0(n_out), y1(n_out), d1(n_out), T(4 * n_out), ye(n_out), de(n_out);
       int32_t n = 4;
       double err = 0;
       for (; n <= 4096; n *= 2) {
-        const real hh = seg_len / n;
+        const double hh = seg_len / n;
         err = 0;
         const int stride = std::max(1, n / 64);
         for (const auto& pr : pairs)
           for (int k = 0; k < n; k += stride) {
-            const real r0 = a + k * hh, rm = r0 + 0.5 * hh;
+            const double r0 = a + k * hh, rm = r0 + 0.5 * hh;
             if (rm < eng.opt.spline_rmin) continue;
             interval_coefs(pr.first, pr.second, r0, hh, T.data(), y0, d0, y1, d1);
             exact(rm, pr.first, pr.second, ye.data(), de.data());
             // value error, and derivative error over a 0.1 A length scale (forces)
             for (int64_t c = 0; c < n_out; ++c) {
-              const real A = T[c], B = T[n_out + c], C = T[2 * n_out + c], D = T[3 * n_out + c];
-              const real v = A + 0.5 * (B + 0.5 * (C + 0.5 * D));
-              const real dv = (B + 0.5 * (2 * C + 1.5 * D)) / hh;
+              const double A = T[c], B = T[n_out + c], C = T[2 * n_out + c], D = T[3 * n_out + c];
+              const double v = A + 0.5 * (B + 0.5 * (C + 0.5 * D));
+              const double dv = (B + 0.5 * (2 * C + 1.5 * D)) / hh;
               err = std::max(err, double(std::abs(v - ye[c]) / colmax[c]));
               err = std::max(err, double(0.1 * std::abs(dv - de[c]) / colmax[c]));
             }
@@ -411,7 +412,7 @@ struct RadialOp : Op, RadialFn {
     for (int sgi = 0; sgi < kSeg; ++sgi) {
       seg_start[sgi] = n_int;
       seg_n[sgi] = nseg[sgi];
-      seg_inv_h[sgi] = real(nseg[sgi]) / seg_len;
+      seg_inv_h[sgi] = double(nseg[sgi]) / seg_len;
       n_int += nseg[sgi];
     }
     seg_start[kSeg] = n_int;
@@ -427,9 +428,9 @@ struct RadialOp : Op, RadialFn {
       const int64_t pi = q / n_int, i = q % n_int;
       int sgi = 0;
       while (seg_start[sgi + 1] <= i) ++sgi;
-      const real hh = seg_len / seg_n[sgi];
-      const real r0 = sgi * seg_len + (i - seg_start[sgi]) * hh;
-      thread_local std::vector<real> y0, d0, y1, d1, Tq;
+      const double hh = seg_len / seg_n[sgi];
+      const double r0 = sgi * seg_len + (i - seg_start[sgi]) * hh;
+      thread_local std::vector<double> y0, d0, y1, d1, Tq;
       y0.resize(n_out); d0.resize(n_out); y1.resize(n_out); d1.resize(n_out);
       Tq.resize(4 * n_out);
       interval_coefs(pairs[pi].first, pairs[pi].second, r0, hh, Tq.data(), y0, d0, y1, d1);
@@ -442,20 +443,20 @@ struct RadialOp : Op, RadialFn {
               (long long)P, (long long)n_int, (long long)n_out, err_all, bytes / 1048576.0);
   }
 
-  inline void spline_eval(int tab, real r, int64_t col0, int64_t ncol, real* out,
-                          real* dout) const {
+  template <class O>
+  inline void spline_eval(int tab, double r, int64_t col0, int64_t ncol, O* out, O* dout) const {
     if (r >= cut_rmax) {
-      std::fill(out, out + ncol, real(0));
-      if (dout) std::fill(dout, dout + ncol, real(0));
+      std::fill(out, out + ncol, O(0));
+      if (dout) std::fill(dout, dout + ncol, O(0));
       return;
     }
     int sgi = int(r * inv_seg_len);
     if (sgi >= kSeg) sgi = kSeg - 1;
-    const real s = (r - sgi * seg_len) * seg_inv_h[sgi];
+    const double s = (r - sgi * seg_len) * seg_inv_h[sgi];
     int64_t i = int64_t(s);
     if (i >= seg_n[sgi]) i = seg_n[sgi] - 1;
-    const real t = s - real(i);
-    const real ih = seg_inv_h[sgi];
+    const O t = O(s - double(i));
+    const O ih = O(seg_inv_h[sgi]);
     const float* T = table.data() + (size_t(tab) * n_int + seg_start[sgi] + i) * 4 * n_out + col0;
     const float* A = T;
     const float* B = T + n_out;
@@ -474,12 +475,12 @@ struct RadialOp : Op, RadialFn {
       return;
     }
     if (g.r[e] >= cut_rmax) {  // inactive edge (Verlet skin)
-      std::fill(out, out + ncol, real(0));
-      if (dout) std::fill(dout, dout + ncol, real(0));
+      std::fill(out, out + ncol, double(0));
+      if (dout) std::fill(dout, dout + ncol, double(0));
       return;
     }
     // TODO(perf): exact mode evaluates every column; fine for validation
-    std::vector<real> y(n_out), d(dout ? n_out : 0);
+    std::vector<double> y(n_out), d(dout ? n_out : 0);
     exact(g.r[e], s, t, y.data(), dout ? d.data() : nullptr);
     std::copy(y.begin() + col0, y.begin() + col0 + ncol, out);
     if (dout) std::copy(d.begin() + col0, d.begin() + col0 + ncol, dout);
@@ -500,5 +501,7 @@ struct RadialOp : Op, RadialFn {
   }
 };
 
+
+TM_PREC_END
 
 }  // namespace turbomace

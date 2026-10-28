@@ -202,8 +202,6 @@ class TurboMACE:
         if self.is_cuda:
             idx = int(self.device.split(":")[1]) if ":" in self.device else 0
             self.device = f"cuda:{idx}"  # match the native engine even if the current device changes
-        if not self.is_cuda and precision != "fp64":
-            raise ValueError("the CPU backend supports only precision='fp64'")
         if self.is_cuda and not _core.has_cuda:
             raise RuntimeError("turbomace was built without CUDA support (no nvcc at build time)")
         self.program = program
@@ -221,6 +219,8 @@ class TurboMACE:
                 raise ValueError("the CUDA backend evaluates radial functions from spline tables")
             cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[precision]
             engine_cls = functools.partial(getattr(_core, cls), device=idx)
+        elif precision == "fp32":
+            engine_cls = _core.EngineF32
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol)
         self._hx_id = self.value_ids.get("hx")

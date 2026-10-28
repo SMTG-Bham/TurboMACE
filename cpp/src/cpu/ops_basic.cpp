@@ -7,34 +7,17 @@
 
 #include "ops_common.hpp"
 
-#ifdef TURBOMACE_ACCELERATE
-#include <Accelerate/Accelerate.h>
-#else
-#include <cblas.h>
-#endif
-
 namespace turbomace {
 
-void blas::gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, double alpha, const double* A,
-                int64_t lda, const double* B, int64_t ldb, double beta, double* C, int64_t ldc) {
-  if (m == 0 || n == 0) return;
-  if (k == 0) {
-    if (beta != 1.0)
-      for (int64_t i = 0; i < m; ++i)
-        for (int64_t j = 0; j < n; ++j) C[i * ldc + j] *= beta;
-    return;
-  }
-  cblas_dgemm(CblasRowMajor, tA ? CblasTrans : CblasNoTrans, tB ? CblasTrans : CblasNoTrans,
-              int(m), int(n), int(k), alpha, A, int(lda), B, int(ldb), beta, C, int(ldc));
-}
-
+TM_PREC_BEGIN
 namespace {
 
 // ---------------------------------------------------------------- embed
 struct EmbedOp : Op {
   Irreps ir;
   std::vector<real> table;  // [n_el, D]
-  EmbedOp(const Params& p) : ir(Irreps::from(p.ints("irreps_out"))), table(p.reals("table")) {}
+  EmbedOp(const Params& p)
+      : ir(Irreps::from(p.ints("irreps_out"))), table(cvt<real>(p.reals("table"))) {}
   std::string name() const override { return "embed"; }
   void declare(Engine& eng) override {
     auto& v = eng.val(out);
@@ -64,11 +47,11 @@ struct LinearOp : Op {
     const auto& pp = p.ints("paths");
     for (size_t k = 0; k < pp.size() / 2; ++k) {
       paths.push_back({int(pp[2 * k]), int(pp[2 * k + 1])});
-      W.push_back(p.reals("w" + std::to_string(k)));
+      W.push_back(cvt<real>(p.reals("w" + std::to_string(k))));
     }
     if (p.has("bias_blocks"))
       for (auto bo : p.ints("bias_blocks"))
-        bias.push_back({int(bo), p.reals("b" + std::to_string(bo))});
+        bias.push_back({int(bo), cvt<real>(p.reals("b" + std::to_string(bo)))});
     if (per_elem) n_el = int(p.i("n_el"));
   }
   std::string name() const override { return per_elem ? "elem_linear" : "linear"; }
@@ -360,13 +343,13 @@ struct NodeDivOp : Op {
 
 // ---------------------------------------------------------------- zbl
 struct ZblOp : Op {
-  std::vector<real> c, radii, Z;
+  std::vector<double> c, radii, Z;  // the short-range repulsion is evaluated in float64
   int p;
-  real a_exp, a_pref;
+  double a_exp, a_pref;
   ZblOp(const Params& prm)
       : c(prm.reals("c")), radii(prm.reals("radii")), Z(prm.reals("Z")), p(int(prm.i("p"))),
         a_exp(prm.f("a_exp")), a_pref(prm.f("a_prefactor")) {}
-  real r_cut = 0;  // model cutoff: edges beyond it (Verlet skin) contribute nothing
+  double r_cut = 0;  // model cutoff: edges beyond it (Verlet skin) contribute nothing
   std::string name() const override { return "zbl"; }
   void prepare(Engine& eng, const Graph&) override { r_cut = eng.r_max; }
   void declare(Engine& eng) override {
@@ -374,24 +357,24 @@ struct ZblOp : Op {
     eng.val(out).cols = 1;
   }
   // energy of one edge and dV/dr
-  inline void edge(int si, int ri, real r, real& V, real& dV) const {
+  inline void edge(int si, int ri, double r, double& V, double& dV) const {
     if (r >= r_cut) {
       V = dV = 0;
       return;
     }
-    static constexpr real B[4] = {3.2, 0.9423, 0.4028, 0.2016};
-    const real Zu = Z[si], Zv = Z[ri];
-    const real a = a_pref * 0.529 / (std::pow(Zu, a_exp) + std::pow(Zv, a_exp));
-    real phi = 0, dphi = 0;
+    static constexpr double B[4] = {3.2, 0.9423, 0.4028, 0.2016};
+    const double Zu = Z[si], Zv = Z[ri];
+    const double a = a_pref * 0.529 / (std::pow(Zu, a_exp) + std::pow(Zv, a_exp));
+    double phi = 0, dphi = 0;
     for (int k = 0; k < 4; ++k) {
-      const real t = c[k] * std::exp(-B[k] * r / a);
+      const double t = c[k] * std::exp(-B[k] * r / a);
       phi += t;
       dphi += -B[k] / a * t;
     }
-    const real rm = radii[si] + radii[ri];
-    real env, denv;
+    const double rm = radii[si] + radii[ri];
+    double env, denv;
     poly_cutoff(r, rm, p, env, denv);
-    const real pre = 0.5 * 14.3996 * Zu * Zv;
+    const double pre = 0.5 * 14.3996 * Zu * Zv;
     V = pre * phi / r * env;
     dV = pre * ((dphi / r - phi / (r * r)) * env + phi / r * denv);
   }
@@ -399,13 +382,13 @@ struct ZblOp : Op {
     real* o = eng.val(out).data.data();
     TM_PARALLEL_FOR
     for (int64_t n = 0; n < g.N; ++n) {
-      real s = 0;
+      double s = 0;
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-        real V, dV;
+        double V, dV;
         edge(g.species[g.sender[e]], g.species[n], g.r[e], V, dV);
         s += V;
       }
-      o[n] = s;
+      o[n] = real(s);
     }
   }
   void backward(Engine& eng, const Graph& g) override {
@@ -414,9 +397,9 @@ struct ZblOp : Op {
     TM_PARALLEL_FOR
     for (int64_t n = 0; n < g.N; ++n)
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-        real V, dV;
+        double V, dV;
         edge(g.species[g.sender[e]], g.species[n], g.r[e], V, dV);
-        rv.grad[e] += go[n] * dV;
+        rv.grad[e] += real(go[n] * dV);
       }
   }
 };
@@ -427,7 +410,8 @@ struct EnergyOp : Op {
   std::vector<real> e0;
   int64_t n_scaled;  // inputs [0, n_scaled) are scaled; the rest added as is
   EnergyOp(const Params& p)
-      : scale(p.f("scale")), shift(p.f("shift")), e0(p.reals("e0")), n_scaled(p.i("n_scaled")) {}
+      : scale(p.f("scale")), shift(p.f("shift")), e0(cvt<real>(p.reals("e0"))),
+        n_scaled(p.i("n_scaled")) {}
   std::string name() const override { return "energy"; }
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeScalar;
@@ -485,5 +469,7 @@ std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int ou
   op->out = out;
   return op;
 }
+
+TM_PREC_END
 
 }  // namespace turbomace

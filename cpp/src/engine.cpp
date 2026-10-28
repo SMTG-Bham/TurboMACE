@@ -13,6 +13,7 @@
 
 namespace turbomace {
 
+#ifndef TM_CPU_F32  // type-independent definitions are compiled once, with the float64 engine
 Irreps Irreps::from(const std::vector<int64_t>& flat) {
   Irreps ir;
   for (size_t i = 0; i + 2 < flat.size(); i += 3) {
@@ -34,6 +35,9 @@ const std::vector<double>& Params::reals(const std::string& k) const {
   return it->second;
 }
 
+#endif  // !TM_CPU_F32
+
+TM_PREC_BEGIN
 Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
     : sh_lmax(sh_lmax_), r_max(r_max_), n_elements(n_elements_), values(n_values) {
   if (sh_lmax > sph::kMaxL) throw std::runtime_error("sh_lmax above generated maximum");
@@ -64,6 +68,7 @@ void Engine::set_present_elements(const std::vector<int32_t>& els) {
   prepared = false;
 }
 
+#ifndef TM_CPU_F32
 void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
                       std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E,
                       int64_t S, const int32_t* species, const int32_t* system,
@@ -144,6 +149,7 @@ void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int
   g.r.resize(E);
   g.unit.resize(3 * E);
 }
+#endif  // !TM_CPU_F32
 
 void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
                          const int32_t* system, const int32_t* sender,
@@ -152,11 +158,11 @@ void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species
                    sender, receiver);
 }
 
-void Engine::compute(int64_t N, int64_t E, int64_t S, const real* positions,
+void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
                      const int32_t* species, const int32_t* system, const int32_t* sender,
-                     const int32_t* receiver, const real* shifts, int64_t nl_version,
-                     bool need_forces, bool need_virial, real* energy, real* forces,
-                     real* virial, real* node_energy) {
+                     const int32_t* receiver, const double* shifts, int64_t nl_version,
+                     bool need_forces, bool need_virial, double* energy, double* forces,
+                     double* virial, double* node_energy) {
   const bool rebuild = nl_version < 0 || nl_version != graph_version || N != g.N || E != g.E ||
                        S != g.S;
   if (rebuild) {
@@ -184,15 +190,15 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const real* positions,
 
   // ------------------------------------------------------------ geometry
   {
-    const real* pos = positions;
+    const double* pos = positions;
     TM_PARALLEL_FOR
     for (int64_t e = 0; e < E; ++e) {
       const int64_t ue = edge_perm[e];
       const int64_t s = node_perm[g.sender[e]], r = node_perm[g.receiver[e]];
-      real v[3];
+      double v[3];
       for (int k = 0; k < 3; ++k) v[k] = pos[3 * r + k] - pos[3 * s + k] + shifts[3 * ue + k];
-      const real len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-      const real inv = len > 0 ? real(1) / len : real(0);
+      const double len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+      const double inv = len > 0 ? 1.0 / len : 0.0;
       for (int k = 0; k < 3; ++k) {
         g.vec[3 * e + k] = v[k];
         g.unit[3 * e + k] = v[k] * inv;
@@ -209,8 +215,8 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const real* positions,
     const int64_t nY = Y.cols;
     TM_PARALLEL_FOR
     for (int64_t e = 0; e < E; ++e)
-      sph::eval<real>(sh_lmax, g.unit[3 * e], g.unit[3 * e + 1], g.unit[3 * e + 2],
-                      Y.data.data() + e * nY);
+      sph::eval<real>(sh_lmax, real(g.unit[3 * e]), real(g.unit[3 * e + 1]),
+                      real(g.unit[3 * e + 2]), Y.data.data() + e * nY);
     std::copy(g.r.begin(), g.r.end(), values[r_id].data.begin());
   }
 
@@ -226,8 +232,8 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const real* positions,
   }
 
   const Value& Ev = values[E_id];
-  std::fill(energy, energy + S, real(0));
-  for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += Ev.data[j];
+  std::fill(energy, energy + S, 0.0);
+  for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += double(Ev.data[j]);
   if (node_energy)
     for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = Ev.data[j];
   if (!need_forces && !need_virial) return;
@@ -238,8 +244,8 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const real* positions,
     v.grad.assign(v.data.size(), real(0));
   }
   if (!values[E_id].needs_grad) {  // energy independent of positions
-    if (forces) std::fill(forces, forces + 3 * N, real(0));
-    if (virial) std::fill(virial, virial + 9 * S, real(0));
+    if (forces) std::fill(forces, forces + 3 * N, 0.0);
+    if (virial) std::fill(virial, virial + 9 * S, 0.0);
     return;
   }
   std::fill(values[E_id].grad.begin(), values[E_id].grad.end(), real(1));
@@ -266,18 +272,18 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const real* positions,
     for (int64_t e = 0; e < E; ++e) {
       real Yb[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
       real G[3 * (sph::kMaxL + 1) * (sph::kMaxL + 1)];
-      const real r = g.r[e];
-      real out[3] = {0, 0, 0};
+      const double r = g.r[e];
+      double out[3] = {0, 0, 0};  // accumulate dE/dvec in float64
       if (r > 0) {
-        sph::eval_grad<real>(sh_lmax, g.unit[3 * e], g.unit[3 * e + 1], g.unit[3 * e + 2],
-                             real(1) / r, Yb, G);
+        sph::eval_grad<real>(sh_lmax, real(g.unit[3 * e]), real(g.unit[3 * e + 1]),
+                             real(g.unit[3 * e + 2]), real(1.0 / r), Yb, G);
         for (int64_t k = 0; k < nY; ++k) {
-          const real w = gY[e * nY + k];
+          const double w = gY[e * nY + k];
           out[0] += w * G[3 * k];
           out[1] += w * G[3 * k + 1];
           out[2] += w * G[3 * k + 2];
         }
-        for (int k = 0; k < 3; ++k) out[k] += gr[e] * g.unit[3 * e + k];
+        for (int k = 0; k < 3; ++k) out[k] += double(gr[e]) * g.unit[3 * e + k];
       }
       for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
     }
@@ -285,7 +291,7 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const real* positions,
   if (need_forces && forces) {
     TM_PARALLEL_FOR
     for (int64_t j = 0; j < N; ++j) {
-      real f[3] = {0, 0, 0};
+      double f[3] = {0, 0, 0};
       for (int64_t e = g.row_ptr[j]; e < g.row_ptr[j + 1]; ++e)
         for (int k = 0; k < 3; ++k) f[k] -= g_vec[3 * e + k];
       for (int64_t q = g.send_ptr[j]; q < g.send_ptr[j + 1]; ++q) {
@@ -299,26 +305,27 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const real* positions,
   if (need_virial && virial) {
     // deterministic: fixed static chunks, partials summed in chunk order
     const int64_t nchunk = std::max<int64_t>(1, std::min<int64_t>(64, E / 4096));
-    std::vector<real> part(size_t(nchunk * S * 9), real(0));
+    std::vector<double> part(size_t(nchunk * S * 9), 0.0);
     TM_PARALLEL_FOR
     for (int64_t c = 0; c < nchunk; ++c) {
       const int64_t e0 = E * c / nchunk, e1 = E * (c + 1) / nchunk;
-      real* P = part.data() + c * S * 9;
+      double* P = part.data() + c * S * 9;
       for (int64_t e = e0; e < e1; ++e) {
-        real* W = P + 9 * g.system[g.receiver[e]];
+        double* W = P + 9 * g.system[g.receiver[e]];
         for (int a = 0; a < 3; ++a)
           for (int b = 0; b < 3; ++b) W[3 * a + b] += g.vec[3 * e + a] * g_vec[3 * e + b];
       }
     }
-    std::fill(virial, virial + 9 * S, real(0));
+    std::fill(virial, virial + 9 * S, 0.0);
     for (int64_t c = 0; c < nchunk; ++c)
       for (int64_t s = 0; s < S; ++s)
         for (int a = 0; a < 3; ++a)
           for (int b = 0; b < 3; ++b) {
-            const real* W = part.data() + (c * S + s) * 9;
+            const double* W = part.data() + (c * S + s) * 9;
             virial[9 * s + 3 * a + b] += 0.5 * (W[3 * a + b] + W[3 * b + a]);
           }
   }
 }
+TM_PREC_END
 
 }  // namespace turbomace

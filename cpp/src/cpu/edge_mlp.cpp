@@ -9,6 +9,7 @@
 #include "radial_host.hpp"
 
 namespace turbomace {
+TM_PREC_BEGIN
 namespace {
 
 struct EdgeMlpOp : Op {
@@ -18,7 +19,7 @@ struct EdgeMlpOp : Op {
   std::vector<int> act;
   std::vector<real> cst;
   int64_t nb, K;
-  real r_max;
+  double r_max;
   // per-call storage
   std::vector<real> F, dF;               // [E, nb] features and d/dr
   std::vector<std::vector<real>> Z, Hs;  // pre-activations / activations per layer
@@ -32,7 +33,7 @@ struct EdgeMlpOp : Op {
     const auto& c = p.reals("mlp_csts");
     for (size_t j = 0; j < a.size(); ++j) {
       const std::string key = j == 0 ? "w_r" : "w" + std::to_string(j);
-      W.push_back(p.reals(key));
+      W.push_back(cvt<real>(p.reals(key)));
       width.push_back(p.shape.at(key)[1]);
       act.push_back(int(a[j]));
       cst.push_back(c[j]);
@@ -57,23 +58,27 @@ struct EdgeMlpOp : Op {
     TM_PARALLEL_FOR
     for (int64_t e = 0; e < E; ++e) {
       const int s = g.species[g.sender[e]], t = g.species[g.receiver[e]];
-      real c, dc, x, dx;
+      double c, dc, x, dx;
       poly_cutoff(g.r[e], basis.cut_rmax, basis.cut_p, c, dc);
       basis.transformed(g.r[e], s, t, x, dx);
+      thread_local std::vector<double> bv, dbv;  // basis values in float64, stored as features
+      bv.resize(size_t(nb));
+      dbv.resize(size_t(nb));
+      basis.basis_eval(x, bv.data(), dbv.data());
       real* f = F.data() + e * nb;
       real* df = dF.data() + e * nb;
-      basis.basis_eval(x, f, df);
       for (int64_t k = 0; k < nb; ++k) {
-        const real b = f[k], db = df[k] * dx;
+        const double b = bv[k], db = dbv[k] * dx;
         if (basis.apply_cutoff) {
-          f[k] = b * c;
-          df[k] = db * c + b * dc;
+          f[k] = real(b * c);
+          df[k] = real(db * c + b * dc);
         } else {
-          df[k] = db;
+          f[k] = real(b);
+          df[k] = real(db);
         }
       }
-      cut[e] = c;
-      dcut[e] = dc;
+      cut[e] = real(c);
+      dcut[e] = real(dc);
     }
     const size_t L = W.size();
     Z.resize(L);
@@ -198,5 +203,6 @@ std::unique_ptr<Op> make_edge_mlp_op(const std::string& kind, const Params& p) {
   if (kind == "node_input") return std::make_unique<NodeInputOp>(p);
   return nullptr;
 }
+TM_PREC_END
 
 }  // namespace turbomace

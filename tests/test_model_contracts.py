@@ -131,7 +131,6 @@ def test_cuda_model_rejects_host_pointers_without_device_access(model, inputs):
     ({"device": "cuda:0:1"}, "device must be"),
     ({"radial": "splnie"}, "radial must be"),
     ({"precision": "fp16"}, "precision must be"),
-    ({"precision": "fp32", "device": "cpu"}, "CPU backend supports only"),
 ])
 def test_invalid_backend_options_are_not_silently_ignored(options, message):
     with pytest.raises(ValueError, match=message):

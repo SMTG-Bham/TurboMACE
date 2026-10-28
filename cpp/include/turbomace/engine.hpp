@@ -17,9 +17,13 @@
 #include <string>
 #include <vector>
 
+#include "turbomace/precision.hpp"
+
 namespace turbomace {
 
-using real = double;  // TODO(perf): template feature type (fp32 features, fp64 accumulation)
+#ifndef TM_CPU_F32
+using real = double;  // feature type of the float64 CPU engine (and host-side CUDA setup)
+#endif
 
 struct Irreps {
   struct Block {
@@ -46,6 +50,11 @@ struct Params {
 
 enum class Kind { NodeFeat, NodeScalar, Edge };
 
+TM_PREC_BEGIN
+#ifdef TM_CPU_F32
+using real = float;  // feature type of the float32 CPU engine
+#endif
+
 struct Value {
   Kind kind = Kind::NodeFeat;
   Irreps ir;          // NodeFeat
@@ -55,6 +64,7 @@ struct Value {
   std::vector<real> data, grad;
   int64_t width() const { return kind == Kind::NodeFeat ? ir.dim : cols; }
 };
+TM_PREC_END
 
 struct Graph {
   int64_t N = 0, E = 0, S = 0;
@@ -66,10 +76,12 @@ struct Graph {
   std::vector<int64_t> row_ptr;     // [N+1] edges per receiver
   std::vector<int64_t> send_ptr;    // [N+1] transpose CSR
   std::vector<int64_t> send_edges;  // edge ids grouped by sender (ascending edge id)
-  std::vector<real> vec, r, unit;   // [E,3], [E], [E,3]
+  std::vector<double> vec, r, unit;  // [E,3], [E], [E,3] (float64 in every build)
 };
 
+TM_PREC_BEGIN
 class Engine;
+TM_PREC_END
 
 // Build the internal graph (species-sorted nodes, receiver-sorted edges,
 // transpose CSR) from user-ordered arrays. Shared by all backends.
@@ -78,6 +90,7 @@ void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int
                       int64_t S, const int32_t* species, const int32_t* system,
                       const int32_t* sender, const int32_t* receiver);
 
+TM_PREC_BEGIN
 struct Op {
   std::vector<int> in;
   int out = -1;
@@ -91,6 +104,7 @@ struct Op {
 
 std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int out,
                             const Params& p);
+TM_PREC_END
 
 struct Options {
   bool spline = true;        // splined radial functions (else exact MLP)
@@ -106,6 +120,7 @@ struct Options {
   }
 };
 
+TM_PREC_BEGIN
 class Engine {
  public:
   explicit Engine(int n_values, int n_elements, int sh_lmax, double r_max);
@@ -122,16 +137,19 @@ class Engine {
   // positions [N,3], species [N] (model element index), system [N] (sorted not
   // required), edges sender/receiver [E] (user node ids), shifts [E,3]
   // (cartesian); outputs are caller-provided buffers.
-  void compute(int64_t N, int64_t E, int64_t S, const real* positions,
+  // positions, shifts and all outputs are float64 regardless of the feature type
+  void compute(int64_t N, int64_t E, int64_t S, const double* positions,
                const int32_t* species, const int32_t* system, const int32_t* sender,
-               const int32_t* receiver, const real* shifts, int64_t nl_version,
-               bool need_forces, bool need_virial, real* energy, real* forces,
-               real* virial, real* node_energy);
+               const int32_t* receiver, const double* shifts, int64_t nl_version,
+               bool need_forces, bool need_virial, double* energy, double* forces,
+               double* virial, double* node_energy);
 
   Value& val(int id) { return values.at(id); }
   const std::vector<int64_t>& internal_to_user_nodes() const { return node_perm; }
   // per-atom inputs (user order) for node_input ops, keyed by value id
-  void set_input(int id, std::vector<real> v) { inputs[id] = std::move(v); }
+  void set_input(int id, const std::vector<double>& v) {
+    inputs[id] = std::vector<real>(v.begin(), v.end());
+  }
   const std::vector<real>& input(int id) const {
     auto it = inputs.find(id);
     static const std::vector<real> empty;
@@ -154,9 +172,10 @@ class Engine {
   int64_t graph_version = -1;
   std::vector<int64_t> node_perm, node_inv;  // internal <- user, user <- internal
   std::vector<int64_t> edge_perm;            // internal edge -> user edge
-  std::vector<real> g_vec;                   // dE/dvec per internal edge
+  std::vector<double> g_vec;                 // dE/dvec per internal edge
   std::map<int, std::vector<real>> inputs;
   bool prepared = false;
 };
+TM_PREC_END
 
 }  // namespace turbomace

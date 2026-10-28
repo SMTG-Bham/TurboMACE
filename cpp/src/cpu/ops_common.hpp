@@ -12,34 +12,44 @@ namespace turbomace {
 // activation codes shared with python/turbomace/engine_lowering.py
 enum ActFn { ACT_IDENTITY = 0, ACT_SILU = 1, ACT_TANH = 2, ACT_ABS = 3, ACT_SIGMOID = 4 };
 
-inline real act_f(int fn, real x) {
+// Float64 weights/tables converted to the feature type of the engine being built.
+template <class T>
+inline std::vector<T> cvt(const std::vector<double>& v) {
+  return std::vector<T>(v.begin(), v.end());
+}
+
+// Templated on the value type: host-side table construction calls these with doubles in every build.
+template <class T>
+inline T act_f(int fn, T x) {
   switch (fn) {
-    case ACT_SILU: return x / (real(1) + std::exp(-x));
+    case ACT_SILU: return x / (T(1) + std::exp(-x));
     case ACT_TANH: return std::tanh(x);
     case ACT_ABS: return std::abs(x);
-    case ACT_SIGMOID: return real(1) / (real(1) + std::exp(-x));
+    case ACT_SIGMOID: return T(1) / (T(1) + std::exp(-x));
     default: return x;
   }
 }
-inline real act_df(int fn, real x) {
+template <class T>
+inline T act_df(int fn, T x) {
   switch (fn) {
     case ACT_SILU: {
-      const real s = real(1) / (real(1) + std::exp(-x));
-      return s * (real(1) + x * (real(1) - s));
+      const T s = T(1) / (T(1) + std::exp(-x));
+      return s * (T(1) + x * (T(1) - s));
     }
     case ACT_TANH: {
-      const real t = std::tanh(x);
-      return real(1) - t * t;
+      const T t = std::tanh(x);
+      return T(1) - t * t;
     }
-    case ACT_ABS: return x > 0 ? real(1) : (x < 0 ? real(-1) : real(0));
+    case ACT_ABS: return x > 0 ? T(1) : (x < 0 ? T(-1) : T(0));
     case ACT_SIGMOID: {
-      const real s = real(1) / (real(1) + std::exp(-x));
-      return s * (real(1) - s);
+      const T s = T(1) / (T(1) + std::exp(-x));
+      return s * (T(1) - s);
     }
-    default: return real(1);
+    default: return T(1);
   }
 }
 
+TM_PREC_BEGIN
 // Deterministic, vectorisable dot product: 8 fixed lanes summed in fixed order
 // (a plain reduction loop is not vectorised without -ffast-math reassociation).
 inline real dot8(const real* __restrict a, const real* __restrict b, int64_t n) {
@@ -52,20 +62,23 @@ inline real dot8(const real* __restrict a, const real* __restrict b, int64_t n) 
   return s;
 }
 
-// MACE polynomial envelope and its derivative; exactly 0 for r >= r_max.
-inline void poly_cutoff(real r, real r_max, int p, real& f, real& df) {
+TM_PREC_END
+
+// MACE polynomial envelope and its derivative (float64 in every build); exactly 0 for r >= r_max.
+inline void poly_cutoff(double r, double r_max, int p, double& f, double& df) {
   if (r >= r_max) {
     f = df = 0;
     return;
   }
-  const real u = r / r_max;
-  const real up = std::pow(u, p);
-  const real c1 = (p + 1.0) * (p + 2.0) / 2.0, c2 = p * (p + 2.0), c3 = p * (p + 1.0) / 2.0;
+  const double u = r / r_max;
+  const double up = std::pow(u, p);
+  const double c1 = (p + 1.0) * (p + 2.0) / 2.0, c2 = p * (p + 2.0), c3 = p * (p + 1.0) / 2.0;
   f = 1.0 - c1 * up + c2 * up * u - c3 * up * u * u;
   df = (-c1 * p * up / u + c2 * (p + 1) * up - c3 * (p + 2) * up * u) / r_max;
   if (u == 0) df = 0;
 }
 
+TM_PREC_BEGIN
 // Radial functions are not materialised per edge: consumers evaluate the
 // columns they need on the fly (fused), avoiding E x K storage.
 struct RadialFn {
@@ -83,5 +96,6 @@ std::unique_ptr<Op> make_radial_op(const std::string& kind, const Params& p);
 std::unique_ptr<Op> make_conv_op(const std::string& kind, const Params& p);
 std::unique_ptr<Op> make_symcon_op(const std::string& kind, const Params& p);
 std::unique_ptr<Op> make_edge_mlp_op(const std::string& kind, const Params& p);
+TM_PREC_END
 
 }  // namespace turbomace

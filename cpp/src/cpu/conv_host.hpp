@@ -11,6 +11,7 @@
 
 namespace turbomace {
 
+TM_PREC_BEGIN
 // Per-edge convolution weights: a radial function evaluated on the fly, or a
 // materialised edge value (feature-dependent weights, e.g. the Att block).
 struct WeightSource {
@@ -233,5 +234,7 @@ struct ConvOp : Op {
     }
   }
 };
+
+TM_PREC_END
 
 }  // namespace turbomace
