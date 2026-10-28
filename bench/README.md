@@ -217,3 +217,49 @@ and preserve its allocation details alongside the report.
 `bench_cpu.py`, `bench_gpu.py` and `bench_torchsim.py` remain ad hoc reference
 scripts. They have different timing scopes and output formats and are not inputs
 to the reproducible suite's comparison command.
+
+## Comparison benchmarks against other MACE implementations
+
+`bench.suite` is the regression gate for TurboMACE itself. Two standalone scripts answer the user-facing
+question "how much faster than mace-torch?": they time the other implementations the way a user calls them, on
+the same weights and structures, over a series of cell sizes, and print the result as a multiple of the baseline
+and as throughput in atom-steps/s (`--metric speedup|atom-steps|both`; `--plot file.png` needs matplotlib;
+`--output file.json` keeps every number, the agreement with the baseline and the environment).
+
+Both default to a seeded synthetic 128-channel model (`--model synthetic:small|medium|large`, no download) or take
+a pickled mace-torch model (`--model path/to/model.model`, a trusted local file). Structures are rattled diamond
+cells of about the requested atom counts with up to three elements; every step displaces the atoms slightly and
+evaluates energy, forces and stress (stress only for periodic cells). Tools are written `name[:device[:precision]]`
+with device `cpu` or `gpu` (CUDA if present, else the Apple GPU, fp32).
+
+**Serial speedup** (`bench/compare_serial.py`): one structure per call through ASE calculators, mace-torch as the
+baseline, with symmetrix-xl and TurboMACE (CPU, and GPU where available).
+
+```bash
+python -m bench.compare_serial                                  # 8-1728 atoms, every tool that is installed
+python -m bench.compare_serial --model my.model --sizes 64,216,512,1000,2000 \
+    --tools mace:cpu,symmetrix:cpu,turbomace:cpu,turbomace:gpu --metric speedup --plot bench/results/serial.png
+```
+
+**Batching** (`bench/compare_batched.py`): `B` cells per call, over cell sizes x batch sizes. `mace-torchsim` is
+mace-torch through torch-sim's `MaceTorchSimModel` (the baseline: speedups are multiples of batched mace-torch;
+`--baseline mace-serial` gives multiples of serial mace-torch), compared with `turbomace-torchsim`,
+TurboMACE's native batched `compute([atoms, ...])` (`turbomace-batch`) and serial loops of both.
+
+```bash
+python -m bench.compare_batched --sizes 8,64,216 --batches 1,2,4,8,16,32
+python -m bench.compare_batched --device gpu --sizes 64 --batches 1,8,64,256 --metric atom-steps --plot bench/results/batched.png
+```
+
+Notes for reading the numbers:
+
+* mace-torch cannot run on the Apple GPU (its model casts energies to float64), so on a Mac its tools use the CPU
+  and the GPU speedups are TurboMACE-on-Metal over mace-torch-on-CPU. symmetrix has no Metal backend either.
+* symmetrix needs its Python package and `symmetrix_extract_mace` (the script extracts and caches the JSON model). Its
+  fast kernels are compiled at run time with `$CXX`; Apple clang cannot compile them, so a Homebrew `g++` is used
+  when `CXX` is unset. Set `--threads` to match across tools.
+* The TurboMACE tools each get their own engine so that one tool's systems do not evict another's cached neighbour
+  graph (engines can be shared safely: all front ends draw graph versions from one process-wide counter).
+* The calculators' own neighbour handling is included (TurboMACE and symmetrix reuse a Verlet skin; mace-torch builds a
+  list every step), as in MD. Timings on a busy laptop vary by up to 2x: use more `--steps` and compare minima.
+
