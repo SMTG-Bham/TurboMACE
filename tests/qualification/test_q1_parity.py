@@ -201,6 +201,7 @@ def test_spline_on_a_foundation_model(qual):
     o = mace_oracle(model, [at])
     tm = load(export_model(model), radial="spline", spline_tol=1e-7)
     r = engine_on_oracle_graph(tm, o)
+    assert_spline_tables_used(tm)
     n = len(at)
     qual.check("1 foundation model", "spline energy", abs(o["energy"][0] - r["energy"][0]) / n, 1e-8, "eV/atom")
     qual.check("1 foundation model", "spline forces", np.abs(o["forces"] - r["forces"]).max(), 2e-6, "eV/A")
@@ -232,6 +233,7 @@ def test_foundation_model_bond_scan(qual):
     atoms = [Atoms(numbers=[z, z], positions=[[0, 0, 0], [r, 0, 0]]) for r in radii]
     o = mace_oracle(model, atoms)
     out = tm.compute(atoms, stress=False)
+    assert_spline_tables_used(tm)
     qual.check("1 foundation scan", "spline energy per atom",
                np.abs(out["energy"] - o["energy"]).max() / 2, 1e-7, "eV/atom")
     qual.check("1 foundation scan", "spline forces",
