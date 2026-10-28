@@ -197,3 +197,45 @@ def test_spline_on_a_foundation_model(qual):
     n = len(at)
     qual.check("1 foundation model", "spline energy", abs(o["energy"][0] - r["energy"][0]) / n, 1e-8, "eV/atom")
     qual.check("1 foundation model", "spline forces", np.abs(o["forces"] - r["forces"]).max(), 2e-6, "eV/A")
+
+
+@pytest.mark.slow
+def test_foundation_model_bond_scan(qual):
+    """A real checkpoint: bond forces and both sides of its cutoff against MACE.
+
+    Source-model cutoff jumps are recorded separately from conversion errors;
+    this test does not assume that every supported source model is smooth.
+    """
+    path = os.environ.get("TM_QUAL_CHECKPOINT")
+    if not path or not Path(path).exists():
+        pytest.skip("set TM_QUAL_CHECKPOINT to a mace-torch model file")
+    import torch
+    from ase import Atoms
+
+    model = torch.load(path, map_location="cpu", weights_only=False).double().eval()
+    prog = export_model(model)
+    tm = load(prog, spline_tol=1e-7)
+    zs = [int(z) for z in model.atomic_numbers]
+    z = 14 if 14 in zs else (6 if 6 in zs else zs[0])
+    rmax = tm.r_max
+    radii = np.unique(np.concatenate([
+        np.linspace(max(0.8, 0.25 * rmax), 1.05 * rmax, 65),
+        [rmax - 1e-6, rmax + 1e-6],
+    ]))
+    atoms = [Atoms(numbers=[z, z], positions=[[0, 0, 0], [r, 0, 0]]) for r in radii]
+    o = mace_oracle(model, atoms)
+    out = tm.compute(atoms, stress=False)
+    qual.check("1 foundation scan", "spline energy per atom",
+               np.abs(out["energy"] - o["energy"]).max() / 2, 1e-7, "eV/atom")
+    qual.check("1 foundation scan", "spline forces",
+               np.abs(out["forces"] - o["forces"]).max(), 1e-5, "eV/A")
+    left = np.flatnonzero(radii == rmax - 1e-6)[0]
+    right = np.flatnonzero(radii == rmax + 1e-6)[0]
+    source_f = o["forces"].reshape(-1, 2, 3)[:, 1, 0]
+    out_f = out["forces"].reshape(-1, 2, 3)[:, 1, 0]
+    for label, energy, forces in (("source", o["energy"], source_f),
+                                  ("spline", out["energy"], out_f)):
+        qual.note("1 foundation scan", label + " cutoff energy difference",
+                  abs(energy[right] - energy[left]), "eV")
+        qual.note("1 foundation scan", label + " cutoff force difference",
+                  abs(forces[right] - forces[left]), "eV/A")
