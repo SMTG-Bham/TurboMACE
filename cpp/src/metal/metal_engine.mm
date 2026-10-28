@@ -638,7 +638,9 @@ struct MRadialOp : MOp {
     v.provider = &R;
   }
   void prepare(Eng& E) override {
-    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err);
+    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true);
+    if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
+    if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
     if (!R.host.use_spline)
       fail("the Metal backend needs radial spline tables: raise spline_mem_budget or spline_tol");
     // interleave the coefficients: [table][interval][4][n_out] -> [table][interval][n_out][4]
@@ -647,12 +649,12 @@ struct MRadialOp : MOp {
       const int64_t n_out = R.host.n_out, rows = int64_t(src.size()) / (4 * n_out);
       R.table.ensure(src.size());
       float* dst = R.table.p();
-      const float* sp = src.data();
+      const double* sp = src.data();
       par_for(rows, [&](int64_t r) {
-        const float* a = sp + r * 4 * n_out;
+        const double* a = sp + r * 4 * n_out;
         float* b = dst + r * 4 * n_out;
         for (int64_t c = 0; c < n_out; ++c)
-          for (int k = 0; k < 4; ++k) b[4 * c + k] = a[k * n_out + c];
+          for (int k = 0; k < 4; ++k) b[4 * c + k] = float(a[k * n_out + c]);
       });
     }
     R.fill_sploc();

@@ -23,7 +23,7 @@ def program():
     pytest.param("CudaEngineF32", marks=pytest.mark.cuda),
 ])
 def native_engine(request):
-    if request.param != "Engine":
+    if request.param.startswith("Cuda"):
         import torch
 
         if not (_core.has_cuda and torch.cuda.is_available()):

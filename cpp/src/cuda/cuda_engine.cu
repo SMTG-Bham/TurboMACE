@@ -90,7 +90,7 @@ using DBuf = cuda_detail::DeviceBuffer<T>;
 // Radial spline evaluation on device (table built on host by RadialOp). Interval location is done in
 // float64; the cubic is evaluated in the feature type.
 struct DSpline {
-  const float* table = nullptr;
+  const fp* table = nullptr;
   const int32_t* pair_table = nullptr;
   int64_t n_int = 0, n_out = 0;
   int n_el = 0;
@@ -100,7 +100,7 @@ struct DSpline {
   double seg_inv_h[RadialOp::kSeg];
 
   // locate the table row of (edge species pair, r); returns false beyond r_cut
-  __device__ __forceinline__ bool locate(int s, int t, double r, const float*& row, fp& tt,
+  __device__ __forceinline__ bool locate(int s, int t, double r, const fp*& row, fp& tt,
                                          fp& ih) const {
     if (r >= r_cut) return false;
     int sg = int(r * inv_seg_len);
@@ -114,10 +114,10 @@ struct DSpline {
     row = table + (size_t(tab) * n_int + seg_start[sg] + i) * 4 * n_out;
     return true;
   }
-  __device__ __forceinline__ fp val(const float* row, fp t, int64_t c) const {
+  __device__ __forceinline__ fp val(const fp* row, fp t, int64_t c) const {
     return row[c] + t * (row[n_out + c] + t * (row[2 * n_out + c] + t * row[3 * n_out + c]));
   }
-  __device__ __forceinline__ fp der(const float* row, fp t, fp ih, int64_t c) const {
+  __device__ __forceinline__ fp der(const fp* row, fp t, fp ih, int64_t c) const {
     return (row[n_out + c] + t * (2 * row[2 * n_out + c] + 3 * t * row[3 * n_out + c])) * ih;
   }
 };
@@ -521,7 +521,7 @@ __global__ void k_edge_sum(int64_t N, DSpline sp, int64_t col, const int64_t* ro
   if (n >= N) return;
   fp s = 0;
   for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
-    const float* row;
+    const fp* row;
     fp t, ih;
     if (!sp.locate(species[snd[e]], species[n], r[e], row, t, ih)) continue;
     if (go) gr[e] += go[n] * sp.der(row, t, ih, col);
@@ -806,7 +806,7 @@ __global__ void k_conv_fwd(int64_t N, ConvDev c, DSpline sp, WSrc ws,
   for (int i = tid; i < nco * 32; i += B) acc[i] = 0;
   int par = 0;
   for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     const int64_t s = snd[e];
     if (!ws.Wm && !sp.locate(species[s], species[n], r[e], row, t, ih)) continue;  // uniform
@@ -861,7 +861,7 @@ __global__ void k_conv_bwd_recv(int64_t N, ConvDev c, DSpline sp, WSrc ws,
   fp* part = sm + size_t(nv) * B;
   int par = 0;
   for (int64_t e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     const int64_t s = snd[e];
     const bool active = ws.Wm ? true : sp.locate(species[s], species[n], r[e], row, t, ih);
@@ -926,7 +926,7 @@ __global__ void k_conv_bwd_send_blk(int64_t N, ConvDev c, DSpline sp, WSrc ws,
   for (int64_t q0 = send_ptr[s]; q0 < send_ptr[s + 1]; ++q0) {
     const int64_t e = send_edges[q0];
     const int64_t n = rcv[e];
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     if (!ws.Wm && !sp.locate(species[s], species[n], r[e], row, t, ih)) continue;  // uniform
     fp* Ts = Tbuf + par * c.nT;
@@ -982,7 +982,7 @@ __global__ void k_conv_bwd_send(int64_t N, ConvDev c, DSpline sp, WSrc ws,
   for (int64_t q0 = send_ptr[s] + wid; q0 < send_ptr[s + 1]; q0 += 4) {
     const int64_t e = send_edges[q0];
     const int64_t n = rcv[e];
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     if (!ws.Wm && !sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
     fp* Ts = wbase + par * c.nT;
@@ -1293,7 +1293,7 @@ struct CGate : COp {
 
 struct CudaRadial {
   RadialOp host;
-  DBuf<float> table;
+  DBuf<fp> table;
   DBuf<int32_t> pair_table;
   DSpline sp{};
   explicit CudaRadial(const Params& p) : host(p) {}
@@ -1309,7 +1309,9 @@ struct CRadial : COp {
     v.provider = &R;
   }
   void prepare(CudaEngineImpl& E) override {
-    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err);
+    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>);
+    if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
+    if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
     if (!R.host.use_spline)
       throw std::runtime_error(
           "CUDA backend needs radial spline tables: raise spline_mem_budget or spline_tol");
@@ -1624,9 +1626,9 @@ struct CConv : COp {
     o << "#define NY " << NY << "\n#define NYP " << (nyp ? nyp : NY) << "\n#define KSEG " << RadialOp::kSeg << "\n";
     o << R"SRC(
 struct DSpline {
-  const float* table; const int* pair_table; long long n_int, n_out; int n_el;
+  const fp* table; const int* pair_table; long long n_int, n_out; int n_el;
   double r_cut, seg_len, inv_seg_len; long long seg_start[KSEG + 1]; int seg_n[KSEG]; double seg_inv_h[KSEG];
-  __device__ __forceinline__ bool locate(int s, int t, double r, const float*& row, fp& tt, fp& ih) const {
+  __device__ __forceinline__ bool locate(int s, int t, double r, const fp*& row, fp& tt, fp& ih) const {
     if (r >= r_cut) return false;
     int sg = int(r * inv_seg_len);
     if (sg >= KSEG) sg = KSEG - 1;
@@ -1639,10 +1641,10 @@ struct DSpline {
     row = table + ((unsigned long long)tab * n_int + seg_start[sg] + i) * 4 * n_out;
     return true;
   }
-  __device__ __forceinline__ fp val(const float* row, fp t, long long c) const {
+  __device__ __forceinline__ fp val(const fp* row, fp t, long long c) const {
     return row[c] + t * (row[n_out + c] + t * (row[2 * n_out + c] + t * row[3 * n_out + c]));
   }
-  __device__ __forceinline__ fp der(const float* row, fp t, fp ih, long long c) const {
+  __device__ __forceinline__ fp der(const fp* row, fp t, fp ih, long long c) const {
     return (row[n_out + c] + t * (2 * row[2 * n_out + c] + 3 * t * row[3 * n_out + c])) * ih;
   }
 };
@@ -1657,7 +1659,7 @@ extern "C" __global__ void conv_recv_jit(long long N, int C, int J, DSpline sp,
   const int u = threadIdx.x, lane = u & 31, wid = u >> 5, nw = blockDim.x >> 5;
   int par = 0;
   for (long long e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     const long long s = snd[e];
     if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;  // uniform
@@ -1749,7 +1751,7 @@ extern "C" __global__ void conv_fwd_jit(long long N, int C, DSpline sp, const lo
 #pragma unroll
   for (int k = 0; k < NCO; ++k) acc[k] = 0;
   for (long long e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     const long long s = snd[e];
     if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
@@ -1801,7 +1803,7 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
   for (long long q0 = send_ptr[s]; q0 < send_ptr[s + 1]; ++q0) {
     const long long e = send_edges[q0];
     const long long n = rcv[e];
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
     const fp* Ye = Y + e * NY;

@@ -14,7 +14,8 @@ import numpy as np
 import pytest
 
 import turbomace._core as core
-from helpers import FEATURES, make_model, mace_oracle, sample_structures
+from helpers import (FEATURES, assert_spline_tables_used, load_spline_for_accuracy,
+                     make_model, mace_oracle, sample_structures)
 from test_engine_cpu import engine_on_oracle_graph
 from test_export_reference import ENERGY_ONLY, VARIANTS
 from turbomace import load
@@ -62,8 +63,10 @@ def _oracle(name):
 def test_cpu_against_mace(name, mode, tols, qual):
     # spline mode is gated at spline_tol=1e-10, as in tests/test_engine_cpu.py
     for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], _oracle(name)):
-        tm = load(prog, radial=mode, spline_tol=1e-10)
+        tm = load_spline_for_accuracy(prog) if mode == "spline" else load(prog, radial="exact")
         (de, df, ds), scale = _errors(o, engine_on_oracle_graph(tm, o))
+        if mode == "spline":
+            assert_spline_tables_used(tm)
         tag = f"{name}{'/' + str(head) if head else ''} {mode}"
         qual.check("1 cpu parity", tag + " energy", de, tols[0] * scale[0], "eV/atom")
         qual.check("1 cpu parity", tag + " forces", df, tols[1] * scale[1], "eV/A")
@@ -74,7 +77,9 @@ def test_cpu_against_mace(name, mode, tols, qual):
 def test_cpu_spline_at_the_default_tolerance_is_recorded(name, qual):
     """Not gated: the error users get with ``spline_tol=1e-7``, for the table."""
     for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], _oracle(name)):
-        (de, df, ds), _ = _errors(o, engine_on_oracle_graph(load(prog, radial="spline"), o))
+        tm = load(prog, radial="spline")
+        (de, df, ds), _ = _errors(o, engine_on_oracle_graph(tm, o))
+        assert_spline_tables_used(tm)
         tag = f"{name}{'/' + str(head) if head else ''}"
         qual.note("1 spline default tol", tag + " energy", de, "eV/atom")
         qual.note("1 spline default tol", tag + " forces", df, "eV/A")
@@ -97,9 +102,11 @@ def test_cpu_is_bitwise_deterministic(qual):
 def test_cuda_fp64_against_cpu_and_fp32_against_mace(name, qual):
     kw = VARIANTS[name]
     for head, (prog, o) in zip(kw.get("heads") or [None], _oracle(name)):
-        cpu = load(prog, radial="spline", spline_tol=1e-10)
-        gpu = load(prog, device="cuda", spline_tol=1e-10)
+        cpu = load_spline_for_accuracy(prog)
+        gpu = load_spline_for_accuracy(prog, device="cuda")
         a, b = engine_on_oracle_graph(cpu, o), engine_on_oracle_graph(gpu, o)
+        assert_spline_tables_used(cpu)
+        assert_spline_tables_used(gpu)
         tag = f"{name}{'/' + str(head) if head else ''}"
         for k in ("energy", "forces", "stress"):
             # summation order differs between the CPU modules (FMA, AVX) and CUDA; the relative
