@@ -2,7 +2,7 @@
 #pragma once
 #include <cstddef>
 
-enum cudaError_t { cudaSuccess = 0, cudaErrorMemoryAllocation = 2 };
+enum cudaError_t { cudaSuccess = 0, cudaErrorInvalidValue = 1, cudaErrorMemoryAllocation = 2 };
 enum cudaMemcpyKind { cudaMemcpyHostToDevice };
 const char* cudaGetErrorString(cudaError_t);
 cudaError_t cudaMalloc(void**, size_t);

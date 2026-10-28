@@ -10,6 +10,7 @@ namespace {
 std::unordered_map<void*, size_t> allocations;
 size_t malloc_calls = 0, free_calls = 0;
 bool fail_next_allocation = false;
+bool fail_next_free = false;
 }  // namespace
 
 const char* cudaGetErrorString(cudaError_t) { return "injected allocation failure"; }
@@ -30,6 +31,10 @@ cudaError_t cudaMalloc(void** ptr, size_t bytes) {
 
 cudaError_t cudaFree(void* ptr) {
   ++free_calls;
+  if (fail_next_free) {  // the allocation stays with the (fake) runtime, as after a real failure
+    fail_next_free = false;
+    return cudaErrorInvalidValue;
+  }
   assert(allocations.erase(ptr) == 1);
   std::free(ptr);
   return cudaSuccess;
@@ -94,6 +99,27 @@ int main() {
     assert(buffer.p == nullptr && buffer.n == 0);
     assert(moved.p && moved.n >= 16);
   }
+  assert(allocations.empty());
+  // A failing cudaFree must leave the buffer empty and must not be followed by a second free of the
+  // same pointer when the buffer is destroyed (issue: dangling pointer after a failed free).
+  size_t frees_after_failure = 0;
+  void* leaked = nullptr;
+  {
+    DeviceBuffer<int> buffer;
+    buffer.ensure(8);
+    leaked = buffer.p;
+    fail_next_free = true;
+    bool failed = false;
+    try {
+      buffer.ensure(64);
+    } catch (const std::runtime_error&) {
+      failed = true;
+    }
+    assert(failed && buffer.p == nullptr && buffer.n == 0);
+    frees_after_failure = free_calls;
+  }
+  assert(free_calls == frees_after_failure);  // the destructor freed nothing
+  assert(allocations.erase(leaked) == 1);     // only the injected failure kept the allocation
   assert(allocations.empty());
   // Overflow in the requested byte count, growth headroom, or its byte count.
   const size_t maximum = std::numeric_limits<size_t>::max();

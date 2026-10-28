@@ -42,10 +42,12 @@ struct DeviceBuffer {
     if (m > max_elements || m / 4 > max_elements - m)
       throw std::overflow_error("CUDA buffer allocation size exceeds size_t");
     const size_t cap = m + m / 4;
-    // Release before allocating to keep growth from requiring both buffers in VRAM.
-    if (p) check_buffer_cuda(cudaFree(p), "cudaFree");
-    p = nullptr;
+    // Release before allocating to keep growth from requiring both buffers in VRAM. The buffer gives
+    // up the pointer first: if cudaFree fails the buffer is already empty, so the destructor cannot
+    // free the same pointer a second time.
+    T* old = std::exchange(p, nullptr);
     n = 0;
+    if (old) check_buffer_cuda(cudaFree(old), "cudaFree");
     // Failed allocation must leave an empty buffer, including on a smaller retry.
     void* allocation = nullptr;
     check_buffer_cuda(cudaMalloc(&allocation, cap * sizeof(T)), "cudaMalloc");
