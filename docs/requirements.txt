@@ -1,4 +1,4 @@
-# Keep this list aligned with the documentation build in CI, if one is added.
+# Used by Read the Docs (.readthedocs.yaml) and by `make -C docs html`.
 # Build the docs without compiling the C++ extension: autodoc mocks the native
 # module and the heavy optional dependencies (see conf.py).
 myst-nb>=1.2,<2

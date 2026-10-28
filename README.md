@@ -74,6 +74,17 @@ Everything you can switch, and where. Defaults are in bold.
 | `TURBOMACE_NATIVE` | `ON`, **`OFF`** | Compile with `-march=native`, for local builds only. |
 | `TURBOMACE_ISA_VARIANTS` | **`AUTO`**, `ON`, `OFF` | Also build the CPU engine as `_core_v3` (AVX2+FMA) and `_core_v4` (AVX-512) and pick the best at import (`AUTO`: x86-64 non-native builds off macOS). Each is a full extra module. |
 
+## Documentation
+
+The user guide, configuration reference, HPC notes and API reference are in `docs/` (Sphinx, MyST Markdown, pydata-sphinx-theme). The build does not need the compiled extension:
+
+```bash
+pip install -r docs/requirements.txt
+make -C docs html          # output in docs/_build/html
+```
+
+`.readthedocs.yaml` configures the Read the Docs build (warnings are errors).
+
 ## Local development with Conda
 
 ```bash

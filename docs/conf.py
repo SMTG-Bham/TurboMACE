@@ -14,8 +14,11 @@ copyright = "2026, TurboMACE contributors"
 
 try:
     release = version("turbomace")
-except PackageNotFoundError:
-    release = "0.1.0"
+except PackageNotFoundError:  # not installed (Read the Docs): read pyproject.toml
+    import tomllib
+
+    release = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())[
+        "project"]["version"]
 version = release
 
 extensions = [
