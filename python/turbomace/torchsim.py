@@ -1,6 +1,7 @@
 """torch-sim ModelInterface backed by the TurboMACE engine.
 
-Neighbour lists are built with torch-sim's ``torchsim_nl`` at ``r_max + skin``
+Neighbour lists are built at ``r_max + skin`` (on the GPU by
+:func:`turbomace.neighbors.cuda_neighbor_list`, on the CPU by torch-sim's ``torchsim_nl``)
 and reused while atoms remain within the Verlet skin at a fixed cell and PBC.
 Any cell or PBC change rebuilds the list, including newly reachable periodic
 images. Edges beyond ``r_max`` contribute exactly zero, so reuse is exact.
@@ -69,7 +70,8 @@ class TorchSimModel(ModelInterface):
     neighbor_list_fn : callable, optional
         Neighbour list function with the signature of ``torch_sim.neighbors.torchsim_nl``:
         ``fn(positions, cell, pbc, cutoff, system_idx) -> (mapping, system_mapping,
-        shifts_idx)``. Defaults to ``torchsim_nl``.
+        shifts_idx)``. Defaults to :func:`turbomace.neighbors.cuda_neighbor_list` on CUDA models
+        and to ``torchsim_nl`` on the CPU.
 
     Attributes
     ----------
@@ -110,6 +112,9 @@ class TorchSimModel(ModelInterface):
         if not np.isfinite(self.skin) or self.skin < 0:
             raise ValueError("skin must be finite and non-negative")
         self.r_max = self.tm.r_max
+        if neighbor_list_fn is None and self._device.type == "cuda":
+            from .neighbors import cuda_neighbor_list
+            neighbor_list_fn = cuda_neighbor_list
         self.nl_fn = neighbor_list_fn or torchsim_nl
         self._cache = None
 

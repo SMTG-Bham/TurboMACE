@@ -62,7 +62,7 @@ Everything you can switch, and where. Defaults are in bold.
 | Adapter | Options |
 |---|---|
 | `TurboMACECalculator(model, radial=, spline_tol=, skin=, neighbor_backend=)` | `radial`, `spline_tol`: as above, applied when `model` is a path (CPU, fp64); with an already loaded model a conflicting value raises `ValueError`. `skin` (**0.5** Å; `0` rebuilds the list every call) enables the neighbour-list reuse above; `neighbor_backend` is `"native"`, `"vesin"` or `"cuda"` (the GPU cell list, needs a CUDA build and a GPU). When the cell is periodic in all directions the stress is computed with the forces in one engine call (so a barostat's `get_stress()` does not trigger a second evaluation). |
-| `TorchSimModel(model, ...)` | `skin` (**0.5** Å; `0` rebuilds the neighbour list every call), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `dtype`, `neighbor_list_fn` (a custom neighbour-list function). |
+| `TorchSimModel(model, ...)` | `skin` (**0.5** Å; `0` rebuilds the neighbour list every call), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `dtype`, `neighbor_list_fn` (a custom neighbour-list function; the default is the GPU cell list on CUDA models and torch-sim's list on the CPU). |
 
 **Engine:** `model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` also sets the spline memory budget (**512 MB**). Past it the CPU falls back to the exact radial MLP (much slower) and emits a `turbomace.TurboMACEWarning`, and CUDA raises an error.
 

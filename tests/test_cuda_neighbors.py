@@ -200,7 +200,7 @@ def test_torch_sim_adapter_with_the_gpu_list_matches_the_default():
     tm = load(export_model(make_model(zs=(1, 6, 8, 12, 14, 26))), device="cuda", radial="spline")
     state = ts.io.atoms_to_state(sample_structures()[:2], device=DEV, dtype=torch.float64)
     gpu = TorchSimModel(tm, skin=0.5, neighbor_list_fn=cuda_neighbor_list)(state)
-    default = TorchSimModel(tm, skin=0.5)(state)
+    default = TorchSimModel(tm, skin=0.5, neighbor_list_fn=ts.neighbors.torchsim_nl)(state)
     for name in ("energy", "forces", "stress"):
         torch.testing.assert_close(gpu[name], default[name], atol=1e-9, rtol=0)
 
@@ -220,3 +220,12 @@ def test_ase_cuda_backend_matches_the_native_one():
     np.testing.assert_allclose(results[0][0], results[1][0], atol=1e-9)
     np.testing.assert_allclose(results[0][1], results[1][1], atol=1e-9)
     np.testing.assert_allclose(results[0][2], results[1][2], atol=1e-10)
+
+
+def test_torchsim_model_defaults_to_the_gpu_list_on_cuda():
+    pytest.importorskip("torch_sim")
+    from turbomace.torchsim import TorchSimModel
+
+    tm = load(export_model(make_model()), device="cuda", radial="spline")
+    assert TorchSimModel(tm).nl_fn is cuda_neighbor_list
+    assert TorchSimModel(tm, neighbor_list_fn=len).nl_fn is len

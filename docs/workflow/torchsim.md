@@ -23,7 +23,7 @@ An integrator example is in {doc}`../examples/index`.
 | `compute_stress` | `True` | Return stress |
 | `skin` | `0.5` (Å) | Verlet skin; `0` rebuilds the neighbour list on every call |
 | `radial`, `spline_tol` | unset (`"spline"`, `1e-7` for a path) | Applied when `model` is a path. With a loaded model a differing value raises `ValueError`; set them in `tm.load` |
-| `neighbor_list_fn` | torch-sim's `torchsim_nl` | A custom neighbour-list function with the torch-sim signature. `turbomace.neighbors.cuda_neighbor_list` is a GPU cell list with that signature (CUDA build only); on an A100 it is 2-3.6x faster than `torch_sim.neighbors.alchemiops_nl_cell_list` with identical edge sets (see `PERF_NOTES.md`). It is not the default. |
+| `neighbor_list_fn` | `cuda_neighbor_list` on CUDA models, torch-sim's `torchsim_nl` on the CPU | A custom neighbour-list function with the torch-sim signature. `turbomace.neighbors.cuda_neighbor_list` is a GPU cell list with that signature (CUDA build only); on an A100 it is 2-3.6x faster than `torch_sim.neighbors.alchemiops_nl_cell_list` with identical edge sets (see `PERF_NOTES.md`). It is the default on CUDA models. |
 
 `skin` must be finite and non-negative, otherwise `ValueError`. `compute_forces` and `compute_stress` can also be changed afterwards as attributes.
 
