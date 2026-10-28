@@ -31,6 +31,8 @@ class CudaEngine {
   std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
+  // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
+  void check_geometry() const;
 
   // positions [N,3] f64, species/system [N] i32, sender/receiver [E] i32,
   // shifts [E,3] f64; outputs energy [S], forces [N,3], virial [S,3,3]
@@ -59,6 +61,8 @@ class CudaEngineF32 {
   std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
+  // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
+  void check_geometry() const;
 
   // positions [N,3] f64, species/system [N] i32, sender/receiver [E] i32,
   // shifts [E,3] f64; outputs energy [S], forces [N,3], virial [S,3,3]

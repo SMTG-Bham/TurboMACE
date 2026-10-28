@@ -377,14 +377,17 @@ class TurboMACE:
     def spline_error(self) -> float:
         """float: Largest radial spline error measured when the engine was last prepared.
 
-        The error is relative to the column maximum, so it can be compared with ``spline_tol``.
+        Samples the stored coefficients after rounding: values and derivatives (scaled by
+        0.1 angstrom) are normalized by the sampled column maximum. Polynomial diagnostics
+        use float64 arithmetic; backend evaluation roundoff is excluded. This is a sampled
+        radial diagnostic, not a global bound or an energy/force error guarantee.
         It is ``0.0`` before the first evaluation and when splines are not in use.
         """
         return float(self.engine.spline_error)
 
     @property
     def notices(self) -> List[str]:
-        """Messages about fallbacks the engine has taken so far (also emitted as warnings).
+        """Fallback and spline-accuracy notices recorded so far (also emitted as warnings).
 
         Examples are the exact radial MLP used because the spline tables exceed the memory
         budget (CPU), or the generic CUDA kernels used because NVRTC specialisation was not
@@ -452,7 +455,7 @@ class TurboMACE:
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True,
-                      features=None, node_energy: bool = False):
+                      features=None, node_energy: bool = False, *, check_geometry: bool = False):
         """Evaluate the model on torch tensors without copying (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
@@ -460,8 +463,10 @@ class TurboMACE:
         ``mps`` device are used in place (zero copy) and must be float32 (Apple GPUs have no
         float64); geometry, forces and the virial are then computed in float32 on the GPU, and the
         outputs are float32 MPS tensors. CPU tensors (float64) go through unified memory. Tensor metadata
-        is checked without copying or synchronizing device data. Callers must
-        provide valid geometry and update ``version`` when graph metadata changes.
+        is checked without copying or synchronizing device data. CPU and Metal validate geometry
+        during evaluation. CUDA calls are asynchronous by default: pass ``check_geometry=True``
+        to synchronize and reject invalid geometry before returning. Callers must update
+        ``version`` when graph metadata changes.
 
         Parameters
         ----------
@@ -492,6 +497,11 @@ class TurboMACE:
             :func:`turbomace.embedding.joint_embedding`). Tensors are converted to numpy.
         node_energy : bool, optional
             Return per-atom energies (default ``False``).
+        check_geometry : bool, keyword-only, optional
+            On CUDA, synchronize the evaluation and reject nonfinite positions or shifts, zero
+            edge displacements and squared distances that underflow or overflow. Default ``False``
+            preserves asynchronous execution and requires valid geometry from the caller.
+            CPU and Metal always validate geometry, independently of this option.
 
         Returns
         -------
@@ -519,6 +529,11 @@ class TurboMACE:
             negative or conjugate bits or the wrong shape; if ``n_systems`` is negative, too
             large, or zero for a nonempty system; or if the atom or edge count exceeds the int32
             range. Invalid embedding features also raise ``ValueError``.
+        RuntimeError
+            If checked geometry is invalid. Positive distances whose squared norm underflows
+            or whose consumed radius/inverse radius cannot be represented in the backend's
+            precision are reported as too small, separately from exact coincidence. These
+            representability limits depend on the backend and requested outputs.
         """
         import torch
 
@@ -587,6 +602,8 @@ class TurboMACE:
                                     ptr(system), ptr(sender), ptr(receiver), ptr(shifts),
                                     int(version), forces, virial, ptr(energy), ptr(F), ptr(W), ptr(NE),
                                     stream)
+            if check_geometry:
+                self.engine.check_geometry()
         else:
             self.engine.compute(positions.numpy(), species.numpy(), system.numpy(),
                                 sender.numpy(), receiver.numpy(), shifts.numpy(), S, int(version),
@@ -641,6 +658,10 @@ class TurboMACE:
         ------
         ValueError
             If the input arrays are invalid; on CUDA, see :meth:`compute_torch`.
+        RuntimeError
+            If positions or shifts are nonfinite, atoms coincide along an edge, or the squared
+            edge distance underflows or overflows. CUDA geometry is checked after the existing
+            output transfer to the host.
         """
         if self.is_cuda:
             import torch
@@ -652,7 +673,9 @@ class TurboMACE:
                 t(g.system, torch.int32), t(g.sender, torch.int32), t(g.receiver, torch.int32),
                 t(np.asarray(g.shifts).reshape(-1, 3), torch.float64), g.n_systems, g.version,
                 forces, virial, features, node_energy=node_energy)
-            return {k: v.cpu().numpy() for k, v in res.items()}
+            out = {k: v.cpu().numpy() for k, v in res.items()}
+            self.engine.check_geometry()
+            return out
         N, S = len(g.positions), int(g.n_systems)
         self._set_features(g.system, S, features)
         out = {"energy": np.empty(S)}

@@ -406,11 +406,11 @@ struct ZblOp : Op {
 
 // ---------------------------------------------------------------- energy
 struct EnergyOp : Op {
-  real scale, shift;
-  std::vector<real> e0;
+  double scale, shift;
+  std::vector<double> e0;
   int64_t n_scaled;  // inputs [0, n_scaled) are scaled; the rest added as is
   EnergyOp(const Params& p)
-      : scale(p.f("scale")), shift(p.f("shift")), e0(cvt<real>(p.reals("e0"))),
+      : scale(p.f("scale")), shift(p.f("shift")), e0(p.reals("e0")),
         n_scaled(p.i("n_scaled")) {}
   std::string name() const override { return "energy"; }
   void declare(Engine& eng) override {
@@ -424,11 +424,14 @@ struct EnergyOp : Op {
       const real* x = eng.val(in[k]).data.data();  // scalar per node (width 1)
       for (int64_t n = 0; n < g.N; ++n) o[n] += x[n];
     }
-    for (int64_t n = 0; n < g.N; ++n) o[n] = e0[g.species[n]] + scale * o[n] + shift;
+    auto& final = eng.final_node_energy;
+    final.resize(size_t(g.N));
+    for (int64_t n = 0; n < g.N; ++n) final[n] = e0[g.species[n]] + scale * double(o[n]) + shift;
     for (size_t k = size_t(n_scaled); k < in.size(); ++k) {
       const real* x = eng.val(in[k]).data.data();
-      for (int64_t n = 0; n < g.N; ++n) o[n] += x[n];
+      for (int64_t n = 0; n < g.N; ++n) final[n] += double(x[n]);
     }
+    for (int64_t n = 0; n < g.N; ++n) o[n] = real(final[n]);
   }
   void backward(Engine& eng, const Graph& g) override {
     const real* go = eng.val(out).grad.data();

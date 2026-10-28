@@ -192,19 +192,62 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
   // ------------------------------------------------------------ geometry
   {
     const double* pos = positions;
-    TM_PARALLEL_FOR
+    // Isolated atoms do not appear in the edge loop, but must still have finite positions.
+    for (int64_t i = 0; i < N; ++i)
+      for (int k = 0; k < 3; ++k)
+        if (!std::isfinite(pos[3 * i + k]))
+          throw std::runtime_error("geometry: nonfinite position for atom " + std::to_string(i));
+    int64_t bad_edge = E;
+    const bool need_inverse_feature = (need_forces || need_virial) && values[E_id].needs_grad;
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) reduction(min : bad_edge)
+#endif
     for (int64_t e = 0; e < E; ++e) {
       const int64_t ue = edge_perm[e];
       const int64_t s = node_perm[g.sender[e]], r = node_perm[g.receiver[e]];
       double v[3];
-      for (int k = 0; k < 3; ++k) v[k] = pos[3 * r + k] - pos[3 * s + k] + shifts[3 * ue + k];
-      const double len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-      const double inv = len > 0 ? 1.0 / len : 0.0;
+      bool finite = true;
+      for (int k = 0; k < 3; ++k) {
+        v[k] = pos[3 * r + k] - pos[3 * s + k] + shifts[3 * ue + k];
+        finite = finite && std::isfinite(shifts[3 * ue + k]) && std::isfinite(v[k]);
+      }
+      const double r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+      if (!finite || !std::isfinite(r2) || r2 == 0) {
+        bad_edge = std::min(bad_edge, e);
+        continue;
+      }
+      const double len = std::sqrt(r2);
+      const double inv = 1.0 / len;
+      if (need_inverse_feature && !std::isfinite(real(inv))) {
+        bad_edge = std::min(bad_edge, e);
+        continue;
+      }
       for (int k = 0; k < 3; ++k) {
         g.vec[3 * e + k] = v[k];
         g.unit[3 * e + k] = v[k] * inv;
       }
       g.r[e] = len;
+    }
+    if (bad_edge != E) {
+      const int64_t ue = edge_perm[bad_edge];
+      const int64_t s = node_perm[g.sender[bad_edge]], r = node_perm[g.receiver[bad_edge]];
+      double v[3];
+      for (int k = 0; k < 3; ++k) {
+        if (!std::isfinite(shifts[3 * ue + k]))
+          throw std::runtime_error("geometry: nonfinite shift for edge " + std::to_string(ue));
+        v[k] = pos[3 * r + k] - pos[3 * s + k] + shifts[3 * ue + k];
+        if (!std::isfinite(v[k]))
+          throw std::runtime_error("geometry: nonfinite displacement for edge " + std::to_string(ue));
+      }
+      if (v[0] == 0 && v[1] == 0 && v[2] == 0)
+        throw std::runtime_error("geometry: coincident atoms " + std::to_string(s) + " and " +
+                                 std::to_string(r) + " on edge " + std::to_string(ue));
+      const double r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+      if (r2 == 0 || (std::isfinite(r2) && need_inverse_feature &&
+                      !std::isfinite(real(1.0 / std::sqrt(r2)))))
+        throw std::runtime_error("geometry: edge " + std::to_string(ue) +
+                                 " distance is too small to evaluate safely");
+      throw std::runtime_error("geometry: nonfinite squared distance for edge " + std::to_string(ue));
     }
   }
   for (auto& v : values) {
@@ -232,11 +275,10 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
               std::chrono::duration<double, std::milli>(now() - t0).count());
   }
 
-  const Value& Ev = values[E_id];
   std::fill(energy, energy + S, 0.0);
-  for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += double(Ev.data[j]);
+  for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += final_node_energy[j];
   if (node_energy)
-    for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = Ev.data[j];
+    for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = final_node_energy[j];
   if (!need_forces && !need_virial) return;
 
   // ------------------------------------------------------------ backward

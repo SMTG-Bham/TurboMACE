@@ -104,6 +104,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_prop_ro("spline_error", &CudaEngine::spline_error)
       .def_prop_ro("notices", &CudaEngine::notices)
       .def("set_input_ptr", &CudaEngine::set_input_ptr)
+      .def("check_geometry", &CudaEngine::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "compute_ptr",
           [](CudaEngine& e, int64_t N, int64_t E, int64_t S, uintptr_t pos, uintptr_t species,
@@ -131,6 +132,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_prop_ro("spline_error", &CudaEngineF32::spline_error)
       .def_prop_ro("notices", &CudaEngineF32::notices)
       .def("set_input_ptr", &CudaEngineF32::set_input_ptr)
+      .def("check_geometry", &CudaEngineF32::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "compute_ptr",
           [](CudaEngineF32& e, int64_t N, int64_t E, int64_t S, uintptr_t pos, uintptr_t species,

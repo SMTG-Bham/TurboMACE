@@ -248,6 +248,10 @@ struct MetalEngineImpl {
   size_t max_tg_mem = 32 * 1024;
   std::map<int, std::vector<double>> inputs;
   std::vector<double> g_vec;
+  // Metal has no float64 arithmetic: keep offsets on the host for the float64 API, and
+  // split them for compensated device reduction before rounding the resident float32 outputs.
+  std::vector<double> energy_offsets;
+  MBuf<float> energy_offset_hi, energy_offset_lo;
   // device-resident path: float32 edge geometry and dE/dvec, and its shader library
   MBuf<float> dvec, dunit, dgvec, dforces, dvirial;
   MBuf<float> he;  // per-edge dE/dh shared by the convolution layers (receiver pass output)
@@ -737,23 +741,31 @@ struct MZbl : MOp {
 };
 
 struct MEnergy : MOp {
-  float scale, shift;
+  float scale;
+  double shift;
   int64_t n_scaled;
-  MBuf<float> e0;
+  std::vector<double> e0;
   explicit MEnergy(const Params& p)
-      : scale(float(p.f("scale"))), shift(float(p.f("shift"))), n_scaled(p.i("n_scaled")) {
-    e0.upload(p.reals("e0"));
-  }
+      : scale(float(p.f("scale"))), shift(p.f("shift")), n_scaled(p.i("n_scaled")), e0(p.reals("e0")) {}
   void declare(Eng& E) override {
     E.val(out).kind = Kind::NodeScalar;
     E.val(out).cols = 1;
+    E.energy_offsets.resize(e0.size());
+    std::vector<float> hi(e0.size()), lo(e0.size());
+    for (size_t k = 0; k < e0.size(); ++k) {
+      E.energy_offsets[k] = e0[k] + shift;
+      hi[k] = float(E.energy_offsets[k]);
+      lo[k] = float(E.energy_offsets[k] - double(hi[k]));
+    }
+    E.energy_offset_hi.upload(hi);
+    E.energy_offset_lo.upload(lo);
   }
   void forward(Eng& E) override {
     const int64_t N = E.g.N;
     const MBuf<float>& o = E.val(out).data;
     E.zero(o, 0, N);
     for (int64_t k = 0; k < n_scaled; ++k) E.run_1d(E.pso("k_axpy"), N, L(N), F(1.0), E.val(in[size_t(k)]).data, o);
-    E.run_1d(E.pso("k_energy_final"), N, L(N), scale, shift, e0, E.g.species, o);
+    E.run_1d(E.pso("k_energy_final"), N, L(N), scale, o);
     for (size_t k = size_t(n_scaled); k < in.size(); ++k)
       E.run_1d(E.pso("k_axpy"), N, L(N), F(1.0), E.val(in[k]).data, o);
   }
@@ -1403,6 +1415,43 @@ std::vector<std::string> MetalEngine::notices() const { return impl->notices; }
 void MetalEngine::set_input(int id, const std::vector<double>& v) { impl->inputs[id] = v; }
 
 // graph (host sort on neighbour-list change), op preparation and value buffers
+// The MPS wrapper synchronizes producers before entering the native engine. Both paths can
+// therefore validate their shared-memory inputs without adding a device synchronization.
+template <typename Scalar>
+static void validate_geometry(MetalEngineImpl& E, int64_t N, int64_t Ne,
+                              const Scalar* positions, const Scalar* shifts, bool float_inverse) {
+  for (int64_t i = 0; i < N; ++i)
+    for (int k = 0; k < 3; ++k)
+      if (!std::isfinite(positions[3 * i + k]))
+        fail("geometry: nonfinite position for atom " + std::to_string(i));
+  for (int64_t e = 0; e < Ne; ++e) {
+    const int64_t ue = E.edge_perm[e];
+    const int64_t s = E.node_perm[E.hg.sender[e]], r = E.node_perm[E.hg.receiver[e]];
+    Scalar v[3];
+    for (int k = 0; k < 3; ++k) {
+      if (!std::isfinite(shifts[3 * ue + k]))
+        fail("geometry: nonfinite shift for edge " + std::to_string(ue));
+      v[k] = positions[3 * r + k] - positions[3 * s + k] + shifts[3 * ue + k];
+      if (!std::isfinite(v[k]))
+        fail("geometry: nonfinite displacement for edge " + std::to_string(ue));
+    }
+    if (v[0] == 0 && v[1] == 0 && v[2] == 0)
+      fail("geometry: coincident atoms " + std::to_string(s) + " and " + std::to_string(r) +
+           " on edge " + std::to_string(ue));
+    const Scalar r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if (r2 == 0)
+      fail("geometry: edge " + std::to_string(ue) + " distance is too small to evaluate safely");
+    if (!std::isfinite(r2))
+      fail("geometry: nonfinite squared distance for edge " + std::to_string(ue));
+    const Scalar radius = std::sqrt(r2);
+    // Radial spline location consumes a float radius on both Metal paths.
+    if (float(radius) == 0 || (float_inverse && !std::isfinite(float(1.0 / radius))))
+      fail("geometry: edge " + std::to_string(ue) + " distance is too small to evaluate safely");
+    if (!std::isfinite(float(radius)))
+      fail("geometry: nonfinite float radius for edge " + std::to_string(ue));
+  }
+}
+
 static void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
                         const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version) {
   MGraph& g = E.g;
@@ -1559,6 +1608,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     // about 2-5 ms of a 35-300 ms step) and it gives up the float64 accumulation.
     static const bool gpu_forces = env_flag("TM_GPU_FORCES");
     const bool gpu_post = (need_forces || need_virial) && gpu_forces;
+    validate_geometry(E, N, Ne, positions, shifts, gpu_post);
     if (gpu_post) ensure_device_graph(E, N, Ne, S);
 
     // ------------------------------------------------ geometry (float64 on the host)
@@ -1634,12 +1684,14 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       fprintf(stderr, "metal timing: host-prep %.2f ms | encode %.2f ms | commit+wait %.2f ms (GPU busy %.2f ms) | ",
               ms(t_host0, t_enc0), ms(t_enc0, t_gpu0), gpu_tail_ms, E.last_gpu_ms);
 
-    // ------------------------------------------------ energies (float64 sums of the float32 node energies)
+    // ------------------------------------------------ energies (float32 interactions, float64 offsets and sums)
     const float* node_e = E.values[size_t(E.E_id)].data.p();
     std::fill(energy, energy + S, 0.0);
-    for (int64_t j = 0; j < N; ++j) energy[hg.system[size_t(j)]] += double(node_e[j]);
-    if (node_energy)
-      for (int64_t j = 0; j < N; ++j) node_energy[E.node_perm[size_t(j)]] = double(node_e[j]);
+    for (int64_t j = 0; j < N; ++j) {
+      const double e = E.energy_offsets[size_t(hg.species[size_t(j)])] + double(node_e[j]);
+      energy[hg.system[size_t(j)]] += e;
+      if (node_energy) node_energy[E.node_perm[size_t(j)]] = e;
+    }
     if (!need_forces && !need_virial) return;
     if (!E.values[size_t(E.E_id)].needs_grad) {  // energy independent of positions
       if (forces) std::fill(forces, forces + 3 * N, 0.0);
@@ -1770,6 +1822,8 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
                 reinterpret_cast<const int32_t*>(hostp(bsy, system)),
                 reinterpret_cast<const int32_t*>(hostp(bsn, sender)),
                 reinterpret_cast<const int32_t*>(hostp(brc, receiver)), nl_version);
+    validate_geometry(E, N, Ne, reinterpret_cast<const float*>(hostp(bpos, positions)),
+                      reinterpret_cast<const float*>(hostp(bsh, shifts)), true);
     ensure_device_graph(E, N, Ne, S);
     const int nY = int(E.values[0].cols);
     const int L_ = E.sh_lmax;
@@ -1790,8 +1844,10 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
     std::vector<std::pair<std::string, double>> times;
     const bool want_grad = encode_network(E, N, Ne, need_forces || need_virial, prof, times);
     const MBuf<float>& node_e = E.values[size_t(E.E_id)].data;
-    E.run_groups(E.pso("k_sys_energy", E.dlib), S, 256, 0, g.sys_node_ptr, g.sys_nodes, node_e, sl(ben, energy));
-    if (bne) E.run_1d(E.pso("k_node_scatter", E.dlib), N, L(N), g.node_perm32, node_e, sl(bne, node_energy));
+    E.run_groups(E.pso("k_sys_energy", E.dlib), S, 256, 0, g.sys_node_ptr, g.sys_nodes, node_e,
+                 sl(ben, energy), g.species, E.energy_offset_hi, E.energy_offset_lo);
+    if (bne) E.run_1d(E.pso("k_node_scatter", E.dlib), N, L(N), g.node_perm32, node_e,
+                      sl(bne, node_energy), g.species, E.energy_offset_hi, E.energy_offset_lo);
     if (want_grad) {
       const MBuf<float>& gY = E.values[0].grad;
       const MBuf<float>& gr = E.values[1].grad;

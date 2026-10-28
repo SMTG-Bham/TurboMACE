@@ -282,11 +282,10 @@ kernel void k_zbl(constant long& N [[buffer(0)]], constant ZblDev& z [[buffer(1)
 }
 
 kernel void k_energy_final(constant long& N [[buffer(0)]], constant fp& scale [[buffer(1)]],
-                           constant fp& shift [[buffer(2)]], device const fp* e0 [[buffer(3)]],
-                           device const int* species [[buffer(4)]], device fp* o [[buffer(5)]],
+                           device fp* o [[buffer(2)]],
                            uint gi [[thread_position_in_grid]]) {
   const long n = long(gi);
-  if (n < N) o[n] = e0[species[n]] + scale * o[n] + shift;
+  if (n < N) o[n] *= scale;
 }
 
 // ---------------------------------------------------------------- edge MLP (Att block)
@@ -1003,21 +1002,28 @@ kernel void k_forces(constant long& N [[buffer(0)]], device const int* row_ptr [
 
 kernel void k_node_scatter(constant long& N [[buffer(0)]], device const int* node_perm [[buffer(1)]],
                            device const float* src [[buffer(2)]], device float* dst [[buffer(3)]],
+                           device const int* species [[buffer(4)]], device const float* offset_hi [[buffer(5)]],
+                           device const float* offset_lo [[buffer(6)]],
                            uint gi [[thread_position_in_grid]]) {
-  if (long(gi) < N) dst[node_perm[gi]] = src[gi];
+  if (long(gi) < N) dst[node_perm[gi]] = offset_hi[species[gi]] + (src[gi] + offset_lo[species[gi]]);
 }
 
 // per-system energy: threadgroup of 256 per system over its nodes, compensated (hi, lo) sums
 kernel void k_sys_energy(device const int* ptr [[buffer(0)]], device const int* nodes [[buffer(1)]],
                          device const float* node_e [[buffer(2)]], device float* energy [[buffer(3)]],
+                         device const int* species [[buffer(4)]], device const float* offset_hi [[buffer(5)]],
+                         device const float* offset_lo [[buffer(6)]],
                          uint s [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
   threadgroup float2 sh[256];
   float hi = 0, lo = 0;
   for (int q = ptr[s] + int(t); q < ptr[s + 1]; q += 256) {
-    const float v = node_e[nodes[q]];
-    const float sm = hi + v, bb = sm - hi;
-    lo += (hi - (sm - bb)) + (v - bb);
-    hi = sm;
+    const int n = nodes[q], el = species[n];
+    const float terms[3] = {offset_hi[el], offset_lo[el], node_e[n]};
+    for (int k = 0; k < 3; ++k) {
+      const float v = terms[k], sm = hi + v, bb = sm - hi;
+      lo += (hi - (sm - bb)) + (v - bb);
+      hi = sm;
+    }
   }
   sh[t] = float2(hi, lo);
   threadgroup_barrier(mem_flags::mem_threadgroup);
