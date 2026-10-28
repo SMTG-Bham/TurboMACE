@@ -91,8 +91,9 @@ id<MTLDevice> select_device(int index) {
 template <class T>
 struct MBuf {
   id<MTLBuffer> buf = nil;
-  size_t n = 0;  // capacity in elements
-  T* p() const { return buf ? static_cast<T*>([buf contents]) : nullptr; }
+  size_t n = 0;    // capacity in elements
+  size_t off = 0;  // byte offset: nonzero for a view into a shared arena buffer
+  T* p() const { return buf ? reinterpret_cast<T*>(static_cast<char*>([buf contents]) + off) : nullptr; }
   void ensure(size_t m) {  // grow-only; contents are not preserved when it grows
     if (m <= n && buf) return;
     const size_t cap = std::max<size_t>(m + m / 4, 4);
@@ -116,7 +117,7 @@ struct Slice {  // a buffer bound at a byte offset
 };
 template <class T>
 inline Slice at(const MBuf<T>& m, int64_t elem_off = 0) {
-  return Slice{m.buf, size_t(elem_off) * sizeof(T)};
+  return Slice{m.buf, m.off + size_t(elem_off) * sizeof(T)};
 }
 
 inline void set_arg(id<MTLComputeCommandEncoder> e, int i, const Slice& s) {
@@ -124,7 +125,7 @@ inline void set_arg(id<MTLComputeCommandEncoder> e, int i, const Slice& s) {
 }
 template <class T>
 inline void set_arg(id<MTLComputeCommandEncoder> e, int i, const MBuf<T>& b) {
-  [e setBuffer:b.buf offset:0 atIndex:NSUInteger(i)];
+  [e setBuffer:b.buf offset:b.off atIndex:NSUInteger(i)];
 }
 template <class T>
 inline void set_arg(id<MTLComputeCommandEncoder> e, int i, const T& v) {
@@ -214,6 +215,8 @@ struct MetalEngineImpl {
   MBuf<float> nonef;
   double last_gpu_ms = 0;  // GPU time of the last flushed command buffer
   bool prof_on = false;
+  std::map<std::string, int> dispatch_count;  // TM_TIMING: dispatches per kernel in the current call
+  std::map<const void*, std::string> pso_names;
   std::vector<std::pair<std::string, double>>* prof_times = nullptr;
   void mark(const char* name) {  // TM_PROFILE: close the command buffer here and record its GPU time
     if (!prof_on || !prof_times) return;
@@ -248,6 +251,8 @@ struct MetalEngineImpl {
   // device-resident path: float32 edge geometry and dE/dvec, and its shader library
   MBuf<float> dvec, dunit, dgvec, dforces, dvirial;
   MBuf<float> he;  // per-edge dE/dh shared by the convolution layers (receiver pass output)
+  MBuf<float> grad_arena;  // storage of every value's gradient
+  int64_t grad_arena_used = 0;
   id<MTLLibrary> dlib = nil;
 
   MValue& val(int id) { return values.at(size_t(id)); }
@@ -290,6 +295,7 @@ struct MetalEngineImpl {
               (unsigned long)[p maxTotalThreadsPerThreadgroup], (unsigned long)[p threadExecutionWidth],
               (unsigned long)[p staticThreadgroupMemoryLength]);
     psos[key] = p;
+    pso_names[(__bridge const void*)p] = name;
     return p;
   }
   // fast_math only for sources without transcendental functions (the specialised conv / symmetric
@@ -316,6 +322,7 @@ struct MetalEngineImpl {
       fail("a kernel needs " + std::to_string(tgmem) + " bytes of threadgroup memory, the device has " +
            std::to_string(max_tg_mem) + " (model too large for the generic Metal kernels)");
     auto e = encoder();
+    ++dispatch_count[pso_names[(__bridge const void*)p]];
     [e setComputePipelineState:p];
     set_args(e, a...);
     if (tgmem) [e setThreadgroupMemoryLength:(tgmem + 15) & ~size_t(15) atIndex:0];
@@ -326,13 +333,15 @@ struct MetalEngineImpl {
     if (n <= 0) return;
     const int tg = int(std::min<NSUInteger>(256, [p maxTotalThreadsPerThreadgroup]));
     auto e = encoder();
+    ++dispatch_count[pso_names[(__bridge const void*)p]];
     [e setComputePipelineState:p];
     set_args(e, a...);
     [e dispatchThreads:MTLSizeMake(NSUInteger(n), 1, 1) threadsPerThreadgroup:MTLSizeMake(NSUInteger(tg), 1, 1)];
   }
 
-  // row-major C[m,n] = alpha op(A)[m,k] op(B)[k,n] + beta C (leading dimensions in elements), via MPS. (A custom
-  // simdgroup-matrix GEMM that ran inside the compute encoder was tried: 20% slower than MPS for these shapes.)
+  // row-major C[m,n] = alpha op(A)[m,k] op(B)[k,n] + beta C (leading dimensions in elements), via MPS. A custom
+  // simdgroup-matrix GEMM inside the compute encoder was tried twice: 20% slower than MPS at 512-1728 atoms and
+  // within noise of it at 64 atoms, so the encoder switches around MPS calls are not the small-system floor.
   void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, float alpha, Slice A, int64_t lda, Slice B,
             int64_t ldb, float beta, Slice C, int64_t ldc) {
     if (m == 0 || n == 0 || k == 0) return;
@@ -340,6 +349,7 @@ struct MetalEngineImpl {
   }
   void gemm_mps(bool tA, bool tB, int64_t m, int64_t n, int64_t k, float alpha, Slice A, int64_t lda, Slice B,
                 int64_t ldb, float beta, Slice C, int64_t ldc) {
+    ++dispatch_count["MPS gemm"];
     end_encoder();
     if (!cb) cb = [queue commandBuffer];
     @autoreleasepool {
@@ -922,11 +932,17 @@ struct MConv : MOp {
       fail("conv: the sender kernels exceed the threadgroup memory");
     if (sh_recv(int(E.val(E.Y_id).cols)) > E.max_tg_mem)
       fail("conv: the receiver kernel exceeds the threadgroup memory");
+    if (env_flag("TM_DEBUG") && !jit_tried) {
+      size_t q = 0;
+      for (const auto& I_ : host.ins) q += I_.cg.size();
+      fprintf(stderr, "metal conv: %d paths, %zu CG entries, %d (M,m1) pairs, C=%d, in comps %d, out comps %d\n", c.n_ins, q,
+              c.nT, c.C, c.nci, c.nco);
+    }
     if (!jit_tried) {
       jit_tried = true;
       if (!env_off("TM_JIT")) {
         try {
-          jit = E.compile(metal_src::gen_conv_src(host, int(E.val(E.Y_id).cols)), "specialised convolution",
+          jit = E.compile(metal_src::gen_conv_src(host, int(E.val(E.Y_id).cols), env_flag("TM_FUSE")), "specialised convolution",
                           !env_off("TM_FASTMATH"));
         } catch (const std::exception& ex) {
           fprintf(stderr, "turbomace: %s\n", ex.what());
@@ -978,7 +994,7 @@ struct MConv : MOp {
       // The receiver pass also stores dE/dh per edge, so the sender pass is a plain sum and does not read the
       // spline table again (unless the per-edge buffer would exceed the budget).
       const int64_t he_elems = E.g.E * c.nci * int64_t(c.C);
-      const bool use_he = Hv.needs_grad && size_t(he_elems) * sizeof(float) <= kHeBudget && !env_off("TM_FUSE");
+      const bool use_he = Hv.needs_grad && size_t(he_elems) * sizeof(float) <= kHeBudget && env_flag("TM_FUSE");  // fused is opt-in: the sender pass got cheap with float4 rows
       if (use_he) E.he.ensure(size_t(he_elems));
       E.run_groups(E.pso("conv_recv_jit", jit), E.g.N * cc.J, threads, size_t(sh_recv_jit(nY)), L(E.g.N), I(c.C),
                    I(cc.J), L(n_out), tbl, E.g.row_ptr, E.g.sender, R->loc_idx, R->loc_t, R->loc_ih, Yv.data,
@@ -1136,6 +1152,9 @@ struct MSymcon : MOp {
       if (n_store > 160 || B.pM.size() > 1500) small = false;
       total += B.pM.size() + size_t(n_store);
     }
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "metal symcon: %d components, %zu blocks, %zu entries+stored in total, specialised: %s\n", int(host.n_comp),
+              host.blocks.size(), total, (small && total <= 4000) ? "yes" : "no");
     if (!small || total > 4000) {
       E.notify("the symmetric contraction of this model is too large for the model-specialised Metal kernels "
                "(limits: 160 stored monomials, 1500 entries per block, 64 input components, 4000 in total): "
@@ -1422,10 +1441,27 @@ static void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, co
       for (auto& op : E.ops) op->prepare(E);
       E.prepared = true;
     }
-    for (auto& v : E.values) {
+    // All gradient buffers are views into one arena so a backward pass clears them with a single dispatch
+    // (a small-system step is bound by the ~30 us per dispatch, and there were 31 separate clears).
+    size_t arena_elems = 0;
+    std::vector<size_t> grad_at(E.values.size(), 0);
+    for (size_t i = 0; i < E.values.size(); ++i) {
+      auto& v = E.values[i];
       const size_t n = v.kind == Kind::Edge ? size_t(Ne * v.cols) : size_t(N * v.width());
       v.data.ensure(n);
-      if (v.needs_grad) v.grad.ensure(n);
+      if (v.needs_grad) {
+        grad_at[i] = arena_elems;
+        arena_elems += (n + 63) & ~size_t(63);  // 256-byte aligned views
+      }
+    }
+    E.grad_arena.ensure(arena_elems);
+    E.grad_arena_used = int64_t(arena_elems);
+    for (size_t i = 0; i < E.values.size(); ++i) {
+      auto& v = E.values[i];
+      if (!v.needs_grad) continue;
+      v.grad.buf = E.grad_arena.buf;
+      v.grad.off = grad_at[i] * sizeof(float);
+      v.grad.n = v.kind == Kind::Edge ? size_t(Ne * v.cols) : size_t(N * v.width());
     }
 
   }
@@ -1452,11 +1488,7 @@ static bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_
     const bool want_grad = need_grad && E.values[size_t(E.E_id)].needs_grad;
     if (want_grad) {
       step("bwd init", [&] {
-        for (auto& v : E.values)
-          if (v.needs_grad) {
-            const int64_t n = v.kind == Kind::Edge ? Ne * v.cols : N * v.width();
-            if (n) E.zero(v.grad, 0, n);
-          }
+        E.zero(E.grad_arena, 0, E.grad_arena_used);
         if (N) E.run_1d(E.pso("k_fill"), N, L(N), F(1.0), E.values[size_t(E.E_id)].grad);
       });
       for (auto it = E.ops.rbegin(); it != E.ops.rend(); ++it) {
@@ -1584,6 +1616,18 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     E.flush();
     const double gpu_tail_ms = ms(t_gpu0, now());
     static const bool timing = env_flag("TM_TIMING");
+    if (timing) {
+      int total = 0;
+      for (auto& kv : E.dispatch_count) total += kv.second;
+      static bool listed = false;
+      if (!listed) {
+        listed = true;
+        fprintf(stderr, "metal dispatches per call (%d):", total);
+        for (auto& kv : E.dispatch_count) fprintf(stderr, " %s=%d", kv.first.c_str(), kv.second);
+        fprintf(stderr, "\n");
+      }
+      E.dispatch_count.clear();
+    }
     if (timing)
       fprintf(stderr, "metal timing: host-prep %.2f ms | encode %.2f ms | commit+wait %.2f ms (GPU busy %.2f ms) | ",
               ms(t_host0, t_enc0), ms(t_enc0, t_gpu0), gpu_tail_ms, E.last_gpu_ms);

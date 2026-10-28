@@ -41,7 +41,7 @@ inline fp sp_der(device const fp* row, fp t, fp ih, long c, long n_out) {
 )MSL";
 
 // Receiver backward, forward and sender backward kernels (spline weights only).
-inline std::string gen_conv_src(const ConvOp& host, int NY) {
+inline std::string gen_conv_src(const ConvOp& host, int NY, bool fuse) {
   std::ostringstream o;
   const int64_t Cc = host.C;
   const int nco = int(host.ir_out.dim / Cc), nci = int(host.ir_in.dim / Cc);
@@ -81,8 +81,11 @@ kernel void conv_recv_jit(constant long& N [[buffer(0)]], constant int& C [[buff
     const long s = snd[e];
     fp gyl[NYP];
     for (int k = 0; k < NYP; ++k) gyl[k] = 0;
-    fp ghl[NCI];  // dE/dh of this edge (sender features), written per edge when write_he
+)MSL";
+  if (fuse) o << R"MSL(    fp ghl[NCI];  // dE/dh of this edge (sender features), written per edge when write_he
     for (int k = 0; k < NCI; ++k) ghl[k] = 0;
+)MSL";
+  o << R"MSL(
     fp grp = 0;
     if (u < C) {
       device const fp* Ye = Y + long(e) * NY;
@@ -106,12 +109,14 @@ kernel void conv_recv_jit(constant long& N [[buffer(0)]], constant int& C [[buff
     for (size_t q = 0; q < I.cg.size(); ++q) {
       const int m2 = I.sh_off + I.m2[q];
       o << "        { const fp hg = h" << I.m1[q] << " * g" << I.M[q] << "; gw += " << flt(I.cg[q]) << " * y" << m2
-        << " * hg; gyl[" << m2 << "] += " << flt(I.cg[q]) << " * hg * w; ghl[" << ibase + I.m1[q] << "] += w * ("
-        << flt(I.cg[q]) << " * y" << m2 << " * g" << I.M[q] << "); }\n";
+        << " * hg; gyl[" << m2 << "] += " << flt(I.cg[q]) << " * hg * w;";
+    if (fuse)
+      o << " ghl[" << ibase + I.m1[q] << "] += w * (" << flt(I.cg[q]) << " * y" << m2 << " * g" << I.M[q] << ");";
+    o << " }\n";
     }
     o << "        grp += gw * dw;\n      }\n";
   }
-  o << "      if (write_he)\n        for (int k = 0; k < NCI; ++k) gHe[long(e) * NCI * C + long(k) * C + u] = ghl[k];\n";
+  if (fuse) o << "      if (write_he)\n        for (int k = 0; k < NCI; ++k) gHe[long(e) * NCI * C + long(k) * C + u] = ghl[k];\n";
   o << "    }\n    threadgroup fp* pp = part + par * ((NY + 1) * nw);\n";
   if (nyp) {
     // butterfly transpose-reduce: after log2(NYP) exchange stages lane l holds the lane-sum of component l
