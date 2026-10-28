@@ -5,13 +5,13 @@ Lists are built with the native C++ neighbour list or, optionally, with vesin.
 
 from __future__ import annotations
 
-import itertools
 import math
 from typing import Callable, List, Sequence, Tuple
 
 import numpy as np
 
-_versions = itertools.count(1)
+from ._graph_version import next_graph_version
+
 
 
 def _single_nl(atoms, cutoff: float, backend: str = "native"):
@@ -416,7 +416,7 @@ class SkinGraphBuilder:
                          "i": i, "j": j, "S": S,
                          "species": np.asarray(self.species_of(atoms.numbers), dtype=np.int32)}
             self.n_builds += 1
-            self.version = next(_versions) if self.skin > 0 else -1
+            self.version = next_graph_version() if self.skin > 0 else -1
         ref = self._ref
         g = Graph(positions=pos, species=ref["species"], system=np.zeros(len(atoms), dtype=np.int32),
                   sender=ref["i"].astype(np.int32), receiver=ref["j"].astype(np.int32),
