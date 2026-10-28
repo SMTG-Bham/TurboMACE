@@ -263,7 +263,8 @@ class TurboMACE:
     program : Program
         Model program, usually from :meth:`Program.load` or the exporter.
     device : str, optional
-        ``"cpu"`` (default), ``"cuda"`` or ``"cuda:<index>"``.
+        ``"cpu"`` (default), ``"cuda"``, ``"cuda:<index>"`` or ``"metal"`` (Apple GPU; needs
+        ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
     radial : str, optional
         ``"spline"`` (default) evaluates the radial functions from splines; ``"exact"`` evaluates
         the radial MLP directly. The CUDA backend only supports ``"spline"``.
@@ -317,12 +318,14 @@ class TurboMACE:
     is passed on to the engine without validation.
     """
 
+    is_metal = False  # set per instance; a class default keeps partially built test doubles valid
+
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
                  precision: str = "fp64"):
         self.device = str(device)
-        if self.device != "cpu" and re.fullmatch(r"cuda(?::[0-9]+)?", self.device) is None:
-            raise ValueError("device must be 'cpu', 'cuda', or 'cuda:<nonnegative index>'")
+        if self.device not in ("cpu", "metal") and re.fullmatch(r"cuda(?::[0-9]+)?", self.device) is None:
+            raise ValueError("device must be 'cpu', 'cuda', 'cuda:<nonnegative index>' or 'metal'")
         if radial not in ("exact", "spline"):
             raise ValueError("radial must be 'exact' or 'spline'")
         if precision not in ("fp64", "fp32"):
@@ -333,6 +336,15 @@ class TurboMACE:
             self.device = f"cuda:{idx}"  # match the native engine even if the current device changes
         if self.is_cuda and not _core.has_cuda:
             raise RuntimeError("turbomace was built without CUDA support (no nvcc at build time)")
+        self.is_metal = self.device == "metal"
+        if self.is_metal:
+            if not _core.has_metal:
+                raise RuntimeError("turbomace was built without Metal support (macOS only)")
+            if radial != "spline":
+                raise ValueError("the Metal backend evaluates radial functions from spline tables")
+            if precision != "fp32":
+                raise ValueError("the Metal backend computes in float32 (Apple GPUs have no float64): "
+                                 "pass precision='fp32'")
         self.radial = radial
         self.spline_tol = float(spline_tol)
         self._warned: set = set()
@@ -351,6 +363,8 @@ class TurboMACE:
                 raise ValueError("the CUDA backend evaluates radial functions from spline tables")
             cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[precision]
             engine_cls = functools.partial(getattr(_core, cls), device=idx)
+        elif self.is_metal:
+            engine_cls = _core.MetalEngine
         elif precision == "fp32":
             engine_cls = _isa.cpu.EngineF32
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
@@ -776,7 +790,8 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     path_or_program : str or path-like or Program
         Path of a ``.tmace`` file (see :meth:`Program.save`), or a program in memory.
     device : str, optional
-        ``"cpu"`` (default), ``"cuda"`` or ``"cuda:<index>"``.
+        ``"cpu"`` (default), ``"cuda"``, ``"cuda:<index>"`` or ``"metal"`` (Apple GPU; needs
+        ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
     radial : str, optional
         ``"spline"`` (default) or ``"exact"``.
     spline_tol : float, optional

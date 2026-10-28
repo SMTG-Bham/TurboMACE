@@ -4,7 +4,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 
 - **Exporter:** converts a mace-torch model into an op program (a `.tmace` file).
 - **Engine:** a C++ engine runs that program with hand-written backward passes.
-- **Backends:** CPU (OpenMP + BLAS/Accelerate) and CUDA, in fp64 or fp32 feature precision (`precision="fp64"|"fp32"`; geometry and outputs stay float64 at the API).
+- **Backends:** CPU (OpenMP + BLAS/Accelerate), CUDA and Metal (fp32 only), in fp64 or fp32 feature precision (`precision="fp64"|"fp32"`; geometry and outputs stay float64 at the API).
 - **Front ends:** a Python API, an ASE calculator, a torch-sim model and a torch autograd op.
 
 ## Rules (see CONTRIBUTING.md)
@@ -58,7 +58,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | Variable | Effect |
 |---|---|
 | `TM_PROFILE=1` | Per-op timings (CPU) and CUDA-event timings per op (GPU). `TM_PROFILE` and `TM_DEBUG` are on unless unset, empty or `0`, on both backends (`env_flag` in `turbomace/env.hpp`) |
-| `TM_JIT=0` | Disable the NVRTC-specialised kernels and use the generic CUDA kernels |
+| `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) / model-specialised kernels (Metal) and use the generic ones |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
 | `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module (default: best supported) |
@@ -74,6 +74,11 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
   - Edges are sorted by receiver (CSR) with a transpose CSR by sender.
   - Reductions are deterministic.
 - `cpp/src/cpu/*`: CPU ops. The `*_host.hpp` headers are shared with CUDA for host-side setup.
+- `cpp/src/metal/`: the Metal backend (Apple GPUs). `kernels.hpp` holds the MSL source (compiled at run time with `newLibraryWithSource`, no offline Metal toolchain), `metal_engine.mm` the engine; Python binding in `cpp/bindings/metal_binding.cpp`, tests in `tests/test_metal.py` (marker `metal`).
+  - Two entry points: `compute` (host float64 arrays, as above) and `compute_device` (torch MPS tensors in place: buffer handle + storage offset, float32 only; geometry, spline location, dE/dvec, forces and virial are GPU kernels in `kernels.hpp::kDevice`, energies use compensated sums; the spherical-harmonics source is `sph_harm_gen.hpp` converted for MSL by CMake into `build/.../generated/sph_msl.hpp`). `torch.mps.synchronize()` runs before each call. The torch-sim model keeps the neighbour list and skin test on the host in float64.
+  - GPU runs the float32 network in one command buffer (generic ports of the CUDA kernels, MPS GEMMs). Float64 on the host (unified memory): edge geometry and spherical harmonics, spline-row location (`loc_idx/loc_t/loc_ih` per edge), energy sums, dE/dvec, forces, virial. Same host-pointer API as the CPU engine.
+  - Shader struct mirrors in `metal_engine.mm` must match `kernels.hpp` (4-byte members only). Scalar kernel arguments must have exactly the declared width (`L()` = long, `I()` = int, `F()` = float).
+  - Link needs `-U,_openblas_set_num_threads` on macOS (weak symbol in `blas.cpp`); set in `CMakeLists.txt`.
 - `cpp/src/cuda/cuda_engine.cu`: the CUDA backend (all ops in one file, about 2800 lines).
   - It is compiled twice: `cuda_engine_f32.cu` defines `TM_REAL float` and includes it, so fp64 lives in namespace `d64` and fp32 in `f32`. A change to one is a change to both; build and test both.
   - Conv layers and the symmetric contraction have NVRTC-generated, model-specialised kernels (`gen_recv_src`, `gen_fwd_kernel`, `gen_send_kernel`, `gen_src`). The generic kernels are the fallback and the reference.
@@ -97,6 +102,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
   - MACE-OMAT medium on one A100, atom-steps/s against the symmetrix serial figure at the same precision: 1.9–2.5× serial and 2.6–4.4× batched ×8 through torch-sim. The README has the table; the numbers are from one GPU model and one system.
 - **CPU performance (Ice Lake Xeon 8360Y, native build, MACE-OMAT-0 medium, graph-only):** faster than symmetrix-xl 0.1.1 (same node, fp64 and fp32, 1/4/16 threads, 40-1080 atoms) by 1.11-2.5x. fp32 is 1.9x faster than fp64. The baseline-ISA module is 1.4-1.7x slower than native; AVX2+FMA (`v3`) and AVX-512 (`v4`) are within 2-9% of native, and `v4` is at most about 4% faster than `v3`. The README has the table.
 - **Validation history (Louie's audit, 27 Oct 2026, RTX 4080 SUPER, CUDA 12.4):** 445 tests pass on GPU, both benchmark matrices pass their execution and accuracy gates, and the `k_conv_fwd` race (below) is fixed. The audit's timing comparison against older reports flagged 9 of 15 CUDA and 2 of 22 CPU cases above 3%, but it ran on a shared, busy host and is not evidence either way; use a controlled `bench.suite compare`.
+- **Metal vs symmetrix-xl 0.1.1 (M1 Max, 28 Oct 2026, MACE-style synthetic model 128x0e+128x1o, lmax 3, r_max 5, Si diamond cells with ASE calculators and a 0.5 A skin, energy + forces + stress, fp32, median of 6 steps).** symmetrix has no Metal backend, so its best CPU configuration is the reference: Kokkos-OpenMP with the execution JIT compiled by Homebrew g++-16 (Apple clang cannot compile the JIT source), `OMP_PROC_BIND=spread OMP_PLACES=threads`, 8 threads (4: 7.7k, 10: 10.6k atom-steps/s). 512 atoms: symmetrix 12.9-13.9k, TurboMACE CPU fp32 15.5k, TurboMACE Metal 20.3k atom-steps/s. 1728 atoms: symmetrix 13.8k, TurboMACE CPU 17.4k, Metal 18.0k. After the symmetric-contraction tiling and fast-math specialised kernels, Metal reaches 26.6k (512) and 33.9k (1728) atom-steps/s, so 2.0x and 2.5x symmetrix; after the float4 table layout, hoisted loads and the depth-first symmetric contraction 42.6k and about 50k (3.3x and 3.6x). Symmetrix without JIT (`streamed_edges="non-compiled"`) is 2.8k at 8 threads and serial non-Kokkos about 0.5k. Reproduce: build symmetrix-xl in a venv with `SYMMETRIX_KOKKOS=ON`, conda-forge gfortran on PATH, `CXXFLAGS="-include shim"` for the missing `std::assoc_legendre` of libc++, and a `symmetrix` symlink in the sdist root for an include path; set `CXX=g++-16` at run time.
 - **Chebyshev basis:** mace-torch's version has no autograd, so its forces are wrong. Our Chebyshev forces are checked by finite differences instead.
 
 ## NEEDS TESTING
@@ -149,11 +155,14 @@ Correctness and qualification first, then performance experiments. The original 
 - Require any improvement to show up in the complete declared workload at the same numerical budget, including memory and repeated-timing uncertainty.
 
 ## STILL NEEDS WRITING
-1. **Metal backend (Apple GPU).** This can be developed and tested on the M1 Max.
-   - Apple GPUs have **no fp64**, so compute must be fp32, with compensated or fp64-emulated accumulation of energy, forces and stress. The fp32 feature type used by the CUDA backend is the starting point.
-   - Plan: metal-cpp kernels mirroring the CUDA ones (threadgroup per atom, thread per channel); MPS GEMMs; the fp32 spline tables reuse directly.
-   - Expose it as `device="mps"` with zero-copy torch MPS tensors.
-   - Parity tests against the CPU engine with fp32 tolerances (expected 1e-6 to 1e-5 eV/atom), plus benchmarks against the CPU engine and against mace-torch on MPS.
+1. **Metal backend, remaining work.** Done: `device="metal"` (fp32), model-specialised conv/symcon kernels (`specialise.hpp`, compiled with fast math: pure multiply-adds, so the compiler fuses FMAs; `TM_FASTMATH=0` turns it off), fused conv backward (per-edge dE/dh buffer, `TM_FUSE=0` turns it off), symmetric contraction tiled 8 atoms x 32 channels with the coefficient table staged in threadgroup memory (the table is shared by all atoms of an element, so reloading it per atom was bandwidth bound), zero-copy torch MPS tensors (`compute_device`, float32), `TorchSimModel` and `torch_op.energy` on `mps`. `TM_TIMING=1` prints host/encode/GPU/post times per call, `TM_PROFILE=1` per-op GPU times (with the conv receiver/sender split), `TM_DEBUG=1` the pipeline limits (max threads per group is a register-pressure indicator).
+   - Also done: spline rows are stored interleaved (`[column][4 coefficients]`) so one float4 load fetches a column (the receiver pass was bound by table loads: 24 ms -> about 10 ms, forward conv 6.5 -> 1.1 ms); the receiver kernel loads its node's dE/dout once instead of per edge; the symmetric contraction walks the monomial forest depth-first (a stored monomial's value and gradient are live only during its subtree, instead of ~150 live values per thread; the host permutes the coefficient table into the walk order, `coef_jit`). `TM_RECV_J` overrides the receiver chunk count (debugging).
+   - Measured (M1 Max, 128-channel synthetic model, ASE calculator, quiet machine): 12 ms/step at 512 atoms (42.6k atom-steps/s) and 32-36 ms at 1728 atoms (48-53k). History: 25 / 81-96 ms before the specialised kernels, 19 / 51 ms after tiling and fast math. GPU time is about 31 ms of a 1728-atom step; host work (geometry, forces, ASE) is 3-9 ms. Timings on this Mac vary by 2x run to run when other processes are busy: use `prof_stats`-style minima over many calls, not single runs.
+   - Per-op minima at 1728 atoms: layer-2 conv receiver pass about 10 ms, symmetric contraction backward 5-6 ms, forward 2.2 ms, everything else under 1 ms per op.
+   - Tried and not kept: a simdgroup-matrix GEMM inside the compute encoder instead of MPS (20% slower than MPS for these shapes; the ~70 GEMMs cost about 4.6 ms of 26 ms GPU time, mostly launch/serialisation, so only a grouped multi-path GEMM could still help); forces and virial on the GPU for the host-array path (`TM_GPU_FORCES=1`, kept as an option: no measurable gain at 512-14k atoms because host post-processing is 2-5 ms, and it gives up float64 accumulation). Scaling: about 20 ms per 1000 atoms (45-50k atom-steps/s) from 1.7k to 14k atoms.
+   - Not done / ideas: a grouped multi-path GEMM; benchmarks in `bench/` (`bench.suite` has no Metal config) and a comparison with mace-torch on MPS.
+   - torch-sim's `validate_model_outputs` fails on MPS inside torch-sim itself (`allclose` on int64 under a float64 default dtype), not in our model.
+   - The Metal fallback notices (generic kernels when specialisation fails or is too large) have no test in `tests/test_fallback_warnings.py` yet.
 2. **LAMMPS pair style.** Multi-layer message passing needs ghost-atom feature exchange between layers, or a 2×cutoff ghost recompute.
 3. **Remaining CUDA performance ideas** (each worth single-digit percent; see `PERF_NOTES.md`):
    - batch the roughly 70 small cuBLAS GEMM launches (about 0.9 ms at 1080 atoms);

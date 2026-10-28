@@ -9,6 +9,9 @@
 using namespace turbomace;
 
 void bind_engine_f32(nb::module_& m);  // engine_f32_binding.cpp
+#ifdef TURBOMACE_METAL
+void bind_metal_engine(nb::module_& m);  // metal_binding.cpp
+#endif
 
 // A 1-D (or [n, 3]) int32 NumPy array that takes ownership of ``v``. The first entry of ``shape``
 // is replaced by the number of rows.
@@ -35,6 +38,11 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #else
   m.attr("has_cuda") = false;
 #endif
+#ifdef TURBOMACE_METAL
+  m.attr("has_metal") = true;
+#else
+  m.attr("has_metal") = false;
+#endif
   m.def("num_threads", &tm_max_threads);
   m.def("neighbor_list", [](F64 pos, F64 cell, std::vector<bool> pbc, double cutoff) {
     if (pos.ndim() != 2 || pos.shape(1) != 3)
@@ -57,6 +65,9 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 
   bind_engine(m, "Engine");
   bind_engine_f32(m);
+#ifdef TURBOMACE_METAL
+  bind_metal_engine(m);
+#endif
 
 #ifdef TURBOMACE_CUDA
   // batched CUDA cell list; driven by turbomace.neighbors.cuda_neighbor_list (device pointers)
