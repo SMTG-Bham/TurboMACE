@@ -24,6 +24,7 @@
     {"name": "e2e-64", "scope": "e2e", "structure": {"repeat": 2}},
     {"name": "ase-64", "scope": "ase", "structure": {"repeat": 2}},
     {"name": "native-neighbors-512", "scope": "neighbors", "structure": {"repeat": 4}},
-    {"name": "vesin-neighbors-512", "scope": "neighbors", "structure": {"repeat": 4}, "neighbor_backend": "vesin"}
+    {"name": "vesin-neighbors-512", "scope": "neighbors", "structure": {"repeat": 4}, "neighbor_backend": "vesin"},
+    {"name": "graph-1000-spline", "structure": {"repeat": 5}}
   ]
 }

@@ -17,6 +17,8 @@
     {"name": "cuda-density-64", "structure": {"repeat": 2}, "model": {"variant": "density"}, "spline_tol": 1e-10},
     {"name": "cuda-att-64", "structure": {"repeat": 2}, "model": {"variant": "att"}},
     {"name": "cuda-e2e-64", "structure": {"repeat": 2}, "scope": "e2e"},
-    {"name": "cuda-ase-64", "structure": {"repeat": 2}, "scope": "ase"}
+    {"name": "cuda-ase-64", "structure": {"repeat": 2}, "scope": "ase"},
+    {"name": "cuda-1000-fp64", "structure": {"repeat": 5}},
+    {"name": "cuda-1000-fp32", "structure": {"repeat": 5}, "precision": "fp32"}
   ]
 }
