@@ -1,0 +1,23 @@
+# torch autograd op
+
+`turbomace.torch_op.energy` exposes the per-system energy as a differentiable torch op, so TurboMACE can sit inside larger torch computations such as combined potentials, constraints or structure optimisation with torch optimisers. The backward pass uses the engine's hand-written gradient.
+
+```python
+import torch
+from turbomace.torch_op import energy
+
+pos = positions.clone().requires_grad_(True)       # float64, shape (N, 3)
+e = energy(model, pos, species, system, sender, receiver, shifts, n_systems=1)
+e.sum().backward()
+forces = -pos.grad
+```
+
+The index tensors and `shifts` follow the `compute_torch` convention: `species`, `system`, `sender` and `receiver` are contiguous `int32` tensors and `shifts` is a contiguous `float64` tensor, all on the model's device. An optional `version` argument works as in {doc}`compute`.
+
+## Limits
+
+:::{warning}
+Only first-order derivatives with respect to positions are supported. Requests that build a derivative graph (`create_graph=True`) and higher-derivative APIs, including Hessians, raise `RuntimeError`. Gradients with respect to model weights are not provided.
+:::
+
+Training and Hessian-based workflows therefore need another tool. The gradient with respect to the strain is not part of this op; use `compute` or `compute_graph` for stress.
