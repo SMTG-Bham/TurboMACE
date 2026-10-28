@@ -53,11 +53,12 @@ inline Params to_params(std::map<std::string, I64>& ints, std::map<std::string, 
   return p;
 }
 
-inline Options make_options(bool spline, double tol, int64_t budget) {
+inline Options make_options(bool spline, double tol, int64_t budget, double rmin = 0.4) {
   Options o;
   o.spline = spline;
   o.spline_tol = tol;
   o.spline_mem_budget = budget;
+  o.spline_rmin = rmin;
   return o;
 }
 
@@ -73,9 +74,10 @@ inline void bind_engine(nb::module_& m, const char* name) {
             e.add_op(kind, std::move(in), out, to_params(ints, reals));
           })
       .def("set_options",
-           [](Engine& e, bool spline, double tol, int64_t budget) {
-             e.set_options(make_options(spline, tol, budget));
-           })
+           [](Engine& e, bool spline, double tol, int64_t budget, double rmin) {
+             e.set_options(make_options(spline, tol, budget, rmin));
+           },
+           nb::arg("spline"), nb::arg("tol"), nb::arg("budget"), nb::arg("rmin") = 0.4)
       .def("set_present_elements", &Engine::set_present_elements)
       .def("set_input",
            [](Engine& e, int id, F64 a) { e.set_input(id, std::vector<double>(a.data(), a.data() + a.size())); })

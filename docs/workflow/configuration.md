@@ -38,7 +38,7 @@ This page lists every option and environment variable. Defaults are shown in the
 
 ## Engine
 
-`model.engine.set_options(spline, tol, mem_budget)` sets the radial mode, tolerance and the spline memory budget (default 512 MB). Past the budget the CPU falls back to the exact radial MLP, and CUDA raises an error asking you to raise the budget or `spline_tol`. Changing the radial mode or options on a prepared engine rebuilds the tables.
+`model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` sets the radial mode, tolerance, the spline memory budget (default 512 MB) and `rmin`, the distance below which the table accuracy is not enforced (it must be positive and below the cutoff; otherwise `ValueError`). Past the budget the CPU falls back to the exact radial MLP, and CUDA raises an error asking you to raise the budget or `spline_tol`. Changing the radial mode or options on a prepared engine rebuilds the tables.
 
 :::{note}
 The spline memory budget behaviour for models with many elements or element-pair-dependent radials has not been tested at scale.

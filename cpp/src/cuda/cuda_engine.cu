@@ -2516,6 +2516,8 @@ void TM_ENGINE::add_op(const std::string& kind, std::vector<int> in, int out, co
 }
 void TM_ENGINE::set_options(const Options& o) {
   o.validate();
+  if (o.spline_rmin >= double(impl->r_max))
+    throw std::invalid_argument("spline_rmin must be below the model cutoff");
   impl->opt = o;
   impl->prepared = false;
   impl->drop_graph();

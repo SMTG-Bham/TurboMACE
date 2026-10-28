@@ -18,6 +18,7 @@ def program():
 
 @pytest.fixture(params=[
     "Engine",
+    "EngineF32",
     pytest.param("CudaEngine", marks=pytest.mark.cuda),
     pytest.param("CudaEngineF32", marks=pytest.mark.cuda),
 ])
@@ -34,6 +35,20 @@ def native_engine(request):
 def test_rejects_invalid_spline_tolerance(native_engine, tol):
     with pytest.raises(ValueError, match="spline_tol must be finite and positive"):
         native_engine.set_options(True, tol, BUDGET)
+
+
+@pytest.mark.parametrize("rmin", [float("nan"), float("inf"), -float("inf"), 0.0, -0.4])
+def test_rejects_invalid_spline_rmin(native_engine, rmin):
+    with pytest.raises(ValueError, match="spline_rmin must be finite and positive"):
+        native_engine.set_options(True, 1e-7, BUDGET, rmin)
+
+
+@pytest.mark.parametrize("rmin", [4.5, 10.0])
+def test_rejects_spline_rmin_not_below_the_cutoff(native_engine, rmin):
+    # the engine fixture has r_max = 4.5: the accuracy range [rmin, r_max) would be empty
+    with pytest.raises(ValueError, match="spline_rmin must be below the model cutoff"):
+        native_engine.set_options(True, 1e-7, BUDGET, rmin)
+    native_engine.set_options(True, 1e-7, BUDGET, 0.5)  # a valid value is accepted
 
 
 def test_rejects_negative_spline_budget(native_engine):

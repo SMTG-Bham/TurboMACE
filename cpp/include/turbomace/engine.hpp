@@ -117,6 +117,8 @@ struct Options {
       throw std::invalid_argument("spline_tol must be finite and positive");
     if (spline_mem_budget < 0)
       throw std::invalid_argument("spline_mem_budget must be nonnegative");
+    if (!std::isfinite(spline_rmin) || spline_rmin <= 0)
+      throw std::invalid_argument("spline_rmin must be finite and positive");
   }
 };
 
@@ -129,6 +131,8 @@ class Engine {
   void add_op(const std::string& kind, std::vector<int> in, int out, const Params& p);
   void set_options(const Options& o) {
     o.validate();
+    if (o.spline_rmin >= r_max)
+      throw std::invalid_argument("spline_rmin must be below the model cutoff");
     opt = o;
     prepared = false;
   }

@@ -67,9 +67,10 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
              e.add_op(kind, std::move(in), out, to_params(ints, reals));
            })
       .def("set_options",
-           [](CudaEngine& e, bool spline, double tol, int64_t budget) {
-             e.set_options(make_options(spline, tol, budget));
-           })
+           [](CudaEngine& e, bool spline, double tol, int64_t budget, double rmin) {
+             e.set_options(make_options(spline, tol, budget, rmin));
+           },
+           nb::arg("spline"), nb::arg("tol"), nb::arg("budget"), nb::arg("rmin") = 0.4)
       .def("set_present_elements", &CudaEngine::set_present_elements)
       .def_prop_ro("spline_error", &CudaEngine::spline_error)
       .def_prop_ro("notices", &CudaEngine::notices)
@@ -93,9 +94,10 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
              e.add_op(kind, std::move(in), out, to_params(ints, reals));
            })
       .def("set_options",
-           [](CudaEngineF32& e, bool spline, double tol, int64_t budget) {
-             e.set_options(make_options(spline, tol, budget));
-           })
+           [](CudaEngineF32& e, bool spline, double tol, int64_t budget, double rmin) {
+             e.set_options(make_options(spline, tol, budget, rmin));
+           },
+           nb::arg("spline"), nb::arg("tol"), nb::arg("budget"), nb::arg("rmin") = 0.4)
       .def("set_present_elements", &CudaEngineF32::set_present_elements)
       .def_prop_ro("spline_error", &CudaEngineF32::spline_error)
       .def_prop_ro("notices", &CudaEngineF32::notices)
