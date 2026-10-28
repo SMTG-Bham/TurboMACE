@@ -1,0 +1,199 @@
+"""Item 1: parity, with the achieved margin recorded per variant.
+
+CPU tests run everywhere. The CUDA tests need a GPU node. Kernel switches (``TM_JIT``,
+``TM_GRAPH``) are cached per process, so those comparisons run in fresh subprocesses.
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import turbomace._core as core
+from helpers import FEATURES, make_model, mace_oracle, sample_structures
+from test_engine_cpu import engine_on_oracle_graph
+from test_export_reference import ENERGY_ONLY, VARIANTS
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.reference.executor import compute as ref_compute
+
+HAS_GPU = False
+try:
+    import torch
+
+    HAS_GPU = bool(core.has_cuda and torch.cuda.is_available())
+except ImportError:  # pragma: no cover
+    pass
+needs_gpu = pytest.mark.skipif(not HAS_GPU, reason="needs a CUDA build and device")
+
+
+def _errors(o, r):
+    n_atoms = np.bincount(o["batch"])
+    de = np.abs((o["energy"] - r["energy"]) / n_atoms).max()
+    df = np.abs(o["forces"] - r["forces"]).max()
+    ds = np.abs(o["stress"][:2] - r["stress"][:2]).max()
+    scale = (max(1.0, np.abs(o["energy"] / n_atoms).max()), max(1.0, np.abs(o["forces"]).max()),
+             max(1.0, np.abs(o["stress"][:2]).max()))
+    return (de, df, ds), scale
+
+
+def _oracle(name):
+    kw = VARIANTS[name]
+    model = make_model(**kw)
+    out = []
+    for head in (kw.get("heads") or [None]):
+        prog = export_model(model, head=head)
+        o = mace_oracle(model, sample_structures(), head=head,
+                        features=FEATURES if kw.get("embedding") else None)
+        if name in ENERGY_ONLY:  # mace-torch forces are wrong here: use the FD-checked reference
+            ref = ref_compute(prog, o["positions"], o["species"], o["edge_index"],
+                              o["unit_shifts"], o["cell"], o["batch"], o["n_systems"])
+            o = dict(o, forces=ref["forces"], stress=ref["stress"])
+        out.append((prog, o))
+    return out
+
+
+@pytest.mark.parametrize("mode,tols", [("exact", (1e-10, 1e-9, 1e-10)), ("spline", (1e-6, 1e-5, 1e-6))])
+@pytest.mark.parametrize("name", list(VARIANTS))
+def test_cpu_against_mace(name, mode, tols, qual):
+    # spline mode is gated at spline_tol=1e-10, as in tests/test_engine_cpu.py
+    for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], _oracle(name)):
+        tm = load(prog, radial=mode, spline_tol=1e-10)
+        (de, df, ds), scale = _errors(o, engine_on_oracle_graph(tm, o))
+        tag = f"{name}{'/' + str(head) if head else ''} {mode}"
+        qual.check("1 cpu parity", tag + " energy", de, tols[0] * scale[0], "eV/atom")
+        qual.check("1 cpu parity", tag + " forces", df, tols[1] * scale[1], "eV/A")
+        qual.check("1 cpu parity", tag + " stress", ds, tols[2] * scale[2], "eV/A^3")
+
+
+@pytest.mark.parametrize("name", list(VARIANTS))
+def test_cpu_spline_at_the_default_tolerance_is_recorded(name, qual):
+    """Not gated: the error users get with ``spline_tol=1e-7``, for the table."""
+    for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], _oracle(name)):
+        (de, df, ds), _ = _errors(o, engine_on_oracle_graph(load(prog, radial="spline"), o))
+        tag = f"{name}{'/' + str(head) if head else ''}"
+        qual.note("1 spline default tol", tag + " energy", de, "eV/atom")
+        qual.note("1 spline default tol", tag + " forces", df, "eV/A")
+        qual.note("1 spline default tol", tag + " stress", ds, "eV/A^3")
+
+
+def test_cpu_is_bitwise_deterministic(qual):
+    model = make_model(seed=11)
+    tm = load(export_model(model))
+    at = sample_structures(seed=3)
+    a, b = tm.compute(at), tm.compute(at)
+    for k in ("energy", "forces", "stress"):
+        assert np.array_equal(a[k], b[k]), k
+    qual.note("1 determinism", "cpu repeat is bitwise identical", 0.0)
+
+
+@needs_gpu
+@pytest.mark.cuda
+@pytest.mark.parametrize("name", list(VARIANTS))
+def test_cuda_fp64_against_cpu_and_fp32_against_mace(name, qual):
+    kw = VARIANTS[name]
+    for head, (prog, o) in zip(kw.get("heads") or [None], _oracle(name)):
+        cpu = load(prog, radial="spline", spline_tol=1e-10)
+        gpu = load(prog, device="cuda", spline_tol=1e-10)
+        a, b = engine_on_oracle_graph(cpu, o), engine_on_oracle_graph(gpu, o)
+        tag = f"{name}{'/' + str(head) if head else ''}"
+        for k in ("energy", "forces", "stress"):
+            # summation order differs between the CPU modules (FMA, AVX) and CUDA; the relative
+            # error is about 2e-11 for ordinary models and up to 1e-9 for models whose outputs
+            # reach 1e29 (chebyshev with random weights)
+            rel = np.abs(a[k] - b[k]).max() / max(1.0, np.abs(a[k]).max())
+            qual.check("1 cuda fp64 vs cpu", f"{tag} {k} (relative)", rel, 1e-9)
+        f32 = load(prog, device="cuda", precision="fp32", spline_tol=1e-7)
+        (de, df, ds), scale = _errors(o, engine_on_oracle_graph(f32, o))
+        qual.check("1 cuda fp32 vs mace", tag + " energy", de, 2e-5 * scale[0], "eV/atom")
+        qual.check("1 cuda fp32 vs mace", tag + " forces", df, 2e-4 * scale[1], "eV/A")
+
+
+@needs_gpu
+@pytest.mark.cuda
+def test_cuda_is_bitwise_deterministic(qual):
+    tm = load(export_model(make_model(seed=11)), device="cuda")
+    at = sample_structures(seed=3)
+    a, b = tm.compute(at), tm.compute(at)
+    for k in ("energy", "forces", "stress"):
+        assert np.array_equal(a[k], b[k]), k
+    qual.note("1 determinism", "cuda repeat is bitwise identical", 0.0)
+
+
+_CHILD = """
+import sys, numpy as np
+sys.path.insert(0, {tests!r})
+from helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+tm = load(export_model(make_model(seed=11, hidden="32x0e+32x1o", correlation=3)), device="cuda", precision={precision!r})
+structs = sample_structures(seed=3)
+g, _, _ = build_graph(structs, tm.r_max, tm.species_of)
+g.version = 5
+for _ in range(6):   # repeated calls on one graph: capture and replay when graphs are enabled
+    r = tm.compute_graph(g)
+np.savez({out!r}, energy=r["energy"], forces=r["forces"], virial=r["dE_dstrain"])
+"""
+
+
+def _run_child(precision, **env_overrides):
+    tests = str(Path(__file__).resolve().parents[1])
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "r.npz")
+        env = os.environ.copy()
+        env.pop("TM_PROFILE", None)
+        env.update(env_overrides)
+        res = subprocess.run([sys.executable, "-W", "ignore", "-c",
+                              _CHILD.format(tests=tests, precision=precision, out=out)],
+                             env=env, capture_output=True, text=True, timeout=300)
+        assert res.returncode == 0, res.stderr[-2000:]
+        return dict(np.load(out))
+
+
+@needs_gpu
+@pytest.mark.cuda
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_jit_against_generic_kernels(precision, qual):
+    jit = _run_child(precision, TM_JIT="1", TM_GRAPH="0")
+    generic = _run_child(precision, TM_JIT="0", TM_GRAPH="0")
+    tol = 1e-9 if precision == "fp64" else 1e-3
+    for k in jit:
+        rel = np.abs(jit[k] - generic[k]).max() / max(1.0, np.abs(jit[k]).max())
+        qual.check("1 jit vs generic", f"{precision} {k} (relative)", rel, tol)
+
+
+@needs_gpu
+@pytest.mark.cuda
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_graph_replay_matches_eager_bitwise(precision, qual):
+    eager = _run_child(precision, TM_GRAPH="0")
+    replay = _run_child(precision, TM_GRAPH="1")
+    for k in eager:
+        assert np.array_equal(eager[k], replay[k]), (precision, k)
+    qual.note("1 graph replay", f"{precision} replay identical to eager", 0.0)
+
+
+@pytest.mark.slow
+def test_spline_on_a_foundation_model(qual):
+    """A real checkpoint (``TM_QUAL_CHECKPOINT``): spline against mace-torch, 1e-8 eV/atom, 2e-6 eV/A."""
+    path = os.environ.get("TM_QUAL_CHECKPOINT")
+    if not path or not Path(path).exists():
+        pytest.skip("set TM_QUAL_CHECKPOINT to a mace-torch model file (for example MACE-MP-0 medium)")
+    import torch
+
+    model = torch.load(path, map_location="cpu", weights_only=False).double().eval()
+    from ase.build import bulk
+
+    at = bulk("Si", "diamond", a=5.43, cubic=True) * (2, 2, 2)
+    at.rattle(0.05, seed=0)
+    o = mace_oracle(model, [at])
+    tm = load(export_model(model), radial="spline", spline_tol=1e-7)
+    r = engine_on_oracle_graph(tm, o)
+    n = len(at)
+    qual.check("1 foundation model", "spline energy", abs(o["energy"][0] - r["energy"][0]) / n, 1e-8, "eV/atom")
+    qual.check("1 foundation model", "spline forces", np.abs(o["forces"] - r["forces"]).max(), 2e-6, "eV/A")

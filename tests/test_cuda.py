@@ -35,8 +35,10 @@ def test_cuda_matches_cpu_and_mace(name):
         a = engine_on_oracle_graph(cpu, o)
         b = engine_on_oracle_graph(gpu, o)
         for k in ("energy", "forces", "stress"):
-            # 1e-11 absolute, scaled up only for models with huge outputs (summation order differs)
-            tol = 1e-11 * max(1.0, np.abs(a[k]).max())
+            # Relative to the output magnitude. The CPU modules built with FMA and AVX (TM_ISA=v3, v4)
+            # sum in a different order from CUDA: about 2e-11 for ordinary models and up to 1e-9
+            # where outputs reach 1e29 (chebyshev with random weights). TM_ISA=base meets 1e-11.
+            tol = 1e-9 * max(1.0, np.abs(a[k]).max())
             assert np.abs(a[k] - b[k]).max() < tol, (name, k)
         if name in ENERGY_ONLY:  # mace-torch forces are wrong here: use the FD-checked reference
             ref = ref_compute(prog, o["positions"], o["species"], o["edge_index"],
