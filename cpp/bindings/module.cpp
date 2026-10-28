@@ -56,6 +56,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
            })
       .def("set_present_elements", &CudaEngine::set_present_elements)
       .def_prop_ro("spline_error", &CudaEngine::spline_error)
+      .def_prop_ro("notices", &CudaEngine::notices)
       .def("set_input_ptr", &CudaEngine::set_input_ptr)
       .def(
           "compute_ptr",
@@ -81,6 +82,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
            })
       .def("set_present_elements", &CudaEngineF32::set_present_elements)
       .def_prop_ro("spline_error", &CudaEngineF32::spline_error)
+      .def_prop_ro("notices", &CudaEngineF32::notices)
       .def("set_input_ptr", &CudaEngineF32::set_input_ptr)
       .def(
           "compute_ptr",

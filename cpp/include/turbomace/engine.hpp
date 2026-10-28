@@ -162,6 +162,14 @@ class Engine {
   std::vector<int32_t> present;  // present elements (model indices); empty = all
   int Y_id = -1, R_id = -1, r_id = -1, E_id = -1;  // well-known values
   double last_spline_error = 0.0;
+  // Messages about fallbacks the engine took (e.g. exact radial MLP instead of spline tables);
+  // the Python layer turns them into TurboMACEWarning.
+  std::vector<std::string> notices;
+  void notify(const std::string& m) {
+    for (const auto& n : notices)
+      if (n == m) return;
+    notices.push_back(m);
+  }
 
  private:
   void build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,

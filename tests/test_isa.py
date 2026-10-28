@@ -5,7 +5,7 @@ import pytest
 
 from helpers import make_model, mace_oracle, sample_structures
 from test_engine_cpu import engine_on_oracle_graph
-from turbomace import _isa, load
+from turbomace import TurboMACEWarning, _isa, load
 from turbomace.export.mace_export import export_model
 
 V3_FLAGS = _isa._V3
@@ -21,12 +21,50 @@ def test_select_base_and_validation():
 
 def test_selection_respects_cpu_flags(monkeypatch):
     monkeypatch.setattr(_isa, "_cpu_flags", lambda: set())
-    assert _isa.select("auto")[0] == "base"
-    assert _isa.select("v4")[0] == "base"  # unsupported choice falls back
+    assert _isa.select("auto")[0] == "base"  # an automatic choice is quiet
+    with pytest.warns(TurboMACEWarning, match="does not support"):
+        assert _isa.select("v4")[0] == "base"  # a forced, unsupported choice warns and falls back
     monkeypatch.setattr(_isa, "_cpu_flags", lambda: set(V3_FLAGS))
+    with pytest.warns(TurboMACEWarning, match="does not support"):
+        assert _isa.select("v4")[0] != "v4"
     assert _isa.select("v3")[0] in ("v3", "base")  # base if the module was not built
-    assert _isa.select("v4")[0] in ("v3", "base")  # v4 unsupported: never v4
-    assert _isa.select("v4")[0] != "v4"
+
+
+def test_forced_module_that_is_not_built_warns(monkeypatch):
+    import importlib
+
+    real = importlib.import_module
+
+    def fake(name, *a, **k):
+        if name.endswith("_v3"):
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(_isa, "_cpu_flags", lambda: set(V3_FLAGS))
+    monkeypatch.setattr(importlib, "import_module", fake)
+    with pytest.warns(TurboMACEWarning, match="was not built"):
+        assert _isa.select("v3")[0] == "base"
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        assert _isa.select("auto")[0] == "base"  # automatic: a missing variant is not worth a warning
+
+
+def test_broken_module_warns_even_when_automatic(monkeypatch):
+    import importlib
+
+    real = importlib.import_module
+
+    def fake(name, *a, **k):
+        if name.endswith("_v3") or name.endswith("_v4"):
+            raise ImportError("libsomething.so: cannot open shared object file")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(_isa, "_cpu_flags", lambda: set(V4_FLAGS))
+    monkeypatch.setattr(importlib, "import_module", fake)
+    with pytest.warns(TurboMACEWarning, match="failed to import"):
+        assert _isa.select("auto")[0] == "base"
 
 
 def test_env_override(monkeypatch):

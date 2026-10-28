@@ -28,6 +28,7 @@ class CudaEngine {
   void set_options(const Options& o);
   void set_present_elements(const std::vector<int32_t>& els);
   double spline_error() const;
+  std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
 
@@ -55,6 +56,7 @@ class CudaEngineF32 {
   void set_options(const Options& o);
   void set_present_elements(const std::vector<int32_t>& els);
   double spline_error() const;
+  std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
 

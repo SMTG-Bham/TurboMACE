@@ -18,6 +18,7 @@ from __future__ import annotations
 import itertools
 import operator
 import re
+import warnings
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence
 
@@ -25,6 +26,7 @@ import numpy as np
 
 from . import _core
 from . import _isa
+from ._warn import TurboMACEWarning
 from .program import Program
 
 ACT_CODES = {"identity": 0, "silu": 1, "tanh": 2, "abs": 3, "sigmoid": 4}
@@ -333,6 +335,7 @@ class TurboMACE:
             raise RuntimeError("turbomace was built without CUDA support (no nvcc at build time)")
         self.radial = radial
         self.spline_tol = float(spline_tol)
+        self._warned: set = set()
         self.program = program
         self.meta = program.meta
         self.r_max = float(self.meta["r_max"])
@@ -364,6 +367,27 @@ class TurboMACE:
         It is ``0.0`` before the first evaluation and when splines are not in use.
         """
         return float(self.engine.spline_error)
+
+    @property
+    def notices(self) -> List[str]:
+        """Messages about fallbacks the engine has taken so far (also emitted as warnings).
+
+        Examples are the exact radial MLP used because the spline tables exceed the memory
+        budget (CPU), or the generic CUDA kernels used because NVRTC specialisation was not
+        possible. The list fills when the engine prepares a graph, so it is empty before the
+        first call.
+        """
+        return list(getattr(self.engine, "notices", ()) or ())
+
+    def _flush_notices(self) -> None:
+        """Emit each new engine notice once as a :class:`TurboMACEWarning`."""
+        notices = getattr(self.engine, "notices", None)
+        if not notices:
+            return
+        for msg in notices:
+            if msg not in self._warned:
+                self._warned.add(msg)
+                warnings.warn(msg, TurboMACEWarning, stacklevel=3)
 
     def species_of(self, numbers) -> np.ndarray:
         """Convert atomic numbers to model element indices.
@@ -541,6 +565,7 @@ class TurboMACE:
                                 None if F is None else F.numpy(),
                                 None if W is None else W.numpy(),
                                 None if NE is None else NE.numpy())
+        self._flush_notices()
         out = {"energy": energy}
         if forces:
             out["forces"] = F
@@ -611,6 +636,7 @@ class TurboMACE:
             np.ascontiguousarray(g.sender, dtype=np.int32),
             np.ascontiguousarray(g.receiver, dtype=np.int32), _f64(g.shifts).reshape(-1, 3),
             S, g.version, forces, virial, out["energy"], F, W, NE)
+        self._flush_notices()
         if forces:
             out["forces"] = F
         if virial:

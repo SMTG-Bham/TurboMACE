@@ -14,10 +14,13 @@ TurboMACE
     A loaded model that evaluates energies, forces and stresses.
 load
     Load a ``.tmace`` file or :class:`Program` into a :class:`TurboMACE`.
+TurboMACEWarning
+    Category of the warnings emitted when a slower fallback is used.
 """
 
+from ._warn import TurboMACEWarning
 from .model import Graph, TurboMACE, load
 from .program import Program
 
-__all__ = ["Graph", "Program", "TurboMACE", "load"]
+__all__ = ["Graph", "Program", "TurboMACE", "TurboMACEWarning", "load"]
 __version__ = "0.1.0"

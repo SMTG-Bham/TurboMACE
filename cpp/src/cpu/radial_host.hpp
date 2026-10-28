@@ -65,6 +65,7 @@ struct RadialOp : Op, RadialFn {
   std::vector<float> table;          // [n_tables][n_int][4][n_out]
   std::vector<int32_t> pair_table;   // [n_el*n_el] -> table id (or -1)
   int n_el = 0;
+  std::string fallback_notice;  // set when the spline tables were dropped for the exact MLP
 
   RadialOp(const Params& p) {
     basis = int(p.i("basis"));
@@ -319,6 +320,7 @@ struct RadialOp : Op, RadialFn {
 
   void prepare(Engine& eng, const Graph&) override {
     prepare_tables(eng.n_elements, eng.opt, eng.present, eng.last_spline_error);
+    if (!fallback_notice.empty()) eng.notify(fallback_notice);
   }
 
   // Build spline tables for the present elements (host). Returns via use_spline
@@ -332,6 +334,7 @@ struct RadialOp : Op, RadialFn {
     } eng{n_elements, opt, present};
     n_el = eng.n_elements;
     use_spline = eng.opt.spline;
+    fallback_notice.clear();
     if (!use_spline) return;
     std::vector<std::pair<int, int>> pairs;
     pair_table.assign(size_t(n_el) * n_el, -1);
@@ -421,6 +424,14 @@ struct RadialOp : Op, RadialFn {
     if (bytes > eng.opt.spline_mem_budget) {
       use_spline = false;  // fall back to the exact MLP
       table.clear();
+      char buf[512];
+      snprintf(buf, sizeof buf,
+               "the %lld spline table(s) need %.0f MB, above the spline memory budget of %.0f MB: "
+               "falling back to the exact radial MLP, which is much slower (about 20x on "
+               "MACE-OMAT-0 medium). Use fewer distinct elements, raise spline_tol, or raise the budget "
+               "with model.engine.set_options(True, spline_tol, budget_in_bytes).",
+               (long long)P, bytes / 1048576.0, eng.opt.spline_mem_budget / 1048576.0);
+      fallback_notice = buf;
       return;
     }
     table.assign(size_t(P * n_int * 4 * n_out), 0.0f);

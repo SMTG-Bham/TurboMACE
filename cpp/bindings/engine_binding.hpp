@@ -113,6 +113,7 @@ inline void bind_engine(nb::module_& m, const char* name) {
              return std::make_pair(o, d);
            })
       .def_prop_ro("spline_error", [](Engine& e) { return e.last_spline_error; })
+      .def_prop_ro("notices", [](Engine& e) { return e.notices; })
       .def(
           "compute",
           [](Engine& e, F64 pos, I32 species, I32 system, I32 sender, I32 receiver, F64 shifts,

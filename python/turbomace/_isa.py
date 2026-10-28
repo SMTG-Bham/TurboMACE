@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import importlib
 import os
+import warnings
 from typing import Optional
+
+from ._warn import TurboMACEWarning
 
 _V3 = {"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "abm", "movbe", "xsave"}
 _V4 = _V3 | {"avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"}
@@ -44,7 +47,7 @@ def select(choice: Optional[str] = None):
 
     The candidates are tried from the newest instruction set to ``base`` and the first one that
     the CPU supports (according to the flags in ``/proc/cpuinfo``) and that imports is returned.
-    A forced choice that is unsupported or fails to import falls back to ``base``.
+    A forced choice that is unsupported, not built or fails to import falls back to the next best module with a :class:`~turbomace.TurboMACEWarning`; an automatic choice warns only if a module exists but fails to import.
 
     Parameters
     ----------
@@ -67,13 +70,31 @@ def select(choice: Optional[str] = None):
     if choice not in ("auto", "base", "v3", "v4"):
         raise ValueError("TM_ISA must be one of auto, base, v3, v4")
     flags = _cpu_flags()
-    order = ["v4", "v3", "base"] if choice == "auto" else [choice, "base"]
+    forced = choice != "auto"
+    order = ["v4", "v3", "base"] if not forced else [choice, "base"]
     for name in order:
+        modname = "turbomace._core" + ("" if name == "base" else "_" + name)
         if not _supported(name, flags):
+            if forced and name == choice:
+                warnings.warn(
+                    f"TM_ISA={choice} was requested but this CPU does not support it; using the "
+                    "next best module (the baseline one is 1.4-1.7x slower)", TurboMACEWarning,
+                    stacklevel=2)
             continue
         try:
-            mod = importlib.import_module("turbomace._core" + ("" if name == "base" else "_" + name))
-        except ImportError:
+            mod = importlib.import_module(modname)
+        except ModuleNotFoundError as e:
+            if e.name != modname:  # the module exists but one of its dependencies does not
+                warnings.warn(f"{modname} could not be imported ({e}); using the next best CPU "
+                              "module, which may be slower", TurboMACEWarning, stacklevel=2)
+            elif forced and name == choice:
+                warnings.warn(f"TM_ISA={choice} was requested but {modname} was not built in this "
+                              "installation; using the next best module", TurboMACEWarning,
+                              stacklevel=2)
+            continue
+        except ImportError as e:
+            warnings.warn(f"{modname} failed to import ({e}); using the next best CPU module, "
+                          "which may be slower", TurboMACEWarning, stacklevel=2)
             continue
         return name, mod
     from . import _core

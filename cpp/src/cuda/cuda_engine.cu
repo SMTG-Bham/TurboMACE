@@ -164,6 +164,12 @@ struct CudaEngineImpl {
   Options opt;
   std::vector<int32_t> present;
   double spline_err = 0;
+  std::vector<std::string> notices;  // fallbacks taken, reported to Python as TurboMACEWarning
+  void notify(const std::string& m) {
+    for (const auto& n : notices)
+      if (n == m) return;
+    notices.push_back(m);
+  }
   std::vector<DValue> values;
   std::vector<std::unique_ptr<COp>> ops;
   Graph hg;  // host copy of the internal graph
@@ -1834,7 +1840,14 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
     const std::string arch = "--gpu-architecture=sm_" + std::to_string(maj * 10 + mnr);
     const char* opts[] = {arch.c_str(), "--std=c++17", "-default-device"};
     nvrtcProgram prog;
-    if (nvrtcCreateProgram(&prog, src.c_str(), "conv_recv.cu", 0, nullptr, nullptr) != NVRTC_SUCCESS) return;
+    const char* conv_notice =
+        "a convolution layer could not use the NVRTC-specialised kernels (see the NVRTC message on "
+        "standard error, if any; check that libnvrtc is available): using the generic CUDA kernels, "
+        "which are several times slower";
+    if (nvrtcCreateProgram(&prog, src.c_str(), "conv_recv.cu", 0, nullptr, nullptr) != NVRTC_SUCCESS) {
+      E.notify(conv_notice);
+      return;
+    }
     const nvrtcResult rc = nvrtcCompileProgram(prog, 3, opts);
     if (rc != NVRTC_SUCCESS) {
       size_t ls = 0;
@@ -1843,6 +1856,7 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
       nvrtcGetProgramLog(prog, log.data());
       fprintf(stderr, "turbomace: NVRTC receiver kernel failed (using the generic kernel):\n%s\n", log.c_str());
       nvrtcDestroyProgram(&prog);
+      E.notify(conv_notice);
       return;
     }
     size_t n = 0;
@@ -1857,6 +1871,7 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
         cuModuleGetFunction(&jit_send, jit_mod, "conv_send_jit") != CUDA_SUCCESS) {
       fprintf(stderr, "turbomace: loading the NVRTC receiver kernel failed (using the generic kernel)\n");
       jit_recv = jit_fwd = jit_send = nullptr;
+      E.notify(conv_notice);
     }
     if (env_flag("TM_DEBUG") && jit_recv) fprintf(stderr, "conv: NVRTC receiver kernel ready (%zu entries)\n", src.size());
   }
@@ -2186,18 +2201,37 @@ struct CSymcon : COp {
     const char* en = std::getenv("TM_JIT");
     if (en && std::string(en) == "0") return;
     // keep the generated code small: very large monomial sets fall back to the generic kernels
+    const char* symcon_size_notice =
+        "the symmetric contraction of this model is too large for the NVRTC-specialised kernels "
+        "(limits: 160 stored monomials, 1500 entries per block, 64 input components, 4000 in total): "
+        "using the generic CUDA kernels, which are much slower";
+    const char* symcon_fail_notice =
+        "the symmetric contraction could not use the NVRTC-specialised kernels (see the NVRTC "
+        "message on standard error, if any; check that libnvrtc is available): using the generic "
+        "CUDA kernels, which are much slower";
     size_t total = 0;
     for (const auto& B : host.blocks) {
       int n_store = 0;
       for (auto pr : B.parent) n_store = std::max(n_store, pr + 1);
-      if (n_store > 160 || B.pM.size() > 1500) return;
+      if (n_store > 160 || B.pM.size() > 1500) {
+        E.notify(symcon_size_notice);
+        return;
+      }
       total += B.pM.size() + size_t(n_store);
     }
-    if (host.n_comp > 64 || total > 4000) return;
-    if (!nvrtc_load(gen_src(), "symcon.cu", E.device, &jit_mod)) return;
+    if (host.n_comp > 64 || total > 4000) {
+      E.notify(symcon_size_notice);
+      return;
+    }
+    if (!nvrtc_load(gen_src(), "symcon.cu", E.device, &jit_mod)) {
+      E.notify(symcon_fail_notice);
+      return;
+    }
     if (cuModuleGetFunction(&jit_fwd, jit_mod, "symcon_fwd_jit") != CUDA_SUCCESS ||
-        cuModuleGetFunction(&jit_bwd, jit_mod, "symcon_bwd_jit") != CUDA_SUCCESS)
+        cuModuleGetFunction(&jit_bwd, jit_mod, "symcon_bwd_jit") != CUDA_SUCCESS) {
       jit_fwd = jit_bwd = nullptr;
+      E.notify(symcon_fail_notice);
+    }
     if (env_flag("TM_DEBUG") && jit_fwd) fprintf(stderr, "symcon: NVRTC kernels ready\n");
   }
   void forward(CudaEngineImpl& E) override {
@@ -2493,6 +2527,7 @@ void TM_ENGINE::set_present_elements(const std::vector<int32_t>& els) {
   impl->drop_graph();
 }
 double TM_ENGINE::spline_error() const { return impl->spline_err; }
+std::vector<std::string> TM_ENGINE::notices() const { return impl->notices; }
 void TM_ENGINE::set_input_ptr(int id, uintptr_t ptr, int64_t n) {
   impl->inputs[id] = {reinterpret_cast<const double*>(ptr), n};
 }
