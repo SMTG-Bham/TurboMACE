@@ -8,19 +8,19 @@ This page lists every option and environment variable. Defaults are shown in the
 
 | Option | Values | Default | Effect |
 | --- | --- | --- | --- |
-| `device` | `"cpu"`, `"cuda"`, `"cuda:N"` | `"cpu"` | Backend. Anything else raises `ValueError`. `"cuda"` is normalised to `"cuda:0"`. |
-| `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Feature and activation precision. Geometry, spline tables and outputs are float64 either way. fp32 works on the CPU and on CUDA. |
-| `radial` | `"spline"`, `"exact"` | `"spline"` | Spline tables, or the exact radial MLP. CUDA supports only `"spline"`. |
-| `spline_tol` | float | `1e-7` | Spline accuracy relative to the column maximum. Smaller means larger tables. |
+| `device` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"` | `"cpu"` | Backend. Anything else raises `ValueError`. `"cuda"` is normalised to `"cuda:0"`. Metal requires a macOS build, `precision="fp32"` and `radial="spline"`. |
+| `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Feature and activation precision; spline coefficients use the same precision. CPU/CUDA geometry and outputs remain float64. Metal host-array geometry and outputs are float64; resident MPS tensors are float32. |
+| `radial` | `"spline"`, `"exact"` | `"spline"` | Spline tables, or the exact radial MLP. CUDA and Metal support only `"spline"`. |
+| `spline_tol` | float | `1e-7` | Sampled spline error target relative to the column maximum. Smaller generally means larger tables; unmet targets warn. |
 | `elements` | list of atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements in the structure, so this neither shrinks them nor speeds up steps; it only avoids a rebuild when a new element appears. Extra elements add pair-tables and can exceed the memory budget. |
 
 :::{note}
-`precision="fp32"` runs on the CPU (with `sgemm`) and on CUDA. Values other than `"fp64"` and `"fp32"` raise `ValueError`.
+`precision="fp32"` runs on the CPU (with `sgemm`), CUDA and Metal. Metal requires it explicitly. Values other than `"fp64"` and `"fp32"` raise `ValueError`.
 :::
 
 ## Per call
 
-`TurboMACE.compute(atoms, forces=True, stress=True, node_energy=False)` and the graph-level calls `compute_graph(g, forces=True, virial=True, node_energy=False, features=None)` and `compute_torch(..., forces=True, virial=True, features=None, node_energy=False)`.
+`TurboMACE.compute(atoms, forces=True, stress=True, node_energy=False)` and the graph-level calls `compute_graph(g, forces=True, virial=True, node_energy=False, features=None)` and `compute_torch(..., forces=True, virial=True, features=None, node_energy=False, *, check_geometry=False)`.
 
 | Option | Effect |
 | --- | --- |
@@ -28,17 +28,18 @@ This page lists every option and environment variable. Defaults are shown in the
 | `stress=True/False` (`virial=` in `compute_graph` and `compute_torch`) | Skip the stress. |
 | `node_energy=True/False` | Also return atomic energies, in input atom order. |
 | `features` | Per-system features for models with embeddings; see {doc}`features`. |
+| `check_geometry` | `compute_torch` only, default `False`. CUDA calls remain asynchronous with trusted geometry by default; `True` synchronizes and raises recoverable geometry errors. CPU/Metal always check geometry. CUDA `compute_graph` checks automatically after transferring outputs to the host. |
 
 ## Adapters
 
 | Adapter | Options |
 | --- | --- |
-| `TurboMACECalculator(model, radial=, spline_tol=, skin=, neighbor_backend=)` | `radial` and `spline_tol` apply when `model` is a path (default `"spline"`, `1e-7`; loaded on the CPU in fp64). With an already loaded model, leave them unset: a value that differs from how the model was loaded raises `ValueError`. `skin` (default `0.5` Å; `0` rebuilds the neighbour list on every call) enables reuse of the neighbour list, also under a changing cell; `neighbor_backend` is `"native"`, `"vesin"` or `"cuda"` (the GPU cell list); the default is `"cuda"` for a model on the GPU and `"native"` otherwise. When the cell is periodic in all directions the stress is computed together with the forces. |
-| `TorchSimModel(model, ...)` | `device`, `dtype` (default `torch.float64`), `skin` (default `0.5` Å; `0` rebuilds the neighbour list every call; reuse under a changing cell follows the strain rule in {doc}`torchsim`), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `neighbor_list_fn`. See {doc}`torchsim`. |
+| `TurboMACECalculator(model, radial=, spline_tol=, skin=, neighbor_backend=)` | `radial` and `spline_tol` apply when `model` is a path (default `"spline"`, `1e-7`; loaded on the CPU in fp64). With an already loaded model, leave them unset: a value that differs from how the model was loaded raises `ValueError`. `skin` (default `0.5` Å; `0` rebuilds the neighbour list on every call) enables reuse of the neighbour list, also under a changing cell; `neighbor_backend` is `"native"`, `"vesin"` or `"cuda"` (the GPU cell list); the default is `"cuda"` for a CUDA model and `"native"` otherwise. When the cell is periodic in all directions the stress is computed together with the forces. |
+| `TorchSimModel(model, ...)` | `device`, `dtype` (default `torch.float64`; MPS requires `torch.float32` explicitly), `skin` (default `0.5` Å; `0` rebuilds the neighbour list every call; reuse under a changing cell follows the strain rule in {doc}`torchsim`), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `neighbor_list_fn`. See {doc}`torchsim`. |
 
 ## Engine
 
-`model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` sets the radial mode, tolerance, the spline memory budget (default 512 MB) and `rmin`, the distance below which the table accuracy is not enforced (it must be positive and below the cutoff; otherwise `ValueError`). Past the budget the CPU falls back to the exact radial MLP, and CUDA raises an error asking you to raise the budget or `spline_tol`. Changing the radial mode or options on a prepared engine rebuilds the tables.
+`model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` sets the radial mode, tolerance, the spline memory budget (default 512 MB) and `rmin`, the distance below which the table accuracy is not enforced (it must be positive and below the cutoff; otherwise `ValueError`). Past the budget the CPU falls back to the exact radial MLP, and CUDA/Metal raise an error asking you to raise the budget or `spline_tol`. Changing the radial mode or options on a prepared engine rebuilds the tables.
 
 :::{note}
 The spline memory budget behaviour for models with many elements or element-pair-dependent radials has not been tested at scale.
@@ -46,13 +47,20 @@ The spline memory budget behaviour for models with many elements or element-pair
 
 ## Warnings
 
-When the engine has to use a slower fallback it still returns correct results, and says so with a `turbomace.TurboMACEWarning` (a `UserWarning`), once per model. The messages are also available as `model.notices` (empty before the first call, because the engine prepares lazily). The cases are:
+Fallbacks and unmet spline-accuracy targets produce a `turbomace.TurboMACEWarning` (a `UserWarning`), once per distinct message per model. The messages are also available as `model.notices` (empty before the first call, because the engine prepares lazily). The cases are:
 
 | Where | Condition | Fallback |
 |---|---|---|
 | CPU | The spline tables exceed the memory budget (512 MB by default) | The exact radial MLP, much slower (about 20 times on MACE-OMAT-0 medium with eight listed elements) |
-| CUDA | A convolution or symmetric-contraction layer cannot use the NVRTC-specialised kernels (the model exceeds the size limits, or NVRTC fails or `libnvrtc` is missing) | The generic CUDA kernels, several times slower |
+| CUDA | A convolution or symmetric-contraction layer cannot use the NVRTC-specialised kernels (the model exceeds the size limits, or NVRTC compilation fails) | The generic CUDA kernels, several times slower |
 | CPU | `TM_ISA=v3` or `v4` is set but the CPU does not support it or the module was not built; or a module exists but fails to import | The next best instruction-set module (the baseline one is 1.4-1.7 times slower) |
+| CPU, CUDA, Metal | Refinement reaches 4096 intervals per segment without meeting `spline_tol` | Capped tables remain in use; the notice reports the missed target and sampled stored error |
+| CPU, CUDA, Metal | Sampled stored-coefficient error exceeds `spline_tol`, including float rounding | Tables remain in use with an explicit accuracy notice; tightening the target cannot remove float rounding |
+
+FP64 coefficients require eight bytes each, versus four for FP32/Metal. The memory
+budget accounts for this difference. The sampled diagnostic checks both interval
+endpoints and interior quarter/midpoints above `spline_rmin`; it is not a uniform
+bound over all distances or a total-energy/force tolerance.
 
 Choices you make yourself do not warn: `radial="exact"`, `TM_JIT=0`, and the CUDA convolution with feature-dependent (Att block) weights, which has no specialised kernel. To fail on a fallback, or to silence the messages:
 
@@ -79,11 +87,12 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 
 ## Build time
 
-Set as an environment variable of the same name, for example `TURBOMACE_CUDA=OFF pip install -e .`, or as `-Ccmake.define.<NAME>=<VALUE>`.
+Set CMake options with `-Ccmake.define.<NAME>=<VALUE>`. `TURBOMACE_CUDA`, `TURBOMACE_OPENMP` and `TURBOMACE_NATIVE` also accept environment variables of the same name, for example `TURBOMACE_CUDA=OFF pip install -e .`. Script-specific environment variables are identified below.
 
 | Option | Values | Effect |
 | --- | --- | --- |
 | `TURBOMACE_CUDA` | `AUTO` (default), `ON`, `OFF` | Build the CUDA backend (`AUTO` builds it when `nvcc` is found). |
+| `TURBOMACE_METAL` | `AUTO` (default), `ON`, `OFF` | Build the Metal backend (`AUTO` builds it on macOS). |
 | `TURBOMACE_OPENMP` | `ON` (default), `OFF` | OpenMP threading on the CPU backend. |
 | `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native`, for local builds only. |
 | `TURBOMACE_CUDA_ARCH` | for example `80;90` | Read by `build_tools/build.sh`, which forwards it as `CMAKE_CUDA_ARCHITECTURES`. Also read by `scripts/cluster/build.sh`. |

@@ -1,9 +1,9 @@
 # TurboMACE
 
-Fast, standalone inference for [MACE](https://github.com/ACEsuit/mace) interatomic potentials. The backend is C++/CUDA, and you call it from Python directly, through ASE, or as a torch-sim model.
+Fast, standalone inference for [MACE](https://github.com/ACEsuit/mace) interatomic potentials. The C++ engine runs on CPU, CUDA or Metal, and you call it from Python directly, through ASE, or as a torch-sim model.
 
 ```bash
-pip install -e .                                  # builds the C++ (and CUDA, if nvcc is found) backend
+pip install -e .                                  # builds C++, CUDA if nvcc is found, Metal on macOS
 turbomace-export mace.model -o model.tmace        # needs torch + mace-torch, once
 ```
 
@@ -43,10 +43,10 @@ Everything you can switch, and where. Defaults are in bold.
 
 | Option | Values | Effect |
 |---|---|---|
-| `device` | **`"cpu"`**, `"cuda"`, `"cuda:N"` | Backend. |
-| `precision` | **`"fp64"`**, `"fp32"` | Feature and activation precision, on CPU and CUDA. Geometry, spline tables and outputs are float64 either way. |
-| `radial` | **`"spline"`**, `"exact"` | Spline tables, or the exact radial MLP. CUDA supports only `"spline"`. |
-| `spline_tol` | float, **`1e-7`** | Spline accuracy relative to the column maximum. Smaller means larger tables. |
+| `device` | **`"cpu"`**, `"cuda"`, `"cuda:N"`, `"metal"` | Backend. Metal requires a macOS build, `precision="fp32"` and `radial="spline"`. |
+| `precision` | **`"fp64"`**, `"fp32"` | Feature and activation precision. Spline coefficients use the same precision. CPU/CUDA geometry and outputs stay float64; Metal host-array geometry and outputs are float64, while resident MPS tensors are float32. |
+| `radial` | **`"spline"`**, `"exact"` | Spline tables, or the exact radial MLP. CUDA and Metal support only `"spline"`. |
+| `spline_tol` | float, **`1e-7`** | Sampled spline error target relative to the column maximum. Smaller generally means larger tables; see accuracy notices below. |
 | `elements` | list of atomic numbers, **none** | Prepare for these elements in advance. The spline tables are always built for the elements that are in the structure, so this does not make them smaller or the steps faster; it only avoids rebuilding them when a new element appears later. A list longer than the structure needs adds pair-tables and can exceed the memory budget (see below). |
 
 **Per call:** `model.compute(atoms, ...)`, and the graph-level `compute_graph` / `compute_torch`
@@ -56,25 +56,27 @@ Everything you can switch, and where. Defaults are in bold.
 | `forces=True/False` | Skip forces to make the call cheaper. |
 | `stress=True/False` (`virial=` in `compute_graph` and `compute_torch`) | Skip the stress. |
 | `node_energy=True/False` | Also return atomic energies, in input atom order. |
+| `check_geometry=True/False` (`compute_torch` only) | CUDA defaults to asynchronous evaluation with trusted geometry. `True` synchronizes and raises recoverable geometry errors. CPU/Metal always check geometry; `compute_graph` also checks on CUDA. |
 
 **Adapters**
 
 | Adapter | Options |
 |---|---|
-| `TurboMACECalculator(model, radial=, spline_tol=, skin=, neighbor_backend=)` | `radial`, `spline_tol`: as above, applied when `model` is a path (CPU, fp64); with an already loaded model a conflicting value raises `ValueError`. `skin` (**0.5** Å; `0` rebuilds the list every call) enables the neighbour-list reuse above; `neighbor_backend` is `"native"`, `"vesin"` or `"cuda"` (the GPU cell list); the default is `"cuda"` for a model on the GPU and `"native"` otherwise. When the cell is periodic in all directions the stress is computed with the forces in one engine call (so a barostat's `get_stress()` does not trigger a second evaluation). |
+| `TurboMACECalculator(model, radial=, spline_tol=, skin=, neighbor_backend=)` | `radial`, `spline_tol`: as above, applied when `model` is a path (CPU, fp64); with an already loaded model a conflicting value raises `ValueError`. `skin` (**0.5** Å; `0` rebuilds the list every call) enables the neighbour-list reuse above; `neighbor_backend` is `"native"`, `"vesin"` or `"cuda"` (the GPU cell list); the default is `"cuda"` for a CUDA model and `"native"` otherwise. When the cell is periodic in all directions the stress is computed with the forces in one engine call (so a barostat's `get_stress()` does not trigger a second evaluation). |
 | `TorchSimModel(model, ...)` | `skin` (**0.5** Å; `0` rebuilds the neighbour list every call), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `dtype`, `neighbor_list_fn` (a custom neighbour-list function; the default is the GPU cell list on CUDA models and torch-sim's list on the CPU). |
 
-**Engine:** `model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` also sets the spline memory budget (**512 MB**). Past it the CPU falls back to the exact radial MLP (much slower) and emits a `turbomace.TurboMACEWarning`, and CUDA raises an error.
+**Engine:** `model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` also sets the spline memory budget (**512 MB**). Past it the CPU falls back to the exact radial MLP (much slower) and emits a `turbomace.TurboMACEWarning`, and CUDA/Metal raise an error.
 
-**Warnings:** whenever a slower fallback is used (spline tables over budget on the CPU, generic instead of NVRTC-specialised CUDA kernels, a forced `TM_ISA` that cannot be honoured) the result is still correct and a `turbomace.TurboMACEWarning` is emitted once per model; the messages are in `model.notices`. Turn them into errors with `warnings.simplefilter("error", turbomace.TurboMACEWarning)`.
+**Warnings:** slower fallbacks (spline tables over budget on the CPU, generic instead of NVRTC-specialised CUDA kernels, a forced `TM_ISA` that cannot be honoured) and unmet sampled spline-accuracy targets emit a `turbomace.TurboMACEWarning` once per distinct message per model. Accuracy notices mean the tables remain in use despite missing the requested target; the messages are in `model.notices`. Turn them into errors with `warnings.simplefilter("error", turbomace.TurboMACEWarning)`.
 
 **Environment variables:** see [Environment variables](#environment-variables) below. `OMP_NUM_THREADS` sets the CPU thread count.
 
-**Build time** (set as an environment variable of the same name, e.g. `TURBOMACE_CUDA=OFF pip install -e .`, or as `-Ccmake.define.<NAME>=<VALUE>`):
+**Build time** (set with `-Ccmake.define.<NAME>=<VALUE>`; `TURBOMACE_CUDA`, `TURBOMACE_OPENMP` and `TURBOMACE_NATIVE` also accept environment variables, e.g. `TURBOMACE_CUDA=OFF pip install -e .`):
 
 | Option | Values | Effect |
 |---|---|---|
 | `TURBOMACE_CUDA` | **`AUTO`**, `ON`, `OFF` | Build the CUDA backend (`AUTO` builds it when `nvcc` is found). |
+| `TURBOMACE_METAL` | **`AUTO`**, `ON`, `OFF` | Build the Metal backend (`AUTO` builds it on macOS). |
 | `TURBOMACE_OPENMP` | **`ON`**, `OFF` | OpenMP threading on the CPU backend. |
 | `TURBOMACE_NATIVE` | `ON`, **`OFF`** | Compile with `-march=native`, for local builds only. |
 | `TURBOMACE_ISA_VARIANTS` | **`AUTO`**, `ON`, `OFF` | Also build the CPU engine as `_core_v3` (AVX2+FMA) and `_core_v4` (AVX-512) and pick the best at import (`AUTO`: x86-64 non-native builds off macOS). Each is a full extra module. |
@@ -113,7 +115,7 @@ results, accuracy checks, and revision-to-revision regression comparisons.
 | CPU engine (OpenMP + BLAS/Accelerate/OpenBLAS) | Exact mode within 1e-10 eV/atom of mace-torch. Spline mode ~1e-8 eV/atom, ~2e-6 eV/Å. Tested on macOS (Accelerate) and Linux (OpenBLAS + gcc) |
 | CUDA engine, fp64 | Compiled with nvcc 12.6 and tested on an A100: matches the CPU engine to 1e-11 (scaled with output magnitude) and mace-torch within the spline tolerances; deterministic run to run |
 | CPU instruction sets (x86-64) | The wheel carries the CPU engine for baseline x86-64, AVX2+FMA and AVX-512 and imports the best one the CPU can run (`TM_ISA` overrides). The baseline is 1.4–1.7× slower than the others, which are within 2–9% of a `-march=native` build |
-| CPU engine, fp32 (`precision="fp32"`) | Float32 features, activations and gradients with `sgemm`; geometry, spline tables, ZBL and the force/virial accumulation stay float64. Same tolerances as CUDA fp32 against mace-torch on the tested variants. Built as a second copy of the CPU engine (`turbomace::f32`) |
+| CPU engine, fp32 (`precision="fp32"`) | Float32 features, activations, gradients and spline coefficients, with `sgemm`; geometry, ZBL and final energy/force/virial accumulation stay float64. Same tolerances as CUDA fp32 against mace-torch on the tested variants. Built as a second copy of the CPU engine (`turbomace::f32`) |
 | CUDA engine, fp32 (`precision="fp32"`) | Float32 features, activations and gradients with cuBLAS Sgemm; geometry and outputs stay float64. Within ~2e-5 eV/atom, ~2e-4 eV/Å of mace-torch on the tested variants |
 | ASE calculator, torch-sim model (Verlet skin, batching, autobatchers), torch autograd op, native cell-list neighbour list | Done and tested (torch-sim also on GPU) |
 | Charge/spin `embedding_specs`, AttResidual block | Done on CPU and CUDA |

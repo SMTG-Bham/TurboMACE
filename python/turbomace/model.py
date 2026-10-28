@@ -1,7 +1,8 @@
 """Python front-end of the TurboMACE engine.
 
 Loads a :class:`~turbomace.program.Program` into the C++ engine and evaluates it. Geometry
-(positions, cell, shifts) and all outputs are float64 whatever the engine precision. Energies are
+(positions, cell, shifts) and outputs are float64 on CPU/CUDA and the Metal host-array path;
+resident Metal tensors use float32. Energies are
 in eV, forces in eV/Angstrom, stresses in eV/Angstrom^3 and the virial ``dE_dstrain`` in eV.
 
 Attributes
@@ -267,7 +268,7 @@ class TurboMACE:
         ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
     radial : str, optional
         ``"spline"`` (default) evaluates the radial functions from splines; ``"exact"`` evaluates
-        the radial MLP directly. The CUDA backend only supports ``"spline"``.
+        the radial MLP directly. CUDA and Metal only support ``"spline"``.
     spline_tol : float, optional
         Spline accuracy relative to the column maximum (default ``1e-7``). Ignored for
         ``radial="exact"``.
@@ -278,12 +279,13 @@ class TurboMACE:
         checked here (see Notes).
     precision : str, optional
         ``"fp64"`` (default) or ``"fp32"``. ``"fp32"`` uses the single-precision engine
-        (float32 node features); positions, shifts and all outputs remain float64.
+        (float32 node features and spline tables). Positions, shifts and outputs remain
+        float64 on CPU/CUDA and the Metal host-array path; resident MPS tensors are float32.
 
     Attributes
     ----------
     device : str
-        Normalised device name, ``"cpu"`` or ``"cuda:<index>"``.
+        Normalised device name, ``"cpu"``, ``"cuda:<index>"`` or ``"metal"``.
     is_cuda : bool
         Whether the model runs on a CUDA device.
     radial : str
@@ -506,7 +508,7 @@ class TurboMACE:
         Returns
         -------
         dict of str to torch.Tensor
-            All float64, on the model's device:
+            Float64 on CPU/CUDA and Metal's CPU-tensor path; float32 on resident MPS:
 
             ``"energy"``
                 Shape ``(n_systems,)``, eV.
@@ -517,7 +519,8 @@ class TurboMACE:
                 to obtain the stress.
             ``"node_energy"``
                 Shape ``(N,)``, eV, in input atom order, summing to ``"energy"`` per system
-                (only if ``node_energy``).
+                (only if ``node_energy``). Resident MPS node values round separately, so their
+                sum can differ from the compensated system total.
 
         Raises
         ------
@@ -837,7 +840,8 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     elements : sequence of int, optional
         Atomic numbers to prepare the engine for in advance.
     precision : str, optional
-        ``"fp64"`` (default) or ``"fp32"`` (float32 features; geometry and outputs stay float64).
+        ``"fp64"`` (default) or ``"fp32"`` (float32 features and spline tables).
+        Geometry and outputs stay float64 except for resident MPS tensors, which are float32.
 
     Returns
     -------

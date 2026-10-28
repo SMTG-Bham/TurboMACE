@@ -68,7 +68,15 @@ What the first run showed (synthetic seeded model, so these are starting points,
 - Over 150 NPT steps the list was built 6 times with `skin=0.5` and 301 times with `skin=0`, and the two trajectories were identical.
 - Forces at a 1e9 Å offset move by about 2e-7 eV/Å.
 
-Not covered by the set yet: a real-checkpoint spline run (needs a checkpoint file), per-knot jumps (knots are not exposed to Python), pressure bias over long NPT runs, and an ensemble comparison over many independent trajectories.
+The real-checkpoint parity and bond-scan tests run when `TM_QUAL_CHECKPOINT` names
+a cached model file. Native spline regressions in `tests/test_spline_accuracy.py`
+check polynomial endpoints and runtime evaluations on either side of knots.
+Increase `TM_QUAL_NPT_STEPS` (default 150), `TM_QUAL_ENSEMBLE_REPLICAS` (default 4)
+and `TM_QUAL_ENSEMBLE_STEPS` (default 200) for longer qualification. The ensemble
+comparison uses independent paired trajectories to estimate uncertainty in means
+and quantiles; it tests agreement with MACE, not canonical sampling or convergence
+of every physical observable. Material-specific long-run pressure bias, phonons
+and broader checkpoint coverage remain separate qualification tasks.
 
 ## Determinism
 
@@ -93,7 +101,14 @@ These conditions raise instead of returning a number. They are tested and should
 | Elements not in the model | `ValueError` |
 | Spline tables over the memory budget on CUDA | `RuntimeError` |
 
-All tensor metadata is checked before raw pointers reach native code. The low-level CUDA pointer API is a trusted interface and is not validated.
+All tensor metadata is checked before raw pointers reach native code. CPU and Metal
+evaluations validate finite geometry and edge distances. CUDA `compute_graph`
+checks automatically after the host output transfer. Resident CUDA
+`compute_torch(..., check_geometry=True)` synchronizes and raises recoverable
+geometry errors; its default remains asynchronous and requires valid geometry.
+An asynchronous call can be checked with `model.engine.check_geometry()` before
+the next evaluation overwrites its status. The low-level CUDA pointer API still
+requires trusted pointers, buffer sizes and graph-version management.
 
 ## Known limits
 
@@ -101,13 +116,13 @@ All tensor metadata is checked before raw pointers reach native code. The low-le
 Review these before using TurboMACE in a production simulation.
 :::
 
-- **Spline continuity at knots.** Spline coefficients are rounded to float, so adjacent polynomials do not share endpoint values and derivatives exactly. At the default `spline_tol=1e-7` the knot jumps are about 7.6e-8 in value and 1.9e-7 in derivative. Centred finite-difference forces therefore diverge from the reported force as the displacement shrinks (3.5e-5 eV/Å at 1e-4 Å, 3.6e-3 at 1e-6 Å; exact mode is about 1e-8 and 1e-11). `spline_error` estimates the sampled interpolation error before quantisation, not the error of the stored tables. Phonon and Hessian convergence (the splines are not generally C2) has not been qualified.
+- **Spline continuity at knots.** FP64 CPU/CUDA tables now retain double coefficients, reducing coefficient-induced value/derivative jumps to double roundoff. FP32 and Metal tables retain float coefficients and their rounding floor. `spline_error` now measures sampled stored-polynomial errors, excluding backend evaluation roundoff; it is not a global bound. Cubic Hermite remains generally non-C2, and phonon/Hessian convergence still requires displacement sweeps. The first-run finite-difference observations above predate the FP64 storage fix.
 - **Chebyshev radial basis.** mace-torch's Chebyshev basis has no autograd, so its forces omit the radial term. TurboMACE's forces are the true derivative, checked against finite differences, and therefore differ from mace-torch's forces for such models.
-- **fp32 total energies with large atomic offsets** need qualifying separately from interaction energies, forces and virials. Prefer fp64 when the absolute total energy matters to high precision.
-- **Undefined geometry.** Rejection of coincident atoms covers the native neighbour route and the default ASE route. It does not cover direct `compute_graph`, `compute_torch`, external torch-sim neighbour backends or GPU-resident paths. Positive but tiny distances can still underflow.
+- **Large atomic offsets.** CPU/CUDA final energy assembly retains double offsets and outputs even with FP32 features; Metal's host-array API also preserves double offsets. Resident MPS outputs are float32, so sub-ULP interaction changes at a large total energy cannot be represented. Compensated system sums can differ from summing already-rounded MPS node energies. Float64 output assembly also has finite representability limits.
+- **Undefined geometry.** Native CPU/CUDA neighbor builders reject nonfinite inputs and exact collisions. Checked engine paths also reject unrepresentable edge distances. The default asynchronous CUDA tensor path still requires caller-valid geometry; use the checked mode above when rejection is needed. Checks do not guarantee finite model outputs for every extreme but representable geometry.
 - **Cutoff behaviour of source models.** Some synthetic source models (nonlinear, nonlinear_mixed, attention) already jump at the cutoff in the original MACE; that is source-model behaviour, not a conversion error. Real checkpoints have not all been bond-scanned.
 - **Variable-cell simulations.** The neighbour list is reused under a changing cell with a bound that guarantees no pair is missed (tested against fresh lists and with adversarial cases). Pressure bias across neighbour rebuild cycles in long NPT runs has not been qualified, so treat NPT results with care.
 - **Translations far from the origin.** Translating a system by 1e9 Å moves exact forces by about 3e-8 eV/Å (conditioning from subtracting large coordinates, not broken invariance). Use wrapped coordinates for long trajectories.
-- **Allocation failure.** Out-of-memory recovery is consistent at the device-buffer level only; do not rely on recovering the engine after a failed large allocation.
+- **Allocation failure.** CUDA allocation/runtime failures now invalidate the engine and require reloading the model. Partial uploads or captured graphs cannot be reused after such a failure. Ordinary geometry errors remain recoverable. This is fail-closed behavior, not transactional recovery of a failed allocation; host allocation limits and extreme-size arithmetic still need qualification.
 - **Models not yet run.** Only MACE-MP-0 medium and MACE-OMAT-0 medium have been run as real foundation models; MP-0 small, MPA-0, OFF23, multihead models and models using the NonLinear block or embeddings are covered by synthetic models only.
 - **Scale.** Systems over 10k atoms on CPU, and over 2^31 flat feature elements on GPU, have not been tested.

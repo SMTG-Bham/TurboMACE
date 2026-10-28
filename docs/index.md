@@ -1,8 +1,8 @@
 # Fast MACE inference with TurboMACE
 
-<p class="hero-tagline">A standalone inference engine for MACE interatomic potentials: energy, forces and stress from a C++ engine on CPU or CUDA.</p>
+<p class="hero-tagline">A standalone inference engine for MACE interatomic potentials: energy, forces and stress from a C++ engine on CPU, CUDA or Metal.</p>
 
-TurboMACE exports a trained [mace-torch](https://github.com/ACEsuit/mace) model once to a `.tmace` op program. A C++ engine then runs that program with hand-written backward passes, on the CPU (OpenMP and BLAS) or on a CUDA GPU, with fp64 or fp32 feature precision. You call it from Python directly, through an ASE calculator, as a torch-sim model, or as a torch autograd op.
+TurboMACE exports a trained [mace-torch](https://github.com/ACEsuit/mace) model once to a `.tmace` op program. A C++ engine then runs that program with hand-written backward passes, on the CPU (OpenMP and BLAS) or CUDA with fp64 or fp32 feature precision, or on an Apple GPU through Metal with fp32. You call it from Python directly, through an ASE calculator, as a torch-sim model, or as a torch autograd op.
 
 Start with {doc}`installation`, then follow the {doc}`workflow/index` from exporting a model to batched molecular dynamics. Short runnable scripts are collected under {doc}`examples/index`.
 
@@ -18,12 +18,12 @@ On MACE-MP-medium (fp64, CPU) TurboMACE is 20-33 times faster than mace-torch fo
 ## What it supports
 
 ```{mermaid}
-:alt: A mace-torch model is exported once to a .tmace file, which the C++ engine runs on CPU or CUDA, reached through the Python API, ASE calculator, torch-sim model or torch autograd op.
+:alt: A mace-torch model is exported once to a .tmace file, which the C++ engine runs on CPU, CUDA or Metal, reached through the Python API, ASE calculator, torch-sim model or torch autograd op.
 :align: center
 
 flowchart LR
     M("mace-torch<br/>model") -->|turbomace-export| P[(".tmace<br/>program")]
-    P --> E("C++ engine<br/>CPU or CUDA<br/>fp64 or fp32")
+    P --> E("C++ engine<br/>CPU/CUDA: fp64 or fp32<br/>Metal: fp32")
     E --> A("Python API")
     E --> B("ASE calculator")
     E --> C("torch-sim model")
@@ -38,23 +38,23 @@ flowchart LR
 * - Outputs
   - Energy, forces, stress, optional per-atom energies
 * - Backends
-  - CPU (OpenMP, BLAS); CUDA (cuBLAS, NVRTC kernels)
+  - CPU (OpenMP, BLAS); CUDA (cuBLAS, NVRTC kernels); Metal (Apple GPU, MPS GEMMs)
 * - Precision
-  - `fp64` (default); `fp32` features on the CPU and on CUDA
+  - `fp64` (default) or `fp32` on CPU/CUDA; Metal requires `fp32`. Resident MPS geometry and outputs are float32; host-array geometry and outputs are float64.
 * - Radial mode
-  - Spline tables (default, CPU and CUDA); exact radial MLP (CPU only)
+  - Spline tables (default, all backends); exact radial MLP (CPU only)
 * - Batching
   - Several structures per call through `compute`, `compute_graph` and torch-sim
 * - Model features
   - Charge and spin embeddings (`embedding_specs`)
 * - Not supported yet
-  - LAMMPS pair style, Metal backend, second derivatives, weight gradients
+  - LAMMPS pair style, second derivatives, weight gradients
 :::
 
 ## Quickstart
 
 ```bash
-pip install -e .                                  # builds the C++ (and CUDA, if nvcc is found) backend
+pip install -e .                                  # builds C++, CUDA if nvcc is found, Metal on macOS
 turbomace-export mace.model -o model.tmace        # needs torch + mace-torch, once
 ```
 
