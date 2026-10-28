@@ -15,6 +15,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
   - mace-torch is allowed only as the export-time API and the numerical oracle in tests.
   - symmetrix and torch-sim may be used as black boxes (public API, benchmark numbers) only.
   - The reference clones live in `../` (fastMACE/).
+- **Docs:** a change to a backend, option, environment variable, fallback or behaviour contract updates the text in the same change: `README.md` (Options, Status, Environment variables, Performance), `docs/` (`workflow/configuration.md` incl. the fallback table, `compute.md`, `validation.md` contracts and known limits, `faq.md`, `performance.md`, `installation.md`, `index.md`), `PERF_NOTES.md`, `bench/README.md`, this file and `TODO.md`.
 - **Git:** do not add AI co-author or "generated with" lines to commits, PRs or issues. A commit that works on a GitHub issue ends its title with `#<issue number>` (one commit per issue where practical).
 
 ## Environments

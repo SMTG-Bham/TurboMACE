@@ -6,7 +6,7 @@ Yes: `load(..., device="cpu", precision="fp32")` runs float32 features and activ
 
 ## I see a `TurboMACEWarning`
 
-The engine used a slower fallback and tells you once per model: the exact radial MLP because the spline tables exceed the memory budget, generic CUDA kernels because NVRTC specialisation was not possible, or a lower CPU instruction-set module than the one you forced with `TM_ISA`. Results are still correct. See {doc}`workflow/configuration` for the cases and how to turn the warning into an error.
+The engine used a slower fallback and tells you once per model: the exact radial MLP because the spline tables exceed the memory budget, generic CUDA kernels because NVRTC specialisation was not possible, generic Metal kernels because a symmetric contraction is too large for the model-specialised ones (or shader compilation failed), or a lower CPU instruction-set module than the one you forced with `TM_ISA`. Results are still correct. See {doc}`workflow/configuration` for the cases and how to turn the warning into an error.
 
 ## Why is the radial network a spline?
 
@@ -14,7 +14,7 @@ Evaluating the radial MLP per edge is a large part of the cost, so TurboMACE tab
 
 ## Why does the first call take longer?
 
-On CUDA the first call on a model compiles specialised NVRTC kernels, which costs about one to three seconds, and a single first call in a process can stall a further 10 ms or so. Warm up with a few calls before timing. On any backend the first call also prepares the engine and spline tables.
+On CUDA the first call on a model compiles specialised NVRTC kernels, which costs about one to three seconds, and a single first call in a process can stall a further 10 ms or so. Warm up with a few calls before timing. On Metal the first call compiles the shaders (about a second). On any backend the first call also prepares the engine and spline tables.
 
 ## How do I disable the NVRTC kernels?
 
@@ -35,6 +35,14 @@ The extension was built without `nvcc`, or with `TURBOMACE_CUDA=OFF`. Rebuild wi
 ## `ValueError: elements [...] are not supported by this model`
 
 The structure contains an element that the exported model was not trained on. Check `model.atomic_numbers`.
+
+## `RuntimeError: edge N has undefined geometry`
+
+An edge has length zero, below 1e-12 A or not finite: coincident atoms (also across a periodic image), a NaN or inf position, or a periodic shift that is missing from a graph you built yourself. The CPU and Metal engines check this on every call (CUDA does not yet). Fix the structure or the graph.
+
+## Why does a Metal model refuse `device="mps"` or fp64?
+
+`"metal"` is the device name (`"mps"` is torch's). Apple GPUs have no float64, so `precision="fp32"` is required and torch tensors on `mps` are float32. mace-torch itself cannot run on the Apple GPU either (its model casts energies to float64); the comparison benchmarks use mace-torch on the CPU there.
 
 ## A coincident-atoms error
 

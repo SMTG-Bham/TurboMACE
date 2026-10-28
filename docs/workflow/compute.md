@@ -19,6 +19,8 @@ exact = tm.load("model.tmace", radial="exact")                   # CPU only
 
 A CUDA model is pinned to its device index at load time. Use `device="cuda:N"` to choose a device explicitly.
 
+`device="metal"` runs the network on the Apple GPU (macOS builds, `precision="fp32"` only, spline radial only). It takes NumPy arrays and CPU tensors like the CPU engine, and also torch tensors on the `mps` device without copies (see below). Geometry, forces and the virial are float64 on the host for array input; shaders are compiled when the model is first used, which takes about a second.
+
 ### fp64 or fp32
 
 `precision="fp32"` runs features, activations and gradients in float32, with `sgemm` on the CPU and cuBLAS `Sgemm` on CUDA. Geometry, spline tables and the outputs stay float64, so the API is unchanged and energies accumulate in double.
@@ -42,7 +44,7 @@ model = tm.load("model.tmace", device="cpu", precision="fp32")
 ::::
 
 :::{note}
-fp32 works on the CPU and on CUDA: features, activations and gradients are float32, while geometry, spline tables and outputs stay float64. See the {doc}`../faq`.
+fp32 works on the CPU, on CUDA and on Metal (where it is the only choice): features, activations and gradients are float32, while geometry, spline tables and outputs stay float64 (except for float32 `mps` tensors, below). Element reference energies and the shift are added in float64, so large offsets do not cost energy resolution. See the {doc}`../faq`.
 :::
 
 fp32 agrees with mace-torch to about 2e-5 eV/atom and 2e-4 eV/Å on the tested variants; see {doc}`validation`.
@@ -92,7 +94,7 @@ res = model.compute_graph(g, forces=True, virial=True)
 res["energy"], res["forces"], res["dE_dstrain"]
 ```
 
-`compute_graph` returns the energy per system, forces, `dE_dstrain` (the virial; divide by the cell volume for the stress) and, with `node_energy=True`, per-atom energies. The `version` field of a graph lets the engine reuse cached graph metadata: **callers must change it whenever topology, species or system mappings change.** A negative version (what `build_graph` sets, `-1`) makes the engine rebuild its graph metadata on every call; a non-negative version lets it reuse the metadata while the version and the atom and edge counts are unchanged.
+`compute_graph` returns the energy per system, forces, `dE_dstrain` (the virial; divide by the cell volume for the stress) and, with `node_energy=True`, per-atom energies. The `version` field of a graph lets the engine reuse cached graph metadata: **callers must change it whenever topology, species or system mappings change.** Take new versions from `turbomace.next_graph_version()`: the ASE calculator and the torch-sim model use the same process-wide counter, so a model shared by several front ends is never handed another one's cached graph (versions chosen by hand can collide). A negative version (what `build_graph` sets, `-1`) makes the engine rebuild its graph metadata on every call; a non-negative version lets it reuse the metadata while the version and the atom and edge counts are unchanged.
 
 `compute_torch` is the zero-copy variant for torch tensors on the model's device. Index tensors must be `int32`, float tensors `float64`, and all tensors contiguous. Metadata is validated before native code runs:
 
@@ -101,7 +103,9 @@ res["energy"], res["forces"], res["dE_dstrain"]
 | Not a `torch.Tensor`, wrong dtype, non-integer or tensor `n_systems` | `TypeError` |
 | Wrong device, non-contiguous, wrong shape, invalid `n_systems` | `ValueError` |
 
-Outputs are freshly allocated torch tensors on the same device. The graph-level API trusts you to supply valid geometry. See {doc}`validation` for what is and is not rejected.
+Outputs are freshly allocated torch tensors on the same device. The graph-level API trusts you to supply valid geometry, with one exception: every engine rejects an edge whose length is zero, below 1e-12 A or not finite (coincident atoms, a NaN position, a missing periodic shift) with `RuntimeError: edge N has undefined geometry`; the engine stays usable afterwards (CUDA does not check yet). See {doc}`validation` for what is and is not rejected.
+
+On a Metal model, tensors on the `mps` device are used in place: positions and shifts must be `float32` (Apple GPUs have no float64), index tensors `int32`. Geometry, forces and the virial are then computed on the GPU in float32, the outputs are float32 `mps` tensors, and `torch.mps.synchronize()` runs before each call. CPU tensors (float64) still work through unified memory.
 
 ## Neighbour lists
 

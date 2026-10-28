@@ -61,8 +61,11 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] Remaining CUDA and CPU performance ideas in `CLAUDE.md` and `PERF_NOTES.md`.
 
 ## Documentation and housekeeping
-- [ ] Build the docs (`docs/`, Read the Docs config exists) and fix warnings; add a Metal page and a comparison
-      benchmarks page.
+- [x] Metal and the comparison benchmarks are documented: `README.md`, `docs/` (installation, configuration,
+      compute, torch-sim, torch op, performance, validation, faq, index, API), `PERF_NOTES.md`, `bench/README.md`.
+- [ ] Get the docs build warning-free with `-W`: in a bare venv with `docs/requirements.txt`, autodoc reports 4
+      warnings (`turbomace.neighbors` and `turbomace.ase` fail to import; the same on the commit before the Metal
+      docs). Check the Read the Docs environment and `docs/conf.py` mocks.
 - [ ] Add `CITATION.cff` and a short statement of how the engine was developed independently of symmetrix and the
       other reference code (clean room, see `CLAUDE.md`).
 - [ ] Decide the paper or preprint scope: engine design, accuracy qualification, benchmarks on named hardware,

@@ -1,6 +1,6 @@
 # Fast MACE inference with TurboMACE
 
-<p class="hero-tagline">A standalone inference engine for MACE interatomic potentials: energy, forces and stress from a C++ engine on CPU or CUDA.</p>
+<p class="hero-tagline">A standalone inference engine for MACE interatomic potentials: energy, forces and stress from a C++ engine on CPU, CUDA or the Apple GPU (Metal).</p>
 
 TurboMACE exports a trained [mace-torch](https://github.com/ACEsuit/mace) model once to a `.tmace` op program. A C++ engine then runs that program with hand-written backward passes, on the CPU (OpenMP and BLAS) or on a CUDA GPU, with fp64 or fp32 feature precision. You call it from Python directly, through an ASE calculator, as a torch-sim model, or as a torch autograd op.
 
@@ -11,6 +11,7 @@ Start with {doc}`installation`, then follow the {doc}`workflow/index` from expor
 - Backward passes are written by hand, so forces and stress do not go through an autograd graph.
 - The radial network is evaluated from spline tables by default (`radial="spline"`), with an exact mode kept for validation.
 - On CUDA, each convolution layer and the symmetric contraction are specialised at load time with NVRTC, so paths, Clebsch-Gordan entries and component indices become compile-time constants and accumulators live in registers. Models that are too large for this, or that use the attention block's materialised weights, fall back to generic kernels automatically.
+- On Metal, the same model-specialised convolution and symmetric-contraction kernels are generated and compiled at run time, spline rows are stored interleaved for float4 loads, and the symmetric contraction shares its coefficient table between atoms through threadgroup memory.
 - Reductions are deterministic, so results repeat from run to run.
 
 On MACE-MP-medium (fp64, CPU) TurboMACE is 20-33 times faster than mace-torch for 64-1000 atoms; on an A100 it is 1.9-4.4 times faster than the symmetrix-xl 0.1.1 benchmark reference. These are indicative numbers from a single machine each; see {doc}`workflow/performance` for the tables and their caveats.
@@ -23,7 +24,7 @@ On MACE-MP-medium (fp64, CPU) TurboMACE is 20-33 times faster than mace-torch fo
 
 flowchart LR
     M("mace-torch<br/>model") -->|turbomace-export| P[(".tmace<br/>program")]
-    P --> E("C++ engine<br/>CPU or CUDA<br/>fp64 or fp32")
+    P --> E("C++ engine<br/>CPU, CUDA or Metal<br/>fp64 or fp32")
     E --> A("Python API")
     E --> B("ASE calculator")
     E --> C("torch-sim model")
@@ -38,17 +39,17 @@ flowchart LR
 * - Outputs
   - Energy, forces, stress, optional per-atom energies
 * - Backends
-  - CPU (OpenMP, BLAS); CUDA (cuBLAS, NVRTC kernels)
+  - CPU (OpenMP, BLAS); CUDA (cuBLAS, NVRTC kernels); Metal (Apple GPUs: run-time compiled shaders, MPS GEMMs, zero-copy torch `mps` tensors)
 * - Precision
-  - `fp64` (default); `fp32` features on the CPU and on CUDA
+  - `fp64` (default); `fp32` features on the CPU, on CUDA and on Metal (Metal is fp32 only)
 * - Radial mode
-  - Spline tables (default, CPU and CUDA); exact radial MLP (CPU only)
+  - Spline tables (default, CPU, CUDA and Metal); exact radial MLP (CPU only)
 * - Batching
   - Several structures per call through `compute`, `compute_graph` and torch-sim
 * - Model features
   - Charge and spin embeddings (`embedding_specs`)
 * - Not supported yet
-  - LAMMPS pair style, Metal backend, second derivatives, weight gradients
+  - LAMMPS pair style, second derivatives, weight gradients
 :::
 
 ## Quickstart

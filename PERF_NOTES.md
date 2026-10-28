@@ -1,4 +1,4 @@
-# Performance notes (CUDA and CPU)
+# Performance notes (CUDA, CPU and Metal)
 
 This file is a chronological log: older sections keep the numbers they were written with, and later sections supersede them. Read **Current status** first; the sections after it are the history of what was tried (including what did not work).
 
@@ -15,6 +15,18 @@ Atom-steps/s, with the multiplier over `symmetrix bench` serial at the same prec
 | 1080 | fp32 | 107.3k | 223.6k (2.08x) | 202.7k (1.89x) | 280.4k (2.61x) |
 
 Both precisions are NVRTC-specialised (conv and symmetric contraction), CUDA graphs are automatic below 256 atoms, and the torch-sim path does one device sync per step. The conv kernels are instruction-bound, not table- or launch-bound. Remaining ideas (each a few percent): batching the ~70 small cuBLAS GEMMs (~0.9 ms at 1080 atoms), a per-edge gH buffer so the sender pass becomes a plain sum, two channels per thread, device neighbour list, making libnvrtc an optional dependency.
+
+### Metal (Apple M1 Max, 32-core GPU, 2026-10-28; 128-channel synthetic model, diamond cells, ASE calculator, fp32)
+Atom-steps/s, energy + forces + stress. symmetrix-xl 0.1.1 has no Metal backend, so its row is the best CPU configuration (Kokkos-OpenMP, kernels compiled by a Homebrew g++, 8 threads); mace-torch runs on the CPU (it cannot run on the Apple GPU). Measured on a laptop with other software running: single runs vary by up to 2x, so variants were compared alternating with minima over many calls.
+
+| atoms | mace-torch CPU fp64 | symmetrix-xl CPU | TurboMACE CPU fp32 | TurboMACE Metal |
+|---|---|---|---|---|
+| 512 | 0.36k | 12.9-13.9k | 15.5k | 68k (7.5 ms/step) |
+| 1728 | 0.22k | 13.8k | 17.4k | 84k (20.5 ms/step) |
+
+Step time at 1728 atoms: 81-96 ms with the ported generic kernels, 51 ms with the specialised kernels + symmetric-contraction tiling + fast math, 32-36 ms with float4 spline rows and the depth-first symmetric contraction, 20.5 ms once the conv backward went back to separate receiver and sender passes. GPU time is almost the whole step (host work 3-9 ms). What mattered, in order: (1) compiling the pure multiply-add specialised kernels with fast math (FMA contraction), about 10 ms; (2) interleaving the four spline coefficients per column so one float4 load fetches a column (receiver pass 24 ms to 10 ms, forward conv 6.5 to 1.1 ms); (3) the symmetric contraction: tiling 8 atoms x 32 channels with the shared coefficient table in threadgroup memory (it was bound by reloading the same table for every atom: 2.6 GB per pass) and a depth-first walk over the monomial forest (about 150 live values per thread before); (4) dropping the dE/dh accumulators from the receiver pass, which removed 8 ms from the step and made the separate sender pass the better choice.
+
+Tried and not kept: a custom simdgroup-matrix GEMM inside the compute encoder instead of MPS (20% slower at 512-1728 atoms, within noise at 64 atoms); the fused conv backward through a per-edge dE/dh buffer (13% faster with scalar table loads, 25-40% slower with float4 rows; opt-in `TM_FUSE=1`); forces and virial on the GPU for the host-array path (`TM_GPU_FORCES=1`, no gain from 512 to 14k atoms); receiver chunk counts (`TM_RECV_J`, inside the noise); a weight cache for the splines (no traffic saving on paper). Small systems are dispatch bound: a 64-atom step is about 3 ms for 80 dispatches (48 MPS GEMMs); all gradients live in one arena so a backward pass clears them with one dispatch. The remaining hot spots are the layer-2 conv receiver pass (ALU/latency bound: 86 CG entries per thread-edge) and the symmetric-contraction backward. Tools: `TM_TIMING=1` (host/encode/GPU/post per call and a dispatch census), `TM_PROFILE=1` (per-op GPU times), `TM_DEBUG=1` (pipeline limits, sizes); `python -m bench.suite` with `bench/configs/metal.json` and `bench/compare_serial.py` / `compare_batched.py` for the comparisons.
 
 ### CPU (Ice Lake Xeon 8360Y, one node, OpenMP threads pinned to cores, MACE-OMAT-0 medium, graph-only)
 Median ms per step, measured against symmetrix-xl 0.1.1 (`capacity` profile) on the same node; TurboMACE is the `-march=native` build:

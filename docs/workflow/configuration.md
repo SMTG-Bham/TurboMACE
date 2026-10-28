@@ -8,9 +8,9 @@ This page lists every option and environment variable. Defaults are shown in the
 
 | Option | Values | Default | Effect |
 | --- | --- | --- | --- |
-| `device` | `"cpu"`, `"cuda"`, `"cuda:N"` | `"cpu"` | Backend. Anything else raises `ValueError`. `"cuda"` is normalised to `"cuda:0"`. |
-| `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Feature and activation precision. Geometry, spline tables and outputs are float64 either way. fp32 works on the CPU and on CUDA. |
-| `radial` | `"spline"`, `"exact"` | `"spline"` | Spline tables, or the exact radial MLP. CUDA supports only `"spline"`. |
+| `device` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"` | `"cpu"` | Backend. Anything else raises `ValueError` (`"mps"` is not a device name here: use `"metal"`). `"cuda"` is normalised to `"cuda:0"`. `"metal"` is the Apple GPU: it needs a macOS build with Metal and `precision="fp32"`. |
+| `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Feature and activation precision. Geometry, spline tables and outputs are float64 either way. fp32 works on the CPU, on CUDA and on Metal (Metal supports only fp32: Apple GPUs have no float64). |
+| `radial` | `"spline"`, `"exact"` | `"spline"` | Spline tables, or the exact radial MLP. CUDA and Metal support only `"spline"`. |
 | `spline_tol` | float | `1e-7` | Spline accuracy relative to the column maximum. Smaller means larger tables. |
 | `elements` | list of atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements in the structure, so this neither shrinks them nor speeds up steps; it only avoids a rebuild when a new element appears. Extra elements add pair-tables and can exceed the memory budget. |
 
@@ -52,9 +52,11 @@ When the engine has to use a slower fallback it still returns correct results, a
 |---|---|---|
 | CPU | The spline tables exceed the memory budget (512 MB by default) | The exact radial MLP, much slower (about 20 times on MACE-OMAT-0 medium with eight listed elements) |
 | CUDA | A convolution or symmetric-contraction layer cannot use the NVRTC-specialised kernels (the model exceeds the size limits, or NVRTC fails or `libnvrtc` is missing) | The generic CUDA kernels, several times slower |
+| Metal | A convolution layer cannot use the model-specialised kernels (the run-time shader compilation fails) | The generic Metal kernels, several times slower |
+| Metal | The symmetric contraction exceeds the specialisation limits (more than 160 stored monomials, 1500 entries per block, 64 input components or 4000 entries in total) | The generic Metal kernels, much slower |
 | CPU | `TM_ISA=v3` or `v4` is set but the CPU does not support it or the module was not built; or a module exists but fails to import | The next best instruction-set module (the baseline one is 1.4-1.7 times slower) |
 
-Choices you make yourself do not warn: `radial="exact"`, `TM_JIT=0`, and the CUDA convolution with feature-dependent (Att block) weights, which has no specialised kernel. To fail on a fallback, or to silence the messages:
+Choices you make yourself do not warn: `radial="exact"`, `TM_JIT=0` (CUDA and Metal), and the CUDA convolution with feature-dependent (Att block) weights, which has no specialised kernel. To fail on a fallback, or to silence the messages:
 
 ```python
 import warnings
@@ -69,9 +71,14 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 | Variable | Effect |
 | --- | --- |
 | `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine. See below. |
-| `TM_JIT=0` | Disable the NVRTC-specialised kernels and use the generic CUDA kernels. |
+| `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) or the model-specialised kernels (Metal) and use the generic ones. |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off or on. Default: automatic for systems under 256 atoms. |
-| `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy. |
+| `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy. On Metal also the pipeline thread limits (a register-pressure indicator) and the conv and symmetric-contraction sizes. |
+| `TM_TIMING=1` | Metal: one line per call with host, encode, GPU and post-processing times and a dispatch census. |
+| `TM_FASTMATH=0` | Metal: compile the specialised kernels without fast math (slower, strict IEEE rounding). |
+| `TM_FUSE=1` | Metal: fuse the conv backward passes through a per-edge dE/dh buffer (slower than the default). |
+| `TM_GPU_FORCES=1` | Metal host-array path: compute forces and the virial on the GPU in float32 instead of float64 on the host (no measurable gain). |
+| `TM_RECV_J=n` | Metal: override the number of chunks per node in the conv receiver pass (debugging). |
 | `OMP_NUM_THREADS` | Number of CPU threads. |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Needed to load some mace-torch checkpoints with torch 2.6 or later. The tests and the export command set it. |
 
@@ -84,6 +91,7 @@ Set as an environment variable of the same name, for example `TURBOMACE_CUDA=OFF
 | Option | Values | Effect |
 | --- | --- | --- |
 | `TURBOMACE_CUDA` | `AUTO` (default), `ON`, `OFF` | Build the CUDA backend (`AUTO` builds it when `nvcc` is found). |
+| `TURBOMACE_METAL` | `AUTO` (default), `ON`, `OFF` | Build the Metal backend. `AUTO` builds it on macOS; `ON` fails elsewhere. Needs the Metal and MetalPerformanceShaders frameworks, not the offline Metal compiler. |
 | `TURBOMACE_OPENMP` | `ON` (default), `OFF` | OpenMP threading on the CPU backend. |
 | `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native`, for local builds only. |
 | `TURBOMACE_CUDA_ARCH` | for example `80;90` | Read by `build_tools/build.sh`, which forwards it as `CMAKE_CUDA_ARCHITECTURES`. Also read by `scripts/cluster/build.sh`. |

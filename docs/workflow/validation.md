@@ -27,6 +27,7 @@ Only requested outputs are checked, and stress is checked for fully periodic sys
 | CPU engine, fp32 | Nine model variants against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å and 2e-5 on stress, agreement with the fp64 engine, exact radial mode and determinism; synthetic models only so far |
 | ASE calculator, torch-sim model, torch op, native neighbour list | Tested; the torch-sim model is also tested on GPU |
 | CUDA kernels under `compute-sanitizer` | `scripts/cluster/racecheck.slurm`: racecheck reports 0 hazards on the NVRTC-specialised kernels (fp64 and fp32 `corr4`, `residual`, the attention variants, eager and with CUDA-graph replay) and on the generic kernels; synccheck and memcheck report 0 errors on fp64 `corr4`. Small test systems only (A100, CUDA 12.6). The GPU neighbour list kernels were run under memcheck, racecheck, synccheck and initcheck on the equality, batching, coincident-atom and alchemiops tests: 0 errors and 0 hazards. |
+| Metal engine (fp32) | Eleven model variants against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å and 2e-5 on stress, agreement with the CPU fp32 engine, determinism, the zero-copy `mps` tensor path, torch-sim on `mps`, the torch op; synthetic models only so far |
 | Charge and spin features | Done on CPU and CUDA |
 
 Run the CPU validation with:
@@ -82,9 +83,10 @@ These conditions raise instead of returning a number. They are tested and should
 | --- | --- |
 | Coincident atoms, including periodic images (exact zero displacement from the original positions, not after wrapping), in the native neighbour list | `RuntimeError` |
 | Non-finite positions or cell, singular periodic cell, invalid cutoff | `RuntimeError` |
+| An edge of length zero, below 1e-12 A or not finite, at any entry point (CPU and Metal engines; not CUDA) | `RuntimeError`, the engine stays usable |
 | Invalid tensor dtype (`compute_torch`) | `TypeError` |
 | Wrong device, layout, shape or system count | `ValueError` |
-| Invalid `device`, `radial` or `precision`; `radial="exact"` on CUDA | `ValueError` |
+| Invalid `device`, `radial` or `precision`; `radial="exact"` on CUDA or Metal; fp64 on Metal; `device="mps"` (the name is `"metal"`) | `ValueError` |
 | A model feature missing from `atoms.info` with no default | `ValueError` |
 | Feature values that are non-finite, wrongly shaped or out of range | `ValueError` |
 | Out-of-range graph indices (species, system, sender, receiver) | `RuntimeError` from the engine, before cached metadata changes |
@@ -103,11 +105,11 @@ Review these before using TurboMACE in a production simulation.
 
 - **Spline continuity at knots.** Spline coefficients are rounded to float, so adjacent polynomials do not share endpoint values and derivatives exactly. At the default `spline_tol=1e-7` the knot jumps are about 7.6e-8 in value and 1.9e-7 in derivative. Centred finite-difference forces therefore diverge from the reported force as the displacement shrinks (3.5e-5 eV/Å at 1e-4 Å, 3.6e-3 at 1e-6 Å; exact mode is about 1e-8 and 1e-11). `spline_error` estimates the sampled interpolation error before quantisation, not the error of the stored tables. Phonon and Hessian convergence (the splines are not generally C2) has not been qualified.
 - **Chebyshev radial basis.** mace-torch's Chebyshev basis has no autograd, so its forces omit the radial term. TurboMACE's forces are the true derivative, checked against finite differences, and therefore differ from mace-torch's forces for such models.
-- **fp32 total energies with large atomic offsets** need qualifying separately from interaction energies, forces and virials. Prefer fp64 when the absolute total energy matters to high precision.
-- **Undefined geometry.** Rejection of coincident atoms covers the native neighbour route and the default ASE route. It does not cover direct `compute_graph`, `compute_torch`, external torch-sim neighbour backends or GPU-resident paths. Positive but tiny distances can still underflow.
+- **fp32 total energies with large atomic offsets.** The CPU fp32 engine and Metal add the element reference energies and the shift in float64, so their error does not depend on the offset (about 7e-8 eV/atom at offsets of -1000 and -5000 eV/atom, against 7e-6 and 3e-4 before). The CUDA fp32 engine still adds them in float32 and loses resolution at large offsets, and float32 `mps` outputs keep float32 resolution of the total. Prefer fp64 when the absolute total energy matters to high precision on CUDA.
+- **Undefined geometry.** The CPU and Metal engines (fp64, fp32, host and zero-copy paths) reject any edge of length zero, below 1e-12 A or not finite with `RuntimeError`, in every entry point. The CUDA engine does not check yet (a flag would have to be read without a per-step host sync). The zero-copy Metal kernel works in float32, so it also rejects lengths below about 1e-19 A that underflow there.
 - **Cutoff behaviour of source models.** Some synthetic source models (nonlinear, nonlinear_mixed, attention) already jump at the cutoff in the original MACE; that is source-model behaviour, not a conversion error. Real checkpoints have not all been bond-scanned.
 - **Variable-cell simulations.** The neighbour list is reused under a changing cell with a bound that guarantees no pair is missed (tested against fresh lists and with adversarial cases). Pressure bias across neighbour rebuild cycles in long NPT runs has not been qualified, so treat NPT results with care.
 - **Translations far from the origin.** Translating a system by 1e9 Å moves exact forces by about 3e-8 eV/Å (conditioning from subtracting large coordinates, not broken invariance). Use wrapped coordinates for long trajectories.
 - **Allocation failure.** Out-of-memory recovery is consistent at the device-buffer level only; do not rely on recovering the engine after a failed large allocation.
 - **Models not yet run.** Only MACE-MP-0 medium and MACE-OMAT-0 medium have been run as real foundation models; MP-0 small, MPA-0, OFF23, multihead models and models using the NonLinear block or embeddings are covered by synthetic models only.
-- **Scale.** Systems over 10k atoms on CPU, and over 2^31 flat feature elements on GPU, have not been tested.
+- **Scale.** The energy per atom of a perfect crystal is independent of the supercell size up to 64,000 atoms on CPU (fp64 and fp32) and Metal (1e-13 and 2e-9 eV/atom; 2 s and 0.4 s for 64,000 atoms, `tests/test_scale.py` covers 27,000). Systems over 2^31 flat feature elements on GPU (CUDA) have not been tested.

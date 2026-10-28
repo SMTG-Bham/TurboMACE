@@ -25,6 +25,17 @@ MACE-OMAT-0 medium, SrTiO3 supercells, A100-40GB, energy + forces + stress, in a
 | 1080 | fp64 | 59.1k | 148.3k (2.5×) | 178.3k (3.0×) |
 | 1080 | fp32 | 107.3k | 202.7k (1.9×) | 280.4k (2.6×) |
 
+### Apple GPU (Metal)
+
+128-channel synthetic model (`128x0e+128x1o`, l_max 3, r_max 4.5), diamond cells, M1 Max (32-core GPU), energy + forces + stress through the ASE calculator, fp32. Measured on a laptop that was also running other software, so single runs vary by up to 2x; the committed baseline (`bench/baselines/m1max-metal.json`) and the comparison scripts below let you reproduce it.
+
+| Atoms | TurboMACE Metal | TurboMACE CPU fp32 | symmetrix-xl CPU (best, 8 threads) | mace-torch CPU fp64 |
+| --- | --- | --- | --- | --- |
+| 512 | 68k atom-steps/s (7.5 ms/step) | 15.5k | 12.9-13.9k | about 0.3k |
+| 1728 | 84k atom-steps/s (20.5 ms/step) | 17.4k | 13.8k | about 0.2k |
+
+symmetrix has no Metal backend (its CPU numbers use Kokkos-OpenMP with kernels compiled by a Homebrew g++; Apple clang cannot compile them), and mace-torch cannot run on the Apple GPU, so these are GPU against CPU comparisons. The step time at 1728 atoms went 81-96 ms (generic kernels), 51 (tiling, fast math), 32-36 (float4 spline rows, depth-first symmetric contraction), 20.5 (separate conv backward passes). Small systems are dispatch bound (a 64-atom step is about 3 ms for 80 dispatches). `PERF_NOTES.md` has the profile and the ideas that did not pay off.
+
 :::{warning}
 Treat these as indicative. They come from a single GPU model and one test system, and the CPU table from one laptop-class CPU. The GPU models are trained foundation-model weights; the benchmark suite below uses seeded synthetic models by default, whose timings do not predict the performance of every trained model.
 :::
@@ -53,6 +64,7 @@ python -m bench.suite run --config bench/configs/smoke.json \
 | `smoke.json` | 5 | Exact/spline graph calls, a molecule, a periodic batch and neighbors |
 | `cpu.json` | 22 | 8-512 atoms per bulk system, 1/4 threads, batches of 1/4/8, six architectures, outputs `e`/`ef`/`efs`, both neighbor backends and ASE |
 | `cuda.json` | 15 | 64-512 atoms, fp64/fp32, batches up to 8, graph reuse/rebuild, density/attention blocks, end-to-end and ASE |
+| `metal.json` | 20 | Apple GPU, fp32: 64-1000 atoms, batches of 8, outputs, graph reuse/rebuild, density/attention/three-layer blocks, 32- and 128-channel models, resident MPS tensors (`scope: mps`), end-to-end, ASE and torch-sim on `mps` |
 | `torchsim.json` | 7 | Optional CPU/CUDA fixed-state calls, cached/rebuilt neighbors, batching and CUDA fp32 |
 | `scaling.json` | 9 | Larger CPU workloads: 1,000/4,096/10,648 atoms, batches of eight 216-atom systems, and a model with 128 scalar/vector channels |
 
@@ -122,9 +134,20 @@ python -m bench.suite compare bench/results/cpu-baseline.json \
 Shared CI runners check benchmark execution and accuracy, not timing regressions. Performance gates belong on an otherwise idle, controlled machine. The 3% threshold is project policy, not a statistical-significance test: inspect the raw samples and rerun noisy cases before calling a small change a regression.
 :::
 
+## Comparing with mace-torch, symmetrix-xl and torch-sim batching
+
+Two standalone scripts time the other implementations the way a user calls them, on the same weights and structures, over a series of cell sizes, and print the result as a multiple of the baseline and as atom-steps/s (`--metric speedup|atom-steps|both`, `--plot`, `--output`):
+
+```bash
+python -m bench.compare_serial                    # speedup over serial mace-torch: mace-torch, symmetrix-xl, TurboMACE
+python -m bench.compare_batched --sizes 8,64,216 --batches 1,4,16,64   # mace-torch + torch-sim batching vs TurboMACE batching
+```
+
+They default to a seeded synthetic model (no download) or take a mace-torch checkpoint (`--model`). See `bench/README.md` for the tool specifications, symmetrix setup and caveats (mace-torch cannot run on the Apple GPU; timings on a busy machine vary).
+
 ## Profiling
 
-Set `TM_PROFILE=1` to print per-op timings: wall time per op on the CPU engine, and CUDA-event timings per op on the GPU engine, as a table on standard error. Profiling disables CUDA graph replay. On the CPU engine, leave the variable unset to turn it off (see {doc}`configuration`).
+Set `TM_PROFILE=1` to print per-op timings: wall time per op on the CPU engine, CUDA-event timings per op on the GPU engine, and GPU times per op (with the conv receiver/sender split) on Metal (`TM_TIMING=1` prints one summary line per Metal call), as a table on standard error. Profiling disables CUDA graph replay. On the CPU engine, leave the variable unset to turn it off (see {doc}`configuration`).
 
 ```bash
 TM_PROFILE=1 python my_script.py
