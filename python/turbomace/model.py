@@ -11,6 +11,7 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 
 from . import _core
+from . import _isa
 from .program import Program
 
 ACT_CODES = {"identity": 0, "silu": 1, "tanh": 2, "abs": 3, "sigmoid": 4}
@@ -40,7 +41,7 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
                 ids[name] = len(ids)
     meta = program.meta
     n_el = len(meta["atomic_numbers"])
-    eng = (engine_cls or _core.Engine)(len(ids), n_el, meta["sh_lmax"], meta["r_max"])
+    eng = (engine_cls or _isa.cpu.Engine)(len(ids), n_el, meta["sh_lmax"], meta["r_max"])
     eng.set_options(spline, spline_tol, spline_mem_budget)
     T = program.tensors
     for op in program.ops:
@@ -220,7 +221,7 @@ class TurboMACE:
             cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[precision]
             engine_cls = functools.partial(getattr(_core, cls), device=idx)
         elif precision == "fp32":
-            engine_cls = _core.EngineF32
+            engine_cls = _isa.cpu.EngineF32
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol)
         self._hx_id = self.value_ids.get("hx")

@@ -9,7 +9,12 @@ using namespace turbomace;
 
 void bind_engine_f32(nb::module_& m);  // engine_f32_binding.cpp
 
-NB_MODULE(_core, m) {
+// Each ISA variant is its own extension module (see CMakeLists.txt): the module name is a macro.
+#ifndef TM_MODULE_NAME
+#define TM_MODULE_NAME _core
+#endif
+#define TM_NB_MODULE(name, var) NB_MODULE(name, var)
+TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.doc() = "TurboMACE engine (CPU backend)";
 #ifdef TURBOMACE_CUDA
   m.attr("has_cuda") = true;

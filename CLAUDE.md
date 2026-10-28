@@ -50,7 +50,8 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - **CUDA tests (GPU node):** `python -m pytest -q -W ignore tests/test_cuda.py` (CUDA vs CPU engine, fp32 vs mace-torch, determinism, graph replay) and `tests/test_torchsim.py`.
 - **One test:** `python -m pytest -q -W ignore tests/test_cuda.py -k <name>`.
 - **Benchmarks:** `python -m bench.suite list|run|compare --config bench/configs/<name>.json`. Configs: `smoke` (5 cases), `cpu` (22), `cuda` (15), `torchsim` (7, mixed CPU/GPU), `scaling` (9, heavy CPU). Seeded synthetic models need no download. Compare the same scope (`graph`, `e2e`, `ase`, `torchsim`, `neighbors`), outputs, batch size, device and precision. The older scripts `bench/bench_cpu.py`, `bench_gpu.py`, `bench_torchsim.py` are what `bench.suite` wraps. Profile with `TM_PROFILE=1`.
-- **Expected test counts:** CPU-only environment 385 passed and 75 deselected (CUDA and model-download tests). A GPU environment passed 445 with no skips before the 16 CPU fp32 tests were added (and one obsolete contract test removed).
+- **Expected test counts:** CPU-only environment 385 passed and 75 deselected (CUDA and model-download tests). A GPU environment passed 445 with no skips before the CPU fp32 and ISA tests were added (and one obsolete contract test removed). Run the suite under each module too: `TM_ISA=base`, `TM_ISA=v3` (the default picks `v4` on AVX-512 machines).
+- **CPU optimisation loop:** reserve an exclusive node on `icelake-shared` (the PyTorch module only exists for Ice Lake and A100 nodes) and run steps with `srun --jobid=<id> --overlap -n 1 -c 16 <script>`. **Always pass `-n 1`**: without it `srun` launches several copies of the command and the benchmarks fight each other. Profile with `TM_PROFILE=1` aggregated over calls; check why a loop is slow with `g++ -O3 -march=native -fopt-info-vec-missed` (fused 8-lane accumulator loops were silently scalar). Compare against symmetrix on the same node, not across jobs.
 - **Timing GPU changes:** use event-timed steady-state loops (30+ calls after warm-up). A single first call per process can stall about 10 ms. Nsight counters are not permitted on BlueBEAR (`ERR_NVGPUCTRPERM`); use torch.profiler/CUPTI kernel times or `TM_PROFILE=1`.
 
 ## Environment variables
@@ -60,6 +61,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels and use the generic CUDA kernels |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
+| `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module (default: best supported) |
 
 ## Layout
 - `python/turbomace/export/mace_export.py`: the exporter. It probes linear maps, CG coefficients and gates, and reads stored U buffers.
@@ -75,6 +77,8 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - `cpp/src/cuda/cuda_engine.cu`: the CUDA backend (all ops in one file, about 2800 lines).
   - It is compiled twice: `cuda_engine_f32.cu` defines `TM_REAL float` and includes it, so fp64 lives in namespace `d64` and fp32 in `f32`. A change to one is a change to both; build and test both.
 - **CPU fp32:** every CPU translation unit is compiled twice. `engine.cpp` and `cpu/*.cpp` build the float64 engine in `turbomace`; the `*_f32.cpp` twins define `TM_CPU_F32` first and build the float32 engine in `turbomace::f32` (`precision.hpp`: `TM_PREC_BEGIN/END`). Type-independent code (`Irreps`, `Params`, `Options`, `Graph`, `build_graph_host`, `poly_cutoff`, the activation templates) stays outside those markers and is defined once. Host-side setup (spline tables, radial MLP, ZBL, symcon coefficient tables, weights) is float64 in both builds and is converted on load (`cvt<real>`). BLAS lives in `cpu/blas.cpp` (compiled once, double and float overloads). The Python binding is instantiated per precision from `engine_binding.hpp`. CUDA TUs never define `TM_CPU_F32`, so they still see `real = double`. A change to a CPU op is a change to both builds; build and test both.
+- **CPU ISA modules:** the same sources are built as `_core` (baseline x86-64), `_core_v3` (`-march=x86-64-v3`) and `_core_v4` (`-march=x86-64-v4`, 256-bit vectors) when `TURBOMACE_ISA_VARIANTS` is AUTO/ON (x86-64, not native, not macOS). They are separate extension modules, not separate namespaces, because inline functions compiled with different `-march` flags would be merged by the linker and could execute illegal instructions. `python/turbomace/_isa.py` imports the best one the CPU supports (`/proc/cpuinfo` flags; `TM_ISA` overrides); CUDA and the neighbour list always use `_core`. Never add code that is shared between modules through a header-only static/inline definition without checking it lives per module.
+- **CPU kernels:** `cpu/simd.hpp` has portable 32-byte vector-extension SIMD (`TM_SIMD_BYTES`). The conv groups CG entries by (M, m1) pair with `T[p] = sum cg*Y`, the channel count is a template constant for C = 128/64/32, and the fused receiver kernels use explicit SIMD. GEMMs go through `blas::gemm_rows` (rows split over the OpenMP threads, OpenBLAS forced single-threaded).
   - Conv layers and the symmetric contraction have NVRTC-generated, model-specialised kernels (`gen_recv_src`, `gen_fwd_kernel`, `gen_send_kernel`, `gen_src`). The generic kernels are the fallback and the reference.
   - CUDA graph capture runs on an engine-owned non-blocking stream; do not capture on the legacy default stream.
 - `scripts/cluster/`: `env.sh`, `build.sh`, `test.slurm`, `bench.slurm` for BlueBEAR.
@@ -91,6 +95,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - **Speed:**
   - MACE-MP-medium fp64 on CPU: 20–33× faster than mace-torch for 64–1000 atoms.
   - MACE-OMAT medium on one A100, atom-steps/s against the symmetrix serial figure at the same precision: 1.9–2.5× serial and 2.6–4.4× batched ×8 through torch-sim. The README has the table; the numbers are from one GPU model and one system.
+- **CPU performance (Ice Lake Xeon 8360Y, native build, MACE-OMAT-0 medium, graph-only):** faster than symmetrix-xl 0.1.1 (same node, fp64 and fp32, 1/4/16 threads, 40-1080 atoms) by 1.11-2.5x. fp32 is 1.9x faster than fp64. The baseline-ISA module is 1.4-1.7x slower than native; AVX2+FMA (`v3`) and AVX-512 (`v4`) are within 2-9% of native, and `v4` is at most about 4% faster than `v3`. The README has the table.
 - **Validation history (Louie's audit, 27 Oct 2026, RTX 4080 SUPER, CUDA 12.4):** 445 tests pass on GPU, both benchmark matrices pass their execution and accuracy gates, and the `k_conv_fwd` race (below) is fixed. The audit's timing comparison against older reports flagged 9 of 15 CUDA and 2 of 22 CPU cases above 3%, but it ran on a shared, busy host and is not evidence either way; use a controlled `bench.suite compare`.
 - **Chebyshev basis:** mace-torch's version has no autograd, so its forces are wrong. Our Chebyshev forces are checked by finite differences instead.
 
@@ -151,10 +156,12 @@ Correctness and qualification first, then performance experiments. The original 
    - neighbour-list graph build on device with CUB, instead of the host sort on rebuild;
    - a torch-allocator workspace callback;
    - make `libnvrtc` an optional `dlopen` dependency, falling back to the generic kernels.
-4. **CPU performance ideas:**
-   - store only non-leaf monomials in `symcon` (the CUDA version already does);
-   - fuse the sender pass of the conv backward into the receiver pass;
+4. **CPU performance ideas** (the conv is 55-80% of the step; spline evaluation about 20%, bound by L2 bandwidth reading ~20 KB of coefficients per edge):
+   - block several edges per node so the accumulator rows are loaded and stored once per block (fwd/sender loops are load/store bound);
+   - cheaper spline evaluation (fewer bytes per column); a cache of the weights does not pay at one thread;
+   - store only non-leaf monomials in `symcon` (the CUDA version already does); `bwd symcon` is about 8%;
    - Verlet-skin reuse for the plain `compute(atoms)` / ASE path (only torch-sim has a skin today).
+   - Tried and rejected: 512-bit vectors (auto-vectorised or explicit: slower on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples), removing table reads (saved 5-12%).
 5. **Native neighbour list:** it is single-threaded and builds every image explicitly (27N points). Parallelise it, and add a device version for GPU.
 6. **Smaller gaps:**
    - the exact radial mode on CUDA (CUDA requires splines);

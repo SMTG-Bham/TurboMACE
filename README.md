@@ -72,6 +72,7 @@ Everything you can switch, and where. Defaults are in bold.
 | `TURBOMACE_CUDA` | **`AUTO`**, `ON`, `OFF` | Build the CUDA backend (`AUTO` builds it when `nvcc` is found). |
 | `TURBOMACE_OPENMP` | **`ON`**, `OFF` | OpenMP threading on the CPU backend. |
 | `TURBOMACE_NATIVE` | `ON`, **`OFF`** | Compile with `-march=native`, for local builds only. |
+| `TURBOMACE_ISA_VARIANTS` | **`AUTO`**, `ON`, `OFF` | Also build the CPU engine as `_core_v3` (AVX2+FMA) and `_core_v4` (AVX-512) and pick the best at import (`AUTO`: x86-64 non-native builds off macOS). Each is a full extra module. |
 
 ## Local development with Conda
 
@@ -95,6 +96,7 @@ results, accuracy checks, and revision-to-revision regression comparisons.
 | Exporter + torch reference executor | 24 architecture variants match mace-torch to ~1e-15 |
 | CPU engine (OpenMP + BLAS/Accelerate/OpenBLAS) | Exact mode within 1e-10 eV/atom of mace-torch. Spline mode ~1e-8 eV/atom, ~2e-6 eV/Å. Tested on macOS (Accelerate) and Linux (OpenBLAS + gcc) |
 | CUDA engine, fp64 | Compiled with nvcc 12.6 and tested on an A100: matches the CPU engine to 1e-11 (scaled with output magnitude) and mace-torch within the spline tolerances; deterministic run to run |
+| CPU instruction sets (x86-64) | The wheel carries the CPU engine for baseline x86-64, AVX2+FMA and AVX-512 and imports the best one the CPU can run (`TM_ISA` overrides). The baseline is 1.4–1.7× slower than the others, which are within 2–9% of a `-march=native` build |
 | CPU engine, fp32 (`precision="fp32"`) | Float32 features, activations and gradients with `sgemm`; geometry, spline tables, ZBL and the force/virial accumulation stay float64. Same tolerances as CUDA fp32 against mace-torch on the tested variants. Built as a second copy of the CPU engine (`turbomace::f32`) |
 | CUDA engine, fp32 (`precision="fp32"`) | Float32 features, activations and gradients with cuBLAS Sgemm; geometry and outputs stay float64. Within ~2e-5 eV/atom, ~2e-4 eV/Å of mace-torch on the tested variants |
 | ASE calculator, torch-sim model (Verlet skin, batching, autobatchers), torch autograd op, native cell-list neighbour list | Done and tested (torch-sim also on GPU) |
@@ -128,6 +130,20 @@ GPU, MACE-OMAT-0 medium, SrTiO3 supercells, A100-40GB, energy + forces + stress,
 | 1080 | fp64 | 59.1k | 148.3k (2.5×) | 178.3k (3.0×) |
 | 1080 | fp32 | 107.3k | 202.7k (1.9×) | 280.4k (2.6×) |
 
+CPU, MACE-OMAT-0 medium, SrTiO3 supercells, one Ice Lake node (Xeon 8360Y, OpenMP threads pinned to cores), energy + forces + stress, graph-only (neighbour list excluded; the reference is `symmetrix bench` with its 0.5 Å skin, used as a black box, symmetrix-xl 0.1.1, `capacity` profile, run on the same node). TurboMACE is a `-march=native` build (the AVX2/AVX-512 modules are within 2–9% of it). Median ms per step:
+
+| Threads | Atoms | symmetrix fp64 | TurboMACE fp64 | symmetrix fp32 | TurboMACE fp32 |
+|---|---|---|---|---|---|
+| 1 | 40 | 80.9 | 48.9 (1.65×) | 55.4 | 31.5 (1.76×) |
+| 1 | 320 | 471.5 | 396.6 (1.19×) | 263.6 | 238.1 (1.11×) |
+| 4 | 320 | 155.7 | 112.1 (1.39×) | 92.8 | 65.4 (1.42×) |
+| 4 | 1080 | 461.0 | 364.3 (1.27×) | 243.5 | 215.7 (1.13×) |
+| 16 | 40 | 32.1 | 23.6 (1.36×) | 30.2 | 14.4 (2.10×) |
+| 16 | 320 | 60.5 | 45.4 (1.33×) | 45.1 | 26.9 (1.68×) |
+| 16 | 1080 | 141.4 | 111.2 (1.27×) | 84.5 | 66.7 (1.27×) |
+
+TurboMACE's fp32 engine is 1.9× faster than its own fp64 one. mace-torch (fp64, same node) takes 1026 ms (1 thread, 40 atoms), 8811 ms (1 thread, 320 atoms), 310 ms (16 threads, 40 atoms) and 2040 ms (16 threads, 320 atoms). One node and one model: treat the ratios as indicative.
+
 These come from a single GPU model and one test system; treat them as indicative. The bare engine call is another 5-10% faster than the torch-sim path (see `PERF_NOTES.md`). `bench/` has the benchmark scripts.
 
 How it gets there on CUDA: each convolution layer and the symmetric contraction are specialised at load time with NVRTC (paths, Clebsch-Gordan entries and component indices become compile-time constants, so accumulators live in registers). Models whose contraction is very large, or that use the Att block's materialised weights, fall back to the generic kernels automatically.
@@ -144,6 +160,7 @@ How it gets there on CUDA: each convolution layer and the symmetric contraction 
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (use the generic CUDA kernels) |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic for systems under 256 atoms) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
+| `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module: `base` (portable x86-64), `v3` (AVX2+FMA), `v4` (AVX-512). Default: the newest one the CPU supports; an unsupported or missing choice falls back to `base` |
 | `OMP_NUM_THREADS` | Number of CPU threads |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Needed to load some mace-torch checkpoints with torch 2.6 or later (the tests and the export CLI set it) |
 

@@ -54,6 +54,45 @@ if(TURBOMACE_OPENMP)
   endif()
 endif()
 
+# ---------------------------------------------------------------- ISA variants (x86-64)
+# The CPU engine is also built for x86-64-v3 (AVX2+FMA) and x86-64-v4 (AVX-512) as separate extension
+# modules (_core_v3, _core_v4); turbomace/_isa.py imports the best one this CPU supports. Separate
+# modules, not separate namespaces: inline functions compiled with different -march flags must never
+# be merged by the linker. Not built for -march=native builds, on macOS or on non-x86 targets.
+set(TURBOMACE_ISA_VARIANTS "AUTO" CACHE STRING "Extra x86-64 CPU modules _core_v3/_core_v4 (ON/OFF/AUTO)")
+set(TM_ISA_BUILD OFF)
+if(TURBOMACE_ISA_VARIANTS STREQUAL "AUTO")
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT APPLE AND NOT TURBOMACE_NATIVE)
+    set(TM_ISA_BUILD ON)
+  endif()
+elseif(TURBOMACE_ISA_VARIANTS)
+  set(TM_ISA_BUILD ON)
+endif()
+if(TM_ISA_BUILD)
+  include(CheckCXXCompilerFlag)
+  foreach(isa v3 v4)
+    check_cxx_compiler_flag("-march=x86-64-${isa}" TM_HAVE_ISA_${isa})
+    if(NOT TM_HAVE_ISA_${isa})
+      message(STATUS "turbomace: compiler lacks -march=x86-64-${isa}, skipping _core_${isa}")
+      continue()
+    endif()
+    nanobind_add_module(_core_${isa} NB_STATIC NB_DOMAIN turbomace_${isa}
+                        cpp/bindings/module.cpp cpp/bindings/engine_f32_binding.cpp ${TM_CPU_SOURCES})
+    target_include_directories(_core_${isa} PRIVATE cpp/include)
+    # 256-bit vectors: wider auto-vectorised loops were slower on Ice Lake
+    target_compile_options(_core_${isa} PRIVATE
+      $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wno-unknown-pragmas -march=x86-64-${isa} -mprefer-vector-width=256>)
+    target_compile_definitions(_core_${isa} PRIVATE TM_MODULE_NAME=_core_${isa})
+    target_link_libraries(_core_${isa} PRIVATE BLAS::BLAS)
+    if(OpenMP_CXX_FOUND)
+      target_link_libraries(_core_${isa} PRIVATE OpenMP::OpenMP_CXX)
+      target_compile_definitions(_core_${isa} PRIVATE TURBOMACE_OPENMP)
+    endif()
+    install(TARGETS _core_${isa} LIBRARY DESTINATION turbomace)
+    message(STATUS "turbomace: ISA variant _core_${isa} enabled")
+  endforeach()
+endif()
+
 # ---------------------------------------------------------------- CUDA
 set(TM_WITH_CUDA OFF)
 if(TURBOMACE_CUDA STREQUAL "AUTO")
