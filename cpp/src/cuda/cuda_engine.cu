@@ -2525,8 +2525,10 @@ void TM_ENGINE::set_options(const Options& o) {
   impl->drop_graph();
 }
 void TM_ENGINE::set_present_elements(const std::vector<int32_t>& els) {
-  impl->present = els;
-  std::sort(impl->present.begin(), impl->present.end());
+  std::vector<int32_t> sorted = els;
+  std::sort(sorted.begin(), sorted.end());
+  if (impl->prepared && sorted == impl->present) return;  // same set: keep the spline tables and graph
+  impl->present = std::move(sorted);
   impl->prepared = false;
   impl->drop_graph();
 }

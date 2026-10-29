@@ -65,8 +65,10 @@ void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const
 }
 
 void Engine::set_present_elements(const std::vector<int32_t>& els) {
-  present = els;
-  std::sort(present.begin(), present.end());
+  std::vector<int32_t> sorted = els;
+  std::sort(sorted.begin(), sorted.end());
+  if (prepared && sorted == present) return;  // same set: keep the spline tables
+  present = std::move(sorted);
   prepared = false;
 }
 

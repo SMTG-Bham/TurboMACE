@@ -275,6 +275,34 @@ def test_element_groups_when_spline_tables_do_not_fit(monkeypatch):
         assert x.atoms.numbers.tolist() == s.numbers.tolist() and abs(x.energy - y.energy) < 1e-9
 
 
+def test_same_element_set_keeps_spline_tables():
+    """Setting the present elements to the set already prepared keeps the spline tables (relax sets them
+    on every call, and rebuilding them took seconds per call for many-element pair-radial models), while
+    a changed set still rebuilds them and the energies do not depend on which happened."""
+    import time
+
+    from helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    tm = load(export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)))
+    at = sample_structures()[1]  # elements 1 and 8
+    full = [int(v) for v in tm.species_of([1, 6, 8])]
+    pair = [full[0], full[2]]
+
+    def timed(elements):
+        tm.engine.set_present_elements(elements)
+        t = time.perf_counter()
+        e = tm.compute(at)["energy"]
+        return time.perf_counter() - t, e
+
+    _, e_ref = timed(full)
+    same = [timed(full) for _ in range(5)]
+    changed = [timed(pair if i % 2 == 0 else full) for i in range(6)]  # every call changes the set
+    assert all(abs(e - e_ref) < 1e-10 for _, e in same + changed)
+    assert min(t for t, _ in same) < 0.5 * min(t for t, _ in changed)
+
+
 def test_one_sync_per_step():
     res, st = relax(argon(4), LJModel(), fmax=1e-4, return_stats=True, refill="auto")
     # one status read per step, plus one per refill (harvest); the first step needs none
