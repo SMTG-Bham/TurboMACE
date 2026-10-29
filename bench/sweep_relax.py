@@ -109,6 +109,18 @@ def main(argv=None):
         sync()
         return time.perf_counter() - t
 
+    def run_other(tool, fn, base, count):
+        """Time a reference tool; a failure (e.g. out of memory) is recorded, not fatal."""
+        try:
+            wall = fn()
+            rows.append({**base, "tool": tool, "s_per_structure": wall / count, "wall_s": round(wall, 2)})
+        except Exception as exc:
+            rows.append({**base, "tool": tool, "s_per_structure": float("nan"),
+                         "error": f"{type(exc).__name__}: {exc}"[:200]})
+            if dev == "cuda":
+                torch.cuda.empty_cache()
+        print(rows[-1], flush=True)
+
     for size in [int(s) for s in args.sizes.split(",")]:
         count = max(1, min(args.max_count, args.total_atoms // size))
         structs = structures_of(size, count, args.seed)
@@ -138,18 +150,13 @@ def main(argv=None):
         if "turbomace-torchsim" in tools:
             from turbomace.torchsim import TorchSimModel
 
-            wall = ts_optimize(structs, TorchSimModel(tm))
-            rows.append({**base, "tool": "turbomace-torchsim", "s_per_structure": wall / count,
-                         "wall_s": round(wall, 2)})
-            print(rows[-1])
+            run_other("turbomace-torchsim", lambda: ts_optimize(structs, TorchSimModel(tm)), base, count)
         if "mace-torchsim" in tools:
             from mace.calculators.mace_torchsim import MaceTorchSimModel
 
             dtype = torch.float32 if args.precision == "fp32" else torch.float64
-            wall = ts_optimize(structs, MaceTorchSimModel(mace, device=torch.device(dev), dtype=dtype))
-            rows.append({**base, "tool": "mace-torchsim", "s_per_structure": wall / count,
-                         "wall_s": round(wall, 2)})
-            print(rows[-1])
+            run_other("mace-torchsim", lambda: ts_optimize(
+                structs, MaceTorchSimModel(mace, device=torch.device(dev), dtype=dtype)), base, count)
         if "mace-ase" in tools:
             from ase.filters import FrechetCellFilter
             from ase.optimize import BFGS, FIRE, LBFGS
@@ -159,15 +166,16 @@ def main(argv=None):
                                   default_dtype="float32" if args.precision == "fp32" else "float64")
             cls = {"fire": FIRE, "lbfgs": LBFGS, "bfgs": BFGS}[args.optimizer]
             sub = structs[:args.slow_count]
-            t = time.perf_counter()
-            for a in sub:
-                b = a.copy()
-                b.calc = calc
-                cls(FrechetCellFilter(b) if cell else b, logfile=None).run(fmax=args.fmax, steps=args.steps)
-            wall = time.perf_counter() - t
-            rows.append({**base, "count": len(sub), "tool": "mace-ase", "s_per_structure": wall / len(sub),
-                         "wall_s": round(wall, 2)})
-            print(rows[-1])
+
+            def ase_loop():
+                t = time.perf_counter()
+                for a in sub:
+                    b = a.copy()
+                    b.calc = calc
+                    cls(FrechetCellFilter(b) if cell else b, logfile=None).run(fmax=args.fmax, steps=args.steps)
+                return time.perf_counter() - t
+
+            run_other("mace-ase", ase_loop, {**base, "count": len(sub)}, len(sub))
 
     # speedups: best turbomace row per size against each other tool, in seconds per structure
     for size in sorted({r["atoms"] for r in rows}):
@@ -175,14 +183,16 @@ def main(argv=None):
         if not ours:
             continue
         best = min(ours, key=lambda r: r["s_per_structure"])
+        import math
         for r in rows:
             if r["atoms"] == size:
-                r["speedup_of_best_turbomace"] = round(r["s_per_structure"] / best["s_per_structure"], 2)
+                ratio = r["s_per_structure"] / best["s_per_structure"]
+                r["speedup_of_best_turbomace"] = None if math.isnan(ratio) else round(ratio, 2)
                 r["best"] = r is best
     for r in rows:
         r["s_per_structure"] = round(r["s_per_structure"], 4)
     cols = ["atoms", "count", "tool", "batching", "refill", "s_per_structure", "speedup_of_best_turbomace",
-            "steps_mean", "converged", "refills", "rebuilds", "atom_steps_per_s", "syncs_per_step", "best"]
+            "steps_mean", "converged", "refills", "rebuilds", "atom_steps_per_s", "syncs_per_step", "best", "error"]
     print()
     print(table(rows, cols))
     if args.output:

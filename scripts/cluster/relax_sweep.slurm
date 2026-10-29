@@ -42,14 +42,14 @@ python -m pytest -q -W ignore -p no:cacheprovider tests/test_relax.py -k "mixed_
 
 echo "=== refill policy x batching mode against size (turbomace only)"
 for prec in fp64 fp32; do
-    python -m bench.sweep_relax --model "$MODEL" --device gpu --precision "$prec" --tools turbomace \
+    python -u -m bench.sweep_relax --model "$MODEL" --device gpu --precision "$prec" --tools turbomace \
         --refill eager,auto,0.5 --batching auto,batched,serial --sizes 8,64,216,512,1000,1728 \
         --output "bench/results/relax-sweep-policy-$prec-${SLURM_JOB_ID:-local}.json"
 done
 
 echo "=== speed against size: turbomace vs torch-sim vs mace-torch"
 for prec in fp64 fp32; do
-    python -m bench.sweep_relax --model "$MODEL" --device gpu --precision "$prec" \
+    python -u -m bench.sweep_relax --model "$MODEL" --device gpu --precision "$prec" \
         --tools turbomace,turbomace-torchsim,mace-torchsim,mace-ase --refill auto \
         --output "bench/results/relax-sweep-tools-$prec-${SLURM_JOB_ID:-local}.json"
 done

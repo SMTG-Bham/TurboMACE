@@ -584,10 +584,17 @@ class TurboMACE:
         elif self.is_cuda:
             ptr = lambda t: 0 if t is None else t.data_ptr()  # noqa: E731
             stream = torch.cuda.current_stream(dev).cuda_stream
-            self.engine.compute_ptr(N, E, S, ptr(positions), ptr(species),
-                                    ptr(system), ptr(sender), ptr(receiver), ptr(shifts),
-                                    int(version), forces, virial, ptr(energy), ptr(F), ptr(W), ptr(NE),
-                                    stream)
+            try:
+                self.engine.compute_ptr(N, E, S, ptr(positions), ptr(species),
+                                        ptr(system), ptr(sender), ptr(receiver), ptr(shifts),
+                                        int(version), forces, virial, ptr(energy), ptr(F), ptr(W), ptr(NE),
+                                        stream)
+            except RuntimeError as exc:
+                # Raise torch's own type so callers that back off on OOM (torch-sim's autobatchers,
+                # turbomace.relax) recognise it; the engine reallocates on the next call.
+                if "out of memory" in str(exc).lower() and not isinstance(exc, torch.cuda.OutOfMemoryError):
+                    raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
+                raise
         else:
             self.engine.compute(positions.numpy(), species.numpy(), system.numpy(),
                                 sender.numpy(), receiver.numpy(), shifts.numpy(), S, int(version),

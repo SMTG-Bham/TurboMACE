@@ -116,14 +116,18 @@ Motivation: PhaseFinder's `fastrelax.py` showed 5-8.5x faster steps than torch-s
   - Submitted 29 Oct as job 59711572, after 59710573.
   - Question it answers: lazy refill (0.5) may suit small structures, but a frozen large structure wastes far more engine time per step, so eager or auto may win there. The `auto` defaults (`serial_atoms`) should be set from this.
 
-## Open question: 0.7 eV/atom gap on the synthetic model
-On the random synthetic MACE model (`helpers.make_model(zs=(6, 14))`), with 3 rattled 8-atom Si/C diamond cells and fmax 1e-3, final energies per atom differed from torch-sim's `optimize` (Frechet filter, same TurboMACE model) by up to 0.72 (L-BFGS), 0.07 (FIRE) and 0.22 (BFGS) eV/atom. Both tools reported convergence, and our returned forces and stress match a fresh calculator. Possible causes, not yet distinguished:
-- (a) the random model has no physical minimum, so the cells run to different places;
-- (b) the torch-sim energy read in the smoke test (`state.energy / atoms`) was stale or misordered;
-- (c) torch-sim did not actually converge;
-- (d) a bug in our cell gradient.
+## Resolved: the 0.7 eV/atom gap on the synthetic model (GPU job 59710573)
+The gap comes from the test model, not from a bug. The randomly initialised MACE model (`make_model(zs=(6, 14))`) has many stationary points.
+- **E(V) shape:** its energy-volume curve has a minimum near 0.9 and keeps falling under compression: -0.72 eV/atom at 0.6x the cell, against -0.39 at 1.0x.
+- **Every final structure is stationary.** Every final structure from turbomace, torch-sim and ASE has fmax < 1e-3 and stress < 6e-5 when re-evaluated by a fresh calculator.
+- **The reported energies are right.** torch-sim's reported energies equal the re-evaluated ones, which rules out a stale energy and non-convergence.
+- **Same start, same minimum.** When trajectories stay close, the tools land on the same minimum to 1e-6 eV/atom with the same cell. Examples: FIRE structures 0 and 2 at -0.632107 for turbomace and torch-sim; BFGS structure 2 for turbomace, torch-sim and ASE.
+- **Otherwise they diverge.** Different optimiser details take them to different stationary points. torch-sim's L-BFGS ended at -0.10 to -0.13 eV/atom, far above every other tool's result; ours ended at -0.63 to -0.85.
+- **Real model agrees.** On MACE-MP-0 medium, `test_foundation_model_matches_ase_with_mace_torch` passes for all 6 cases (BFGS, FIRE, L-BFGS × fixed/variable cell): within 1e-4 eV/atom of ASE + mace-torch, and mace-torch sees forces and stress below 2 fmax at our minima.
 
-(d) is unlikely: the cell gradient matches finite differences, and all optimisers match ASE + FrechetCellFilter on Lennard-Jones. `bench/diagnose_relax_gap.py` separates the causes: it re-evaluates every final structure, prints V/V0, fmax and stress, runs ASE as a third opinion, and scans E(V). The real-model test checks the same thing on a physical landscape.
+GPU job 59710573: 120 tests passed (relax, torch-sim adapter, skin rule, CUDA neighbour lists, foundation model). The benchmark then crashed: torch-sim's autobatcher probes batch sizes until it runs out of memory, and the engine's `RuntimeError` from `cudaMalloc` was not recognised as an OOM. Fixed: `compute_torch` now raises `torch.cuda.OutOfMemoryError`. The CUDA tests `test_engine_oom_is_torch_oom_and_the_engine_recovers` and `test_relax_backs_off_after_oom` cover it. The benchmarks now record a failing tool instead of aborting, and run with `python -u`.
+
+Job 59710572 (CPU suite): 635 passed, 48 skipped, 0 failed. Sweep job 59711572 was cancelled after the mixed-size tests passed (19), before it reached torch-sim.
 
 ## Planned: cost-based serial/batched choice (after the sweep, job 59711572)
 Today `batching="auto"` is a hard size threshold (`serial_atoms`). The plan is to replace it with a decision based on measured throughput:

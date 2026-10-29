@@ -394,3 +394,83 @@ def test_foundation_model_matches_ase_with_mace_torch(foundation, relax_cell, op
         assert np.linalg.norm(ours.get_forces(), axis=1).max() < 2 * fmax
         if relax_cell:
             assert np.abs(ours.get_stress()).max() * ours.get_volume() / len(a) < 2 * fmax
+
+
+# ---------------------------------------------------------------- CUDA: out-of-memory handling
+
+needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+
+
+@pytest.mark.cuda
+@needs_cuda
+def test_engine_oom_is_torch_oom_and_the_engine_recovers():
+    """A cudaMalloc failure in the engine surfaces as torch.cuda.OutOfMemoryError (which torch-sim's
+    autobatchers and turbomace.relax back off on), and the same engine gives exact results afterwards,
+    both for the graph version that failed and for a new one."""
+    from helpers import make_model
+    from turbomace import load, next_graph_version
+    from turbomace.export.mace_export import export_model
+
+    program = export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2))
+    big = bulk("C", "diamond", a=3.57, cubic=True) * (14, 14, 14)
+    big.rattle(0.05, seed=0)
+    dev = torch.device("cuda")
+    pos = torch.as_tensor(big.positions, device=dev)
+    cell = torch.as_tensor(np.array(big.cell), device=dev)[None]
+    sysi = torch.zeros(len(big), dtype=torch.int64, device=dev)
+    snd, rcv, esys, sh = batched_neighbor_list(pos, cell, torch.ones((1, 3), dtype=torch.bool), 4.5, sysi, 1)
+    shifts = (sh @ cell[0]).contiguous()
+    species = torch.from_numpy(np.zeros(len(big), dtype=np.int32) + 1).to(dev)  # all carbon (index 1)
+    args = (pos, species, sysi.to(torch.int32), snd, rcv, shifts, 1)
+
+    ref = load(program, device="cuda").compute_torch(*args, version=next_graph_version())
+    torch.cuda.synchronize()
+    tm = load(program, device="cuda")
+    tm.compute_torch(pos[:8].contiguous(), species[:8].contiguous(), args[2][:8].contiguous(),
+                     snd[:0], rcv[:0], shifts[:0], 1)  # spline tables and small buffers first
+    torch.cuda.synchronize()
+    free, _ = torch.cuda.mem_get_info()
+    hog = torch.empty(int(free - (32 << 20)), dtype=torch.uint8, device=dev)  # leave 32 MB
+    version = next_graph_version()
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        tm.compute_torch(*args, version=version)
+        torch.cuda.synchronize()
+    del hog
+    torch.cuda.empty_cache()
+    for v in (version, next_graph_version()):  # the version that failed, then a new one
+        out = tm.compute_torch(*args, version=v)
+        assert torch.equal(out["energy"], ref["energy"])
+        assert torch.equal(out["forces"], ref["forces"])
+        assert torch.equal(out["dE_dstrain"], ref["dE_dstrain"])
+
+
+class _CudaLJ(LJModel):
+    is_cuda = True
+    device = "cuda"
+
+    def __init__(self, oom_above=None):
+        super().__init__()
+        self.oom_above = oom_above
+        self.batch_atoms = []
+
+    def compute_torch(self, positions, *a, **k):
+        self.batch_atoms.append(positions.shape[0])
+        if self.oom_above is not None and positions.shape[0] > self.oom_above:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (injected)")
+        return super().compute_torch(positions, *a, **k)
+
+
+@pytest.mark.cuda
+@needs_cuda
+def test_relax_backs_off_after_oom():
+    """An OOM halves the atom budget and requeues the batch from its current geometry; every structure
+    still reaches its minimum (the same as without the OOM)."""
+    structures = argon(8, seed=13)
+    ref = relax(structures, _CudaLJ(), fmax=1e-4, steps=5000, max_atoms=1000)
+    model = _CudaLJ(oom_above=20)
+    res, st = relax(structures, model, fmax=1e-4, steps=5000, max_atoms=1000, return_stats=True)
+    assert st.oom_retries >= 1 and st.max_atoms == 1000
+    assert max(model.batch_atoms[-3:]) <= 20  # the budget halves until a batch fits
+    for a, b in zip(ref, res):
+        assert b.converged and not b.failed
+        assert abs(a.energy - b.energy) / len(a.atoms) < 1e-6

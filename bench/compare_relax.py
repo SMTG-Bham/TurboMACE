@@ -197,12 +197,19 @@ def main(argv=None):
         for opt in args.optimizers.split(","):
             ref = None
             if "torchsim" in tools and opt in TS_OPTIMIZERS:
-                atoms, wall, extra = run_torchsim(structures, tm, opt, cell, args)
-                ref = check(atoms, tm, args.fmax, cell)
-                rows.append({"tool": "torchsim", "optimizer": opt, "cell": "variable" if cell else "fixed",
+                try:
+                    atoms, wall, extra = run_torchsim(structures, tm, opt, cell, args)
+                except Exception as exc:  # record and go on with the other tools
+                    print(f"torchsim {opt} failed: {type(exc).__name__}: {exc}")
+                    rows.append({"tool": "torchsim", "optimizer": opt, "cell": "variable" if cell else "fixed",
+                                 "error": f"{type(exc).__name__}: {exc}"[:200]})
+                    atoms = None
+                if atoms is not None:
+                    ref = check(atoms, tm, args.fmax, cell)
+                    rows.append({"tool": "torchsim", "optimizer": opt, "cell": "variable" if cell else "fixed",
                              "refill": "-", "max_atoms": "-", "wall_s": round(wall, 2),
-                             "structures_per_s": round(len(structures) / wall, 2),
-                             "converged": sum(bool(r and r["conv"]) for r in ref), **extra})
+                                 "structures_per_s": round(len(structures) / wall, 2),
+                                 "converged": sum(bool(r and r["conv"]) for r in ref), **extra})
             if "turbomace" not in tools:
                 continue
             for refill in refills:
@@ -227,7 +234,7 @@ def main(argv=None):
                     print(table([row], list(row)))
     cols = ["tool", "optimizer", "cell", "refill", "max_atoms", "wall_s", "structures_per_s", "converged",
             "steps_median", "steps_p95", "syncs_per_step", "refills", "failed", "dE_mean", "dE_max",
-            "other_minimum", "dcell_max", "speedup_vs_torchsim"]
+            "other_minimum", "dcell_max", "speedup_vs_torchsim", "error"]
     print()
     print(table(rows, cols))
     if args.output:

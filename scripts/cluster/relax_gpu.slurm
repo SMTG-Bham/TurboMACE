@@ -42,11 +42,11 @@ python -m pytest -q -W ignore -p no:cacheprovider tests/test_relax.py tests/test
     tests/test_skin_neighbors.py tests/test_cuda_neighbors.py -rs
 
 echo "=== diagnosis of the synthetic-model energy gap"
-python -W ignore bench/diagnose_relax_gap.py
+python -u -W ignore bench/diagnose_relax_gap.py
 
 echo "=== benchmark: turbomace.relax vs torch-sim (strained set, real model)"
 for prec in fp64 fp32; do
-    python -m bench.compare_relax --model "$MODEL" --set strained --count 256 --device gpu \
+    python -u -m bench.compare_relax --model "$MODEL" --set strained --count 256 --device gpu \
         --precision "$prec" --optimizers lbfgs,fire,bfgs --cell both \
         --output "bench/results/relax-strained-$prec-${SLURM_JOB_ID:-local}.json"
 done
