@@ -10,10 +10,11 @@ import turbomace as tm
 model = tm.load("model.tmace")                                   # CPU, fp64, spline radial
 gpu = tm.load("model.tmace", device="cuda")                      # first CUDA device
 gpu1 = tm.load("model.tmace", device="cuda:1", precision="fp32")
+metal = tm.load("model.tmace", device="metal", precision="fp32") # macOS Metal build
 exact = tm.load("model.tmace", radial="exact")                   # CPU only
 ```
 
-`load` also accepts a `turbomace.Program` instead of a path. The arguments are described in {doc}`configuration`. Invalid values raise `ValueError` rather than being ignored: an unknown `device`, `radial` or `precision`, or `radial="exact"` on CUDA. Loading on CUDA from a build without CUDA raises `RuntimeError`.
+`load` also accepts a `turbomace.Program` instead of a path. The arguments are described in {doc}`configuration`. Invalid values raise `ValueError` rather than being ignored: an unknown `device`, `radial` or `precision`, `radial="exact"` on CUDA/Metal, or `precision="fp64"` on Metal. Loading a backend missing from the build raises `RuntimeError`.
 
 ### CPU or GPU
 
@@ -23,7 +24,7 @@ A CUDA model is pinned to its device index at load time. Use `device="cuda:N"` t
 
 ### fp64 or fp32
 
-`precision="fp32"` runs features, activations and gradients in float32, with `sgemm` on the CPU and cuBLAS `Sgemm` on CUDA. Geometry, spline tables and the outputs stay float64, so the API is unchanged and energies accumulate in double.
+`precision="fp32"` runs features, activations, gradients and spline coefficients in float32, with `sgemm` on the CPU and cuBLAS `Sgemm` on CUDA. CPU/CUDA geometry and outputs remain float64, and final energies accumulate in double. Metal uses float32 features and spline coefficients too: its host-array geometry and outputs are float64, while resident MPS geometry and outputs are float32.
 
 ::::{tab-set}
 :::{tab-item} fp64
@@ -44,14 +45,14 @@ model = tm.load("model.tmace", device="cpu", precision="fp32")
 ::::
 
 :::{note}
-fp32 works on the CPU, on CUDA and on Metal (where it is the only choice): features, activations and gradients are float32, while geometry, spline tables and outputs stay float64 (except for float32 `mps` tensors, below). Element reference energies and the shift are added in float64, so large offsets do not cost energy resolution. See the {doc}`../faq`.
+Metal supports fp32 only. Resident MPS outputs cannot preserve interaction-energy changes smaller than a float32 ULP at the total energy's magnitude; use the host-array interface when double outputs are needed. See the {doc}`../faq`.
 :::
 
 fp32 agrees with mace-torch to about 2e-5 eV/atom and 2e-4 eV/Å on the tested variants; see {doc}`validation`.
 
 ### Spline or exact radial
 
-By default the radial network is evaluated from spline tables built at load time. `spline_tol` (default `1e-7`) sets the accuracy relative to the column maximum; smaller values mean larger tables. `radial="exact"` evaluates the radial MLP itself: it is the validation mode, it is CPU only, and it is slower. `model.spline_error` reports the estimated sampled interpolation error before the tables are stored in float, not the achieved error of the stored tables; see {doc}`validation`.
+By default the radial network is evaluated from spline tables prepared on the first call. `spline_tol` (default `1e-7`) sets a sampled radial error target relative to the column maximum; smaller values generally mean larger tables. FP64 CPU/CUDA models store double coefficients; FP32 and Metal models store float coefficients. `radial="exact"` evaluates the radial MLP itself: it is the validation mode, it is CPU only, and it is slower. `model.spline_error` measures sampled value and derivative errors after coefficient rounding, using double arithmetic for the diagnostic. It excludes backend evaluation roundoff and is not an energy/force error bound. Unmet targets produce accuracy notices; see {doc}`validation`.
 
 The spline tables are built, on the first call, only for the elements that are in the structure (for a model with element-pair-dependent radials such as OMAT, one table per pair of those elements). `elements=[...]` (a list of atomic numbers) prepares for more elements in advance: it does not make the tables smaller or the steps faster, it only avoids rebuilding them when a new element shows up later. A longer list than the structure needs adds tables, and past the memory budget the CPU falls back to the exact radial MLP (about 20 times slower for MACE-OMAT-0 medium with eight elements, in a test on SrTiO3); see {doc}`../faq`.
 
@@ -74,7 +75,7 @@ For a list of structures, `energy` has shape `(S,)`, `stress` has shape `(S, 3, 
 
 ### Per-atom energies
 
-`node_energy=True` returns atomic energies in input atom order, including for batches with different system sizes; per-system sums equal the total energies. Through ASE, they are available as `atoms.get_potential_energies()`.
+`node_energy=True` returns atomic energies in input atom order, including for batches with different system sizes; per-system sums agree with the total energies within accumulation roundoff. Through ASE, they are available as `atoms.get_potential_energies()`. Resident MPS node outputs are rounded to float32, so their sums can differ from the separately compensated system totals.
 
 ### Batching
 
@@ -96,20 +97,20 @@ res["energy"], res["forces"], res["dE_dstrain"]
 
 `compute_graph` returns the energy per system, forces, `dE_dstrain` (the virial; divide by the cell volume for the stress) and, with `node_energy=True`, per-atom energies. The `version` field of a graph lets the engine reuse cached graph metadata: **callers must change it whenever topology, species or system mappings change.** Take new versions from `turbomace.next_graph_version()`: the ASE calculator and the torch-sim model use the same process-wide counter, so a model shared by several front ends is never handed another one's cached graph (versions chosen by hand can collide). A negative version (what `build_graph` sets, `-1`) makes the engine rebuild its graph metadata on every call; a non-negative version lets it reuse the metadata while the version and the atom and edge counts are unchanged.
 
-`compute_torch` is the zero-copy variant for torch tensors on the model's device. Index tensors must be `int32`, float tensors `float64`, and all tensors contiguous. Metadata is validated before native code runs:
+`compute_torch` is the zero-copy variant for torch tensors. CPU/CUDA models require tensors on the model's device; Metal accepts CPU or resident MPS tensors. Index tensors must be `int32` and all tensors contiguous. Float tensors and outputs are `float64` on CPU/CUDA and the Metal CPU-tensor path, or `float32` on MPS. Metadata is validated before native code runs:
 
 | Problem | Exception |
 | --- | --- |
 | Not a `torch.Tensor`, wrong dtype, non-integer or tensor `n_systems` | `TypeError` |
 | Wrong device, non-contiguous, wrong shape, invalid `n_systems` | `ValueError` |
 
-Outputs are freshly allocated torch tensors on the same device. The graph-level API trusts you to supply valid geometry, with one exception: every engine rejects an edge whose length is zero, below 1e-12 A or not finite (coincident atoms, a NaN position, a missing periodic shift) with `RuntimeError: edge N has undefined geometry`; the engine stays usable afterwards (CUDA does not check yet). See {doc}`validation` for what is and is not rejected.
+Outputs are freshly allocated torch tensors on the same device. CPU/Metal evaluations and CUDA `compute_graph` validate geometry on every call. CUDA `compute_torch` remains asynchronous by default and trusts the supplied geometry: pass `check_geometry=True` to synchronize and raise recoverable geometry errors, or call `model.engine.check_geometry()` before the next evaluation overwrites its status. See {doc}`validation` for the checks and their limits.
 
-On a Metal model, tensors on the `mps` device are used in place: positions and shifts must be `float32` (Apple GPUs have no float64), index tensors `int32`. Geometry, forces and the virial are then computed on the GPU in float32, the outputs are float32 `mps` tensors, and `torch.mps.synchronize()` runs before each call. CPU tensors (float64) still work through unified memory.
+On a Metal model, resident `mps` tensors are used in place. Geometry, forces and the virial are computed on the GPU in float32, and `torch.mps.synchronize()` runs before each call. CPU tensors (float64) use the host-array path through unified memory.
 
 ## Neighbour lists
 
-`compute` builds neighbour lists with a native cell-list implementation by default. It rejects coincident atoms (including coincident periodic images), non-finite positions or cells, and singular periodic cells with a `RuntimeError`. Positive but tiny separations are not regularised.
+`compute` builds neighbour lists with a native cell-list implementation by default. It rejects coincident atoms (including coincident periodic images), non-finite positions or cells, and singular periodic cells with a `RuntimeError`. Positive separations are not regularised. Checked engine evaluations also reject distances whose squared norm underflows or whose consumed radius/inverse cannot be represented; these limits depend on the backend and requested outputs.
 
 ## Threads
 

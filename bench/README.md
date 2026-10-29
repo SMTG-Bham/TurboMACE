@@ -26,6 +26,43 @@ configurations.
 Reports under `bench/results/` are ignored by Git; retain or archive useful
 baselines deliberately.
 
+## Combined MACE and dispersion
+
+With a CUDA build containing dispersion, measure the complete resident-input
+MACE + D3/D4 call with matched parameters and outputs:
+
+```bash
+python -m bench.bench_dispersion --models d3 d4 --repeats 3 4 --samples 15 \
+    --output bench/results/dispersion-pair.json \
+    --profile bench/results/dispersion-trace.json
+python -m bench.bench_dispersion --models d3 d4 --repeats 3 --samples 9 --atm \
+    --output bench/results/dispersion-atm.json
+```
+
+This uses seeded synthetic MACE weights, fp32 MACE features, float64 geometry
+and dispersion, PBE parameters, native default cutoffs, and energy/force/strain
+outputs. `--atm` enables the three-body contribution for both models; the
+benchmark's default is pair-only, whereas `Dispersion(model="d4", ...)` normally
+enables ATM. Repeats 3 and 4 contain 81 and 192 atoms respectively.
+
+The script compares MACE alone, separate host composition and native resident
+composition. Changing-cell cases also include a forced-rebuild baseline using
+the migrated engine with explicitly invalidated neighbors. This reproduces the
+legacy rebuild frequency with the same skin and candidate-list sizes; it does
+not time the original Vanderfast package. All combined paths use a 1 Å dispersion
+skin and are checked for matching outputs before timing. Host composition already
+uses the strain-aware cache, so comparing it with resident composition isolates
+transfer and composition overhead from the savings due to cache reuse.
+
+Frames have prescribed small motions and strains with a prebuilt MACE graph;
+this is not a complete MD trajectory, an ASE comparison, or a production-model
+benchmark. Synchronized wall timings include output allocation and accumulation.
+The JSON also records throughput, cache counts and memory with its measurement
+limits. The optional profiler trace covers up to three calls per composition path
+for the first selected case; use wall timings rather than CPU annotation spans
+for latency comparisons. The commands above match the sample counts in the
+[retained measurements](baselines/README.md#combined-dispersion-measurements).
+
 ## Workloads and timing scopes
 
 The checked-in JSON configurations are the workload definitions. Use `list` to

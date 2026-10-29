@@ -7,7 +7,7 @@ name = "turbomace"
 version = "0.1.0"
 description = "Fast standalone inference engine for MACE interatomic potentials (CPU + CUDA)"
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "MIT AND LGPL-3.0-or-later AND Apache-2.0" }
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
 
@@ -30,6 +30,7 @@ build-dir = "build/{wheel_tag}"
 TURBOMACE_CUDA = { env = "TURBOMACE_CUDA", default = "AUTO" }
 TURBOMACE_OPENMP = { env = "TURBOMACE_OPENMP", default = "ON" }
 TURBOMACE_NATIVE = { env = "TURBOMACE_NATIVE", default = "OFF" }
+TURBOMACE_DISPERSION = { env = "TURBOMACE_DISPERSION", default = "ON" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

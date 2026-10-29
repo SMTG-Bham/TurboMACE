@@ -14,7 +14,7 @@ forces = -pos.grad
 
 On a Metal model, `positions` and `shifts` on the `mps` device are float32 and are used in place; the energy and the gradient are float32 `mps` tensors.
 
-The index tensors and `shifts` follow the `compute_torch` convention: `species`, `system`, `sender` and `receiver` are contiguous `int32` tensors and `shifts` is a contiguous `float64` tensor, all on the model's device. An optional `version` argument works as in {doc}`compute`.
+The index tensors and `shifts` follow the `compute_torch` convention: `species`, `system`, `sender` and `receiver` are contiguous `int32` tensors. `shifts` is contiguous `float64` on CPU/CUDA and the Metal CPU-tensor path, or `float32` on MPS, with all inputs on the same device. An optional `version` argument works as in {doc}`compute`.
 
 ## Limits
 

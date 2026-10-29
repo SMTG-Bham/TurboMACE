@@ -25,11 +25,6 @@ namespace turbomace {
 using real = double;  // feature type of the float64 CPU engine (and host-side CUDA setup)
 #endif
 
-// Edges shorter than this (or with a non-finite length) have no defined direction: the engines reject them
-// instead of evaluating garbage (zero vector, NaN, or a length that underflows to 0 although the components
-// do not).
-constexpr double kMinEdgeLength = 1e-12;
-
 struct Irreps {
   struct Block {
     int mul, l, p;
@@ -105,10 +100,6 @@ struct Op {
   virtual void forward(Engine& eng, const Graph& g) = 0;
   virtual void backward(Engine&, const Graph&) {}
   virtual std::string name() const = 0;
-  // Per-atom energy (by model element) that the op leaves out of its feature-precision output so that the
-  // engine adds it in float64: element reference energies and the shift can be thousands of eV, which would
-  // cost a float32 node energy most of its resolution.
-  virtual double node_offset(int /*species*/) const { return 0.0; }
 };
 
 std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int out,
@@ -174,6 +165,8 @@ class Engine {
   int n_elements;
   std::vector<int32_t> present;  // present elements (model indices); empty = all
   int Y_id = -1, R_id = -1, r_id = -1, E_id = -1;  // well-known values
+  // The final energy head retains model offsets in float64, including with fp32 features.
+  std::vector<double> final_node_energy;
   double last_spline_error = 0.0;
   // Messages about fallbacks the engine took (e.g. exact radial MLP instead of spline tables);
   // the Python layer turns them into TurboMACEWarning.

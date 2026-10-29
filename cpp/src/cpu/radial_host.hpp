@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <type_traits>
 
 #include "ops_common.hpp"
 #include "turbomace/env.hpp"
@@ -61,11 +63,14 @@ struct RadialOp : Op, RadialFn {
   int64_t seg_start[kSeg + 1] = {};  // first interval of each segment
   int32_t seg_n[kSeg] = {};          // intervals in each segment
   double seg_inv_h[kSeg] = {};
-  // coefficients stored in fp32 (halves memory traffic); interval location is always float64
-  std::vector<float> table;          // [n_tables][n_int][4][n_out]
+  // Match CPU feature precision. CUDA/Metal can request float-rounded coefficients
+  // in the double host copy before converting them on upload.
+  std::vector<real> table;           // [n_tables][n_int][4][n_out]
   std::vector<int32_t> pair_table;   // [n_el*n_el] -> table id (or -1)
   int n_el = 0;
   std::string fallback_notice;  // set when the spline tables were dropped for the exact MLP
+  std::string accuracy_notice;  // interpolation target not met at the interval cap
+  std::string storage_notice;   // sampled error exceeds the target after coefficient storage
 
   RadialOp(const Params& p) {
     basis = int(p.i("basis"));
@@ -321,12 +326,21 @@ struct RadialOp : Op, RadialFn {
   void prepare(Engine& eng, const Graph&) override {
     prepare_tables(eng.n_elements, eng.opt, eng.present, eng.last_spline_error);
     if (!fallback_notice.empty()) eng.notify(fallback_notice);
+    if (!accuracy_notice.empty()) eng.notify(accuracy_notice);
+    if (!storage_notice.empty()) eng.notify(storage_notice);
+  }
+
+  static double scaled_error(double difference, double scale) {
+    if (!std::isfinite(difference) || !std::isfinite(scale))
+      return std::numeric_limits<double>::infinity();
+    if (scale == 0) return difference == 0 ? 0 : std::numeric_limits<double>::infinity();
+    return std::abs(difference) / scale;
   }
 
   // Build spline tables for the present elements (host). Returns via use_spline
   // whether tables are in use; err is max-accumulated.
   void prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
-                      double& last_err) {
+                      double& last_err, bool store_float = std::is_same_v<real, float>) {
     struct {
       int n_elements;
       const Options& opt;
@@ -335,6 +349,8 @@ struct RadialOp : Op, RadialFn {
     n_el = eng.n_elements;
     use_spline = eng.opt.spline;
     fallback_notice.clear();
+    accuracy_notice.clear();
+    storage_notice.clear();
     if (!use_spline) return;
     std::vector<std::pair<int, int>> pairs;
     pair_table.assign(size_t(n_el) * n_el, -1);
@@ -375,8 +391,10 @@ struct RadialOp : Op, RadialFn {
       for (double& v : colmax) v = std::max(v, 1e-6 * gmax);  // ignore all-but-zero columns
     }
     // choose intervals per segment: smallest power of two meeting the tolerance
-    // at interval midpoints, for every pair (segments below spline_rmin: coarse)
+    // at quarter/mid/three-quarter points, for every pair. Midpoints alone miss
+    // the leading derivative error of a cubic Hermite interpolant.
     std::vector<int32_t> nseg(kSeg, 4);
+    std::vector<int> capped(kSeg, 0);
     double err_all = 0;
     TM_PARALLEL_FOR_DYN
     for (int sgi = 0; sgi < kSeg; ++sgi) {
@@ -390,28 +408,35 @@ struct RadialOp : Op, RadialFn {
         err = 0;
         const int stride = std::max(1, n / 64);
         for (const auto& pr : pairs)
-          for (int k = 0; k < n; k += stride) {
-            const double r0 = a + k * hh, rm = r0 + 0.5 * hh;
-            if (rm < eng.opt.spline_rmin) continue;
+          for (int k = 0; k < n; k = k == n - 1 ? n : std::min(k + stride, n - 1)) {
+            const double r0 = a + k * hh;
+            if (r0 + hh < eng.opt.spline_rmin) continue;
             interval_coefs(pr.first, pr.second, r0, hh, T.data(), y0, d0, y1, d1);
-            exact(rm, pr.first, pr.second, ye.data(), de.data());
-            // value error, and derivative error over a 0.1 A length scale (forces)
-            for (int64_t c = 0; c < n_out; ++c) {
-              const double A = T[c], B = T[n_out + c], C = T[2 * n_out + c], D = T[3 * n_out + c];
-              const double v = A + 0.5 * (B + 0.5 * (C + 0.5 * D));
-              const double dv = (B + 0.5 * (2 * C + 1.5 * D)) / hh;
-              err = std::max(err, double(std::abs(v - ye[c]) / colmax[c]));
-              err = std::max(err, double(0.1 * std::abs(dv - de[c]) / colmax[c]));
+            for (double t : {0.25, 0.5, 0.75}) {
+              const double r = r0 + t * hh;
+              if (r < eng.opt.spline_rmin) continue;
+              exact(r, pr.first, pr.second, ye.data(), de.data());
+              // Value error and derivative error over a 0.1 A length scale.
+              for (int64_t c = 0; c < n_out; ++c) {
+                const double A = T[c], B = T[n_out + c], C = T[2 * n_out + c], D = T[3 * n_out + c];
+                const double v = A + t * (B + t * (C + t * D));
+                const double dv = (B + t * (2 * C + 3 * t * D)) / hh;
+                err = std::max(err, scaled_error(v - ye[c], colmax[c]));
+                err = std::max(err, scaled_error(0.1 * (dv - de[c]), colmax[c]));
+              }
             }
           }
-        if (err <= eng.opt.spline_tol) break;
+        if (err <= eng.opt.spline_tol || !std::isfinite(err)) break;
       }
       nseg[sgi] = std::min<int32_t>(n, 4096);
+      capped[sgi] = err > eng.opt.spline_tol;
 #ifdef TURBOMACE_OPENMP
 #pragma omp critical
 #endif
       err_all = std::max(err_all, err);
     }
+    if (!std::isfinite(err_all))
+      throw std::runtime_error("radial spline preparation encountered nonfinite values or derivatives");
     n_int = 0;
     for (int sgi = 0; sgi < kSeg; ++sgi) {
       seg_start[sgi] = n_int;
@@ -420,7 +445,7 @@ struct RadialOp : Op, RadialFn {
       n_int += nseg[sgi];
     }
     seg_start[kSeg] = n_int;
-    const int64_t bytes = P * n_int * 4 * n_out * int64_t(sizeof(float));
+    const int64_t bytes = P * n_int * 4 * n_out * int64_t(store_float ? sizeof(float) : sizeof(real));
     if (bytes > eng.opt.spline_mem_budget) {
       use_spline = false;  // fall back to the exact MLP
       table.clear();
@@ -434,25 +459,77 @@ struct RadialOp : Op, RadialFn {
       fallback_notice = buf;
       return;
     }
-    table.assign(size_t(P * n_int * 4 * n_out), 0.0f);
-    TM_PARALLEL_FOR_DYN
+    table.assign(size_t(P * n_int * 4 * n_out), real(0));
+    double stored_err = 0;
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(dynamic, 16) reduction(max : stored_err)
+#endif
     for (int64_t q = 0; q < P * n_int; ++q) {
       const int64_t pi = q / n_int, i = q % n_int;
       int sgi = 0;
       while (seg_start[sgi + 1] <= i) ++sgi;
       const double hh = seg_len / seg_n[sgi];
       const double r0 = sgi * seg_len + (i - seg_start[sgi]) * hh;
-      thread_local std::vector<double> y0, d0, y1, d1, Tq;
+      thread_local std::vector<double> y0, d0, y1, d1, Tq, ye, de;
       y0.resize(n_out); d0.resize(n_out); y1.resize(n_out); d1.resize(n_out);
+      ye.resize(n_out); de.resize(n_out);
       Tq.resize(4 * n_out);
       interval_coefs(pairs[pi].first, pairs[pi].second, r0, hh, Tq.data(), y0, d0, y1, d1);
-      float* dst = table.data() + size_t(q) * 4 * n_out;
-      for (int64_t c = 0; c < 4 * n_out; ++c) dst[c] = float(Tq[c]);
+      real* dst = table.data() + size_t(q) * 4 * n_out;
+      for (int64_t c = 0; c < 4 * n_out; ++c)
+        dst[c] = store_float ? real(float(Tq[c])) : real(Tq[c]);
+      // Measure the stored polynomial in double arithmetic, independently of
+      // backend evaluation roundoff. Check both sides of every physical knot,
+      // plus quarter/midpoints in up to 65 intervals per segment. This is a
+      // sampled radial error, not a global bound or an energy/force tolerance.
+      auto measure = [&](double t, const std::vector<double>& y, const std::vector<double>& d) {
+        const double r = r0 + t * hh;
+        if (r < eng.opt.spline_rmin || r >= cut_rmax) return;
+        for (int64_t c = 0; c < n_out; ++c) {
+          const double A = dst[c], B = dst[n_out + c], C = dst[2 * n_out + c], D = dst[3 * n_out + c];
+          const double v = A + t * (B + t * (C + t * D));
+          const double dv = (B + t * (2 * C + 3 * t * D)) / hh;
+          stored_err = std::max(stored_err, scaled_error(v - y[c], colmax[c]));
+          stored_err = std::max(stored_err, scaled_error(0.1 * (dv - d[c]), colmax[c]));
+        }
+      };
+      measure(0, y0, d0);
+      measure(1, y1, d1);
+      const int64_t local = i - seg_start[sgi];
+      if (local % std::max(1, seg_n[sgi] / 64) == 0 || local == seg_n[sgi] - 1)
+        for (double t : {0.25, 0.5, 0.75}) {
+          const double r = r0 + t * hh;
+          if (r < eng.opt.spline_rmin || r >= cut_rmax) continue;
+          exact(r, pairs[pi].first, pairs[pi].second, ye.data(), de.data());
+          measure(t, ye, de);
+        }
     }
-    last_err = std::max(last_err, err_all);
+    if (!std::isfinite(stored_err))
+      throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
+    last_err = std::max(last_err, stored_err);
+    const int capped_count = int(std::count(capped.begin(), capped.end(), 1));
+    if (capped_count) {
+      char buf[512];
+      snprintf(buf, sizeof buf,
+               "radial spline interpolation tolerance %.3g was not met in %d segment(s) at the "
+               "4096-interval cap (interpolation estimate %.3g; stored-table sampled error %.3g). "
+               "The capped tables remain in use; relax spline_tol or use exact radial mode on CPU.",
+               eng.opt.spline_tol, capped_count, err_all, stored_err);
+      accuracy_notice = buf;
+    }
+    if (stored_err > eng.opt.spline_tol) {
+      char buf[512];
+      snprintf(buf, sizeof buf,
+               "radial spline stored-table sampled error %.3g exceeds spline_tol %.3g with %s "
+               "coefficients. The tables remain in use; coefficient rounding is included in this "
+               "diagnostic but does not drive grid refinement. Use exact radial mode on CPU%s.",
+               stored_err, eng.opt.spline_tol, store_float ? "float32" : "float64",
+               store_float ? " or FP64 coefficients for a lower rounding floor" : "");
+      storage_notice = buf;
+    }
     if (env_flag("TM_DEBUG"))
       fprintf(stderr, "radial: %lld pair tables x %lld intervals x %lld cols, err %.2e, %.1f MB\n",
-              (long long)P, (long long)n_int, (long long)n_out, err_all, bytes / 1048576.0);
+              (long long)P, (long long)n_int, (long long)n_out, stored_err, bytes / 1048576.0);
   }
 
   template <class O>
@@ -469,11 +546,11 @@ struct RadialOp : Op, RadialFn {
     if (i >= seg_n[sgi]) i = seg_n[sgi] - 1;
     const O t = O(s - double(i));
     const O ih = O(seg_inv_h[sgi]);
-    const float* T = table.data() + (size_t(tab) * n_int + seg_start[sgi] + i) * 4 * n_out + col0;
-    const float* A = T;
-    const float* B = T + n_out;
-    const float* C = T + 2 * n_out;
-    const float* D = T + 3 * n_out;
+    const real* T = table.data() + (size_t(tab) * n_int + seg_start[sgi] + i) * 4 * n_out + col0;
+    const real* A = T;
+    const real* B = T + n_out;
+    const real* C = T + 2 * n_out;
+    const real* D = T + 3 * n_out;
     for (int64_t c = 0; c < ncol; ++c) out[c] = A[c] + t * (B[c] + t * (C[c] + t * D[c]));
     if (dout)
       for (int64_t c = 0; c < ncol; ++c) dout[c] = (B[c] + t * (2 * C[c] + 3 * t * D[c])) * ih;

@@ -3,7 +3,8 @@
 import numpy as np
 import pytest
 
-from helpers import FEATURES, make_model, mace_oracle, sample_structures
+from helpers import (FEATURES, assert_spline_tables_used, load_spline_for_accuracy,
+                     make_model, mace_oracle, sample_structures)
 from test_export_reference import ENERGY_ONLY, VARIANTS
 from turbomace.reference.executor import compute as ref_compute
 from turbomace import Graph, load
@@ -59,10 +60,11 @@ def test_engine_exact(name):
                                   "embedding"])
 def test_engine_spline(name):
     model = make_model(**VARIANTS[name])
-    tm = load(export_model(model), radial="spline", spline_tol=1e-10)
+    tm = load_spline_for_accuracy(export_model(model))
     o = mace_oracle(model, sample_structures(),
                     features=FEATURES if VARIANTS[name].get("embedding") else None)
     de, df, ds = check(o, engine_on_oracle_graph(tm, o), 1e-6, 1e-5, 1e-6)
+    assert_spline_tables_used(tm)
     assert tm.spline_error <= 1e-10
 
 

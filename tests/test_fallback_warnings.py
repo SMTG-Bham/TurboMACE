@@ -1,4 +1,4 @@
-"""Fallbacks are reported as TurboMACEWarning (once per model) and through TurboMACE.notices."""
+"""Fallbacks and missed accuracy targets produce notices once per distinct message."""
 
 import warnings
 
@@ -55,6 +55,7 @@ def test_exact_radial_is_a_choice_not_a_fallback(case):
 
 @pytest.mark.cuda
 def test_cuda_normal_run_is_silent(case):
+    """An achievable accuracy target and specialised kernels need no notice."""
     import torch
     import turbomace._core as core
 
@@ -64,8 +65,12 @@ def test_cuda_normal_run_is_silent(case):
     for precision in ("fp64", "fp32"):
         with warnings.catch_warnings():
             warnings.simplefilter("error", TurboMACEWarning)
-            tm = load(prog, device="cuda", precision=precision)
+            # Float coefficient rounding can exceed the default 1e-7 target;
+            # that accuracy notice is independent of kernel fallback behaviour.
+            tm = load(prog, device="cuda", precision=precision,
+                      spline_tol=1e-6 if precision == "fp32" else 1e-7)
             engine_on_oracle_graph(tm, o)
+            assert tm.spline_error <= tm.spline_tol
             assert tm.notices == []
 
 
@@ -85,8 +90,9 @@ def test_metal_normal_run_is_silent(case):
     prog, o = case
     with warnings.catch_warnings():
         warnings.simplefilter("error", TurboMACEWarning)
-        tm = load(prog, device="metal", precision="fp32")
+        tm = load(prog, device="metal", precision="fp32", spline_tol=1e-6)
         engine_on_oracle_graph(tm, o)
+        assert tm.spline_error <= tm.spline_tol
         assert tm.notices == []
 
 
@@ -98,7 +104,7 @@ def test_metal_symcon_fallback_warns_once_and_stays_correct():
     model = make_model(hidden="8x0e+8x1o", max_ell=3, correlation=4)
     prog = export_model(model)
     o = mace_oracle(model, sample_structures())
-    tm = load(prog, device="metal", precision="fp32")
+    tm = load(prog, device="metal", precision="fp32", spline_tol=1e-6)
     assert tm.notices == []  # nothing is prepared before the first call
     with pytest.warns(TurboMACEWarning, match="too large for the model-specialised Metal kernels") as rec:
         res = engine_on_oracle_graph(tm, o, version=1)
@@ -120,6 +126,6 @@ def test_metal_tm_jit_off_is_a_choice_not_a_fallback(case, monkeypatch):
     monkeypatch.setenv("TM_JIT", "0")
     with warnings.catch_warnings():
         warnings.simplefilter("error", TurboMACEWarning)
-        tm = load(prog, device="metal", precision="fp32")
+        tm = load(prog, device="metal", precision="fp32", spline_tol=1e-6)
         engine_on_oracle_graph(tm, o)
         assert tm.notices == []

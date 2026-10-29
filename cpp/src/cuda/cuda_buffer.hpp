@@ -11,9 +11,14 @@
 
 namespace turbomace::cuda_detail {
 
+// Separately identifiable so the engine can fail closed after partially mutating device state.
+struct RuntimeError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 inline void check_buffer_cuda(cudaError_t result, const char* operation) {
   if (result != cudaSuccess)
-    throw std::runtime_error(std::string("CUDA error from ") + operation + ": " +
+    throw RuntimeError(std::string("CUDA error from ") + operation + ": " +
                              cudaGetErrorString(result));
 }
 

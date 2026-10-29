@@ -1,0 +1,119 @@
+#include "radial_host.hpp"
+
+#include <cassert>
+#include <iomanip>
+#include <iostream>
+
+// Only parameter lookup is out of line; this harness exercises the production
+// table builder/evaluator without linking or constructing a complete engine.
+namespace turbomace {
+const std::vector<int64_t>& Params::ints(const std::string& k) const { return I.at(k); }
+const std::vector<double>& Params::reals(const std::string& k) const { return F.at(k); }
+}
+
+using namespace turbomace;
+#ifdef TM_CPU_F32
+using Radial = turbomace::f32::RadialOp;
+#else
+using Radial = turbomace::RadialOp;
+#endif
+
+Params parameters(double weight = 1.123456789) {
+  Params p;
+  p.I = {{"basis", {1}}, {"cutoff_p", {5}}, {"transform", {0}}, {"apply_cutoff", {0}},
+         {"n_out", {1}}, {"groups", {1, 0, 0, 1, 0}}, {"acts", {-1}}, {"lflags", {0, 0}}};
+  p.F = {{"basis_w", {1.25}}, {"gcoeff", {-0.7}}, {"cutoff_rmax", {4.5}},
+         {"csts", {1}}, {"ln_eps", {0}}, {"g0_w0", {weight}}};
+  p.shape["g0_w0"] = {1, 1};
+  return p;
+}
+
+double scale_of(const Radial& radial) {
+  double scale = 0, y;
+  for (int k = 0; k < 600; ++k) {
+    radial.exact(0.4 + (4.5 - 0.4) * (k + 0.5) / 600, 0, 0, &y, nullptr);
+    scale = std::max(scale, std::abs(y));
+  }
+  return scale;
+}
+
+void check_storage_and_continuity(bool rounded_float) {
+  Radial radial(parameters());
+  Options opt;
+  opt.spline_tol = 1e-12;
+  double reported = 0;
+  radial.prepare_tables(1, opt, {0}, reported, rounded_float);
+  assert(radial.accuracy_notice.empty());
+  const double scale = scale_of(radial);
+  double observed = 0, jump_y = 0, jump_d = 0, runtime_y = 0, runtime_d = 0;
+  for (int sg = 0; sg < Radial::kSeg; ++sg) {
+    const double h = radial.seg_len / radial.seg_n[sg];
+    for (int k = 0; k < radial.seg_n[sg]; ++k) {
+      const int64_t i = radial.seg_start[sg] + k;
+      const double r = sg * radial.seg_len + k * h;
+      if (r < opt.spline_rmin) continue;
+      double y, d;
+      radial.exact(r, 0, 0, &y, &d);
+      const auto* row = radial.table.data() + 4 * i;
+      observed = std::max(observed, std::abs(double(row[0]) - y) / scale);
+      observed = std::max(observed, 0.1 * std::abs(double(row[1]) / h - d) / scale);
+      if (i == 0) continue;
+      const auto* prev = row - 4;
+      const double prev_h = k == 0 ? radial.seg_len / radial.seg_n[sg - 1] : h;
+      const double left_y = double(prev[0]) + double(prev[1]) + double(prev[2]) + double(prev[3]);
+      const double left_d = (double(prev[1]) + 2 * double(prev[2]) + 3 * double(prev[3])) / prev_h;
+      jump_y = std::max(jump_y, std::abs(left_y - double(row[0])) / scale);
+      jump_d = std::max(jump_d, std::abs(left_d - double(row[1]) / h) / scale);
+      double yl, dl, yr, dr;
+      radial.spline_eval(0, std::nextafter(r, 0.0), 0, 1, &yl, &dl);
+      radial.spline_eval(0, std::nextafter(r, 4.5), 0, 1, &yr, &dr);
+      runtime_y = std::max(runtime_y, std::abs(yl - yr) / scale);
+      runtime_d = std::max(runtime_d, std::abs(dl - dr) / scale);
+    }
+  }
+  assert(reported >= observed * (1 - 1e-6));
+  assert(std::isfinite(reported));
+  if (rounded_float) {
+    // The report must include rounding of actual stored coefficients, even when
+    // the ideal interpolation grid satisfies a much smaller requested tolerance.
+    assert(observed > 1e-9);
+    assert(reported > opt.spline_tol);
+    assert(!radial.storage_notice.empty());
+  } else {
+    assert(jump_y < 2e-14);
+    assert(jump_d < 2e-12);
+    assert(runtime_y < 2e-13);
+    assert(runtime_d < 2e-11);
+    assert(reported <= opt.spline_tol);
+    assert(radial.storage_notice.empty());
+  }
+  std::cout << (rounded_float ? "float" : "double") << " stored_error=" << reported
+            << " observed_knot_error=" << observed << " value_jump=" << jump_y
+            << " derivative_jump=" << jump_d << " runtime_value_jump=" << runtime_y
+            << " runtime_derivative_jump=" << runtime_d << '\n';
+}
+
+int main() {
+  std::cout << std::setprecision(17);
+#ifdef TM_CPU_F32
+  static_assert(std::is_same_v<decltype(Radial::table), std::vector<float>>);
+#else
+  static_assert(std::is_same_v<decltype(Radial::table), std::vector<double>>);
+  check_storage_and_continuity(false);
+#endif
+  check_storage_and_continuity(true);
+  Radial capped(parameters());
+  Options opt;
+  opt.spline_tol = 1e-30;
+  double error = 0;
+  capped.prepare_tables(1, opt, {0}, error);
+  assert(capped.use_spline);
+  assert(capped.accuracy_notice.find("4096-interval cap") != std::string::npos);
+  assert(error > opt.spline_tol && std::isfinite(error));
+  assert(*std::max_element(capped.seg_n, capped.seg_n + Radial::kSeg) == 4096);
+  std::cout << capped.accuracy_notice << '\n';
+  Radial zero(parameters(0));
+  error = 0;
+  zero.prepare_tables(1, opt, {0}, error);
+  assert(error == 0 && zero.accuracy_notice.empty() && zero.storage_notice.empty());
+}

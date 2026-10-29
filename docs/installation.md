@@ -25,11 +25,12 @@ Loading a `.tmace` file needs `safetensors`, which the `export` and `test` extra
 
 ## Build options
 
-Build options are read from environment variables of the same name:
+Set build options with `-Ccmake.define.<NAME>=<VALUE>`. `TURBOMACE_CUDA`, `TURBOMACE_DISPERSION`, `TURBOMACE_OPENMP` and `TURBOMACE_NATIVE` also accept environment variables of the same name:
 
 | Variable | Values | Effect |
 | --- | --- | --- |
 | `TURBOMACE_CUDA` | `AUTO` (default), `ON`, `OFF` | Build the CUDA backend. `AUTO` builds it when `nvcc` is found. |
+| `TURBOMACE_DISPERSION` | `ON` (default), `OFF` | Include native D3/D4 dispersion in CUDA builds; corrections are applied only when requested at model load. |
 | `TURBOMACE_METAL` | `AUTO` (default), `ON`, `OFF` | Build the Metal backend (Apple GPUs). `AUTO` builds it on macOS; `ON` fails on other systems. |
 | `TURBOMACE_OPENMP` | `ON` (default), `OFF` | OpenMP threading on the CPU backend. |
 | `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native`. Use for local experiments only. |
@@ -72,7 +73,7 @@ If you build with plain `pip install -e .` and want to compare benchmark reports
 
 ## Metal (Apple GPUs)
 
-On macOS the default build includes the Metal backend. It needs the Metal and MetalPerformanceShaders frameworks that ship with the Command Line Tools, not the offline Metal compiler or a full Xcode: the shaders are compiled when a Metal model is first used. Check it with `python -c 'import turbomace._core as c; print(c.has_metal, c.metal_devices())'` and load with `tm.load(path, device="metal", precision="fp32")` (fp32 is the only precision: Apple GPUs have no float64). `TURBOMACE_METAL=OFF` skips it. The macOS link needs the weak `openblas_set_num_threads` symbol allowed, which the build sets.
+On macOS the default build includes the Metal backend. It needs the Metal and MetalPerformanceShaders frameworks that ship with the Command Line Tools, not the offline Metal compiler or a full Xcode: the shaders are compiled when a Metal model is first used. Check it with `python -c 'import turbomace._core as c; print(c.has_metal, c.metal_devices())'` and load with `tm.load(path, device="metal", precision="fp32")` (fp32 is the only precision: Apple GPUs have no float64). `pip install -e . -Ccmake.define.TURBOMACE_METAL=OFF` skips it. The macOS link needs the weak `openblas_set_num_threads` symbol allowed, which the build sets.
 
 ## CUDA runtime libraries
 
