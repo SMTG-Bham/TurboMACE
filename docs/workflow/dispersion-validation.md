@@ -93,10 +93,10 @@ checked energy (eV), force (eV/Å) and strain-derivative (eV) components.
 Against separate host composition that already uses the new cache, resident
 composition spans **0.99–1.04×** for pair-only and **0.99–1.00×** with ATM.
 Latency distributions overlap: these small differences do not establish a
-general fixed-cell speedup. The full-range ATM calculation dominates these
-periodic water cases; the migration does not accelerate the three-body kernel
-itself. D4 normally enables ATM, so pair-only numbers must not be presented as
-the performance of its default configuration.
+general speedup from resident composition alone. The full-range ATM calculation
+dominates these periodic water cases; the migration does not accelerate the
+three-body kernel itself. D4 normally enables ATM, so pair-only numbers must not
+be presented as the performance of its default configuration.
 
 Native dispersion buffer capacity is 21.2/50.2 MiB for D3 pair at 81/192 atoms
 and 29.1/77.8 MiB for D4 pair. At 81 atoms, ATM raises these to 21.5/29.4 MiB.
@@ -166,7 +166,16 @@ CPU-wheel and source-archive audits, and an environment snapshot. The CUDA
 environment is a venv over `.conda/dev`; the snapshot records both layers.
 Native build manifests are under `build/provenance/`.
 
-Memory measurements distinguish native buffer capacity, Torch allocator peak,
-device-wide snapshots and process peak RSS. Torch excludes native workspaces;
-device snapshots include the desktop and all benchmark paths. These are not
-per-path peak GPU-memory measurements.
+## Cleanup validation (29 October 2026)
+
+The binding, context-management and benchmark refactor passed 153 non-CUDA
+integration tests, all 89 focused dispersion tests and the native parity harness.
+Eight pair-only D3/D4 cases (81/192 atoms, fixed/changing cells, 45 timed samples
+per path) were rerun before and after cleanup with the same benchmark runner.
+Combined median latencies changed by -1.9% to +2.9%; this is a shared-desktop
+sanity check, not a new speedup claim or a formal `bench.suite compare` gate.
+After cleanup, medians were 0.952–5.450 ms, or 35,230–124,413 atom-steps/s.
+Torch peak allocation remained 3.64 MiB, peak process RSS remained 1.38 GiB,
+and native buffer capacities and cache counts were unchanged. Output differences
+between composition paths stayed below 5.6e-17. Local evidence is in
+`build/dispersion/cleanup-{before,after,comparison}.json` and `cleanup-tests.xml`.

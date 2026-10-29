@@ -7,13 +7,16 @@ This file is a chronological log: older sections keep the numbers they were writ
 ### Integrated D3/D4 (RTX 4080 SUPER, synthetic MACE + periodic water)
 
 Vanderfast's native D3/D4/EEQ/ATM source now lives in `cpp/dispersion` and is
-linked into `_core`. Coordinates and corrections remain on the GPU in the
-combined call, and dispersion neighbors can survive small cell strains.
-Matched-skin changing-cell benchmarks measured 1.57–6.40× versus rebuilding
-every frame for pair-only D3/D4 (81/192 atoms), and about 1.06× with ATM
-(81 atoms). Fixed-cell composition is essentially unchanged; the full-range
-ATM kernel dominates these cases. This is a synthetic engineering benchmark,
-not a production potential or full NPT trajectory.
+linked into `_core`. Warm combined calls keep coordinates and corrections on
+the GPU; neighbor rebuilds download coordinates, and small validity/solver
+checks still synchronize with the host. Dispersion neighbors can survive small
+cell strains. Changing-cell benchmarks measured 1.57–6.40× for pair-only D3/D4
+(81/192 atoms), and about 1.06× with ATM (81 atoms), against the same migrated
+engine with host composition and forced rebuilding every frame at the same skin.
+These are not timings of the original Vanderfast package. Resident composition
+alone showed no clear gain over host composition using the same cache; the
+full-range ATM kernel dominates these cases. The workload uses synthetic MACE
+weights and prescribed frames, not a production potential or full NPT trajectory.
 
 The full suite passed 976 tests (90 skipped), and the final focused dispersion
 suite passed 89. Native CUDA memcheck found no errors or leaked allocations.

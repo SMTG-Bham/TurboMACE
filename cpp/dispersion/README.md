@@ -39,8 +39,9 @@ each edge's integer image shift and requires `2u + epsilon R < skin`, where
 and reference radius `R_c = c + skin`, an omitted edge has reference length
 `r >= R_c`. Its current length is at least
 `(1 - epsilon)r - 2u >= R_c - epsilon R_c - 2u > c` under the shared bound.
-Thus an omitted edge cannot enter any active cutoff before a rebuild, including under shear or
-compression. The Frobenius norm bounds the deformation's operator norm.
+Thus an omitted edge cannot enter any active cutoff before a rebuild, including
+under shear or compression. The Frobenius norm bounds the deformation's operator
+norm.
 Coordinate wrapping is checked as an actual lattice-vector jump rather than a
 minimum-image displacement, conservatively triggering a rebuild; reuse is also
 disabled when the skin could conceal such a jump.
