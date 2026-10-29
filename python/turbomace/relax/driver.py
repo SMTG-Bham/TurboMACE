@@ -10,10 +10,21 @@ but stays in the engine graph until the next *refill*, which returns the finishe
 compacts the batch and admits queued ones. Every refill changes the graph, so it costs a
 neighbour-list rebuild and the engine's graph preparation; frozen structures cost engine time on
 every step they remain. ``refill="auto"`` balances the two: it refills whenever the skin forces a
-rebuild anyway (the refill is then free), and otherwise once the engine time spent on frozen atoms
-since the last refill exceeds the measured cost of a refill (the ski-rental rule, at most twice the
-cost of the best fixed choice). ``"eager"`` refills as soon as anything finishes; a number ``t``
-refills once fewer than ``t`` of the batch's atoms are still live.
+rebuild anyway (the refill is then free), and otherwise once the time lost to frozen atoms since the
+last refill exceeds the measured cost of a refill (the ski-rental rule, at most twice the cost of the
+best fixed choice). ``"eager"`` refills as soon as anything finishes; a number ``t`` refills once
+fewer than ``t`` of the batch's atoms are still live.
+
+**Cost model.** A step of ``n`` atoms takes ``t(n) = a + b n``: a fixed part ``a`` (kernel launches,
+the optimiser, the host sync) and a part per atom ``b``, fitted online to the plain steps (no refill,
+no rebuild) with exponential forgetting. Frozen atoms that queued structures could replace waste their
+share ``t(n) / n`` of every step; frozen atoms with nothing to replace them waste only ``b`` (removing
+them saves the per-atom work, not the fixed part). The same model decides batching: ``k`` structures
+in one batch cost ``a + b sum(n_i)`` per step against ``sum(a + b n_i)`` alone, so batching saves
+``(k - 1) a`` per step and the refill rule bounds what frozen atoms cost. ``batching="auto"`` therefore
+batches whatever fits the atom budget together; a structure runs alone when nothing else fits next to
+it (on an A100, batching was never slower than serial, 1.1x faster at 4096 atoms per structure and
+equal from 8000, where one structure fills the budget; see ``RELAX_PLAN.md``).
 
 **Neighbour lists** are TurboMACE's own (:func:`turbomace.neighbors.batched_neighbor_list`), built
 at ``r_max + skin`` and reused under the strain-aware rule of
@@ -39,7 +50,7 @@ from .optimizers import OPTIMIZERS, Layout, make_optimizer
 LOOKAHEAD = 64           # queued structures examined past one that does not fit
 BFGS_BUDGET = 2 << 30    # bytes of padded inverse Hessians per batch
 _BYTES_PER_ATOM = {"fp32": 2.4e6, "fp64": 4.8e6}  # CUDA working set per atom for auto max_atoms
-_DEFAULT_SERIAL_ATOMS = {"cuda": 4096, "cpu": 1024}  # provisional; set from the relax benchmark
+_STEP_OVERHEAD = {"cuda": 3e-3, "cpu": 1e-3}  # prior for the fixed part of a step (s), until fitted
 _DEFAULT_CPU_MAX_ATOMS = 4096
 
 
@@ -82,7 +93,8 @@ class RelaxStats:
     wall: float = 0.0
     max_atoms: int = 0
     batch_atoms: List[int] = field(default_factory=list)
-    step_time_per_atom: float = 0.0  # running mean of a plain step's wall time per batch atom (s)
+    step_time_per_atom: float = 0.0  # b of the fitted step time a + b n (s per batch atom)
+    step_overhead: float = 0.0       # a of the fitted step time (s)
     refill_costs: List[float] = field(default_factory=list)  # measured extra time of each refill (s)
 
 
@@ -259,10 +271,13 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
     max_systems : int, optional
         Cap on the number of structures in a batch (default unlimited).
     batching : str, optional
-        ``"auto"`` (default) relaxes structures with at least ``serial_atoms`` atoms one at a time
-        and batches the rest; ``"batched"`` batches everything; ``"serial"`` relaxes one at a time.
+        ``"auto"`` (default) batches the structures that fit the atom budget together and runs a
+        structure alone when nothing else fits next to it (see the cost model in the module
+        docstring); ``"batched"`` is the same without ``serial_atoms``; ``"serial"`` relaxes one
+        structure at a time.
     serial_atoms : int, optional
-        Size from which ``"auto"`` relaxes a structure on its own.
+        With ``batching="auto"``, relax structures of at least this many atoms on their own
+        (default: no size limit).
     refill : str or float, optional
         Refill policy: ``"auto"`` (default), ``"eager"`` or a live-atom fraction (see the module
         docstring).
@@ -308,8 +323,6 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
                            np.ascontiguousarray(at.cell.array, dtype=np.float64), pbc))
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     kind = "cuda" if dev.type == "cuda" else "cpu"
-    if serial_atoms is None:
-        serial_atoms = _DEFAULT_SERIAL_ATOMS[kind]
     stats = RelaxStats()
     t0 = time.perf_counter()
     results: list = [None] * len(items)
@@ -318,7 +331,7 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
         tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
         if batching == "serial":
             groups = [(part, 1)]
-        elif batching == "batched":
+        elif batching == "batched" or serial_atoms is None:
             groups = [(part, max_systems)]
         else:
             groups = [([it for it in part if it.n < serial_atoms], max_systems),
@@ -404,8 +417,8 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
     bfgs = opt_name.lower() == "bfgs"
     r_list = tm.r_max + skin
     batch: Optional[_Batch] = None
-    rate = None          # running mean of a plain step's time per batch atom (s)
-    t_refill = None      # running mean of the extra cost of a refill (s)
+    model = _StepModel(_STEP_OVERHEAD[kind])  # step time a + b n
+    queued_atoms = 0     # atoms waiting in the queue (changes only at refills)
     waste = 0.0
     need_refill = True
     t_prev = time.perf_counter()
@@ -479,14 +492,17 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
             max_rows = max(kept_counts + [it.n for it in new_items], default=0) + (3 if relax_cell else 0)
             new = (_Batch(new_items, dev, relax_cell, tm.species_of, opt, max_rows)
                    if new_items else None)
+            first_fill = batch is None
             if batch is not None and not keep:
                 batch = None
             batch = _merge(batch, keep, new, opt, dev)
             if batch is None:
                 break
-            stats.refills += 1
+            queued_atoms = sum(it.n for it in queue)
+            if not first_fill:  # the first fill also prepares the engine: not a refill cost
+                stats.refills += 1
             stats.batch_atoms.append(batch.n_atoms)
-            need_refill, waste, refilled_last = False, 0.0, True
+            need_refill, waste, refilled_last = False, 0.0, not first_fill
 
         b = batch
         lay = b.layout
@@ -507,24 +523,34 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
             # dt_step spans everything since the previous sync. After a refill that is the refill, the
             # first step of the new batch (which has no status read: its neighbour list is new) and
             # this step; otherwise one step, with a skin rebuild if the previous step needed one.
+            fit = model.coef()
             if refilled_last:
-                extra = max(dt_step - 2 * (rate or 0.0) * b.n_atoms, 0.0)
-                t_refill = extra if t_refill is None else 0.7 * t_refill + 0.3 * extra
-                stats.refill_costs.append(extra)
+                t_two = 2 * (fit[0] + fit[1] * b.n_atoms) if fit else 0.0
+                stats.refill_costs.append(max(dt_step - t_two, 0.0))
                 refilled_last = False
             elif not rebuilt_last:
-                r = dt_step / max(b.n_atoms, 1)
-                rate = r if rate is None else 0.8 * rate + 0.2 * r
-                stats.step_time_per_atom = rate
+                model.add(b.n_atoms, dt_step)
+                fit = model.coef()
+                stats.step_overhead, stats.step_time_per_atom = fit
             if live_frac == 0.0:
                 need_refill = True
                 continue
             if live_frac < 1.0:
                 if refill == "eager":
                     need_refill = True
-                elif refill == "auto":  # engine time spent on finished atoms this step
-                    waste += (1.0 - live_frac) * b.n_atoms * rate if rate is not None else dt_step
-                    need_refill = rebuild or waste >= (t_refill if t_refill is not None else dt_step)
+                elif refill == "auto":
+                    dead = (1.0 - live_frac) * b.n_atoms
+                    if fit is None:
+                        waste += (1.0 - live_frac) * dt_step
+                    else:  # replaceable frozen atoms waste their share of the step, the rest only b
+                        a, per_atom = fit
+                        r = min(dead, queued_atoms)
+                        waste += (a + per_atom * b.n_atoms) * r / b.n_atoms + per_atom * (dead - r)
+                    # median of the recent refills: robust to a one-off (an allocation, a new shape)
+                    costs = stats.refill_costs[-8:]
+                    t_refill = float(np.median(costs)) if costs else (
+                        fit[0] + fit[1] * b.n_atoms if fit else dt_step)
+                    need_refill = rebuild or waste >= t_refill
                 else:
                     need_refill = live_frac < float(refill)
                 if need_refill:
@@ -569,6 +595,42 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
         rebuilt_last = rebuild
         _advance(b, res, pos, cell, opt, lay, fmax, max_steps, relax_cell, pressure)
     return results
+
+
+class _StepModel:
+    """Wall time of a plain step, ``t(n) = a + b n`` for a batch of ``n`` atoms.
+
+    Least squares over the observed steps with exponential forgetting (weight ``decay`` per step).
+    The batch size changes only at refills, so the observations often span too narrow a range to
+    separate ``a`` from ``b``; then ``a`` is the prior ``a0`` (bounded by the observed time) and ``b``
+    follows from the mean.
+    """
+
+    def __init__(self, a0: float, decay: float = 0.98):
+        self.a0, self.decay = a0, decay
+        self.w = self.sn = self.snn = self.st = self.snt = 0.0
+
+    def add(self, n: float, t: float):
+        d = self.decay
+        self.w = d * self.w + 1.0
+        self.sn = d * self.sn + n
+        self.snn = d * self.snn + n * n
+        self.st = d * self.st + t
+        self.snt = d * self.snt + n * t
+
+    def coef(self):
+        """``(a, b)``, or None before the first observation."""
+        if self.w == 0.0:
+            return None
+        mn, mt = self.sn / self.w, self.st / self.w
+        var = self.snn / self.w - mn * mn
+        if var > (0.1 * mn) ** 2:  # batch sizes spread by more than 10%: fit both
+            b = (self.snt / self.w - mn * mt) / var
+            a = mt - b * mn
+            if a >= 0.0 and b >= 0.0:
+                return a, b
+        a = min(self.a0, 0.5 * mt)
+        return a, (mt - a) / max(mn, 1.0)
 
 
 def _geometry(b: _Batch):

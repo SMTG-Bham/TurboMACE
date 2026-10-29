@@ -241,6 +241,40 @@ def test_auto_batching_runs_large_structures_alone():
     assert any(n_sys > 1 for n, n_sys in sizes)                # the small ones do
 
 
+def test_auto_batching_shares_large_structures_that_fit():
+    """Without ``serial_atoms``, ``"auto"`` batches a large structure with small ones when the budget
+    holds them (batching saves the fixed part of every step)."""
+    small = argon(3)
+    big = bulk("Ar", "fcc", a=5.3, cubic=True) * (3, 3, 3)
+    big.rattle(0.05, seed=3)
+    model = LJModel()
+    sizes = []
+    orig = model.compute_torch
+    model.compute_torch = lambda *a, **k: (sizes.append((a[0].shape[0], a[6])), orig(*a, **k))[1]
+    relax(small + [big], model, fmax=1e-2, max_atoms=1000)
+    assert any(n >= 108 and n_sys > 1 for n, n_sys in sizes)
+
+
+def test_step_model_fits_overhead_and_per_atom_cost():
+    from turbomace.relax.driver import _StepModel
+
+    m = _StepModel(a0=1e-3)
+    assert m.coef() is None
+    for n in [4000, 4000, 2000, 1000, 1000, 500]:  # t = 3 ms + 4 us per atom
+        m.add(n, 3e-3 + 4e-6 * n)
+    a, b = m.coef()
+    assert abs(a - 3e-3) < 1e-9 and abs(b - 4e-6) < 1e-12
+    m = _StepModel(a0=1e-3)
+    for _ in range(5):  # one batch size: a is the prior, b follows from the mean
+        m.add(4000, 0.019)
+    a, b = m.coef()
+    assert a == 1e-3 and abs(a + 4000 * b - 0.019) < 1e-12
+    m = _StepModel(a0=1.0)
+    m.add(10, 0.01)  # the prior is bounded by the observed time
+    a, b = m.coef()
+    assert a == 0.005 and b > 0
+
+
 def test_serial_matches_batched_and_keeps_order():
     structures = argon(4, seed=9)
     a = relax(structures, LJModel(), fmax=1e-3, batching="batched")

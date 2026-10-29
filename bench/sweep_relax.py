@@ -18,6 +18,10 @@ The refill sweep answers "which in-flight policy suits which size": a frozen lar
 much more engine time per step than a small one, while a refill costs a neighbour-list rebuild and
 the engine's graph preparation.
 
+``--mixed`` puts every size into one shuffled queue instead (``--total-atoms`` atoms per size), the
+case where the serial/batched choice matters. ``--batching`` takes ``auto``, ``batched``, ``serial``
+and ``auto@N`` (``auto`` with ``serial_atoms=N``, the old fixed threshold).
+
 Examples::
 
     python -m bench.sweep_relax --model build/models/mace-omat-0-medium.model --device gpu --precision fp32
@@ -48,7 +52,8 @@ def build_parser():
     p.add_argument("--optimizer", default="fire", choices=["fire", "lbfgs", "bfgs"])
     p.add_argument("--cell", choices=["variable", "fixed"], default="variable")
     p.add_argument("--refill", default="eager,auto,0.5")
-    p.add_argument("--batching", default="auto")
+    p.add_argument("--batching", default="auto", help="auto, batched, serial or auto@N (serial_atoms=N)")
+    p.add_argument("--mixed", action="store_true", help="all sizes in one shuffled queue")
     p.add_argument("--max-atoms", type=int, default=None,
                    help="atom budget of turbomace.relax; below --total-atoms structures queue for in-flight refill")
     p.add_argument("--device", choices=["cpu", "gpu"], default="gpu")
@@ -128,10 +133,19 @@ def main(argv=None):
             torch.cuda.empty_cache()
         print(rows[-1], flush=True)
 
-    for size in [int(s) for s in args.sizes.split(",")]:
-        count = max(1, min(args.max_count, args.total_atoms // size))
-        structs = structures_of(size, count, args.seed)
-        n = len(structs[0])
+    sizes = [int(s) for s in args.sizes.split(",")]
+    if args.mixed:
+        tools = [t for t in tools if t == "turbomace"]
+        mixed = [a for size in sizes
+                 for a in structures_of(size, max(1, min(args.max_count, args.total_atoms // size)), args.seed)]
+        order = np.random.default_rng(args.seed).permutation(len(mixed))
+        runs = [("mixed", [mixed[i] for i in order])]
+    else:
+        runs = [(size, structures_of(size, max(1, min(args.max_count, args.total_atoms // size)), args.seed))
+                for size in sizes]
+    for size, structs in runs:
+        count = len(structs)
+        n = size if size == "mixed" else len(structs[0])
         base = {"atoms": n, "count": count}
         print(f"\n== {n} atoms x {count} structures")
         if "turbomace" in tools:
@@ -139,12 +153,14 @@ def main(argv=None):
 
             relax(structs[:2], tm, optimizer=args.optimizer, fmax=args.fmax, steps=5, relax_cell=cell)  # warm-up
             for batching in args.batching.split(","):
+                mode, _, serial_atoms = batching.partition("@")
                 for refill in refills:
                     sync()
                     t = time.perf_counter()
                     res, st = relax(structs, tm, optimizer=args.optimizer, fmax=args.fmax, steps=args.steps,
-                                    relax_cell=cell, refill=refill, batching=batching, return_stats=True,
-                                    max_atoms=args.max_atoms)
+                                    relax_cell=cell, refill=refill, batching=mode, return_stats=True,
+                                    max_atoms=args.max_atoms,
+                                    serial_atoms=int(serial_atoms) if serial_atoms else None)
                     sync()
                     wall = time.perf_counter() - t
                     atom_steps = sum(r.steps * len(r.atoms) for r in res)
@@ -156,6 +172,7 @@ def main(argv=None):
                                  "syncs_per_step": round(st.host_syncs / max(st.steps, 1), 2),
                                  "max_atoms": st.max_atoms, "batch_steps": st.steps,
                                  "step_us_per_atom": round(st.step_time_per_atom * 1e6, 3),
+                                 "step_ms_fixed": round(st.step_overhead * 1e3, 2),
                                  "refill_ms": round(1e3 * float(np.median(st.refill_costs)), 1)
                                  if st.refill_costs else None})
                     print(table([rows[-1]], list(rows[-1])))
@@ -190,7 +207,7 @@ def main(argv=None):
             run_other("mace-ase", ase_loop, {**base, "count": len(sub)}, len(sub))
 
     # speedups: best turbomace row per size against each other tool, in seconds per structure
-    for size in sorted({r["atoms"] for r in rows}):
+    for size in sorted({r["atoms"] for r in rows}, key=str):
         ours = [r for r in rows if r["atoms"] == size and r["tool"] == "turbomace"]
         if not ours:
             continue
@@ -205,7 +222,7 @@ def main(argv=None):
         r["s_per_structure"] = round(r["s_per_structure"], 4)
     cols = ["atoms", "count", "tool", "batching", "refill", "s_per_structure", "speedup_of_best_turbomace",
             "steps_mean", "converged", "refills", "rebuilds", "atom_steps_per_s", "syncs_per_step", "max_atoms",
-            "step_us_per_atom", "refill_ms", "best", "error"]
+            "step_us_per_atom", "step_ms_fixed", "refill_ms", "best", "error"]
     print()
     print(table(rows, cols))
     if args.output:
