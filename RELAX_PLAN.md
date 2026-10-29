@@ -127,7 +127,7 @@ The gap comes from the test model, not from a bug. The randomly initialised MACE
 
 GPU job 59710573: 120 tests passed (relax, torch-sim adapter, skin rule, CUDA neighbour lists, foundation model). The benchmark then crashed: torch-sim's autobatcher probes batch sizes until it runs out of memory, and the engine's `RuntimeError` from `cudaMalloc` was not recognised as an OOM. Fixed: `compute_torch` now raises `torch.cuda.OutOfMemoryError`. The CUDA tests `test_engine_oom_is_torch_oom_and_the_engine_recovers` and `test_relax_backs_off_after_oom` cover it. The benchmarks now record a failing tool instead of aborting, and run with `python -u`.
 
-Job 59710572 (CPU suite): 635 passed, 48 skipped, 0 failed. Sweep job 59711572 was cancelled after the mixed-size tests passed (19), before it reached torch-sim.
+Job 59710572 (CPU suite): 635 passed, 48 skipped, 0 failed. Sweep job 59711572 was cancelled after the mixed-size tests passed (19), before it reached torch-sim. Resubmitted as GPU job 59713173, then sweep job 59713174.
 
 ## Planned: cost-based serial/batched choice (after the sweep, job 59711572)
 Today `batching="auto"` is a hard size threshold (`serial_atoms`). The plan is to replace it with a decision based on measured throughput:
