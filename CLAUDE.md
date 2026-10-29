@@ -69,7 +69,13 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - `python/turbomace/reference/executor.py`: torch reference executor for the op program (validation only).
 - `python/turbomace/model.py`: program-to-engine lowering and the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`). `precision` picks `Engine`/`EngineF32` (CPU) or `CudaEngine`/`CudaEngineF32` (CUDA).
 - `python/turbomace/{ase,torchsim,torch_op,neighbors,embedding}.py`: front ends.
-  - `torchsim.py` keeps a Verlet-skin neighbour list, does one device sync per step, and caches the system/species keys.
+  - `torchsim.py` keeps a Verlet-skin neighbour list, does one device sync per step, and caches the system/species keys. Its strain-aware skin rule lives in `neighbors.skin_reference`/`skin_bound`, shared with the relaxer.
+- `python/turbomace/relax/`: batched relaxation without torch-sim (`relax(structures, model, ...)`, see `docs/workflow/relax.md` and `RELAX_PLAN.md` for the plan and progress).
+  - `cell.py`: log-strain cell variable, fixed-order `expm`, Fréchet derivative.
+  - `optimizers.py`: FIRE, FIRE 2.0, ABC-FIRE, L-BFGS, BFGS on packed rows with a per-system live mask.
+  - `driver.py`: queue, in-flight refill (`refill="auto"` is a ski-rental rule), one host sync per step.
+  - Clean room: written from the papers. torch-sim and ASE are oracles in tests and benchmarks only. Do not read PhaseFinder's `fastrelax.py`, which was written against torch-sim internals.
+  - Tests use a duck-typed Lennard-Jones model (`tests/relax_helpers.py`).
 - `cpp/src/engine.cpp`: the executor.
   - Nodes are sorted by species.
   - Edges are sorted by receiver (CSR) with a transpose CSR by sender.

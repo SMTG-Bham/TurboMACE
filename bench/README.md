@@ -251,6 +251,24 @@ python -m bench.compare_batched --sizes 8,64,216 --batches 1,2,4,8,16,32
 python -m bench.compare_batched --device gpu --sizes 64 --batches 1,8,64,256 --metric atom-steps --plot bench/results/batched.png
 ```
 
+**Relaxation** (`bench/compare_relax.py`): `turbomace.relax` against torch-sim's `optimize` driving `TorchSimModel`, using
+torch-sim's public API only. Both use the same model, optimiser (FIRE, L-BFGS and BFGS; torch-sim has no FIRE 2.0 or
+ABC-FIRE), cell treatment and `fmax`.
+
+- **Sets:** rattled, strained supercells (`--set strained`), or raw AIRSS starts (`--set airss --airss-dir`).
+- **Accuracy:** every final structure from both tools is re-evaluated with a fresh calculator. That gives:
+  - the converged count, by one rule for both tools;
+  - |ΔE|/atom (mean, max);
+  - the number of structures ending in a different minimum (>1 meV/atom);
+  - the largest cell-length difference.
+- **Sweeps:** `--refill eager,auto,0.5` and `--max-atoms` (use `--tools turbomace` to skip torch-sim).
+
+```bash
+python -m bench.compare_relax --model synthetic:small --count 32 --optimizers lbfgs,fire
+python -m bench.compare_relax --model macemh1model --head matpes_r2scan --set airss \
+    --airss-dir ../phasefinder_results/Mg-Sb-O_test/airss_structures --count 600 --device gpu --precision fp32
+```
+
 Notes for reading the numbers:
 
 * mace-torch cannot run on the Apple GPU (its model casts energies to float64), so on a Mac its tools use the CPU

@@ -24,6 +24,10 @@ Set `TM_JIT=0`. The generic CUDA kernels are used instead. This is useful for de
 
 Only when a pair could have entered the cutoff: `TorchSimModel` and `TurboMACECalculator` reuse the list while `2u + eps (r_max + skin) < skin`, with `u` the displacement relative to the affinely deformed reference positions and `eps` the strain since the last build (see {doc}`workflow/torchsim`). Slow barostat or cell-filter steps use up the skin much more slowly than atomic motion does. With `skin=0` the list is rebuilt on every call, and it is also rebuilt when the periodic flags, the atomic numbers or the number of atoms change. If you see a rebuild on every step, the skin is too small for the motion per step (try a larger `skin`), or the cell is singular in a periodic direction.
 
+## Should I relax structures with `turbomace.relax` or through torch-sim?
+
+For many structures, use `turbomace.relax.relax` (see {doc}`workflow/relax`). It drives the engine directly with one host synchronisation per step and keeps the cell variable as a log-strain, so no step takes a matrix logarithm on the CPU. It also replaces finished structures in flight. torch-sim remains the route for molecular dynamics. A structure reported as `failed` had its volume leave 1/3 to 3 times its start, or produced a non-finite energy or forces. That usually means the starting geometry is unphysical for the model.
+
 ## `import turbomace` fails with a missing CUDA library
 
 The CUDA build links `libnvrtc` and the driver library. Load the CUDA module (on BlueBEAR, `source scripts/cluster/env.sh`) and run on a node with a GPU driver. See {doc}`installation`.

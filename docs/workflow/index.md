@@ -22,6 +22,7 @@ export
 compute
 ase
 torchsim
+relax
 torch_op
 features
 ```

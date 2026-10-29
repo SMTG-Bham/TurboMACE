@@ -1,0 +1,290 @@
+"""Batched relaxation (turbomace.relax): maths, optimisers against ASE, refill, guards, engine wiring.
+
+Optimiser behaviour is checked on a smooth Lennard-Jones potential with TurboMACE's evaluation
+interface (``relax_helpers.LJModel``), whose minima are well defined; the engine wiring (shifts,
+stress, species, graph versions) is checked with a synthetic MACE model.
+"""
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms
+from ase.build import bulk
+from ase.filters import FrechetCellFilter
+from ase.optimize import BFGS as ASE_BFGS
+from ase.optimize import FIRE as ASE_FIRE
+from ase.optimize.fire2 import FIRE2 as ASE_FIRE2
+
+from relax_helpers import LJCalculator, LJModel, RC
+from turbomace.neighbors import batched_neighbor_list, skin_bound, skin_reference
+from turbomace.relax import OPTIMIZERS, relax
+from turbomace.relax.cell import cell_gradient, det33, expm, frechet_basis, inv33
+
+torch.set_default_dtype(torch.float64)
+
+
+def argon(n=4, seed=0):
+    """Rattled, strained fcc argon cells of 4 and 8 atoms."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        a = bulk("Ar", "fcc", a=5.3 + 0.1 * rng.normal(), cubic=True) * (1, 1, 1 + i % 2)
+        a.rattle(0.05, seed=seed + i)
+        a.set_cell(a.cell @ (np.eye(3) + 0.02 * rng.normal(size=(3, 3))), scale_atoms=True)
+        out.append(a)
+    return out
+
+
+def cluster():
+    """A rattled 13-atom argon icosahedron-ish cluster, non-periodic."""
+    pos = bulk("Ar", "fcc", a=5.3, cubic=True).repeat((2, 2, 2)).positions
+    pos = pos[np.argsort(np.linalg.norm(pos - pos.mean(0), axis=1))[:13]]
+    a = Atoms("Ar13", positions=pos, cell=np.eye(3) * 30, pbc=False)
+    a.rattle(0.05, seed=1)
+    return a
+
+
+def ase_minimum(atoms, opt_cls=ASE_BFGS, cell=True, fmax=1e-4, **kw):
+    b = atoms.copy()
+    b.calc = LJCalculator()
+    target = FrechetCellFilter(b) if cell else b
+    opt = opt_cls(target, logfile=None, **kw)
+    opt.run(fmax=fmax, steps=5000)
+    return b, opt.nsteps
+
+
+# ---------------------------------------------------------------- maths
+
+def test_expm_matches_torch():
+    g = torch.Generator().manual_seed(0)
+    for n in (3, 6):
+        a = (torch.rand((64, n, n), generator=g) * 4 - 2) / (1 if n == 3 else 2)
+        assert torch.allclose(expm(a), torch.linalg.matrix_exp(a), atol=1e-12, rtol=1e-12)
+
+
+def test_frechet_basis_matches_finite_difference():
+    g = torch.Generator().manual_seed(1)
+    L = torch.rand((5, 3, 3), generator=g) - 0.5
+    basis = frechet_basis(L)
+    h = 1e-6
+    for k in range(9):
+        E = torch.zeros(9)
+        E[k] = 1
+        E = E.view(3, 3)
+        fd = (torch.linalg.matrix_exp(L + h * E) - torch.linalg.matrix_exp(L - h * E)) / (2 * h)
+        assert torch.allclose(basis[:, k], fd, atol=1e-8)
+
+
+def test_inv33_and_det33():
+    m = torch.rand((20, 3, 3), generator=torch.Generator().manual_seed(2)) + torch.eye(3)
+    assert torch.allclose(det33(m), torch.linalg.det(m), atol=1e-12)
+    assert torch.allclose(inv33(m), torch.linalg.inv(m), atol=1e-10)
+
+
+def _lj_energy(atoms_pos, cell):
+    pos, cell = torch.as_tensor(atoms_pos), torch.as_tensor(cell)[None]
+    sysi = torch.zeros(len(pos), dtype=torch.int64)
+    snd, rcv, esys, sh = batched_neighbor_list(pos, cell, torch.ones((1, 3), dtype=torch.bool), RC, sysi, 1)
+    return LJModel().compute_torch(pos, None, sysi.to(torch.int32), snd, rcv, sh @ cell[0], 1)
+
+
+@pytest.mark.parametrize("pressure", [0.0, 0.01])
+def test_cell_gradient_matches_finite_difference(pressure):
+    a = argon(1)[0]
+    s, c0 = torch.as_tensor(a.positions), torch.as_tensor(np.array(a.cell))
+    g = torch.Generator().manual_seed(3)
+    L = 0.03 * (torch.rand((3, 3), generator=g) - 0.5)
+
+    def enthalpy(L):
+        F = torch.linalg.matrix_exp(L)
+        cell = c0 @ F.T
+        e = _lj_energy(s @ F.T, cell)["energy"][0]
+        return e + pressure * torch.linalg.det(cell).abs()
+
+    F = expm(L[None])
+    cell = c0 @ F[0].T
+    res = _lj_energy(s @ F[0].T, cell)
+    grad = cell_gradient(L[None], F, res["dE_dstrain"], torch.linalg.det(cell).abs()[None], pressure)[0]
+    h = 1e-5
+    for k in range(3):
+        for m in range(3):
+            d = torch.zeros(3, 3)
+            d[k, m] = h
+            fd = (enthalpy(L + d) - enthalpy(L - d)) / (2 * h)
+            assert abs(float(fd - grad[k, m])) < 1e-7, (k, m)
+
+
+def test_skin_reuse_never_misses_a_pair():
+    """Whenever the strain-aware bound allows reuse, the old list holds every current pair."""
+    rng = np.random.default_rng(4)
+    skin, reused = 0.5, 0
+    for trial in range(40):
+        a = argon(1, seed=trial)[0]
+        pos0, cell0 = torch.as_tensor(a.positions), torch.as_tensor(np.array(a.cell))[None]
+        pbc = torch.ones((1, 3), dtype=torch.bool)
+        sysi = torch.zeros(len(a), dtype=torch.int64)
+        old = batched_neighbor_list(pos0, cell0, pbc, RC + skin, sysi, 1)
+        old_set = {(int(i), int(j), *map(int, s)) for i, j, s in zip(old[0], old[1], old[3])}
+        ref = skin_reference(pos0, cell0, pbc, sysi)
+        strain = torch.as_tensor(np.eye(3) + rng.normal(scale=rng.uniform(0, 0.012), size=(3, 3)))
+        cell = cell0 @ strain.T
+        pos = pos0 @ strain.T + torch.as_tensor(rng.normal(scale=rng.uniform(0, 0.05), size=pos0.shape))
+        if not bool(skin_bound(pos, cell, ref, RC + skin) < skin):
+            continue
+        reused += 1
+        new = batched_neighbor_list(pos, cell, pbc, RC, sysi, 1)
+        new_set = {(int(i), int(j), *map(int, s)) for i, j, s in zip(new[0], new[1], new[3])}
+        assert new_set <= old_set, trial
+    assert reused >= 5
+
+
+# ---------------------------------------------------------------- optimisers against ASE
+
+@pytest.mark.parametrize("opt", OPTIMIZERS)
+def test_variable_cell_reaches_ase_minimum(opt):
+    structures = argon(3)
+    res = relax(structures, LJModel(), optimizer=opt, fmax=1e-4, steps=5000)
+    for a, r in zip(structures, res):
+        ref, _ = ase_minimum(a)
+        assert r.converged and not r.failed
+        assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-6
+        assert np.allclose(r.atoms.cell.cellpar()[:3], ref.cell.cellpar()[:3], atol=1e-3)
+        f = np.linalg.norm(r.atoms.get_forces(), axis=1).max()
+        assert f < 1e-4
+
+
+@pytest.mark.parametrize("opt,ase_cls,kw", [("fire", ASE_FIRE, {}), ("fire2", ASE_FIRE2, {}),
+                                            ("abc_fire", ASE_FIRE2, {"use_abc": True}),
+                                            ("bfgs", ASE_BFGS, {})])
+def test_step_counts_follow_ase(opt, ase_cls, kw):
+    """Same algorithm, same parameters: the step counts are comparable to ASE's."""
+    a = argon(1)[0]
+    r = relax([a], LJModel(), optimizer=opt, fmax=1e-3, steps=5000)[0]
+    _, n_ase = ase_minimum(a, ase_cls, fmax=1e-3, **kw)
+    assert r.converged and 0.3 * n_ase <= r.steps <= 3 * n_ase + 5, (r.steps, n_ase)
+
+
+@pytest.mark.parametrize("opt", OPTIMIZERS)
+def test_fixed_cell_reaches_ase_minimum(opt):
+    structures = argon(2) + [cluster()]
+    model = LJModel()
+    flags = []
+    orig = model.compute_torch
+    model.compute_torch = lambda *a, **k: (flags.append(k.get("virial")), orig(*a, **k))[1]
+    res = relax(structures, model, optimizer=opt, fmax=1e-4, steps=5000, relax_cell=False)
+    assert not any(flags)  # positions only: no virial work
+    for a, r in zip(structures, res):
+        ref, _ = ase_minimum(a, cell=False)
+        assert r.converged
+        assert np.array_equal(np.array(r.atoms.cell), np.array(a.cell))
+        assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-6
+
+
+def test_relax_cell_needs_full_periodicity():
+    with pytest.raises(ValueError, match="periodic"):
+        relax([cluster()], LJModel())
+
+
+# ---------------------------------------------------------------- batching and refill
+
+@pytest.mark.parametrize("opt", ["fire", "lbfgs", "bfgs"])
+@pytest.mark.parametrize("refill", ["eager", "auto", 0.5])
+def test_refill_matches_one_batch(opt, refill):
+    """A small atom budget forces many refills; results equal one batch holding everything."""
+    structures = argon(6, seed=7)
+    ref = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=10_000)
+    res, st = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=12,
+                    refill=refill, return_stats=True)
+    assert st.refills > 3
+    for a, b in zip(ref, res):
+        assert b.converged and a.steps == b.steps
+        assert abs(a.energy - b.energy) < 1e-9
+        assert np.allclose(a.atoms.positions, b.atoms.positions, atol=1e-8)
+
+
+def test_serial_matches_batched_and_keeps_order():
+    structures = argon(4, seed=9)
+    a = relax(structures, LJModel(), fmax=1e-3, batching="batched")
+    b = relax(structures, LJModel(), fmax=1e-3, batching="serial")
+    c = relax(structures, LJModel(), fmax=1e-3, serial_atoms=6)  # the 8-atom cells alone
+    for x, y, z, s in zip(a, b, c, structures):
+        assert len(x.atoms) == len(s) and x.atoms.numbers.tolist() == s.numbers.tolist()
+        assert abs(x.energy - y.energy) < 1e-9 and abs(x.energy - z.energy) < 1e-9
+
+
+def test_one_sync_per_step():
+    res, st = relax(argon(4), LJModel(), fmax=1e-4, return_stats=True, refill="auto")
+    # one status read per step, plus one per refill (harvest); the first step needs none
+    assert st.host_syncs <= st.steps + st.refills
+
+
+# ---------------------------------------------------------------- guards and limits
+
+@pytest.mark.parametrize("opt", OPTIMIZERS)
+def test_step_limit_reports_unconverged(opt):
+    r = relax(argon(1), LJModel(), optimizer=opt, fmax=1e-6, steps=3)[0]
+    assert not r.converged and not r.failed and r.steps == 3
+
+
+def test_non_finite_energy_fails_only_that_structure():
+    structures = argon(3)
+    res = relax(structures, LJModel(nan_system=1), fmax=1e-3, max_atoms=10_000)
+    assert res[1].failed and not res[1].converged and np.isnan(res[1].energy)
+    assert np.allclose(res[1].atoms.positions, structures[1].positions)
+    assert res[0].converged and res[2].converged
+
+
+@pytest.mark.parametrize("opt", OPTIMIZERS)
+def test_volume_guard_stops_runaway_cell(opt):
+    r = relax(argon(1), LJModel(), optimizer=opt, pressure=-0.05, fmax=1e-4, steps=5000)[0]
+    assert r.failed and not r.converged and 0 < r.steps < 5000
+
+
+def test_invalid_arguments():
+    with pytest.raises(ValueError, match="unknown optimizer"):
+        relax(argon(1), LJModel(), optimizer="sgd")
+    with pytest.raises(ValueError, match="refill"):
+        relax(argon(1), LJModel(), refill=2.0)
+    with pytest.raises(ValueError, match="batching"):
+        relax(argon(1), LJModel(), batching="sometimes")
+    with pytest.raises(ValueError, match="skin"):
+        relax(argon(1), LJModel(), skin=-1.0)
+
+
+# ---------------------------------------------------------------- the real engine
+
+@pytest.fixture(scope="module")
+def mace_model():
+    from helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    return load(export_model(make_model(zs=(6, 14))), radial="exact")
+
+
+def _silicon(n):
+    out = []
+    for i in range(n):
+        a = bulk("Si", "diamond", a=5.43, cubic=True)
+        a.numbers[::3] = 6
+        a.rattle(0.03, seed=i)
+        out.append(a)
+    return out
+
+
+@pytest.mark.parametrize("relax_cell", [True, False])
+def test_engine_results_match_a_fresh_calculator(mace_model, relax_cell):
+    """Returned energy, forces and stress are those of the returned geometry."""
+    from turbomace.ase import TurboMACECalculator
+
+    res = relax(_silicon(2), mace_model, fmax=0.05, steps=300, relax_cell=relax_cell)
+    calc = TurboMACECalculator(mace_model)
+    for r in res:
+        b = r.atoms.copy()
+        b.calc = calc
+        assert abs(b.get_potential_energy() - r.energy) < 1e-8
+        assert np.allclose(b.get_forces(), r.atoms.get_forces(), atol=1e-8)
+        if relax_cell:
+            assert np.allclose(b.get_stress(), r.atoms.get_stress(), atol=1e-10)
+        if r.converged:
+            assert np.linalg.norm(b.get_forces(), axis=1).max() < 0.05

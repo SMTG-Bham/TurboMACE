@@ -91,9 +91,26 @@ Motivation: PhaseFinder's `fastrelax.py` showed 5-8.5x faster steps than torch-s
 - [x] 5. Driver: `relax/driver.py`, public API `from turbomace.relax import relax`.
   - The driver accepts any object with TurboMACE's `compute_torch` interface. The tests use a smooth Lennard-Jones model (`tests/relax_helpers.py`).
   - Smoke test (LJ argon fcc, 4 cells, fmax 1e-4): all 5 optimisers match ASE BFGS + FrechetCellFilter within 2.5e-8 eV/atom. Fixed cell converges too.
-- [ ] 6. Tests
-- [ ] 7. Benchmarks (CPU here; GPU runs need an A100 job)
-- [ ] 8. Docs
+- [~] 6. Tests: `tests/test_relax.py` written.
+  - Covers: maths; skin reuse never misses a pair; all 5 optimisers vs ASE (variable and fixed cell, incl. a cluster); step counts vs ASE; refill invariance (eager/auto/0.5); serial == batched; sync count; step limit; NaN guard; volume guard; argument checks; engine results == fresh calculator.
+  - Integration smoke (synthetic MACE, CPU): forces/stress returned == fresh calculator to 1e-8; ~1.01 host syncs per step.
+  - Energies vs torch-sim differ by up to 0.7 eV/atom on the *random* synthetic model. It has no physical minimum, so the two codes drift to different places. A meaningful torch-sim comparison needs a real model (`~/.cache/mace/macemh1model` or `MACEmatpespbeomatftmodel` on BlueBEAR); that is the benchmark's job.
+- [~] 7. Benchmarks: `bench/compare_relax.py` written (not yet run).
+  - Deviation from plan: a standalone comparison script like `compare_batched.py`, not a `bench.suite` scope. The suite times repeated calls of one workload; a relaxation is a whole run with accuracy metrics against another tool.
+  - Still to do on an A100: strained + AIRSS (`/rds/projects/s/scanlodo-jm-green-h2/phasefinder_results/Mg-Sb-O_test/airss_structures`) sets; all optimisers, fixed and variable cell; refill sweep; max_atoms sweep. Then set the provisional defaults `_DEFAULT_SERIAL_ATOMS` and `_BYTES_PER_ATOM` in `relax/driver.py` from it.
+- [~] 8. Docs: `docs/workflow/relax.md` (new, in the toctree), README (Options, Status), configuration.md, faq.md, bench/README.md, CLAUDE.md layout, TODO.md. PERF_NOTES.md waits for the GPU numbers.
+
+## Next steps (for whoever picks this up)
+1. Run `python -m pytest -q -W ignore tests/test_relax.py` and fix anything that fails. Then run the full CPU suite (`-m "not cuda and not slow"`); 399 passed before this work.
+2. On a GPU node:
+   - `python -m bench.compare_relax --model ~/.cache/mace/macemh1model --head matpes_r2scan --set strained --count 1024 --device gpu --precision fp32`
+   - the same with `--set airss --airss-dir ...`, then `--precision fp64 --optimizers lbfgs`;
+   - then `--tools turbomace --refill eager,auto,0.5`.
+   - Record the tables in PERF_NOTES.md and the README Performance section.
+3. Run the CUDA test variant (sync count with the GPU cell list), and `tests/test_torchsim.py` on GPU (the skin-rule refactor touched the adapter).
+4. Known simplifications to revisit if the benchmark says so:
+   - Neighbour lists are rebuilt for the whole batch on a refill (not spliced per system).
+   - FIRE 2.0 does not re-evaluate forces after its half step back.
 
 ## Log
 - 2026-10-29: plan agreed. Started implementation.

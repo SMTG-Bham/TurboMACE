@@ -59,6 +59,11 @@ has the detail behind most items; this list is the order to work through them in
       C++ `.tmace` reader). Decide whether the first release claims MD use without it.
 - [ ] Exact radial mode on CUDA and Metal (both require splines); mixed heads in one batch; per-atom virials.
 - [ ] Remaining CUDA and CPU performance ideas in `CLAUDE.md` and `PERF_NOTES.md`.
+- [ ] Batched relaxation (`turbomace.relax`, see `RELAX_PLAN.md`):
+  - A100 benchmark against torch-sim (`bench/compare_relax.py`) on the strained and AIRSS sets.
+  - Set the `auto` defaults (`serial_atoms`, CUDA bytes per atom for `max_atoms`) from that sweep.
+  - Refill-policy sweep.
+  - Metal check.
 
 ## Documentation and housekeeping
 - [x] Metal and the comparison benchmarks are documented: `README.md`, `docs/` (installation, configuration,
