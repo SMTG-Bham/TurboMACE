@@ -2,7 +2,8 @@
 # A100: relaxation tests (incl. the real-model comparison with ASE + mace-torch), the GPU adapter and
 # neighbour-list tests, then a first turbomace.relax vs torch-sim benchmark.
 #   sbatch scripts/cluster/relax_gpu.slurm
-# TM_RELAX_MODEL / TM_RELAX_HEAD choose the real model (default: ~/.cache/mace/MACEmatpespbeomatftmodel).
+# Models as in the rest of TurboMACE: MACE-MP-0 medium for the tests (TM_QUAL_CHECKPOINT) and MACE-OMAT-0
+# medium for the benchmark (TM_BENCH_MODEL); both are fetched with mace_mp into build/models if not set.
 #SBATCH --job-name=tm-relax-gpu
 #SBATCH --account=scanlodo-jm-green-h2
 #SBATCH --qos=bbgpu
@@ -22,6 +23,20 @@ export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:
 echo "host $(hostname) commit $(git rev-parse --short HEAD)"
 nvidia-smi -L
 
+echo "=== models"
+mkdir -p build/models
+fetch() {  # fetch <mace_mp name> <file>: save the raw mace-torch model once
+    [ -f "$2" ] || python -c "
+import sys, torch
+from mace.calculators import mace_mp
+torch.save(mace_mp(model=sys.argv[1], return_raw_model=True), sys.argv[2])" "$1" "$2" || echo "could not fetch $1"
+}
+fetch medium build/models/mace-mp-0-medium.model
+fetch medium-omat-0 build/models/mace-omat-0-medium.model
+export TM_QUAL_CHECKPOINT=${TM_QUAL_CHECKPOINT:-$PWD/build/models/mace-mp-0-medium.model}
+MODEL=${TM_BENCH_MODEL:-$PWD/build/models/mace-omat-0-medium.model}
+ls -la build/models
+
 echo "=== tests"
 python -m pytest -q -W ignore -p no:cacheprovider tests/test_relax.py tests/test_torchsim.py \
     tests/test_skin_neighbors.py tests/test_cuda_neighbors.py -rs
@@ -30,10 +45,8 @@ echo "=== diagnosis of the synthetic-model energy gap"
 python -W ignore bench/diagnose_relax_gap.py
 
 echo "=== benchmark: turbomace.relax vs torch-sim (strained set, real model)"
-MODEL=${TM_RELAX_MODEL:-$HOME/.cache/mace/MACEmatpespbeomatftmodel}
-HEAD_ARGS=${TM_RELAX_HEAD:+--head $TM_RELAX_HEAD}
 for prec in fp64 fp32; do
-    python -m bench.compare_relax --model "$MODEL" $HEAD_ARGS --set strained --count 256 --device gpu \
+    python -m bench.compare_relax --model "$MODEL" --set strained --count 256 --device gpu \
         --precision "$prec" --optimizers lbfgs,fire,bfgs --cell both \
         --output "bench/results/relax-strained-$prec-${SLURM_JOB_ID:-local}.json"
 done

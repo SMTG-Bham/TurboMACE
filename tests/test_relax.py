@@ -254,34 +254,35 @@ def test_invalid_arguments():
         relax(argon(1), LJModel(), skin=-1.0)
 
 
-# ---------------------------------------------------------------- the real engine
+# ---------------------------------------------------------------- the real engine (synthetic MACE)
 
 @pytest.fixture(scope="module")
-def mace_model():
+def synthetic():
+    """The qualification set's synthetic model (tests/qualification/conftest.py) and its mace-torch twin."""
     from helpers import make_model
+    from mace.calculators import MACECalculator
     from turbomace import load
     from turbomace.export.mace_export import export_model
 
-    return load(export_model(make_model(zs=(6, 14))), radial="exact")
-
-
-def _silicon(n):
-    out = []
-    for i in range(n):
-        a = bulk("Si", "diamond", a=5.43, cubic=True)
-        a.numbers[::3] = 6
-        a.rattle(0.03, seed=i)
-        out.append(a)
-    return out
+    model = make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)
+    return (load(export_model(model), radial="exact"),
+            MACECalculator(models=model, device="cpu", default_dtype="float64"))
 
 
 @pytest.mark.parametrize("relax_cell", [True, False])
-def test_engine_results_match_a_fresh_calculator(mace_model, relax_cell):
-    """Returned energy, forces and stress are those of the returned geometry."""
+def test_engine_results_match_fresh_calculators(synthetic, relax_cell):
+    """Returned energy, forces and stress are those of the returned geometry, by a fresh TurboMACE
+    calculator and by mace-torch, and mace-torch sees no force (or stress) left where we stopped."""
+    from helpers import sample_structures
     from turbomace.ase import TurboMACECalculator
 
-    res = relax(_silicon(2), mace_model, fmax=0.05, steps=300, relax_cell=relax_cell)
-    calc = TurboMACECalculator(mace_model)
+    tm, mace_calc = synthetic
+    structures = sample_structures()
+    if relax_cell:
+        structures = [a for a in structures if a.pbc.all()]
+    fmax = 0.02
+    res = relax(structures, tm, fmax=fmax, steps=1000, relax_cell=relax_cell)
+    calc = TurboMACECalculator(tm)
     for r in res:
         b = r.atoms.copy()
         b.calc = calc
@@ -289,26 +290,37 @@ def test_engine_results_match_a_fresh_calculator(mace_model, relax_cell):
         assert np.allclose(b.get_forces(), r.atoms.get_forces(), atol=1e-8)
         if relax_cell:
             assert np.allclose(b.get_stress(), r.atoms.get_stress(), atol=1e-10)
-        if r.converged:
-            assert np.linalg.norm(b.get_forces(), axis=1).max() < 0.05
+        if not r.converged:
+            continue
+        m = r.atoms.copy()
+        m.calc = mace_calc
+        assert abs(m.get_potential_energy() - r.energy) / len(m) < 1e-8
+        assert np.linalg.norm(m.get_forces(), axis=1).max() < fmax + 1e-6
+        if relax_cell:
+            assert np.abs(m.get_stress()).max() * m.get_volume() / len(m) < fmax + 1e-6
 
 
-# ---------------------------------------------------------------- a real model: ASE and mace-torch
+# ---------------------------------------------------------------- a foundation model: ASE and mace-torch
 
-def _real_model():
-    """A foundation model from the local cache (``TM_RELAX_MODEL``, ``TM_RELAX_HEAD``); skipped if absent."""
+@pytest.fixture(scope="module")
+def foundation():
+    """The qualification checkpoint (``TM_QUAL_CHECKPOINT``, for example MACE-MP-0 medium)."""
     import os
 
-    path = os.path.expanduser(os.environ.get("TM_RELAX_MODEL", "~/.cache/mace/MACEmatpespbeomatftmodel"))
-    if not os.path.exists(path):
-        pytest.skip(f"no model at {path}")
-    mace = torch.load(path, map_location="cpu", weights_only=False).double().eval()
-    heads = list(getattr(mace, "heads", ["Default"]))
-    head = os.environ.get("TM_RELAX_HEAD") or ("omat_pbe" if "omat_pbe" in heads else heads[0])
-    return mace, head
+    path = os.environ.get("TM_QUAL_CHECKPOINT")
+    if not path or not os.path.exists(path):
+        pytest.skip("set TM_QUAL_CHECKPOINT to a mace-torch model file (for example MACE-MP-0 medium)")
+    from mace.calculators import MACECalculator
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    model = torch.load(path, map_location="cpu", weights_only=False).double().eval()
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    return (load(export_model(model), device=dev),
+            MACECalculator(models=model, device=dev, default_dtype="float64"))
 
 
-def _real_structures():
+def _foundation_structures():
     rng = np.random.default_rng(5)
     out = []
     for name, kind, a in (("Si", "diamond", 5.43), ("NaCl", "rocksalt", 5.64), ("MgO", "rocksalt", 4.21)):
@@ -319,28 +331,14 @@ def _real_structures():
     return out
 
 
-@pytest.fixture(scope="module")
-def real():
-    from mace.calculators import MACECalculator
-
-    from turbomace import load
-    from turbomace.export.mace_export import export_model
-
-    mace, head = _real_model()
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
-    tm = load(export_model(mace, head=head), device=dev)
-    calc = MACECalculator(models=mace, device=dev, default_dtype="float64", head=head)
-    return tm, calc
-
-
 @pytest.mark.slow
 @pytest.mark.parametrize("relax_cell", [True, False])
 @pytest.mark.parametrize("opt,ase_cls", [("bfgs", ASE_BFGS), ("fire", ASE_FIRE), ("lbfgs", ASE_BFGS)])
-def test_real_model_matches_ase_with_mace_torch(real, relax_cell, opt, ase_cls):
+def test_foundation_model_matches_ase_with_mace_torch(foundation, relax_cell, opt, ase_cls):
     """turbomace.relax and ASE + the mace-torch calculator reach the same minima of a real model,
-    and mace-torch itself sees no force (or stress) left at turbomace's final structures."""
-    tm, mace_calc = real
-    structures = _real_structures()
+    and mace-torch sees no force (or stress) left at turbomace's final structures."""
+    tm, mace_calc = foundation
+    structures = _foundation_structures()
     fmax = 1e-3
     res = relax(structures, tm, optimizer=opt, fmax=fmax, steps=3000, relax_cell=relax_cell)
     for a, r in zip(structures, res):
@@ -354,8 +352,8 @@ def test_real_model_matches_ase_with_mace_torch(real, relax_cell, opt, ase_cls):
         if relax_cell:
             assert np.allclose(r.atoms.cell.cellpar()[:3], ref.cell.cellpar()[:3], atol=5e-3)
         ours = r.atoms.copy()
-        ours.calc = mace_calc  # independent check with mace-torch at turbomace's minimum
-        assert abs(ours.get_potential_energy() - r.energy) / len(a) < 1e-5
+        ours.calc = mace_calc
+        assert abs(ours.get_potential_energy() - r.energy) / len(a) < 1e-5  # spline vs exact
         assert np.linalg.norm(ours.get_forces(), axis=1).max() < 2 * fmax
         if relax_cell:
             assert np.abs(ours.get_stress()).max() * ours.get_volume() / len(a) < 2 * fmax
