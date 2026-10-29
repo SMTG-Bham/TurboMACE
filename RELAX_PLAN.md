@@ -108,7 +108,7 @@ Motivation: PhaseFinder's `fastrelax.py` showed 5-8.5x faster steps than torch-s
   - the gap diagnostic (`bench/diagnose_relax_gap.py`);
   - the strained-set benchmark against torch-sim, fp64 and fp32.
   - Log in `build/jobs/relax-gpu-<id>.out`, JSON in `bench/results/`.
-- 29 Oct: jobs 59710372/59710376 cancelled before starting (tests changed to the standard models), resubmitted below.
+- 29 Oct: jobs 59710372/59710376 cancelled before starting (tests changed to the standard models), resubmitted as CPU job 59710572 and GPU job 59710573.
 
 ## Open question: 0.7 eV/atom gap on the synthetic model
 On the random synthetic MACE model (`helpers.make_model(zs=(6, 14))`), with 3 rattled 8-atom Si/C diamond cells and fmax 1e-3, final energies per atom differed from torch-sim's `optimize` (Frechet filter, same TurboMACE model) by up to 0.72 (L-BFGS), 0.07 (FIRE) and 0.22 (BFGS) eV/atom. Both tools reported convergence, and our returned forces and stress match a fresh calculator. Possible causes, not yet distinguished:
