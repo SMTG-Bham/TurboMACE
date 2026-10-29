@@ -19,6 +19,8 @@ namespace turbomace {
 namespace {
 
 // ASE CODATA 2014 constants used at the upstream D3/D4 Python boundary.
+// Coordinate/force conversions retain D3's precomputed factors and D4's
+// divisions in their upstream order to preserve numerical rounding.
 constexpr double kBohr = 0.5291772105638411;
 constexpr double kHartree = 27.211386024367243;
 constexpr double kInvBohr = 1.0 / kBohr;
@@ -69,8 +71,7 @@ __global__ void scatter_results(std::int64_t n, const std::int32_t* indices,
 }
 
 template <typename Parameters>
-void assign_common_parameter(Parameters& p, const std::string& key, double value, bool& assigned) {
-  assigned = true;
+bool assign_common_parameter(Parameters& p, const std::string& key, double value) {
   if (key == "s6") p.s6 = value;
   else if (key == "s8") p.s8 = value;
   else if (key == "a1") p.a1 = value;
@@ -80,7 +81,8 @@ void assign_common_parameter(Parameters& p, const std::string& key, double value
   else if (key == "cutoff_cn") p.cutoffs.cn = value;
   else if (key == "cutoff_disp2") p.cutoffs.disp2 = value;
   else if (key == "cutoff_disp3") p.cutoffs.disp3 = value;
-  else assigned = false;
+  else return false;
+  return true;
 }
 
 unsigned requested_properties(bool forces, bool virial, bool nodes) {
@@ -127,17 +129,16 @@ struct DispersionContext::Impl {
     options.skin = skin_angstrom / kBohr;
     vanderfast::D3Parameters d3_parameters;
     vanderfast::D4Parameters d4_parameters;
-    for (const auto& item : parameters) {
-      bool assigned = false;
+    for (const auto& [key, value] : parameters) {
       if (is_d4) {
-        assign_common_parameter(d4_parameters, item.first, item.second, assigned);
-        if (!assigned && item.first == "ga") { d4_parameters.ga = item.second; assigned = true; }
-        if (!assigned && item.first == "gc") { d4_parameters.gc = item.second; assigned = true; }
-        if (!assigned && item.first == "wf") { d4_parameters.wf = item.second; assigned = true; }
-      } else {
-        assign_common_parameter(d3_parameters, item.first, item.second, assigned);
+        if (assign_common_parameter(d4_parameters, key, value)) continue;
+        if (key == "ga") d4_parameters.ga = value;
+        else if (key == "gc") d4_parameters.gc = value;
+        else if (key == "wf") d4_parameters.wf = value;
+        else throw std::invalid_argument("unknown dispersion parameter '" + key + "'");
+      } else if (!assign_common_parameter(d3_parameters, key, value)) {
+        throw std::invalid_argument("unknown dispersion parameter '" + key + "'");
       }
-      if (!assigned) throw std::invalid_argument("unknown dispersion parameter '" + item.first + "'");
     }
     vanderfast::cuda::DeviceGuard guard(device);
     try {
@@ -204,8 +205,11 @@ struct DispersionContext::Impl {
     return result;
   }
 
-  void require_healthy() const {
+  std::unique_lock<std::mutex> acquire() const {
+    std::unique_lock<std::mutex> lock(mutex, std::try_to_lock);
+    if (!lock.owns_lock()) throw std::runtime_error("dispersion context is already in use");
     if (poisoned) throw std::runtime_error("an earlier CUDA error invalidated the dispersion bridge");
+    return lock;
   }
 
   const std::size_t n;
@@ -243,9 +247,7 @@ void DispersionContext::compute_ptr(std::uintptr_t positions_A, const double* ce
                                     std::uintptr_t energy_eV, std::uintptr_t forces_eVA,
                                     std::uintptr_t virial_eV, std::uintptr_t node_energy_eV,
                                     std::uintptr_t charges, std::uintptr_t stream, bool accumulate) {
-  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
-  if (!lock.owns_lock()) throw std::runtime_error("dispersion context is already in use");
-  impl_->require_healthy();
+  auto lock = impl_->acquire();
   if (energy_eV == 0 || (impl_->n != 0 && positions_A == 0)) {
     throw std::invalid_argument("dispersion requires energy and positions buffers");
   }
@@ -314,9 +316,7 @@ void DispersionContext::compute_ptr(std::uintptr_t positions_A, const double* ce
 DispersionResult DispersionContext::evaluate(const double* positions_A, const double* cell_A,
                                              const bool* pbc, bool forces, bool virial,
                                              bool node_energy) {
-  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
-  if (!lock.owns_lock()) throw std::runtime_error("dispersion context is already in use");
-  impl_->require_healthy();
+  auto lock = impl_->acquire();
   if (impl_->n != 0 && positions_A == nullptr) throw std::invalid_argument("dispersion positions must not be null");
   auto geometry = impl_->geometry(cell_A, pbc);
   std::vector<double> converted(3 * impl_->n);
@@ -362,9 +362,7 @@ std::map<std::string, std::int64_t> DispersionContext::stats() const {
 }
 
 void DispersionContext::set_charge(double charge) {
-  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
-  if (!lock.owns_lock()) throw std::runtime_error("dispersion context is already in use");
-  impl_->require_healthy();
+  auto lock = impl_->acquire();
   if (!std::isfinite(charge)) throw std::invalid_argument("dispersion charge must be finite");
   if (!impl_->is_d4) {
     if (charge != 0.0) throw std::invalid_argument("D3 does not use a total charge");
@@ -377,9 +375,7 @@ void DispersionContext::set_charge(double charge) {
 }
 
 void DispersionContext::invalidate_neighbors() {
-  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
-  if (!lock.owns_lock()) throw std::runtime_error("dispersion context is already in use");
-  impl_->require_healthy();
+  auto lock = impl_->acquire();
   // Only host cache validity changes; the next compute orders workspace reuse.
   if (impl_->is_d4) impl_->d4->invalidate_neighbors();
   else impl_->d3->invalidate_neighbors();

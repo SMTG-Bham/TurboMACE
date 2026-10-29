@@ -142,6 +142,7 @@ def test_batch_contexts_preserve_interleaved_systems_and_update_charge(monkeypat
             self.charge = charge
         def set_charge(self, value):
             self.charge = value
+        @property
         def stats(self):
             return {"n_atoms": len(self.numbers)}
     monkeypatch.setattr(_core, "DispersionContext", Context, raising=False)

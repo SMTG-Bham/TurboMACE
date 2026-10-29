@@ -313,11 +313,12 @@ class TorchSimModel(ModelInterface):
         shifts = compute_cell_shifts(cell, c["shifts_idx"], c["sys_map"]).contiguous()
         dispersion_inputs = {}
         if self.tm.dispersion is not None:
-            charge = getattr(state, "total_charge", None)
-            if charge is None:
-                charge = getattr(state, "charge", None)
-            dispersion_inputs = {"cells": cell, "pbc": pbc,
-                                 "total_charges": charge if self.tm.dispersion.model == "d4" else None}
+            dispersion_inputs = {"cells": cell, "pbc": pbc}
+            if self.tm.dispersion.model == "d4":
+                charge = getattr(state, "total_charge", None)
+                if charge is None:
+                    charge = getattr(state, "charge", None)
+                dispersion_inputs["total_charges"] = charge
         if mps:
             res = self.tm.compute_torch(
                 state.positions.detach().to(torch.float32).contiguous(), c["dev_species"],

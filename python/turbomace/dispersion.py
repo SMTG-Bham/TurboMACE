@@ -19,11 +19,12 @@ from typing import Mapping, Optional
 import numpy as np
 
 _BOHR = 0.5291772105638411
+_INT32_MAX = np.iinfo(np.int32).max
 _D3_FIELDS = ("s6", "s8", "a1", "a2", "s9", "alp")
 _D4_FIELDS = _D3_FIELDS + ("ga", "gc", "wf")
 
 
-def _finite(value, name):
+def _finite(value, name: str) -> float:
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{name} must be a finite real number")
     result = float(value)
@@ -33,16 +34,17 @@ def _finite(value, name):
 
 
 @lru_cache(maxsize=2)
-def _methods(model):
+def _methods(model: str) -> dict:
     filename = "d3bj_methods.json" if model == "d3" else "d4_methods.json"
     return json.loads(files("turbomace").joinpath("data", "dispersion", filename).read_text())
 
 
-def _method_key(name, model):
+def _method_key(name: str, model: str) -> str:
     # Match the pinned tables' byte-oriented ASCII normalization.
     raw = name.encode("utf-8")
     raw = raw.replace(b"-", b"") if model == "d3" else raw.split(b"/", 1)[0]
-    out, quote = bytearray(raw), 0
+    out = bytearray(raw)
+    quote = 0
     for index, byte in enumerate(raw):
         if not quote and byte in (34, 39):
             quote = byte
@@ -111,13 +113,16 @@ class Dispersion:
                 raise ValueError("dispersion requires a method name or explicit parameters")
             table = _methods(self.model)
             canonical = table["aliases"].get(_method_key(self.method, self.model))
-            atm = self.model == "d4" if self.atm is None else self.atm
+            atm = (self.model == "d4") if self.atm is None else self.atm
             if self.model == "d3":
                 entry = table["methods"].get(canonical)
             else:
                 order = ("bjatm", "bj") if atm else ("bj", "bjatm")
-                entry = next((table["tables"][name][canonical] for name in order
-                              if canonical in table["tables"][name]), None)
+                entry = next(
+                    (table["tables"][name][canonical] for name in order
+                     if canonical in table["tables"][name]),
+                    None,
+                )
             if entry is None:
                 raise ValueError(f"unknown {self.model} dispersion method {self.method!r}")
             values = {key: float(entry[key]) for key in _D3_FIELDS if key != "s9"}
@@ -140,17 +145,19 @@ class Dispersion:
         object.__setattr__(self, "_resolved", MappingProxyType(values))
 
     @property
-    def resolved_parameters(self):
+    def resolved_parameters(self) -> dict[str, float]:
         """A copy of the resolved native parameters, including cutoffs in bohr."""
         return dict(self._resolved)
 
     def create_context(self, numbers, device=0, *, charge=None, indices=None):
         """Create a persistent native context for standalone checks or a batch system."""
         from . import _core
+
         if not getattr(_core, "has_dispersion", False):
             raise RuntimeError("turbomace was built without CUDA dispersion support")
         numbers = np.asarray(numbers)
-        if numbers.ndim != 1 or numbers.dtype.kind not in "iu" or np.any((numbers < 1) | (numbers > 118)):
+        if (numbers.ndim != 1 or numbers.dtype.kind not in "iu"
+                or np.any((numbers < 1) | (numbers > 118))):
             raise ValueError("atomic numbers must be a one-dimensional integer array in [1, 118]")
         if isinstance(device, (bool, np.bool_)):
             raise ValueError("device must be a nonnegative int32-sized integer")
@@ -158,21 +165,20 @@ class Dispersion:
             device_index = operator.index(device)
         except TypeError:
             raise ValueError("device must be a nonnegative int32-sized integer") from None
-        if not 0 <= device_index <= np.iinfo(np.int32).max:
+        if not 0 <= device_index <= _INT32_MAX:
             raise ValueError("device must be a nonnegative int32-sized integer")
-        kwargs = {}
         if indices is not None:
-            raw_indices = _host(indices)
-            if (raw_indices.ndim != 1 or raw_indices.shape != numbers.shape
-                    or raw_indices.dtype.kind not in "iu"
-                    or np.any(raw_indices < 0) or np.any(raw_indices > np.iinfo(np.int32).max)):
+            indices = _host(indices)
+            if (indices.ndim != 1 or indices.shape != numbers.shape
+                    or indices.dtype.kind not in "iu"
+                    or np.any(indices < 0) or np.any(indices > _INT32_MAX)):
                 raise ValueError("indices must be a one-dimensional integer array with one nonnegative "
                                  "int32-sized entry per atom")
-            kwargs["indices"] = np.ascontiguousarray(raw_indices, dtype=np.int32)
-        q = self.total_charges(1, charge)[0]
+            indices = np.ascontiguousarray(indices, dtype=np.int32)
+        total_charge = float(self.total_charges(1, charge)[0])
         return _core.DispersionContext(
             np.ascontiguousarray(numbers, dtype=np.int32), self.model, self.resolved_parameters,
-            device_index, self.skin, float(q), self.ewald, **kwargs)
+            device_index, self.skin, total_charge, self.ewald, indices=indices)
 
     def total_charges(self, n_systems, supplied=None):
         """Validate per-system total charges without guessing from atomic charges."""
@@ -194,8 +200,9 @@ class Dispersion:
     def charges_from_atoms(self, atoms_list):
         if self.model == "d3":
             return None
-        values = [at.info.get("total_charge", at.info.get("charge",
-                  0.0 if self.charge is None else self.charge)) for at in atoms_list]
+        default = 0.0 if self.charge is None else self.charge
+        values = [atoms.info.get("total_charge", atoms.info.get("charge", default))
+                  for atoms in atoms_list]
         return self.total_charges(len(atoms_list), values)
 
 
@@ -210,17 +217,18 @@ class _DispersionState:
 
     def __init__(self, config, atomic_numbers, device):
         self.config = config
-        self.atomic_numbers = np.asarray(atomic_numbers, dtype=np.int32)
+        self.element_numbers = np.asarray(atomic_numbers, dtype=np.int32)
         self.device = device
         self.contexts = []
-        self._key = None
-        self._numbers = []
-        self._indices = []
-        self._flat_numbers = None
+        self._graph_key = None
+        self._system_numbers = []
+        self._system_indices = []
+        self._input_numbers = None
         self._charges = None
 
     def prepare(self, species, system, n_systems, version, cells, pbc,
                 atomic_numbers=None, total_charges=None):
+        """Validate geometry and reuse contexts while system membership and species match."""
         if cells is None or pbc is None:
             raise ValueError("dispersion requires cells and pbc; a short-range graph is insufficient")
         cell = np.asarray(_host(cells), dtype=np.float64)
@@ -234,35 +242,45 @@ class _DispersionState:
         if periodic.shape != (n_systems, 3) or periodic.dtype.kind != "b":
             raise ValueError("dispersion pbc must be boolean with shape (n_systems, 3) or (3,)")
         if self.config.model == "d4" and np.any(periodic.any(axis=1) != periodic.all(axis=1)):
-            raise ValueError("D4 dispersion supports only fully periodic or nonperiodic systems; partial PBC is unsupported")
+            raise ValueError("D4 dispersion supports only fully periodic or nonperiodic systems; "
+                             "partial PBC is unsupported")
         charges = self.config.total_charges(n_systems, total_charges)
         key = (version, len(species), n_systems)
-        rebuild = version < 0 or key != self._key
+        rebuild = version < 0 or key != self._graph_key
         if rebuild:
-            sp, sy = _host(species), _host(system)
-            if sp.dtype.kind not in "iu" or np.any((sp < 0) | (sp >= len(self.atomic_numbers))):
+            species_indices, system_indices = _host(species), _host(system)
+            if (species_indices.dtype.kind not in "iu"
+                    or np.any((species_indices < 0) | (species_indices >= len(self.element_numbers)))):
                 raise ValueError("dispersion species index is outside the model element table")
-            if sy.dtype.kind not in "iu" or sy.shape != sp.shape or np.any((sy < 0) | (sy >= n_systems)):
+            if (system_indices.dtype.kind not in "iu" or system_indices.shape != species_indices.shape
+                    or np.any((system_indices < 0) | (system_indices >= n_systems))):
                 raise ValueError("dispersion system indices must be in [0, n_systems)")
-            numbers = self.atomic_numbers[sp]
+            numbers = self.element_numbers[species_indices]
         else:
-            numbers = self._flat_numbers
+            numbers = self._input_numbers
         if atomic_numbers is not None:
             supplied = _host(atomic_numbers)
             if supplied.dtype.kind not in "iu" or not np.array_equal(supplied, numbers):
                 raise ValueError("atomic_numbers disagree with the model species indices")
         if rebuild:
-            indices = [np.flatnonzero(sy == s).astype(np.int32) for s in range(n_systems)]
-            per_system = [numbers[idx] for idx in indices]
+            indices = [np.flatnonzero(system_indices == s).astype(np.int32) for s in range(n_systems)]
+            system_numbers = [numbers[idx] for idx in indices]
             contexts = []
-            for s, (idx, nums) in enumerate(zip(indices, per_system)):
-                same = (s < len(self.contexts) and np.array_equal(idx, self._indices[s])
-                        and np.array_equal(nums, self._numbers[s]))
-                contexts.append(self.contexts[s] if same else self.config.create_context(
-                    nums, self.device, charge=float(charges[s]), indices=idx))
-            self.contexts, self._indices, self._numbers = contexts, indices, per_system
-            self._flat_numbers = numbers.copy()
-            self._key = key
+            for s, (atom_indices, atom_numbers) in enumerate(zip(indices, system_numbers)):
+                same = (s < len(self.contexts)
+                        and np.array_equal(atom_indices, self._system_indices[s])
+                        and np.array_equal(atom_numbers, self._system_numbers[s]))
+                if same:
+                    context = self.contexts[s]
+                else:
+                    context = self.config.create_context(
+                        atom_numbers, self.device, charge=float(charges[s]), indices=atom_indices)
+                contexts.append(context)
+            self.contexts = contexts
+            self._system_indices = indices
+            self._system_numbers = system_numbers
+            self._input_numbers = numbers.copy()
+            self._graph_key = key
         if self.config.model == "d4":
             for s, context in enumerate(self.contexts):
                 if self._charges is None or s >= len(self._charges) or charges[s] != self._charges[s]:
@@ -272,4 +290,4 @@ class _DispersionState:
 
     @property
     def stats(self):
-        return [dict(c.stats() if callable(c.stats) else c.stats) for c in self.contexts]
+        return [context.stats for context in self.contexts]

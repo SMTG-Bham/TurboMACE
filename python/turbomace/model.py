@@ -803,11 +803,13 @@ class TurboMACE:
         """Evaluate a graph built for ``atoms_list`` and convert the result like :meth:`compute`."""
         from .embedding import features_from_atoms
 
+        total_charges = None
+        if self.dispersion is not None:
+            total_charges = self.dispersion.charges_from_atoms(atoms_list)
         res = self.compute_graph(g, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
                                  node_energy=node_energy, cells=cells, pbc=pbcs,
-                                 total_charges=(None if self.dispersion is None else
-                                                self.dispersion.charges_from_atoms(atoms_list)))
+                                 total_charges=total_charges)
         out = {"energy": res["energy"]}
         if node_energy:
             out["node_energy"] = res["node_energy"]
@@ -829,9 +831,9 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
              device: Optional[str] = None, dispersion=None) -> TurboMACE:
     """Return a ``TurboMACE`` for an adapter argument that is either a loaded model or a path.
 
-    ``radial``, ``spline_tol`` and ``device`` configure a model that is loaded from a path (the
-    defaults are ``"spline"``, ``1e-7`` and ``"cpu"``). A model that is already loaded cannot be
-    reconfigured: a ``radial`` or ``spline_tol`` that differs from how it was loaded raises
+    ``radial``, ``spline_tol``, ``device`` and ``dispersion`` configure a model loaded from a path (the
+    defaults are ``"spline"``, ``1e-7``, ``"cpu"`` and no dispersion). A loaded model cannot be
+    reconfigured: ``radial``, ``spline_tol`` or ``dispersion`` differing from its configuration raises
     ``ValueError`` (``None`` means "not specified"); ``device`` is ignored for a loaded model.
 
     Parameters
@@ -844,6 +846,8 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
         Spline tolerance.
     device : str, optional
         Device of a model loaded from a path.
+    dispersion : Dispersion, optional
+        Dispersion correction of a model loaded from a path.
 
     Returns
     -------
@@ -853,7 +857,7 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
     Raises
     ------
     ValueError
-        If ``radial`` or ``spline_tol`` differs from the settings of an already loaded model.
+        If ``radial``, ``spline_tol`` or ``dispersion`` differs from an already loaded model.
     """
     if isinstance(model, TurboMACE):
         for name, value, have in (("radial", radial, model.radial),

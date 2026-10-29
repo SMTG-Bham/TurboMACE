@@ -161,5 +161,6 @@ class TurboMACECalculator(Calculator):
         self._feature_state = {
             k: v.copy() for k, v in features_from_atoms(self.model.program, [self.atoms]).items()
         }
-        if self.model.dispersion is not None and self.model.dispersion.model == "d4":
-            self._dispersion_charge_state = self.model.dispersion.charges_from_atoms([self.atoms]).copy()
+        correction = self.model.dispersion
+        if correction is not None and correction.model == "d4":
+            self._dispersion_charge_state = correction.charges_from_atoms([self.atoms]).copy()

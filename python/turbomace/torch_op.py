@@ -100,7 +100,11 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
     for name, value in (("cells", cells), ("total_charges", total_charges)):
         if torch.is_tensor(value) and value.requires_grad:
             raise ValueError(f"TurboMACE energy does not provide gradients with respect to {name}")
-    metadata = {key: value for key, value in (("cells", cells), ("pbc", pbc),
-                ("atomic_numbers", atomic_numbers), ("total_charges", total_charges)) if value is not None}
+    metadata = {
+        key: value
+        for key, value in (("cells", cells), ("pbc", pbc),
+                           ("atomic_numbers", atomic_numbers), ("total_charges", total_charges))
+        if value is not None
+    }
     return _Energy.apply(positions, model, species, system, sender, receiver, shifts,
                          int(n_systems), int(version), metadata)
