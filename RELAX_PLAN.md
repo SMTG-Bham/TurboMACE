@@ -125,6 +125,13 @@ On the random synthetic MACE model (`helpers.make_model(zs=(6, 14))`), with 3 ra
 
 (d) is unlikely: the cell gradient matches finite differences, and all optimisers match ASE + FrechetCellFilter on Lennard-Jones. `bench/diagnose_relax_gap.py` separates the causes: it re-evaluates every final structure, prints V/V0, fmax and stress, runs ASE as a third opinion, and scans E(V). The real-model test checks the same thing on a physical landscape.
 
+## Planned: cost-based serial/batched choice (after the sweep, job 59711572)
+Today `batching="auto"` is a hard size threshold (`serial_atoms`). The plan is to replace it with a decision based on measured throughput:
+- **Calibration:** at the start of a run, or from a stored per-device table seeded by the sweep, time steps of a few batch sizes. That gives the engine's throughput curve, atom-steps/s against total atoms in the call. It saturates once the GPU is full.
+- **Decision at admission:** add a structure to the current batch only if the expected throughput with it is higher than running it alone. Take into account that a frozen large structure costs much more than a small one until the next refill.
+- **Refill:** keep the ski-rental rule. The sweep shows whether `auto` also matches the best fixed policy at every size; if not, add the measured size dependence to the refill cost.
+- **Acceptance:** at every size of the sweep, the new `auto` is within a few percent of the best fixed choice (batched/serial × eager/auto/0.5).
+
 ## Next steps (for whoever picks this up)
 1. Run `python -m pytest -q -W ignore tests/test_relax.py` and fix anything that fails. Then run the full CPU suite (`-m "not cuda and not slow"`); 399 passed before this work.
 2. On a GPU node:
