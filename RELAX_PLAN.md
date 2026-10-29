@@ -101,6 +101,24 @@ Motivation: PhaseFinder's `fastrelax.py` showed 5-8.5x faster steps than torch-s
   - Still to do on an A100: strained + AIRSS (`/rds/projects/s/scanlodo-jm-green-h2/phasefinder_results/Mg-Sb-O_test/airss_structures`) sets; all optimisers, fixed and variable cell; refill sweep; max_atoms sweep. Then set the provisional defaults `_DEFAULT_SERIAL_ATOMS` and `_BYTES_PER_ATOM` in `relax/driver.py` from it.
 - [~] 8. Docs: `docs/workflow/relax.md` (new, in the toctree), README (Options, Status), configuration.md, faq.md, bench/README.md, CLAUDE.md layout, TODO.md. PERF_NOTES.md waits for the GPU numbers.
 
+## Jobs (run nothing heavy on the login node)
+- `sbatch scripts/cluster/relax_cpu.slurm`: full CPU suite on a CPU node (uses the libcuda stub). Log in `build/jobs/relax-cpu-<id>.out`.
+- `sbatch scripts/cluster/relax_gpu.slurm` (A100 80 GB):
+  - relaxation, adapter and neighbour-list tests, including the real-model test against ASE + mace-torch (`TM_RELAX_MODEL`, `TM_RELAX_HEAD`);
+  - the gap diagnostic (`bench/diagnose_relax_gap.py`);
+  - the strained-set benchmark against torch-sim, fp64 and fp32.
+  - Log in `build/jobs/relax-gpu-<id>.out`, JSON in `bench/results/`.
+- Submitted 29 Oct: CPU job 59710372, GPU job 59710376.
+
+## Open question: 0.7 eV/atom gap on the synthetic model
+On the random synthetic MACE model (`helpers.make_model(zs=(6, 14))`), with 3 rattled 8-atom Si/C diamond cells and fmax 1e-3, final energies per atom differed from torch-sim's `optimize` (Frechet filter, same TurboMACE model) by up to 0.72 (L-BFGS), 0.07 (FIRE) and 0.22 (BFGS) eV/atom. Both tools reported convergence, and our returned forces and stress match a fresh calculator. Possible causes, not yet distinguished:
+- (a) the random model has no physical minimum, so the cells run to different places;
+- (b) the torch-sim energy read in the smoke test (`state.energy / atoms`) was stale or misordered;
+- (c) torch-sim did not actually converge;
+- (d) a bug in our cell gradient.
+
+(d) is unlikely: the cell gradient matches finite differences, and all optimisers match ASE + FrechetCellFilter on Lennard-Jones. `bench/diagnose_relax_gap.py` separates the causes: it re-evaluates every final structure, prints V/V0, fmax and stress, runs ASE as a third opinion, and scans E(V). The real-model test checks the same thing on a physical landscape.
+
 ## Next steps (for whoever picks this up)
 1. Run `python -m pytest -q -W ignore tests/test_relax.py` and fix anything that fails. Then run the full CPU suite (`-m "not cuda and not slow"`); 399 passed before this work.
 2. On a GPU node:
