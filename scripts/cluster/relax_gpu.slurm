@@ -1,0 +1,38 @@
+#!/bin/bash
+# A100: relaxation tests (incl. the real-model comparison with ASE + mace-torch), the GPU adapter and
+# neighbour-list tests, then a first turbomace.relax vs torch-sim benchmark.
+#   sbatch scripts/cluster/relax_gpu.slurm
+# TM_RELAX_MODEL / TM_RELAX_HEAD choose the real model (default: ~/.cache/mace/MACEmatpespbeomatftmodel).
+#SBATCH --job-name=tm-relax-gpu
+#SBATCH --account=scanlodo-jm-green-h2
+#SBATCH --qos=bbgpu
+#SBATCH --gres=gpu:a100_80:1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=64G
+#SBATCH --time=03:00:00
+#SBATCH --output=build/jobs/relax-gpu-%j.out
+set -uo pipefail
+ROOT=${SLURM_SUBMIT_DIR:-$(pwd)}
+cd "$ROOT"
+module load bear-apps/2024a/live CUDA/12.6.0 OpenBLAS/0.3.27-GCC-13.3.0
+ENV=${PHASEFINDER_ENV:-/rds/projects/s/scanlodo-jm-green-h2/conda/conda_envs/phasefinder}
+export PATH="$ENV/bin:$PATH" LD_LIBRARY_PATH="$ENV/lib:${LD_LIBRARY_PATH:-}"
+export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-8}
+echo "host $(hostname) commit $(git rev-parse --short HEAD)"
+nvidia-smi -L
+
+echo "=== tests"
+python -m pytest -q -W ignore -p no:cacheprovider tests/test_relax.py tests/test_torchsim.py \
+    tests/test_skin_neighbors.py tests/test_cuda_neighbors.py -rs
+
+echo "=== diagnosis of the synthetic-model energy gap"
+python -W ignore bench/diagnose_relax_gap.py
+
+echo "=== benchmark: turbomace.relax vs torch-sim (strained set, real model)"
+MODEL=${TM_RELAX_MODEL:-$HOME/.cache/mace/MACEmatpespbeomatftmodel}
+HEAD_ARGS=${TM_RELAX_HEAD:+--head $TM_RELAX_HEAD}
+for prec in fp64 fp32; do
+    python -m bench.compare_relax --model "$MODEL" $HEAD_ARGS --set strained --count 256 --device gpu \
+        --precision "$prec" --optimizers lbfgs,fire,bfgs --cell both \
+        --output "bench/results/relax-strained-$prec-${SLURM_JOB_ID:-local}.json"
+done

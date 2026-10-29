@@ -291,3 +291,71 @@ def test_engine_results_match_a_fresh_calculator(mace_model, relax_cell):
             assert np.allclose(b.get_stress(), r.atoms.get_stress(), atol=1e-10)
         if r.converged:
             assert np.linalg.norm(b.get_forces(), axis=1).max() < 0.05
+
+
+# ---------------------------------------------------------------- a real model: ASE and mace-torch
+
+def _real_model():
+    """A foundation model from the local cache (``TM_RELAX_MODEL``, ``TM_RELAX_HEAD``); skipped if absent."""
+    import os
+
+    path = os.path.expanduser(os.environ.get("TM_RELAX_MODEL", "~/.cache/mace/MACEmatpespbeomatftmodel"))
+    if not os.path.exists(path):
+        pytest.skip(f"no model at {path}")
+    mace = torch.load(path, map_location="cpu", weights_only=False).double().eval()
+    heads = list(getattr(mace, "heads", ["Default"]))
+    head = os.environ.get("TM_RELAX_HEAD") or ("omat_pbe" if "omat_pbe" in heads else heads[0])
+    return mace, head
+
+
+def _real_structures():
+    rng = np.random.default_rng(5)
+    out = []
+    for name, kind, a in (("Si", "diamond", 5.43), ("NaCl", "rocksalt", 5.64), ("MgO", "rocksalt", 4.21)):
+        at = bulk(name, kind, a=a, cubic=True)
+        at.set_cell(at.cell @ (np.eye(3) + rng.normal(scale=0.02, size=(3, 3))), scale_atoms=True)
+        at.rattle(0.05, seed=len(out))
+        out.append(at)
+    return out
+
+
+@pytest.fixture(scope="module")
+def real():
+    from mace.calculators import MACECalculator
+
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    mace, head = _real_model()
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    tm = load(export_model(mace, head=head), device=dev)
+    calc = MACECalculator(models=mace, device=dev, default_dtype="float64", head=head)
+    return tm, calc
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("relax_cell", [True, False])
+@pytest.mark.parametrize("opt,ase_cls", [("bfgs", ASE_BFGS), ("fire", ASE_FIRE), ("lbfgs", ASE_BFGS)])
+def test_real_model_matches_ase_with_mace_torch(real, relax_cell, opt, ase_cls):
+    """turbomace.relax and ASE + the mace-torch calculator reach the same minima of a real model,
+    and mace-torch itself sees no force (or stress) left at turbomace's final structures."""
+    tm, mace_calc = real
+    structures = _real_structures()
+    fmax = 1e-3
+    res = relax(structures, tm, optimizer=opt, fmax=fmax, steps=3000, relax_cell=relax_cell)
+    for a, r in zip(structures, res):
+        assert r.converged, (a.get_chemical_formula(), r.steps)
+        ref = a.copy()
+        ref.calc = mace_calc
+        target = FrechetCellFilter(ref) if relax_cell else ref
+        ase_cls(target, logfile=None).run(fmax=fmax, steps=3000)
+        e_ref = ref.get_potential_energy() / len(a)
+        assert abs(r.energy / len(a) - e_ref) < 1e-4, (a.get_chemical_formula(), r.energy / len(a), e_ref)
+        if relax_cell:
+            assert np.allclose(r.atoms.cell.cellpar()[:3], ref.cell.cellpar()[:3], atol=5e-3)
+        ours = r.atoms.copy()
+        ours.calc = mace_calc  # independent check with mace-torch at turbomace's minimum
+        assert abs(ours.get_potential_energy() - r.energy) / len(a) < 1e-5
+        assert np.linalg.norm(ours.get_forces(), axis=1).max() < 2 * fmax
+        if relax_cell:
+            assert np.abs(ours.get_stress()).max() * ours.get_volume() / len(a) < 2 * fmax

@@ -105,7 +105,10 @@ def load_model(args):
 
     mace = load_mace_model(args.model)
     elements = [int(z) for z in mace.atomic_numbers]
-    return turbomace.load(export_model(mace, head=args.head), device=dev, precision=args.precision), elements
+    heads = list(getattr(mace, "heads", ["Default"]))
+    head = args.head or (("omat_pbe" if "omat_pbe" in heads else heads[0]) if len(heads) > 1 else None)
+    print(f"model {args.model}, heads {heads}, using {head}")
+    return turbomace.load(export_model(mace, head=head), device=dev, precision=args.precision), elements
 
 
 def check(results, tm, fmax, cell):
