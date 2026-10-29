@@ -28,6 +28,7 @@ Examples::
 from __future__ import annotations
 
 import argparse
+import gc
 import glob
 import os
 import sys
@@ -56,6 +57,8 @@ def build_parser():
     p.add_argument("--steps", type=int, default=1500)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--threads", type=int, default=None)
+    p.add_argument("--spline-budget", type=float, default=None,
+                   help="radial spline table budget in MB (default: 4096 on GPU, the engine default on CPU)")
     p.add_argument("--output", default=None, help="write the results as JSON")
     return p
 
@@ -94,21 +97,36 @@ def airss_set(directory, count, seed):
     return [read(files[i]) for i in sorted(pick)]
 
 
-def load_model(args):
+def model_factory(args):
+    """``(make, elements)``: ``make()`` returns a new TurboMACE engine for the model, so every tool gets
+    its own (one tool's out-of-memory probing cannot leave state behind for the next). The model is
+    exported once. ``elements`` are the model's atomic numbers (None for a ``.tmace`` file)."""
     import turbomace
     from bench.compare_common import load_mace_model
 
     dev = "cuda" if args.device == "gpu" else "cpu"
+    budget = getattr(args, "spline_budget", None)
+    if budget is None and dev == "cuda":
+        budget = 4096  # MB: the 512 MB engine default is too small for many-element sets on pair-radial models
     if args.model.endswith(".tmace"):
-        return turbomace.load(args.model, device=dev, precision=args.precision), None
-    from turbomace.export.mace_export import export_model
+        program, elements = args.model, None
+    else:
+        from turbomace.export.mace_export import export_model
 
-    mace = load_mace_model(args.model)
-    elements = [int(z) for z in mace.atomic_numbers]
-    heads = list(getattr(mace, "heads", ["Default"]))
-    head = args.head or (("omat_pbe" if "omat_pbe" in heads else heads[0]) if len(heads) > 1 else None)
-    print(f"model {args.model}, heads {heads}, using {head}")
-    return turbomace.load(export_model(mace, head=head), device=dev, precision=args.precision), elements
+        mace = load_mace_model(args.model)
+        elements = [int(z) for z in mace.atomic_numbers]
+        heads = list(getattr(mace, "heads", ["Default"]))
+        head = args.head or (("omat_pbe" if "omat_pbe" in heads else heads[0]) if len(heads) > 1 else None)
+        print(f"model {args.model}, heads {heads}, using {head}")
+        program = export_model(mace, head=head)
+
+    def make():
+        tm = turbomace.load(program, device=dev, precision=args.precision)
+        if budget is not None:
+            tm.engine.set_options(True, tm.spline_tol, int(budget * (1 << 20)))
+        return tm
+
+    return make, elements
 
 
 def check(results, tm, fmax, cell):
@@ -179,7 +197,8 @@ def main(argv=None):
 
     if args.threads:
         torch.set_num_threads(args.threads)
-    tm, elements = load_model(args)
+    make_model, elements = model_factory(args)
+    tm = make_model()  # turbomace.relax and the final-structure checks; torch-sim gets its own engines
     if args.set == "airss":
         if not args.airss_dir:
             raise SystemExit("--set airss needs --airss-dir")
@@ -198,12 +217,15 @@ def main(argv=None):
             ref = None
             if "torchsim" in tools and opt in TS_OPTIMIZERS:
                 try:
-                    atoms, wall, extra = run_torchsim(structures, tm, opt, cell, args)
+                    atoms, wall, extra = run_torchsim(structures, make_model(), opt, cell, args)
                 except Exception as exc:  # record and go on with the other tools
                     print(f"torchsim {opt} failed: {type(exc).__name__}: {exc}")
                     rows.append({"tool": "torchsim", "optimizer": opt, "cell": "variable" if cell else "fixed",
                                  "error": f"{type(exc).__name__}: {exc}"[:200]})
                     atoms = None
+                if args.device == "gpu":  # release the torch-sim engine before turbomace sizes its batches
+                    gc.collect()
+                    torch.cuda.empty_cache()
                 if atoms is not None:
                     ref = check(atoms, tm, args.fmax, cell)
                     rows.append({"tool": "torchsim", "optimizer": opt, "cell": "variable" if cell else "fixed",

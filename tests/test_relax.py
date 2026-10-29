@@ -251,6 +251,30 @@ def test_serial_matches_batched_and_keeps_order():
         assert abs(x.energy - y.energy) < 1e-9 and abs(x.energy - z.energy) < 1e-9
 
 
+def test_element_groups_when_spline_tables_do_not_fit(monkeypatch):
+    """When the tables for all elements exceed the budget, structures run in element groups whose union
+    fits, with a warning, and the results are those of one batch, in input order."""
+    from turbomace import TurboMACEWarning
+    from turbomace.relax import driver
+
+    structures = argon(6, seed=11)
+    for i, s in enumerate(structures):  # element sets {18}, {18, 10}, {18, 36}, ... (LJ ignores species)
+        if i % 3:
+            s.numbers[0] = (10, 36)[i % 3 - 1]
+    ref = relax(structures, LJModel(), fmax=1e-3)
+    probed = []
+    monkeypatch.setattr(driver, "_tables_fit", lambda tm, dev, els: probed.append(list(els)) or len(els) <= 2)
+    model = LJModel()
+    present = []
+    model.engine.set_present_elements = present.append
+    with pytest.warns(TurboMACEWarning, match="2 groups"):
+        out = relax(structures, model, fmax=1e-3)
+    assert probed[0] == [10, 18, 36]
+    assert sorted(map(tuple, present)) == [(10, 18), (18, 36)]
+    for x, y, s in zip(out, ref, structures):
+        assert x.atoms.numbers.tolist() == s.numbers.tolist() and abs(x.energy - y.energy) < 1e-9
+
+
 def test_one_sync_per_step():
     res, st = relax(argon(4), LJModel(), fmax=1e-4, return_stats=True, refill="auto")
     # one status read per step, plus one per refill (harvest); the first step needs none

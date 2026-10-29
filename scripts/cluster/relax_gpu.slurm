@@ -16,12 +16,20 @@ set -uo pipefail
 ROOT=${SLURM_SUBMIT_DIR:-$(pwd)}
 cd "$ROOT"
 module purge; module load bluebear
-module load bear-apps/2024a/live CUDA/12.6.0 OpenBLAS/0.3.27-GCC-13.3.0
+module load bear-apps/2024a/live CUDA/12.6.0 CMake/3.31.8-GCCcore-13.3.0 OpenBLAS/0.3.27-GCC-13.3.0
 ENV=${PHASEFINDER_ENV:-/rds/projects/s/scanlodo-jm-green-h2/conda/conda_envs/phasefinder}
 export PATH="$ENV/bin:$PATH" LD_LIBRARY_PATH="$ENV/lib:${LD_LIBRARY_PATH:-}"
 export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-8}
+export PYTHONUTF8=1 LANG=C.UTF-8  # torch._inductor reads its templates with the locale codec
 echo "host $(hostname) commit $(git rev-parse --short HEAD)"
 nvidia-smi -L
+
+echo "=== incremental rebuild of the editable install (as PhaseFinder/install_turbomace.sh)"
+CC=gcc CXX=g++ TURBOMACE_CUDA=ON CMAKE_BUILD_PARALLEL_LEVEL=${SLURM_CPUS_PER_TASK:-8} \
+    pip install -q --no-build-isolation --no-deps -e "$ROOT" \
+    -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90" \
+    -Ccmake.define.BLAS_LIBRARIES="$EBROOTOPENBLAS/lib/libopenblas.so" \
+    -Cbuild-dir="$ROOT/build/cuda-phasefinder" || { echo "rebuild failed"; exit 1; }
 
 echo "=== models"
 mkdir -p build/models
@@ -38,7 +46,7 @@ MODEL=${TM_BENCH_MODEL:-$PWD/build/models/mace-omat-0-medium.model}
 ls -la build/models
 
 echo "=== tests"
-python -m pytest -q -W ignore -p no:cacheprovider tests/test_relax.py tests/test_torchsim.py \
+python -m pytest -q -W ignore -p no:cacheprovider tests/test_relax.py tests/test_cuda_oom.py tests/test_torchsim.py \
     tests/test_skin_neighbors.py tests/test_cuda_neighbors.py -rs
 
 echo "=== diagnosis of the synthetic-model energy gap"

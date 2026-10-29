@@ -48,6 +48,20 @@ assert _NLSYS.itemsize == 240
 
 
 def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False):
+    """:func:`_cuda_nl_search`, with a CUDA out-of-memory error from the native code raised as
+    ``torch.cuda.OutOfMemoryError`` (as ``TurboMACE.compute_torch`` does), so callers that back off on
+    OOM (torch-sim's autobatchers, ``turbomace.relax``) recognise it."""
+    import torch
+
+    try:
+        return _cuda_nl_search(pos, cell_np, pbc_np, cutoff, sysidx, self_interaction)
+    except RuntimeError as exc:
+        if "out of memory" in str(exc).lower() and not isinstance(exc, torch.cuda.OutOfMemoryError):
+            raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE neighbour list ({exc})") from exc
+        raise
+
+
+def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False):
     """Cell-list neighbour search on the GPU. Returns ``(snd, rcv, shift)`` int32 CUDA tensors.
 
     ``pos`` is a float64 CUDA tensor ``(N, 3)``, ``cell_np`` the row-vector cells ``(S, 3, 3)`` and
@@ -210,6 +224,8 @@ def cuda_neighbor_list(positions, cell, pbc, cutoff, system_idx, self_interactio
         If turbomace was built without CUDA, the cutoff is not finite and positive, a cell or position
         is not finite, a periodic cell is singular, two atoms coincide exactly (also across a periodic
         image), or a periodic wrap or image shift does not fit into int32.
+    torch.cuda.OutOfMemoryError
+        If the GPU runs out of memory (also for allocations inside the native search).
     ValueError
         If the shapes are wrong, ``positions`` is not on a CUDA device or ``system_idx`` is out of range.
     """

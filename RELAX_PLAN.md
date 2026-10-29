@@ -129,6 +129,40 @@ GPU job 59710573: 120 tests passed (relax, torch-sim adapter, skin rule, CUDA ne
 
 Job 59710572 (CPU suite): 635 passed, 48 skipped, 0 failed. Sweep job 59711572 was cancelled after the mixed-size tests passed (19), before it reached torch-sim. Resubmitted as GPU job 59713173, then sweep job 59713174.
 
+## Jobs 59713173 (GPU) and 59713174 (sweep), 29 Oct: what failed and the fixes
+- **GPU tests: 131 passed, 1 failed** (`test_engine_oom_is_torch_oom_and_the_engine_recovers`).
+  - The OOM was raised correctly as `torch.cuda.OutOfMemoryError`.
+  - The retry after freeing memory then failed with `CUDA error: out of memory at cuda_engine.cu:2718`, i.e. the `CK(cudaGetLastError())` at the end of `compute`.
+  - Cause: a failed `cudaMalloc` also records itself as the runtime's last error. The next, successful call found that stale error and reported it.
+  - Fix: `CK` and `check_buffer_cuda` clear the last error (`cudaGetLastError()`) before throwing.
+  - Probably the same stale error caused "neighbour list (assign): out of memory" in torch-sim's run right after its memory probe.
+- **Benchmark: `turbomace.relax` stopped with "CUDA backend needs radial spline tables".**
+  - The strained set mixes 7 elements (Na, Cl, Si, Cu, Mg, O, Ti). MACE-OMAT-0's radial tables depend on the element pair, so the tables for all 7 exceed the 512 MB budget. The CUDA engine raises there; the CPU engine would fall back to the exact MLP.
+  - Fix: `relax/driver.py::_element_groups`. When the run's union of elements does not fit (probed with a one-atom call), structures are grouped by element set, greedily merging sets while the union fits. The groups run one after another, with a `TurboMACEWarning`.
+  - Test: `test_element_groups_when_spline_tables_do_not_fit`.
+- **Sweep, tools stage:** crashed in `torch._inductor` reading a template with the ASCII codec (`UnicodeDecodeError`). Needs `PYTHONUTF8=1` in the job.
+- **Sweep, refill policy × batching** (MgO, FIRE, fmax 0.02, variable cell, about 8192 atoms per size, A100). JSON: `bench/results/relax-sweep-policy-fp{32,64}-59713174.json`. Seconds per structure relative to the best row of each size (1.00 = best):
+
+  | atoms × count | eager | auto | 0.5 | serial (best) | best atom-steps/s |
+  |---|---|---|---|---|---|
+  | fp64 8 × 1024 | 1.12 | 1.12 | **1.00** | 69 | 92k |
+  | fp64 64 × 128 | 1.07 | 1.11 | **1.00** | 10.5 | 112k |
+  | fp64 216 × 37 | **1.00** | 1.07 | 1.01 | 3.5 | 124k |
+  | fp64 512 × 16 | **1.00** | 1.11 | 1.12 | 1.81 | 141k |
+  | fp64 1000 × 8 | **1.00** | 1.10 | 1.14 | 1.35 | 148k |
+  | fp64 1728 × 4 | **1.00** | 1.05 | 1.03 | 1.16 | 148k |
+  | fp32 8 × 1024 | 1.16 | 1.08 | **1.00** | 85 | 116k |
+  | fp32 64 × 128 | 1.11 | 1.08 | **1.00** | 14 | 152k |
+  | fp32 216 × 37 | 1.03 | 1.09 | **1.00** | 4.8 | 176k |
+  | fp32 512 × 16 | **1.00** | 1.10 | 1.09 | 2.54 | 203k |
+  | fp32 1000 × 8 | **1.00** | 1.11 | 1.15 | 1.53 | 221k |
+  | fp32 1728 × 4 | **1.00** | 1.08 | 1.01 | 1.26 | 224k |
+
+  - Batched (`auto` routes all of these to the batch) beats serial at every size, still by 1.16-1.26x at 1728 atoms. So the 4096-atom serial threshold was never reached, and the GPU is not saturated by one 1728-atom structure.
+  - Lazy refill (0.5) wins for small structures; eager wins from about 216-512 atoms. This is the expected size dependence.
+  - `refill="auto"` was never best (5-12% behind). One cause found: the step right after a refill has no status read (its neighbour list is new), so the next timing covers the refill plus two steps, and only one was subtracted. The refill cost was therefore overestimated by a full step. Fixed: the cost now subtracts two steps, and step time is tracked per batch atom so a shrunk batch is predicted correctly. `RelaxStats` now records `step_time_per_atom` and `refill_costs`.
+  - Limitation: every size fit into one batch (8192 atoms against an automatic budget of about 100k), so refills only compacted and nothing was admitted from a queue. In-flight admission needs a sweep with `max_atoms` below the total.
+
 ## Planned: cost-based serial/batched choice (after the sweep, job 59711572)
 Today `batching="auto"` is a hard size threshold (`serial_atoms`). The plan is to replace it with a decision based on measured throughput:
 - **Calibration:** at the start of a run, or from a stored per-device table seeded by the sweep, time steps of a few batch sizes. That gives the engine's throughput curve, atom-steps/s against total atoms in the call. It saturates once the GPU is full.

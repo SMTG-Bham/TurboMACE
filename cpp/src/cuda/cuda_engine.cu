@@ -47,9 +47,11 @@ using fp = TM_REAL;  // feature / activation type of this build (geometry and ou
 #define CK(x)                                                                              \
   do {                                                                                     \
     cudaError_t e_ = (x);                                                                  \
-    if (e_ != cudaSuccess)                                                                 \
+    if (e_ != cudaSuccess) {                                                               \
+      (void)cudaGetLastError(); /* clear a non-sticky error so the next call does not see it */ \
       throw std::runtime_error(std::string("CUDA error: ") + cudaGetErrorString(e_) +     \
                                " at " __FILE__ ":" + std::to_string(__LINE__));            \
+    }                                                                                      \
   } while (0)
 #define CB(x)                                                                              \
   do {                                                                                     \

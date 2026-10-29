@@ -82,6 +82,8 @@ class RelaxStats:
     wall: float = 0.0
     max_atoms: int = 0
     batch_atoms: List[int] = field(default_factory=list)
+    step_time_per_atom: float = 0.0  # running mean of a plain step's wall time per batch atom (s)
+    refill_costs: List[float] = field(default_factory=list)  # measured extra time of each refill (s)
 
 
 @dataclass
@@ -308,27 +310,81 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
     kind = "cuda" if dev.type == "cuda" else "cpu"
     if serial_atoms is None:
         serial_atoms = _DEFAULT_SERIAL_ATOMS[kind]
-    if items:  # spline tables for every element of the run, built once
-        tm.engine.set_present_elements(sorted({int(v) for v in tm.species_of(
-            np.unique(np.concatenate([it.numbers for it in items])))}))
-    if batching == "serial":
-        groups = [(items, 1)]
-    elif batching == "batched":
-        groups = [(items, max_systems)]
-    else:
-        small = [it for it in items if it.n < serial_atoms]
-        big = [it for it in items if it.n >= serial_atoms]
-        groups = [(small, max_systems), (big, 1)]
     stats = RelaxStats()
     t0 = time.perf_counter()
     results: list = [None] * len(items)
     opt_kwargs = dict(optimizer_kwargs or {})
-    for group, cap in groups:
-        if group:
-            _run(group, tm, dev, kind, optimizer, opt_kwargs, fmax, steps, relax_cell, pressure, skin,
-                 max_atoms, cap, refill, structures, results, stats)
+    for elements, part in _element_groups(tm, dev, items):
+        tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
+        if batching == "serial":
+            groups = [(part, 1)]
+        elif batching == "batched":
+            groups = [(part, max_systems)]
+        else:
+            groups = [([it for it in part if it.n < serial_atoms], max_systems),
+                      ([it for it in part if it.n >= serial_atoms], 1)]
+        for group, cap in groups:
+            if group:
+                _run(group, tm, dev, kind, optimizer, opt_kwargs, fmax, steps, relax_cell, pressure, skin,
+                     max_atoms, cap, refill, structures, results, stats)
     stats.wall = time.perf_counter() - t0
     return (results, stats) if return_stats else results
+
+
+def _element_groups(tm, dev, items):
+    """Split the run into parts whose radial spline tables fit the engine's memory budget.
+
+    Normally one part holds every structure, with the tables built once for all the run's elements.
+    Tables grow with the number of element pairs for models with pair-dependent radials (e.g.
+    MACE-OMAT-0), and the CUDA and Metal engines raise when they exceed the budget. Then the
+    structures are grouped by element set, greedily merging sets while the union still fits, and
+    the parts run one after another with their own tables (warned once). The CPU engine falls back
+    to the exact radial MLP with its own warning instead, so it is not split.
+    """
+    if not items:
+        return []
+    sets: dict = {}
+    for it in items:
+        key = tuple(sorted({int(v) for v in tm.species_of(np.unique(it.numbers))}))
+        sets.setdefault(key, []).append(it)
+    union = sorted({e for k in sets for e in k})
+    if len(sets) == 1 or _tables_fit(tm, dev, union):
+        return [(union, items)]
+    import warnings
+
+    from .._warn import TurboMACEWarning
+
+    parts, cur, cur_items = [], set(), []
+    for key in sorted(sets, key=lambda k: (-len(k), k)):
+        if cur_items and not _tables_fit(tm, dev, sorted(cur | set(key))):
+            parts.append((sorted(cur), cur_items))
+            cur, cur_items = set(), []
+        cur |= set(key)
+        cur_items = cur_items + sets[key]
+    parts.append((sorted(cur), cur_items))
+    warnings.warn(f"radial spline tables for all {len(union)} elements of the run exceed the spline memory "
+                  f"budget; relaxing {len(parts)} groups of structures by element set one after another. "
+                  "Raise the budget (model.engine.set_options) to batch them together.",
+                  TurboMACEWarning, stacklevel=3)
+    return parts
+
+
+def _tables_fit(tm, dev, elements):
+    """Whether the engine can build spline tables for ``elements`` (CUDA and Metal raise if not)."""
+    if not getattr(tm, "is_cuda", False) and not getattr(tm, "is_metal", False):
+        return True
+    tm.engine.set_present_elements(list(elements))
+    f64 = dict(dtype=torch.float64, device=dev)
+    i32 = dict(dtype=torch.int32, device=dev)
+    try:  # one atom, no edges: prepares the tables only
+        tm.compute_torch(torch.zeros((1, 3), **f64), torch.tensor([elements[0]], **i32),
+                         torch.zeros(1, **i32), torch.zeros(0, **i32), torch.zeros(0, **i32),
+                         torch.zeros((0, 3), **f64), 1, forces=False, virial=False)
+    except RuntimeError as exc:
+        if "spline tables" in str(exc):
+            return False
+        raise
+    return True
 
 
 def _auto_max_atoms(dev, kind, tm):
@@ -348,7 +404,7 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
     bfgs = opt_name.lower() == "bfgs"
     r_list = tm.r_max + skin
     batch: Optional[_Batch] = None
-    t_plain = None       # running mean of a step without refill (s)
+    rate = None          # running mean of a plain step's time per batch atom (s)
     t_refill = None      # running mean of the extra cost of a refill (s)
     waste = 0.0
     need_refill = True
@@ -448,22 +504,26 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
             now = time.perf_counter()
             dt_step = now - t_prev
             t_prev = now
-            # dt_step spans everything since the previous sync: one step, plus the refill and
-            # rebuild that preceded it, if any
+            # dt_step spans everything since the previous sync. After a refill that is the refill, the
+            # first step of the new batch (which has no status read: its neighbour list is new) and
+            # this step; otherwise one step, with a skin rebuild if the previous step needed one.
             if refilled_last:
-                extra = max(dt_step - (t_plain or 0.0), 0.0)
+                extra = max(dt_step - 2 * (rate or 0.0) * b.n_atoms, 0.0)
                 t_refill = extra if t_refill is None else 0.7 * t_refill + 0.3 * extra
+                stats.refill_costs.append(extra)
                 refilled_last = False
             elif not rebuilt_last:
-                t_plain = dt_step if t_plain is None else 0.8 * t_plain + 0.2 * dt_step
+                r = dt_step / max(b.n_atoms, 1)
+                rate = r if rate is None else 0.8 * rate + 0.2 * r
+                stats.step_time_per_atom = rate
             if live_frac == 0.0:
                 need_refill = True
                 continue
             if live_frac < 1.0:
                 if refill == "eager":
                     need_refill = True
-                elif refill == "auto":
-                    waste += (1.0 - live_frac) * (t_plain or dt_step)
+                elif refill == "auto":  # engine time spent on finished atoms this step
+                    waste += (1.0 - live_frac) * b.n_atoms * rate if rate is not None else dt_step
                     need_refill = rebuild or waste >= (t_refill if t_refill is not None else dt_step)
                 else:
                     need_refill = live_frac < float(refill)

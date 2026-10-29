@@ -28,6 +28,7 @@ Examples::
 from __future__ import annotations
 
 import argparse
+import gc
 import os
 import sys
 import time
@@ -48,11 +49,15 @@ def build_parser():
     p.add_argument("--cell", choices=["variable", "fixed"], default="variable")
     p.add_argument("--refill", default="eager,auto,0.5")
     p.add_argument("--batching", default="auto")
+    p.add_argument("--max-atoms", type=int, default=None,
+                   help="atom budget of turbomace.relax; below --total-atoms structures queue for in-flight refill")
     p.add_argument("--device", choices=["cpu", "gpu"], default="gpu")
     p.add_argument("--precision", choices=["fp64", "fp32"], default="fp64")
     p.add_argument("--fmax", type=float, default=0.02)
     p.add_argument("--steps", type=int, default=500)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--spline-budget", type=float, default=None,
+                   help="radial spline table budget in MB (default: 4096 on GPU, the engine default on CPU)")
     p.add_argument("--output", default=None)
     return p
 
@@ -80,13 +85,14 @@ def main(argv=None):
     import torch
 
     from bench.compare_common import environment, load_mace_model, table, write_json
-    from bench.compare_relax import TS_OPTIMIZERS, load_model
+    from bench.compare_relax import TS_OPTIMIZERS, model_factory
 
     tools = args.tools.split(",")
     cell = args.cell == "variable"
     dev = "cuda" if args.device == "gpu" else "cpu"
-    tm, _ = load_model(argparse.Namespace(model=args.model, head=args.head, device=args.device,
-                                          precision=args.precision))
+    make_model, _ = model_factory(argparse.Namespace(model=args.model, head=args.head, device=args.device,
+                                                     precision=args.precision, spline_budget=args.spline_budget))
+    tm = make_model()  # turbomace.relax; turbomace-torchsim gets a new engine per size
     mace = None
     if any(t.startswith("mace") for t in tools):
         mace = load_mace_model(args.model)
@@ -117,8 +123,9 @@ def main(argv=None):
         except Exception as exc:
             rows.append({**base, "tool": tool, "s_per_structure": float("nan"),
                          "error": f"{type(exc).__name__}: {exc}"[:200]})
-            if dev == "cuda":
-                torch.cuda.empty_cache()
+        if dev == "cuda":  # release the tool's engine and caches before the next tool sizes its batches
+            gc.collect()
+            torch.cuda.empty_cache()
         print(rows[-1], flush=True)
 
     for size in [int(s) for s in args.sizes.split(",")]:
@@ -136,7 +143,8 @@ def main(argv=None):
                     sync()
                     t = time.perf_counter()
                     res, st = relax(structs, tm, optimizer=args.optimizer, fmax=args.fmax, steps=args.steps,
-                                    relax_cell=cell, refill=refill, batching=batching, return_stats=True)
+                                    relax_cell=cell, refill=refill, batching=batching, return_stats=True,
+                                    max_atoms=args.max_atoms)
                     sync()
                     wall = time.perf_counter() - t
                     atom_steps = sum(r.steps * len(r.atoms) for r in res)
@@ -145,12 +153,16 @@ def main(argv=None):
                                  "steps_mean": round(float(np.mean([r.steps for r in res])), 1),
                                  "converged": sum(r.converged for r in res), "refills": st.refills,
                                  "rebuilds": st.rebuilds, "atom_steps_per_s": round(atom_steps / wall),
-                                 "syncs_per_step": round(st.host_syncs / max(st.steps, 1), 2)})
+                                 "syncs_per_step": round(st.host_syncs / max(st.steps, 1), 2),
+                                 "max_atoms": st.max_atoms, "batch_steps": st.steps,
+                                 "step_us_per_atom": round(st.step_time_per_atom * 1e6, 3),
+                                 "refill_ms": round(1e3 * float(np.median(st.refill_costs)), 1)
+                                 if st.refill_costs else None})
                     print(table([rows[-1]], list(rows[-1])))
         if "turbomace-torchsim" in tools:
             from turbomace.torchsim import TorchSimModel
 
-            run_other("turbomace-torchsim", lambda: ts_optimize(structs, TorchSimModel(tm)), base, count)
+            run_other("turbomace-torchsim", lambda: ts_optimize(structs, TorchSimModel(make_model())), base, count)
         if "mace-torchsim" in tools:
             from mace.calculators.mace_torchsim import MaceTorchSimModel
 
@@ -192,7 +204,8 @@ def main(argv=None):
     for r in rows:
         r["s_per_structure"] = round(r["s_per_structure"], 4)
     cols = ["atoms", "count", "tool", "batching", "refill", "s_per_structure", "speedup_of_best_turbomace",
-            "steps_mean", "converged", "refills", "rebuilds", "atom_steps_per_s", "syncs_per_step", "best", "error"]
+            "steps_mean", "converged", "refills", "rebuilds", "atom_steps_per_s", "syncs_per_step", "max_atoms",
+            "step_us_per_atom", "refill_ms", "best", "error"]
     print()
     print(table(rows, cols))
     if args.output:

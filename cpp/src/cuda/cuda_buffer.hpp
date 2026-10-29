@@ -12,9 +12,13 @@
 namespace turbomace::cuda_detail {
 
 inline void check_buffer_cuda(cudaError_t result, const char* operation) {
-  if (result != cudaSuccess)
+  if (result != cudaSuccess) {
+    // A failed call also records itself as the runtime's last error; clear it so the next successful
+    // call's cudaGetLastError() check does not report this (non-sticky) failure again.
+    (void)cudaGetLastError();
     throw std::runtime_error(std::string("CUDA error from ") + operation + ": " +
                              cudaGetErrorString(result));
+  }
 }
 
 template <class T>
