@@ -84,11 +84,13 @@ Motivation: PhaseFinder's `fastrelax.py` showed 5-8.5x faster steps than torch-s
 
 ## Progress
 - [x] 0. Branch `gs_dev` checked out (identical to `main` at start).
-- [ ] 1. Shared skin rule
-- [ ] 2. Batched neighbour list
-- [ ] 3. Cell maths + fixed-cell mode
-- [ ] 4. Optimisers
-- [ ] 5. Driver
+- [x] 1. Shared skin rule: `neighbors.skin_reference` / `skin_bound`, used by `TorchSimModel`. `test_torchsim.py` and `test_skin_neighbors.py` pass (33).
+- [x] 2. Batched neighbour list: `neighbors.batched_neighbor_list`.
+- [x] 3. Cell maths + fixed-cell mode: `relax/cell.py`; fixed cell is `relax_cell=False` in the driver.
+- [x] 4. Optimisers: `relax/optimizers.py`.
+- [x] 5. Driver: `relax/driver.py`, public API `from turbomace.relax import relax`.
+  - The driver accepts any object with TurboMACE's `compute_torch` interface. The tests use a smooth Lennard-Jones model (`tests/relax_helpers.py`).
+  - Smoke test (LJ argon fcc, 4 cells, fmax 1e-4): all 5 optimisers match ASE BFGS + FrechetCellFilter within 2.5e-8 eV/atom. Fixed cell converges too.
 - [ ] 6. Tests
 - [ ] 7. Benchmarks (CPU here; GPU runs need an A100 job)
 - [ ] 8. Docs
