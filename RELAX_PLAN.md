@@ -110,6 +110,12 @@ Motivation: PhaseFinder's `fastrelax.py` showed 5-8.5x faster steps than torch-s
   - Log in `build/jobs/relax-gpu-<id>.out`, JSON in `bench/results/`.
 - 29 Oct: jobs 59710372/59710376 cancelled before starting (tests changed to the standard models), resubmitted as CPU job 59710572 and GPU job 59710573.
 
+- `sbatch scripts/cluster/relax_sweep.slurm` (A100, 6 h): mixed-size in-flight tests, then `bench/sweep_relax.py`. MgO supercells of 8 to 1728 atoms, about 8192 atoms per size.
+  - (1) refill policy (eager / auto / 0.5) × batching (auto / batched / serial) for turbomace;
+  - (2) turbomace.relax vs torch-sim + TurboMACE vs torch-sim + mace-torch vs ASE + mace-torch, in seconds per structure, fp64 and fp32.
+  - Submitted 29 Oct as job 59711572, after 59710573.
+  - Question it answers: lazy refill (0.5) may suit small structures, but a frozen large structure wastes far more engine time per step, so eager or auto may win there. The `auto` defaults (`serial_atoms`) should be set from this.
+
 ## Open question: 0.7 eV/atom gap on the synthetic model
 On the random synthetic MACE model (`helpers.make_model(zs=(6, 14))`), with 3 rattled 8-atom Si/C diamond cells and fmax 1e-3, final energies per atom differed from torch-sim's `optimize` (Frechet filter, same TurboMACE model) by up to 0.72 (L-BFGS), 0.07 (FIRE) and 0.22 (BFGS) eV/atom. Both tools reported convergence, and our returned forces and stress match a fresh calculator. Possible causes, not yet distinguished:
 - (a) the random model has no physical minimum, so the cells run to different places;
