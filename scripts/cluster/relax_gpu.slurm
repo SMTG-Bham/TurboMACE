@@ -14,6 +14,7 @@
 set -uo pipefail
 ROOT=${SLURM_SUBMIT_DIR:-$(pwd)}
 cd "$ROOT"
+module purge; module load bluebear
 module load bear-apps/2024a/live CUDA/12.6.0 OpenBLAS/0.3.27-GCC-13.3.0
 ENV=${PHASEFINDER_ENV:-/rds/projects/s/scanlodo-jm-green-h2/conda/conda_envs/phasefinder}
 export PATH="$ENV/bin:$PATH" LD_LIBRARY_PATH="$ENV/lib:${LD_LIBRARY_PATH:-}"

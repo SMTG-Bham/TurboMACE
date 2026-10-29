@@ -13,6 +13,7 @@
 set -euo pipefail
 ROOT=${SLURM_SUBMIT_DIR:-$(pwd)}
 cd "$ROOT"
+module purge; module load bluebear
 module load bear-apps/2024a/live CUDA/12.6.0 OpenBLAS/0.3.27-GCC-13.3.0
 ENV=${PHASEFINDER_ENV:-/rds/projects/s/scanlodo-jm-green-h2/conda/conda_envs/phasefinder}
 # CPU node: the CUDA build of the extension needs libcuda.so.1 at import, so use the driver stub
