@@ -91,7 +91,8 @@ Motivation: PhaseFinder's `fastrelax.py` showed 5-8.5x faster steps than torch-s
 - [x] 5. Driver: `relax/driver.py`, public API `from turbomace.relax import relax`.
   - The driver accepts any object with TurboMACE's `compute_torch` interface. The tests use a smooth Lennard-Jones model (`tests/relax_helpers.py`).
   - Smoke test (LJ argon fcc, 4 cells, fmax 1e-4): all 5 optimisers match ASE BFGS + FrechetCellFilter within 2.5e-8 eV/atom. Fixed cell converges too.
-- [~] 6. Tests: `tests/test_relax.py` written.
+- [x] 6. Tests: `tests/test_relax.py`, **46 passed** on CPU (29 Oct). The full CPU suite was re-run after this; see the log below.
+  - Variable cell is compared with ASE at fmax 1e-5 (lengths within 5e-4 Å). At 1e-4, soft argon cells of two correct runs differ by up to 2e-3 Å; the gap shrinks about 10x per decade of fmax, and energies agree to 1e-10 eV/atom.
   - Covers: maths; skin reuse never misses a pair; all 5 optimisers vs ASE (variable and fixed cell, incl. a cluster); step counts vs ASE; refill invariance (eager/auto/0.5); serial == batched; sync count; step limit; NaN guard; volume guard; argument checks; engine results == fresh calculator.
   - Integration smoke (synthetic MACE, CPU): forces/stress returned == fresh calculator to 1e-8; ~1.01 host syncs per step.
   - Energies vs torch-sim differ by up to 0.7 eV/atom on the *random* synthetic model. It has no physical minimum, so the two codes drift to different places. A meaningful torch-sim comparison needs a real model (`~/.cache/mace/macemh1model` or `MACEmatpespbeomatftmodel` on BlueBEAR); that is the benchmark's job.

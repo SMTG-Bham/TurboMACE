@@ -82,8 +82,8 @@ Lists are built at `r_max + skin` and reused under the same strain-aware rule as
 
 The tests in `tests/test_relax.py` check, for all five optimisers, that the relaxer reaches the same minima as ASE's optimisers with `FrechetCellFilter`. They use a smooth Lennard-Jones potential, so the minima are unique:
 
-- **Variable cell:** energy within 1e-6 eV/atom, cell lengths within 1e-3 Å.
-- **Fixed cell:** the same energy check, also for a cluster.
+- **Variable cell:** at `fmax` 1e-5, energy within 1e-8 eV/atom and cell lengths within 5e-4 Å. Soft argon lets a converged cell sit anywhere within the force threshold: at `fmax` 1e-4 two correct runs still differ by up to about 2e-3 Å.
+- **Fixed cell:** energy within 1e-6 eV/atom at `fmax` 1e-4, also for a cluster.
 
 They also check that:
 

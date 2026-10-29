@@ -40,13 +40,13 @@ class LJModel:
     precision = "fp64"
     r_max = RC
 
-    def __init__(self, nan_system=None):
+    def __init__(self, nan_element=None):
         self.engine = SimpleNamespace(set_present_elements=lambda els: None)
-        self.nan_system = nan_system  # make this system's energy NaN (guard tests)
+        self.nan_element = nan_element  # systems containing this element get a NaN energy (guard tests)
         self.calls = 0
 
     def species_of(self, numbers):
-        return np.zeros(len(numbers), dtype=np.int32)
+        return np.asarray(numbers, dtype=np.int32)  # the potential ignores species
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems,
                       version=-1, forces=True, virial=True):
@@ -59,8 +59,10 @@ class LJModel:
         energy = positions.new_zeros(n_systems).index_add(0, system.long()[snd], e_edge)
         energy.sum().backward()
         out = {"energy": energy.detach()}
-        if self.nan_system is not None:
-            out["energy"][self.nan_system] = float("nan")
+        if self.nan_element is not None:
+            marked = torch.zeros(n_systems, dtype=torch.bool).index_fill_(
+                0, system.long()[species == self.nan_element], True)
+            out["energy"] = torch.where(marked, float("nan"), out["energy"])
         if forces:
             out["forces"] = -pos.grad.detach()
         if virial:

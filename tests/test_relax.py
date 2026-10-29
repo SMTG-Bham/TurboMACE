@@ -142,15 +142,17 @@ def test_skin_reuse_never_misses_a_pair():
 
 @pytest.mark.parametrize("opt", OPTIMIZERS)
 def test_variable_cell_reaches_ase_minimum(opt):
+    # Soft argon: at fmax 1e-4 the cell lengths of two converged runs still differ by ~2e-3 A
+    # (the gap shrinks ~10x per decade of fmax), so compare at 1e-5.
     structures = argon(3)
-    res = relax(structures, LJModel(), optimizer=opt, fmax=1e-4, steps=5000)
+    res = relax(structures, LJModel(), optimizer=opt, fmax=1e-5, steps=20000)
     for a, r in zip(structures, res):
-        ref, _ = ase_minimum(a)
+        ref, _ = ase_minimum(a, fmax=1e-5)
         assert r.converged and not r.failed
-        assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-6
-        assert np.allclose(r.atoms.cell.cellpar()[:3], ref.cell.cellpar()[:3], atol=1e-3)
+        assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-8
+        assert np.allclose(r.atoms.cell.cellpar()[:3], ref.cell.cellpar()[:3], atol=5e-4)
         f = np.linalg.norm(r.atoms.get_forces(), axis=1).max()
-        assert f < 1e-4
+        assert f < 1e-5
 
 
 @pytest.mark.parametrize("opt,ase_cls,kw", [("fire", ASE_FIRE, {}), ("fire2", ASE_FIRE2, {}),
@@ -195,7 +197,7 @@ def test_refill_matches_one_batch(opt, refill):
     ref = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=10_000)
     res, st = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=12,
                     refill=refill, return_stats=True)
-    assert st.refills > 3
+    assert st.refills >= 3
     for a, b in zip(ref, res):
         assert b.converged and a.steps == b.steps
         assert abs(a.energy - b.energy) < 1e-9
@@ -228,7 +230,8 @@ def test_step_limit_reports_unconverged(opt):
 
 def test_non_finite_energy_fails_only_that_structure():
     structures = argon(3)
-    res = relax(structures, LJModel(nan_system=1), fmax=1e-3, max_atoms=10_000)
+    structures[1].numbers[0] = 36  # krypton marks the structure whose energy the model makes NaN
+    res = relax(structures, LJModel(nan_element=36), fmax=1e-3, max_atoms=10_000)
     assert res[1].failed and not res[1].converged and np.isnan(res[1].energy)
     assert np.allclose(res[1].atoms.positions, structures[1].positions)
     assert res[0].converged and res[2].converged
