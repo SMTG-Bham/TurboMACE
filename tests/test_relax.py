@@ -204,6 +204,43 @@ def test_refill_matches_one_batch(opt, refill):
         assert np.allclose(a.atoms.positions, b.atoms.positions, atol=1e-8)
 
 
+@pytest.mark.parametrize("opt", ["fire", "lbfgs", "bfgs"])
+@pytest.mark.parametrize("refill", ["eager", "auto", 0.5])
+def test_refill_with_mixed_sizes(opt, refill):
+    """Small and large cells in one queue, with a budget that fits one large cell next to a few small
+    ones: in-flight refill admits around the large cells (look-ahead), every structure still gets the
+    trajectory it gets alone, and the results stay in input order."""
+    rng = np.random.default_rng(11)
+    structures = []
+    for i, rep in enumerate([(1, 1, 1), (3, 3, 3), (1, 1, 2), (1, 1, 1), (3, 3, 2), (1, 2, 2), (1, 1, 1)]):
+        a = bulk("Ar", "fcc", a=5.3, cubic=True) * rep  # 4 to 108 atoms
+        a.rattle(0.05, seed=i)
+        a.set_cell(a.cell @ (np.eye(3) + 0.01 * rng.normal(size=(3, 3))), scale_atoms=True)
+        structures.append(a)
+    alone = [relax([a], LJModel(), optimizer=opt, fmax=1e-3, steps=3000)[0] for a in structures]
+    res, st = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=120,
+                    refill=refill, batching="batched", return_stats=True)
+    assert st.refills >= 2 and max(st.batch_atoms) <= 120
+    for s, a, b in zip(structures, alone, res):
+        assert len(b.atoms) == len(s)
+        assert b.converged and a.steps == b.steps
+        assert abs(a.energy - b.energy) < 1e-9
+        assert np.allclose(a.atoms.positions, b.atoms.positions, atol=1e-8)
+
+
+def test_auto_batching_runs_large_structures_alone():
+    small = argon(3)
+    big = bulk("Ar", "fcc", a=5.3, cubic=True) * (3, 3, 3)
+    big.rattle(0.05, seed=3)
+    model = LJModel()
+    sizes = []
+    orig = model.compute_torch
+    model.compute_torch = lambda *a, **k: (sizes.append((a[0].shape[0], a[6])), orig(*a, **k))[1]
+    relax(small + [big], model, fmax=1e-2, serial_atoms=100)
+    assert all(n_sys == 1 for n, n_sys in sizes if n >= 100)  # the 108-atom cell never shares a batch
+    assert any(n_sys > 1 for n, n_sys in sizes)                # the small ones do
+
+
 def test_serial_matches_batched_and_keeps_order():
     structures = argon(4, seed=9)
     a = relax(structures, LJModel(), fmax=1e-3, batching="batched")

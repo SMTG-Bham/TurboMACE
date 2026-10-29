@@ -1,0 +1,194 @@
+"""Relaxation speed against structure size: turbomace.relax, torch-sim and mace-torch.
+
+For each structure size (rattled, strained MgO rocksalt supercells of 8, 64, 216, 512, 1000, 1728 atoms,
+about ``--total-atoms`` atoms per size, so the work per size is comparable) every tool relaxes the same
+set with the same optimiser and ``fmax``:
+
+* ``turbomace``           ``turbomace.relax`` (one row per ``--refill`` policy and ``--batching`` mode)
+* ``turbomace-torchsim``  torch-sim's ``optimize`` driving TurboMACE's ``TorchSimModel``
+* ``mace-torchsim``       torch-sim's ``optimize`` driving mace-torch's ``MaceTorchSimModel``
+* ``mace-ase``            ASE optimiser + mace-torch ``MACECalculator``, one structure at a time
+
+torch-sim and mace-torch are used through their public APIs. The slow tools can be limited to the
+first ``--slow-count`` structures of each size; every row reports seconds per structure, and speedups
+are ratios of seconds per structure. ``turbomace`` rows also report optimiser steps per structure,
+refills and the atom-steps per second of the batch.
+
+The refill sweep answers "which in-flight policy suits which size": a frozen large structure wastes
+much more engine time per step than a small one, while a refill costs a neighbour-list rebuild and
+the engine's graph preparation.
+
+Examples::
+
+    python -m bench.sweep_relax --model build/models/mace-omat-0-medium.model --device gpu --precision fp32
+    python -m bench.sweep_relax --sizes 8,216,1000 --tools turbomace --refill eager,auto,0.5 \\
+        --batching auto,batched,serial
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+
+TOOLS = ("turbomace", "turbomace-torchsim", "mace-torchsim", "mace-ase")
+
+
+def build_parser():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--model", default="synthetic:small")
+    p.add_argument("--head", default=None)
+    p.add_argument("--sizes", default="8,64,216,512,1000,1728", help="atoms per structure (MgO: 8 r^3)")
+    p.add_argument("--total-atoms", type=int, default=8192, help="atoms per size (sets the structure count)")
+    p.add_argument("--max-count", type=int, default=1024)
+    p.add_argument("--slow-count", type=int, default=16, help="structures per size for mace-ase")
+    p.add_argument("--tools", default=",".join(TOOLS))
+    p.add_argument("--optimizer", default="fire", choices=["fire", "lbfgs", "bfgs"])
+    p.add_argument("--cell", choices=["variable", "fixed"], default="variable")
+    p.add_argument("--refill", default="eager,auto,0.5")
+    p.add_argument("--batching", default="auto")
+    p.add_argument("--device", choices=["cpu", "gpu"], default="gpu")
+    p.add_argument("--precision", choices=["fp64", "fp32"], default="fp64")
+    p.add_argument("--fmax", type=float, default=0.02)
+    p.add_argument("--steps", type=int, default=500)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--output", default=None)
+    return p
+
+
+def structures_of(n_atoms, count, seed):
+    import numpy as np
+    from ase.build import bulk
+
+    r = max(1, round((n_atoms / 8) ** (1 / 3)))
+    rng = np.random.default_rng(seed + n_atoms)
+    out = []
+    for i in range(count):
+        at = bulk("MgO", "rocksalt", a=4.21, cubic=True) * (r, r, r)
+        at.set_cell(at.cell @ (np.eye(3) + rng.normal(scale=0.02, size=(3, 3))), scale_atoms=True)
+        at.rattle(0.05, seed=seed + i)
+        out.append(at)
+    return out
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import numpy as np
+    import torch
+
+    from bench.compare_common import environment, load_mace_model, table, write_json
+    from bench.compare_relax import TS_OPTIMIZERS, load_model
+
+    tools = args.tools.split(",")
+    cell = args.cell == "variable"
+    dev = "cuda" if args.device == "gpu" else "cpu"
+    tm, _ = load_model(argparse.Namespace(model=args.model, head=args.head, device=args.device,
+                                          precision=args.precision))
+    mace = None
+    if any(t.startswith("mace") for t in tools):
+        mace = load_mace_model(args.model)
+        mace = mace.float() if args.precision == "fp32" else mace.double()
+    refills = [r if r in ("auto", "eager") else float(r) for r in args.refill.split(",")]
+    rows = []
+
+    def sync():
+        if dev == "cuda":
+            torch.cuda.synchronize()
+
+    def ts_optimize(structs, model):
+        import torch_sim as ts
+
+        init = {"cell_filter": ts.CellFilter.frechet} if cell else {}
+        t = time.perf_counter()
+        ts.optimize(structs, model, optimizer=getattr(ts.Optimizer, TS_OPTIMIZERS[args.optimizer]),
+                    max_steps=args.steps, init_kwargs=init, autobatcher=dev == "cuda",
+                    convergence_fn=ts.generate_force_convergence_fn(args.fmax, include_cell_forces=cell))
+        sync()
+        return time.perf_counter() - t
+
+    for size in [int(s) for s in args.sizes.split(",")]:
+        count = max(1, min(args.max_count, args.total_atoms // size))
+        structs = structures_of(size, count, args.seed)
+        n = len(structs[0])
+        base = {"atoms": n, "count": count}
+        print(f"\n== {n} atoms x {count} structures")
+        if "turbomace" in tools:
+            from turbomace.relax import relax
+
+            relax(structs[:2], tm, optimizer=args.optimizer, fmax=args.fmax, steps=5, relax_cell=cell)  # warm-up
+            for batching in args.batching.split(","):
+                for refill in refills:
+                    sync()
+                    t = time.perf_counter()
+                    res, st = relax(structs, tm, optimizer=args.optimizer, fmax=args.fmax, steps=args.steps,
+                                    relax_cell=cell, refill=refill, batching=batching, return_stats=True)
+                    sync()
+                    wall = time.perf_counter() - t
+                    atom_steps = sum(r.steps * len(r.atoms) for r in res)
+                    rows.append({**base, "tool": "turbomace", "refill": refill, "batching": batching,
+                                 "s_per_structure": wall / count, "wall_s": round(wall, 2),
+                                 "steps_mean": round(float(np.mean([r.steps for r in res])), 1),
+                                 "converged": sum(r.converged for r in res), "refills": st.refills,
+                                 "rebuilds": st.rebuilds, "atom_steps_per_s": round(atom_steps / wall),
+                                 "syncs_per_step": round(st.host_syncs / max(st.steps, 1), 2)})
+                    print(table([rows[-1]], list(rows[-1])))
+        if "turbomace-torchsim" in tools:
+            from turbomace.torchsim import TorchSimModel
+
+            wall = ts_optimize(structs, TorchSimModel(tm))
+            rows.append({**base, "tool": "turbomace-torchsim", "s_per_structure": wall / count,
+                         "wall_s": round(wall, 2)})
+            print(rows[-1])
+        if "mace-torchsim" in tools:
+            from mace.calculators.mace_torchsim import MaceTorchSimModel
+
+            dtype = torch.float32 if args.precision == "fp32" else torch.float64
+            wall = ts_optimize(structs, MaceTorchSimModel(mace, device=torch.device(dev), dtype=dtype))
+            rows.append({**base, "tool": "mace-torchsim", "s_per_structure": wall / count,
+                         "wall_s": round(wall, 2)})
+            print(rows[-1])
+        if "mace-ase" in tools:
+            from ase.filters import FrechetCellFilter
+            from ase.optimize import BFGS, FIRE, LBFGS
+            from mace.calculators import MACECalculator
+
+            calc = MACECalculator(models=mace, device=dev,
+                                  default_dtype="float32" if args.precision == "fp32" else "float64")
+            cls = {"fire": FIRE, "lbfgs": LBFGS, "bfgs": BFGS}[args.optimizer]
+            sub = structs[:args.slow_count]
+            t = time.perf_counter()
+            for a in sub:
+                b = a.copy()
+                b.calc = calc
+                cls(FrechetCellFilter(b) if cell else b, logfile=None).run(fmax=args.fmax, steps=args.steps)
+            wall = time.perf_counter() - t
+            rows.append({**base, "count": len(sub), "tool": "mace-ase", "s_per_structure": wall / len(sub),
+                         "wall_s": round(wall, 2)})
+            print(rows[-1])
+
+    # speedups: best turbomace row per size against each other tool, in seconds per structure
+    for size in sorted({r["atoms"] for r in rows}):
+        ours = [r for r in rows if r["atoms"] == size and r["tool"] == "turbomace"]
+        if not ours:
+            continue
+        best = min(ours, key=lambda r: r["s_per_structure"])
+        for r in rows:
+            if r["atoms"] == size:
+                r["speedup_of_best_turbomace"] = round(r["s_per_structure"] / best["s_per_structure"], 2)
+                r["best"] = r is best
+    for r in rows:
+        r["s_per_structure"] = round(r["s_per_structure"], 4)
+    cols = ["atoms", "count", "tool", "batching", "refill", "s_per_structure", "speedup_of_best_turbomace",
+            "steps_mean", "converged", "refills", "rebuilds", "atom_steps_per_s", "syncs_per_step", "best"]
+    print()
+    print(table(rows, cols))
+    if args.output:
+        write_json(args.output, {"args": vars(args), "environment": environment(), "rows": rows})
+        print("wrote", args.output)
+
+
+if __name__ == "__main__":
+    main()
