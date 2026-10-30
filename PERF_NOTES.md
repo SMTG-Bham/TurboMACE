@@ -47,6 +47,17 @@ The CPU benchmark scripts are outside the repository (`cpu_dev_*.sh`, `cpu_lap.p
 
 ---
 
+## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
+
+MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIRE, fmax 0.02, variable cell, 500 steps; jobs 59721212 (sizes, tools), 59765898 (mixed queue), 59773073 (policies after the cost model), 59765899 (CPU). JSON in `bench/results/relax-sweep-*`.
+
+- **Against other tools** (seconds per structure; `turbomace.relax` is this many times faster): see the README table. 2.7-48x over torch-sim driving TurboMACE (largest for small structures, where torch-sim's per-step host work dominates), about 27-30x over torch-sim with mace-torch, 40-535x over ASE with mace-torch.
+- **Step time** fits `t(n) = a + b n`: on the A100 fp32 `a` about 3 ms and `b` about 3.75 us per atom (4096 atoms: 18.5 ms, 13824: 55 ms). Throughput 200-245k atom-steps/s fp32 and 140-150k fp64 once batches hold more than about 4k atoms.
+- **Batched vs serial:** batching was never slower. A100: 69-85x at 8 atoms, 1.16-1.26x at 1728, 1.11x at 4096, equal from 8000 (one structure fills the 13.5k-atom budget). CPU (16 threads): 16x at 8 atoms, 4.1-4.5x at 64, 1.45-1.71x at 216, 1.05-1.11x at 512. Mixed queue of 8-4096 atoms on the A100: the cost-model `auto` matches the best setting; a 1000-atom serial threshold is 1.17x slower and serial 6.6x.
+- **Refill policy** (seconds per structure relative to the best of eager / auto / 0.5 at each size, after commit 453ec85): auto 1.000-1.011 everywhere (one batch and a queued 4096-atom budget, fp32 and fp64). Eager loses up to 1.48x for 8-atom structures (hundreds of refills), the 0.5 threshold up to 1.35x for 216-1000 atoms (frozen large structures stay too long).
+- **What did not work first:** a refill-cost estimate that counted the first fill (1.3 s with the spline tables) and a per-atom step rate without the fixed part: auto was then 5-12% behind. Then the timing-window estimate of a refill was often 0, so auto refilled like eager for small structures (up to 9% behind); the refill's host time is now a floor.
+- **Strained set against torch-sim** (256 structures, 2-24 atoms, 7 elements): 125-660x after the fix that keeps spline tables when the element set is unchanged (before it, every `relax()` call rebuilt the pair-radial tables, about 27 s).
+
 ## History: CUDA performance work, first session (2026-10-27)
 
 Hardware used: BlueBEAR A100 (sm_80), MACE-MP-0 medium, fp64. Build with `scripts/cluster/build.sh`

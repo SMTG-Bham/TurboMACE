@@ -199,6 +199,27 @@ Job 59710572 (CPU suite): 635 passed, 48 skipped, 0 failed. Sweep job 59711572 w
 - Tests: `test_step_model_fits_overhead_and_per_atom_cost`, `test_auto_batching_shares_large_structures_that_fit`.
 - Validation submitted: GPU re-sweep 59765898 (`STAGES=tests,policy,queue,mixed`; the new `mixed` stage puts sizes 8-4096 in one shuffled queue and compares auto, auto@4096, auto@1000 and serial), CPU sweep 59765899 (`scripts/cluster/relax_sweep_cpu.slurm`: batched vs serial on the CPU, and the mixed queue). Acceptance: auto within a few percent of the best fixed choice at every size.
 
+## Jobs 59732285, 59765898, 59765899, 30 Oct: the fixes measured
+- **Strained set after the spline-table fix (59732285):** `turbomace.relax` wall time per run fell from about 28 s to 0.7-2.3 s; torch-sim's stayed at 280-470 s. Speedup over torch-sim:
+
+  | | L-BFGS var | FIRE var | L-BFGS fixed | FIRE fixed |
+  |---|---|---|---|---|
+  | fp64 | 229x | 125x | 408x | 226x |
+  | fp32 | 348x | 203x | 661x | 213x |
+
+  These are tiny structures (2-24 atoms, 256 of them), where torch-sim's per-step overhead dominates. torch-sim's time includes one spline-table build for its fresh engine (seconds for 7 elements); ours had the tables already. Accuracy is unchanged (same minima as before).
+- **GPU re-sweep with the cost model (59765898, fp32 unless noted).** Seconds per structure of `refill="auto"` relative to the best fixed policy of each size:
+  - queue (4096-atom budget): fp32 1.000-1.004 at every size; fp64 1.000-1.001, except 8 atoms 1.09 (0.5 best). Before: 1.00-1.07.
+  - one batch: 1.000 at 8 atoms, 1.067 at 64, 1.037 at 216, at most 1.007 from 512. Before: 1.04-1.10.
+  - mixed queue (sizes 8-4096 shuffled, 1219 structures): auto 1.002, auto@4096 1.000, auto@1000 1.166, serial 6.59.
+  - Remaining gap (small structures): the measured refill cost was often 0, because the timing window (time since the last sync minus two modelled steps) hides it, so auto refilled nearly as often as eager. Commit 453ec85 bounds it below by the refill's host time (harvest, admission, merge, while the GPU is idle). Re-measured by 59773073.
+- **CPU sweep (59765899, Xeon Platinum 8480CL, 16 threads, MACE-OMAT-0, MgO):** batched beats serial at every size: 16x at 8 atoms, 4.1-4.5x at 64, 1.45-1.71x at 216, 1.05-1.11x at 512. Mixed queue (8-1000 atoms): auto 1.005-1.024 of the best, `serial_atoms=216` 1.12-1.21, serial 2.2-2.3x. So the batching decision holds on the CPU too.
+- Jobs 59765677 (CPU suite) and 59765898 were marked FAILED: 8 test failures from the refill-count change and the native buffer test's CUDA stub (no `cudaGetLastError`), and the sweep script's exit status (a skipped last stage). Fixed in 453ec85; CPU suite rerun as 59773071.
+
+## Jobs 59773071 (CPU suite) and 59773073 (sweep), 30 Oct
+- **Refill policy after the host-time floor (453ec85):** auto 1.000-1.011 of the best fixed policy at every size, one batch and queued, fp32 and fp64 (small structures were up to 1.09 before). Accepted: `auto` stays the default.
+- **CPU suite:** 649 passed, 1 failed: `tests/qualification/test_q1_parity.py::test_cpu_against_mace[residual-exact-tols0]`, forces 2.4e-9 eV/A against a 1.5e-9 criterion. The test path does not touch present elements or the relaxer, and it passed in 59765677 with the same extension build, so it looks like a marginal, run-dependent result (mace-torch oracle reductions?). Job 59777310: passes in isolation 5 of 5 times, and at 1 and 4 threads. So it fails only inside the full suite (order or state left by an earlier test, or the oracle's reductions); worth a look separately, not caused by the relax work.
+
 ## Next steps (for whoever picks this up)
 1. Run `python -m pytest -q -W ignore tests/test_relax.py` and fix anything that fails. Then run the full CPU suite (`-m "not cuda and not slow"`); 399 passed before this work.
 2. On a GPU node:

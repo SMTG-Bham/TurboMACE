@@ -269,6 +269,18 @@ python -m bench.compare_relax --model macemh1model --head matpes_r2scan --set ai
     --airss-dir ../phasefinder_results/Mg-Sb-O_test/airss_structures --count 600 --device gpu --precision fp32
 ```
 
+**Relaxation against size** (`bench/sweep_relax.py`): MgO supercells of 8-1728 atoms (about `--total-atoms` atoms
+per size), `turbomace.relax` (refill policies × batching modes) against torch-sim + TurboMACE, torch-sim +
+mace-torch and ASE + mace-torch, in seconds per structure. `--mixed` puts all sizes into one shuffled queue;
+`--batching auto@N` sets `serial_atoms=N`. Rows report the fitted step time (`step_ms_fixed`, `step_us_per_atom`)
+and the median refill cost. `scripts/cluster/relax_sweep.slurm` (A100, `STAGES=` selects stages) and
+`relax_sweep_cpu.slurm` run the sweeps used in `PERF_NOTES.md`.
+
+```bash
+python -m bench.sweep_relax --model build/models/mace-omat-0-medium.model --device gpu --precision fp32 \
+    --tools turbomace --refill eager,auto,0.5 --max-atoms 4096 --total-atoms 32768
+```
+
 Notes for reading the numbers:
 
 * mace-torch cannot run on the Apple GPU (its model casts energies to float64), so on a Mac its tools use the CPU

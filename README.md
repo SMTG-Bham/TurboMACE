@@ -118,7 +118,7 @@ results, accuracy checks, and revision-to-revision regression comparisons.
 | CPU engine, fp32 (`precision="fp32"`) | Float32 features, activations and gradients with `sgemm`; geometry, spline tables, ZBL and the force/virial accumulation stay float64. Same tolerances as CUDA fp32 against mace-torch on the tested variants. Built as a second copy of the CPU engine (`turbomace::f32`) |
 | CUDA engine, fp32 (`precision="fp32"`) | Float32 features, activations and gradients with cuBLAS Sgemm; geometry and outputs stay float64. Within ~2e-5 eV/atom, ~2e-4 eV/Å of mace-torch on the tested variants |
 | ASE calculator, torch-sim model (Verlet skin, batching, autobatchers), torch autograd op, native cell-list neighbour list | Done and tested (torch-sim also on GPU) |
-| Batched relaxation (`turbomace.relax`: FIRE, FIRE 2.0, ABC-FIRE, L-BFGS, BFGS; fixed or variable cell; in-flight refill) | Reaches ASE's minima on CPU tests (Lennard-Jones, all five optimisers); GPU speed and torch-sim comparison in progress (`bench/compare_relax.py`) |
+| Batched relaxation (`turbomace.relax`: FIRE, FIRE 2.0, ABC-FIRE, L-BFGS, BFGS; fixed or variable cell; in-flight refill) | Reaches ASE's and torch-sim's minima in tests (Lennard-Jones, synthetic MACE, MACE-MP-0 against ASE + mace-torch); on an A100 2.7-48x faster than torch-sim driving TurboMACE and about 28x faster than torch-sim with mace-torch (see Performance) |
 | Charge/spin `embedding_specs`, AttResidual block | Done on CPU and CUDA |
 | Metal engine, fp32 (`device="metal"`) | Apple GPUs: model-specialised conv and symmetric-contraction kernels compiled at run time, zero-copy torch `mps` tensors, torch-sim on `mps`, the torch op. Within 2e-5 eV/atom, 2e-4 eV/Å of mace-torch on eleven synthetic variants; deterministic. Synthetic models only so far |
 | Rejected inputs | An edge of length zero, below 1e-12 A or not finite raises `RuntimeError` in the CPU and Metal engines (not CUDA yet); the engine stays usable. Element reference energies are added in float64 on the CPU and Metal, so large offsets cost fp32 no resolution |
@@ -168,6 +168,21 @@ TurboMACE's fp32 engine is 1.9× faster than its own fp64 one. mace-torch (fp64,
 These come from a single GPU model and one test system; treat them as indicative. The bare engine call is another 5-10% faster than the torch-sim path (see `PERF_NOTES.md`). `bench/` has the benchmark scripts.
 
 How it gets there on CUDA: each convolution layer and the symmetric contraction are specialised at load time with NVRTC (paths, Clebsch-Gordan entries and component indices become compile-time constants, so accumulators live in registers). Models whose contraction is very large, or that use the Att block's materialised weights, fall back to the generic kernels automatically.
+
+### Batched relaxation (`turbomace.relax`)
+
+A100 80 GB, MACE-OMAT-0 medium, rattled and strained MgO supercells, FIRE, fmax 0.02 eV/Å, variable cell, about 8192 atoms of structures per size. Seconds per structure, as multiples of `turbomace.relax` (higher = `turbomace.relax` is faster):
+
+| atoms | torch-sim + TurboMACE fp64 / fp32 | torch-sim + mace-torch fp64 / fp32 | ASE + mace-torch fp64 / fp32 |
+|---|---|---|---|
+| 8 | 24x / 48x | 38x / 41x | 430x / 535x |
+| 64 | 8.8x / 14.7x | 29x / 30x | 68x / 91x |
+| 216 | 4.9x / 8.3x | 28x / 28x | 60x / 76x |
+| 512 | 3.1x / 6.9x | 27x / 28x | 51x / 66x |
+| 1000 | 2.7x / 4.3x | 28x / 28x | 41x / 51x |
+| 1728 | 2.9x / 4.5x | 30x / 30x | 40x / 48x |
+
+On 256 tiny strained structures (2-24 atoms, 7 elements, fmax 0.01) it is 125-660x faster than torch-sim driving TurboMACE, with the same minima for all but up to 6 structures (rattled starts that take a different path). Batching was never slower than serial (on the A100 and on a Xeon 8480 CPU), and `refill="auto"` is within 1.1% of the best fixed refill policy at every size. Reproduce with `python -m bench.sweep_relax` and `python -m bench.compare_relax`; details in `PERF_NOTES.md`.
 
 ### Apple GPU (Metal)
 
