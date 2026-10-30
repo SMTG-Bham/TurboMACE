@@ -41,6 +41,9 @@ class CudaEngine {
   // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
   void set_tile_rows(int64_t rows);
   int64_t tile_rows() const;
+  // With tile_rows 0: tile automatically when the untiled plan does not fit in device memory (default on)
+  void set_auto_tile(bool on);
+  bool auto_tile() const;
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
@@ -82,6 +85,9 @@ class CudaEngineF32 {
   // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
   void set_tile_rows(int64_t rows);
   int64_t tile_rows() const;
+  // With tile_rows 0: tile automatically when the untiled plan does not fit in device memory (default on)
+  void set_auto_tile(bool on);
+  bool auto_tile() const;
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.

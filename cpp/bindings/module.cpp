@@ -115,6 +115,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def("memory_report", &CudaEngine::memory_report)
       .def_prop_rw("checkpointing", &CudaEngine::checkpointing, &CudaEngine::set_checkpointing)
       .def_prop_rw("tile_rows", &CudaEngine::tile_rows, &CudaEngine::set_tile_rows)
+      .def_prop_rw("auto_tile", &CudaEngine::auto_tile, &CudaEngine::set_auto_tile)
       .def("set_input_ptr", &CudaEngine::set_input_ptr)
       .def("check_geometry", &CudaEngine::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(
@@ -146,6 +147,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def("memory_report", &CudaEngineF32::memory_report)
       .def_prop_rw("checkpointing", &CudaEngineF32::checkpointing, &CudaEngineF32::set_checkpointing)
       .def_prop_rw("tile_rows", &CudaEngineF32::tile_rows, &CudaEngineF32::set_tile_rows)
+      .def_prop_rw("auto_tile", &CudaEngineF32::auto_tile, &CudaEngineF32::set_auto_tile)
       .def("set_input_ptr", &CudaEngineF32::set_input_ptr)
       .def("check_geometry", &CudaEngineF32::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(
