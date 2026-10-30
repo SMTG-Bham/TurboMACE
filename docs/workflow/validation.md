@@ -92,11 +92,13 @@ and broader checkpoint coverage remain separate qualification tasks.
 
 ## Determinism
 
-Reductions in the engine are deterministic, and CUDA results repeat from run to run (tested). The CPU engine's reductions are deterministic as well.
+Reductions in the engine are deterministic, and CUDA results repeat from run to run (tested). The CPU engine's reductions are deterministic as well. Receiver-tiled CUDA runs (large systems, or `engine.tile_rows`) are deterministic too, but sum in a different order from untiled runs: they agree to about 1e-15 relative in fp64 and about 1e-6 in fp32, not bit for bit. Buffer planning (`TM_PLAN`), checkpointing, the GPU graph build and integer image shifts do not change any result bit.
 
 ## Behaviour contracts
 
 These conditions raise instead of returning a number. They are tested and should not be relaxed silently.
+
+- CUDA `compute_torch` with int32 `shifts` (image indices) without `cells` as a float64 `(S, 3, 3)` tensor on the model's device, or with `sender=receiver=shifts=None` for any version, atom count or system count other than the last `prepare_graph` call.
 
 | Condition | Result |
 | --- | --- |

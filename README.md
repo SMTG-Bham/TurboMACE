@@ -149,6 +149,7 @@ results, accuracy checks, and revision-to-revision regression comparisons.
 | Charge/spin `embedding_specs`, AttResidual block | Done on CPU and CUDA |
 | Metal engine, fp32 (`device="metal"`) | Apple GPUs: model-specialised conv and symmetric-contraction kernels compiled at run time, zero-copy torch `mps` tensors, torch-sim on `mps`, the torch op. Within 2e-5 eV/atom, 2e-4 eV/Å of mace-torch on eleven synthetic variants; deterministic. Synthetic models only so far |
 | Geometry and energy precision | CPU/Metal evaluations and checked CUDA paths reject undefined geometry; default CUDA tensor calls stay asynchronous. CPU/CUDA final energies and Metal host-array energies preserve double offsets even with fp32 features; resident MPS outputs remain float32. |
+| Large systems on CUDA | Lifetime-planned buffers, automatic receiver tiling, GPU graph build and engine-owned graphs: MACE-OMAT-0 medium (fp32) runs 12.3M atoms of SrTiO3 on one A100 80 GB (about 375k untiled). Tiled runs are deterministic and agree with untiled ones to rounding; see the compute guide (Large systems) |
 | Not supported yet | LAMMPS pair style |
 
 Run `pytest -m "not cuda and not slow"` for CPU validation and
@@ -236,7 +237,8 @@ On Apple Silicon `pip install -e .` also builds the Metal backend; it needs only
 | `TM_TIMING=1` | Metal: a line per call with host, encode, GPU and post-processing times and a dispatch census |
 | `TM_FASTMATH=0`, `TM_FUSE=1`, `TM_GPU_FORCES=1`, `TM_RECV_J=n` | Metal tuning switches (strict-rounding shaders, fused conv backward, float32 GPU forces on the array path, receiver chunk count); defaults are the fastest measured. See `docs/workflow/configuration.md` |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic for systems under 256 atoms) |
-| `TM_PLAN=0` | CUDA: give every node value its own buffers instead of sharing one arena by lifetime (A/B and debugging; uses about 2.6x more device memory). Also disables `model.engine.checkpointing` (recompute layer internals in the backward pass: about 1.3x less memory, about 8% slower) |
+| `TM_PLAN=0` | CUDA: give every node value its own buffers instead of sharing one arena by lifetime (A/B and debugging; uses about 2.6x more device memory). Also disables `model.engine.checkpointing` (recompute layer internals in the backward pass: about 1.3x less memory, about 8% slower) and tiling |
+| `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
 | `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module: `base` (portable x86-64), `v3` (AVX2+FMA), `v4` (AVX-512). Default: the newest one the CPU supports; an unsupported or missing choice falls back to `base` |
 | `OMP_NUM_THREADS` | Number of CPU threads |

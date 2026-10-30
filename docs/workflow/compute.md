@@ -119,6 +119,34 @@ On a Metal model, resident `mps` tensors are used in place. Geometry, forces and
 
 `compute` builds neighbour lists with a native cell-list implementation on the CPU and Metal, and with the GPU cell list on CUDA (from 128 atoms per call). It rejects coincident atoms (including coincident periodic images), non-finite positions or cells, and singular periodic cells with a `RuntimeError`. Positive separations are not regularised. Checked engine evaluations also reject distances whose squared norm underflows or whose consumed radius/inverse cannot be represented; these limits depend on the backend and requested outputs.
 
+## Large systems (CUDA)
+
+The CUDA engine sizes its device memory by plan rather than keeping every intermediate for the whole
+call, and switches to receiver tiling on its own when a call would not otherwise fit:
+
+- **Buffer planning.** Node values (data and gradients) share one arena by lifetime. On MACE-OMAT-0
+  medium (SrTiO3, fp32) this alone takes the engine from 213 to 71 KB/atom; results are unchanged.
+- **Receiver tiling.** When the untiled plan does not fit in free device memory, every interaction layer
+  runs over tiles of receivers (`model.engine.auto_tile`, on by default; `model.engine.tile_rows = n` fixes
+  the tile size, `0` with `auto_tile = False` disables it). Only each layer's inputs and outputs stay
+  graph-sized; edge geometry, spherical harmonics, forces and the virial are formed per tile; each tile
+  recomputes its layer's forward pass during the backward pass. Tiled results are deterministic and agree
+  with untiled ones to rounding (about 1e-15 relative in fp64), but are not bit-identical.
+- **Graph build on the GPU.** Large neighbour lists (2^18 edges or more) are sorted on the device.
+- **Engine-owned graphs.** `model.prepare_graph(species, system, sender, receiver, image_shifts, S, version)`
+  builds the internal graph and keeps the int32 image indices (packed into one byte per edge when they
+  are -1, 0 or 1); later `compute_torch` calls with that version pass `sender=receiver=shifts=None` and
+  `cells=`, so the caller can free its neighbour list. `compute_torch` also accepts int32 image indices as
+  `shifts` together with `cells` (the engine forms the shift vectors). `compute()`, `turbomace.relax` and
+  `turbomace.md` use both on CUDA, and `model.engine.release_workspace()` before building a neighbour list
+  for 1M atoms or more.
+
+On one A100 80 GB, MACE-OMAT-0 medium in fp32 evaluates about 375k atoms of SrTiO3 untiled and 12.3M
+atoms tiled (energy, forces and stress; two consecutive calls with a neighbour-list rebuild between them).
+Tiling costs time: at 400k atoms a call takes 1.29 s untiled, 1.73 s with 32k-row tiles and 2.35 s with
+1k-row tiles; a 12.3M-atom call takes about 80 s. `model.engine.memory_report()` lists device memory by
+category and the active tile size (`tile_rows_active`); `TM_PROFILE=1` times each step inside tiled layers.
+
 ## Threads
 
 The CPU backend uses OpenMP; set the thread count with `OMP_NUM_THREADS`.

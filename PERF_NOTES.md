@@ -164,6 +164,32 @@ A100. Cost, same binary on vs off (median of 50 calls, 3 rounds): fp32 1,080 / 8
 conv output and its gradient (8 and 20 KB/atom of data in the two layers): the next step is to tile each
 layer over receivers so that only layer inputs and outputs stay graph-sized.
 
+## Large systems on CUDA: tiling, GPU graph build, engine-owned graphs (2026-10-30, A100-80GB, #24-#34)
+
+MACE-OMAT-0 medium, rattled SrTiO3 (74 edges/atom), fp32, energy + forces + stress, `bench.memory_breakdown`
+and two consecutive `compute()` calls with a neighbour-list rebuild between them.
+
+| Step | Engine KB/atom (fp32, 135k atoms) | Largest run |
+|---|---:|---:|
+| start | 213 | ~375k |
+| lifetime arena #22, exact arena | 71 | ~1.1M |
+| receiver tiling #25, readouts moved | 15.6 (4k-row tiles) | 3.07M |
+| per-tile geometry, forces, virial #29 | 10.9 | 5.0M |
+| compact lists, lean graph #30-#33 | 8.1 (planned tile arena #34) | 12.3M (78 GiB) |
+
+Graph build at 127M edges: host sort 31 s, CUB device build about 0.2 s (identical graph). At 12.3M atoms:
+node arena 64.6 GiB (5.5 KB/atom, mostly the layer-2 conv input and its gradient), graph 3.9 GiB (sender,
+row_ptr), packed image shifts 0.9 GiB, tile sender lists 5.2 GiB; a call takes 78-89 s.
+
+Profile at 397,535 atoms (`TM_PROFILE=1`, one steady-state call): untiled 1287 ms = conv backward 788
+(receiver pass 471, sender pass 317), conv forward 230, linear 110, symcon 55. With 32k-row tiles 1725 ms:
+replayed layer forward about 307 (conv 230), sender pass +69 (split per-tile lists), per-tile geometry +34,
+row copies and forces +30. Tile size: 32k 1735 ms, 4k 1877 ms, 1k 2351 ms (launches and small GEMMs).
+
+Tried and not kept: a receiver pass with one warp per edge (lanes over channels, butterfly sums, no shared
+memory or barriers): correct but 599 vs 472 ms; the block-per-receiver kernel's 128 channel threads per edge
+outweigh its per-edge barrier.
+
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 
 MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIRE, fmax 0.02, variable cell, 500 steps; jobs 59721212 (sizes, tools), 59765898 (mixed queue), 59773073 (policies after the cost model), 59765899 (CPU). JSON in `bench/results/relax-sweep-*`.

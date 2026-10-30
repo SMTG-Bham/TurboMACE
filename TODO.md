@@ -36,6 +36,12 @@ has the detail behind most items; this list is the order to work through them in
       CPU, CUDA and Metal; archive the JSON next to the baselines.
 - [ ] Benchmark the AttResidual block (it materialises E x K weights; memory could be large).
 
+## Large systems on CUDA (#19, branch `cuda-tiling`)
+- [ ] Regression tests in `tests/` for tiled runs (tiled vs untiled across variants, NVRTC and `TM_JIT=0`, determinism), the GPU graph build (`TM_DEVICE_GRAPH_EDGES=1` bit identity), `prepare_graph` / `None` edges, int32 image shifts and auto tiling; today these checks are scripts outside the repository.
+- [ ] Speed of tiled runs (#34): the replayed layer forward costs about 25% at 400k atoms and small tiles up to +80%. Ideas: tiles that are spatially compact across species (fewer, denser per-tile sender lists, smaller tile lists), keeping the replayed values when memory allows, fewer launches per tile (CUDA graphs per tile shape).
+- [ ] Conv backward is 61% of an untiled call (receiver pass 37%, sender pass 25%). A warp-per-edge receiver pass was tried and was slower (599 vs 472 ms at 400k atoms); see PERF_NOTES.md.
+- [ ] Multi-system batches with tiling are covered by the variant checks only on small systems; check per-system virials of large tiled batches.
+
 ## Known correctness gaps (`CLAUDE.md`, "Qualification backlog")
 - [x] E16 for FP64 CPU/CUDA: retain double spline coefficients and measure sampled error after storage.
 - [ ] E16 remaining: the FP32/Metal rounding floor and phonon/Hessian convergence for non-C2 splines.

@@ -49,6 +49,8 @@ This page lists every option and environment variable. Defaults are shown in the
 The spline memory budget behaviour for models with many elements or element-pair-dependent radials has not been tested at scale.
 :::
 
+On CUDA, `model.engine.auto_tile` (default `True`) runs interaction layers over receiver tiles when the untiled plan does not fit in free device memory; `model.engine.tile_rows = n` fixes the tile size (`0`: automatic or off). `model.prepare_graph(...)` lets the engine own a neighbour list's graph so later `compute_torch` calls pass `sender=receiver=shifts=None` with `cells=`, and `model.engine.release_workspace()` frees the node arena and tile buffers until the next call. See {doc}`compute` (Large systems).
+
 On CUDA, `model.engine.checkpointing = True` recomputes each interaction layer's internal values just before that layer's backward pass instead of keeping them from the forward pass. Results are bit-identical; on MACE-OMAT-0 medium it lowers device memory per atom by about 1.3x (fp32 71 to 55 KB/atom, fp64 132 to 100 KB/atom) and costs about 8% of the call time. It is off by default. `model.engine.memory_report()` returns the engine's device memory by category.
 
 ## Warnings
@@ -87,7 +89,8 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 | `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine. See below. |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) or the model-specialised kernels (Metal) and use the generic ones. |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off or on. Default: automatic for systems under 256 atoms. |
-| `TM_PLAN=0` | CUDA: keep every node value (data and gradient) in its own buffer for the whole call instead of placing them in one arena by lifetime. For A/B comparisons and debugging; it uses about 2.6x more device memory on MACE-OMAT-0 medium. |
+| `TM_PLAN=0` | CUDA: keep every node value (data and gradient) in its own buffer for the whole call instead of placing them in one arena by lifetime. For A/B comparisons and debugging; it uses about 2.6x more device memory on MACE-OMAT-0 medium. Also disables tiling. |
+| `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default `262144`; smaller graphs are sorted on the host). Both builds give identical graphs; `1` forces the GPU build (testing). |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy. On Metal also the pipeline thread limits (a register-pressure indicator) and the conv and symmetric-contraction sizes. |
 | `TM_TIMING=1` | Metal: one line per call with host, encode, GPU and post-processing times and a dispatch census. |
 | `TM_FASTMATH=0` | Metal: compile the specialised kernels without fast math (slower, strict IEEE rounding). |
