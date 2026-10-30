@@ -12,16 +12,16 @@ cd TurboMACE
 pip install -e .
 ```
 
-This builds the C++ backend, the CUDA backend when `nvcc` is found, and the Metal backend on macOS. The only runtime dependency is NumPy. Optional extras add the front ends:
+This builds the C++ backend, the CUDA backend when `nvcc` is found, and the Metal backend on macOS. The runtime dependencies are NumPy and safetensors. Optional extras add the front ends:
 
 ```bash
-pip install -e '.[export]'      # torch, mace-torch, safetensors: needed by turbomace-export
+pip install -e '.[export]'      # torch and mace-torch: needed by turbomace-export
 pip install -e '.[ase]'         # ase: the ASE calculator
 pip install -e '.[torchsim]'    # torch and torch-sim-atomistic: the torch-sim model
 pip install -e '.[test]'        # everything the test suite needs
 ```
 
-Loading a `.tmace` file needs `safetensors`, which the `export` and `test` extras install.
+The base installation can read and write `.tmace` files without installing PyTorch or the export extra.
 
 ## Build options
 
