@@ -17,6 +17,11 @@ res = model.compute(atoms, node_energy=True)      # atoms is an ase.Atoms or lis
 model32 = tm.load("model.tmace", device="cuda", precision="fp32")  # float32 features, float64 API (CPU too)
 calc = TurboMACECalculator(model)                # ASE
 ts_model = TorchSimModel(model)                  # torch-sim
+
+from turbomace.relax import relax                 # batched relaxation, no torch-sim needed
+from turbomace.md import md                       # batched NVE / NVT molecular dynamics
+relaxed = relax(structures, model, optimizer="lbfgs", fmax=0.01)   # list of ase.Atoms; cell relaxed too
+runs = md(structures, model, ensemble="nvt_langevin", temperature=300, timestep=1.0, steps=10_000)
 ```
 
 See `CONTRIBUTING.md` for the speed-first and clean-room rules, and `PERF_NOTES.md` for profiling notes and what was tried.
