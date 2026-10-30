@@ -14,7 +14,7 @@ import json
 import numpy as np
 
 CATEGORIES = ("edge_values", "node_values", "graph", "edge_geometry", "op_workspaces", "outputs",
-              "graph_replay_staging", "tile_arena", "tile_lists")
+              "graph_replay_staging", "tile_arena", "tile_lists", "tile_edges")
 
 
 def perovskite(n: int, seed: int = 0):
