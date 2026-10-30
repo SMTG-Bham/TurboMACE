@@ -22,6 +22,7 @@
 #include <cstring>
 #include <map>
 #include <sstream>
+#include <functional>
 #include <set>
 
 #include <cub/device/device_radix_sort.cuh>
@@ -273,6 +274,15 @@ struct CudaEngineImpl {
     for (auto& k : gwarm) k = -1;
   }
   std::map<int, std::pair<const double*, int64_t>> inputs;  // node_input: device ptr, size
+  // TM_PROFILE: ops may time parts of themselves (set by compute while profiling)
+  std::function<void(const char*)> prof_begin;
+  std::function<void()> prof_end;
+  void mark(const char* name) {
+    if (prof_begin) prof_begin(name);
+  }
+  void unmark() {
+    if (prof_end) prof_end();
+  }
 
   // Node values share one arena; offsets come from each buffer's lifetime over the forward and backward
   // schedule, so buffers that are never live together overlap (#22). A gradient is zeroed when its
@@ -302,6 +312,11 @@ struct CudaEngineImpl {
     int first = 0, last = 0;
     std::vector<int> local, proxied, replay, fwd_gather, fwd_scatter, bwd_gather, gprox;
     std::vector<int64_t> d_off, g_off;  // per value: offset of its tile buffer (-1: none)
+    std::vector<int64_t> d_off_b;       // local values: data buffer in the backward pass (replayed values)
+    // local gradients zeroed (offset, width) just before the backward of op j inside a tile, and the op
+    // before whose backward the local energy gradient is seeded (#34: tile buffers overlap by lifetime)
+    std::map<int, std::vector<std::pair<int64_t, int64_t>>> zero_at;
+    int seed_at = -1;
     std::vector<std::pair<fp*, int64_t>> zero_block;  // graph-sized gradients first written in the block
     bool seed_energy = false;  // the energy value is local: seed its gradient per tile
   };
@@ -336,9 +351,10 @@ struct CudaEngineImpl {
       gv.elem_ptr_h[k] = std::min(std::max(g.elem_ptr_h[k], t.n0), t.n1) - t.n0;
   }
   // point local and proxied values of a tiled segment at their tile buffers, or proxied ones back
-  void tile_bind(const TSeg& ts, bool on) {
+  void tile_bind(const TSeg& ts, bool on, bool bwd = false) {
     for (int v : ts.local) {
-      values[size_t(v)].data.p = ts.d_off[size_t(v)] >= 0 ? tile_arena.p + ts.d_off[size_t(v)] : nullptr;
+      const int64_t d = bwd ? ts.d_off_b[size_t(v)] : ts.d_off[size_t(v)];
+      values[size_t(v)].data.p = d >= 0 ? tile_arena.p + d : nullptr;
       values[size_t(v)].grad.p = ts.g_off[size_t(v)] >= 0 ? tile_arena.p + ts.g_off[size_t(v)] : nullptr;
     }
     for (int v : ts.proxied) {
@@ -2537,6 +2553,7 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
     const size_t sh_recv = sizeof(fp) * size_t(nY + 1) * (threads + 2 * (threads / 32));
     (void)sh_recv;
     const int J = std::max(1, std::min(8, (E.n_sm * 7 + int(E.gv.N) - 1) / int(E.gv.N)));
+    E.mark("  conv recv pass");
     if (jit_recv && E.val(in[2]).provider) {  // NVRTC-specialised kernel (spline weights only)
       long long Nn = E.gv.N, NHn = E.gv.NH;
       int Ci = int(c.C), Ji = J;
@@ -2562,7 +2579,13 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
     else TM_RECV(1);
 #undef TM_RECV
     }
+    E.unmark();
     if (Hv.needs_grad && E.gv.n_snd == 0) return;
+    E.mark("  conv send pass");
+    struct Unmark {
+      CudaEngineImpl& e;
+      ~Unmark() { e.unmark(); }
+    } unmark_send{E};
     if (Hv.needs_grad && jit_send && E.val(in[2]).provider) {
       long long Nn = E.gv.N, NHn = E.gv.NH, n0 = E.gv.n0, NS = E.gv.n_snd;
       int Ci = int(c.C);
@@ -3029,6 +3052,7 @@ struct CudaProf {
     cudaEvent_t a, b;
   };
   std::vector<Rec> recs;
+  std::vector<size_t> open;  // nested sections (an op may mark parts of itself, e.g. the conv passes)
   fp host_graph_ms = 0;
   explicit CudaProf(cudaStream_t s) : on(profile_enabled()), st(s) {}
   void begin(const std::string& name) {
@@ -3037,22 +3061,35 @@ struct CudaProf {
     cudaEventCreate(&r.a);
     cudaEventCreate(&r.b);
     cudaEventRecord(r.a, st);
+    open.push_back(recs.size());
     recs.push_back(r);
   }
   void end() {
-    if (on) cudaEventRecord(recs.back().b, st);
+    if (!on || open.empty()) return;
+    cudaEventRecord(recs[open.back()].b, st);
+    open.pop_back();
   }
   ~CudaProf() {
     if (!on) return;
     cudaStreamSynchronize(st);
     fp tot = 0;
+    // entries with the same name (e.g. one per receiver tile) are summed, in order of first appearance
+    std::vector<std::string> order;
+    std::map<std::string, std::pair<double, int>> sum;
     for (auto& r : recs) {
       float ms = 0;
       cudaEventElapsedTime(&ms, r.a, r.b);
-      fprintf(stderr, "cuda %-18s %8.3f ms\n", r.name.c_str(), ms);
+      if (!sum.count(r.name)) order.push_back(r.name);
+      sum[r.name].first += ms;
+      sum[r.name].second += 1;
       tot += ms;
       cudaEventDestroy(r.a);
       cudaEventDestroy(r.b);
+    }
+    for (const auto& name : order) {
+      const auto& [ms, n] = sum[name];
+      if (n > 1) fprintf(stderr, "cuda %-24s %9.3f ms  (%d x)\n", name.c_str(), ms, n);
+      else fprintf(stderr, "cuda %-24s %9.3f ms\n", name.c_str(), ms);
     }
     fprintf(stderr, "cuda %-18s %8.3f ms  (device sum; host graph build %.3f ms)\n", "TOTAL", tot,
             host_graph_ms);
@@ -3496,25 +3533,95 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     total = std::max(total, off + b.size);
     placed.push_back(i);
   }
-  // tile arena: every tiled segment lays out its local values and proxies from offset 0 (they never run
-  // at the same time)
+  // Tile arena (#34): every tiled segment lays out its buffers from offset 0 (segments never run at the same
+  // time), and inside a segment by lifetime over one tile's schedule: the forward ops, then the replayed ops
+  // and the backward ops in reverse. Local values have a forward and a backward (replay) data buffer and a
+  // gradient that is zeroed when its lifetime starts; proxies keep one buffer for the whole tile.
   int64_t tile_total = 0;
   for (TSeg& ts : tsegs) {
-    int64_t off = 0;
-    auto put = [&](int v, bool grad) {
-      (grad ? ts.g_off : ts.d_off)[size_t(v)] = off;
-      off += align(tr * values[size_t(v)].width());
+    ts.d_off_b.assign(size_t(n_val), -1);
+    ts.zero_at.clear();
+    ts.seed_at = -1;
+    const int m = ts.last - ts.first + 1, F = m;
+    std::vector<int> rpos(static_cast<size_t>(n_ops), -1);
+    for (size_t q = 0; q < ts.replay.size(); ++q) rpos[size_t(ts.replay[q])] = int(q);
+    const int nrep = int(ts.replay.size()), T = F + 1 + nrep + m;
+    auto tf = [&](int j) { return j - ts.first; };
+    auto tr_ = [&](int j) { return F + 1 + rpos[size_t(j)]; };
+    auto tb = [&](int j) { return F + 1 + nrep + (ts.last - j); };
+    struct TBuf {
+      int v, kind;  // 0 forward data, 1 backward data, 2 gradient, 3 proxy data, 4 proxy gradient
+      int64_t size, off;
+      int lo, hi;
     };
+    std::vector<TBuf> tb_list;
+    auto in_seg = [&](int j) { return j >= ts.first && j <= ts.last; };
     for (int v : ts.local) {
-      put(v, false);
-      if (grads && values[size_t(v)].needs_grad) put(v, true);
+      const int p = producer[size_t(v)];
+      const int64_t sz = align(tr * values[size_t(v)].width());
+      int fhi = tf(p), bhi = -1, glo = INT32_MAX, ghi = -1;
+      for (int j = ts.first; j <= ts.last; ++j) {
+        const COp& op = *ops[size_t(j)];
+        const bool reads_in = std::find(op.in.begin(), op.in.end(), v) != op.in.end();
+        if (reads_in) {
+          fhi = std::max(fhi, tf(j));
+          if (rpos[size_t(j)] >= 0) bhi = std::max(bhi, tr_(j));
+          if (runs[size_t(j)] && values[size_t(v)].needs_grad) {
+            glo = std::min(glo, tb(j));
+            ghi = std::max(ghi, tb(j));
+          }
+        }
+        if (runs[size_t(j)] && std::find(reads[size_t(j)].begin(), reads[size_t(j)].end(), v) != reads[size_t(j)].end())
+          bhi = std::max(bhi, tb(j));
+      }
+      tb_list.push_back({v, 0, sz, 0, tf(p), fhi});
+      if (rpos[size_t(p)] >= 0) tb_list.push_back({v, 1, sz, 0, tr_(p), std::max(tr_(p), bhi)});
+      if (grads && values[size_t(v)].needs_grad && runs[size_t(p)]) {  // the producer's backward reads it
+        glo = std::min(glo, tb(p));
+        ghi = std::max(ghi, tb(p));
+      }
+      if (grads && values[size_t(v)].needs_grad && ghi >= 0) tb_list.push_back({v, 2, sz, 0, glo, ghi});
     }
     for (int v : ts.proxied) {
-      put(v, false);
+      const int64_t sz = align(tr * values[size_t(v)].width());
+      tb_list.push_back({v, 3, sz, 0, 0, T});
       const bool has_grad = grads && values[size_t(v)].needs_grad && g[size_t(v)].hi >= 0;
-      if (std::find(ts.gprox.begin(), ts.gprox.end(), v) != ts.gprox.end() && has_grad) put(v, true);
+      if (std::find(ts.gprox.begin(), ts.gprox.end(), v) != ts.gprox.end() && has_grad)
+        tb_list.push_back({v, 4, sz, 0, F + 1, T});
     }
-    tile_total = std::max(tile_total, off);
+    std::vector<size_t> ord(tb_list.size());
+    for (size_t i = 0; i < ord.size(); ++i) ord[i] = i;
+    std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return tb_list[a].size > tb_list[b].size; });
+    std::vector<size_t> done;
+    int64_t top = 0;
+    for (size_t i : ord) {
+      TBuf& b = tb_list[i];
+      std::vector<std::pair<int64_t, int64_t>> busy;
+      for (size_t j : done)
+        if (tb_list[j].lo <= b.hi && b.lo <= tb_list[j].hi)
+          busy.push_back({tb_list[j].off, tb_list[j].off + tb_list[j].size});
+      std::sort(busy.begin(), busy.end());
+      int64_t off = 0;
+      for (const auto& [a, e] : busy) {
+        if (off + b.size <= a) break;
+        off = std::max(off, e);
+      }
+      b.off = off;
+      top = std::max(top, off + b.size);
+      done.push_back(i);
+    }
+    for (const TBuf& b : tb_list) {
+      if (b.kind == 0 || b.kind == 3) ts.d_off[size_t(b.v)] = b.off;
+      else if (b.kind == 1) ts.d_off_b[size_t(b.v)] = b.off;
+      else ts.g_off[size_t(b.v)] = b.off;
+      if (b.kind == 2) {  // zero (or seed) a local gradient right before its first backward step
+        const int j = ts.last - (b.lo - (F + 1 + nrep));
+        if (ts.seed_energy && b.v == E_id) ts.seed_at = j;
+        else ts.zero_at[j].push_back({b.off, values[size_t(b.v)].width()});
+      }
+    }
+    (void)in_seg;
+    tile_total = std::max(tile_total, top);
   }
   if (dry) {
     plan_key[0] = -1;  // the state above belongs to the dry run: the next real call plans again
@@ -3999,6 +4106,13 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   CB(cublasSetStream(E.blas, E.stream));
   DGraph& g = E.g;
   CudaProf prof(E.stream);
+  if (prof.on) {
+    E.prof_begin = [&prof](const char* n) { prof.begin(n); };
+    E.prof_end = [&prof] { prof.end(); };
+  } else {
+    E.prof_begin = nullptr;
+    E.prof_end = nullptr;
+  }
 
   // ------------------------------------------------ graph (host sort on NL change)
   const auto t_graph0 = std::chrono::steady_clock::now();
@@ -4241,21 +4355,29 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       continue;
     }
     const auto& ts = E.tsegs[size_t(ti)];  // a tiled layer (#25): all its ops, tile by tile
-    prof.begin("fwd tiled layer");
     for (const auto& t : E.tiles) {
       E.tile_view(t);
       E.tile_bind(ts, true);
+      prof.begin("tile fwd geometry+sph");
       if (E.geo_tiled) E.tile_geom(t, false);
       if (E.y_tiled) E.tile_sph(t, false);
+      prof.end();
+      prof.begin("tile fwd copy in/out");
       for (int v : ts.fwd_gather)
         E.tile_rows_copy(v, t, E.data_fwd[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
-      for (int j = ts.first; j <= ts.last; ++j) E.ops[size_t(j)]->forward(E);
+      prof.end();
+      for (int j = ts.first; j <= ts.last; ++j) {
+        prof.begin("tile fwd " + E.ops[size_t(j)]->tag);
+        E.ops[size_t(j)]->forward(E);
+        prof.end();
+      }
+      prof.begin("tile fwd copy in/out");
       for (int v : ts.fwd_scatter)
         E.tile_rows_copy(v, t, E.data_fwd[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], false);
+      prof.end();
     }
     E.tile_bind(ts, false);
     E.full_view();
-    prof.end();
     i = ts.last + 1;
   }
   prof.begin("sys_energy");
@@ -4315,34 +4437,48 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   for (int i = int(E.ops.size()) - 1; i >= 0; --i) {
     if (const int ti = E.tseg_last[size_t(i)]; ti >= 0) {  // a tiled layer (#25)
       const auto& ts = E.tsegs[size_t(ti)];
-      prof.begin("bwd tiled layer");
+      prof.begin("tile bwd zero block");
       zero(ts.zero_block);
+      prof.end();
       std::vector<std::pair<fp*, int64_t>> local_grads;
       for (const auto& t : E.tiles) {
         const int64_t nt = t.n1 - t.n0;
         E.tile_view(t);
-        E.tile_bind(ts, true);
+        E.tile_bind(ts, true, true);
+        prof.begin("tile bwd geometry+sph");
         if (E.geo_tiled) E.tile_geom(t, true);
         if (E.y_tiled) E.tile_sph(t, true);
+        prof.end();
+        prof.begin("tile bwd copy in/zero");
         for (int v : ts.bwd_gather)
           E.tile_rows_copy(v, t, E.data_fwd[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
         for (int v : ts.gprox)
           if (ts.g_off[size_t(v)] >= 0)
             E.tile_rows_copy(v, t, E.grad_glob[size_t(v)], E.tile_arena.p + ts.g_off[size_t(v)], true);
-        local_grads.clear();
-        for (int v : ts.local)
-          if (ts.g_off[size_t(v)] >= 0 && !(ts.seed_energy && v == E.E_id))
-            local_grads.push_back({E.tile_arena.p + ts.g_off[size_t(v)], nt * E.values[size_t(v)].width()});
-        zero(local_grads);
-        if (ts.seed_energy && nt)
-          k_fill<<<nblocks(nt, 256), 256, 0, E.stream>>>(nt, 1.0, E.tile_arena.p + ts.g_off[size_t(E.E_id)]);
-        for (int j : ts.replay) E.ops[size_t(j)]->forward(E);
+        prof.end();
+        for (int j : ts.replay) {
+          prof.begin("tile replay " + E.ops[size_t(j)]->tag);
+          E.ops[size_t(j)]->forward(E);
+          prof.end();
+        }
         for (int j = ts.last; j >= ts.first; --j) {
           COp& op = *E.ops[size_t(j)];
           bool any = false;
           for (int k : op.in) any = any || E.val(k).needs_grad;
-          if (any) op.backward(E);
+          if (any) {
+            prof.begin("tile bwd " + op.tag);
+            if (auto z = ts.zero_at.find(j); z != ts.zero_at.end()) {  // local gradients start here (#34)
+              local_grads.clear();
+              for (const auto& [off, w] : z->second) local_grads.push_back({E.tile_arena.p + off, nt * w});
+              zero(local_grads);
+            }
+            if (ts.seed_at == j && nt)
+              k_fill<<<nblocks(nt, 256), 256, 0, E.stream>>>(nt, 1.0, E.tile_arena.p + ts.g_off[size_t(E.E_id)]);
+            op.backward(E);
+            prof.end();
+          }
         }
+        prof.begin("tile bwd copy out+forces");
         for (int v : ts.gprox)
           if (ts.g_off[size_t(v)] >= 0)
             E.tile_rows_copy(v, t, E.grad_glob[size_t(v)], E.tile_arena.p + ts.g_off[size_t(v)], false);
@@ -4362,10 +4498,10 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
           k_dvec_add<<<nblocks(ne, 128), 128, 0, E.stream>>>(e0, ne, g.vec.p, g.r.p, E.tile_gy.p, E.g_vec.p,
                                                              E.sh_lmax, nY);
         }
+        prof.end();
       }
       E.tile_bind(ts, false);
       E.full_view();
-      prof.end();
       i = ts.first;  // the loop's --i continues before the layer
       continue;
     }
