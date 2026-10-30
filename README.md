@@ -63,6 +63,7 @@ Everything you can switch, and where. Defaults are in bold.
 | `forces=True/False` | Skip forces to make the call cheaper. |
 | `stress=True/False` (`virial=` in `compute_graph` and `compute_torch`) | Skip the stress. |
 | `node_energy=True/False` | Also return atomic energies, in input atom order. |
+| `max_atoms` (`compute` only) | Atoms per engine call on a CUDA model; the default is chosen from the free GPU memory, as in `relax`. Larger batches are split into consecutive chunks, and a chunk that runs out of memory is retried at half the size. Ignored on the CPU and Metal, and for calls under 128 atoms (which keep the host neighbour list). |
 
 **Adapters**
 

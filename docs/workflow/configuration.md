@@ -20,13 +20,14 @@ This page lists every option and environment variable. Defaults are shown in the
 
 ## Per call
 
-`TurboMACE.compute(atoms, forces=True, stress=True, node_energy=False)` and the graph-level calls `compute_graph(g, forces=True, virial=True, node_energy=False, features=None)` and `compute_torch(..., forces=True, virial=True, features=None, node_energy=False)`.
+`TurboMACE.compute(atoms, forces=True, stress=True, node_energy=False, max_atoms=None)` and the graph-level calls `compute_graph(g, forces=True, virial=True, node_energy=False, features=None)` and `compute_torch(..., forces=True, virial=True, features=None, node_energy=False)`.
 
 | Option | Effect |
 | --- | --- |
 | `forces=True/False` | Skip forces to make the call cheaper. |
 | `stress=True/False` (`virial=` in `compute_graph` and `compute_torch`) | Skip the stress. |
 | `node_energy=True/False` | Also return atomic energies, in input atom order. |
+| `max_atoms` (`compute` only) | Atoms per engine call on a CUDA model; the default is chosen from the free GPU memory, as in `relax`. Larger batches are split into consecutive chunks, and a chunk that runs out of memory is retried at half the size. Ignored on the CPU and Metal, and for calls under 128 atoms (which keep the host neighbour list). |
 | `features` | Per-system features for models with embeddings; see {doc}`features`. |
 
 ## Adapters

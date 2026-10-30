@@ -30,6 +30,9 @@ from .program import Program
 
 ACT_CODES = {"identity": 0, "silu": 1, "tanh": 2, "abs": 3, "sigmoid": 4}
 RESERVED = {"Y": 0, "r": 1, "E": 2}
+# compute() on CUDA builds the neighbour list on the GPU from this many atoms per call; below it the host
+# list is faster (fixed cost about 0.9 ms per call; crossover 100-140 atoms, fp32 and fp64, A100, PERF_NOTES.md)
+_CUDA_NL_MIN_ATOMS = 128
 
 
 def _flat(irreps) -> np.ndarray:
@@ -683,25 +686,33 @@ class TurboMACE:
         return out
 
     def compute(self, atoms_list, forces: bool = True, stress: bool = True,
-                node_energy: bool = False):
+                node_energy: bool = False, max_atoms: Optional[int] = None):
         """Evaluate energies, forces and stresses of one or several ``ase.Atoms``.
 
         A neighbour list within ``r_max`` is built for every structure (honouring its cell and
-        pbc) and the structures are evaluated as one batch. Models with a joint embedding read
+        pbc) and the structures are evaluated as one batch. On a CUDA model, from 128 atoms per
+        call, the neighbour list is built on the GPU and the batch is split into consecutive
+        chunks of at most ``max_atoms`` atoms, one engine call each; on out-of-memory the chunk
+        size is halved and the chunk retried. Models with a joint embedding read
         ``total_charge`` and ``total_spin`` (or ``charge``, ``spin``) from ``atoms.info``.
         Optional ``node_energy`` is a flat array in input atom order, including
         for batches, whose per-system sums equal the total energies.
 
         Parameters
         ----------
-        atoms_list : ase.Atoms or list or tuple of ase.Atoms
-            One structure, or a list or tuple of structures.
+        atoms_list : ase.Atoms or sequence of ase.Atoms
+            One structure, or a list, tuple or other iterable of structures.
         forces : bool, optional
             Return the forces (default ``True``).
         stress : bool, optional
             Return the stress (default ``True``).
         node_energy : bool, optional
             Return per-atom energies (default ``False``).
+        max_atoms : int, optional
+            Atoms per engine call on a CUDA model (default: chosen from the free GPU memory, as
+            in :func:`turbomace.relax.relax`). A structure larger than this is evaluated on its
+            own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for calls
+            under 128 atoms.
 
         Returns
         -------
@@ -726,16 +737,73 @@ class TurboMACE:
         ValueError
             If a structure contains an element the model does not support, or the model needs an
             input feature that is missing or invalid.
+        torch.cuda.OutOfMemoryError
+            On a CUDA model, if a single structure does not fit in GPU memory.
         """
         from .neighbors import build_graph
 
-        single = not isinstance(atoms_list, (list, tuple))
-        if single:
-            atoms_list = [atoms_list]
-        from .embedding import features_from_atoms
-
+        atoms_list, single = _atoms_sequence(atoms_list)
+        if self.is_cuda and sum(len(a) for a in atoms_list) >= _CUDA_NL_MIN_ATOMS:
+            return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
         g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
+
+    def _compute_cuda(self, atoms_list, forces, stress, node_energy, single, max_atoms):
+        """:meth:`compute` on a CUDA model: GPU neighbour list, chunks under an atom budget.
+
+        Consecutive structures are grouped into chunks of at most ``max_atoms`` atoms (a structure
+        larger than the budget is a chunk on its own). On out-of-memory the budget is halved and the
+        chunk retried; a single structure that does not fit raises ``torch.cuda.OutOfMemoryError``.
+        """
+        import torch
+
+        from .relax.driver import _auto_max_atoms, _is_oom
+
+        dev = torch.device(self.device)
+        budget = int(max_atoms) if max_atoms else _auto_max_atoms(dev, "cuda", self)
+        parts, start = [], 0
+        while start < len(atoms_list):
+            stop, n = start + 1, len(atoms_list[start])
+            while stop < len(atoms_list) and n + len(atoms_list[stop]) <= budget:
+                n += len(atoms_list[stop])
+                stop += 1
+            try:
+                parts.append(self._compute_chunk_cuda(atoms_list[start:stop], forces, stress, node_energy))
+            except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
+                if not _is_oom(exc) or stop - start == 1:
+                    raise
+                torch.cuda.empty_cache()
+                budget = max(1, n // 2)
+                continue
+            start = stop
+        res = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+        cells = [np.asarray(a.cell.array, dtype=np.float64) for a in atoms_list]
+        pbcs = [np.asarray(a.pbc, dtype=bool) for a in atoms_list]
+        return self._finish(res, cells, pbcs, forces, stress, node_energy, single)
+
+    def _compute_chunk_cuda(self, atoms_list, forces, stress, node_energy):
+        """One engine call for ``atoms_list`` with the neighbour list built on the GPU; NumPy outputs."""
+        import torch
+
+        from .embedding import features_from_atoms
+        from .neighbors import batched_neighbor_list
+
+        dev = torch.device(self.device)
+        S = len(atoms_list)
+        counts = np.fromiter((len(a) for a in atoms_list), dtype=np.int64, count=S)
+        species = self.species_of(np.concatenate([a.numbers for a in atoms_list]))
+        f64 = dict(dtype=torch.float64, device=dev)
+        pos = torch.as_tensor(np.concatenate([a.positions for a in atoms_list]), **f64).contiguous()
+        cell = torch.as_tensor(np.stack([a.cell.array for a in atoms_list]), **f64)
+        pbc = torch.as_tensor(np.stack([a.pbc for a in atoms_list]), dtype=torch.bool, device=dev)
+        system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
+        snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, self.r_max, system, S)
+        shifts = torch.einsum("ej,ejk->ek", sh, cell[esys]).contiguous()
+        res = self.compute_torch(pos, torch.as_tensor(species, device=dev), system.to(torch.int32),
+                                 snd, rcv, shifts, S, forces=forces, virial=stress,
+                                 features=features_from_atoms(self.program, atoms_list),
+                                 node_energy=node_energy)
+        return {k: v.cpu().numpy() for k, v in res.items()}
 
     def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):
         """Evaluate a graph built for ``atoms_list`` and convert the result like :meth:`compute`."""
@@ -744,13 +812,17 @@ class TurboMACE:
         res = self.compute_graph(g, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
                                  node_energy=node_energy)
+        return self._finish(res, cells, pbcs, forces, stress, node_energy, single)
+
+    def _finish(self, res, cells, pbcs, forces, stress, node_energy, single):
+        """Turn engine outputs (NumPy) into the result of :meth:`compute` (stress from the virial)."""
         out = {"energy": res["energy"]}
         if node_energy:
             out["node_energy"] = res["node_energy"]
         if forces:
             out["forces"] = res["forces"]
         if stress:
-            st = np.zeros((len(atoms_list), 3, 3))
+            st = np.zeros((len(cells), 3, 3))
             for s, (cell, pbc) in enumerate(zip(cells, pbcs)):
                 vol = abs(np.linalg.det(cell))
                 if np.all(pbc) and vol > 1e-10:
@@ -759,6 +831,18 @@ class TurboMACE:
         if single:
             out = {k: (v[0] if k in ("energy", "stress") else v) for k, v in out.items()}
         return out
+
+
+def _atoms_sequence(atoms_list):
+    """``(structures as a list, single)`` for :meth:`TurboMACE.compute`: one ``ase.Atoms`` (or any
+    object that is not iterable) is a single structure, any other iterable a batch."""
+    try:
+        from ase import Atoms
+    except ImportError:  # ase is optional; duck-typed structures are then never iterable
+        Atoms = ()
+    if isinstance(atoms_list, Atoms) or not hasattr(atoms_list, "__iter__"):
+        return [atoms_list], True
+    return list(atoms_list), False
 
 
 def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = None,

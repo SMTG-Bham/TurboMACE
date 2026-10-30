@@ -67,7 +67,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 ## Layout
 - `python/turbomace/export/mace_export.py`: the exporter. It probes linear maps, CG coefficients and gates, and reads stored U buffers.
 - `python/turbomace/reference/executor.py`: torch reference executor for the op program (validation only).
-- `python/turbomace/model.py`: program-to-engine lowering and the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`). `precision` picks `Engine`/`EngineF32` (CPU) or `CudaEngine`/`CudaEngineF32` (CUDA).
+- `python/turbomace/model.py`: program-to-engine lowering and the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`). `precision` picks `Engine`/`EngineF32` (CPU) or `CudaEngine`/`CudaEngineF32` (CUDA). On CUDA, `compute` uses the GPU neighbour list from 128 atoms per call (`_CUDA_NL_MIN_ATOMS`; the GPU path costs ~0.9 ms fixed per call) and chunks under the relax atom budget with OOM back-off.
 - `python/turbomace/{ase,torchsim,torch_op,neighbors,embedding}.py`: front ends.
   - `torchsim.py` keeps a Verlet-skin neighbour list, does one device sync per step, and caches the system/species keys. Its strain-aware skin rule lives in `neighbors.skin_reference`/`skin_bound`, shared with the relaxer.
 - `python/turbomace/relax/`: batched relaxation without torch-sim (`relax(structures, model, ...)`, see `docs/workflow/relax.md`; open items and how to pick the work up are in `TODO.md`).

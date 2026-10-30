@@ -1,13 +1,16 @@
-"""Where does ``TurboMACE.compute`` spend its time for many structures, and would chunking or the GPU
-neighbour list help? Rattled MgO cells, energy + forces + stress, on a CUDA model.
+"""Where does ``TurboMACE.compute`` spend its time for many structures on a CUDA model? Rattled MgO
+cells, energy + forces + stress.
 
-* A  loop:     ``model.compute(a)`` for each structure
-* B  one call: ``model.compute(list)``, split into the host neighbour list (``build_graph``) and the engine call
-* C  chunks:   ``model.compute(chunk)`` with chunks of at most ``--budget`` atoms
-* D  GPU path: positions to the device, ``batched_neighbor_list`` on the GPU, ``compute_torch`` (as relax/md do)
+* A  loop:      ``model.compute(a)`` for each structure
+* H  host path: the host neighbour list (``build_graph``) and one engine call: ``compute(list)`` before
+  it moved to the GPU list, and still its path for calls under 128 atoms
+* B  one call:  ``model.compute(list)`` (GPU neighbour list, chunks under the automatic atom budget)
+* C  chunks:    ``model.compute(list, max_atoms=--budget)``
+* D  GPU path:  positions to the device, ``batched_neighbor_list`` on the GPU, ``compute_torch`` by hand
 
-plus one very large list in a single ``compute()`` call, to see whether it runs out of memory. Findings and
-the A100 numbers: ``PERF_NOTES.md`` ("TurboMACE.compute on many structures").
+then one very large list in a single ``compute()`` call (it used to run out of memory), and the host and GPU
+paths for single structures and small batches, which set the 128-atom threshold in ``compute``. Findings
+and the A100 numbers: ``PERF_NOTES.md`` ("TurboMACE.compute on many structures").
 
     python -m bench.diagnose_compute --model build/models/mace-omat-0-medium.model --precision fp32
 """
@@ -67,39 +70,50 @@ def gpu_path(structs):
                                len(structs), version=next_graph_version(), forces=True, virial=True)
 
 
-def chunks(structs, budget):
-    out, cur, n = [], [], 0
-    for a in structs:
-        if cur and n + len(a) > budget:
-            out.append(cur)
-            cur, n = [], 0
-        cur.append(a)
-        n += len(a)
-    return out + ([cur] if cur else [])
+def host_path(structs):
+    g, cells, pbcs = build_graph(structs, model.r_max, model.species_of)
+    return model._compute_built(structs, g, cells, pbcs, True, True, False, False)
+
+
+def gpu_compute(structs):
+    return model._compute_cuda(structs, True, True, False, False, None)
+
+
+def mgo(reps, count, seed=0):
+    from ase.build import bulk
+
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(count):
+        at = bulk("MgO", "rocksalt", a=4.21, cubic=True) * reps
+        at.set_cell(at.cell @ (np.eye(3) + rng.normal(scale=0.02, size=(3, 3))), scale_atoms=True)
+        at.rattle(0.05, seed=seed + i)
+        out.append(at)
+    return out
+
+
+def per_call(fn, batches):
+    t, _ = best(lambda: [fn(b) for b in batches])
+    return t / len(batches)
 
 
 print(f"MACE-OMAT-0 medium, {args.precision}, {torch.cuda.get_device_name()}, budget {args.budget} atoms", flush=True)
-print(f"{'atoms':>6} {'count':>6} | {'A loop':>9} {'B one call':>11} {'(nl':>8} {'engine)':>8} | {'C chunks':>9} | {'D GPU path':>10} |"
-      f" {'A/B':>6} {'B/C':>5} {'B/D':>5}   (seconds per 1000 structures; nl = host neighbour list)", flush=True)
+print(f"{'atoms':>6} {'count':>6} | {'A loop':>9} {'H host':>9} {'B one call':>11} {'C chunks':>9} {'D GPU path':>10} |"
+      f" {'A/B':>6} {'H/B':>5} {'B/C':>5} {'B/D':>5}   (seconds per 1000 structures)", flush=True)
 for size, count in ((8, 4096), (64, 1024), (216, 256), (512, 64), (1728, 16)):
     structs = structures_of(size, count, 0)
     model.compute(structs[:4])  # warm-up (spline tables, kernels)
+    host_path(structs[:4])
     gpu_path(structs[:4])
     loop_n = min(count, 256)  # the loop is slow for tiny cells: time a subset, scale per structure
     t_a, _ = best(lambda: [model.compute(a) for a in structs[:loop_n]])
-    t_nl, _ = best(lambda: build_graph(structs, model.r_max, model.species_of))
-    try:
-        t_b, _ = best(lambda: model.compute(structs))
-        b = t_b / count
-    except Exception as exc:  # e.g. out of memory
-        t_b, b = float("nan"), float("nan")
-        print("  one call failed:", type(exc).__name__, str(exc)[:100])
-        torch.cuda.empty_cache()
-    t_c, _ = best(lambda: [model.compute(c) for c in chunks(structs, args.budget)])
+    t_h, _ = best(lambda: host_path(structs))
+    t_b, _ = best(lambda: model.compute(structs))
+    t_c, _ = best(lambda: model.compute(structs, max_atoms=args.budget))
     t_d, _ = best(lambda: gpu_path(structs))
-    a, c, d = t_a / loop_n, t_c / count, t_d / count
-    print(f"{len(structs[0]):>6} {count:>6} | {1e3 * a:>9.3f} {1e3 * b:>11.3f} {1e3 * t_nl / count:>8.3f} {1e3 * (b - t_nl / count):>8.3f} |"
-          f" {1e3 * c:>9.3f} | {1e3 * d:>10.3f} | {a / b:>6.1f} {b / c:>5.2f} {b / d:>5.2f}", flush=True)
+    a, h, b, c, d = t_a / loop_n, t_h / count, t_b / count, t_c / count, t_d / count
+    print(f"{len(structs[0]):>6} {count:>6} | {1e3 * a:>9.3f} {1e3 * h:>9.3f} {1e3 * b:>11.3f}"
+          f" {1e3 * c:>9.3f} {1e3 * d:>10.3f} | {a / b:>6.1f} {h / b:>5.2f} {b / c:>5.2f} {b / d:>5.2f}", flush=True)
 
 print("\nvery large list in one compute() call:", flush=True)
 for size, count in ((8, 65536), (64, 16384)):
@@ -111,8 +125,20 @@ for size, count in ((8, 65536), (64, 16384)):
     except Exception as exc:
         print(f"  {size} x {count} = {size * count} atoms: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
         torch.cuda.empty_cache()
-    try:
-        t, _ = best(lambda: [model.compute(c) for c in chunks(structs, args.budget)])
-        print(f"    same in chunks of {args.budget} atoms: ok, {t:.1f} s", flush=True)
-    except Exception as exc:
-        print(f"    chunks: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
+
+print("\nsingle structure per call: ms per call (H host path, G GPU path)", flush=True)
+print(f"{'atoms':>6} {'H':>8} {'G':>8} {'H/G':>6}", flush=True)
+for reps in ((1, 1, 1), (1, 1, 2), (1, 2, 2), (2, 2, 2), (2, 2, 3), (2, 3, 3), (3, 3, 3), (4, 4, 4)):
+    batches = [[a] for a in mgo(reps, 64)]
+    host_path(batches[0]), gpu_compute(batches[0])
+    h, g = per_call(host_path, batches), per_call(gpu_compute, batches)
+    print(f"{len(batches[0][0]):>6} {1e3 * h:>8.3f} {1e3 * g:>8.3f} {h / g:>6.2f}", flush=True)
+
+print("\nbatches of 8-atom cells: ms per call", flush=True)
+print(f"{'count':>6} {'H':>8} {'G':>8} {'H/G':>6}", flush=True)
+cells = mgo((1, 1, 1), 64 * 32)
+for k in (1, 2, 4, 8, 16, 32):
+    batches = [cells[i:i + k] for i in range(0, 64 * k, k)]
+    host_path(batches[0]), gpu_compute(batches[0])
+    h, g = per_call(host_path, batches), per_call(gpu_compute, batches)
+    print(f"{k:>6} {1e3 * h:>8.3f} {1e3 * g:>8.3f} {h / g:>6.2f}", flush=True)

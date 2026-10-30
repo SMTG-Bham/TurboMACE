@@ -78,7 +78,14 @@ For a list of structures, `energy` has shape `(S,)`, `stress` has shape `(S, 3, 
 
 ### Batching
 
-Batches are passed as a list. The engine builds one graph for the whole batch and evaluates it in one call, which is the cheapest way to use a GPU with small systems. Mixed heads within one batch are not supported.
+Batches are passed as a list, tuple or any other iterable of `ase.Atoms`. The engine builds one graph for the whole batch and evaluates it in one call, which is the cheapest way to use a GPU with small systems. Mixed heads within one batch are not supported.
+
+On a CUDA model, `compute` builds the neighbour list on the GPU for calls of 128 atoms or more (the cell list of `turbomace.neighbors.cuda_neighbor_list`, as `relax` and `md` do), which made batched calls 1.8 to 2.9 times faster for MACE-OMAT-0 medium on an A100; smaller calls keep the host list, which is faster for them. It splits a large batch into consecutive chunks of at most `max_atoms` atoms, one engine call each; the default is chosen from the free GPU memory. If a chunk runs out of memory, it is retried at half the size, so very large inputs (a million atoms of small cells) finish instead of failing; a single structure that does not fit raises `torch.cuda.OutOfMemoryError`. Chunking costs nothing measurable, and the results do not depend on the chunk size beyond summation order. The CPU and Metal backends evaluate the batch in one call.
+
+```python
+res = gpu.compute(structures)                    # chunks chosen from the free GPU memory
+res = gpu.compute(structures, max_atoms=8192)    # at most 8192 atoms per engine call
+```
 
 ## Working with graphs
 
@@ -109,7 +116,7 @@ On a Metal model, tensors on the `mps` device are used in place: positions and s
 
 ## Neighbour lists
 
-`compute` builds neighbour lists with a native cell-list implementation by default. It rejects coincident atoms (including coincident periodic images), non-finite positions or cells, and singular periodic cells with a `RuntimeError`. Positive but tiny separations are not regularised.
+`compute` builds neighbour lists with a native cell-list implementation on the CPU and Metal, and with the GPU cell list on CUDA (from 128 atoms per call). It rejects coincident atoms (including coincident periodic images), non-finite positions or cells, and singular periodic cells with a `RuntimeError`. Positive but tiny separations are not regularised.
 
 ## Threads
 

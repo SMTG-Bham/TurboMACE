@@ -133,11 +133,33 @@ D is the GPU path written by hand: positions to the device, `neighbors.batched_n
   (fp32; 11.6 and 18.7 s fp64).
 - **Chunking is free:** chunks of 8192 atoms run at 0.95–1.03× the speed of one call.
 
-Proposed change (not implemented; see `TODO.md`): in `compute`, for CUDA models build the neighbour list with
-`batched_neighbor_list` on the device and call `compute_torch`; split the input into chunks under the automatic
-atom budget (`relax.driver._auto_max_atoms`) with back-off on out-of-memory; accept any sequence of `ase.Atoms`
-(today only `list`/`tuple` count as a batch). Keep the output contract (NumPy arrays, input order, stress zero
-for non-periodic structures, `node_energy`, `atoms.info` features), and check it against the current path.
+**Done (2026-10-30, jobs 59871598, 59875882, 59877045):** on a CUDA model `compute()` now builds the neighbour
+list on the GPU and splits the input into consecutive chunks under the automatic atom budget
+(`relax.driver._auto_max_atoms`, or `max_atoms=`), halving the chunk on out-of-memory; it accepts any iterable of
+`ase.Atoms`. Calls under 128 atoms keep the host list (`_CUDA_NL_MIN_ATOMS` in `model.py`). Same outputs as the
+host-graph path within 1e-9 relative (`tests/test_cuda.py::test_cuda_compute_matches_host_graph`, with
+`node_energy`, non-periodic and slab stress, embedding features). Rerun with `bench/diagnose_compute.py`
+(H is the old host path), ms per structure:
+
+| Atoms × count | H fp32 | B fp32 | H/B | H fp64 | B fp64 | H/B |
+|---|---|---|---|---|---|---|
+| 8 × 4096 | 0.159 | 0.065 | 2.43 | 0.177 | 0.084 | 2.12 |
+| 64 × 1024 | 1.04 | 0.399 | 2.60 | 1.18 | 0.547 | 2.15 |
+| 216 × 256 | 3.35 | 1.30 | 2.58 | 3.76 | 1.81 | 2.08 |
+| 512 × 64 | 6.65 | 3.16 | 2.10 | 7.70 | 4.33 | 1.78 |
+| 1728 × 16 | 32.7 | 11.3 | 2.90 | 40.5 | 15.3 | 2.65 |
+
+- `compute(list)` is within 0.95-1.15 of the hand-written GPU path D; the remaining gap at 8 atoms is host-side
+  packing of 4096 `Atoms` objects.
+- 8 × 65536 (524k atoms) and 64 × 16384 (1M) in one call: 4.2 and 6.5 s (fp32), 5.5 and 8.9 s (fp64); before, out
+  of memory, and 10.0 / 16.4 s when chunked by hand through the host list.
+- **The GPU path has a fixed cost of about 0.9 ms per call** (small uploads, the free-memory query, host syncs in
+  the `cuda_neighbor_list` wrapper), so a single small structure was slower on it: 8 atoms 2.62 ms against 1.63 ms
+  on the host path, 64 atoms 3.05 against 2.51. Crossover: single structures at 140 atoms (144: H/G 1.03 fp32,
+  1.02 fp64), batches of 8-atom cells between 8 and 16 cells (64 and 128 atoms), the same in fp32 and fp64. Hence
+  the 128-atom threshold; a loop of `compute(a)` on small cells is unchanged (1.63 ms at 8 atoms).
+- A native entry point taking host arrays (one upload, no wrapper syncs) could cut the fixed cost and lower the
+  threshold; not tried.
 
 ## History: CUDA performance work, first session (2026-10-27)
 
