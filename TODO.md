@@ -62,6 +62,12 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] LAMMPS pair style (needs ghost-atom feature exchange between layers or a 2x cutoff ghost recompute, and a
       C++ `.tmace` reader). Decide whether the first release claims MD use without it.
 - [ ] Exact radial mode on CUDA and Metal (both require splines); mixed heads in one batch; per-atom virials.
+- [ ] `TurboMACE.compute` for many structures (`PERF_NOTES.md`, "TurboMACE.compute on many structures";
+      `bench/diagnose_compute.py`): on CUDA models build the neighbour list on the GPU (`batched_neighbor_list`
+      + `compute_torch`; measured 2-2.8x faster at every size, the host list is 40-68% of the call today),
+      split large inputs into chunks under the automatic atom budget (one call of 524k atoms runs out of
+      memory; chunks cost nothing), and accept any sequence of `ase.Atoms`. Same outputs; test against the
+      current path, including `node_energy`, stress of non-periodic structures and `atoms.info` features.
 - [ ] Remaining CUDA and CPU performance ideas in `CLAUDE.md` and `PERF_NOTES.md`.
 - [ ] Batched relaxation (`turbomace.relax`; user docs `docs/workflow/relax.md`, results `PERF_NOTES.md`):
   - Done: FIRE, FIRE 2.0, ABC-FIRE, L-BFGS, BFGS; fixed and variable cell; in-flight refill with a cost model

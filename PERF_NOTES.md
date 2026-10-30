@@ -105,6 +105,40 @@ MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIR
 - **A random synthetic model is no oracle for minima:** on `make_model(zs=(6, 14))` turbomace, torch-sim and ASE ended up to 0.7 eV/atom apart, but every final structure was stationary when re-evaluated and the tools agreed whenever their paths stayed close; the model's E(V) keeps falling under compression, so different optimiser paths reach different stationary points. On MACE-MP-0 medium the relaxer matches ASE + mace-torch within 1e-4 eV/atom (`test_foundation_model_matches_ase_with_mace_torch`).
 - **Strained set against torch-sim** (256 structures, 2-24 atoms, 7 elements): 125-660x after the fix that keeps spline tables when the element set is unchanged (before it, every `relax()` call rebuilt the pair-radial tables, about 27 s).
 
+## `TurboMACE.compute` on many structures (2026-10-30, A100-80GB, MACE-OMAT-0 medium, job 59843898)
+
+Question: `compute(list)` already evaluates all structures in one engine call. Would it gain from automatic
+chunking or from the GPU neighbour list that `relax` and `md` use? Measured with `bench/diagnose_compute.py`
+(rattled MgO cells, energy + forces + stress, best of 3). Milliseconds per structure, fp32:
+
+| Atoms × count | A: loop of `compute(a)` | B: `compute(list)` | of which host neighbour list | C: chunks of 8192 atoms | D: GPU path |
+|---|---|---|---|---|---|
+| 8 × 4096 | 1.63 | 0.155 | 0.106 (68%) | 0.153 | 0.056 |
+| 64 × 1024 | 2.48 | 1.02 | 0.615 (60%) | 1.00 | 0.385 |
+| 216 × 256 | 4.39 | 3.30 | 1.91 (58%) | 3.19 | 1.30 |
+| 512 × 64 | 7.39 | 6.35 | 3.03 (48%) | 6.69 | 3.22 |
+| 1728 × 16 | 30.4 | 32.7 | 20.0 (61%) | 34.3 | 11.6 |
+
+fp64: B 0.176 / 1.18 / 3.82 / 7.81 / 38.8 ms, host neighbour list 40–61% of it, D 0.075 / 0.536 / 1.80 / 4.47 / 15.8 ms.
+D is the GPU path written by hand: positions to the device, `neighbors.batched_neighbor_list` (GPU cell list),
+`compute_torch` (as `relax`/`md` do).
+
+- **Batching in one call already pays:** 10× over the loop at 8 atoms, 2.2–2.4× at 64, about 1.2× at 512, none at 1728.
+- **The host neighbour list is the bottleneck:** `build_graph` builds it on the CPU, one structure at a time, and
+  takes 48–68% (fp32) and 40–61% (fp64) of the call. The engine is the smaller part.
+- **The GPU path is 2.0–2.8× faster (fp32) and 1.75–2.45× (fp64) at every size**, almost all of it from the GPU
+  neighbour list; its total is about B's engine time.
+- **Very large inputs fail:** `compute(list)` of 8 × 65536 (524k atoms) and 64 × 16384 (1M atoms) ran out of GPU
+  memory (clean `torch.cuda.OutOfMemoryError`). The same structures in chunks of 8192 atoms finished in 10.0 and 16.4 s
+  (fp32; 11.6 and 18.7 s fp64).
+- **Chunking is free:** chunks of 8192 atoms run at 0.95–1.03× the speed of one call.
+
+Proposed change (not implemented; see `TODO.md`): in `compute`, for CUDA models build the neighbour list with
+`batched_neighbor_list` on the device and call `compute_torch`; split the input into chunks under the automatic
+atom budget (`relax.driver._auto_max_atoms`) with back-off on out-of-memory; accept any sequence of `ase.Atoms`
+(today only `list`/`tuple` count as a batch). Keep the output contract (NumPy arrays, input order, stress zero
+for non-periodic structures, `node_energy`, `atoms.info` features), and check it against the current path.
+
 ## History: CUDA performance work, first session (2026-10-27)
 
 Hardware used: BlueBEAR A100 (sm_80), MACE-MP-0 medium, fp64. Build with `scripts/cluster/build.sh`
