@@ -25,6 +25,11 @@ TurboMACE is written only from:
 - the MACE and e3nn papers;
 - the public mace-torch and e3nn model APIs, which the exporter calls.
 
+The native D3/D4 component in `cpp/dispersion` was explicitly migrated from
+Vanderfast. Its original revision and file hashes are in `UPSTREAM.json` in
+that directory; preserve its source licence, scientific data provenance and
+third-party notices. This exception applies to dispersion, not to MACE operators.
+
 **Do not open or copy code** from symmetrix, torch-sim internals, cuEquivariance or openEquivariance. You may still:
 - use mace-torch as the numerical oracle in tests and as the export-time API;
 - use torch-sim's public `ModelInterface` and neighbour-list signatures;

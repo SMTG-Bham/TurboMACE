@@ -81,9 +81,7 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
     N, S = int(pos.shape[0]), int(cell_np.shape[0])
     empty = (torch.empty(0, dtype=torch.int32, device=dev), torch.empty(0, dtype=torch.int32, device=dev),
              torch.empty((0, 3), dtype=torch.int32, device=dev))
-    if N == 0:
-        return empty
-    if S == 0:
+    if S == 0 and N:
         raise ValueError("neighbour list: system_idx must be in [0, number of cells)")
     if not np.isfinite(cell_np).all():
         raise RuntimeError("neighbour list: cell must contain only finite values")
@@ -91,11 +89,19 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
     frame, cinv = cell_np.copy(), np.empty_like(cell_np)
     for s in range(S):
         if pbc_np[s].any():
-            if not abs(np.linalg.det(cell_np[s])) > 1e-12:
+            with np.errstate(over="ignore", invalid="ignore"):
+                det = np.linalg.det(cell_np[s])
+            if not np.isfinite(det):
+                raise RuntimeError("neighbour list: nonfinite cell determinant")
+            if not abs(det) > 1e-12:
                 raise RuntimeError("neighbour list: singular cell")
             cinv[s] = np.linalg.inv(cell_np[s])
         else:
             frame[s], cinv[s] = np.eye(3), np.eye(3)
+    if not np.isfinite(cinv).all():
+        raise RuntimeError("neighbour list: nonfinite inverse cell")
+    if N == 0:
+        return empty
     all_periodic = bool(pbc_np.all())
     with torch.cuda.device(dev):
         stream = torch.cuda.current_stream(dev).cuda_stream
@@ -121,21 +127,25 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
                 raise RuntimeError("neighbour list: nonfinite position")
         # bin grid per system: half-cutoff bins along the lattice directions (a full cutoff scans about
         # 6.5x more candidates than needed); the number of bins is capped by the number of atoms
-        h = 1.0 / np.linalg.norm(cinv, axis=1)  # distance between lattice planes, (S, 3)
-        extent = np.where(used[:, None], np.where(pbc_np, 1.0, np.maximum(fmax_h - fmin_h, 0.0)), 0.0)
-        length = extent * h
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+            h = 1.0 / np.linalg.norm(cinv, axis=1)  # distance between lattice planes, (S, 3)
+            extent = np.where(used[:, None], np.where(pbc_np, 1.0, np.maximum(fmax_h - fmin_h, 0.0)), 0.0)
+            length = extent * h
+        if not (np.isfinite(h).all() and (h > 0).all() and np.isfinite(length).all()):
+            raise RuntimeError("neighbour list: coordinate range cannot represent a finite search box")
         n = np.clip(np.floor(length / (cutoff / 2.0)), 1, 1024).astype(np.int64)
         total = float(n.prod(axis=1).sum())
         max_bins = 8.0 * N + 64.0 * S
         if total > max_bins:
             n = np.maximum(1, (n * np.cbrt(max_bins / total)).astype(np.int64))
         width = length / n
-        with np.errstate(divide="ignore", invalid="ignore"):
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
             reach = np.where(width > 0, np.ceil(cutoff / width), 1.0)
         reach = np.where(pbc_np, np.maximum(reach, 1.0), np.clip(reach, 1.0, n))
         if (reach > (1 << 20)).any():
             raise RuntimeError("neighbour list: periodic image count exceeds integer range")
-        fscale = np.where(pbc_np | (extent <= 0), 0.0, n / np.where(extent > 0, extent, 1.0))
+        scaled = ~pbc_np & (extent > 0) & (n > 1)
+        fscale = np.where(scaled, n / np.where(scaled, extent, 1.0), 0.0)
         nbins = n.prod(axis=1)
         tab = np.zeros(S, dtype=_NLSYS)
         tab["cell"], tab["cinv"] = frame.reshape(S, 9), cinv.reshape(S, 9)
@@ -168,6 +178,8 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
             raise RuntimeError("neighbour list: nonfinite position")
         if flags & 2:
             raise RuntimeError("neighbour list: periodic wrap count exceeds int32 range")
+        if flags & 16:
+            raise RuntimeError("neighbour list: nonfinite wrapped or image position")
         if flags & 4:
             raise RuntimeError(f"neighbour list: coincident atoms {bad_pair // N} and {bad_pair % N}")
         if flags & 8:
@@ -238,7 +250,11 @@ def cuda_neighbor_list(positions, cell, pbc, cutoff, system_idx, self_interactio
     dev = positions.device
     pos = positions.detach().to(torch.float64).contiguous()
     cell_np = np.ascontiguousarray(cell.detach().to(torch.float64).cpu().numpy() if torch.is_tensor(cell)
-                                   else np.asarray(cell, dtype=np.float64)).reshape(-1, 3, 3)
+                                   else np.asarray(cell, dtype=np.float64))
+    if cell_np.shape == (3, 3):
+        cell_np = cell_np[None]
+    if cell_np.ndim != 3 or cell_np.shape[1:] != (3, 3):
+        raise ValueError("cell must have shape (3, 3) or (n_systems, 3, 3)")
     S = cell_np.shape[0]
     pbc_arr = np.asarray(pbc.detach().cpu().numpy() if torch.is_tensor(pbc) else pbc, dtype=bool)
     if pbc_arr.shape == (3,):

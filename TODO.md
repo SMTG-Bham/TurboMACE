@@ -1,17 +1,18 @@
 # TODO: what is still needed to publish TurboMACE
 
-Status as of 28 October 2026. `CLAUDE.md` ("NEEDS TESTING", "Qualification backlog", "STILL NEEDS WRITING")
+Status reconciled for the 29 October 2026 merge. `CLAUDE.md` ("NEEDS TESTING", "Qualification backlog", "STILL NEEDS WRITING")
 has the detail behind most items; this list is the order to work through them in.
 
 ## Blocking any release
 - [ ] Fix GitHub Actions billing so CI can start (jobs currently fail in 2-4 s: "recent account payments have
       failed or your spending limit needs to be increased"), then get `ci.yml` green: CPU tests on Linux and
       macOS, the `nvidia/cuda` compile job.
-- [ ] Add a `LICENSE` file (`pyproject.toml` declares MIT; the repo has no file) and complete the package
-      metadata: authors, project URLs, classifiers, keywords.
-- [ ] Run the CUDA suite and the CUDA benchmark matrix on the A100 against current `main` (the shared Python
-      files changed with the Metal work and no CUDA test has run since). `bench/baselines/a100-cuda.json` is the
-      reference.
+- [ ] Add a top-level MIT `LICENSE` file and complete the package metadata: authors, project URLs, classifiers,
+      keywords. Preserve the native dispersion licences and third-party notices; `pyproject.toml` now declares
+      `MIT AND LGPL-3.0-or-later AND Apache-2.0`.
+- [ ] Run the CUDA suite and the CUDA benchmark matrix on the A100 against the merged `main`;
+      `bench/baselines/a100-cuda.json` is the reference. The later RTX 4080 SUPER runs, including dispersion,
+      are recorded in `docs/workflow/validation-2026-10-28.md` and `docs/workflow/dispersion-validation.md`.
 - [ ] Run `wheels.yml` (cibuildwheel) and install the wheels into clean Linux and macOS environments; check the
       macOS wheel with and without a Metal device (Metal is built by default on macOS).
 - [ ] Tag a first release (0.1.0) and write a changelog.
@@ -20,7 +21,8 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] Run real trained models, not only synthetic ones: MACE-MP-0 small, MPA-0 (Density + Agnesi + ZBL), OFF23, a
       real multihead model, a real embedding-spec model (OMOL) or NonLinear block. Check accuracy against
       mace-torch and speed on CPU, CUDA and Metal.
-- [ ] Run the qualification set (`tests/qualification/`) on Metal and on the real checkpoints.
+- [ ] Run the qualification set (`tests/qualification/`) on Metal and additional real checkpoints; the
+      28 October follow-up includes cached MACE-MP-0 medium parity and bond scans.
 - [ ] Re-run the batched-driver comparisons (`relax_sweep.slurm`, `relax_gpu.slurm`, `md_gpu.slurm`) on an idle node
       with repeats (median and spread), archive them as a new set in `bench/baselines/` and regenerate the published
       tables with `python -m bench.report`. Warm the other tools' engines too (their times now include one spline-table
@@ -35,13 +37,17 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] Benchmark the AttResidual block (it materialises E x K weights; memory could be large).
 
 ## Known correctness gaps (`CLAUDE.md`, "Qualification backlog")
-- [ ] E16: spline continuity after float storage (finite-difference forces diverge at small displacements).
+- [x] E16 for FP64 CPU/CUDA: retain double spline coefficients and measure sampled error after storage.
+- [ ] E16 remaining: the FP32/Metal rounding floor and phonon/Hessian convergence for non-C2 splines.
 - [x] E17: reject undefined geometry on every entry point: CPU engines and Metal (host and zero-copy) done.
-- [ ] E17 on CUDA: the same check without a per-step host sync (flag read at the next call).
+- [x] E17 on CUDA: `compute_graph` checks automatically; `compute_torch` remains asynchronous by default,
+      with `check_geometry=True` or an explicit engine check before the next evaluation for recoverable errors.
 - [ ] E18: bond scans (dimers, crowded bonds) per real checkpoint through mace-torch, CPU, spline and GPU.
-- [ ] Whole-engine allocation-failure recovery; resource limits for very large image enumerations.
-- [x] fp32 total energies with large atomic offsets: CPU fp32 and Metal done (reference energies added in float64).
-- [ ] The same offset fix in the CUDA fp32 engine (`CEnergy`, `k_sys_energy`).
+- [x] CUDA runtime failures invalidate the engine and require reload (out of memory resets it and stays usable); capture and resource cleanup
+      are exception-safe and allocation-failure injection is tested.
+- [ ] Transactional whole-engine allocation-failure recovery; resource limits for very large image enumerations.
+- [x] fp32 total energies with large atomic offsets: CPU/CUDA and Metal host outputs preserve double offsets.
+      Resident MPS outputs remain float32 and cannot preserve sub-ULP changes at large total energies.
 - [ ] E19-E21 before trusting accelerated simulations: phonon/Hessian convergence, pressure bias across neighbour
       rebuilds (needed before NPT), ensemble distributions and effective samples per second.
 - [x] Scale test above 10k atoms on CPU and Metal (27k atoms in `tests/test_scale.py`, 64k checked).

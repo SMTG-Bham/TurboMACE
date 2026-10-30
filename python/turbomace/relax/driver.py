@@ -237,6 +237,22 @@ def _is_oom(exc: BaseException) -> bool:
     return isinstance(exc, torch.cuda.OutOfMemoryError) or "out of memory" in str(exc).lower()
 
 
+def _dispersion_inputs(tm, charges, cell, pbc, items):
+    """Extra ``compute_torch`` arguments for a dispersion-corrected model: cells, periodicity and the
+    systems' total charges (``charges``: ``Dispersion.charges_from_atoms`` over all structures, indexed
+    by ``_Item.index``). Empty for a model without dispersion, which may not accept them."""
+    if getattr(tm, "dispersion", None) is None:
+        return {}
+    q = None if charges is None else charges[[it.index for it in items]]
+    return dict(cells=cell, pbc=pbc, total_charges=q)
+
+
+def _dispersion_charges(tm, structures):
+    """Total charge of every structure for a dispersion-corrected model (``None`` otherwise or for D3)."""
+    disp = getattr(tm, "dispersion", None)
+    return None if disp is None else disp.charges_from_atoms(structures)
+
+
 def _structure_list(structures):
     """``(structures as a list, single)``: one ``ase.Atoms`` is accepted like ``TurboMACE.compute`` accepts
     it, and its caller then returns one result instead of a list."""
@@ -403,10 +419,13 @@ def _tables_fit(tm, dev, elements):
     tm.engine.set_present_elements(list(elements))
     f64 = dict(dtype=torch.float64, device=dev)
     i32 = dict(dtype=torch.int32, device=dev)
+    # a dispersion-corrected model needs a cell for the probe too: one isolated atom
+    extra = {} if getattr(tm, "dispersion", None) is None else dict(
+        cells=torch.zeros((1, 3, 3), **f64), pbc=torch.zeros((1, 3), dtype=torch.bool, device=dev))
     try:  # one atom, no edges: prepares the tables only
         tm.compute_torch(torch.zeros((1, 3), **f64), torch.tensor([elements[0]], **i32),
                          torch.zeros(1, **i32), torch.zeros(0, **i32), torch.zeros(0, **i32),
-                         torch.zeros((0, 3), **f64), 1, forces=False, virial=False)
+                         torch.zeros((0, 3), **f64), 1, forces=False, virial=False, **extra)
     except RuntimeError as exc:
         if "spline tables" in str(exc):
             return False
@@ -428,6 +447,7 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
     queue = deque(items)
     budget = int(max_atoms) if max_atoms else _auto_max_atoms(dev, kind, tm)
     stats.max_atoms = budget
+    charges = _dispersion_charges(tm, structures)
     bfgs = opt_name.lower() == "bfgs"
     r_list = tm.r_max + skin
     batch: Optional[_Batch] = None
@@ -584,7 +604,8 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
         try:
             res = tm.compute_torch(pos.contiguous(), b.species, b.system32, nl["sender"],
                                    nl["receiver"], shifts, len(b.counts), nl["version"],
-                                   forces=True, virial=relax_cell)
+                                   forces=True, virial=relax_cell,
+                                   **_dispersion_inputs(tm, charges, cell, b.pbc, b.items))
         except RuntimeError as exc:
             if kind != "cuda" or not _is_oom(exc):
                 raise

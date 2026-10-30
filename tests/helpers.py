@@ -15,6 +15,26 @@ from ase.build import bulk
 torch.set_default_dtype(torch.float64)
 
 
+def load_spline_for_accuracy(program, *, device="cpu", precision="fp64"):
+    """Strict synthetic-model qualification, with an explicit table memory budget.
+
+    At 1e-10, FP64 nonlinear_mixed needs about 1224 MiB after storing double
+    coefficients and checking off-midpoint derivative errors. Production retains
+    its 512 MiB default; these accuracy tests allow 1536 MiB rather than silently
+    exercising the CPU exact fallback or weakening the requested tolerance.
+    """
+    from turbomace import load
+
+    model = load(program, device=device, precision=precision, radial="spline", spline_tol=1e-10)
+    model.engine.set_options(True, 1e-10, 1536 << 20)
+    return model
+
+
+def assert_spline_tables_used(model):
+    """Reject partial or total exact fallback in tests claiming spline coverage."""
+    assert not any("falling back to the exact radial MLP" in message for message in model.notices), model.notices
+
+
 EMBEDDING_SPECS = {
     "total_charge": {"type": "categorical", "per": "graph", "num_classes": 11, "offset": 5,
                      "emb_dim": 6},

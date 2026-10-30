@@ -27,7 +27,8 @@ import torch
 
 from .._graph_version import next_graph_version
 from ..neighbors import batched_neighbor_list, skin_bound, skin_reference
-from ..relax.driver import _auto_max_atoms, _element_groups, _is_oom, _structure_list
+from ..relax.driver import (_auto_max_atoms, _dispersion_charges, _dispersion_inputs, _element_groups,
+                            _is_oom, _structure_list)
 from . import integrators as integ
 
 ENSEMBLES = ("nve", "nvt_langevin", "nvt_bussi")
@@ -313,6 +314,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     queue = deque(items)
     budget = int(max_atoms) if max_atoms else _auto_max_atoms(dev, kind, tm)
     stats.max_atoms = budget
+    charges = _dispersion_charges(tm, structures)
     r_list = tm.r_max + cfg["skin"]
     ens = cfg["ensemble"]
     dt, half, steps = cfg["dt"], 0.5 * cfg["dt"], cfg["steps"]
@@ -328,7 +330,8 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             stats.rebuilds += 1
         nl = b.nl
         res = tm.compute_torch(b.pos, b.species, b.system32, nl["sender"], nl["receiver"], nl["shifts"],
-                               b.S, nl["version"], forces=True, virial=virial)
+                               b.S, nl["version"], forces=True, virial=virial,
+                               **_dispersion_inputs(tm, charges, b.cell, b.pbc, b.items))
         b.energy, b.forces = res["energy"], res["forces"]
         b.W = res.get("dE_dstrain") if virial else None
         bad_atom = (~torch.isfinite(b.forces)).any(1).to(f64)

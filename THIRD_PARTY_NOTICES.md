@@ -1,0 +1,14 @@
+# Third-party notices
+
+TurboMACE's MACE inference implementation is MIT licensed. Its integrated
+dispersion source, migrated from Vanderfast, is also MIT licensed.
+
+The shipped D3/D4 reference tables and functional parameters derive from
+simple-dftd3 and dftd4 (LGPL-3.0-or-later), and mctc-lib and multicharge
+(Apache-2.0). See [the full dispersion notices](cpp/dispersion/THIRD_PARTY_NOTICES.md),
+[pinned source records](cpp/dispersion/data/sources.toml), and
+[D4 source records](cpp/dispersion/data/sources-d4.toml).
+
+The corresponding licence texts are kept in `cpp/dispersion/data/licenses/`
+and installed under `turbomace/licenses/dispersion/`, including in CPU-only
+packages that contain the functional parameter tables.

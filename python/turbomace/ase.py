@@ -29,6 +29,12 @@ class TurboMACECalculator(Calculator):
     model : TurboMACE or str or path-like
         A loaded :class:`~turbomace.model.TurboMACE`, or the path of a ``.tmace`` file that is
         loaded on the CPU.
+    dispersion : Dispersion, optional
+        Correction to configure when loading a path; an already loaded model keeps its
+        configuration. D4 reads total charge from ``atoms.info`` and invalidates cached
+        results when it changes.
+    device : str, optional
+        Device used when loading a path; pass ``"cuda"`` when enabling dispersion.
     radial : str, optional
         Radial evaluation, ``"spline"`` or ``"exact"``. Only used when ``model`` is a path
         (default ``"spline"``). For a loaded model, a value that differs from the one it was
@@ -77,14 +83,17 @@ class TurboMACECalculator(Calculator):
     implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"]
 
     def __init__(self, model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
-                 skin: float = 0.5, neighbor_backend: Optional[str] = None, **kwargs):
+                 skin: float = 0.5, neighbor_backend: Optional[str] = None,
+                 dispersion=None, device: Optional[str] = None, **kwargs):
         super().__init__(**kwargs)
-        self.model = as_model(model, radial=radial, spline_tol=spline_tol)
+        self.model = as_model(model, radial=radial, spline_tol=spline_tol,
+                              dispersion=dispersion, device=device)
         if neighbor_backend is None:
             neighbor_backend = "cuda" if str(self.model.device).startswith("cuda") else "native"
         self.neighbors = SkinGraphBuilder(self.model.r_max, self.model.species_of, skin=skin,
                                           backend=neighbor_backend)
         self._feature_state = None
+        self._dispersion_charge_state = None
 
     def check_state(self, atoms, tol=1e-15):
         """Return the list of changes that require a new calculation.
@@ -112,6 +121,12 @@ class TurboMACECalculator(Calculator):
                     or any(not np.array_equal(v, self._feature_state[k])
                            for k, v in features.items())):
                 changes.append("features")
+        correction = self.model.dispersion
+        if self.atoms is not None and correction is not None and correction.model == "d4":
+            charge = correction.charges_from_atoms([atoms])
+            if (self._dispersion_charge_state is None
+                    or not np.array_equal(charge, self._dispersion_charge_state)):
+                changes.append("dispersion_charge")
         return changes
 
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
@@ -146,3 +161,6 @@ class TurboMACECalculator(Calculator):
         self._feature_state = {
             k: v.copy() for k, v in features_from_atoms(self.model.program, [self.atoms]).items()
         }
+        correction = self.model.dispersion
+        if correction is not None and correction.model == "d4":
+            self._dispersion_charge_state = correction.charges_from_atoms([self.atoms]).copy()

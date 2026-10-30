@@ -165,6 +165,47 @@ def test_invalid_cutoffs_are_rejected(cutoff):
         gpu_pairs(np.zeros((1, 3)), np.eye(3), [False] * 3, cutoff, [0])
 
 
+@pytest.mark.parametrize("periodic", [False, True])
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_empty_inputs_still_validate_cells(periodic, value):
+    cell = np.eye(3)
+    cell[0, 0] = value
+    with pytest.raises(RuntimeError, match="cell must contain only finite values"):
+        gpu_pairs(np.empty((0, 3)), cell, [periodic] * 3, 1.0, np.empty(0, dtype=np.int64))
+    pairs, count = gpu_pairs(np.empty((0, 3)), np.zeros((3, 3)), [False] * 3,
+                             1.0, np.empty(0, dtype=np.int64))
+    assert not pairs and count == 0
+
+
+def test_empty_periodic_input_rejects_singular_cell():
+    with pytest.raises(RuntimeError, match="singular cell"):
+        gpu_pairs(np.empty((0, 3)), np.zeros((3, 3)), [True] * 3,
+                  1.0, np.empty(0, dtype=np.int64))
+
+
+@pytest.mark.parametrize("cell", [np.zeros(9), np.zeros((1, 9)), np.zeros((3, 3, 1))])
+def test_cell_shape_is_validated_without_reshaping(cell):
+    with pytest.raises(ValueError, match="cell must have shape"):
+        gpu_pairs(np.zeros((1, 3)), cell, [False] * 3, 1.0, [0])
+
+
+@pytest.mark.parametrize("separation", [1e-8, 1e-200, 1e-320])
+def test_positive_distance_is_not_a_neighbor_collision(separation):
+    pairs, count = gpu_pairs(np.array([[0., 0., 0.], [separation, 0., 0.]]),
+                             np.zeros((3, 3)), [False] * 3, 1.0, [0, 0])
+    assert count == 2
+    assert pairs == {(0, 1, (0, 0, 0)), (1, 0, (0, 0, 0))}
+
+
+def test_invalid_search_extent_then_valid_retry():
+    with pytest.raises(RuntimeError, match="finite search box"):
+        gpu_pairs(np.array([[-1e308, 0., 0.], [1e308, 0., 0.]]),
+                  np.zeros((3, 3)), [False] * 3, 1.0, [0, 0])
+    _, count = gpu_pairs(np.array([[0., 0., 0.], [0.5, 0., 0.]]),
+                         np.zeros((3, 3)), [False] * 3, 1.0, [0, 0])
+    assert count == 2
+
+
 def test_input_validation():
     ok = dict(cell=torch.eye(3, device=DEV), pbc=torch.zeros(3, dtype=bool, device=DEV), cutoff=1.0)
     with pytest.raises(ValueError, match="CUDA tensor"):

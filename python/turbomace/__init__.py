@@ -15,15 +15,16 @@ TurboMACE
 load
     Load a ``.tmace`` file or :class:`Program` into a :class:`TurboMACE`.
 TurboMACEWarning
-    Category of the warnings emitted when a slower fallback is used.
+    Warning category for slower fallbacks and unmet spline-accuracy targets.
 next_graph_version
     Process-wide source of neighbour-graph versions, for code that builds graphs itself and reuses them.
 """
 
 from ._graph_version import next_graph_version
 from ._warn import TurboMACEWarning
+from .dispersion import Dispersion
 from .model import Graph, TurboMACE, load
 from .program import Program
 
-__all__ = ["Graph", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version"]
+__all__ = ["Dispersion", "Graph", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version"]
 __version__ = "0.1.0"

@@ -2,15 +2,15 @@
 
 ## Can I use fp32 on the CPU?
 
-Yes: `load(..., device="cpu", precision="fp32")` runs float32 features and activations with `sgemm`, while geometry, spline tables and outputs remain float64. It is about 1.9 times faster than fp64 and agrees with fp64 to about 1e-7 eV/atom in energy and 4e-6 eV/Å in forces on MACE-OMAT-0 medium. An installation from before CPU fp32 was added raises `ValueError` for this combination.
+Yes: `load(..., device="cpu", precision="fp32")` runs float32 features, activations and spline coefficients with `sgemm`, while geometry and outputs remain float64. It is about 1.9 times faster than fp64 and agrees with fp64 to about 1e-7 eV/atom in energy and 4e-6 eV/Å in forces on MACE-OMAT-0 medium. An installation from before CPU fp32 was added raises `ValueError` for this combination.
 
 ## I see a `TurboMACEWarning`
 
-The engine used a slower fallback and tells you once per model: the exact radial MLP because the spline tables exceed the memory budget, generic CUDA kernels because NVRTC specialisation was not possible, generic Metal kernels because a symmetric contraction is too large for the model-specialised ones (or shader compilation failed), or a lower CPU instruction-set module than the one you forced with `TM_ISA`. Results are still correct. See {doc}`workflow/configuration` for the cases and how to turn the warning into an error.
+The engine reports slower fallbacks or unmet sampled spline-accuracy targets, once per distinct message per model. Fallbacks include the exact radial MLP because tables exceed the memory budget, generic CUDA kernels because NVRTC specialisation was not possible, generic Metal kernels because model specialisation exceeded its limits or shader compilation failed, or a lower CPU instruction-set module than the one forced with `TM_ISA`. An accuracy notice means the tables remain in use despite missing the requested target. See {doc}`workflow/configuration` for the cases and how to turn the warning into an error.
 
 ## Why is the radial network a spline?
 
-Evaluating the radial MLP per edge is a large part of the cost, so TurboMACE tabulates it at load time. The default `spline_tol=1e-7` keeps the error far below the model's own accuracy (about 1e-8 eV/atom on MACE-MP-medium). The exact MLP (`radial="exact"`, CPU only) is the validation reference. CUDA supports only the spline mode.
+Evaluating the radial MLP per edge is a large part of the cost, so TurboMACE tabulates it on the first call. The default `spline_tol=1e-7` is a sampled radial error target, not a bound on model energy or force errors; unmet targets warn. FP64 CPU/CUDA tables store double coefficients; FP32/Metal tables store float coefficients. The exact MLP (`radial="exact"`, CPU only) is the validation reference. CUDA and Metal support only the spline mode.
 
 ## Why does the first call take longer?
 
@@ -44,9 +44,9 @@ The extension was built without `nvcc`, or with `TURBOMACE_CUDA=OFF`. Rebuild wi
 
 The structure contains an element that the exported model was not trained on. Check `model.atomic_numbers`.
 
-## `RuntimeError: edge N has undefined geometry`
+## Geometry errors during an engine evaluation
 
-An edge has length zero, below 1e-12 A or not finite: coincident atoms (also across a periodic image), a NaN or inf position, or a periodic shift that is missing from a graph you built yourself. The CPU and Metal engines check this on every call (CUDA does not yet). Fix the structure or the graph.
+An edge has zero or non-finite length, or its distance or inverse cannot be represented by the backend: coincident atoms (also across a periodic image), a NaN or inf position, an extreme displacement, or a periodic shift missing from a graph you built yourself. CPU/Metal evaluations and CUDA `compute_graph` check geometry on every call. CUDA `compute_torch` remains asynchronous by default; use `check_geometry=True` for synchronized errors or call `model.engine.check_geometry()` before the next evaluation. Fix the structure or the graph; positive representable separations are not rejected by an arbitrary distance cutoff. See {doc}`workflow/validation`.
 
 ## Why does a Metal model refuse `device="mps"` or fp64?
 
@@ -66,7 +66,7 @@ Only first-order derivatives are supported. Remove `create_graph=True` and Hessi
 
 ## The spline table is too large
 
-The tables have a memory budget (512 MB by default). Past it the CPU falls back to the exact radial MLP and emits a `TurboMACEWarning` (a test on SrTiO3 with MACE-OMAT-0 medium and eight listed elements made the step about 20 times slower: 1.5 s instead of 76 ms for 40 atoms on one thread), and CUDA raises an error. The tables are already built only for the elements that are in the structure, so passing `elements=[...]` does not help and a longer list makes it worse. Raise `spline_tol`, or use fewer distinct elements. If steps suddenly become much slower after adding an element, this is the likely cause; `model.notices` holds the message.
+The tables have a memory budget (512 MB by default). Past it the CPU falls back to the exact radial MLP and emits a `TurboMACEWarning` (a test on SrTiO3 with MACE-OMAT-0 medium and eight listed elements made the step about 20 times slower: 1.5 s instead of 76 ms for 40 atoms on one thread), and CUDA/Metal raise an error. The tables are already built only for the elements that are in the structure, so passing `elements=[...]` does not help and a longer list makes it worse. Raise `spline_tol`, or use fewer distinct elements. If steps suddenly become much slower after adding an element, this is the likely cause; `model.notices` holds the message.
 
 ## How do I reproduce a benchmark?
 

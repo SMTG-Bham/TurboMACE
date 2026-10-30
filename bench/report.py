@@ -76,10 +76,10 @@ def prec_of(name):
 # ---------------------------------------------------------------- loading
 
 def load_set(path):
-    manifest = json.load(open(os.path.join(path, "manifest.json")))
+    manifest = json.load(open(os.path.join(path, "manifest.json"), encoding="utf-8"))
     data = {}
     for name, meta in manifest["files"].items():
-        payload = json.load(open(os.path.join(path, name)))
+        payload = json.load(open(os.path.join(path, name), encoding="utf-8"))
         data.setdefault(meta["kind"], []).append({"name": name, "prec": prec_of(name), "meta": meta, **payload})
     for kind in data:
         data[kind].sort(key=lambda d: (d["prec"] != "fp64", d["name"]))
@@ -408,18 +408,18 @@ def main(argv=None):
     p.add_argument("--no-figures", action="store_true")
     args = p.parse_args(argv)
     page, data = generate(os.path.abspath(args.set))
-    readme = update_readme(open(README).read(), readme_block(data))
+    readme = update_readme(open(README, encoding="utf-8").read(), readme_block(data))
     if args.check:
         stale = [f for f, new in ((GENERATED, page), (README, readme))
-                 if not os.path.exists(f) or open(f).read() != new]
+                 if not os.path.exists(f) or open(f, encoding="utf-8").read() != new]
         if stale:
             print("out of date (run python -m bench.report):", ", ".join(os.path.relpath(f, ROOT) for f in stale))
             return 1
         print("benchmark tables are up to date")
         return 0
     os.makedirs(os.path.dirname(GENERATED), exist_ok=True)
-    open(GENERATED, "w").write(page)
-    open(README, "w").write(readme)
+    open(GENERATED, "w", encoding="utf-8").write(page)
+    open(README, "w", encoding="utf-8").write(readme)
     if not args.no_figures:
         figures(data, FIGURES)
     print("wrote", os.path.relpath(GENERATED, ROOT), "README.md", "" if args.no_figures else os.path.relpath(FIGURES, ROOT))

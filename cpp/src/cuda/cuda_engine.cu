@@ -32,6 +32,7 @@
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "cuda_buffer.hpp"
+#include "cuda_resources.hpp"
 #include "turbomace/env.hpp"
 
 #ifndef TM_REAL
@@ -47,17 +48,18 @@ using fp = TM_REAL;  // feature / activation type of this build (geometry and ou
 #define CK(x)                                                                              \
   do {                                                                                     \
     cudaError_t e_ = (x);                                                                  \
-    if (e_ != cudaSuccess) {                                                               \
-      (void)cudaGetLastError(); /* clear a non-sticky error so the next call does not see it */ \
-      throw std::runtime_error(std::string("CUDA error: ") + cudaGetErrorString(e_) +     \
-                               " at " __FILE__ ":" + std::to_string(__LINE__));            \
-    }                                                                                      \
+    if (e_ != cudaSuccess)                                                                 \
+      cuda_detail::throw_cuda_error(e_, std::string("CUDA error: ") + cudaGetErrorString(e_) + \
+                                    " at " __FILE__ ":" + std::to_string(__LINE__));     \
   } while (0)
 #define CB(x)                                                                              \
   do {                                                                                     \
     cublasStatus_t s_ = (x);                                                               \
+    if (s_ == CUBLAS_STATUS_ALLOC_FAILED)                                                  \
+      throw cuda_detail::OutOfMemory("cuBLAS error: out of memory at " __FILE__ ":" +      \
+                                     std::to_string(__LINE__));                            \
     if (s_ != CUBLAS_STATUS_SUCCESS)                                                       \
-      throw std::runtime_error("cuBLAS error " + std::to_string(int(s_)) +                 \
+      throw cuda_detail::RuntimeError("cuBLAS error " + std::to_string(int(s_)) +                 \
                                " at " __FILE__ ":" + std::to_string(__LINE__));            \
   } while (0)
 
@@ -92,7 +94,7 @@ using DBuf = cuda_detail::DeviceBuffer<T>;
 // Radial spline evaluation on device (table built on host by RadialOp). Interval location is done in
 // float64; the cubic is evaluated in the feature type.
 struct DSpline {
-  const float* table = nullptr;
+  const fp* table = nullptr;
   const int32_t* pair_table = nullptr;
   int64_t n_int = 0, n_out = 0;
   int n_el = 0;
@@ -102,7 +104,7 @@ struct DSpline {
   double seg_inv_h[RadialOp::kSeg];
 
   // locate the table row of (edge species pair, r); returns false beyond r_cut
-  __device__ __forceinline__ bool locate(int s, int t, double r, const float*& row, fp& tt,
+  __device__ __forceinline__ bool locate(int s, int t, double r, const fp*& row, fp& tt,
                                          fp& ih) const {
     if (r >= r_cut) return false;
     int sg = int(r * inv_seg_len);
@@ -116,10 +118,10 @@ struct DSpline {
     row = table + (size_t(tab) * n_int + seg_start[sg] + i) * 4 * n_out;
     return true;
   }
-  __device__ __forceinline__ fp val(const float* row, fp t, int64_t c) const {
+  __device__ __forceinline__ fp val(const fp* row, fp t, int64_t c) const {
     return row[c] + t * (row[n_out + c] + t * (row[2 * n_out + c] + t * row[3 * n_out + c]));
   }
-  __device__ __forceinline__ fp der(const float* row, fp t, fp ih, int64_t c) const {
+  __device__ __forceinline__ fp der(const fp* row, fp t, fp ih, int64_t c) const {
     return (row[n_out + c] + t * (2 * row[2 * n_out + c] + 3 * t * row[3 * n_out + c])) * ih;
   }
 };
@@ -179,9 +181,11 @@ struct CudaEngineImpl {
   DGraph g;
   int64_t version = -1;
   bool prepared = false;
+  bool poisoned = false;
   cudaStream_t stream = nullptr;
   cublasHandle_t blas = nullptr;
-  DBuf<double> g_vec, vir_part;
+  DBuf<double> g_vec, vir_part, final_node_energy;
+  DBuf<int> geometry_error;  // reset and written on the compute stream; checked only on request
   DBuf<fp> scratch;
   int Y_id = 0, r_id = 1, E_id = 2;
   size_t max_shared = 48 * 1024;
@@ -201,6 +205,42 @@ struct CudaEngineImpl {
   }
   std::map<int, std::pair<const double*, int64_t>> inputs;  // node_input: device ptr, size
 
+  void require_usable() const {
+    if (poisoned)
+      throw std::runtime_error("CUDA engine is unusable after an allocation or runtime failure; reload the model");
+  }
+  void abort_compute(cudaStream_t user) noexcept {
+    // Error-path only: finish any active capture before freeing/reusing its allocations.
+    if (gstream) {
+      cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+      if (cudaStreamIsCapturing(gstream, &status) == cudaSuccess && status != cudaStreamCaptureStatusNone) {
+        cudaGraph_t abandoned = nullptr;
+        cudaStreamEndCapture(gstream, &abandoned);
+        if (abandoned) cudaGraphDestroy(abandoned);
+      }
+      cudaStreamSynchronize(gstream);
+    }
+    cudaStreamSynchronize(user);
+    drop_graph();
+    version = -1;
+    prepared = false;
+    stream = user;
+    if (blas) cublasSetStream(blas, user);
+  }
+  ~CudaEngineImpl() {
+    // Also runs if the public constructor throws after acquiring only some of these resources.
+    cudaSetDevice(device);
+    cudaStreamSynchronize(stream);
+    if (gstream) cudaStreamSynchronize(gstream);
+    drop_graph();
+    ops.clear();  // modules cannot be unloaded while kernels/graph launches are still in flight
+    if (blas) cublasDestroy(blas);
+    if (ev_in) cudaEventDestroy(ev_in);
+    if (ev_out) cudaEventDestroy(ev_out);
+    if (gstream) cudaStreamDestroy(gstream);
+    // Buffer members are destroyed next, while this device is still current.
+  }
+
   DValue& val(int id) { return values.at(size_t(id)); }
   void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, fp alpha, const fp* A,
             int64_t lda, const fp* B, int64_t ldb, fp beta, fp* C, int64_t ldc) {
@@ -214,18 +254,34 @@ struct CudaEngineImpl {
 namespace {
 
 // ============================================================================ kernels
-__global__ void k_geom(int64_t E, const double* __restrict__ pos, const double* __restrict__ shifts,
+__global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, const double* __restrict__ shifts,
                        const int64_t* __restrict__ node_perm, const int64_t* __restrict__ edge_perm,
                        const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv,
-                       double* vec, double* r, double* unit, fp* Y, int L, int nY) {
+                       double* vec, double* r, double* unit, fp* Y, int L, int nY, int* error) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (e < N && (!isfinite(pos[3 * e]) || !isfinite(pos[3 * e + 1]) || !isfinite(pos[3 * e + 2])))
+    atomicOr(error, 1);
   if (e >= E) return;
   const int64_t ue = edge_perm[e];
   const int64_t s = node_perm[snd[e]], t = node_perm[rcv[e]];
   double v[3];
-  for (int k = 0; k < 3; ++k) v[k] = pos[3 * t + k] - pos[3 * s + k] + shifts[3 * ue + k];
-  const double len = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-  const double inv = len > 0 ? 1.0 / len : 0.0;
+  int invalid = 0;
+  for (int k = 0; k < 3; ++k) {
+    v[k] = pos[3 * t + k] - pos[3 * s + k] + shifts[3 * ue + k];
+    if (!isfinite(v[k]) || !isfinite(shifts[3 * ue + k])) invalid |= 1;
+  }
+  double r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+  if (!isfinite(r2)) invalid |= 1;
+  if (v[0] == 0 && v[1] == 0 && v[2] == 0) invalid |= 2;
+  else if (r2 == 0) invalid |= 4;
+  if (invalid) {
+    atomicOr(error, invalid);
+    // Keep unchecked asynchronous execution memory-safe (notably spline table indexing).
+    // These outputs are invalid; the explicit checker reports the original geometry error.
+    v[0] = 1; v[1] = v[2] = 0; r2 = 1;
+  }
+  const double len = sqrt(r2);
+  const double inv = 1.0 / len;
   for (int k = 0; k < 3; ++k) {
     vec[3 * e + k] = v[k];
     unit[3 * e + k] = v[k] * inv;
@@ -289,7 +345,7 @@ __device__ void block_reduce(double (&v)[NV], double* sh) {
 
 // per-system energy: block per system over its nodes (internal order)
 __global__ void k_sys_energy(const int64_t* __restrict__ ptr, const int32_t* __restrict__ nodes,
-                             const fp* __restrict__ node_e, double* energy) {
+                             const double* __restrict__ node_e, double* energy) {
   extern __shared__ double sh[];
   const int64_t s = blockIdx.x;
   double v[1] = {0};
@@ -350,7 +406,7 @@ __global__ void k_cvt(int64_t n, const double* x, fp* y) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) y[i] = fp(x[i]);
 }
-__global__ void k_node_scatter(int64_t N, const int64_t* __restrict__ perm, const fp* src,
+__global__ void k_node_scatter(int64_t N, const int64_t* __restrict__ perm, const double* src,
                                double* dst) {
   const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (j < N) dst[perm[j]] = src[j];
@@ -523,7 +579,7 @@ __global__ void k_edge_sum(int64_t N, DSpline sp, int64_t col, const int64_t* ro
   if (n >= N) return;
   fp s = 0;
   for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
-    const float* row;
+    const fp* row;
     fp t, ih;
     if (!sp.locate(species[snd[e]], species[n], r[e], row, t, ih)) continue;
     if (go) gr[e] += go[n] * sp.der(row, t, ih, col);
@@ -589,12 +645,21 @@ __global__ void k_zbl(int64_t N, ZblParams z, const int64_t* row_ptr, const int3
   }
 }
 
-__global__ void k_energy_final(int64_t N, fp scale, fp shift, const fp* e0,
-                               const int32_t* species, fp* o) {
+__global__ void k_energy_final(int64_t N, double scale, double shift, const double* e0,
+                               const int32_t* species, fp* o, double* final) {
   const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (n < N) o[n] = e0[species[n]] + scale * o[n] + shift;
+  if (n < N) {
+    final[n] = e0[species[n]] + scale * double(o[n]) + shift;
+    o[n] = fp(final[n]);
+  }
 }
-
+__global__ void k_energy_add(int64_t N, const fp* x, fp* o, double* final) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n < N) {
+    final[n] += double(x[n]);
+    o[n] = fp(final[n]);
+  }
+}
 
 // ---------------------------------------------------------------- edge MLP (Att block)
 struct BasisDev {
@@ -808,7 +873,7 @@ __global__ void k_conv_fwd(int64_t N, ConvDev c, DSpline sp, WSrc ws,
   for (int i = tid; i < nco * 32; i += B) acc[i] = 0;
   int par = 0;
   for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     const int64_t s = snd[e];
     if (!ws.Wm && !sp.locate(species[s], species[n], r[e], row, t, ih)) continue;  // uniform
@@ -863,7 +928,7 @@ __global__ void k_conv_bwd_recv(int64_t N, ConvDev c, DSpline sp, WSrc ws,
   fp* part = sm + size_t(nv) * B;
   int par = 0;
   for (int64_t e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     const int64_t s = snd[e];
     const bool active = ws.Wm ? true : sp.locate(species[s], species[n], r[e], row, t, ih);
@@ -928,7 +993,7 @@ __global__ void k_conv_bwd_send_blk(int64_t N, ConvDev c, DSpline sp, WSrc ws,
   for (int64_t q0 = send_ptr[s]; q0 < send_ptr[s + 1]; ++q0) {
     const int64_t e = send_edges[q0];
     const int64_t n = rcv[e];
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     if (!ws.Wm && !sp.locate(species[s], species[n], r[e], row, t, ih)) continue;  // uniform
     fp* Ts = Tbuf + par * c.nT;
@@ -984,7 +1049,7 @@ __global__ void k_conv_bwd_send(int64_t N, ConvDev c, DSpline sp, WSrc ws,
   for (int64_t q0 = send_ptr[s] + wid; q0 < send_ptr[s + 1]; q0 += 4) {
     const int64_t e = send_edges[q0];
     const int64_t n = rcv[e];
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     if (!ws.Wm && !sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
     fp* Ts = wbase + par * c.nT;
@@ -1295,7 +1360,7 @@ struct CGate : COp {
 
 struct CudaRadial {
   RadialOp host;
-  DBuf<float> table;
+  DBuf<fp> table;
   DBuf<int32_t> pair_table;
   DSpline sp{};
   explicit CudaRadial(const Params& p) : host(p) {}
@@ -1311,7 +1376,9 @@ struct CRadial : COp {
     v.provider = &R;
   }
   void prepare(CudaEngineImpl& E) override {
-    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err);
+    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>);
+    if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
+    if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
     if (!R.host.use_spline)
       throw std::runtime_error(
           "CUDA backend needs radial spline tables: raise spline_mem_budget or spline_tol");
@@ -1424,9 +1491,9 @@ struct CZbl : COp {
 };
 
 struct CEnergy : COp {
-  fp scale, shift;
+  double scale, shift;
   int64_t n_scaled;
-  DBuf<fp> e0;
+  DBuf<double> e0;
   explicit CEnergy(const Params& p)
       : scale(p.f("scale")), shift(p.f("shift")), n_scaled(p.i("n_scaled")) {
     e0.upload(p.reals("e0"));
@@ -1441,9 +1508,11 @@ struct CEnergy : COp {
     CK(cudaMemsetAsync(o, 0, sizeof(fp) * N, E.stream));
     for (int64_t k = 0; k < n_scaled; ++k)
       k_axpy<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.val(in[k]).data.p, o);
-    k_energy_final<<<nblocks(N, 256), 256, 0, E.stream>>>(N, scale, shift, e0.p, E.g.species.p, o);
+    if (N) k_energy_final<<<nblocks(N, 256), 256, 0, E.stream>>>(
+        N, scale, shift, e0.p, E.g.species.p, o, E.final_node_energy.p);
     for (size_t k = size_t(n_scaled); k < in.size(); ++k)
-      k_axpy<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.val(in[k]).data.p, o);
+      if (N) k_energy_add<<<nblocks(N, 256), 256, 0, E.stream>>>(
+          N, E.val(in[k]).data.p, o, E.final_node_energy.p);
   }
   void backward(CudaEngineImpl& E) override {
     const int64_t N = E.g.N;
@@ -1462,7 +1531,7 @@ struct CConv : COp {
   DBuf<fp> ecg;
   DBuf<int32_t> tptr, pm2, gk_ptr, gM, gt_ptr, tm1, sk_ptr, sm1, sg_ptr, sord_t, sord_M;
   DBuf<fp> pcg;
-  CUmodule jit_mod = nullptr;  // NVRTC-specialised receiver backward (paths and CG baked in)
+  cuda_detail::DriverModule jit_mod;  // NVRTC-specialised receiver backward (paths and CG baked in)
   CUfunction jit_recv = nullptr, jit_fwd = nullptr, jit_send = nullptr;
   bool jit_tried = false;
   DBuf<int32_t> comp_ptr, grp_k, grp_t0, grp_t1, ic_d, ic_m, oc_d, oc_m;
@@ -1626,9 +1695,9 @@ struct CConv : COp {
     o << "#define NY " << NY << "\n#define NYP " << (nyp ? nyp : NY) << "\n#define KSEG " << RadialOp::kSeg << "\n";
     o << R"SRC(
 struct DSpline {
-  const float* table; const int* pair_table; long long n_int, n_out; int n_el;
+  const fp* table; const int* pair_table; long long n_int, n_out; int n_el;
   double r_cut, seg_len, inv_seg_len; long long seg_start[KSEG + 1]; int seg_n[KSEG]; double seg_inv_h[KSEG];
-  __device__ __forceinline__ bool locate(int s, int t, double r, const float*& row, fp& tt, fp& ih) const {
+  __device__ __forceinline__ bool locate(int s, int t, double r, const fp*& row, fp& tt, fp& ih) const {
     if (r >= r_cut) return false;
     int sg = int(r * inv_seg_len);
     if (sg >= KSEG) sg = KSEG - 1;
@@ -1641,10 +1710,10 @@ struct DSpline {
     row = table + ((unsigned long long)tab * n_int + seg_start[sg] + i) * 4 * n_out;
     return true;
   }
-  __device__ __forceinline__ fp val(const float* row, fp t, long long c) const {
+  __device__ __forceinline__ fp val(const fp* row, fp t, long long c) const {
     return row[c] + t * (row[n_out + c] + t * (row[2 * n_out + c] + t * row[3 * n_out + c]));
   }
-  __device__ __forceinline__ fp der(const float* row, fp t, fp ih, long long c) const {
+  __device__ __forceinline__ fp der(const fp* row, fp t, fp ih, long long c) const {
     return (row[n_out + c] + t * (2 * row[2 * n_out + c] + 3 * t * row[3 * n_out + c])) * ih;
   }
 };
@@ -1659,7 +1728,7 @@ extern "C" __global__ void conv_recv_jit(long long N, int C, int J, DSpline sp,
   const int u = threadIdx.x, lane = u & 31, wid = u >> 5, nw = blockDim.x >> 5;
   int par = 0;
   for (long long e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     const long long s = snd[e];
     if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;  // uniform
@@ -1751,7 +1820,7 @@ extern "C" __global__ void conv_fwd_jit(long long N, int C, DSpline sp, const lo
 #pragma unroll
   for (int k = 0; k < NCO; ++k) acc[k] = 0;
   for (long long e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     const long long s = snd[e];
     if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
@@ -1803,7 +1872,7 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
   for (long long q0 = send_ptr[s]; q0 < send_ptr[s + 1]; ++q0) {
     const long long e = send_edges[q0];
     const long long n = rcv[e];
-    const float* row = nullptr;
+    const fp* row = nullptr;
     fp t = 0, ih = 0;
     if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
     const fp* Ye = Y + e * NY;
@@ -1841,12 +1910,12 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
     cudaDeviceGetAttribute(&mnr, cudaDevAttrComputeCapabilityMinor, E.device);
     const std::string arch = "--gpu-architecture=sm_" + std::to_string(maj * 10 + mnr);
     const char* opts[] = {arch.c_str(), "--std=c++17", "-default-device"};
-    nvrtcProgram prog;
+    cuda_detail::NvrtcProgram prog;
     const char* conv_notice =
         "a convolution layer could not use the NVRTC-specialised kernels (see the NVRTC message on "
         "standard error, if any; check that libnvrtc is available): using the generic CUDA kernels, "
         "which are several times slower";
-    if (nvrtcCreateProgram(&prog, src.c_str(), "conv_recv.cu", 0, nullptr, nullptr) != NVRTC_SUCCESS) {
+    if (nvrtcCreateProgram(&prog.handle, src.c_str(), "conv_recv.cu", 0, nullptr, nullptr) != NVRTC_SUCCESS) {
       E.notify(conv_notice);
       return;
     }
@@ -1857,7 +1926,6 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
       std::string log(ls, '\0');
       nvrtcGetProgramLog(prog, log.data());
       fprintf(stderr, "turbomace: NVRTC receiver kernel failed (using the generic kernel):\n%s\n", log.c_str());
-      nvrtcDestroyProgram(&prog);
       E.notify(conv_notice);
       return;
     }
@@ -1865,14 +1933,14 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
     nvrtcGetCUBINSize(prog, &n);
     std::vector<char> cubin(n);
     nvrtcGetCUBIN(prog, cubin.data());
-    nvrtcDestroyProgram(&prog);
     cudaFree(nullptr);  // make sure the primary context is current for the driver API
-    if (cuModuleLoadData(&jit_mod, cubin.data()) != CUDA_SUCCESS ||
+    if (jit_mod.load(cubin.data()) != CUDA_SUCCESS ||
         cuModuleGetFunction(&jit_recv, jit_mod, "conv_recv_jit") != CUDA_SUCCESS ||
         cuModuleGetFunction(&jit_fwd, jit_mod, "conv_fwd_jit") != CUDA_SUCCESS ||
         cuModuleGetFunction(&jit_send, jit_mod, "conv_send_jit") != CUDA_SUCCESS) {
       fprintf(stderr, "turbomace: loading the NVRTC receiver kernel failed (using the generic kernel)\n");
       jit_recv = jit_fwd = jit_send = nullptr;
+      jit_mod.reset();
       E.notify(conv_notice);
     }
     if (env_flag("TM_DEBUG") && jit_recv) fprintf(stderr, "conv: NVRTC receiver kernel ready (%zu entries)\n", src.size());
@@ -1940,7 +2008,7 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
       void* args[] = {&Nn, &Ci, &sp, &a_row, &a_snd, &a_sp, &a_r, &a_Y, &a_H, &a_O};
       const long long warps = Nn * c.slabs;
       if (cuLaunchKernel(jit_fwd, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
-        throw std::runtime_error("NVRTC forward kernel launch failed");
+        throw cuda_detail::RuntimeError("NVRTC forward kernel launch failed");
       return;
     }
     k_conv_fwd<<<unsigned(E.g.N * c.slabs), 128, sh_fwd(), E.stream>>>(
@@ -1966,7 +2034,7 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
       const unsigned sh = unsigned(sizeof(fp) * 2 * (nY + 1) * (threads / 32));
       if (cuLaunchKernel(jit_recv, unsigned(E.g.N * J), 1, 1, unsigned(threads), 1, 1, sh, E.stream, args, nullptr) !=
           CUDA_SUCCESS)
-        throw std::runtime_error("NVRTC receiver kernel launch failed");
+        throw cuda_detail::RuntimeError("NVRTC receiver kernel launch failed");
     } else {
     const int Jp = J >= 8 ? 8 : J >= 4 ? 4 : J >= 2 ? 2 : 1;  // template instances
 #define TM_RECV(JJ)                                                                                       \
@@ -1989,7 +2057,7 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
       void* args[] = {&Nn, &Ci, &sp, &a_sptr, &a_se, &a_rcv, &a_sp, &a_r, &a_Y, &a_GO, &a_GH};
       const long long warps = Nn * c.slabs;
       if (cuLaunchKernel(jit_send, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
-        throw std::runtime_error("NVRTC sender kernel launch failed");
+        throw cuda_detail::RuntimeError("NVRTC sender kernel launch failed");
     } else if (Hv.needs_grad) {
       if (E.g.N < 5 * E.n_sm)  // small systems: (sender, slab) blocks fill the GPU
         k_conv_bwd_send<<<unsigned(E.g.N * c.slabs), 128, sh_send(), E.stream>>>(
@@ -2004,30 +2072,28 @@ extern "C" __global__ void conv_send_jit(long long N, int C, DSpline sp, const l
 };
 
 // Compile `src` with NVRTC for the engine's device and load the cubin; returns false (after logging) on failure.
-bool nvrtc_load(const std::string& src, const char* name, int device, CUmodule* mod) {
+bool nvrtc_load(const std::string& src, const char* name, int device, cuda_detail::DriverModule& mod) {
   int maj = 0, mnr = 0;
   cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, device);
   cudaDeviceGetAttribute(&mnr, cudaDevAttrComputeCapabilityMinor, device);
   const std::string arch = "--gpu-architecture=sm_" + std::to_string(maj * 10 + mnr);
   const char* opts[] = {arch.c_str(), "--std=c++17", "-default-device"};
-  nvrtcProgram prog;
-  if (nvrtcCreateProgram(&prog, src.c_str(), name, 0, nullptr, nullptr) != NVRTC_SUCCESS) return false;
+  cuda_detail::NvrtcProgram prog;
+  if (nvrtcCreateProgram(&prog.handle, src.c_str(), name, 0, nullptr, nullptr) != NVRTC_SUCCESS) return false;
   if (nvrtcCompileProgram(prog, 3, opts) != NVRTC_SUCCESS) {
     size_t ls = 0;
     nvrtcGetProgramLogSize(prog, &ls);
     std::string log(ls, '\0');
     nvrtcGetProgramLog(prog, log.data());
     fprintf(stderr, "turbomace: NVRTC %s failed (using the generic kernel):\n%s\n", name, log.c_str());
-    nvrtcDestroyProgram(&prog);
     return false;
   }
   size_t n = 0;
   nvrtcGetCUBINSize(prog, &n);
   std::vector<char> cubin(n);
   nvrtcGetCUBIN(prog, cubin.data());
-  nvrtcDestroyProgram(&prog);
   cudaFree(nullptr);  // make sure the primary context is current for the driver API
-  return cuModuleLoadData(mod, cubin.data()) == CUDA_SUCCESS;
+  return mod.load(cubin.data()) == CUDA_SUCCESS;
 }
 
 struct CSymcon : COp {
@@ -2042,7 +2108,7 @@ struct CSymcon : COp {
   };
   std::vector<Blk> blks;
   int threads = 32;
-  CUmodule jit_mod = nullptr;  // NVRTC-specialised kernels (monomials, entries and indices baked in)
+  cuda_detail::DriverModule jit_mod;  // NVRTC-specialised kernels (monomials, entries and indices baked in)
   CUfunction jit_fwd = nullptr, jit_bwd = nullptr;
   bool jit_tried = false;
   explicit CSymcon(const Params& p) : host(p) {
@@ -2225,13 +2291,14 @@ struct CSymcon : COp {
       E.notify(symcon_size_notice);
       return;
     }
-    if (!nvrtc_load(gen_src(), "symcon.cu", E.device, &jit_mod)) {
+    if (!nvrtc_load(gen_src(), "symcon.cu", E.device, jit_mod)) {
       E.notify(symcon_fail_notice);
       return;
     }
     if (cuModuleGetFunction(&jit_fwd, jit_mod, "symcon_fwd_jit") != CUDA_SUCCESS ||
         cuModuleGetFunction(&jit_bwd, jit_mod, "symcon_bwd_jit") != CUDA_SUCCESS) {
       jit_fwd = jit_bwd = nullptr;
+      jit_mod.reset();
       E.notify(symcon_fail_notice);
     }
     if (env_flag("TM_DEBUG") && jit_fwd) fprintf(stderr, "symcon: NVRTC kernels ready\n");
@@ -2249,7 +2316,7 @@ struct CSymcon : COp {
       for (auto& c_ : cfs) args.push_back(&c_);
       const long long thr = Nn * Ci;
       if (cuLaunchKernel(jit_fwd, unsigned((thr + 127) / 128), 1, 1, 128, 1, 1, 0, E.stream, args.data(), nullptr) != CUDA_SUCCESS)
-        throw std::runtime_error("NVRTC symcon forward launch failed");
+        throw cuda_detail::RuntimeError("NVRTC symcon forward launch failed");
       return;
     }
     for (auto& K : blks)
@@ -2269,7 +2336,7 @@ struct CSymcon : COp {
       for (auto& c_ : cfs) args.push_back(&c_);
       const long long thr = Nn * Ci;
       if (cuLaunchKernel(jit_bwd, unsigned((thr + 127) / 128), 1, 1, 128, 1, 1, 0, E.stream, args.data(), nullptr) != CUDA_SUCCESS)
-        throw std::runtime_error("NVRTC symcon backward launch failed");
+        throw cuda_detail::RuntimeError("NVRTC symcon backward launch failed");
       return;
     }
     for (auto& K : blks)
@@ -2493,13 +2560,10 @@ TM_ENGINE::TM_ENGINE(int n_values, int n_elements, int sh_lmax, double r_max, in
 }
 
 TM_ENGINE::~TM_ENGINE() {
-  if (impl) impl->drop_graph();
-  if (impl && impl->gstream) {
-    cudaStreamDestroy(impl->gstream);
-    cudaEventDestroy(impl->ev_in);
-    cudaEventDestroy(impl->ev_out);
-  }
-  if (impl && impl->blas) cublasDestroy(impl->blas);
+  int previous = -1;
+  cudaGetDevice(&previous);
+  impl.reset();
+  if (previous >= 0) cudaSetDevice(previous);
 }
 
 void TM_ENGINE::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
@@ -2517,25 +2581,47 @@ void TM_ENGINE::add_op(const std::string& kind, std::vector<int> in, int out, co
   impl->drop_graph();
 }
 void TM_ENGINE::set_options(const Options& o) {
+  impl->require_usable();
   o.validate();
   if (o.spline_rmin >= double(impl->r_max))
     throw std::invalid_argument("spline_rmin must be below the model cutoff");
   impl->opt = o;
   impl->prepared = false;
+  CK(cudaSetDevice(impl->device));
   impl->drop_graph();
 }
 void TM_ENGINE::set_present_elements(const std::vector<int32_t>& els) {
+  impl->require_usable();
   std::vector<int32_t> sorted = els;
   std::sort(sorted.begin(), sorted.end());
   if (impl->prepared && sorted == impl->present) return;  // same set: keep the spline tables and graph
   impl->present = std::move(sorted);
   impl->prepared = false;
+  CK(cudaSetDevice(impl->device));
   impl->drop_graph();
 }
 double TM_ENGINE::spline_error() const { return impl->spline_err; }
 std::vector<std::string> TM_ENGINE::notices() const { return impl->notices; }
 void TM_ENGINE::set_input_ptr(int id, uintptr_t ptr, int64_t n) {
   impl->inputs[id] = {reinterpret_cast<const double*>(ptr), n};
+}
+void TM_ENGINE::check_geometry() const {
+  auto& E = *impl;
+  E.require_usable();
+  if (!E.geometry_error.p) return;  // no evaluation yet
+  int error = 0;
+  try {
+    CK(cudaSetDevice(E.device));
+    CK(cudaMemcpyAsync(&error, E.geometry_error.p, sizeof(error), cudaMemcpyDeviceToHost, E.stream));
+    CK(cudaStreamSynchronize(E.stream));
+  } catch (const cuda_detail::RuntimeError&) {
+    E.poisoned = true;
+    E.abort_compute(E.stream);
+    throw;
+  }
+  if (error & 1) throw std::runtime_error("geometry: nonfinite position, shift, displacement or squared distance");
+  if (error & 2) throw std::runtime_error("geometry: coincident atoms on an edge");
+  if (error & 4) throw std::runtime_error("geometry: edge distance is too small to evaluate safely");
 }
 
 void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, uintptr_t species,
@@ -2544,8 +2630,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
                          uintptr_t forces, uintptr_t virial, uintptr_t node_energy,
                          uintptr_t stream) {
   auto& E = *impl;
+  E.require_usable();
+  const cudaStream_t user = reinterpret_cast<cudaStream_t>(stream);
+  try {
   CK(cudaSetDevice(E.device));
-  E.stream = reinterpret_cast<cudaStream_t>(stream);
+  E.stream = user;
   CB(cublasSetStream(E.blas, E.stream));
   DGraph& g = E.g;
   CudaProf prof(E.stream);
@@ -2624,6 +2713,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     v.data.ensure(n);
     if (v.needs_grad) v.grad.ensure(n);
   }
+  E.final_node_energy.ensure(size_t(N));
+  E.geometry_error.ensure(1);
   prof.host_graph_ms =
       std::chrono::duration<fp, std::milli>(std::chrono::steady_clock::now() - t_graph0).count();
 
@@ -2632,10 +2723,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   // ------------------------------------------------ forward
   const int nY = int(E.values[0].cols);
   prof.begin("geom");
-  if (Ne)
-    k_geom<<<nblocks(Ne, 128), 128, 0, E.stream>>>(
-        Ne, (const double*)pos_p, (const double*)shifts_p, g.node_perm.p, g.edge_perm.p,
-        g.sender.p, g.receiver.p, g.vec.p, g.r.p, g.unit.p, E.values[0].data.p, E.sh_lmax, nY);
+  CK(cudaMemsetAsync(E.geometry_error.p, 0, sizeof(int), E.stream));
+  if (N || Ne)
+    k_geom<<<nblocks(std::max(N, Ne), 128), 128, 0, E.stream>>>(
+        N, Ne, (const double*)pos_p, (const double*)shifts_p, g.node_perm.p, g.edge_perm.p,
+        g.sender.p, g.receiver.p, g.vec.p, g.r.p, g.unit.p, E.values[0].data.p, E.sh_lmax, nY,
+        E.geometry_error.p);
   if (Ne) k_cvt<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, g.r.p, E.values[1].data.p);
   prof.end();
   for (auto& op : E.ops) {
@@ -2644,7 +2737,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     prof.end();
   }
   prof.begin("sys_energy");
-  const fp* node_e = E.values[E.E_id].data.p;
+  const double* node_e = E.final_node_energy.p;
   if (S)
     k_sys_energy<<<unsigned(S), 256, 256 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
                                                                        node_e, (double*)en_p);
@@ -2739,7 +2832,6 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     return;
   }
   // run on the engine's own stream (the caller's stream may be the legacy default, which cannot be captured)
-  const cudaStream_t user = E.stream;
   if (!E.gstream) {
     CK(cudaStreamCreateWithFlags(&E.gstream, cudaStreamNonBlocking));
     CK(cudaEventCreateWithFlags(&E.ev_in, cudaEventDisableTiming));
@@ -2753,13 +2845,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (Ne) CK(cudaMemcpyAsync(E.st_shift.p, (const void*)shifts, 3 * Ne * 8, cudaMemcpyDeviceToDevice, E.stream));
   if (!replay) {
     E.drop_graph();
-    cudaGraph_t gr = nullptr;
+    struct CapturedGraph {
+      cudaGraph_t handle = nullptr;
+      ~CapturedGraph() { if (handle) cudaGraphDestroy(handle); }
+    } gr;
     CK(cudaStreamBeginCapture(E.stream, cudaStreamCaptureModeRelaxed));
     pipeline(uintptr_t(E.st_pos.p), uintptr_t(E.st_shift.p), uintptr_t(E.st_en.p), uintptr_t(E.st_fo.p),
              uintptr_t(E.st_vi.p), uintptr_t(E.st_ne.p));
-    CK(cudaStreamEndCapture(E.stream, &gr));
-    CK(cudaGraphInstantiate(&E.gexec, gr, 0));
-    CK(cudaGraphDestroy(gr));
+    CK(cudaStreamEndCapture(E.stream, &gr.handle));
+    CK(cudaGraphInstantiate(&E.gexec, gr.handle, 0));
     std::copy(key, key + 7, E.gkey);
     std::copy(key, key + 7, E.gwarm);
   }
@@ -2773,6 +2867,23 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   E.stream = user;
   CB(cublasSetStream(E.blas, user));
   CK(cudaGetLastError());
+  } catch (const cuda_detail::OutOfMemory&) {
+    // abort_compute drops the graph, the cached graph version and the prepared tables, so the next
+    // call rebuilds them like a freshly loaded engine; buffers that did grow are kept for reuse.
+    E.abort_compute(user);
+    throw;
+  } catch (const cuda_detail::RuntimeError&) {
+    E.poisoned = true;
+    E.abort_compute(user);
+    throw;
+  } catch (const std::bad_alloc&) {
+    E.poisoned = true;
+    E.abort_compute(user);
+    throw;
+  } catch (...) {
+    E.abort_compute(user);
+    throw;
+  }
 }
 
 }  // namespace turbomace

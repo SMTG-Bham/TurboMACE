@@ -2,6 +2,17 @@
 
 TurboMACE is validated against mace-torch, which is used as the numerical oracle in the tests. This page lists what is checked, to what tolerance, and what is known not to hold.
 
+The {doc}`28 October 2026 follow-up <validation-2026-10-28>` records the current
+CPU/CUDA numerical fixes, full-suite results, checkpoint and dynamics qualification,
+and the timing regressions that still need controlled measurement. Metal changes
+in that follow-up were source-reviewed only.
+
+```{toctree}
+:hidden:
+
+validation-2026-10-28
+```
+
 ## Tolerances
 
 Absolute tolerances against mace-torch (fp64 reference), from the benchmark suite defaults and `CONTRIBUTING.md`:
@@ -61,7 +72,7 @@ python -m pytest -q tests/qualification -m "slow"             # dynamics
 cat build/qualification/results.md
 ```
 
-What the first run showed (synthetic seeded model, so these are starting points, not limits for a real checkpoint):
+What the first run showed, before the FP64 coefficient-storage fix (synthetic seeded model, so these are historical observations, not limits for a real checkpoint):
 
 - Spline finite-difference forces stop improving around a displacement of 1e-4 Å (error about 5e-6 eV/Å at `spline_tol=1e-10`), while exact mode keeps converging to round-off (about 1e-10 eV/Å at 1e-5 Å). That is the knot discontinuity described under Known limits.
 - At the default `spline_tol=1e-7` the spline stress differs from mace-torch by up to 6e-5 eV/Å³ on a randomised model with very large outputs. The parity gate uses `spline_tol=1e-10`; the default-tolerance errors are only recorded.
@@ -69,7 +80,15 @@ What the first run showed (synthetic seeded model, so these are starting points,
 - Over 150 NPT steps the list was built 6 times with `skin=0.5` and 301 times with `skin=0`, and the two trajectories were identical.
 - Forces at a 1e9 Å offset move by about 2e-7 eV/Å.
 
-Not covered by the set yet: a real-checkpoint spline run (needs a checkpoint file), per-knot jumps (knots are not exposed to Python), pressure bias over long NPT runs, and an ensemble comparison over many independent trajectories.
+The real-checkpoint parity and bond-scan tests run when `TM_QUAL_CHECKPOINT` names
+a cached model file. Native spline regressions in `tests/test_spline_accuracy.py`
+check polynomial endpoints and runtime evaluations on either side of knots.
+Increase `TM_QUAL_NPT_STEPS` (default 150), `TM_QUAL_ENSEMBLE_REPLICAS` (default 4)
+and `TM_QUAL_ENSEMBLE_STEPS` (default 200) for longer qualification. The ensemble
+comparison uses independent paired trajectories to estimate uncertainty in means
+and quantiles; it tests agreement with MACE, not canonical sampling or convergence
+of every physical observable. Material-specific long-run pressure bias, phonons
+and broader checkpoint coverage remain separate qualification tasks.
 
 ## Determinism
 
@@ -83,7 +102,7 @@ These conditions raise instead of returning a number. They are tested and should
 | --- | --- |
 | Coincident atoms, including periodic images (exact zero displacement from the original positions, not after wrapping), in the native neighbour list | `RuntimeError` |
 | Non-finite positions or cell, singular periodic cell, invalid cutoff | `RuntimeError` |
-| An edge of length zero, below 1e-12 A or not finite, at any entry point (CPU and Metal engines; not CUDA) | `RuntimeError`, the engine stays usable |
+| Non-finite positions or shifts, zero edge length, or an edge distance/inverse not representable by the backend (CPU/Metal evaluations and checked CUDA paths) | `RuntimeError`, the engine stays usable |
 | Invalid tensor dtype (`compute_torch`) | `TypeError` |
 | Wrong device, layout, shape or system count | `ValueError` |
 | Invalid `device`, `radial` or `precision`; `radial="exact"` on CUDA or Metal; fp64 on Metal; `device="mps"` (the name is `"metal"`) | `ValueError` |
@@ -93,9 +112,16 @@ These conditions raise instead of returning a number. They are tested and should
 | `create_graph=True` or Hessians through the torch op | `RuntimeError` |
 | `skin` negative or non-finite in `TorchSimModel` | `ValueError` |
 | Elements not in the model | `ValueError` |
-| Spline tables over the memory budget on CUDA | `RuntimeError` |
+| Spline tables over the memory budget on CUDA or Metal | `RuntimeError` |
 
-All tensor metadata is checked before raw pointers reach native code. The low-level CUDA pointer API is a trusted interface and is not validated.
+All tensor metadata is checked before raw pointers reach native code. CPU and Metal
+evaluations validate finite geometry and edge distances. CUDA `compute_graph`
+checks automatically after the host output transfer. Resident CUDA
+`compute_torch(..., check_geometry=True)` synchronizes and raises recoverable
+geometry errors; its default remains asynchronous and requires valid geometry.
+An asynchronous call can be checked with `model.engine.check_geometry()` before
+the next evaluation overwrites its status. The low-level CUDA pointer API still
+requires trusted pointers, buffer sizes and graph-version management.
 
 ## Known limits
 
@@ -103,13 +129,13 @@ All tensor metadata is checked before raw pointers reach native code. The low-le
 Review these before using TurboMACE in a production simulation.
 :::
 
-- **Spline continuity at knots.** Spline coefficients are rounded to float, so adjacent polynomials do not share endpoint values and derivatives exactly. At the default `spline_tol=1e-7` the knot jumps are about 7.6e-8 in value and 1.9e-7 in derivative. Centred finite-difference forces therefore diverge from the reported force as the displacement shrinks (3.5e-5 eV/Å at 1e-4 Å, 3.6e-3 at 1e-6 Å; exact mode is about 1e-8 and 1e-11). `spline_error` estimates the sampled interpolation error before quantisation, not the error of the stored tables. Phonon and Hessian convergence (the splines are not generally C2) has not been qualified.
+- **Spline continuity at knots.** FP64 CPU/CUDA tables now retain double coefficients, reducing coefficient-induced value/derivative jumps to double roundoff. FP32 and Metal tables retain float coefficients and their rounding floor. `spline_error` now measures sampled stored-polynomial errors, excluding backend evaluation roundoff; it is not a global bound. Cubic Hermite remains generally non-C2, and phonon/Hessian convergence still requires displacement sweeps. The first-run finite-difference observations above predate the FP64 storage fix.
 - **Chebyshev radial basis.** mace-torch's Chebyshev basis has no autograd, so its forces omit the radial term. TurboMACE's forces are the true derivative, checked against finite differences, and therefore differ from mace-torch's forces for such models.
-- **fp32 total energies with large atomic offsets.** The CPU fp32 engine and Metal add the element reference energies and the shift in float64, so their error does not depend on the offset (about 7e-8 eV/atom at offsets of -1000 and -5000 eV/atom, against 7e-6 and 3e-4 before). The CUDA fp32 engine still adds them in float32 and loses resolution at large offsets, and float32 `mps` outputs keep float32 resolution of the total. Prefer fp64 when the absolute total energy matters to high precision on CUDA.
-- **Undefined geometry.** The CPU and Metal engines (fp64, fp32, host and zero-copy paths) reject any edge of length zero, below 1e-12 A or not finite with `RuntimeError`, in every entry point. The CUDA engine does not check yet (a flag would have to be read without a per-step host sync). The zero-copy Metal kernel works in float32, so it also rejects lengths below about 1e-19 A that underflow there.
+- **Large atomic offsets.** CPU/CUDA final energy assembly retains double offsets and outputs even with FP32 features; Metal's host-array API also preserves double offsets. Resident MPS outputs are float32, so sub-ULP interaction changes at a large total energy cannot be represented. Compensated system sums can differ from summing already-rounded MPS node energies. Float64 output assembly also has finite representability limits.
+- **Undefined geometry.** Native CPU/CUDA neighbor builders reject nonfinite inputs and exact collisions. Checked engine paths also reject unrepresentable edge distances. The default asynchronous CUDA tensor path still requires caller-valid geometry; use the checked mode above when rejection is needed. Checks do not guarantee finite model outputs for every extreme but representable geometry.
 - **Cutoff behaviour of source models.** Some synthetic source models (nonlinear, nonlinear_mixed, attention) already jump at the cutoff in the original MACE; that is source-model behaviour, not a conversion error. Real checkpoints have not all been bond-scanned.
 - **Variable-cell simulations.** The neighbour list is reused under a changing cell with a bound that guarantees no pair is missed (tested against fresh lists and with adversarial cases). Pressure bias across neighbour rebuild cycles in long NPT runs has not been qualified, so treat NPT results with care.
 - **Translations far from the origin.** Translating a system by 1e9 Å moves exact forces by about 3e-8 eV/Å (conditioning from subtracting large coordinates, not broken invariance). Use wrapped coordinates for long trajectories.
-- **Allocation failure.** Out-of-memory recovery is consistent at the device-buffer level only; do not rely on recovering the engine after a failed large allocation.
+- **Allocation failure.** A CUDA device allocation failure (out of memory, from `cudaMalloc` or cuBLAS) is raised as `torch.cuda.OutOfMemoryError` and leaves the engine usable: it drops its captured graph, cached graph version and prepared tables, so the next call rebuilds them as a freshly loaded engine would (`relax`, `md`, `compute` and torch-sim back off to smaller batches this way). Other CUDA runtime failures invalidate the engine and require reloading the model. Ordinary geometry errors remain recoverable. This is not transactional recovery of an arbitrary runtime failure; host allocation limits and extreme-size arithmetic still need qualification.
 - **Models not yet run.** Only MACE-MP-0 medium and MACE-OMAT-0 medium have been run as real foundation models; MP-0 small, MPA-0, OFF23, multihead models and models using the NonLinear block or embeddings are covered by synthetic models only.
 - **Scale.** The energy per atom of a perfect crystal is independent of the supercell size up to 64,000 atoms on CPU (fp64 and fp32) and Metal (1e-13 and 2e-9 eV/atom; 2 s and 0.4 s for 64,000 atoms, `tests/test_scale.py` covers 27,000). Systems over 2^31 flat feature elements on GPU (CUDA) have not been tested.

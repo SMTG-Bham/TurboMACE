@@ -1,5 +1,7 @@
 """Item 6: dynamics (slow). NVE drift, NPT neighbour-list reuse, and a mace-torch comparison."""
 
+import os
+
 import numpy as np
 import pytest
 from ase import units
@@ -47,6 +49,8 @@ def test_nve_energy_drift(mode, precision, program, qual):
 
 
 def test_npt_reuse_matches_fresh_lists(program, qual):
+    steps = int(os.environ.get("TM_QUAL_NPT_STEPS", "150"))
+    assert steps >= 150, "TM_QUAL_NPT_STEPS must be at least 150"
     model = load(program, radial="spline", spline_tol=1e-7)
     results, builds = {}, {}
     for skin in (0.5, 0.0):
@@ -56,17 +60,20 @@ def test_npt_reuse_matches_fresh_lists(program, qual):
         dyn = NPTBerendsen(at, timestep=0.5 * units.fs, temperature_K=300, taut=100 * units.fs,
                            pressure_au=1.0 * units.bar, taup=500 * units.fs, compressibility_au=4.57e-5 / units.bar)
         pressure = []
-        for _ in range(150):
+        for _ in range(steps):
             dyn.run(1)
             pressure.append(-np.trace(at.get_stress(voigt=False)) / 3)
         builds[skin] = calc.neighbors.n_builds
         results[skin] = (at.positions.copy(), at.cell.array.copy(), np.array(pressure))
-    qual.note("6 npt", "list builds with skin=0.5 (150 steps)", builds[0.5])
+    qual.note("6 npt", "trajectory length", steps, "steps")
+    qual.note("6 npt", "list builds with skin=0.5", builds[0.5])
     qual.note("6 npt", "list builds with skin=0", builds[0.0])
     assert builds[0.5] < builds[0.0] / 2, builds  # the comparison is only meaningful if the list was reused
     qual.check("6 npt", "positions skin=0.5 vs 0", np.abs(results[0.5][0] - results[0.0][0]).max(), 1e-7, "A")
     qual.check("6 npt", "cell skin=0.5 vs 0", np.abs(results[0.5][1] - results[0.0][1]).max(), 1e-7, "A")
     qual.check("6 npt", "pressure series skin=0.5 vs 0", np.abs(results[0.5][2] - results[0.0][2]).max(), 1e-8, "eV/A^3")
+    qual.check("6 npt", "mean pressure skin=0.5 vs 0",
+               abs(results[0.5][2].mean() - results[0.0][2].mean()), 1e-9, "eV/A^3")
 
 
 def test_langevin_against_mace_torch(program, qual):
@@ -97,3 +104,57 @@ def test_langevin_against_mace_torch(program, qual):
         sem = max(a.std(), b.std()) / np.sqrt(len(a) / 10)  # crude: correlation time of ~10 steps
         qual.note("6 langevin", f"{label} mean difference / sem", abs(a.mean() - b.mean()) / max(sem, 1e-12))
         qual.check("6 langevin", f"{label} mean difference in sems", abs(a.mean() - b.mean()) / max(sem, 1e-12), 5.0)
+
+
+def test_langevin_independent_ensembles(program, qual):
+    """Compare backends using independent replicas as the statistical units.
+
+    Paired replicas use the same initial state and thermostat noise in both
+    backends. Samples within a trajectory are correlated, so uncertainty comes
+    from the variation between independent replica summaries, not the number of
+    timesteps. This qualifies backend agreement, not canonical sampling itself.
+    """
+    from mace.calculators import MACECalculator
+    from helpers import make_model
+
+    replicas = int(os.environ.get("TM_QUAL_ENSEMBLE_REPLICAS", "4"))
+    steps = int(os.environ.get("TM_QUAL_ENSEMBLE_STEPS", "200"))
+    assert replicas >= 4 and steps >= 200
+    burnin = steps // 4
+    torch_model = make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)
+    tm = load(program, radial="spline", spline_tol=1e-10)
+    summaries = {name: [] for name in ("mace", "turbo")}
+    for seed in range(replicas):
+        for name in summaries:
+            at = _system(seed=100 + seed, n=1)
+            at.calc = (MACECalculator(models=[torch_model], device="cpu", default_dtype="float64")
+                       if name == "mace" else TurboMACECalculator(tm))
+            dyn = Langevin(at, timestep=0.5 * units.fs, temperature_K=300,
+                           friction=0.02 / units.fs, rng=np.random.default_rng(1000 + seed))
+            samples = []
+            for step in range(steps):
+                dyn.run(1)
+                if step >= burnin:
+                    samples.append((at.get_temperature(), at.get_potential_energy() / len(at)))
+            samples = np.asarray(samples)
+            assert np.isfinite(samples).all(), (name, seed)
+            summaries[name].append(np.concatenate([
+                samples.mean(axis=0), np.quantile(samples, 0.1, axis=0),
+                np.quantile(samples, 0.9, axis=0),
+            ]))
+
+    delta = np.asarray(summaries["turbo"]) - np.asarray(summaries["mace"])
+    # Absolute floors handle paired trajectories that differ only by roundoff.
+    # For longer chaotic trajectories, the between-replica uncertainty dominates.
+    floors = np.tile([1e-3, 1e-7], 3)
+    sem = delta.std(axis=0, ddof=1) / np.sqrt(replicas)
+    qual.note("6 ensembles", "independent paired replicas", replicas)
+    qual.note("6 ensembles", "steps per trajectory", steps)
+    qual.note("6 ensembles", "discarded steps per trajectory", burnin)
+    labels = [f"{stat} {observable}" for stat in ("mean", "10th percentile", "90th percentile")
+              for observable in ("temperature", "potential energy")]
+    for i, label in enumerate(labels):
+        unit = "K" if i % 2 == 0 else "eV/atom"
+        qual.note("6 ensembles", label + " paired SEM", sem[i], unit)
+        qual.check("6 ensembles", label + " backend difference",
+                   abs(delta[:, i].mean()), 5 * sem[i] + floors[i], unit)

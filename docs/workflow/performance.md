@@ -37,7 +37,7 @@ MACE-OMAT-0 medium, SrTiO3 supercells, A100-40GB, energy + forces + stress, in a
 symmetrix has no Metal backend (its CPU numbers use Kokkos-OpenMP with kernels compiled by a Homebrew g++; Apple clang cannot compile them), and mace-torch cannot run on the Apple GPU, so these are GPU against CPU comparisons. The step time at 1728 atoms went 81-96 ms (generic kernels), 51 (tiling, fast math), 32-36 (float4 spline rows, depth-first symmetric contraction), 20.5 (separate conv backward passes). Small systems are dispatch bound (a 64-atom step is about 3 ms for 80 dispatches). `PERF_NOTES.md` has the profile and the ideas that did not pay off.
 
 :::{warning}
-Treat these as indicative. They come from a single GPU model and one test system, and the CPU table from one laptop-class CPU. The GPU models are trained foundation-model weights; the benchmark suite below uses seeded synthetic models by default, whose timings do not predict the performance of every trained model.
+Treat these as indicative. Each backend table comes from one device and one test system, and the CPU table from one laptop-class CPU. The CUDA table uses trained foundation-model weights; the Metal table and the benchmark suite below use seeded synthetic models, whose timings do not predict the performance of every trained model.
 :::
 
 `PERF_NOTES.md` in the repository records that the bare engine call is faster than the torch-sim path, and the profiles and negative results behind the table. In that file, the bare-engine rows for the same systems are 108.7k, 130.3k, 159.3k and 223.6k atom-steps/s.

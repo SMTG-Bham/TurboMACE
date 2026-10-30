@@ -1,9 +1,9 @@
 # TurboMACE
 
-Fast, standalone inference for [MACE](https://github.com/ACEsuit/mace) interatomic potentials. The backend is C++ with CUDA and Metal (Apple GPU) engines, and you call it from Python directly, through ASE, or as a torch-sim model.
+Fast, standalone inference for [MACE](https://github.com/ACEsuit/mace) interatomic potentials. The C++ engine runs on CPU, CUDA or Metal, and you call it from Python directly, through ASE, or as a torch-sim model.
 
 ```bash
-pip install -e .                                  # builds the C++ backend (plus CUDA if nvcc is found, Metal on macOS)
+pip install -e .                                  # builds C++, CUDA if nvcc is found, Metal on macOS
 turbomace-export mace.model -o model.tmace        # needs torch + mace-torch, once
 ```
 
@@ -25,6 +25,20 @@ relaxed = relax(structures, model, optimizer="lbfgs", fmax=0.01)   # cell relaxe
 runs = md(structures, model, ensemble="nvt_langevin", temperature=300, timestep=1.0, steps=10_000)  # runs[0].log
 one = relax(atoms, model)                         # a single ase.Atoms gives a single result
 ```
+
+Optional D3(BJ) and D4 corrections are compiled into the CUDA backend from the
+migrated native Vanderfast implementation; no separate package or checkout is
+required. Configure the correction once and use the same Python, ASE or torch-sim
+interfaces:
+
+```python
+model = tm.load("model.tmace", device="cuda",
+                dispersion=tm.Dispersion(model="d3", method="pbe", atm=False))
+# D4: tm.Dispersion(model="d4", method="pbe", atm=True)
+```
+
+See the [dispersion guide](docs/workflow/dispersion.md) for parameters, charge and
+periodicity conventions, resident tensor inputs and current synchronization limits.
 
 See `CONTRIBUTING.md` for the speed-first and clean-room rules, and `PERF_NOTES.md` for profiling notes and what was tried.
 
@@ -50,11 +64,12 @@ Everything you can switch, and where. Defaults are in bold.
 
 | Option | Values | Effect |
 |---|---|---|
-| `device` | **`"cpu"`**, `"cuda"`, `"cuda:N"`, `"metal"` | Backend (`"cuda:N"` is GPU number N; `"metal"` is the Apple GPU: fp32 only, torch tensors on `mps` are used in place). |
-| `precision` | **`"fp64"`**, `"fp32"` | Feature and activation precision, on CPU, CUDA and Metal (Metal supports only `"fp32"`). Geometry, spline tables and outputs are float64 either way. |
+| `device` | **`"cpu"`**, `"cuda"`, `"cuda:N"`, `"metal"` | Backend. Metal requires a macOS build, `precision="fp32"` and `radial="spline"`. |
+| `precision` | **`"fp64"`**, `"fp32"` | Feature and activation precision. Spline coefficients use the same precision. CPU/CUDA geometry and outputs stay float64; Metal host-array geometry and outputs are float64, while resident MPS tensors are float32. |
 | `radial` | **`"spline"`**, `"exact"` | Spline tables, or the exact radial MLP. CUDA and Metal support only `"spline"`. |
-| `spline_tol` | float, **`1e-7`** | Spline accuracy relative to the column maximum. Smaller means larger tables. |
+| `spline_tol` | float, **`1e-7`** | Sampled spline error target relative to the column maximum. Smaller generally means larger tables; see accuracy notices below. |
 | `elements` | list of atomic numbers, **none** | Prepare for these elements in advance. The spline tables are always built for the elements that are in the structure, so this does not make them smaller or the steps faster; it only avoids rebuilding them when a new element appears later. A list longer than the structure needs adds pair-tables and can exceed the memory budget (see below). |
+| `dispersion` | **none**, `tm.Dispersion(...)` | Add native CUDA D3(BJ) or D4 energy, forces, strain derivative and atomic energies. See the [dispersion guide](docs/workflow/dispersion.md). |
 
 **Per call:** `model.compute(atoms, ...)`, and the graph-level `compute_graph` / `compute_torch`
 
@@ -64,27 +79,29 @@ Everything you can switch, and where. Defaults are in bold.
 | `stress=True/False` (`virial=` in `compute_graph` and `compute_torch`) | Skip the stress. |
 | `node_energy=True/False` | Also return atomic energies, in input atom order. |
 | `max_atoms` (`compute` only) | Atoms per engine call on a CUDA model; the default is chosen from the free GPU memory, as in `relax`. Larger batches are split into consecutive chunks, and a chunk that runs out of memory is retried at half the size. Ignored on the CPU and Metal, and for calls under 128 atoms (which keep the host neighbour list). |
+| `check_geometry=True/False` (`compute_torch` only) | CUDA defaults to asynchronous evaluation with trusted geometry. `True` synchronizes and raises recoverable geometry errors. CPU/Metal always check geometry; `compute_graph` also checks on CUDA. |
 
 **Adapters**
 
 | Adapter | Options |
 |---|---|
-| `TurboMACECalculator(model, radial=, spline_tol=, skin=, neighbor_backend=)` | `radial`, `spline_tol`: as above, applied when `model` is a path (CPU, fp64); with an already loaded model a conflicting value raises `ValueError`. `skin` (**0.5** Å; `0` rebuilds the list every call) enables the neighbour-list reuse above; `neighbor_backend` is `"native"`, `"vesin"` or `"cuda"` (the GPU cell list); the default is `"cuda"` for a model on the GPU and `"native"` otherwise. When the cell is periodic in all directions the stress is computed with the forces in one engine call (so a barostat's `get_stress()` does not trigger a second evaluation). |
+| `TurboMACECalculator(model, radial=, spline_tol=, skin=, neighbor_backend=)` | `radial`, `spline_tol`: as above, applied when `model` is a path (CPU, fp64); with an already loaded model a conflicting value raises `ValueError`. `skin` (**0.5** Å; `0` rebuilds the list every call) enables the neighbour-list reuse above; `neighbor_backend` is `"native"`, `"vesin"` or `"cuda"` (the GPU cell list); the default is `"cuda"` for a CUDA model and `"native"` otherwise. When the cell is periodic in all directions the stress is computed with the forces in one engine call (so a barostat's `get_stress()` does not trigger a second evaluation). |
 | `TorchSimModel(model, ...)` | `skin` (**0.5** Å; `0` rebuilds the neighbour list every call), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `dtype`, `neighbor_list_fn` (a custom neighbour-list function; the default is the GPU cell list on CUDA models and torch-sim's list on the CPU). |
 | `turbomace.relax.relax(structures, model, ...)` | Batched relaxation without torch-sim: `optimizer` (**`"lbfgs"`**, `"fire"`, `"fire2"`, `"abc_fire"`, `"bfgs"`), `fmax` (**0.01**), `steps` (**1500**), `relax_cell` (**True**; `False` = positions only), `pressure`, `skin`, `max_atoms`, `max_systems`, `batching` (**`"auto"`**, `"batched"`, `"serial"`), `refill` (**`"auto"`**, `"eager"`, a live fraction). See `docs/workflow/relax.md`. |
 | `turbomace.md.md(structures, model, ...)` | Batched molecular dynamics without torch-sim, at fixed cells: `ensemble` (**`"nvt_langevin"`**, `"nve"`, `"nvt_bussi"`), `temperature` (**300** K, one or per structure), `timestep` (**1.0** fs), `steps` (**1000**), `friction` (**0.01**/fs), `tau` (**100** fs), `seed`, `fix_com` (**True**), `skin`, `max_atoms`, `max_systems`, `log_interval` (**10**), `trajectory_interval`, `callback`. See `docs/workflow/md.md`. |
 
-**Engine:** `model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` also sets the spline memory budget (**512 MB**). Past it the CPU falls back to the exact radial MLP (much slower) and emits a `turbomace.TurboMACEWarning`, and CUDA raises an error.
+**Engine:** `model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` also sets the spline memory budget (**512 MB**). Past it the CPU falls back to the exact radial MLP (much slower) and emits a `turbomace.TurboMACEWarning`, and CUDA/Metal raise an error.
 
-**Warnings:** whenever a slower fallback is used (spline tables over budget on the CPU, generic instead of NVRTC-specialised CUDA kernels or model-specialised Metal kernels, a forced `TM_ISA` that cannot be honoured) the result is still correct and a `turbomace.TurboMACEWarning` is emitted once per model; the messages are in `model.notices`. Turn them into errors with `warnings.simplefilter("error", turbomace.TurboMACEWarning)`.
+**Warnings:** slower fallbacks (spline tables over budget on the CPU, generic instead of NVRTC-specialised CUDA or model-specialised Metal kernels, a forced `TM_ISA` that cannot be honoured) and unmet sampled spline-accuracy targets emit a `turbomace.TurboMACEWarning` once per distinct message per model. Accuracy notices mean the tables remain in use despite missing the requested target; the messages are in `model.notices`. Turn them into errors with `warnings.simplefilter("error", turbomace.TurboMACEWarning)`.
 
 **Environment variables:** see [Environment variables](#environment-variables) below. `OMP_NUM_THREADS` sets the CPU thread count.
 
-**Build time** (set as an environment variable of the same name, e.g. `TURBOMACE_CUDA=OFF pip install -e .`, or as `-Ccmake.define.<NAME>=<VALUE>`):
+**Build time** (set with `-Ccmake.define.<NAME>=<VALUE>`; `TURBOMACE_CUDA`, `TURBOMACE_DISPERSION`, `TURBOMACE_OPENMP` and `TURBOMACE_NATIVE` also accept environment variables, e.g. `TURBOMACE_CUDA=OFF pip install -e .`):
 
 | Option | Values | Effect |
 |---|---|---|
 | `TURBOMACE_CUDA` | **`AUTO`**, `ON`, `OFF` | Build the CUDA backend (`AUTO` builds it when `nvcc` is found). |
+| `TURBOMACE_DISPERSION` | **`ON`**, `OFF` | Include the integrated native D3/D4 component when building CUDA. No correction is applied unless requested at model load. |
 | `TURBOMACE_METAL` | **`AUTO`**, `ON`, `OFF` | Build the Metal backend (`AUTO` builds it on macOS). |
 | `TURBOMACE_OPENMP` | **`ON`**, `OFF` | OpenMP threading on the CPU backend. |
 | `TURBOMACE_NATIVE` | `ON`, **`OFF`** | Compile with `-march=native`, for local builds only. |
@@ -124,25 +141,28 @@ results, accuracy checks, and revision-to-revision regression comparisons.
 | CPU engine (OpenMP + BLAS/Accelerate/OpenBLAS) | Exact mode within 1e-10 eV/atom of mace-torch. Spline mode ~1e-8 eV/atom, ~2e-6 eV/Å. Tested on macOS (Accelerate) and Linux (OpenBLAS + gcc) |
 | CUDA engine, fp64 | Compiled with nvcc 12.6 and tested on an A100: matches the CPU engine to 1e-11 (scaled with output magnitude) and mace-torch within the spline tolerances; deterministic run to run |
 | CPU instruction sets (x86-64) | The wheel carries the CPU engine for baseline x86-64, AVX2+FMA and AVX-512 and imports the best one the CPU can run (`TM_ISA` overrides). The baseline is 1.4–1.7× slower than the others, which are within 2–9% of a `-march=native` build |
-| CPU engine, fp32 (`precision="fp32"`) | Float32 features, activations and gradients with `sgemm`; geometry, spline tables, ZBL and the force/virial accumulation stay float64. Same tolerances as CUDA fp32 against mace-torch on the tested variants. Built as a second copy of the CPU engine (`turbomace::f32`) |
+| CPU engine, fp32 (`precision="fp32"`) | Float32 features, activations, gradients and spline coefficients, with `sgemm`; geometry, ZBL and final energy/force/virial accumulation stay float64. Same tolerances as CUDA fp32 against mace-torch on the tested variants. Built as a second copy of the CPU engine (`turbomace::f32`) |
 | CUDA engine, fp32 (`precision="fp32"`) | Float32 features, activations and gradients with cuBLAS Sgemm; geometry and outputs stay float64. Within ~2e-5 eV/atom, ~2e-4 eV/Å of mace-torch on the tested variants |
 | ASE calculator, torch-sim model (Verlet skin, batching, autobatchers), torch autograd op, native cell-list neighbour list | Done and tested (torch-sim also on GPU) |
 | Batched relaxation (`turbomace.relax`: FIRE, FIRE 2.0, ABC-FIRE, L-BFGS, BFGS; fixed or variable cell; in-flight refill) | Reaches ASE's and torch-sim's minima in tests (Lennard-Jones, synthetic MACE, MACE-MP-0 against ASE + mace-torch); on an A100 2.7-48x faster than torch-sim driving TurboMACE and about 28x faster than torch-sim with mace-torch (see Performance) |
 | Batched MD (`turbomace.md`: velocity Verlet NVE, Langevin BAOAB and Bussi NVT; fixed cell) | NVE matches ASE's `VelocityVerlet` step for step (CPU, CUDA, MACE-OMAT-0); Langevin and Bussi sample the canonical kinetic-energy distribution (CPU tests); NVT averages agree with torch-sim and ASE. On an A100 it is 2–10× faster than torch-sim with the same engine and about 30× faster than torch-sim with mace-torch (see Performance). No NPT yet |
 | Charge/spin `embedding_specs`, AttResidual block | Done on CPU and CUDA |
 | Metal engine, fp32 (`device="metal"`) | Apple GPUs: model-specialised conv and symmetric-contraction kernels compiled at run time, zero-copy torch `mps` tensors, torch-sim on `mps`, the torch op. Within 2e-5 eV/atom, 2e-4 eV/Å of mace-torch on eleven synthetic variants; deterministic. Synthetic models only so far |
-| Rejected inputs | An edge of length zero, below 1e-12 A or not finite raises `RuntimeError` in the CPU and Metal engines (not CUDA yet); the engine stays usable. Element reference energies are added in float64 on the CPU and Metal, so large offsets cost fp32 no resolution |
+| Geometry and energy precision | CPU/Metal evaluations and checked CUDA paths reject undefined geometry; default CUDA tensor calls stay asynchronous. CPU/CUDA final energies and Metal host-array energies preserve double offsets even with fp32 features; resident MPS outputs remain float32. |
 | Not supported yet | LAMMPS pair style |
 
 Run `pytest -m "not cuda and not slow"` for CPU validation and
 `pytest tests/test_cuda.py tests/test_torchsim.py` on a GPU node for CUDA and
 adapter validation. Run atomic-energy capture/replay checks in a fresh process:
 `TM_GRAPH=1 pytest tests/test_cuda.py -k atomic_energy_output_modes`.
-The latest full suite passed **445 tests with no skips** on an RTX 4080 SUPER;
-all 22 CPU and 15 CUDA benchmark cases passed execution and accuracy checks.
-The generic-kernel race fix, the input-validation contracts and the open
-qualification backlog (spline continuity, geometry rejection, allocation failure,
-timing limitations) are summarised in `CLAUDE.md`.
+The [28 October follow-up](docs/workflow/validation-2026-10-28.md) passed **885 tests
+with 88 skips** in the CUDA environment and **651 with 322 skips** on each CPU ISA
+variant (base, v3, v4). GPU-environment skips are Metal/MPS and one optional
+`alchemiops` comparison. All 23 CPU and 17 CUDA benchmark cases passed execution
+and accuracy checks; the 3% timing gate flagged 8 CPU and 4 CUDA cases on this
+shared host. The report records the measurements and remaining qualification.
+The earlier 27 October run of 445 tests predates these features and fixes.
+`CLAUDE.md` tracks the remaining research and implementation backlog.
 
 ## Performance
 

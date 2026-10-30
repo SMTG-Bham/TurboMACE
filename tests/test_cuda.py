@@ -14,7 +14,8 @@ import turbomace._core as core
 pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
     not (core.has_cuda and torch.cuda.is_available()), reason="needs CUDA build and device")]
 
-from helpers import FEATURES, make_model, mace_oracle, sample_structures  # noqa: E402
+from helpers import (FEATURES, assert_spline_tables_used, load_spline_for_accuracy,
+                     make_model, mace_oracle, sample_structures)  # noqa: E402
 from test_engine_cpu import check, engine_on_oracle_graph  # noqa: E402
 from test_export_reference import ENERGY_ONLY, VARIANTS  # noqa: E402
 from turbomace import load  # noqa: E402
@@ -28,12 +29,14 @@ def test_cuda_matches_cpu_and_mace(name):
     model = make_model(**kw)
     for head in (kw.get("heads") or [None]):
         prog = export_model(model, head=head)
-        cpu = load(prog, radial="spline", spline_tol=1e-10)
-        gpu = load(prog, device="cuda", spline_tol=1e-10)
+        cpu = load_spline_for_accuracy(prog)
+        gpu = load_spline_for_accuracy(prog, device="cuda")
         o = mace_oracle(model, sample_structures(), head=head,
                         features=FEATURES if kw.get("embedding") else None)
         a = engine_on_oracle_graph(cpu, o)
         b = engine_on_oracle_graph(gpu, o)
+        assert_spline_tables_used(cpu)
+        assert_spline_tables_used(gpu)
         for k in ("energy", "forces", "stress"):
             # Relative to the output magnitude. The CPU modules built with FMA and AVX (TM_ISA=v3, v4)
             # sum in a different order from CUDA: about 2e-11 for ordinary models and up to 1e-9

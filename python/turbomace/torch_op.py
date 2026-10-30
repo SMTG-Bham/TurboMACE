@@ -17,13 +17,13 @@ import torch
 class _Energy(torch.autograd.Function):
     @staticmethod
     def forward(ctx, positions, model, species, system, sender, receiver, shifts, n_systems,
-                version):
+                version, metadata):
         # mps tensors are float32 (Apple GPUs have no float64); CPU and CUDA tensors stay float64 and the
         # dtype checks of compute_torch still reject any other shifts dtype
         real = torch.float32 if positions.device.type == "mps" else torch.float64
         res = model.compute_torch(positions.detach().to(real).contiguous(), species,
                                   system, sender, receiver, shifts, n_systems,
-                                  version, forces=True, virial=False)
+                                  version, forces=True, virial=False, **metadata)
         ctx.save_for_backward(res["forces"], system.long())
         return res["energy"].to(positions.dtype)
 
@@ -37,11 +37,12 @@ class _Energy(torch.autograd.Function):
                 "create_graph=True and higher derivatives are not supported.")
         forces, system = ctx.saved_tensors
         g = -forces * grad_e.to(forces.dtype)[system].unsqueeze(-1)
-        return (g.to(grad_e.dtype),) + (None,) * 8
+        return (g.to(grad_e.dtype),) + (None,) * 9
 
 
 def energy(model, positions, species, system, sender, receiver, shifts, n_systems: int,
-           version: int = -1) -> torch.Tensor:
+           version: int = -1, *, cells=None, pbc=None, atomic_numbers=None,
+           total_charges=None) -> torch.Tensor:
     """Evaluate per-system energies as a differentiable torch op.
 
     Index tensors must be int32 and shifts float64 (float32 for tensors on the ``mps`` device of a
@@ -71,6 +72,11 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
         Neighbour-list version. A negative value (default ``-1``) makes the engine rebuild its
         cached graph metadata on every call; otherwise reuse the cache while the value is
         unchanged and the sizes match.
+    cells, pbc, atomic_numbers, total_charges : optional
+        Geometry and charge metadata for a dispersion-enabled model, with the conventions
+        of :meth:`~turbomace.model.TurboMACE.compute_torch`. ``cells`` and ``pbc`` are
+        required with dispersion. Cells and total charges are treated as fixed inputs;
+        tensors requesting their gradients are rejected.
 
     Returns
     -------
@@ -91,5 +97,14 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
     The backward pass returns ``-forces`` weighted by the incoming gradient, which gives
     dE/dpositions in eV/Angstrom. Gradients with respect to model weights are not provided.
     """
+    for name, value in (("cells", cells), ("total_charges", total_charges)):
+        if torch.is_tensor(value) and value.requires_grad:
+            raise ValueError(f"TurboMACE energy does not provide gradients with respect to {name}")
+    metadata = {
+        key: value
+        for key, value in (("cells", cells), ("pbc", pbc),
+                           ("atomic_numbers", atomic_numbers), ("total_charges", total_charges))
+        if value is not None
+    }
     return _Energy.apply(positions, model, species, system, sender, receiver, shifts,
-                         int(n_systems), int(version))
+                         int(n_systems), int(version), metadata)

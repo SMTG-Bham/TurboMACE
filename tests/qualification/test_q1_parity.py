@@ -14,7 +14,8 @@ import numpy as np
 import pytest
 
 import turbomace._core as core
-from helpers import FEATURES, make_model, mace_oracle, sample_structures
+from helpers import (FEATURES, assert_spline_tables_used, load_spline_for_accuracy,
+                     make_model, mace_oracle, sample_structures)
 from test_engine_cpu import engine_on_oracle_graph
 from test_export_reference import ENERGY_ONLY, VARIANTS
 from turbomace import load
@@ -62,8 +63,10 @@ def _oracle(name):
 def test_cpu_against_mace(name, mode, tols, qual):
     # spline mode is gated at spline_tol=1e-10, as in tests/test_engine_cpu.py
     for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], _oracle(name)):
-        tm = load(prog, radial=mode, spline_tol=1e-10)
+        tm = load_spline_for_accuracy(prog) if mode == "spline" else load(prog, radial="exact")
         (de, df, ds), scale = _errors(o, engine_on_oracle_graph(tm, o))
+        if mode == "spline":
+            assert_spline_tables_used(tm)
         tag = f"{name}{'/' + str(head) if head else ''} {mode}"
         qual.check("1 cpu parity", tag + " energy", de, tols[0] * scale[0], "eV/atom")
         qual.check("1 cpu parity", tag + " forces", df, tols[1] * scale[1], "eV/A")
@@ -74,7 +77,9 @@ def test_cpu_against_mace(name, mode, tols, qual):
 def test_cpu_spline_at_the_default_tolerance_is_recorded(name, qual):
     """Not gated: the error users get with ``spline_tol=1e-7``, for the table."""
     for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], _oracle(name)):
-        (de, df, ds), _ = _errors(o, engine_on_oracle_graph(load(prog, radial="spline"), o))
+        tm = load(prog, radial="spline")
+        (de, df, ds), _ = _errors(o, engine_on_oracle_graph(tm, o))
+        assert_spline_tables_used(tm)
         tag = f"{name}{'/' + str(head) if head else ''}"
         qual.note("1 spline default tol", tag + " energy", de, "eV/atom")
         qual.note("1 spline default tol", tag + " forces", df, "eV/A")
@@ -97,9 +102,11 @@ def test_cpu_is_bitwise_deterministic(qual):
 def test_cuda_fp64_against_cpu_and_fp32_against_mace(name, qual):
     kw = VARIANTS[name]
     for head, (prog, o) in zip(kw.get("heads") or [None], _oracle(name)):
-        cpu = load(prog, radial="spline", spline_tol=1e-10)
-        gpu = load(prog, device="cuda", spline_tol=1e-10)
+        cpu = load_spline_for_accuracy(prog)
+        gpu = load_spline_for_accuracy(prog, device="cuda")
         a, b = engine_on_oracle_graph(cpu, o), engine_on_oracle_graph(gpu, o)
+        assert_spline_tables_used(cpu)
+        assert_spline_tables_used(gpu)
         tag = f"{name}{'/' + str(head) if head else ''}"
         for k in ("energy", "forces", "stress"):
             # summation order differs between the CPU modules (FMA, AVX) and CUDA; the relative
@@ -194,6 +201,50 @@ def test_spline_on_a_foundation_model(qual):
     o = mace_oracle(model, [at])
     tm = load(export_model(model), radial="spline", spline_tol=1e-7)
     r = engine_on_oracle_graph(tm, o)
+    assert_spline_tables_used(tm)
     n = len(at)
     qual.check("1 foundation model", "spline energy", abs(o["energy"][0] - r["energy"][0]) / n, 1e-8, "eV/atom")
     qual.check("1 foundation model", "spline forces", np.abs(o["forces"] - r["forces"]).max(), 2e-6, "eV/A")
+
+
+@pytest.mark.slow
+def test_foundation_model_bond_scan(qual):
+    """A real checkpoint: bond forces and both sides of its cutoff against MACE.
+
+    Source-model cutoff jumps are recorded separately from conversion errors;
+    this test does not assume that every supported source model is smooth.
+    """
+    path = os.environ.get("TM_QUAL_CHECKPOINT")
+    if not path or not Path(path).exists():
+        pytest.skip("set TM_QUAL_CHECKPOINT to a mace-torch model file")
+    import torch
+    from ase import Atoms
+
+    model = torch.load(path, map_location="cpu", weights_only=False).double().eval()
+    prog = export_model(model)
+    tm = load(prog, spline_tol=1e-7)
+    zs = [int(z) for z in model.atomic_numbers]
+    z = 14 if 14 in zs else (6 if 6 in zs else zs[0])
+    rmax = tm.r_max
+    radii = np.unique(np.concatenate([
+        np.linspace(max(0.8, 0.25 * rmax), 1.05 * rmax, 65),
+        [rmax - 1e-6, rmax + 1e-6],
+    ]))
+    atoms = [Atoms(numbers=[z, z], positions=[[0, 0, 0], [r, 0, 0]]) for r in radii]
+    o = mace_oracle(model, atoms)
+    out = tm.compute(atoms, stress=False)
+    assert_spline_tables_used(tm)
+    qual.check("1 foundation scan", "spline energy per atom",
+               np.abs(out["energy"] - o["energy"]).max() / 2, 1e-7, "eV/atom")
+    qual.check("1 foundation scan", "spline forces",
+               np.abs(out["forces"] - o["forces"]).max(), 1e-5, "eV/A")
+    left = np.flatnonzero(radii == rmax - 1e-6)[0]
+    right = np.flatnonzero(radii == rmax + 1e-6)[0]
+    source_f = o["forces"].reshape(-1, 2, 3)[:, 1, 0]
+    out_f = out["forces"].reshape(-1, 2, 3)[:, 1, 0]
+    for label, energy, forces in (("source", o["energy"], source_f),
+                                  ("spline", out["energy"], out_f)):
+        qual.note("1 foundation scan", label + " cutoff energy difference",
+                  abs(energy[right] - energy[left]), "eV")
+        qual.note("1 foundation scan", label + " cutoff force difference",
+                  abs(forces[right] - forces[left]), "eV/A")

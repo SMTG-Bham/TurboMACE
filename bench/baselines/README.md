@@ -24,3 +24,15 @@ turns a set into the tables and plots of `docs/workflow/performance.md` and the 
 Recorded on 28 October 2026. The files record revision `0df7941` and `dirty: true`: the two config files with the new 1000-atom cases were not yet committed when the run started (the engine sources were those of `main` at `cf5bc9d`). Re-record from a clean tree when the engine changes.
 The 1000-atom cases (`cuda-1000-fp64`, `cuda-1000-fp32`, `graph-1000-spline`) are the ones that are
 not launch-bound.
+
+## Combined dispersion measurements
+
+[Pair](rtx4080-dispersion-pair.json) and [ATM](rtx4080-dispersion-atm.json) reports
+were produced by `bench.bench_dispersion` on 28 October 2026. They use that
+script's report schema, not the `bench.suite compare` schema. The reports compare
+resident MACE plus D3/D4, separate host composition, and matched-skin forced rebuilding of the same
+migrated engine. They use synthetic MACE and prescribed small cell changes;
+they do not time the original Vanderfast package. They include parameters,
+hashes, runtime/build provenance, correctness differences, timings and memory
+measurement limits. See the [validation report](../../docs/workflow/dispersion-validation.md)
+before interpreting the speedups, especially for default D4 with ATM.

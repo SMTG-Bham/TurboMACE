@@ -5,6 +5,9 @@
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_neighbors.hpp"
 #endif
+#ifdef TURBOMACE_DISPERSION
+#include "dispersion_binding.hpp"
+#endif
 
 using namespace turbomace;
 
@@ -33,6 +36,12 @@ static nb::ndarray<nb::numpy, int32_t> own_array(std::vector<int32_t>&& v,
 #define TM_NB_MODULE(name, var) NB_MODULE(name, var)
 TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.doc() = "TurboMACE engine (CPU backend)";
+#ifdef TURBOMACE_DISPERSION
+  m.attr("has_dispersion") = true;
+  bind_dispersion(m);
+#else
+  m.attr("has_dispersion") = false;
+#endif
 #ifdef TURBOMACE_CUDA
   m.attr("has_cuda") = true;
 #else
@@ -87,7 +96,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
                         self_interaction, counts_or_offsets, snd, rcv, shift, err, bad_pair, stream);
         });
 
-  nb::class_<CudaEngine>(m, "CudaEngine")
+  auto cuda64 = nb::class_<CudaEngine>(m, "CudaEngine")
       .def(nb::init<int, int, int, double, int>(), nb::arg("n_values"), nb::arg("n_elements"),
            nb::arg("sh_lmax"), nb::arg("r_max"), nb::arg("device") = 0)
       .def("add_op",
@@ -104,6 +113,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_prop_ro("spline_error", &CudaEngine::spline_error)
       .def_prop_ro("notices", &CudaEngine::notices)
       .def("set_input_ptr", &CudaEngine::set_input_ptr)
+      .def("check_geometry", &CudaEngine::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "compute_ptr",
           [](CudaEngine& e, int64_t N, int64_t E, int64_t S, uintptr_t pos, uintptr_t species,
@@ -114,7 +124,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
             e.compute(N, E, S, pos, species, system, sender, receiver, shifts, version,
                       need_forces, need_virial, energy, forces, virial, node_energy, stream);
           });
-  nb::class_<CudaEngineF32>(m, "CudaEngineF32")
+  auto cuda32 = nb::class_<CudaEngineF32>(m, "CudaEngineF32")
       .def(nb::init<int, int, int, double, int>(), nb::arg("n_values"), nb::arg("n_elements"),
            nb::arg("sh_lmax"), nb::arg("r_max"), nb::arg("device") = 0)
       .def("add_op",
@@ -131,6 +141,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_prop_ro("spline_error", &CudaEngineF32::spline_error)
       .def_prop_ro("notices", &CudaEngineF32::notices)
       .def("set_input_ptr", &CudaEngineF32::set_input_ptr)
+      .def("check_geometry", &CudaEngineF32::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "compute_ptr",
           [](CudaEngineF32& e, int64_t N, int64_t E, int64_t S, uintptr_t pos, uintptr_t species,
@@ -141,5 +152,9 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
             e.compute(N, E, S, pos, species, system, sender, receiver, shifts, version,
                       need_forces, need_virial, energy, forces, virial, node_energy, stream);
           });
+#ifdef TURBOMACE_DISPERSION
+  bind_dispersion_compute(cuda64);
+  bind_dispersion_compute(cuda32);
+#endif
 #endif
 }

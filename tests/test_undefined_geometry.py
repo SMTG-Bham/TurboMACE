@@ -1,5 +1,7 @@
-"""Edges with no defined direction (zero length, a length below 1e-12 A, NaN or inf) are rejected by every
-engine entry point instead of producing garbage; the engine stays usable afterwards."""
+"""Undefined or unrepresentable geometry is rejected without invalidating the engine.
+
+Representable positive separations remain valid, with no arbitrary minimum bond length.
+"""
 
 import numpy as np
 import pytest
@@ -22,8 +24,8 @@ def _pair(separation, species=(0, 1), dx=(1.0, 0.0, 0.0)):
                  shifts=np.zeros((2, 3)), n_systems=1, version=-1)
 
 
-BAD = [("coincident atoms", 0.0), ("underflowing separation", 1e-200), ("below the minimum length", 1e-13),
-       ("nan position", float("nan")), ("inf position", float("inf"))]
+BAD = [("coincident atoms", 0.0, "coincident"), ("underflowing separation", 1e-200, "too small"),
+       ("nan position", float("nan"), "nonfinite"), ("inf position", float("inf"), "nonfinite")]
 
 
 def _configs():
@@ -39,10 +41,10 @@ def _configs():
 
 
 @pytest.mark.parametrize("device,precision,_", _configs())
-@pytest.mark.parametrize("label,sep", BAD)
-def test_compute_graph_rejects_undefined_geometry(prog, device, precision, _, label, sep):
+@pytest.mark.parametrize("label,sep,error", BAD)
+def test_compute_graph_rejects_undefined_geometry(prog, device, precision, _, label, sep, error):
     tm = load(prog, device=device, precision=precision)
-    with pytest.raises(RuntimeError, match="undefined geometry"):
+    with pytest.raises(RuntimeError, match=error):
         tm.compute_graph(_pair(sep))
     good = tm.compute_graph(_pair(1.5))  # the engine is still usable
     assert np.isfinite(good["energy"]).all() and np.isfinite(good["forces"]).all()
@@ -51,7 +53,7 @@ def test_compute_graph_rejects_undefined_geometry(prog, device, precision, _, la
 @pytest.mark.parametrize("device,precision,_", _configs())
 def test_short_but_defined_bonds_are_evaluated(prog, device, precision, _):
     tm = load(prog, device=device, precision=precision)
-    for sep in (0.05, 0.3):  # physically absurd, but well defined: no rejection
+    for sep in (1e-13, 0.05, 0.3):  # physically absurd, but representable: no rejection
         out = tm.compute_graph(_pair(sep))
         assert np.isfinite(out["energy"]).all() and np.isfinite(out["forces"]).all()
 
@@ -67,7 +69,7 @@ def test_rejection_names_the_edge_and_applies_per_batch_member(prog):
     g.shifts = np.zeros((4, 3))
     g.n_systems = 2
     g.positions[3] = g.positions[2]  # second system: coincident pair
-    with pytest.raises(RuntimeError, match=r"edge [23] has undefined geometry"):
+    with pytest.raises(RuntimeError, match=r"coincident atoms .* on edge [23]"):
         tm.compute_graph(g)
 
 
@@ -76,7 +78,7 @@ def test_compute_torch_cpu_rejects_undefined_geometry(prog):
     tm = load(prog)
     g = _pair(0.0)
     t = lambda a, dt: torch.as_tensor(np.ascontiguousarray(a), dtype=dt)  # noqa: E731
-    with pytest.raises(RuntimeError, match="undefined geometry"):
+    with pytest.raises(RuntimeError, match="coincident"):
         tm.compute_torch(t(g.positions, torch.float64), t(g.species, torch.int32), t(g.system, torch.int32),
                          t(g.sender, torch.int32), t(g.receiver, torch.int32), t(g.shifts, torch.float64), 1)
 
@@ -96,7 +98,7 @@ def test_metal_zero_copy_path_rejects_undefined_geometry(prog):
         return tm.compute_torch(t(g.positions, torch.float32), t(g.species, torch.int32), t(g.system, torch.int32),
                                 t(g.sender, torch.int32), t(g.receiver, torch.int32), t(g.shifts, torch.float32), 1)
 
-    for sep in (0.0, float("nan")):
-        with pytest.raises(RuntimeError, match="undefined geometry"):
+    for sep, error in ((0.0, "coincident"), (float("nan"), "nonfinite")):
+        with pytest.raises(RuntimeError, match=error):
             run(sep)
     assert torch.isfinite(run(1.5)["energy"]).all()  # reusable afterwards

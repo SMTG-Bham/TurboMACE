@@ -35,6 +35,13 @@ __global__ void k_nl_assign(int64_t N, const double* __restrict__ pos, const int
   int w[3] = {0, 0, 0}, b[3];
   for (int k = 0; k < 3; ++k) {
     double f = p[0] * T.cinv[k] + p[1] * T.cinv[3 + k] + p[2] * T.cinv[6 + k];
+    if (!isfinite(f)) {
+      atomicOr(err, 16);
+      bin_id[i] = T.bin_off;
+      wrap[3 * i] = wrap[3 * i + 1] = wrap[3 * i + 2] = 0;
+      xw[3 * i] = xw[3 * i + 1] = xw[3 * i + 2] = 0.0;
+      return;
+    }
     if (T.periodic[k]) {
       const double fl = floor(f);
       if (!isfinite(fl) || fl < -2147483648.0 || fl > 2147483647.0) {
@@ -47,13 +54,20 @@ __global__ void k_nl_assign(int64_t N, const double* __restrict__ pos, const int
       }
       b[k] = int(f * T.n[k]);
     } else {
-      b[k] = int((f - T.fmin[k]) * T.fscale[k]);
+      // Clamp in floating point before the integer cast, including roundoff outside the box.
+      const double bin = (f - T.fmin[k]) * T.fscale[k];
+      if (!isfinite(bin)) atomicOr(err, 16);
+      b[k] = int(fmin(fmax(bin, 0.0), double(T.n[k] - 1)));
     }
     b[k] = min(max(b[k], 0), T.n[k] - 1);
   }
   for (int k = 0; k < 3; ++k) {
     wrap[3 * i + k] = w[k];
     xw[3 * i + k] = p[k] - (w[0] * T.cell[k] + w[1] * T.cell[3 + k] + w[2] * T.cell[6 + k]);
+    if (!isfinite(xw[3 * i + k])) {
+      atomicOr(err, 16);
+      xw[3 * i + k] = 0.0;
+    }
   }
   bin_id[i] = T.bin_off + (int64_t(b[0]) * T.n[1] + b[1]) * T.n[2] + b[2];
 }
