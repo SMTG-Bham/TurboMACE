@@ -19,6 +19,10 @@ This page lists every option and environment variable. Defaults are shown in the
 `precision="fp32"` runs on the CPU (with `sgemm`), CUDA and Metal. Metal requires it explicitly. Values other than `"fp64"` and `"fp32"` raise `ValueError`.
 :::
 
+`elements` is checked before preparing the engine: non-integers raise `TypeError`,
+numbers outside `[0, 118]` raise `IndexError`, and elements absent from the model
+raise `ValueError`. `model.species_of(numbers)` applies the same checks.
+
 ## Per call
 
 `TurboMACE.compute(atoms, forces=True, stress=True, node_energy=False, max_atoms=None)` and the graph-level calls `compute_graph(g, forces=True, virial=True, node_energy=False, features=None)` and `compute_torch(..., forces=True, virial=True, features=None, node_energy=False, *, check_geometry=False)`.
@@ -40,6 +44,12 @@ This page lists every option and environment variable. Defaults are shown in the
 | `TorchSimModel(model, ...)` | `device`, `dtype` (default `torch.float64`; MPS requires `torch.float32` explicitly), `skin` (default `0.5` Å; `0` rebuilds the neighbour list every call; reuse under a changing cell follows the strain rule in {doc}`torchsim`), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `neighbor_list_fn`. See {doc}`torchsim`. |
 | `turbomace.relax.relax(structures, model, ...)` | `optimizer` (default `"lbfgs"`), `fmax`, `steps`, `relax_cell`, `pressure`, `skin`, `max_atoms` (auto: free GPU memory, halved after an out-of-memory error; 4096 on the CPU), `max_systems`, `batching`, `serial_atoms`, `refill`, `optimizer_kwargs`, `return_stats`. A CUDA out-of-memory error during a step halves the atom budget and requeues the batch from its current geometry with fresh optimiser state; a single structure that still does not fit is returned as `failed` (no warning: it is reported in the result). See {doc}`relax`. |
 | `turbomace.md.md(structures, model, ...)` | `ensemble` (default `"nvt_langevin"`; `"nve"`, `"nvt_bussi"`), `temperature` (K, one or per structure), `timestep` (fs), `steps`, `friction` (1/fs), `tau` (fs), `seed`, `fix_com`, `skin`, `max_atoms` (auto as for `relax`), `max_systems`, `log_interval`, `trajectory_interval`, `callback`, `return_stats`. A CUDA out-of-memory error halves the atom budget and continues the batch's structures from their last completed step; a single structure that still does not fit, or one whose energy or forces become non-finite, is returned as `failed` (no warning: it is reported in the result). See {doc}`md`. |
+
+For `relax` and `md`, `max_atoms` and `max_systems` must be positive integers or
+`None`; the same applies to `relax`'s `serial_atoms`. Relaxation requires finite,
+positive `fmax`, positive integer `steps`, and finite `pressure`. MD requires
+nonnegative integer `steps` and `trajectory_interval`, and positive integer
+`log_interval`. Invalid controls raise `ValueError` before simulation starts.
 
 ## Engine
 

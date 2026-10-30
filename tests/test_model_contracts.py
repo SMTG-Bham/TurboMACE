@@ -135,3 +135,52 @@ def test_cuda_model_rejects_host_pointers_without_device_access(model, inputs):
 def test_invalid_backend_options_are_not_silently_ignored(options, message):
     with pytest.raises(ValueError, match=message):
         load(Program({}, [], {}), **options)
+
+
+@pytest.fixture
+def species_model(monkeypatch):
+    from types import SimpleNamespace
+    from turbomace import model as model_module
+
+    present = []
+    engine = SimpleNamespace(set_present_elements=present.append)
+    monkeypatch.setattr(model_module, "lower", lambda *args, **kwargs: (engine, {}))
+    program = Program({"atomic_numbers": [1, 8, 118], "r_max": 4.5}, [], {})
+    return load(program), present
+
+
+@pytest.mark.parametrize("number", [-119, -111, -1, 119, 2**64 - 1])
+def test_atomic_numbers_cannot_wrap_around_species_table(species_model, number):
+    tm, present = species_model
+    with pytest.raises(IndexError, match="atomic numbers must lie"):
+        tm.species_of([number])
+    with pytest.raises(IndexError, match="atomic numbers must lie"):
+        load(tm.program, elements=[number])
+    assert not present
+
+
+@pytest.mark.parametrize("number", [True, 8.0, "8"])
+def test_atomic_numbers_require_integers(species_model, number):
+    tm, present = species_model
+    with pytest.raises(TypeError, match="atomic numbers must be integers"):
+        tm.species_of([number])
+    with pytest.raises(TypeError, match="atomic numbers must be integers"):
+        load(tm.program, elements=[number])
+    assert not present
+
+
+def test_elements_rejects_unsupported_species_before_native_call(species_model):
+    tm, present = species_model
+    with pytest.raises(ValueError, match="elements \\[6\\] are not supported"):
+        load(tm.program, elements=[6])
+    assert not present
+
+
+def test_elements_mapping_and_empty_selection(species_model):
+    tm, present = species_model
+    np.testing.assert_array_equal(tm.species_of([[118, 8], [1, 8]]), [[2, 1], [0, 1]])
+    load(tm.program, elements=[118, 8])
+    load(tm.program, elements=[])
+    assert present == [[2, 1], []]
+    empty = tm.species_of([])
+    assert empty.shape == (0,) and empty.dtype == np.int32

@@ -67,7 +67,7 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
     shifts : torch.Tensor
         Cartesian edge shift vectors in Angstrom, float64, shape ``(E, 3)``.
     n_systems : int
-        Number of systems.
+        Number of systems, as a nonnegative host integer (not a tensor or boolean).
     version : int, optional
         Neighbour-list version. A negative value (default ``-1``) makes the engine rebuild its
         cached graph metadata on every call; otherwise reuse the cache while the value is
@@ -107,4 +107,4 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
         if value is not None
     }
     return _Energy.apply(positions, model, species, system, sender, receiver, shifts,
-                         int(n_systems), int(version), metadata)
+                         n_systems, int(version), metadata)

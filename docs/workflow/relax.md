@@ -33,6 +33,10 @@ Each result holds the final `ase.Atoms`, with a `SinglePointCalculator` that sto
 | `optimizer_kwargs` | | Overrides of the optimiser parameters, for example `{"maxstep": 0.1}`, `{"memory": 50}` |
 | `return_stats` | `False` | Also return counters: steps, rebuilds, refills, host syncs, wall time |
 
+Batch limits (`max_atoms`, `max_systems`, `serial_atoms`) must be positive integers
+or `None`. `fmax` must be positive and finite, `steps` a positive integer, and
+`pressure` finite. Invalid controls raise `ValueError` before relaxation starts.
+
 ## Optimisers
 
 All five optimisers run batched on the device, with float64 state. Each structure has its own step size, history and convergence flag. The defaults are the published ones and match ASE's documented defaults.

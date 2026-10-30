@@ -68,7 +68,8 @@ res = model.compute(bulk("Cu", cubic=True) * (3, 3, 3), node_energy=True)
 print(res["energy"], res["forces"].shape, res["stress"].shape)
 ```
 
-(The model must contain the elements you pass in; the example uses copper.)
+(The model must contain the elements you pass in; the example uses copper.
+Atomic numbers and any `elements=` preselection are validated before evaluation.)
 
 ## Where to go next
 

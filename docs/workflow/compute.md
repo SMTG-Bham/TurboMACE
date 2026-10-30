@@ -16,6 +16,10 @@ exact = tm.load("model.tmace", radial="exact")                   # CPU only
 
 `load` also accepts a `turbomace.Program` instead of a path. The arguments are described in {doc}`configuration`. Invalid values raise `ValueError` rather than being ignored: an unknown `device`, `radial` or `precision`, `radial="exact"` on CUDA/Metal, or `precision="fp64"` on Metal. Loading a backend missing from the build raises `RuntimeError`.
 
+`elements=` and `model.species_of(numbers)` validate integer atomic numbers in
+`[0, 118]` and reject elements absent from `model.atomic_numbers` before passing
+species indices to the engine.
+
 ### CPU or GPU
 
 A CUDA model is pinned to its device index at load time. Use `device="cuda:N"` to choose a device explicitly.

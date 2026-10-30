@@ -263,6 +263,13 @@ def _structure_list(structures):
     return list(structures), False
 
 
+def _validate_batch_limits(**limits):
+    """Reject invalid queue limits before any structures are admitted."""
+    for name, value in limits.items():
+        if value is not None and (not math.isfinite(value) or value <= 0 or int(value) != value):
+            raise ValueError(f"{name} must be a positive integer or None")
+
+
 def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0.01,
           steps: int = 1500, relax_cell: bool = True, pressure: float = 0.0, skin: float = 0.5,
           max_atoms: Optional[int] = None, max_systems: Optional[int] = None,
@@ -322,9 +329,10 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
     Raises
     ------
     ValueError
-        For an unknown optimiser, batching mode or refill policy, a non-positive ``fmax`` or
-        ``steps``, a negative or non-finite ``skin``, or ``relax_cell=True`` with a structure that is
-        not periodic in all three directions.
+        For an unknown optimiser, batching mode or refill policy, a non-positive or non-finite
+        ``fmax``, non-positive or non-integer ``steps``, non-finite ``pressure``, invalid batch
+        limits, a negative or non-finite ``skin``, or ``relax_cell=True`` with a structure that is
+        not periodic in all three directions. Batch limits must be positive integers or ``None``.
     """
     from ..model import as_model
 
@@ -335,8 +343,13 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
     if not (refill in ("auto", "eager") or (isinstance(refill, (int, float))
                                             and not isinstance(refill, bool) and 0 < refill <= 1)):
         raise ValueError("refill must be 'auto', 'eager' or a fraction in (0, 1]")
-    if not fmax > 0 or not steps > 0:
-        raise ValueError("fmax and steps must be positive")
+    if not math.isfinite(fmax) or fmax <= 0:
+        raise ValueError("fmax must be positive and finite")
+    if not math.isfinite(steps) or steps <= 0 or int(steps) != steps:
+        raise ValueError("steps must be a positive integer")
+    if not math.isfinite(pressure):
+        raise ValueError("pressure must be finite")
+    _validate_batch_limits(max_atoms=max_atoms, max_systems=max_systems, serial_atoms=serial_atoms)
     if not math.isfinite(skin) or skin < 0:
         raise ValueError("skin must be finite and non-negative")
     structures, single = _structure_list(structures)
