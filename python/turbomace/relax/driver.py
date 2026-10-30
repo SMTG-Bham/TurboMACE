@@ -480,6 +480,7 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
     while queue or batch is not None:
         # ---- refill: return finished structures, compact, admit queued ones
         if need_refill:
+            t_fill = time.perf_counter()
             if batch is not None:
                 done = batch.done.cpu().tolist()
                 stats.host_syncs += 1
@@ -503,6 +504,7 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
                 stats.refills += 1
             stats.batch_atoms.append(batch.n_atoms)
             need_refill, waste, refilled_last = False, 0.0, not first_fill
+            host_refill = time.perf_counter() - t_fill  # harvest, admission, merge: the GPU is idle then
 
         b = batch
         lay = b.layout
@@ -526,7 +528,8 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
             fit = model.coef()
             if refilled_last:
                 t_two = 2 * (fit[0] + fit[1] * b.n_atoms) if fit else 0.0
-                stats.refill_costs.append(max(dt_step - t_two, 0.0))
+                # the timing window can hide the refill in the noise of two steps; the host part is a floor
+                stats.refill_costs.append(max(dt_step - t_two, host_refill))
                 refilled_last = False
             elif not rebuilt_last:
                 model.add(b.n_atoms, dt_step)

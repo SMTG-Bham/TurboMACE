@@ -163,12 +163,41 @@ Job 59710572 (CPU suite): 635 passed, 48 skipped, 0 failed. Sweep job 59711572 w
   - `refill="auto"` was never best (5-12% behind). One cause found: the step right after a refill has no status read (its neighbour list is new), so the next timing covers the refill plus two steps, and only one was subtracted. The refill cost was therefore overestimated by a full step. Fixed: the cost now subtracts two steps, and step time is tracked per batch atom so a shrunk batch is predicted correctly. `RelaxStats` now records `step_time_per_atom` and `refill_costs`.
   - Limitation: every size fit into one batch (8192 atoms against an automatic budget of about 100k), so refills only compacted and nothing was admitted from a queue. In-flight admission needs a sweep with `max_atoms` below the total.
 
-## Planned: cost-based serial/batched choice (after the sweep, job 59711572)
-Today `batching="auto"` is a hard size threshold (`serial_atoms`). The plan is to replace it with a decision based on measured throughput:
-- **Calibration:** at the start of a run, or from a stored per-device table seeded by the sweep, time steps of a few batch sizes. That gives the engine's throughput curve, atom-steps/s against total atoms in the call. It saturates once the GPU is full.
-- **Decision at admission:** add a structure to the current batch only if the expected throughput with it is higher than running it alone. Take into account that a frozen large structure costs much more than a small one until the next refill.
-- **Refill:** keep the ski-rental rule. The sweep shows whether `auto` also matches the best fixed policy at every size; if not, add the measured size dependence to the refill cost.
-- **Acceptance:** at every size of the sweep, the new `auto` is within a few percent of the best fixed choice (batched/serial × eager/auto/0.5).
+## Jobs 59721211 (GPU) and 59721212 (sweep), 29 Oct: results
+- **GPU job 59721211:** the incremental rebuild worked; 135 tests passed (relax, CUDA OOM, torch-sim adapter, skin, CUDA neighbour lists).
+- **Strained set against torch-sim** (MACE-OMAT-0 medium, 256 structures of 2-24 atoms, 7 elements, fmax 0.01, A100). Speedup in wall time over torch-sim `optimize` driving `TorchSimModel`, same optimiser and Frechet filter:
+
+  | | L-BFGS var | FIRE var | L-BFGS fixed | FIRE fixed |
+  |---|---|---|---|---|
+  | fp64 | 11.7x | 10.2x | 10.8x | 10.1x |
+  | fp32 | 16.7x | 15.3x | 16.5x | 15.7x |
+
+  - All 256 converged with both tools; 1.1-1.3 host syncs per step (the extra ones are the refill harvests).
+  - torch-sim BFGS ran out of memory (it allocated 2-5 GB more on a full GPU); ours ran.
+  - Accuracy: FIRE fixed cell matches torch-sim to 2e-6 eV/atom (max 4e-5). Elsewhere the mean |dE| is about 1 meV/atom, but up to 6 of 256 structures end in a different local minimum (max 0.2 eV/atom); rattled starts with different optimiser paths.
+  - **Found:** every run took about 28 s whatever the step count (63 to 242 batch steps). `set_present_elements` marked the engine unprepared even for an unchanged set, so every `relax()` call rebuilt the pair-radial spline tables (twice with several element sets). Fixed in all three engines (commit 64bacf2, test `test_same_element_set_keeps_spline_tables`). Job 59732285 re-measures.
+- **Sweep 59721212** (MgO, FIRE, fmax 0.02, variable cell, fp32 unless noted). JSON: `bench/results/relax-sweep-{policy,queue,large,tools}-*-59721212.json`.
+  - **Large structures (batched vs serial, 13.5k-atom budget):** 4096 atoms: batched 1.11x faster (three per batch); 8000 and 13824: equal (one fills the budget). Step time fits `t(n) = 3.1 ms + 3.75 us x n` (4096: 18.5 ms, 8000: 33.6 ms, 13824: 55 ms).
+  - **One batch (compaction only), seconds per structure relative to the best:** 0.5 best for 8-216 atoms (eager 1.05-1.15, auto 1.04-1.09); eager best for 512-1728 (auto 1.07-1.10, 0.5 1.02-1.14).
+  - **Queue (4096-atom budget, 32768 atoms per size):** auto best for 8-216 atoms (eager 1.02-1.52x slower, 0.5 1.12-1.30x); eager best for 512-1728 (auto 1.02-1.07, 0.5 1.02-1.33). Same pattern in fp64.
+  - **Why auto lost at large sizes and in one batch:** the first fill of each batch was counted as a refill, and its time included building the spline tables (1.3 s). With few refills that one sample dominated the estimate, so auto almost never compacted (refills = 1 in most one-batch runs). Also, the per-atom rate ignored the fixed part of a step, so as the batch shrank the waste of frozen atoms was overestimated.
+  - **Against other tools** (seconds per structure, turbomace auto vs each):
+
+    | atoms | torch-sim + TurboMACE fp64 / fp32 | torch-sim + mace-torch fp64 / fp32 | ASE + mace-torch fp64 / fp32 |
+    |---|---|---|---|
+    | 8 | 24x / 48x | 38x / 41x | 430x / 535x |
+    | 64 | 8.8x / 14.7x | 29x / 30x | 68x / 91x |
+    | 216 | 4.9x / 8.3x | 28x / 28x | 60x / 76x |
+    | 512 | 3.1x / 6.9x | 27x / 28x | 51x / 66x |
+    | 1000 | 2.7x / 4.3x | 28x / 28x | 41x / 51x |
+    | 1728 | 2.9x / 4.5x | 30x / 30x | 40x / 48x |
+
+## Cost-based refill and batching (commit bf06931)
+- `t(n) = a + b n` fitted online to plain steps (`relax/driver.py::_StepModel`, forgetting 0.98; prior `a` 3 ms CUDA / 1 ms CPU until batch sizes spread by 10%).
+- Refill waste per step: replaceable frozen atoms (as many as queued atoms) cost `t(n)/n` each, the rest `b` each. Refill cost: median of the last 8 refills; the first fill is not a refill.
+- `batching="auto"` batches whatever fits the budget. Batching `k` structures saves `(k-1) a` per step; the data never showed serial faster. `serial_atoms` is now an opt-in threshold (default none).
+- Tests: `test_step_model_fits_overhead_and_per_atom_cost`, `test_auto_batching_shares_large_structures_that_fit`.
+- Validation submitted: GPU re-sweep 59765898 (`STAGES=tests,policy,queue,mixed`; the new `mixed` stage puts sizes 8-4096 in one shuffled queue and compares auto, auto@4096, auto@1000 and serial), CPU sweep 59765899 (`scripts/cluster/relax_sweep_cpu.slurm`: batched vs serial on the CPU, and the mixed queue). Acceptance: auto within a few percent of the best fixed choice at every size.
 
 ## Next steps (for whoever picks this up)
 1. Run `python -m pytest -q -W ignore tests/test_relax.py` and fix anything that fails. Then run the full CPU suite (`-m "not cuda and not slow"`); 399 passed before this work.

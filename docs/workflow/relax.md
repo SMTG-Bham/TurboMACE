@@ -27,8 +27,8 @@ Each result holds the final `ase.Atoms`, with a `SinglePointCalculator` that sto
 | `skin` | `0.5` | Verlet skin (Å) of the neighbour list |
 | `max_atoms` | auto | Atom budget of a batch. On CUDA it is estimated from free device memory and halved after an out-of-memory error; on the CPU it is 4096 |
 | `max_systems` | unlimited | Cap on the structures in a batch |
-| `batching` | `"auto"` | `"auto"` relaxes structures of at least `serial_atoms` atoms one at a time and batches the rest. `"batched"` and `"serial"` force a mode |
-| `serial_atoms` | 4096 (CUDA), 1024 (CPU) | Size from which `"auto"` runs a structure alone (provisional defaults) |
+| `batching` | `"auto"` | `"auto"` batches whatever fits `max_atoms` together; a structure runs alone when nothing else fits next to it (see the cost model below). `"batched"` ignores `serial_atoms`; `"serial"` relaxes one structure at a time |
+| `serial_atoms` | none | With `"auto"`, relax structures of at least this many atoms on their own (opt-in) |
 | `refill` | `"auto"` | When finished structures are replaced by queued ones (see below): `"auto"`, `"eager"` or a live-atom fraction |
 | `optimizer_kwargs` | | Overrides of the optimiser parameters, for example `{"maxstep": 0.1}`, `{"memory": 50}` |
 | `return_stats` | `False` | Also return counters: steps, rebuilds, refills, host syncs, wall time |
@@ -63,11 +63,18 @@ A structure that converges, fails or runs out of steps is frozen: it takes zero 
 
 - `"auto"`:
   - refills whenever the skin forces a rebuild anyway, when the refill is free;
-  - otherwise, refills once the engine time spent on frozen atoms since the last refill exceeds the measured cost of a refill.
+  - otherwise, refills once the time lost to frozen atoms since the last refill exceeds the measured cost of a refill (the median of the recent refills). This is the ski-rental rule: at most twice the cost of the best fixed choice.
 - `"eager"`: refills as soon as any structure finishes.
 - a number `t`: refills once fewer than `t` of the batch's atoms are live (`0.5` is PhaseFinder's rule).
 
 The results do not depend on the policy: each structure's trajectory is the same in any batch.
+
+### Cost model
+
+The driver fits the wall time of a plain step (no refill, no rebuild) to `t(n) = a + b n` for a batch of `n` atoms, with exponential forgetting. `a` is the fixed part of a step: kernel launches, the optimiser and the host sync. `b` is the cost per atom. Until the batch size has varied by more than 10%, `a` is a prior (3 ms on CUDA, 1 ms on the CPU, never more than half the observed step) and `b` follows from the mean. `RelaxStats.step_overhead` and `step_time_per_atom` report the fit.
+
+- **Refill.** Frozen atoms that queued structures could replace waste their share `t(n)/n` of every step. Frozen atoms with nothing waiting to replace them waste only `b`: removing them saves their per-atom work, but not the fixed part.
+- **Serial or batched.** `k` structures in one batch cost `a + b Σnᵢ` per step, against `Σ(a + b nᵢ)` alone. Batching therefore saves `(k − 1) a` per step, and the refill rule bounds what frozen atoms cost. So `"auto"` batches whatever fits the atom budget, and a structure runs alone only when nothing else fits next to it. On an A100 with MACE-OMAT-0, batching was never slower than serial: 1.1× faster at 4096 atoms per structure, and equal from 8000 atoms, where one structure fills the budget.
 
 ## Neighbour lists
 

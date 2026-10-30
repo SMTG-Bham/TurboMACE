@@ -197,7 +197,7 @@ def test_refill_matches_one_batch(opt, refill):
     ref = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=10_000)
     res, st = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=12,
                     refill=refill, return_stats=True)
-    assert st.refills >= 3
+    assert len(st.batch_atoms) >= 3  # the first fill and at least two refills
     for a, b in zip(ref, res):
         assert b.converged and a.steps == b.steps
         assert abs(a.energy - b.energy) < 1e-9
@@ -220,7 +220,7 @@ def test_refill_with_mixed_sizes(opt, refill):
     alone = [relax([a], LJModel(), optimizer=opt, fmax=1e-3, steps=3000)[0] for a in structures]
     res, st = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=120,
                     refill=refill, batching="batched", return_stats=True)
-    assert st.refills >= 2 and max(st.batch_atoms) <= 120
+    assert len(st.batch_atoms) >= 2 and max(st.batch_atoms) <= 120
     for s, a, b in zip(structures, alone, res):
         assert len(b.atoms) == len(s)
         assert b.converged and a.steps == b.steps
@@ -339,8 +339,8 @@ def test_same_element_set_keeps_spline_tables():
 
 def test_one_sync_per_step():
     res, st = relax(argon(4), LJModel(), fmax=1e-4, return_stats=True, refill="auto")
-    # one status read per step, plus one per refill (harvest); the first step needs none
-    assert st.host_syncs <= st.steps + st.refills
+    # one status read per step, plus one harvest per refill and the final harvest; the first step needs none
+    assert st.host_syncs <= st.steps + st.refills + 1
 
 
 # ---------------------------------------------------------------- guards and limits

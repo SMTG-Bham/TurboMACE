@@ -5,15 +5,19 @@
 #include <cstring>
 #include <limits>
 #include <unordered_map>
+#include <utility>
 
 namespace {
 std::unordered_map<void*, size_t> allocations;
 size_t malloc_calls = 0, free_calls = 0;
 bool fail_next_allocation = false;
 bool fail_next_free = false;
+cudaError_t last_error = cudaSuccess;  // as the runtime, a failed call is also the "last error"
 }  // namespace
 
 const char* cudaGetErrorString(cudaError_t) { return "injected allocation failure"; }
+
+cudaError_t cudaGetLastError() { return std::exchange(last_error, cudaSuccess); }
 
 cudaError_t cudaMalloc(void** ptr, size_t bytes) {
   ++malloc_calls;
@@ -21,7 +25,7 @@ cudaError_t cudaMalloc(void** ptr, size_t bytes) {
   assert(allocations.empty());
   if (fail_next_allocation) {
     fail_next_allocation = false;
-    return cudaErrorMemoryAllocation;
+    return last_error = cudaErrorMemoryAllocation;
   }
   *ptr = std::malloc(bytes);
   assert(*ptr);
@@ -33,7 +37,7 @@ cudaError_t cudaFree(void* ptr) {
   ++free_calls;
   if (fail_next_free) {  // the allocation stays with the (fake) runtime, as after a real failure
     fail_next_free = false;
-    return cudaErrorInvalidValue;
+    return last_error = cudaErrorInvalidValue;
   }
   assert(allocations.erase(ptr) == 1);
   std::free(ptr);
@@ -83,6 +87,8 @@ int main() {
     }
     assert(failed && free_calls == before_free + 1 && allocations.empty());
     assert(buffer.p == nullptr && buffer.n == 0);
+    // the failure must not stay behind as the runtime's last error, where the next check would see it
+    assert(last_error == cudaSuccess);
 
     // A smaller retry must allocate instead of trusting the old capacity.
     const size_t before_malloc = malloc_calls;
