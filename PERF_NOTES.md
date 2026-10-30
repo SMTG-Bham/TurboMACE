@@ -190,6 +190,19 @@ Tried and not kept: a receiver pass with one warp per edge (lanes over channels,
 memory or barriers): correct but 599 vs 472 ms; the block-per-receiver kernel's 128 channel threads per edge
 outweigh its per-edge barrier.
 
+Where the conv time goes (400k atoms, fp32, untiled, diagnostic builds): replacing the spline loads by a
+constant cut the three conv passes from 1006 to 652 ms (forward 221 -> 114, receiver 462 -> 308, sender
+323 -> 230); reading only two of the four coefficient rows cut them to 808 ms, so the cost scales with
+coefficient bytes (about 20 KB per edge and pass, L2 traffic: the table size itself does not matter).
+Pointing every sender-feature gather at one node saved only about 40 ms, and Morton-sorting the atoms
+1.5%, so gather locality is not the limit. Factoring the CG contraction (one FMA per entry) gave 1.5%:
+the kernels are not ALU bound. Receiver chunks per node (`J` = 1, 2, 4, 8): 1294, 1310, 1328, 1354 ms.
+
+Tried and not kept: c2/c3 stored as column-scaled binary16 (12 instead of 16 bytes per column): the
+OMAT table (5304 intervals per pair) has large c2 at short range, so the sampled error rose to 1.3e-4
+against 1.0e-7 for float32 and the builder rejected it; the run-time branch for the two layouts also
+cost 25% by itself.
+
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 
 MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIRE, fmax 0.02, variable cell, 500 steps; jobs 59721212 (sizes, tools), 59765898 (mixed queue), 59773073 (policies after the cost model), 59765899 (CPU). JSON in `bench/results/relax-sweep-*`.
