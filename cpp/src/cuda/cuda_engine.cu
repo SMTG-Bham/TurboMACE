@@ -168,7 +168,7 @@ struct DGraph {
   DBuf<int32_t> sys_nodes, sys_edges;
   // the sender transpose (send_ptr, send_edges32) and per-system edge lists are only needed by untiled
   // plans; graphs built on the device add them on first use (#30)
-  bool has_transpose = false, has_sys_edges = false;
+  bool has_transpose = false, has_sys_edges = false, has_receiver = true;
   // engine-owned image shifts in internal edge order (prepare_graph, #32): int8 when every index fits,
   // else int32; with them edge_perm is not kept and the caller's edge arrays are not read again
   DBuf<uint8_t> ishp;  // all indices in [-1, 1]: one byte per edge, (i0+1)*9 + (i1+1)*3 + (i2+1) (#33)
@@ -453,6 +453,18 @@ struct CudaEngineImpl {
 namespace {
 
 // ============================================================================ kernels
+// row of edge e among the rows [0, n) of a CSR row_ptr: the last row starting at or before e, which skips
+// empty rows (tiled plans keep no receiver array, #33)
+__device__ __forceinline__ int64_t csr_row(const int64_t* __restrict__ row_ptr, int64_t n, int64_t e) {
+  int64_t lo = 0, hi = n - 1;
+  while (lo < hi) {
+    const int64_t mid = (lo + hi + 1) >> 1;
+    if (row_ptr[mid] <= e) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
 // image shift of edge ue: float64 vectors, or (ishifts != nullptr) integer image indices times the cell of
 // the receiver's system (#31)
 __device__ __forceinline__ double edge_shift(const double* __restrict__ shifts, const int32_t* __restrict__ ishifts,
@@ -530,7 +542,8 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
 __global__ void k_geom_tile(int64_t e0, int64_t n, const double* __restrict__ pos, const double* __restrict__ shifts,
                             const int32_t* __restrict__ ishifts, const double* __restrict__ cells,
                             const int32_t* __restrict__ gsys, const uint8_t* __restrict__ isp,
-                            const int8_t* __restrict__ is8, const int32_t* __restrict__ is32,
+                            const int8_t* __restrict__ is8, const int32_t* __restrict__ is32, int64_t n0,
+                            int64_t nt, const int64_t* __restrict__ row_ptr,
                             const int64_t* __restrict__ node_perm, const int32_t* __restrict__ edge_perm,
                             const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv, double* vec, double* r,
                             int* error) {
@@ -538,12 +551,13 @@ __global__ void k_geom_tile(int64_t e0, int64_t n, const double* __restrict__ po
   if (i >= n) return;
   const int64_t e = e0 + i;
   const int64_t ue = edge_perm ? edge_perm[e] : e;
-  const int64_t s = node_perm[snd[e]], t = node_perm[rcv[e]];
+  const int32_t rint = rcv ? rcv[e] : int32_t(n0 + csr_row(row_ptr + n0, nt, e));
+  const int64_t s = node_perm[snd[e]], t = node_perm[rint];
   double v[3];
   int invalid = 0;
   for (int k = 0; k < 3; ++k) {
-    const double sh = (isp || is8 || is32) ? own_shift(isp, is8, is32, cells, gsys, rcv[e], e, k)
-                                    : edge_shift(shifts, ishifts, cells, gsys, rcv[e], ue, k);
+    const double sh = (isp || is8 || is32) ? own_shift(isp, is8, is32, cells, gsys, rint, e, k)
+                                    : edge_shift(shifts, ishifts, cells, gsys, rint, ue, k);
     v[k] = pos[3 * t + k] - pos[3 * s + k] + sh;
     if (!isfinite(v[k]) || !isfinite(sh)) invalid |= 1;
   }
@@ -1453,7 +1467,8 @@ __global__ void k_conv_bwd_send_blk(int64_t N, int64_t NH, int64_t n0, const int
                                 ConvDev c, DSpline sp, WSrc ws,
                                 const int64_t* __restrict__ send_ptr,
                                 const int32_t* __restrict__ send_edges,
-                                const int32_t* __restrict__ rcv, const int32_t* __restrict__ species,
+                                const int32_t* __restrict__ rcv, const int64_t* __restrict__ vrow,
+                                const int32_t* __restrict__ species,
                                 const double* __restrict__ r, const fp* __restrict__ Y, int nY,
                                 const fp* __restrict__ GO, fp* __restrict__ GH) {
   extern __shared__ fp acc[];  // [in_dim] per node, then Ts[2][nT]
@@ -1466,7 +1481,7 @@ __global__ void k_conv_bwd_send_blk(int64_t N, int64_t NH, int64_t n0, const int
   int par = 0;
   for (int64_t q0 = send_ptr[b_]; q0 < send_ptr[b_ + 1]; ++q0) {
     const int64_t e = send_edges[q0];
-    const int64_t n = rcv[e];
+    const int64_t n = rcv ? int64_t(rcv[e]) : n0 + csr_row(vrow, N, e);
     const fp* row = nullptr;
     fp t = 0, ih = 0;
     if (!ws.Wm && !sp.locate(species[s], species[n], r[e], row, t, ih)) continue;  // uniform
@@ -1505,7 +1520,8 @@ __global__ void k_conv_bwd_send(int64_t N, int64_t NH, int64_t n0, const int32_t
                                 ConvDev c, DSpline sp, WSrc ws,
                                 const int64_t* __restrict__ send_ptr,
                                 const int32_t* __restrict__ send_edges,
-                                const int32_t* __restrict__ rcv, const int32_t* __restrict__ species,
+                                const int32_t* __restrict__ rcv, const int64_t* __restrict__ vrow,
+                                const int32_t* __restrict__ species,
                                 const double* __restrict__ r, const fp* __restrict__ Y, int nY,
                                 const fp* __restrict__ GO, fp* __restrict__ GH) {
   extern __shared__ fp sm[];  // per warp: [2][nT] T, [n_ins][32] weights;  then partial acc [4][nci][32]
@@ -1524,7 +1540,7 @@ __global__ void k_conv_bwd_send(int64_t N, int64_t NH, int64_t n0, const int32_t
   int par = 0;
   for (int64_t q0 = send_ptr[b_] + wid; q0 < send_ptr[b_ + 1]; q0 += 4) {
     const int64_t e = send_edges[q0];
-    const int64_t n = rcv[e];
+    const int64_t n = rcv ? int64_t(rcv[e]) : n0 + csr_row(vrow, N, e);
     const fp* row = nullptr;
     fp t = 0, ih = 0;
     if (!ws.Wm && !sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
@@ -2341,9 +2357,19 @@ extern "C" __global__ void conv_fwd_jit(long long N, long long NH, int C, DSplin
     const int nci = int(host.ir_in.dim / Cc);
     o << "#define NCI " << nci << "\n";
     o << R"SRC(
+__device__ __forceinline__ long long csr_row(const long long* __restrict__ row_ptr, long long n, long long e) {
+  long long lo = 0, hi = n - 1;
+  while (lo < hi) {
+    const long long mid = (lo + hi + 1) >> 1;
+    if (row_ptr[mid] <= e) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
 extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0, long long NS,
     const int* __restrict__ snodes, int C, DSpline sp, const long long* __restrict__ send_ptr,
-    const int* __restrict__ send_edges, const int* __restrict__ rcv, const int* __restrict__ species,
+    const int* __restrict__ send_edges, const int* __restrict__ rcv, const long long* __restrict__ vrow,
+    const int* __restrict__ species,
     const double* __restrict__ r, const fp* __restrict__ Y, const fp* __restrict__ GO, fp* __restrict__ GH) {
   const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
@@ -2358,7 +2384,7 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
   for (int k = 0; k < NCI; ++k) acc[k] = 0;
   for (long long q0 = send_ptr[b_]; q0 < send_ptr[b_ + 1]; ++q0) {
     const long long e = send_edges[q0];
-    const long long n = rcv[e];
+    const long long n = rcv ? (long long)rcv[e] : n0 + csr_row(vrow, N, e);
     const fp* row = nullptr;
     fp t = 0, ih = 0;
     if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;
@@ -2543,9 +2569,11 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
       DSpline sp = spl(E);
       const void* a_sn = E.gv.snodes.p;
       const void* a_sptr = E.gv.send_ptr.p; const void* a_se = E.gv.send_edges32.p; const void* a_rcv = E.gv.receiver.p;
+      const void* a_vrow = E.gv.row_ptr.p;
       const void* a_sp = E.gv.species_all.p; const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p;
       const void* a_GO = E.val(out).grad.p; void* a_GH = Hv.grad.p;
-      void* args[] = {&Nn, &NHn, &n0, &NS, &a_sn, &Ci, &sp, &a_sptr, &a_se, &a_rcv, &a_sp, &a_r, &a_Y, &a_GO, &a_GH};
+      void* args[] = {&Nn, &NHn, &n0, &NS, &a_sn, &Ci, &sp, &a_sptr, &a_se, &a_rcv, &a_vrow, &a_sp, &a_r, &a_Y, &a_GO,
+                      &a_GH};
       const long long warps = NS * c.slabs;
       if (cuLaunchKernel(jit_send, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
         throw cuda_detail::RuntimeError("NVRTC sender kernel launch failed");
@@ -2553,11 +2581,13 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
       if (E.gv.n_snd < 5 * E.n_sm)  // small systems: (sender, slab) blocks fill the GPU
         k_conv_bwd_send<<<unsigned(E.gv.n_snd * c.slabs), 128, sh_send(), E.stream>>>(
             E.gv.N, E.gv.NH, E.gv.n0, E.gv.snodes.p, c, spl(E), wsrc(E), E.gv.send_ptr.p, E.gv.send_edges32.p,
-            E.gv.receiver.p, E.gv.species_all.p, E.gv.r.p, Yv.data.p, nY, E.val(out).grad.p, Hv.grad.p);
+            E.gv.receiver.p, E.gv.row_ptr.p, E.gv.species_all.p, E.gv.r.p, Yv.data.p, nY, E.val(out).grad.p,
+            Hv.grad.p);
       else
         k_conv_bwd_send_blk<<<unsigned(E.gv.n_snd), threads, sh_send_blk(), E.stream>>>(
             E.gv.N, E.gv.NH, E.gv.n0, E.gv.snodes.p, c, spl(E), wsrc(E), E.gv.send_ptr.p, E.gv.send_edges32.p,
-            E.gv.receiver.p, E.gv.species_all.p, E.gv.r.p, Yv.data.p, nY, E.val(out).grad.p, Hv.grad.p);
+            E.gv.receiver.p, E.gv.row_ptr.p, E.gv.species_all.p, E.gv.r.p, Yv.data.p, nY, E.val(out).grad.p,
+            Hv.grad.p);
     }
   }
 };
@@ -3490,6 +3520,19 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     plan_key[0] = -1;  // the state above belongs to the dry run: the next real call plans again
     return total + tile_total;
   }
+  if (geo_tiled) {  // graph-sized edge state a fully tiled plan never reads: free it before the arena (#33)
+    DGraph& gr = this->g;  // (the local g holds gradient lifetimes)
+    gr.receiver = DBuf<int32_t>();
+    gr.has_receiver = false;
+    gr.send_edges32 = DBuf<int32_t>();
+    gr.send_ptr = DBuf<int64_t>();
+    gr.sys_edges = DBuf<int32_t>();
+    gr.sys_edge_ptr = DBuf<int64_t>();
+    gr.has_transpose = gr.has_sys_edges = false;
+    gr.vec = DBuf<double>();
+    gr.r = DBuf<double>();
+    g_vec = DBuf<double>();
+  }
 
   fp* const old = arena.p;
   arena.ensure_exact(size_t(std::max<int64_t>(total, 1)));
@@ -3723,6 +3766,7 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   sort_pairs(st, N, S - 1, g.system.p, perm.p, iota.p, g.sys_nodes.p);
   key_offsets(st, N, g.system.p, S, g.sys_node_ptr);
   g.has_transpose = g.has_sys_edges = false;
+  g.has_receiver = true;
   // host copies: element ranges and row_ptr
   g.elem_ptr_h.resize(size_t(E.n_elements + 1));
   E.row_ptr_h.resize(size_t(N + 1));
@@ -3730,6 +3774,20 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   CK(cudaMemcpyAsync(E.row_ptr_h.data(), g.row_ptr.p, E.row_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
   CK(cudaStreamSynchronize(st));  // the scratch buffers above are freed on return
   return true;
+}
+
+// receiver of every internal edge from row_ptr (tiled plans drop the array, #33)
+static __global__ void k_expand_rows(int64_t N, const int64_t* __restrict__ row_ptr, int32_t* rcv) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= N) return;
+  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) rcv[e] = int32_t(n);
+}
+void ensure_receiver(CudaEngineImpl& E) {
+  DGraph& g = E.g;
+  if (g.has_receiver) return;
+  g.receiver.ensure(size_t(std::max<int64_t>(g.E, 1)));
+  if (g.N) k_expand_rows<<<nblocks(g.N, 128), 128, 0, E.stream>>>(g.N, g.row_ptr.p, g.receiver.p);
+  g.has_receiver = true;
 }
 
 // the sender transpose of a device-built graph: internal edge ids stable by sender, as build_graph_host (#30)
@@ -3832,8 +3890,8 @@ void CudaEngineImpl::tile_geom(const Tile& t, bool bwd) {
     k_geom_tile<<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, cur_pos, cur_shifts, cur_ishifts, cur_cells,
                                                       g.system.p, g.internal_shifts ? g.ishp.p : nullptr,
                                                       g.internal_shifts ? g.ish8.p : nullptr,
-                                                      g.internal_shifts ? g.ish32.p : nullptr, g.node_perm.p,
-                                                      g.edge_perm.p,
+                                                      g.internal_shifts ? g.ish32.p : nullptr, t.n0, t.n1 - t.n0,
+                                                      g.row_ptr.p, g.node_perm.p, g.edge_perm.p,
                                                       g.sender.p, g.receiver.p, tile_vec.p, tile_r.p,
                                                       geometry_error.p);
   gv.r.p = tile_r.p - e0;  // kernels index r by the global edge id
@@ -4020,7 +4078,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.row_ptr_h = E.hg.row_ptr;
     g.send_ptr.upload(E.hg.send_ptr);
     g.send_edges32.upload(E.hg.send_edges);
-    g.has_transpose = g.has_sys_edges = true;
+    g.has_transpose = g.has_sys_edges = g.has_receiver = true;
     g.node_perm.upload(E.node_perm);
     g.edge_perm.upload(E.edge_perm);
     g.sys_node_ptr.upload(snp);
@@ -4106,12 +4164,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     if (v.needs_grad) v.grad.ensure(size_t(Ne * v.cols));
   }
   if (E.geo_tiled) {  // tiles carry their own sender lists and accumulate forces and virial (#30)
+    g.receiver = DBuf<int32_t>();  // tiled kernels find an edge's receiver in row_ptr (#33)
+    g.has_receiver = false;
     g.send_edges32 = DBuf<int32_t>();
     g.send_ptr = DBuf<int64_t>();
     g.sys_edges = DBuf<int32_t>();
     g.sys_edge_ptr = DBuf<int64_t>();
     g.has_transpose = g.has_sys_edges = false;
   } else {
+    ensure_receiver(E);
     ensure_transpose(E);
     if (need_virial) ensure_sys_edges(E);
   }
