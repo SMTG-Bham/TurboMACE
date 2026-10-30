@@ -166,7 +166,7 @@ struct DGraph {
   DBuf<int32_t> species, system, sender, receiver, send_edges32;
   DBuf<int64_t> row_ptr, send_ptr, node_perm, edge_perm, sys_node_ptr, sys_edge_ptr;
   DBuf<int32_t> sys_nodes, sys_edges;
-  DBuf<double> vec, r, unit;  // edge geometry is float64
+  DBuf<double> vec, r;  // edge geometry is float64 (unit vectors are vec * (1 / r), recomputed)
 };
 
 // The rows the ops work on: the whole graph, or one receiver tile of a tiled layer (#25). Ops index
@@ -417,7 +417,7 @@ namespace {
 __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, const double* __restrict__ shifts,
                        const int64_t* __restrict__ node_perm, const int64_t* __restrict__ edge_perm,
                        const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv,
-                       double* vec, double* r, double* unit, fp* Y, int L, int nY, int* error) {
+                       double* vec, double* r, fp* Y, int L, int nY, int* error) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e < N && (!isfinite(pos[3 * e]) || !isfinite(pos[3 * e + 1]) || !isfinite(pos[3 * e + 2])))
     atomicOr(error, 1);
@@ -441,13 +441,10 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
     v[0] = 1; v[1] = v[2] = 0; r2 = 1;
   }
   const double len = sqrt(r2);
-  const double inv = 1.0 / len;
-  for (int k = 0; k < 3; ++k) {
-    vec[3 * e + k] = v[k];
-    unit[3 * e + k] = v[k] * inv;
-  }
+  for (int k = 0; k < 3; ++k) vec[3 * e + k] = v[k];
   r[e] = len;
   if (!Y) return;  // harmonics computed per tile instead (#26)
+  const double inv = 1.0 / len;
   double Yl[kMaxY];
   sph::eval<double>(L, v[0] * inv, v[1] * inv, v[2] * inv, Yl);
   for (int k = 0; k < nY; ++k) Y[e * nY + k] = fp(Yl[k]);
@@ -514,26 +511,36 @@ __global__ void k_gather64(int64_t n, const int64_t* __restrict__ idx, const int
   if (i < n) o[i] = src[idx[i]];
 }
 
-// harmonics of edges [e0, e0 + n) from their unit vectors into Y[(e - e0) * nY], for one receiver tile (#26)
-__global__ void k_sph_edges(int64_t e0, int64_t n, const double* __restrict__ unit, fp* Y, int L, int nY) {
+// unit vector of edge e exactly as k_geom forms it (v * (1 / len))
+__device__ __forceinline__ void edge_unit(const double* __restrict__ vec, const double* __restrict__ r, int64_t e,
+                                          double u[3]) {
+  const double inv = 1.0 / r[e];
+  for (int k = 0; k < 3; ++k) u[k] = vec[3 * e + k] * inv;
+}
+
+// harmonics of edges [e0, e0 + n) into Y[(e - e0) * nY], for one receiver tile (#26)
+__global__ void k_sph_edges(int64_t e0, int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
+                            fp* Y, int L, int nY) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= n) return;
   const int64_t e = e0 + i;
-  double Yl[kMaxY];
-  sph::eval<double>(L, unit[3 * e], unit[3 * e + 1], unit[3 * e + 2], Yl);
+  double Yl[kMaxY], u[3];
+  edge_unit(vec, r, e, u);
+  sph::eval<double>(L, u[0], u[1], u[2], Yl);
   for (int k = 0; k < nY; ++k) Y[i * nY + k] = fp(Yl[k]);
 }
 
 // add dE/dY of edges [e0, e0 + n) (tile buffer, row e - e0) to dE/dvec (#26)
-__global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ unit, const double* __restrict__ r,
+__global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
                            const fp* __restrict__ gY, double* gvec, int L, int nY) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= n) return;
   const int64_t e = e0 + i;
   if (!(r[e] > 0)) return;
-  double Yb[kMaxY], G[3 * kMaxY];
+  double Yb[kMaxY], G[3 * kMaxY], u[3];
   double out[3] = {0, 0, 0};
-  sph::eval_grad<double>(L, unit[3 * e], unit[3 * e + 1], unit[3 * e + 2], 1.0 / r[e], Yb, G);
+  edge_unit(vec, r, e, u);
+  sph::eval_grad<double>(L, u[0], u[1], u[2], 1.0 / r[e], Yb, G);
   for (int k = 0; k < nY; ++k) {
     const double w = gY[i * nY + k];
     out[0] += w * G[3 * k];
@@ -544,7 +551,7 @@ __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ uni
 }
 
 // gY == nullptr: dE/dY was already added to gvec per tile (#26); add only the dE/dr part
-__global__ void k_dvec(int64_t E, const double* __restrict__ unit, const double* __restrict__ r,
+__global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* __restrict__ r,
                        const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec,
                        int L, int nY) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -552,14 +559,16 @@ __global__ void k_dvec(int64_t E, const double* __restrict__ unit, const double*
   double Yb[kMaxY], G[3 * kMaxY];
   double out[3] = {0, 0, 0};
   if (r[e] > 0) {
-    if (gY) sph::eval_grad<double>(L, unit[3 * e], unit[3 * e + 1], unit[3 * e + 2], 1.0 / r[e], Yb, G);
+    double u[3];
+    edge_unit(vec, r, e, u);
+    if (gY) sph::eval_grad<double>(L, u[0], u[1], u[2], 1.0 / r[e], Yb, G);
     for (int k = 0; gY && k < nY; ++k) {
       const double w = gY[e * nY + k];
       out[0] += w * G[3 * k];
       out[1] += w * G[3 * k + 1];
       out[2] += w * G[3 * k + 2];
     }
-    for (int k = 0; k < 3; ++k) out[k] += gr[e] * unit[3 * e + k];
+    for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
   }
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] = gY ? out[k] : gvec[3 * e + k] + out[k];
 }
@@ -3305,7 +3314,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy);
-  const int64_t geometry = std::max<int64_t>(0, Ne * 120 - (bytes(g.vec) + bytes(g.unit) + bytes(g.r) + bytes(g_vec)));
+  const int64_t geometry = std::max<int64_t>(0, Ne * 100 - (bytes(g.vec) + bytes(g.r) + bytes(g_vec)));
   const double avail = 0.85 * double(int64_t(free_b) + held) - double(geometry);
   const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1);
   chosen = 0;
@@ -3491,7 +3500,7 @@ void CudaEngineImpl::build_tiles() {
 void CudaEngineImpl::tile_sph(const Tile& t, bool bwd) {
   const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
   const int nY = int(values[size_t(Y_id)].cols);
-  if (ne) k_sph_edges<<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, g.unit.p, tile_y.p, sh_lmax, nY);
+  if (ne) k_sph_edges<<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, g.vec.p, g.r.p, tile_y.p, sh_lmax, nY);
   // kernels index Y and dE/dY by the global edge id: shift the base so edge e0 is row 0
   values[size_t(Y_id)].data.p = tile_y.p - e0 * nY;
   if (bwd) {
@@ -3526,7 +3535,7 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
                bytes(g.send_edges32) + bytes(g.row_ptr) + bytes(g.send_ptr) + bytes(g.node_perm) +
                bytes(g.edge_perm) + bytes(g.sys_node_ptr) + bytes(g.sys_edge_ptr) + bytes(g.sys_nodes) +
                bytes(g.sys_edges);
-  m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(g.unit) + bytes(E.g_vec);
+  m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(E.g_vec);
   m["outputs"] = bytes(E.final_node_energy) + bytes(E.vir_part) + bytes(E.geometry_error);
   m["graph_replay_staging"] = bytes(E.st_pos) + bytes(E.st_shift) + bytes(E.st_en) + bytes(E.st_fo) +
                               bytes(E.st_vi) + bytes(E.st_ne);
@@ -3603,7 +3612,6 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     g.S = S;
     g.vec.ensure(3 * Ne);
     g.r.ensure(Ne);
-    g.unit.ensure(3 * Ne);
     E.version = nl_version;
     std::vector<int32_t> need = E.present;
     for (int el = 0; el < E.n_elements; ++el)
@@ -3663,7 +3671,6 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     g.sys_edges.upload(se_list);
     g.vec.ensure(3 * Ne);
     g.r.ensure(Ne);
-    g.unit.ensure(3 * Ne);
     E.version = nl_version;
     // elements present in this graph extend the prepared set
     std::vector<int32_t> need = E.present;
@@ -3729,7 +3736,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (N || Ne)
     k_geom<<<nblocks(std::max(N, Ne), 128), 128, 0, E.stream>>>(
         N, Ne, (const double*)pos_p, (const double*)shifts_p, g.node_perm.p, g.edge_perm.p,
-        g.sender.p, g.receiver.p, g.vec.p, g.r.p, g.unit.p, E.y_tiled ? nullptr : E.values[0].data.p, E.sh_lmax, nY,
+        g.sender.p, g.receiver.p, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].data.p, E.sh_lmax, nY,
         E.geometry_error.p);
   if (Ne) k_cvt<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, g.r.p, E.values[1].data.p);
   prof.end();
@@ -3844,7 +3851,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         if (E.y_tiled) {  // fold this tile's dE/dY into dE/dvec (#26)
           const int64_t e0 = E.row_ptr_h[size_t(t.n0)], ne = E.row_ptr_h[size_t(t.n1)] - e0;
           if (ne)
-            k_dvec_add<<<nblocks(ne, 128), 128, 0, E.stream>>>(e0, ne, g.unit.p, g.r.p, E.tile_gy.p, E.g_vec.p,
+            k_dvec_add<<<nblocks(ne, 128), 128, 0, E.stream>>>(e0, ne, g.vec.p, g.r.p, E.tile_gy.p, E.g_vec.p,
                                                                E.sh_lmax, nY);
         }
       }
@@ -3873,7 +3880,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }
   prof.begin("bwd final");
   if (Ne)
-    k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.unit.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
+    k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
                                                    E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY);
   if (need_forces && fo_p && N)
     k_forces<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
