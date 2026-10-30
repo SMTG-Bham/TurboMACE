@@ -192,6 +192,7 @@ struct CudaEngineImpl;
 struct COp {
   std::vector<int> in;
   int out = -1;
+  int order = -1;  // position in the program (ops may be reordered for tiling, #25)
   std::string tag;
   virtual ~COp() = default;
   virtual void declare(CudaEngineImpl&) = 0;
@@ -359,6 +360,7 @@ struct CudaEngineImpl {
   std::vector<fp*> data_fwd, data_rep;      // per value: forward and replay data buffers (planned values)
   // returns the arena plus tile arena elements of the plan; dry: size it only (no allocation, no binding)
   int64_t plan(int64_t N, bool grads, int64_t tr, bool dry = false);
+  void reorder_ops(bool tiled);
   bool auto_tile = true;          // tile only when the untiled plan does not fit (#27)
   int64_t active_tile_rows = 0;   // what the current plan uses
   int64_t choose_key[4] = {-1, -1, -1, -1}, chosen_rows = 0;
@@ -2915,6 +2917,13 @@ void TM_ENGINE::set_auto_tile(bool on) {
   impl->choose_key[0] = -1;
 }
 bool TM_ENGINE::auto_tile() const { return impl->auto_tile; }
+// Ops a tiled layer can run row by row (besides its leading conv)
+static const std::set<std::string>& row_local_ops() {
+  static const std::set<std::string> s = {"linear", "elem_linear", "add", "act", "gate", "node_div",
+                                          "symcon", "edge_sum", "zbl", "energy"};
+  return s;
+}
+
 // The schedule is a list of events: geometry, forward of every op, the start of the backward pass (the
 // energy gradient is seeded), then for each op in reverse an optional replay block (checkpointing, #24)
 // followed by its backward. Times are positions in that list. Intervals are inclusive, so an op's inputs
@@ -2935,6 +2944,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     const char* e = std::getenv("TM_PLAN");
     return !(e && std::string(e) == "0");
   }();
+  reorder_ops(tr > 0 && enabled);
   const int n_ops = int(ops.size()), n_val = int(values.size());
   auto planned = [&](int k) {
     const DValue& v = values[size_t(k)];
@@ -2975,11 +2985,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
           if (a < 0) a = i;
           b = i;
         }
-      static const std::set<std::string> row_local = {"linear", "elem_linear", "add", "act", "gate", "node_div",
-                                                      "symcon", "edge_sum", "zbl", "energy"};
       bool ok = a >= 0 && ops[size_t(a)]->tag == "conv";
       for (int i = a + 1; ok && i <= b; ++i) {
-        ok = row_local.count(ops[size_t(i)]->tag) > 0;
+        ok = row_local_ops().count(ops[size_t(i)]->tag) > 0;
         for (int v : ops[size_t(i)]->in) ok = ok && !conv_input[size_t(v)];
       }
       if (!ok) continue;
@@ -3296,6 +3304,40 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   plan_key[3] = tr;
   active_tile_rows = tr;
   return total;
+}
+
+// Tiled plans move every row-local op to the end of the earliest segment (conv to conv) that already holds
+// all its inputs, e.g. a layer's readout that the program lists after the next conv; values that otherwise
+// cross a layer boundary then stay tile-local. A moved op lands after everything it followed in its new
+// segment, so the gradient contributions to its inputs keep their reverse order. Untiled plans use the
+// program order, so they stay bit-identical.
+void CudaEngineImpl::reorder_ops(bool tiled) {
+  for (size_t i = 0; i < ops.size(); ++i)
+    if (ops[i]->order < 0) ops[i]->order = int(i);
+  std::stable_sort(ops.begin(), ops.end(), [](const auto& a, const auto& b) { return a->order < b->order; });
+  if (!tiled) return;
+  const int n_ops = int(ops.size());
+  std::vector<int> prod_seg(values.size(), 0);
+  std::vector<std::vector<int>> segs(1);
+  for (int i = 0; i < n_ops; ++i) {
+    const COp& op = *ops[size_t(i)];
+    if (op.tag == "conv") segs.emplace_back();
+    int at = int(segs.size()) - 1;
+    if (op.tag != "conv" && row_local_ops().count(op.tag)) {
+      int need = 0;
+      for (int v : op.in) need = std::max(need, prod_seg[size_t(v)]);
+      at = std::min(at, need);
+    }
+    segs[size_t(at)].push_back(i);
+    if (op.out >= 0) prod_seg[size_t(op.out)] = at;
+  }
+  std::vector<std::unique_ptr<COp>> moved;
+  for (const auto& sg : segs)
+    for (int i : sg) moved.push_back(std::move(ops[size_t(i)]));
+  bool changed = false;
+  for (size_t i = 0; i < moved.size(); ++i) changed = changed || moved[i]->order != int(i);
+  ops = std::move(moved);
+  if (changed) drop_graph();
 }
 
 // Tile only if the untiled plan does not fit: free device memory plus what the engine holds now for the
