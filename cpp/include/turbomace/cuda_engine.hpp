@@ -37,6 +37,10 @@ class CudaEngine {
   // device memory, part of a forward pass more work). Off by default.
   void set_checkpointing(bool on);
   bool checkpointing() const;
+  // Run interaction layers over tiles of this many receivers (0: off, the default): only each layer's
+  // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
+  void set_tile_rows(int64_t rows);
+  int64_t tile_rows() const;
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
@@ -74,6 +78,10 @@ class CudaEngineF32 {
   // device memory, part of a forward pass more work). Off by default.
   void set_checkpointing(bool on);
   bool checkpointing() const;
+  // Run interaction layers over tiles of this many receivers (0: off, the default): only each layer's
+  // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
+  void set_tile_rows(int64_t rows);
+  int64_t tile_rows() const;
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.

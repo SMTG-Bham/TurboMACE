@@ -14,7 +14,7 @@ import json
 import numpy as np
 
 CATEGORIES = ("edge_values", "node_values", "graph", "edge_geometry", "op_workspaces", "outputs",
-              "graph_replay_staging")
+              "graph_replay_staging", "tile_arena", "tile_lists")
 
 
 def perovskite(n: int, seed: int = 0):
@@ -28,7 +28,7 @@ def perovskite(n: int, seed: int = 0):
 
 
 def measure(model_path: str, n: int, precision: str, spline_budget: int, checkpoint: bool = False,
-            forces: bool = True, stress: bool = True) -> dict:
+            tile_rows: int = 0, forces: bool = True, stress: bool = True) -> dict:
     import torch
 
     from turbomace import load
@@ -38,6 +38,7 @@ def measure(model_path: str, n: int, precision: str, spline_budget: int, checkpo
     tm = load(model_path, device="cuda", precision=precision)
     tm.engine.set_options(True, tm.spline_tol, int(spline_budget))  # see #21: OMAT tables exceed 512 MB
     tm.engine.checkpointing = checkpoint
+    tm.engine.tile_rows = tile_rows
     at = perovskite(n)
     tm.compute(at, forces=forces, stress=stress, max_atoms=len(at))
     torch.cuda.synchronize()
@@ -45,6 +46,7 @@ def measure(model_path: str, n: int, precision: str, spline_budget: int, checkpo
     rep["torch_peak_allocated"] = int(torch.cuda.max_memory_allocated())
     atoms, edges = rep["n_nodes"], rep["n_edges"]
     out = {"cells": n, "atoms": atoms, "edges": edges, "precision": precision, "checkpoint": checkpoint,
+           "tile_rows": tile_rows,
            "bytes": rep,
            "bytes_per_atom": {k: rep.get(k, 0) / atoms for k in CATEGORIES + ("torch_peak_allocated",)},
            "values": {k: v for k, v in rep.items() if k.startswith("value ")}}
@@ -61,15 +63,18 @@ def main(argv=None) -> int:
     ap.add_argument("--precision", nargs="+", default=["fp32", "fp64"])
     ap.add_argument("--spline-budget", type=float, default=4.0, help="spline table budget in GB")
     ap.add_argument("--checkpoint", action="store_true", help="recompute layer internals in the backward (#24)")
+    ap.add_argument("--tile-rows", type=int, default=0, help="run layers over receiver tiles of this size (#25)")
     ap.add_argument("--output", help="write the results as JSON")
     args = ap.parse_args(argv)
     rows = []
     for precision in args.precision:
         for n in args.sizes:
-            r = measure(args.model, n, precision, int(args.spline_budget * (1 << 30)), args.checkpoint)
+            r = measure(args.model, n, precision, int(args.spline_budget * (1 << 30)), args.checkpoint,
+                        args.tile_rows)
             rows.append(r)
             per = r["bytes_per_atom"]
-            print(f"{precision}{' ckpt' if args.checkpoint else ''} {r['atoms']:>8} atoms {r['edges'] / r['atoms']:6.1f} edges/atom  "
+            mode = (" ckpt" if args.checkpoint else "") + (f" tile{args.tile_rows}" if args.tile_rows else "")
+            print(f"{precision}{mode} {r['atoms']:>8} atoms {r['edges'] / r['atoms']:6.1f} edges/atom  "
                   f"engine {r['engine_scaling_bytes_per_atom'] / 1024:6.1f} KB/atom  "
                   + "  ".join(f"{k} {per[k] / 1024:.1f}" for k in CATEGORIES if per[k])
                   + f"  torch_peak {per['torch_peak_allocated'] / 1024:.1f}", flush=True)

@@ -264,11 +264,114 @@ struct CudaEngineImpl {
   // schedule, so buffers that are never live together overlap (#22). A gradient is zeroed when its
   // lifetime starts: before the backward of its first writer (zero_before) or before the backward pass.
   DBuf<fp> arena;
-  int64_t plan_key[3] = {-1, -1, -1};
+  int64_t plan_key[4] = {-1, -1, -1, -1};
   int64_t arena_used = 0;  // elements of the arena the current plan needs
   std::vector<std::vector<std::pair<fp*, int64_t>>> zero_before;  // per op
   std::vector<std::pair<fp*, int64_t>> zero_init;
   bool checkpoint = false;                  // replay each layer's internals before its backward (#24)
+
+  // Receiver tiling of interaction layers (#25). A layer (segment starting at a conv whose other ops are
+  // all row-local) runs tile by tile over contiguous receiver ranges of tile_rows nodes. Values that live
+  // only inside the layer ("local") use tile-sized buffers in tile_arena; graph-sized values the layer
+  // touches row by row ("proxied") get tile-sized proxies whose rows are copied in and out. In the backward
+  // pass every tile replays the forward of the ops producing the local values its backward reads.
+  int64_t tile_rows = 0;  // 0: off
+  struct Tile {
+    int64_t n0, n1, snode_off, nsnd, sptr_off;
+  };
+  std::vector<Tile> tiles;
+  DBuf<int32_t> t_snodes, t_sedges;  // per tile: senders of its edges and their edges, grouped by sender
+  DBuf<int64_t> t_sptr;
+  int64_t tile_key[2] = {-1, -1};  // graph version and tile_rows the tile lists were built for
+  DBuf<fp> tile_arena;
+  struct TSeg {
+    int first = 0, last = 0;
+    std::vector<int> local, proxied, replay, fwd_gather, fwd_scatter, bwd_gather, gprox;
+    std::vector<int64_t> d_off, g_off;  // per value: offset of its tile buffer (-1: none)
+    std::vector<std::pair<fp*, int64_t>> zero_block;  // graph-sized gradients first written in the block
+    bool seed_energy = false;  // the energy value is local: seed its gradient per tile
+  };
+  std::vector<TSeg> tsegs;
+  std::vector<int> tseg_first, tseg_last;  // per op: tiled segment starting / ending at it, or -1
+  std::vector<fp*> grad_glob;              // per value: its graph-sized gradient buffer (planned values)
+  bool energy_tiled = false;
+  void build_tiles() {
+    if (tile_key[0] == version && tile_key[1] == tile_rows && !tiles.empty()) return;
+    tiles.clear();
+    std::vector<int32_t> sn, se;
+    std::vector<int64_t> sp;
+    std::vector<std::pair<int32_t, int32_t>> pairs;
+    for (int64_t n0 = 0; n0 < g.N; n0 += tile_rows) {
+      const int64_t n1 = std::min(g.N, n0 + tile_rows);
+      Tile t{n0, n1, int64_t(sn.size()), 0, int64_t(sp.size())};
+      pairs.clear();
+      for (int64_t e = hg.row_ptr[size_t(n0)]; e < hg.row_ptr[size_t(n1)]; ++e)
+        pairs.push_back({int32_t(hg.sender[size_t(e)]), int32_t(e)});
+      std::sort(pairs.begin(), pairs.end());  // by sender, then edge: a fixed summation order
+      for (size_t q = 0; q < pairs.size(); ++q) {
+        if (q == 0 || pairs[q].first != pairs[q - 1].first) {
+          sn.push_back(pairs[q].first);
+          sp.push_back(int64_t(se.size()));
+        }
+        se.push_back(pairs[q].second);
+      }
+      sp.push_back(int64_t(se.size()));
+      t.nsnd = int64_t(sn.size()) - t.snode_off;
+      tiles.push_back(t);
+    }
+    t_snodes.upload(sn);
+    t_sedges.upload(se);
+    t_sptr.upload(sp);
+    tile_key[0] = version;
+    tile_key[1] = tile_rows;
+  }
+  void tile_view(const Tile& t) {
+    gv.N = t.n1 - t.n0;
+    gv.n0 = t.n0;
+    gv.NH = g.N;
+    gv.E = g.E;
+    gv.species.p = g.species.p + t.n0;
+    gv.species_all.p = g.species.p;
+    gv.row_ptr.p = g.row_ptr.p + t.n0;
+    gv.node_perm.p = g.node_perm.p + t.n0;
+    gv.sender.p = g.sender.p;
+    gv.receiver.p = g.receiver.p;
+    gv.r.p = g.r.p;
+    gv.snodes.p = t_snodes.p + t.snode_off;
+    gv.send_ptr.p = t_sptr.p + t.sptr_off;
+    gv.send_edges32.p = t_sedges.p;
+    gv.n_snd = t.nsnd;
+    gv.elem_ptr_h.resize(g.elem_ptr_h.size());
+    for (size_t k = 0; k < g.elem_ptr_h.size(); ++k)
+      gv.elem_ptr_h[k] = std::min(std::max(g.elem_ptr_h[k], t.n0), t.n1) - t.n0;
+  }
+  // point local and proxied values of a tiled segment at their tile buffers, or proxied ones back
+  void tile_bind(const TSeg& ts, bool on) {
+    for (int v : ts.local) {
+      values[size_t(v)].data.p = ts.d_off[size_t(v)] >= 0 ? tile_arena.p + ts.d_off[size_t(v)] : nullptr;
+      values[size_t(v)].grad.p = ts.g_off[size_t(v)] >= 0 ? tile_arena.p + ts.g_off[size_t(v)] : nullptr;
+    }
+    for (int v : ts.proxied) {
+      values[size_t(v)].data.p = on ? tile_arena.p + ts.d_off[size_t(v)] : data_fwd[size_t(v)];
+      if (ts.g_off[size_t(v)] >= 0)
+        values[size_t(v)].grad.p = on ? tile_arena.p + ts.g_off[size_t(v)] : grad_glob[size_t(v)];
+    }
+  }
+  // copy the tile's rows of value v between its graph-sized buffer and its tile buffer (block by block)
+  void tile_rows_copy(int v, const Tile& t, fp* graph, fp* tile, bool to_tile) {
+    const DValue& d = values[size_t(v)];
+    const int64_t nt = t.n1 - t.n0;
+    auto one = [&](int64_t off, int64_t dim) {
+      fp* gp = graph + g.N * off + t.n0 * dim;
+      fp* tp = tile + nt * off;
+      CK(cudaMemcpyAsync(to_tile ? tp : gp, to_tile ? gp : tp, size_t(nt * dim) * sizeof(fp),
+                         cudaMemcpyDeviceToDevice, stream));
+    };
+    if (d.kind == Kind::NodeFeat)
+      for (size_t k = 0; k < d.ir.b.size(); ++k) one(d.ir.b[k].off, d.ir.block_dim(int(k)));
+    else
+      one(0, d.cols);
+  }
   std::vector<std::vector<int>> replay_before;  // per op: ops whose forward is replayed before its backward
   std::vector<fp*> data_fwd, data_rep;      // per value: forward and replay data buffers (planned values)
   void plan(int64_t N, bool grads);
@@ -2707,6 +2810,16 @@ void TM_ENGINE::set_checkpointing(bool on) {
   impl->drop_graph();
 }
 bool TM_ENGINE::checkpointing() const { return impl->checkpoint; }
+void TM_ENGINE::set_tile_rows(int64_t rows) {
+  impl->require_usable();
+  if (rows < 0) throw std::invalid_argument("tile_rows must be non-negative (0 turns tiling off)");
+  if (impl->tile_rows == rows) return;
+  impl->tile_rows = rows;
+  impl->tile_key[0] = -1;
+  impl->plan_key[0] = -1;
+  impl->drop_graph();
+}
+int64_t TM_ENGINE::tile_rows() const { return impl->tile_rows; }
 // The schedule is a list of events: geometry, forward of every op, the start of the backward pass (the
 // energy gradient is seeded), then for each op in reverse an optional replay block (checkpointing, #24)
 // followed by its backward. Times are positions in that list. Intervals are inclusive, so an op's inputs
@@ -2719,7 +2832,9 @@ bool TM_ENGINE::checkpointing() const { return impl->checkpoint; }
 // after the replay use the latter. Which segments are chosen only affects memory: replayed ops are pure
 // functions of values that are kept alive for them, so results are unchanged.
 void CudaEngineImpl::plan(int64_t N, bool grads) {
-  if (plan_key[0] == N && plan_key[1] == int64_t(checkpoint) && plan_key[2] == int64_t(grads)) return;
+  const int64_t tr = tile_rows > 0 && tile_rows < N ? tile_rows : 0;
+  if (plan_key[0] == N && plan_key[1] == int64_t(checkpoint) && plan_key[2] == int64_t(grads) && plan_key[3] == tr)
+    return;
   static const bool enabled = [] {  // TM_PLAN=0: every value in its own buffer (A/B and debugging)
     const char* e = std::getenv("TM_PLAN");
     return !(e && std::string(e) == "0");
@@ -2729,10 +2844,10 @@ void CudaEngineImpl::plan(int64_t N, bool grads) {
     const DValue& v = values[size_t(k)];
     return enabled && v.kind != Kind::Edge && !v.provider && v.width() > 0;
   };
-  std::vector<int> producer(size_t(n_val), -1);
+  std::vector<int> producer(static_cast<size_t>(n_val), -1);
   for (int i = 0; i < n_ops; ++i)
     if (ops[size_t(i)]->out >= 0) producer[size_t(ops[size_t(i)]->out)] = i;
-  std::vector<char> runs(size_t(n_ops), 0);
+  std::vector<char> runs(static_cast<size_t>(n_ops), 0);
   std::vector<std::vector<int>> reads(static_cast<size_t>(n_ops));
   for (int i = 0; i < n_ops; ++i) {
     for (int k : ops[size_t(i)]->in) runs[size_t(i)] = runs[size_t(i)] || values[size_t(k)].needs_grad;
@@ -2740,26 +2855,128 @@ void CudaEngineImpl::plan(int64_t N, bool grads) {
     if (runs[size_t(i)]) ops[size_t(i)]->bwd_reads(reads[size_t(i)]);
   }
 
-  // checkpoint segments and the ops replayed before each segment's backward
-  std::vector<int> seg(size_t(n_ops), 0);
+  // segments: a new one starts at every conv (one per interaction layer)
+  std::vector<int> seg(static_cast<size_t>(n_ops), 0);
   for (int i = 0, s = 0; i < n_ops; ++i) {
     if (ops[size_t(i)]->tag == "conv") ++s;
     seg[size_t(i)] = s;
   }
   const int last_seg = n_ops ? seg[size_t(n_ops - 1)] : 0;
+
+  // tiled segments (#25): a conv followed only by row-local ops, the conv input not read row by row
+  tsegs.clear();
+  tseg_first.assign(size_t(n_ops), -1);
+  tseg_last.assign(size_t(n_ops), -1);
+  std::vector<int> tseg_of(static_cast<size_t>(n_ops), -1);
+  std::vector<char> conv_input(static_cast<size_t>(n_val), 0);
+  for (int i = 0; i < n_ops; ++i)
+    if (ops[size_t(i)]->tag == "conv") conv_input[size_t(ops[size_t(i)]->in[0])] = 1;
+  if (tr && enabled)
+    for (int k = 1; k <= last_seg; ++k) {
+      int a = -1, b = -1;
+      for (int i = 0; i < n_ops; ++i)
+        if (seg[size_t(i)] == k) {
+          if (a < 0) a = i;
+          b = i;
+        }
+      static const std::set<std::string> row_local = {"linear", "elem_linear", "add", "act", "gate", "node_div",
+                                                      "symcon", "edge_sum", "zbl", "energy"};
+      bool ok = a >= 0 && ops[size_t(a)]->tag == "conv";
+      for (int i = a + 1; ok && i <= b; ++i) {
+        ok = row_local.count(ops[size_t(i)]->tag) > 0;
+        for (int v : ops[size_t(i)]->in) ok = ok && !conv_input[size_t(v)];
+      }
+      if (!ok) continue;
+      TSeg ts;
+      ts.first = a;
+      ts.last = b;
+      ts.d_off.assign(size_t(n_val), -1);
+      ts.g_off.assign(size_t(n_val), -1);
+      std::set<int> touched;
+      for (int i = a; i <= b; ++i) {
+        if (ops[size_t(i)]->out >= 0) touched.insert(ops[size_t(i)]->out);
+        if (i > a)
+          for (int v : ops[size_t(i)]->in) touched.insert(v);
+      }
+      for (int v : touched) {
+        if (!planned(v) || producer[size_t(v)] < 0) continue;
+        const int p = producer[size_t(v)];
+        bool local = p >= a && p <= b && !conv_input[size_t(v)];
+        for (int i = 0; i < n_ops && local; ++i)
+          for (int u : ops[size_t(i)]->in) local = local && (u != v || (i >= a && i <= b));
+        (local ? ts.local : ts.proxied).push_back(v);
+      }
+      tseg_first[size_t(a)] = tseg_last[size_t(b)] = int(tsegs.size());
+      for (int i = a; i <= b; ++i) tseg_of[size_t(i)] = int(tsegs.size());
+      tsegs.push_back(std::move(ts));
+    }
+  auto is_local = [&](int i, int v) {  // value v is tile-local in the tiled segment of op i
+    const int t = tseg_of[size_t(i)];
+    if (t < 0) return false;
+    const auto& L = tsegs[size_t(t)].local;
+    return std::find(L.begin(), L.end(), v) != L.end();
+  };
+  std::vector<char> local_any(static_cast<size_t>(n_val), 0);
+  for (const TSeg& ts : tsegs)
+    for (int v : ts.local) local_any[size_t(v)] = 1;
+  for (TSeg& ts : tsegs) {  // per tile: replayed ops, rows copied in and out
+    std::vector<char> rep(static_cast<size_t>(n_ops), 0);
+    std::vector<int> stack;
+    for (int i = ts.first; i <= ts.last; ++i)
+      if (runs[size_t(i)])
+        for (int v : reads[size_t(i)])
+          if (is_local(i, v)) stack.push_back(producer[size_t(v)]);
+    while (!stack.empty()) {
+      const int j = stack.back();
+      stack.pop_back();
+      if (rep[size_t(j)]) continue;
+      rep[size_t(j)] = 1;
+      for (int v : ops[size_t(j)]->in)
+        if (is_local(j, v)) stack.push_back(producer[size_t(v)]);
+    }
+    std::set<int> bg, gp;
+    for (int i = ts.first; i <= ts.last; ++i) {
+      const COp& op = *ops[size_t(i)];
+      if (rep[size_t(i)]) {
+        ts.replay.push_back(i);
+        for (int v : op.in)
+          if (i != ts.first || v != op.in[0]) bg.insert(v);
+      }
+      if (runs[size_t(i)]) {
+        for (int v : reads[size_t(i)])
+          if (i != ts.first || v != op.in[0]) bg.insert(v);
+        if (op.out >= 0) gp.insert(op.out);
+        for (int v : op.in)
+          if (values[size_t(v)].needs_grad && (i != ts.first || v != op.in[0])) gp.insert(v);
+      }
+    }
+    for (int v : ts.proxied) {
+      const int p = producer[size_t(v)];
+      if (p >= ts.first && p <= ts.last) ts.fwd_scatter.push_back(v);
+      else ts.fwd_gather.push_back(v);
+      if (bg.count(v)) ts.bwd_gather.push_back(v);
+      if (gp.count(v)) ts.gprox.push_back(v);
+    }
+    if (std::find(ts.local.begin(), ts.local.end(), E_id) != ts.local.end()) ts.seed_energy = grads;
+  }
+
+  // checkpoint replay (#24) for the middle segments that are not tiled
   replay_before.assign(size_t(n_ops), {});
-  std::vector<char> replayed(size_t(n_ops), 0);
+  std::vector<char> replayed(static_cast<size_t>(n_ops), 0);
   if (checkpoint && grads && enabled)
     for (int k = 1; k < last_seg; ++k) {
       int top = -1;
+      bool tiled = false;
       std::vector<int> stack;
       for (int i = 0; i < n_ops; ++i)
         if (seg[size_t(i)] == k) {
           top = i;
+          tiled = tiled || tseg_of[size_t(i)] >= 0;
           for (int v : reads[size_t(i)])
             if (planned(v) && producer[size_t(v)] >= 0 && seg[size_t(producer[size_t(v)])] == k)
               stack.push_back(producer[size_t(v)]);
         }
+      if (tiled) continue;
       while (!stack.empty()) {  // producers inside the segment of everything a replayed op reads
         const int j = stack.back();
         stack.pop_back();
@@ -2773,7 +2990,8 @@ void CudaEngineImpl::plan(int64_t N, bool grads) {
     }
 
   // event times
-  std::vector<int> t_fwd(static_cast<size_t>(n_ops)), t_bwd(size_t(n_ops), -1), t_rep(size_t(n_ops), -1);
+  std::vector<int> t_fwd(static_cast<size_t>(n_ops)), t_bwd(static_cast<size_t>(n_ops), -1),
+      t_rep(static_cast<size_t>(n_ops), -1);
   int t = 1;  // 0: geometry
   for (int i = 0; i < n_ops; ++i) t_fwd[size_t(i)] = t++;
   const int T0 = t++;
@@ -2781,8 +2999,29 @@ void CudaEngineImpl::plan(int64_t N, bool grads) {
     for (int j : replay_before[size_t(i)]) t_rep[size_t(j)] = t++;
     if (runs[size_t(i)]) t_bwd[size_t(i)] = t++;
   }
+  // a tiled segment runs all its ops for every tile: its forward and backward are one span each
+  std::vector<int> f_lo(static_cast<size_t>(n_ops)), f_hi(static_cast<size_t>(n_ops)), b_lo(static_cast<size_t>(n_ops)),
+      b_hi(static_cast<size_t>(n_ops));
+  for (int i = 0; i < n_ops; ++i) {
+    f_lo[size_t(i)] = f_hi[size_t(i)] = t_fwd[size_t(i)];
+    b_lo[size_t(i)] = b_hi[size_t(i)] = t_bwd[size_t(i)];
+  }
+  for (TSeg& ts : tsegs) {
+    int blo = INT32_MAX, bhi = -1;
+    for (int i = ts.first; i <= ts.last; ++i)
+      if (t_bwd[size_t(i)] >= 0) {
+        blo = std::min(blo, t_bwd[size_t(i)]);
+        bhi = std::max(bhi, t_bwd[size_t(i)]);
+      }
+    for (int i = ts.first; i <= ts.last; ++i) {
+      f_lo[size_t(i)] = t_fwd[size_t(ts.first)];
+      f_hi[size_t(i)] = t_fwd[size_t(ts.last)];
+      b_lo[size_t(i)] = bhi >= 0 ? blo : -1;
+      b_hi[size_t(i)] = bhi;
+    }
+  }
 
-  // lifetimes: forward buffer, replay buffer (replayed values) and gradient of every planned value
+  // lifetimes: forward buffer, replay buffer (replayed values) and gradient of every graph-sized value
   struct Life {
     int lo = INT32_MAX, hi = -1;
     void add(int x) {
@@ -2798,21 +3037,43 @@ void CudaEngineImpl::plan(int64_t N, bool grads) {
   };
   for (int i = 0; i < n_ops; ++i) {
     const COp& op = *ops[size_t(i)];
-    if (op.out >= 0) {
-      d_fwd[size_t(op.out)].add(t_fwd[size_t(i)]);
+    const int fl = f_lo[size_t(i)], fh = f_hi[size_t(i)], bl = b_lo[size_t(i)], bh = b_hi[size_t(i)];
+    if (op.out >= 0 && !is_local(i, op.out)) {
+      d_fwd[size_t(op.out)].add(fl);
+      d_fwd[size_t(op.out)].add(fh);
       if (t_rep[size_t(i)] >= 0) d_rep[size_t(op.out)].add(t_rep[size_t(i)]);
     }
     for (int k : op.in) {
-      read(k, t_fwd[size_t(i)]);
+      if (is_local(i, k)) continue;
+      read(k, fl);
+      read(k, fh);
       if (t_rep[size_t(i)] >= 0) read(k, t_rep[size_t(i)]);
-      if (runs[size_t(i)] && values[size_t(k)].needs_grad) g[size_t(k)].add(t_bwd[size_t(i)]);  // accumulates
+      if (runs[size_t(i)] && values[size_t(k)].needs_grad) {  // backward of op i accumulates into grad k
+        g[size_t(k)].add(bl);
+        g[size_t(k)].add(bh);
+      }
     }
     if (runs[size_t(i)]) {
-      for (int k : reads[size_t(i)]) read(k, t_bwd[size_t(i)]);
-      if (op.out >= 0) g[size_t(op.out)].add(t_bwd[size_t(i)]);  // reads its output gradient
+      for (int k : reads[size_t(i)])
+        if (!is_local(i, k)) {
+          read(k, bl);
+          read(k, bh);
+        }
+      if (op.out >= 0 && !is_local(i, op.out)) {  // backward of op i reads its output gradient
+        g[size_t(op.out)].add(bl);
+        g[size_t(op.out)].add(bh);
+      }
     }
   }
-  if (grads && E_id < n_val && values[size_t(E_id)].needs_grad) g[size_t(E_id)].add(T0);  // seeded with 1
+  for (const TSeg& ts : tsegs)  // inputs of a tile's replayed ops are read during the whole block
+    for (int j : ts.replay)
+      for (int k : ops[size_t(j)]->in)
+        if (!is_local(j, k)) {
+          read(k, b_lo[size_t(j)]);
+          read(k, b_hi[size_t(j)]);
+        }
+  energy_tiled = E_id < n_val && local_any[size_t(E_id)];
+  if (grads && E_id < n_val && values[size_t(E_id)].needs_grad && !energy_tiled) g[size_t(E_id)].add(T0);
 
   struct Buf {
     fp** dst;
@@ -2822,7 +3083,7 @@ void CudaEngineImpl::plan(int64_t N, bool grads) {
   std::vector<Buf> bufs;
   data_fwd.assign(size_t(n_val), nullptr);
   data_rep.assign(size_t(n_val), nullptr);
-  std::vector<fp*> grad_p(size_t(n_val), nullptr);
+  grad_glob.assign(size_t(n_val), nullptr);
   auto align = [](int64_t n) { return (n + 63) / 64 * 64; };  // 256 B in fp32
   for (int k = 0; k < n_val; ++k) {
     DValue& v = values[size_t(k)];
@@ -2832,11 +3093,12 @@ void CudaEngineImpl::plan(int64_t N, bool grads) {
       if (v.needs_grad) v.grad.ensure(size_t(n));
       continue;
     }
+    if (local_any[size_t(k)]) continue;  // tile buffers only
     bufs.push_back({&data_fwd[size_t(k)], align(n), 0, d_fwd[size_t(k)].lo, d_fwd[size_t(k)].hi});
     if (d_rep[size_t(k)].hi >= 0)
       bufs.push_back({&data_rep[size_t(k)], align(n), 0, d_rep[size_t(k)].lo, d_rep[size_t(k)].hi});
     if (grads && v.needs_grad && g[size_t(k)].hi >= 0)
-      bufs.push_back({&grad_p[size_t(k)], align(n), 0, g[size_t(k)].lo, g[size_t(k)].hi});
+      bufs.push_back({&grad_glob[size_t(k)], align(n), 0, g[size_t(k)].lo, g[size_t(k)].hi});
   }
   // first fit by decreasing size: lowest offset that does not overlap a placed buffer live at the same time
   std::vector<size_t> order(bufs.size());
@@ -2864,25 +3126,66 @@ void CudaEngineImpl::plan(int64_t N, bool grads) {
   if (arena.p != old) drop_graph();  // a captured graph holds the old addresses
   arena_used = total;
   for (const Buf& b : bufs) *b.dst = arena.p + b.off;
+
+  // tile arena: every tiled segment lays out its local values and proxies from offset 0 (they never run
+  // at the same time)
+  int64_t tile_total = 0;
+  for (TSeg& ts : tsegs) {
+    int64_t off = 0;
+    auto put = [&](int v, bool grad) {
+      (grad ? ts.g_off : ts.d_off)[size_t(v)] = off;
+      off += align(tr * values[size_t(v)].width());
+    };
+    for (int v : ts.local) {
+      put(v, false);
+      if (grads && values[size_t(v)].needs_grad) put(v, true);
+    }
+    for (int v : ts.proxied) {
+      put(v, false);
+      if (std::find(ts.gprox.begin(), ts.gprox.end(), v) != ts.gprox.end() && grad_glob[size_t(v)]) put(v, true);
+    }
+    tile_total = std::max(tile_total, off);
+  }
+  if (tile_total) {
+    fp* const told = tile_arena.p;
+    tile_arena.ensure_exact(size_t(tile_total));
+    if (tile_arena.p != told) drop_graph();
+  }
+
   zero_before.assign(size_t(n_ops), {});
   zero_init.clear();
+  for (TSeg& ts : tsegs) ts.zero_block.clear();
   for (int k = 0; k < n_val; ++k) {
     DValue& v = values[size_t(k)];
     if (!planned(k) || producer[size_t(k)] < 0) continue;
     const int64_t n = N * v.width();
-    v.data.view(data_fwd[size_t(k)], size_t(n));
-    v.grad.view(grad_p[size_t(k)], grad_p[size_t(k)] ? size_t(n) : 0);
-    if (!grad_p[size_t(k)]) continue;
-    if (g[size_t(k)].lo == T0) {
-      zero_init.push_back({grad_p[size_t(k)], n});
+    if (local_any[size_t(k)]) {  // bound to tile buffers inside its segment only
+      v.data.view(nullptr, 0);
+      v.grad.view(nullptr, 0);
       continue;
     }
+    v.data.view(data_fwd[size_t(k)], size_t(n));
+    v.grad.view(grad_glob[size_t(k)], grad_glob[size_t(k)] ? size_t(n) : 0);
+    if (!grad_glob[size_t(k)]) continue;
+    const int lo = g[size_t(k)].lo;
+    if (lo == T0) {
+      zero_init.push_back({grad_glob[size_t(k)], n});
+      continue;
+    }
+    bool done = false;
+    for (TSeg& ts : tsegs)
+      if (b_lo[size_t(ts.first)] >= 0 && lo >= b_lo[size_t(ts.first)] && lo <= b_hi[size_t(ts.first)]) {
+        ts.zero_block.push_back({grad_glob[size_t(k)], n});
+        done = true;
+      }
+    if (done) continue;
     for (int i = 0; i < n_ops; ++i)
-      if (t_bwd[size_t(i)] == g[size_t(k)].lo) zero_before[size_t(i)].push_back({grad_p[size_t(k)], n});
+      if (t_bwd[size_t(i)] == lo) zero_before[size_t(i)].push_back({grad_glob[size_t(k)], n});
   }
   plan_key[0] = N;
   plan_key[1] = int64_t(checkpoint);
   plan_key[2] = int64_t(grads);
+  plan_key[3] = tr;
 }
 
 std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
@@ -2918,6 +3221,8 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   int64_t ws = 0;
   for (const auto& op : E.ops) ws += int64_t(op->workspace_bytes());
   m["op_workspaces"] = ws;
+  m["tile_arena"] = bytes(E.tile_arena);
+  m["tile_lists"] = bytes(E.t_snodes) + bytes(E.t_sedges) + bytes(E.t_sptr);
   size_t free_b = 0, total_b = 0;
   if (cudaSetDevice(E.device) == cudaSuccess && cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
     m["device_used"] = int64_t(total_b - free_b);
@@ -3038,6 +3343,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       v.data.ensure(size_t(Ne * v.cols));
       if (v.needs_grad) v.grad.ensure(size_t(Ne * v.cols));
     }
+  if (E.tile_rows > 0 && E.tile_rows < N) E.build_tiles();  // receiver tiles of tiled layers (#25)
   E.plan(N, need_forces || need_virial);  // node values: arena offsets by lifetime (#22)
   E.final_node_energy.ensure(size_t(N));
   E.geometry_error.ensure(1);
@@ -3060,10 +3366,30 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         E.geometry_error.p);
   if (Ne) k_cvt<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, g.r.p, E.values[1].data.p);
   prof.end();
-  for (auto& op : E.ops) {
-    prof.begin("fwd " + op->tag);
-    op->forward(E);
+  for (int i = 0; i < int(E.ops.size());) {
+    const int ti = E.tseg_first[size_t(i)];
+    if (ti < 0) {
+      prof.begin("fwd " + E.ops[size_t(i)]->tag);
+      E.ops[size_t(i)]->forward(E);
+      prof.end();
+      ++i;
+      continue;
+    }
+    const auto& ts = E.tsegs[size_t(ti)];  // a tiled layer (#25): all its ops, tile by tile
+    prof.begin("fwd tiled layer");
+    for (const auto& t : E.tiles) {
+      E.tile_view(t);
+      E.tile_bind(ts, true);
+      for (int v : ts.fwd_gather)
+        E.tile_rows_copy(v, t, E.data_fwd[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
+      for (int j = ts.first; j <= ts.last; ++j) E.ops[size_t(j)]->forward(E);
+      for (int v : ts.fwd_scatter)
+        E.tile_rows_copy(v, t, E.data_fwd[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], false);
+    }
+    E.tile_bind(ts, false);
+    E.full_view();
     prof.end();
+    i = ts.last + 1;
   }
   prof.begin("sys_energy");
   const double* node_e = E.final_node_energy.p;
@@ -3110,9 +3436,47 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     if (vi_p && S) CK(cudaMemsetAsync((void*)vi_p, 0, 9 * S * sizeof(double), E.stream));
     return;
   }
-  if (N) k_fill<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p);
+  if (N && !E.energy_tiled) k_fill<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p);
   prof.end();
   for (int i = int(E.ops.size()) - 1; i >= 0; --i) {
+    if (const int ti = E.tseg_last[size_t(i)]; ti >= 0) {  // a tiled layer (#25)
+      const auto& ts = E.tsegs[size_t(ti)];
+      prof.begin("bwd tiled layer");
+      zero(ts.zero_block);
+      std::vector<std::pair<fp*, int64_t>> local_grads;
+      for (const auto& t : E.tiles) {
+        const int64_t nt = t.n1 - t.n0;
+        E.tile_view(t);
+        E.tile_bind(ts, true);
+        for (int v : ts.bwd_gather)
+          E.tile_rows_copy(v, t, E.data_fwd[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
+        for (int v : ts.gprox)
+          if (ts.g_off[size_t(v)] >= 0)
+            E.tile_rows_copy(v, t, E.grad_glob[size_t(v)], E.tile_arena.p + ts.g_off[size_t(v)], true);
+        local_grads.clear();
+        for (int v : ts.local)
+          if (ts.g_off[size_t(v)] >= 0 && !(ts.seed_energy && v == E.E_id))
+            local_grads.push_back({E.tile_arena.p + ts.g_off[size_t(v)], nt * E.values[size_t(v)].width()});
+        zero(local_grads);
+        if (ts.seed_energy && nt)
+          k_fill<<<nblocks(nt, 256), 256, 0, E.stream>>>(nt, 1.0, E.tile_arena.p + ts.g_off[size_t(E.E_id)]);
+        for (int j : ts.replay) E.ops[size_t(j)]->forward(E);
+        for (int j = ts.last; j >= ts.first; --j) {
+          COp& op = *E.ops[size_t(j)];
+          bool any = false;
+          for (int k : op.in) any = any || E.val(k).needs_grad;
+          if (any) op.backward(E);
+        }
+        for (int v : ts.gprox)
+          if (ts.g_off[size_t(v)] >= 0)
+            E.tile_rows_copy(v, t, E.grad_glob[size_t(v)], E.tile_arena.p + ts.g_off[size_t(v)], false);
+      }
+      E.tile_bind(ts, false);
+      E.full_view();
+      prof.end();
+      i = ts.first;  // the loop's --i continues before the layer
+      continue;
+    }
     for (int j : E.replay_before[size_t(i)]) {  // recompute this layer's internals (#24)
       COp& rop = *E.ops[size_t(j)];
       E.values[size_t(rop.out)].data.p = E.data_rep[size_t(rop.out)];
