@@ -36,7 +36,7 @@ source_suffix = {
     ".md": "myst-nb",
     ".ipynb": "myst-nb",
 }
-exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
+exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "_generated"]  # _generated: included pages
 
 myst_enable_extensions = [
     "colon_fence",

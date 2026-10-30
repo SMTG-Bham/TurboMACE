@@ -94,3 +94,10 @@ def test_sweep_md_runs_sizes_and_variants(tmp_path):
         (64, "serial", 1)}
     assert all(r["failed"] == 0 and r["atom_steps_per_s"] > 0 for r in ours)
     assert sum(r["best"] for r in rows) == 2 and {r["tool"] for r in rows} == {"turbomace", "turbomace-ase"}
+
+
+def test_published_benchmark_tables_match_the_archived_results():
+    """README and docs tables are generated from bench/baselines by bench/report.py, never edited by hand."""
+    from bench import report
+
+    assert report.main(["--check"]) == 0

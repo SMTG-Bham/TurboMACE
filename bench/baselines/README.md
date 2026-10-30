@@ -9,6 +9,18 @@ build configuration with `python -m bench.suite compare bench/baselines/<file> <
 | `icelake-cpu.json` | `bench/configs/cpu.json` (23 cases, 8 to 1000 atoms, one thread unless the case says otherwise) | Intel Xeon Platinum 8360Y (Ice Lake), same node as the GPU | the job had 8 of the node's 72 CPUs and the node was not exclusive, so other jobs may have shared it; re-record on an idle node before using it to gate a CPU change |
 | `m1max-metal.json` | `bench/configs/metal.json` (20 cases, 64 to 1000 atoms, fp32, 32- and 128-channel models, host arrays, resident MPS tensors, end-to-end, ASE, torch-sim) | Apple M1 Max (32-core GPU), macOS | recorded from a clean tree at revision `f52691f`, `dirty: false`; a laptop with Spotlight and the desktop app running, so single cases vary by up to 2x between runs: compare minima or rerun noisy cases before acting on a 3% difference |
 
+## Published result sets
+
+A directory per set of comparison runs (`bench/compare_*.py`, `bench/sweep_*.py`), with the raw JSONs and a
+`manifest.json` that gives every file its kind, Slurm job, commit and hardware. `python -m bench.report --set <dir>`
+turns a set into the tables and plots of `docs/workflow/performance.md` and the README summary; nothing is copied by hand.
+
+| Set | Content | Hardware | Status |
+|---|---|---|---|
+| `a100-relax-md-2026-10/` | `turbomace.relax` and `turbomace.md` against torch-sim (TurboMACE and mace-torch) and ASE: speed against size, strained sets, batched vs serial, mixed queue, refill policy, MD settings | A100-SXM4-80GB (BlueBEAR); Xeon 8480CL for the CPU relax runs | single runs on a shared cluster, 29-30 Oct 2026; re-record on an idle node with repeats before a release |
+
+## Gate baselines
+
 Recorded on 28 October 2026. The files record revision `0df7941` and `dirty: true`: the two config files with the new 1000-atom cases were not yet committed when the run started (the engine sources were those of `main` at `cf5bc9d`). Re-record from a clean tree when the engine changes.
 The 1000-atom cases (`cuda-1000-fp64`, `cuda-1000-fp32`, `graph-1000-spline`) are the ones that are
 not launch-bound.

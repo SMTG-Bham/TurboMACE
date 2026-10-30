@@ -44,6 +44,26 @@ Treat these as indicative. They come from a single GPU model and one test system
 
 For reference, the same notes record steady-state device times of 2.68 ms (320 atoms) and 6.79 ms (1080 atoms) per energy + forces + stress call for fp64, and 2.25 ms and 4.86 ms for fp32, on the same system and GPU.
 
+## Batched relaxation and MD
+
+`turbomace.relax` and `turbomace.md` (see {doc}`relax` and {doc}`md`) compared with the same work done through torch-sim (driving `TurboMACE` or mace-torch) and through ASE, one structure at a time. torch-sim, ASE and mace-torch are used through their public APIs only.
+
+**Method.**
+
+- Every tool gets the same structures, model, precision, optimiser or ensemble, and the same step count or convergence rule. Each tool runs on its own engine, and the GPU is freed between tools.
+- Times are wall clock, including neighbour lists and host work, after a warm-up of the TurboMACE driver. Speedups compare seconds per structure, because the ASE tools only run the first few structures of each size.
+- Accuracy is reported next to speed:
+  - relaxation: final structures re-evaluated by one calculator, and the count that end in a different minimum;
+  - MD: NVE against ASE's `VelocityVerlet` step for step, energy drift, and NVT averages against torch-sim.
+
+**Reproduce.** `sbatch scripts/cluster/relax_sweep.slurm`, `relax_gpu.slurm` and `md_gpu.slurm` write the JSON results. To publish a new set:
+1. archive the JSONs with a `manifest.json` in `bench/baselines/<set>/`;
+2. run `python -m bench.report --set bench/baselines/<set>`, which regenerates the tables below, the two plots and the README summary;
+3. check with `python -m bench.report --check` that the committed tables match the archive.
+
+```{include} ../_generated/benchmarks.md
+```
+
 ## Running the benchmark suite
 
 The suite is `python -m bench.suite`, run from the repository root. It has three subcommands: `list`, `run` and `compare`. It uses seeded synthetic MACE models by default, so the standard cases need no foundation-model download.
@@ -145,7 +165,7 @@ python -m bench.compare_batched --sizes 8,64,216 --batches 1,4,16,64   # mace-to
 
 They default to a seeded synthetic model (no download) or take a mace-torch checkpoint (`--model`). See `bench/README.md` for the tool specifications, symmetrix setup and caveats (mace-torch cannot run on the Apple GPU; timings on a busy machine vary).
 
-Batched drivers have their own comparisons: `bench/compare_relax.py` and `bench/sweep_relax.py` for {doc}`relax`, and `bench/compare_md.py` and `bench/sweep_md.py` for {doc}`md` (against torch-sim's `integrate` and ASE's MD classes, with TurboMACE and with mace-torch). On an A100-80GB with MACE-OMAT-0 medium (Langevin NVT, MgO supercells of 8 to 13824 atoms), `turbomace.md` runs at about 152k atom-steps/s at fp64 and 243k at fp32 at every size. That is 1.9–4.4× (fp64) and 3.2–9.8× (fp32) faster than torch-sim's `integrate` with the same engine, about 30× faster than torch-sim with mace-torch, and 1.4× (one 13.8k-atom structure) to 147× (8-atom cells) faster than ASE's Langevin with the TurboMACE calculator. `PERF_NOTES.md` has the tables and the accuracy comparison (`scripts/cluster/md_gpu.slurm` reproduces them).
+The batched drivers have their own comparisons: `bench/compare_relax.py` and `bench/sweep_relax.py` for {doc}`relax`, and `bench/compare_md.py` and `bench/sweep_md.py` for {doc}`md`. Their published results are in the section *Batched relaxation and MD* above.
 
 ## Profiling
 

@@ -1,0 +1,137 @@
+{
+  "title": "Batched relaxation and MD, A100-SXM4-80GB, MACE-OMAT-0 medium",
+  "date": "2026-10-29/30",
+  "status": "single runs on a shared cluster (BlueBEAR), one GPU per job, not repeated: indicative, to be re-recorded on an idle node with repeats before release",
+  "model": "MACE-OMAT-0 medium (mace_mp(model='medium-omat-0'))",
+  "hardware": {
+    "gpu": "NVIDIA A100-SXM4-80GB, 8 CPU cores of the node",
+    "cpu": "Intel Xeon Platinum 8480CL, 16 threads"
+  },
+  "files": {
+    "relax-sweep-tools-fp64-59721212.json": {
+      "kind": "relax_tools",
+      "job": 59721212,
+      "commit": "263debe",
+      "hardware": "gpu"
+    },
+    "relax-sweep-tools-fp32-59721212.json": {
+      "kind": "relax_tools",
+      "job": 59721212,
+      "commit": "263debe",
+      "hardware": "gpu"
+    },
+    "relax-sweep-large-fp32-59721212.json": {
+      "kind": "relax_large",
+      "job": 59721212,
+      "commit": "263debe",
+      "hardware": "gpu"
+    },
+    "relax-strained-fp64-59732285.json": {
+      "kind": "relax_strained",
+      "job": 59732285,
+      "commit": "64bacf2",
+      "hardware": "gpu"
+    },
+    "relax-strained-fp32-59732285.json": {
+      "kind": "relax_strained",
+      "job": 59732285,
+      "commit": "64bacf2",
+      "hardware": "gpu"
+    },
+    "relax-sweep-mixed-fp32-59765898.json": {
+      "kind": "relax_mixed",
+      "job": 59765898,
+      "commit": "bf06931",
+      "hardware": "gpu"
+    },
+    "relax-sweep-policy-fp32-59773073.json": {
+      "kind": "relax_policy",
+      "job": 59773073,
+      "commit": "453ec85",
+      "hardware": "gpu",
+      "label": "one batch"
+    },
+    "relax-sweep-queue-fp32-59773073.json": {
+      "kind": "relax_policy",
+      "job": 59773073,
+      "commit": "453ec85",
+      "hardware": "gpu",
+      "label": "queued, 4096-atom budget"
+    },
+    "relax-sweep-queue-fp64-59773073.json": {
+      "kind": "relax_policy",
+      "job": 59773073,
+      "commit": "453ec85",
+      "hardware": "gpu",
+      "label": "queued, 4096-atom budget"
+    },
+    "relax-sweep-cpu-size-fp64-59765899.json": {
+      "kind": "relax_serial_cpu",
+      "job": 59765899,
+      "commit": "bf06931",
+      "hardware": "cpu"
+    },
+    "relax-sweep-cpu-size-fp32-59765899.json": {
+      "kind": "relax_serial_cpu",
+      "job": 59765899,
+      "commit": "bf06931",
+      "hardware": "cpu"
+    },
+    "relax-sweep-cpu-mixed-fp64-59765899.json": {
+      "kind": "relax_mixed",
+      "job": 59765899,
+      "commit": "bf06931",
+      "hardware": "cpu"
+    },
+    "relax-sweep-cpu-mixed-fp32-59765899.json": {
+      "kind": "relax_mixed",
+      "job": 59765899,
+      "commit": "bf06931",
+      "hardware": "cpu"
+    },
+    "md-sweep-tools-fp64-59752850.json": {
+      "kind": "md_tools",
+      "job": 59752850,
+      "commit": "64bacf2 + turbomace.md of bab4319",
+      "hardware": "gpu"
+    },
+    "md-sweep-tools-fp32-59752850.json": {
+      "kind": "md_tools",
+      "job": 59752850,
+      "commit": "64bacf2 + turbomace.md of bab4319",
+      "hardware": "gpu"
+    },
+    "md-sweep-variants-fp32-59752850.json": {
+      "kind": "md_variants",
+      "job": 59752850,
+      "commit": "64bacf2 + turbomace.md of bab4319",
+      "hardware": "gpu"
+    },
+    "md-strained-fp64-59798317.json": {
+      "kind": "md_strained",
+      "job": 59798317,
+      "commit": "64bacf2 + turbomace.md of bab4319",
+      "hardware": "gpu"
+    },
+    "md-strained-fp32-59798317.json": {
+      "kind": "md_strained",
+      "job": 59798317,
+      "commit": "64bacf2 + turbomace.md of bab4319",
+      "hardware": "gpu"
+    },
+    "relax-sweep-policy-fp64-59713174.json": {
+      "kind": "relax_serial_gpu",
+      "job": 59713174,
+      "commit": "75e3f7b",
+      "hardware": "gpu",
+      "note": "before the refill cost model; used only for batched vs serial"
+    },
+    "relax-sweep-policy-fp32-59713174.json": {
+      "kind": "relax_serial_gpu",
+      "job": 59713174,
+      "commit": "75e3f7b",
+      "hardware": "gpu",
+      "note": "before the refill cost model; used only for batched vs serial"
+    }
+  }
+}

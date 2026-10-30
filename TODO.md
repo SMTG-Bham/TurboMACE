@@ -21,6 +21,10 @@ has the detail behind most items; this list is the order to work through them in
       real multihead model, a real embedding-spec model (OMOL) or NonLinear block. Check accuracy against
       mace-torch and speed on CPU, CUDA and Metal.
 - [ ] Run the qualification set (`tests/qualification/`) on Metal and on the real checkpoints.
+- [ ] Re-run the batched-driver comparisons (`relax_sweep.slurm`, `relax_gpu.slurm`, `md_gpu.slurm`) on an idle node
+      with repeats (median and spread), archive them as a new set in `bench/baselines/` and regenerate the published
+      tables with `python -m bench.report`. Warm the other tools' engines too (their times now include one spline-table
+      build). The current set (`a100-relax-md-2026-10`) is single runs on a shared cluster.
 - [ ] Re-record the benchmark baselines on idle, controlled hardware: the M1 Max baseline
       (`bench/baselines/m1max-metal.json`) was taken on a busy laptop (up to 2x run-to-run variation) and the
       Ice Lake CPU baseline on a shared node. Use repeats and report spread.

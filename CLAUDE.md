@@ -100,6 +100,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - **CPU kernels:** `cpu/simd.hpp` has portable 32-byte vector-extension SIMD (`TM_SIMD_BYTES`). The conv groups CG entries by (M, m1) pair with `T[p] = sum cg*Y`, the channel count is a template constant for C = 128/64/32, and the fused receiver kernels use explicit SIMD. GEMMs go through `blas::gemm_rows` (rows split over the OpenMP threads, OpenBLAS forced single-threaded).
 - `scripts/cluster/`: `env.sh`, `build.sh`, `test.slurm`, `bench.slurm` for BlueBEAR.
 - `bench/`: the benchmark suite and configs. `PERF_NOTES.md` has profiles, results and what did not work.
+  - Published comparison numbers come from archived sets in `bench/baselines/<set>/` (JSONs + `manifest.json`) through `python -m bench.report`, which writes `docs/_generated/benchmarks.md`, `docs/_static/benchmarks/*.svg` and the README block between the `benchmarks:start`/`end` markers. Do not edit those by hand; `--check` verifies them.
 - `build_tools/`: Conda environment, build and provenance scripts. `Makefile`: the targets above.
 
 ## Verified so far
