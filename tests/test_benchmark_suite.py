@@ -131,6 +131,7 @@ def successful_report(tmp_path, benchmark_config):
                 "runtime": {
                     "python": "3.12.0", "platform": "test-linux", "machine": "x86_64",
                     "cpu_model": "test-cpu", "cpu_count": 4,
+                    "cpu_isa": "base", "cpu_extension_sha256": "baseline-cpu-extension",
                     "packages": {"numpy": "test-version"},
                     "engine_threads": 1, "torch_threads": 1, "cuda_build": False,
                     "environment": {"OMP_NUM_THREADS": "1"},
@@ -160,7 +161,21 @@ def test_comparison_allows_changed_engine_revision(successful_report):
     candidate = deepcopy(successful_report)
     candidate["metadata"]["commit"] = "optimized-commit"
     candidate["results"][0]["provenance"]["runtime"]["extension_sha256"] = "optimized-extension"
+    candidate["results"][0]["provenance"]["runtime"]["cpu_extension_sha256"] = "optimized-cpu-extension"
     assert suite.compare_reports(successful_report, candidate)["status"] == "pass"
+
+
+def test_changed_cpu_instruction_set_is_incomparable(successful_report):
+    candidate = deepcopy(successful_report)
+    candidate["results"][0]["provenance"]["runtime"]["cpu_isa"] = "v4"
+    assert suite.compare_reports(successful_report, candidate)["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("variable,value", [("TM_ISA", "base"), ("TM_PLAN", "0")])
+def test_execution_switches_are_recorded_in_benchmark_provenance(monkeypatch, variable, value):
+    monkeypatch.setenv(variable, value)
+    monkeypatch.setattr(suite, "_command", lambda args: "test-git-output")
+    assert suite._source_metadata()["config_environment"][variable] == value
 
 
 def test_changed_runner_is_incomparable(successful_report):
@@ -180,7 +195,7 @@ def test_missing_provenance_on_both_reports_is_incomparable(successful_report, f
     assert suite.compare_reports(successful_report, deepcopy(successful_report))["status"] == "incomparable"
 
 
-@pytest.mark.parametrize("field", ["python", "cpu_model", "packages", "environment", "build_provenance"])
+@pytest.mark.parametrize("field", ["python", "cpu_model", "cpu_isa", "packages", "environment", "build_provenance"])
 def test_incomplete_runtime_on_both_reports_is_incomparable(successful_report, field):
     del successful_report["results"][0]["provenance"]["runtime"][field]
     assert suite.compare_reports(successful_report, deepcopy(successful_report))["status"] == "incomparable"
@@ -336,6 +351,26 @@ def test_run_with_only_skipped_cases_cannot_establish_a_baseline(tmp_path, monke
     monkeypatch.setattr(suite.subprocess, "run", worker)
     assert suite.run_suite(config, output) != 0
     assert json.loads(output.read_text())["status"] == "fail"
+
+
+def test_cpu_fp32_benchmark_runs_and_records_active_engine(tmp_path, benchmark_config):
+    pytest.importorskip("torch")
+    pytest.importorskip("mace")
+    pytest.importorskip("ase")
+    from turbomace import _isa
+
+    benchmark_config["defaults"].update(precision="fp32", warmup=1, samples=1, iterations=1)
+    config = suite.load_config(write_config(tmp_path, benchmark_config))
+    output = tmp_path / "fp32-report.json"
+    assert suite.run_suite(config, output, timeout=60, require_all=True) == 0
+    row = json.loads(output.read_text())["results"][0]
+    assert row["status"] == "success"
+    assert row["accuracy"]["passed"]
+    assert row["timing"]["median_seconds"] > 0
+    runtime = row["provenance"]["runtime"]
+    assert runtime["cpu_isa"] == _isa.name
+    assert runtime["cpu_extension_sha256"] == suite._file_hash(_isa.cpu.__file__)
+    assert {"TM_ISA", "TM_PLAN"} <= runtime["environment"].keys()
 
 
 @pytest.mark.parametrize("kind,count", [("bulk", 8), ("triclinic", 2), ("molecule", 4)])
