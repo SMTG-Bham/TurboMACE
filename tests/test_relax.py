@@ -1,0 +1,573 @@
+"""Batched relaxation (turbomace.relax): maths, optimisers against ASE, refill, guards, engine wiring.
+
+Optimiser behaviour is checked on a smooth Lennard-Jones potential with TurboMACE's evaluation
+interface (``relax_helpers.LJModel``), whose minima are well defined; the engine wiring (shifts,
+stress, species, graph versions) is checked with a synthetic MACE model.
+"""
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms
+from ase.build import bulk
+from ase.filters import FrechetCellFilter
+from ase.optimize import BFGS as ASE_BFGS
+from ase.optimize import FIRE as ASE_FIRE
+from ase.optimize.fire2 import FIRE2 as ASE_FIRE2
+
+from relax_helpers import LJCalculator, LJModel, RC
+from turbomace.neighbors import batched_neighbor_list, skin_bound, skin_reference
+from turbomace.relax import OPTIMIZERS, relax
+from turbomace.relax.cell import cell_gradient, det33, expm, frechet_basis, inv33
+
+torch.set_default_dtype(torch.float64)
+
+
+def argon(n=4, seed=0):
+    """Rattled, strained fcc argon cells of 4 and 8 atoms."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        a = bulk("Ar", "fcc", a=5.3 + 0.1 * rng.normal(), cubic=True) * (1, 1, 1 + i % 2)
+        a.rattle(0.05, seed=seed + i)
+        a.set_cell(a.cell @ (np.eye(3) + 0.02 * rng.normal(size=(3, 3))), scale_atoms=True)
+        out.append(a)
+    return out
+
+
+def cluster():
+    """A rattled 13-atom argon icosahedron-ish cluster, non-periodic."""
+    pos = bulk("Ar", "fcc", a=5.3, cubic=True).repeat((2, 2, 2)).positions
+    pos = pos[np.argsort(np.linalg.norm(pos - pos.mean(0), axis=1))[:13]]
+    a = Atoms("Ar13", positions=pos, cell=np.eye(3) * 30, pbc=False)
+    a.rattle(0.05, seed=1)
+    return a
+
+
+def ase_minimum(atoms, opt_cls=ASE_BFGS, cell=True, fmax=1e-4, **kw):
+    b = atoms.copy()
+    b.calc = LJCalculator()
+    target = FrechetCellFilter(b) if cell else b
+    opt = opt_cls(target, logfile=None, **kw)
+    opt.run(fmax=fmax, steps=5000)
+    return b, opt.nsteps
+
+
+# ---------------------------------------------------------------- maths
+
+def test_expm_matches_torch():
+    g = torch.Generator().manual_seed(0)
+    for n in (3, 6):
+        a = (torch.rand((64, n, n), generator=g) * 4 - 2) / (1 if n == 3 else 2)
+        assert torch.allclose(expm(a), torch.linalg.matrix_exp(a), atol=1e-12, rtol=1e-12)
+
+
+def test_frechet_basis_matches_finite_difference():
+    g = torch.Generator().manual_seed(1)
+    L = torch.rand((5, 3, 3), generator=g) - 0.5
+    basis = frechet_basis(L)
+    h = 1e-6
+    for k in range(9):
+        E = torch.zeros(9)
+        E[k] = 1
+        E = E.view(3, 3)
+        fd = (torch.linalg.matrix_exp(L + h * E) - torch.linalg.matrix_exp(L - h * E)) / (2 * h)
+        assert torch.allclose(basis[:, k], fd, atol=1e-8)
+
+
+def test_inv33_and_det33():
+    m = torch.rand((20, 3, 3), generator=torch.Generator().manual_seed(2)) + torch.eye(3)
+    assert torch.allclose(det33(m), torch.linalg.det(m), atol=1e-12)
+    assert torch.allclose(inv33(m), torch.linalg.inv(m), atol=1e-10)
+
+
+def _lj_energy(atoms_pos, cell):
+    pos, cell = torch.as_tensor(atoms_pos), torch.as_tensor(cell)[None]
+    sysi = torch.zeros(len(pos), dtype=torch.int64)
+    snd, rcv, esys, sh = batched_neighbor_list(pos, cell, torch.ones((1, 3), dtype=torch.bool), RC, sysi, 1)
+    return LJModel().compute_torch(pos, None, sysi.to(torch.int32), snd, rcv, sh @ cell[0], 1)
+
+
+@pytest.mark.parametrize("pressure", [0.0, 0.01])
+def test_cell_gradient_matches_finite_difference(pressure):
+    a = argon(1)[0]
+    s, c0 = torch.as_tensor(a.positions), torch.as_tensor(np.array(a.cell))
+    g = torch.Generator().manual_seed(3)
+    L = 0.03 * (torch.rand((3, 3), generator=g) - 0.5)
+
+    def enthalpy(L):
+        F = torch.linalg.matrix_exp(L)
+        cell = c0 @ F.T
+        e = _lj_energy(s @ F.T, cell)["energy"][0]
+        return e + pressure * torch.linalg.det(cell).abs()
+
+    F = expm(L[None])
+    cell = c0 @ F[0].T
+    res = _lj_energy(s @ F[0].T, cell)
+    grad = cell_gradient(L[None], F, res["dE_dstrain"], torch.linalg.det(cell).abs()[None], pressure)[0]
+    h = 1e-5
+    for k in range(3):
+        for m in range(3):
+            d = torch.zeros(3, 3)
+            d[k, m] = h
+            fd = (enthalpy(L + d) - enthalpy(L - d)) / (2 * h)
+            assert abs(float(fd - grad[k, m])) < 1e-7, (k, m)
+
+
+def test_skin_reuse_never_misses_a_pair():
+    """Whenever the strain-aware bound allows reuse, the old list holds every current pair."""
+    rng = np.random.default_rng(4)
+    skin, reused = 0.5, 0
+    for trial in range(40):
+        a = argon(1, seed=trial)[0]
+        pos0, cell0 = torch.as_tensor(a.positions), torch.as_tensor(np.array(a.cell))[None]
+        pbc = torch.ones((1, 3), dtype=torch.bool)
+        sysi = torch.zeros(len(a), dtype=torch.int64)
+        old = batched_neighbor_list(pos0, cell0, pbc, RC + skin, sysi, 1)
+        old_set = {(int(i), int(j), *map(int, s)) for i, j, s in zip(old[0], old[1], old[3])}
+        ref = skin_reference(pos0, cell0, pbc, sysi)
+        strain = torch.as_tensor(np.eye(3) + rng.normal(scale=rng.uniform(0, 0.012), size=(3, 3)))
+        cell = cell0 @ strain.T
+        pos = pos0 @ strain.T + torch.as_tensor(rng.normal(scale=rng.uniform(0, 0.05), size=pos0.shape))
+        if not bool(skin_bound(pos, cell, ref, RC + skin) < skin):
+            continue
+        reused += 1
+        new = batched_neighbor_list(pos, cell, pbc, RC, sysi, 1)
+        new_set = {(int(i), int(j), *map(int, s)) for i, j, s in zip(new[0], new[1], new[3])}
+        assert new_set <= old_set, trial
+    assert reused >= 5
+
+
+# ---------------------------------------------------------------- optimisers against ASE
+
+@pytest.mark.parametrize("opt", OPTIMIZERS)
+def test_variable_cell_reaches_ase_minimum(opt):
+    # Soft argon: at fmax 1e-4 the cell lengths of two converged runs still differ by ~2e-3 A
+    # (the gap shrinks ~10x per decade of fmax), so compare at 1e-5.
+    structures = argon(3)
+    res = relax(structures, LJModel(), optimizer=opt, fmax=1e-5, steps=20000)
+    for a, r in zip(structures, res):
+        ref, _ = ase_minimum(a, fmax=1e-5)
+        assert r.converged and not r.failed
+        assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-8
+        assert np.allclose(r.atoms.cell.cellpar()[:3], ref.cell.cellpar()[:3], atol=5e-4)
+        f = np.linalg.norm(r.atoms.get_forces(), axis=1).max()
+        assert f < 1e-5
+
+
+@pytest.mark.parametrize("opt,ase_cls,kw", [("fire", ASE_FIRE, {}), ("fire2", ASE_FIRE2, {}),
+                                            ("abc_fire", ASE_FIRE2, {"use_abc": True}),
+                                            ("bfgs", ASE_BFGS, {})])
+def test_step_counts_follow_ase(opt, ase_cls, kw):
+    """Same algorithm, same parameters: the step counts are comparable to ASE's."""
+    a = argon(1)[0]
+    r = relax([a], LJModel(), optimizer=opt, fmax=1e-3, steps=5000)[0]
+    _, n_ase = ase_minimum(a, ase_cls, fmax=1e-3, **kw)
+    assert r.converged and 0.3 * n_ase <= r.steps <= 3 * n_ase + 5, (r.steps, n_ase)
+
+
+@pytest.mark.parametrize("opt", OPTIMIZERS)
+def test_fixed_cell_reaches_ase_minimum(opt):
+    structures = argon(2) + [cluster()]
+    model = LJModel()
+    flags = []
+    orig = model.compute_torch
+    model.compute_torch = lambda *a, **k: (flags.append(k.get("virial")), orig(*a, **k))[1]
+    res = relax(structures, model, optimizer=opt, fmax=1e-4, steps=5000, relax_cell=False)
+    assert not any(flags)  # positions only: no virial work
+    for a, r in zip(structures, res):
+        ref, _ = ase_minimum(a, cell=False)
+        assert r.converged
+        assert np.array_equal(np.array(r.atoms.cell), np.array(a.cell))
+        assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-6
+
+
+def test_relax_cell_needs_full_periodicity():
+    with pytest.raises(ValueError, match="periodic"):
+        relax([cluster()], LJModel())
+
+
+# ---------------------------------------------------------------- batching and refill
+
+@pytest.mark.parametrize("opt", ["fire", "lbfgs", "bfgs"])
+@pytest.mark.parametrize("refill", ["eager", "auto", 0.5])
+def test_refill_matches_one_batch(opt, refill):
+    """A small atom budget forces many refills; results equal one batch holding everything."""
+    structures = argon(6, seed=7)
+    ref = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=10_000)
+    res, st = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=12,
+                    refill=refill, return_stats=True)
+    assert len(st.batch_atoms) >= 3  # the first fill and at least two refills
+    for a, b in zip(ref, res):
+        assert b.converged and a.steps == b.steps
+        assert abs(a.energy - b.energy) < 1e-9
+        assert np.allclose(a.atoms.positions, b.atoms.positions, atol=1e-8)
+
+
+@pytest.mark.parametrize("opt", ["fire", "lbfgs", "bfgs"])
+@pytest.mark.parametrize("refill", ["eager", "auto", 0.5])
+def test_refill_with_mixed_sizes(opt, refill):
+    """Small and large cells in one queue, with a budget that fits one large cell next to a few small
+    ones: in-flight refill admits around the large cells (look-ahead), every structure still gets the
+    trajectory it gets alone, and the results stay in input order."""
+    rng = np.random.default_rng(11)
+    structures = []
+    for i, rep in enumerate([(1, 1, 1), (3, 3, 3), (1, 1, 2), (1, 1, 1), (3, 3, 2), (1, 2, 2), (1, 1, 1)]):
+        a = bulk("Ar", "fcc", a=5.3, cubic=True) * rep  # 4 to 108 atoms
+        a.rattle(0.05, seed=i)
+        a.set_cell(a.cell @ (np.eye(3) + 0.01 * rng.normal(size=(3, 3))), scale_atoms=True)
+        structures.append(a)
+    alone = [relax([a], LJModel(), optimizer=opt, fmax=1e-3, steps=3000)[0] for a in structures]
+    res, st = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=120,
+                    refill=refill, batching="batched", return_stats=True)
+    assert len(st.batch_atoms) >= 2 and max(st.batch_atoms) <= 120
+    for s, a, b in zip(structures, alone, res):
+        assert len(b.atoms) == len(s)
+        assert b.converged and a.steps == b.steps
+        assert abs(a.energy - b.energy) < 1e-9
+        assert np.allclose(a.atoms.positions, b.atoms.positions, atol=1e-8)
+
+
+def test_auto_batching_runs_large_structures_alone():
+    small = argon(3)
+    big = bulk("Ar", "fcc", a=5.3, cubic=True) * (3, 3, 3)
+    big.rattle(0.05, seed=3)
+    model = LJModel()
+    sizes = []
+    orig = model.compute_torch
+    model.compute_torch = lambda *a, **k: (sizes.append((a[0].shape[0], a[6])), orig(*a, **k))[1]
+    relax(small + [big], model, fmax=1e-2, serial_atoms=100)
+    assert all(n_sys == 1 for n, n_sys in sizes if n >= 100)  # the 108-atom cell never shares a batch
+    assert any(n_sys > 1 for n, n_sys in sizes)                # the small ones do
+
+
+def test_auto_batching_shares_large_structures_that_fit():
+    """Without ``serial_atoms``, ``"auto"`` batches a large structure with small ones when the budget
+    holds them (batching saves the fixed part of every step)."""
+    small = argon(3)
+    big = bulk("Ar", "fcc", a=5.3, cubic=True) * (3, 3, 3)
+    big.rattle(0.05, seed=3)
+    model = LJModel()
+    sizes = []
+    orig = model.compute_torch
+    model.compute_torch = lambda *a, **k: (sizes.append((a[0].shape[0], a[6])), orig(*a, **k))[1]
+    relax(small + [big], model, fmax=1e-2, max_atoms=1000)
+    assert any(n >= 108 and n_sys > 1 for n, n_sys in sizes)
+
+
+def test_step_model_fits_overhead_and_per_atom_cost():
+    from turbomace.relax.driver import _StepModel
+
+    m = _StepModel(a0=1e-3)
+    assert m.coef() is None
+    for n in [4000, 4000, 2000, 1000, 1000, 500]:  # t = 3 ms + 4 us per atom
+        m.add(n, 3e-3 + 4e-6 * n)
+    a, b = m.coef()
+    assert abs(a - 3e-3) < 1e-9 and abs(b - 4e-6) < 1e-12
+    m = _StepModel(a0=1e-3)
+    for _ in range(5):  # one batch size: a is the prior, b follows from the mean
+        m.add(4000, 0.019)
+    a, b = m.coef()
+    assert a == 1e-3 and abs(a + 4000 * b - 0.019) < 1e-12
+    m = _StepModel(a0=1.0)
+    m.add(10, 0.01)  # the prior is bounded by the observed time
+    a, b = m.coef()
+    assert a == 0.005 and b > 0
+
+
+def test_single_structure_gives_a_single_result():
+    """Like TurboMACE.compute, relax accepts one ase.Atoms and returns one result, the same as in a list."""
+    from turbomace.relax import RelaxResult
+
+    at = argon(4)[0]
+    one, st = relax(at, LJModel(), fmax=1e-3, return_stats=True)
+    listed = relax([at], LJModel(), fmax=1e-3)
+    assert isinstance(one, RelaxResult) and one.converged and st.steps > 0
+    assert np.array_equal(one.atoms.positions, listed[0].atoms.positions) and one.energy == listed[0].energy
+
+
+def test_serial_matches_batched_and_keeps_order():
+    structures = argon(4, seed=9)
+    a = relax(structures, LJModel(), fmax=1e-3, batching="batched")
+    b = relax(structures, LJModel(), fmax=1e-3, batching="serial")
+    c = relax(structures, LJModel(), fmax=1e-3, serial_atoms=6)  # the 8-atom cells alone
+    for x, y, z, s in zip(a, b, c, structures):
+        assert len(x.atoms) == len(s) and x.atoms.numbers.tolist() == s.numbers.tolist()
+        assert abs(x.energy - y.energy) < 1e-9 and abs(x.energy - z.energy) < 1e-9
+
+
+def test_element_groups_when_spline_tables_do_not_fit(monkeypatch):
+    """When the tables for all elements exceed the budget, structures run in element groups whose union
+    fits, with a warning, and the results are those of one batch, in input order."""
+    from turbomace import TurboMACEWarning
+    from turbomace.relax import driver
+
+    structures = argon(6, seed=11)
+    for i, s in enumerate(structures):  # element sets {18}, {18, 10}, {18, 36}, ... (LJ ignores species)
+        if i % 3:
+            s.numbers[0] = (10, 36)[i % 3 - 1]
+    ref = relax(structures, LJModel(), fmax=1e-3)
+    probed = []
+    monkeypatch.setattr(driver, "_tables_fit", lambda tm, dev, els: probed.append(list(els)) or len(els) <= 2)
+    model = LJModel()
+    present = []
+    model.engine.set_present_elements = present.append
+    with pytest.warns(TurboMACEWarning, match="2 groups"):
+        out = relax(structures, model, fmax=1e-3)
+    assert probed[0] == [10, 18, 36]
+    assert sorted(map(tuple, present)) == [(10, 18), (18, 36)]
+    for x, y, s in zip(out, ref, structures):
+        assert x.atoms.numbers.tolist() == s.numbers.tolist() and abs(x.energy - y.energy) < 1e-9
+
+
+def test_same_element_set_keeps_spline_tables():
+    """Setting the present elements to the set already prepared keeps the spline tables (relax sets them
+    on every call, and rebuilding them took seconds per call for many-element pair-radial models), while
+    a changed set still rebuilds them and the energies do not depend on which happened."""
+    import time
+
+    from helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    tm = load(export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)))
+    at = sample_structures()[1]  # elements 1 and 8
+    full = [int(v) for v in tm.species_of([1, 6, 8])]
+    pair = [full[0], full[2]]
+
+    def timed(elements):
+        tm.engine.set_present_elements(elements)
+        t = time.perf_counter()
+        e = tm.compute(at)["energy"]
+        return time.perf_counter() - t, e
+
+    _, e_ref = timed(full)
+    same = [timed(full) for _ in range(5)]
+    changed = [timed(pair if i % 2 == 0 else full) for i in range(6)]  # every call changes the set
+    assert all(abs(e - e_ref) < 1e-10 for _, e in same + changed)
+    assert min(t for t, _ in same) < 0.5 * min(t for t, _ in changed)
+
+
+def test_one_sync_per_step():
+    res, st = relax(argon(4), LJModel(), fmax=1e-4, return_stats=True, refill="auto")
+    # one status read per step, plus one harvest per refill and the final harvest; the first step needs none
+    assert st.host_syncs <= st.steps + st.refills + 1
+
+
+# ---------------------------------------------------------------- guards and limits
+
+@pytest.mark.parametrize("opt", OPTIMIZERS)
+def test_step_limit_reports_unconverged(opt):
+    r = relax(argon(1), LJModel(), optimizer=opt, fmax=1e-6, steps=3)[0]
+    assert not r.converged and not r.failed and r.steps == 3
+
+
+def test_non_finite_energy_fails_only_that_structure():
+    structures = argon(3)
+    structures[1].numbers[0] = 36  # krypton marks the structure whose energy the model makes NaN
+    res = relax(structures, LJModel(nan_element=36), fmax=1e-3, max_atoms=10_000)
+    assert res[1].failed and not res[1].converged and np.isnan(res[1].energy)
+    assert np.allclose(res[1].atoms.positions, structures[1].positions)
+    assert res[0].converged and res[2].converged
+
+
+@pytest.mark.parametrize("opt", OPTIMIZERS)
+def test_volume_guard_stops_runaway_cell(opt):
+    r = relax(argon(1), LJModel(), optimizer=opt, pressure=-0.05, fmax=1e-4, steps=5000)[0]
+    assert r.failed and not r.converged and 0 < r.steps < 5000
+
+
+def test_invalid_arguments():
+    with pytest.raises(ValueError, match="unknown optimizer"):
+        relax(argon(1), LJModel(), optimizer="sgd")
+    with pytest.raises(ValueError, match="refill"):
+        relax(argon(1), LJModel(), refill=2.0)
+    with pytest.raises(ValueError, match="batching"):
+        relax(argon(1), LJModel(), batching="sometimes")
+    with pytest.raises(ValueError, match="skin"):
+        relax(argon(1), LJModel(), skin=-1.0)
+
+
+# ---------------------------------------------------------------- the real engine (synthetic MACE)
+
+@pytest.fixture(scope="module")
+def synthetic():
+    """The qualification set's synthetic model (tests/qualification/conftest.py) and its mace-torch twin."""
+    from helpers import make_model
+    from mace.calculators import MACECalculator
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    model = make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)
+    return (load(export_model(model), radial="exact"),
+            MACECalculator(models=model, device="cpu", default_dtype="float64"))
+
+
+@pytest.mark.parametrize("relax_cell", [True, False])
+def test_engine_results_match_fresh_calculators(synthetic, relax_cell):
+    """Returned energy, forces and stress are those of the returned geometry, by a fresh TurboMACE
+    calculator and by mace-torch, and mace-torch sees no force (or stress) left where we stopped."""
+    from helpers import sample_structures
+    from turbomace.ase import TurboMACECalculator
+
+    tm, mace_calc = synthetic
+    structures = sample_structures()
+    if relax_cell:
+        structures = [a for a in structures if a.pbc.all()]
+    fmax = 0.02
+    res = relax(structures, tm, fmax=fmax, steps=1000, relax_cell=relax_cell)
+    calc = TurboMACECalculator(tm)
+    for r in res:
+        b = r.atoms.copy()
+        b.calc = calc
+        assert abs(b.get_potential_energy() - r.energy) < 1e-8
+        assert np.allclose(b.get_forces(), r.atoms.get_forces(), atol=1e-8)
+        if relax_cell:
+            assert np.allclose(b.get_stress(), r.atoms.get_stress(), atol=1e-10)
+        if not r.converged:
+            continue
+        m = r.atoms.copy()
+        m.calc = mace_calc
+        assert abs(m.get_potential_energy() - r.energy) / len(m) < 1e-8
+        assert np.linalg.norm(m.get_forces(), axis=1).max() < fmax + 1e-6
+        if relax_cell:
+            assert np.abs(m.get_stress()).max() * m.get_volume() / len(m) < fmax + 1e-6
+
+
+# ---------------------------------------------------------------- a foundation model: ASE and mace-torch
+
+@pytest.fixture(scope="module")
+def foundation():
+    """The qualification checkpoint (``TM_QUAL_CHECKPOINT``, for example MACE-MP-0 medium)."""
+    import os
+
+    path = os.environ.get("TM_QUAL_CHECKPOINT")
+    if not path or not os.path.exists(path):
+        pytest.skip("set TM_QUAL_CHECKPOINT to a mace-torch model file (for example MACE-MP-0 medium)")
+    from mace.calculators import MACECalculator
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    model = torch.load(path, map_location="cpu", weights_only=False).double().eval()
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    return (load(export_model(model), device=dev),
+            MACECalculator(models=model, device=dev, default_dtype="float64"))
+
+
+def _foundation_structures():
+    rng = np.random.default_rng(5)
+    out = []
+    for name, kind, a in (("Si", "diamond", 5.43), ("NaCl", "rocksalt", 5.64), ("MgO", "rocksalt", 4.21)):
+        at = bulk(name, kind, a=a, cubic=True)
+        at.set_cell(at.cell @ (np.eye(3) + rng.normal(scale=0.02, size=(3, 3))), scale_atoms=True)
+        at.rattle(0.05, seed=len(out))
+        out.append(at)
+    return out
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("relax_cell", [True, False])
+@pytest.mark.parametrize("opt,ase_cls", [("bfgs", ASE_BFGS), ("fire", ASE_FIRE), ("lbfgs", ASE_BFGS)])
+def test_foundation_model_matches_ase_with_mace_torch(foundation, relax_cell, opt, ase_cls):
+    """turbomace.relax and ASE + the mace-torch calculator reach the same minima of a real model,
+    and mace-torch sees no force (or stress) left at turbomace's final structures."""
+    tm, mace_calc = foundation
+    structures = _foundation_structures()
+    fmax = 1e-3
+    res = relax(structures, tm, optimizer=opt, fmax=fmax, steps=3000, relax_cell=relax_cell)
+    for a, r in zip(structures, res):
+        assert r.converged, (a.get_chemical_formula(), r.steps)
+        ref = a.copy()
+        ref.calc = mace_calc
+        target = FrechetCellFilter(ref) if relax_cell else ref
+        ase_cls(target, logfile=None).run(fmax=fmax, steps=3000)
+        e_ref = ref.get_potential_energy() / len(a)
+        assert abs(r.energy / len(a) - e_ref) < 1e-4, (a.get_chemical_formula(), r.energy / len(a), e_ref)
+        if relax_cell:
+            assert np.allclose(r.atoms.cell.cellpar()[:3], ref.cell.cellpar()[:3], atol=5e-3)
+        ours = r.atoms.copy()
+        ours.calc = mace_calc
+        assert abs(ours.get_potential_energy() - r.energy) / len(a) < 1e-5  # spline vs exact
+        assert np.linalg.norm(ours.get_forces(), axis=1).max() < 2 * fmax
+        if relax_cell:
+            assert np.abs(ours.get_stress()).max() * ours.get_volume() / len(a) < 2 * fmax
+
+
+# ---------------------------------------------------------------- CUDA: out-of-memory handling
+
+needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+
+
+@pytest.mark.cuda
+@needs_cuda
+def test_engine_oom_is_torch_oom_and_the_engine_recovers():
+    """A cudaMalloc failure in the engine surfaces as torch.cuda.OutOfMemoryError (which torch-sim's
+    autobatchers and turbomace.relax back off on), and the same engine gives exact results afterwards,
+    both for the graph version that failed and for a new one."""
+    from helpers import make_model
+    from turbomace import load, next_graph_version
+    from turbomace.export.mace_export import export_model
+
+    program = export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2))
+    big = bulk("C", "diamond", a=3.57, cubic=True) * (14, 14, 14)
+    big.rattle(0.05, seed=0)
+    dev = torch.device("cuda")
+    pos = torch.as_tensor(big.positions, device=dev)
+    cell = torch.as_tensor(np.array(big.cell), device=dev)[None]
+    sysi = torch.zeros(len(big), dtype=torch.int64, device=dev)
+    snd, rcv, esys, sh = batched_neighbor_list(pos, cell, torch.ones((1, 3), dtype=torch.bool), 4.5, sysi, 1)
+    shifts = (sh @ cell[0]).contiguous()
+    species = torch.from_numpy(np.zeros(len(big), dtype=np.int32) + 1).to(dev)  # all carbon (index 1)
+    args = (pos, species, sysi.to(torch.int32), snd, rcv, shifts, 1)
+
+    ref = load(program, device="cuda").compute_torch(*args, version=next_graph_version())
+    torch.cuda.synchronize()
+    tm = load(program, device="cuda")
+    tm.compute_torch(pos[:8].contiguous(), species[:8].contiguous(), args[2][:8].contiguous(),
+                     snd[:0], rcv[:0], shifts[:0], 1)  # spline tables and small buffers first
+    torch.cuda.synchronize()
+    free, _ = torch.cuda.mem_get_info()
+    hog = torch.empty(int(free - (32 << 20)), dtype=torch.uint8, device=dev)  # leave 32 MB
+    version = next_graph_version()
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        tm.compute_torch(*args, version=version)
+        torch.cuda.synchronize()
+    del hog
+    torch.cuda.empty_cache()
+    for v in (version, next_graph_version()):  # the version that failed, then a new one
+        out = tm.compute_torch(*args, version=v)
+        assert torch.equal(out["energy"], ref["energy"])
+        assert torch.equal(out["forces"], ref["forces"])
+        assert torch.equal(out["dE_dstrain"], ref["dE_dstrain"])
+
+
+class _CudaLJ(LJModel):
+    is_cuda = True
+    device = "cuda"
+
+    def __init__(self, oom_above=None):
+        super().__init__()
+        self.oom_above = oom_above
+        self.batch_atoms = []
+
+    def compute_torch(self, positions, *a, **k):
+        self.batch_atoms.append(positions.shape[0])
+        if self.oom_above is not None and positions.shape[0] > self.oom_above:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (injected)")
+        return super().compute_torch(positions, *a, **k)
+
+
+@pytest.mark.cuda
+@needs_cuda
+def test_relax_backs_off_after_oom():
+    """An OOM halves the atom budget and requeues the batch from its current geometry; every structure
+    still reaches its minimum (the same as without the OOM)."""
+    structures = argon(8, seed=13)
+    ref = relax(structures, _CudaLJ(), fmax=1e-4, steps=5000, max_atoms=1000)
+    model = _CudaLJ(oom_above=20)
+    res, st = relax(structures, model, fmax=1e-4, steps=5000, max_atoms=1000, return_stats=True)
+    assert st.oom_retries >= 1 and st.max_atoms == 1000
+    assert max(model.batch_atoms[-3:]) <= 20  # the budget halves until a batch fits
+    for a, b in zip(ref, res):
+        assert b.converged and not b.failed
+        assert abs(a.energy - b.energy) / len(a.atoms) < 1e-6

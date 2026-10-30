@@ -26,7 +26,11 @@ def test_nvrtc_and_module_cleanup_on_exception(tmp_path):
 
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp32", "fp64"])
-def test_cuda_engine_allocation_failure_requires_reload(tmp_path, precision):
+@pytest.mark.parametrize("code", [2, 719], ids=["out_of_memory", "launch_failure"])
+def test_cuda_engine_failure_recovery(tmp_path, precision, code):
+    """An injected out-of-memory error (cudaErrorMemoryAllocation) leaves the engine usable: the same
+    engine then evaluates both graphs correctly. Any other CUDA error (cudaErrorLaunchFailure here)
+    fails closed and needs a reload."""
     import torch
     from turbomace import _core
 
@@ -46,7 +50,7 @@ int cudaMalloc(void** out, size_t n) {
   if (getenv("TURBOMACE_TEST_FAIL_CUDA_MALLOC")) {
     unsetenv("TURBOMACE_TEST_FAIL_CUDA_MALLOC");
     *out = NULL;
-    return 2; /* cudaErrorMemoryAllocation */
+    return CODE;
   }
   static malloc_fn real_malloc = NULL;
   if (!real_malloc) real_malloc = (malloc_fn)dlsym(RTLD_NEXT, "cudaMalloc");
@@ -55,7 +59,8 @@ int cudaMalloc(void** out, size_t n) {
 }
 ''')
     library = tmp_path / "fail_cuda_malloc.so"
-    built = subprocess.run([compiler, "-shared", "-fPIC", str(source), "-ldl", "-o", str(library)],
+    built = subprocess.run([compiler, "-shared", "-fPIC", f"-DCODE={code}", str(source), "-ldl", "-o",
+                            str(library)],
                            capture_output=True, text=True, timeout=60)
     assert built.returncode == 0, built.stdout + built.stderr
     script = r'''
@@ -93,25 +98,33 @@ else:
     raise AssertionError("the injected native allocation failure was not reached")
 # libc unsetenv in the interposer does not update Python's cached environment mapping.
 os.environ.pop("TURBOMACE_TEST_FAIL_CUDA_MALLOC", None)
-try:
-    tm.compute_graph(small)
-except RuntimeError as error:
-    assert "unusable" in str(error) and "reload" in str(error), str(error)
+cpu = load(program, precision=PRECISION)
+if CODE == 2:  # out of memory: the same engine stays usable and rebuilds what the failed call touched
+    engine = tm
+    actual = engine.compute_graph(small, node_energy=True)
+    reference = cpu.compute_graph(small, node_energy=True)
+    for key in actual:
+        np.testing.assert_allclose(actual[key], reference[key], rtol=2e-5, atol=2e-5)
 else:
-    raise AssertionError("partially mutated engine must fail closed")
-del tm
-torch.cuda.synchronize()
-fresh = load(program, device="cuda", precision=PRECISION)
-actual = fresh.compute_graph(large, node_energy=True)
-reference = load(program, precision=PRECISION).compute_graph(large, node_energy=True)
+    try:
+        tm.compute_graph(small)
+    except RuntimeError as error:
+        assert "unusable" in str(error) and "reload" in str(error), str(error)
+    else:
+        raise AssertionError("partially mutated engine must fail closed")
+    del tm
+    torch.cuda.synchronize()
+    engine = load(program, device="cuda", precision=PRECISION)
+actual = engine.compute_graph(large, node_energy=True)
+reference = cpu.compute_graph(large, node_energy=True)
 for key in actual:
     np.testing.assert_allclose(actual[key], reference[key], rtol=2e-5, atol=2e-5)
-print("allocation failure contained; fresh engine succeeds")
-'''.replace("PRECISION", repr(precision))
+print("allocation failure contained; engine succeeds")
+'''.replace("PRECISION", repr(precision)).replace("CODE", str(code))
     root = Path(__file__).resolve().parents[1]
     env = dict(os.environ, LD_PRELOAD=str(library) + (":" + os.environ["LD_PRELOAD"] if os.environ.get("LD_PRELOAD") else ""),
                PYTHONPATH=str(root / "tests") + os.pathsep + os.environ.get("PYTHONPATH", ""), TM_GRAPH="1")
     result = subprocess.run([sys.executable, "-c", script], cwd=root, env=env,
                             capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "allocation failure contained; fresh engine succeeds" in result.stdout
+    assert "allocation failure contained; engine succeeds" in result.stdout

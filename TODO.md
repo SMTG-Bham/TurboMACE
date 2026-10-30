@@ -23,6 +23,10 @@ has the detail behind most items; this list is the order to work through them in
       mace-torch and speed on CPU, CUDA and Metal.
 - [ ] Run the qualification set (`tests/qualification/`) on Metal and additional real checkpoints; the
       28 October follow-up includes cached MACE-MP-0 medium parity and bond scans.
+- [ ] Re-run the batched-driver comparisons (`relax_sweep.slurm`, `relax_gpu.slurm`, `md_gpu.slurm`) on an idle node
+      with repeats (median and spread), archive them as a new set in `bench/baselines/` and regenerate the published
+      tables with `python -m bench.report`. Warm the other tools' engines too (their times now include one spline-table
+      build). The current set (`a100-relax-md-2026-10`) is single runs on a shared cluster.
 - [ ] Re-record the benchmark baselines on idle, controlled hardware: the M1 Max baseline
       (`bench/baselines/m1max-metal.json`) was taken on a busy laptop (up to 2x run-to-run variation) and the
       Ice Lake CPU baseline on a shared node. Use repeats and report spread.
@@ -39,7 +43,7 @@ has the detail behind most items; this list is the order to work through them in
 - [x] E17 on CUDA: `compute_graph` checks automatically; `compute_torch` remains asynchronous by default,
       with `check_geometry=True` or an explicit engine check before the next evaluation for recoverable errors.
 - [ ] E18: bond scans (dimers, crowded bonds) per real checkpoint through mace-torch, CPU, spline and GPU.
-- [x] CUDA allocation/runtime failures invalidate the engine and require reload; capture and resource cleanup
+- [x] CUDA runtime failures invalidate the engine and require reload (out of memory resets it and stays usable); capture and resource cleanup
       are exception-safe and allocation-failure injection is tested.
 - [ ] Transactional whole-engine allocation-failure recovery; resource limits for very large image enumerations.
 - [x] fp32 total energies with large atomic offsets: CPU/CUDA and Metal host outputs preserve double offsets.
@@ -64,7 +68,51 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] LAMMPS pair style (needs ghost-atom feature exchange between layers or a 2x cutoff ghost recompute, and a
       C++ `.tmace` reader). Decide whether the first release claims MD use without it.
 - [ ] Exact radial mode on CUDA and Metal (both require splines); mixed heads in one batch; per-atom virials.
+- [x] `TurboMACE.compute` for many structures on CUDA: GPU neighbour list from 128 atoms per call, chunks under
+      the automatic atom budget with out-of-memory back-off, any iterable of `ase.Atoms` (`PERF_NOTES.md`,
+      "TurboMACE.compute on many structures"). Open: the ~0.9 ms fixed cost per call of the GPU path, which sets
+      the 128-atom threshold.
 - [ ] Remaining CUDA and CPU performance ideas in `CLAUDE.md` and `PERF_NOTES.md`.
+- [ ] Batched relaxation (`turbomace.relax`; user docs `docs/workflow/relax.md`, results `PERF_NOTES.md`):
+  - Done: FIRE, FIRE 2.0, ABC-FIRE, L-BFGS, BFGS; fixed and variable cell; in-flight refill with a cost model
+    (`refill="auto"` within 1.1% of the best fixed policy); batching never slower than serial (A100 and CPU), so
+    `serial_atoms` is opt-in; element groups when spline tables exceed the budget; A100 benchmarks against torch-sim,
+    mace-torch and ASE (strained set and MgO size sweep); CPU suite and GPU tests pass.
+  - Design, for picking it up: the cell is a log-strain `L` (`F = expm(L)`, cell `C0 F^T`, positions `s F^T`), its
+    gradient from the virial and the Frechet derivative of `expm` (`relax/cell.py`, fixed-order series, no host
+    branches); optimisers work on packed atom + cell rows with a per-system live mask and float64 state
+    (`relax/optimizers.py`); the driver (`relax/driver.py`) does one host sync per step (a status tensor: rebuild flag,
+    live atoms), keeps a host queue, refills by the ski-rental cost model `_StepModel` (`t(n) = a + b n` fitted
+    online), and backs off on CUDA out-of-memory. Neighbour lists are TurboMACE's own (`batched_neighbor_list`) with
+    the strain-aware skin rule shared with `TorchSimModel` and `SkinGraphBuilder` (change them together).
+  - Clean room: written from the papers in the module docstrings; torch-sim and ASE are black-box oracles in tests
+    and benchmarks only; do not read PhaseFinder's `fastrelax.py` (written against torch-sim internals).
+  - AIRSS-set benchmark: `python -m bench.compare_relax --set airss --airss-dir <directory of AIRSS .cell starts>
+    --device gpu --precision fp32` (then fp64, then `--tools turbomace --refill eager,auto,0.5`).
+  - Calibrate `_BYTES_PER_ATOM` (the CUDA per-atom memory estimate behind the automatic `max_atoms`).
+  - Metal check (`device="metal"`, fp32).
+  - Known simplifications, to revisit if a benchmark points at them: neighbour lists are rebuilt for the whole batch
+    on a refill (not spliced per system); FIRE 2.0 does not re-evaluate forces after its half step back.
+  - Flaky: `tests/qualification/test_q1_parity.py::test_cpu_against_mace[residual-exact-tols0]` failed once in the full
+    CPU suite (forces 2.4e-9 against 1.5e-9) and passes alone at 1 and 4 threads: order or state from an earlier test.
+  - Jobs (BlueBEAR scripts, any Slurm cluster with the module lines adapted): `sbatch --account=<project>
+    --export=ALL,TM_ENV=<python env>[,CUDA_STUB_DIR=<dir>] scripts/cluster/<script>`, where `TM_ENV` has torch, ase,
+    mace-torch, torch-sim and this TurboMACE (pass it with `--export`: BlueBEAR does not copy the shell's variables
+    into a job). `relax_cpu.slurm` (CPU suite; `CUDA_STUB_DIR` on CPU nodes for a CUDA build), `relax_gpu.slurm`
+    (rebuilds the editable install, GPU tests, strained-set benchmark), `relax_sweep.slurm` (size, policy, queue and
+    mixed sweeps; `STAGES=` selects), `relax_sweep_cpu.slurm`, `md_gpu.slurm` (`MD_STAGES=`). Logs go to
+    `build/jobs/`, JSON to `bench/results/`; publish through `bench/baselines/` and `python -m bench.report`.
+
+- [ ] Batched MD (`turbomace.md`, NVE / Langevin / Bussi at fixed cell):
+  - [x] A100 benchmark against torch-sim and ASE (jobs 59752850, 59798317; `PERF_NOTES.md`): 2-10x faster than
+    torch-sim with the same engine, about 30x faster than torch-sim with mace-torch.
+  - [x] Bussi's 318.6 K over the second 0.5 ps of the strained-set benchmark: the cells are still releasing energy
+    (`bench/diagnose_md_thermostat.py`); after 4 ps, or with `tau` 20 fs, it is 300-301 K. The full ensemble
+    qualification (E21: distributions, effective samples per second) is still open.
+  - Then decide whether to deprecate `turbomace.torchsim` (torch-sim kept only as a benchmark reference).
+  - NPT (stochastic cell rescaling, Bernetti and Bussi 2020) after the pressure-bias qualification (E20).
+  - Move the shared batching helpers of `relax/driver.py` and `md/driver.py` into one module.
+  - Metal check.
 
 ## Documentation and housekeeping
 - [x] Metal and the comparison benchmarks are documented: `README.md`, `docs/` (installation, configuration,

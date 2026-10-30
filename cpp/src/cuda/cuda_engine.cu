@@ -49,12 +49,15 @@ using fp = TM_REAL;  // feature / activation type of this build (geometry and ou
   do {                                                                                     \
     cudaError_t e_ = (x);                                                                  \
     if (e_ != cudaSuccess)                                                                 \
-      throw cuda_detail::RuntimeError(std::string("CUDA error: ") + cudaGetErrorString(e_) +     \
-                               " at " __FILE__ ":" + std::to_string(__LINE__));            \
+      cuda_detail::throw_cuda_error(e_, std::string("CUDA error: ") + cudaGetErrorString(e_) + \
+                                    " at " __FILE__ ":" + std::to_string(__LINE__));     \
   } while (0)
 #define CB(x)                                                                              \
   do {                                                                                     \
     cublasStatus_t s_ = (x);                                                               \
+    if (s_ == CUBLAS_STATUS_ALLOC_FAILED)                                                  \
+      throw cuda_detail::OutOfMemory("cuBLAS error: out of memory at " __FILE__ ":" +      \
+                                     std::to_string(__LINE__));                            \
     if (s_ != CUBLAS_STATUS_SUCCESS)                                                       \
       throw cuda_detail::RuntimeError("cuBLAS error " + std::to_string(int(s_)) +                 \
                                " at " __FILE__ ":" + std::to_string(__LINE__));            \
@@ -2589,8 +2592,10 @@ void TM_ENGINE::set_options(const Options& o) {
 }
 void TM_ENGINE::set_present_elements(const std::vector<int32_t>& els) {
   impl->require_usable();
-  impl->present = els;
-  std::sort(impl->present.begin(), impl->present.end());
+  std::vector<int32_t> sorted = els;
+  std::sort(sorted.begin(), sorted.end());
+  if (impl->prepared && sorted == impl->present) return;  // same set: keep the spline tables and graph
+  impl->present = std::move(sorted);
   impl->prepared = false;
   CK(cudaSetDevice(impl->device));
   impl->drop_graph();
@@ -2862,6 +2867,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   E.stream = user;
   CB(cublasSetStream(E.blas, user));
   CK(cudaGetLastError());
+  } catch (const cuda_detail::OutOfMemory&) {
+    // abort_compute drops the graph, the cached graph version and the prepared tables, so the next
+    // call rebuilds them like a freshly loaded engine; buffers that did grow are kept for reuse.
+    E.abort_compute(user);
+    throw;
   } catch (const cuda_detail::RuntimeError&) {
     E.poisoned = true;
     E.abort_compute(user);

@@ -1,0 +1,68 @@
+# Molecular dynamics
+
+`turbomace.md.md` runs molecular dynamics for many structures at once on the model's device, at fixed cells: NVE, or NVT with a Langevin or a Bussi thermostat. Like {doc}`relax`, it drives the engine directly, without torch-sim or ASE, and needs torch.
+
+```python
+import turbomace as tm
+from turbomace.md import md
+
+model = tm.load("model.tmace", device="cuda", precision="fp32")
+replicas = [atoms.copy() for _ in range(64)]                   # independent replicas of one structure
+results = md(replicas, model, ensemble="nvt_langevin", temperature=300, timestep=1.0, steps=10_000)
+for r in results:
+    print(r.log["temperature"][-1], r.energy, r.atoms.get_velocities().shape)
+```
+
+Each result holds the final `ase.Atoms` with velocities and a `SinglePointCalculator` (final energy, forces and, for fully periodic structures, the potential stress), a `log` array, optional `trajectory` frames, `energy`, `failed` and `steps`. Results come back in input order; a single `ase.Atoms` (instead of a list) gives a single result. Positions are not wrapped into the cell.
+
+## Options
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `ensemble` | `"nvt_langevin"` | `"nve"`, `"nvt_langevin"` or `"nvt_bussi"` (see below) |
+| `temperature` | `300` | Target temperature (K), one value or one per structure. It also sets the Maxwell-Boltzmann velocities of structures that carry none |
+| `timestep` | `1.0` | Time step (fs) |
+| `steps` | `1000` | Number of steps |
+| `friction` | `0.01` | Langevin friction (1/fs) |
+| `tau` | `100` | Bussi time constant (fs) |
+| `seed` | `0` | Seed of the initial velocities (per structure) and the thermostat noise (per batch) |
+| `fix_com` | `True` | Remove each structure's centre-of-mass momentum from the initial velocities and after every Langevin noise step; the temperature then counts `3n - 3` degrees of freedom |
+| `skin` | `0.5` | Verlet skin (Å) of the neighbour list |
+| `max_atoms` | auto | Atom budget of a batch. On CUDA it is estimated from free device memory and halved after an out-of-memory error; on the CPU it is 4096 |
+| `max_systems` | unlimited | Cap on the structures in a batch (`1` runs them one at a time) |
+| `log_interval` | `10` | Log every this many steps (and the first and last step) |
+| `trajectory_interval` | `0` | Keep the positions every this many steps (`0`: none) |
+| `callback` | | Called with an `MDFrame` (step, structure indices, energies, temperatures, pressures of one batch) at every log step; each call costs one host synchronisation |
+| `return_stats` | `False` | Also return counters: steps, atom-steps, rebuilds, host syncs, batches, wall time |
+
+Units are ASE's for the structures and results (Å, eV, amu; velocities in Å per ASE time unit, as `Atoms.get_velocities`). Structures that carry momenta keep their velocities (minus the centre-of-mass motion with `fix_com`); the others get Maxwell-Boltzmann velocities at their temperature, drawn from `seed` and their index, so they do not depend on batching.
+
+The `log` is a structured array with the fields `step`, `energy` (potential, eV), `kinetic` (eV), `temperature` (K) and `pressure` (GPa, including the kinetic term; NaN unless the structure is periodic in all three directions). The virial is computed only on log steps.
+
+## Integrators
+
+The integrators are written from the papers:
+
+- **NVE** (`"nve"`): velocity Verlet, Swope, Andersen, Berens and Wilson, J. Chem. Phys. 76, 637 (1982). It matches ASE's `VelocityVerlet` step for step.
+- **Langevin** (`"nvt_langevin"`): the BAOAB splitting of Leimkuhler and Matthews, Appl. Math. Res. Express 2013, 34 (2013), with the exact Ornstein-Uhlenbeck step `v ← c₁ v + √((1 − c₁²) kT/m) ξ`, `c₁ = exp(−γ Δt)`.
+- **Bussi** (`"nvt_bussi"`): velocity Verlet followed by stochastic velocity rescaling, Bussi, Donadio and Parrinello, J. Chem. Phys. 126, 014101 (2007), eq. A7. The chi-square variate is a sum of squared normals, so it is exact for any number of degrees of freedom.
+
+The Langevin and Bussi kinetic energies follow the canonical (Gamma) distribution (`tests/test_md.py`). Both are coupling times, not instant temperature control: the kinetic energy relaxes to the target over `tau` (Bussi) or about `1/(2 friction)` (Langevin). Structures that are still releasing potential energy, such as rattled or strained starts relaxing towards a minimum, run hot by roughly the heating rate times that time until they settle (on strained, rattled 2–24 atom cells, Bussi with `tau=100` fs averaged 318 K over 0.5–1 ps and 301 K over 2–4 ps). Equilibrate before sampling, or use a shorter `tau` or a larger `friction` for the equilibration. NPT is not available yet; it waits for the pressure-bias qualification across neighbour-list rebuilds (see {doc}`validation`).
+
+## Batching
+
+Every structure runs the same number of steps, so a batch never changes while it runs. Structures wait in a queue; a batch is filled up to `max_atoms` (and `max_systems`) in input order, runs to the end, and the next one starts. Small structures are therefore evaluated many at a time, and large ones fill the device on their own.
+
+Each step evaluates the whole batch in one engine call and reads one small status tensor from the device: whether the neighbour list must be rebuilt, and whether the previous evaluation produced a non-finite energy or force. That is the only host synchronisation of a step; logs and trajectory frames are copied to the host asynchronously.
+
+A structure whose energy or forces become non-finite is returned as `failed`, with its input geometry; the other structures of its batch go on from their last step. On CUDA, an out-of-memory error halves the atom budget and continues the batch's structures from their last completed step in smaller batches; a single structure that does not fit on its own is returned as `failed`.
+
+Velocity Verlet does not depend on the batching: a structure's NVE trajectory is the same alone or in any batch. The thermostat noise comes from one random generator per batch, so a Langevin or Bussi trajectory depends on how the structures were batched (its statistics do not).
+
+## Neighbour lists
+
+The driver uses TurboMACE's own lists, as the relaxer does: the GPU cell list ({func}`turbomace.neighbors.cuda_neighbor_list`) on CUDA, the native list once per structure on the CPU. Lists are built at `r_max + skin` and reused while no pair can have entered the cutoff; a reused list gives the same trajectory as rebuilding every step.
+
+## Benchmarks
+
+`bench/compare_md.py` compares speed and accuracy with torch-sim's `integrate` (driving `TorchSimModel`) and ASE's MD classes (driving `TurboMACECalculator`); `bench/sweep_md.py` measures speed against structure size, also against mace-torch. See {doc}`performance` and `bench/README.md`.

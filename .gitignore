@@ -9,3 +9,13 @@ bench/results/
 .venv-cluster/
 .conda/
 docs/_build/
+# local tools, environments and editor files
+.claude/
+CLAUDE.local.md
+.venv*/
+.DS_Store
+.ipynb_checkpoints/
+# model checkpoints and trajectories (fetched or produced locally; build/models is already ignored)
+*.model
+*.pt
+*.traj

@@ -327,8 +327,18 @@ def maybe_plot(path, rows, x, series, y, ylabel, title, logy=True):
     return path
 
 
+def public_args(args):
+    """The run arguments with absolute paths reduced to file names, so result files can be archived and
+    published without the machine's directory layout."""
+    import os
+
+    return {k: os.path.basename(v) if isinstance(v, str) and os.path.isabs(v) else v for k, v in args.items()}
+
+
 def write_json(path, payload):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(payload.get("args"), dict):
+        payload = {**payload, "args": public_args(payload["args"])}
     path.write_text(json.dumps(payload, indent=2, default=str))
     return path

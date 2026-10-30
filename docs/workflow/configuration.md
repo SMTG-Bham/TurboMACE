@@ -21,13 +21,14 @@ This page lists every option and environment variable. Defaults are shown in the
 
 ## Per call
 
-`TurboMACE.compute(atoms, forces=True, stress=True, node_energy=False)` and the graph-level calls `compute_graph(g, forces=True, virial=True, node_energy=False, features=None)` and `compute_torch(..., forces=True, virial=True, features=None, node_energy=False, *, check_geometry=False)`.
+`TurboMACE.compute(atoms, forces=True, stress=True, node_energy=False, max_atoms=None)` and the graph-level calls `compute_graph(g, forces=True, virial=True, node_energy=False, features=None)` and `compute_torch(..., forces=True, virial=True, features=None, node_energy=False, *, check_geometry=False)`.
 
 | Option | Effect |
 | --- | --- |
 | `forces=True/False` | Skip forces to make the call cheaper. |
 | `stress=True/False` (`virial=` in `compute_graph` and `compute_torch`) | Skip the stress. |
 | `node_energy=True/False` | Also return atomic energies, in input atom order. |
+| `max_atoms` (`compute` only) | Atoms per engine call on a CUDA model; the default is chosen from the free GPU memory, as in `relax`. Larger batches are split into consecutive chunks, and a chunk that runs out of memory is retried at half the size. Ignored on the CPU and Metal, and for calls under 128 atoms (which keep the host neighbour list). |
 | `features` | Per-system features for models with embeddings; see {doc}`features`. |
 | `check_geometry` | `compute_torch` only, default `False`. CUDA calls remain asynchronous with trusted geometry by default; `True` synchronizes and raises recoverable geometry errors. CPU/Metal always check geometry. CUDA `compute_graph` checks automatically after transferring outputs to the host. |
 
@@ -37,6 +38,8 @@ This page lists every option and environment variable. Defaults are shown in the
 | --- | --- |
 | `TurboMACECalculator(model, radial=, spline_tol=, skin=, neighbor_backend=)` | `radial` and `spline_tol` apply when `model` is a path (default `"spline"`, `1e-7`; loaded on the CPU in fp64). With an already loaded model, leave them unset: a value that differs from how the model was loaded raises `ValueError`. `skin` (default `0.5` Å; `0` rebuilds the neighbour list on every call) enables reuse of the neighbour list, also under a changing cell; `neighbor_backend` is `"native"`, `"vesin"` or `"cuda"` (the GPU cell list); the default is `"cuda"` for a CUDA model and `"native"` otherwise. When the cell is periodic in all directions the stress is computed together with the forces. |
 | `TorchSimModel(model, ...)` | `device`, `dtype` (default `torch.float64`; MPS requires `torch.float32` explicitly), `skin` (default `0.5` Å; `0` rebuilds the neighbour list every call; reuse under a changing cell follows the strain rule in {doc}`torchsim`), `compute_forces`, `compute_stress`, `radial`, `spline_tol`, `neighbor_list_fn`. See {doc}`torchsim`. |
+| `turbomace.relax.relax(structures, model, ...)` | `optimizer` (default `"lbfgs"`), `fmax`, `steps`, `relax_cell`, `pressure`, `skin`, `max_atoms` (auto: free GPU memory, halved after an out-of-memory error; 4096 on the CPU), `max_systems`, `batching`, `serial_atoms`, `refill`, `optimizer_kwargs`, `return_stats`. A CUDA out-of-memory error during a step halves the atom budget and requeues the batch from its current geometry with fresh optimiser state; a single structure that still does not fit is returned as `failed` (no warning: it is reported in the result). See {doc}`relax`. |
+| `turbomace.md.md(structures, model, ...)` | `ensemble` (default `"nvt_langevin"`; `"nve"`, `"nvt_bussi"`), `temperature` (K, one or per structure), `timestep` (fs), `steps`, `friction` (1/fs), `tau` (fs), `seed`, `fix_com`, `skin`, `max_atoms` (auto as for `relax`), `max_systems`, `log_interval`, `trajectory_interval`, `callback`, `return_stats`. A CUDA out-of-memory error halves the atom budget and continues the batch's structures from their last completed step; a single structure that still does not fit, or one whose energy or forces become non-finite, is returned as `failed` (no warning: it is reported in the result). See {doc}`md`. |
 
 ## Engine
 

@@ -1,0 +1,101 @@
+# Structure relaxation
+
+`turbomace.relax.relax` relaxes many structures at once on the model's device, with or without the cell. It drives the engine directly, without torch-sim or ASE, and needs torch.
+
+```python
+import turbomace as tm
+from turbomace.relax import relax
+
+model = tm.load("model.tmace", device="cuda", precision="fp32")
+results = relax(structures, model, optimizer="lbfgs", fmax=0.01)          # variable cell
+results = relax(molecules, model, optimizer="fire", relax_cell=False)     # positions only
+for r in results:
+    print(r.converged, r.steps, r.energy, r.atoms.get_forces().shape)
+```
+
+Each result holds the final `ase.Atoms`, with a `SinglePointCalculator` that stores the final energy, forces and stress (variable cell). It also has `energy`, `converged`, `failed` and `steps`. Results come back in input order; a single `ase.Atoms` (instead of a list) gives a single result.
+
+## Options
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `optimizer` | `"lbfgs"` | `"fire"`, `"fire2"`, `"abc_fire"`, `"lbfgs"` or `"bfgs"` (see below) |
+| `fmax` | `0.01` | Convergence threshold (eV/Å): the largest atomic force and, for a variable cell, the largest row of the cell force |
+| `steps` | `1500` | Maximum optimiser steps per structure |
+| `relax_cell` | `True` | `False` relaxes positions at a fixed cell. It works for molecules and slabs, and skips the stress computation. `True` needs all three directions periodic |
+| `pressure` | `0.0` | External pressure (eV/Å³). The enthalpy `E + pV` is minimised; the reported energy is `E` |
+| `skin` | `0.5` | Verlet skin (Å) of the neighbour list |
+| `max_atoms` | auto | Atom budget of a batch. On CUDA it is estimated from free device memory and halved after an out-of-memory error; on the CPU it is 4096 |
+| `max_systems` | unlimited | Cap on the structures in a batch |
+| `batching` | `"auto"` | `"auto"` batches whatever fits `max_atoms` together; a structure runs alone when nothing else fits next to it (see the cost model below). `"batched"` ignores `serial_atoms`; `"serial"` relaxes one structure at a time |
+| `serial_atoms` | none | With `"auto"`, relax structures of at least this many atoms on their own (opt-in) |
+| `refill` | `"auto"` | When finished structures are replaced by queued ones (see below): `"auto"`, `"eager"` or a live-atom fraction |
+| `optimizer_kwargs` | | Overrides of the optimiser parameters, for example `{"maxstep": 0.1}`, `{"memory": 50}` |
+| `return_stats` | `False` | Also return counters: steps, rebuilds, refills, host syncs, wall time |
+
+## Optimisers
+
+All five optimisers run batched on the device, with float64 state. Each structure has its own step size, history and convergence flag. The defaults are the published ones and match ASE's documented defaults.
+
+- **FIRE** (`"fire"`): Bitzek et al., Phys. Rev. Lett. 97, 170201 (2006). Explicit Euler, with the step capped at 0.2 Å per structure.
+- **FIRE 2.0** (`"fire2"`): Guénolé et al., Comput. Mater. Sci. 175, 109584 (2020). Semi-implicit Euler with an initial delay of 20 steps, and a half step back after an uphill step. The step back is bounded by the step actually taken.
+- **ABC-FIRE** (`"abc_fire"`): Echeverri Restrepo and Andric, Comput. Mater. Sci. 218, 111978 (2023). FIRE 2.0 with bias-corrected mixing and a velocity cap per component.
+- **L-BFGS** (`"lbfgs"`): Nocedal and Wright, *Numerical Optimization*, Algorithm 7.4. 20 stored pairs, scaled initial Hessian. The longest row of a step is capped at 0.2 Å.
+- **BFGS** (`"bfgs"`): the inverse-Hessian update (Nocedal and Wright, eq. 6.17). Initial Hessian 70 eV/Å² as in ASE. A pair with non-positive curvature is skipped. It stores a dense matrix per structure, so batches of large cells are limited by a 2 GiB budget.
+
+## Variable cell
+
+The cell is relaxed through its log-strain `L`. The deformation is `F = expm(L)`, the cell is `C0 Fᵀ` and the positions are `s Fᵀ`, where `C0` is the starting cell and `s` the positions in the starting frame. The cell gradient follows from the engine's virial and the Fréchet derivative of the matrix exponential. This is the same parametrisation as ASE's `FrechetCellFilter`, and the cell forces are divided by the number of atoms as there.
+
+The matrix exponential uses a fixed-order series, so no step synchronises with the host to choose an order. A structure stops and is reported as `failed`, with its input geometry and a NaN energy, in three cases:
+
+- its volume leaves 1/3 to 3 times its starting volume;
+- its energy or forces become non-finite;
+- (on CUDA) it does not fit in device memory on its own.
+
+## Batching and refill
+
+Structures wait in a queue. A batch is filled up to `max_atoms`, looking past a structure that does not fit at up to 64 smaller ones.
+
+Each step evaluates the whole batch in one engine call. It then reads one small status tensor from the device: whether the neighbour list must be rebuilt, and how much of the batch is still live. That is the only host synchronisation of the step.
+
+A structure that converges, fails or runs out of steps is frozen: it takes zero steps but stays in the engine graph until the next refill. A refill returns finished structures, compacts the batch and admits queued ones. It changes the graph, so it costs a neighbour-list rebuild and the engine's graph preparation, which is a host sort on CUDA. The `refill` policy decides when to pay that:
+
+- `"auto"`:
+  - refills whenever the skin forces a rebuild anyway, when the refill is free;
+  - otherwise, refills once the time lost to frozen atoms since the last refill exceeds the measured cost of a refill (the median of the recent refills). This is the ski-rental rule: at most twice the cost of the best fixed choice.
+- `"eager"`: refills as soon as any structure finishes.
+- a number `t`: refills once fewer than `t` of the batch's atoms are live (`0.5` is PhaseFinder's rule).
+
+The results do not depend on the policy: each structure's trajectory is the same in any batch.
+
+### Cost model
+
+The driver fits the wall time of a plain step (no refill, no rebuild) to `t(n) = a + b n` for a batch of `n` atoms, with exponential forgetting. `a` is the fixed part of a step: kernel launches, the optimiser and the host sync. `b` is the cost per atom. Until the batch size has varied by more than 10%, `a` is a prior (3 ms on CUDA, 1 ms on the CPU, never more than half the observed step) and `b` follows from the mean. `RelaxStats.step_overhead` and `step_time_per_atom` report the fit.
+
+- **Refill.** Frozen atoms that queued structures could replace waste their share `t(n)/n` of every step. Frozen atoms with nothing waiting to replace them waste only `b`: removing them saves their per-atom work, but not the fixed part.
+- **Serial or batched.** `k` structures in one batch cost `a + b Σnᵢ` per step, against `Σ(a + b nᵢ)` alone. Batching therefore saves `(k − 1) a` per step, and the refill rule bounds what frozen atoms cost. So `"auto"` batches whatever fits the atom budget, and a structure runs alone only when nothing else fits next to it. On an A100 with MACE-OMAT-0, batching was never slower than serial: 1.1× faster at 4096 atoms per structure, and equal from 8000 atoms, where one structure fills the budget.
+
+## Neighbour lists
+
+The relaxer uses TurboMACE's own lists:
+
+- **CUDA:** the GPU cell list, {func}`turbomace.neighbors.cuda_neighbor_list`.
+- **CPU:** the native list, called once per structure.
+
+Lists are built at `r_max + skin` and reused under the same strain-aware rule as the torch-sim model (see {doc}`torchsim`). Cell steps therefore do not force rebuilds.
+
+## Accuracy and speed
+
+The tests in `tests/test_relax.py` check, for all five optimisers, that the relaxer reaches the same minima as ASE's optimisers with `FrechetCellFilter`. They use a smooth Lennard-Jones potential, so the minima are unique:
+
+- **Variable cell:** at `fmax` 1e-5, energy within 1e-8 eV/atom and cell lengths within 5e-4 Å. Soft argon lets a converged cell sit anywhere within the force threshold: at `fmax` 1e-4 two correct runs still differ by up to about 2e-3 Å.
+- **Fixed cell:** energy within 1e-6 eV/atom at `fmax` 1e-4, also for a cluster.
+
+They also check that:
+
+- the step counts follow ASE's for the same algorithm;
+- returned energies, forces and stresses equal a fresh calculator's;
+- the refill policies give identical results.
+
+`python -m bench.compare_relax` compares speed and final energies against torch-sim's `optimize` with `TorchSimModel` (see {doc}`performance`).

@@ -49,3 +49,14 @@ def test_atomic_energies_match_mace_across_apis(model_and_reference, derivatives
     np.testing.assert_allclose(single["node_energy"], expected[:len(structures[0])],
                                rtol=0, atol=1e-10)
     assert "node_energy" not in tm.compute(structures[0])
+
+
+def test_compute_accepts_any_iterable_of_structures(model_and_reference):
+    tm, _ = model_and_reference
+    structures = sample_structures()
+    expected = tm.compute(structures, node_energy=True)
+    for batch in (tuple(structures), iter(structures), (a for a in structures)):
+        got = tm.compute(batch, node_energy=True)
+        assert got["energy"].shape == (len(structures),)
+        for k in expected:
+            np.testing.assert_array_equal(got[k], expected[k])
