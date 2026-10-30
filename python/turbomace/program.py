@@ -164,8 +164,11 @@ class Program:
             The name ``"<prefix>#<counter>"`` under which the tensor was stored.
         """
         name = f"{prefix}#{self._counter}"
+        while name in self.tensors:
+            self._counter += 1
+            name = f"{prefix}#{self._counter}"
         self._counter += 1
-        self.tensors[name] = np.ascontiguousarray(np.asarray(array, dtype=dtype))
+        self.tensors[name] = np.array(array, dtype=dtype, copy=True, order="C", ndmin=1)
         return name
 
     def add_op(self, op: str, inputs, output: str, attrs=None, params=None) -> str:
