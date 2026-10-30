@@ -51,7 +51,7 @@ cudaError_t cudaMemcpy(void* dst, const void* src, size_t bytes, cudaMemcpyKind)
 }
 
 template <class T>
-void check_overflow_preserves_buffer(size_t requested) {
+void check_overflow_preserves_buffer(size_t requested, bool exact = false) {
   turbomace::cuda_detail::DeviceBuffer<T> buffer;
   const T value = T(7);
   buffer.upload(&value, 1);
@@ -60,7 +60,10 @@ void check_overflow_preserves_buffer(size_t requested) {
   const size_t before_malloc = malloc_calls, before_free = free_calls;
   bool rejected = false;
   try {
-    buffer.ensure(requested);
+    if (exact)
+      buffer.ensure_exact(requested);
+    else
+      buffer.ensure(requested);
   } catch (const std::overflow_error&) {
     rejected = true;
   }
@@ -126,11 +129,14 @@ int main() {
   }
   assert(free_calls == frees_after_failure);  // the destructor freed nothing
   assert(allocations.erase(leaked) == 1);     // only the injected failure kept the allocation
+  std::free(leaked);
   assert(allocations.empty());
   // Overflow in the requested byte count, growth headroom, or its byte count.
   const size_t maximum = std::numeric_limits<size_t>::max();
   check_overflow_preserves_buffer<int>(maximum / sizeof(int) + 1);
   check_overflow_preserves_buffer<char>(maximum);
   check_overflow_preserves_buffer<int>(maximum / sizeof(int));
+  // The arena uses exact growth and must reject byte-count overflow before releasing live storage.
+  check_overflow_preserves_buffer<int>(maximum / sizeof(int) + 1, true);
   assert(allocations.empty());
 }

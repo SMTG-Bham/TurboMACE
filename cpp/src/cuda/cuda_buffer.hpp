@@ -73,6 +73,8 @@ struct DeviceBuffer {
   }
   void ensure_exact(size_t m) {  // grow-only like ensure, but to exactly m elements (no 25% headroom)
     if (m <= n) return;
+    if (m > std::numeric_limits<size_t>::max() / sizeof(T))
+      throw std::overflow_error("CUDA buffer allocation size exceeds size_t");
     T* old = std::exchange(p, nullptr);
     n = 0;
     if (old) check_buffer_cuda(cudaFree(old), "cudaFree");
