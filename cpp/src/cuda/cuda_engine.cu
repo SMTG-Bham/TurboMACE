@@ -341,6 +341,14 @@ struct CudaEngineImpl {
   // harmonics of the tile's edges into tile_y (and, in the backward pass, a zeroed tile_gy), bound as
   // value Y with the tile's first edge at row 0 (#26)
   void tile_sph(const Tile& t, bool bwd);
+  // every op that reads edge geometry is tiled: vec, r, dE/dr and dE/dvec live per tile, forces and the
+  // per-atom virial are accumulated tile by tile (#29)
+  bool geo_tiled = false;
+  DBuf<double> tile_vec, tile_r, tile_dvec, f_int, w_node;
+  DBuf<fp> tile_gr;
+  const double* cur_pos = nullptr;
+  const double* cur_shifts = nullptr;
+  void tile_geom(const Tile& t, bool bwd);
   // copy the tile's rows of value v between its graph-sized buffer and its tile buffer (block by block)
   void tile_rows_copy(int v, const Tile& t, fp* graph, fp* tile, bool to_tile) {
     const DValue& d = values[size_t(v)];
@@ -450,6 +458,96 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
   double Yl[kMaxY];
   sph::eval<double>(L, v[0] * inv, v[1] * inv, v[2] * inv, Yl);
   for (int k = 0; k < nY; ++k) Y[e * nY + k] = fp(Yl[k]);
+}
+
+// ---------------------------------------------------------------- per-tile geometry and forces (#29)
+// vec and r of edges [e0, e0 + n) into tile buffers (row e - e0): the arithmetic and error flags of k_geom
+__global__ void k_geom_tile(int64_t e0, int64_t n, const double* __restrict__ pos, const double* __restrict__ shifts,
+                            const int64_t* __restrict__ node_perm, const int64_t* __restrict__ edge_perm,
+                            const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv, double* vec, double* r,
+                            int* error) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const int64_t e = e0 + i;
+  const int64_t ue = edge_perm[e];
+  const int64_t s = node_perm[snd[e]], t = node_perm[rcv[e]];
+  double v[3];
+  int invalid = 0;
+  for (int k = 0; k < 3; ++k) {
+    v[k] = pos[3 * t + k] - pos[3 * s + k] + shifts[3 * ue + k];
+    if (!isfinite(v[k]) || !isfinite(shifts[3 * ue + k])) invalid |= 1;
+  }
+  double r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+  if (!isfinite(r2)) invalid |= 1;
+  if (v[0] == 0 && v[1] == 0 && v[2] == 0) invalid |= 2;
+  else if (r2 == 0) invalid |= 4;
+  if (invalid) {
+    atomicOr(error, invalid);
+    v[0] = 1; v[1] = v[2] = 0; r2 = 1;
+  }
+  for (int k = 0; k < 3; ++k) vec[3 * i + k] = v[k];
+  r[i] = sqrt(r2);
+}
+// dE/dvec of the tile's edges (row e - e0) from its dE/dY and dE/dr: the per-edge arithmetic of k_dvec
+__global__ void k_tile_dvec(int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
+                            const fp* __restrict__ gY, const fp* __restrict__ gr, double* dvec, int L, int nY) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  double Yb[kMaxY], G[3 * kMaxY];
+  double out[3] = {0, 0, 0};
+  if (r[i] > 0) {
+    double u[3];
+    const double inv = 1.0 / r[i];
+    for (int k = 0; k < 3; ++k) u[k] = vec[3 * i + k] * inv;
+    sph::eval_grad<double>(L, u[0], u[1], u[2], 1.0 / r[i], Yb, G);
+    for (int k = 0; k < nY; ++k) {
+      const double w = gY[i * nY + k];
+      out[0] += w * G[3 * k];
+      out[1] += w * G[3 * k + 1];
+      out[2] += w * G[3 * k + 2];
+    }
+    for (int k = 0; k < 3; ++k) out[k] += gr[i] * u[k];
+  }
+  for (int k = 0; k < 3; ++k) dvec[3 * i + k] = out[k];
+}
+// receivers of the tile: f[n] -= sum of dE/dvec over its edges, w[n] += sum vec (x) dE/dvec (fixed order)
+__global__ void k_tile_recv_forces(int64_t nt, int64_t n0, const int64_t* __restrict__ row_ptr, int64_t e0,
+                                   const double* __restrict__ vec, const double* __restrict__ dvec, double* f,
+                                   double* w) {
+  const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (j >= nt) return;
+  const int64_t n = n0 + j;
+  double fs[3] = {0, 0, 0}, W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
+    const int64_t i = e - e0;
+    for (int a = 0; a < 3; ++a) {
+      fs[a] += dvec[3 * i + a];
+      for (int b = 0; b < 3; ++b) W[3 * a + b] += vec[3 * i + a] * dvec[3 * i + b];
+    }
+  }
+  for (int a = 0; a < 3; ++a) f[3 * n + a] -= fs[a];
+  for (int k = 0; k < 9; ++k) w[9 * n + k] += W[k];
+}
+// senders of the tile's edges: f[s] += sum of dE/dvec over its edges into the tile (fixed order)
+__global__ void k_tile_send_forces(int64_t ns, const int32_t* __restrict__ snodes, const int64_t* __restrict__ sptr,
+                                   const int32_t* __restrict__ sedges, int64_t e0, const double* __restrict__ dvec,
+                                   double* f) {
+  const int64_t b = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (b >= ns) return;
+  double fs[3] = {0, 0, 0};
+  for (int64_t q = sptr[b]; q < sptr[b + 1]; ++q) {
+    const int64_t i = sedges[q] - e0;
+    for (int a = 0; a < 3; ++a) fs[a] += dvec[3 * i + a];
+  }
+  const int64_t s = snodes[b];
+  for (int a = 0; a < 3; ++a) f[3 * s + a] += fs[a];
+}
+// internal-order forces to user order
+__global__ void k_scatter3(int64_t N, const int64_t* __restrict__ perm, const double* __restrict__ f, double* out) {
+  const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (j >= N) return;
+  const int64_t u = perm[j];
+  for (int a = 0; a < 3; ++a) out[3 * u + a] = f[3 * j + a];
 }
 
 // ---------------------------------------------------------------- graph build on the device (#28)
@@ -663,6 +761,20 @@ __global__ void k_sys_virial_fin(int chunks, const double* __restrict__ part, do
     wba += part[(s * chunks + c) * 9 + 3 * b + a];
   }
   virial[9 * s + 3 * a + b] = 0.5 * (wab + wba);
+}
+
+// virial per system from per-atom accumulators w (#29): fixed-order sum over the system's atoms, symmetrised
+__global__ void k_sys_virial_nodes(const int64_t* __restrict__ ptr, const int32_t* __restrict__ nodes,
+                                   const double* __restrict__ w, double* virial) {
+  extern __shared__ double sh[];
+  const int64_t s = blockIdx.x;
+  double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  for (int64_t q = ptr[s] + threadIdx.x; q < ptr[s + 1]; q += blockDim.x)
+    for (int k = 0; k < 9; ++k) W[k] += w[9 * int64_t(nodes[q]) + k];
+  block_reduce<9>(W, sh);
+  if (threadIdx.x == 0)
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) virial[9 * s + 3 * a + b] = 0.5 * (W[3 * a + b] + W[3 * b + a]);
 }
 
 __global__ void k_cvt(int64_t n, const double* x, fp* y) {
@@ -3177,12 +3289,21 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
           read(k, b_hi[size_t(j)]);
         }
   energy_tiled = E_id < n_val && local_any[size_t(E_id)];
+  geo_tiled = false;
   y_tiled = !tsegs.empty();
   for (int i = 0; i < n_ops && y_tiled; ++i) {
     const bool conv = ops[size_t(i)]->tag == "conv";
     if (conv && tseg_first[size_t(i)] < 0) y_tiled = false;
     for (size_t q = 0; q < ops[size_t(i)]->in.size(); ++q)
       if (ops[size_t(i)]->in[q] == Y_id && !(conv && q == 1)) y_tiled = false;
+  }
+  geo_tiled = y_tiled;  // and nothing outside a tiled layer reads edge geometry (r or its value)
+  static const std::set<std::string> geometry_ops = {"conv", "edge_sum", "zbl", "edge_mlp"};
+  for (int i = 0; i < n_ops && geo_tiled; ++i) {
+    const COp& op = *ops[size_t(i)];
+    bool reads = geometry_ops.count(op.tag) > 0;
+    for (int v : op.in) reads = reads || (v == r_id && op.tag != "radial");  // radial only provides spline tables
+    if (reads && tseg_of[size_t(i)] < 0) geo_tiled = false;
   }
   if (grads && E_id < n_val && values[size_t(E_id)].needs_grad && !energy_tiled) g[size_t(E_id)].add(T0);
 
@@ -3331,6 +3452,26 @@ void CudaEngineImpl::reorder_ops(bool tiled) {
     segs[size_t(at)].push_back(i);
     if (op.out >= 0) prod_seg[size_t(op.out)] = at;
   }
+  // a row-local op that reads only edge values (ZBL) goes to the layer of its first consumer, right after
+  // that layer's conv, so that nothing outside a tiled layer reads edge geometry (#29)
+  std::vector<int> cons_seg(values.size(), INT32_MAX);
+  for (size_t k = 0; k < segs.size(); ++k)
+    for (int i : segs[k])
+      for (int v : ops[size_t(i)]->in) cons_seg[size_t(v)] = std::min(cons_seg[size_t(v)], int(k));
+  for (size_t k = 0; k < segs.size(); ++k)
+    for (size_t q = 0; q < segs[k].size(); ++q) {
+      const COp& op = *ops[size_t(segs[k][q])];
+      if (op.tag == "conv" || !row_local_ops().count(op.tag) || op.out < 0) continue;
+      bool edge_only = !op.in.empty();
+      for (int v : op.in) edge_only = edge_only && values[size_t(v)].kind == Kind::Edge;
+      const int to = cons_seg[size_t(op.out)];
+      if (!edge_only || to == INT32_MAX || to <= int(k) || segs[size_t(to)].empty() ||
+          ops[size_t(segs[size_t(to)][0])]->tag != "conv")
+        continue;
+      const int i = segs[k][q];
+      segs[k].erase(segs[k].begin() + q--);
+      segs[size_t(to)].insert(segs[size_t(to)].begin() + 1, i);
+    }
   std::vector<std::unique_ptr<COp>> moved;
   for (const auto& sg : segs)
     for (int i : sg) moved.push_back(std::move(ops[size_t(i)]));
@@ -3539,10 +3680,25 @@ void CudaEngineImpl::build_tiles() {
   tile_key[1] = active_tile_rows;
 }
 
+void CudaEngineImpl::tile_geom(const Tile& t, bool bwd) {
+  const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+  if (ne)
+    k_geom_tile<<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, cur_pos, cur_shifts, g.node_perm.p, g.edge_perm.p,
+                                                      g.sender.p, g.receiver.p, tile_vec.p, tile_r.p,
+                                                      geometry_error.p);
+  gv.r.p = tile_r.p - e0;  // kernels index r by the global edge id
+  if (bwd) {
+    if (ne) CK(cudaMemsetAsync(tile_gr.p, 0, size_t(ne) * sizeof(fp), stream));
+    values[size_t(r_id)].grad.p = tile_gr.p - e0;
+  }
+}
+
 void CudaEngineImpl::tile_sph(const Tile& t, bool bwd) {
   const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
   const int nY = int(values[size_t(Y_id)].cols);
-  if (ne) k_sph_edges<<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, g.vec.p, g.r.p, tile_y.p, sh_lmax, nY);
+  const double* vec = geo_tiled ? tile_vec.p - 3 * e0 : g.vec.p;
+  const double* rr = geo_tiled ? tile_r.p - e0 : g.r.p;
+  if (ne) k_sph_edges<<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, vec, rr, tile_y.p, sh_lmax, nY);
   // kernels index Y and dE/dY by the global edge id: shift the base so edge e0 is row 0
   values[size_t(Y_id)].data.p = tile_y.p - e0 * nY;
   if (bwd) {
@@ -3586,7 +3742,9 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   m["op_workspaces"] = ws;
   m["tile_arena"] = bytes(E.tile_arena);
   m["tile_lists"] = bytes(E.t_snodes) + bytes(E.t_sedges) + bytes(E.t_sptr);
-  m["tile_edges"] = bytes(E.tile_y) + bytes(E.tile_gy);
+  m["tile_edges"] = bytes(E.tile_y) + bytes(E.tile_gy) + bytes(E.tile_vec) + bytes(E.tile_r) + bytes(E.tile_dvec) +
+                    bytes(E.tile_gr);
+  m["node_forces"] = bytes(E.f_int) + bytes(E.w_node);
   m["tile_rows_active"] = E.active_tile_rows;
   size_t free_b = 0, total_b = 0;
   if (cudaSetDevice(E.device) == cudaSuccess && cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
@@ -3652,8 +3810,6 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     g.N = N;
     g.E = Ne;
     g.S = S;
-    g.vec.ensure(3 * Ne);
-    g.r.ensure(Ne);
     E.version = nl_version;
     std::vector<int32_t> need = E.present;
     for (int el = 0; el < E.n_elements; ++el)
@@ -3711,8 +3867,6 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     g.sys_edge_ptr.upload(sep);
     g.sys_nodes.upload(sn_list);
     g.sys_edges.upload(se_list);
-    g.vec.ensure(3 * Ne);
-    g.r.ensure(Ne);
     E.version = nl_version;
     // elements present in this graph extend the prepared set
     std::vector<int32_t> need = E.present;
@@ -3744,7 +3898,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   for (size_t k = 0; k < E.values.size(); ++k) {
     DValue& v = E.values[k];
     if (v.kind != Kind::Edge) continue;
-    if (int(k) == E.Y_id && E.y_tiled) {  // harmonics per tile only (#26)
+    if ((int(k) == E.Y_id && E.y_tiled) || (int(k) == E.r_id && E.geo_tiled)) {  // per tile only (#26, #29)
       v.data.own = DBuf<fp>();
       v.grad.own = DBuf<fp>();
       v.data.view(nullptr, 0);
@@ -3753,6 +3907,24 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     }
     v.data.ensure(size_t(Ne * v.cols));
     if (v.needs_grad) v.grad.ensure(size_t(Ne * v.cols));
+  }
+  if (E.geo_tiled) {  // geometry per tile only (#29)
+    g.vec = DBuf<double>();
+    g.r = DBuf<double>();
+    E.g_vec = DBuf<double>();
+    double* const v0 = E.tile_vec.p;
+    E.tile_vec.ensure_exact(size_t(std::max<int64_t>(3 * E.tile_max_edges, 1)));
+    E.tile_r.ensure_exact(size_t(std::max<int64_t>(E.tile_max_edges, 1)));
+    if (need_forces || need_virial) {
+      E.tile_dvec.ensure_exact(size_t(std::max<int64_t>(3 * E.tile_max_edges, 1)));
+      E.tile_gr.ensure_exact(size_t(std::max<int64_t>(E.tile_max_edges, 1)));
+      E.f_int.ensure(size_t(3 * N));
+      E.w_node.ensure(size_t(9 * N));
+    }
+    if (E.tile_vec.p != v0) E.drop_graph();
+  } else {
+    g.vec.ensure(3 * Ne);
+    g.r.ensure(Ne);
   }
   if (E.y_tiled) {
     fp* const y0 = E.tile_y.p;
@@ -3775,12 +3947,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     if (E.data_fwd[k]) E.values[k].data.p = E.data_fwd[k];
   prof.begin("geom");
   CK(cudaMemsetAsync(E.geometry_error.p, 0, sizeof(int), E.stream));
-  if (N || Ne)
-    k_geom<<<nblocks(std::max(N, Ne), 128), 128, 0, E.stream>>>(
-        N, Ne, (const double*)pos_p, (const double*)shifts_p, g.node_perm.p, g.edge_perm.p,
+  E.cur_pos = (const double*)pos_p;
+  E.cur_shifts = (const double*)shifts_p;
+  const int64_t Ng = E.geo_tiled ? 0 : Ne;  // per-tile geometry: only the positions are checked here (#29)
+  if (N || Ng)
+    k_geom<<<nblocks(std::max(N, Ng), 128), 128, 0, E.stream>>>(
+        N, Ng, (const double*)pos_p, (const double*)shifts_p, g.node_perm.p, g.edge_perm.p,
         g.sender.p, g.receiver.p, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].data.p, E.sh_lmax, nY,
         E.geometry_error.p);
-  if (Ne) k_cvt<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, g.r.p, E.values[1].data.p);
+  if (Ng) k_cvt<<<nblocks(Ng, 256), 256, 0, E.stream>>>(Ng, g.r.p, E.values[1].data.p);
   prof.end();
   for (int i = 0; i < int(E.ops.size());) {
     const int ti = E.tseg_first[size_t(i)];
@@ -3796,6 +3971,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     for (const auto& t : E.tiles) {
       E.tile_view(t);
       E.tile_bind(ts, true);
+      if (E.geo_tiled) E.tile_geom(t, false);
       if (E.y_tiled) E.tile_sph(t, false);
       for (int v : ts.fwd_gather)
         E.tile_rows_copy(v, t, E.data_fwd[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
@@ -3854,8 +4030,13 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     return;
   }
   if (N && !E.energy_tiled) k_fill<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p);
-  E.g_vec.ensure(3 * Ne);
-  if (E.y_tiled && Ne) CK(cudaMemsetAsync(E.g_vec.p, 0, 3 * Ne * sizeof(double), E.stream));  // tiles add into it
+  if (!E.geo_tiled) E.g_vec.ensure(3 * Ne);
+  if (E.geo_tiled) {  // tiles add forces and the per-atom virial (#29)
+    if (N) CK(cudaMemsetAsync(E.f_int.p, 0, 3 * N * sizeof(double), E.stream));
+    if (N) CK(cudaMemsetAsync(E.w_node.p, 0, 9 * N * sizeof(double), E.stream));
+  } else if (E.y_tiled && Ne) {
+    CK(cudaMemsetAsync(E.g_vec.p, 0, 3 * Ne * sizeof(double), E.stream));  // tiles add into it
+  }
   prof.end();
   for (int i = int(E.ops.size()) - 1; i >= 0; --i) {
     if (const int ti = E.tseg_last[size_t(i)]; ti >= 0) {  // a tiled layer (#25)
@@ -3867,6 +4048,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         const int64_t nt = t.n1 - t.n0;
         E.tile_view(t);
         E.tile_bind(ts, true);
+        if (E.geo_tiled) E.tile_geom(t, true);
         if (E.y_tiled) E.tile_sph(t, true);
         for (int v : ts.bwd_gather)
           E.tile_rows_copy(v, t, E.data_fwd[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
@@ -3890,11 +4072,21 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         for (int v : ts.gprox)
           if (ts.g_off[size_t(v)] >= 0)
             E.tile_rows_copy(v, t, E.grad_glob[size_t(v)], E.tile_arena.p + ts.g_off[size_t(v)], false);
-        if (E.y_tiled) {  // fold this tile's dE/dY into dE/dvec (#26)
-          const int64_t e0 = E.row_ptr_h[size_t(t.n0)], ne = E.row_ptr_h[size_t(t.n1)] - e0;
+        const int64_t e0 = E.row_ptr_h[size_t(t.n0)], ne = E.row_ptr_h[size_t(t.n1)] - e0;
+        if (E.geo_tiled) {  // this tile's dE/dvec straight into forces and the per-atom virial (#29)
           if (ne)
-            k_dvec_add<<<nblocks(ne, 128), 128, 0, E.stream>>>(e0, ne, g.vec.p, g.r.p, E.tile_gy.p, E.g_vec.p,
-                                                               E.sh_lmax, nY);
+            k_tile_dvec<<<nblocks(ne, 128), 128, 0, E.stream>>>(ne, E.tile_vec.p, E.tile_r.p, E.tile_gy.p,
+                                                                E.tile_gr.p, E.tile_dvec.p, E.sh_lmax, nY);
+          if (t.n1 > t.n0)
+            k_tile_recv_forces<<<nblocks(t.n1 - t.n0, 128), 128, 0, E.stream>>>(
+                t.n1 - t.n0, t.n0, g.row_ptr.p, e0, E.tile_vec.p, E.tile_dvec.p, E.f_int.p, E.w_node.p);
+          if (t.nsnd)
+            k_tile_send_forces<<<nblocks(t.nsnd, 128), 128, 0, E.stream>>>(
+                t.nsnd, E.t_snodes.p + t.snode_off, E.t_sptr.p + t.sptr_off, E.t_sedges.p, e0, E.tile_dvec.p,
+                E.f_int.p);
+        } else if (E.y_tiled && ne) {  // fold this tile's dE/dY into dE/dvec (#26)
+          k_dvec_add<<<nblocks(ne, 128), 128, 0, E.stream>>>(e0, ne, g.vec.p, g.r.p, E.tile_gy.p, E.g_vec.p,
+                                                             E.sh_lmax, nY);
         }
       }
       E.tile_bind(ts, false);
@@ -3921,6 +4113,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     }
   }
   prof.begin("bwd final");
+  if (E.geo_tiled) {  // forces and virial were accumulated per tile (#29)
+    if (need_forces && fo_p && N)
+      k_scatter3<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.node_perm.p, E.f_int.p, (double*)fo_p);
+    if (need_virial && vi_p && S)
+      k_sys_virial_nodes<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
+                                                                                 E.w_node.p, (double*)vi_p);
+    prof.end();
+    return;
+  }
   if (Ne)
     k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
                                                    E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY);
