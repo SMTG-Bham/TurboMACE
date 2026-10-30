@@ -129,9 +129,12 @@ call, and switches to receiver tiling on its own when a call would not otherwise
 - **Receiver tiling.** When the untiled plan does not fit in free device memory, every interaction layer
   runs over tiles of receivers (`model.engine.auto_tile`, on by default; `model.engine.tile_rows = n` fixes
   the tile size, `0` with `auto_tile = False` disables it). Only each layer's inputs and outputs stay
-  graph-sized; edge geometry, spherical harmonics, forces and the virial are formed per tile; each tile
-  recomputes its layer's forward pass during the backward pass. Tiled results are deterministic and agree
-  with untiled ones to rounding (about 1e-15 relative in fp64), but are not bit-identical.
+  graph-sized; edge geometry, spherical harmonics, forces and the virial are formed per tile. The values a
+  layer's backward pass reads are kept graph-sized when that still fits (about 24 KB/atom more for
+  MACE-OMAT-0 medium, fp32; 16% faster at 400k atoms); otherwise each tile recomputes its layer's forward
+  pass during the backward pass (`model.engine.keep_tiles`: `-1` automatic, `0` always recompute, `1`
+  always keep; both give the same bits). Tiled results are deterministic and agree with untiled ones to
+  rounding (about 1e-15 relative in fp64), but are not bit-identical.
 - **Graph build on the GPU.** Large neighbour lists (2^18 edges or more) are sorted on the device.
 - **Engine-owned graphs.** `model.prepare_graph(species, system, sender, receiver, image_shifts, S, version)`
   builds the internal graph and keeps the int32 image indices (packed into one byte per edge when they

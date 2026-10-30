@@ -44,6 +44,10 @@ class CudaEngine {
   // With tile_rows 0: tile automatically when the untiled plan does not fit in device memory (default on)
   void set_auto_tile(bool on);
   bool auto_tile() const;
+  // Tiled layers in the backward pass: -1 keep the tile values the backward reads in graph-sized buffers
+  // when that fits in device memory, else recompute them per tile (default); 0 always recompute; 1 always keep
+  void set_keep_tiles(int mode);
+  int keep_tiles() const;
   // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
@@ -101,6 +105,10 @@ class CudaEngineF32 {
   // With tile_rows 0: tile automatically when the untiled plan does not fit in device memory (default on)
   void set_auto_tile(bool on);
   bool auto_tile() const;
+  // Tiled layers in the backward pass: -1 keep the tile values the backward reads in graph-sized buffers
+  // when that fits in device memory, else recompute them per tile (default); 0 always recompute; 1 always keep
+  void set_keep_tiles(int mode);
+  int keep_tiles() const;
   // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
