@@ -43,7 +43,7 @@ import numpy as np
 import torch
 
 from .._graph_version import next_graph_version
-from ..neighbors import batched_neighbor_list, skin_bound, skin_reference
+from ..neighbors import batched_neighbor_list, image_shifts, skin_bound, skin_reference
 from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, det33, expm
 from .optimizers import OPTIMIZERS, Layout, make_optimizer
 
@@ -600,7 +600,7 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
                     "ref": skin_reference(pos, cell, b.pbc, b.system)}
             stats.rebuilds += 1
         nl = b.nl
-        shifts = torch.einsum("ej,ejk->ek", nl["shifts_idx"], cell[nl["esys"]]).contiguous()
+        shifts = image_shifts(nl["shifts_idx"], cell, nl["esys"])
         try:
             res = tm.compute_torch(pos.contiguous(), b.species, b.system32, nl["sender"],
                                    nl["receiver"], shifts, len(b.counts), nl["version"],

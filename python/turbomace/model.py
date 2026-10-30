@@ -34,6 +34,7 @@ RESERVED = {"Y": 0, "r": 1, "E": 2}
 # compute() on CUDA builds the neighbour list on the GPU from this many atoms per call; below it the host
 # list is faster (fixed cost about 0.9 ms per call; crossover 100-140 atoms, fp32 and fp64, A100, PERF_NOTES.md)
 _CUDA_NL_MIN_ATOMS = 128
+_CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-list blocks before larger engine calls
 
 
 def _flat(irreps) -> np.ndarray:
@@ -855,7 +856,7 @@ class TurboMACE:
         import torch
 
         from .embedding import features_from_atoms
-        from .neighbors import batched_neighbor_list
+        from .neighbors import batched_neighbor_list, image_shifts
 
         dev = torch.device(self.device)
         S = len(atoms_list)
@@ -867,7 +868,12 @@ class TurboMACE:
         pbc = torch.as_tensor(np.stack([a.pbc for a in atoms_list]), dtype=torch.bool, device=dev)
         system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
         snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, self.r_max, system, S)
-        shifts = torch.einsum("ej,ejk->ek", sh, cell[esys]).contiguous()
+        shifts = image_shifts(sh, cell, esys)
+        del sh, esys
+        if len(pos) >= _CUDA_RELEASE_CACHE_ATOMS:
+            # The engine allocates with cudaMalloc, which cannot reuse blocks torch's caching allocator keeps
+            # from building the neighbour list; give them back first on large systems.
+            torch.cuda.empty_cache()
         extra = {}
         if self.dispersion is not None:
             extra = dict(cells=cell, pbc=pbc, total_charges=self.dispersion.charges_from_atoms(atoms_list))

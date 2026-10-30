@@ -3257,7 +3257,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
 // Tile only if the untiled plan does not fit: free device memory plus what the engine holds now for the
 // buffers that differ between the two (node arena, tile arena, harmonics), with a 15% margin and room for
 // edge geometry that grows with Ne. The largest power-of-two tile whose tiled plan fits wins (fewer, larger
-// tiles are faster); if none does, the smallest is used and the allocation reports out-of-memory.
+// tiles are faster, but beyond 32k rows the tile arena grows without a measurable gain, so that is the cap);
+// if none fits, the smallest is used and the allocation reports out-of-memory.
 int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   int64_t* key = choose_key;
   int64_t& chosen = chosen_rows;
@@ -3276,7 +3277,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   if (double(untiled) > avail) {
     const int64_t per_row_edges = N ? (Ne + N - 1) / N : 0;
     chosen = 1024;
-    for (int64_t rows = int64_t(1) << 20; rows >= 1024; rows >>= 1) {
+    for (int64_t rows = int64_t(1) << 15; rows >= 1024; rows >>= 1) {
       if (rows >= N) continue;
       const int64_t need = plan(N, grads, rows, true) * fsz + 2 * rows * per_row_edges * nY * fsz * (grads ? 2 : 1);
       if (double(need) <= avail) {

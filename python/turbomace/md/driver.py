@@ -26,7 +26,7 @@ import numpy as np
 import torch
 
 from .._graph_version import next_graph_version
-from ..neighbors import batched_neighbor_list, skin_bound, skin_reference
+from ..neighbors import batched_neighbor_list, image_shifts, skin_bound, skin_reference
 from ..relax.driver import (_auto_max_atoms, _dispersion_charges, _dispersion_inputs, _element_groups,
                             _is_oom, _structure_list)
 from . import integrators as integ
@@ -325,7 +325,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         if rebuild or b.nl is None:
             snd, rcv, esys, shifts_idx = batched_neighbor_list(b.pos, b.cell, b.pbc, r_list, b.system, b.S)
             b.nl = {"sender": snd.to(dev), "receiver": rcv.to(dev), "version": next_graph_version(),
-                    "shifts": torch.einsum("ej,ejk->ek", shifts_idx.to(dev), b.cell[esys.to(dev)]).contiguous(),
+                    "shifts": image_shifts(shifts_idx.to(dev), b.cell, esys.to(dev)),
                     "ref": skin_reference(b.pos, b.cell, b.pbc, b.system)}  # the cell is fixed
             stats.rebuilds += 1
         nl = b.nl

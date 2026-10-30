@@ -350,6 +350,21 @@ def skin_bound(pos, cell, ref, list_cutoff: float):
     return bound
 
 
+def image_shifts(shifts_idx, cell, esys, chunk: int = 1 << 22):
+    """Cartesian image shifts ``shifts_idx[e] @ cell[esys[e]]`` of every edge, float64 ``(E, 3)``.
+
+    Evaluated in chunks of ``chunk`` edges so that the per-edge cell gather never needs more than about
+    ``72 * chunk`` bytes (all edges at once is 72 bytes per edge, 15 GiB for 3M atoms of an oxide).
+    """
+    import torch
+
+    out = torch.empty((shifts_idx.shape[0], 3), dtype=torch.float64, device=shifts_idx.device)
+    for a in range(0, shifts_idx.shape[0], chunk):
+        b = min(a + chunk, shifts_idx.shape[0])
+        out[a:b] = torch.einsum("ej,ejk->ek", shifts_idx[a:b], cell[esys[a:b]])
+    return out
+
+
 def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_systems: int):
     """Full neighbour list of a batch of systems with TurboMACE's own lists.
 
