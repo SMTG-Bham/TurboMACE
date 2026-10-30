@@ -129,12 +129,29 @@ struct DSpline {
 }  // namespace
 
 // ============================================================================ engine state
+// A value's data or gradient: its own grow-only buffer (edge values and anything not planned), or a
+// range of the engine's node-value arena assigned by CudaEngineImpl::plan (#22).
+struct Slot {
+  fp* p = nullptr;
+  size_t n = 0;
+  DBuf<fp> own;
+  void ensure(size_t m) {
+    own.ensure(m);
+    p = own.p;
+    n = own.n;
+  }
+  void view(fp* base, size_t m) {
+    p = base;
+    n = m;
+  }
+};
+
 struct DValue {
   Kind kind = Kind::NodeFeat;
   Irreps ir;
   int64_t cols = 1;
   bool needs_grad = false;
-  DBuf<fp> data, grad;
+  Slot data, grad;
   void* provider = nullptr;  // CudaRadial*
   int64_t width() const { return kind == Kind::NodeFeat ? ir.dim : cols; }
 };
@@ -160,6 +177,9 @@ struct COp {
   virtual void forward(CudaEngineImpl&) = 0;
   virtual void backward(CudaEngineImpl&) {}
   virtual size_t workspace_bytes() const { return 0; }  // buffers that grow with the graph (memory_report)
+  // values whose *data* backward() reads (the planner keeps them alive until then); output gradients and
+  // input gradients are implied by in/out
+  virtual void bwd_reads(std::vector<int>&) const {}
 };
 
 struct CudaEngineImpl {
@@ -206,6 +226,16 @@ struct CudaEngineImpl {
   }
   std::map<int, std::pair<const double*, int64_t>> inputs;  // node_input: device ptr, size
 
+  // Node values share one arena; offsets come from each buffer's lifetime over the forward and backward
+  // schedule, so buffers that are never live together overlap (#22). A gradient is zeroed when its
+  // lifetime starts: before the backward of its first writer (zero_before) or before the backward pass.
+  DBuf<fp> arena;
+  int64_t plan_key[3] = {-1, -1, -1};
+  int64_t arena_used = 0;  // elements of the arena the current plan needs
+  std::vector<std::vector<std::pair<fp*, int64_t>>> zero_before;  // per op
+  std::vector<std::pair<fp*, int64_t>> zero_init;
+  void plan(int64_t N, bool grads);
+
   void require_usable() const {
     if (poisoned)
       throw std::runtime_error("CUDA engine is unusable after an allocation or runtime failure; reload the model");
@@ -225,6 +255,7 @@ struct CudaEngineImpl {
     drop_graph();
     version = -1;
     prepared = false;
+    plan_key[0] = -1;
     stream = user;
     if (blas) cublasSetStream(blas, user);
   }
@@ -1299,6 +1330,7 @@ struct CAct : COp {
   int fn;
   fp cst;
   explicit CAct(const Params& p) : fn(int(p.i("fn"))), cst(p.f("cst")) {}
+  void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   void declare(CudaEngineImpl& E) override {
     E.val(out).kind = Kind::NodeFeat;
     E.val(out).ir = E.val(in[0]).ir;
@@ -1343,6 +1375,7 @@ struct CGate : COp {
     in_off.upload(io); out_off.upload(oo); d.upload(vd); mul.upload(vm); goff.upload(vg);
     G.in_off = in_off.p; G.out_off = out_off.p; G.d = d.p; G.mul = mul.p; G.goff = goff.p;
   }
+  void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   void declare(CudaEngineImpl& E) override {
     E.val(out).kind = Kind::NodeFeat;
     E.val(out).ir = ir_out;
@@ -1432,6 +1465,10 @@ struct CNodeDiv : COp {
   DBuf<int64_t> boff, bw;
   int nb = 0;
   explicit CNodeDiv(const Params& p) : a(p.f("a")), b(p.f("b")) {}
+  void bwd_reads(std::vector<int>& v) const override {
+    v.push_back(in[1]);
+    v.push_back(out);
+  }
   void declare(CudaEngineImpl& E) override {
     E.val(out).kind = Kind::NodeFeat;
     E.val(out).ir = E.val(in[0]).ir;
@@ -1527,6 +1564,8 @@ struct CEnergy : COp {
 struct CConv : COp {
   ConvOp host;
   ConvDev c{};
+  // the receiver pass reads the node input H; Y and edge weights (in[1], in[2]) are edge values
+  void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }
   DBuf<int64_t> in_off, out_off, wcol, ob_off, ib_off;
   DBuf<int32_t> d1, d2, sh_off, q0, eM, em1, em2, ob_d, ib_d;
   DBuf<fp> ecg;
@@ -2098,6 +2137,7 @@ bool nvrtc_load(const std::string& src, const char* name, int device, cuda_detai
 }
 
 struct CSymcon : COp {
+  void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   SymconOp host;
   SymDev d{};
   DBuf<int64_t> comp_off;
@@ -2609,6 +2649,116 @@ void TM_ENGINE::set_present_elements(const std::vector<int32_t>& els) {
 }
 double TM_ENGINE::spline_error() const { return impl->spline_err; }
 std::vector<std::string> TM_ENGINE::notices() const { return impl->notices; }
+// Lifetimes on one timeline: 1 geometry, 2 + i forward op i, T0 = 2 + n_ops backward start (the energy
+// gradient is seeded), T0 + 1 + (n_ops - 1 - i) backward of op i. Intervals are inclusive, so an op's
+// inputs and outputs never share memory and a buffer read and a buffer written in the same step differ.
+void CudaEngineImpl::plan(int64_t N, bool grads) {
+  if (plan_key[0] == N && plan_key[2] == int64_t(grads)) return;
+  const int n_ops = int(ops.size()), n_val = int(values.size());
+  const int T0 = 2 + n_ops;
+  auto t_fwd = [](int i) { return 2 + i; };
+  auto t_bwd = [&](int i) { return T0 + 1 + (n_ops - 1 - i); };
+  static const bool enabled = [] {  // TM_PLAN=0: every value in its own buffer (A/B and debugging)
+    const char* e = std::getenv("TM_PLAN");
+    return !(e && std::string(e) == "0");
+  }();
+  auto planned = [&](int k) {
+    const DValue& v = values[size_t(k)];
+    return enabled && v.kind != Kind::Edge && !v.provider && v.width() > 0;
+  };
+  std::vector<int> producer(size_t(n_val), -1);
+  for (int i = 0; i < n_ops; ++i)
+    if (ops[size_t(i)]->out >= 0) producer[size_t(ops[size_t(i)]->out)] = i;
+  constexpr int kNone = -1;
+  std::vector<int> d_end(size_t(n_val), kNone), g_lo(size_t(n_val), INT32_MAX), g_hi(size_t(n_val), kNone);
+  std::vector<int> reads;
+  for (int i = 0; i < n_ops; ++i) {
+    const COp& op = *ops[size_t(i)];
+    bool runs = false;
+    for (int k : op.in) runs = runs || values[size_t(k)].needs_grad;
+    for (int k : op.in) {
+      d_end[size_t(k)] = std::max(d_end[size_t(k)], t_fwd(i));
+      if (grads && runs && values[size_t(k)].needs_grad) {  // backward of op i accumulates into grad k
+        g_lo[size_t(k)] = std::min(g_lo[size_t(k)], t_bwd(i));
+        g_hi[size_t(k)] = std::max(g_hi[size_t(k)], t_bwd(i));
+      }
+    }
+    if (grads && runs) {
+      reads.clear();
+      op.bwd_reads(reads);
+      for (int k : reads) d_end[size_t(k)] = std::max(d_end[size_t(k)], t_bwd(i));
+      if (op.out >= 0) {  // backward of op i reads its output gradient
+        g_lo[size_t(op.out)] = std::min(g_lo[size_t(op.out)], t_bwd(i));
+        g_hi[size_t(op.out)] = std::max(g_hi[size_t(op.out)], t_bwd(i));
+      }
+    }
+  }
+  if (grads && E_id < n_val && values[size_t(E_id)].needs_grad) g_lo[size_t(E_id)] = T0;  // seeded with 1
+  struct Buf {
+    Slot* slot;
+    int64_t size, off;
+    int lo, hi;
+  };
+  std::vector<Buf> bufs;
+  auto align = [](int64_t n) { return (n + 63) / 64 * 64; };  // 256 B in fp32
+  for (int k = 0; k < n_val; ++k) {
+    DValue& v = values[size_t(k)];
+    const int64_t n = N * v.width();
+    if (!planned(k) || producer[size_t(k)] < 0) {  // not planned: own buffers, zeroed up front
+      v.data.ensure(size_t(n));
+      if (v.needs_grad) v.grad.ensure(size_t(n));
+      continue;
+    }
+    const int lo = t_fwd(producer[size_t(k)]);
+    bufs.push_back({&v.data, align(n), 0, lo, std::max(lo, d_end[size_t(k)])});
+    if (grads && v.needs_grad && g_lo[size_t(k)] != INT32_MAX)
+      bufs.push_back({&v.grad, align(n), 0, g_lo[size_t(k)], std::max(g_lo[size_t(k)], g_hi[size_t(k)])});
+    else
+      v.grad.view(nullptr, 0);
+  }
+  // first fit by decreasing size: lowest offset that does not overlap a placed buffer live at the same time
+  std::vector<size_t> order(bufs.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return bufs[a].size > bufs[b].size; });
+  std::vector<size_t> placed;
+  int64_t total = 0;
+  for (size_t i : order) {
+    Buf& b = bufs[i];
+    std::vector<std::pair<int64_t, int64_t>> busy;
+    for (size_t j : placed)
+      if (bufs[j].lo <= b.hi && b.lo <= bufs[j].hi) busy.push_back({bufs[j].off, bufs[j].off + bufs[j].size});
+    std::sort(busy.begin(), busy.end());
+    int64_t off = 0;
+    for (const auto& [a, e] : busy) {
+      if (off + b.size <= a) break;
+      off = std::max(off, e);
+    }
+    b.off = off;
+    total = std::max(total, off + b.size);
+    placed.push_back(i);
+  }
+  fp* const old = arena.p;
+  arena.ensure_exact(size_t(std::max<int64_t>(total, 1)));
+  if (arena.p != old) drop_graph();  // a captured graph holds the old addresses
+  arena_used = total;
+  zero_before.assign(size_t(n_ops), {});
+  zero_init.clear();
+  for (const Buf& b : bufs) b.slot->view(arena.p + b.off, size_t(b.size));
+  for (int k = 0; k < n_val; ++k) {
+    const DValue& v = values[size_t(k)];
+    if (!v.grad.p || v.grad.p == v.grad.own.p) continue;
+    const int64_t n = N * v.width();
+    if (g_lo[size_t(k)] == T0) {
+      zero_init.push_back({v.grad.p, n});
+      continue;
+    }
+    for (int i = 0; i < n_ops; ++i)
+      if (t_bwd(i) == g_lo[size_t(k)]) zero_before[size_t(i)].push_back({v.grad.p, n});
+  }
+  plan_key[0] = N;
+  plan_key[2] = int64_t(grads);
+}
+
 std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   const auto& E = *impl;
   std::map<std::string, int64_t> m;
@@ -2617,10 +2767,15 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   if (producer.size() > 1) producer[0] = "sph", producer[1] = "r";
   for (const auto& op : E.ops)
     if (op->out >= 0 && size_t(op->out) < producer.size()) producer[size_t(op->out)] = op->tag;
+  // per value: the size of its data and gradient; node_values: what is allocated, i.e. the planned arena
+  // (whose buffers overlap by lifetime, #22) plus any node value in its own buffer
+  m["node_values"] = bytes(E.arena);
+  m["node_arena_used"] = E.arena_used * int64_t(sizeof(fp));
   for (size_t i = 0; i < E.values.size(); ++i) {
     const DValue& v = E.values[i];
     const int64_t b = bytes(v.data) + bytes(v.grad);
-    m[v.kind == Kind::Edge ? "edge_values" : "node_values"] += b;
+    const int64_t owned = bytes(v.data.own) + bytes(v.grad.own);
+    m[v.kind == Kind::Edge ? "edge_values" : "node_values"] += v.kind == Kind::Edge ? b : owned;
     if (b) m["value " + std::to_string(i) + " " + producer[i]] = b;
   }
   const DGraph& g = E.g;
@@ -2751,11 +2906,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     for (auto& op : E.ops) op->prepare(E);
     E.prepared = true;
   }
-  for (auto& v : E.values) {
-    const size_t n = v.kind == Kind::Edge ? size_t(Ne * v.cols) : size_t(N * v.width());
-    v.data.ensure(n);
-    if (v.needs_grad) v.grad.ensure(n);
-  }
+  for (auto& v : E.values)
+    if (v.kind == Kind::Edge) {
+      v.data.ensure(size_t(Ne * v.cols));
+      if (v.needs_grad) v.grad.ensure(size_t(Ne * v.cols));
+    }
+  E.plan(N, need_forces || need_virial);  // node values: arena offsets by lifetime (#22)
   E.final_node_energy.ensure(size_t(N));
   E.geometry_error.ensure(1);
   prof.host_graph_ms =
@@ -2792,7 +2948,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   prof.begin("bwd init");
 
   // ------------------------------------------------ backward
-  {
+  // Gradients in their own buffers (edge values) and the seeded energy gradient are zeroed here; planned
+  // node gradients are zeroed just before the backward of their first writer (E.zero_before).
+  auto zero = [&](const std::vector<std::pair<fp*, int64_t>>& regions) {
     ZeroArgs za{};
     int64_t max_n = 0;
     auto flush = [&] {
@@ -2802,15 +2960,20 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       za.nr = 0;
       max_n = 0;
     };
-    for (auto& v : E.values)
-      if (v.needs_grad) {
-        const int64_t n = v.kind == Kind::Edge ? Ne * v.cols : N * v.width();
-        if (!n) continue;
-        if (za.nr == 48) flush();
-        za.r[za.nr++] = {v.grad.p, n};
-        max_n = std::max(max_n, n);
-      }
+    for (const auto& [p, n] : regions) {
+      if (!n) continue;
+      if (za.nr == 48) flush();
+      za.r[za.nr++] = {p, n};
+      max_n = std::max(max_n, n);
+    }
     flush();
+  };
+  {
+    std::vector<std::pair<fp*, int64_t>> regions = E.zero_init;
+    for (auto& v : E.values)
+      if (v.needs_grad && v.grad.p && v.grad.p == v.grad.own.p)
+        regions.push_back({v.grad.p, v.kind == Kind::Edge ? Ne * v.cols : N * v.width()});
+    zero(regions);
   }
   if (!E.values[E.E_id].needs_grad) {
     if (fo_p && N) CK(cudaMemsetAsync((void*)fo_p, 0, 3 * N * sizeof(double), E.stream));
@@ -2819,12 +2982,14 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }
   if (N) k_fill<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p);
   prof.end();
-  for (auto it = E.ops.rbegin(); it != E.ops.rend(); ++it) {
+  for (int i = int(E.ops.size()) - 1; i >= 0; --i) {
+    COp& op = *E.ops[size_t(i)];
     bool any = false;
-    for (int i : (*it)->in) any = any || E.val(i).needs_grad;
+    for (int k : op.in) any = any || E.val(k).needs_grad;
     if (any) {
-      prof.begin("bwd " + (*it)->tag);
-      (*it)->backward(E);
+      prof.begin("bwd " + op.tag);
+      zero(E.zero_before[size_t(i)]);
+      op.backward(E);
       prof.end();
     }
   }

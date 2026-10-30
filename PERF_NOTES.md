@@ -135,6 +135,23 @@ move the limit; buffer reuse by lifetime and recomputation between layers come f
 side (neighbour list, inputs/outputs) peaks at about 10 KB/atom. The spline budget was raised to 4 GB for
 this run because the default no longer fits these tables (#21).
 
+**Lifetime-planned node buffers (#22).** Node values now share one arena; each data or gradient buffer
+gets an offset from its lifetime over the forward and backward schedule (ops declare which forward data
+their backward reads), and gradients are zeroed when their lifetime starts. Same kernels and arithmetic:
+outputs are bit-identical to `TM_PLAN=0` (tests/test_cuda_memory.py, 8 model variants, fp64 and fp32).
+
+| KB/atom, same runs | fp32 before | fp32 planned | fp64 before | fp64 planned |
+|---|---:|---:|---:|---:|
+| node values | 191.6 | 61.3 | 383.2 | 122.5 |
+| engine total | 213.4 | 83.0 | 417.3 | 156.5 |
+
+That measurement still had the 25% growth headroom on the arena, which is now allocated exactly. Capacity
+of an 80 GB A100 goes from about 375k to about 960k atoms (fp32) and from 190k to about 510k (fp64).
+Speed, same binary with `TM_PLAN=1` vs `0`, median of 50 event-timed calls, 3 alternating rounds:
+fp32 1,080 / 8,640 / 40,000 atoms 5.20 / 28.50 / 127.8 ms vs 5.24 / 28.44 / 127.8 ms; fp64 7.27 / 50.55 /
+232.6 ms vs 7.27 / 50.37 / 232.3 ms (-0.8% to +0.4%). Edge-sized buffers (about 22 KB/atom) are now a
+quarter of the total.
+
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 
 MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIRE, fmax 0.02, variable cell, 500 steps; jobs 59721212 (sizes, tools), 59765898 (mixed queue), 59773073 (policies after the cost model), 59765899 (CPU). JSON in `bench/results/relax-sweep-*`.

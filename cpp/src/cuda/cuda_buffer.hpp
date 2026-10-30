@@ -71,6 +71,16 @@ struct DeviceBuffer {
     p = static_cast<T*>(allocation);
     n = cap;
   }
+  void ensure_exact(size_t m) {  // grow-only like ensure, but to exactly m elements (no 25% headroom)
+    if (m <= n) return;
+    T* old = std::exchange(p, nullptr);
+    n = 0;
+    if (old) check_buffer_cuda(cudaFree(old), "cudaFree");
+    void* allocation = nullptr;
+    check_buffer_cuda(cudaMalloc(&allocation, m * sizeof(T)), "cudaMalloc");
+    p = static_cast<T*>(allocation);
+    n = m;
+  }
   void upload(const T* src, size_t m) {
     ensure(m);
     if (m) check_buffer_cuda(cudaMemcpy(p, src, m * sizeof(T), cudaMemcpyHostToDevice), "cudaMemcpy");
