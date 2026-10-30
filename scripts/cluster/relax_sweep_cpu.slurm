@@ -2,8 +2,9 @@
 # CPU node: is batching ever slower than serial on the CPU? turbomace.relax batched vs serial against
 # structure size (MgO supercells, MACE-OMAT-0 medium), then a mixed-size queue with the cost-model
 # "auto" against fixed serial thresholds. fp64 and fp32.
-#   TM_ENV=<python env> sbatch --account=<project> scripts/cluster/relax_sweep_cpu.slurm
-# TM_ENV: a Python environment with torch, ase, mace-torch, torch-sim and this TurboMACE installed.
+#   sbatch --account=<project> --export=ALL,TM_ENV=<python env> scripts/cluster/relax_sweep_cpu.slurm
+# TM_ENV: a Python environment with torch, ase, mace-torch, torch-sim and this TurboMACE installed. Pass it
+# with --export: some clusters (BlueBEAR) do not copy the submitting shell's variables into the job.
 #SBATCH --job-name=tm-relax-sweep-cpu
 #SBATCH --qos=bbdefault
 #SBATCH --nodes=1

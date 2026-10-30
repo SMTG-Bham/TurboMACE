@@ -85,9 +85,10 @@ has the detail behind most items; this list is the order to work through them in
     on a refill (not spliced per system); FIRE 2.0 does not re-evaluate forces after its half step back.
   - Flaky: `tests/qualification/test_q1_parity.py::test_cpu_against_mace[residual-exact-tols0]` failed once in the full
     CPU suite (forces 2.4e-9 against 1.5e-9) and passes alone at 1 and 4 threads: order or state from an earlier test.
-  - Jobs (BlueBEAR scripts, any Slurm cluster with the module lines adapted): `TM_ENV=<python env> sbatch
-    --account=<project> scripts/cluster/<script>`, where `TM_ENV` has torch, ase, mace-torch, torch-sim and this
-    TurboMACE. `relax_cpu.slurm` (CPU suite; set `CUDA_STUB_DIR` on CPU nodes for a CUDA build), `relax_gpu.slurm`
+  - Jobs (BlueBEAR scripts, any Slurm cluster with the module lines adapted): `sbatch --account=<project>
+    --export=ALL,TM_ENV=<python env>[,CUDA_STUB_DIR=<dir>] scripts/cluster/<script>`, where `TM_ENV` has torch, ase,
+    mace-torch, torch-sim and this TurboMACE (pass it with `--export`: BlueBEAR does not copy the shell's variables
+    into a job). `relax_cpu.slurm` (CPU suite; `CUDA_STUB_DIR` on CPU nodes for a CUDA build), `relax_gpu.slurm`
     (rebuilds the editable install, GPU tests, strained-set benchmark), `relax_sweep.slurm` (size, policy, queue and
     mixed sweeps; `STAGES=` selects), `relax_sweep_cpu.slurm`, `md_gpu.slurm` (`MD_STAGES=`). Logs go to
     `build/jobs/`, JSON to `bench/results/`; publish through `bench/baselines/` and `python -m bench.report`.

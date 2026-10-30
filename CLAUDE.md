@@ -31,7 +31,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - **Venv:** `.venv-cluster/` (git-ignored) layered on the module PyTorch. mace-torch is installed in it.
 - **Build:** `bash scripts/cluster/build.sh` (CPU+CUDA, sm_80). Incremental rebuild: `TURBOMACE_CUDA=ON pip install --no-build-isolation -e . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=80 -Ccmake.define.BLAS_LIBRARIES="$EBROOTOPENBLAS/lib/libopenblas.so" -Cbuild-dir=$PWD/build/cuda`.
 - **GPU jobs:** pass your project with `sbatch --account=<project>`; QOS `bbgpu`, one A100 (`--gpus=1`). Login nodes have no GPU. Per-user GPU limits apply.
-  - Batch: `sbatch --account=<project> scripts/cluster/test.slurm`, `scripts/cluster/bench.slurm`. The relax and MD scripts (`relax_*.slurm`, `md_gpu.slurm`) also need `TM_ENV=<python env>` (see their headers).
+  - Batch: `sbatch --account=<project> scripts/cluster/test.slurm`, `scripts/cluster/bench.slurm`. The relax and MD scripts (`relax_*.slurm`, `md_gpu.slurm`) also need the Python environment: `sbatch --account=<project> --export=ALL,TM_ENV=<python env> ...` (BlueBEAR does not copy the shell's variables into a job, so pass them with `--export`; see the script headers).
   - Dev loop: reserve once with `sbatch --wrap "sleep 14400"`, then run each step with `srun --jobid=<id> --overlap <script>`. Cancel the reservation when done.
   - Scripts must live on RDS, not node-local `/tmp`, or compute nodes will not see them.
 - **Runtime libraries:** the CUDA module needs `libnvrtc` and `libcuda` at import time.

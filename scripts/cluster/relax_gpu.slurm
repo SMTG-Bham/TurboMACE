@@ -1,8 +1,9 @@
 #!/bin/bash
 # A100: relaxation tests (incl. the real-model comparison with ASE + mace-torch), the GPU adapter and
 # neighbour-list tests, then a first turbomace.relax vs torch-sim benchmark.
-#   TM_ENV=<python env> sbatch --account=<project> scripts/cluster/relax_gpu.slurm
-# TM_ENV: a Python environment with torch, ase, mace-torch, torch-sim and this TurboMACE installed.
+#   sbatch --account=<project> --export=ALL,TM_ENV=<python env> scripts/cluster/relax_gpu.slurm
+# TM_ENV: a Python environment with torch, ase, mace-torch, torch-sim and this TurboMACE installed. Pass it
+# with --export: some clusters (BlueBEAR) do not copy the submitting shell's variables into the job.
 # Models as in the rest of TurboMACE: MACE-MP-0 medium for the tests (TM_QUAL_CHECKPOINT) and MACE-OMAT-0
 # medium for the benchmark (TM_BENCH_MODEL); both are fetched with mace_mp into build/models if not set.
 #SBATCH --job-name=tm-relax-gpu

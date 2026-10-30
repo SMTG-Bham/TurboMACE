@@ -298,7 +298,7 @@ only runs the first `--slow-count` structures; speedups compare seconds per stru
 - **`diagnose_md_thermostat`**: mean temperature per structure and pooled, per composition, centre-of-mass energy and
   net force, for Bussi and Langevin over several `tau`, time steps, run lengths and supercells. It tells a thermostat
   error from structures that are still releasing energy.
-- `TM_ENV=<python env> sbatch --account=<project> scripts/cluster/md_gpu.slurm` runs the MD tests and both scripts
+- `sbatch --account=<project> --export=ALL,TM_ENV=<python env> scripts/cluster/md_gpu.slurm` runs the MD tests and both scripts
   on an A100 at fp64 and fp32 (`TM_ENV`: an environment with torch, ase, mace-torch, torch-sim and TurboMACE).
 
 **Publishing results** (`bench/report.py`): archive the JSONs of a set of runs with a `manifest.json` in

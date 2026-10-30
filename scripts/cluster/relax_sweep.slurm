@@ -1,8 +1,9 @@
 #!/bin/bash
 # A100: relaxation speed against structure size (bench/sweep_relax.py) for turbomace.relax (refill
 # policies x batching modes), torch-sim + TurboMACE, torch-sim + mace-torch and ASE + mace-torch.
-#   TM_ENV=<python env> sbatch --account=<project> scripts/cluster/relax_sweep.slurm
-# TM_ENV: a Python environment with torch, ase, mace-torch, torch-sim and this TurboMACE installed.
+#   sbatch --account=<project> --export=ALL,TM_ENV=<python env> scripts/cluster/relax_sweep.slurm
+# TM_ENV: a Python environment with torch, ase, mace-torch, torch-sim and this TurboMACE installed. Pass it
+# with --export: some clusters (BlueBEAR) do not copy the submitting shell's variables into the job.
 #   STAGES=policy,queue,mixed sbatch --export=ALL scripts/cluster/relax_sweep.slurm   (a subset)
 # Stages: tests, policy, queue, mixed, large, tools (default: all).
 # Models as in the rest of TurboMACE: MACE-MP-0 medium for the tests (TM_QUAL_CHECKPOINT) and MACE-OMAT-0

@@ -1,7 +1,8 @@
 #!/bin/bash
 # CPU test suite (including tests/test_relax.py) on an Ice Lake node, in the environment $TM_ENV.
-#   TM_ENV=<python env> sbatch --account=<project> scripts/cluster/relax_cpu.slurm
-# TM_ENV: a Python environment with torch, ase, mace-torch, torch-sim and this TurboMACE installed.
+#   sbatch --account=<project> --export=ALL,TM_ENV=<python env> scripts/cluster/relax_cpu.slurm
+# TM_ENV: a Python environment with torch, ase, mace-torch, torch-sim and this TurboMACE installed. Pass it
+# with --export: some clusters (BlueBEAR) do not copy the submitting shell's variables into the job.
 #SBATCH --job-name=tm-relax-cpu
 #SBATCH --qos=bbdefault
 #SBATCH --nodes=1

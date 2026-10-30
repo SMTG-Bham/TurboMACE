@@ -3,8 +3,9 @@
 # then bench/compare_md.py on the strained set (turbomace.md vs torch-sim + TurboMACE vs ASE + TurboMACE,
 # NVE / Langevin / Bussi) and bench/sweep_md.py (speed against size, incl. mace-torch through torch-sim
 # and ASE), at fp64 and fp32.
-#   TM_ENV=<python env> sbatch --account=<project> scripts/cluster/md_gpu.slurm
-# TM_ENV: a Python environment with torch, ase, mace-torch, torch-sim and this TurboMACE installed.
+#   sbatch --account=<project> --export=ALL,TM_ENV=<python env> scripts/cluster/md_gpu.slurm
+# TM_ENV: a Python environment with torch, ase, mace-torch, torch-sim and this TurboMACE installed. Pass it
+# with --export: some clusters (BlueBEAR) do not copy the submitting shell's variables into the job.
 #   MD_STAGES=compare sbatch scripts/cluster/md_gpu.slurm   # only some stages: tests,compare,variants,tools
 # Models as in the rest of TurboMACE: MACE-MP-0 medium for the tests (TM_QUAL_CHECKPOINT) and MACE-OMAT-0
 # medium for the benchmarks (TM_BENCH_MODEL), fetched with mace_mp into $TM_MODEL_DIR (default
