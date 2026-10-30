@@ -76,6 +76,11 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
   - `driver.py`: queue, in-flight refill (`refill="auto"` is a ski-rental rule), one host sync per step.
   - Clean room: written from the papers. torch-sim and ASE are oracles in tests and benchmarks only. Do not read PhaseFinder's `fastrelax.py`, which was written against torch-sim internals.
   - Tests use a duck-typed Lennard-Jones model (`tests/relax_helpers.py`).
+- `python/turbomace/md/`: batched molecular dynamics without torch-sim (`md(structures, model, ensemble=...)`, see `docs/workflow/md.md`).
+  - `integrators.py`: velocity Verlet, Langevin BAOAB, Bussi stochastic velocity rescaling, Maxwell-Boltzmann initialisation; all per system on packed batches, no host sync.
+  - `driver.py`: fixed batches under the atom budget (every structure runs the same steps, so no refill), skin neighbour list with one host sync per step, async log/trajectory copies, non-finite and out-of-memory handling. It imports the budget, OOM and spline-group helpers from `relax/driver.py`.
+  - Clean room: written from the papers cited in `integrators.py`; ASE and torch-sim are black-box oracles in tests and benchmarks only (do not read their MD sources).
+  - Tests: `tests/test_md.py` (NVE vs ASE `VelocityVerlet`, canonical sampling, batching invariance, skin reuse). Benchmarks: `bench/compare_md.py`, `bench/sweep_md.py`, `scripts/cluster/md_gpu.slurm`; `bench/diagnose_md_thermostat.py` checks thermostat temperatures (a hot mean over the first picosecond of strained starts is relaxation heat, not a thermostat error).
 - `cpp/src/engine.cpp`: the executor.
   - Nodes are sorted by species.
   - Edges are sorted by receiver (CSR) with a transpose CSR by sender.

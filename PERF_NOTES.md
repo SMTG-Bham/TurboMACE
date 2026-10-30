@@ -16,6 +16,52 @@ Atom-steps/s, with the multiplier over `symmetrix bench` serial at the same prec
 
 Both precisions are NVRTC-specialised (conv and symmetric contraction), CUDA graphs are automatic below 256 atoms, and the torch-sim path does one device sync per step. The conv kernels are instruction-bound, not table- or launch-bound. Remaining ideas (each a few percent): batching the ~70 small cuBLAS GEMMs (~0.9 ms at 1080 atoms), a per-edge gH buffer so the sender pass becomes a plain sum, two channels per thread, device neighbour list, making libnvrtc an optional dependency.
 
+### Batched MD, `turbomace.md` (A100-80GB, MACE-OMAT-0 medium, 2026-10-30, job 59752850)
+Rattled MgO rocksalt supercells, about 8192 atoms per size (one structure above that), Langevin NVT at 300 K, 1 fs, 200 steps. Seconds per structure per 1000 steps, with how many times slower each tool is than `turbomace.md` in brackets. torch-sim (0.6.1, `ts.integrate`, autobatcher on), ASE and mace-torch are used through their public APIs; the ASE rows run the first 4 structures one at a time.
+
+| atoms × count | prec | `turbomace.md` | torch-sim + TurboMACE | torch-sim + mace-torch | ASE + TurboMACE | ASE + mace-torch |
+|---|---|---|---|---|---|---|
+| 8 × 1024 | fp64 | 0.052 (155k atom-steps/s) | 0.224 (4.4×) | 1.65 (32×) | 7.55 (147×) | 61.4 (1192×) |
+| 64 × 128 | fp64 | 0.407 (157k) | 1.18 (2.9×) | 12.2 (30×) | 8.17 (20×) | 61.5 (151×) |
+| 512 × 16 | fp64 | 3.36 (152k) | 8.16 (2.4×) | 98.5 (29×) | 11.6 (3.5×) | 143 (43×) |
+| 1728 × 4 | fp64 | 11.2 (154k) | 33.9 (3.0×) | 361 (32×) | 20.1 (1.8×) | 498 (44×) |
+| 13824 × 1 | fp64 | 91.3 (151k) | 169 (1.9×) | fails | 129 (1.4×) | fails |
+| 8 × 1024 | fp32 | 0.033 (243k) | 0.323 (9.8×) | 1.10 (33×) | 7.39 (224×) | 59.7 (1811×) |
+| 64 × 128 | fp32 | 0.262 (245k) | 1.25 (4.8×) | 8.22 (31×) | 8.01 (31×) | 61.9 (237×) |
+| 512 × 16 | fp32 | 2.13 (240k) | 10.5 (4.9×) | 69.1 (32×) | 11.0 (5.2×) | 110 (52×) |
+| 1728 × 4 | fp32 | 7.09 (244k) | 35.5 (5.0×) | 246 (35×) | 16.2 (2.3×) | 405 (57×) |
+| 13824 × 1 | fp32 | 57.0 (243k) | 185 (3.2×) | fails | 94.3 (1.7×) | fails |
+
+- **Throughput is flat in size:** about 152k atom-steps/s at fp64 and 243k at fp32 from 8 to 13824 atoms per structure. Small structures fill the GPU by batching (1024 cells of 8 atoms in one call), and a single large structure reaches the same rate. The full table (216, 1000, 4096, 8000 atoms) is in `bench/results/md-sweep-tools-*-59752850.json`.
+- **Against torch-sim with the same TurboMACE model:** 1.9–4.4× faster at fp64 and 3.2–9.8× at fp32. torch-sim's per-step state handling costs more than the engine at small sizes and fp32.
+- **Against ASE with the TurboMACE calculator:** the same engine, one structure at a time. The gap is from batching at small sizes (147× at 8 atoms) and still 1.4–1.7× for one 13.8k-atom structure (one host sync per step and no per-step Python/ASE overhead).
+- **mace-torch** through torch-sim is about 30× slower than `turbomace.md` at every size. torch-sim's autobatcher fails for it at 4096 atoms and above ("Max metric of system ... exceeds"), and mace-torch through ASE fails at 13824 atoms (and at 8000 at fp64).
+- **Strained set** (`bench/compare_md.py`, job 59798317): 243 rattled, strained cells of 2–24 atoms (NaCl, Si, Cu, MgO, TiO2; single-atom cells skipped), 1000 steps of 1 fs at 300 K, wall time for the whole set:
+
+  | ensemble | prec | `turbomace.md` | torch-sim + TurboMACE | ASE + TurboMACE (per structure) |
+  |---|---|---|---|---|
+  | NVE | fp64 | 12.0 s (155k atom-steps/s) | 78.8 s (6.6×) | 132× |
+  | Langevin | fp64 | 11.7 s (160k) | 78.7 s (6.7×) | 134× |
+  | Bussi | fp64 | 11.9 s (157k) | 79.3 s (6.7×) | 131× |
+  | NVE | fp32 | 8.85 s (212k) | 110 s (12.4×) | 174× |
+  | Langevin | fp32 | 8.56 s (219k) | 109 s (12.7×) | 181× |
+  | Bussi | fp32 | 8.75 s (214k) | 110 s (12.6×) | 175× |
+
+  - **NVE:** after 100 steps from the same start, the trajectory equals ASE's `VelocityVerlet` with the TurboMACE calculator to 2e-15 Å at fp64 (5e-8 Å and 8e-7 eV/atom at fp32, where the two paths sum in different orders). Over 1 ps the largest energy drift is 7e-4 eV/atom/ps and the largest RMS fluctuation 2.5e-4 eV/atom (tiny cells at 300 K).
+  - **NVT:** the final potential energy per atom, averaged over the structures, agrees with torch-sim and with ASE to within 0.02 combined standard errors, in all three ensembles.
+  - **Temperature:** Langevin averages 301.0 K (target 300). Bussi averages 318.6 K over the second half of the 1 ps run. `bench/diagnose_md_thermostat.py` (job 59818331, fp64) shows that this is the structures still releasing energy, not a thermostat error:
+    - Over the second half of a 4 ps run Bussi averages 300.7 ± 2.8 K (pooled over degrees of freedom: 299.9 K), and with `tau` 20 fs 301.4 ± 2.6 K after 1 ps.
+    - At 1 ps with `tau` 100 fs it stays hot with a 0.5 fs step (310 K) and on 2×2×2 supercells (316.3 ± 2.0 K, so not noise), and it is hottest for the cells that relax most (fluorite TiO2 350 K, MgO, Si). The strained, rattled starts keep releasing potential energy for about a picosecond; Bussi's kinetic-energy coupling time is `tau`, so the excess is about the heating rate times `tau`. Langevin with `friction` 0.01/fs couples the kinetic energy twice as fast and absorbs it (298–302 K in every run).
+    - Centre-of-mass kinetic energy stays at 1e-22 of the kinetic energy and net forces at 1e-14 eV/Å, so no spurious drift feeds the temperature.
+    - Controlled checks agree: Lennard-Jones argon with 9–93 degrees of freedom is within 0.8% for both thermostats.
+    - So `compare_md`'s 1 ps temperature column is an equilibration measure for structures far from equilibrium, not an ensemble check; equilibrate first (or use a shorter `tau`) before sampling.
+  - Two failures from the first attempt (job 59794391) came from the single-atom cells, now skipped: ASE's `Langevin` divides by zero and ASE's `Bussi` refuses zero kinetic energy, and torch-sim's `nvt_vrescale` produces non-finite positions. torch-sim fp32 was slower than fp64 in both runs (110 s against 79 s).
+- **`turbomace.md` options** (fp32, `md-sweep-variants-fp32-59752850.json`):
+  - The atom budget saturates at 8192: 2048 is 6–19% slower, 32768 is no faster.
+  - Logging every step costs at most 1% against every 100 steps (the copies are asynchronous).
+  - A 1.0 Å skin is 2–4% faster than 0.5 Å (fewer rebuilds; MgO at 300 K).
+  - One structure at a time is 47× slower at 8 atoms, 7.4× at 64, 1.9× at 512 and 1.2× at 1728.
+
 ### Metal (Apple M1 Max, 32-core GPU, 2026-10-28; 128-channel synthetic model, diamond cells, ASE calculator, fp32)
 Atom-steps/s, energy + forces + stress. symmetrix-xl 0.1.1 has no Metal backend, so its row is the best CPU configuration (Kokkos-OpenMP, kernels compiled by a Homebrew g++, 8 threads); mace-torch runs on the CPU (it cannot run on the Apple GPU). Measured on a laptop with other software running: single runs vary by up to 2x, so variants were compared alternating with minima over many calls.
 

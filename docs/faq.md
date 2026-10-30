@@ -26,7 +26,11 @@ Only when a pair could have entered the cutoff: `TorchSimModel` and `TurboMACECa
 
 ## Should I relax structures with `turbomace.relax` or through torch-sim?
 
-For many structures, use `turbomace.relax.relax` (see {doc}`workflow/relax`). It drives the engine directly with one host synchronisation per step and keeps the cell variable as a log-strain, so no step takes a matrix logarithm on the CPU. It also replaces finished structures in flight. torch-sim remains the route for molecular dynamics. A structure reported as `failed` had its volume leave 1/3 to 3 times its start, or produced a non-finite energy or forces. That usually means the starting geometry is unphysical for the model.
+For many structures, use `turbomace.relax.relax` (see {doc}`workflow/relax`). It drives the engine directly with one host synchronisation per step and keeps the cell variable as a log-strain, so no step takes a matrix logarithm on the CPU. It also replaces finished structures in flight. A structure reported as `failed` had its volume leave 1/3 to 3 times its start, or produced a non-finite energy or forces. That usually means the starting geometry is unphysical for the model.
+
+## Should I run molecular dynamics with `turbomace.md` or through torch-sim?
+
+For NVE and NVT at a fixed cell, use `turbomace.md.md` (see {doc}`workflow/md`). It runs many structures or replicas in one engine call per step with one host synchronisation per step and no per-step Python state objects. torch-sim remains the route for NPT, Nosé-Hoover and its other workflows; `TorchSimModel` is unchanged.
 
 ## `import turbomace` fails with a missing CUDA library
 

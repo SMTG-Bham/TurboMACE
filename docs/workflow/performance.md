@@ -145,6 +145,8 @@ python -m bench.compare_batched --sizes 8,64,216 --batches 1,4,16,64   # mace-to
 
 They default to a seeded synthetic model (no download) or take a mace-torch checkpoint (`--model`). See `bench/README.md` for the tool specifications, symmetrix setup and caveats (mace-torch cannot run on the Apple GPU; timings on a busy machine vary).
 
+Batched drivers have their own comparisons: `bench/compare_relax.py` and `bench/sweep_relax.py` for {doc}`relax`, and `bench/compare_md.py` and `bench/sweep_md.py` for {doc}`md` (against torch-sim's `integrate` and ASE's MD classes, with TurboMACE and with mace-torch). On an A100-80GB with MACE-OMAT-0 medium (Langevin NVT, MgO supercells of 8 to 13824 atoms), `turbomace.md` runs at about 152k atom-steps/s at fp64 and 243k at fp32 at every size. That is 1.9–4.4× (fp64) and 3.2–9.8× (fp32) faster than torch-sim's `integrate` with the same engine, about 30× faster than torch-sim with mace-torch, and 1.4× (one 13.8k-atom structure) to 147× (8-atom cells) faster than ASE's Langevin with the TurboMACE calculator. `PERF_NOTES.md` has the tables and the accuracy comparison (`scripts/cluster/md_gpu.slurm` reproduces them).
+
 ## Profiling
 
 Set `TM_PROFILE=1` to print per-op timings: wall time per op on the CPU engine, CUDA-event timings per op on the GPU engine, and GPU times per op (with the conv receiver/sender split) on Metal (`TM_TIMING=1` prints one summary line per Metal call), as a table on standard error. Profiling disables CUDA graph replay. On the CPU engine, leave the variable unset to turn it off (see {doc}`configuration`).

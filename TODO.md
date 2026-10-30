@@ -65,6 +65,17 @@ has the detail behind most items; this list is the order to work through them in
   - Refill-policy sweep.
   - Metal check.
 
+- [ ] Batched MD (`turbomace.md`, NVE / Langevin / Bussi at fixed cell):
+  - [x] A100 benchmark against torch-sim and ASE (jobs 59752850, 59798317; `PERF_NOTES.md`): 2-10x faster than
+    torch-sim with the same engine, about 30x faster than torch-sim with mace-torch.
+  - [x] Bussi's 318.6 K over the second 0.5 ps of the strained-set benchmark: the cells are still releasing energy
+    (`bench/diagnose_md_thermostat.py`); after 4 ps, or with `tau` 20 fs, it is 300-301 K. The full ensemble
+    qualification (E21: distributions, effective samples per second) is still open.
+  - Then decide whether to deprecate `turbomace.torchsim` (torch-sim kept only as a benchmark reference).
+  - NPT (stochastic cell rescaling, Bernetti and Bussi 2020) after the pressure-bias qualification (E20).
+  - Move the shared batching helpers of `relax/driver.py` and `md/driver.py` into one module.
+  - Metal check.
+
 ## Documentation and housekeeping
 - [x] Metal and the comparison benchmarks are documented: `README.md`, `docs/` (installation, configuration,
       compute, torch-sim, torch op, performance, validation, faq, index, API), `PERF_NOTES.md`, `bench/README.md`.

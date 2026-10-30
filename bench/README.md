@@ -281,6 +281,30 @@ python -m bench.sweep_relax --model build/models/mace-omat-0-medium.model --devi
     --tools turbomace --refill eager,auto,0.5 --max-atoms 4096 --total-atoms 32768
 ```
 
+**Molecular dynamics** (`bench/compare_md.py`, `bench/sweep_md.py`): `turbomace.md` against torch-sim's `integrate`
+driving `TorchSimModel` and ASE's `VelocityVerlet` / `Langevin` / `Bussi` driving `TurboMACECalculator`, through their
+public APIs, with the same model, ensemble, temperature, time step and steps. ASE runs one structure at a time, so it
+only runs the first `--slow-count` structures; speedups compare seconds per structure.
+
+- **`compare_md`** (strained or AIRSS sets, `--ensembles nve,nvt_langevin,nvt_bussi`, `--max-atoms` sweep):
+  - speed: wall time, atom-steps/s, ms per step, host syncs per step, neighbour-list rebuilds;
+  - NVE: energy drift per atom per ps and its RMS fluctuation, and the position and energy difference from ASE's
+    `VelocityVerlet` after 100 steps from the same start (deterministic: round-off only);
+  - NVT: mean temperature against the target, and the final potential energy per atom averaged over the structures,
+    compared between tools in units of the combined standard error (`dEpot_sigma`).
+- **`sweep_md`** (MgO supercells of 8-1728 atoms, `--large` for 4096-13824): seconds per structure per 1000 steps and
+  atom-steps/s for `turbomace`, `turbomace-torchsim`, `mace-torchsim`, `turbomace-ase` and `mace-ase`, plus
+  `turbomace` variants: `--max-atoms`, `--log-interval`, `--skin` and `--serial` (one structure at a time).
+- **`diagnose_md_thermostat`**: mean temperature per structure and pooled, per composition, centre-of-mass energy and
+  net force, for Bussi and Langevin over several `tau`, time steps, run lengths and supercells. It tells a thermostat
+  error from structures that are still releasing energy.
+- `sbatch scripts/cluster/md_gpu.slurm` runs the MD tests and both scripts on an A100 at fp64 and fp32.
+
+```bash
+python -m bench.compare_md --model synthetic:small --count 16 --steps 200
+python -m bench.sweep_md --model build/models/mace-omat-0-medium.model --device gpu --precision fp32 --large
+```
+
 Notes for reading the numbers:
 
 * mace-torch cannot run on the Apple GPU (its model casts energies to float64), so on a Mac its tools use the CPU

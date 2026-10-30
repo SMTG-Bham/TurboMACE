@@ -1,0 +1,108 @@
+"""Integrator steps on packed batches (torch, float64, no host synchronisation).
+
+Written from the papers, not from other MD codes:
+
+* velocity Verlet: W. C. Swope, H. C. Andersen, P. H. Berens and K. R. Wilson, J. Chem. Phys. 76,
+  637 (1982). Half kick, drift, force evaluation, half kick.
+* Langevin dynamics, BAOAB splitting: B. Leimkuhler and C. Matthews, Appl. Math. Res. Express 2013,
+  34 (2013) and J. Chem. Phys. 138, 174102 (2013). B (half kick), A (half drift), O (exact
+  Ornstein-Uhlenbeck step ``v <- c1 v + sqrt((1 - c1^2) kT/m) xi`` with ``c1 = exp(-gamma dt)``),
+  A, force evaluation, B.
+* stochastic velocity rescaling: G. Bussi, D. Donadio and M. Parrinello, J. Chem. Phys. 126, 014101
+  (2007), appendix (eq. A7). After each velocity Verlet step the kinetic energy ``K`` of a system
+  is rescaled by ``alpha`` with
+  ``alpha^2 = c + (1 - c) (R1^2 + S) Kt/(Nf K) + 2 R1 sqrt(c (1 - c) Kt/(Nf K))``,
+  ``c = exp(-dt/tau)``, ``Kt = Nf kT/2``, ``R1`` a standard normal, ``S`` a chi-square variate
+  with ``Nf - 1`` degrees of freedom and the sign of ``alpha`` that of
+  ``R1 + sqrt(c Nf K / ((1 - c) Kt))``.
+* Maxwell-Boltzmann velocities and centre-of-mass momentum removal: D. Frenkel and B. Smit,
+  Understanding Molecular Simulation (2nd ed., 2002), ch. 4 and 6.
+
+Units are ASE's: Angstrom, eV, amu and ASE time (``ase.units.fs`` per femtosecond), so ``kT/m``
+is a squared velocity in (Angstrom / ASE time)^2.
+
+Atoms are packed by system (``system`` maps atoms to systems). The random numbers come from one
+``torch.Generator`` per batch, so a trajectory depends on the inputs and on how they were batched;
+deterministic steps (velocity Verlet) do not.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import torch
+
+
+def system_sum(values, system, n_systems):
+    """Per-system sum of per-atom ``values`` (shape ``(N,)`` or ``(N, k)``)."""
+    out = torch.zeros((n_systems,) + tuple(values.shape[1:]), dtype=values.dtype, device=values.device)
+    return out.index_add_(0, system, values)
+
+
+def kinetic_energy(vel, mass, system, n_systems):
+    """Kinetic energy of every system, ``sum m v^2 / 2`` (eV)."""
+    return 0.5 * system_sum(mass * (vel * vel).sum(1), system, n_systems)
+
+
+def remove_com_velocity(vel, mass, system, n_systems, total_mass):
+    """Subtract each system's centre-of-mass velocity in place."""
+    p = system_sum(mass[:, None] * vel, system, n_systems)
+    vel.sub_((p / total_mass[:, None])[system])
+
+
+def half_kick(vel, forces, inv_mass, h):
+    """``v += h f / m`` in place (``h`` is half a time step)."""
+    vel.addcmul_(forces, inv_mass[:, None], value=h)
+
+
+def langevin_o(vel, c1, sigma, generator):
+    """Exact Ornstein-Uhlenbeck step ``v <- c1 v + sigma xi`` in place, with ``sigma`` per atom
+    ``(N, 1)`` (``sqrt((1 - c1^2) kT/m)``)."""
+    noise = torch.randn(vel.shape, dtype=vel.dtype, device=vel.device, generator=generator)
+    vel.mul_(c1).addcmul_(noise, sigma)
+
+
+def bussi_rescale(vel, mass, system, n_systems, dof, kt, c, chi_mask, generator):
+    """Stochastic velocity rescaling of every system in place (Bussi et al. 2007, eq. A7).
+
+    ``dof`` and ``kt`` are per system; ``chi_mask`` ``(N, 3)`` selects ``dof - 1`` velocity
+    components of each system, whose squared normals give the chi-square variate. Systems with no
+    degrees of freedom or no kinetic energy are left unchanged.
+    """
+    k = kinetic_energy(vel, mass, system, n_systems)
+    shape = vel.shape
+    normals = torch.randn(shape, dtype=vel.dtype, device=vel.device, generator=generator)
+    chi = system_sum((normals * normals * chi_mask).sum(1), system, n_systems)
+    r1 = torch.randn((n_systems,), dtype=vel.dtype, device=vel.device, generator=generator)
+    ok = (dof > 0) & (k > 0)
+    k_safe = torch.where(ok, k, torch.ones_like(k))
+    nf = torch.where(ok, dof, torch.ones_like(dof))
+    target = 0.5 * nf * kt  # Kt
+    ratio = target / (nf * k_safe)
+    alpha2 = c + (1 - c) * (r1 * r1 + chi) * ratio + 2 * r1 * torch.sqrt(c * (1 - c) * ratio)
+    sign = torch.sign(r1 + torch.sqrt(c * nf * k_safe / ((1 - c) * target).clamp_min(1e-300)))
+    one = torch.ones_like(k)
+    alpha = torch.where(ok, torch.where(sign < 0, -one, one) * torch.sqrt(alpha2.clamp_min(0)), one)
+    vel.mul_(alpha[system][:, None])
+
+
+def chi_square_mask(counts, dof):
+    """``(N, 3)`` float mask that keeps ``dof - 1`` velocity components of every system (the last
+    ones of its block), for the chi-square variate of :func:`bussi_rescale`."""
+    parts = []
+    for n, f in zip(counts, dof):
+        keep = max(int(f) - 1, 0)
+        flat = np.zeros(3 * n)
+        if keep:
+            flat[3 * n - keep:] = 1.0
+        parts.append(flat.reshape(n, 3))
+    return np.concatenate(parts) if parts else np.zeros((0, 3))
+
+
+def maxwell_boltzmann(masses, kt, rng, fix_com=True):
+    """Velocities ``(n, 3)`` drawn at ``kT`` (eV) for ``masses`` (amu), centre-of-mass momentum
+    removed if ``fix_com``. ``rng`` is a ``numpy.random.Generator``."""
+    masses = np.asarray(masses, dtype=np.float64)
+    vel = rng.standard_normal((len(masses), 3)) * np.sqrt(kt / masses)[:, None]
+    if fix_com and len(masses):
+        vel -= (masses[:, None] * vel).sum(0) / masses.sum()
+    return vel
