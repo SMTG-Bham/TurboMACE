@@ -20,7 +20,7 @@ Examples::
 
     python -m bench.compare_relax --model synthetic:small --count 32 --optimizers lbfgs,fire
     python -m bench.compare_relax --model ~/.cache/mace/macemh1model --head matpes_r2scan \\
-        --set airss --airss-dir ../phasefinder_results/Mg-Sb-O_test/airss_structures --count 600 \\
+        --set airss --airss-dir path/to/airss_structures --count 600 \\
         --device gpu --precision fp32 --output bench/results/relax_airss.json
     python -m bench.compare_relax ... --refill eager,auto,0.5 --tools turbomace   # refill sweep
 """

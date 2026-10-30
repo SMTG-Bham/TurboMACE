@@ -102,6 +102,7 @@ MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIR
 - **Batched vs serial:** batching was never slower. A100: 69-85x at 8 atoms, 1.16-1.26x at 1728, 1.11x at 4096, equal from 8000 (one structure fills the 13.5k-atom budget). CPU (16 threads): 16x at 8 atoms, 4.1-4.5x at 64, 1.45-1.71x at 216, 1.05-1.11x at 512. Mixed queue of 8-4096 atoms on the A100: the cost-model `auto` matches the best setting; a 1000-atom serial threshold is 1.17x slower and serial 6.6x.
 - **Refill policy** (seconds per structure relative to the best of eager / auto / 0.5 at each size, after commit 453ec85): auto 1.000-1.011 everywhere (one batch and a queued 4096-atom budget, fp32 and fp64). Eager loses up to 1.48x for 8-atom structures (hundreds of refills), the 0.5 threshold up to 1.35x for 216-1000 atoms (frozen large structures stay too long).
 - **What did not work first:** a refill-cost estimate that counted the first fill (1.3 s with the spline tables) and a per-atom step rate without the fixed part: auto was then 5-12% behind. Then the timing-window estimate of a refill was often 0, so auto refilled like eager for small structures (up to 9% behind); the refill's host time is now a floor.
+- **A random synthetic model is no oracle for minima:** on `make_model(zs=(6, 14))` turbomace, torch-sim and ASE ended up to 0.7 eV/atom apart, but every final structure was stationary when re-evaluated and the tools agreed whenever their paths stayed close; the model's E(V) keeps falling under compression, so different optimiser paths reach different stationary points. On MACE-MP-0 medium the relaxer matches ASE + mace-torch within 1e-4 eV/atom (`test_foundation_model_matches_ase_with_mace_torch`).
 - **Strained set against torch-sim** (256 structures, 2-24 atoms, 7 elements): 125-660x after the fix that keeps spline tables when the element set is unchanged (before it, every `relax()` call rebuilt the pair-radial tables, about 27 s).
 
 ## History: CUDA performance work, first session (2026-10-27)
@@ -134,7 +135,7 @@ Still open: device neighbour list (CUB), torch-allocator workspace callback, ker
 Large-system runs (4096+ atoms) need the mace-torch reference made skippable on OOM in `bench/bench_gpu.py`.
 
 ## Dev loop used (scripts live outside the repo in ../ and need a GPU reservation)
-`sbatch --wrap "sleep 14400"` on bbgpu (account scanlodo-sse-workflows), then `srun --jobid=<id> --overlap` to run `dev_build.sh` (incremental sm_80 build), `dev_test.sh` (CUDA tests + per-kernel times via torch.profiler), `profile_gpu.py`, `kernel_times.py`.
+`sbatch --wrap "sleep 14400"` on bbgpu (with your `--account`), then `srun --jobid=<id> --overlap` to run `dev_build.sh` (incremental sm_80 build), `dev_test.sh` (CUDA tests + per-kernel times via torch.profiler), `profile_gpu.py`, `kernel_times.py`.
 
 
 ## Update 2026-10-27 (evening): beating symmetrix-xl (SrTiO3, MACE-OMAT-0 medium, A100-40GB, fp64, E+F+stress)

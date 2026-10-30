@@ -1,6 +1,6 @@
 {
   "args": {
-    "model": "/rds/projects/s/scanlodo-jm-green-h2/turbomace/TurboMACE/build/models/mace-omat-0-medium.model",
+    "model": "mace-omat-0-medium.model",
     "head": null,
     "set": "strained",
     "airss_dir": null,

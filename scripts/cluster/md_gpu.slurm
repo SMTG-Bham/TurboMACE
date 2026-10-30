@@ -3,13 +3,13 @@
 # then bench/compare_md.py on the strained set (turbomace.md vs torch-sim + TurboMACE vs ASE + TurboMACE,
 # NVE / Langevin / Bussi) and bench/sweep_md.py (speed against size, incl. mace-torch through torch-sim
 # and ASE), at fp64 and fp32.
-#   sbatch scripts/cluster/md_gpu.slurm
+#   TM_ENV=<python env> sbatch --account=<project> scripts/cluster/md_gpu.slurm
+# TM_ENV: a Python environment with torch, ase, mace-torch, torch-sim and this TurboMACE installed.
 #   MD_STAGES=compare sbatch scripts/cluster/md_gpu.slurm   # only some stages: tests,compare,variants,tools
 # Models as in the rest of TurboMACE: MACE-MP-0 medium for the tests (TM_QUAL_CHECKPOINT) and MACE-OMAT-0
 # medium for the benchmarks (TM_BENCH_MODEL), fetched with mace_mp into $TM_MODEL_DIR (default
 # build/models) if not there.
 #SBATCH --job-name=tm-md
-#SBATCH --account=scanlodo-jm-green-h2
 #SBATCH --qos=bbgpu
 #SBATCH --gres=gpu:a100_80:1
 #SBATCH --cpus-per-task=8
@@ -21,7 +21,7 @@ ROOT=${SLURM_SUBMIT_DIR:-$(pwd)}
 cd "$ROOT"
 module purge; module load bluebear
 module load bear-apps/2024a/live CUDA/12.6.0 OpenBLAS/0.3.27-GCC-13.3.0
-ENV=${PHASEFINDER_ENV:-/rds/projects/s/scanlodo-jm-green-h2/conda/conda_envs/phasefinder}
+ENV=${TM_ENV:?set TM_ENV to the Python environment (see the header)}
 export PATH="$ENV/bin:$PATH" LD_LIBRARY_PATH="$ENV/lib:${LD_LIBRARY_PATH:-}"
 export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-8}
 export PYTHONUTF8=1 LANG=C.UTF-8  # torch._inductor reads its templates with the locale codec

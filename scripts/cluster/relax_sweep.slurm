@@ -1,13 +1,13 @@
 #!/bin/bash
 # A100: relaxation speed against structure size (bench/sweep_relax.py) for turbomace.relax (refill
 # policies x batching modes), torch-sim + TurboMACE, torch-sim + mace-torch and ASE + mace-torch.
-#   sbatch scripts/cluster/relax_sweep.slurm
+#   TM_ENV=<python env> sbatch --account=<project> scripts/cluster/relax_sweep.slurm
+# TM_ENV: a Python environment with torch, ase, mace-torch, torch-sim and this TurboMACE installed.
 #   STAGES=policy,queue,mixed sbatch --export=ALL scripts/cluster/relax_sweep.slurm   (a subset)
 # Stages: tests, policy, queue, mixed, large, tools (default: all).
 # Models as in the rest of TurboMACE: MACE-MP-0 medium for the tests (TM_QUAL_CHECKPOINT) and MACE-OMAT-0
 # medium for the benchmark (TM_BENCH_MODEL); both are fetched with mace_mp into build/models if not set.
 #SBATCH --job-name=tm-relax-sweep
-#SBATCH --account=scanlodo-jm-green-h2
 #SBATCH --qos=bbgpu
 #SBATCH --gres=gpu:a100_80:1
 #SBATCH --cpus-per-task=8
@@ -19,7 +19,7 @@ ROOT=${SLURM_SUBMIT_DIR:-$(pwd)}
 cd "$ROOT"
 module purge; module load bluebear
 module load bear-apps/2024a/live CUDA/12.6.0 OpenBLAS/0.3.27-GCC-13.3.0
-ENV=${PHASEFINDER_ENV:-/rds/projects/s/scanlodo-jm-green-h2/conda/conda_envs/phasefinder}
+ENV=${TM_ENV:?set TM_ENV to the Python environment (see the header)}
 export PATH="$ENV/bin:$PATH" LD_LIBRARY_PATH="$ENV/lib:${LD_LIBRARY_PATH:-}"
 export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-8}
 export PYTHONUTF8=1 LANG=C.UTF-8  # torch._inductor reads its templates with the locale codec

@@ -56,7 +56,7 @@ For reference, the same notes record steady-state device times of 2.68 ms (320 a
   - relaxation: final structures re-evaluated by one calculator, and the count that end in a different minimum;
   - MD: NVE against ASE's `VelocityVerlet` step for step, energy drift, and NVT averages against torch-sim.
 
-**Reproduce.** `sbatch scripts/cluster/relax_sweep.slurm`, `relax_gpu.slurm` and `md_gpu.slurm` write the JSON results. To publish a new set:
+**Reproduce.** `TM_ENV=<python env> sbatch --account=<project> scripts/cluster/relax_sweep.slurm` (and `relax_gpu.slurm`, `md_gpu.slurm`) writes the JSON results; `TM_ENV` is a Python environment with torch, ase, mace-torch, torch-sim and TurboMACE, and the module lines at the top of each script are BlueBEAR's. To publish a new set:
 1. archive the JSONs with a `manifest.json` in `bench/baselines/<set>/`;
 2. run `python -m bench.report --set bench/baselines/<set>`, which regenerates the tables below, the two plots and the README summary;
 3. check with `python -m bench.report --check` that the committed tables match the archive.

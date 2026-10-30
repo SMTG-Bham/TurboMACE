@@ -14,7 +14,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
   - Do not read or copy code from symmetrix, torch-sim internals, cuEquivariance or openEquivariance.
   - mace-torch is allowed only as the export-time API and the numerical oracle in tests.
   - symmetrix and torch-sim may be used as black boxes (public API, benchmark numbers) only.
-  - The reference clones live in `../` (fastMACE/).
+  - Keep any local clones of those projects outside this repository.
 - **Docs:** a change to a backend, option, environment variable, fallback or behaviour contract updates the text in the same change: `README.md` (Options, Status, Environment variables, Performance), `docs/` (`workflow/configuration.md` incl. the fallback table, `compute.md`, `validation.md` contracts and known limits, `faq.md`, `performance.md`, `installation.md`, `index.md`), `PERF_NOTES.md`, `bench/README.md`, this file and `TODO.md`.
 - **Git:** do not add AI co-author or "generated with" lines to commits, PRs or issues. A commit that works on a GitHub issue ends its title with `#<issue number>` (one commit per issue where practical).
 
@@ -30,8 +30,8 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - **Modules:** `source scripts/cluster/env.sh` (bear-apps 2024a: CUDA 12.6.0, CMake, OpenBLAS, PyTorch 2.7.1 CUDA). Torch, CUDA and OpenBLAS must come from BEAR Apps, not pip. Do not `module purge` without reloading `bear-apps/2024a/live`.
 - **Venv:** `.venv-cluster/` (git-ignored) layered on the module PyTorch. mace-torch is installed in it.
 - **Build:** `bash scripts/cluster/build.sh` (CPU+CUDA, sm_80). Incremental rebuild: `TURBOMACE_CUDA=ON pip install --no-build-isolation -e . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=80 -Ccmake.define.BLAS_LIBRARIES="$EBROOTOPENBLAS/lib/libopenblas.so" -Cbuild-dir=$PWD/build/cuda`.
-- **GPU jobs:** account `scanlodo-sse-workflows`, QOS `bbgpu`, one A100 (`--gpus=1`). Login nodes have no GPU. Per-user GPU limits apply.
-  - Batch: `sbatch scripts/cluster/test.slurm`, `sbatch scripts/cluster/bench.slurm`.
+- **GPU jobs:** pass your project with `sbatch --account=<project>`; QOS `bbgpu`, one A100 (`--gpus=1`). Login nodes have no GPU. Per-user GPU limits apply.
+  - Batch: `sbatch --account=<project> scripts/cluster/test.slurm`, `scripts/cluster/bench.slurm`. The relax and MD scripts (`relax_*.slurm`, `md_gpu.slurm`) also need `TM_ENV=<python env>` (see their headers).
   - Dev loop: reserve once with `sbatch --wrap "sleep 14400"`, then run each step with `srun --jobid=<id> --overlap <script>`. Cancel the reservation when done.
   - Scripts must live on RDS, not node-local `/tmp`, or compute nodes will not see them.
 - **Runtime libraries:** the CUDA module needs `libnvrtc` and `libcuda` at import time.
@@ -70,7 +70,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - `python/turbomace/model.py`: program-to-engine lowering and the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`). `precision` picks `Engine`/`EngineF32` (CPU) or `CudaEngine`/`CudaEngineF32` (CUDA).
 - `python/turbomace/{ase,torchsim,torch_op,neighbors,embedding}.py`: front ends.
   - `torchsim.py` keeps a Verlet-skin neighbour list, does one device sync per step, and caches the system/species keys. Its strain-aware skin rule lives in `neighbors.skin_reference`/`skin_bound`, shared with the relaxer.
-- `python/turbomace/relax/`: batched relaxation without torch-sim (`relax(structures, model, ...)`, see `docs/workflow/relax.md` and `RELAX_PLAN.md` for the plan and progress).
+- `python/turbomace/relax/`: batched relaxation without torch-sim (`relax(structures, model, ...)`, see `docs/workflow/relax.md`; open items and how to pick the work up are in `TODO.md`).
   - `cell.py`: log-strain cell variable, fixed-order `expm`, Fréchet derivative.
   - `optimizers.py`: FIRE, FIRE 2.0, ABC-FIRE, L-BFGS, BFGS on packed rows with a per-system live mask.
   - `driver.py`: queue, in-flight refill (`refill="auto"` is a ski-rental rule), one host sync per step.
@@ -114,7 +114,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
   - MACE-MP-medium fp64 on CPU: 20–33× faster than mace-torch for 64–1000 atoms.
   - MACE-OMAT medium on one A100, atom-steps/s against the symmetrix serial figure at the same precision: 1.9–2.5× serial and 2.6–4.4× batched ×8 through torch-sim. The README has the table; the numbers are from one GPU model and one system.
 - **CPU performance (Ice Lake Xeon 8360Y, native build, MACE-OMAT-0 medium, graph-only):** faster than symmetrix-xl 0.1.1 (same node, fp64 and fp32, 1/4/16 threads, 40-1080 atoms) by 1.11-2.5x. fp32 is 1.9x faster than fp64. The baseline-ISA module is 1.4-1.7x slower than native; AVX2+FMA (`v3`) and AVX-512 (`v4`) are within 2-9% of native, and `v4` is at most about 4% faster than `v3`. The README has the table.
-- **Validation history (Louie's audit, 27 Oct 2026, RTX 4080 SUPER, CUDA 12.4):** 445 tests pass on GPU, both benchmark matrices pass their execution and accuracy gates, and the `k_conv_fwd` race (below) is fixed. The audit's timing comparison against older reports flagged 9 of 15 CUDA and 2 of 22 CPU cases above 3%, but it ran on a shared, busy host and is not evidence either way; use a controlled `bench.suite compare`.
+- **Validation history (independent audit, 27 Oct 2026, RTX 4080 SUPER, CUDA 12.4):** 445 tests pass on GPU, both benchmark matrices pass their execution and accuracy gates, and the `k_conv_fwd` race (below) is fixed. The audit's timing comparison against older reports flagged 9 of 15 CUDA and 2 of 22 CPU cases above 3%, but it ran on a shared, busy host and is not evidence either way; use a controlled `bench.suite compare`.
 - **Metal vs symmetrix-xl 0.1.1 (M1 Max, 28 Oct 2026, MACE-style synthetic model 128x0e+128x1o, lmax 3, r_max 5, Si diamond cells with ASE calculators and a 0.5 A skin, energy + forces + stress, fp32, median of 6 steps).** symmetrix has no Metal backend, so its best CPU configuration is the reference: Kokkos-OpenMP with the execution JIT compiled by Homebrew g++-16 (Apple clang cannot compile the JIT source), `OMP_PROC_BIND=spread OMP_PLACES=threads`, 8 threads (4: 7.7k, 10: 10.6k atom-steps/s). 512 atoms: symmetrix 12.9-13.9k, TurboMACE CPU fp32 15.5k, TurboMACE Metal 20.3k atom-steps/s. 1728 atoms: symmetrix 13.8k, TurboMACE CPU 17.4k, Metal 18.0k. After the symmetric-contraction tiling and fast-math specialised kernels, Metal reaches 26.6k (512) and 33.9k (1728) atom-steps/s, so 2.0x and 2.5x symmetrix; after the float4 table layout, hoisted loads and the depth-first symmetric contraction 42.6k and about 50k (3.3x and 3.6x). Symmetrix without JIT (`streamed_edges="non-compiled"`) is 2.8k at 8 threads and serial non-Kokkos about 0.5k. Reproduce: build symmetrix-xl in a venv with `SYMMETRIX_KOKKOS=ON`, conda-forge gfortran on PATH, `CXXFLAGS="-include shim"` for the missing `std::assoc_legendre` of libc++, and a `symmetrix` symlink in the sdist root for an include path; set `CXX=g++-16` at run time.
 - **Chebyshev basis:** mace-torch's version has no autograd, so its forces are wrong. Our Chebyshev forces are checked by finite differences instead.
 

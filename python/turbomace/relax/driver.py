@@ -24,7 +24,7 @@ in one batch cost ``a + b sum(n_i)`` per step against ``sum(a + b n_i)`` alone, 
 ``(k - 1) a`` per step and the refill rule bounds what frozen atoms cost. ``batching="auto"`` therefore
 batches whatever fits the atom budget together; a structure runs alone when nothing else fits next to
 it (on an A100, batching was never slower than serial, 1.1x faster at 4096 atoms per structure and
-equal from 8000, where one structure fills the budget; see ``RELAX_PLAN.md``).
+equal from 8000, where one structure fills the budget; see ``PERF_NOTES.md``).
 
 **Neighbour lists** are TurboMACE's own (:func:`turbomace.neighbors.batched_neighbor_list`), built
 at ``r_max + skin`` and reused under the strain-aware rule of
