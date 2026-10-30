@@ -247,6 +247,14 @@ def _dispersion_inputs(tm, charges, cell, pbc, items):
     return dict(cells=cell, pbc=pbc, total_charges=q)
 
 
+def _image_shift_engine(tm, shifts_idx) -> bool:
+    """Whether to hand int32 image indices to the engine (a CUDA TurboMACE model and the compact list);
+    duck-typed models keep receiving float64 shift vectors."""
+    from ..model import TurboMACE
+
+    return bool(isinstance(tm, TurboMACE) and tm.is_cuda and shifts_idx.dtype == torch.int32)
+
+
 def _dispersion_charges(tm, structures):
     """Total charge of every structure for a dispersion-corrected model (``None`` otherwise or for D3)."""
     disp = getattr(tm, "dispersion", None)
@@ -593,6 +601,7 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
                 if need_refill:
                     continue
         if rebuild:
+            b.nl = None  # the old list is not needed while the new one is built (about 20 bytes per edge)
             snd, rcv, esys, shifts_idx = batched_neighbor_list(pos, cell, b.pbc, r_list, b.system,
                                                                len(b.counts), compact=True)
             b.nl = {"sender": snd.to(dev), "receiver": rcv.to(dev), "esys": esys.to(dev),
@@ -600,12 +609,16 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
                     "ref": skin_reference(pos, cell, b.pbc, b.system)}
             stats.rebuilds += 1
         nl = b.nl
-        shifts = image_shifts(nl["shifts_idx"], cell, nl["esys"])
+        kw = _dispersion_inputs(tm, charges, cell, b.pbc, b.items)
+        if _image_shift_engine(tm, nl["shifts_idx"]):  # the engine forms the shifts from the cell (#31)
+            shifts = nl["shifts_idx"]
+            kw["cells"] = cell.contiguous()
+        else:
+            shifts = image_shifts(nl["shifts_idx"], cell, nl["esys"])
         try:
             res = tm.compute_torch(pos.contiguous(), b.species, b.system32, nl["sender"],
                                    nl["receiver"], shifts, len(b.counts), nl["version"],
-                                   forces=True, virial=relax_cell,
-                                   **_dispersion_inputs(tm, charges, cell, b.pbc, b.items))
+                                   forces=True, virial=relax_cell, **kw)
         except RuntimeError as exc:
             if kind != "cuda" or not _is_oom(exc):
                 raise

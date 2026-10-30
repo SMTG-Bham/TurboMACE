@@ -44,6 +44,10 @@ class CudaEngine {
   // With tile_rows 0: tile automatically when the untiled plan does not fit in device memory (default on)
   void set_auto_tile(bool on);
   bool auto_tile() const;
+  // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
+  // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
+  // float64 shift vectors. The cells must outlive compute().
+  void set_image_cells(uintptr_t cells);
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
@@ -88,6 +92,10 @@ class CudaEngineF32 {
   // With tile_rows 0: tile automatically when the untiled plan does not fit in device memory (default on)
   void set_auto_tile(bool on);
   bool auto_tile() const;
+  // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
+  // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
+  // float64 shift vectors. The cells must outlive compute().
+  void set_image_cells(uintptr_t cells);
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.

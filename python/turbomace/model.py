@@ -512,7 +512,10 @@ class TurboMACE:
         receiver : torch.Tensor
             Edge receiver atoms, int32, shape ``(E,)``.
         shifts : torch.Tensor
-            Cartesian edge shift vectors, float64, shape ``(E, 3)``, in Angstrom.
+            Cartesian edge shift vectors, float64, shape ``(E, 3)``, in Angstrom. On a CUDA model also
+            int32 integer image indices ``(E, 3)``: the shift is then ``shifts @ cells[system]`` of the
+            receiver's system, formed inside the engine (12 instead of 24 bytes per edge, and no
+            per-step shift update when the cell changes); ``cells`` is then required.
         n_systems : int
             Number of systems; a host integer (not a tensor), nonnegative and positive if there
             are atoms.
@@ -534,7 +537,8 @@ class TurboMACE:
             preserves asynchronous execution and requires valid geometry from the caller.
             CPU and Metal always validate geometry, independently of this option.
         cells, pbc : array_like, optional
-            Required with dispersion: row-vector cells in Angstrom, shape ``(S, 3, 3)``,
+            Required with integer ``shifts``: ``cells`` as a contiguous float64 tensor ``(S, 3, 3)`` on the
+            model's CUDA device. Required with dispersion: row-vector cells in Angstrom, shape ``(S, 3, 3)``,
             and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
             device-to-host transfer. D4 requires all or no periodic directions per system.
         atomic_numbers : array_like, optional
@@ -596,9 +600,10 @@ class TurboMACE:
         else:
             expected_device = torch.device("cpu")
         real = torch.float32 if on_mps else torch.float64  # Apple GPUs have no float64
+        image_shifts = (self.is_cuda and isinstance(shifts, torch.Tensor) and shifts.dtype == torch.int32)
         tensors = (("positions", positions, real), ("species", species, torch.int32),
                    ("system", system, torch.int32), ("sender", sender, torch.int32),
-                   ("receiver", receiver, torch.int32), ("shifts", shifts, real))
+                   ("receiver", receiver, torch.int32), ("shifts", shifts, torch.int32 if image_shifts else real))
         for name, tensor, dtype in tensors:
             if not isinstance(tensor, torch.Tensor):
                 raise TypeError(f"{name} must be a torch.Tensor")
@@ -623,6 +628,11 @@ class TurboMACE:
                                     ("receiver", receiver, (E,)), ("shifts", shifts, (E, 3))):
             if tensor.shape != shape:
                 raise ValueError(f"{name} must have shape {shape}, got {tuple(tensor.shape)}")
+        if image_shifts:  # integer image indices: the engine forms the vectors from the cells (#31)
+            if not (isinstance(cells, torch.Tensor) and cells.device == expected_device
+                    and cells.dtype == torch.float64 and cells.is_contiguous() and cells.shape == (S, 3, 3)):
+                raise ValueError("int32 image shifts need cells as a contiguous float64 (n_systems, 3, 3) tensor "
+                                 f"on {expected_device}")
         dev = positions.device
         _keep = self._set_features(system, S, features)  # noqa: F841
         energy = torch.empty(S, dtype=real, device=dev)
@@ -642,6 +652,7 @@ class TurboMACE:
             args = (N, E, S, ptr(positions), ptr(species), ptr(system), ptr(sender),
                     ptr(receiver), ptr(shifts), int(version), forces, virial,
                     ptr(energy), ptr(F), ptr(W), ptr(NE), stream)
+            self.engine.set_image_cells(cells.data_ptr() if image_shifts else 0)
             try:
                 if self.dispersion is not None:
                     contexts, host_cells, host_pbc = self._dispersion_state.prepare(
@@ -655,6 +666,8 @@ class TurboMACE:
                 if "out of memory" in str(exc).lower() and not isinstance(exc, torch.cuda.OutOfMemoryError):
                     raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
                 raise
+            finally:
+                self.engine.set_image_cells(0)
             if check_geometry:
                 self.engine.check_geometry()
         else:
@@ -856,7 +869,7 @@ class TurboMACE:
         import torch
 
         from .embedding import features_from_atoms
-        from .neighbors import batched_neighbor_list, image_shifts
+        from .neighbors import batched_neighbor_list
 
         dev = torch.device(self.device)
         S = len(atoms_list)
@@ -868,17 +881,16 @@ class TurboMACE:
         pbc = torch.as_tensor(np.stack([a.pbc for a in atoms_list]), dtype=torch.bool, device=dev)
         system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
         snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, self.r_max, system, S, compact=True)
-        shifts = image_shifts(sh, cell, esys)
-        del sh, esys
+        del esys  # the engine forms the shifts from the int32 image indices and the cells (#31)
         if len(pos) >= _CUDA_RELEASE_CACHE_ATOMS:
             # The engine allocates with cudaMalloc, which cannot reuse blocks torch's caching allocator keeps
             # from building the neighbour list; give them back first on large systems.
             torch.cuda.empty_cache()
-        extra = {}
+        extra = dict(cells=cell.contiguous())
         if self.dispersion is not None:
-            extra = dict(cells=cell, pbc=pbc, total_charges=self.dispersion.charges_from_atoms(atoms_list))
+            extra.update(pbc=pbc, total_charges=self.dispersion.charges_from_atoms(atoms_list))
         res = self.compute_torch(pos, torch.as_tensor(species, device=dev), system.to(torch.int32),
-                                 snd, rcv, shifts, S, forces=forces, virial=stress,
+                                 snd, rcv, sh, S, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
                                  node_energy=node_energy, **extra)
         return {k: v.cpu().numpy() for k, v in res.items()}
