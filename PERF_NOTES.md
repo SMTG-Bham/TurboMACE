@@ -152,6 +152,18 @@ fp32 1,080 / 8,640 / 40,000 atoms 5.20 / 28.50 / 127.8 ms vs 5.24 / 28.44 / 127.
 232.6 ms vs 7.27 / 50.37 / 232.3 ms (-0.8% to +0.4%). Edge-sized buffers (about 22 KB/atom) are now a
 quarter of the total.
 
+With the arena allocated exactly: 70.7 KB/atom (fp32) and 132.0 KB/atom (fp64).
+
+**Checkpointing between layers (#24, `model.engine.checkpointing = True`).** The planner splits the ops
+at each conv; for every layer but the last it replays, just before that layer's backward, the ops that
+produce the values the layer's backward reads, so those values are not kept from the forward pass.
+Bit-identical outputs (8 model variants, fp64/fp32). Node arena 49.0 -> 33.0 KB/atom (fp32) and 98.0 ->
+66.0 (fp64); engine total 70.7 -> 54.7 and 132.0 -> 100.0 KB/atom, about 1.45M atoms (fp32) on an 80 GB
+A100. Cost, same binary on vs off (median of 50 calls, 3 rounds): fp32 1,080 / 8,640 / 40,000 atoms
++1.7% / +8.3% / +7.8%, fp64 +8.9% / +7.7% / +7.4%. Off by default. What remains per layer is mostly the
+conv output and its gradient (8 and 20 KB/atom of data in the two layers): the next step is to tile each
+layer over receivers so that only layer inputs and outputs stay graph-sized.
+
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 
 MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIRE, fmax 0.02, variable cell, 500 steps; jobs 59721212 (sizes, tools), 59765898 (mixed queue), 59773073 (policies after the cost model), 59765899 (CPU). JSON in `bench/results/relax-sweep-*`.

@@ -234,6 +234,9 @@ struct CudaEngineImpl {
   int64_t arena_used = 0;  // elements of the arena the current plan needs
   std::vector<std::vector<std::pair<fp*, int64_t>>> zero_before;  // per op
   std::vector<std::pair<fp*, int64_t>> zero_init;
+  bool checkpoint = false;                  // replay each layer's internals before its backward (#24)
+  std::vector<std::vector<int>> replay_before;  // per op: ops whose forward is replayed before its backward
+  std::vector<fp*> data_fwd, data_rep;      // per value: forward and replay data buffers (planned values)
   void plan(int64_t N, bool grads);
 
   void require_usable() const {
@@ -2649,19 +2652,32 @@ void TM_ENGINE::set_present_elements(const std::vector<int32_t>& els) {
 }
 double TM_ENGINE::spline_error() const { return impl->spline_err; }
 std::vector<std::string> TM_ENGINE::notices() const { return impl->notices; }
-// Lifetimes on one timeline: 1 geometry, 2 + i forward op i, T0 = 2 + n_ops backward start (the energy
-// gradient is seeded), T0 + 1 + (n_ops - 1 - i) backward of op i. Intervals are inclusive, so an op's
-// inputs and outputs never share memory and a buffer read and a buffer written in the same step differ.
+void TM_ENGINE::set_checkpointing(bool on) {
+  impl->require_usable();
+  if (impl->checkpoint == on) return;
+  impl->checkpoint = on;
+  impl->plan_key[0] = -1;
+  impl->drop_graph();
+}
+bool TM_ENGINE::checkpointing() const { return impl->checkpoint; }
+// The schedule is a list of events: geometry, forward of every op, the start of the backward pass (the
+// energy gradient is seeded), then for each op in reverse an optional replay block (checkpointing, #24)
+// followed by its backward. Times are positions in that list. Intervals are inclusive, so an op's inputs
+// and outputs never share memory and a buffer read and a buffer written in the same step differ.
+//
+// Checkpointing: ops are split into segments at each conv (one per interaction layer). For every segment
+// except the first (before any conv) and the last, the values the segment's own backward reads, and the
+// ops of the segment that produce them, are recomputed just before the segment's backward instead of
+// being kept from the forward pass. A replayed value has a forward buffer and a replay buffer; reads
+// after the replay use the latter. Which segments are chosen only affects memory: replayed ops are pure
+// functions of values that are kept alive for them, so results are unchanged.
 void CudaEngineImpl::plan(int64_t N, bool grads) {
-  if (plan_key[0] == N && plan_key[2] == int64_t(grads)) return;
-  const int n_ops = int(ops.size()), n_val = int(values.size());
-  const int T0 = 2 + n_ops;
-  auto t_fwd = [](int i) { return 2 + i; };
-  auto t_bwd = [&](int i) { return T0 + 1 + (n_ops - 1 - i); };
+  if (plan_key[0] == N && plan_key[1] == int64_t(checkpoint) && plan_key[2] == int64_t(grads)) return;
   static const bool enabled = [] {  // TM_PLAN=0: every value in its own buffer (A/B and debugging)
     const char* e = std::getenv("TM_PLAN");
     return !(e && std::string(e) == "0");
   }();
+  const int n_ops = int(ops.size()), n_val = int(values.size());
   auto planned = [&](int k) {
     const DValue& v = values[size_t(k)];
     return enabled && v.kind != Kind::Edge && !v.provider && v.width() > 0;
@@ -2669,37 +2685,97 @@ void CudaEngineImpl::plan(int64_t N, bool grads) {
   std::vector<int> producer(size_t(n_val), -1);
   for (int i = 0; i < n_ops; ++i)
     if (ops[size_t(i)]->out >= 0) producer[size_t(ops[size_t(i)]->out)] = i;
-  constexpr int kNone = -1;
-  std::vector<int> d_end(size_t(n_val), kNone), g_lo(size_t(n_val), INT32_MAX), g_hi(size_t(n_val), kNone);
-  std::vector<int> reads;
+  std::vector<char> runs(size_t(n_ops), 0);
+  std::vector<std::vector<int>> reads(static_cast<size_t>(n_ops));
+  for (int i = 0; i < n_ops; ++i) {
+    for (int k : ops[size_t(i)]->in) runs[size_t(i)] = runs[size_t(i)] || values[size_t(k)].needs_grad;
+    runs[size_t(i)] = runs[size_t(i)] && grads;
+    if (runs[size_t(i)]) ops[size_t(i)]->bwd_reads(reads[size_t(i)]);
+  }
+
+  // checkpoint segments and the ops replayed before each segment's backward
+  std::vector<int> seg(size_t(n_ops), 0);
+  for (int i = 0, s = 0; i < n_ops; ++i) {
+    if (ops[size_t(i)]->tag == "conv") ++s;
+    seg[size_t(i)] = s;
+  }
+  const int last_seg = n_ops ? seg[size_t(n_ops - 1)] : 0;
+  replay_before.assign(size_t(n_ops), {});
+  std::vector<char> replayed(size_t(n_ops), 0);
+  if (checkpoint && grads && enabled)
+    for (int k = 1; k < last_seg; ++k) {
+      int top = -1;
+      std::vector<int> stack;
+      for (int i = 0; i < n_ops; ++i)
+        if (seg[size_t(i)] == k) {
+          top = i;
+          for (int v : reads[size_t(i)])
+            if (planned(v) && producer[size_t(v)] >= 0 && seg[size_t(producer[size_t(v)])] == k)
+              stack.push_back(producer[size_t(v)]);
+        }
+      while (!stack.empty()) {  // producers inside the segment of everything a replayed op reads
+        const int j = stack.back();
+        stack.pop_back();
+        if (replayed[size_t(j)]) continue;
+        replayed[size_t(j)] = 1;
+        for (int v : ops[size_t(j)]->in)
+          if (producer[size_t(v)] >= 0 && seg[size_t(producer[size_t(v)])] == k) stack.push_back(producer[size_t(v)]);
+      }
+      for (int j = 0; j < n_ops; ++j)
+        if (replayed[size_t(j)] && seg[size_t(j)] == k) replay_before[size_t(top)].push_back(j);
+    }
+
+  // event times
+  std::vector<int> t_fwd(static_cast<size_t>(n_ops)), t_bwd(size_t(n_ops), -1), t_rep(size_t(n_ops), -1);
+  int t = 1;  // 0: geometry
+  for (int i = 0; i < n_ops; ++i) t_fwd[size_t(i)] = t++;
+  const int T0 = t++;
+  for (int i = n_ops - 1; i >= 0; --i) {
+    for (int j : replay_before[size_t(i)]) t_rep[size_t(j)] = t++;
+    if (runs[size_t(i)]) t_bwd[size_t(i)] = t++;
+  }
+
+  // lifetimes: forward buffer, replay buffer (replayed values) and gradient of every planned value
+  struct Life {
+    int lo = INT32_MAX, hi = -1;
+    void add(int x) {
+      lo = std::min(lo, x);
+      hi = std::max(hi, x);
+    }
+  };
+  std::vector<Life> d_fwd(static_cast<size_t>(n_val)), d_rep(static_cast<size_t>(n_val)), g(static_cast<size_t>(n_val));
+  auto read = [&](int v, int when) {
+    const int p = producer[size_t(v)];
+    if (p >= 0 && t_rep[size_t(p)] >= 0 && when > t_rep[size_t(p)]) d_rep[size_t(v)].add(when);
+    else d_fwd[size_t(v)].add(when);
+  };
   for (int i = 0; i < n_ops; ++i) {
     const COp& op = *ops[size_t(i)];
-    bool runs = false;
-    for (int k : op.in) runs = runs || values[size_t(k)].needs_grad;
-    for (int k : op.in) {
-      d_end[size_t(k)] = std::max(d_end[size_t(k)], t_fwd(i));
-      if (grads && runs && values[size_t(k)].needs_grad) {  // backward of op i accumulates into grad k
-        g_lo[size_t(k)] = std::min(g_lo[size_t(k)], t_bwd(i));
-        g_hi[size_t(k)] = std::max(g_hi[size_t(k)], t_bwd(i));
-      }
+    if (op.out >= 0) {
+      d_fwd[size_t(op.out)].add(t_fwd[size_t(i)]);
+      if (t_rep[size_t(i)] >= 0) d_rep[size_t(op.out)].add(t_rep[size_t(i)]);
     }
-    if (grads && runs) {
-      reads.clear();
-      op.bwd_reads(reads);
-      for (int k : reads) d_end[size_t(k)] = std::max(d_end[size_t(k)], t_bwd(i));
-      if (op.out >= 0) {  // backward of op i reads its output gradient
-        g_lo[size_t(op.out)] = std::min(g_lo[size_t(op.out)], t_bwd(i));
-        g_hi[size_t(op.out)] = std::max(g_hi[size_t(op.out)], t_bwd(i));
-      }
+    for (int k : op.in) {
+      read(k, t_fwd[size_t(i)]);
+      if (t_rep[size_t(i)] >= 0) read(k, t_rep[size_t(i)]);
+      if (runs[size_t(i)] && values[size_t(k)].needs_grad) g[size_t(k)].add(t_bwd[size_t(i)]);  // accumulates
+    }
+    if (runs[size_t(i)]) {
+      for (int k : reads[size_t(i)]) read(k, t_bwd[size_t(i)]);
+      if (op.out >= 0) g[size_t(op.out)].add(t_bwd[size_t(i)]);  // reads its output gradient
     }
   }
-  if (grads && E_id < n_val && values[size_t(E_id)].needs_grad) g_lo[size_t(E_id)] = T0;  // seeded with 1
+  if (grads && E_id < n_val && values[size_t(E_id)].needs_grad) g[size_t(E_id)].add(T0);  // seeded with 1
+
   struct Buf {
-    Slot* slot;
+    fp** dst;
     int64_t size, off;
     int lo, hi;
   };
   std::vector<Buf> bufs;
+  data_fwd.assign(size_t(n_val), nullptr);
+  data_rep.assign(size_t(n_val), nullptr);
+  std::vector<fp*> grad_p(size_t(n_val), nullptr);
   auto align = [](int64_t n) { return (n + 63) / 64 * 64; };  // 256 B in fp32
   for (int k = 0; k < n_val; ++k) {
     DValue& v = values[size_t(k)];
@@ -2709,12 +2785,11 @@ void CudaEngineImpl::plan(int64_t N, bool grads) {
       if (v.needs_grad) v.grad.ensure(size_t(n));
       continue;
     }
-    const int lo = t_fwd(producer[size_t(k)]);
-    bufs.push_back({&v.data, align(n), 0, lo, std::max(lo, d_end[size_t(k)])});
-    if (grads && v.needs_grad && g_lo[size_t(k)] != INT32_MAX)
-      bufs.push_back({&v.grad, align(n), 0, g_lo[size_t(k)], std::max(g_lo[size_t(k)], g_hi[size_t(k)])});
-    else
-      v.grad.view(nullptr, 0);
+    bufs.push_back({&data_fwd[size_t(k)], align(n), 0, d_fwd[size_t(k)].lo, d_fwd[size_t(k)].hi});
+    if (d_rep[size_t(k)].hi >= 0)
+      bufs.push_back({&data_rep[size_t(k)], align(n), 0, d_rep[size_t(k)].lo, d_rep[size_t(k)].hi});
+    if (grads && v.needs_grad && g[size_t(k)].hi >= 0)
+      bufs.push_back({&grad_p[size_t(k)], align(n), 0, g[size_t(k)].lo, g[size_t(k)].hi});
   }
   // first fit by decreasing size: lowest offset that does not overlap a placed buffer live at the same time
   std::vector<size_t> order(bufs.size());
@@ -2741,21 +2816,25 @@ void CudaEngineImpl::plan(int64_t N, bool grads) {
   arena.ensure_exact(size_t(std::max<int64_t>(total, 1)));
   if (arena.p != old) drop_graph();  // a captured graph holds the old addresses
   arena_used = total;
+  for (const Buf& b : bufs) *b.dst = arena.p + b.off;
   zero_before.assign(size_t(n_ops), {});
   zero_init.clear();
-  for (const Buf& b : bufs) b.slot->view(arena.p + b.off, size_t(b.size));
   for (int k = 0; k < n_val; ++k) {
-    const DValue& v = values[size_t(k)];
-    if (!v.grad.p || v.grad.p == v.grad.own.p) continue;
+    DValue& v = values[size_t(k)];
+    if (!planned(k) || producer[size_t(k)] < 0) continue;
     const int64_t n = N * v.width();
-    if (g_lo[size_t(k)] == T0) {
-      zero_init.push_back({v.grad.p, n});
+    v.data.view(data_fwd[size_t(k)], size_t(n));
+    v.grad.view(grad_p[size_t(k)], grad_p[size_t(k)] ? size_t(n) : 0);
+    if (!grad_p[size_t(k)]) continue;
+    if (g[size_t(k)].lo == T0) {
+      zero_init.push_back({grad_p[size_t(k)], n});
       continue;
     }
     for (int i = 0; i < n_ops; ++i)
-      if (t_bwd(i) == g_lo[size_t(k)]) zero_before[size_t(i)].push_back({v.grad.p, n});
+      if (t_bwd[size_t(i)] == g[size_t(k)].lo) zero_before[size_t(i)].push_back({grad_p[size_t(k)], n});
   }
   plan_key[0] = N;
+  plan_key[1] = int64_t(checkpoint);
   plan_key[2] = int64_t(grads);
 }
 
@@ -2921,6 +3000,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
                       uintptr_t ne_p) {
   // ------------------------------------------------ forward
   const int nY = int(E.values[0].cols);
+  for (size_t k = 0; k < E.data_fwd.size(); ++k)  // a replay (#24) left these on their replay buffers
+    if (E.data_fwd[k]) E.values[k].data.p = E.data_fwd[k];
   prof.begin("geom");
   CK(cudaMemsetAsync(E.geometry_error.p, 0, sizeof(int), E.stream));
   if (N || Ne)
@@ -2983,6 +3064,13 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (N) k_fill<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p);
   prof.end();
   for (int i = int(E.ops.size()) - 1; i >= 0; --i) {
+    for (int j : E.replay_before[size_t(i)]) {  // recompute this layer's internals (#24)
+      COp& rop = *E.ops[size_t(j)];
+      E.values[size_t(rop.out)].data.p = E.data_rep[size_t(rop.out)];
+      prof.begin("replay " + rop.tag);
+      rop.forward(E);
+      prof.end();
+    }
     COp& op = *E.ops[size_t(i)];
     bool any = false;
     for (int k : op.in) any = any || E.val(k).needs_grad;

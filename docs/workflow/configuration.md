@@ -49,6 +49,8 @@ This page lists every option and environment variable. Defaults are shown in the
 The spline memory budget behaviour for models with many elements or element-pair-dependent radials has not been tested at scale.
 :::
 
+On CUDA, `model.engine.checkpointing = True` recomputes each interaction layer's internal values just before that layer's backward pass instead of keeping them from the forward pass. Results are bit-identical; on MACE-OMAT-0 medium it lowers device memory per atom by about 1.3x (fp32 71 to 55 KB/atom, fp64 132 to 100 KB/atom) and costs about 8% of the call time. It is off by default. `model.engine.memory_report()` returns the engine's device memory by category.
+
 ## Warnings
 
 Fallbacks and unmet spline-accuracy targets produce a `turbomace.TurboMACEWarning` (a `UserWarning`), once per distinct message per model. The messages are also available as `model.notices` (empty before the first call, because the engine prepares lazily). The cases are:

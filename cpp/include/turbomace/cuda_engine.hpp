@@ -33,6 +33,10 @@ class CudaEngine {
   // device bytes by category (edge/node values, graph, geometry, workspaces, device used/total) and
   // per value ("value <id> <producing op>"); host only, does not synchronize
   std::map<std::string, int64_t> memory_report() const;
+  // Recompute each interaction layer's internals before its backward instead of keeping them (less
+  // device memory, part of a forward pass more work). Off by default.
+  void set_checkpointing(bool on);
+  bool checkpointing() const;
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
@@ -66,6 +70,10 @@ class CudaEngineF32 {
   // device bytes by category (edge/node values, graph, geometry, workspaces, device used/total) and
   // per value ("value <id> <producing op>"); host only, does not synchronize
   std::map<std::string, int64_t> memory_report() const;
+  // Recompute each interaction layer's internals before its backward instead of keeping them (less
+  // device memory, part of a forward pass more work). Off by default.
+  void set_checkpointing(bool on);
+  bool checkpointing() const;
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
