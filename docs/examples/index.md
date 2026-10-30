@@ -67,3 +67,20 @@ print(state.positions.shape)
 ```
 
 `dt` and `kT` follow the conventions of `bench/bench_torchsim.py` in the repository. See {doc}`../workflow/torchsim` for the skin and rebuild behaviour.
+
+## Batched MD without torch-sim
+
+The same four systems with TurboMACE's own driver (Langevin, 300 K, 1 fs steps; all four in one engine call per step):
+
+```python
+import turbomace as tm
+from ase.build import bulk
+from turbomace.md import md
+
+model = tm.load("model.tmace", device="cuda")
+atoms = [bulk("Cu", cubic=True) * (3, 3, 3) for _ in range(4)]
+results = md(atoms, model, ensemble="nvt_langevin", temperature=300, timestep=1.0, steps=20, log_interval=5)
+print(results[0].log["temperature"])
+```
+
+See {doc}`../workflow/md` for the ensembles, logging and batching.

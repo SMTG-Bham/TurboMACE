@@ -6,7 +6,7 @@ Yes: `load(..., device="cpu", precision="fp32")` runs float32 features, activati
 
 ## I see a `TurboMACEWarning`
 
-The engine reports slower fallbacks or unmet sampled spline-accuracy targets, once per distinct message per model. Fallbacks include the exact radial MLP because tables exceed the memory budget, generic CUDA kernels because NVRTC specialisation was not possible, or a lower CPU instruction-set module than the one forced with `TM_ISA`. An accuracy notice means the tables remain in use despite missing the requested target. See {doc}`workflow/configuration` for the cases and how to turn the warning into an error.
+The engine reports slower fallbacks or unmet sampled spline-accuracy targets, once per distinct message per model. Fallbacks include the exact radial MLP because tables exceed the memory budget, generic CUDA kernels because NVRTC specialisation was not possible, generic Metal kernels because model specialisation exceeded its limits or shader compilation failed, or a lower CPU instruction-set module than the one forced with `TM_ISA`. An accuracy notice means the tables remain in use despite missing the requested target. See {doc}`workflow/configuration` for the cases and how to turn the warning into an error.
 
 ## Why is the radial network a spline?
 
@@ -14,7 +14,7 @@ Evaluating the radial MLP per edge is a large part of the cost, so TurboMACE tab
 
 ## Why does the first call take longer?
 
-On CUDA the first call on a model compiles specialised NVRTC kernels, which costs about one to three seconds, and a single first call in a process can stall a further 10 ms or so. Warm up with a few calls before timing. On any backend the first call also prepares the engine and spline tables.
+On CUDA the first call on a model compiles specialised NVRTC kernels, which costs about one to three seconds, and a single first call in a process can stall a further 10 ms or so. Warm up with a few calls before timing. On Metal the first call compiles the shaders (about a second). On any backend the first call also prepares the engine and spline tables.
 
 ## How do I disable the NVRTC kernels?
 
@@ -23,6 +23,14 @@ Set `TM_JIT=0`. The generic CUDA kernels are used instead. This is useful for de
 ## How often is the neighbour list rebuilt in an NPT or cell-relaxation run?
 
 Only when a pair could have entered the cutoff: `TorchSimModel` and `TurboMACECalculator` reuse the list while `2u + eps (r_max + skin) < skin`, with `u` the displacement relative to the affinely deformed reference positions and `eps` the strain since the last build (see {doc}`workflow/torchsim`). Slow barostat or cell-filter steps use up the skin much more slowly than atomic motion does. With `skin=0` the list is rebuilt on every call, and it is also rebuilt when the periodic flags, the atomic numbers or the number of atoms change. If you see a rebuild on every step, the skin is too small for the motion per step (try a larger `skin`), or the cell is singular in a periodic direction.
+
+## Should I relax structures with `turbomace.relax` or through torch-sim?
+
+For many structures, use `turbomace.relax.relax` (see {doc}`workflow/relax`). It drives the engine directly with one host synchronisation per step and keeps the cell variable as a log-strain, so no step takes a matrix logarithm on the CPU. It also replaces finished structures in flight. A structure reported as `failed` had its volume leave 1/3 to 3 times its start, or produced a non-finite energy or forces. That usually means the starting geometry is unphysical for the model.
+
+## Should I run molecular dynamics with `turbomace.md` or through torch-sim?
+
+For NVE and NVT at a fixed cell, use `turbomace.md.md` (see {doc}`workflow/md`). It runs many structures or replicas in one engine call per step with one host synchronisation per step and no per-step Python state objects. torch-sim remains the route for NPT, Nosé-Hoover and its other workflows; `TorchSimModel` is unchanged.
 
 ## `import turbomace` fails with a missing CUDA library
 
@@ -35,6 +43,14 @@ The extension was built without `nvcc`, or with `TURBOMACE_CUDA=OFF`. Rebuild wi
 ## `ValueError: elements [...] are not supported by this model`
 
 The structure contains an element that the exported model was not trained on. Check `model.atomic_numbers`.
+
+## Geometry errors during an engine evaluation
+
+An edge has zero or non-finite length, or its distance or inverse cannot be represented by the backend: coincident atoms (also across a periodic image), a NaN or inf position, an extreme displacement, or a periodic shift missing from a graph you built yourself. CPU/Metal evaluations and CUDA `compute_graph` check geometry on every call. CUDA `compute_torch` remains asynchronous by default; use `check_geometry=True` for synchronized errors or call `model.engine.check_geometry()` before the next evaluation. Fix the structure or the graph; positive representable separations are not rejected by an arbitrary distance cutoff. See {doc}`workflow/validation`.
+
+## Why does a Metal model refuse `device="mps"` or fp64?
+
+`"metal"` is the device name (`"mps"` is torch's). Apple GPUs have no float64, so `precision="fp32"` is required and torch tensors on `mps` are float32. mace-torch itself cannot run on the Apple GPU either (its model casts energies to float64); the comparison benchmarks use mace-torch on the CPU there.
 
 ## A coincident-atoms error
 

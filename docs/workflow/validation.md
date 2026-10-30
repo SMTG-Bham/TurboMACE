@@ -38,6 +38,7 @@ Only requested outputs are checked, and stress is checked for fully periodic sys
 | CPU engine, fp32 | Nine model variants against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å and 2e-5 on stress, agreement with the fp64 engine, exact radial mode and determinism; synthetic models only so far |
 | ASE calculator, torch-sim model, torch op, native neighbour list | Tested; the torch-sim model is also tested on GPU |
 | CUDA kernels under `compute-sanitizer` | `scripts/cluster/racecheck.slurm`: racecheck reports 0 hazards on the NVRTC-specialised kernels (fp64 and fp32 `corr4`, `residual`, the attention variants, eager and with CUDA-graph replay) and on the generic kernels; synccheck and memcheck report 0 errors on fp64 `corr4`. Small test systems only (A100, CUDA 12.6). The GPU neighbour list kernels were run under memcheck, racecheck, synccheck and initcheck on the equality, batching, coincident-atom and alchemiops tests: 0 errors and 0 hazards. |
+| Metal engine (fp32) | Eleven model variants against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å and 2e-5 on stress, agreement with the CPU fp32 engine, determinism, the zero-copy `mps` tensor path, torch-sim on `mps`, the torch op; synthetic models only so far |
 | Charge and spin features | Done on CPU and CUDA |
 
 Run the CPU validation with:
@@ -101,16 +102,17 @@ These conditions raise instead of returning a number. They are tested and should
 | --- | --- |
 | Coincident atoms, including periodic images (exact zero displacement from the original positions, not after wrapping), in the native neighbour list | `RuntimeError` |
 | Non-finite positions or cell, singular periodic cell, invalid cutoff | `RuntimeError` |
+| Non-finite positions or shifts, zero edge length, or an edge distance/inverse not representable by the backend (CPU/Metal evaluations and checked CUDA paths) | `RuntimeError`, the engine stays usable |
 | Invalid tensor dtype (`compute_torch`) | `TypeError` |
 | Wrong device, layout, shape or system count | `ValueError` |
-| Invalid `device`, `radial` or `precision`; `radial="exact"` on CUDA | `ValueError` |
+| Invalid `device`, `radial` or `precision`; `radial="exact"` on CUDA or Metal; fp64 on Metal; `device="mps"` (the name is `"metal"`) | `ValueError` |
 | A model feature missing from `atoms.info` with no default | `ValueError` |
 | Feature values that are non-finite, wrongly shaped or out of range | `ValueError` |
 | Out-of-range graph indices (species, system, sender, receiver) | `RuntimeError` from the engine, before cached metadata changes |
 | `create_graph=True` or Hessians through the torch op | `RuntimeError` |
 | `skin` negative or non-finite in `TorchSimModel` | `ValueError` |
 | Elements not in the model | `ValueError` |
-| Spline tables over the memory budget on CUDA | `RuntimeError` |
+| Spline tables over the memory budget on CUDA or Metal | `RuntimeError` |
 
 All tensor metadata is checked before raw pointers reach native code. CPU and Metal
 evaluations validate finite geometry and edge distances. CUDA `compute_graph`
@@ -134,6 +136,6 @@ Review these before using TurboMACE in a production simulation.
 - **Cutoff behaviour of source models.** Some synthetic source models (nonlinear, nonlinear_mixed, attention) already jump at the cutoff in the original MACE; that is source-model behaviour, not a conversion error. Real checkpoints have not all been bond-scanned.
 - **Variable-cell simulations.** The neighbour list is reused under a changing cell with a bound that guarantees no pair is missed (tested against fresh lists and with adversarial cases). Pressure bias across neighbour rebuild cycles in long NPT runs has not been qualified, so treat NPT results with care.
 - **Translations far from the origin.** Translating a system by 1e9 Å moves exact forces by about 3e-8 eV/Å (conditioning from subtracting large coordinates, not broken invariance). Use wrapped coordinates for long trajectories.
-- **Allocation failure.** CUDA allocation/runtime failures now invalidate the engine and require reloading the model. Partial uploads or captured graphs cannot be reused after such a failure. Ordinary geometry errors remain recoverable. This is fail-closed behavior, not transactional recovery of a failed allocation; host allocation limits and extreme-size arithmetic still need qualification.
+- **Allocation failure.** A CUDA device allocation failure (out of memory, from `cudaMalloc` or cuBLAS) is raised as `torch.cuda.OutOfMemoryError` and leaves the engine usable: it drops its captured graph, cached graph version and prepared tables, so the next call rebuilds them as a freshly loaded engine would (`relax`, `md`, `compute` and torch-sim back off to smaller batches this way). Other CUDA runtime failures invalidate the engine and require reloading the model. Ordinary geometry errors remain recoverable. This is not transactional recovery of an arbitrary runtime failure; host allocation limits and extreme-size arithmetic still need qualification.
 - **Models not yet run.** Only MACE-MP-0 medium and MACE-OMAT-0 medium have been run as real foundation models; MP-0 small, MPA-0, OFF23, multihead models and models using the NonLinear block or embeddings are covered by synthetic models only.
-- **Scale.** Systems over 10k atoms on CPU, and over 2^31 flat feature elements on GPU, have not been tested.
+- **Scale.** The energy per atom of a perfect crystal is independent of the supercell size up to 64,000 atoms on CPU (fp64 and fp32) and Metal (1e-13 and 2e-9 eV/atom; 2 s and 0.4 s for 64,000 atoms, `tests/test_scale.py` covers 27,000). Systems over 2^31 flat feature elements on GPU (CUDA) have not been tested.

@@ -48,6 +48,20 @@ assert _NLSYS.itemsize == 240
 
 
 def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False):
+    """:func:`_cuda_nl_search`, with a CUDA out-of-memory error from the native code raised as
+    ``torch.cuda.OutOfMemoryError`` (as ``TurboMACE.compute_torch`` does), so callers that back off on
+    OOM (torch-sim's autobatchers, ``turbomace.relax``) recognise it."""
+    import torch
+
+    try:
+        return _cuda_nl_search(pos, cell_np, pbc_np, cutoff, sysidx, self_interaction)
+    except RuntimeError as exc:
+        if "out of memory" in str(exc).lower() and not isinstance(exc, torch.cuda.OutOfMemoryError):
+            raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE neighbour list ({exc})") from exc
+        raise
+
+
+def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False):
     """Cell-list neighbour search on the GPU. Returns ``(snd, rcv, shift)`` int32 CUDA tensors.
 
     ``pos`` is a float64 CUDA tensor ``(N, 3)``, ``cell_np`` the row-vector cells ``(S, 3, 3)`` and
@@ -222,6 +236,8 @@ def cuda_neighbor_list(positions, cell, pbc, cutoff, system_idx, self_interactio
         If turbomace was built without CUDA, the cutoff is not finite and positive, a cell or position
         is not finite, a periodic cell is singular, two atoms coincide exactly (also across a periodic
         image), or a periodic wrap or image shift does not fit into int32.
+    torch.cuda.OutOfMemoryError
+        If the GPU runs out of memory (also for allocations inside the native search).
     ValueError
         If the shapes are wrong, ``positions`` is not on a CUDA device or ``system_idx`` is out of range.
     """
@@ -264,6 +280,142 @@ def _cuda_nl_numpy(atoms, cutoff: float):
     snd, rcv, shift = _cuda_nl_core(pos, cell, pbc, float(cutoff), sysidx)
     return (snd.cpu().numpy().astype(np.int64), rcv.cpu().numpy().astype(np.int64),
             shift.cpu().numpy().astype(np.float64))
+
+
+def skin_reference(pos, cell, pbc, system):
+    """Reference data for the Verlet-skin rule, taken when a neighbour list is built (torch tensors).
+
+    Parameters
+    ----------
+    pos : torch.Tensor
+        Positions ``(N, 3)``, float64.
+    cell : torch.Tensor
+        Row-vector cells ``(S, 3, 3)``, float64.
+    pbc : torch.Tensor
+        Periodic flags ``(3,)`` or ``(S, 3)``.
+    system : torch.Tensor
+        System of every atom ``(N,)``, int64.
+
+    Returns
+    -------
+    dict
+        ``mode`` is ``"strain"`` (periodic and every cell invertible: the strain bound applies),
+        ``"free"`` (nothing periodic: the cell is irrelevant) or ``"cell_must_match"`` (periodic
+        with a singular cell: any cell change rebuilds). ``pos`` and ``cell`` are copies, ``cinv``
+        the inverse cells and ``frac`` the fractional positions (``None`` unless ``"strain"``).
+        Building it synchronises with the device a few times; it is meant for rebuild steps only.
+    """
+    import torch
+
+    out = {"pos": pos.clone(), "cell": cell.clone(), "system": system, "cinv": None, "frac": None}
+    if not bool(torch.as_tensor(pbc).any()):
+        return dict(out, mode="free")
+    det = torch.linalg.det(cell).abs()
+    cinv, info = torch.linalg.inv_ex(cell)
+    if (pos.shape[0] and (not bool((info == 0).all()) or not bool(torch.isfinite(cinv).all())
+                          or float(det.min()) <= 1e-12)):
+        return dict(out, mode="cell_must_match")
+    if not cell.shape[0]:
+        return dict(out, mode="free")
+    return dict(out, mode="strain", cinv=cinv, frac=torch.einsum("ni,nij->nj", pos, cinv[system]))
+
+
+def skin_bound(pos, cell, ref, list_cutoff: float):
+    """Largest amount by which a pair left out of a neighbour list can have closed (0-d tensor).
+
+    Every pair that was not in the list had a length of at least ``list_cutoff`` (the model cutoff
+    plus the skin) when ``ref`` was taken (:func:`skin_reference`). Its vector has changed by at
+    most ``eps |d0| + 2u``, with ``u`` the largest displacement relative to the affinely deformed
+    reference positions (``x - f0 C``) and ``eps = ||C0^-1 (C - C0)||_F`` the strain (the Frobenius
+    norm bounds the spectral one). The list is still complete for the model cutoff while
+    ``skin_bound(...) < skin``. Without periodic directions the bound is ``2 max|x - x0|``; with a
+    periodic singular cell any cell change gives ``inf``. NaN inputs give NaN, which never passes
+    ``< skin``. The same rule, on the host, is :class:`SkinGraphBuilder`.
+
+    Computed on the device of ``pos`` without synchronising.
+    """
+    import torch
+
+    mode = ref["mode"]
+    if pos.shape[0] == 0:
+        return torch.zeros((), dtype=pos.dtype, device=pos.device)
+    if mode == "strain":
+        affine = torch.einsum("ni,nij->nj", ref["frac"], cell[ref["system"]])
+        u = torch.linalg.vector_norm(pos - affine, dim=-1).amax()
+        eps = torch.linalg.matrix_norm(torch.matmul(ref["cinv"], cell - ref["cell"])).amax()
+        return 2.0 * u + eps * list_cutoff
+    bound = 2.0 * torch.linalg.vector_norm(pos - ref["pos"], dim=-1).amax()
+    if mode == "cell_must_match":
+        bound = torch.where((cell != ref["cell"]).any(), torch.full_like(bound, float("inf")), bound)
+    return bound
+
+
+def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_systems: int):
+    """Full neighbour list of a batch of systems with TurboMACE's own lists.
+
+    On CUDA tensors this is :func:`cuda_neighbor_list`; on the CPU the native C++ list is called once
+    per system. The edge vector is ``positions[receiver] - positions[sender] + shifts_idx @ cell[sys]``.
+
+    Parameters
+    ----------
+    positions : torch.Tensor
+        ``(N, 3)`` float64.
+    cell : torch.Tensor
+        ``(S, 3, 3)`` float64 row-vector cells.
+    pbc : torch.Tensor
+        ``(S, 3)`` bool.
+    cutoff : float
+        List cutoff (model cutoff plus skin).
+    system_idx : torch.Tensor
+        ``(N,)`` int64 system of every atom.
+    n_systems : int
+        Number of systems ``S`` (host integer).
+
+    Returns
+    -------
+    sender, receiver : torch.Tensor
+        ``(E,)`` int32.
+    edge_system : torch.Tensor
+        ``(E,)`` int64.
+    shifts_idx : torch.Tensor
+        ``(E, 3)`` float64 integer image shifts.
+    """
+    import torch
+
+    dev = positions.device
+    if dev.type == "cuda":
+        mapping, sys_map, shifts_idx = cuda_neighbor_list(positions, cell, pbc, cutoff, system_idx)
+        return (mapping[0].to(torch.int32).contiguous(), mapping[1].to(torch.int32).contiguous(),
+                sys_map, shifts_idx.to(torch.float64))
+    from . import _core
+
+    pos = positions.detach().cpu().numpy()
+    cells = cell.detach().cpu().numpy()
+    pbcs = torch.as_tensor(pbc).cpu().numpy().reshape(-1, 3)
+    if pbcs.shape[0] == 1 and n_systems != 1:
+        pbcs = np.repeat(pbcs, n_systems, axis=0)
+    sysi = system_idx.detach().cpu().numpy()
+    order = np.argsort(sysi, kind="stable")
+    bounds = np.searchsorted(sysi[order], np.arange(n_systems + 1))
+    snd, rcv, esys, sh = [], [], [], []
+    for s in range(n_systems):
+        idx = order[bounds[s]:bounds[s + 1]]
+        if not len(idx):
+            continue
+        i, j, S = _core.neighbor_list(np.ascontiguousarray(pos[idx]), np.ascontiguousarray(cells[s]),
+                                      [bool(b) for b in pbcs[s]], float(cutoff))
+        i, j = np.asarray(i, dtype=np.int64), np.asarray(j, dtype=np.int64)
+        snd.append(idx[i])
+        rcv.append(idx[j])
+        esys.append(np.full(len(i), s, dtype=np.int64))
+        sh.append(np.asarray(S, dtype=np.float64).reshape(-1, 3))
+    if not snd:
+        e = np.zeros(0, dtype=np.int64)
+        snd, rcv, esys, sh = [e], [e], [e], [np.zeros((0, 3))]
+    return (torch.from_numpy(np.concatenate(snd).astype(np.int32)),
+            torch.from_numpy(np.concatenate(rcv).astype(np.int32)),
+            torch.from_numpy(np.concatenate(esys)),
+            torch.from_numpy(np.concatenate(sh)))
 
 
 def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backend: str = "native"):

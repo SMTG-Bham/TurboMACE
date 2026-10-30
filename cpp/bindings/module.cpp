@@ -112,6 +112,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def("set_present_elements", &CudaEngine::set_present_elements)
       .def_prop_ro("spline_error", &CudaEngine::spline_error)
       .def_prop_ro("notices", &CudaEngine::notices)
+      .def("memory_report", &CudaEngine::memory_report)
       .def("set_input_ptr", &CudaEngine::set_input_ptr)
       .def("check_geometry", &CudaEngine::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(
@@ -140,6 +141,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def("set_present_elements", &CudaEngineF32::set_present_elements)
       .def_prop_ro("spline_error", &CudaEngineF32::spline_error)
       .def_prop_ro("notices", &CudaEngineF32::notices)
+      .def("memory_report", &CudaEngineF32::memory_report)
       .def("set_input_ptr", &CudaEngineF32::set_input_ptr)
       .def("check_geometry", &CudaEngineF32::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(

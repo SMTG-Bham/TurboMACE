@@ -20,7 +20,7 @@ exact = tm.load("model.tmace", radial="exact")                   # CPU only
 
 A CUDA model is pinned to its device index at load time. Use `device="cuda:N"` to choose a device explicitly.
 
-Metal requires a macOS build and `precision="fp32"`. It accepts NumPy arrays and CPU tensors through shared memory, or resident torch MPS tensors through `compute_torch`.
+`device="metal"` runs the network on the Apple GPU (macOS builds, `precision="fp32"` only, spline radial only). It takes NumPy arrays and CPU tensors like the CPU engine, and also torch tensors on the `mps` device without copies (see below). Geometry, forces and the virial are float64 on the host for array input; shaders are compiled when the model is first used, which takes about a second.
 
 ### fp64 or fp32
 
@@ -79,7 +79,14 @@ For a list of structures, `energy` has shape `(S,)`, `stress` has shape `(S, 3, 
 
 ### Batching
 
-Batches are passed as a list. The engine builds one graph for the whole batch and evaluates it in one call, which is the cheapest way to use a GPU with small systems. Mixed heads within one batch are not supported.
+Batches are passed as a list, tuple or any other iterable of `ase.Atoms`. The engine builds one graph for the whole batch and evaluates it in one call, which is the cheapest way to use a GPU with small systems. Mixed heads within one batch are not supported.
+
+On a CUDA model, `compute` builds the neighbour list on the GPU for calls of 128 atoms or more (the cell list of `turbomace.neighbors.cuda_neighbor_list`, as `relax` and `md` do), which made batched calls 1.8 to 2.9 times faster for MACE-OMAT-0 medium on an A100; smaller calls keep the host list, which is faster for them. It splits a large batch into consecutive chunks of at most `max_atoms` atoms, one engine call each; the default is chosen from the free GPU memory. If a chunk runs out of memory, it is retried at half the size, so very large inputs (a million atoms of small cells) finish instead of failing; a single structure that does not fit raises `torch.cuda.OutOfMemoryError`. Chunking costs nothing measurable, and the results do not depend on the chunk size beyond summation order. The CPU and Metal backends evaluate the batch in one call.
+
+```python
+res = gpu.compute(structures)                    # chunks chosen from the free GPU memory
+res = gpu.compute(structures, max_atoms=8192)    # at most 8192 atoms per engine call
+```
 
 ## Working with graphs
 
@@ -95,7 +102,7 @@ res = model.compute_graph(g, forces=True, virial=True)
 res["energy"], res["forces"], res["dE_dstrain"]
 ```
 
-`compute_graph` returns the energy per system, forces, `dE_dstrain` (the virial; divide by the cell volume for the stress) and, with `node_energy=True`, per-atom energies. The `version` field of a graph lets the engine reuse cached graph metadata: **callers must change it whenever topology, species or system mappings change.** A negative version (what `build_graph` sets, `-1`) makes the engine rebuild its graph metadata on every call; a non-negative version lets it reuse the metadata while the version and the atom and edge counts are unchanged.
+`compute_graph` returns the energy per system, forces, `dE_dstrain` (the virial; divide by the cell volume for the stress) and, with `node_energy=True`, per-atom energies. The `version` field of a graph lets the engine reuse cached graph metadata: **callers must change it whenever topology, species or system mappings change.** Take new versions from `turbomace.next_graph_version()`: the ASE calculator and the torch-sim model use the same process-wide counter, so a model shared by several front ends is never handed another one's cached graph (versions chosen by hand can collide). A negative version (what `build_graph` sets, `-1`) makes the engine rebuild its graph metadata on every call; a non-negative version lets it reuse the metadata while the version and the atom and edge counts are unchanged.
 
 `compute_torch` is the zero-copy variant for torch tensors. CPU/CUDA models require tensors on the model's device; Metal accepts CPU or resident MPS tensors. Index tensors must be `int32` and all tensors contiguous. Float tensors and outputs are `float64` on CPU/CUDA and the Metal CPU-tensor path, or `float32` on MPS. Metadata is validated before native code runs:
 
@@ -106,9 +113,11 @@ res["energy"], res["forces"], res["dE_dstrain"]
 
 Outputs are freshly allocated torch tensors on the same device. CPU/Metal evaluations and CUDA `compute_graph` validate geometry on every call. CUDA `compute_torch` remains asynchronous by default and trusts the supplied geometry: pass `check_geometry=True` to synchronize and raise recoverable geometry errors, or call `model.engine.check_geometry()` before the next evaluation overwrites its status. See {doc}`validation` for the checks and their limits.
 
+On a Metal model, resident `mps` tensors are used in place. Geometry, forces and the virial are computed on the GPU in float32, and `torch.mps.synchronize()` runs before each call. CPU tensors (float64) use the host-array path through unified memory.
+
 ## Neighbour lists
 
-`compute` builds neighbour lists with a native cell-list implementation by default. It rejects coincident atoms (including coincident periodic images), non-finite positions or cells, and singular periodic cells with a `RuntimeError`. Positive separations are not regularised. Checked engine evaluations also reject distances whose squared norm underflows or whose consumed radius/inverse cannot be represented; these limits depend on the backend and requested outputs.
+`compute` builds neighbour lists with a native cell-list implementation on the CPU and Metal, and with the GPU cell list on CUDA (from 128 atoms per call). It rejects coincident atoms (including coincident periodic images), non-finite positions or cells, and singular periodic cells with a `RuntimeError`. Positive separations are not regularised. Checked engine evaluations also reject distances whose squared norm underflows or whose consumed radius/inverse cannot be represented; these limits depend on the backend and requested outputs.
 
 ## Threads
 

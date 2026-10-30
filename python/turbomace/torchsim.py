@@ -20,6 +20,7 @@ import torch
 
 from ._graph_version import next_graph_version
 from .model import TurboMACE, as_model
+from .neighbors import skin_bound, skin_reference
 
 try:
     from torch_sim.models.interface import ModelInterface
@@ -168,25 +169,6 @@ class TorchSimModel(ModelInterface):
         """Skip the device comparison when storage and its version are unchanged."""
         return cls._unchanged(a, b, key) or torch.equal(a, b)
 
-    @staticmethod
-    def _strain_reference(pos, cell, pbc, system):
-        """Reference data for the strain bound, taken when the list is built.
-
-        Returns ``(mode, C0^-1, f0)``. ``mode`` is ``"strain"`` (periodic and every cell invertible:
-        the strain bound applies), ``"free"`` (nothing periodic: the cell is irrelevant) or
-        ``"cell_must_match"`` (periodic with a singular cell: rebuild on any cell change).
-        """
-        if not bool(pbc.any()):
-            return "free", None, None
-        det = torch.linalg.det(cell).abs()
-        cinv, info = torch.linalg.inv_ex(cell)
-        if (pos.shape[0] and (not bool((info == 0).all()) or not bool(torch.isfinite(cinv).all())
-                              or float(det.min()) <= 1e-12)):
-            return "cell_must_match", None, None
-        if not cell.shape[0]:
-            return "free", None, None
-        return "strain", cinv, torch.einsum("ni,nij->nj", pos, cinv[system])
-
     def _needs_rebuild(self, pos, cell, pbc, numbers, system) -> bool:
         c = self._cache
         if (c is None or self.skin <= 0 or c["n"] != pos.shape[0]
@@ -203,24 +185,9 @@ class TorchSimModel(ModelInterface):
         else:
             pbc_changed = (pbc != c["pbc"]).any()
         # The cell and the positions are always compared by value (never by storage identity or
-        # version counter, which miss writes through .data or a numpy view).
-        # Pairs that were not in the list had length >= r_max + skin when it was built, and their
-        # vectors change by at most eps |d0| + 2u, with u the displacement relative to the affinely
-        # deformed reference positions and eps = ||C0^-1 (C - C0)||: they stay beyond r_max while
-        # 2u + eps (r_max + skin) < skin (see SkinGraphBuilder). The Frobenius norm bounds the
-        # spectral one, so it is only more conservative.
-        mode = c["mode"]
-        if pos.shape[0] == 0:
-            bound = torch.zeros((), dtype=pos.dtype, device=pos.device)
-        elif mode == "strain":
-            ref = torch.einsum("ni,nij->nj", c["frac"], cell[c["system"]])
-            u = torch.linalg.vector_norm(pos - ref, dim=-1).amax()
-            eps = torch.linalg.matrix_norm(torch.matmul(c["cinv"], cell - c["cell"])).amax()
-            bound = 2.0 * u + eps * (self.r_max + self.skin)
-        else:
-            bound = 2.0 * torch.linalg.vector_norm(pos - c["pos"], dim=-1).amax()
-            if mode == "cell_must_match":  # singular cell with periodic directions: no strain bound
-                bound = torch.where((cell != c["cell"]).any(), torch.full_like(bound, float("inf")), bound)
+        # version counter, which miss writes through .data or a numpy view). The strain-aware rule
+        # 2u + eps (r_max + skin) < skin is shared with the relaxer (neighbors.skin_bound).
+        bound = skin_bound(pos, cell, c["ref"], self.r_max + self.skin)
         rebuild = ~(bound < self.skin)  # also true for NaN
         if pbc_changed is not None:
             rebuild = rebuild | pbc_changed
@@ -229,12 +196,12 @@ class TorchSimModel(ModelInterface):
     def _rebuild(self, pos, cell, pbc, numbers, system):
         cutoff = torch.tensor(self.r_max + self.skin, dtype=pos.dtype)
         mapping, sys_map, shifts_idx = self.nl_fn(pos, cell, pbc, cutoff, system)
-        mode, cinv, frac = self._strain_reference(pos, cell, pbc, system)
+        ref = skin_reference(pos, cell, pbc, system.clone())
         # torch-sim: dr = pos[m1] - pos[m0] + shift  ->  receiver = m1, sender = m0
         self._cache = {
             "n": pos.shape[0], "S": cell.shape[0], "numbers": numbers.clone(),
-            "system": system.clone(), "pos": pos.clone(), "cell": cell.clone(),
-            "pbc": pbc.clone(), "mode": mode, "cinv": cinv, "frac": frac,
+            "system": ref["system"], "pos": ref["pos"], "cell": ref["cell"],
+            "pbc": pbc.clone(), "mode": ref["mode"], "ref": ref,
             "numbers_key": self._key(numbers), "system_key": self._key(system),
             "system32": system.to(torch.int32).contiguous(),
             "periodic": bool(torch.as_tensor(pbc).all()),

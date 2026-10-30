@@ -4,7 +4,9 @@ Run these commands from the repository root on Linux or Apple Silicon macOS. Ins
 [Miniforge](https://github.com/conda-forge/miniforge) or an existing Conda distribution
 first. A C++20 compiler, CMake, Ninja, Python 3.12 and OpenBLAS are supplied by Conda;
 no administrator installation is needed on Linux. macOS additionally needs Xcode
-Command Line Tools (including its SDK), and uses Apple's Accelerate for BLAS.
+Command Line Tools (including its SDK), and uses Apple's Accelerate for BLAS. On macOS the
+build also includes the Metal backend (`TURBOMACE_METAL`, on by default), which needs only
+the Metal and MetalPerformanceShaders frameworks from the SDK; shaders are compiled at run time.
 The pinned PyTorch release does not provide Intel macOS wheels. See the
 [Conda SDK requirements](https://docs.conda.io/projects/conda-build/en/stable/resources/compiler-tools.html#macos-sdk)
 and [PyTorch platform notice](https://github.com/pytorch/pytorch/issues/114602).

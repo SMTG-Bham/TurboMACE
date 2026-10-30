@@ -15,11 +15,23 @@ namespace turbomace::cuda_detail {
 struct RuntimeError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
+// A failed device allocation. It is not sticky, so the engine resets its cached state and stays usable
+// (relax/md and torch-sim back off to smaller batches) instead of failing closed.
+struct OutOfMemory : RuntimeError {
+  using RuntimeError::RuntimeError;
+};
+
+[[noreturn]] inline void throw_cuda_error(cudaError_t result, const std::string& message) {
+  // A failed call also records itself as the runtime's last error; clear it so the next successful
+  // call's cudaGetLastError() check does not report this (non-sticky) failure again.
+  (void)cudaGetLastError();
+  if (result == cudaErrorMemoryAllocation) throw OutOfMemory(message);
+  throw RuntimeError(message);
+}
 
 inline void check_buffer_cuda(cudaError_t result, const char* operation) {
   if (result != cudaSuccess)
-    throw RuntimeError(std::string("CUDA error from ") + operation + ": " +
-                             cudaGetErrorString(result));
+    throw_cuda_error(result, std::string("CUDA error from ") + operation + ": " + cudaGetErrorString(result));
 }
 
 template <class T>
@@ -58,6 +70,16 @@ struct DeviceBuffer {
     check_buffer_cuda(cudaMalloc(&allocation, cap * sizeof(T)), "cudaMalloc");
     p = static_cast<T*>(allocation);
     n = cap;
+  }
+  void ensure_exact(size_t m) {  // grow-only like ensure, but to exactly m elements (no 25% headroom)
+    if (m <= n) return;
+    T* old = std::exchange(p, nullptr);
+    n = 0;
+    if (old) check_buffer_cuda(cudaFree(old), "cudaFree");
+    void* allocation = nullptr;
+    check_buffer_cuda(cudaMalloc(&allocation, m * sizeof(T)), "cudaMalloc");
+    p = static_cast<T*>(allocation);
+    n = m;
   }
   void upload(const T* src, size_t m) {
     ensure(m);

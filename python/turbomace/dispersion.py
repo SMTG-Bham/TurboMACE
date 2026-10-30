@@ -36,7 +36,7 @@ def _finite(value, name: str) -> float:
 @lru_cache(maxsize=2)
 def _methods(model: str) -> dict:
     filename = "d3bj_methods.json" if model == "d3" else "d4_methods.json"
-    return json.loads(files("turbomace").joinpath("data", "dispersion", filename).read_text())
+    return json.loads(files("turbomace").joinpath("data", "dispersion", filename).read_text(encoding="utf-8"))
 
 
 def _method_key(name: str, model: str) -> str:

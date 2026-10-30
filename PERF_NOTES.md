@@ -1,4 +1,4 @@
-# Performance notes (CUDA and CPU)
+# Performance notes (CUDA, CPU and Metal)
 
 This file is a chronological log: older sections keep the numbers they were written with, and later sections supersede them. Read **Current status** first; the sections after it are the history of what was tried (including what did not work).
 
@@ -38,6 +38,64 @@ Atom-steps/s, with the multiplier over `symmetrix bench` serial at the same prec
 
 Both precisions are NVRTC-specialised (conv and symmetric contraction), CUDA graphs are automatic below 256 atoms, and the torch-sim path does one device sync per step. The conv kernels are instruction-bound, not table- or launch-bound. Remaining ideas (each a few percent): batching the ~70 small cuBLAS GEMMs (~0.9 ms at 1080 atoms), a per-edge gH buffer so the sender pass becomes a plain sum, two channels per thread, device neighbour list, making libnvrtc an optional dependency.
 
+### Batched MD, `turbomace.md` (A100-80GB, MACE-OMAT-0 medium, 2026-10-30, job 59752850)
+Rattled MgO rocksalt supercells, about 8192 atoms per size (one structure above that), Langevin NVT at 300 K, 1 fs, 200 steps. Seconds per structure per 1000 steps, with how many times slower each tool is than `turbomace.md` in brackets. torch-sim (0.6.1, `ts.integrate`, autobatcher on), ASE and mace-torch are used through their public APIs; the ASE rows run the first 4 structures one at a time.
+
+| atoms × count | prec | `turbomace.md` | torch-sim + TurboMACE | torch-sim + mace-torch | ASE + TurboMACE | ASE + mace-torch |
+|---|---|---|---|---|---|---|
+| 8 × 1024 | fp64 | 0.052 (155k atom-steps/s) | 0.224 (4.4×) | 1.65 (32×) | 7.55 (147×) | 61.4 (1192×) |
+| 64 × 128 | fp64 | 0.407 (157k) | 1.18 (2.9×) | 12.2 (30×) | 8.17 (20×) | 61.5 (151×) |
+| 512 × 16 | fp64 | 3.36 (152k) | 8.16 (2.4×) | 98.5 (29×) | 11.6 (3.5×) | 143 (43×) |
+| 1728 × 4 | fp64 | 11.2 (154k) | 33.9 (3.0×) | 361 (32×) | 20.1 (1.8×) | 498 (44×) |
+| 13824 × 1 | fp64 | 91.3 (151k) | 169 (1.9×) | fails | 129 (1.4×) | fails |
+| 8 × 1024 | fp32 | 0.033 (243k) | 0.323 (9.8×) | 1.10 (33×) | 7.39 (224×) | 59.7 (1811×) |
+| 64 × 128 | fp32 | 0.262 (245k) | 1.25 (4.8×) | 8.22 (31×) | 8.01 (31×) | 61.9 (237×) |
+| 512 × 16 | fp32 | 2.13 (240k) | 10.5 (4.9×) | 69.1 (32×) | 11.0 (5.2×) | 110 (52×) |
+| 1728 × 4 | fp32 | 7.09 (244k) | 35.5 (5.0×) | 246 (35×) | 16.2 (2.3×) | 405 (57×) |
+| 13824 × 1 | fp32 | 57.0 (243k) | 185 (3.2×) | fails | 94.3 (1.7×) | fails |
+
+- **Throughput is flat in size:** about 152k atom-steps/s at fp64 and 243k at fp32 from 8 to 13824 atoms per structure. Small structures fill the GPU by batching (1024 cells of 8 atoms in one call), and a single large structure reaches the same rate. The full table (216, 1000, 4096, 8000 atoms) is in `bench/results/md-sweep-tools-*-59752850.json`.
+- **Against torch-sim with the same TurboMACE model:** 1.9–4.4× faster at fp64 and 3.2–9.8× at fp32. torch-sim's per-step state handling costs more than the engine at small sizes and fp32.
+- **Against ASE with the TurboMACE calculator:** the same engine, one structure at a time. The gap is from batching at small sizes (147× at 8 atoms) and still 1.4–1.7× for one 13.8k-atom structure (one host sync per step and no per-step Python/ASE overhead).
+- **mace-torch** through torch-sim is about 30× slower than `turbomace.md` at every size. torch-sim's autobatcher fails for it at 4096 atoms and above ("Max metric of system ... exceeds"), and mace-torch through ASE fails at 13824 atoms (and at 8000 at fp64).
+- **Strained set** (`bench/compare_md.py`, job 59798317): 243 rattled, strained cells of 2–24 atoms (NaCl, Si, Cu, MgO, TiO2; single-atom cells skipped), 1000 steps of 1 fs at 300 K, wall time for the whole set:
+
+  | ensemble | prec | `turbomace.md` | torch-sim + TurboMACE | ASE + TurboMACE (per structure) |
+  |---|---|---|---|---|
+  | NVE | fp64 | 12.0 s (155k atom-steps/s) | 78.8 s (6.6×) | 132× |
+  | Langevin | fp64 | 11.7 s (160k) | 78.7 s (6.7×) | 134× |
+  | Bussi | fp64 | 11.9 s (157k) | 79.3 s (6.7×) | 131× |
+  | NVE | fp32 | 8.85 s (212k) | 110 s (12.4×) | 174× |
+  | Langevin | fp32 | 8.56 s (219k) | 109 s (12.7×) | 181× |
+  | Bussi | fp32 | 8.75 s (214k) | 110 s (12.6×) | 175× |
+
+  - **NVE:** after 100 steps from the same start, the trajectory equals ASE's `VelocityVerlet` with the TurboMACE calculator to 2e-15 Å at fp64 (5e-8 Å and 8e-7 eV/atom at fp32, where the two paths sum in different orders). Over 1 ps the largest energy drift is 7e-4 eV/atom/ps and the largest RMS fluctuation 2.5e-4 eV/atom (tiny cells at 300 K).
+  - **NVT:** the final potential energy per atom, averaged over the structures, agrees with torch-sim and with ASE to within 0.02 combined standard errors, in all three ensembles.
+  - **Temperature:** Langevin averages 301.0 K (target 300). Bussi averages 318.6 K over the second half of the 1 ps run. `bench/diagnose_md_thermostat.py` (job 59818331, fp64) shows that this is the structures still releasing energy, not a thermostat error:
+    - Over the second half of a 4 ps run Bussi averages 300.7 ± 2.8 K (pooled over degrees of freedom: 299.9 K), and with `tau` 20 fs 301.4 ± 2.6 K after 1 ps.
+    - At 1 ps with `tau` 100 fs it stays hot with a 0.5 fs step (310 K) and on 2×2×2 supercells (316.3 ± 2.0 K, so not noise), and it is hottest for the cells that relax most (fluorite TiO2 350 K, MgO, Si). The strained, rattled starts keep releasing potential energy for about a picosecond; Bussi's kinetic-energy coupling time is `tau`, so the excess is about the heating rate times `tau`. Langevin with `friction` 0.01/fs couples the kinetic energy twice as fast and absorbs it (298–302 K in every run).
+    - Centre-of-mass kinetic energy stays at 1e-22 of the kinetic energy and net forces at 1e-14 eV/Å, so no spurious drift feeds the temperature.
+    - Controlled checks agree: Lennard-Jones argon with 9–93 degrees of freedom is within 0.8% for both thermostats.
+    - So `compare_md`'s 1 ps temperature column is an equilibration measure for structures far from equilibrium, not an ensemble check; equilibrate first (or use a shorter `tau`) before sampling.
+  - Two failures from the first attempt (job 59794391) came from the single-atom cells, now skipped: ASE's `Langevin` divides by zero and ASE's `Bussi` refuses zero kinetic energy, and torch-sim's `nvt_vrescale` produces non-finite positions. torch-sim fp32 was slower than fp64 in both runs (110 s against 79 s).
+- **`turbomace.md` options** (fp32, `md-sweep-variants-fp32-59752850.json`):
+  - The atom budget saturates at 8192: 2048 is 6–19% slower, 32768 is no faster.
+  - Logging every step costs at most 1% against every 100 steps (the copies are asynchronous).
+  - A 1.0 Å skin is 2–4% faster than 0.5 Å (fewer rebuilds; MgO at 300 K).
+  - One structure at a time is 47× slower at 8 atoms, 7.4× at 64, 1.9× at 512 and 1.2× at 1728.
+
+### Metal (Apple M1 Max, 32-core GPU, 2026-10-28; 128-channel synthetic model, diamond cells, ASE calculator, fp32)
+Atom-steps/s, energy + forces + stress. symmetrix-xl 0.1.1 has no Metal backend, so its row is the best CPU configuration (Kokkos-OpenMP, kernels compiled by a Homebrew g++, 8 threads); mace-torch runs on the CPU (it cannot run on the Apple GPU). Measured on a laptop with other software running: single runs vary by up to 2x, so variants were compared alternating with minima over many calls.
+
+| atoms | mace-torch CPU fp64 | symmetrix-xl CPU | TurboMACE CPU fp32 | TurboMACE Metal |
+|---|---|---|---|---|
+| 512 | 0.36k | 12.9-13.9k | 15.5k | 68k (7.5 ms/step) |
+| 1728 | 0.22k | 13.8k | 17.4k | 84k (20.5 ms/step) |
+
+Step time at 1728 atoms: 81-96 ms with the ported generic kernels, 51 ms with the specialised kernels + symmetric-contraction tiling + fast math, 32-36 ms with float4 spline rows and the depth-first symmetric contraction, 20.5 ms once the conv backward went back to separate receiver and sender passes. GPU time is almost the whole step (host work 3-9 ms). What mattered, in order: (1) compiling the pure multiply-add specialised kernels with fast math (FMA contraction), about 10 ms; (2) interleaving the four spline coefficients per column so one float4 load fetches a column (receiver pass 24 ms to 10 ms, forward conv 6.5 to 1.1 ms); (3) the symmetric contraction: tiling 8 atoms x 32 channels with the shared coefficient table in threadgroup memory (it was bound by reloading the same table for every atom: 2.6 GB per pass) and a depth-first walk over the monomial forest (about 150 live values per thread before); (4) dropping the dE/dh accumulators from the receiver pass, which removed 8 ms from the step and made the separate sender pass the better choice.
+
+Tried and not kept: a custom simdgroup-matrix GEMM inside the compute encoder instead of MPS (20% slower at 512-1728 atoms, within noise at 64 atoms); the fused conv backward through a per-edge dE/dh buffer (13% faster with scalar table loads, 25-40% slower with float4 rows; opt-in `TM_FUSE=1`); forces and virial on the GPU for the host-array path (`TM_GPU_FORCES=1`, no gain from 512 to 14k atoms); receiver chunk counts (`TM_RECV_J`, inside the noise); a weight cache for the splines (no traffic saving on paper). Small systems are dispatch bound: a 64-atom step is about 3 ms for 80 dispatches (48 MPS GEMMs); all gradients live in one arena so a backward pass clears them with one dispatch. The remaining hot spots are the layer-2 conv receiver pass (ALU/latency bound: 86 CG entries per thread-edge) and the symmetric-contraction backward. Tools: `TM_TIMING=1` (host/encode/GPU/post per call and a dispatch census), `TM_PROFILE=1` (per-op GPU times), `TM_DEBUG=1` (pipeline limits, sizes); `python -m bench.suite` with `bench/configs/metal.json` and `bench/compare_serial.py` / `compare_batched.py` for the comparisons.
+
 ### CPU (Ice Lake Xeon 8360Y, one node, OpenMP threads pinned to cores, MACE-OMAT-0 medium, graph-only)
 Median ms per step, measured against symmetrix-xl 0.1.1 (`capacity` profile) on the same node; TurboMACE is the `-march=native` build:
 
@@ -56,6 +114,111 @@ TurboMACE is 1.11x-2.5x faster than symmetrix in every case measured, and its fp
 The CPU benchmark scripts are outside the repository (`cpu_dev_*.sh`, `cpu_lap.py`, `cpu_prof.py`); the loop is described in `CLAUDE.md` ("CPU optimisation loop").
 
 ---
+
+## CUDA device memory by buffer (2026-10-30, A100-80GB, MACE-OMAT-0 medium, #20)
+
+`python -m bench.memory_breakdown omat.tmace --sizes 6 12 20 30` (rattled SrTiO3, 1,080-135,000 atoms,
+74 edges/atom, energy + forces + stress, `CudaEngine.memory_report()`). Per atom, identical at every size:
+
+| KB/atom | fp32 | fp64 |
+|---|---:|---:|
+| node values (data + grad) | 191.6 | 383.2 |
+| edge values (Y, r + grads) | 12.3 | 24.6 |
+| edge geometry (vec, r, unit, dE/dvec) | 7.2 | 7.2 |
+| graph indices | 2.2 | 2.2 |
+| engine total | 213.4 | 417.3 |
+
+So an 80 GB A100 holds about 375k atoms (fp32) or 190k (fp64) of this model in one call. Node values
+are 90%: every op output keeps a full data and a full gradient buffer for the whole call (largest: the
+layer-2 conv output, 50 KB/atom in fp32). Edge-sized buffers are under 10%, so edge tiling alone cannot
+move the limit; buffer reuse by lifetime and recomputation between layers come first (#19). The torch
+side (neighbour list, inputs/outputs) peaks at about 10 KB/atom. The spline budget was raised to 4 GB for
+this run because the default no longer fits these tables (#21).
+
+**Lifetime-planned node buffers (#22).** Node values now share one arena; each data or gradient buffer
+gets an offset from its lifetime over the forward and backward schedule (ops declare which forward data
+their backward reads), and gradients are zeroed when their lifetime starts. Same kernels and arithmetic:
+outputs are bit-identical to `TM_PLAN=0` (tests/test_cuda_memory.py, 8 model variants, fp64 and fp32).
+
+| KB/atom, same runs | fp32 before | fp32 planned | fp64 before | fp64 planned |
+|---|---:|---:|---:|---:|
+| node values | 191.6 | 61.3 | 383.2 | 122.5 |
+| engine total | 213.4 | 83.0 | 417.3 | 156.5 |
+
+That measurement still had the 25% growth headroom on the arena, which is now allocated exactly. Capacity
+of an 80 GB A100 goes from about 375k to about 960k atoms (fp32) and from 190k to about 510k (fp64).
+Speed, same binary with `TM_PLAN=1` vs `0`, median of 50 event-timed calls, 3 alternating rounds:
+fp32 1,080 / 8,640 / 40,000 atoms 5.20 / 28.50 / 127.8 ms vs 5.24 / 28.44 / 127.8 ms; fp64 7.27 / 50.55 /
+232.6 ms vs 7.27 / 50.37 / 232.3 ms (-0.8% to +0.4%). Edge-sized buffers (about 22 KB/atom) are now a
+quarter of the total.
+
+## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
+
+MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIRE, fmax 0.02, variable cell, 500 steps; jobs 59721212 (sizes, tools), 59765898 (mixed queue), 59773073 (policies after the cost model), 59765899 (CPU). JSON in `bench/results/relax-sweep-*`.
+
+- **Against other tools** (seconds per structure; `turbomace.relax` is this many times faster): see the README table. 2.7-48x over torch-sim driving TurboMACE (largest for small structures, where torch-sim's per-step host work dominates), about 27-30x over torch-sim with mace-torch, 40-535x over ASE with mace-torch.
+- **Step time** fits `t(n) = a + b n`: on the A100 fp32 `a` about 3 ms and `b` about 3.75 us per atom (4096 atoms: 18.5 ms, 13824: 55 ms). Throughput 200-245k atom-steps/s fp32 and 140-150k fp64 once batches hold more than about 4k atoms.
+- **Batched vs serial:** batching was never slower. A100: 69-85x at 8 atoms, 1.16-1.26x at 1728, 1.11x at 4096, equal from 8000 (one structure fills the 13.5k-atom budget). CPU (16 threads): 16x at 8 atoms, 4.1-4.5x at 64, 1.45-1.71x at 216, 1.05-1.11x at 512. Mixed queue of 8-4096 atoms on the A100: the cost-model `auto` matches the best setting; a 1000-atom serial threshold is 1.17x slower and serial 6.6x.
+- **Refill policy** (seconds per structure relative to the best of eager / auto / 0.5 at each size, after commit 453ec85): auto 1.000-1.011 everywhere (one batch and a queued 4096-atom budget, fp32 and fp64). Eager loses up to 1.48x for 8-atom structures (hundreds of refills), the 0.5 threshold up to 1.35x for 216-1000 atoms (frozen large structures stay too long).
+- **What did not work first:** a refill-cost estimate that counted the first fill (1.3 s with the spline tables) and a per-atom step rate without the fixed part: auto was then 5-12% behind. Then the timing-window estimate of a refill was often 0, so auto refilled like eager for small structures (up to 9% behind); the refill's host time is now a floor.
+- **A random synthetic model is no oracle for minima:** on `make_model(zs=(6, 14))` turbomace, torch-sim and ASE ended up to 0.7 eV/atom apart, but every final structure was stationary when re-evaluated and the tools agreed whenever their paths stayed close; the model's E(V) keeps falling under compression, so different optimiser paths reach different stationary points. On MACE-MP-0 medium the relaxer matches ASE + mace-torch within 1e-4 eV/atom (`test_foundation_model_matches_ase_with_mace_torch`).
+- **Strained set against torch-sim** (256 structures, 2-24 atoms, 7 elements): 125-660x after the fix that keeps spline tables when the element set is unchanged (before it, every `relax()` call rebuilt the pair-radial tables, about 27 s).
+
+## `TurboMACE.compute` on many structures (2026-10-30, A100-80GB, MACE-OMAT-0 medium, job 59843898)
+
+Question: `compute(list)` already evaluates all structures in one engine call. Would it gain from automatic
+chunking or from the GPU neighbour list that `relax` and `md` use? Measured with `bench/diagnose_compute.py`
+(rattled MgO cells, energy + forces + stress, best of 3). Milliseconds per structure, fp32:
+
+| Atoms × count | A: loop of `compute(a)` | B: `compute(list)` | of which host neighbour list | C: chunks of 8192 atoms | D: GPU path |
+|---|---|---|---|---|---|
+| 8 × 4096 | 1.63 | 0.155 | 0.106 (68%) | 0.153 | 0.056 |
+| 64 × 1024 | 2.48 | 1.02 | 0.615 (60%) | 1.00 | 0.385 |
+| 216 × 256 | 4.39 | 3.30 | 1.91 (58%) | 3.19 | 1.30 |
+| 512 × 64 | 7.39 | 6.35 | 3.03 (48%) | 6.69 | 3.22 |
+| 1728 × 16 | 30.4 | 32.7 | 20.0 (61%) | 34.3 | 11.6 |
+
+fp64: B 0.176 / 1.18 / 3.82 / 7.81 / 38.8 ms, host neighbour list 40–61% of it, D 0.075 / 0.536 / 1.80 / 4.47 / 15.8 ms.
+D is the GPU path written by hand: positions to the device, `neighbors.batched_neighbor_list` (GPU cell list),
+`compute_torch` (as `relax`/`md` do).
+
+- **Batching in one call already pays:** 10× over the loop at 8 atoms, 2.2–2.4× at 64, about 1.2× at 512, none at 1728.
+- **The host neighbour list is the bottleneck:** `build_graph` builds it on the CPU, one structure at a time, and
+  takes 48–68% (fp32) and 40–61% (fp64) of the call. The engine is the smaller part.
+- **The GPU path is 2.0–2.8× faster (fp32) and 1.75–2.45× (fp64) at every size**, almost all of it from the GPU
+  neighbour list; its total is about B's engine time.
+- **Very large inputs fail:** `compute(list)` of 8 × 65536 (524k atoms) and 64 × 16384 (1M atoms) ran out of GPU
+  memory (clean `torch.cuda.OutOfMemoryError`). The same structures in chunks of 8192 atoms finished in 10.0 and 16.4 s
+  (fp32; 11.6 and 18.7 s fp64).
+- **Chunking is free:** chunks of 8192 atoms run at 0.95–1.03× the speed of one call.
+
+**Done (2026-10-30, jobs 59871598, 59875882, 59877045):** on a CUDA model `compute()` now builds the neighbour
+list on the GPU and splits the input into consecutive chunks under the automatic atom budget
+(`relax.driver._auto_max_atoms`, or `max_atoms=`), halving the chunk on out-of-memory; it accepts any iterable of
+`ase.Atoms`. Calls under 128 atoms keep the host list (`_CUDA_NL_MIN_ATOMS` in `model.py`). Same outputs as the
+host-graph path within 1e-9 relative (`tests/test_cuda.py::test_cuda_compute_matches_host_graph`, with
+`node_energy`, non-periodic and slab stress, embedding features). Rerun with `bench/diagnose_compute.py`
+(H is the old host path), ms per structure:
+
+| Atoms × count | H fp32 | B fp32 | H/B | H fp64 | B fp64 | H/B |
+|---|---|---|---|---|---|---|
+| 8 × 4096 | 0.159 | 0.065 | 2.43 | 0.177 | 0.084 | 2.12 |
+| 64 × 1024 | 1.04 | 0.399 | 2.60 | 1.18 | 0.547 | 2.15 |
+| 216 × 256 | 3.35 | 1.30 | 2.58 | 3.76 | 1.81 | 2.08 |
+| 512 × 64 | 6.65 | 3.16 | 2.10 | 7.70 | 4.33 | 1.78 |
+| 1728 × 16 | 32.7 | 11.3 | 2.90 | 40.5 | 15.3 | 2.65 |
+
+- `compute(list)` is within 0.95-1.15 of the hand-written GPU path D; the remaining gap at 8 atoms is host-side
+  packing of 4096 `Atoms` objects.
+- 8 × 65536 (524k atoms) and 64 × 16384 (1M) in one call: 4.2 and 6.5 s (fp32), 5.5 and 8.9 s (fp64); before, out
+  of memory, and 10.0 / 16.4 s when chunked by hand through the host list.
+- **The GPU path has a fixed cost of about 0.9 ms per call** (small uploads, the free-memory query, host syncs in
+  the `cuda_neighbor_list` wrapper), so a single small structure was slower on it: 8 atoms 2.62 ms against 1.63 ms
+  on the host path, 64 atoms 3.05 against 2.51. Crossover: single structures at 140 atoms (144: H/G 1.03 fp32,
+  1.02 fp64), batches of 8-atom cells between 8 and 16 cells (64 and 128 atoms), the same in fp32 and fp64. Hence
+  the 128-atom threshold; a loop of `compute(a)` on small cells is unchanged (1.63 ms at 8 atoms).
+- A native entry point taking host arrays (one upload, no wrapper syncs) could cut the fixed cost and lower the
+  threshold; not tried.
 
 ## History: CUDA performance work, first session (2026-10-27)
 
@@ -87,7 +250,7 @@ Still open: device neighbour list (CUB), torch-allocator workspace callback, ker
 Large-system runs (4096+ atoms) need the mace-torch reference made skippable on OOM in `bench/bench_gpu.py`.
 
 ## Dev loop used (scripts live outside the repo in ../ and need a GPU reservation)
-`sbatch --wrap "sleep 14400"` on bbgpu (account scanlodo-sse-workflows), then `srun --jobid=<id> --overlap` to run `dev_build.sh` (incremental sm_80 build), `dev_test.sh` (CUDA tests + per-kernel times via torch.profiler), `profile_gpu.py`, `kernel_times.py`.
+`sbatch --wrap "sleep 14400"` on bbgpu (with your `--account`), then `srun --jobid=<id> --overlap` to run `dev_build.sh` (incremental sm_80 build), `dev_test.sh` (CUDA tests + per-kernel times via torch.profiler), `profile_gpu.py`, `kernel_times.py`.
 
 
 ## Update 2026-10-27 (evening): beating symmetrix-xl (SrTiO3, MACE-OMAT-0 medium, A100-40GB, fp64, E+F+stress)

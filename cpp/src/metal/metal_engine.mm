@@ -764,8 +764,7 @@ struct MEnergy : MOp {
     const int64_t N = E.g.N;
     const MBuf<float>& o = E.val(out).data;
     E.zero(o, 0, N);
-    for (int64_t k = 0; k < n_scaled; ++k) E.run_1d(E.pso("k_axpy"), N, L(N), F(1.0), E.val(in[size_t(k)]).data, o);
-    E.run_1d(E.pso("k_energy_final"), N, L(N), scale, o);
+    for (int64_t k = 0; k < n_scaled; ++k) E.run_1d(E.pso("k_axpy"), N, L(N), scale, E.val(in[size_t(k)]).data, o);
     for (size_t k = size_t(n_scaled); k < in.size(); ++k)
       E.run_1d(E.pso("k_axpy"), N, L(N), F(1.0), E.val(in[k]).data, o);
   }
@@ -1406,8 +1405,10 @@ void MetalEngine::set_options(const Options& o) {
   impl->prepared = false;
 }
 void MetalEngine::set_present_elements(const std::vector<int32_t>& els) {
-  impl->present = els;
-  std::sort(impl->present.begin(), impl->present.end());
+  std::vector<int32_t> sorted = els;
+  std::sort(sorted.begin(), sorted.end());
+  if (impl->prepared && sorted == impl->present) return;  // same set: keep the spline tables
+  impl->present = std::move(sorted);
   impl->prepared = false;
 }
 double MetalEngine::spline_error() const { return impl->spline_err; }

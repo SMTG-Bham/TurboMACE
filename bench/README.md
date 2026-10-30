@@ -171,6 +171,13 @@ code. `.tmace` programs can also be supplied where the selected scope supports
 them. Choose fixtures containing only elements supported by the model and check
 the recorded accuracy reference before interpreting a trained-model run.
 
+## Device memory breakdown (CUDA)
+
+`python -m bench.memory_breakdown model.tmace --sizes 6 12 20 --precision fp32 fp64 --output mem.json`
+loads a fresh CUDA model per size, evaluates a rattled SrTiO3 supercell and prints the engine's device
+memory per atom by category (`CudaEngine.memory_report()`: node values, edge values, edge geometry, graph,
+op workspaces, staging) plus the largest individual values. Results are in `PERF_NOTES.md`.
+
 ## Comparing changes
 
 After changing and rebuilding the engine, repeat the same configuration on the
@@ -286,6 +293,67 @@ TurboMACE's native batched `compute([atoms, ...])` (`turbomace-batch`) and seria
 ```bash
 python -m bench.compare_batched --sizes 8,64,216 --batches 1,2,4,8,16,32
 python -m bench.compare_batched --device gpu --sizes 64 --batches 1,8,64,256 --metric atom-steps --plot bench/results/batched.png
+```
+
+**Relaxation** (`bench/compare_relax.py`): `turbomace.relax` against torch-sim's `optimize` driving `TorchSimModel`, using
+torch-sim's public API only. Both use the same model, optimiser (FIRE, L-BFGS and BFGS; torch-sim has no FIRE 2.0 or
+ABC-FIRE), cell treatment and `fmax`.
+
+- **Sets:** rattled, strained supercells (`--set strained`), or raw AIRSS starts (`--set airss --airss-dir`).
+- **Accuracy:** every final structure from both tools is re-evaluated with a fresh calculator. That gives:
+  - the converged count, by one rule for both tools;
+  - |ΔE|/atom (mean, max);
+  - the number of structures ending in a different minimum (>1 meV/atom);
+  - the largest cell-length difference.
+- **Sweeps:** `--refill eager,auto,0.5` and `--max-atoms` (use `--tools turbomace` to skip torch-sim).
+
+```bash
+python -m bench.compare_relax --model synthetic:small --count 32 --optimizers lbfgs,fire
+python -m bench.compare_relax --model macemh1model --head matpes_r2scan --set airss \
+    --airss-dir path/to/airss_structures --count 600 --device gpu --precision fp32
+```
+
+**Relaxation against size** (`bench/sweep_relax.py`): MgO supercells of 8-1728 atoms (about `--total-atoms` atoms
+per size), `turbomace.relax` (refill policies × batching modes) against torch-sim + TurboMACE, torch-sim +
+mace-torch and ASE + mace-torch, in seconds per structure. `--mixed` puts all sizes into one shuffled queue;
+`--batching auto@N` sets `serial_atoms=N`. Rows report the fitted step time (`step_ms_fixed`, `step_us_per_atom`)
+and the median refill cost. `scripts/cluster/relax_sweep.slurm` (A100, `STAGES=` selects stages) and
+`relax_sweep_cpu.slurm` run the sweeps used in `PERF_NOTES.md`.
+
+```bash
+python -m bench.sweep_relax --model build/models/mace-omat-0-medium.model --device gpu --precision fp32 \
+    --tools turbomace --refill eager,auto,0.5 --max-atoms 4096 --total-atoms 32768
+```
+
+**Molecular dynamics** (`bench/compare_md.py`, `bench/sweep_md.py`): `turbomace.md` against torch-sim's `integrate`
+driving `TorchSimModel` and ASE's `VelocityVerlet` / `Langevin` / `Bussi` driving `TurboMACECalculator`, through their
+public APIs, with the same model, ensemble, temperature, time step and steps. ASE runs one structure at a time, so it
+only runs the first `--slow-count` structures; speedups compare seconds per structure.
+
+- **`compare_md`** (strained or AIRSS sets, `--ensembles nve,nvt_langevin,nvt_bussi`, `--max-atoms` sweep):
+  - speed: wall time, atom-steps/s, ms per step, host syncs per step, neighbour-list rebuilds;
+  - NVE: energy drift per atom per ps and its RMS fluctuation, and the position and energy difference from ASE's
+    `VelocityVerlet` after 100 steps from the same start (deterministic: round-off only);
+  - NVT: mean temperature against the target, and the final potential energy per atom averaged over the structures,
+    compared between tools in units of the combined standard error (`dEpot_sigma`).
+- **`sweep_md`** (MgO supercells of 8-1728 atoms, `--large` for 4096-13824): seconds per structure per 1000 steps and
+  atom-steps/s for `turbomace`, `turbomace-torchsim`, `mace-torchsim`, `turbomace-ase` and `mace-ase`, plus
+  `turbomace` variants: `--max-atoms`, `--log-interval`, `--skin` and `--serial` (one structure at a time).
+- **`diagnose_md_thermostat`**: mean temperature per structure and pooled, per composition, centre-of-mass energy and
+  net force, for Bussi and Langevin over several `tau`, time steps, run lengths and supercells. It tells a thermostat
+  error from structures that are still releasing energy.
+- `sbatch --account=<project> --export=ALL,TM_ENV=<python env> scripts/cluster/md_gpu.slurm` runs the MD tests and both scripts
+  on an A100 at fp64 and fp32 (`TM_ENV`: an environment with torch, ase, mace-torch, torch-sim and TurboMACE).
+
+**Publishing results** (`bench/report.py`): archive the JSONs of a set of runs with a `manifest.json` in
+`bench/baselines/<set>/` (see `bench/baselines/README.md`), then `python -m bench.report --set <dir>` regenerates
+`docs/_generated/benchmarks.md` (included by `docs/workflow/performance.md`), the plots in
+`docs/_static/benchmarks/` and the README block between the `benchmarks:start` and `benchmarks:end` markers.
+`--check` fails if the committed tables do not match the archive.
+
+```bash
+python -m bench.compare_md --model synthetic:small --count 16 --steps 200
+python -m bench.sweep_md --model build/models/mace-omat-0-medium.model --device gpu --precision fp32 --large
 ```
 
 Notes for reading the numbers:
