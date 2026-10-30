@@ -2260,9 +2260,13 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
       const int in_off = int(host.ir_in.b[I.in_block].off), out_off = int(host.ir_out.b[I.out_block].off);
       const int d1 = 2 * host.ir_in.b[I.in_block].l + 1, d2 = 2 * host.ir_out.b[I.out_block].l + 1;
       std::set<int> m1s, Ms;
+      std::set<std::pair<int, int>> hgs;
+      std::map<int, std::vector<size_t>> by_m2;  // t[m2] = sum_q cg h g: one FMA per CG entry
       for (size_t q = 0; q < I.cg.size(); ++q) {
         m1s.insert(I.m1[q]);
         Ms.insert(I.M[q]);
+        hgs.insert({I.m1[q], I.M[q]});
+        by_m2[I.sh_off + I.m2[q]].push_back(q);
       }
       o << "      {\n        const long long col = " << I.w_off << "LL + u;\n";
       o << "        const fp w = sp.val(row, t, col), dw = sp.der(row, t, ih, col);\n";
@@ -2270,11 +2274,13 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
       o << "        const fp* gb = GO + N * " << out_off << "LL + n * " << d2 << "LL * C + u;\n";
       for (int m : m1s) o << "        const fp h" << m << " = hb[" << m << "LL * C];\n";
       for (int m : Ms) o << "        const fp g" << m << " = gb[" << m << "LL * C];\n";
+      for (const auto& [a, b] : hgs) o << "        const fp hg" << a << "_" << b << " = h" << a << " * g" << b << ";\n";
       o << "        fp gw = 0;\n";
-      for (size_t q = 0; q < I.cg.size(); ++q) {
-        const int m2 = I.sh_off + I.m2[q];
-        o << "        { const fp hg = h" << I.m1[q] << " * g" << I.M[q] << "; gw += (fp)" << I.cg[q] << " * y" << m2
-          << " * hg; gyl[" << m2 << "] += (fp)" << I.cg[q] << " * hg * w; }\n";
+      for (const auto& [m2, qs] : by_m2) {
+        o << "        { fp tq = (fp)" << I.cg[qs[0]] << " * hg" << I.m1[qs[0]] << "_" << I.M[qs[0]] << ";";
+        for (size_t i = 1; i < qs.size(); ++i)
+          o << " tq += (fp)" << I.cg[qs[i]] << " * hg" << I.m1[qs[i]] << "_" << I.M[qs[i]] << ";";
+        o << " gw += y" << m2 << " * tq; gyl[" << m2 << "] += w * tq; }\n";
       }
       o << "        grp += gw * dw;\n      }\n";
     }
@@ -2314,6 +2320,25 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
     return o.str();
   }
 
+  // acc[out] += w * sum_q cg y_m2 x_in through the warp-uniform c(m1,M) = sum_m2 cg y_m2: one FMA per CG entry,
+  // then one per (m1, M) pair. Forward: x = h (in m1), out M. Sender pass (send): x = g (in M), out m1.
+  template <class Ins>
+  static void gen_contract(std::ostringstream& o, const Ins& I, bool send, int base) {
+    std::map<std::pair<int, int>, std::vector<size_t>> by_pair;
+    for (size_t q = 0; q < I.cg.size(); ++q) by_pair[{I.m1[q], I.M[q]}].push_back(q);
+    std::map<int, std::vector<std::pair<int, int>>> by_out;
+    for (const auto& kv : by_pair) by_out[send ? kv.first.first : kv.first.second].push_back(kv.first);
+    for (const auto& [out, prs] : by_out) {
+      o << "      {\n        fp z = 0;\n";
+      for (const auto& pr : prs) {
+        const auto& qs = by_pair[pr];
+        o << "        { fp c = (fp)" << I.cg[qs[0]] << " * y" << I.sh_off + I.m2[qs[0]] << ";";
+        for (size_t i = 1; i < qs.size(); ++i) o << " c += (fp)" << I.cg[qs[i]] << " * y" << I.sh_off + I.m2[qs[i]] << ";";
+        o << " z += c * " << (send ? "g" : "h") << (send ? pr.second : pr.first) << "; }\n";
+      }
+      o << "        acc[" << base + out << "] += w * z;\n      }\n";
+    }
+  }
   // Forward / sender-backward: a warp owns (node, 32-channel slab); every accumulator is a register, no barriers.
   std::string gen_fwd_kernel(int NY) const {
     std::ostringstream o;
@@ -2352,9 +2377,7 @@ extern "C" __global__ void conv_fwd_jit(long long N, long long NH, int C, DSplin
       o << "    {\n      const fp w = sp.val(row, t, " << I.w_off << "LL + u);\n";
       o << "      const fp* hb = H + NH * " << in_off << "LL + s * " << d1 << "LL * C + u;\n";
       for (int m : m1s) o << "      const fp h" << m << " = hb[" << m << "LL * C];\n";
-      for (size_t q = 0; q < I.cg.size(); ++q)
-        o << "      acc[" << cbase + I.M[q] << "] += w * ((fp)" << I.cg[q] << " * y" << I.sh_off + I.m2[q] << " * h"
-          << I.m1[q] << ");\n";
+      gen_contract(o, I, false, cbase);
       o << "    }\n";
     }
     o << "  }\n";
@@ -2415,9 +2438,7 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
       o << "    {\n      const fp w = sp.val(row, t, " << I.w_off << "LL + u);\n";
       o << "      const fp* gb = GO + N * " << out_off << "LL + (n - n0) * " << d2 << "LL * C + u;\n";
       for (int m : Ms) o << "      const fp g" << m << " = gb[" << m << "LL * C];\n";
-      for (size_t q = 0; q < I.cg.size(); ++q)
-        o << "      acc[" << ibase + I.m1[q] << "] += w * ((fp)" << I.cg[q] << " * y" << I.sh_off + I.m2[q] << " * g"
-          << I.M[q] << ");\n";
+      gen_contract(o, I, true, ibase);
       o << "    }\n";
     }
     o << "  }\n";
