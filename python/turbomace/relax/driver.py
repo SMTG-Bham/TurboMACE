@@ -255,6 +255,14 @@ def _image_shift_engine(tm, shifts_idx) -> bool:
     return bool(isinstance(tm, TurboMACE) and tm.is_cuda and shifts_idx.dtype == torch.int32)
 
 
+def _release_for_rebuild(tm, n_atoms: int) -> None:
+    """Free a large CUDA engine's arena before a neighbour-list rebuild, which must fit next to it (#32)."""
+    from ..model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
+
+    if isinstance(tm, TurboMACE) and tm.is_cuda and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS:
+        tm.engine.release_workspace()
+
+
 def _dispersion_charges(tm, structures):
     """Total charge of every structure for a dispersion-corrected model (``None`` otherwise or for D3)."""
     disp = getattr(tm, "dispersion", None)
@@ -602,6 +610,7 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
                     continue
         if rebuild:
             b.nl = None  # the old list is not needed while the new one is built (about 20 bytes per edge)
+            _release_for_rebuild(tm, b.n_atoms)
             snd, rcv, esys, shifts_idx = batched_neighbor_list(pos, cell, b.pbc, r_list, b.system,
                                                                len(b.counts), compact=True)
             b.nl = {"sender": snd.to(dev), "receiver": rcv.to(dev), "esys": esys.to(dev),
@@ -610,14 +619,18 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
             stats.rebuilds += 1
         nl = b.nl
         kw = _dispersion_inputs(tm, charges, cell, b.pbc, b.items)
-        if _image_shift_engine(tm, nl["shifts_idx"]):  # the engine forms the shifts from the cell (#31)
-            shifts = nl["shifts_idx"]
-            kw["cells"] = cell.contiguous()
-        else:
-            shifts = image_shifts(nl["shifts_idx"], cell, nl["esys"])
         try:
-            res = tm.compute_torch(pos.contiguous(), b.species, b.system32, nl["sender"],
-                                   nl["receiver"], shifts, len(b.counts), nl["version"],
+            if "sender" in nl and _image_shift_engine(tm, nl["shifts_idx"]):
+                # the engine keeps the graph and image indices (#32): the list's arrays are freed here
+                tm.prepare_graph(b.species, b.system32, nl.pop("sender"), nl.pop("receiver"), nl.pop("shifts_idx"),
+                                 len(b.counts), nl["version"])
+                nl.pop("esys", None)
+            if "sender" not in nl:  # engine-owned graph: the cell forms the shifts (#31)
+                edges = (None, None, None)
+                kw["cells"] = cell.contiguous()
+            else:
+                edges = (nl["sender"], nl["receiver"], image_shifts(nl["shifts_idx"], cell, nl["esys"]))
+            res = tm.compute_torch(pos.contiguous(), b.species, b.system32, *edges, len(b.counts), nl["version"],
                                    forces=True, virial=relax_cell, **kw)
         except RuntimeError as exc:
             if kind != "cuda" or not _is_oom(exc):

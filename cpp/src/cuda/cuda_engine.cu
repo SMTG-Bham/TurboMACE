@@ -169,6 +169,11 @@ struct DGraph {
   // the sender transpose (send_ptr, send_edges32) and per-system edge lists are only needed by untiled
   // plans; graphs built on the device add them on first use (#30)
   bool has_transpose = false, has_sys_edges = false;
+  // engine-owned image shifts in internal edge order (prepare_graph, #32): int8 when every index fits,
+  // else int32; with them edge_perm is not kept and the caller's edge arrays are not read again
+  DBuf<int8_t> ish8;
+  DBuf<int32_t> ish32;
+  bool internal_shifts = false;
   DBuf<double> vec, r;  // edge geometry is float64 (unit vectors are vec * (1 / r), recomputed)
 };
 
@@ -354,6 +359,20 @@ struct CudaEngineImpl {
   // integer image shifts (#31): set per call; shifts are then int32 indices and the vectors are
   // indices times these row-vector cells (S x 3 x 3) of the receiver's system
   const double* image_cells = nullptr;
+  bool graph_only = false;  // prepare_graph: rebuild (and keep the image shifts), then return (#32)
+  // give back the node arena and tile buffers; the next plan sizes them again (#32)
+  void release_workspace() {
+    arena = DBuf<fp>();
+    tile_arena = DBuf<fp>();
+    tile_y = DBuf<fp>();
+    tile_gy = DBuf<fp>();
+    tile_vec = DBuf<double>();
+    tile_r = DBuf<double>();
+    tile_dvec = DBuf<double>();
+    tile_gr = DBuf<fp>();
+    plan_key[0] = -1;
+    drop_graph();
+  }
   const int32_t* cur_ishifts = nullptr;
   const double* cur_cells = nullptr;
   DBuf<double> st_cells;
@@ -444,9 +463,22 @@ __device__ __forceinline__ double edge_shift(const double* __restrict__ shifts, 
          double(ishifts[3 * ue + 2]) * c[6 + k];
 }
 
+// shift of internal edge e from engine-owned image indices (int8 or int32, internal order), same arithmetic
+// as edge_shift (#32)
+__device__ __forceinline__ double own_shift(const int8_t* __restrict__ is8, const int32_t* __restrict__ is32,
+                                            const double* __restrict__ cells, const int32_t* __restrict__ gsys,
+                                            int32_t rint, int64_t e, int k) {
+  const double* c = cells + 9 * int64_t(gsys[rint]);
+  const double i0 = is8 ? double(is8[3 * e]) : double(is32[3 * e]);
+  const double i1 = is8 ? double(is8[3 * e + 1]) : double(is32[3 * e + 1]);
+  const double i2 = is8 ? double(is8[3 * e + 2]) : double(is32[3 * e + 2]);
+  return i0 * c[k] + i1 * c[3 + k] + i2 * c[6 + k];
+}
+
 __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, const double* __restrict__ shifts,
                        const int32_t* __restrict__ ishifts, const double* __restrict__ cells,
-                       const int32_t* __restrict__ gsys,
+                       const int32_t* __restrict__ gsys, const int8_t* __restrict__ is8,
+                       const int32_t* __restrict__ is32,
                        const int64_t* __restrict__ node_perm, const int32_t* __restrict__ edge_perm,
                        const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv,
                        double* vec, double* r, fp* Y, int L, int nY, int* error) {
@@ -454,12 +486,13 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
   if (e < N && (!isfinite(pos[3 * e]) || !isfinite(pos[3 * e + 1]) || !isfinite(pos[3 * e + 2])))
     atomicOr(error, 1);
   if (e >= E) return;
-  const int64_t ue = edge_perm[e];
+  const int64_t ue = edge_perm ? edge_perm[e] : e;
   const int64_t s = node_perm[snd[e]], t = node_perm[rcv[e]];
   double v[3];
   int invalid = 0;
   for (int k = 0; k < 3; ++k) {
-    const double sh = edge_shift(shifts, ishifts, cells, gsys, rcv[e], ue, k);
+    const double sh = (is8 || is32) ? own_shift(is8, is32, cells, gsys, rcv[e], e, k)
+                                    : edge_shift(shifts, ishifts, cells, gsys, rcv[e], ue, k);
     v[k] = pos[3 * t + k] - pos[3 * s + k] + sh;
     if (!isfinite(v[k]) || !isfinite(sh)) invalid |= 1;
   }
@@ -487,19 +520,21 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
 // vec and r of edges [e0, e0 + n) into tile buffers (row e - e0): the arithmetic and error flags of k_geom
 __global__ void k_geom_tile(int64_t e0, int64_t n, const double* __restrict__ pos, const double* __restrict__ shifts,
                             const int32_t* __restrict__ ishifts, const double* __restrict__ cells,
-                            const int32_t* __restrict__ gsys,
+                            const int32_t* __restrict__ gsys, const int8_t* __restrict__ is8,
+                            const int32_t* __restrict__ is32,
                             const int64_t* __restrict__ node_perm, const int32_t* __restrict__ edge_perm,
                             const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv, double* vec, double* r,
                             int* error) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= n) return;
   const int64_t e = e0 + i;
-  const int64_t ue = edge_perm[e];
+  const int64_t ue = edge_perm ? edge_perm[e] : e;
   const int64_t s = node_perm[snd[e]], t = node_perm[rcv[e]];
   double v[3];
   int invalid = 0;
   for (int k = 0; k < 3; ++k) {
-    const double sh = edge_shift(shifts, ishifts, cells, gsys, rcv[e], ue, k);
+    const double sh = (is8 || is32) ? own_shift(is8, is32, cells, gsys, rcv[e], e, k)
+                                    : edge_shift(shifts, ishifts, cells, gsys, rcv[e], ue, k);
     v[k] = pos[3 * t + k] - pos[3 * s + k] + sh;
     if (!isfinite(v[k]) || !isfinite(sh)) invalid |= 1;
   }
@@ -574,6 +609,20 @@ __global__ void k_scatter3(int64_t N, const int64_t* __restrict__ perm, const do
   if (j >= N) return;
   const int64_t u = perm[j];
   for (int a = 0; a < 3; ++a) out[3 * u + a] = f[3 * j + a];
+}
+
+// engine-owned image indices in internal edge order (#32); flags an index that does not fit int8
+__global__ void k_own_shifts(int64_t n, const int32_t* __restrict__ edge_perm, const int32_t* __restrict__ src,
+                             int8_t* o8, int32_t* o32, int* wide) {
+  const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (e >= n) return;
+  const int64_t ue = edge_perm[e];
+  for (int k = 0; k < 3; ++k) {
+    const int32_t v = src[3 * ue + k];
+    if (o32) o32[3 * e + k] = v;
+    else if (v < -127 || v > 127) atomicOr(wide, 1);
+    else o8[3 * e + k] = int8_t(v);
+  }
 }
 
 // ---------------------------------------------------------------- graph build on the device (#28)
@@ -3050,6 +3099,21 @@ void TM_ENGINE::set_tile_rows(int64_t rows) {
 }
 int64_t TM_ENGINE::tile_rows() const { return impl->tile_rows; }
 void TM_ENGINE::set_image_cells(uintptr_t cells) { impl->image_cells = reinterpret_cast<const double*>(cells); }
+void TM_ENGINE::prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t sender,
+                              uintptr_t receiver, uintptr_t image_shifts, int64_t nl_version, uintptr_t stream) {
+  struct Flag {
+    bool& f;
+    ~Flag() { f = false; }
+  } guard{impl->graph_only};
+  impl->graph_only = true;
+  compute(N, E, S, 0, species, system, sender, receiver, image_shifts, nl_version, false, false, 0, 0, 0, 0, stream);
+}
+bool TM_ENGINE::graph_owned() const { return impl->g.internal_shifts; }
+void TM_ENGINE::release_workspace() {
+  CK(cudaSetDevice(impl->device));
+  if (impl->stream) CK(cudaStreamSynchronize(impl->stream));  // no kernel may still use the buffers
+  impl->release_workspace();
+}
 void TM_ENGINE::set_auto_tile(bool on) {
   impl->auto_tile = on;
   impl->plan_key[0] = -1;
@@ -3347,7 +3411,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   for (int k = 0; k < n_val; ++k) {
     DValue& v = values[size_t(k)];
     const int64_t n = N * v.width();
+    if (v.kind == Kind::Edge) continue;  // edge values are sized by compute() (Ne rows), not here
     if (!planned(k) || producer[size_t(k)] < 0) {  // not planned: own buffers, zeroed up front
+      if (dry) continue;
       v.data.ensure(size_t(n));
       if (v.needs_grad) v.grad.ensure(size_t(n));
       continue;
@@ -3744,7 +3810,9 @@ void CudaEngineImpl::tile_geom(const Tile& t, bool bwd) {
   const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
   if (ne)
     k_geom_tile<<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, cur_pos, cur_shifts, cur_ishifts, cur_cells,
-                                                      g.system.p, g.node_perm.p, g.edge_perm.p,
+                                                      g.system.p, g.internal_shifts ? g.ish8.p : nullptr,
+                                                      g.internal_shifts ? g.ish32.p : nullptr, g.node_perm.p,
+                                                      g.edge_perm.p,
                                                       g.sender.p, g.receiver.p, tile_vec.p, tile_r.p,
                                                       geometry_error.p);
   gv.r.p = tile_r.p - e0;  // kernels index r by the global edge id
@@ -3790,6 +3858,7 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   const DGraph& g = E.g;
   m["n_nodes"] = g.N;
   m["n_edges"] = g.E;
+  m["graph_shifts"] = bytes(g.ish8) + bytes(g.ish32);
   m["graph"] = bytes(g.species) + bytes(g.system) + bytes(g.sender) + bytes(g.receiver) +
                bytes(g.send_edges32) + bytes(g.row_ptr) + bytes(g.send_ptr) + bytes(g.node_perm) +
                bytes(g.edge_perm) + bytes(g.sys_node_ptr) + bytes(g.sys_edge_ptr) + bytes(g.sys_nodes) +
@@ -3869,18 +3938,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     // them back first when free memory is short (large tiled systems, #30).
     size_t free_b = 0, total_b = 0;
     CK(cudaMemGetInfo(&free_b, &total_b));
-    if (double(free_b) < 1.25 * 24.0 * double(Ne)) {
-      E.arena = DBuf<fp>();
-      E.tile_arena = DBuf<fp>();
-      E.tile_y = DBuf<fp>();
-      E.tile_gy = DBuf<fp>();
-      E.tile_vec = DBuf<double>();
-      E.tile_r = DBuf<double>();
-      E.tile_dvec = DBuf<double>();
-      E.tile_gr = DBuf<fp>();
-      E.plan_key[0] = -1;
-      E.drop_graph();
-    }
+    if (double(free_b) < 1.25 * 24.0 * double(Ne)) E.release_workspace();
   }
   if (rebuild && Ne >= device_graph_edges)
     built = build_graph_device(E, N, Ne, S, reinterpret_cast<const int32_t*>(species),
@@ -3961,6 +4019,33 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       E.prepared = false;
     }
   }
+  if (rebuild) g.internal_shifts = false;  // rebuilt from caller arrays: the caller's shifts are read
+  if (E.graph_only) {  // prepare_graph (#32): keep the image shifts in internal order, then stop
+    if (rebuild && shifts && Ne) {
+      DBuf<int> wide;
+      wide.ensure(1);
+      CK(cudaMemsetAsync(wide.p, 0, sizeof(int), E.stream));
+      g.ish32 = DBuf<int32_t>();
+      g.ish8.ensure(size_t(3 * Ne));
+      k_own_shifts<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, g.edge_perm.p, (const int32_t*)shifts, g.ish8.p,
+                                                           nullptr, wide.p);
+      int h = 0;
+      CK(cudaMemcpyAsync(&h, wide.p, sizeof(int), cudaMemcpyDeviceToHost, E.stream));
+      CK(cudaStreamSynchronize(E.stream));
+      if (h) {  // an index beyond int8: keep int32
+        g.ish8 = DBuf<int8_t>();
+        g.ish32.ensure(size_t(3 * Ne));
+        k_own_shifts<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, g.edge_perm.p, (const int32_t*)shifts, nullptr,
+                                                             g.ish32.p, nullptr);
+        CK(cudaStreamSynchronize(E.stream));
+      }
+      g.edge_perm = DBuf<int32_t>();
+      g.internal_shifts = true;
+    }
+    return;
+  }
+  if (g.internal_shifts && Ne && !E.image_cells)
+    throw std::invalid_argument("a graph prepared with image shifts needs the cells of every call (#32)");
   E.full_view();
   if (!E.prepared) {
     E.spline_err = 0.0;
@@ -4047,7 +4132,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (N || Ng)
     k_geom<<<nblocks(std::max(N, Ng), 128), 128, 0, E.stream>>>(
         N, Ng, (const double*)pos_p, (const double*)shifts_p, E.cur_ishifts, E.cur_cells, g.system.p,
-        g.node_perm.p, g.edge_perm.p,
+        g.internal_shifts ? g.ish8.p : nullptr, g.internal_shifts ? g.ish32.p : nullptr, g.node_perm.p,
+        g.edge_perm.p,
         g.sender.p, g.receiver.p, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].data.p, E.sh_lmax, nY,
         E.geometry_error.p);
   if (Ng) k_cvt<<<nblocks(Ng, 256), 256, 0, E.stream>>>(Ng, g.r.p, E.values[1].data.p);
@@ -4273,8 +4359,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   CB(cublasSetStream(E.blas, E.stream));
   CK(cudaMemcpyAsync(E.st_pos.p, (const void*)positions, 3 * N * 8, cudaMemcpyDeviceToDevice, E.stream));
   // integer image indices are 4 bytes each and come with the cells, which are staged too (#31)
-  if (Ne) CK(cudaMemcpyAsync(E.st_shift.p, (const void*)shifts, 3 * Ne * (ishift ? 4 : 8), cudaMemcpyDeviceToDevice,
-                             E.stream));
+  if (Ne && !g.internal_shifts)
+    CK(cudaMemcpyAsync(E.st_shift.p, (const void*)shifts, 3 * Ne * (ishift ? 4 : 8), cudaMemcpyDeviceToDevice,
+                       E.stream));
   if (ishift && S) {
     E.st_cells.ensure(9 * size_t(S));
     CK(cudaMemcpyAsync(E.st_cells.p, E.image_cells, 9 * S * 8, cudaMemcpyDeviceToDevice, E.stream));

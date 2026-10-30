@@ -48,6 +48,15 @@ class CudaEngine {
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
   void set_image_cells(uintptr_t cells);
+  // Build the internal graph of this neighbour list without evaluating, keeping the int32 image indices
+  // [E,3] (0: none) in internal order. Until the next graph version the engine reads none of the caller's
+  // edge arrays (pass the same N, E, S and version; set_image_cells must name the cells).
+  void prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t sender,
+                     uintptr_t receiver, uintptr_t image_shifts, int64_t nl_version, uintptr_t stream);
+  bool graph_owned() const;  // the current graph keeps its own image shifts
+  // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
+  // systems before building a new neighbour list, which would otherwise not fit next to them.
+  void release_workspace();
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
@@ -96,6 +105,15 @@ class CudaEngineF32 {
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
   void set_image_cells(uintptr_t cells);
+  // Build the internal graph of this neighbour list without evaluating, keeping the int32 image indices
+  // [E,3] (0: none) in internal order. Until the next graph version the engine reads none of the caller's
+  // edge arrays (pass the same N, E, S and version; set_image_cells must name the cells).
+  void prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t sender,
+                     uintptr_t receiver, uintptr_t image_shifts, int64_t nl_version, uintptr_t stream);
+  bool graph_owned() const;  // the current graph keeps its own image shifts
+  // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
+  // systems before building a new neighbour list, which would otherwise not fit next to them.
+  void release_workspace();
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.

@@ -27,6 +27,7 @@ import numpy as np
 from . import _core
 from . import _isa
 from ._warn import TurboMACEWarning
+from ._graph_version import next_graph_version
 from .program import Program
 
 ACT_CODES = {"identity": 0, "silu": 1, "tanh": 2, "abs": 3, "sigmoid": 4}
@@ -390,6 +391,7 @@ class TurboMACE:
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol)
         self._hx_id = self.value_ids.get("hx")
+        self._prepared = None  # (version, N, E, S) of the graph the CUDA engine owns (prepare_graph)
         self._dispersion_state = None
         if dispersion is not None:
             from .dispersion import _DispersionState
@@ -482,6 +484,50 @@ class TurboMACE:
             return t  # keep alive for the call
         self.engine.set_input(self._hx_id, _f64(hx))
         return None
+
+    def prepare_graph(self, species, system, sender, receiver, image_shifts, n_systems: int, version: int):
+        """CUDA: build the internal graph of a neighbour list and keep its image indices, without evaluating.
+
+        Later :meth:`compute_torch` calls with the same ``version`` (and atom and system counts) may pass
+        ``sender=receiver=shifts=None`` and the current ``cells``: the engine reads none of the caller's edge
+        arrays again, so they can be freed (about 20 bytes per edge, the largest part of large-system memory
+        outside the engine). The engine keeps the indices as int8 when they fit (3 bytes per edge).
+
+        Parameters
+        ----------
+        species, system : torch.Tensor
+            int32 ``(N,)`` on the model's CUDA device.
+        sender, receiver : torch.Tensor
+            int32 ``(E,)``.
+        image_shifts : torch.Tensor
+            int32 ``(E, 3)`` integer image indices (``batched_neighbor_list(..., compact=True)``).
+        n_systems : int
+            Number of systems ``S``.
+        version : int
+            Graph version (``next_graph_version()``), non-negative.
+        """
+        import torch
+
+        if not self.is_cuda:
+            raise ValueError("prepare_graph needs a CUDA model")
+        dev = torch.device("cuda", int(self.device.split(":")[1]) if ":" in self.device else 0)
+        N, E, S = int(species.shape[0]), int(sender.shape[0]), int(n_systems)
+        for name, t, shape in (("species", species, (N,)), ("system", system, (N,)), ("sender", sender, (E,)),
+                               ("receiver", receiver, (E,)), ("image_shifts", image_shifts, (E, 3))):
+            if not (isinstance(t, torch.Tensor) and t.device == dev and t.dtype == torch.int32
+                    and t.is_contiguous() and t.shape == shape):
+                raise ValueError(f"{name} must be a contiguous int32 tensor of shape {shape} on {dev}")
+        if int(version) < 0:
+            raise ValueError("prepare_graph needs a non-negative graph version")
+        stream = torch.cuda.current_stream(dev).cuda_stream
+        try:
+            self.engine.prepare_graph(N, E, S, species.data_ptr(), system.data_ptr(), sender.data_ptr(),
+                                      receiver.data_ptr(), image_shifts.data_ptr(), int(version), stream)
+        except RuntimeError as exc:
+            if "out of memory" in str(exc).lower():
+                raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
+            raise
+        self._prepared = (int(version), N, E, S)
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True,
@@ -600,10 +646,18 @@ class TurboMACE:
         else:
             expected_device = torch.device("cpu")
         real = torch.float32 if on_mps else torch.float64  # Apple GPUs have no float64
-        image_shifts = (self.is_cuda and isinstance(shifts, torch.Tensor) and shifts.dtype == torch.int32)
+        # a graph the engine owns (prepare_graph, #32): no edge arrays, the cells form the shifts
+        owned = (sender is None and receiver is None and shifts is None)
+        if owned and not (self.is_cuda and self._prepared is not None and self._prepared[0] == int(version)
+                          and self._prepared[1] == int(positions.shape[0]) and self._prepared[3] == S):
+            raise ValueError("sender, receiver and shifts may be None only for the version, atom count and "
+                             "system count of the last prepare_graph call on a CUDA model")
+        image_shifts = owned or (self.is_cuda and isinstance(shifts, torch.Tensor) and shifts.dtype == torch.int32)
         tensors = (("positions", positions, real), ("species", species, torch.int32),
-                   ("system", system, torch.int32), ("sender", sender, torch.int32),
-                   ("receiver", receiver, torch.int32), ("shifts", shifts, torch.int32 if image_shifts else real))
+                   ("system", system, torch.int32))
+        if not owned:
+            tensors += (("sender", sender, torch.int32), ("receiver", receiver, torch.int32),
+                        ("shifts", shifts, torch.int32 if image_shifts else real))
         for name, tensor, dtype in tensors:
             if not isinstance(tensor, torch.Tensor):
                 raise TypeError(f"{name} must be a torch.Tensor")
@@ -617,15 +671,19 @@ class TurboMACE:
                 raise ValueError(f"{name} must resolve negative/conjugate view bits before evaluation")
         if positions.ndim != 2 or positions.shape[1] != 3:
             raise ValueError("positions must have shape (N, 3)")
-        if sender.ndim != 1:
+        if not owned and sender.ndim != 1:
             raise ValueError("sender must have shape (E,)")
-        N, E = positions.shape[0], sender.shape[0]
+        N, E = positions.shape[0], (self._prepared[2] if owned else sender.shape[0])
+        if not owned and self.is_cuda:
+            self._prepared = None  # these edge arrays replace the graph the engine owned
         if max(N, E) > np.iinfo(np.int32).max:
             raise ValueError("atom and edge counts must fit int32 indices")
         if N and S == 0:
             raise ValueError("n_systems must be positive for nonempty positions")
         for name, tensor, shape in (("species", species, (N,)), ("system", system, (N,)),
                                     ("receiver", receiver, (E,)), ("shifts", shifts, (E, 3))):
+            if tensor is None and owned:
+                continue
             if tensor.shape != shape:
                 raise ValueError(f"{name} must have shape {shape}, got {tuple(tensor.shape)}")
         if image_shifts:  # integer image indices: the engine forms the vectors from the cells (#31)
@@ -880,8 +938,16 @@ class TurboMACE:
         cell = torch.as_tensor(np.stack([a.cell.array for a in atoms_list]), **f64)
         pbc = torch.as_tensor(np.stack([a.pbc for a in atoms_list]), dtype=torch.bool, device=dev)
         system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
+        if len(pos) >= _CUDA_RELEASE_CACHE_ATOMS:
+            self.engine.release_workspace()  # the new list must fit next to the engine's graph (#32)
         snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, self.r_max, system, S, compact=True)
         del esys  # the engine forms the shifts from the int32 image indices and the cells (#31)
+        species_t, system32 = torch.as_tensor(species, device=dev), system.to(torch.int32)
+        version = next_graph_version()
+        # the engine keeps its own copy of the graph and image indices (#32): free the list before the
+        # engine sizes its buffers
+        self.prepare_graph(species_t, system32, snd, rcv, sh, S, version)
+        del snd, rcv, sh
         if len(pos) >= _CUDA_RELEASE_CACHE_ATOMS:
             # The engine allocates with cudaMalloc, which cannot reuse blocks torch's caching allocator keeps
             # from building the neighbour list; give them back first on large systems.
@@ -889,8 +955,7 @@ class TurboMACE:
         extra = dict(cells=cell.contiguous())
         if self.dispersion is not None:
             extra.update(pbc=pbc, total_charges=self.dispersion.charges_from_atoms(atoms_list))
-        res = self.compute_torch(pos, torch.as_tensor(species, device=dev), system.to(torch.int32),
-                                 snd, rcv, sh, S, forces=forces, virial=stress,
+        res = self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
                                  node_energy=node_energy, **extra)
         return {k: v.cpu().numpy() for k, v in res.items()}
