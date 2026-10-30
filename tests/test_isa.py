@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from helpers import make_model, mace_oracle, sample_structures
-from test_engine_cpu import engine_on_oracle_graph
+from model_cases import engine_on_oracle_graph
 from turbomace import TurboMACEWarning, _isa, load
 from turbomace.export.mace_export import export_model
 

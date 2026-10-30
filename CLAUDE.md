@@ -106,7 +106,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - `build_tools/`: Conda environment, build and provenance scripts. `Makefile`: the targets above.
 
 ## Verified so far
-- **CPU engine vs mace-torch:** 24 architecture variants pass (see `tests/test_export_reference.py::VARIANTS`).
+- **CPU engine vs mace-torch:** 24 architecture variants pass (see `tests/model_cases.py::VARIANTS`).
   - Exact mode: within 1e-10 eV/atom and 1e-9 eV/Å.
   - Spline mode: within about 1e-8 eV/atom and 2e-6 eV/Å on MACE-MP-medium.
 - **CUDA (nvcc 12.6, A100):** all CUDA and torch-sim GPU tests pass. CUDA agrees with the CPU engine (magnitude-scaled tolerance) and with mace-torch, and results are deterministic run to run. fp32 mode matches mace-torch to about 2e-5 eV/atom and 2e-4 eV/Å (`test_cuda_fp32_matches_mace`).

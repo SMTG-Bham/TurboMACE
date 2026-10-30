@@ -19,6 +19,26 @@ candidate.json` on the same hardware and configuration to check the 3% threshold
 Shared CI runners check benchmark execution and accuracy, not timing regressions;
 performance gates belong on an otherwise idle, controlled machine.
 
+### Test runtime and shared fixtures
+
+`python -m pytest -q -m "not cuda and not slow" --durations=20` runs the same
+selection as `make test` and reports the slowest tests. The test configuration
+defaults OpenMP, OpenBLAS and MKL to one thread before collection; explicit
+environment settings take precedence. Keep the selection and thread counts the
+same when comparing suite timings.
+
+Architecture parity tests share exported programs and oracle outputs through
+the session-scoped `variant_cases` fixture. Each request gets independent copies;
+native engines stay local to the tests so graph caches, options and notices are
+tested afresh. Use `make_model` directly when changing weights or testing export
+failures. Shared test definitions belong in support modules, not in `test_*.py`
+files imported by other tests.
+
+Reuse identical reference calculations across parameter cases, while retaining
+all candidate configurations, scan points, trajectory lengths and accuracy
+criteria. The `slow` marker includes extended dynamics qualification as well as
+tests needing foundation models; run those explicitly for full qualification.
+
 ## 2. Clean-room provenance
 TurboMACE is written only from:
 - the design notes kept in the repository (`CLAUDE.md`, `PERF_NOTES.md`) and the user documentation in `docs/` (usage and configuration, not a derivation of the model);
