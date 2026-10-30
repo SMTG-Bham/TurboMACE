@@ -163,9 +163,12 @@ struct DValue {
 struct DGraph {
   int64_t N = 0, E = 0, S = 0;
   std::vector<int64_t> elem_ptr_h;  // host copy
-  DBuf<int32_t> species, system, sender, receiver, send_edges32;
-  DBuf<int64_t> row_ptr, send_ptr, node_perm, edge_perm, sys_node_ptr, sys_edge_ptr;
+  DBuf<int32_t> species, system, sender, receiver, send_edges32, edge_perm;
+  DBuf<int64_t> row_ptr, send_ptr, node_perm, sys_node_ptr, sys_edge_ptr;
   DBuf<int32_t> sys_nodes, sys_edges;
+  // the sender transpose (send_ptr, send_edges32) and per-system edge lists are only needed by untiled
+  // plans; graphs built on the device add them on first use (#30)
+  bool has_transpose = false, has_sys_edges = false;
   DBuf<double> vec, r;  // edge geometry is float64 (unit vectors are vec * (1 / r), recomputed)
 };
 
@@ -425,7 +428,7 @@ namespace {
 
 // ============================================================================ kernels
 __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, const double* __restrict__ shifts,
-                       const int64_t* __restrict__ node_perm, const int64_t* __restrict__ edge_perm,
+                       const int64_t* __restrict__ node_perm, const int32_t* __restrict__ edge_perm,
                        const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv,
                        double* vec, double* r, fp* Y, int L, int nY, int* error) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -463,7 +466,7 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
 // ---------------------------------------------------------------- per-tile geometry and forces (#29)
 // vec and r of edges [e0, e0 + n) into tile buffers (row e - e0): the arithmetic and error flags of k_geom
 __global__ void k_geom_tile(int64_t e0, int64_t n, const double* __restrict__ pos, const double* __restrict__ shifts,
-                            const int64_t* __restrict__ node_perm, const int64_t* __restrict__ edge_perm,
+                            const int64_t* __restrict__ node_perm, const int32_t* __restrict__ edge_perm,
                             const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv, double* vec, double* r,
                             int* error) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -3497,16 +3500,21 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy);
-  const int64_t geometry = std::max<int64_t>(0, Ne * 100 - (bytes(g.vec) + bytes(g.r) + bytes(g_vec)));
-  const double avail = 0.85 * double(int64_t(free_b) + held) - double(geometry);
-  const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1);
+  const int64_t geo_held = bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) + bytes(tile_dvec);
+  const double avail = 0.85 * double(int64_t(free_b) + held + geo_held);
+  // graph-sized edge geometry (vec, r, dE/dvec, the r value and its gradient) unless the plan tiles it (#29)
+  const int64_t geometry = Ne * (56 + 2 * fsz);
+  const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry;
   chosen = 0;
   if (double(untiled) > avail) {
     const int64_t per_row_edges = N ? (Ne + N - 1) / N : 0;
     chosen = 1024;
     for (int64_t rows = int64_t(1) << 15; rows >= 1024; rows >>= 1) {
       if (rows >= N) continue;
-      const int64_t need = plan(N, grads, rows, true) * fsz + 2 * rows * per_row_edges * nY * fsz * (grads ? 2 : 1);
+      const int64_t arena_elems = plan(N, grads, rows, true);
+      const int64_t tile_edges = 2 * rows * per_row_edges;  // the largest tile, with room for uneven tiles
+      const int64_t need = arena_elems * fsz + tile_edges * (nY * fsz * (grads ? 2 : 1) + 56 + fsz) +
+                           (geo_tiled ? N * 96 : geometry);
       if (double(need) <= avail) {
         chosen = rows;
         break;
@@ -3595,23 +3603,16 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   g.edge_perm.ensure(size_t(Ne));
   if (Ne) {
     k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv.p, k1.p);
-    sort_pairs(st, Ne, N - 1, k1.p, g.receiver.p, iota.p, v1.p);  // v1: edge_perm
-    k_widen<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, v1.p, g.edge_perm.p);
+    sort_pairs(st, Ne, N - 1, k1.p, g.receiver.p, iota.p, g.edge_perm.p);
+    CK(cudaMemcpyAsync(v1.p, g.edge_perm.p, size_t(Ne) * sizeof(int32_t), cudaMemcpyDeviceToDevice, st));
     k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, v1.p, sender, inv.p, g.sender.p);
   }
   key_offsets(st, Ne, g.receiver.p, N, g.row_ptr);
-  // sender transpose: internal edge ids stable by sender
-  g.send_edges32.ensure(size_t(Ne));
-  sort_pairs(st, Ne, N - 1, g.sender.p, k1.p, iota.p, g.send_edges32.p);
-  key_offsets(st, Ne, g.sender.p, N, g.send_ptr);
-  // per-system node and edge lists
+  // per-system node lists (the sender transpose and per-system edge lists are added on first use)
   g.sys_nodes.ensure(size_t(N));
   sort_pairs(st, N, S - 1, g.system.p, perm.p, iota.p, g.sys_nodes.p);
   key_offsets(st, N, g.system.p, S, g.sys_node_ptr);
-  g.sys_edges.ensure(size_t(Ne));
-  if (Ne) k_gather32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, g.receiver.p, g.system.p, v1.p);
-  sort_pairs(st, Ne, S - 1, v1.p, k1.p, iota.p, g.sys_edges.p);
-  key_offsets(st, Ne, v1.p, S, g.sys_edge_ptr);
+  g.has_transpose = g.has_sys_edges = false;
   // host copies: element ranges and row_ptr
   g.elem_ptr_h.resize(size_t(E.n_elements + 1));
   E.row_ptr_h.resize(size_t(N + 1));
@@ -3619,6 +3620,41 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   CK(cudaMemcpyAsync(E.row_ptr_h.data(), g.row_ptr.p, E.row_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
   CK(cudaStreamSynchronize(st));  // the scratch buffers above are freed on return
   return true;
+}
+
+// the sender transpose of a device-built graph: internal edge ids stable by sender, as build_graph_host (#30)
+void ensure_transpose(CudaEngineImpl& E) {
+  DGraph& g = E.g;
+  if (g.has_transpose) return;
+  const int64_t Ne = g.E;
+  DBuf<int32_t> iota, keys;
+  iota.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  keys.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  if (Ne) k_iota32<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, iota.p);
+  g.send_edges32.ensure(size_t(Ne));
+  sort_pairs(E.stream, Ne, g.N - 1, g.sender.p, keys.p, iota.p, g.send_edges32.p);
+  key_offsets(E.stream, Ne, g.sender.p, g.N, g.send_ptr);
+  CK(cudaStreamSynchronize(E.stream));  // scratch freed on return
+  g.has_transpose = true;
+}
+// per-system edge lists of a device-built graph (internal edge ids stable by the receiver's system) (#30)
+void ensure_sys_edges(CudaEngineImpl& E) {
+  DGraph& g = E.g;
+  if (g.has_sys_edges) return;
+  const int64_t Ne = g.E;
+  DBuf<int32_t> iota, keys, out;
+  iota.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  keys.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  out.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  if (Ne) {
+    k_iota32<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, iota.p);
+    k_gather32<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, g.receiver.p, g.system.p, keys.p);
+  }
+  g.sys_edges.ensure(size_t(Ne));
+  sort_pairs(E.stream, Ne, g.S - 1, keys.p, out.p, iota.p, g.sys_edges.p);
+  key_offsets(E.stream, Ne, keys.p, g.S, g.sys_edge_ptr);
+  CK(cudaStreamSynchronize(E.stream));
+  g.has_sys_edges = true;
 }
 
 void CudaEngineImpl::build_tiles() {
@@ -3861,6 +3897,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.row_ptr_h = E.hg.row_ptr;
     g.send_ptr.upload(E.hg.send_ptr);
     g.send_edges32.upload(E.hg.send_edges);
+    g.has_transpose = g.has_sys_edges = true;
     g.node_perm.upload(E.node_perm);
     g.edge_perm.upload(E.edge_perm);
     g.sys_node_ptr.upload(snp);
@@ -3907,6 +3944,16 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     }
     v.data.ensure(size_t(Ne * v.cols));
     if (v.needs_grad) v.grad.ensure(size_t(Ne * v.cols));
+  }
+  if (E.geo_tiled) {  // tiles carry their own sender lists and accumulate forces and virial (#30)
+    g.send_edges32 = DBuf<int32_t>();
+    g.send_ptr = DBuf<int64_t>();
+    g.sys_edges = DBuf<int32_t>();
+    g.sys_edge_ptr = DBuf<int64_t>();
+    g.has_transpose = g.has_sys_edges = false;
+  } else {
+    ensure_transpose(E);
+    if (need_virial) ensure_sys_edges(E);
   }
   if (E.geo_tiled) {  // geometry per tile only (#29)
     g.vec = DBuf<double>();

@@ -323,7 +323,8 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
 
     def evaluate(b, rebuild, virial):
         if rebuild or b.nl is None:
-            snd, rcv, esys, shifts_idx = batched_neighbor_list(b.pos, b.cell, b.pbc, r_list, b.system, b.S)
+            snd, rcv, esys, shifts_idx = batched_neighbor_list(b.pos, b.cell, b.pbc, r_list, b.system, b.S,
+                                                               compact=True)
             b.nl = {"sender": snd.to(dev), "receiver": rcv.to(dev), "version": next_graph_version(),
                     "shifts": image_shifts(shifts_idx.to(dev), b.cell, esys.to(dev)),
                     "ref": skin_reference(b.pos, b.cell, b.pbc, b.system)}  # the cell is fixed

@@ -243,6 +243,16 @@ def cuda_neighbor_list(positions, cell, pbc, cutoff, system_idx, self_interactio
     """
     import torch
 
+    pos, cell_np, pbc_arr, sysidx = _cuda_nl_args(positions, cell, pbc, system_idx)
+    snd, rcv, shift = _cuda_nl_core(pos, cell_np, pbc_arr, float(cutoff), sysidx, bool(self_interaction))
+    mapping = torch.stack([snd, rcv]).to(torch.int64)
+    return mapping, sysidx[mapping[0]], shift.to(torch.int64)
+
+
+def _cuda_nl_args(positions, cell, pbc, system_idx):
+    """Checked ``(pos float64, cell (S,3,3) numpy, pbc (S,3) numpy, system int64)`` for the GPU search."""
+    import torch
+
     if not torch.is_tensor(positions) or not positions.is_cuda:
         raise ValueError("positions must be a CUDA tensor")
     if positions.ndim != 2 or positions.shape[1] != 3:
@@ -264,9 +274,7 @@ def cuda_neighbor_list(positions, cell, pbc, cutoff, system_idx, self_interactio
     sysidx = system_idx.detach().to(device=dev, dtype=torch.int64).contiguous()
     if sysidx.shape != (pos.shape[0],):
         raise ValueError("system_idx must have shape (N,)")
-    snd, rcv, shift = _cuda_nl_core(pos, cell_np, pbc_arr, float(cutoff), sysidx, bool(self_interaction))
-    mapping = torch.stack([snd, rcv]).to(torch.int64)
-    return mapping, sysidx[mapping[0]], shift.to(torch.int64)
+    return pos, cell_np, pbc_arr, sysidx
 
 
 def _cuda_nl_numpy(atoms, cutoff: float):
@@ -355,17 +363,19 @@ def image_shifts(shifts_idx, cell, esys, chunk: int = 1 << 22):
 
     Evaluated in chunks of ``chunk`` edges so that the per-edge cell gather never needs more than about
     ``72 * chunk`` bytes (all edges at once is 72 bytes per edge, 15 GiB for 3M atoms of an oxide).
+    ``shifts_idx`` may be the int32 indices of ``batched_neighbor_list(..., compact=True)``.
     """
     import torch
 
     out = torch.empty((shifts_idx.shape[0], 3), dtype=torch.float64, device=shifts_idx.device)
     for a in range(0, shifts_idx.shape[0], chunk):
         b = min(a + chunk, shifts_idx.shape[0])
-        out[a:b] = torch.einsum("ej,ejk->ek", shifts_idx[a:b], cell[esys[a:b]])
+        # integer shifts convert to float64 exactly, so int32 (compact) and float64 indices agree bit for bit
+        out[a:b] = torch.einsum("ej,ejk->ek", shifts_idx[a:b].to(cell.dtype), cell[esys[a:b].long()])
     return out
 
 
-def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_systems: int):
+def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_systems: int, compact: bool = False):
     """Full neighbour list of a batch of systems with TurboMACE's own lists.
 
     On CUDA tensors this is :func:`cuda_neighbor_list`; on the CPU the native C++ list is called once
@@ -385,19 +395,28 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
         ``(N,)`` int64 system of every atom.
     n_systems : int
         Number of systems ``S`` (host integer).
+    compact : bool, optional
+        On CUDA, return ``edge_system`` and ``shifts_idx`` as the int32 arrays of the native search
+        instead of int64 / float64 (12 instead of 32 bytes per edge, and no wide temporaries: about
+        100 bytes per edge at peak otherwise). :func:`image_shifts` accepts either.
 
     Returns
     -------
     sender, receiver : torch.Tensor
         ``(E,)`` int32.
     edge_system : torch.Tensor
-        ``(E,)`` int64.
+        ``(E,)`` int64 (int32 with ``compact`` on CUDA).
     shifts_idx : torch.Tensor
-        ``(E, 3)`` float64 integer image shifts.
+        ``(E, 3)`` float64 integer image shifts (int32 with ``compact`` on CUDA).
     """
     import torch
 
     dev = positions.device
+    if dev.type == "cuda" and compact:
+        pos, cell_np, pbc_arr, sysidx = _cuda_nl_args(positions, cell, pbc, system_idx)
+        snd, rcv, shift = _cuda_nl_core(pos, cell_np, pbc_arr, float(cutoff), sysidx)
+        del pos
+        return snd, rcv, sysidx.to(torch.int32).index_select(0, snd), shift
     if dev.type == "cuda":
         mapping, sys_map, shifts_idx = cuda_neighbor_list(positions, cell, pbc, cutoff, system_idx)
         return (mapping[0].to(torch.int32).contiguous(), mapping[1].to(torch.int32).contiguous(),

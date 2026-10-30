@@ -594,7 +594,7 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
                     continue
         if rebuild:
             snd, rcv, esys, shifts_idx = batched_neighbor_list(pos, cell, b.pbc, r_list, b.system,
-                                                               len(b.counts))
+                                                               len(b.counts), compact=True)
             b.nl = {"sender": snd.to(dev), "receiver": rcv.to(dev), "esys": esys.to(dev),
                     "shifts_idx": shifts_idx.to(dev), "version": next_graph_version(),
                     "ref": skin_reference(pos, cell, b.pbc, b.system)}

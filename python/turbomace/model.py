@@ -867,7 +867,7 @@ class TurboMACE:
         cell = torch.as_tensor(np.stack([a.cell.array for a in atoms_list]), **f64)
         pbc = torch.as_tensor(np.stack([a.pbc for a in atoms_list]), dtype=torch.bool, device=dev)
         system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
-        snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, self.r_max, system, S)
+        snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, self.r_max, system, S, compact=True)
         shifts = image_shifts(sh, cell, esys)
         del sh, esys
         if len(pos) >= _CUDA_RELEASE_CACHE_ATOMS:
