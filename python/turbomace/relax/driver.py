@@ -237,6 +237,16 @@ def _is_oom(exc: BaseException) -> bool:
     return isinstance(exc, torch.cuda.OutOfMemoryError) or "out of memory" in str(exc).lower()
 
 
+def _structure_list(structures):
+    """``(structures as a list, single)``: one ``ase.Atoms`` is accepted like ``TurboMACE.compute`` accepts
+    it, and its caller then returns one result instead of a list."""
+    from ase import Atoms
+
+    if isinstance(structures, Atoms):
+        return [structures], True
+    return list(structures), False
+
+
 def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0.01,
           steps: int = 1500, relax_cell: bool = True, pressure: float = 0.0, skin: float = 0.5,
           max_atoms: Optional[int] = None, max_systems: Optional[int] = None,
@@ -246,8 +256,9 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
 
     Parameters
     ----------
-    structures : sequence of ase.Atoms
-        Structures to relax (not modified). Results come back in the same order.
+    structures : ase.Atoms or sequence of ase.Atoms
+        Structures to relax (not modified). Results come back in the same order; a single
+        ``ase.Atoms`` gives a single result.
     model : TurboMACE or str or path-like
         A loaded model or a ``.tmace`` path (loaded on the CPU).
     optimizer : str, optional
@@ -288,8 +299,9 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
 
     Returns
     -------
-    list of RelaxResult
-        One per input structure, in input order (and the stats if ``return_stats``).
+    list of RelaxResult or RelaxResult
+        One per input structure, in input order, or one for a single ``ase.Atoms`` (and the stats if
+        ``return_stats``). The final structure of each is ``result.atoms``.
 
     Raises
     ------
@@ -311,6 +323,7 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
         raise ValueError("fmax and steps must be positive")
     if not math.isfinite(skin) or skin < 0:
         raise ValueError("skin must be finite and non-negative")
+    structures, single = _structure_list(structures)
     # anything with the TurboMACE evaluation interface (compute_torch, species_of, r_max) is accepted
     tm = model if hasattr(model, "compute_torch") else as_model(model)
     items = []
@@ -341,7 +354,8 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
                 _run(group, tm, dev, kind, optimizer, opt_kwargs, fmax, steps, relax_cell, pressure, skin,
                      max_atoms, cap, refill, structures, results, stats)
     stats.wall = time.perf_counter() - t0
-    return (results, stats) if return_stats else results
+    out = results[0] if single else results
+    return (out, stats) if return_stats else out
 
 
 def _element_groups(tm, dev, items):

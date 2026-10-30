@@ -275,6 +275,17 @@ def test_step_model_fits_overhead_and_per_atom_cost():
     assert a == 0.005 and b > 0
 
 
+def test_single_structure_gives_a_single_result():
+    """Like TurboMACE.compute, relax accepts one ase.Atoms and returns one result, the same as in a list."""
+    from turbomace.relax import RelaxResult
+
+    at = argon(4)[0]
+    one, st = relax(at, LJModel(), fmax=1e-3, return_stats=True)
+    listed = relax([at], LJModel(), fmax=1e-3)
+    assert isinstance(one, RelaxResult) and one.converged and st.steps > 0
+    assert np.array_equal(one.atoms.positions, listed[0].atoms.positions) and one.energy == listed[0].energy
+
+
 def test_serial_matches_batched_and_keeps_order():
     structures = argon(4, seed=9)
     a = relax(structures, LJModel(), fmax=1e-3, batching="batched")

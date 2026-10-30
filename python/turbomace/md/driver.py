@@ -27,7 +27,7 @@ import torch
 
 from .._graph_version import next_graph_version
 from ..neighbors import batched_neighbor_list, skin_bound, skin_reference
-from ..relax.driver import _auto_max_atoms, _element_groups, _is_oom
+from ..relax.driver import _auto_max_atoms, _element_groups, _is_oom, _structure_list
 from . import integrators as integ
 
 ENSEMBLES = ("nve", "nvt_langevin", "nvt_bussi")
@@ -179,9 +179,10 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
 
     Parameters
     ----------
-    structures : sequence of ase.Atoms
+    structures : ase.Atoms or sequence of ase.Atoms
         Structures to run (not modified), at fixed cells; periodic, partially periodic or not.
-        Results come back in the same order. Pass copies of one structure for independent replicas.
+        Results come back in the same order; a single ``ase.Atoms`` gives a single result. Pass
+        copies of one structure for independent replicas.
     model : TurboMACE or str or path-like
         A loaded model or a ``.tmace`` path (loaded on the CPU).
     ensemble : str, optional
@@ -222,8 +223,9 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
 
     Returns
     -------
-    list of MDResult
-        One per input structure, in input order (and the stats if ``return_stats``).
+    list of MDResult or MDResult
+        One per input structure, in input order, or one for a single ``ase.Atoms`` (and the stats if
+        ``return_stats``). The final structure of each is ``result.atoms``.
 
     Raises
     ------
@@ -250,7 +252,7 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         raise ValueError("log_interval must be a positive integer")
     if int(trajectory_interval) != trajectory_interval or trajectory_interval < 0:
         raise ValueError("trajectory_interval must be a nonnegative integer")
-    structures = list(structures)
+    structures, single = _structure_list(structures)
     temps = np.broadcast_to(np.asarray(temperature, dtype=np.float64), (len(structures),)) \
         if np.ndim(temperature) == 0 else np.asarray(temperature, dtype=np.float64)
     if temps.shape != (len(structures),):
@@ -289,7 +291,8 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
         _run(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats)
     stats.wall = time.perf_counter() - t0
-    return (results, stats) if return_stats else results
+    out = results[0] if single else results
+    return (out, stats) if return_stats else out
 
 
 def _admit(queue, budget, max_systems):

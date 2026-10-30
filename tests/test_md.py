@@ -176,6 +176,17 @@ def test_non_finite_structures_fail_alone():
         assert not x.failed and np.abs(x.atoms.positions - y.atoms.positions).max() < 1e-12
 
 
+def test_single_structure_gives_a_single_result():
+    """Like TurboMACE.compute, md accepts one ase.Atoms and returns one result, the same as in a list."""
+    from turbomace.md import MDResult
+
+    at = argon()
+    one, st = md(at, LJModel(), ensemble="nve", steps=10, return_stats=True)
+    listed = md([at], LJModel(), ensemble="nve", steps=10)
+    assert isinstance(one, MDResult) and st.steps == 10
+    assert np.array_equal(one.atoms.positions, listed[0].atoms.positions) and one.energy == listed[0].energy
+
+
 def test_non_finite_input_is_rejected():
     at = argon()
     v = at.get_velocities()

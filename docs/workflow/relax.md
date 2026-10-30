@@ -13,7 +13,7 @@ for r in results:
     print(r.converged, r.steps, r.energy, r.atoms.get_forces().shape)
 ```
 
-Each result holds the final `ase.Atoms`, with a `SinglePointCalculator` that stores the final energy, forces and stress (variable cell). It also has `energy`, `converged`, `failed` and `steps`. Results come back in input order.
+Each result holds the final `ase.Atoms`, with a `SinglePointCalculator` that stores the final energy, forces and stress (variable cell). It also has `energy`, `converged`, `failed` and `steps`. Results come back in input order; a single `ase.Atoms` (instead of a list) gives a single result.
 
 ## Options
 
