@@ -115,6 +115,26 @@ The CPU benchmark scripts are outside the repository (`cpu_dev_*.sh`, `cpu_lap.p
 
 ---
 
+## CUDA device memory by buffer (2026-10-30, A100-80GB, MACE-OMAT-0 medium, #20)
+
+`python -m bench.memory_breakdown omat.tmace --sizes 6 12 20 30` (rattled SrTiO3, 1,080-135,000 atoms,
+74 edges/atom, energy + forces + stress, `CudaEngine.memory_report()`). Per atom, identical at every size:
+
+| KB/atom | fp32 | fp64 |
+|---|---:|---:|
+| node values (data + grad) | 191.6 | 383.2 |
+| edge values (Y, r + grads) | 12.3 | 24.6 |
+| edge geometry (vec, r, unit, dE/dvec) | 7.2 | 7.2 |
+| graph indices | 2.2 | 2.2 |
+| engine total | 213.4 | 417.3 |
+
+So an 80 GB A100 holds about 375k atoms (fp32) or 190k (fp64) of this model in one call. Node values
+are 90%: every op output keeps a full data and a full gradient buffer for the whole call (largest: the
+layer-2 conv output, 50 KB/atom in fp32). Edge-sized buffers are under 10%, so edge tiling alone cannot
+move the limit; buffer reuse by lifetime and recomputation between layers come first (#19). The torch
+side (neighbour list, inputs/outputs) peaks at about 10 KB/atom. The spline budget was raised to 4 GB for
+this run because the default no longer fits these tables (#21).
+
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 
 MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIRE, fmax 0.02, variable cell, 500 steps; jobs 59721212 (sizes, tools), 59765898 (mixed queue), 59773073 (policies after the cost model), 59765899 (CPU). JSON in `bench/results/relax-sweep-*`.

@@ -2,6 +2,7 @@
 // CUDA backend (plain C++ interface; implementation in cpp/src/cuda/).
 // All array arguments of compute() are *device* pointers on the given stream.
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -29,6 +30,9 @@ class CudaEngine {
   void set_present_elements(const std::vector<int32_t>& els);
   double spline_error() const;
   std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
+  // device bytes by category (edge/node values, graph, geometry, workspaces, device used/total) and
+  // per value ("value <id> <producing op>"); host only, does not synchronize
+  std::map<std::string, int64_t> memory_report() const;
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
@@ -59,6 +63,9 @@ class CudaEngineF32 {
   void set_present_elements(const std::vector<int32_t>& els);
   double spline_error() const;
   std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
+  // device bytes by category (edge/node values, graph, geometry, workspaces, device used/total) and
+  // per value ("value <id> <producing op>"); host only, does not synchronize
+  std::map<std::string, int64_t> memory_report() const;
   // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.

@@ -159,6 +159,7 @@ struct COp {
   virtual void prepare(CudaEngineImpl&) {}
   virtual void forward(CudaEngineImpl&) = 0;
   virtual void backward(CudaEngineImpl&) {}
+  virtual size_t workspace_bytes() const { return 0; }  // buffers that grow with the graph (memory_report)
 };
 
 struct CudaEngineImpl {
@@ -2358,6 +2359,12 @@ struct CEdgeMlp : COp {
   fp r_max;
   DBuf<fp> F, dF, cut, dcut, G, Gp, gF;
   std::vector<DBuf<fp>> Z, Hs;
+  size_t workspace_bytes() const override {
+    size_t n = F.n + dF.n + cut.n + dcut.n + G.n + Gp.n + gF.n;
+    for (const auto& b : Z) n += b.n;
+    for (const auto& b : Hs) n += b.n;
+    return n * sizeof(fp);
+  }
   explicit CEdgeMlp(const Params& p) : host(p) {
     nb = host.n_basis;
     K = p.i("n_out");
@@ -2602,6 +2609,42 @@ void TM_ENGINE::set_present_elements(const std::vector<int32_t>& els) {
 }
 double TM_ENGINE::spline_error() const { return impl->spline_err; }
 std::vector<std::string> TM_ENGINE::notices() const { return impl->notices; }
+std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
+  const auto& E = *impl;
+  std::map<std::string, int64_t> m;
+  auto bytes = [](const auto& buf) { return int64_t(buf.n * sizeof(*buf.p)); };
+  std::vector<std::string> producer(E.values.size());
+  if (producer.size() > 1) producer[0] = "sph", producer[1] = "r";
+  for (const auto& op : E.ops)
+    if (op->out >= 0 && size_t(op->out) < producer.size()) producer[size_t(op->out)] = op->tag;
+  for (size_t i = 0; i < E.values.size(); ++i) {
+    const DValue& v = E.values[i];
+    const int64_t b = bytes(v.data) + bytes(v.grad);
+    m[v.kind == Kind::Edge ? "edge_values" : "node_values"] += b;
+    if (b) m["value " + std::to_string(i) + " " + producer[i]] = b;
+  }
+  const DGraph& g = E.g;
+  m["n_nodes"] = g.N;
+  m["n_edges"] = g.E;
+  m["graph"] = bytes(g.species) + bytes(g.system) + bytes(g.sender) + bytes(g.receiver) +
+               bytes(g.send_edges32) + bytes(g.row_ptr) + bytes(g.send_ptr) + bytes(g.node_perm) +
+               bytes(g.edge_perm) + bytes(g.sys_node_ptr) + bytes(g.sys_edge_ptr) + bytes(g.sys_nodes) +
+               bytes(g.sys_edges);
+  m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(g.unit) + bytes(E.g_vec);
+  m["outputs"] = bytes(E.final_node_energy) + bytes(E.vir_part) + bytes(E.geometry_error);
+  m["graph_replay_staging"] = bytes(E.st_pos) + bytes(E.st_shift) + bytes(E.st_en) + bytes(E.st_fo) +
+                              bytes(E.st_vi) + bytes(E.st_ne);
+  int64_t ws = 0;
+  for (const auto& op : E.ops) ws += int64_t(op->workspace_bytes());
+  m["op_workspaces"] = ws;
+  size_t free_b = 0, total_b = 0;
+  if (cudaSetDevice(E.device) == cudaSuccess && cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
+    m["device_used"] = int64_t(total_b - free_b);
+    m["device_total"] = int64_t(total_b);
+  }
+  (void)cudaGetLastError();
+  return m;
+}
 void TM_ENGINE::set_input_ptr(int id, uintptr_t ptr, int64_t n) {
   impl->inputs[id] = {reinterpret_cast<const double*>(ptr), n};
 }

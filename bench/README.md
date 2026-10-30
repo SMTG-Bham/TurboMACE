@@ -171,6 +171,13 @@ code. `.tmace` programs can also be supplied where the selected scope supports
 them. Choose fixtures containing only elements supported by the model and check
 the recorded accuracy reference before interpreting a trained-model run.
 
+## Device memory breakdown (CUDA)
+
+`python -m bench.memory_breakdown model.tmace --sizes 6 12 20 --precision fp32 fp64 --output mem.json`
+loads a fresh CUDA model per size, evaluates a rattled SrTiO3 supercell and prints the engine's device
+memory per atom by category (`CudaEngine.memory_report()`: node values, edge values, edge geometry, graph,
+op workspaces, staging) plus the largest individual values. Results are in `PERF_NOTES.md`.
+
 ## Comparing changes
 
 After changing and rebuilding the engine, repeat the same configuration on the
