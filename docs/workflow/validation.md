@@ -14,6 +14,18 @@ validation-2026-10-28
 dispersion-validation
 ```
 
+## Repository audit — 30 October 2026
+
+The CPU selection (`-m "not cuda and not slow"`) passed **847 tests**, with
+**89 skipped** and **330 deselected**. A subsequent focused run of the torch
+autograd tests passed **13 tests**, including three new system-count checks
+added after the CPU run. These are separate validation runs.
+
+All **five smoke benchmark cases** passed execution and accuracy checks.
+The Sphinx HTML documentation built with warnings treated as errors.
+CUDA and Metal runtime validation was unavailable in this environment, and
+the slow qualification tests were excluded from the CPU selection.
+
 ## Tolerances
 
 Absolute tolerances against mace-torch (fp64 reference), from the benchmark suite defaults and `CONTRIBUTING.md`:
@@ -29,6 +41,13 @@ In practice the achieved errors are tighter than the gates: exact mode is within
 Only requested outputs are checked, and stress is checked for fully periodic systems. Every operation's backward pass is checked against fp64 central finite differences.
 
 ## What is tested
+
+Regression tests also cover atomic-number and element-preselection validation,
+independent program weight storage and safe extension of loaded programs, invalid
+MD/relaxation controls, strict system counts through the torch autograd wrapper,
+and CUDA buffer-size overflow before releasing live
+storage. The buffer overflow test uses a fake CUDA allocator and runs without a
+GPU; it does not replace CUDA runtime qualification.
 
 | Area | Result |
 | --- | --- |
