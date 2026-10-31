@@ -203,6 +203,18 @@ OMAT table (5304 intervals per pair) has large c2 at short range, so the sampled
 against 1.0e-7 for float32 and the builder rejected it; the run-time branch for the two layouts also
 cost 25% by itself.
 
+Disorder: with extra Gaussian displacements of 0.1 / 0.2 A on top of the 0.02 A rattle the call goes
+1296 -> 1420 -> 1552 ms at the same edge count (conv backward 789 -> 1009 ms at 0.2 A): more distinct
+spline rows, so the 871 MB OMAT table is read from DRAM more often. Benchmarks on near-perfect lattices
+understate MD-like costs by 10-20%. Tried and not kept: each receiver's edges sorted by r (no change: the
+resident blocks are not in step), and a receiver pass over all edges sorted by table row (1.5x
+slower: the H and dE/dO gathers lose their receiver locality).
+
+Tiled layers (#34): keeping what each layer's backward reads instead of replaying it, 1705 -> 1428 ms
+(400k atoms, 32k-row tiles, +24 KB/atom, chosen per layer when it fits); a per-tile receiver array
+instead of a binary search over row_ptr per edge, 1428 -> 1347 ms (sender pass 387 -> 303 ms). Tile
+size (32k-128k rows) no longer matters (1427 ms each). Tiled is now about 5% behind untiled (1283 ms).
+
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 
 MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIRE, fmax 0.02, variable cell, 500 steps; jobs 59721212 (sizes, tools), 59765898 (mixed queue), 59773073 (policies after the cost model), 59765899 (CPU). JSON in `bench/results/relax-sweep-*`.
