@@ -213,6 +213,12 @@ struct COp {
   // values whose *data* backward() reads (the planner keeps them alive until then); output gradients and
   // input gradients are implied by in/out
   virtual void bwd_reads(std::vector<int>&) const {}
+  // Backward may overwrite (instead of accumulate into) the gradient of input q when it writes every element
+  // of it. The planner sets overwrite[q] when this op is that gradient's first writer and then does not zero
+  // it (#34); with the flag clear, backward must accumulate as usual.
+  virtual bool may_overwrite(int /*q*/) const { return false; }
+  std::vector<char> overwrite;
+  bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
 };
 
 struct CudaEngineImpl {
@@ -1057,7 +1063,7 @@ __global__ void k_node_div(int64_t N, int nb, const int64_t* boff, const int64_t
 }
 __global__ void k_node_div_bwd(int64_t N, int nb, const int64_t* boff, const int64_t* bw, fp a,
                                fp b, const fp* rho, const fp* y, const fp* gy,
-                               fp* gx, fp* grho) {
+                               fp* gx, fp* grho, bool set_gx) {
   __shared__ fp wsum[32];
   const int64_t n = blockIdx.x;
   const fp inv = 1.0 / (a * rho[n] + b);
@@ -1065,7 +1071,7 @@ __global__ void k_node_div_bwd(int64_t N, int nb, const int64_t* boff, const int
   for (int k = 0; k < nb; ++k) {
     const int64_t base = N * boff[k] + n * bw[k];
     for (int64_t q = threadIdx.x; q < bw[k]; q += blockDim.x) {
-      if (gx) gx[base + q] += gy[base + q] * inv;
+      if (gx) gx[base + q] = (set_gx ? fp(0) : gx[base + q]) + gy[base + q] * inv;
       acc += gy[base + q] * y[base + q];
     }
   }
@@ -1743,22 +1749,30 @@ struct CLinear : COp {
     const int64_t N = E.gv.N;
     const fp* x = E.val(in[0]).data.p;
     fp* y = E.val(out).data.p;
-    CK(cudaMemsetAsync(y, 0, sizeof(fp) * N * ir_out.dim, E.stream));
+    // the first path into an output block overwrites it (beta 0); blocks no path writes are zeroed
+    std::vector<char> written(ir_out.b.size(), 0);
+    for (size_t k = 0; k < paths.size(); ++k) written[size_t(paths[k].second)] = 1;  // (element ranges cover all rows)
+    for (size_t b = 0; b < ir_out.b.size(); ++b)
+      if (!written[b])
+        CK(cudaMemsetAsync(y + N * ir_out.b[b].off, 0, sizeof(fp) * N * ir_out.block_dim(int(b)), E.stream));
+    std::vector<char> first(ir_out.b.size(), 1);
     for (size_t k = 0; k < paths.size(); ++k) {
       auto [bi, bo] = paths[k];
       const auto& Bi = ir_in.b[bi];
       const auto& Bo = ir_out.b[bo];
       const int64_t d = 2 * Bi.l + 1;
+      const double beta = first[size_t(bo)] ? 0.0 : 1.0;
+      first[size_t(bo)] = 0;
       if (!per_elem) {
         E.gemm(false, false, N * d, Bo.mul, Bi.mul, 1.0, x + N * Bi.off, Bi.mul, W[k].p, Bo.mul,
-               1.0, y + N * Bo.off, Bo.mul);
+               beta, y + N * Bo.off, Bo.mul);
       } else {
         const auto& ep = E.gv.elem_ptr_h;
         for (size_t e = 0; e + 1 < ep.size(); ++e) {
           const int64_t a = ep[e], b = ep[e + 1];
           if (b == a) continue;
           E.gemm(false, false, (b - a) * d, Bo.mul, Bi.mul, 1.0, x + N * Bi.off + a * d * Bi.mul,
-                 Bi.mul, W[k].p + int64_t(e) * Bi.mul * Bo.mul, Bo.mul, 1.0,
+                 Bi.mul, W[k].p + int64_t(e) * Bi.mul * Bo.mul, Bo.mul, beta,
                  y + N * Bo.off + a * d * Bo.mul, Bo.mul);
         }
       }
@@ -1775,25 +1789,34 @@ struct CLinear : COp {
     const int64_t N = E.gv.N;
     const fp* gy = E.val(out).grad.p;
     fp* gx = X.grad.p;
+    std::vector<char> first(ir_in.b.size(), ovw(0) ? 1 : 0);  // overwrite: the first path into a block sets it
     for (size_t k = 0; k < paths.size(); ++k) {
       auto [bi, bo] = paths[k];
       const auto& Bi = ir_in.b[bi];
       const auto& Bo = ir_out.b[bo];
       const int64_t d = 2 * Bi.l + 1;
+      const double beta = first[size_t(bi)] ? 0.0 : 1.0;
+      first[size_t(bi)] = 0;
       if (!per_elem) {
         E.gemm(false, true, N * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off, Bo.mul, W[k].p, Bo.mul,
-               1.0, gx + N * Bi.off, Bi.mul);
+               beta, gx + N * Bi.off, Bi.mul);
       } else {
         const auto& ep = E.gv.elem_ptr_h;
         for (size_t e = 0; e + 1 < ep.size(); ++e) {
           const int64_t a = ep[e], b = ep[e + 1];
           if (b == a) continue;
           E.gemm(false, true, (b - a) * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off + a * d * Bo.mul,
-                 Bo.mul, W[k].p + int64_t(e) * Bi.mul * Bo.mul, Bo.mul, 1.0,
+                 Bo.mul, W[k].p + int64_t(e) * Bi.mul * Bo.mul, Bo.mul, beta,
                  gx + N * Bi.off + a * d * Bi.mul, Bi.mul);
         }
       }
     }
+  }
+  bool may_overwrite(int q) const override {  // every input block is the source of some path
+    if (q != 0) return false;
+    std::vector<char> hit(ir_in.b.size(), 0);
+    for (const auto& pq : paths) hit[size_t(pq.first)] = 1;
+    return std::all_of(hit.begin(), hit.end(), [](char c) { return c != 0; });
   }
 };
 
@@ -1985,8 +2008,9 @@ struct CNodeDiv : COp {
     if (E.gv.N == 0) return;
     k_node_div_bwd<<<unsigned(E.gv.N), 128, 0, E.stream>>>(
         E.gv.N, nb, boff.p, bw.p, a, b, Rho.data.p, E.val(out).data.p, E.val(out).grad.p,
-        X.needs_grad ? X.grad.p : nullptr, Rho.needs_grad ? Rho.grad.p : nullptr);
+        X.needs_grad ? X.grad.p : nullptr, Rho.needs_grad ? Rho.grad.p : nullptr, ovw(0));
   }
+  bool may_overwrite(int q) const override { return q == 0 && in[0] != in[1]; }
 };
 
 struct CZbl : COp {
@@ -3738,6 +3762,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   }
 
   zero_before.assign(size_t(n_ops), {});
+  for (auto& op : ops) op->overwrite.assign(op->in.size(), 0);
   zero_init.clear();
   for (TSeg& ts : tsegs) ts.zero_block.clear();
   for (int k = 0; k < n_val; ++k) {
@@ -3765,7 +3790,17 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       }
     if (done) continue;
     for (int i = 0; i < n_ops; ++i)
-      if (t_bwd[size_t(i)] == lo) zero_before[size_t(i)].push_back({grad_glob[size_t(k)], n});
+      if (t_bwd[size_t(i)] == lo) {
+        COp& op = *ops[size_t(i)];
+        int q = -1, uses = 0;
+        for (size_t j = 0; j < op.in.size(); ++j)
+          if (op.in[j] == k) {
+            q = int(j);
+            ++uses;
+          }
+        if (uses == 1 && tseg_of[size_t(i)] < 0 && op.may_overwrite(q)) op.overwrite[size_t(q)] = 1;  // no zeroing
+        else zero_before[size_t(i)].push_back({grad_glob[size_t(k)], n});
+      }
   }
   plan_key[0] = N;
   plan_key[1] = int64_t(checkpoint);
