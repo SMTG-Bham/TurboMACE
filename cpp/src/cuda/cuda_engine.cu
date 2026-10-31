@@ -123,11 +123,27 @@ struct DSpline {
     row = table + (size_t(tab) * n_int + seg_start[sg] + i) * 4 * n_out;
     return true;
   }
+  // a row stores the four cubic coefficients of each column together ([n_out][4], #34): one 16-byte load
+  // per column in fp32, two in fp64
+  __device__ __forceinline__ void coef(const fp* row, int64_t c, fp& a, fp& b, fp& cc, fp& d) const {
+    if constexpr (std::is_same_v<fp, float>) {
+      const float4 v = reinterpret_cast<const float4*>(row)[c];
+      a = v.x; b = v.y; cc = v.z; d = v.w;
+    } else {
+      const double2 v0 = reinterpret_cast<const double2*>(row)[2 * c], v1 = reinterpret_cast<const double2*>(row)[2 * c + 1];
+      a = v0.x; b = v0.y; cc = v1.x; d = v1.y;
+    }
+  }
   __device__ __forceinline__ fp val(const fp* row, fp t, int64_t c) const {
-    return row[c] + t * (row[n_out + c] + t * (row[2 * n_out + c] + t * row[3 * n_out + c]));
+    fp a, b, cc, d;
+    coef(row, c, a, b, cc, d);
+    return a + t * (b + t * (cc + t * d));
   }
   __device__ __forceinline__ fp der(const fp* row, fp t, fp ih, int64_t c) const {
-    return (row[n_out + c] + t * (2 * row[2 * n_out + c] + 3 * t * row[3 * n_out + c])) * ih;
+    fp a, b, cc, d;
+    coef(row, c, a, b, cc, d);
+    (void)a;
+    return (b + t * (2 * cc + 3 * t * d)) * ih;
   }
 };
 
@@ -1931,7 +1947,14 @@ struct CRadial : COp {
     if (!R.host.use_spline)
       throw std::runtime_error(
           "CUDA backend needs radial spline tables: raise spline_mem_budget or spline_tol");
-    R.table.upload(R.host.table);
+    {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column)
+      const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (4 * no) : 0;
+      std::vector<std::decay_t<decltype(R.host.table[0])>> il(R.host.table.size());
+      for (int64_t q = 0; q < rows; ++q)
+        for (int64_t c = 0; c < no; ++c)
+          for (int k = 0; k < 4; ++k) il[size_t((q * no + c) * 4 + k)] = R.host.table[size_t((q * 4 + k) * no + c)];
+      R.table.upload(il);
+    }
     R.pair_table.upload(R.host.pair_table);
     DSpline& s = R.sp;
     s.table = R.table.p;
@@ -2241,11 +2264,28 @@ struct CConv : COp {
 
   // ---- NVRTC specialisation of the receiver backward: every path, CG entry and component index becomes a
   // compile-time constant, so h / gout / Y live in registers and gY[m2] accumulate in registers.
+  // an edge's harmonics y0..y{NY-1} from Ye: 16-byte vector loads when the row allows (rows start at
+  // multiples of NY elements of a 256-byte aligned buffer), else one load per component (#34)
+  static void gen_y_loads(std::ostringstream& o, int NY, const char* ind) {
+    const bool f32 = std::is_same_v<fp, float>;
+    const int vw = f32 ? 4 : 2;
+    if (NY % vw != 0) {
+      for (int k = 0; k < NY; ++k) o << ind << "const fp y" << k << " = Ye[" << k << "];\n";
+      return;
+    }
+    const char* vt = f32 ? "float4" : "double2";
+    const char* comp[] = {"x", "y", "z", "w"};
+    for (int v = 0; v < NY / vw; ++v) {
+      o << ind << "const " << vt << " yv" << v << " = reinterpret_cast<const " << vt << "*>(Ye)[" << v << "];\n";
+      for (int c = 0; c < vw; ++c) o << ind << "const fp y" << v * vw + c << " = yv" << v << "." << comp[c] << ";\n";
+    }
+  }
   static constexpr int kRecvBatch = 4;  // receiver-pass edges per barrier (JIT kernel)
   std::string gen_recv_src(int NY) const {
     std::ostringstream o;
     o.precision(17);
     o << "typedef " << (std::is_same_v<fp, float> ? "float" : "double") << " fp;\n";
+    o << "#define FP32 " << (std::is_same_v<fp, float> ? 1 : 0) << "\n";
     int nyp = 16;
     while (nyp < NY) nyp *= 2;
     if (nyp > 32) nyp = 0;  // very large lmax: plain shuffle trees
@@ -2268,11 +2308,22 @@ struct DSpline {
     row = table + ((unsigned long long)tab * n_int + seg_start[sg] + i) * 4 * n_out;
     return true;
   }
+  __device__ __forceinline__ void coef(const fp* row, long long c, fp& a, fp& b, fp& cc, fp& d) const {
+#if FP32
+    const float4 v = reinterpret_cast<const float4*>(row)[c];
+    a = v.x; b = v.y; cc = v.z; d = v.w;
+#else
+    const double2 v0 = reinterpret_cast<const double2*>(row)[2 * c], v1 = reinterpret_cast<const double2*>(row)[2 * c + 1];
+    a = v0.x; b = v0.y; cc = v1.x; d = v1.y;
+#endif
+  }
   __device__ __forceinline__ fp val(const fp* row, fp t, long long c) const {
-    return row[c] + t * (row[n_out + c] + t * (row[2 * n_out + c] + t * row[3 * n_out + c]));
+    fp a, b, cc, d; coef(row, c, a, b, cc, d);
+    return a + t * (b + t * (cc + t * d));
   }
   __device__ __forceinline__ fp der(const fp* row, fp t, fp ih, long long c) const {
-    return (row[n_out + c] + t * (2 * row[2 * n_out + c] + 3 * t * row[3 * n_out + c])) * ih;
+    fp a, b, cc, d; coef(row, c, a, b, cc, d); (void)a;
+    return (b + t * (2 * cc + 3 * t * d)) * ih;
   }
 };
 extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J, DSpline sp,
@@ -2302,7 +2353,18 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
     par ^= 1;
     cnt = 0;
   };
-  for (long long e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
+)SRC";
+    {  // dE/dout of the block's receiver, loaded once for all its edges (#34)
+      std::set<std::pair<int, int>> gos;
+      for (const auto& I : host.ins)
+        for (size_t q = 0; q < I.cg.size(); ++q) gos.insert({I.out_block, I.M[q]});
+      for (const auto& [b, m] : gos) {
+        const auto& B = host.ir_out.b[b];
+        o << "  const fp go" << b << "_" << m << " = u < C ? GO[N * " << B.off << "LL + n * " << 2 * B.l + 1
+          << "LL * C + " << m << "LL * C + u] : (fp)0;\n";
+      }
+    }
+    o << R"SRC(  for (long long e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
     const fp* row = nullptr;
     fp t = 0, ih = 0;
     const long long s = snd[e];
@@ -2314,10 +2376,9 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
     if (u < C) {
       const fp* Ye = Y + e * NY;
 )SRC";
-    for (int k = 0; k < NY; ++k) o << "      const fp y" << k << " = Ye[" << k << "];\n";
+    gen_y_loads(o, NY, "      ");
     for (const auto& I : host.ins) {
-      const int in_off = int(host.ir_in.b[I.in_block].off), out_off = int(host.ir_out.b[I.out_block].off);
-      const int d1 = 2 * host.ir_in.b[I.in_block].l + 1, d2 = 2 * host.ir_out.b[I.out_block].l + 1;
+      const int in_off = int(host.ir_in.b[I.in_block].off), d1 = 2 * host.ir_in.b[I.in_block].l + 1;
       std::set<int> m1s, Ms;
       std::set<std::pair<int, int>> hgs;
       std::map<int, std::vector<size_t>> by_m2;  // t[m2] = sum_q cg h g: one FMA per CG entry
@@ -2330,9 +2391,8 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
       o << "      {\n        const long long col = " << I.w_off << "LL + u;\n";
       o << "        const fp w = sp.val(row, t, col), dw = sp.der(row, t, ih, col);\n";
       o << "        const fp* hb = H + NH * " << in_off << "LL + s * " << d1 << "LL * C + u;\n";
-      o << "        const fp* gb = GO + N * " << out_off << "LL + n * " << d2 << "LL * C + u;\n";
       for (int m : m1s) o << "        const fp h" << m << " = hb[" << m << "LL * C];\n";
-      for (int m : Ms) o << "        const fp g" << m << " = gb[" << m << "LL * C];\n";
+      for (int m : Ms) o << "        const fp g" << m << " = go" << I.out_block << "_" << m << ";\n";
       for (const auto& [a, b] : hgs) o << "        const fp hg" << a << "_" << b << " = h" << a << " * g" << b << ";\n";
       o << "        fp gw = 0;\n";
       for (const auto& [m2, qs] : by_m2) {
