@@ -149,10 +149,12 @@ call, and switches to receiver tiling on its own when a call would not otherwise
   | `recompute_inputs` | on | rebuild a recomputing layer's species-derived inputs just before its backward instead of holding them |
   | `regrow_tiles` | on | when no tile size met the automatic margin, grow the tiles on the next call from the measured free memory |
   | `node_virial` | -1 | tiled runs: keep the per-atom virial (72 bytes per atom) or add each tile's virials to per-system sums (-1: per-system when tile lists are built lazily; the stress then differs at rounding level) |
+  | `regen_edges` | -1 | fully tiled runs drop the graph's stored senders and image shifts (5 bytes per edge) and rebuild each tile's from the neighbour search's cell list (about 88 bytes per atom) whenever a pass needs them; same order, same bits, about 2% slower (-1: when tile lists are built lazily); `compute()` hands the cell list over from 1M atoms (`model.set_cell_list` for your own `prepare_graph` calls) |
   | `sender_chunk_rows` | 0 | untiled runs: conv sender pass in blocks of this many receivers (4 bytes per edge; about 1% faster at 400k atoms) |
 
-  With the defaults, MACE-OMAT-0 medium, fp32, one A100 80 GB, SrTiO3: up to 15.6M atoms (14.0M: 51 s,
-  15.2M: 56 s, 15.6M: 70 s per call after the first; the first call near the limit uses small tiles).
+  With the defaults, MACE-OMAT-0 medium, fp32, one A100 80 GB, SrTiO3: up to 16.9M atoms (10.0M: 37 s,
+  15.2M: 56 s, 16.2M: 79 s, 16.9M: 95 s per call after the first; the first call near the limit uses small
+  tiles).
 - **Graph build on the GPU.** Large neighbour lists (2^18 edges or more) are sorted on the device.
 - **Engine-owned graphs.** `model.prepare_graph(species, system, sender, receiver, image_shifts, S, version)`
   builds the internal graph and keeps the int32 image indices (packed into one byte per edge when they

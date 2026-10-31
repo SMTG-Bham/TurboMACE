@@ -118,14 +118,11 @@ __device__ int64_t lane_pairs(int64_t i, int lane, int64_t N, const double* __re
     } else if (l2 < 0 || l2 >= n2) {
       continue;
     }
-    const double sx = q0 * T.cell[0] + q1 * T.cell[3] + q2 * T.cell[6];
-    const double sy = q0 * T.cell[1] + q1 * T.cell[4] + q2 * T.cell[7];
-    const double sz = q0 * T.cell[2] + q1 * T.cell[5] + q2 * T.cell[8];
     const int64_t cell_id = T.bin_off + (int64_t(l0) * n1 + l1) * n2 + l2;
+    const double xiv[3] = {xi, yi, zi};
     for (int64_t t = bin_start[cell_id]; t < bin_start[cell_id + 1]; ++t) {
       const int64_t j = order[t];
-      const double dx = xw[3 * j] + sx - xi, dy = xw[3 * j + 1] + sy - yi, dz = xw[3 * j + 2] + sz - zi;
-      if (!(dx * dx + dy * dy + dz * dz < rc2)) continue;
+      if (!(nl_pair_r2(T, q0, q1, q2, xw + 3 * j, xiv) < rc2)) continue;
       if (j == i && q0 == 0 && q1 == 0 && q2 == 0 && !self_inter) continue;
       // shift for the unwrapped input positions
       const long long s0 = (long long)q0 - wrap[3 * j] + wi0;

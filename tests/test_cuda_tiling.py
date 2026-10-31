@@ -147,3 +147,49 @@ def test_node_virial_switch(precision):
             assert np.array_equal(per_sys[k], per_atom[k]), k
     with pytest.raises(ValueError):
         e.node_virial = 3
+
+
+def test_regenerated_edges_match_stored(monkeypatch):
+    """With engine.regen_edges (#35) fully tiled plans drop the stored senders and image shifts and rebuild each
+    tile's from the neighbour search's cell list: TM_REGEN_CHECK compares every tile with the stored graph before
+    dropping it, and the outputs must be the same bits as with stored edges."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    monkeypatch.setenv("TM_REGEN_CHECK", "1")
+    diamond, triclinic, _ = sample_structures()
+    # two systems (GPU neighbour list and compact graph): a rattled diamond cell and a small triclinic one
+    # whose periodic images lie within the cutoff
+    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
+    outs = []
+    for regen in (0, 1):
+        tm = load(export_model(make_model()), device="cuda", precision="fp32")
+        tm.engine.tile_rows = 128
+        tm.engine.node_virial = 1
+        tm.engine.regen_edges = regen
+        out = tm.compute(atoms, forces=True, stress=True)
+        rep = tm.engine.memory_report()
+        assert (rep["graph_shifts"] == 0) == bool(regen)
+        outs.append(out)
+    for k in outs[0]:
+        assert np.array_equal(np.asarray(outs[0][k]), np.asarray(outs[1][k])), k
+
+
+def test_regen_edges_switch():
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    e = load(export_model(make_model()), device="cuda", precision="fp32").engine
+    assert e.regen_edges == -1
+    e.regen_edges = 1
+    assert e.regen_edges == 1
+    with pytest.raises(ValueError):
+        e.regen_edges = 2

@@ -76,6 +76,15 @@ class CudaEngine {
   // when tile lists are built lazily, 0 always per-system, 1 always per-atom.
   void set_node_virial(int mode);
   int node_virial() const;
+  // Regenerated edges (#35): drop the stored senders and image shifts of fully tiled plans and rebuild each
+  // tile's from the cell list of the neighbour search that built the graph (same order, same bits; about 2%
+  // slower). -1 (default) when tile lists are built lazily, 0 never, 1 always (needs set_cell_list).
+  // set_cell_list hands that cell list over after prepare_graph (turbomace.neighbors returns it).
+  void set_regen_edges(int mode);
+  int regen_edges() const;
+  void set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
+                     uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, int64_t n_bin_start,
+                     double cutoff, bool self_interaction, uintptr_t stream);
   // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
@@ -165,6 +174,15 @@ class CudaEngineF32 {
   // when tile lists are built lazily, 0 always per-system, 1 always per-atom.
   void set_node_virial(int mode);
   int node_virial() const;
+  // Regenerated edges (#35): drop the stored senders and image shifts of fully tiled plans and rebuild each
+  // tile's from the cell list of the neighbour search that built the graph (same order, same bits; about 2%
+  // slower). -1 (default) when tile lists are built lazily, 0 never, 1 always (needs set_cell_list).
+  // set_cell_list hands that cell list over after prepare_graph (turbomace.neighbors returns it).
+  void set_regen_edges(int mode);
+  int regen_edges() const;
+  void set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
+                     uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, int64_t n_bin_start,
+                     double cutoff, bool self_interaction, uintptr_t stream);
   // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().

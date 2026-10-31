@@ -529,6 +529,24 @@ class TurboMACE:
             raise
         self._prepared = (int(version), N, E, S)
 
+    def set_cell_list(self, cells: dict):
+        """Hand the engine the cell list of the CUDA neighbour search that built the prepared graph (the
+        ``cells`` dict filled by :func:`turbomace.neighbors.batched_neighbor_list`), so that with
+        ``engine.regen_edges = 1`` fully tiled plans can drop the stored senders and image shifts and rebuild
+        each tile's in the same order (#35)."""
+        import torch
+
+        if self._prepared is None:
+            raise ValueError("set_cell_list needs a graph from prepare_graph first")
+        pos = cells["positions"]
+        dev = pos.device
+        stream = torch.cuda.current_stream(dev).cuda_stream
+        self.engine.set_cell_list(int(pos.shape[0]), int(cells["n_systems"]), pos.data_ptr(), cells["system"].data_ptr(),
+                                  cells["tab"].data_ptr(), cells["bin_id"].data_ptr(), cells["wrap"].data_ptr(),
+                                  cells["xw"].data_ptr(), cells["order"].data_ptr(), cells["bin_start"].data_ptr(),
+                                  int(cells["bin_start"].numel()), float(cells["cutoff"]),
+                                  bool(cells["self_interaction"]), stream)
+
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True,
                       features=None, node_energy: bool = False, *, check_geometry: bool = False,
@@ -940,7 +958,10 @@ class TurboMACE:
         system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
         if len(pos) >= _CUDA_RELEASE_CACHE_ATOMS:
             self.engine.release_workspace()  # the new list must fit next to the engine's graph (#32)
-        snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, self.r_max, system, S, compact=True)
+        mode = int(getattr(self.engine, "regen_edges", 0))
+        regen = mode == 1 or (mode < 0 and len(pos) >= _CUDA_RELEASE_CACHE_ATOMS)
+        cells = {} if regen else None  # the search's cell list, for edges regenerated per tile (#35)
+        snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, self.r_max, system, S, compact=True, cells=cells)
         del esys  # the engine forms the shifts from the int32 image indices and the cells (#31)
         species_t, system32 = torch.as_tensor(species, device=dev), system.to(torch.int32)
         version = next_graph_version()
@@ -948,6 +969,9 @@ class TurboMACE:
         # engine sizes its buffers
         self.prepare_graph(species_t, system32, snd, rcv, sh, S, version)
         del snd, rcv, sh
+        if cells:
+            self.set_cell_list(cells)
+        del cells
         if len(pos) >= _CUDA_RELEASE_CACHE_ATOMS:
             # The engine allocates with cudaMalloc, which cannot reuse blocks torch's caching allocator keeps
             # from building the neighbour list; give them back first on large systems.

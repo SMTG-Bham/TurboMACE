@@ -47,22 +47,26 @@ _NLSYS = np.dtype([("cell", "f8", 9), ("cinv", "f8", 9), ("fmin", "f8", 3), ("fs
 assert _NLSYS.itemsize == 240
 
 
-def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False):
+def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False, cells=None):
     """:func:`_cuda_nl_search`, with a CUDA out-of-memory error from the native code raised as
     ``torch.cuda.OutOfMemoryError`` (as ``TurboMACE.compute_torch`` does), so callers that back off on
     OOM (torch-sim's autobatchers, ``turbomace.relax``) recognise it."""
     import torch
 
     try:
-        return _cuda_nl_search(pos, cell_np, pbc_np, cutoff, sysidx, self_interaction)
+        return _cuda_nl_search(pos, cell_np, pbc_np, cutoff, sysidx, self_interaction, cells)
     except RuntimeError as exc:
         if "out of memory" in str(exc).lower() and not isinstance(exc, torch.cuda.OutOfMemoryError):
             raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE neighbour list ({exc})") from exc
         raise
 
 
-def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False):
+def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False, cells=None):
     """Cell-list neighbour search on the GPU. Returns ``(snd, rcv, shift)`` int32 CUDA tensors.
+
+    ``cells``: a dict that receives the cell list the search used (``tab``, ``bin_id``, ``wrap``, ``xw``,
+    ``order``, ``bin_start``, ``system``, ``cutoff``, ``self_interaction``), so the engine can regenerate a
+    receiver's edges in the same order later (``engine.regen_edges``).
 
     ``pos`` is a float64 CUDA tensor ``(N, 3)``, ``cell_np`` the row-vector cells ``(S, 3, 3)`` and
     ``pbc_np`` the periodic flags ``(S, 3)`` as host numpy arrays, ``sysidx`` the system of every atom
@@ -191,6 +195,9 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
             starts = offsets - counts
             _core.nl_pairs(True, *common, starts.data_ptr(), snd.data_ptr(), rcv.data_ptr(), shift.data_ptr(),
                            err.data_ptr(), bad.data_ptr(), stream)
+        if cells is not None:
+            cells.update(tab=tab_t, bin_id=bin_id, wrap=wrap, xw=xw, order=order, bin_start=bin_start, system=safe,
+                         cutoff=float(cutoff), self_interaction=bool(self_interaction), n_systems=S)
         return snd, rcv, shift
 
 
@@ -375,7 +382,8 @@ def image_shifts(shifts_idx, cell, esys, chunk: int = 1 << 22):
     return out
 
 
-def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_systems: int, compact: bool = False):
+def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_systems: int, compact: bool = False,
+                          cells=None):
     """Full neighbour list of a batch of systems with TurboMACE's own lists.
 
     On CUDA tensors this is :func:`cuda_neighbor_list`; on the CPU the native C++ list is called once
@@ -395,6 +403,8 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
         ``(N,)`` int64 system of every atom.
     n_systems : int
         Number of systems ``S`` (host integer).
+    cells : dict, optional
+        CUDA with ``compact``: filled with the cell list of the search (for ``engine.regen_edges``).
     compact : bool, optional
         On CUDA, return ``edge_system`` and ``shifts_idx`` as the int32 arrays of the native search
         instead of int64 / float64 (12 instead of 32 bytes per edge, and no wide temporaries: about
@@ -414,7 +424,9 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
     dev = positions.device
     if dev.type == "cuda" and compact:
         pos, cell_np, pbc_arr, sysidx = _cuda_nl_args(positions, cell, pbc, system_idx)
-        snd, rcv, shift = _cuda_nl_core(pos, cell_np, pbc_arr, float(cutoff), sysidx)
+        snd, rcv, shift = _cuda_nl_core(pos, cell_np, pbc_arr, float(cutoff), sysidx, cells=cells)
+        if cells is not None:
+            cells["positions"] = pos
         del pos
         return snd, rcv, sysidx.to(torch.int32).index_select(0, snd), shift
     if dev.type == "cuda":

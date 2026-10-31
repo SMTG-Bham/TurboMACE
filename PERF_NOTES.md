@@ -275,6 +275,15 @@ Capacity 13.14M -> 15.56M atoms (2k rows, 69.5 s per call); 15.24M: 16k rows, 56
 14.02M: 50.7 s; 13.43M: 48.6 s; 15.88M runs out of memory on the first call.
 Untiled conv sender pass in receiver blocks (`sender_chunk_rows`, #36; per-block sender lists, 4 B/edge),
 400k atoms fp32: one pass 982 ms, 8k-row blocks 976, 32k 969, 128k 968. About 1.3%, so off by default.
+Per-system virial sums per tile instead of a per-atom buffer (`node_virial`, 72 B/atom): 15.88M atoms fit
+(1k-row tiles, 84 s per call); 16.21M ran out of memory. Regenerated edges (`regen_edges`): the stored
+senders and image shifts (5 B/edge) are dropped and each tile's rebuilt from the neighbour search's cell
+list (88 B/atom) in the same order, bit-identical (TM_REGEN_CHECK compares every tile). First version (warp
+per receiver counting then writing, CUB segmented sort, gather): 10.0M atoms 36.7 -> 47.8 s per call; with
+one shared-memory append pass and a per-warp bitonic sort: 36.7 -> 37.3 s (+1.8%). The edges had to be
+dropped inside the planner, before the arena is allocated, or the peak still held both. Capacity with the
+defaults: 16,875,000 atoms (94.9 s per call, 1k-row tiles); 16.21M atoms 78.7 s with 16k-row tiles; 17.21M
+runs out of memory.
 The largest untiled system (auto_tile off): 1,191,640 atoms (4.76 s per compute() call); 1.25M runs out of
 memory. Per atom, compute() at 1.08M untiled (3.9 us) is no faster than tiled 10M (3.8 us).
 
