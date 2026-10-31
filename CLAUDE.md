@@ -74,6 +74,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - `python/turbomace/model.py`: program-to-engine lowering and the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`). `precision` picks `Engine`/`EngineF32` (CPU) or `CudaEngine`/`CudaEngineF32` (CUDA). On CUDA, `compute` uses the GPU neighbour list from 128 atoms per call (`_CUDA_NL_MIN_ATOMS`; the GPU path costs ~0.9 ms fixed per call) and chunks under the relax atom budget with OOM back-off.
 - `python/turbomace/{ase,torchsim,torch_op,neighbors,embedding}.py`: front ends.
   - `torchsim.py` keeps a Verlet-skin neighbour list, does one device sync per step, and caches the system/species keys. Its strain-aware skin rule lives in `neighbors.skin_reference`/`skin_bound`, shared with the relaxer.
+- `python/turbomace/multi.py`: `MultiGPU` (#37), one model per CUDA device; `compute`/`relax`/`md` split a batch by atom count (`split_by_work`) and run each device's share in a thread (the engine releases the GIL); MD passes global `structure_ids` so initial velocities follow the structure. Tests: `tests/test_multi_gpu.py` (needs 2 GPUs); benchmark `bench/multi_gpu.py`.
 - `python/turbomace/relax/`: batched relaxation without torch-sim (`relax(structures, model, ...)`, see `docs/workflow/relax.md`; open items and how to pick the work up are in `TODO.md`).
   - `cell.py`: log-strain cell variable, fixed-order `expm`, Fréchet derivative.
   - `optimizers.py`: FIRE, FIRE 2.0, ABC-FIRE, L-BFGS, BFGS on packed rows with a per-system live mask.

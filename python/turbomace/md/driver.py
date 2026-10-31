@@ -175,7 +175,8 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
        timestep: float = 1.0, steps: int = 1000, friction: float = 0.01, tau: float = 100.0,
        seed: int = 0, fix_com: bool = True, skin: float = 0.5, max_atoms: Optional[int] = None,
        max_systems: Optional[int] = None, log_interval: int = 10, trajectory_interval: int = 0,
-       callback: Optional[Callable[[MDFrame], None]] = None, return_stats: bool = False):
+       callback: Optional[Callable[[MDFrame], None]] = None, return_stats: bool = False,
+       structure_ids: Optional[Sequence[int]] = None):
     """Run molecular dynamics for a list of structures in batches on the model's device.
 
     Parameters
@@ -202,6 +203,10 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         Bussi thermostat time constant in fs (default 100).
     seed : int, optional
         Seed of the initial velocities (per structure) and of the thermostat noise (per batch).
+    structure_ids : sequence of int, optional
+        The id of each structure's initial-velocity stream (``default_rng([seed, id])``); default
+        ``0 .. n-1``. Pass the same ids to give a structure the same velocities in another call or
+        another batch split (``turbomace.MultiGPU.md`` does).
     fix_com : bool, optional
         Remove each system's centre-of-mass momentum from the initial velocities and after every
         Langevin noise step (default ``True``); the temperature then uses ``3n - 3`` degrees of
@@ -260,6 +265,9 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         raise ValueError("temperature must be one value or one per structure")
     if not np.all(np.isfinite(temps)) or np.any(temps < 0):
         raise ValueError("temperature must be finite and non-negative")
+    ids = list(range(len(structures))) if structure_ids is None else [int(k) for k in structure_ids]
+    if len(ids) != len(structures):
+        raise ValueError("structure_ids needs one id per structure")
     tm = model if hasattr(model, "compute_torch") else as_model(model)
     items = []
     for i, at in enumerate(structures):
@@ -271,7 +279,7 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
             if fix_com and n:
                 vel -= (masses[:, None] * vel).sum(0) / masses.sum()
         else:
-            vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), i]), fix_com)
+            vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), ids[i]]), fix_com)
         if not (np.isfinite(at.positions).all() and np.isfinite(vel).all() and np.isfinite(at.cell.array).all()):
             raise ValueError(f"structure {i}: non-finite positions, velocities or cell")
         items.append(_Item(i, np.asarray(at.numbers, dtype=np.int64),

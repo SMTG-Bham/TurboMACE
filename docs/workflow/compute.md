@@ -170,6 +170,28 @@ Tiling costs time: at 400k atoms a call takes 1.29 s untiled, 1.73 s with 32k-ro
 1k-row tiles; a 12.3M-atom call takes about 80 s. `model.engine.memory_report()` lists device memory by
 category and the active tile size (`tile_rows_active`); `TM_PROFILE=1` times each step inside tiled layers.
 
+## Several GPUs
+
+`turbomace.MultiGPU` holds one model per CUDA device and splits a batch of independent structures across
+them (largest first, each to the device with the fewest atoms so far); each device runs its share in its
+own thread with the single-device code, and results come back in input order:
+
+```python
+from turbomace import MultiGPU
+
+multi = MultiGPU.load("model.tmace", precision="fp32")  # every visible GPU, or devices=["cuda:0", "cuda:1"]
+res = multi.compute(atoms_list)                          # same format as TurboMACE.compute
+relaxed = multi.relax(atoms_list, fmax=0.01)             # turbomace.relax arguments
+traj = multi.md(atoms_list, ensemble="nvt_langevin", steps=1000)
+```
+
+Results agree with one GPU to rounding (a different batch can take the host neighbour list or another
+summation order). MD initial velocities follow each structure (`md(..., structure_ids=)`), so NVE
+trajectories match; thermostat noise is drawn per batch, so stochastic trajectories differ from a
+one-GPU run with the same statistics. 24 SrTiO3 cells (450k atoms, MACE-OMAT-0 medium, fp32) on two
+A100 80 GB: `compute` 1.94x and 20 relaxation steps 1.99x faster than one GPU (`bench/multi_gpu.py`).
+One large system across GPUs is not supported yet.
+
 ## Threads
 
 The CPU backend uses OpenMP; set the thread count with `OMP_NUM_THREADS`.
