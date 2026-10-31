@@ -393,7 +393,7 @@ struct CudaEngineImpl {
       values[size_t(v)].grad.p = ts.g_off[size_t(v)] >= 0 ? tile_arena.p + ts.g_off[size_t(v)] : nullptr;
     }
     for (int v : ts.proxied) {
-      values[size_t(v)].data.p = on ? tile_arena.p + ts.d_off[size_t(v)] : data_fwd[size_t(v)];
+      values[size_t(v)].data.p = on ? tile_arena.p + ts.d_off[size_t(v)] : data_cur[size_t(v)];
       if (ts.g_off[size_t(v)] >= 0)
         values[size_t(v)].grad.p = on ? tile_arena.p + ts.g_off[size_t(v)] : grad_glob[size_t(v)];
     }
@@ -447,6 +447,7 @@ struct CudaEngineImpl {
   }
   std::vector<std::vector<int>> replay_before;  // per op: ops whose forward is replayed before its backward
   std::vector<fp*> data_fwd, data_rep;      // per value: forward and replay data buffers (planned values)
+  std::vector<fp*> data_cur;                // per value: the one holding its data now (data_fwd, or data_rep after a replay)
   // returns the arena plus tile arena elements of the plan; dry: size it only (no allocation, no binding)
   int64_t plan(int64_t N, bool grads, int64_t tr, bool dry = false);
   void reorder_ops(bool tiled);
@@ -465,6 +466,7 @@ struct CudaEngineImpl {
     return e ? (std::string(e) == "0" ? 0 : 1) : -1;
   }();
   uint32_t tile_keep = 0;  // bit k: tiled segment k keeps instead of replaying
+  static constexpr int64_t kNarrowKeep = 64;  // replay plans keep tile values up to this width
   int64_t keep_key[5] = {-1, -1, -1, -1, -1};
   uint32_t keep_chosen = 0;
   std::vector<fp*> keep_glob;  // per value: its graph-sized kept copy
@@ -3541,7 +3543,10 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       if (runs[size_t(i)])
         for (int v : reads[size_t(i)])
           if (is_local(i, v)) {
-            if (!((tile_keep >> (&ts - tsegs.data())) & 1u)) stack.push_back(producer[size_t(v)]);
+            // replaying: narrow values (a readout's hidden layer, edge sums) are kept anyway, so their producer
+            // chains are not replayed and do not hold graph-sized inputs (a skip connection) alive (#35)
+            const bool keep_all = (tile_keep >> (&ts - tsegs.data())) & 1u;
+            if (!keep_all && values[size_t(v)].width() > kNarrowKeep) stack.push_back(producer[size_t(v)]);
             else if (std::find(ts.keep.begin(), ts.keep.end(), v) == ts.keep.end()) ts.keep.push_back(v);
           }
     while (!stack.empty()) {
@@ -3614,6 +3619,42 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       }
       for (int j = 0; j < n_ops; ++j)
         if (replayed[size_t(j)] && seg[size_t(j)] == k) replay_before[size_t(top)].push_back(j);
+    }
+
+  // A replaying tiled layer's graph-sized inputs that the ops before the first conv make from graph inputs
+  // alone (the species embedding and its projection) are recomputed just before the layer's backward instead
+  // of being held through the later layers (#35). Pure, cheap ops; same values.
+  if (grads && enabled)
+    for (size_t ti = 0; ti < tsegs.size(); ++ti) {
+      const TSeg& ts = tsegs[ti];
+      if ((tile_keep >> ti) & 1u) continue;
+      std::set<int> want(ts.bwd_gather.begin(), ts.bwd_gather.end());
+      want.insert(ops[size_t(ts.first)]->in[0]);
+      std::set<int> chain;
+      for (int v : want) {
+        const int p = producer[size_t(v)];
+        if (p < 0 || seg[size_t(p)] != 0 || !planned(v)) continue;
+        std::set<int> c;
+        std::vector<int> st{p};
+        bool ok = true;
+        while (!st.empty() && ok) {
+          const int j = st.back();
+          st.pop_back();
+          if (!c.insert(j).second) continue;
+          for (int u : ops[size_t(j)]->in) {
+            const int q = producer[size_t(u)];
+            if (q < 0) continue;  // a graph input
+            if (seg[size_t(q)] != 0 || !planned(u)) ok = false;
+            else st.push_back(q);
+          }
+        }
+        if (ok) chain.insert(c.begin(), c.end());
+      }
+      for (int j : chain)
+        if (!replayed[size_t(j)]) {
+          replayed[size_t(j)] = 1;
+          replay_before[size_t(ts.last)].push_back(j);  // program order (std::set)
+        }
     }
 
   // event times
@@ -3899,6 +3940,36 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     g_vec = DBuf<double>();
   }
 
+  if (env_flag("TM_DEBUG")) {  // what is live when the node arena peaks
+    int tmax = 0;
+    int64_t best = -1;
+    for (int tt = 0; tt <= t; ++tt) {
+      int64_t sum = 0;
+      for (const Buf& b : bufs)
+        if (b.lo <= tt && tt <= b.hi) sum += b.size;
+      if (sum > best) {
+        best = sum;
+        tmax = tt;
+      }
+    }
+    fprintf(stderr, "arena: %.2f KB/atom total, peak %.2f KB/atom at t=%d of %d:", N ? total * 4.0 / 1024 / N : 0.0,
+            N ? best * 4.0 / 1024 / N : 0.0, tmax, t);
+    for (const Buf& b : bufs)
+      if (b.lo <= tmax && tmax <= b.hi) {
+        int k = -1;
+        const char* kind = "?";
+        for (int q = 0; q < n_val; ++q) {
+          if (b.dst == &data_fwd[size_t(q)]) { k = q; kind = "data"; }
+          if (b.dst == &data_rep[size_t(q)]) { k = q; kind = "replay"; }
+          if (b.dst == &grad_glob[size_t(q)]) { k = q; kind = "grad"; }
+          if (b.dst == &keep_glob[size_t(q)]) { k = q; kind = "keep"; }
+        }
+        fprintf(stderr, " %d.%s(%s,%.2f KB,[%d,%d])", k, kind,
+                k >= 0 && producer[size_t(k)] >= 0 ? ops[size_t(producer[size_t(k)])]->tag.c_str() : "-",
+                N ? b.size * 4.0 / 1024 / N : 0.0, b.lo, b.hi);
+      }
+    fprintf(stderr, "\n");
+  }
   fp* const old = arena.p;
   arena.ensure_exact(size_t(std::max<int64_t>(total, 1)));
   if (arena.p != old) drop_graph();  // a captured graph holds the old addresses
@@ -4785,6 +4856,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   // ------------------------------------------------ forward
   E.full_view();
   const int nY = int(E.values[0].cols);
+  E.data_cur = E.data_fwd;
   for (size_t k = 0; k < E.data_fwd.size(); ++k)  // a replay (#24) left these on their replay buffers
     if (E.data_fwd[k]) E.values[k].data.p = E.data_fwd[k];
   prof.begin("geom");
@@ -4824,7 +4896,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       prof.end();
       prof.begin("tile fwd copy in/out");
       for (int v : ts.fwd_gather)
-        E.tile_rows_copy(v, t, E.data_fwd[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
+        E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
       prof.end();
       for (int j = ts.first; j <= ts.last; ++j) {
         prof.begin("tile fwd " + E.ops[size_t(j)]->tag);
@@ -4833,7 +4905,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       }
       prof.begin("tile fwd copy in/out");
       for (int v : ts.fwd_scatter)
-        E.tile_rows_copy(v, t, E.data_fwd[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], false);
+        E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], false);
       for (int v : ts.keep)
         E.tile_rows_copy(v, t, E.keep_glob[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], false);
       prof.end();
@@ -4899,6 +4971,13 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   for (int i = int(E.ops.size()) - 1; i >= 0; --i) {
     if (const int ti = E.tseg_last[size_t(i)]; ti >= 0) {  // a tiled layer (#25)
       const auto& ts = E.tsegs[size_t(ti)];
+      for (int j : E.replay_before[size_t(i)]) {  // graph-sized inputs recomputed from graph inputs (#35)
+        COp& rop = *E.ops[size_t(j)];
+        E.values[size_t(rop.out)].data.p = E.data_cur[size_t(rop.out)] = E.data_rep[size_t(rop.out)];
+        prof.begin("replay " + rop.tag);
+        rop.forward(E);
+        prof.end();
+      }
       prof.begin("tile bwd zero block");
       zero(ts.zero_block);
       prof.end();
@@ -4915,7 +4994,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         prof.end();
         prof.begin("tile bwd copy in/zero");
         for (int v : ts.bwd_gather)
-          E.tile_rows_copy(v, t, E.data_fwd[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
+          E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
         for (int v : ts.keep)
           E.tile_rows_copy(v, t, E.keep_glob[size_t(v)], E.tile_arena.p + ts.d_off_b[size_t(v)], true);
         for (int v : ts.gprox)
@@ -4972,7 +5051,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     }
     for (int j : E.replay_before[size_t(i)]) {  // recompute this layer's internals (#24)
       COp& rop = *E.ops[size_t(j)];
-      E.values[size_t(rop.out)].data.p = E.data_rep[size_t(rop.out)];
+      E.values[size_t(rop.out)].data.p = E.data_cur[size_t(rop.out)] = E.data_rep[size_t(rop.out)];
       prof.begin("replay " + rop.tag);
       rop.forward(E);
       prof.end();

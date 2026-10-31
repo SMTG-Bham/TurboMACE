@@ -265,6 +265,13 @@ call). The chooser's absolute estimate is a few GiB high near the limit, so it f
 (12.58M atoms: 67 s per call); now the first call records the free memory at its end and the next call
 grows the tiles once while the estimated extra stays within half of that above 1 GiB: 12.58M atoms 16k rows
 46.7 s, 12.86M 8k rows 49.0 s, 13.14M 4k rows 53.3 s per call (first call 79-82 s).
+Node arena at its peak (layer 2's backward, replaying tiles): 5.50 KB/atom = layer-2 input features data and
+gradient (4.0), the layer-1 input (0.5, held only for layer 1's backward), the skip connection's data (0.5,
+held only to recompute the 16-wide readout input) and gradient (0.5). Keeping values up to 64 columns wide
+instead of replaying their producers (72 B/atom) frees the skip data: 5.07 KB/atom; recomputing the
+embedding and its projection from species before layer 1's backward frees the layer-1 input: 4.57 KB/atom.
+Capacity 13.14M -> 15.56M atoms (2k rows, 69.5 s per call); 15.24M: 16k rows, 56.2 s; 14.62M: 52.9 s;
+14.02M: 50.7 s; 13.43M: 48.6 s; 15.88M runs out of memory on the first call.
 
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 

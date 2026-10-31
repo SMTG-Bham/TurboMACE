@@ -142,7 +142,10 @@ call, and switches to receiver tiling on its own when a call would not otherwise
   uses `speed` while that plan fits and `capacity` otherwise; `model.engine.capacity_active` tells which
   the last call used. Near the limit the first call uses small tiles; later calls grow them from the memory
   actually left free. MACE-OMAT-0 medium, fp32, one A100 80 GB, SrTiO3: 12.3M atoms in `speed` (48 s per
-  call), up to 13.1M atoms with `auto`/`capacity` (12.6M: 47 s, 13.1M: 53 s per call after the first).
+  call), up to 15.6M atoms with `auto`/`capacity` (14.0M: 51 s, 15.2M: 56 s, 15.6M: 70 s per call after the
+  first). Recomputing tiled layers keep narrow values (up to 64 columns) instead of recomputing them, and
+  recompute the species embedding and its projection just before a layer's backward pass instead of holding
+  them through the later layers.
 - **Graph build on the GPU.** Large neighbour lists (2^18 edges or more) are sorted on the device.
 - **Engine-owned graphs.** `model.prepare_graph(species, system, sender, receiver, image_shifts, S, version)`
   builds the internal graph and keeps the int32 image indices (packed into one byte per edge when they
