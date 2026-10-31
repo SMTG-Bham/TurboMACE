@@ -215,6 +215,14 @@ Tiled layers (#34): keeping what each layer's backward reads instead of replayin
 instead of a binary search over row_ptr per edge, 1428 -> 1347 ms (sender pass 387 -> 303 ms). Tile
 size (32k-128k rows) no longer matters (1427 ms each). Tiled is now about 5% behind untiled (1283 ms).
 
+At the capacity limit (12.3M atoms, fp32) nothing is kept (1.2 GiB free) and tile size dominates: replaying
+tiles cost about 1.8 ms each at 400k atoms (1k rows 2312 ms, 2k 1965, 4k 1795, 8k 1695, 32k 1630): small
+cuBLAS GEMMs (+250 ms at 1k rows), a part-empty last wave in the receiver pass (+118) and per-tile kernels.
+The chooser used to fall back to 1k rows when no size met its 15% margin; at 12.3M atoms 4k rows took 60 s
+and 16k rows 56 s per call against 76-82 s, all fitting. It now grows the tiles within half the headroom
+above 2 GiB (8k rows, 57 s per call, 1.3 GiB free). Same-node A/B of the earlier #34 changes at 12.3M with
+1k rows: 83.7 -> 82.5 s per call (sender pass 11.8 -> 10.2 s).
+
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 
 MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIRE, fmax 0.02, variable cell, 500 steps; jobs 59721212 (sizes, tools), 59765898 (mixed queue), 59773073 (policies after the cost model), 59765899 (CPU). JSON in `bench/results/relax-sweep-*`.
