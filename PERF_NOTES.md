@@ -251,6 +251,11 @@ With these, 10.0M atoms take 37.8 s per call (3.78 us/atom, was 43.6 s; about 1.
 float4 harmonics loads in the forward and sender passes (1021 -> 1034 ms) and loading every receiver
 gradient component once per edge in the sender pass (1019 -> 1040 ms: register pressure; the compiler
 already shares loads between paths).
+Two channels per thread (E22: channels u and u + 64 of C = 128, sharing an edge's spline location,
+harmonics, c(m1,M) = sum cg y and, in the receiver, the cross-warp reduction): receiver and sender passes
+1019 -> 979 ms (receiver 284 -> 273, sender 286 -> 258); the forward pass gained nothing (979 -> 976, twice
+the accumulators), so it stays at one channel (`TM_FWD_CPT`/`TM_RECV_CPT`/`TM_SEND_CPT` override). fp32
+forces move by about 2e-7 relative (another summation order).
 
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 

@@ -2280,7 +2280,23 @@ struct CConv : COp {
       for (int c = 0; c < vw; ++c) o << ind << "const fp y" << v * vw + c << " = yv" << v << "." << comp[c] << ";\n";
     }
   }
-  static constexpr int kRecvBatch = 4;  // receiver-pass edges per barrier (JIT kernel)
+  static constexpr int kRecvBatch = 4;
+  int fwd_cpt() const {  // 2 measured no faster for the forward pass (more accumulators), so 1 unless forced
+    static const int env = [] { const char* v = std::getenv("TM_FWD_CPT"); return v ? std::atoi(v) : 0; }();
+    const int want = env > 0 ? env : 1;
+    return (want == 2 && host.C % 64 == 0) ? 2 : 1;
+  }
+  int send_cpt() const {
+    static const int env = [] { const char* v = std::getenv("TM_SEND_CPT"); return v ? std::atoi(v) : 0; }();
+    const int want = env > 0 ? env : 2;
+    return (want == 2 && host.C % 64 == 0) ? 2 : 1;
+  }
+  // receiver-pass channels per thread: a thread handles u and u + C/2 (E22), sharing the per-edge work
+  int recv_cpt() const {
+    static const int env = [] { const char* v = std::getenv("TM_RECV_CPT"); return v ? std::atoi(v) : 0; }();
+    const int want = env > 0 ? env : 2;
+    return (want == 2 && host.C % 64 == 0) ? 2 : 1;
+  }  // receiver-pass edges per barrier (JIT kernel)
   std::string gen_recv_src(int NY) const {
     std::ostringstream o;
     o.precision(17);
@@ -2290,7 +2306,7 @@ struct CConv : COp {
     while (nyp < NY) nyp *= 2;
     if (nyp > 32) nyp = 0;  // very large lmax: plain shuffle trees
     o << "#define NY " << NY << "\n#define NYP " << (nyp ? nyp : NY) << "\n#define KSEG " << RadialOp::kSeg << "\n";
-    o << "#define RB " << kRecvBatch << "\n";
+    o << "#define RB " << kRecvBatch << "\n#define CPT " << recv_cpt() << "\n";
     o << R"SRC(
 struct DSpline {
   const fp* table; const int* pair_table; long long n_int, n_out; int n_el;
@@ -2338,6 +2354,7 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
   const long long n = blockIdx.x / J;
   const int chunk = blockIdx.x % J;
   const int u = threadIdx.x, lane = u & 31, wid = u >> 5, nw = blockDim.x >> 5;
+  const int UC = C / CPT;  // channels u, u + UC, ... of this thread
   int par = 0, cnt = 0;
   auto flush = [&]() {
     __syncthreads();
@@ -2360,8 +2377,9 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
         for (size_t q = 0; q < I.cg.size(); ++q) gos.insert({I.out_block, I.M[q]});
       for (const auto& [b, m] : gos) {
         const auto& B = host.ir_out.b[b];
-        o << "  const fp go" << b << "_" << m << " = u < C ? GO[N * " << B.off << "LL + n * " << 2 * B.l + 1
-          << "LL * C + " << m << "LL * C + u] : (fp)0;\n";
+        o << "  fp go" << b << "_" << m << "[CPT];\n#pragma unroll\n  for (int cc = 0; cc < CPT; ++cc) go" << b << "_" << m
+          << "[cc] = u < UC ? GO[N * " << B.off << "LL + n * " << 2 * B.l + 1 << "LL * C + " << m
+          << "LL * C + u + cc * UC] : (fp)0;\n";
       }
     }
     o << R"SRC(  for (long long e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
@@ -2373,10 +2391,11 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
 #pragma unroll
     for (int k = 0; k < NYP; ++k) gyl[k] = 0;
     fp grp = 0;
-    if (u < C) {
+    if (u < UC) {
       const fp* Ye = Y + e * NY;
 )SRC";
     gen_y_loads(o, NY, "      ");
+    o << "#pragma unroll\n      for (int cc = 0; cc < CPT; ++cc) {\n      const int uc = u + cc * UC;\n";
     for (const auto& I : host.ins) {
       const int in_off = int(host.ir_in.b[I.in_block].off), d1 = 2 * host.ir_in.b[I.in_block].l + 1;
       std::set<int> m1s, Ms;
@@ -2388,11 +2407,11 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
         hgs.insert({I.m1[q], I.M[q]});
         by_m2[I.sh_off + I.m2[q]].push_back(q);
       }
-      o << "      {\n        const long long col = " << I.w_off << "LL + u;\n";
+      o << "      {\n        const long long col = " << I.w_off << "LL + uc;\n";
       o << "        const fp w = sp.val(row, t, col), dw = sp.der(row, t, ih, col);\n";
-      o << "        const fp* hb = H + NH * " << in_off << "LL + s * " << d1 << "LL * C + u;\n";
+      o << "        const fp* hb = H + NH * " << in_off << "LL + s * " << d1 << "LL * C + uc;\n";
       for (int m : m1s) o << "        const fp h" << m << " = hb[" << m << "LL * C];\n";
-      for (int m : Ms) o << "        const fp g" << m << " = go" << I.out_block << "_" << m << ";\n";
+      for (int m : Ms) o << "        const fp g" << m << " = go" << I.out_block << "_" << m << "[cc];\n";
       for (const auto& [a, b] : hgs) o << "        const fp hg" << a << "_" << b << " = h" << a << " * g" << b << ";\n";
       o << "        fp gw = 0;\n";
       for (const auto& [m2, qs] : by_m2) {
@@ -2403,6 +2422,7 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
       }
       o << "        grp += gw * dw;\n      }\n";
     }
+    o << "      }\n";  // channels of this thread
     o << "    }\n    fp* pp = part + (par * RB + cnt) * ((NY + 1) * nw);\n";
     if (nyp) {
       // butterfly transpose-reduce: after log2(NYP) exchange stages lane l holds the lane-sum of component l
@@ -2438,20 +2458,29 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
   // acc[out] += w * sum_q cg y_m2 x_in through the warp-uniform c(m1,M) = sum_m2 cg y_m2: one FMA per CG entry,
   // then one per (m1, M) pair. Forward: x = h (in m1), out M. Sender pass (send): x = g (in M), out m1.
   template <class Ins>
-  static void gen_contract(std::ostringstream& o, const Ins& I, bool send, int base) {
+  static void gen_contract(std::ostringstream& o, const Ins& I, bool send, int base, int cpt = 0) {
     std::map<std::pair<int, int>, std::vector<size_t>> by_pair;
     for (size_t q = 0; q < I.cg.size(); ++q) by_pair[{I.m1[q], I.M[q]}].push_back(q);
     std::map<int, std::vector<std::pair<int, int>>> by_out;
     for (const auto& kv : by_pair) by_out[send ? kv.first.first : kv.first.second].push_back(kv.first);
+    // cpt > 0: names carry a channel suffix (w_c, g<M>_c, acc[c][...]) and c(m1,M) is shared by the channels
+    const int nc = std::max(cpt, 1);
+    auto sfx = [&](int cc) { return cpt ? "_" + std::to_string(cc) : std::string(); };
     for (const auto& [out, prs] : by_out) {
-      o << "      {\n        fp z = 0;\n";
+      o << "      {\n";
+      for (int cc = 0; cc < nc; ++cc) o << "        fp z" << sfx(cc) << " = 0;\n";
       for (const auto& pr : prs) {
         const auto& qs = by_pair[pr];
         o << "        { fp c = (fp)" << I.cg[qs[0]] << " * y" << I.sh_off + I.m2[qs[0]] << ";";
         for (size_t i = 1; i < qs.size(); ++i) o << " c += (fp)" << I.cg[qs[i]] << " * y" << I.sh_off + I.m2[qs[i]] << ";";
-        o << " z += c * " << (send ? "g" : "h") << (send ? pr.second : pr.first) << "; }\n";
+        for (int cc = 0; cc < nc; ++cc)
+          o << " z" << sfx(cc) << " += c * " << (send ? "g" : "h") << (send ? pr.second : pr.first) << sfx(cc) << ";";
+        o << " }\n";
       }
-      o << "        acc[" << base + out << "] += w * z;\n      }\n";
+      for (int cc = 0; cc < nc; ++cc)
+        o << "        acc" << (cpt ? "[" + std::to_string(cc) + "]" : std::string()) << "[" << base + out << "] += w" << sfx(cc)
+          << " * z" << sfx(cc) << ";\n";
+      o << "      }\n";
     }
   }
   // Forward / sender-backward: a warp owns (node, 32-channel slab); every accumulator is a register, no barriers.
@@ -2460,7 +2489,8 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
     o.precision(17);
     const int64_t Cc = host.C;
     const int nco = int(host.ir_out.dim / Cc);
-    o << "#define NCO " << nco << "\n";
+    const int cpt = fwd_cpt();
+    o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n";
     o << R"SRC(
 extern "C" __global__ void conv_fwd_jit(long long N, long long NH, int C, DSpline sp,
     const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
@@ -2468,14 +2498,16 @@ extern "C" __global__ void conv_fwd_jit(long long N, long long NH, int C, DSplin
     const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O) {
   const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
-  const int slabs = (C + 31) >> 5;
+  const int slabs = (C + 32 * FCPT - 1) / (32 * FCPT);
   const long long n = wid / slabs;
   if (n >= N) return;
-  const int u = (int)(wid % slabs) * 32 + lane;
+  const int u = (int)(wid % slabs) * 32 * FCPT + lane;
   if (u >= C) return;
-  fp acc[NCO];
+  fp acc[FCPT][NCO];
 #pragma unroll
-  for (int k = 0; k < NCO; ++k) acc[k] = 0;
+  for (int cc = 0; cc < FCPT; ++cc)
+#pragma unroll
+    for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
   for (long long e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
     const fp* row = nullptr;
     fp t = 0, ih = 0;
@@ -2489,17 +2521,21 @@ extern "C" __global__ void conv_fwd_jit(long long N, long long NH, int C, DSplin
       const int cbase = int(host.ir_out.b[I.out_block].off / Cc);
       std::set<int> m1s;
       for (size_t q = 0; q < I.cg.size(); ++q) m1s.insert(I.m1[q]);
-      o << "    {\n      const fp w = sp.val(row, t, " << I.w_off << "LL + u);\n";
-      o << "      const fp* hb = H + NH * " << in_off << "LL + s * " << d1 << "LL * C + u;\n";
-      for (int m : m1s) o << "      const fp h" << m << " = hb[" << m << "LL * C];\n";
-      gen_contract(o, I, false, cbase);
+      o << "    {\n      const fp* hb = H + NH * " << in_off << "LL + s * " << d1 << "LL * C + u;\n";
+      for (int cc = 0; cc < cpt; ++cc) {
+        o << "      const fp w_" << cc << " = sp.val(row, t, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
+        for (int m : m1s) o << "      const fp h" << m << "_" << cc << " = hb[" << m << "LL * C + " << 32 * cc << "];\n";
+      }
+      gen_contract(o, I, false, cbase, cpt);
       o << "    }\n";
     }
     o << "  }\n";
     for (const auto& B : host.ir_out.b) {
       const int d = 2 * B.l + 1;
       for (int m = 0; m < d; ++m)
-        o << "  O[N * " << B.off << "LL + (n * " << d << "LL + " << m << ") * C + u] = acc[" << B.off / Cc + m << "];\n";
+        for (int cc = 0; cc < cpt; ++cc)
+          o << "  O[N * " << B.off << "LL + (n * " << d << "LL + " << m << ") * C + u + " << 32 * cc << "] = acc[" << cc
+            << "][" << B.off / Cc + m << "];\n";
     }
     o << "}\n";
     return o.str();
@@ -2509,7 +2545,8 @@ extern "C" __global__ void conv_fwd_jit(long long N, long long NH, int C, DSplin
     o.precision(17);
     const int64_t Cc = host.C;
     const int nci = int(host.ir_in.dim / Cc);
-    o << "#define NCI " << nci << "\n";
+    const int cpt = send_cpt();  // channels per thread: u and u + 32 of a 64-channel slab (E22)
+    o << "#define NCI " << nci << "\n#define SCPT " << cpt << "\n";
     o << R"SRC(
 __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_ptr, long long n, long long e) {
   long long lo = 0, hi = n - 1;
@@ -2527,15 +2564,17 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
     const double* __restrict__ r, const fp* __restrict__ Y, const fp* __restrict__ GO, fp* __restrict__ GH) {
   const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
-  const int slabs = (C + 31) >> 5;
+  const int slabs = (C + 32 * SCPT - 1) / (32 * SCPT);
   const long long b_ = wid / slabs;
   if (b_ >= NS) return;
   const long long s = snodes ? (long long)snodes[b_] : b_;
-  const int u = (int)(wid % slabs) * 32 + lane;
+  const int u = (int)(wid % slabs) * 32 * SCPT + lane;
   if (u >= C) return;
-  fp acc[NCI];
+  fp acc[SCPT][NCI];
 #pragma unroll
-  for (int k = 0; k < NCI; ++k) acc[k] = 0;
+  for (int cc = 0; cc < SCPT; ++cc)
+#pragma unroll
+    for (int k = 0; k < NCI; ++k) acc[cc][k] = 0;
   for (long long q0 = send_ptr[b_]; q0 < send_ptr[b_ + 1]; ++q0) {
     const long long e = send_edges[q0];
     const long long n = rcv ? (long long)rcv[e] : n0 + csr_row(vrow, N, e);
@@ -2550,17 +2589,21 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
       const int ibase = int(host.ir_in.b[I.in_block].off / Cc);
       std::set<int> Ms;
       for (size_t q = 0; q < I.cg.size(); ++q) Ms.insert(I.M[q]);
-      o << "    {\n      const fp w = sp.val(row, t, " << I.w_off << "LL + u);\n";
-      o << "      const fp* gb = GO + N * " << out_off << "LL + (n - n0) * " << d2 << "LL * C + u;\n";
-      for (int m : Ms) o << "      const fp g" << m << " = gb[" << m << "LL * C];\n";
-      gen_contract(o, I, true, ibase);
+      o << "    {\n      const fp* gb = GO + N * " << out_off << "LL + (n - n0) * " << d2 << "LL * C + u;\n";
+      for (int cc = 0; cc < cpt; ++cc) {
+        o << "      const fp w_" << cc << " = sp.val(row, t, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
+        for (int m : Ms) o << "      const fp g" << m << "_" << cc << " = gb[" << m << "LL * C + " << 32 * cc << "];\n";
+      }
+      gen_contract(o, I, true, ibase, cpt);
       o << "    }\n";
     }
     o << "  }\n";
     for (const auto& B : host.ir_in.b) {
       const int d = 2 * B.l + 1;
       for (int m = 0; m < d; ++m)
-        o << "  GH[NH * " << B.off << "LL + (s * " << d << "LL + " << m << ") * C + u] += acc[" << B.off / Cc + m << "];\n";
+        for (int cc = 0; cc < cpt; ++cc)
+          o << "  GH[NH * " << B.off << "LL + (s * " << d << "LL + " << m << ") * C + u + " << 32 * cc << "] += acc[" << cc
+            << "][" << B.off / Cc + m << "];\n";
     }
     o << "}\n";
     return o.str();
@@ -2672,7 +2715,7 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
       const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = E.val(in[0]).data.p;
       void* a_O = E.val(out).data.p;
       void* args[] = {&Nn, &NHn, &Ci, &sp, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O};
-      const long long warps = Nn * c.slabs;
+      const long long warps = Nn * ((c.C + 32 * fwd_cpt() - 1) / (32 * fwd_cpt()));
       if (cuLaunchKernel(jit_fwd, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
         throw cuda_detail::RuntimeError("NVRTC forward kernel launch failed");
       return;
@@ -2701,8 +2744,9 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
       const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = Hv.data.p;
       const void* a_GO = E.val(out).grad.p; void* a_gY = Yv.grad.p; void* a_gr = E.val(E.r_id).grad.p;
       void* args[] = {&Nn, &NHn, &Ci, &Ji, &sp, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY, &a_gr};
-      const unsigned sh = unsigned(sizeof(long long) * 2 * kRecvBatch + sizeof(fp) * 2 * kRecvBatch * (nY + 1) * (threads / 32));
-      if (cuLaunchKernel(jit_recv, unsigned(E.gv.N * J), 1, 1, unsigned(threads), 1, 1, sh, E.stream, args, nullptr) !=
+      const int rthreads = std::max(32, threads / recv_cpt());
+      const unsigned sh = unsigned(sizeof(long long) * 2 * kRecvBatch + sizeof(fp) * 2 * kRecvBatch * (nY + 1) * (rthreads / 32));
+      if (cuLaunchKernel(jit_recv, unsigned(E.gv.N * J), 1, 1, unsigned(rthreads), 1, 1, sh, E.stream, args, nullptr) !=
           CUDA_SUCCESS)
         throw cuda_detail::RuntimeError("NVRTC receiver kernel launch failed");
     } else {
@@ -2735,7 +2779,7 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
       const void* a_GO = E.val(out).grad.p; void* a_GH = Hv.grad.p;
       void* args[] = {&Nn, &NHn, &n0, &NS, &a_sn, &Ci, &sp, &a_sptr, &a_se, &a_rcv, &a_vrow, &a_sp, &a_r, &a_Y, &a_GO,
                       &a_GH};
-      const long long warps = NS * c.slabs;
+      const long long warps = NS * ((c.C + 32 * send_cpt() - 1) / (32 * send_cpt()));
       if (cuLaunchKernel(jit_send, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
         throw cuda_detail::RuntimeError("NVRTC sender kernel launch failed");
     } else if (Hv.needs_grad) {
