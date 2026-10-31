@@ -2589,7 +2589,9 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
     const int nY = int(Yv.cols);
     const size_t sh_recv = sizeof(fp) * size_t(nY + 1) * (threads + 2 * (threads / 32));
     (void)sh_recv;
-    const int J = std::max(1, std::min(8, (E.n_sm * 7 + int(E.gv.N) - 1) / int(E.gv.N)));
+    // edge chunks per receiver: enough blocks for about 32 per SM, so small tiles do not leave a part-empty wave
+    int J = 1;
+    while (J < 8 && E.gv.N * J < int64_t(E.n_sm) * 32) J *= 2;
     E.mark("  conv recv pass");
     if (jit_recv && E.val(in[2]).provider) {  // NVRTC-specialised kernel (spline weights only)
       long long Nn = E.gv.N, NHn = E.gv.NH;
@@ -3841,10 +3843,29 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
     tile_keep = 0;  // the tile size is chosen for the replaying plan; keeping is decided afterwards
     for (int64_t rows = int64_t(1) << 15; rows >= 1024; rows >>= 1) {
       if (rows >= N) continue;
-      if (double(tiled_need(N, Ne, grads, rows)) <= avail) {
+      const int64_t need = tiled_need(N, Ne, grads, rows);
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "tiles: %lld rows need %.2f GiB of %.2f GiB (free %.2f, held %.2f)\n", (long long)rows,
+                need / 1073741824.0, avail / 1073741824.0, free_b / 1073741824.0, (held + geo_held) / 1073741824.0);
+      if (double(need) <= avail) {
         chosen = rows;
         break;
       }
+    }
+    if (chosen == 1024 && N > 1024) {
+      // Nothing fits under the margin (a system near the capacity limit). The estimate is conservative and
+      // small tiles are slow (12.3M atoms: 1k rows 76 s, 16k rows 56 s per call), so grow the tiles while the
+      // extra need over 1k rows stays within half of what is left above a 2 GiB reserve.
+      const double raw = double(int64_t(free_b) + held + geo_held), base = double(tiled_need(N, Ne, grads, 1024));
+      const double slack = 0.5 * std::max(0.0, raw - base - double(int64_t(2) << 30));
+      for (int64_t rows = int64_t(1) << 15; rows > 1024; rows >>= 1)
+        if (rows < N && double(tiled_need(N, Ne, grads, rows)) - base <= slack) {
+          chosen = rows;
+          break;
+        }
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "tiles: nothing fits the margin; %lld rows (slack %.2f GiB)\n", (long long)chosen,
+                slack / 1073741824.0);
     }
     tile_keep = keep0;
   }
