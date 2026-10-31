@@ -1,0 +1,326 @@
+"""Distributed evaluation of one structure over a 3D domain grid (#39).
+
+Per rank: the owned atoms (:class:`~turbomace.dd.system.DistributedAtoms`) and ghosts, the owned atoms of the
+neighbouring domains within one halo (cutoff plus skin) of this one, received from the 26 directions and
+placed in this rank's frame. The local neighbour list (owned and ghosts, no periodicity: ghosts carry the
+images) keeps only edges into owned atoms. The engine exchanges the per-layer features of ghost rows with
+their owners through the same 26 segments (``CudaEngine.set_halo``); forces on ghosts go back the same way.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from .grid import DIRECTIONS, Grid
+
+__all__ = ["DomainSystem", "md"]
+
+_RELEASE_ATOMS = 1 << 20
+
+
+class DomainSystem:
+    """A structure over the ranks of a group, evaluated with one model per rank.
+
+    Parameters
+    ----------
+    model : TurboMACE
+        Loaded on this rank's GPU.
+    atoms : DistributedAtoms
+        This rank's atoms (same grid on every rank).
+    comm : Comm
+    skin : float, optional
+        Extra halo and neighbour-list width (MD reuses the lists while atoms move less than half of it).
+    """
+
+    def __init__(self, model, atoms, comm, skin: float = 0.0):
+        self.tm, self.atoms, self.comm = model, atoms, comm
+        self.grid: Grid = atoms.grid
+        self.skin = float(skin)
+        self.send_rank, self.recv_rank, image = self.grid.neighbours(comm.rank)
+        self.shift = image.astype(np.float64) @ self.grid.cell  # subtracted from atoms sent per direction
+        self._bufs = None
+        self.version = None
+        self.stats = {}
+
+    # ---------------------------------------------------------------- halo
+    def _exchange_rows(self, send_rows, values, recv_counts, width, dtype):
+        """Move per-direction rows of ``values`` (owned) to the neighbours; return the received segments."""
+        import torch
+
+        sends = [values[idx] for idx in send_rows]
+        recvs = [torch.empty((int(n),) + tuple(values.shape[1:]), dtype=dtype, device=values.device)
+                 for n in recv_counts]
+        self.comm.exchange(sends, self.send_rank, recvs, self.recv_rank)
+        return recvs
+
+    def build(self):
+        """Ghosts, local neighbour list, prepared graph and engine halo for the current positions."""
+        import torch
+
+        from .._graph_version import next_graph_version
+        from ..neighbors import batched_neighbor_list
+
+        at, tm, dev = self.atoms, self.tm, self.atoms.device
+        at.wrap()
+        n_own = len(at)
+        masks = self.grid.send_mask(self.comm.rank, at.frac())  # the grid's halo is cutoff + skin
+        send_rows = [torch.nonzero(m).flatten() for m in masks]
+        send_counts = torch.tensor([len(x) for x in send_rows], dtype=torch.int64, device=dev)
+        recv_counts = torch.empty_like(send_counts)
+        # counts first (one int per direction)
+        self.comm.exchange([send_counts[d:d + 1] for d in range(len(DIRECTIONS))], self.send_rank,
+                           [recv_counts[d:d + 1] for d in range(len(DIRECTIONS))], self.recv_rank)
+        rc = recv_counts.tolist()
+        shift = torch.as_tensor(self.shift, dtype=torch.float64, device=dev)
+        sent_pos = [at.positions[idx] - shift[d] for d, idx in enumerate(send_rows)]
+        recv_pos = [torch.empty((n, 3), dtype=torch.float64, device=dev) for n in rc]
+        self.comm.exchange(sent_pos, self.send_rank, recv_pos, self.recv_rank)
+        recv_num = self._exchange_rows(send_rows, at.numbers, rc, 1, at.numbers.dtype)
+        recv_ids = self._exchange_rows(send_rows, at.ids, rc, 1, at.ids.dtype)
+        ghost_pos = torch.cat(recv_pos) if rc else torch.empty((0, 3), dtype=torch.float64, device=dev)
+        n_gh = int(ghost_pos.shape[0])
+        self.send_rows, self.recv_counts = send_rows, rc
+        self.ghost_ids = torch.cat(recv_ids)
+        self.send_off = [0] + np.cumsum([len(x) for x in send_rows]).tolist()
+        self.recv_off = [0] + np.cumsum(rc).tolist()
+
+        pos = torch.cat([at.positions, ghost_pos]).contiguous()
+        numbers = torch.cat([at.numbers, torch.cat(recv_num)])
+        N = n_own + n_gh
+        large = N >= _RELEASE_ATOMS
+        if large:
+            tm.engine.release_workspace()
+        cell_t = torch.as_tensor(self.grid.cell, dtype=torch.float64, device=dev)[None].contiguous()
+        pbc_t = torch.zeros((1, 3), dtype=torch.bool, device=dev)  # ghosts carry the images
+        system = torch.zeros(N, dtype=torch.int64, device=dev)
+        mode = int(getattr(tm.engine, "regen_edges", 0))
+        cells = {} if (mode == 1 or (mode < 0 and large)) else None
+        snd, rcv, esys, sh = batched_neighbor_list(pos, cell_t, pbc_t, tm.r_max + self.skin, system, 1, compact=True,
+                                                   cells=cells)
+        del esys
+        keep = rcv < n_own
+        snd, rcv, sh = snd[keep].contiguous(), rcv[keep].contiguous(), sh[keep].contiguous()
+        del keep
+        if large:
+            torch.cuda.empty_cache()
+        self.species = torch.as_tensor(tm.species_of(numbers.cpu().numpy()), device=dev)
+        self.system32 = system.to(torch.int32)
+        self.version = next_graph_version()
+        tm.prepare_graph(self.species, self.system32, snd, rcv, sh, 1, self.version)
+        n_edges = int(snd.numel())
+        del snd, rcv, sh
+        if cells:
+            tm.set_cell_list(cells)
+        del cells
+        if large:
+            torch.cuda.empty_cache()
+        self.pos, self.cell_t, self.n_own, self.n_gh = pos, cell_t, n_own, n_gh
+        self._set_halo()
+        self.stats = dict(owned=n_own, ghosts=n_gh, edges=n_edges)
+
+    def _set_halo(self):
+        import torch
+
+        tm, dev = self.tm, self.atoms.device
+        width = int(tm.engine.halo_width)
+        rows = int(max(self.send_off[-1], self.recv_off[-1], 1))
+        dtype = torch.float32 if type(tm.engine).__name__.endswith("F32") else torch.float64
+        if self._bufs is None or self._bufs[0].numel() < rows * width or self._bufs[0].dtype != dtype:
+            self._bufs = (torch.empty(rows * width, dtype=dtype, device=dev),
+                          torch.empty(rows * width, dtype=dtype, device=dev))
+        sendbuf, recvbuf = self._bufs
+        self._send_idx = (torch.cat(self.send_rows) if self.send_off[-1] else torch.zeros(0, device=dev)).to(torch.int32)
+        self._recv_idx = torch.arange(self.n_own, self.n_own + self.n_gh, dtype=torch.int32, device=dev)
+        so, ro, comm = self.send_off, self.recv_off, self.comm
+        nd = len(DIRECTIONS)
+
+        def segments(buf, off, w):
+            return [buf[off[d] * w:off[d + 1] * w] for d in range(nd)]
+
+        def exchange(kind: int, w: int):
+            torch.cuda.synchronize(dev)
+            if kind == 0:  # owned rows to the neighbours, ghost rows from them
+                comm.exchange(segments(sendbuf, so, w), self.send_rank, segments(recvbuf, ro, w), self.recv_rank)
+            else:  # ghost rows' gradients back to their owners
+                comm.exchange(segments(sendbuf, ro, w), self.recv_rank, segments(recvbuf, so, w), self.send_rank)
+            torch.cuda.synchronize(dev)
+
+        self._exchange = exchange  # installed in the engine for each compute call only (compute)
+
+    def update_ghosts(self):
+        """Send the owned atoms' current positions to the ranks that hold them as ghosts (same lists)."""
+        import torch
+
+        at, dev = self.atoms, self.atoms.device
+        shift = torch.as_tensor(self.shift, dtype=torch.float64, device=dev)
+        sends = [at.positions[idx] - shift[d] for d, idx in enumerate(self.send_rows)]
+        recvs = [self.pos[self.n_own + self.recv_off[d]:self.n_own + self.recv_off[d + 1]] for d in range(len(sends))]
+        self.pos[:self.n_own] = at.positions
+        bufs = [torch.empty_like(r) for r in recvs]
+        self.comm.exchange(sends, self.send_rank, bufs, self.recv_rank)
+        for r, b in zip(recvs, bufs):
+            r.copy_(b)
+
+    # ---------------------------------------------------------------- evaluation
+    def compute(self, forces: bool = True, stress: bool = True):
+        """Energy (all ranks), forces on this rank's owned atoms (rows of ``atoms.ids``) and stress."""
+        import torch
+
+        if self.version is None:
+            self.build()
+        tm = self.tm
+        sendbuf, recvbuf = self._bufs
+        # the halo lives only for this call: the model can be used elsewhere in between
+        tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
+                           self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(sendbuf.numel()),
+                           self._exchange)
+        try:
+            res = tm.compute_torch(self.pos, self.species, self.system32, None, None, None, 1, self.version,
+                                   forces=forces, virial=stress, node_energy=True, cells=self.cell_t)
+        finally:
+            tm.engine.clear_halo()
+        energy = res["node_energy"][:self.n_own].sum().reshape(1)
+        self.comm.allreduce(energy)
+        out = {"energy": float(energy.item())}
+        if forces:
+            f = res["forces"]
+            dev = f.device
+            # forces on ghosts back to their owners (reverse of the ghost segments), added per direction in order
+            nd = len(DIRECTIONS)
+            sends = [f[self.n_own + self.recv_off[d]:self.n_own + self.recv_off[d + 1]].contiguous() for d in range(nd)]
+            backs = [torch.empty((len(self.send_rows[d]), 3), dtype=f.dtype, device=dev) for d in range(nd)]
+            self.comm.exchange(sends, self.recv_rank, backs, self.send_rank)
+            fo = f[:self.n_own].clone()
+            for d in range(nd):
+                if len(self.send_rows[d]):
+                    fo.index_add_(0, self.send_rows[d], backs[d])
+            out["forces"] = fo
+        if stress:
+            vir = res["dE_dstrain"].reshape(3, 3).contiguous().clone()
+            self.comm.allreduce(vir)
+            vol = abs(np.linalg.det(self.grid.cell))
+            out["stress"] = vir / vol
+        return out
+
+
+def _kinetic(at, comm):
+    import torch
+
+    ke = (0.5 * at.masses[:, None] * at.velocities ** 2).sum().reshape(1)
+    n = torch.tensor([float(len(at))], dtype=torch.float64, device=ke.device)
+    comm.allreduce(ke)
+    comm.allreduce(n)
+    return float(ke.item()), int(n.item())
+
+
+def _migrate(dom):
+    """Send owned atoms that left this rank's domain to their new owners (neighbours: atoms move less than
+    half the skin between rebuilds) and append the ones that arrive."""
+    import torch
+
+    at, comm = dom.atoms, dom.comm
+    at.wrap()
+    owner = dom.grid.owner(at.frac())
+    leave = owner != comm.rank
+    nd = len(DIRECTIONS)
+    rows, taken = [], torch.zeros_like(leave)
+    for d in range(nd):  # each leaving atom in the first direction that reaches its owner
+        r = dom.send_rank[d]
+        m = leave & (owner == r) & ~taken if r != comm.rank else torch.zeros_like(leave)
+        taken |= m
+        rows.append(torch.nonzero(m).flatten())
+    if bool((leave & ~taken).any()):
+        raise RuntimeError("an atom moved further than a neighbouring domain between neighbour-list rebuilds")
+    counts = torch.tensor([len(r) for r in rows], dtype=torch.int64, device=at.device)
+    incoming = torch.empty_like(counts)
+    comm.exchange([counts[d:d + 1] for d in range(nd)], dom.send_rank, [incoming[d:d + 1] for d in range(nd)],
+                  dom.recv_rank)
+    inc = incoming.tolist()
+    fields = ["ids", "positions", "velocities", "numbers", "masses", "image"]
+    got = {}
+    for name in fields:
+        v = getattr(at, name)
+        sends = [v[r] for r in rows]
+        recvs = [torch.empty((n,) + tuple(v.shape[1:]), dtype=v.dtype, device=v.device) for n in inc]
+        comm.exchange(sends, dom.send_rank, recvs, dom.recv_rank)
+        got[name] = torch.cat([v[~leave]] + recvs)
+    for name in fields:
+        setattr(at, name, got[name])
+
+
+def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperature: float = 300.0,
+       friction: float = 0.01, seed: int = 0, log_interval: int = 10, callback=None):
+    """Molecular dynamics of a :class:`DomainSystem` (all ranks call it together).
+
+    Velocity Verlet (``"nve"``) or BAOAB Langevin (``"nvt_langevin"``, ``friction`` in 1/fs). Units are ASE's
+    (velocities in Angstrom per ASE time unit, ``timestep`` in fs). Atoms without velocities get
+    Maxwell-Boltzmann ones at ``temperature``. Velocities and Langevin noise are drawn from each atom's id, the
+    step and ``seed``, so a trajectory does not depend on the number of ranks. Neighbour lists are rebuilt
+    (with atom migration) when an atom has moved more than half the skin. Returns the log rows
+    ``(step, potential energy, kinetic energy, temperature)`` (the same on every rank)."""
+    import math
+
+    import torch
+    from ase import units
+
+    from .system import _hash_normal
+
+    if ensemble not in ("nve", "nvt_langevin"):
+        raise ValueError("ensemble must be 'nve' or 'nvt_langevin'")
+    at, comm = dom.atoms, dom.comm
+    dt = float(timestep) * units.fs
+    kt = units.kB * float(temperature)
+    if at.velocities is None:
+        at.velocities = _hash_normal(at.ids, 2 * int(seed) + 1) * torch.sqrt(kt / at.masses)[:, None]
+        p = (at.masses[:, None] * at.velocities).sum(0)  # remove the centre-of-mass motion
+        m = at.masses.sum().reshape(1)
+        comm.allreduce(p)
+        comm.allreduce(m)
+        at.velocities = at.velocities - p / m
+    if dom.skin <= 0:
+        raise ValueError("md needs a DomainSystem with a skin > 0 (the grid halo is cutoff + skin)")
+    import os
+    trace = (lambda *a: print(f"[dd rank {comm.rank}]", *a, flush=True)) if os.environ.get("TM_DD_TRACE") else \
+        (lambda *a: None)
+    trace("build")
+    dom.build()
+    ref = at.positions.clone()
+    trace("first compute")
+    f = dom.compute(forces=True, stress=False)
+    forces, epot = f["forces"], f["energy"]
+    log, rebuilds = [], 0
+    c1 = math.exp(-float(friction) / units.fs * dt) if ensemble == "nvt_langevin" else 1.0
+    for step in range(1, int(steps) + 1):
+        inv_m = (1.0 / at.masses)[:, None]
+        at.velocities = at.velocities + 0.5 * dt * forces * inv_m
+        if ensemble == "nvt_langevin":  # B A O A B: half drift, friction and noise, half drift
+            at.positions = at.positions + 0.5 * dt * at.velocities
+            noise = _hash_normal(at.ids * 1_000_003 + step, 2 * int(seed) + 2)
+            at.velocities = c1 * at.velocities + math.sqrt(1 - c1 * c1) * torch.sqrt(kt * inv_m) * noise
+            at.positions = at.positions + 0.5 * dt * at.velocities
+        else:
+            at.positions = at.positions + dt * at.velocities
+        moved = ((at.positions - ref) ** 2).sum(1).max().sqrt().reshape(1) if len(at) else \
+            torch.zeros(1, dtype=torch.float64, device=at.device)
+        comm.allreduce(moved, "max")
+        trace("step", step, "moved", float(moved.item()))
+        if float(moved.item()) > 0.5 * dom.skin:
+            _migrate(dom)
+            dom.build()
+            ref = at.positions.clone()
+            rebuilds += 1
+        else:
+            dom.update_ghosts()
+        trace("compute", step)
+        f = dom.compute(forces=True, stress=False)
+        trace("computed", step)
+        forces, epot = f["forces"], f["energy"]
+        at.velocities = at.velocities + 0.5 * dt * forces * (1.0 / at.masses)[:, None]
+        if log_interval and step % log_interval == 0:
+            ke, n = _kinetic(at, comm)
+            temp = 2 * ke / (3 * n * units.kB)
+            log.append((step, epot, ke, temp))
+            if callback is not None:
+                callback(step, epot, ke, temp)
+    dom.stats["rebuilds"] = rebuilds
+    return log
