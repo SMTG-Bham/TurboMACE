@@ -296,7 +296,11 @@ atoms 54.0 s per call; 31.1M ran out of memory in a fresh process until the per-
 column chunks through two 256 MB buffers (`halo_buffer_mb`, instead of buffers for whole 512-float rows):
 31.15M atoms 68.7 s per call (15.57M owned + 609k ghosts per rank; tiles shrink near the limit), 33.2M fails.
 dd MD (NVT Langevin, skin 0.5 A) at 10.0M atoms on two A100s: 19.7 s per step including the initial build and
-one rebuild with migration in 10 steps (0.51M atom-steps/s); a plain force call is 17.1 s. Per rank about 15.2M local atoms
+one rebuild with migration in 10 steps (0.51M atom-steps/s); a plain force call is 17.1 s.
+Halo exchange share (TM_PROFILE, 10M atoms, NVLink): 32 ms per call on one rank, 175 ms on the other (mostly
+waiting for the slower rank) of 17.1 s, 0.2-1%. Across nodes with full 3D domains (about 1M ghost rows at
+15M atoms per GPU, 2 GB per exchange, four exchanges per call over ~25 GB/s InfiniBand) about 0.3 s of 70 s.
+Overlapping the exchange with interior receivers would gain under 1%, so it was not built. Per rank about 15.2M local atoms
 against 16.9M on one GPU: the two halo buffers (rows x 512 floats, about 1.2 GB each at 583k ghost rows)
 and about 110 B/atom of driver state (ids, wrapped positions, image counters, the local position copy).
 The neighbour search takes a receiver limit, so ghosts get no edges (no filtered copy of the list).

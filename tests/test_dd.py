@@ -131,8 +131,10 @@ def _restart_worker(rank, size, port, model_path, out_dir, phase):
     if phase == 0:  # 10 steps, checkpoint, 10 more
         da = DistributedAtoms.from_replicated(at, grid, rank, dev)
         dom = DomainSystem(tm, da, comm, skin=SKIN)
-        md(dom, 10, checkpoint_dir=ck, checkpoint_interval=10, **kw)
-        md(dom, 10, first_step=10, **kw)
+        tr = dict(trajectory=os.path.join(out_dir, "traj"), trajectory_interval=5, trajectory_velocities=True,
+                  trajectory_precision="fp64")
+        md(dom, 10, checkpoint_dir=ck, checkpoint_interval=10, **tr, **kw)
+        md(dom, 10, first_step=10, **tr, **kw)
     else:  # restart from the checkpoint on another grid
         da, step = restart(ck, grid, rank, dev)
         assert step == 10
@@ -163,6 +165,44 @@ def test_checkpoint_restart_on_other_grid(tmp_path):
     a, b = np.load(tmp_path / "restart0.npz"), np.load(tmp_path / "restart1.npz")
     assert np.abs(a["x"] - b["x"]).max() < 1e-9
     assert np.abs(a["v"] - b["v"]).max() < 1e-9
+    from turbomace.dd.traj import read_frames
+    frames = list(read_frames(str(tmp_path / "traj")))
+    assert [f[0] for f in frames] == [0, 5, 10, 15, 20]
+    assert np.array_equal(frames[-1][1], a["x"]) and np.array_equal(frames[-1][2], a["v"])
+    assert np.allclose(frames[0][1], _structure().positions, atol=1e-12, rtol=0)
+
+
+def test_trajectory_restart_cuts_later_frames(tmp_path):
+    import types
+
+    import torch
+
+    from turbomace.dd.traj import TrajectoryWriter, iter_rank_frames
+
+    cell = np.eye(3) * 10.0
+    class Atoms3(types.SimpleNamespace):
+        def __len__(self):
+            return 3
+
+    at = Atoms3(grid=types.SimpleNamespace(cell=cell), device=torch.device("cpu"), ids=torch.tensor([3, 1, 2]),
+                positions=torch.rand(3, 3, dtype=torch.float64) * 10,
+                image=torch.tensor([[0, 0, 0], [1, 0, -1], [0, 2, 0]]), velocities=torch.rand(3, 3, dtype=torch.float64))
+    w = TrajectoryWriter(str(tmp_path), 7, velocities=True)
+    for step in (0, 10, 20, 30):
+        w.write(step, at)
+    w.close()
+    path = tmp_path / "rank000007.tmtraj"
+    with open(path, "ab") as f:  # a torn record from a killed job
+        f.write(b"\x00" * 40)
+    frames = list(iter_rank_frames(str(path)))
+    assert [f[0] for f in frames] == [0, 10, 20, 30]
+    unwrapped = (at.positions + at.image.double() @ torch.as_tensor(cell)).float().numpy()
+    assert np.array_equal(frames[1][2], unwrapped) and frames[1][3].dtype == np.float32
+    assert list(frames[0][1]) == [3, 1, 2]
+    w = TrajectoryWriter(str(tmp_path), 7, velocities=True, first_step=20)  # restart from the step-20 checkpoint
+    w.write(30, at)
+    w.close()
+    assert [f[0] for f in iter_rank_frames(str(path))] == [0, 10, 20, 30]
 
 
 def test_unit_cell_construction_is_decomposition_independent():

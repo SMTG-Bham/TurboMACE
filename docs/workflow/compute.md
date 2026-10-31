@@ -259,7 +259,14 @@ log = md(system, steps=100000, first_step=step, timestep=2.0, ensemble="nvt_lang
          checkpoint_dir="run/ck", checkpoint_interval=5000)
 ```
 
-`scripts/cluster/dd_md.slurm` runs this across nodes. Results match one GPU to rounding (2 ranks with
+Trajectories: `md(..., trajectory="run/traj", trajectory_interval=100)` makes every rank append its atoms'
+ids and unwrapped positions (fp32 by default; `trajectory_velocities=True` adds velocities) to its own file,
+one file per rank for the whole run. `turbomace.dd.traj.read_frames(dir)` gathers each frame ordered by id
+(for systems that fit in memory), `iter_rank_frames(path)` reads one rank's file. A restarted run cuts frames
+written after its checkpoint before appending.
+
+`scripts/cluster/dd_md.slurm` runs this across nodes (checkpoints, resumes, and writes a trajectory when
+`TM_TRAJ_EVERY` is set). Results match one GPU to rounding (2 ranks with
 NCCL, 2x2x2 and 3x3x3 grids with gloo; 40 NVE steps with 13 rebuilds and migrations agree to 2e-14 A).
 Two A100 80 GB: 10.0M atoms 17.1 s per call, 29.2M atoms 54 s, 31.1M atoms 69 s (the largest; about 15.6M
 owned atoms per GPU). The per-layer exchange goes through two buffers of `halo_buffer_mb` (default 256 MB)

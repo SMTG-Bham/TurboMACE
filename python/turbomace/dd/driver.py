@@ -292,7 +292,8 @@ def restart(directory: str, grid, rank: int, device):
 
 def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperature: float = 300.0,
        friction: float = 0.01, seed: int = 0, log_interval: int = 10, callback=None, first_step: int = 0,
-       checkpoint_dir=None, checkpoint_interval: int = 0):
+       checkpoint_dir=None, checkpoint_interval: int = 0, trajectory=None, trajectory_interval: int = 0,
+       trajectory_velocities: bool = False, trajectory_precision: str = "fp32"):
     """Molecular dynamics of a :class:`DomainSystem` (all ranks call it together).
 
     Velocity Verlet (``"nve"``) or BAOAB Langevin (``"nvt_langevin"``, ``friction`` in 1/fs). Units are ASE's
@@ -305,7 +306,12 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
     Restarts: steps are numbered from ``first_step + 1`` (the noise depends on the step number, so a run
     continued from a checkpoint at step ``k`` with ``first_step=k`` draws the same noise as an unbroken run).
     With ``checkpoint_dir`` and ``checkpoint_interval``, :func:`checkpoint` runs every ``checkpoint_interval``
-    steps and after the last; :func:`restart` reads the latest."""
+    steps and after the last; :func:`restart` reads the latest.
+
+    Trajectory: with ``trajectory`` (a directory) and ``trajectory_interval``, every rank appends its atoms'
+    ids and unwrapped positions (and velocities with ``trajectory_velocities``) to its own file every
+    ``trajectory_interval`` steps and at step 0 of a fresh run (:mod:`turbomace.dd.traj`; a restart cuts
+    frames after ``first_step`` first)."""
     import math
 
     import torch
@@ -330,6 +336,13 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
     import os
     trace = (lambda *a: print(f"[dd rank {comm.rank}]", *a, flush=True)) if os.environ.get("TM_DD_TRACE") else \
         (lambda *a: None)
+    writer = None
+    if trajectory is not None and trajectory_interval:
+        from .traj import TrajectoryWriter
+        writer = TrajectoryWriter(trajectory, comm.rank, trajectory_precision, trajectory_velocities,
+                                  first_step=int(first_step))
+        if int(first_step) == 0:
+            writer.write(0, at)
     trace("build")
     dom.build()
     ref = at.positions.clone()
@@ -364,6 +377,8 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
         trace("computed", step)
         forces, epot = f["forces"], f["energy"]
         at.velocities = at.velocities + 0.5 * dt * forces * (1.0 / at.masses)[:, None]
+        if writer is not None and step % trajectory_interval == 0:
+            writer.write(step, at)
         if checkpoint_dir is not None and checkpoint_interval and \
                 (step % checkpoint_interval == 0 or step == int(first_step) + int(steps)):
             checkpoint(dom, checkpoint_dir, step)
@@ -373,5 +388,7 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
             log.append((step, epot, ke, temp))
             if callback is not None:
                 callback(step, epot, ke, temp)
+    if writer is not None:
+        writer.close()
     dom.stats["rebuilds"] = rebuilds
     return log

@@ -5,7 +5,8 @@
 #          model.tmace 400 100
 # Arguments: model, supercell repeats of the SrTiO3 unit cell per axis (5 atoms each), MD steps in total.
 # Checkpoints go to ${TM_CKPT:-dd_ckpt} every ${TM_CKPT_EVERY:-1000} steps; submitting the same command again
-# resumes from the latest one (on any number of GPUs) until the total is reached.
+# resumes from the latest one (on any number of GPUs) until the total is reached. With TM_TRAJ_EVERY=n each
+# rank appends positions every n steps to ${TM_TRAJ:-dd_traj}/rank<r>.tmtraj (turbomace.dd.traj reads them).
 #SBATCH --job-name=tm-dd
 #SBATCH --cpus-per-task=8
 #SBATCH --time=2:00:00
@@ -46,7 +47,8 @@ if rank == 0:
 system = DomainSystem(tm, atoms, Comm(), skin=skin)
 t = time.perf_counter()
 log = md(system, steps, first_step=done, timestep=2.0, ensemble="nvt_langevin", temperature=300.0, log_interval=10,
-         checkpoint_dir=ckpt, checkpoint_interval=every,
+         checkpoint_dir=ckpt, checkpoint_interval=every, trajectory=os.environ.get("TM_TRAJ", "dd_traj"),
+         trajectory_interval=int(os.environ.get("TM_TRAJ_EVERY", "0")),
          callback=(lambda s, e, k, T: print(f"step {s} E {e:.6f} eV T {T:.1f} K", flush=True)) if rank == 0 else None)
 if rank == 0:
     n = 5 * reps ** 3
