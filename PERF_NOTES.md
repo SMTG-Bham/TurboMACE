@@ -231,6 +231,22 @@ its `bench --profile capacity` does not tile and ran out of memory at 10M. Turbo
 10.0M atoms 43.6 s (4.36 us/atom, 32k-row tiles, neighbour list 0.65 s) against symmetrix's published
 6.868 us/atom at 13.1M atoms (A100, fp32): about 1.57x.
 
+Load instructions, not bytes (31 Oct, 400k atoms fp32 untiled, same node): 1283 ms at the start of the day,
+1022 ms after these, all bit-identical or within 1e-10 in forces:
+- receiver pass sums 4 edges per barrier (shared-memory ring): 1277 -> 1248 ms (8 per barrier: 1279);
+- linear outputs without a memset (beta 0 for the first path into a block): 1246 -> 1238 ms;
+- first writers overwrite gradients instead of a zeroing pass (`COp::may_overwrite`: linear, node_div,
+  specialised symcon; also tile-local gradients): 1238 -> 1205 ms (bwd symcon 41 -> 25, bwd linear 57 -> 48,
+  bwd node_div 22 -> 15);
+- receiver dE/dout in registers for all edges of the block (was reloaded per edge and path, L1 hits):
+  1206 -> 1097 ms (receiver 425 -> 316);
+- float4 loads of an edge's harmonics in the receiver pass: 1095 -> 1073 ms (in the forward and sender
+  passes no gain, so not used there);
+- spline rows stored [n_out][4] on the device, one float4 (fp32) or two double2 (fp64) loads per column:
+  1070 -> 1022 ms (sender 323 -> 286).
+Reading 2 of 4 coefficient rows earlier halved the spline cost in proportion to the load count, which
+fits: the conv passes are limited by load issue, so fewer, wider loads help even when they hit L1.
+
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 
 MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIRE, fmax 0.02, variable cell, 500 steps; jobs 59721212 (sizes, tools), 59765898 (mixed queue), 59773073 (policies after the cost model), 59765899 (CPU). JSON in `bench/results/relax-sweep-*`.
