@@ -328,6 +328,7 @@ struct CudaEngineImpl {
   // every conv is tiled and nothing else reads Y: harmonics and dE/dY live per tile only (#26)
   bool y_tiled = false;
   int64_t tile_max_edges = 0;
+  DBuf<int32_t> tile_rcv;  // receivers of the current tile's edges when the graph-sized array is dropped
   DBuf<fp> tile_y, tile_gy;
   std::vector<int64_t> row_ptr_h;  // host copy of the internal row_ptr (tile edge ranges)
   void build_tiles();  // on the device: each tile's edges stable-sorted by sender (#28)
@@ -384,6 +385,7 @@ struct CudaEngineImpl {
     tile_arena = DBuf<fp>();
     tile_y = DBuf<fp>();
     tile_gy = DBuf<fp>();
+    tile_rcv = DBuf<int32_t>();
     tile_vec = DBuf<double>();
     tile_r = DBuf<double>();
     tile_dvec = DBuf<double>();
@@ -4004,6 +4006,20 @@ static __global__ void k_expand_rows(int64_t N, const int64_t* __restrict__ row_
   if (n >= N) return;
   for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) rcv[e] = int32_t(n);
 }
+// receivers of one tile's edges [e0, ...): out[e - e0] (#34: no binary search per edge in the tile's kernels)
+static __global__ void k_tile_rcv(int64_t nt, const int64_t* __restrict__ row_ptr, int64_t n0, int64_t e0,
+                                  int32_t* out) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= nt) return;
+  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) out[e - e0] = int32_t(n0 + n);
+}
+void tile_receiver(CudaEngineImpl& E, const CudaEngineImpl::Tile& t) {
+  if (E.g.receiver.p) return;  // the view already points at the graph's receiver array
+  const int64_t nt = t.n1 - t.n0, e0 = E.row_ptr_h[size_t(t.n0)];
+  E.tile_rcv.ensure_exact(size_t(std::max<int64_t>(E.tile_max_edges, 1)));
+  if (nt) k_tile_rcv<<<nblocks(nt, 128), 128, 0, E.stream>>>(nt, E.g.row_ptr.p + t.n0, t.n0, e0, E.tile_rcv.p);
+  E.gv.receiver.p = E.tile_rcv.p - e0;  // indexed by the global edge id
+}
 void ensure_receiver(CudaEngineImpl& E) {
   DGraph& g = E.g;
   if (g.has_receiver) return;
@@ -4474,6 +4490,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     const auto& ts = E.tsegs[size_t(ti)];  // a tiled layer (#25): all its ops, tile by tile
     for (const auto& t : E.tiles) {
       E.tile_view(t);
+      tile_receiver(E, t);
       E.tile_bind(ts, true);
       prof.begin("tile fwd geometry+sph");
       if (E.geo_tiled) E.tile_geom(t, false);
@@ -4563,6 +4580,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       for (const auto& t : E.tiles) {
         const int64_t nt = t.n1 - t.n0;
         E.tile_view(t);
+        tile_receiver(E, t);
         E.tile_bind(ts, true, true);
         prof.begin("tile bwd geometry+sph");
         if (E.geo_tiled) E.tile_geom(t, true);
