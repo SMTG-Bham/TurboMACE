@@ -354,6 +354,25 @@ struct CudaEngineImpl {
   DBuf<fp> tile_y, tile_gy;
   std::vector<int64_t> row_ptr_h;  // host copy of the internal row_ptr (tile edge ranges)
   void build_tiles();  // on the device: each tile's edges stable-sorted by sender (#28)
+  void build_sender_lists(int64_t R, const std::vector<int64_t>& seg, std::vector<Tile>& out, DBuf<int32_t>& snodes,
+                          DBuf<int64_t>& sptr, DBuf<int32_t>& sedges);
+  // Untiled runs: the conv sender pass in blocks of this many receivers (0: one pass), each block's senders
+  // over its own edges as tiles do; better cache reuse of the receivers' gradients, for 4 bytes per edge (#36)
+  int64_t sender_chunk = 0;
+  std::vector<Tile> chunks;
+  DBuf<int32_t> c_snodes, c_sedges;
+  DBuf<int64_t> c_sptr;
+  int64_t chunk_key[2] = {-1, -1};
+  void build_chunks() {
+    if (chunk_key[0] == version && chunk_key[1] == sender_chunk && !chunks.empty()) return;
+    const int64_t R = sender_chunk, T = (g.N + R - 1) / R;
+    std::vector<int64_t> seg(size_t(T + 1));
+    for (int64_t t = 0; t < T; ++t) seg[size_t(t)] = row_ptr_h[size_t(t * R)];
+    seg[size_t(T)] = g.E;
+    build_sender_lists(R, seg, chunks, c_snodes, c_sptr, c_sedges);
+    chunk_key[0] = version;
+    chunk_key[1] = sender_chunk;
+  }
   // Memory/speed trade-offs, each on its own switch (#35):
   // lazy_mode: build each tile's sender lists in the backward pass instead of keeping them for every tile
   //   (-1 when the plan with kept lists would not fit, 0 never, 1 always);
@@ -2803,9 +2822,24 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
       const void* a_GO = E.val(out).grad.p; void* a_GH = Hv.grad.p;
       void* args[] = {&Nn, &NHn, &n0, &NS, &a_sn, &Ci, &sp, &a_sptr, &a_se, &a_rcv, &a_vrow, &a_sp, &a_r, &a_Y, &a_GO,
                       &a_GH};
-      const long long warps = NS * ((c.C + 32 * send_cpt() - 1) / (32 * send_cpt()));
-      if (cuLaunchKernel(jit_send, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
-        throw cuda_detail::RuntimeError("NVRTC sender kernel launch failed");
+      const int slabs = int((c.C + 32 * send_cpt() - 1) / (32 * send_cpt()));
+      auto launch = [&] {
+        const long long warps = NS * slabs;
+        if (warps && cuLaunchKernel(jit_send, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) !=
+                         CUDA_SUCCESS)
+          throw cuda_detail::RuntimeError("NVRTC sender kernel launch failed");
+      };
+      if (!E.chunks.empty() && E.gv.n0 == 0 && E.gv.N == E.g.N) {  // untiled, in receiver blocks (#36)
+        for (const auto& ch : E.chunks) {
+          NS = ch.nsnd;
+          a_sn = E.c_snodes.p + ch.snode_off;
+          a_sptr = E.c_sptr.p + ch.sptr_off;
+          a_se = E.c_sedges.p;
+          launch();
+        }
+      } else {
+        launch();
+      }
     } else if (Hv.needs_grad) {
       if (E.gv.n_snd < 5 * E.n_sm)  // small systems: (sender, slab) blocks fill the GPU
         k_conv_bwd_send<<<unsigned(E.gv.n_snd * c.slabs), 128, sh_send(), E.stream>>>(
@@ -3443,6 +3477,13 @@ void TM_ENGINE::set_keep_narrow(int64_t cols) {
   impl->drop_graph();
 }
 int64_t TM_ENGINE::keep_narrow() const { return impl->narrow_keep; }
+void TM_ENGINE::set_sender_chunk_rows(int64_t rows) {
+  if (rows < 0) throw std::invalid_argument("sender_chunk_rows must be non-negative (0: one sender pass)");
+  impl->sender_chunk = rows;
+  impl->chunk_key[0] = -1;
+  impl->drop_graph();
+}
+int64_t TM_ENGINE::sender_chunk_rows() const { return impl->sender_chunk; }
 void TM_ENGINE::set_recompute_inputs(bool on) {
   impl->recompute_inputs = on;
   impl->plan_key[0] = -1;
@@ -4447,21 +4488,33 @@ void CudaEngineImpl::build_tiles() {
     tile_key[2] = 1;
     return;
   }
+  build_sender_lists(R, seg, tiles, t_snodes, t_sptr, t_sedges);
+  tile_key[0] = version;
+  tile_key[1] = active_tile_rows;
+  tile_key[2] = 0;
+}
+
+// Receiver blocks of R rows: each block's edges stable-sorted by sender, its senders and where their edges start
+// (CUB segmented sort on the device; the order build_tiles and tile_lists give). seg: each block's first edge.
+void CudaEngineImpl::build_sender_lists(int64_t R, const std::vector<int64_t>& seg, std::vector<Tile>& out,
+                                        DBuf<int32_t>& snodes, DBuf<int64_t>& sptr, DBuf<int32_t>& sedges) {
+  const int64_t T = int64_t(seg.size()) - 1, Ne = g.E;
+  out.clear();
   DBuf<int64_t> dseg, idx, off;
   dseg.upload(seg);
   // each tile's edges (a contiguous range) stable-sorted by sender: a fixed summation order per sender
   DBuf<int32_t> iota, keys, flag;
   iota.ensure(size_t(std::max<int64_t>(Ne, 1)));
   keys.ensure(size_t(std::max<int64_t>(Ne, 1)));
-  t_sedges.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  sedges.ensure(size_t(std::max<int64_t>(Ne, 1)));
   if (Ne) {
     k_iota32<<<nblocks(Ne, 256), 256, 0, stream>>>(Ne, iota.p);
     size_t tb = 0;
-    CK(cub::DeviceSegmentedRadixSort::SortPairs(nullptr, tb, g.sender.p, keys.p, iota.p, t_sedges.p, int(Ne), int(T),
+    CK(cub::DeviceSegmentedRadixSort::SortPairs(nullptr, tb, g.sender.p, keys.p, iota.p, sedges.p, int(Ne), int(T),
                                                 dseg.p, dseg.p + 1, 0, key_bits(g.N - 1), stream));
     DBuf<char> tmp;
     tmp.ensure(std::max<size_t>(tb, 1));
-    CK(cub::DeviceSegmentedRadixSort::SortPairs(tmp.p, tb, g.sender.p, keys.p, iota.p, t_sedges.p, int(Ne), int(T),
+    CK(cub::DeviceSegmentedRadixSort::SortPairs(tmp.p, tb, g.sender.p, keys.p, iota.p, sedges.p, int(Ne), int(T),
                                                 dseg.p, dseg.p + 1, 0, key_bits(g.N - 1), stream));
   }
   // runs of equal sender within a tile: the tile's senders and where their edges start
@@ -4482,18 +4535,15 @@ void CudaEngineImpl::build_tiles() {
   CK(cudaMemcpyAsync(off_h.data(), off.p, off_h.size() * 8, cudaMemcpyDeviceToHost, stream));
   CK(cudaStreamSynchronize(stream));
   const int64_t U = off_h[size_t(T)];
-  t_snodes.ensure(size_t(std::max<int64_t>(U, 1)));
-  t_sptr.ensure(size_t(U + 1));
-  if (Ne) k_runs<<<nblocks(Ne, 256), 256, 0, stream>>>(Ne, flag.p, idx.p, keys.p, t_snodes.p, t_sptr.p);
-  CK(cudaMemcpyAsync(t_sptr.p + U, &seg[size_t(T)], 8, cudaMemcpyHostToDevice, stream));
+  snodes.ensure(size_t(std::max<int64_t>(U, 1)));
+  sptr.ensure(size_t(U + 1));
+  if (Ne) k_runs<<<nblocks(Ne, 256), 256, 0, stream>>>(Ne, flag.p, idx.p, keys.p, snodes.p, sptr.p);
+  CK(cudaMemcpyAsync(sptr.p + U, &seg[size_t(T)], 8, cudaMemcpyHostToDevice, stream));
   CK(cudaStreamSynchronize(stream));  // seg is a host temporary
   for (int64_t t = 0; t < T; ++t) {
     const int64_t n0 = t * R, n1 = std::min(g.N, n0 + R);
-    tiles.push_back({n0, n1, off_h[size_t(t)], off_h[size_t(t + 1)] - off_h[size_t(t)], off_h[size_t(t)]});
+    out.push_back({n0, n1, off_h[size_t(t)], off_h[size_t(t + 1)] - off_h[size_t(t)], off_h[size_t(t)]});
   }
-  tile_key[0] = version;
-  tile_key[1] = active_tile_rows;
-  tile_key[2] = 0;
 }
 
 static __global__ void k_iota32_from(int64_t n, int64_t base, int32_t* o) {
@@ -4608,7 +4658,8 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   for (const auto& op : E.ops) ws += int64_t(op->workspace_bytes());
   m["op_workspaces"] = ws;
   m["tile_arena"] = bytes(E.tile_arena);
-  m["tile_lists"] = bytes(E.t_snodes) + bytes(E.t_sedges) + bytes(E.t_sptr);
+  m["tile_lists"] = bytes(E.t_snodes) + bytes(E.t_sedges) + bytes(E.t_sptr) + bytes(E.c_snodes) + bytes(E.c_sedges) +
+                    bytes(E.c_sptr) + bytes(E.ts_snodes) + bytes(E.ts_sedges) + bytes(E.ts_sptr);
   m["tile_edges"] = bytes(E.tile_y) + bytes(E.tile_gy) + bytes(E.tile_vec) + bytes(E.tile_r) + bytes(E.tile_dvec) +
                     bytes(E.tile_gr);
   m["node_forces"] = bytes(E.f_int) + bytes(E.w_node);
@@ -4815,6 +4866,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.lazy_lists = E.choose_lazy(N, Ne, grads, E.active_tile_rows);
     E.tile_keep = E.choose_keep(N, Ne, grads, E.active_tile_rows);  // keep instead of replay when it fits
     if (E.active_tile_rows) E.build_tiles();  // receiver tiles of tiled layers (#25)
+    if (!E.active_tile_rows && grads && E.sender_chunk > 0 && N > E.sender_chunk) {
+      E.build_chunks();
+    } else if (!E.chunks.empty()) {
+      E.chunks.clear();
+      E.c_snodes = DBuf<int32_t>();
+      E.c_sedges = DBuf<int32_t>();
+      E.c_sptr = DBuf<int64_t>();
+      E.chunk_key[0] = -1;
+    }
     E.plan(N, grads, E.active_tile_rows);   // node values: arena offsets by lifetime (#22)
   }
   const int nYc = int(E.values[E.Y_id].cols);

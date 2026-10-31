@@ -85,3 +85,31 @@ def test_tradeoff_switches_keep_results(precision):
         e.lazy_tile_lists = 2
     with pytest.raises(ValueError):
         e.keep_narrow = -1
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_sender_chunks_match_one_pass(precision):
+    """Untiled runs can do the conv sender pass in receiver blocks (#36): the same terms summed per block, so
+    results agree to rounding and are deterministic."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from helpers import make_model, sample_structures
+    from test_export_reference import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model(**VARIANTS["three_layers"])), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+    assert tm.engine.sender_chunk_rows == 0
+    ref = tm.compute_graph(g, node_energy=True)
+    tm.engine.sender_chunk_rows = 7
+    out = tm.compute_graph(g, node_energy=True)
+    again = tm.compute_graph(g, node_energy=True)
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    for k in ref:
+        assert np.array_equal(out[k], again[k]), k
+        assert np.abs(out[k] - ref[k]).max() / (np.abs(ref[k]).max() + 1e-30) < tol, k
+    with pytest.raises(ValueError):
+        tm.engine.sender_chunk_rows = -1

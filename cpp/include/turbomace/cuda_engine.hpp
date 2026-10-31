@@ -67,6 +67,10 @@ class CudaEngine {
   bool recompute_inputs() const;
   void set_regrow_tiles(bool on);
   bool regrow_tiles() const;
+  // Untiled runs: run the conv sender pass in blocks of this many receivers (0: one pass, the default);
+  // keeps per-block sender lists (4 bytes per edge) for better cache reuse.
+  void set_sender_chunk_rows(int64_t rows);
+  int64_t sender_chunk_rows() const;
   // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
@@ -147,6 +151,10 @@ class CudaEngineF32 {
   bool recompute_inputs() const;
   void set_regrow_tiles(bool on);
   bool regrow_tiles() const;
+  // Untiled runs: run the conv sender pass in blocks of this many receivers (0: one pass, the default);
+  // keeps per-block sender lists (4 bytes per edge) for better cache reuse.
+  void set_sender_chunk_rows(int64_t rows);
+  int64_t sender_chunk_rows() const;
   // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().

@@ -273,6 +273,10 @@ instead of replaying their producers (72 B/atom) frees the skip data: 5.07 KB/at
 embedding and its projection from species before layer 1's backward frees the layer-1 input: 4.57 KB/atom.
 Capacity 13.14M -> 15.56M atoms (2k rows, 69.5 s per call); 15.24M: 16k rows, 56.2 s; 14.62M: 52.9 s;
 14.02M: 50.7 s; 13.43M: 48.6 s; 15.88M runs out of memory on the first call.
+Untiled conv sender pass in receiver blocks (`sender_chunk_rows`, #36; per-block sender lists, 4 B/edge),
+400k atoms fp32: one pass 982 ms, 8k-row blocks 976, 32k 969, 128k 968. About 1.3%, so off by default.
+The largest untiled system (auto_tile off): 1,191,640 atoms (4.76 s per compute() call); 1.25M runs out of
+memory. Per atom, compute() at 1.08M untiled (3.9 us) is no faster than tiled 10M (3.8 us).
 
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 
