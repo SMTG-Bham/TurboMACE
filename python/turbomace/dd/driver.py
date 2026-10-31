@@ -30,12 +30,16 @@ class DomainSystem:
     comm : Comm
     skin : float, optional
         Extra halo and neighbour-list width (MD reuses the lists while atoms move less than half of it).
+    halo_buffer_mb : float, optional
+        Size of each of the two per-layer exchange buffers. A layer whose rows do not fit is exchanged in
+        column chunks (one message round per chunk); ``0`` sizes them for whole rows.
     """
 
-    def __init__(self, model, atoms, comm, skin: float = 0.0):
+    def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0):
         self.tm, self.atoms, self.comm = model, atoms, comm
         self.grid: Grid = atoms.grid
         self.skin = float(skin)
+        self.halo_buffer_mb = float(halo_buffer_mb)
         self.send_rank, self.recv_rank, image = self.grid.neighbours(comm.rank)
         self.shift = image.astype(np.float64) @ self.grid.cell  # subtracted from atoms sent per direction
         self._bufs = None
@@ -121,9 +125,14 @@ class DomainSystem:
         width = int(tm.engine.halo_width)
         rows = int(max(self.send_off[-1], self.recv_off[-1], 1))
         dtype = torch.float32 if type(tm.engine).__name__.endswith("F32") else torch.float64
-        if self._bufs is None or self._bufs[0].numel() < rows * width or self._bufs[0].dtype != dtype:
-            self._bufs = (torch.empty(rows * width, dtype=dtype, device=dev),
-                          torch.empty(rows * width, dtype=dtype, device=dev))
+        cols = width
+        if self.halo_buffer_mb > 0:  # column chunks that fit the budget (at least one column per row)
+            per_row = rows * torch.empty(0, dtype=dtype).element_size()
+            cols = max(1, min(width, int(self.halo_buffer_mb * 2**20 // per_row)))
+        need = rows * cols
+        if self._bufs is None or self._bufs[0].numel() < need or self._bufs[0].dtype != dtype:
+            self._bufs = None
+            self._bufs = (torch.empty(need, dtype=dtype, device=dev), torch.empty(need, dtype=dtype, device=dev))
         sendbuf, recvbuf = self._bufs
         self._send_idx = (torch.cat(self.send_rows) if self.send_off[-1] else torch.zeros(0, device=dev)).to(torch.int32)
         self._recv_idx = torch.arange(self.n_own, self.n_own + self.n_gh, dtype=torch.int32, device=dev)

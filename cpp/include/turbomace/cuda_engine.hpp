@@ -87,7 +87,9 @@ class CudaEngine {
   // owns). Before every interaction layer after the first, the engine packs those owned rows of the layer's
   // input into sendbuf, calls callback(0, width) to move sendbuf to the peers' recvbuf (rows in the same peer
   // order), and fills the ghost rows; after that layer's backward it packs the ghost rows' gradients, calls
-  // callback(1, width) and adds what arrives to the owned rows. capacity: elements of each buffer.
+  // callback(1, width) and adds what arrives to the owned rows. capacity: elements of each buffer; when the
+  // rows times the layer width do not fit, the exchange runs in column chunks (callback width = chunk width,
+  // buffers then hold rows x chunk), so the buffers need only one column per row (#39).
   void set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
                 uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
                 std::function<void(int, int64_t)> callback);
@@ -197,7 +199,9 @@ class CudaEngineF32 {
   // owns). Before every interaction layer after the first, the engine packs those owned rows of the layer's
   // input into sendbuf, calls callback(0, width) to move sendbuf to the peers' recvbuf (rows in the same peer
   // order), and fills the ghost rows; after that layer's backward it packs the ghost rows' gradients, calls
-  // callback(1, width) and adds what arrives to the owned rows. capacity: elements of each buffer.
+  // callback(1, width) and adds what arrives to the owned rows. capacity: elements of each buffer; when the
+  // rows times the layer width do not fit, the exchange runs in column chunks (callback width = chunk width,
+  // buffers then hold rows x chunk), so the buffers need only one column per row (#39).
   void set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
                 uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
                 std::function<void(int, int64_t)> callback);

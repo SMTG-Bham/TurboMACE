@@ -4967,16 +4967,17 @@ static __global__ void k_regen_cmp(int64_t ne, int64_t e0, const int32_t* __rest
 
 
 // halo rows (#38): row k of the packed buffer is node idx[k] of a NodeFeat/Node value (blocks of `dim` columns at
-// N * off; up to 8 blocks), `width` = sum of dims
+// N * off; up to 8 blocks; `width` = sum of dims), columns q0 .. q0 + cw of the row (#39: the exchange runs in column
+// chunks that fit the buffers)
 struct HaloBlocks {
   int nb;
   int64_t off[8], dim[8], cum[8];
 };
 static __global__ void k_halo_pack(int64_t rows, const int32_t* __restrict__ idx, int64_t N, HaloBlocks B,
-                                   int64_t width, const fp* __restrict__ src, fp* dst, bool zero_src) {
+                                   int64_t q0, int64_t cw, const fp* __restrict__ src, fp* dst, bool zero_src) {
   const int64_t g = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (g >= rows * width) return;
-  const int64_t k = g / width, q = g - k * width;
+  if (g >= rows * cw) return;
+  const int64_t k = g / cw, q = q0 + g - k * cw;
   int b = 0;
   while (b + 1 < B.nb && q >= B.cum[b + 1]) ++b;
   const int64_t at = N * B.off[b] + int64_t(idx[k]) * B.dim[b] + (q - B.cum[b]);
@@ -4984,10 +4985,10 @@ static __global__ void k_halo_pack(int64_t rows, const int32_t* __restrict__ idx
   if (zero_src) const_cast<fp*>(src)[at] = fp(0);
 }
 static __global__ void k_halo_unpack(int64_t rows, const int32_t* __restrict__ idx, int64_t N, HaloBlocks B,
-                                     int64_t width, const fp* __restrict__ src, fp* dst, bool add) {
+                                     int64_t q0, int64_t cw, const fp* __restrict__ src, fp* dst, bool add) {
   const int64_t g = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (g >= rows * width) return;
-  const int64_t k = g / width, q = g - k * width;
+  if (g >= rows * cw) return;
+  const int64_t k = g / cw, q = q0 + g - k * cw;
   int b = 0;
   while (b + 1 < B.nb && q >= B.cum[b + 1]) ++b;
   const int64_t at = N * B.off[b] + int64_t(idx[k]) * B.dim[b] + (q - B.cum[b]);
@@ -5036,26 +5037,30 @@ void CudaEngineImpl::halo_exchange(int v, bool reverse) {
     B.dim[0] = d.cols;
     width = d.cols;
   }
-  const int64_t ns = halo.send_off.back(), nr = halo.recv_off.back();
-  if (std::max(ns, nr) * width > halo.cap) throw std::runtime_error("halo buffers are too small for this exchange");
+  const int64_t ns = halo.send_off.back(), nr = halo.recv_off.back(), rows_max = std::max<int64_t>({ns, nr, 1});
+  if (rows_max > halo.cap) throw std::runtime_error("halo buffers are too small for one column of this exchange");
+  const int64_t chunk = std::min(width, halo.cap / rows_max);  // columns per exchange (the callback gets this width)
   const int64_t N = g.N;
-  if (!reverse) {  // owned rows to the ranks that hold them as ghosts; ghost rows from their owners
-    if (ns) k_halo_pack<<<nblocks(ns * width, 256), 256, 0, stream>>>(ns, halo.send_idx.p, N, B, width, d.data.p,
+  for (int64_t q0 = 0; q0 < width; q0 += chunk) {
+    const int64_t cw = std::min(chunk, width - q0);
+    if (!reverse) {  // owned rows to the ranks that hold them as ghosts; ghost rows from their owners
+      if (ns) k_halo_pack<<<nblocks(ns * cw, 256), 256, 0, stream>>>(ns, halo.send_idx.p, N, B, q0, cw, d.data.p,
                                                                      halo.sendbuf, false);
-    CK(cudaStreamSynchronize(stream));
-    halo.cb(0, width);
-    if (nr) k_halo_unpack<<<nblocks(nr * width, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, width, halo.recvbuf,
-                                                                       d.data.p, false);
-  } else {  // ghost rows' gradients back to their owners, added in peer order (a row can be a ghost on several)
-    if (nr) k_halo_pack<<<nblocks(nr * width, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, width, d.grad.p,
+      CK(cudaStreamSynchronize(stream));
+      halo.cb(0, cw);
+      if (nr) k_halo_unpack<<<nblocks(nr * cw, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, q0, cw,
+                                                                       halo.recvbuf, d.data.p, false);
+    } else {  // ghost rows' gradients back to their owners, added in peer order (a row can be a ghost on several)
+      if (nr) k_halo_pack<<<nblocks(nr * cw, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, q0, cw, d.grad.p,
                                                                      halo.sendbuf, true);
-    CK(cudaStreamSynchronize(stream));
-    halo.cb(1, width);
-    for (size_t r = 0; r + 1 < halo.send_off.size(); ++r) {
-      const int64_t a = halo.send_off[r], rows = halo.send_off[r + 1] - a;
-      if (rows)
-        k_halo_unpack<<<nblocks(rows * width, 256), 256, 0, stream>>>(rows, halo.send_idx.p + a, N, B, width,
-                                                                      halo.recvbuf + a * width, d.grad.p, true);
+      CK(cudaStreamSynchronize(stream));
+      halo.cb(1, cw);
+      for (size_t r = 0; r + 1 < halo.send_off.size(); ++r) {
+        const int64_t a = halo.send_off[r], rows = halo.send_off[r + 1] - a;
+        if (rows)
+          k_halo_unpack<<<nblocks(rows * cw, 256), 256, 0, stream>>>(rows, halo.send_idx.p + a, N, B, q0, cw,
+                                                                      halo.recvbuf + a * cw, d.grad.p, true);
+      }
     }
   }
 }

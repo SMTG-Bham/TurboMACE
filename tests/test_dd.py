@@ -46,6 +46,12 @@ def _worker(rank, size, port, model_path, out_dir):
     da = DistributedAtoms.from_replicated(at, grid, rank, dev)
     dom = DomainSystem(tm, da, Comm(), skin=SKIN)
     out = dom.compute()
+    # the per-layer exchange in column chunks (tiny buffers) gives the same bits as whole rows
+    small = DomainSystem(tm, da, Comm(), skin=SKIN, halo_buffer_mb=0.01)
+    chunked = small.compute()
+    assert small._bufs[0].numel() < small.send_off[-1] * tm.engine.halo_width
+    assert chunked["energy"] == out["energy"]
+    assert torch.equal(chunked["forces"], out["forces"]) and torch.equal(chunked["stress"], out["stress"])
     N = len(at)
     F = torch.zeros((N, 3), dtype=torch.float64, device=dev)
     F[da.ids] = out["forces"]

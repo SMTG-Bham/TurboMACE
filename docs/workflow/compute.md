@@ -244,7 +244,9 @@ log = md(system, steps=1000, timestep=2.0, ensemble="nvt_langevin", temperature=
 
 `scripts/cluster/dd_md.slurm` runs this across nodes. Results match one GPU to rounding (2 ranks with
 NCCL, 2x2x2 and 3x3x3 grids with gloo; 40 NVE steps with 13 rebuilds and migrations agree to 2e-14 A).
-Two A100 80 GB: 10.0M atoms 17.1 s per call, 29.2M atoms 54 s per call. Every domain must be at least
+Two A100 80 GB: 10.0M atoms 17.1 s per call, 29.2M atoms 54 s, 31.1M atoms 69 s (the largest; about 15.6M
+owned atoms per GPU). The per-layer exchange goes through two buffers of `halo_buffer_mb` (default 256 MB)
+each, in column chunks when a layer's ghost rows do not fit. Every domain must be at least
 one cutoff plus skin thick along each split direction. Tested on at most two GPUs (BlueBEAR's limit);
 with `Comm` over gloo, any number of ranks can share the GPUs for correctness checks.
 
