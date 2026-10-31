@@ -13,7 +13,7 @@ import numpy as np
 
 from .grid import Grid
 
-__all__ = ["DomainSystem", "md"]
+__all__ = ["DomainSystem", "checkpoint", "md", "restart"]
 
 _RELEASE_ATOMS = 1 << 20
 
@@ -253,8 +253,46 @@ def _migrate(dom):
         setattr(at, name, got[name])
 
 
+def checkpoint(dom, directory: str, step: int, keep: int = 1):
+    """Save every rank's atoms to ``directory/step<step>/`` and, once all ranks have written, point
+    ``directory/latest`` at it (rank 0; older step directories beyond ``keep`` are removed). A job killed while
+    writing leaves ``latest`` at the previous complete checkpoint."""
+    import os
+    import shutil
+
+    import torch
+
+    sub = os.path.join(directory, f"step{int(step):010d}")
+    dom.atoms.save(sub, step)
+    done = torch.ones(1, dtype=torch.float64, device=dom.atoms.device)
+    dom.comm.allreduce(done)  # every rank has written its file
+    if dom.comm.rank == 0:
+        with open(os.path.join(directory, "latest.tmp"), "w") as f:
+            f.write(os.path.basename(sub) + "\n")
+        os.replace(os.path.join(directory, "latest.tmp"), os.path.join(directory, "latest"))
+        old = sorted(d for d in os.listdir(directory) if d.startswith("step") and d != os.path.basename(sub))
+        for d in old[:max(0, len(old) - (int(keep) - 1))]:
+            shutil.rmtree(os.path.join(directory, d), ignore_errors=True)
+    dom.comm.allreduce(done)
+
+
+def restart(directory: str, grid, rank: int, device):
+    """``(DistributedAtoms, step)`` from the latest complete :func:`checkpoint` in ``directory`` (any number of
+    ranks), or from a single :meth:`DistributedAtoms.save` directory."""
+    import os
+
+    from .system import DistributedAtoms
+
+    latest = os.path.join(directory, "latest")
+    if os.path.exists(latest):
+        with open(latest) as f:
+            directory = os.path.join(directory, f.read().strip())
+    return DistributedAtoms.load(directory, grid, rank, device)
+
+
 def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperature: float = 300.0,
-       friction: float = 0.01, seed: int = 0, log_interval: int = 10, callback=None):
+       friction: float = 0.01, seed: int = 0, log_interval: int = 10, callback=None, first_step: int = 0,
+       checkpoint_dir=None, checkpoint_interval: int = 0):
     """Molecular dynamics of a :class:`DomainSystem` (all ranks call it together).
 
     Velocity Verlet (``"nve"``) or BAOAB Langevin (``"nvt_langevin"``, ``friction`` in 1/fs). Units are ASE's
@@ -262,7 +300,12 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
     Maxwell-Boltzmann ones at ``temperature``. Velocities and Langevin noise are drawn from each atom's id, the
     step and ``seed``, so a trajectory does not depend on the number of ranks. Neighbour lists are rebuilt
     (with atom migration) when an atom has moved more than half the skin. Returns the log rows
-    ``(step, potential energy, kinetic energy, temperature)`` (the same on every rank)."""
+    ``(step, potential energy, kinetic energy, temperature)`` (the same on every rank).
+
+    Restarts: steps are numbered from ``first_step + 1`` (the noise depends on the step number, so a run
+    continued from a checkpoint at step ``k`` with ``first_step=k`` draws the same noise as an unbroken run).
+    With ``checkpoint_dir`` and ``checkpoint_interval``, :func:`checkpoint` runs every ``checkpoint_interval``
+    steps and after the last; :func:`restart` reads the latest."""
     import math
 
     import torch
@@ -295,7 +338,7 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
     forces, epot = f["forces"], f["energy"]
     log, rebuilds = [], 0
     c1 = math.exp(-float(friction) / units.fs * dt) if ensemble == "nvt_langevin" else 1.0
-    for step in range(1, int(steps) + 1):
+    for step in range(int(first_step) + 1, int(first_step) + int(steps) + 1):
         inv_m = (1.0 / at.masses)[:, None]
         at.velocities = at.velocities + 0.5 * dt * forces * inv_m
         if ensemble == "nvt_langevin":  # B A O A B: half drift, friction and noise, half drift
@@ -321,6 +364,9 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
         trace("computed", step)
         forces, epot = f["forces"], f["energy"]
         at.velocities = at.velocities + 0.5 * dt * forces * (1.0 / at.masses)[:, None]
+        if checkpoint_dir is not None and checkpoint_interval and \
+                (step % checkpoint_interval == 0 or step == int(first_step) + int(steps)):
+            checkpoint(dom, checkpoint_dir, step)
         if log_interval and step % log_interval == 0:
             ke, n = _kinetic(at, comm)
             temp = 2 * ke / (3 * n * units.kB)

@@ -99,6 +99,72 @@ def test_domain_grid_matches_one_gpu(tmp_path):
     assert np.abs(got["v"] - traj.atoms.get_velocities()).max() < 1e-8
 
 
+def _gather(da, N, comm, dev):
+    import torch
+
+    cell = torch.as_tensor(da.grid.cell, dtype=torch.float64, device=dev)
+    X = torch.zeros((N, 3), dtype=torch.float64, device=dev)
+    V = torch.zeros_like(X)
+    X[da.ids] = da.positions + da.image.to(torch.float64) @ cell
+    V[da.ids] = da.velocities
+    comm.allreduce(X)
+    comm.allreduce(V)
+    return X.cpu().numpy(), V.cpu().numpy()
+
+
+def _restart_worker(rank, size, port, model_path, out_dir, phase):
+    os.environ.update(RANK=str(rank), WORLD_SIZE=str(size), LOCAL_RANK=str(rank), MASTER_ADDR="127.0.0.1",
+                      MASTER_PORT=str(port))
+    import torch.distributed as dist
+
+    from turbomace import load
+    from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md, restart
+    from turbomace.domain import init_from_slurm
+
+    _, _, dev = init_from_slurm("gloo")
+    tm = load(model_path, device=dev, precision="fp64")
+    at = _structure()
+    grid = Grid(at.cell.array, size, tm.r_max + SKIN)
+    ck = os.path.join(out_dir, "ck")
+    kw = dict(timestep=2.0, ensemble="nvt_langevin", temperature=900.0, friction=0.02, seed=5, log_interval=0)
+    comm = Comm()
+    if phase == 0:  # 10 steps, checkpoint, 10 more
+        da = DistributedAtoms.from_replicated(at, grid, rank, dev)
+        dom = DomainSystem(tm, da, comm, skin=SKIN)
+        md(dom, 10, checkpoint_dir=ck, checkpoint_interval=10, **kw)
+        md(dom, 10, first_step=10, **kw)
+    else:  # restart from the checkpoint on another grid
+        da, step = restart(ck, grid, rank, dev)
+        assert step == 10
+        dom = DomainSystem(tm, da, comm, skin=SKIN)
+        md(dom, 10, first_step=step, **kw)
+    X, V = _gather(da, len(at), comm, dev)
+    if rank == 0:
+        np.savez(os.path.join(out_dir, f"restart{phase}.npz"), x=X, v=V)
+    dist.destroy_process_group()
+
+
+def test_checkpoint_restart_on_other_grid(tmp_path):
+    import torch
+    import torch.multiprocessing as mp
+    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
+        pytest.skip("needs a CUDA build and two devices")
+    from helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    path = str(tmp_path / "model.tmace")
+    export_model(make_model()).save(path)
+    port = 29800 + (os.getpid() % 90)
+    mp.start_processes(_restart_worker, args=(8, port, path, str(tmp_path), 0), nprocs=8, start_method="spawn")
+    ck = tmp_path / "ck"
+    assert (ck / "latest").read_text().strip() == "step0000000010"
+    assert len(list((ck / "step0000000010").glob("rank*.pt"))) == 8
+    mp.start_processes(_restart_worker, args=(4, port + 1, path, str(tmp_path), 1), nprocs=4, start_method="spawn")
+    a, b = np.load(tmp_path / "restart0.npz"), np.load(tmp_path / "restart1.npz")
+    assert np.abs(a["x"] - b["x"]).max() < 1e-9
+    assert np.abs(a["v"] - b["v"]).max() < 1e-9
+
+
 def test_unit_cell_construction_is_decomposition_independent():
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):

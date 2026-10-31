@@ -242,6 +242,23 @@ out = system.compute()                             # energy, forces on this rank
 log = md(system, steps=1000, timestep=2.0, ensemble="nvt_langevin", temperature=300.0)
 ```
 
+Runs longer than one job checkpoint and restart. Every rank writes its own file (no gathering), `latest` moves
+only once every rank has written, and a restart may use a different number of GPUs (each rank reads only the
+saved domains that overlap its own). Steps carry on from the checkpoint, so Langevin noise is the same as in
+an unbroken run:
+
+```python
+from turbomace.dd import restart
+
+log = md(system, steps=100000, timestep=2.0, ensemble="nvt_langevin", temperature=300.0,
+         checkpoint_dir="run/ck", checkpoint_interval=5000)
+# next job (same cell, any number of ranks):
+atoms, step = restart("run/ck", Grid(cell, size, model.r_max + 0.5), rank, device)
+system = DomainSystem(model, atoms, Comm(), skin=0.5)
+log = md(system, steps=100000, first_step=step, timestep=2.0, ensemble="nvt_langevin", temperature=300.0,
+         checkpoint_dir="run/ck", checkpoint_interval=5000)
+```
+
 `scripts/cluster/dd_md.slurm` runs this across nodes. Results match one GPU to rounding (2 ranks with
 NCCL, 2x2x2 and 3x3x3 grids with gloo; 40 NVE steps with 13 rebuilds and migrations agree to 2e-14 A).
 Two A100 80 GB: 10.0M atoms 17.1 s per call, 29.2M atoms 54 s, 31.1M atoms 69 s (the largest; about 15.6M

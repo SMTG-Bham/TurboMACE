@@ -6,8 +6,9 @@ atoms, :class:`DomainSystem` evaluates the structure with ghosts exchanged betwe
 """
 
 from .comm import Comm
-from .driver import DomainSystem, md
+from .driver import DomainSystem, checkpoint, md, restart
 from .grid import DIRECTIONS, Grid, choose_grid
 from .system import DistributedAtoms
 
-__all__ = ["Comm", "DIRECTIONS", "DistributedAtoms", "DomainSystem", "Grid", "choose_grid", "md"]
+__all__ = ["Comm", "DIRECTIONS", "DistributedAtoms", "DomainSystem", "Grid", "checkpoint", "choose_grid", "md",
+           "restart"]

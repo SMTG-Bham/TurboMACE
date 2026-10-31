@@ -101,6 +101,72 @@ class DistributedAtoms:
         masses = torch.as_tensor(unit.get_masses(), dtype=torch.float64, device=dev).repeat(len(cells))[mine]
         return cls(grid, rank, ids[mine], pos[mine], numbers, masses)
 
+    _FIELDS = ("ids", "positions", "image", "velocities", "numbers", "masses")
+
+    def save(self, directory: str, step: int = 0):
+        """Write this rank's atoms to ``directory/rank<rank>.pt`` (every rank calls it; no communication).
+
+        One file per rank plus ``meta.json`` (from rank 0), so a restart (:meth:`load`) reads only the files whose
+        domains overlap its own, on the same or a different number of ranks. Files are written under a temporary
+        name and renamed, so a job killed mid-write leaves the previous checkpoint's files intact."""
+        import json
+        import os
+
+        import torch
+
+        os.makedirs(directory, exist_ok=True)
+        data = {k: (None if getattr(self, k) is None else getattr(self, k).detach().cpu()) for k in self._FIELDS}
+        data["step"] = int(step)
+        path = os.path.join(directory, f"rank{self.rank:06d}.pt")
+        torch.save(data, path + ".tmp")
+        os.replace(path + ".tmp", path)
+        if self.rank == 0:
+            meta = dict(cell=self.grid.cell.tolist(), dims=list(self.grid.dims), P=self.grid.P, step=int(step),
+                        halo=np.asarray(self.grid.halo).tolist())
+            with open(os.path.join(directory, "meta.json.tmp"), "w") as f:
+                json.dump(meta, f)
+            os.replace(os.path.join(directory, "meta.json.tmp"), os.path.join(directory, "meta.json"))
+
+    @classmethod
+    def load(cls, directory: str, grid, rank: int, device):
+        """This rank's atoms from a :meth:`save` directory, for ``grid`` (same cell; any number of ranks).
+
+        Returns ``(atoms, step)``. Only the saved domains that overlap this rank's domain, widened by the saved
+        halo (owned atoms may sit up to half a skin outside their domain between rebuilds), are read."""
+        import json
+        import os
+
+        import torch
+
+        with open(os.path.join(directory, "meta.json")) as f:
+            meta = json.load(f)
+        if not np.allclose(np.asarray(meta["cell"]), grid.cell):
+            raise ValueError("checkpoint cell differs from the grid's cell")
+        P_old, dims_old, step = int(meta["P"]), tuple(meta["dims"]), int(meta["step"])
+        if P_old == grid.P and dims_old == grid.dims:
+            wanted = [rank]
+        else:  # saved domains overlapping ours (periodically), widened by the saved halo
+            lo, hi = grid.bounds(rank)
+            pad = np.asarray(meta["halo"], dtype=np.float64)
+            wanted = [r for r in range(P_old)
+                      if all(_overlap_periodic(a0 - pad[a], a1 + pad[a], lo[a], hi[a])
+                             for a, (a0, a1) in enumerate(zip(*_bounds(dims_old, r))))]
+        parts = [torch.load(os.path.join(directory, f"rank{r:06d}.pt"), weights_only=False) for r in wanted]
+        if any(int(d["step"]) != step for d in parts):
+            raise ValueError(f"checkpoint files in {directory} are from different steps")
+        dev = torch.device(device)
+        cat = {k: (None if parts[0][k] is None else torch.cat([d[k] for d in parts]).to(dev)) for k in cls._FIELDS}
+        del parts
+        out = cls(grid, rank, cat["ids"], cat["positions"], cat["numbers"], cat["masses"], image=cat["image"],
+                  velocities=cat["velocities"])
+        mine = grid.owner(out.frac()) == rank
+        if not bool(mine.all()):
+            for k in cls._FIELDS:
+                v = getattr(out, k)
+                if v is not None:
+                    setattr(out, k, v[mine])
+        return out, step
+
     @classmethod
     def from_replicated(cls, atoms, grid, rank: int, device):
         """The atoms of ``atoms`` (the same structure on every rank) that ``rank`` owns; ids = indices."""
@@ -117,3 +183,22 @@ class DistributedAtoms:
         if atoms.has("momenta"):
             vel = torch.as_tensor(np.asarray(atoms.get_velocities()), dtype=torch.float64, device=dev)[mine]
         return cls(grid, rank, ids, pos[mine], numbers, masses, velocities=vel)
+
+
+
+def _bounds(dims, rank: int):
+    """Fractional corners of domain ``rank`` of a grid with ``dims``."""
+    Px, Py, Pz = dims
+    c = np.array([rank // (Py * Pz), (rank // Pz) % Py, rank % Pz], dtype=np.float64)
+    d = np.array(dims, dtype=np.float64)
+    return c / d, (c + 1) / d
+
+
+def _overlap_periodic(a0: float, a1: float, b0: float, b1: float) -> bool:
+    """Whether [a0, a1) overlaps [b0, b1) modulo 1 (fractional coordinates)."""
+    if a1 - a0 >= 1.0 or b1 - b0 >= 1.0:
+        return True
+    for k in (-1.0, 0.0, 1.0):
+        if a0 + k < b1 and b0 < a1 + k:
+            return True
+    return False

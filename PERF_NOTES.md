@@ -294,7 +294,9 @@ one GPU: the local list still holds the ghosts' own edges until they are filtere
 per rank once unsplit axes stay periodic locally instead of carrying ghost images, 592k before), 29.16M
 atoms 54.0 s per call; 31.1M ran out of memory in a fresh process until the per-layer exchange ran in
 column chunks through two 256 MB buffers (`halo_buffer_mb`, instead of buffers for whole 512-float rows):
-31.15M atoms 68.7 s per call (15.57M owned + 609k ghosts per rank; tiles shrink near the limit), 33.2M fails. Per rank about 15.2M local atoms
+31.15M atoms 68.7 s per call (15.57M owned + 609k ghosts per rank; tiles shrink near the limit), 33.2M fails.
+dd MD (NVT Langevin, skin 0.5 A) at 10.0M atoms on two A100s: 19.7 s per step including the initial build and
+one rebuild with migration in 10 steps (0.51M atom-steps/s); a plain force call is 17.1 s. Per rank about 15.2M local atoms
 against 16.9M on one GPU: the two halo buffers (rows x 512 floats, about 1.2 GB each at 583k ghost rows)
 and about 110 B/atom of driver state (ids, wrapped positions, image counters, the local position copy).
 The neighbour search takes a receiver limit, so ghosts get no edges (no filtered copy of the list).

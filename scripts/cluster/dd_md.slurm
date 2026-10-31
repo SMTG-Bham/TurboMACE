@@ -3,7 +3,9 @@
 # node/GPU counts for your cluster, e.g. 64 nodes x 4 GPUs:
 #   sbatch --account=<proj> --nodes=64 --ntasks-per-node=4 --gres=gpu:4 scripts/cluster/dd_md.slurm \
 #          model.tmace 400 100
-# Arguments: model, supercell repeats of the SrTiO3 unit cell per axis (5 atoms each), MD steps.
+# Arguments: model, supercell repeats of the SrTiO3 unit cell per axis (5 atoms each), MD steps in total.
+# Checkpoints go to ${TM_CKPT:-dd_ckpt} every ${TM_CKPT_EVERY:-1000} steps; submitting the same command again
+# resumes from the latest one (on any number of GPUs) until the total is reached.
 #SBATCH --job-name=tm-dd
 #SBATCH --cpus-per-task=8
 #SBATCH --time=2:00:00
@@ -20,7 +22,8 @@ import numpy as np
 from ase import Atoms
 from turbomace import load
 from turbomace.domain import init_from_slurm
-from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md
+import os
+from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md, restart
 
 model_path, reps, steps = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 rank, size, device = init_from_slurm()
@@ -30,10 +33,20 @@ unit = Atoms("SrTiO3", scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [
              cell=np.eye(3) * 3.905, pbc=True)
 skin = 0.5
 grid = Grid(unit.cell.array * reps, size, tm.r_max + skin)
-atoms = DistributedAtoms.from_unit_cell(unit, (reps,) * 3, grid, rank, device, rattle=0.02, seed=0)
+ckpt, every = os.environ.get("TM_CKPT", "dd_ckpt"), int(os.environ.get("TM_CKPT_EVERY", "1000"))
+if os.path.exists(os.path.join(ckpt, "latest")):
+    atoms, done = restart(ckpt, grid, rank, device)
+else:
+    atoms, done = DistributedAtoms.from_unit_cell(unit, (reps,) * 3, grid, rank, device, rattle=0.02, seed=0), 0
+steps -= done
+if steps <= 0:
+    sys.exit(0)  # already finished
+if rank == 0:
+    print(f"starting at step {done}, {steps} to go", flush=True)
 system = DomainSystem(tm, atoms, Comm(), skin=skin)
 t = time.perf_counter()
-log = md(system, steps, timestep=2.0, ensemble="nvt_langevin", temperature=300.0, log_interval=10,
+log = md(system, steps, first_step=done, timestep=2.0, ensemble="nvt_langevin", temperature=300.0, log_interval=10,
+         checkpoint_dir=ckpt, checkpoint_interval=every,
          callback=(lambda s, e, k, T: print(f"step {s} E {e:.6f} eV T {T:.1f} K", flush=True)) if rank == 0 else None)
 if rank == 0:
     n = 5 * reps ** 3
