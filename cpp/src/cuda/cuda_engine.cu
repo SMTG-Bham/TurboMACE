@@ -3649,6 +3649,21 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   // and the backward ops in reverse. Local values have a forward and a backward (replay) data buffer and a
   // gradient that is zeroed when its lifetime starts; proxies keep one buffer for the whole tile.
   int64_t tile_total = 0;
+  if (!dry)
+    for (auto& op : ops) op->overwrite.assign(op->in.size(), 0);
+  // the op whose backward first writes gradient k overwrites it instead of a zeroing pass, when it can (#34)
+  auto try_overwrite = [&](int i, int k) {
+    COp& op = *ops[size_t(i)];
+    int q = -1, uses = 0;
+    for (size_t j = 0; j < op.in.size(); ++j)
+      if (op.in[j] == k) {
+        q = int(j);
+        ++uses;
+      }
+    if (dry || uses != 1 || !op.may_overwrite(q)) return false;
+    op.overwrite[size_t(q)] = 1;
+    return true;
+  };
   for (TSeg& ts : tsegs) {
     ts.d_off_b.assign(size_t(n_val), -1);
     ts.zero_at.clear();
@@ -3730,7 +3745,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       if (b.kind == 2) {  // zero (or seed) a local gradient right before its first backward step
         const int j = ts.last - (b.lo - (F + 1 + nrep));
         if (ts.seed_energy && b.v == E_id) ts.seed_at = j;
-        else ts.zero_at[j].push_back({b.off, values[size_t(b.v)].width()});
+        else if (!try_overwrite(j, b.v)) ts.zero_at[j].push_back({b.off, values[size_t(b.v)].width()});
       }
     }
     (void)in_seg;
@@ -3766,7 +3781,6 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   }
 
   zero_before.assign(size_t(n_ops), {});
-  for (auto& op : ops) op->overwrite.assign(op->in.size(), 0);
   zero_init.clear();
   for (TSeg& ts : tsegs) ts.zero_block.clear();
   for (int k = 0; k < n_val; ++k) {
@@ -3795,18 +3809,11 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     if (done) continue;
     for (int i = 0; i < n_ops; ++i)
       if (t_bwd[size_t(i)] == lo) {
-        COp& op = *ops[size_t(i)];
-        int q = -1, uses = 0;
-        for (size_t j = 0; j < op.in.size(); ++j)
-          if (op.in[j] == k) {
-            q = int(j);
-            ++uses;
-          }
-        if (uses == 1 && tseg_of[size_t(i)] < 0 && op.may_overwrite(q)) op.overwrite[size_t(q)] = 1;  // no zeroing
-        else zero_before[size_t(i)].push_back({grad_glob[size_t(k)], n});
-        if (env_flag("TM_DEBUG") && !dry)
-          fprintf(stderr, "grad %d (width %lld): first writer %s%s\n", k, (long long)v.width(), op.tag.c_str(),
-                  op.ovw(q) ? " overwrites" : " after zeroing");
+        const bool ow = tseg_of[size_t(i)] < 0 && try_overwrite(i, k);
+        if (!ow) zero_before[size_t(i)].push_back({grad_glob[size_t(k)], n});
+        if (env_flag("TM_DEBUG"))
+          fprintf(stderr, "grad %d (width %lld): first writer %s%s\n", k, (long long)v.width(),
+                  ops[size_t(i)]->tag.c_str(), ow ? " overwrites" : " after zeroing");
       }
   }
   plan_key[0] = N;
