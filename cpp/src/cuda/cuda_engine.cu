@@ -2848,7 +2848,7 @@ struct CSymcon : COp {
     // ---- backward
     o << "extern \"C\" __global__ void symcon_bwd_jit(long long N, int C, const int* __restrict__ species, "
          "const int* __restrict__ el_slot, const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX"
-      << params << ") {\n"
+      << params << ", int ovw) {\n"
       << gather(true);
     for (int i = 0; i < host.n_comp; ++i) o << "  fp gx" << i << " = 0;\n";
     for (size_t b = 0; b < host.blocks.size(); ++b) {
@@ -2882,8 +2882,9 @@ struct CSymcon : COp {
     }
     for (int i = 0; i < host.n_comp; ++i) {
       const auto& B = host.ir_in.b[host.comp_block[i]];
-      o << "  GX[N * " << B.off << "LL + (n * " << 2 * B.l + 1 << "LL + " << host.comp_m[i] << ") * C + u] += gx" << i
-        << ";\n";
+      const std::string at = "GX[N * " + std::to_string(B.off) + "LL + (n * " + std::to_string(2 * B.l + 1) + "LL + " +
+                             std::to_string(host.comp_m[i]) + ") * C + u]";
+      o << "  " << at << " = (ovw ? (fp)0 : " << at << ") + gx" << i << ";\n";
     }
     o << "}\n";
     return o.str();
@@ -2957,6 +2958,8 @@ struct CSymcon : COp {
       for (auto& K : blks) cfs.push_back(K.coef.p);
       std::vector<void*> args = {&Nn, &Ci, &a_sp, &a_el, &a_in, &a_GO, &a_GX};
       for (auto& c_ : cfs) args.push_back(&c_);
+      int ovw_i = ovw(0) ? 1 : 0;  // every (node, channel) thread writes every input component
+      args.push_back(&ovw_i);
       const long long thr = Nn * Ci;
       if (cuLaunchKernel(jit_bwd, unsigned((thr + 127) / 128), 1, 1, 128, 1, 1, 0, E.stream, args.data(), nullptr) != CUDA_SUCCESS)
         throw cuda_detail::RuntimeError("NVRTC symcon backward launch failed");
@@ -2967,6 +2970,7 @@ struct CSymcon : COp {
           E.gv.N, d, K.dev, E.gv.species.p, E.val(in[0]).data.p, E.val(out).grad.p,
           E.val(in[0]).grad.p);
   }
+  bool may_overwrite(int q) const override { return q == 0 && jit_bwd != nullptr; }  // generic path accumulates
 };
 
 struct CEdgeMlp : COp {
@@ -3800,6 +3804,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
           }
         if (uses == 1 && tseg_of[size_t(i)] < 0 && op.may_overwrite(q)) op.overwrite[size_t(q)] = 1;  // no zeroing
         else zero_before[size_t(i)].push_back({grad_glob[size_t(k)], n});
+        if (env_flag("TM_DEBUG") && !dry)
+          fprintf(stderr, "grad %d (width %lld): first writer %s%s\n", k, (long long)v.width(), op.tag.c_str(),
+                  op.ovw(q) ? " overwrites" : " after zeroing");
       }
   }
   plan_key[0] = N;
