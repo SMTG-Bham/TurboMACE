@@ -148,6 +148,7 @@ call, and switches to receiver tiling on its own when a call would not otherwise
   | `keep_narrow` | 64 | recomputing tiled layers keep values up to this many columns (0: recompute everything) |
   | `recompute_inputs` | on | rebuild a recomputing layer's species-derived inputs just before its backward instead of holding them |
   | `regrow_tiles` | on | when no tile size met the automatic margin, grow the tiles on the next call from the measured free memory |
+  | `node_virial` | -1 | tiled runs: keep the per-atom virial (72 bytes per atom) or add each tile's virials to per-system sums (-1: per-system when tile lists are built lazily; the stress then differs at rounding level) |
   | `sender_chunk_rows` | 0 | untiled runs: conv sender pass in blocks of this many receivers (4 bytes per edge; about 1% faster at 400k atoms) |
 
   With the defaults, MACE-OMAT-0 medium, fp32, one A100 80 GB, SrTiO3: up to 15.6M atoms (14.0M: 51 s,

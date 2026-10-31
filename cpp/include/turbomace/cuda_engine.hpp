@@ -71,6 +71,11 @@ class CudaEngine {
   // keeps per-block sender lists (4 bytes per edge) for better cache reuse.
   void set_sender_chunk_rows(int64_t rows);
   int64_t sender_chunk_rows() const;
+  // Tiled runs: keep the per-atom virial (72 bytes per atom) until the end, or add each tile's receivers to
+  // per-system sums as it finishes (another summation order; up to 64 systems). -1 (default): per-system sums
+  // when tile lists are built lazily, 0 always per-system, 1 always per-atom.
+  void set_node_virial(int mode);
+  int node_virial() const;
   // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
@@ -155,6 +160,11 @@ class CudaEngineF32 {
   // keeps per-block sender lists (4 bytes per edge) for better cache reuse.
   void set_sender_chunk_rows(int64_t rows);
   int64_t sender_chunk_rows() const;
+  // Tiled runs: keep the per-atom virial (72 bytes per atom) until the end, or add each tile's receivers to
+  // per-system sums as it finishes (another summation order; up to 64 systems). -1 (default): per-system sums
+  // when tile lists are built lazily, 0 always per-system, 1 always per-atom.
+  void set_node_virial(int mode);
+  int node_virial() const;
   // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().

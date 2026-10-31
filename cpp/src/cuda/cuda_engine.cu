@@ -432,6 +432,11 @@ struct CudaEngineImpl {
   // per-atom virial are accumulated tile by tile (#29)
   bool geo_tiled = false;
   DBuf<double> tile_vec, tile_r, tile_dvec, f_int, w_node;
+  // node_virial: -1 (default) keep the per-atom virial buffer unless tile lists are built lazily, 0 never (each
+  // tile adds its receivers' virials to per-system sums; up to 64 systems), 1 always (#35)
+  int node_virial = -1;
+  bool vir_per_sys = false;
+  DBuf<double> tile_w, vir_acc;
   DBuf<fp> tile_gr;
   const double* cur_pos = nullptr;
   const double* cur_shifts = nullptr;
@@ -694,7 +699,7 @@ __global__ void k_tile_dvec(int64_t n, const double* __restrict__ vec, const dou
 // receivers of the tile: f[n] -= sum of dE/dvec over its edges, w[n] += sum vec (x) dE/dvec (fixed order)
 __global__ void k_tile_recv_forces(int64_t nt, int64_t n0, const int64_t* __restrict__ row_ptr, int64_t e0,
                                    const double* __restrict__ vec, const double* __restrict__ dvec, double* f,
-                                   double* w) {
+                                   double* w, bool set_w) {
   const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (j >= nt) return;
   const int64_t n = n0 + j;
@@ -707,7 +712,7 @@ __global__ void k_tile_recv_forces(int64_t nt, int64_t n0, const int64_t* __rest
     }
   }
   for (int a = 0; a < 3; ++a) f[3 * n + a] -= fs[a];
-  for (int k = 0; k < 9; ++k) w[9 * n + k] += W[k];
+  for (int k = 0; k < 9; ++k) w[9 * n + k] = (set_w ? 0.0 : w[9 * n + k]) + W[k];
 }
 // senders of the tile's edges: f[s] += sum of dE/dvec over its edges into the tile (fixed order)
 __global__ void k_tile_send_forces(int64_t ns, const int32_t* __restrict__ snodes, const int64_t* __restrict__ sptr,
@@ -908,6 +913,25 @@ __device__ void block_reduce(double (&v)[NV], double* sh) {
     __syncthreads();
   }
   for (int k = 0; k < NV; ++k) v[k] = sh[k * B];
+}
+// one tile's receiver virials (wt, [nt][9]) added to their systems' sums (block per system, fixed order, #35)
+__global__ void k_tile_sys_virial(int64_t nt, int64_t n0, const int32_t* __restrict__ system,
+                                  const double* __restrict__ wt, double* acc) {
+  extern __shared__ double sh[];
+  const int s = blockIdx.x;
+  double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  for (int64_t j = threadIdx.x; j < nt; j += blockDim.x)
+    if (system[n0 + j] == s)
+      for (int k = 0; k < 9; ++k) W[k] += wt[9 * j + k];
+  block_reduce<9>(W, sh);
+  if (threadIdx.x == 0)
+    for (int k = 0; k < 9; ++k) acc[9 * s + k] += W[k];
+}
+__global__ void k_sys_virial_sym(int64_t S, const double* __restrict__ acc, double* virial) {
+  const int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (s >= S) return;
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b) virial[9 * s + 3 * a + b] = 0.5 * (acc[9 * s + 3 * a + b] + acc[9 * s + 3 * b + a]);
 }
 
 // per-system energy: block per system over its nodes (internal order)
@@ -3484,6 +3508,12 @@ void TM_ENGINE::set_sender_chunk_rows(int64_t rows) {
   impl->drop_graph();
 }
 int64_t TM_ENGINE::sender_chunk_rows() const { return impl->sender_chunk; }
+void TM_ENGINE::set_node_virial(int mode) {
+  if (mode < -1 || mode > 1) throw std::invalid_argument("node_virial must be -1 (auto), 0 or 1");
+  impl->node_virial = mode;
+  impl->drop_graph();
+}
+int TM_ENGINE::node_virial() const { return impl->node_virial; }
 void TM_ENGINE::set_recompute_inputs(bool on) {
   impl->recompute_inputs = on;
   impl->plan_key[0] = -1;
@@ -4662,7 +4692,7 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
                     bytes(E.c_sptr) + bytes(E.ts_snodes) + bytes(E.ts_sedges) + bytes(E.ts_sptr);
   m["tile_edges"] = bytes(E.tile_y) + bytes(E.tile_gy) + bytes(E.tile_vec) + bytes(E.tile_r) + bytes(E.tile_dvec) +
                     bytes(E.tile_gr);
-  m["node_forces"] = bytes(E.f_int) + bytes(E.w_node);
+  m["node_forces"] = bytes(E.f_int) + bytes(E.w_node) + bytes(E.tile_w) + bytes(E.vir_acc);
   m["tile_rows_active"] = E.active_tile_rows;
   size_t free_b = 0, total_b = 0;
   if (cudaSetDevice(E.device) == cudaSuccess && cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
@@ -4915,7 +4945,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       E.tile_dvec.ensure_exact(size_t(std::max<int64_t>(3 * E.tile_max_edges, 1)));
       E.tile_gr.ensure_exact(size_t(std::max<int64_t>(E.tile_max_edges, 1)));
       E.f_int.ensure(size_t(3 * N));
-      E.w_node.ensure(size_t(9 * N));
+      E.vir_per_sys = S <= 64 && (E.node_virial == 0 || (E.node_virial < 0 && E.lazy_lists));
+      if (E.vir_per_sys) {  // tile-sized receiver virials and per-system sums instead of 72 bytes per atom
+        E.w_node = DBuf<double>();
+        E.tile_w.ensure_exact(size_t(9 * std::max<int64_t>(E.active_tile_rows, 1)));
+        E.vir_acc.ensure(size_t(9 * std::max<int64_t>(S, 1)));
+      } else {
+        E.tile_w = DBuf<double>();
+        E.w_node.ensure(size_t(9 * N));
+      }
     }
     if (E.tile_vec.p != v0) E.drop_graph();
   } else {
@@ -5047,7 +5085,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (!E.geo_tiled) E.g_vec.ensure(3 * Ne);
   if (E.geo_tiled) {  // tiles add forces and the per-atom virial (#29)
     if (N) CK(cudaMemsetAsync(E.f_int.p, 0, 3 * N * sizeof(double), E.stream));
-    if (N) CK(cudaMemsetAsync(E.w_node.p, 0, 9 * N * sizeof(double), E.stream));
+    if (N && !E.vir_per_sys) CK(cudaMemsetAsync(E.w_node.p, 0, 9 * N * sizeof(double), E.stream));
+    if (S && E.vir_per_sys) CK(cudaMemsetAsync(E.vir_acc.p, 0, 9 * S * sizeof(double), E.stream));
   } else if (E.y_tiled && Ne) {
     CK(cudaMemsetAsync(E.g_vec.p, 0, 3 * Ne * sizeof(double), E.stream));  // tiles add into it
   }
@@ -5118,7 +5157,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
                                                                 E.tile_gr.p, E.tile_dvec.p, E.sh_lmax, nY);
           if (t.n1 > t.n0)
             k_tile_recv_forces<<<nblocks(t.n1 - t.n0, 128), 128, 0, E.stream>>>(
-                t.n1 - t.n0, t.n0, g.row_ptr.p, e0, E.tile_vec.p, E.tile_dvec.p, E.f_int.p, E.w_node.p);
+                t.n1 - t.n0, t.n0, g.row_ptr.p, e0, E.tile_vec.p, E.tile_dvec.p, E.f_int.p,
+                E.vir_per_sys ? E.tile_w.p - 9 * t.n0 : E.w_node.p, E.vir_per_sys);
+          if (E.vir_per_sys && S && t.n1 > t.n0)
+            k_tile_sys_virial<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(t.n1 - t.n0, t.n0, g.system.p,
+                                                                                    E.tile_w.p, E.vir_acc.p);
           if (E.gv.n_snd)
             k_tile_send_forces<<<nblocks(E.gv.n_snd, 128), 128, 0, E.stream>>>(
                 E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, e0, E.tile_dvec.p, E.f_int.p);
@@ -5154,7 +5197,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (E.geo_tiled) {  // forces and virial were accumulated per tile (#29)
     if (need_forces && fo_p && N)
       k_scatter3<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.node_perm.p, E.f_int.p, (double*)fo_p);
-    if (need_virial && vi_p && S)
+    if (need_virial && vi_p && S && E.vir_per_sys)
+      k_sys_virial_sym<<<nblocks(S, 64), 64, 0, E.stream>>>(S, E.vir_acc.p, (double*)vi_p);
+    else if (need_virial && vi_p && S)
       k_sys_virial_nodes<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
                                                                                  E.w_node.p, (double*)vi_p);
     prof.end();

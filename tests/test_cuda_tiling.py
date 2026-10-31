@@ -70,6 +70,7 @@ def test_tradeoff_switches_keep_results(precision):
     e.tile_rows = 7
     e.checkpointing = True
     e.keep_tiles = 0
+    e.node_virial = 1  # the per-system virial sums another way (test below)
     ref = None
     for lazy, narrow, rec in itertools.product((0, 1), (0, 64), (False, True)):
         e.lazy_tile_lists, e.keep_narrow, e.recompute_inputs = lazy, narrow, rec
@@ -113,3 +114,36 @@ def test_sender_chunks_match_one_pass(precision):
         assert np.abs(out[k] - ref[k]).max() / (np.abs(ref[k]).max() + 1e-30) < tol, k
     with pytest.raises(ValueError):
         tm.engine.sender_chunk_rows = -1
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_node_virial_switch(precision):
+    """Tiled runs can add each tile's virials to per-system sums instead of keeping a per-atom buffer (#35):
+    energies and forces unchanged, the virial equal to rounding and deterministic."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model()), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+    e = tm.engine
+    assert e.node_virial == -1
+    e.tile_rows = 7
+    e.node_virial = 1
+    per_atom = tm.compute_graph(g, node_energy=True)
+    e.node_virial = 0
+    per_sys = tm.compute_graph(g, node_energy=True)
+    again = tm.compute_graph(g, node_energy=True)
+    tol = 1e-12 if precision == "fp64" else 1e-6
+    for k in per_atom:
+        assert np.array_equal(per_sys[k], again[k]), k
+        if k == "dE_dstrain":  # the virial
+            assert np.abs(per_sys[k] - per_atom[k]).max() <= tol * (np.abs(per_atom[k]).max() + 1e-30), k
+        else:
+            assert np.array_equal(per_sys[k], per_atom[k]), k
+    with pytest.raises(ValueError):
+        e.node_virial = 3
