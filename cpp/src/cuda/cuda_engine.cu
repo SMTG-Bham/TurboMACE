@@ -377,6 +377,23 @@ struct CudaEngineImpl {
   DBuf<int64_t> rg_seg;
   DBuf<char> rg_tmp;
   void tile_edges(const Tile& t);
+  // Domain decomposition (#38): this engine holds one rank's atoms, owned ones (receivers) and ghosts within one
+  // cutoff of them (the recv_idx rows: no energy gradient seed; callers sum the owned node energies). The graph-sized input of every interaction
+  // layer after the first is exchanged: its owned rows that are ghosts on other ranks are sent before that
+  // layer's forward (ghost rows filled), and its ghost rows' gradients are returned to their owners after that
+  // layer's backward (added there, zeroed here). The caller's callback moves the packed buffers between ranks.
+  struct Halo {
+    bool on = false;
+    DBuf<uint8_t> ghost;  // per internal node
+    std::vector<int64_t> send_off, recv_off;  // per peer, rows into send_idx / recv_idx (prefix offsets)
+    DBuf<int32_t> send_idx, recv_idx;         // internal node indices
+    fp* sendbuf = nullptr;
+    fp* recvbuf = nullptr;
+    int64_t cap = 0;                          // elements of each buffer
+    std::function<void(int, int64_t)> cb;     // (0 forward, 1 reverse; row width)
+  } halo;
+  void halo_exchange(int v, bool reverse);
+  bool halo_value(int op, int& v) const;  // op is an interaction layer (conv) whose input is exchanged
   void check_regen();  // TM_REGEN_CHECK: every tile's regenerated edges against the stored ones
   int64_t sender_chunk = 0;
   std::vector<Tile> chunks;
@@ -3555,6 +3572,56 @@ void TM_ENGINE::set_regen_edges(int mode) {
 }
 int TM_ENGINE::regen_edges() const { return impl->regen_mode; }
 static __global__ void k_inv_perm(int64_t N, const int64_t* __restrict__ perm, int32_t* inv);
+static __global__ void k_map_local(int64_t n, const int32_t* __restrict__ inv, int32_t* idx);
+static __global__ void k_mark_ghost(int64_t n, const int32_t* __restrict__ idx, uint8_t* flag);
+void TM_ENGINE::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
+                         uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
+                         std::function<void(int, int64_t)> callback) {
+  auto& E = *impl;
+  E.require_usable();
+  CK(cudaSetDevice(E.device));
+  if (send_off.empty() || recv_off.size() != send_off.size())
+    throw std::invalid_argument("set_halo: send_off and recv_off need one prefix offset per peer plus one");
+  const int64_t N = E.g.N, ns = send_off.back(), nr = recv_off.back();
+  if (!N) throw std::invalid_argument("set_halo needs the prepared graph of this rank (prepare_graph)");
+  auto local = [&](DBuf<int32_t>& dst, uintptr_t src, int64_t n) {  // input order -> internal order
+    dst.ensure_exact(size_t(std::max<int64_t>(n, 1)));
+    if (!n) return;
+    CK(cudaMemcpyAsync(dst.p, reinterpret_cast<const void*>(src), size_t(n) * 4, cudaMemcpyDeviceToDevice, E.stream));
+    E.cl_inv.ensure_exact(size_t(N));
+    k_inv_perm<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.g.node_perm.p, E.cl_inv.p);
+    k_map_local<<<nblocks(n, 256), 256, 0, E.stream>>>(n, E.cl_inv.p, dst.p);
+  };
+  local(E.halo.send_idx, send_idx, ns);
+  local(E.halo.recv_idx, recv_idx, nr);
+  E.halo.ghost.ensure_exact(size_t(N));
+  CK(cudaMemsetAsync(E.halo.ghost.p, 0, size_t(N), E.stream));
+  if (nr) k_mark_ghost<<<nblocks(nr, 256), 256, 0, E.stream>>>(nr, E.halo.recv_idx.p, E.halo.ghost.p);
+  CK(cudaStreamSynchronize(E.stream));
+  E.halo.send_off = send_off;
+  E.halo.recv_off = recv_off;
+  E.halo.sendbuf = reinterpret_cast<fp*>(sendbuf);
+  E.halo.recvbuf = reinterpret_cast<fp*>(recvbuf);
+  E.halo.cap = capacity;
+  E.halo.cb = std::move(callback);
+  E.halo.on = true;
+  E.drop_graph();  // a captured CUDA graph cannot call back into the host
+}
+int64_t TM_ENGINE::halo_width() const {  // floats per row of the widest exchanged layer input
+  auto& E = *impl;
+  int64_t w = 0;
+  bool first = true;
+  for (const auto& op : E.ops)
+    if (op->tag == "conv") {
+      if (!first) w = std::max(w, E.values[size_t(op->in[0])].width());
+      first = false;
+    }
+  return w;
+}
+void TM_ENGINE::clear_halo() {
+  impl->halo = CudaEngineImpl::Halo{};
+  impl->drop_graph();
+}
 void TM_ENGINE::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
                               uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, int64_t n_bin_start,
                               double cutoff, bool self_interaction, uintptr_t stream) {
@@ -4738,6 +4805,7 @@ static __global__ void k_regen_edges(int64_t n0, int64_t nt, const int64_t* __re
   const int64_t r = int64_t(blockIdx.x) * (blockDim.x >> 5) + (threadIdx.x >> 5);
   if (r >= nt) return;
   const int64_t n = n0 + r, j = node_perm[n];
+  if (row_ptr[n + 1] == row_ptr[n]) return;  // no edges to rebuild (also a domain's ghost rows, #38)
   const NlSys& T = tab[sys[j]];
   const int64_t mine = regen_lane<false>(j, lane, T, bin_id[j], wrap, xw, order, bin_start, rc2, self_inter, 0,
                                          key, val, osnd, osh);
@@ -4773,6 +4841,7 @@ static __global__ void k_regen_warp(int64_t n0, int64_t nt, const int64_t* __res
   const int64_t r = int64_t(blockIdx.x) * 4 + w;
   if (r >= nt) return;
   const int64_t n = n0 + r, j = node_perm[n], L = row_ptr[n + 1] - row_ptr[n];
+  if (L == 0) return;  // no edges to rebuild (also a domain's ghost rows, #38)
   if (lane == 0) scnt[w] = 0;
   __syncwarp();
   const NlSys& T = tab[sys[j]];
@@ -4896,6 +4965,100 @@ static __global__ void k_regen_cmp(int64_t ne, int64_t e0, const int32_t* __rest
   if (snd[k] != gs[e] || sh[3 * k] != s[0] || sh[3 * k + 1] != s[1] || sh[3 * k + 2] != s[2]) atomicAdd(bad, 1ull);
 }
 
+
+// halo rows (#38): row k of the packed buffer is node idx[k] of a NodeFeat/Node value (blocks of `dim` columns at
+// N * off; up to 8 blocks), `width` = sum of dims
+struct HaloBlocks {
+  int nb;
+  int64_t off[8], dim[8], cum[8];
+};
+static __global__ void k_halo_pack(int64_t rows, const int32_t* __restrict__ idx, int64_t N, HaloBlocks B,
+                                   int64_t width, const fp* __restrict__ src, fp* dst, bool zero_src) {
+  const int64_t g = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (g >= rows * width) return;
+  const int64_t k = g / width, q = g - k * width;
+  int b = 0;
+  while (b + 1 < B.nb && q >= B.cum[b + 1]) ++b;
+  const int64_t at = N * B.off[b] + int64_t(idx[k]) * B.dim[b] + (q - B.cum[b]);
+  dst[g] = src[at];
+  if (zero_src) const_cast<fp*>(src)[at] = fp(0);
+}
+static __global__ void k_halo_unpack(int64_t rows, const int32_t* __restrict__ idx, int64_t N, HaloBlocks B,
+                                     int64_t width, const fp* __restrict__ src, fp* dst, bool add) {
+  const int64_t g = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (g >= rows * width) return;
+  const int64_t k = g / width, q = g - k * width;
+  int b = 0;
+  while (b + 1 < B.nb && q >= B.cum[b + 1]) ++b;
+  const int64_t at = N * B.off[b] + int64_t(idx[k]) * B.dim[b] + (q - B.cum[b]);
+  dst[at] = add ? dst[at] + src[g] : src[g];
+}
+static __global__ void k_fill_owned(int64_t n, fp v, fp* y, const uint8_t* __restrict__ ghost) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) y[i] = ghost[i] ? fp(0) : v;
+}
+static __global__ void k_mark_ghost(int64_t n, const int32_t* __restrict__ idx, uint8_t* flag) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) flag[idx[i]] = 1;
+}
+static __global__ void k_map_local(int64_t n, const int32_t* __restrict__ inv, int32_t* idx) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) idx[i] = inv[idx[i]];
+}
+
+bool CudaEngineImpl::halo_value(int op, int& v) const {
+  if (!halo.on || ops[size_t(op)]->tag != "conv") return false;
+  for (int j = 0; j < op; ++j)
+    if (ops[size_t(j)]->tag == "conv") {  // not the first layer: its input is made from neighbours' features
+      v = ops[size_t(op)]->in[0];
+      return true;
+    }
+  return false;
+}
+
+void CudaEngineImpl::halo_exchange(int v, bool reverse) {
+  const DValue& d = values[size_t(v)];
+  HaloBlocks B{};
+  int64_t width = 0;
+  if (d.kind == Kind::NodeFeat) {
+    B.nb = int(d.ir.b.size());
+    if (B.nb > 8) throw std::runtime_error("halo exchange supports up to 8 irreps blocks");
+    for (int k = 0; k < B.nb; ++k) {
+      B.off[k] = d.ir.b[size_t(k)].off;
+      B.dim[k] = d.ir.block_dim(k);
+      B.cum[k] = width;
+      width += B.dim[k];
+    }
+  } else {
+    B.nb = 1;
+    B.off[0] = 0;
+    B.dim[0] = B.cum[0] = 0;
+    B.dim[0] = d.cols;
+    width = d.cols;
+  }
+  const int64_t ns = halo.send_off.back(), nr = halo.recv_off.back();
+  if (std::max(ns, nr) * width > halo.cap) throw std::runtime_error("halo buffers are too small for this exchange");
+  const int64_t N = g.N;
+  if (!reverse) {  // owned rows to the ranks that hold them as ghosts; ghost rows from their owners
+    if (ns) k_halo_pack<<<nblocks(ns * width, 256), 256, 0, stream>>>(ns, halo.send_idx.p, N, B, width, d.data.p,
+                                                                     halo.sendbuf, false);
+    CK(cudaStreamSynchronize(stream));
+    halo.cb(0, width);
+    if (nr) k_halo_unpack<<<nblocks(nr * width, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, width, halo.recvbuf,
+                                                                       d.data.p, false);
+  } else {  // ghost rows' gradients back to their owners, added in peer order (a row can be a ghost on several)
+    if (nr) k_halo_pack<<<nblocks(nr * width, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, width, d.grad.p,
+                                                                     halo.sendbuf, true);
+    CK(cudaStreamSynchronize(stream));
+    halo.cb(1, width);
+    for (size_t r = 0; r + 1 < halo.send_off.size(); ++r) {
+      const int64_t a = halo.send_off[r], rows = halo.send_off[r + 1] - a;
+      if (rows)
+        k_halo_unpack<<<nblocks(rows * width, 256), 256, 0, stream>>>(rows, halo.send_idx.p + a, N, B, width,
+                                                                      halo.recvbuf + a * width, d.grad.p, true);
+    }
+  }
+}
 void CudaEngineImpl::tile_edges(const Tile& t) {
   if (!regen_active) return;
   const int64_t n0 = t.n0, nt = t.n1 - t.n0, e0 = row_ptr_h[size_t(n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
@@ -5397,6 +5560,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   prof.end();
   for (int i = 0; i < int(E.ops.size());) {
     const int ti = E.tseg_first[size_t(i)];
+    if (int hv = -1; E.halo_value(i, hv)) {  // this layer's input from the other ranks (#38)
+      prof.begin("halo forward");
+      E.halo_exchange(hv, false);
+      prof.end();
+    }
     if (ti < 0) {
       prof.begin("fwd " + E.ops[size_t(i)]->tag);
       E.ops[size_t(i)]->forward(E);
@@ -5479,7 +5647,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     if (vi_p && S) CK(cudaMemsetAsync((void*)vi_p, 0, 9 * S * sizeof(double), E.stream));
     return;
   }
-  if (N && !E.energy_tiled) k_fill<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p);
+  if (N && !E.energy_tiled) {
+    if (E.halo.on)  // ghosts carry no energy (#38)
+      k_fill_owned<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p, E.halo.ghost.p);
+    else
+      k_fill<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p);
+  }
   if (!E.geo_tiled) E.g_vec.ensure(3 * Ne);
   if (E.geo_tiled) {  // tiles add forces and the per-atom virial (#29)
     if (N) CK(cudaMemsetAsync(E.f_int.p, 0, 3 * N * sizeof(double), E.stream));
@@ -5540,7 +5713,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
               zero(local_grads);
             }
             if (ts.seed_at == j && nt)
-              k_fill<<<nblocks(nt, 256), 256, 0, E.stream>>>(nt, 1.0, E.tile_arena.p + ts.g_off[size_t(E.E_id)]);
+              if (E.halo.on)
+                k_fill_owned<<<nblocks(nt, 256), 256, 0, E.stream>>>(nt, 1.0, E.tile_arena.p + ts.g_off[size_t(E.E_id)],
+                                                                      E.halo.ghost.p + t.n0);
+              else
+                k_fill<<<nblocks(nt, 256), 256, 0, E.stream>>>(nt, 1.0, E.tile_arena.p + ts.g_off[size_t(E.E_id)]);
             op.backward(E);
             prof.end();
           }
@@ -5572,6 +5749,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       }
       E.tile_bind(ts, false);
       E.full_view();
+      if (int hv = -1; E.halo_value(ts.first, hv)) {  // ghost rows' gradients to their owners (#38)
+        prof.begin("halo reverse");
+        E.halo_exchange(hv, true);
+        prof.end();
+      }
       i = ts.first;  // the loop's --i continues before the layer
       continue;
     }
@@ -5589,6 +5771,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       prof.begin("bwd " + op.tag);
       zero(E.zero_before[size_t(i)]);
       op.backward(E);
+      prof.end();
+    }
+    if (int hv = -1; E.halo_value(i, hv)) {
+      prof.begin("halo reverse");
+      E.halo_exchange(hv, true);
       prof.end();
     }
   }
@@ -5631,7 +5818,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     const char* v = std::getenv("TM_GRAPH");
     return v ? std::atoi(v) : -1;
   }();
-  const bool graphs_on = graph_mode == 1 || (graph_mode < 0 && N < 256);
+  const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < 256));  // no host callbacks in a graph
   if (!graphs_on || !E.inputs.empty() || prof.on || N == 0) {
     pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, node_energy);
     CK(cudaGetLastError());

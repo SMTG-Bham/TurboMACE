@@ -125,6 +125,21 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_prop_rw("sender_chunk_rows", &CudaEngine::sender_chunk_rows, &CudaEngine::set_sender_chunk_rows)
       .def_prop_rw("node_virial", &CudaEngine::node_virial, &CudaEngine::set_node_virial)
       .def_prop_rw("regen_edges", &CudaEngine::regen_edges, &CudaEngine::set_regen_edges)
+      .def(
+          "set_halo",
+          [](CudaEngine& e, const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
+             uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
+             nb::callable callback) {
+            // the engine calls back with the GIL released (compute_ptr): take it for the Python call
+            nb::object cb = callback;
+            e.set_halo(send_off, send_idx, recv_off, recv_idx, sendbuf, recvbuf, capacity,
+                       [cb](int kind, int64_t width) {
+                         nb::gil_scoped_acquire gil;
+                         cb(kind, width);
+                       });
+          })
+      .def("clear_halo", &CudaEngine::clear_halo)
+      .def_prop_ro("halo_width", &CudaEngine::halo_width)
       .def("set_cell_list", &CudaEngine::set_cell_list, nb::call_guard<nb::gil_scoped_release>())
       .def("set_image_cells", &CudaEngine::set_image_cells)
       .def("prepare_graph", &CudaEngine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
@@ -171,6 +186,21 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_prop_rw("sender_chunk_rows", &CudaEngineF32::sender_chunk_rows, &CudaEngineF32::set_sender_chunk_rows)
       .def_prop_rw("node_virial", &CudaEngineF32::node_virial, &CudaEngineF32::set_node_virial)
       .def_prop_rw("regen_edges", &CudaEngineF32::regen_edges, &CudaEngineF32::set_regen_edges)
+      .def(
+          "set_halo",
+          [](CudaEngineF32& e, const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
+             uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
+             nb::callable callback) {
+            // the engine calls back with the GIL released (compute_ptr): take it for the Python call
+            nb::object cb = callback;
+            e.set_halo(send_off, send_idx, recv_off, recv_idx, sendbuf, recvbuf, capacity,
+                       [cb](int kind, int64_t width) {
+                         nb::gil_scoped_acquire gil;
+                         cb(kind, width);
+                       });
+          })
+      .def("clear_halo", &CudaEngineF32::clear_halo)
+      .def_prop_ro("halo_width", &CudaEngineF32::halo_width)
       .def("set_cell_list", &CudaEngineF32::set_cell_list, nb::call_guard<nb::gil_scoped_release>())
       .def("set_image_cells", &CudaEngineF32::set_image_cells)
       .def("prepare_graph", &CudaEngineF32::prepare_graph, nb::call_guard<nb::gil_scoped_release>())

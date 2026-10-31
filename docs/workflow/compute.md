@@ -190,7 +190,33 @@ summation order). MD initial velocities follow each structure (`md(..., structur
 trajectories match; thermostat noise is drawn per batch, so stochastic trajectories differ from a
 one-GPU run with the same statistics. 24 SrTiO3 cells (450k atoms, MACE-OMAT-0 medium, fp32) on two
 A100 80 GB: `compute` 1.94x and 20 relaxation steps 1.99x faster than one GPU (`bench/multi_gpu.py`).
-One large system across GPUs is not supported yet.
+
+### One large system across GPUs
+
+`turbomace.domain.DomainDecomposition` splits one periodic structure across GPUs, one process per GPU
+(`torch.distributed` with NCCL; `init_from_slurm()` sets it up under `srun -n P` or `torchrun`):
+
+```python
+from turbomace import load
+from turbomace.domain import DomainDecomposition, init_from_slurm
+
+rank, size, device = init_from_slurm()
+model = load("model.tmace", device=device, precision="fp32")
+out = DomainDecomposition(model).compute(atoms)  # same atoms on every rank; every rank gets the result
+```
+
+The structure is cut into slabs along its periodic lattice direction with the widest plane spacing. A rank
+owns the atoms in its slab and holds as ghosts the atoms (periodic images included) within one cutoff of
+it; only owned atoms receive edges. Before every interaction layer after the first, the engine exchanges
+the ghost rows of that layer's input with the ranks that own them, and after that layer's backward pass
+it returns the ghosts' gradients to their owners (as symmetrix-xl does through LAMMPS, here with NCCL).
+Forces on ghosts go back to their owners; energies and virials are summed. Results agree with one GPU to
+rounding; tiling and the other large-system switches work per rank. 10.0M atoms of SrTiO3
+(MACE-OMAT-0 medium, fp32) on two A100 80 GB: 18.95 s per call against 37.3 s on one (1.97x); two
+A100s hold 29.2M atoms (60 s per call after the first).
+
+Current limits: slabs along one direction (each slab plus two cutoffs must fit in one period), positions
+replicated on every rank, single-point evaluations (no MD or relaxation driver yet).
 
 ## Threads
 

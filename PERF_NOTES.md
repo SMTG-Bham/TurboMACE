@@ -284,6 +284,12 @@ one shared-memory append pass and a per-warp bitonic sort: 36.7 -> 37.3 s (+1.8%
 dropped inside the planner, before the arena is allocated, or the peak still held both. Capacity with the
 defaults: 16,875,000 atoms (94.9 s per call, 1k-row tiles); 16.21M atoms 78.7 s with 16k-row tiles; 17.21M
 runs out of memory.
+Multi-GPU (two A100-SXM4 80 GB on one node, NVLink, fp32, MACE-OMAT-0 medium). Batches (`MultiGPU`, #37):
+24 SrTiO3 cells, 450k atoms, compute 1.26 -> 0.65 s (1.94x), 20 relaxation steps 24.6 -> 12.3 s (1.99x).
+One system (`DomainDecomposition`, #38; slabs, per-layer exchange of the layer-2 input over NCCL):
+10.0M atoms 37.3 -> 18.95 s per call (1.97x; 286k ghosts per rank, 5.7%); 29.16M atoms fit (60.2 s per
+call after the first; 33.2M runs out of memory). Per rank that is about 15.2M local atoms against 16.9M on
+one GPU: the local list still holds the ghosts' own edges until they are filtered out.
 The largest untiled system (auto_tile off): 1,191,640 atoms (4.76 s per compute() call); 1.25M runs out of
 memory. Per atom, compute() at 1.08M untiled (3.9 us) is no faster than tiled 10M (3.8 us).
 

@@ -2,6 +2,7 @@
 // CUDA backend (plain C++ interface; implementation in cpp/src/cuda/).
 // All array arguments of compute() are *device* pointers on the given stream.
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -80,6 +81,18 @@ class CudaEngine {
   // tile's from the cell list of the neighbour search that built the graph (same order, same bits; about 2%
   // slower). -1 (default) when tile lists are built lazily, 0 never, 1 always (needs set_cell_list).
   // set_cell_list hands that cell list over after prepare_graph (turbomace.neighbors returns it).
+  // Domain decomposition (#38). The prepared graph holds this rank's owned atoms (the only receivers) and its
+  // ghosts (the recv_idx rows; no energy gradient, so callers sum the owned node energies). send_off/recv_off: per-peer prefix offsets into send_idx/recv_idx
+  // (int32 device arrays of node indices in input order: owned rows each peer needs, ghost rows each peer
+  // owns). Before every interaction layer after the first, the engine packs those owned rows of the layer's
+  // input into sendbuf, calls callback(0, width) to move sendbuf to the peers' recvbuf (rows in the same peer
+  // order), and fills the ghost rows; after that layer's backward it packs the ghost rows' gradients, calls
+  // callback(1, width) and adds what arrives to the owned rows. capacity: elements of each buffer.
+  void set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
+                uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
+                std::function<void(int, int64_t)> callback);
+  void clear_halo();
+  int64_t halo_width() const;  // floats per row of the widest exchanged layer input (buffer sizing)
   void set_regen_edges(int mode);
   int regen_edges() const;
   void set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
@@ -178,6 +191,18 @@ class CudaEngineF32 {
   // tile's from the cell list of the neighbour search that built the graph (same order, same bits; about 2%
   // slower). -1 (default) when tile lists are built lazily, 0 never, 1 always (needs set_cell_list).
   // set_cell_list hands that cell list over after prepare_graph (turbomace.neighbors returns it).
+  // Domain decomposition (#38). The prepared graph holds this rank's owned atoms (the only receivers) and its
+  // ghosts (the recv_idx rows; no energy gradient, so callers sum the owned node energies). send_off/recv_off: per-peer prefix offsets into send_idx/recv_idx
+  // (int32 device arrays of node indices in input order: owned rows each peer needs, ghost rows each peer
+  // owns). Before every interaction layer after the first, the engine packs those owned rows of the layer's
+  // input into sendbuf, calls callback(0, width) to move sendbuf to the peers' recvbuf (rows in the same peer
+  // order), and fills the ghost rows; after that layer's backward it packs the ghost rows' gradients, calls
+  // callback(1, width) and adds what arrives to the owned rows. capacity: elements of each buffer.
+  void set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
+                uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
+                std::function<void(int, int64_t)> callback);
+  void clear_halo();
+  int64_t halo_width() const;  // floats per row of the widest exchanged layer input (buffer sizing)
   void set_regen_edges(int mode);
   int regen_edges() const;
   void set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
