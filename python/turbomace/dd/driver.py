@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .grid import DIRECTIONS, Grid
+from .grid import Grid
 
 __all__ = ["DomainSystem", "md"]
 
@@ -68,8 +68,8 @@ class DomainSystem:
         send_counts = torch.tensor([len(x) for x in send_rows], dtype=torch.int64, device=dev)
         recv_counts = torch.empty_like(send_counts)
         # counts first (one int per direction)
-        self.comm.exchange([send_counts[d:d + 1] for d in range(len(DIRECTIONS))], self.send_rank,
-                           [recv_counts[d:d + 1] for d in range(len(DIRECTIONS))], self.recv_rank)
+        self.comm.exchange([send_counts[d:d + 1] for d in range(len(self.grid.directions))], self.send_rank,
+                           [recv_counts[d:d + 1] for d in range(len(self.grid.directions))], self.recv_rank)
         rc = recv_counts.tolist()
         shift = torch.as_tensor(self.shift, dtype=torch.float64, device=dev)
         sent_pos = [at.positions[idx] - shift[d] for d, idx in enumerate(send_rows)]
@@ -91,18 +91,14 @@ class DomainSystem:
         if large:
             tm.engine.release_workspace()
         cell_t = torch.as_tensor(self.grid.cell, dtype=torch.float64, device=dev)[None].contiguous()
-        pbc_t = torch.zeros((1, 3), dtype=torch.bool, device=dev)  # ghosts carry the images
+        # ghosts carry the images across split axes; axes with one domain stay periodic
+        pbc_t = torch.as_tensor(self.grid.periodic_local[None], dtype=torch.bool, device=dev)
         system = torch.zeros(N, dtype=torch.int64, device=dev)
         mode = int(getattr(tm.engine, "regen_edges", 0))
         cells = {} if (mode == 1 or (mode < 0 and large)) else None
         snd, rcv, esys, sh = batched_neighbor_list(pos, cell_t, pbc_t, tm.r_max + self.skin, system, 1, compact=True,
-                                                   cells=cells)
+                                                   cells=cells, receiver_limit=n_own)
         del esys
-        keep = rcv < n_own
-        snd, rcv, sh = snd[keep].contiguous(), rcv[keep].contiguous(), sh[keep].contiguous()
-        del keep
-        if large:
-            torch.cuda.empty_cache()
         self.species = torch.as_tensor(tm.species_of(numbers.cpu().numpy()), device=dev)
         self.system32 = system.to(torch.int32)
         self.version = next_graph_version()
@@ -132,7 +128,7 @@ class DomainSystem:
         self._send_idx = (torch.cat(self.send_rows) if self.send_off[-1] else torch.zeros(0, device=dev)).to(torch.int32)
         self._recv_idx = torch.arange(self.n_own, self.n_own + self.n_gh, dtype=torch.int32, device=dev)
         so, ro, comm = self.send_off, self.recv_off, self.comm
-        nd = len(DIRECTIONS)
+        nd = len(self.grid.directions)
 
         def segments(buf, off, w):
             return [buf[off[d] * w:off[d + 1] * w] for d in range(nd)]
@@ -186,7 +182,7 @@ class DomainSystem:
             f = res["forces"]
             dev = f.device
             # forces on ghosts back to their owners (reverse of the ghost segments), added per direction in order
-            nd = len(DIRECTIONS)
+            nd = len(self.grid.directions)
             sends = [f[self.n_own + self.recv_off[d]:self.n_own + self.recv_off[d + 1]].contiguous() for d in range(nd)]
             backs = [torch.empty((len(self.send_rows[d]), 3), dtype=f.dtype, device=dev) for d in range(nd)]
             self.comm.exchange(sends, self.recv_rank, backs, self.send_rank)
@@ -222,7 +218,7 @@ def _migrate(dom):
     at.wrap()
     owner = dom.grid.owner(at.frac())
     leave = owner != comm.rank
-    nd = len(DIRECTIONS)
+    nd = len(dom.grid.directions)
     rows, taken = [], torch.zeros_like(leave)
     for d in range(nd):  # each leaving atom in the first direction that reaches its owner
         r = dom.send_rank[d]

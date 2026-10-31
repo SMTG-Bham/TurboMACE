@@ -215,8 +215,38 @@ rounding; tiling and the other large-system switches work per rank. 10.0M atoms 
 (MACE-OMAT-0 medium, fp32) on two A100 80 GB: 18.95 s per call against 37.3 s on one (1.97x); two
 A100s hold 29.2M atoms (60 s per call after the first).
 
-Current limits: slabs along one direction (each slab plus two cutoffs must fit in one period), positions
-replicated on every rank, single-point evaluations (no MD or relaxation driver yet).
+Current limits of this slab version: slabs along one direction (each slab plus two cutoffs must fit in one
+period), positions replicated on every rank, single-point evaluations. For many GPUs use `turbomace.dd`.
+
+### Billions of atoms: `turbomace.dd`
+
+`turbomace.dd` scales the same scheme to a 3D grid of domains over hundreds of GPUs. No rank holds the
+whole structure: each builds its own atoms from a unit cell and repetitions (or selects them from a
+structure every rank has, for moderate sizes), keeps them on its GPU, and exchanges only with its 26
+neighbouring domains (NCCL point to point). Molecular dynamics integrates the owned atoms, sends ghost
+positions every step, and rebuilds the neighbour lists, moving atoms that crossed into another domain to
+their new owner, when an atom has moved more than half the skin. Initial velocities and Langevin noise
+come from each atom's id, the step and the seed, so a trajectory does not depend on the number of GPUs.
+
+```python
+from turbomace import load
+from turbomace.domain import init_from_slurm
+from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md
+
+rank, size, device = init_from_slurm()             # srun: one task per GPU
+model = load("model.tmace", device=device, precision="fp32")
+grid = Grid(unit.cell.array * reps, size, model.r_max + 0.5)   # cutoff + skin
+atoms = DistributedAtoms.from_unit_cell(unit, (reps,) * 3, grid, rank, device, rattle=0.02)
+system = DomainSystem(model, atoms, Comm(), skin=0.5)
+out = system.compute()                             # energy, forces on this rank's atoms, stress
+log = md(system, steps=1000, timestep=2.0, ensemble="nvt_langevin", temperature=300.0)
+```
+
+`scripts/cluster/dd_md.slurm` runs this across nodes. Results match one GPU to rounding (2 ranks with
+NCCL, 2x2x2 and 3x3x3 grids with gloo; 40 NVE steps with 13 rebuilds and migrations agree to 2e-14 A).
+Two A100 80 GB: 10.0M atoms 17.1 s per call, 29.2M atoms 54 s per call. Every domain must be at least
+one cutoff plus skin thick along each split direction. Tested on at most two GPUs (BlueBEAR's limit);
+with `Comm` over gloo, any number of ranks can share the GPUs for correctness checks.
 
 ## Threads
 

@@ -290,6 +290,12 @@ One system (`DomainDecomposition`, #38; slabs, per-layer exchange of the layer-2
 10.0M atoms 37.3 -> 18.95 s per call (1.97x; 286k ghosts per rank, 5.7%); 29.16M atoms fit (60.2 s per
 call after the first; 33.2M runs out of memory). Per rank that is about 15.2M local atoms against 16.9M on
 one GPU: the local list still holds the ghosts' own edges until they are filtered out.
+`turbomace.dd` (#39, 3D grid; on two GPUs the grid is 1x1x2): 10.0M atoms 17.1 s per call (285,702 ghosts
+per rank once unsplit axes stay periodic locally instead of carrying ghost images, 592k before), 29.16M
+atoms 54.0 s per call; 31.1M runs out of memory in a fresh process. Per rank about 15.2M local atoms
+against 16.9M on one GPU: the two halo buffers (rows x 512 floats, about 1.2 GB each at 583k ghost rows)
+and about 110 B/atom of driver state (ids, wrapped positions, image counters, the local position copy).
+The neighbour search takes a receiver limit, so ghosts get no edges (no filtered copy of the list).
 The largest untiled system (auto_tile off): 1,191,640 atoms (4.76 s per compute() call); 1.25M runs out of
 memory. Per atom, compute() at 1.08M untiled (3.9 us) is no faster than tiled 10M (3.8 us).
 

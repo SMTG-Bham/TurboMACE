@@ -36,7 +36,8 @@ void cuda_nl_assign(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t 
 void cuda_nl_pairs(bool fill, int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t tab,
                    uintptr_t bin_id, uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start,
                    double cutoff, bool self_interaction, uintptr_t counts_or_offsets, uintptr_t snd,
-                   uintptr_t rcv, uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream);
+                   uintptr_t rcv, uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream,
+                   int64_t receiver_limit = -1);  // >= 0: only pairs whose receiver index is below it
 
 #ifdef __CUDACC__
 // The pair test of the search, shared with the engine's per-tile edge regeneration (#35): explicit rounding

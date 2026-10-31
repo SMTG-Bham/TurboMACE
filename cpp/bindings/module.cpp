@@ -90,11 +90,15 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
         [](bool fill, int64_t n, uintptr_t pos, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
            uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, double cutoff,
            bool self_interaction, uintptr_t counts_or_offsets, uintptr_t snd, uintptr_t rcv,
-           uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream) {
+           uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream, int64_t receiver_limit) {
           nb::gil_scoped_release release;
           cuda_nl_pairs(fill, n, pos, system, tab, bin_id, wrap, xw, order, bin_start, cutoff,
-                        self_interaction, counts_or_offsets, snd, rcv, shift, err, bad_pair, stream);
-        });
+                        self_interaction, counts_or_offsets, snd, rcv, shift, err, bad_pair, stream,
+                        receiver_limit);
+        }, nb::arg("fill"), nb::arg("n"), nb::arg("pos"), nb::arg("system"), nb::arg("tab"), nb::arg("bin_id"),
+        nb::arg("wrap"), nb::arg("xw"), nb::arg("order"), nb::arg("bin_start"), nb::arg("cutoff"),
+        nb::arg("self_interaction"), nb::arg("counts_or_offsets"), nb::arg("snd"), nb::arg("rcv"), nb::arg("shift"),
+        nb::arg("err"), nb::arg("bad_pair"), nb::arg("stream"), nb::arg("receiver_limit") = -1);
 
   auto cuda64 = nb::class_<CudaEngine>(m, "CudaEngine")
       .def(nb::init<int, int, int, double, int>(), nb::arg("n_values"), nb::arg("n_elements"),

@@ -158,13 +158,8 @@ class DomainDecomposition:
         mode = int(getattr(tm.engine, "regen_edges", 0))
         cells = {} if (mode == 1 or (mode < 0 and large)) else None  # edges regenerated per tile (#35)
         snd, rcv, esys, sh = batched_neighbor_list(pos_t, cell_t, pbc_t, tm.r_max, system, 1, compact=True,
-                                                   cells=cells)
+                                                   cells=cells, receiver_limit=n_own)
         del esys
-        keep = rcv < n_own  # owned receivers only
-        snd, rcv, sh = snd[keep].contiguous(), rcv[keep].contiguous(), sh[keep].contiguous()
-        del keep
-        if large:  # the unfiltered list sits in torch's cache; the engine's graph build allocates with cudaMalloc
-            torch.cuda.empty_cache()
         species_t = torch.as_tensor(tm.species_of(local_num), device=dev)
         system32 = system.to(torch.int32)
         version = next_graph_version()

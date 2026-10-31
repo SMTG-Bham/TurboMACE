@@ -62,8 +62,13 @@ class Grid:
             raise ValueError(f"grid {self.dims} does not have {P} ranks")
         self.cutoff = float(cutoff)
         self.halo = self.cutoff / self.spacing  # cutoff in fractional units per axis
+        # an axis with one domain stays periodic in the local neighbour list (no ghost images of own atoms);
+        # only directions across split axes exchange atoms
+        self.periodic_local = np.array(self.dims) == 1
+        self.directions = np.array([d for d in DIRECTIONS if not np.any(d[self.periodic_local] != 0)],
+                                   dtype=np.int64).reshape(-1, 3)
         thick = 1.0 / np.array(self.dims)
-        if np.any(thick < self.halo):
+        if np.any((thick < self.halo) & ~self.periodic_local):
             raise ValueError(f"domains of {np.round(thick * self.spacing, 2)} A are thinner than the {cutoff} A halo: "
                              "use fewer ranks along that direction or a larger cell")
 
@@ -98,7 +103,7 @@ class Grid:
         """Per direction: the rank sent to, the rank received from and the image shift of the sent atoms."""
         c = self.coords(rank)
         send, recv, image = [], [], []
-        for d in DIRECTIONS:
+        for d in self.directions:
             to = c + d
             send.append(self.rank_of(to))
             recv.append(self.rank_of(c - d))
@@ -116,7 +121,7 @@ class Grid:
         near_lo = frac < lo_t  # within one halo of the lower face, per axis
         near_hi = frac >= hi_t
         masks = []
-        for d in DIRECTIONS:
+        for d in self.directions:
             m = torch.ones(frac.shape[0], dtype=torch.bool, device=frac.device)
             for a in range(3):
                 if d[a] < 0:
