@@ -223,6 +223,14 @@ and 16k rows 56 s per call against 76-82 s, all fitting. It now grows the tiles 
 above 2 GiB (8k rows, 57 s per call, 1.3 GiB free). Same-node A/B of the earlier #34 changes at 12.3M with
 1k rows: 83.7 -> 82.5 s per call (sender pass 11.8 -> 10.2 s).
 
+Against symmetrix-xl 0.1.1 (black box, ASE calculator, `execution_profile="capacity",
+allow_fixed_workspace=True`; same A100 node, SrTiO3 `perovskite(n)`, fp32, energy+forces+stress, steady-state
+call including each code's neighbour list): 2,026,120 atoms TurboMACE 8.33 s, symmetrix 14.45 s (1.73x, same
+energy per atom). symmetrix's tiled path stopped with an illegal memory access at 5.0M and 10.0M atoms here;
+its `bench --profile capacity` does not tile and ran out of memory at 10M. TurboMACE: 5.0M atoms 21.0 s,
+10.0M atoms 43.6 s (4.36 us/atom, 32k-row tiles, neighbour list 0.65 s) against symmetrix's published
+6.868 us/atom at 13.1M atoms (A100, fp32): about 1.57x.
+
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 
 MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIRE, fmax 0.02, variable cell, 500 steps; jobs 59721212 (sizes, tools), 59765898 (mixed queue), 59773073 (policies after the cost model), 59765899 (CPU). JSON in `bench/results/relax-sweep-*`.
