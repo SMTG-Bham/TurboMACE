@@ -2217,6 +2217,7 @@ struct CConv : COp {
 
   // ---- NVRTC specialisation of the receiver backward: every path, CG entry and component index becomes a
   // compile-time constant, so h / gout / Y live in registers and gY[m2] accumulate in registers.
+  static constexpr int kRecvBatch = 4;  // receiver-pass edges per barrier (JIT kernel)
   std::string gen_recv_src(int NY) const {
     std::ostringstream o;
     o.precision(17);
@@ -2225,6 +2226,7 @@ struct CConv : COp {
     while (nyp < NY) nyp *= 2;
     if (nyp > 32) nyp = 0;  // very large lmax: plain shuffle trees
     o << "#define NY " << NY << "\n#define NYP " << (nyp ? nyp : NY) << "\n#define KSEG " << RadialOp::kSeg << "\n";
+    o << "#define RB " << kRecvBatch << "\n";
     o << R"SRC(
 struct DSpline {
   const fp* table; const int* pair_table; long long n_int, n_out; int n_el;
@@ -2253,12 +2255,29 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
     const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
     const int* __restrict__ species_r, const double* __restrict__ r, const fp* __restrict__ Y, const fp* __restrict__ H,
     const fp* __restrict__ GO, fp* __restrict__ gY, fp* __restrict__ gr) {
+  // Warp partials of RB edges go to one half of a ring; one barrier then sums and writes all of them, while
+  // the next RB edges fill the other half (#34: one barrier per RB edges instead of per edge).
   extern __shared__ char smraw[];
-  fp* part = reinterpret_cast<fp*>(smraw);  // [2][(NY+1) * nw]
+  long long* eids = reinterpret_cast<long long*>(smraw);  // [2][RB] edge of each slot
+  fp* part = reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB);  // [2][RB][(NY+1) * nw]
   const long long n = blockIdx.x / J;
   const int chunk = blockIdx.x % J;
   const int u = threadIdx.x, lane = u & 31, wid = u >> 5, nw = blockDim.x >> 5;
-  int par = 0;
+  int par = 0, cnt = 0;
+  auto flush = [&]() {
+    __syncthreads();
+    const fp* pb = part + par * RB * ((NY + 1) * nw);
+    for (int q = u; q < cnt * (NY + 1); q += blockDim.x) {
+      const int slot = q / (NY + 1), k = q - slot * (NY + 1);
+      const fp* ps = pb + slot * ((NY + 1) * nw);
+      fp v = 0;
+      for (int w_ = 0; w_ < nw; ++w_) v += ps[k * nw + w_];
+      const long long ee = eids[par * RB + slot];
+      if (k < NY) gY[ee * NY + k] += v; else gr[ee] += v;
+    }
+    par ^= 1;
+    cnt = 0;
+  };
   for (long long e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
     const fp* row = nullptr;
     fp t = 0, ih = 0;
@@ -2300,7 +2319,7 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
       }
       o << "        grp += gw * dw;\n      }\n";
     }
-    o << "    }\n    fp* pp = part + par * ((NY + 1) * nw);\n";
+    o << "    }\n    fp* pp = part + (par * RB + cnt) * ((NY + 1) * nw);\n";
     if (nyp) {
       // butterfly transpose-reduce: after log2(NYP) exchange stages lane l holds the lane-sum of component l
       for (int ob = nyp / 2; ob >= 1; ob >>= 1) {
@@ -2323,14 +2342,10 @@ extern "C" __global__ void conv_recv_jit(long long N, long long NH, int C, int J
       for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);
       if (lane == 0) pp[NY * nw + wid] = v;
     }
-    __syncthreads();
-    for (int k = u; k <= NY; k += blockDim.x) {
-      fp v = 0;
-      for (int w_ = 0; w_ < nw; ++w_) v += pp[k * nw + w_];
-      if (k < NY) gY[e * NY + k] += v; else gr[e] += v;
-    }
-    par ^= 1;
+    if (u == 0) eids[par * RB + cnt] = e;
+    if (++cnt == RB) flush();
   }
+  if (cnt) flush();
 }
 )SRC";
     return o.str();
@@ -2602,7 +2617,7 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
       const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = Hv.data.p;
       const void* a_GO = E.val(out).grad.p; void* a_gY = Yv.grad.p; void* a_gr = E.val(E.r_id).grad.p;
       void* args[] = {&Nn, &NHn, &Ci, &Ji, &sp, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY, &a_gr};
-      const unsigned sh = unsigned(sizeof(fp) * 2 * (nY + 1) * (threads / 32));
+      const unsigned sh = unsigned(sizeof(long long) * 2 * kRecvBatch + sizeof(fp) * 2 * kRecvBatch * (nY + 1) * (threads / 32));
       if (cuLaunchKernel(jit_recv, unsigned(E.gv.N * J), 1, 1, unsigned(threads), 1, 1, sh, E.stream, args, nullptr) !=
           CUDA_SUCCESS)
         throw cuda_detail::RuntimeError("NVRTC receiver kernel launch failed");
