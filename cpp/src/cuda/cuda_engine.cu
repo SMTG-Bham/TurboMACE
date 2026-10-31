@@ -328,7 +328,7 @@ struct CudaEngineImpl {
   std::vector<Tile> tiles;
   DBuf<int32_t> t_snodes, t_sedges;  // per tile: senders of its edges and their edges, grouped by sender
   DBuf<int64_t> t_sptr;
-  int64_t tile_key[2] = {-1, -1};  // graph version and tile_rows the tile lists were built for
+  int64_t tile_key[3] = {-1, -1, -1};  // graph version, tile_rows and lazy_lists the tile lists were built for
   DBuf<fp> tile_arena;
   struct TSeg {
     int first = 0, last = 0;
@@ -354,6 +354,17 @@ struct CudaEngineImpl {
   DBuf<fp> tile_y, tile_gy;
   std::vector<int64_t> row_ptr_h;  // host copy of the internal row_ptr (tile edge ranges)
   void build_tiles();  // on the device: each tile's edges stable-sorted by sender (#28)
+  // Memory profile (#35): -1 automatic (speed while it fits, else capacity), 0 speed, 1 capacity. Capacity
+  // trades speed only: it always tiles large graphs, never keeps tiled layers' values, and builds each
+  // tile's sender lists when its backward pass needs them instead of keeping them for every tile.
+  int mem_profile = -1;
+  bool capacity_active = false;
+  bool lazy_lists = false;
+  DBuf<int32_t> lz_keys, lz_vals, lz_flag, ts_snodes, ts_sedges;
+  DBuf<int64_t> lz_idx, ts_sptr;
+  DBuf<char> lz_tmp;
+  void tile_lists(const Tile& t);  // lazy_lists: this tile's sender lists into ts_* and the view
+  bool choose_capacity(int64_t N, int64_t Ne, bool grads, int64_t rows);
   void tile_view(const Tile& t) {
     gv.N = t.n1 - t.n0;
     gv.n0 = t.n0;
@@ -442,6 +453,10 @@ struct CudaEngineImpl {
   bool auto_tile = true;          // tile only when the untiled plan does not fit (#27)
   int64_t active_tile_rows = 0;   // what the current plan uses
   int64_t choose_key[4] = {-1, -1, -1, -1}, chosen_rows = 0;
+  // the estimate-based tile size was a fallback (nothing met the margin); the next call regrows the tiles from
+  // the device memory actually left free once (#35)
+  bool chosen_fallback = false, regrown = false;
+  int64_t last_free_after = -1;  // device memory free at the end of the last fallback-tiled call
   // Keep instead of replay (#34): the tile values a tiled layer's backward reads are copied out to
   // graph-sized buffers in the forward pass and back in the backward pass, so no tile replays its forward.
   // keep_mode -1: when the plan with them fits (default), 0: always replay, 1: always keep.
@@ -3401,6 +3416,17 @@ void TM_ENGINE::set_keep_tiles(int mode) {
   impl->drop_graph();
 }
 int TM_ENGINE::keep_tiles() const { return impl->keep_mode; }
+void TM_ENGINE::set_memory_profile(int mode) {
+  if (mode < -1 || mode > 1) throw std::invalid_argument("memory profile must be -1 (auto), 0 (speed) or 1 (capacity)");
+  impl->mem_profile = mode;
+  impl->plan_key[0] = -1;
+  impl->keep_key[0] = -1;
+  impl->choose_key[0] = -1;
+  impl->tile_key[0] = -1;
+  impl->drop_graph();
+}
+int TM_ENGINE::memory_profile() const { return impl->mem_profile; }
+bool TM_ENGINE::capacity_active() const { return impl->capacity_active; }
 // Ops a tiled layer can run row by row (besides its leading conv)
 static const std::set<std::string>& row_local_ops() {
   static const std::set<std::string> s = {"linear", "elem_linear", "add", "act", "gate", "node_div",
@@ -3991,7 +4017,30 @@ void CudaEngineImpl::reorder_ops(bool tiled) {
 int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   int64_t* key = choose_key;
   int64_t& chosen = chosen_rows;
-  if (key[0] == N && key[1] == Ne && key[2] == int64_t(grads) && key[3] == int64_t(checkpoint)) return chosen;
+  if (key[0] == N && key[1] == Ne && key[2] == int64_t(grads) && key[3] == int64_t(checkpoint)) {
+    if (!chosen_fallback || regrown || last_free_after < 0) return chosen;
+    // A call with these tiles has run: grow them while the extra estimated need stays within half of what
+    // was actually free at its end above a reserve (the absolute estimate is conservative by a few GiB at 12M
+    // atoms, the difference between tile sizes is not).
+    regrown = true;
+    // measured, not estimated: a 1 GiB reserve is enough here (the estimate-based fallback keeps 2 GiB)
+    const double slack = 0.5 * std::max(0.0, double(last_free_after) - double(int64_t(1) << 30));
+    const uint32_t keep0 = tile_keep;
+    tile_keep = 0;
+    const double base = double(tiled_need(N, Ne, grads, chosen));
+    for (int64_t rows = int64_t(1) << 15; rows > chosen; rows >>= 1)
+      if (rows < N && double(tiled_need(N, Ne, grads, rows)) - base <= slack) {
+        chosen = rows;
+        break;
+      }
+    tile_keep = keep0;
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "tiles: regrown from measured free memory to %lld rows (slack %.2f GiB)\n", (long long)chosen,
+              slack / 1073741824.0);
+    return chosen;
+  }
+  chosen_fallback = regrown = false;
+  last_free_after = -1;
   auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
   const DValue& Yv = values[size_t(Y_id)];
   const int64_t nY = Yv.cols, fsz = int64_t(sizeof(fp));
@@ -4021,6 +4070,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
       }
     }
     if (chosen == 1024 && N > 1024) {
+      chosen_fallback = true;
       // Nothing fits under the margin (a system near the capacity limit). The estimate is conservative and
       // small tiles are slow (12.3M atoms: 1k rows 76 s, 16k rows 56 s per call), so grow the tiles while the
       // extra need over 1k rows stays within half of what is left above a 2 GiB reserve.
@@ -4051,6 +4101,30 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
   const int64_t tile_edges = 2 * rows * per_row_edges;  // the largest tile, with room for uneven tiles
   return arena_elems * fsz + tile_edges * (nY * fsz * (grads ? 2 : 1) + 56 + fsz) +
          (geo_tiled ? N * 96 : Ne * (56 + 2 * fsz));
+}
+
+// Capacity profile (#35): forced, or (automatic) when the speed plan with every tile's sender lists kept would
+// not fit with a 2 GiB reserve. The lists take 4 bytes per edge plus 12 per sender and tile (a sender appears
+// in about two tiles).
+bool CudaEngineImpl::choose_capacity(int64_t N, int64_t Ne, bool grads, int64_t rows) {
+  if (!rows) return false;
+  if (mem_profile >= 0) return mem_profile == 1;
+  auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
+  const DValue& Yv = values[size_t(Y_id)];
+  size_t free_b = 0, total_b = 0;
+  CK(cudaMemGetInfo(&free_b, &total_b));
+  const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
+                       bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
+                       bytes(tile_dvec) + bytes(t_snodes) + bytes(t_sedges) + bytes(t_sptr);
+  const uint32_t keep0 = tile_keep;
+  tile_keep = 0;
+  const double need = double(tiled_need(N, Ne, grads, rows)) + 4.0 * double(Ne) + 24.0 * double(N);
+  tile_keep = keep0;
+  const double room = double(int64_t(free_b) + held) - double(int64_t(2) << 30);
+  if (env_flag("TM_DEBUG"))
+    fprintf(stderr, "profile: speed plan needs %.2f GiB of %.2f GiB -> %s\n", need / 1073741824.0,
+            room / 1073741824.0, need > room ? "capacity" : "speed");
+  return need > room;
 }
 
 uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t rows) {
@@ -4253,7 +4327,9 @@ void ensure_sys_edges(CudaEngineImpl& E) {
 }
 
 void CudaEngineImpl::build_tiles() {
-  if (tile_key[0] == version && tile_key[1] == active_tile_rows && !tiles.empty()) return;
+  if (tile_key[0] == version && tile_key[1] == active_tile_rows && tile_key[2] == int64_t(lazy_lists) &&
+      !tiles.empty())
+    return;
   tiles.clear();
   tile_max_edges = 0;
   const int64_t R = active_tile_rows, T = (g.N + R - 1) / R, Ne = g.E;
@@ -4263,6 +4339,16 @@ void CudaEngineImpl::build_tiles() {
     tile_max_edges = std::max(tile_max_edges, row_ptr_h[size_t(std::min(g.N, (t + 1) * R))] - seg[size_t(t)]);
   }
   seg[size_t(T)] = Ne;
+  if (lazy_lists) {  // only the ranges; each tile's lists are built when needed (tile_lists)
+    t_snodes = DBuf<int32_t>();
+    t_sedges = DBuf<int32_t>();
+    t_sptr = DBuf<int64_t>();
+    for (int64_t t = 0; t < T; ++t) tiles.push_back({t * R, std::min(g.N, (t + 1) * R), 0, 0, 0});
+    tile_key[0] = version;
+    tile_key[1] = active_tile_rows;
+    tile_key[2] = 1;
+    return;
+  }
   DBuf<int64_t> dseg, idx, off;
   dseg.upload(seg);
   // each tile's edges (a contiguous range) stable-sorted by sender: a fixed summation order per sender
@@ -4309,6 +4395,53 @@ void CudaEngineImpl::build_tiles() {
   }
   tile_key[0] = version;
   tile_key[1] = active_tile_rows;
+  tile_key[2] = 0;
+}
+
+static __global__ void k_iota32_from(int64_t n, int64_t base, int32_t* o) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) o[i] = int32_t(base + i);
+}
+static __global__ void k_set64(int64_t* p, int64_t v) { *p = v; }
+
+// One tile's edges stable-sorted by sender (the same order build_tiles gives), its senders and where their
+// edges start, in tile-sized buffers; costs a sort and one host sync per tile and pass (#35).
+void CudaEngineImpl::tile_lists(const Tile& t) {
+  if (!lazy_lists) return;
+  const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+  const size_t cap = size_t(std::max<int64_t>(tile_max_edges, 1));
+  lz_keys.ensure(cap);
+  lz_vals.ensure(cap);
+  ts_sedges.ensure(cap);
+  ts_snodes.ensure(cap);
+  lz_flag.ensure(cap + 1);
+  lz_idx.ensure(cap + 1);
+  ts_sptr.ensure(cap + 1);
+  if (ne) {
+    k_iota32_from<<<nblocks(ne, 256), 256, 0, stream>>>(ne, e0, lz_vals.p);
+    size_t tb = 0;
+    CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, g.sender.p + e0, lz_keys.p, lz_vals.p, ts_sedges.p, int(ne), 0,
+                                       key_bits(g.N - 1), stream));
+    lz_tmp.ensure(std::max<size_t>(tb, 1));
+    CK(cub::DeviceRadixSort::SortPairs(lz_tmp.p, tb, g.sender.p + e0, lz_keys.p, lz_vals.p, ts_sedges.p, int(ne), 0,
+                                       key_bits(g.N - 1), stream));
+  }
+  k_run_flags<<<nblocks(ne + 1, 256), 256, 0, stream>>>(ne, lz_keys.p, lz_flag.p);
+  {
+    size_t tb = 0;
+    CK(cub::DeviceScan::ExclusiveSum(nullptr, tb, lz_flag.p, lz_idx.p, int(ne + 1), stream));
+    lz_tmp.ensure(std::max<size_t>(tb, 1));
+    CK(cub::DeviceScan::ExclusiveSum(lz_tmp.p, tb, lz_flag.p, lz_idx.p, int(ne + 1), stream));
+  }
+  int64_t U = 0;
+  CK(cudaMemcpyAsync(&U, lz_idx.p + ne, 8, cudaMemcpyDeviceToHost, stream));
+  CK(cudaStreamSynchronize(stream));
+  if (ne) k_runs<<<nblocks(ne, 256), 256, 0, stream>>>(ne, lz_flag.p, lz_idx.p, lz_keys.p, ts_snodes.p, ts_sptr.p);
+  k_set64<<<1, 1, 0, stream>>>(ts_sptr.p + U, ne);
+  gv.snodes.p = ts_snodes.p;
+  gv.send_ptr.p = ts_sptr.p;
+  gv.send_edges32.p = ts_sedges.p;
+  gv.n_snd = U;
 }
 
 void CudaEngineImpl::tile_geom(const Tile& t, bool bwd) {
@@ -4579,9 +4712,13 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     const bool grads = need_forces || need_virial;
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
     if (rows == 0 && E.auto_tile) rows = E.choose_tile_rows(N, Ne, grads);
+    if (E.mem_profile == 1 && rows == 0 && E.auto_tile && N > 32768) rows = 32768;  // capacity always tiles
     E.active_tile_rows = rows > 0 && rows < N ? rows : 0;
     E.tile_keep = 0;
-    E.tile_keep = E.choose_keep(N, Ne, grads, E.active_tile_rows);  // keep instead of replay when it fits
+    E.capacity_active = E.choose_capacity(N, Ne, grads, E.active_tile_rows);
+    E.lazy_lists = E.capacity_active;
+    if (!E.capacity_active)
+      E.tile_keep = E.choose_keep(N, Ne, grads, E.active_tile_rows);  // keep instead of replay when it fits
     if (E.active_tile_rows) E.build_tiles();  // receiver tiles of tiled layers (#25)
     E.plan(N, grads, E.active_tile_rows);   // node values: arena offsets by lifetime (#22)
   }
@@ -4770,6 +4907,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         const int64_t nt = t.n1 - t.n0;
         E.tile_view(t);
         tile_receiver(E, t);
+        E.tile_lists(t);
         E.tile_bind(ts, true, true);
         prof.begin("tile bwd geometry+sph");
         if (E.geo_tiled) E.tile_geom(t, true);
@@ -4818,10 +4956,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
           if (t.n1 > t.n0)
             k_tile_recv_forces<<<nblocks(t.n1 - t.n0, 128), 128, 0, E.stream>>>(
                 t.n1 - t.n0, t.n0, g.row_ptr.p, e0, E.tile_vec.p, E.tile_dvec.p, E.f_int.p, E.w_node.p);
-          if (t.nsnd)
-            k_tile_send_forces<<<nblocks(t.nsnd, 128), 128, 0, E.stream>>>(
-                t.nsnd, E.t_snodes.p + t.snode_off, E.t_sptr.p + t.sptr_off, E.t_sedges.p, e0, E.tile_dvec.p,
-                E.f_int.p);
+          if (E.gv.n_snd)
+            k_tile_send_forces<<<nblocks(E.gv.n_snd, 128), 128, 0, E.stream>>>(
+                E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, e0, E.tile_dvec.p, E.f_int.p);
         } else if (E.y_tiled && ne) {  // fold this tile's dE/dY into dE/dvec (#26)
           k_dvec_add<<<nblocks(ne, 128), 128, 0, E.stream>>>(e0, ne, g.vec.p, g.r.p, E.tile_gy.p, E.g_vec.p,
                                                              E.sh_lmax, nY);
@@ -4858,6 +4995,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       k_sys_virial_nodes<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
                                                                                  E.w_node.p, (double*)vi_p);
     prof.end();
+    if (E.chosen_fallback && !E.regrown) {  // with every buffer of this call allocated: what is left (#35)
+      size_t f = 0, t = 0;
+      CK(cudaMemGetInfo(&f, &t));
+      E.last_free_after = int64_t(f);
+    }
     return;
   }
   if (Ne)

@@ -117,6 +117,16 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_prop_rw("tile_rows", &CudaEngine::tile_rows, &CudaEngine::set_tile_rows)
       .def_prop_rw("auto_tile", &CudaEngine::auto_tile, &CudaEngine::set_auto_tile)
       .def_prop_rw("keep_tiles", &CudaEngine::keep_tiles, &CudaEngine::set_keep_tiles)
+      .def_prop_rw(
+          "profile",
+          [](const CudaEngine& e) { return std::string(e.memory_profile() < 0 ? "auto" : e.memory_profile() ? "capacity" : "speed"); },
+          [](CudaEngine& e, const std::string& m) {
+            if (m == "auto") e.set_memory_profile(-1);
+            else if (m == "speed") e.set_memory_profile(0);
+            else if (m == "capacity") e.set_memory_profile(1);
+            else throw std::invalid_argument("profile must be 'auto', 'speed' or 'capacity'");
+          })
+      .def_prop_ro("capacity_active", &CudaEngine::capacity_active)
       .def("set_image_cells", &CudaEngine::set_image_cells)
       .def("prepare_graph", &CudaEngine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("graph_owned", &CudaEngine::graph_owned)
@@ -154,6 +164,16 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_prop_rw("tile_rows", &CudaEngineF32::tile_rows, &CudaEngineF32::set_tile_rows)
       .def_prop_rw("auto_tile", &CudaEngineF32::auto_tile, &CudaEngineF32::set_auto_tile)
       .def_prop_rw("keep_tiles", &CudaEngineF32::keep_tiles, &CudaEngineF32::set_keep_tiles)
+      .def_prop_rw(
+          "profile",
+          [](const CudaEngineF32& e) { return std::string(e.memory_profile() < 0 ? "auto" : e.memory_profile() ? "capacity" : "speed"); },
+          [](CudaEngineF32& e, const std::string& m) {
+            if (m == "auto") e.set_memory_profile(-1);
+            else if (m == "speed") e.set_memory_profile(0);
+            else if (m == "capacity") e.set_memory_profile(1);
+            else throw std::invalid_argument("profile must be 'auto', 'speed' or 'capacity'");
+          })
+      .def_prop_ro("capacity_active", &CudaEngineF32::capacity_active)
       .def("set_image_cells", &CudaEngineF32::set_image_cells)
       .def("prepare_graph", &CudaEngineF32::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("graph_owned", &CudaEngineF32::graph_owned)

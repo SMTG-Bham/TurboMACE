@@ -257,6 +257,15 @@ harmonics, c(m1,M) = sum cg y and, in the receiver, the cross-warp reduction): r
 the accumulators), so it stays at one channel (`TM_FWD_CPT`/`TM_RECV_CPT`/`TM_SEND_CPT` override). fp32
 forces move by about 2e-7 relative (another summation order).
 
+Speed and capacity profiles (#35, fp32, A100 80 GB, SrTiO3): `capacity` builds each tile's sender lists in
+the backward pass (CUB sort of the tile's edges, one host sync per tile) instead of keeping them for every
+tile (4.8 GiB at 12.6M atoms), and never keeps layer values. Cost at 400k atoms with 32k-row replaying
+tiles: 1316 -> 1332 ms. Capacity 12,301,875 -> 13,140,360 atoms (13.43M runs out of memory on the first
+call). The chooser's absolute estimate is a few GiB high near the limit, so it fell back to 1k-row tiles
+(12.58M atoms: 67 s per call); now the first call records the free memory at its end and the next call
+grows the tiles once while the estimated extra stays within half of that above 1 GiB: 12.58M atoms 16k rows
+46.7 s, 12.86M 8k rows 49.0 s, 13.14M 4k rows 53.3 s per call (first call 79-82 s).
+
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 
 MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIRE, fmax 0.02, variable cell, 500 steps; jobs 59721212 (sizes, tools), 59765898 (mixed queue), 59773073 (policies after the cost model), 59765899 (CPU). JSON in `bench/results/relax-sweep-*`.

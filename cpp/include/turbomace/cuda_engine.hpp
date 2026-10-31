@@ -48,6 +48,12 @@ class CudaEngine {
   // when that fits in device memory, else recompute them per tile (default); 0 always recompute; 1 always keep
   void set_keep_tiles(int mode);
   int keep_tiles() const;
+  // Memory profile for large systems (#35): -1 automatic (speed while it fits, else capacity), 0 speed (the
+  // fastest plan that fits), 1 capacity (trades speed, never accuracy, for atoms). capacity_active(): the
+  // last call's choice.
+  void set_memory_profile(int mode);
+  int memory_profile() const;
+  bool capacity_active() const;
   // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
@@ -109,6 +115,12 @@ class CudaEngineF32 {
   // when that fits in device memory, else recompute them per tile (default); 0 always recompute; 1 always keep
   void set_keep_tiles(int mode);
   int keep_tiles() const;
+  // Memory profile for large systems (#35): -1 automatic (speed while it fits, else capacity), 0 speed (the
+  // fastest plan that fits), 1 capacity (trades speed, never accuracy, for atoms). capacity_active(): the
+  // last call's choice.
+  void set_memory_profile(int mode);
+  int memory_profile() const;
+  bool capacity_active() const;
   // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().

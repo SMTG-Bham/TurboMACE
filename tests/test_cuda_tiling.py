@@ -46,3 +46,33 @@ def test_tiled_matches_untiled(name, precision):
     assert tm.engine.keep_tiles == -1
     with pytest.raises(ValueError):
         tm.engine.keep_tiles = 2
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_capacity_profile_matches_speed(precision):
+    """The capacity profile (#35) builds each tile's sender lists on demand and never keeps layer values;
+    it must give the same bits as the speed profile at the same tile size."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model()), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+    assert tm.engine.profile == "auto"
+    tm.engine.tile_rows = 7
+    tm.engine.checkpointing = True
+    tm.engine.keep_tiles = 0
+    tm.engine.profile = "speed"
+    fast = tm.compute_graph(g, node_energy=True)
+    assert not tm.engine.capacity_active
+    tm.engine.profile = "capacity"
+    lean = tm.compute_graph(g, node_energy=True)
+    assert tm.engine.capacity_active
+    for k in fast:
+        assert np.array_equal(fast[k], lean[k]), k
+    with pytest.raises(ValueError):
+        tm.engine.profile = "fast"

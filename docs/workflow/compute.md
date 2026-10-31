@@ -135,6 +135,14 @@ call, and switches to receiver tiling on its own when a call would not otherwise
   pass during the backward pass (`model.engine.keep_tiles`: `-1` automatic, `0` always recompute, `1`
   always keep; both give the same bits). Tiled results are deterministic and agree with untiled ones to
   rounding (about 1e-15 relative in fp64), but are not bit-identical.
+- **Speed and capacity profiles.** `model.engine.profile` is `"auto"` (default), `"speed"` or `"capacity"`.
+  `speed` runs the fastest plan that fits. `capacity` trades speed, never accuracy, for atoms: it always
+  tiles large graphs, never keeps layer values, and builds each tile's sender lists when its backward pass
+  needs them instead of keeping them for every tile (same bits as `speed` at the same tile size). `auto`
+  uses `speed` while that plan fits and `capacity` otherwise; `model.engine.capacity_active` tells which
+  the last call used. Near the limit the first call uses small tiles; later calls grow them from the memory
+  actually left free. MACE-OMAT-0 medium, fp32, one A100 80 GB, SrTiO3: 12.3M atoms in `speed` (48 s per
+  call), up to 13.1M atoms with `auto`/`capacity` (12.6M: 47 s, 13.1M: 53 s per call after the first).
 - **Graph build on the GPU.** Large neighbour lists (2^18 edges or more) are sorted on the device.
 - **Engine-owned graphs.** `model.prepare_graph(species, system, sender, receiver, image_shifts, S, version)`
   builds the internal graph and keeps the int32 image indices (packed into one byte per edge when they
