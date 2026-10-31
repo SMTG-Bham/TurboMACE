@@ -49,30 +49,39 @@ def test_tiled_matches_untiled(name, precision):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_capacity_profile_matches_speed(precision):
-    """The capacity profile (#35) builds each tile's sender lists on demand and never keeps layer values;
-    it must give the same bits as the speed profile at the same tile size."""
+def test_tradeoff_switches_keep_results(precision):
+    """Each memory/speed trade-off of tiled runs (#35) is its own switch and changes only memory and time:
+    building tile sender lists on demand, keeping narrow values instead of replaying them, recomputing
+    graph-input-derived layer inputs. Same tile size, so every combination must give the same bits."""
+    import itertools
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA build and device")
     from helpers import make_model, sample_structures
+    from test_export_reference import VARIANTS
     from turbomace import load
     from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph
 
-    tm = load(export_model(make_model()), device="cuda", precision=precision)
+    tm = load(export_model(make_model(**VARIANTS["three_layers"])), device="cuda", precision=precision)
     g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
-    assert tm.engine.profile == "auto"
-    tm.engine.tile_rows = 7
-    tm.engine.checkpointing = True
-    tm.engine.keep_tiles = 0
-    tm.engine.profile = "speed"
-    fast = tm.compute_graph(g, node_energy=True)
-    assert not tm.engine.capacity_active
-    tm.engine.profile = "capacity"
-    lean = tm.compute_graph(g, node_energy=True)
-    assert tm.engine.capacity_active
-    for k in fast:
-        assert np.array_equal(fast[k], lean[k]), k
+    e = tm.engine
+    assert (e.lazy_tile_lists, e.keep_narrow, e.recompute_inputs, e.regrow_tiles) == (-1, 64, True, True)
+    e.tile_rows = 7
+    e.checkpointing = True
+    e.keep_tiles = 0
+    ref = None
+    for lazy, narrow, rec in itertools.product((0, 1), (0, 64), (False, True)):
+        e.lazy_tile_lists, e.keep_narrow, e.recompute_inputs = lazy, narrow, rec
+        out = tm.compute_graph(g, node_energy=True)
+        assert e.tile_lists_lazy == bool(lazy)
+        if ref is None:
+            ref = out
+        for k in ref:
+            assert np.array_equal(ref[k], out[k]), (lazy, narrow, rec, k)
+    e.regrow_tiles = False
+    assert not e.regrow_tiles
     with pytest.raises(ValueError):
-        tm.engine.profile = "fast"
+        e.lazy_tile_lists = 2
+    with pytest.raises(ValueError):
+        e.keep_narrow = -1

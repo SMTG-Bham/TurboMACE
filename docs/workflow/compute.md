@@ -135,17 +135,22 @@ call, and switches to receiver tiling on its own when a call would not otherwise
   pass during the backward pass (`model.engine.keep_tiles`: `-1` automatic, `0` always recompute, `1`
   always keep; both give the same bits). Tiled results are deterministic and agree with untiled ones to
   rounding (about 1e-15 relative in fp64), but are not bit-identical.
-- **Speed and capacity profiles.** `model.engine.profile` is `"auto"` (default), `"speed"` or `"capacity"`.
-  `speed` runs the fastest plan that fits. `capacity` trades speed, never accuracy, for atoms: it always
-  tiles large graphs, never keeps layer values, and builds each tile's sender lists when its backward pass
-  needs them instead of keeping them for every tile (same bits as `speed` at the same tile size). `auto`
-  uses `speed` while that plan fits and `capacity` otherwise; `model.engine.capacity_active` tells which
-  the last call used. Near the limit the first call uses small tiles; later calls grow them from the memory
-  actually left free. MACE-OMAT-0 medium, fp32, one A100 80 GB, SrTiO3: 12.3M atoms in `speed` (48 s per
-  call), up to 15.6M atoms with `auto`/`capacity` (14.0M: 51 s, 15.2M: 56 s, 15.6M: 70 s per call after the
-  first). Recomputing tiled layers keep narrow values (up to 64 columns) instead of recomputing them, and
-  recompute the species embedding and its projection just before a layer's backward pass instead of holding
-  them through the later layers.
+- **Memory/speed trade-offs.** Each is its own switch on `model.engine`; none changes results beyond the
+  rounding differences between tiled and untiled runs (every switch gives the same bits at a fixed tile
+  size):
+
+  | Switch | Default | Effect |
+  |---|---|---|
+  | `auto_tile` / `tile_rows` | on / 0 | tile layers when the untiled plan does not fit / fixed tile size |
+  | `checkpointing` | off | recompute each layer's internals before its backward |
+  | `keep_tiles` | -1 | keep what a tiled layer's backward reads (when it fits) instead of recomputing it |
+  | `lazy_tile_lists` | -1 | build each tile's sender lists in the backward pass instead of keeping them for every tile (-1: when the kept lists would not fit); `tile_lists_lazy` reports the last call |
+  | `keep_narrow` | 64 | recomputing tiled layers keep values up to this many columns (0: recompute everything) |
+  | `recompute_inputs` | on | rebuild a recomputing layer's species-derived inputs just before its backward instead of holding them |
+  | `regrow_tiles` | on | when no tile size met the automatic margin, grow the tiles on the next call from the measured free memory |
+
+  With the defaults, MACE-OMAT-0 medium, fp32, one A100 80 GB, SrTiO3: up to 15.6M atoms (14.0M: 51 s,
+  15.2M: 56 s, 15.6M: 70 s per call after the first; the first call near the limit uses small tiles).
 - **Graph build on the GPU.** Large neighbour lists (2^18 edges or more) are sorted on the device.
 - **Engine-owned graphs.** `model.prepare_graph(species, system, sender, receiver, image_shifts, S, version)`
   builds the internal graph and keeps the int32 image indices (packed into one byte per edge when they

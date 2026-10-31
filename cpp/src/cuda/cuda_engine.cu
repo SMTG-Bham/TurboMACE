@@ -354,17 +354,25 @@ struct CudaEngineImpl {
   DBuf<fp> tile_y, tile_gy;
   std::vector<int64_t> row_ptr_h;  // host copy of the internal row_ptr (tile edge ranges)
   void build_tiles();  // on the device: each tile's edges stable-sorted by sender (#28)
-  // Memory profile (#35): -1 automatic (speed while it fits, else capacity), 0 speed, 1 capacity. Capacity
-  // trades speed only: it always tiles large graphs, never keeps tiled layers' values, and builds each
-  // tile's sender lists when its backward pass needs them instead of keeping them for every tile.
-  int mem_profile = -1;
-  bool capacity_active = false;
+  // Memory/speed trade-offs, each on its own switch (#35):
+  // lazy_mode: build each tile's sender lists in the backward pass instead of keeping them for every tile
+  //   (-1 when the plan with kept lists would not fit, 0 never, 1 always);
+  // narrow_keep: replaying tiled layers keep values up to this many columns instead of replaying their
+  //   producers (0: replay everything);
+  // recompute_inputs: rebuild a replaying tiled layer's graph-sized inputs that the ops before the first
+  //   conv make from graph inputs alone just before its backward, instead of holding them;
+  // regrow_tiles: when no tile size met the chooser's margin, grow the tiles on the next call from the free
+  //   memory measured at the end of the first.
+  int lazy_mode = -1;
+  int64_t narrow_keep = 64;
+  bool recompute_inputs = true;
+  bool regrow_tiles = true;
   bool lazy_lists = false;
   DBuf<int32_t> lz_keys, lz_vals, lz_flag, ts_snodes, ts_sedges;
   DBuf<int64_t> lz_idx, ts_sptr;
   DBuf<char> lz_tmp;
   void tile_lists(const Tile& t);  // lazy_lists: this tile's sender lists into ts_* and the view
-  bool choose_capacity(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  bool choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows);
   void tile_view(const Tile& t) {
     gv.N = t.n1 - t.n0;
     gv.n0 = t.n0;
@@ -466,7 +474,6 @@ struct CudaEngineImpl {
     return e ? (std::string(e) == "0" ? 0 : 1) : -1;
   }();
   uint32_t tile_keep = 0;  // bit k: tiled segment k keeps instead of replaying
-  static constexpr int64_t kNarrowKeep = 64;  // replay plans keep tile values up to this width
   int64_t keep_key[5] = {-1, -1, -1, -1, -1};
   uint32_t keep_chosen = 0;
   std::vector<fp*> keep_glob;  // per value: its graph-sized kept copy
@@ -3418,17 +3425,37 @@ void TM_ENGINE::set_keep_tiles(int mode) {
   impl->drop_graph();
 }
 int TM_ENGINE::keep_tiles() const { return impl->keep_mode; }
-void TM_ENGINE::set_memory_profile(int mode) {
-  if (mode < -1 || mode > 1) throw std::invalid_argument("memory profile must be -1 (auto), 0 (speed) or 1 (capacity)");
-  impl->mem_profile = mode;
+void TM_ENGINE::set_lazy_tile_lists(int mode) {
+  if (mode < -1 || mode > 1) throw std::invalid_argument("lazy_tile_lists must be -1 (auto), 0 or 1");
+  impl->lazy_mode = mode;
   impl->plan_key[0] = -1;
-  impl->keep_key[0] = -1;
-  impl->choose_key[0] = -1;
   impl->tile_key[0] = -1;
   impl->drop_graph();
 }
-int TM_ENGINE::memory_profile() const { return impl->mem_profile; }
-bool TM_ENGINE::capacity_active() const { return impl->capacity_active; }
+int TM_ENGINE::lazy_tile_lists() const { return impl->lazy_mode; }
+bool TM_ENGINE::tile_lists_lazy() const { return impl->lazy_lists; }
+void TM_ENGINE::set_keep_narrow(int64_t cols) {
+  if (cols < 0) throw std::invalid_argument("keep_narrow must be non-negative (0: replay everything)");
+  impl->narrow_keep = cols;
+  impl->plan_key[0] = -1;
+  impl->keep_key[0] = -1;
+  impl->choose_key[0] = -1;
+  impl->drop_graph();
+}
+int64_t TM_ENGINE::keep_narrow() const { return impl->narrow_keep; }
+void TM_ENGINE::set_recompute_inputs(bool on) {
+  impl->recompute_inputs = on;
+  impl->plan_key[0] = -1;
+  impl->keep_key[0] = -1;
+  impl->choose_key[0] = -1;
+  impl->drop_graph();
+}
+bool TM_ENGINE::recompute_inputs() const { return impl->recompute_inputs; }
+void TM_ENGINE::set_regrow_tiles(bool on) {
+  impl->regrow_tiles = on;
+  impl->choose_key[0] = -1;
+}
+bool TM_ENGINE::regrow_tiles() const { return impl->regrow_tiles; }
 // Ops a tiled layer can run row by row (besides its leading conv)
 static const std::set<std::string>& row_local_ops() {
   static const std::set<std::string> s = {"linear", "elem_linear", "add", "act", "gate", "node_div",
@@ -3546,7 +3573,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
             // replaying: narrow values (a readout's hidden layer, edge sums) are kept anyway, so their producer
             // chains are not replayed and do not hold graph-sized inputs (a skip connection) alive (#35)
             const bool keep_all = (tile_keep >> (&ts - tsegs.data())) & 1u;
-            if (!keep_all && values[size_t(v)].width() > kNarrowKeep) stack.push_back(producer[size_t(v)]);
+            if (!keep_all && values[size_t(v)].width() > narrow_keep) stack.push_back(producer[size_t(v)]);
             else if (std::find(ts.keep.begin(), ts.keep.end(), v) == ts.keep.end()) ts.keep.push_back(v);
           }
     while (!stack.empty()) {
@@ -3624,7 +3651,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   // A replaying tiled layer's graph-sized inputs that the ops before the first conv make from graph inputs
   // alone (the species embedding and its projection) are recomputed just before the layer's backward instead
   // of being held through the later layers (#35). Pure, cheap ops; same values.
-  if (grads && enabled)
+  if (grads && enabled && recompute_inputs)
     for (size_t ti = 0; ti < tsegs.size(); ++ti) {
       const TSeg& ts = tsegs[ti];
       if ((tile_keep >> ti) & 1u) continue;
@@ -4089,7 +4116,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   int64_t* key = choose_key;
   int64_t& chosen = chosen_rows;
   if (key[0] == N && key[1] == Ne && key[2] == int64_t(grads) && key[3] == int64_t(checkpoint)) {
-    if (!chosen_fallback || regrown || last_free_after < 0) return chosen;
+    if (!chosen_fallback || regrown || last_free_after < 0 || !regrow_tiles) return chosen;
     // A call with these tiles has run: grow them while the extra estimated need stays within half of what
     // was actually free at its end above a reserve (the absolute estimate is conservative by a few GiB at 12M
     // atoms, the difference between tile sizes is not).
@@ -4174,12 +4201,12 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
          (geo_tiled ? N * 96 : Ne * (56 + 2 * fsz));
 }
 
-// Capacity profile (#35): forced, or (automatic) when the speed plan with every tile's sender lists kept would
+// Lazy tile sender lists (#35): forced, or (automatic) when the plan with every tile's sender lists kept would
 // not fit with a 2 GiB reserve. The lists take 4 bytes per edge plus 12 per sender and tile (a sender appears
 // in about two tiles).
-bool CudaEngineImpl::choose_capacity(int64_t N, int64_t Ne, bool grads, int64_t rows) {
-  if (!rows) return false;
-  if (mem_profile >= 0) return mem_profile == 1;
+bool CudaEngineImpl::choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows) {
+  if (!rows || !grads) return false;
+  if (lazy_mode >= 0) return lazy_mode == 1;
   auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
   const DValue& Yv = values[size_t(Y_id)];
   size_t free_b = 0, total_b = 0;
@@ -4193,8 +4220,8 @@ bool CudaEngineImpl::choose_capacity(int64_t N, int64_t Ne, bool grads, int64_t 
   tile_keep = keep0;
   const double room = double(int64_t(free_b) + held) - double(int64_t(2) << 30);
   if (env_flag("TM_DEBUG"))
-    fprintf(stderr, "profile: speed plan needs %.2f GiB of %.2f GiB -> %s\n", need / 1073741824.0,
-            room / 1073741824.0, need > room ? "capacity" : "speed");
+    fprintf(stderr, "tile lists: plan with kept lists needs %.2f GiB of %.2f GiB -> %s\n", need / 1073741824.0,
+            room / 1073741824.0, need > room ? "built per tile" : "kept");
   return need > room;
 }
 
@@ -4783,13 +4810,10 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     const bool grads = need_forces || need_virial;
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
     if (rows == 0 && E.auto_tile) rows = E.choose_tile_rows(N, Ne, grads);
-    if (E.mem_profile == 1 && rows == 0 && E.auto_tile && N > 32768) rows = 32768;  // capacity always tiles
     E.active_tile_rows = rows > 0 && rows < N ? rows : 0;
     E.tile_keep = 0;
-    E.capacity_active = E.choose_capacity(N, Ne, grads, E.active_tile_rows);
-    E.lazy_lists = E.capacity_active;
-    if (!E.capacity_active)
-      E.tile_keep = E.choose_keep(N, Ne, grads, E.active_tile_rows);  // keep instead of replay when it fits
+    E.lazy_lists = E.choose_lazy(N, Ne, grads, E.active_tile_rows);
+    E.tile_keep = E.choose_keep(N, Ne, grads, E.active_tile_rows);  // keep instead of replay when it fits
     if (E.active_tile_rows) E.build_tiles();  // receiver tiles of tiled layers (#25)
     E.plan(N, grads, E.active_tile_rows);   // node values: arena offsets by lifetime (#22)
   }

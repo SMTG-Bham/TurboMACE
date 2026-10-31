@@ -48,12 +48,25 @@ class CudaEngine {
   // when that fits in device memory, else recompute them per tile (default); 0 always recompute; 1 always keep
   void set_keep_tiles(int mode);
   int keep_tiles() const;
-  // Memory profile for large systems (#35): -1 automatic (speed while it fits, else capacity), 0 speed (the
-  // fastest plan that fits), 1 capacity (trades speed, never accuracy, for atoms). capacity_active(): the
-  // last call's choice.
-  void set_memory_profile(int mode);
-  int memory_profile() const;
-  bool capacity_active() const;
+  // Memory/speed trade-offs for large systems, each on its own switch (#35):
+  // lazy_tile_lists: build each tile's sender lists in the backward pass instead of keeping them for every
+  //   tile (-1 when the plan with kept lists would not fit, the default; 0 keep them; 1 always build);
+  //   tile_lists_lazy(): what the last call did.
+  // keep_narrow: replaying tiled layers keep values up to this many columns instead of replaying their
+  //   producers (default 64; 0 replays everything).
+  // recompute_inputs: rebuild a replaying tiled layer's inputs that are made from graph inputs alone (the
+  //   species embedding and its projection) just before its backward instead of holding them (default on).
+  // regrow_tiles: when no tile size met the automatic chooser's margin, grow the tiles on the next call
+  //   from the free memory measured at the end of the first (default on).
+  void set_lazy_tile_lists(int mode);
+  int lazy_tile_lists() const;
+  bool tile_lists_lazy() const;
+  void set_keep_narrow(int64_t cols);
+  int64_t keep_narrow() const;
+  void set_recompute_inputs(bool on);
+  bool recompute_inputs() const;
+  void set_regrow_tiles(bool on);
+  bool regrow_tiles() const;
   // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
@@ -115,12 +128,25 @@ class CudaEngineF32 {
   // when that fits in device memory, else recompute them per tile (default); 0 always recompute; 1 always keep
   void set_keep_tiles(int mode);
   int keep_tiles() const;
-  // Memory profile for large systems (#35): -1 automatic (speed while it fits, else capacity), 0 speed (the
-  // fastest plan that fits), 1 capacity (trades speed, never accuracy, for atoms). capacity_active(): the
-  // last call's choice.
-  void set_memory_profile(int mode);
-  int memory_profile() const;
-  bool capacity_active() const;
+  // Memory/speed trade-offs for large systems, each on its own switch (#35):
+  // lazy_tile_lists: build each tile's sender lists in the backward pass instead of keeping them for every
+  //   tile (-1 when the plan with kept lists would not fit, the default; 0 keep them; 1 always build);
+  //   tile_lists_lazy(): what the last call did.
+  // keep_narrow: replaying tiled layers keep values up to this many columns instead of replaying their
+  //   producers (default 64; 0 replays everything).
+  // recompute_inputs: rebuild a replaying tiled layer's inputs that are made from graph inputs alone (the
+  //   species embedding and its projection) just before its backward instead of holding them (default on).
+  // regrow_tiles: when no tile size met the automatic chooser's margin, grow the tiles on the next call
+  //   from the free memory measured at the end of the first (default on).
+  void set_lazy_tile_lists(int mode);
+  int lazy_tile_lists() const;
+  bool tile_lists_lazy() const;
+  void set_keep_narrow(int64_t cols);
+  int64_t keep_narrow() const;
+  void set_recompute_inputs(bool on);
+  bool recompute_inputs() const;
+  void set_regrow_tiles(bool on);
+  bool regrow_tiles() const;
   // For the next compute() calls: non-zero means `shifts` are int32 image indices [E,3] and the shift of
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
