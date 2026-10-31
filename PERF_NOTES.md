@@ -246,6 +246,11 @@ Load instructions, not bytes (31 Oct, 400k atoms fp32 untiled, same node): 1283 
   1070 -> 1022 ms (sender 323 -> 286).
 Reading 2 of 4 coefficient rows earlier halved the spline cost in proportion to the load count, which
 fits: the conv passes are limited by load issue, so fewer, wider loads help even when they hit L1.
+With these, 10.0M atoms take 37.8 s per call (3.78 us/atom, was 43.6 s; about 1.8x symmetrix's published
+6.868 us/atom) and 12.3M atoms 48.4 s (was 57.1 s, and 76-82 s with 1k-row tiles). Tried and not kept:
+float4 harmonics loads in the forward and sender passes (1021 -> 1034 ms) and loading every receiver
+gradient component once per edge in the sender pass (1019 -> 1040 ms: register pressure; the compiler
+already shares loads between paths).
 
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 
