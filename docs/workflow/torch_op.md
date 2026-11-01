@@ -18,6 +18,10 @@ The index tensors and `shifts` follow the `compute_torch` convention: `species`,
 
 ## Limits
 
+`n_systems` follows `compute_torch`: it must be a nonnegative host integer that
+fits in int32, and positive for nonempty positions. Floats, booleans and tensors
+are rejected without silently converting them to integers.
+
 :::{warning}
 Only first-order derivatives with respect to positions are supported. Requests that build a derivative graph (`create_graph=True`) and higher-derivative APIs, including Hessians, raise `RuntimeError`. Gradients with respect to model weights are not provided.
 :::

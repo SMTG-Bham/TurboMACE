@@ -77,7 +77,7 @@ foundation model.
 | Configuration | Cases | Coverage |
 |---|---:|---|
 | `smoke.json` | 5 | Exact/spline graph calls, a molecule, a periodic batch and neighbors |
-| `cpu.json` | 22 | 8–512 atoms per bulk system, 1/4 threads, batches of 1/4/8, six architectures, outputs `e`/`ef`/`efs`, both neighbor backends and ASE |
+| `cpu.json` | 23 | 8–1000 atoms per bulk system, 1/4 threads, batches of 1/4/8, six architectures, outputs `e`/`ef`/`efs`, both neighbor backends and ASE |
 | `cuda.json` | 15 | 64–512 atoms, fp64/fp32, batches up to 8, graph reuse/rebuild, density/attention blocks, end-to-end and ASE |
 | `metal.json` | 20 | Apple GPU, fp32: 64–1000 atoms, batches of 8, outputs, graph reuse/rebuild, density/attention/three-layer blocks, 32- and 128-channel models, resident MPS tensors (`scope: mps`), end-to-end, ASE and torch-sim on `mps` |
 | `torchsim.json` | 7 | Optional CPU/CUDA fixed-state calls, cached/rebuilt neighbors, batching and CUDA fp32 |
@@ -129,6 +129,8 @@ include `model.variant`/`model.seed`, `structure.kind`/`structure.repeat`/
 cell in three dimensions and a molecular fixture in one dimension. Local model
 paths in JSON are relative to that configuration file. `--timeout` limits each
 isolated worker, including setup and validation, rather than the entire suite.
+CPU cases support both `precision: "fp64"` and `precision: "fp32"`; the checked-in
+CPU matrix uses fp64 by default.
 
 ## Reproducing a run
 
@@ -149,6 +151,9 @@ identifiers incorporate workload configuration, and result provenance identifies
 the generated fixtures and model program. Exact model/fixture hashes let the
 comparison command reject workloads that changed despite having similar labels.
 Seeds alone do not promise identical generated weights across dependency versions.
+Runtime provenance records the selected CPU instruction set and its extension
+hash, as well as `TM_ISA` and `TM_PLAN`, so comparisons reject changes to instruction
+selection or CUDA buffer planning settings.
 
 `build_tools/build.sh` records build settings against the hash of the loaded
 extension. The suite uses this manifest rather than guessing from other build

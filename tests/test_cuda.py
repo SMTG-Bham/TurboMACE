@@ -14,25 +14,18 @@ import turbomace._core as core
 pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
     not (core.has_cuda and torch.cuda.is_available()), reason="needs CUDA build and device")]
 
-from helpers import (FEATURES, assert_spline_tables_used, load_spline_for_accuracy,
-                     make_model, mace_oracle, sample_structures)  # noqa: E402
-from test_engine_cpu import check, engine_on_oracle_graph  # noqa: E402
-from test_export_reference import ENERGY_ONLY, VARIANTS  # noqa: E402
+from helpers import (assert_spline_tables_used, load_spline_for_accuracy, mace_oracle,
+                     make_model, sample_structures)  # noqa: E402
+from model_cases import FP32_VARIANTS, VARIANTS, check, engine_on_oracle_graph  # noqa: E402
 from turbomace import load  # noqa: E402
 from turbomace.export.mace_export import export_model  # noqa: E402
-from turbomace.reference.executor import compute as ref_compute  # noqa: E402
 
 
 @pytest.mark.parametrize("name", list(VARIANTS))
-def test_cuda_matches_cpu_and_mace(name):
-    kw = VARIANTS[name]
-    model = make_model(**kw)
-    for head in (kw.get("heads") or [None]):
-        prog = export_model(model, head=head)
+def test_cuda_matches_cpu_and_mace(name, variant_cases):
+    for prog, o in variant_cases(name, reference_forces=True):
         cpu = load_spline_for_accuracy(prog)
         gpu = load_spline_for_accuracy(prog, device="cuda")
-        o = mace_oracle(model, sample_structures(), head=head,
-                        features=FEATURES if kw.get("embedding") else None)
         a = engine_on_oracle_graph(cpu, o)
         b = engine_on_oracle_graph(gpu, o)
         assert_spline_tables_used(cpu)
@@ -43,10 +36,6 @@ def test_cuda_matches_cpu_and_mace(name):
             # where outputs reach 1e29 (chebyshev with random weights). TM_ISA=base meets 1e-11.
             tol = 1e-9 * max(1.0, np.abs(a[k]).max())
             assert np.abs(a[k] - b[k]).max() < tol, (name, k)
-        if name in ENERGY_ONLY:  # mace-torch forces are wrong here: use the FD-checked reference
-            ref = ref_compute(prog, o["positions"], o["species"], o["edge_index"],
-                              o["unit_shifts"], o["cell"], o["batch"], o["n_systems"])
-            o = dict(o, forces=ref["forces"], stress=ref["stress"])
         check(o, b, 1e-6, 1e-5, 1e-6)
 
 
@@ -98,10 +87,9 @@ def test_cuda_spline_budget_error_names_the_option():
     assert load(export_model(make_model()), device="cuda").spline_mem_budget >= 512 << 20
 
 
-def test_cuda_deterministic():
-    model = make_model()
-    gpu = load(export_model(model), device="cuda")
-    o = mace_oracle(model, sample_structures())
+def test_cuda_deterministic(variant_cases):
+    (prog, o), = variant_cases()
+    gpu = load(prog, device="cuda")
     r1 = engine_on_oracle_graph(gpu, o, version=3)
     r2 = engine_on_oracle_graph(gpu, o, version=3)
     assert np.array_equal(r1["forces"], r2["forces"])
@@ -109,7 +97,6 @@ def test_cuda_deterministic():
 
 
 def test_cuda_torchsim():
-    import torch_sim as ts
     from torch_sim.models.interface import validate_model_outputs
     from turbomace.torchsim import TorchSimModel
 
@@ -118,28 +105,18 @@ def test_cuda_torchsim():
     validate_model_outputs(TorchSimModel(gpu), torch.device("cuda"), torch.float64)
 
 
-FP32_VARIANTS = ["residual", "density", "agnesi_zbl", "corr4", "three_layers", "nonlinear", "att",
-                 "per_layer_corr", "embedding"]
-
-
 @pytest.mark.parametrize("name", FP32_VARIANTS)
-def test_cuda_fp32_matches_mace(name):
+def test_cuda_fp32_matches_mace(name, variant_cases):
     """fp32 features: energy/forces/stress within fp32 tolerances of mace-torch (fp64)."""
-    kw = VARIANTS[name]
-    model = make_model(**kw)
-    for head in (kw.get("heads") or [None]):
-        prog = export_model(model, head=head)
+    for prog, o in variant_cases(name):
         gpu = load(prog, device="cuda", precision="fp32")
-        o = mace_oracle(model, sample_structures(), head=head,
-                        features=FEATURES if kw.get("embedding") else None)
         b = engine_on_oracle_graph(gpu, o)
         check(o, b, 2e-5, 2e-4, 2e-5)
 
 
-def test_cuda_fp32_deterministic():
-    model = make_model()
-    gpu = load(export_model(model), device="cuda", precision="fp32")
-    o = mace_oracle(model, sample_structures())
+def test_cuda_fp32_deterministic(variant_cases):
+    (prog, o), = variant_cases()
+    gpu = load(prog, device="cuda", precision="fp32")
     r1 = engine_on_oracle_graph(gpu, o, version=3)
     r2 = engine_on_oracle_graph(gpu, o, version=3)
     assert np.array_equal(r1["forces"], r2["forces"])
@@ -147,11 +124,11 @@ def test_cuda_fp32_deterministic():
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_atomic_energy_output_modes(precision):
+def test_cuda_atomic_energy_output_modes(precision, variant_cases):
     """Run in a fresh process with TM_GRAPH=1 to force capture and replay."""
     from turbomace.neighbors import build_graph
 
-    prog = export_model(make_model())
+    (prog, _), = variant_cases()
     gpu = load(prog, device="cuda", precision=precision)
     cpu = load(prog)
     structures = sample_structures()[::-1]
@@ -211,12 +188,12 @@ def _mixed_structures(seed=0):
 
 
 @pytest.mark.parametrize("variant", ["default", "embedding"])
-def test_cuda_compute_matches_host_graph(variant):
+def test_cuda_compute_matches_host_graph(variant, variant_cases):
     """compute() on CUDA (GPU neighbour list, chunks) gives the outputs of the host-graph path."""
     from turbomace.neighbors import build_graph
 
-    kw = VARIANTS.get(variant, {})
-    gpu = load(export_model(make_model(**kw)), device="cuda", spline_tol=1e-10)
+    (prog, _), = variant_cases("residual" if variant == "default" else variant)
+    gpu = load(prog, device="cuda", spline_tol=1e-10)
     structures = (_mixed_structures(0) + _mixed_structures(1) + _mixed_structures(2))[::-1]
     assert sum(len(a) for a in structures) >= 128  # enough atoms for the GPU path (below 128, the host list)
     for s, at in enumerate(structures):
@@ -239,9 +216,10 @@ def test_cuda_compute_matches_host_graph(variant):
     assert gen["energy"].shape == (len(structures),)
 
 
-def test_cuda_compute_backs_off_on_out_of_memory(monkeypatch):
+def test_cuda_compute_backs_off_on_out_of_memory(monkeypatch, variant_cases):
     """An out-of-memory chunk is retried at half the size; one structure that does not fit raises."""
-    gpu = load(export_model(make_model()), device="cuda")
+    (prog, _), = variant_cases()
+    gpu = load(prog, device="cuda")
     structures = _mixed_structures(0) * 3
     expected = gpu.compute(structures)
     real = type(gpu)._compute_chunk_cuda
@@ -264,9 +242,10 @@ def test_cuda_compute_backs_off_on_out_of_memory(monkeypatch):
         gpu._compute_cuda([max(structures, key=len)], True, True, False, True, None)
 
 
-def test_cuda_compute_small_calls_use_host_neighbour_list(monkeypatch):
+def test_cuda_compute_small_calls_use_host_neighbour_list(monkeypatch, variant_cases):
     """Under 128 atoms per call the host list is faster, so compute() does not take the GPU path."""
-    gpu = load(export_model(make_model()), device="cuda")
+    (prog, _), = variant_cases()
+    gpu = load(prog, device="cuda")
     structures = _mixed_structures(0)
     assert sum(len(a) for a in structures) < 128
     calls = []

@@ -2,6 +2,10 @@
 
 This page shows how to run the benchmark suite, how to time GPU code correctly, and the performance numbers published in the repository, with their caveats.
 
+The suite supports both CPU precisions. Reports record the selected CPU ISA and
+extension hash, plus `TM_ISA` and `TM_PLAN`, so configuration changes cannot silently
+pass the comparison gate. Regenerate older baselines with the current runner.
+
 ## Published numbers
 
 All figures below come from the repository `README.md`. They are indicative: each table comes from a single machine and, for the GPU, a single GPU model and one test system.

@@ -28,7 +28,8 @@ import torch
 from .._graph_version import next_graph_version
 from ..neighbors import batched_neighbor_list, image_shifts, skin_bound, skin_reference
 from ..relax.driver import (_auto_max_atoms, _dispersion_charges, _dispersion_inputs, _element_groups,
-                            _image_shift_engine, _is_oom, _release_for_rebuild, _structure_list)
+                            _image_shift_engine, _is_oom, _release_for_rebuild, _structure_list,
+                            _validate_batch_limits)
 from . import integrators as integ
 
 ENSEMBLES = ("nve", "nvt_langevin", "nvt_bussi")
@@ -238,8 +239,9 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
     ValueError
         For an unknown ensemble, a non-positive or non-finite ``timestep``, ``friction`` or ``tau``,
         negative ``steps``, a negative temperature, a ``temperature`` sequence of the wrong length,
-        a negative or non-finite ``skin``, a ``log_interval`` below 1, or a structure with
-        non-finite positions, velocities or cell.
+        a negative or non-finite ``skin``, a ``log_interval`` below 1, invalid batch limits, or a
+        structure with non-finite positions, velocities or cell. Batch limits must be positive
+        integers or ``None``.
     """
     from ase import units
 
@@ -250,14 +252,16 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
     for name, value in (("timestep", timestep), ("friction", friction), ("tau", tau)):
         if not (math.isfinite(value) and value > 0):
             raise ValueError(f"{name} must be positive and finite")
-    if int(steps) != steps or steps < 0:
+    if not math.isfinite(steps) or int(steps) != steps or steps < 0:
         raise ValueError("steps must be a nonnegative integer")
     if not math.isfinite(skin) or skin < 0:
         raise ValueError("skin must be finite and non-negative")
-    if int(log_interval) != log_interval or log_interval < 1:
+    if not math.isfinite(log_interval) or int(log_interval) != log_interval or log_interval < 1:
         raise ValueError("log_interval must be a positive integer")
-    if int(trajectory_interval) != trajectory_interval or trajectory_interval < 0:
+    if (not math.isfinite(trajectory_interval) or int(trajectory_interval) != trajectory_interval
+            or trajectory_interval < 0):
         raise ValueError("trajectory_interval must be a nonnegative integer")
+    _validate_batch_limits(max_atoms=max_atoms, max_systems=max_systems)
     structures, single = _structure_list(structures)
     temps = np.broadcast_to(np.asarray(temperature, dtype=np.float64), (len(structures),)) \
         if np.ndim(temperature) == 0 else np.asarray(temperature, dtype=np.float64)

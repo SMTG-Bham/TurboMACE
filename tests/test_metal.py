@@ -3,9 +3,8 @@
 import numpy as np
 import pytest
 
-from helpers import FEATURES, make_model, mace_oracle, sample_structures
-from test_engine_cpu import check, engine_on_oracle_graph
-from test_export_reference import VARIANTS
+from helpers import make_model, sample_structures
+from model_cases import FP32_VARIANTS, check, engine_on_oracle_graph
 from turbomace import _core, load
 from turbomace.export.mace_export import export_model
 
@@ -16,28 +15,20 @@ pytestmark = [pytest.mark.metal,
               pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(),
                                  reason="needs a Metal device")]
 
-METAL_VARIANTS = ["residual", "density", "agnesi_zbl", "corr4", "three_layers", "nonlinear", "att",
-                  "per_layer_corr", "embedding", "hidden_l2", "bias_readout_multihead"]
+METAL_VARIANTS = FP32_VARIANTS + ["hidden_l2", "bias_readout_multihead"]
 
 
 @pytest.mark.parametrize("name", METAL_VARIANTS)
-def test_metal_matches_mace(name):
+def test_metal_matches_mace(name, variant_cases):
     """Energy/forces/stress within fp32 tolerances of mace-torch (fp64)."""
-    kw = VARIANTS[name]
-    model = make_model(**kw)
-    for head in (kw.get("heads") or [None]):
-        prog = export_model(model, head=head)
+    for prog, o in variant_cases(name):
         tm = load(prog, device="metal", precision="fp32")
-        o = mace_oracle(model, sample_structures(), head=head,
-                        features=FEATURES if kw.get("embedding") else None)
         check(o, engine_on_oracle_graph(tm, o), 2e-5, 2e-4, 2e-5)
 
 
 @pytest.mark.parametrize("name", ["residual", "corr4", "att"])
-def test_metal_close_to_cpu_fp32(name):
-    model = make_model(**VARIANTS[name])
-    prog = export_model(model)
-    o = mace_oracle(model, sample_structures())
+def test_metal_close_to_cpu_fp32(name, variant_cases):
+    (prog, o), = variant_cases(name)
     a = engine_on_oracle_graph(load(prog, precision="fp32", spline_tol=1e-10), o)
     b = engine_on_oracle_graph(load(prog, device="metal", precision="fp32", spline_tol=1e-10), o)
     for k, tol in (("energy", 2e-5), ("forces", 2e-4), ("stress", 2e-5)):
@@ -46,10 +37,9 @@ def test_metal_close_to_cpu_fp32(name):
         assert b[k].dtype == np.float64
 
 
-def test_metal_deterministic():
-    model = make_model()
-    tm = load(export_model(model), device="metal", precision="fp32")
-    o = mace_oracle(model, sample_structures())
+def test_metal_deterministic(variant_cases):
+    (prog, o), = variant_cases()
+    tm = load(prog, device="metal", precision="fp32")
     r1 = engine_on_oracle_graph(tm, o, version=3)
     r2 = engine_on_oracle_graph(tm, o, version=3)
     assert np.array_equal(r1["forces"], r2["forces"])
@@ -57,9 +47,9 @@ def test_metal_deterministic():
     assert np.array_equal(r1["stress"], r2["stress"])
 
 
-def test_metal_node_energy_sums_to_total():
-    model = make_model()
-    tm = load(export_model(model), device="metal", precision="fp32")
+def test_metal_node_energy_sums_to_total(variant_cases):
+    (prog, _), = variant_cases()
+    tm = load(prog, device="metal", precision="fp32")
     atoms = sample_structures()
     res = tm.compute(atoms, node_energy=True)
     sizes = np.cumsum([0] + [len(a) for a in atoms])
@@ -67,8 +57,8 @@ def test_metal_node_energy_sums_to_total():
     np.testing.assert_allclose(sums, res["energy"], atol=1e-9)
 
 
-def test_metal_option_contracts():
-    prog = export_model(make_model())
+def test_metal_option_contracts(variant_cases):
+    (prog, _), = variant_cases()
     with pytest.raises(ValueError, match="float32"):
         load(prog, device="metal")  # default precision is fp64
     with pytest.raises(ValueError, match="spline"):
@@ -100,12 +90,10 @@ def engine_on_mps(tm, o, version=-1, **kw):
 
 @mps
 @pytest.mark.parametrize("name", ["residual", "agnesi_zbl", "corr4", "nonlinear", "att", "embedding"])
-def test_metal_mps_tensors_match_mace(name):
+def test_metal_mps_tensors_match_mace(name, variant_cases):
     """Zero-copy float32 path (geometry, forces, virial on the GPU) against mace-torch."""
-    kw = VARIANTS[name]
-    model = make_model(**kw)
-    tm = load(export_model(model), device="metal", precision="fp32")
-    o = mace_oracle(model, sample_structures(), features=FEATURES if kw.get("embedding") else None)
+    (prog, o), = variant_cases(name)
+    tm = load(prog, device="metal", precision="fp32")
     res = tm.compute_torch(**mps_graph(o), version=-1, features=o.get("features"))
     assert all(v.device.type == "mps" and v.dtype == torch.float32 for v in res.values())
     check(o, engine_on_mps_result(res, o), 5e-5, 5e-4, 5e-5)
@@ -119,10 +107,9 @@ def engine_on_mps_result(res, o):
 
 
 @mps
-def test_metal_mps_matches_host_path_and_is_deterministic():
-    model = make_model()
-    tm = load(export_model(model), device="metal", precision="fp32")
-    o = mace_oracle(model, sample_structures())
+def test_metal_mps_matches_host_path_and_is_deterministic(variant_cases):
+    (prog, o), = variant_cases()
+    tm = load(prog, device="metal", precision="fp32")
     host = engine_on_oracle_graph(tm, o, version=1)
     a = engine_on_mps(tm, o, version=2)
     b = engine_on_mps(tm, o, version=2)
@@ -133,11 +120,10 @@ def test_metal_mps_matches_host_path_and_is_deterministic():
 
 
 @mps
-def test_metal_mps_node_energy_and_offsets():
+def test_metal_mps_node_energy_and_offsets(variant_cases):
     """Outputs and inputs may be views with a storage offset."""
-    model = make_model()
-    tm = load(export_model(model), device="metal", precision="fp32")
-    o = mace_oracle(model, sample_structures())
+    (prog, o), = variant_cases()
+    tm = load(prog, device="metal", precision="fp32")
     g = mps_graph(o)
     base = engine_on_mps(tm, o, version=1, node_energy=True)
     pos_big = torch.cat([torch.zeros(7, 3, dtype=torch.float32, device="mps"), g["positions"]])
@@ -151,10 +137,9 @@ def test_metal_mps_node_energy_and_offsets():
 
 
 @mps
-def test_metal_mps_rejects_wrong_dtype():
-    model = make_model()
-    tm = load(export_model(model), device="metal", precision="fp32")
-    o = mace_oracle(model, sample_structures())
+def test_metal_mps_rejects_wrong_dtype(variant_cases):
+    (prog, o), = variant_cases()
+    tm = load(prog, device="metal", precision="fp32")
     g = mps_graph(o)
     g["shifts"] = g["shifts"].to(torch.int32)
     with pytest.raises(TypeError, match="shifts must have dtype"):
@@ -162,12 +147,11 @@ def test_metal_mps_rejects_wrong_dtype():
 
 
 @mps
-def test_metal_torch_op_gradient_matches_forces():
+def test_metal_torch_op_gradient_matches_forces(variant_cases):
     from turbomace.torch_op import energy
 
-    model = make_model()
-    tm = load(export_model(model), device="metal", precision="fp32")
-    o = mace_oracle(model, sample_structures())
+    (prog, o), = variant_cases()
+    tm = load(prog, device="metal", precision="fp32")
     g = mps_graph(o)
     pos = g["positions"].clone().requires_grad_(True)
     e = energy(tm, pos, g["species"], g["system"], g["sender"], g["receiver"], g["shifts"], g["n_systems"])
@@ -207,10 +191,11 @@ def test_metal_torchsim_matches_cpu_model_and_reuses_skin():
 
 
 @mps
-def test_metal_torchsim_dtype_contract():
+def test_metal_torchsim_dtype_contract(variant_cases):
     pytest.importorskip("torch_sim")
     from turbomace.torchsim import TorchSimModel
 
-    tm = load(export_model(make_model()), device="metal", precision="fp32")
+    (prog, _), = variant_cases()
+    tm = load(prog, device="metal", precision="fp32")
     with pytest.raises(ValueError, match="float32"):
         TorchSimModel(tm, device=torch.device("mps"))  # default dtype is float64

@@ -5,6 +5,8 @@ interface (``relax_helpers.LJModel``), whose minima are well defined; the engine
 stress, species, graph versions) is checked with a synthetic MACE model.
 """
 
+from functools import lru_cache
+
 import numpy as np
 import pytest
 import torch
@@ -140,16 +142,30 @@ def test_skin_reuse_never_misses_a_pair():
 
 # ---------------------------------------------------------------- optimisers against ASE
 
+@pytest.fixture(scope="module")
+def variable_cell_reference():
+    structures = argon(3)
+    minima = [ase_minimum(atoms, fmax=1e-5)[0] for atoms in structures]
+    return structures, minima
+
+
+@pytest.fixture(scope="module")
+def fixed_cell_reference():
+    structures = argon(2) + [cluster()]
+    minima = [ase_minimum(atoms, cell=False)[0] for atoms in structures]
+    return structures, minima
+
+
 @pytest.mark.parametrize("opt", OPTIMIZERS)
-def test_variable_cell_reaches_ase_minimum(opt):
+def test_variable_cell_reaches_ase_minimum(opt, variable_cell_reference):
     # Soft argon: at fmax 1e-4 the cell lengths of two converged runs still differ by ~2e-3 A
     # (the gap shrinks ~10x per decade of fmax), so compare at 1e-5.
-    structures = argon(3)
+    initial, minima = variable_cell_reference
+    structures = [atoms.copy() for atoms in initial]
     res = relax(structures, LJModel(), optimizer=opt, fmax=1e-5, steps=20000)
-    for a, r in zip(structures, res):
-        ref, _ = ase_minimum(a, fmax=1e-5)
+    for ref, r in zip(minima, res):
         assert r.converged and not r.failed
-        assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-8
+        assert abs(r.energy - ref.get_potential_energy()) / len(ref) < 1e-8
         assert np.allclose(r.atoms.cell.cellpar()[:3], ref.cell.cellpar()[:3], atol=5e-4)
         f = np.linalg.norm(r.atoms.get_forces(), axis=1).max()
         assert f < 1e-5
@@ -167,16 +183,16 @@ def test_step_counts_follow_ase(opt, ase_cls, kw):
 
 
 @pytest.mark.parametrize("opt", OPTIMIZERS)
-def test_fixed_cell_reaches_ase_minimum(opt):
-    structures = argon(2) + [cluster()]
+def test_fixed_cell_reaches_ase_minimum(opt, fixed_cell_reference):
+    initial, minima = fixed_cell_reference
+    structures = [atoms.copy() for atoms in initial]
     model = LJModel()
     flags = []
     orig = model.compute_torch
     model.compute_torch = lambda *a, **k: (flags.append(k.get("virial")), orig(*a, **k))[1]
     res = relax(structures, model, optimizer=opt, fmax=1e-4, steps=5000, relax_cell=False)
     assert not any(flags)  # positions only: no virial work
-    for a, r in zip(structures, res):
-        ref, _ = ase_minimum(a, cell=False)
+    for a, ref, r in zip(structures, minima, res):
         assert r.converged
         assert np.array_equal(np.array(r.atoms.cell), np.array(a.cell))
         assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-6
@@ -189,12 +205,45 @@ def test_relax_cell_needs_full_periodicity():
 
 # ---------------------------------------------------------------- batching and refill
 
+@pytest.fixture(scope="module")
+def one_batch_reference():
+    """Run each optimizer's baseline once for the three refill policies."""
+    initial = argon(6, seed=7)
+
+    @lru_cache(maxsize=3)
+    def reference(opt):
+        return relax([atoms.copy() for atoms in initial], LJModel(), optimizer=opt,
+                     fmax=1e-3, steps=3000, max_atoms=10_000)
+
+    return initial, reference
+
+
+@pytest.fixture(scope="module")
+def mixed_size_reference():
+    """Keep individual relaxations as the oracle for every refill policy."""
+    rng = np.random.default_rng(11)
+    initial = []
+    for i, rep in enumerate([(1, 1, 1), (3, 3, 3), (1, 1, 2), (1, 1, 1), (3, 3, 2), (1, 2, 2), (1, 1, 1)]):
+        atoms = bulk("Ar", "fcc", a=5.3, cubic=True) * rep  # 4 to 108 atoms
+        atoms.rattle(0.05, seed=i)
+        atoms.set_cell(atoms.cell @ (np.eye(3) + 0.01 * rng.normal(size=(3, 3))), scale_atoms=True)
+        initial.append(atoms)
+
+    @lru_cache(maxsize=3)
+    def reference(opt):
+        return [relax([atoms.copy()], LJModel(), optimizer=opt, fmax=1e-3, steps=3000)[0]
+                for atoms in initial]
+
+    return initial, reference
+
+
 @pytest.mark.parametrize("opt", ["fire", "lbfgs", "bfgs"])
 @pytest.mark.parametrize("refill", ["eager", "auto", 0.5])
-def test_refill_matches_one_batch(opt, refill):
+def test_refill_matches_one_batch(opt, refill, one_batch_reference):
     """A small atom budget forces many refills; results equal one batch holding everything."""
-    structures = argon(6, seed=7)
-    ref = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=10_000)
+    initial, reference = one_batch_reference
+    structures = [atoms.copy() for atoms in initial]
+    ref = reference(opt)
     res, st = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=12,
                     refill=refill, return_stats=True)
     assert len(st.batch_atoms) >= 3  # the first fill and at least two refills
@@ -206,18 +255,13 @@ def test_refill_matches_one_batch(opt, refill):
 
 @pytest.mark.parametrize("opt", ["fire", "lbfgs", "bfgs"])
 @pytest.mark.parametrize("refill", ["eager", "auto", 0.5])
-def test_refill_with_mixed_sizes(opt, refill):
+def test_refill_with_mixed_sizes(opt, refill, mixed_size_reference):
     """Small and large cells in one queue, with a budget that fits one large cell next to a few small
     ones: in-flight refill admits around the large cells (look-ahead), every structure still gets the
     trajectory it gets alone, and the results stay in input order."""
-    rng = np.random.default_rng(11)
-    structures = []
-    for i, rep in enumerate([(1, 1, 1), (3, 3, 3), (1, 1, 2), (1, 1, 1), (3, 3, 2), (1, 2, 2), (1, 1, 1)]):
-        a = bulk("Ar", "fcc", a=5.3, cubic=True) * rep  # 4 to 108 atoms
-        a.rattle(0.05, seed=i)
-        a.set_cell(a.cell @ (np.eye(3) + 0.01 * rng.normal(size=(3, 3))), scale_atoms=True)
-        structures.append(a)
-    alone = [relax([a], LJModel(), optimizer=opt, fmax=1e-3, steps=3000)[0] for a in structures]
+    initial, reference = mixed_size_reference
+    structures = [atoms.copy() for atoms in initial]
+    alone = reference(opt)
     res, st = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=120,
                     refill=refill, batching="batched", return_stats=True)
     assert len(st.batch_atoms) >= 2 and max(st.batch_atoms) <= 120
@@ -320,32 +364,34 @@ def test_element_groups_when_spline_tables_do_not_fit(monkeypatch):
         assert x.atoms.numbers.tolist() == s.numbers.tolist() and abs(x.energy - y.energy) < 1e-9
 
 
-def test_same_element_set_keeps_spline_tables():
+def test_same_element_set_keeps_spline_tables(monkeypatch, capfd):
     """Setting the present elements to the set already prepared keeps the spline tables (relax sets them
     on every call, and rebuilding them took seconds per call for many-element pair-radial models), while
     a changed set still rebuilds them and the energies do not depend on which happened."""
-    import time
-
     from helpers import make_model, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model
 
+    # Preparation diagnostics prove reuse directly, without a machine-dependent
+    # wall-clock ratio. TM_DEBUG is read on each preparation, not at import time.
+    monkeypatch.setenv("TM_DEBUG", "1")
     tm = load(export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)))
     at = sample_structures()[1]  # elements 1 and 8
     full = [int(v) for v in tm.species_of([1, 6, 8])]
     pair = [full[0], full[2]]
 
-    def timed(elements):
-        tm.engine.set_present_elements(elements)
-        t = time.perf_counter()
-        e = tm.compute(at)["energy"]
-        return time.perf_counter() - t, e
+    capfd.readouterr()
 
-    _, e_ref = timed(full)
-    same = [timed(full) for _ in range(5)]
-    changed = [timed(pair if i % 2 == 0 else full) for i in range(6)]  # every call changes the set
-    assert all(abs(e - e_ref) < 1e-10 for _, e in same + changed)
-    assert min(t for t, _ in same) < 0.5 * min(t for t, _ in changed)
+    def evaluate(elements, *, rebuilt):
+        tm.engine.set_present_elements(elements)
+        e = tm.compute(at)["energy"]
+        assert ("radial:" in capfd.readouterr().err) is rebuilt
+        return e
+
+    e_ref = evaluate(full, rebuilt=True)
+    for elements, rebuilt in ((full, False), (full[::-1], False),
+                               (pair, True), (pair[::-1], False), (full, True)):
+        assert abs(evaluate(elements, rebuilt=rebuilt) - e_ref) < 1e-10
 
 
 def test_one_sync_per_step():

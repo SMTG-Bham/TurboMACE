@@ -78,3 +78,19 @@ def test_energy_op_gradcheck():
     args = (t(g.species, torch.int32), t(g.system, torch.int32), t(g.sender, torch.int32),
             t(g.receiver, torch.int32), t(g.shifts, torch.float64), g.n_systems)
     assert torch.autograd.gradcheck(lambda p: energy(tm, p, *args), (pos,), eps=1e-6, atol=1e-6)
+
+
+@pytest.fixture(scope="module")
+def validation_model():
+    return load(export_model(make_model()), radial="exact")
+
+
+@pytest.mark.parametrize("count,error", [
+    (1.5, TypeError), (True, ValueError), (torch.tensor(1), TypeError),
+])
+def test_energy_op_preserves_system_count_validation(validation_model, count, error):
+    indices = torch.zeros(1, dtype=torch.int32)
+    edges = torch.empty(0, dtype=torch.int32)
+    with pytest.raises(error, match="n_systems"):
+        energy(validation_model, torch.zeros((1, 3), dtype=torch.float64), indices, indices,
+               edges, edges, torch.empty((0, 3), dtype=torch.float64), count)

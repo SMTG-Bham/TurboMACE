@@ -42,7 +42,9 @@ The extension was built without `nvcc`, or with `TURBOMACE_CUDA=OFF`. Rebuild wi
 
 ## `ValueError: elements [...] are not supported by this model`
 
-The structure contains an element that the exported model was not trained on. Check `model.atomic_numbers`.
+The structure or the `elements=` list contains an element that the exported model
+was not trained on. Check `model.atomic_numbers`. Atomic numbers must be integers
+in `[0, 118]`; invalid types or out-of-range numbers are rejected separately.
 
 ## Geometry errors during an engine evaluation
 

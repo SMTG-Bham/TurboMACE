@@ -47,6 +47,10 @@ ragged batches. ASE exposes these through `atoms.get_potential_energies()`.
 Charge/spin features are validated before embedding, and changes to their
 effective values invalidate ASE's cached results.
 
+Atomic numbers, including `elements=` at load time, must be integers in `[0, 118]`
+supported by the model. In `relax` and `md`, batch limits must be positive integers
+or `None`; invalid controls raise before starting a simulation.
+
 The torch-sim adapter and the ASE calculator reuse a neighbour list built out to
 `r_max + skin` while no pair can have entered the cutoff, including under a changing
 cell: the rule is `2u + eps (r_max + skin) < skin` with `u` the displacement relative to

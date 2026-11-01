@@ -4,6 +4,8 @@ Knots are not exposed, so a dense scan stands in for "both sides of every knot":
 difference between the spline and exact curves shows up as a step between adjacent points.
 """
 
+from functools import lru_cache
+
 import numpy as np
 import pytest
 from ase import Atoms
@@ -28,16 +30,34 @@ SCANS = {"dimer": dimer_scan, "crowded": crowded_scan}
 
 
 def _curve(tm, scan, r):
-    res = tm.compute(scan(r), stress=False)
-    n = len(scan(r[:1])[0])
+    atoms = scan(r)
+    res = tm.compute(atoms, stress=False)
+    n = len(atoms[0])
     f = res["forces"].reshape(len(r), n, 3)
     return res["energy"], f[:, 1, 0]  # energy and the x force on the moving atom
 
 
+@pytest.fixture(scope="module")
+def dense_curve(exact, spline):
+    """Share the four dense curves; retain only the energy and moving-atom force."""
+    engines = {"exact": exact, "spline": spline}
+
+    @lru_cache(maxsize=2 * len(SCANS))
+    def curve(scan, mode):
+        values = _curve(engines[mode], SCANS[scan], GRID)
+        # Copy the force slice so the cache does not retain every atom's forces.
+        result = tuple(value.copy() for value in values)
+        for value in result:
+            value.setflags(write=False)
+        return result
+
+    return curve
+
+
 @pytest.mark.parametrize("scan", SCANS)
-def test_spline_follows_exact_without_jumps(scan, exact, spline, qual):
-    e0, f0 = _curve(exact, SCANS[scan], GRID)
-    e1, f1 = _curve(spline, SCANS[scan], GRID)
+def test_spline_follows_exact_without_jumps(scan, dense_curve, qual):
+    e0, f0 = dense_curve(scan, "exact")
+    e1, f1 = dense_curve(scan, "spline")
     qual.check("3 smoothness", f"{scan} spline-exact energy", np.abs(e1 - e0).max(), 1e-8, "eV")
     qual.check("3 smoothness", f"{scan} spline-exact force", np.abs(f1 - f0).max(), 1e-6, "eV/A")
     jump_e = np.abs(np.diff(e1 - e0)).max()
@@ -61,9 +81,8 @@ def test_cutoff_is_continuous(scan, mode, exact, spline, qual):
 
 @pytest.mark.parametrize("scan", SCANS)
 @pytest.mark.parametrize("mode", ["exact", "spline"])
-def test_force_work_matches_energy_change(scan, mode, exact, spline, qual):
-    tm = exact if mode == "exact" else spline
-    e, f = _curve(tm, SCANS[scan], GRID)
+def test_force_work_matches_energy_change(scan, mode, dense_curve, qual):
+    e, f = dense_curve(scan, mode)
     # moving atom: dE/dx = -F_x; integrate with Simpson on the uniform grid
     from scipy.integrate import simpson
 

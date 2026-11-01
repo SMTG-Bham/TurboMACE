@@ -309,8 +309,8 @@ class TurboMACE:
     elements : sequence of int, optional
         Atomic numbers of the elements to prepare the engine for in advance. Elements that
         appear in a graph are always added automatically, so this only avoids re-preparing the
-        engine when a new element shows up. Entries must be elements of the model; this is not
-        checked here (see Notes).
+        engine when a new element shows up. Entries must be integer atomic numbers of elements
+        supported by the model, checked before being passed to the engine.
     precision : str, optional
         ``"fp64"`` (default) or ``"fp32"``. ``"fp32"`` uses the single-precision engine
         (float32 node features and spline tables). Positions, shifts and outputs remain
@@ -349,12 +349,6 @@ class TurboMACE:
         on CUDA.
     RuntimeError
         If a CUDA device is requested but the package was built without CUDA support.
-
-    Notes
-    -----
-    ``elements`` entries are converted to model element indices through a table indexed by
-    atomic number (0 to 118). An element that the model does not contain maps to ``-1``, which
-    is passed on to the engine without validation.
     """
 
     is_metal = False  # set per instance; a class default keeps partially built test doubles valid
@@ -432,7 +426,7 @@ class TurboMACE:
             from .dispersion import _DispersionState
             self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers, idx)
         if elements is not None:
-            self.engine.set_present_elements([int(self._z2idx[z]) for z in elements])
+            self.engine.set_present_elements(self.species_of(elements).tolist())
 
     @property
     def spline_error(self) -> float:
@@ -483,18 +477,26 @@ class TurboMACE:
 
         Returns
         -------
-        numpy.ndarray
+        numpy.ndarray or numpy.int32
             int32 array of the same shape with the index of each element in
-            :attr:`atomic_numbers`.
+            :attr:`atomic_numbers`, or an int32 scalar for a scalar input.
 
         Raises
         ------
+        TypeError
+            If atomic numbers are not integers.
         ValueError
             If an element is not supported by the model.
         IndexError
             If an atomic number is outside ``[0, 118]``.
         """
         numbers = np.asarray(numbers)
+        if numbers.size == 0:
+            return np.empty(numbers.shape, dtype=np.int32)
+        if numbers.dtype.kind not in "iu":
+            raise TypeError("atomic numbers must be integers")
+        if (numbers < 0).any() or (numbers >= len(self._z2idx)).any():
+            raise IndexError("atomic numbers must lie in [0, 118]")
         sp = self._z2idx[numbers]
         if (sp < 0).any():
             bad = sorted(set(numbers[sp < 0].tolist()))

@@ -60,7 +60,6 @@ autodoc_mock_imports = [
     "ase",
     "e3nn",
     "mace",
-    "numpy",
     "safetensors",
     "torch",
     "torch_sim",

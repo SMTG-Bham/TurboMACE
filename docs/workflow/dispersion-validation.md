@@ -10,7 +10,7 @@ Dispersion retains its own longer-range neighbor graph. A conservative affine
 strain/displacement bound now permits reuse when the cell changes; physical
 geometry and D4 Ewald data still update. This cache change applies to both host
 and resident native entry points. It is the main source of the changing-cell
-speedup. See the [native design notes](../../cpp/dispersion/README.md) and
+speedup. See the [native design notes](https://github.com/SMTG-Bham/TurboMACE/blob/main/cpp/dispersion/README.md) and
 [user guide](dispersion.md).
 
 ## Correctness and packaging
@@ -148,7 +148,7 @@ kernels were not changed.
 
 ## Reproduction and retained evidence
 
-Commands for the dedicated benchmark are in [bench/README.md](../../bench/README.md).
+Commands for the dedicated benchmark are in [bench/README.md](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md).
 Run focused qualification with a CUDA-enabled installation:
 
 ```bash

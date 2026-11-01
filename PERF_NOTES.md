@@ -4,6 +4,21 @@ This file is a chronological log: older sections keep the numbers they were writ
 
 ## Current status (2026-10-28)
 
+Audit tooling update (2026-10-30): CPU fp32 benchmark cases now execute instead of
+being skipped. Runtime provenance includes the selected CPU ISA and its extension
+hash, `TM_ISA` and `TM_PLAN`; old baselines must be regenerated before comparison.
+The accompanying correctness fixes affect input validation, program weight
+storage and an overflow guard during exact CUDA buffer growth; no numerical
+kernels changed. Controlled GPU timing remains part of the existing backlog.
+
+The CPU audit smoke run passed all five execution/accuracy checks on one thread
+(`bench/results/audit-smoke.json`). Exact graph: 1.510 ms/call, 5.30k atom-steps/s;
+spline graph: 3.047 ms/call, 21.00k atom-steps/s; molecule end-to-end: 0.095 ms/call,
+42.20k atom-steps/s; batched triclinic graph: 0.626 ms/call, 12.78k atom-steps/s.
+Peak worker RSS including imports, setup and the accuracy oracle was 577–581 MiB
+for these inference cases. These are smoke measurements, not a controlled 3%
+regression comparison or CUDA performance qualification.
+
 ### Integrated D3/D4 (RTX 4080 SUPER, synthetic MACE + periodic water)
 
 Vanderfast's native D3/D4/EEQ/ATM source now lives in `cpp/dispersion` and is

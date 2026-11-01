@@ -43,6 +43,7 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] Multi-system batches with tiling are covered by the variant checks only on small systems; check per-system virials of large tiled batches.
 
 ## Known correctness gaps (`CLAUDE.md`, "Qualification backlog")
+- [x] 30 October audit: validate atomic numbers and element preselection; preserve program weights when adding tensors; reject invalid MD/relax batch controls; guard exact CUDA allocations against byte-count overflow. CPU fp32 benchmarks and CPU ISA/arena-setting provenance are covered by regressions.
 - [x] E16 for FP64 CPU/CUDA: retain double spline coefficients and measure sampled error after storage.
 - [ ] E16 remaining: the FP32/Metal rounding floor and phonon/Hessian convergence for non-C2 splines.
 - [x] E17: reject undefined geometry on every entry point: CPU engines and Metal (host and zero-copy) done.

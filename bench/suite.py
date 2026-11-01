@@ -47,7 +47,7 @@ VARIANTS = {
 }
 THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
                     "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS")
-TRACKED_ENV = THREAD_VARIABLES + ("OMP_PROC_BIND", "OMP_PLACES", "TM_JIT", "TM_GRAPH",
+TRACKED_ENV = THREAD_VARIABLES + ("OMP_PROC_BIND", "OMP_PLACES", "TM_JIT", "TM_GRAPH", "TM_ISA", "TM_PLAN",
                                  "TM_PROFILE", "TM_DEBUG", "CUDA_VISIBLE_DEVICES", "TM_FASTMATH",
                                  "TM_FUSE", "TM_GPU_FORCES", "TM_RECV_J",
                                  "TURBOMACE_CUDA", "TURBOMACE_NATIVE", "TURBOMACE_OPENMP")
@@ -222,6 +222,11 @@ def _runtime_metadata(torch, core, device):
                 "metal_build": bool(getattr(core, "has_metal", False)),
                 "torch_cuda": torch.version.cuda,
                 "environment": {k: os.environ.get(k) for k in TRACKED_ENV}}
+    if device == "cpu":
+        from turbomace import _isa
+
+        metadata["cpu_isa"] = _isa.name
+        metadata["cpu_extension_sha256"] = _file_hash(_isa.cpu.__file__)
     if device.startswith("cuda"):
         prop = torch.cuda.get_device_properties(device)
         metadata["gpu"] = {"name": prop.name, "total_memory_bytes": prop.total_memory,
@@ -416,8 +421,6 @@ def _worker(case):
         raise UnsupportedCase("GPU backends support spline radial evaluation only")
     if metal and case["precision"] != "fp32":
         raise UnsupportedCase("Metal computes in fp32 (Apple GPUs have no float64)")
-    if not cuda and not metal and case["precision"] != "fp64":
-        raise UnsupportedCase("CPU supports fp64 only")
     if case["scope"] == "neighbors" and (cuda or metal):
         raise UnsupportedCase("native/vesin neighbor-list benchmarks run on CPU")
     if case["scope"] == "mps" and (not metal or not torch.backends.mps.is_available()):
@@ -605,6 +608,7 @@ def _comparable_provenance(row):
     runtime = dict(provenance.get("runtime", {}))
     # Extension code is expected to change when measuring an optimization.
     runtime.pop("extension_sha256", None)
+    runtime.pop("cpu_extension_sha256", None)
     provenance["runtime"] = runtime
     return provenance
 
@@ -624,6 +628,8 @@ def _provenance_problem(row):
                 "build_provenance"}
     if not isinstance(runtime, dict) or not required <= runtime.keys():
         return "benchmark runtime provenance incomplete"
+    if row.get("case", {}).get("device") == "cpu" and runtime.get("cpu_isa") not in {"base", "v3", "v4"}:
+        return "benchmark CPU instruction-set provenance missing"
     if not isinstance(runtime["packages"], dict) or not runtime["packages"] or not isinstance(runtime["environment"], dict):
         return "benchmark package/environment provenance incomplete"
     build = runtime["build_provenance"]

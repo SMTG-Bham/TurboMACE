@@ -40,7 +40,7 @@ PLAN_SCRIPT = r'''
 import sys
 import numpy as np
 from helpers import make_model, sample_structures
-from test_export_reference import VARIANTS
+from model_cases import VARIANTS
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph

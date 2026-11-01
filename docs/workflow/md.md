@@ -40,6 +40,11 @@ Units are ASE's for the structures and results (Å, eV, amu; velocities in Å pe
 
 The `log` is a structured array with the fields `step`, `energy` (potential, eV), `kinetic` (eV), `temperature` (K) and `pressure` (GPa, including the kinetic term; NaN unless the structure is periodic in all three directions). The virial is computed only on log steps.
 
+Batch limits (`max_atoms`, `max_systems`) must be positive integers or `None`.
+`steps` and `trajectory_interval` must be nonnegative integers, and `log_interval`
+must be a positive integer. Invalid values, including NaN and infinity, raise
+`ValueError` before the simulation starts.
+
 ## Integrators
 
 The integrators are written from the papers:

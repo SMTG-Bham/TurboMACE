@@ -47,6 +47,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - **Models:** MACE-MP-0 medium is fetched into `~/.cache/mace/` by `mace_mp(model='medium')`. The GPU benchmarks use a MACE-OMAT-0 medium model.
 
 ## Commands
+- **Audit contracts (30 October):** `species_of` and `elements=` require integer atomic numbers in `[0, 118]` supported by the model. MD/relax batch limits are positive integers or `None`; relaxation additionally rejects non-finite thresholds/pressure and non-integer steps. `Program.add_tensor` owns a copy and preserves existing names after loading. CPU fp32 benchmarks run normally; reports record selected CPU ISA/extension plus `TM_ISA`/`TM_PLAN`, so regenerate older comparison baselines.
 - **All CPU tests:** `python -m pytest -q -W ignore tests/ -m "not cuda and not slow"`.
 - **CUDA tests (GPU node):** `python -m pytest -q -W ignore tests/test_cuda.py` (CUDA vs CPU engine, fp32 vs mace-torch, determinism, graph replay) and `tests/test_torchsim.py`.
 - **One test:** `python -m pytest -q -W ignore tests/test_cuda.py -k <name>`.
@@ -116,7 +117,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - `build_tools/`: Conda environment, build and provenance scripts. `Makefile`: the targets above.
 
 ## Verified so far
-- **CPU engine vs mace-torch:** 24 architecture variants pass (see `tests/test_export_reference.py::VARIANTS`).
+- **CPU engine vs mace-torch:** 24 architecture variants pass (see `tests/model_cases.py::VARIANTS`).
   - Exact mode: within 1e-10 eV/atom and 1e-9 eV/Å.
   - Spline mode: within about 1e-8 eV/atom and 2e-6 eV/Å on MACE-MP-medium.
 - **CUDA (nvcc 12.6, A100):** all CUDA and torch-sim GPU tests pass. CUDA agrees with the CPU engine (magnitude-scaled tolerance) and with mace-torch, and results are deterministic run to run. fp32 mode matches mace-torch to about 2e-5 eV/atom and 2e-4 eV/Å (`test_cuda_fp32_matches_mace`).

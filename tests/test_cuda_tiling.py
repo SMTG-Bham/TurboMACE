@@ -16,7 +16,7 @@ def test_tiled_matches_untiled(name, precision):
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA build and device")
     from helpers import make_model, sample_structures
-    from test_export_reference import VARIANTS
+    from model_cases import VARIANTS
     from turbomace import load
     from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph
@@ -58,7 +58,7 @@ def test_tradeoff_switches_keep_results(precision):
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA build and device")
     from helpers import make_model, sample_structures
-    from test_export_reference import VARIANTS
+    from model_cases import VARIANTS
     from turbomace import load
     from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph
@@ -98,7 +98,7 @@ def test_tile_geometry_switch(name, precision):
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA build and device")
     from helpers import make_model, sample_structures
-    from test_export_reference import VARIANTS
+    from model_cases import VARIANTS
     from turbomace import load
     from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph
@@ -136,7 +136,7 @@ def test_sender_chunks_match_one_pass(precision):
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA build and device")
     from helpers import make_model, sample_structures
-    from test_export_reference import VARIANTS
+    from model_cases import VARIANTS
     from turbomace import load
     from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph

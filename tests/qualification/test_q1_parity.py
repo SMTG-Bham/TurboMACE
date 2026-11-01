@@ -14,13 +14,11 @@ import numpy as np
 import pytest
 
 import turbomace._core as core
-from helpers import (FEATURES, assert_spline_tables_used, load_spline_for_accuracy,
+from helpers import (assert_spline_tables_used, load_spline_for_accuracy,
                      make_model, mace_oracle, sample_structures)
-from test_engine_cpu import engine_on_oracle_graph
-from test_export_reference import ENERGY_ONLY, VARIANTS
+from model_cases import VARIANTS, engine_on_oracle_graph
 from turbomace import load
 from turbomace.export.mace_export import export_model
-from turbomace.reference.executor import compute as ref_compute
 
 HAS_GPU = False
 try:
@@ -42,27 +40,12 @@ def _errors(o, r):
     return (de, df, ds), scale
 
 
-def _oracle(name):
-    kw = VARIANTS[name]
-    model = make_model(**kw)
-    out = []
-    for head in (kw.get("heads") or [None]):
-        prog = export_model(model, head=head)
-        o = mace_oracle(model, sample_structures(), head=head,
-                        features=FEATURES if kw.get("embedding") else None)
-        if name in ENERGY_ONLY:  # mace-torch forces are wrong here: use the FD-checked reference
-            ref = ref_compute(prog, o["positions"], o["species"], o["edge_index"],
-                              o["unit_shifts"], o["cell"], o["batch"], o["n_systems"])
-            o = dict(o, forces=ref["forces"], stress=ref["stress"])
-        out.append((prog, o))
-    return out
-
-
 @pytest.mark.parametrize("mode,tols", [("exact", (1e-10, 1e-9, 1e-10)), ("spline", (1e-6, 1e-5, 1e-6))])
 @pytest.mark.parametrize("name", list(VARIANTS))
-def test_cpu_against_mace(name, mode, tols, qual):
+def test_cpu_against_mace(name, mode, tols, qual, variant_cases):
     # spline mode is gated at spline_tol=1e-10, as in tests/test_engine_cpu.py
-    for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], _oracle(name)):
+    cases = variant_cases(name, reference_forces=True)
+    for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], cases):
         tm = load_spline_for_accuracy(prog) if mode == "spline" else load(prog, radial="exact")
         (de, df, ds), scale = _errors(o, engine_on_oracle_graph(tm, o))
         if mode == "spline":
@@ -74,9 +57,10 @@ def test_cpu_against_mace(name, mode, tols, qual):
 
 
 @pytest.mark.parametrize("name", list(VARIANTS))
-def test_cpu_spline_at_the_default_tolerance_is_recorded(name, qual):
+def test_cpu_spline_at_the_default_tolerance_is_recorded(name, qual, variant_cases):
     """Not gated: the error users get with ``spline_tol=1e-7``, for the table."""
-    for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], _oracle(name)):
+    cases = variant_cases(name, reference_forces=True)
+    for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], cases):
         tm = load(prog, radial="spline")
         (de, df, ds), _ = _errors(o, engine_on_oracle_graph(tm, o))
         assert_spline_tables_used(tm)
@@ -99,9 +83,9 @@ def test_cpu_is_bitwise_deterministic(qual):
 @needs_gpu
 @pytest.mark.cuda
 @pytest.mark.parametrize("name", list(VARIANTS))
-def test_cuda_fp64_against_cpu_and_fp32_against_mace(name, qual):
+def test_cuda_fp64_against_cpu_and_fp32_against_mace(name, qual, variant_cases):
     kw = VARIANTS[name]
-    for head, (prog, o) in zip(kw.get("heads") or [None], _oracle(name)):
+    for head, (prog, o) in zip(kw.get("heads") or [None], variant_cases(name, reference_forces=True)):
         cpu = load_spline_for_accuracy(prog)
         gpu = load_spline_for_accuracy(prog, device="cuda")
         a, b = engine_on_oracle_graph(cpu, o), engine_on_oracle_graph(gpu, o)
