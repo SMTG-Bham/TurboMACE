@@ -4216,7 +4216,17 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     fprintf(stderr, "\n");
   }
   fp* const old = arena.p;
-  arena.ensure_exact(size_t(std::max<int64_t>(total, 1)));
+  size_t want = size_t(std::max<int64_t>(total, 1));
+  if (arena.p && want > arena.n) {
+    // a re-plan that needs a little more (atoms migrating between domains, #39): 2% headroom when it fits, so
+    // the next rebuilds reuse the allocation instead of freeing and allocating tens of GB each time
+    size_t free_b = 0, total_b = 0;
+    CK(cudaMemGetInfo(&free_b, &total_b));
+    const size_t extra = want / 50;
+    if (double(free_b) + double(arena.n) * sizeof(fp) > double(want + extra) * sizeof(fp) + double(size_t(1) << 30))
+      want += extra;
+  }
+  arena.ensure_exact(want);
   if (arena.p != old) drop_graph();  // a captured graph holds the old addresses
   arena_used = total;
   for (const Buf& b : bufs) *b.dst = arena.p + b.off;

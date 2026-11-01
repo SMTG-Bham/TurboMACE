@@ -300,7 +300,17 @@ one rebuild with migration in 10 steps (0.51M atom-steps/s); a plain force call 
 Halo exchange share (TM_PROFILE, 10M atoms, NVLink): 32 ms per call on one rank, 175 ms on the other (mostly
 waiting for the slower rank) of 17.1 s, 0.2-1%. Across nodes with full 3D domains (about 1M ghost rows at
 15M atoms per GPU, 2 GB per exchange, four exchanges per call over ~25 GB/s InfiniBand) about 0.3 s of 70 s.
-Overlapping the exchange with interior receivers would gain under 1%, so it was not built. Per rank about 15.2M local atoms
+Overlapping the exchange with interior receivers would gain under 1%, so it was not built.
+
+MACE-OFF23 on water (1 g/cm^3, 64-molecule cell repeated, 10.5M atoms over two A100s, 5.3M per GPU, fp32,
+forces only, skin 0.5 A): OFF-medium 14.1 s per step (0.37M atom-steps/s per GPU), OFF-small 5.2 s (1.0M
+per GPU); the skin's extra pairs (masked beyond r_max, still run through the conv) cost 2% (medium) and 6%
+(small). Rebuild (migration, ghosts, neighbour search, graph, plan) at 5.3M atoms per GPU: OFF-small
+1.16 -> 0.44 s, OFF-medium 0.79 -> about 0.4 s: `build()` no longer frees the engine workspace when free
+memory covers the new list (64 B per previous edge), so the next plan reuses the arena instead of
+reallocating it (plan 676 ms -> 1 ms), and a re-plan that needs a little more (migration) grows the arena
+with 2% headroom when memory allows. What is left: neighbour search 0.28 s (count pass 71 ms, write pass
+127 ms for 288M pairs: candidate tests, not bandwidth), graph build 0.07 s, exchanges. Per rank about 15.2M local atoms
 against 16.9M on one GPU: the two halo buffers (rows x 512 floats, about 1.2 GB each at 583k ghost rows)
 and about 110 B/atom of driver state (ids, wrapped positions, image counters, the local position copy).
 The neighbour search takes a receiver limit, so ghosts get no edges (no filtered copy of the list).

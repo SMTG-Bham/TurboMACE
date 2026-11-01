@@ -92,7 +92,7 @@ class DomainSystem:
         numbers = torch.cat([at.numbers, torch.cat(recv_num)])
         N = n_own + n_gh
         large = N >= _RELEASE_ATOMS
-        if large:
+        if large and self._release_needed(dev):
             tm.engine.release_workspace()
         cell_t = torch.as_tensor(self.grid.cell, dtype=torch.float64, device=dev)[None].contiguous()
         # ghosts carry the images across split axes; axes with one domain stay periodic
@@ -117,6 +117,19 @@ class DomainSystem:
         self.pos, self.cell_t, self.n_own, self.n_gh = pos, cell_t, n_own, n_gh
         self._set_halo()
         self.stats = dict(owned=n_own, ghosts=n_gh, edges=n_edges)
+
+    def _release_needed(self, dev) -> bool:
+        """Whether the engine's workspace must be freed for the neighbour search and graph build: always on the
+        first build, else when free memory is under about 64 bytes per edge of the previous list. Keeping it
+        saves reallocating tens of GB per rebuild (0.7 s per rebuild at 5M atoms per GPU)."""
+        import torch
+
+        edges = self.stats.get("edges")
+        if not edges:
+            return True
+        free, _ = torch.cuda.mem_get_info(dev)
+        cached = torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
+        return free + cached < 64 * 1.1 * edges + (1 << 30)
 
     def _set_halo(self):
         import torch
