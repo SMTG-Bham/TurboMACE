@@ -328,6 +328,15 @@ before -> after (ms per call): OFF-small 2.65M 1729 -> 1654 (+4.5%, 1.605M atom-
 untiled), 4.21M 3047 -> 2923 (+4.2%), 5.18M 4195 -> 4118 (+1.9%); OFF-medium 3.37M 7394 -> 7325, 5.18M
 11326 -> 11232 (+1%); OMAT 4.0M 10923 -> 10838 (+0.8%), 10M 31633 -> 31638 (unchanged).
 
+Keep margin (#39): `choose_keep` allowed 85% of free memory; at OFF-small 5.18M atoms keeping both layers
+needs 68.4 GiB of 76.4 (and leaves 7.9 GiB free when forced: the estimate is within 0.1 GiB), so the 15%
+reserve made layer 1 replay. Now the reserve is max(3 GiB, 5%): OFF-small 5.18M 4118 -> 3617 ms per call
+(+13.9%, 1.43M atom-steps/s); OFF-medium 5.18M and OMAT 10M unchanged (their keeps do not fit either way);
+OMAT still holds 16.875M atoms on one A100 (94 s per call). TM_DEBUG prints the keep estimate.
+
+OFF-small on one A100 after #39's changes (fp32, water, M atom-steps/s): 0.53M 1.63, 2.04M 1.63 (untiled),
+2.65M 1.61, 4.21M 1.44, 5.18M 1.43.
+
 Structure files (`turbomace.dd.io.convert`, 10.5M-atom water .gro, 0.47 GB, one process): 30.8 s at first
 (0.34M atoms/s: per-line readline/rstrip/ljust/join and a second parse), 12.6 s (0.84M atoms/s) after
 reading lines in large blocks split with numpy, parsing fixed-width numbers with integer arithmetic, and

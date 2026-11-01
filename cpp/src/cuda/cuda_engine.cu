@@ -4537,7 +4537,10 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
                        bytes(tile_dvec);
-  const double avail = 0.85 * double(int64_t(free_b) + held);
+  // the dry-run estimate matches the real peak to about 0.1 GiB (MACE-OFF23 small, 5.18M atoms): a fixed reserve
+  // of 3 GiB or 5% instead of 15%, which made 5.18M atoms replay a layer that fitted (#39)
+  const double total_room = double(int64_t(free_b) + held);
+  const double avail = total_room - std::max(3.0 * 1073741824.0, 0.05 * total_room);
   // every layer if that fits, else the most layers that fit (least memory among equals), else none
   tile_keep = 0;
   tiled_need(N, Ne, grads, rows);  // segment count
@@ -4555,6 +4558,12 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
       best_bits = bits;
       best_need = need;
     }
+  }
+  if (env_flag("TM_DEBUG")) {
+    tile_keep = ~0u;
+    fprintf(stderr, "tile keep: keeping every layer needs %.2f GiB of %.2f GiB (free + held %.2f) -> mask %u\n",
+            double(tiled_need(N, Ne, grads, rows)) / 1073741824.0, avail / 1073741824.0, total_room / 1073741824.0,
+            keep_chosen);
   }
   tile_keep = 0;
   keep_key[0] = N;
