@@ -1,8 +1,12 @@
 name: ci
 on: [push, pull_request]
+concurrency:  # a newer push to the same branch supersedes a running check
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   cpu-tests:
     strategy:
+      fail-fast: false  # one OS failing must not hide the other's result
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
@@ -24,7 +28,8 @@ jobs:
       - run: pip install -r build_tools/requirements-dev.txt torch-sim-atomistic==0.5.0
       - run: pip install --no-build-isolation -e . -Cbuild-dir=build/ci -Ccmake.define.OpenMP_ROOT=$(brew --prefix libomp 2>/dev/null || echo /usr)
       - run: python build_tools/record_build.py --build-dir build/ci
-      - run: python -m pytest -q -W ignore tests/
+      # CUDA tests need a GPU, slow tests download foundation models, Metal tests run in their own job below
+      - run: python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal" --durations=20
       - name: Benchmark smoke and accuracy checks
         run: python -m bench.suite run --config bench/configs/smoke.json --output bench/results/ci-smoke.json
       - uses: actions/upload-artifact@v4
@@ -33,6 +38,24 @@ jobs:
           name: benchmark-smoke-${{ matrix.os }}
           path: bench/results/
           if-no-files-found: ignore
+  metal-tests:
+    # GitHub's macOS runners are virtual machines with a paravirtualised GPU, where the resident MPS path has
+    # crashed; Metal is qualified on Apple hardware (CLAUDE.md). This job reports without failing the run.
+    runs-on: macos-latest
+    continue-on-error: true
+    env:
+      TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1"
+      TURBOMACE_CUDA: "OFF"
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: brew install libomp
+      - run: pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r build_tools/requirements-dev.txt
+      - run: pip install --no-build-isolation -e . -Cbuild-dir=build/ci -Ccmake.define.OpenMP_ROOT=$(brew --prefix libomp)
+      - run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider
   cuda-compile:
     runs-on: ubuntu-latest
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04
@@ -41,4 +64,9 @@ jobs:
       - run: apt-get update && apt-get install -y python3-pip python3-venv python3-dev cmake libopenblas-dev git
       - run: python3 -m venv /venv && /venv/bin/pip install numpy nanobind scikit-build-core
       - run: TURBOMACE_CUDA=ON /venv/bin/pip install -v --no-build-isolation . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"
-      - run: /venv/bin/python -c "import turbomace._core as c; assert c.has_cuda"
+      # the extension links libcuda (the driver), which a container without a GPU lacks: import against the
+      # toolkit's stub to check that the module loads and was built with CUDA (no kernels run here)
+      - run: |
+          ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1
+          LD_LIBRARY_PATH=/usr/local/cuda/lib64/stubs:$LD_LIBRARY_PATH \
+            /venv/bin/python -c "import turbomace._core as c; assert c.has_cuda; print('CUDA build OK')"
