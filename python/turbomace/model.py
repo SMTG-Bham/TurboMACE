@@ -50,6 +50,29 @@ def _f64(x) -> np.ndarray:
     return np.ascontiguousarray(np.asarray(x, dtype=np.float64))
 
 
+_MiB = 1 << 20
+
+
+def default_spline_budget(device: str = "cpu") -> int:
+    """Default spline-table memory budget (bytes) for a device (#21).
+
+    CUDA: 1/16 of the GPU's memory, between 512 MiB and 4 GiB (4 GiB on an 80 GB A100, 1 GiB on a 16 GB card);
+    MACE-OMAT-0 medium needs 871 MB (fp32) and 1742 MB (fp64) for three elements. CPU: 2 GiB (host memory is
+    rarely the limit, and over budget the CPU falls back to the exact MLP, about 20x slower). Metal: 512 MiB."""
+    if device.startswith("cuda"):
+        try:
+            import torch
+
+            idx = int(device.split(":")[1]) if ":" in device else 0
+            total = int(torch.cuda.get_device_properties(idx).total_memory)
+        except Exception:  # no torch or no device information: a middle value
+            total = 32 << 30
+        return int(min(4096 * _MiB, max(512 * _MiB, total // 16)))
+    if device == "metal":
+        return 512 * _MiB
+    return 2048 * _MiB
+
+
 def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: float = 1e-7,
           spline_mem_budget: int = 512 << 20):
     """Build a C++ engine from a program.
@@ -68,7 +91,8 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
         Target accuracy of the splines relative to the column maximum (default ``1e-7``);
         must be finite and positive.
     spline_mem_budget : int, optional
-        Maximum size in bytes of the spline tables (default 512 MiB). If the tables would be
+        Maximum size in bytes of the spline tables (default 512 MiB here; :class:`TurboMACE` passes the
+        per-device :func:`default_spline_budget`). If the tables would be
         larger the CPU engine falls back to the exact MLP, and the CUDA engine raises an error.
 
     Returns
@@ -278,6 +302,10 @@ class TurboMACE:
     spline_tol : float, optional
         Spline accuracy relative to the column maximum (default ``1e-7``). Ignored for
         ``radial="exact"``.
+    spline_mem_budget : int, optional
+        Largest size in bytes of the spline tables. Default (``None``): :func:`default_spline_budget`
+        for the device (CUDA: 1/16 of GPU memory between 512 MiB and 4 GiB; CPU: 2 GiB; Metal: 512 MiB).
+        Above it the CPU falls back to the exact MLP and CUDA/Metal raise an error.
     elements : sequence of int, optional
         Atomic numbers of the elements to prepare the engine for in advance. Elements that
         appear in a graph are always added automatically, so this only avoids re-preparing the
@@ -334,7 +362,7 @@ class TurboMACE:
 
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
-                 precision: str = "fp64", dispersion=None):
+                 precision: str = "fp64", dispersion=None, spline_mem_budget: Optional[int] = None):
         self.device = str(device)
         if self.device not in ("cpu", "metal") and re.fullmatch(r"cuda(?::[0-9]+)?", self.device) is None:
             raise ValueError("device must be 'cpu', 'cuda', 'cuda:<nonnegative index>' or 'metal'")
@@ -388,8 +416,15 @@ class TurboMACE:
             engine_cls = _core.MetalEngine
         elif precision == "fp32":
             engine_cls = _isa.cpu.EngineF32
+        if spline_mem_budget is None:
+            spline_mem_budget = default_spline_budget(self.device)
+        if isinstance(spline_mem_budget, bool) or not isinstance(spline_mem_budget, (int, np.integer)) or \
+                spline_mem_budget < 0:
+            raise ValueError("spline_mem_budget must be a non-negative number of bytes or None")
+        self.spline_mem_budget = int(spline_mem_budget)
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
-                                            spline=(radial == "spline"), spline_tol=spline_tol)
+                                            spline=(radial == "spline"), spline_tol=spline_tol,
+                                            spline_mem_budget=self.spline_mem_budget)
         self._hx_id = self.value_ids.get("hx")
         self._prepared = None  # (version, N, E, S) of the graph the CUDA engine owns (prepare_graph)
         self._dispersion_state = None
@@ -1075,7 +1110,8 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
 
 
 def load(path_or_program, device: str = "cpu", radial: str = "spline",
-         spline_tol: float = 1e-7, elements=None, precision: str = "fp64", dispersion=None) -> TurboMACE:
+         spline_tol: float = 1e-7, elements=None, precision: str = "fp64", dispersion=None,
+         spline_mem_budget: Optional[int] = None) -> TurboMACE:
     """Load a ``.tmace`` file or a program into a :class:`TurboMACE`.
 
     Parameters
@@ -1091,6 +1127,8 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         Spline accuracy relative to the column maximum (default ``1e-7``).
     elements : sequence of int, optional
         Atomic numbers to prepare the engine for in advance.
+    spline_mem_budget : int, optional
+        Spline-table memory budget in bytes (default: per device, see :class:`TurboMACE`).
     precision : str, optional
         ``"fp64"`` (default) or ``"fp32"`` (float32 features and spline tables).
         Geometry and outputs stay float64 except for resident MPS tensors, which are float32.
@@ -1114,4 +1152,4 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
         str(path_or_program))
     return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
-                     elements=elements, dispersion=dispersion)
+                     elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget)

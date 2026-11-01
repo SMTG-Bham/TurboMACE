@@ -423,7 +423,7 @@ def _element_groups(tm, dev, items):
     parts.append((sorted(cur), cur_items))
     warnings.warn(f"radial spline tables for all {len(union)} elements of the run exceed the spline memory "
                   f"budget; relaxing {len(parts)} groups of structures by element set one after another. "
-                  "Raise the budget (model.engine.set_options) to batch them together.",
+                  "Raise the budget (turbomace.load(..., spline_mem_budget=bytes)) to batch them together.",
                   TurboMACEWarning, stacklevel=3)
     return parts
 

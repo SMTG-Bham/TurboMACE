@@ -29,7 +29,6 @@ from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md, restart
 model_path, reps, steps = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 rank, size, device = init_from_slurm()
 tm = load(model_path, device=device, precision="fp32")
-tm.engine.set_options(True, tm.spline_tol, 4 << 30)  # MACE-OMAT-0's spline tables exceed the default budget (#21)
 unit = Atoms("SrTiO3", scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]],
              cell=np.eye(3) * 3.905, pbc=True)
 skin = 0.5

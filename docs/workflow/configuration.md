@@ -43,7 +43,7 @@ This page lists every option and environment variable. Defaults are shown in the
 
 ## Engine
 
-`model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` sets the radial mode, tolerance, the coefficient-table budget per radial operation (default 512 MiB) and `rmin`, the distance below which the table accuracy is not enforced (it must be positive and below the cutoff; otherwise `ValueError`). The budget excludes other operations, host/device copies and workspaces; it is not a whole-engine memory limit. Past the budget the CPU falls back to the exact radial MLP, and CUDA/Metal raise an error asking you to raise the budget or `spline_tol`. Changing the radial mode or options on a prepared engine rebuilds the tables.
+`model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` sets the radial mode, tolerance, the coefficient-table budget per radial operation (default per device: 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 2 GiB on CPU, 512 MiB on Metal; `turbomace.load(..., spline_mem_budget=bytes)` sets it) and `rmin`, the distance below which the table accuracy is not enforced (it must be positive and below the cutoff; otherwise `ValueError`). The budget excludes other operations, host/device copies and workspaces; it is not a whole-engine memory limit. Past the budget the CPU falls back to the exact radial MLP, and CUDA/Metal raise an error asking you to raise the budget or `spline_tol`. Changing the radial mode or options on a prepared engine rebuilds the tables.
 
 :::{note}
 The spline memory budget behaviour for models with many elements or element-pair-dependent radials has not been tested at scale.
@@ -59,7 +59,7 @@ Fallbacks and unmet spline-accuracy targets produce a `turbomace.TurboMACEWarnin
 
 | Where | Condition | Fallback |
 |---|---|---|
-| CPU | The spline tables exceed the memory budget (512 MB by default) | The exact radial MLP, much slower (about 20 times on MACE-OMAT-0 medium with eight listed elements) |
+| CPU | The spline tables exceed the memory budget (2 GiB by default on CPU) | The exact radial MLP, much slower (about 20 times on MACE-OMAT-0 medium with eight listed elements) |
 | CUDA | A convolution or symmetric-contraction layer cannot use the NVRTC-specialised kernels (the model exceeds the size limits, or NVRTC compilation fails) | The generic CUDA kernels, several times slower |
 | Metal | A convolution layer cannot use the model-specialised kernels (the run-time shader compilation fails) | The generic Metal kernels, several times slower |
 | Metal | The symmetric contraction exceeds the specialisation limits (more than 160 stored monomials, 1500 entries per block, 64 input components or 4000 entries in total) | The generic Metal kernels, much slower |
