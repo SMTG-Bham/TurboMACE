@@ -4,6 +4,8 @@
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_neighbors.hpp"
+#include "turbomace/lammps_api.h"
+const tm_lammps_api* turbomace_lammps_api();  // lammps_api.cpp
 #endif
 #ifdef TURBOMACE_DISPERSION
 #include "dispersion_binding.hpp"
@@ -232,5 +234,14 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   bind_dispersion_compute(cuda64);
   bind_dispersion_compute(cuda32);
 #endif
+  // the C table the LAMMPS pair style uses (#40; turbomace/lammps_api.h)
+  m.def("lammps_api", [] {
+    return nb::capsule(static_cast<const void*>(turbomace_lammps_api()), "turbomace.lammps_api");
+  });
+  m.def("engine_handle", [](nb::handle h) -> std::pair<uintptr_t, int> {
+    if (nb::isinstance<CudaEngine>(h)) return {reinterpret_cast<uintptr_t>(nb::inst_ptr<CudaEngine>(h)), 0};
+    if (nb::isinstance<CudaEngineF32>(h)) return {reinterpret_cast<uintptr_t>(nb::inst_ptr<CudaEngineF32>(h)), 1};
+    throw nb::type_error("engine_handle needs a CudaEngine or CudaEngineF32");
+  });
 #endif
 }
