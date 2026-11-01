@@ -133,7 +133,8 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 ## NEEDS TESTING
 1. **The CI workflows** (`.github/workflows/ci.yml`, `wheels.yml`) have never run. That covers CPU tests on Linux and macOS, the CUDA compile job in the `nvidia/cuda` container, and cibuildwheel (Linux OpenBLAS, macOS libomp).
 2. **Real foundation models beyond MACE-MP-0 medium and OMAT medium** have not been run. Missing:
-   - MP-0 small, MPA-0 (Density + Agnesi + ZBL), OFF23;
+   - MP-0 small, MPA-0 (Density + Agnesi + ZBL);
+   - (done: MACE-OFF23 small and medium against mace-torch in `tests/test_mace_off.py`, water box, periodic organics with H C N O S F P Cl, a cluster: fp64 CPU/CUDA within 2e-11 eV/atom and 2.6e-7 eV/A, CUDA fp32 within 7e-8 eV/atom and 1.8e-6 eV/A; run with `TM_MACE_OFF_DIR` pointing at the checkpoints);
    - a real multihead model (e.g. MH-1);
    - a real model using embedding_specs (e.g. OMOL) or the NonLinear block.
    - Synthetic models cover these code paths, but trained weights have not been tried.
