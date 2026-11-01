@@ -104,35 +104,28 @@ class DistributedAtoms:
     _FIELDS = ("ids", "positions", "image", "velocities", "numbers", "masses")
 
     def save(self, directory: str, step: int = 0):
-        """Write this rank's atoms to ``directory/rank<rank>.pt`` (every rank calls it; no communication).
+        """Write this rank's atoms to ``directory/rank<rank>/`` (every rank calls it; no communication).
 
-        One file per rank plus ``meta.json`` (from rank 0), so a restart (:meth:`load`) reads only the files whose
-        domains overlap its own, on the same or a different number of ranks. Files are written under a temporary
-        name and renamed, so a job killed mid-write leaves the previous checkpoint's files intact."""
-        import json
+        One directory of ``.npy`` arrays per rank (ids, positions, image, numbers, masses, velocities) plus
+        ``meta.json`` (from rank 0), so a restart (:meth:`load`) reads only the parts whose domains overlap its
+        own, on the same or a different number of ranks. Each rank's arrays are written under a temporary name
+        and renamed. :func:`turbomace.dd.io.convert` writes a structure file in the same layout."""
         import os
 
-        import torch
-
         os.makedirs(directory, exist_ok=True)
-        data = {k: (None if getattr(self, k) is None else getattr(self, k).detach().cpu()) for k in self._FIELDS}
-        data["step"] = int(step)
-        path = os.path.join(directory, f"rank{self.rank:06d}.pt")
-        torch.save(data, path + ".tmp")
-        os.replace(path + ".tmp", path)
+        arrays = {k: getattr(self, k).detach().cpu().numpy() for k in self._FIELDS if getattr(self, k) is not None}
+        final = os.path.join(directory, f"rank{self.rank:06d}")
+        _write_part(final, arrays, step)
         if self.rank == 0:
-            meta = dict(cell=self.grid.cell.tolist(), dims=list(self.grid.dims), P=self.grid.P, step=int(step),
-                        halo=np.asarray(self.grid.halo).tolist())
-            with open(os.path.join(directory, "meta.json.tmp"), "w") as f:
-                json.dump(meta, f)
-            os.replace(os.path.join(directory, "meta.json.tmp"), os.path.join(directory, "meta.json"))
+            write_meta(directory, self.grid.cell, self.grid.dims, step, self.grid.halo)
 
     @classmethod
     def load(cls, directory: str, grid, rank: int, device):
-        """This rank's atoms from a :meth:`save` directory, for ``grid`` (same cell; any number of ranks).
+        """This rank's atoms from a :meth:`save` (or :func:`turbomace.dd.io.convert`) directory, for ``grid``
+        (same cell; any number of ranks).
 
-        Returns ``(atoms, step)``. Only the saved domains that overlap this rank's domain, widened by the saved
-        halo (owned atoms may sit up to half a skin outside their domain between rebuilds), are read."""
+        Returns ``(atoms, step)``. Only the saved parts whose domains overlap this rank's domain, widened by the
+        saved halo (owned atoms may sit up to half a skin outside their domain between rebuilds), are read."""
         import json
         import os
 
@@ -141,31 +134,41 @@ class DistributedAtoms:
         with open(os.path.join(directory, "meta.json")) as f:
             meta = json.load(f)
         if not np.allclose(np.asarray(meta["cell"]), grid.cell):
-            raise ValueError("checkpoint cell differs from the grid's cell")
+            raise ValueError("saved cell differs from the grid's cell")
         P_old, dims_old, step = int(meta["P"]), tuple(meta["dims"]), int(meta["step"])
         if P_old == grid.P and dims_old == grid.dims:
             wanted = [rank]
         else:  # saved domains overlapping ours (periodically), widened by the saved halo
             lo, hi = grid.bounds(rank)
-            pad = np.asarray(meta["halo"], dtype=np.float64)
+            pad = np.asarray(meta["halo"], dtype=np.float64) + 1e-9
             wanted = [r for r in range(P_old)
                       if all(_overlap_periodic(a0 - pad[a], a1 + pad[a], lo[a], hi[a])
                              for a, (a0, a1) in enumerate(zip(*_bounds(dims_old, r))))]
-        parts = [torch.load(os.path.join(directory, f"rank{r:06d}.pt"), weights_only=False) for r in wanted]
-        if any(int(d["step"]) != step for d in parts):
-            raise ValueError(f"checkpoint files in {directory} are from different steps")
         dev = torch.device(device)
-        cat = {k: (None if parts[0][k] is None else torch.cat([d[k] for d in parts]).to(dev)) for k in cls._FIELDS}
-        del parts
-        out = cls(grid, rank, cat["ids"], cat["positions"], cat["numbers"], cat["masses"], image=cat["image"],
-                  velocities=cat["velocities"])
-        mine = grid.owner(out.frac()) == rank
-        if not bool(mine.all()):
+        cat = {k: [] for k in cls._FIELDS}
+        for r in wanted:
+            part = os.path.join(directory, f"rank{r:06d}")
+            with open(os.path.join(part, "step")) as f:
+                if int(f.read()) != step:
+                    raise ValueError(f"saved parts in {directory} are from different steps")
             for k in cls._FIELDS:
-                v = getattr(out, k)
-                if v is not None:
-                    setattr(out, k, v[mine])
-        return out, step
+                fn = os.path.join(part, f"{k}.npy")
+                if os.path.exists(fn):
+                    cat[k].append(np.load(fn, mmap_mode="r"))
+        if any(len(cat[k]) not in (0, len(wanted)) for k in cls._FIELDS):
+            raise ValueError(f"saved parts in {directory} do not all hold the same arrays")
+        cinv = torch.as_tensor(grid.cinv, dtype=torch.float64, device=dev)
+        mine = []  # per part, the rows this rank owns
+        for q in range(len(wanted)):
+            p = torch.as_tensor(np.ascontiguousarray(cat["positions"][q]), dtype=torch.float64, device=dev)
+            mine.append(grid.owner(torch.remainder(p @ cinv, 1.0)) == rank)
+        res = {k: (torch.cat([torch.as_tensor(np.ascontiguousarray(v), device=dev)[m] for v, m in zip(cat[k], mine)])
+                   if cat[k] else None) for k in cls._FIELDS}
+        if res["image"] is None:
+            res["image"] = torch.zeros_like(res["positions"], dtype=torch.int64)
+        return cls(grid, rank, res["ids"], res["positions"].to(torch.float64), res["numbers"],
+                   res["masses"].to(torch.float64), image=res["image"].to(torch.int64),
+                   velocities=None if res["velocities"] is None else res["velocities"].to(torch.float64)), step
 
     @classmethod
     def from_replicated(cls, atoms, grid, rank: int, device):
@@ -185,6 +188,36 @@ class DistributedAtoms:
         return cls(grid, rank, ids, pos[mine], numbers, masses, velocities=vel)
 
 
+
+
+def write_meta(directory: str, cell, dims, step: int, halo):
+    """``meta.json`` of a saved or converted structure: cell, grid of parts, step and the halo they may overlap."""
+    import json
+    import os
+
+    meta = dict(cell=np.asarray(cell, dtype=np.float64).tolist(), dims=[int(x) for x in dims],
+                P=int(np.prod(dims)), step=int(step), halo=np.broadcast_to(np.asarray(halo, dtype=np.float64),
+                                                                            (3,)).tolist())
+    tmp = os.path.join(directory, "meta.json.tmp")
+    with open(tmp, "w") as f:
+        json.dump(meta, f)
+    os.replace(tmp, os.path.join(directory, "meta.json"))
+
+
+def _write_part(final: str, arrays: dict, step: int):
+    """One part's arrays as ``.npy`` files in ``final/`` (written to a temporary directory, then renamed)."""
+    import os
+    import shutil
+
+    tmp = final + ".tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    for k, v in arrays.items():
+        np.save(os.path.join(tmp, f"{k}.npy"), v)
+    with open(os.path.join(tmp, "step"), "w") as f:
+        f.write(str(int(step)))
+    shutil.rmtree(final, ignore_errors=True)
+    os.replace(tmp, final)
 
 def _bounds(dims, rank: int):
     """Fractional corners of domain ``rank`` of a grid with ``dims``."""

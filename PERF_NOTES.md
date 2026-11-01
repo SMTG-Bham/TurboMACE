@@ -302,6 +302,13 @@ waiting for the slower rank) of 17.1 s, 0.2-1%. Across nodes with full 3D domain
 15M atoms per GPU, 2 GB per exchange, four exchanges per call over ~25 GB/s InfiniBand) about 0.3 s of 70 s.
 Overlapping the exchange with interior receivers would gain under 1%, so it was not built.
 
+Structure files (`turbomace.dd.io.convert`, 10.5M-atom water .gro, 0.47 GB, one process): 30.8 s at first
+(0.34M atoms/s: per-line readline/rstrip/ljust/join and a second parse), 12.6 s (0.84M atoms/s) after
+reading lines in large blocks split with numpy, parsing fixed-width numbers with integer arithmetic, and
+spooling the parsed arrays so the text is parsed once. About 20 minutes per billion atoms; the rest is spread
+over vectorised numpy work (about 1.25 us per atom). Loading one rank's share of 64 from 2x2x2 blocks: 3.3 s
+(including CUDA start-up).
+
 MACE-OFF23 on water (1 g/cm^3, 64-molecule cell repeated, 10.5M atoms over two A100s, 5.3M per GPU, fp32,
 forces only, skin 0.5 A): OFF-medium 14.1 s per step (0.37M atom-steps/s per GPU), OFF-small 5.2 s (1.0M
 per GPU); the skin's extra pairs (masked beyond r_max, still run through the conv) cost 2% (medium) and 6%

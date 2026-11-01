@@ -160,7 +160,7 @@ def test_checkpoint_restart_on_other_grid(tmp_path):
     mp.start_processes(_restart_worker, args=(8, port, path, str(tmp_path), 0), nprocs=8, start_method="spawn")
     ck = tmp_path / "ck"
     assert (ck / "latest").read_text().strip() == "step0000000010"
-    assert len(list((ck / "step0000000010").glob("rank*.pt"))) == 8
+    assert len(list((ck / "step0000000010").glob("rank??????"))) == 8
     mp.start_processes(_restart_worker, args=(4, port + 1, path, str(tmp_path), 1), nprocs=4, start_method="spawn")
     a, b = np.load(tmp_path / "restart0.npz"), np.load(tmp_path / "restart1.npz")
     assert np.abs(a["x"] - b["x"]).max() < 1e-9

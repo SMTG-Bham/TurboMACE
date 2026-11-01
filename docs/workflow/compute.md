@@ -242,6 +242,22 @@ out = system.compute()                             # energy, forces on this rank
 log = md(system, steps=1000, timestep=2.0, ensemble="nvt_langevin", temperature=300.0)
 ```
 
+A single large structure from a file (too big for one process or `ase.io`) is converted once into spatial
+blocks; every rank then reads only the blocks overlapping its domain, on any number of ranks:
+
+```python
+from turbomace.dd.io import convert, read_gro   # or read_pdb
+convert(read_gro("system.gro"), "system.tmd")   # once, one process
+atoms, _ = restart("system.tmd", Grid(cell, size, model.r_max + 0.5), rank, device)   # every rank
+```
+
+`read_gro` takes positions and velocities (converted from nm and nm/ps) and the box, and finds elements from
+residue and atom names (protein atoms, water, common ions; `elements={"CA1": "C", ("LIG", "X1"): "S"}`
+overrides). `read_pdb` takes the element columns and the CRYST1 cell. Atom ids are the input order; positions
+are wrapped into the cell with image counters, so molecules stay whole when unwrapped. Conversion parses the
+file once (about 0.84M atoms/s, so about 20 minutes for a billion atoms) and needs about 180 bytes per atom
+of temporary disk. Check that the model covers every element: MACE-OFF23 has no Na or K, for example.
+
 Runs longer than one job checkpoint and restart. Every rank writes its own file (no gathering), `latest` moves
 only once every rank has written, and a restart may use a different number of GPUs (each rank reads only the
 saved domains that overlap its own). Steps carry on from the checkpoint, so Langevin noise is the same as in
