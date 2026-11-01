@@ -39,10 +39,10 @@ jobs:
           path: bench/results/
           if-no-files-found: ignore
   metal-tests:
-    # GitHub's macOS runners are virtual machines with a paravirtualised GPU, where the resident MPS path has
-    # crashed; Metal is qualified on Apple hardware (CLAUDE.md). This job reports without failing the run.
+    # The Metal backend through host arrays is checked here. The resident path on torch MPS tensors
+    # (zero-copy) segfaults on GitHub's virtual macOS GPUs, so it runs in a separate step that reports
+    # without failing the run; it is qualified on Apple hardware (CLAUDE.md).
     runs-on: macos-latest
-    continue-on-error: true
     env:
       TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1"
       TURBOMACE_CUDA: "OFF"
@@ -55,7 +55,11 @@ jobs:
       - run: pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -r build_tools/requirements-dev.txt
       - run: pip install --no-build-isolation -e . -Cbuild-dir=build/ci -Ccmake.define.OpenMP_ROOT=$(brew --prefix libomp)
-      - run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider
+      - name: Metal, host arrays
+        run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider -k "not (mps or resident or zero_copy or torchsim or torch_op)"
+      - name: Metal, resident torch MPS tensors (reports only)
+        continue-on-error: true
+        run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider -k "mps or resident or zero_copy or torchsim or torch_op"
   cuda-compile:
     runs-on: ubuntu-latest
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04
