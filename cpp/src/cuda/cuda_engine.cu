@@ -2385,21 +2385,35 @@ struct CConv : COp {
     }
   }
   static constexpr int kRecvBatch = 4;
-  int fwd_cpt() const {  // 2 measured no faster for the forward pass (more accumulators), so 1 unless forced
+  // Channels per thread (E22): "want" 2 means several channels per thread where the channel count allows it:
+  // 2 when C is a multiple of 64 (u and u + 32 in a 64-channel slab), else 3 when C is a multiple of 96 (one
+  // warp covers 96 channels, e.g. MACE-OFF23 small); 3 or 1 can also be forced with TM_*_CPT.
+  int pick_cpt(int want) const {
+    if (want == 3) return host.C % 96 == 0 ? 3 : 1;
+    if (want != 2) return 1;
+    if (host.C % 64 == 0) return 2;
+    return host.C % 96 == 0 ? 3 : 1;
+  }
+  int fwd_cpt() const {  // 2 measured no faster for the forward pass on 64k-channel models (more accumulators), so 1
+    // there; 3 for 96k channels (MACE-OFF23 small: 1.5% faster per call)
     static const int env = [] { const char* v = std::getenv("TM_FWD_CPT"); return v ? std::atoi(v) : 0; }();
-    const int want = env > 0 ? env : 1;
-    return (want == 2 && host.C % 64 == 0) ? 2 : 1;
+    if (env > 0) return pick_cpt(env);
+    return host.C % 64 != 0 && host.C % 96 == 0 ? 3 : 1;
   }
   int send_cpt() const {
     static const int env = [] { const char* v = std::getenv("TM_SEND_CPT"); return v ? std::atoi(v) : 0; }();
-    const int want = env > 0 ? env : 2;
-    return (want == 2 && host.C % 64 == 0) ? 2 : 1;
+    return pick_cpt(env > 0 ? env : 2);
   }
-  // receiver-pass channels per thread: a thread handles u and u + C/2 (E22), sharing the per-edge work
+  // receiver-pass channels per thread: a thread handles u, u + C/CPT, ... (E22), sharing the per-edge work
   int recv_cpt() const {
     static const int env = [] { const char* v = std::getenv("TM_RECV_CPT"); return v ? std::atoi(v) : 0; }();
-    const int want = env > 0 ? env : 2;
-    return (want == 2 && host.C % 64 == 0) ? 2 : 1;
+    return pick_cpt(env > 0 ? env : 2);
+  }
+  // receiver-pass block size: whole warps covering C / CPT channels (threads is C rounded up to a power of two)
+  int recv_threads() const {
+    const int k = recv_cpt();
+    if (k == 3) return int((host.C / 3 + 31) / 32 * 32);
+    return std::max(32, threads / k);
   }  // receiver-pass edges per barrier (JIT kernel)
   std::string gen_recv_src(int NY) const {
     std::ostringstream o;
@@ -2848,7 +2862,7 @@ extern "C" __global__ void conv_send_jit(long long N, long long NH, long long n0
       const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = Hv.data.p;
       const void* a_GO = E.val(out).grad.p; void* a_gY = Yv.grad.p; void* a_gr = E.val(E.r_id).grad.p;
       void* args[] = {&Nn, &NHn, &Ci, &Ji, &sp, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY, &a_gr};
-      const int rthreads = std::max(32, threads / recv_cpt());
+      const int rthreads = recv_threads();
       const unsigned sh = unsigned(sizeof(long long) * 2 * kRecvBatch + sizeof(fp) * 2 * kRecvBatch * (nY + 1) * (rthreads / 32));
       if (cuLaunchKernel(jit_recv, unsigned(E.gv.N * J), 1, 1, unsigned(rthreads), 1, 1, sh, E.stream, args, nullptr) !=
           CUDA_SUCCESS)

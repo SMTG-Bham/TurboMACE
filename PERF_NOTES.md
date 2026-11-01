@@ -302,6 +302,13 @@ waiting for the slower rank) of 17.1 s, 0.2-1%. Across nodes with full 3D domain
 15M atoms per GPU, 2 GB per exchange, four exchanges per call over ~25 GB/s InfiniBand) about 0.3 s of 70 s.
 Overlapping the exchange with interior receivers would gain under 1%, so it was not built.
 
+Three channels per thread for 96-channel models (MACE-OFF23 small, C = 96, which the multiple-of-64 rule
+left on one channel per thread): one warp covers all 96 channels in the receiver (C/3 = 32 threads), the
+sender and forward kernels use one 96-channel slab. One A100, fp32, forces + stress, water, steady state:
+0.53M atoms 381 -> 328 ms (receiver + sender) -> 323 ms (forward too), 1.38 -> 1.63M atom-steps/s (+18%);
+5.18M atoms (tiled) 4810 -> 4257 -> 4195 ms, 1.08 -> 1.24M (+15%). Models with C a multiple of 64 keep
+exactly the old kernels. Racecheck and memcheck clean on 96-channel models.
+
 Structure files (`turbomace.dd.io.convert`, 10.5M-atom water .gro, 0.47 GB, one process): 30.8 s at first
 (0.34M atoms/s: per-line readline/rstrip/ljust/join and a second parse), 12.6 s (0.84M atoms/s) after
 reading lines in large blocks split with numpy, parsing fixed-width numbers with integer arithmetic, and

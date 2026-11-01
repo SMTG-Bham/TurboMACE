@@ -50,6 +50,22 @@ def test_cuda_matches_cpu_and_mace(name):
         check(o, b, 1e-6, 1e-5, 1e-6)
 
 
+@pytest.mark.parametrize("hidden", ["64x0e+64x1o", "96x0e", "96x0e+96x1o", "128x0e+128x1o"])
+def test_cuda_wide_channels_match_cpu(hidden):
+    """Channel counts that select several channels per thread in the specialised conv kernels (2 for multiples
+    of 64, 3 for multiples of 96, e.g. MACE-OFF23 small) agree with the CPU engine."""
+    model = make_model(hidden=hidden, max_ell=2, correlation=2)
+    prog = export_model(model)
+    cpu = load_spline_for_accuracy(prog)
+    gpu = load_spline_for_accuracy(prog, device="cuda")
+    o = mace_oracle(model, sample_structures())
+    a = engine_on_oracle_graph(cpu, o)
+    b = engine_on_oracle_graph(gpu, o)
+    for k in ("energy", "forces", "stress"):
+        tol = 1e-9 * max(1.0, np.abs(a[k]).max())
+        assert np.abs(a[k] - b[k]).max() < tol, (hidden, k)
+
+
 def test_cuda_deterministic():
     model = make_model()
     gpu = load(export_model(model), device="cuda")
