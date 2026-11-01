@@ -2064,7 +2064,9 @@ struct CRadial : COp {
     if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
     if (!R.host.use_spline)
       throw std::runtime_error(
-          "CUDA backend needs radial spline tables: raise spline_mem_budget or spline_tol");
+          "CUDA backend needs radial spline tables, and they exceed the spline memory budget: pass a larger "
+          "turbomace.load(..., spline_mem_budget=bytes) or a larger spline_tol (" +
+          R.host.fallback_notice.substr(0, R.host.fallback_notice.find(':')) + ")");
     {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column)
       const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (4 * no) : 0;
       std::vector<std::decay_t<decltype(R.host.table[0])>> il(R.host.table.size());
