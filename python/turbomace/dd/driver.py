@@ -266,6 +266,12 @@ def _migrate(dom):
         setattr(at, name, got[name])
 
 
+def _blowup(step: int, what: str, checkpoint_dir):
+    where = f"; the last checkpoint in {checkpoint_dir} is intact (restart from it)" if checkpoint_dir else ""
+    raise FloatingPointError(f"non-finite {what} at MD step {step} (the simulation blew up: check the timestep, "
+                             f"masses and structure){where}")
+
+
 def checkpoint(dom, directory: str, step: int, keep: int = 1):
     """Save every rank's atoms to ``directory/step<step>/`` and, once all ranks have written, point
     ``directory/latest`` at it (rank 0; older step directories beyond ``keep`` are removed). A job killed while
@@ -320,6 +326,9 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
     continued from a checkpoint at step ``k`` with ``first_step=k`` draws the same noise as an unbroken run).
     With ``checkpoint_dir`` and ``checkpoint_interval``, :func:`checkpoint` runs every ``checkpoint_interval``
     steps and after the last; :func:`restart` reads the latest.
+
+    A non-finite energy or displacement stops the run on every rank with ``FloatingPointError`` before
+    anything is written for that step (checkpoints and trajectory frames stay at the last good step).
 
     Trajectory: with ``trajectory`` (a directory) and ``trajectory_interval``, every rank appends its atoms'
     ids and unwrapped positions (and velocities with ``trajectory_velocities``) to its own file every
@@ -378,6 +387,8 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
             torch.zeros(1, dtype=torch.float64, device=at.device)
         comm.allreduce(moved, "max")
         trace("step", step, "moved", float(moved.item()))
+        if not math.isfinite(float(moved.item())):
+            _blowup(step, "positions", checkpoint_dir)
         if float(moved.item()) > 0.5 * dom.skin:
             _migrate(dom)
             dom.build()
@@ -389,6 +400,8 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
         f = dom.compute(forces=True, stress=False)
         trace("computed", step)
         forces, epot = f["forces"], f["energy"]
+        if not math.isfinite(epot):  # the energy is summed over all ranks, so every rank stops here together
+            _blowup(step, "energy", checkpoint_dir)
         at.velocities = at.velocities + 0.5 * dt * forces * (1.0 / at.masses)[:, None]
         if writer is not None and step % trajectory_interval == 0:
             writer.write(step, at)

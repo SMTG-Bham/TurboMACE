@@ -71,8 +71,13 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] A test for the conv compile-failure fallback notice (no trigger exists yet).
 
 ## Features and scope
-- [ ] LAMMPS pair style (needs ghost-atom feature exchange between layers or a 2x cutoff ghost recompute, and a
-      C++ `.tmace` reader). Decide whether the first release claims MD use without it.
+- [ ] LAMMPS pair style (#40; the engine's per-layer halo exchange from #38/#39 is the ghost-feature exchange it
+      needs, plus a C++ `.tmace` reader). Both paths are wanted: LAMMPS and `turbomace.dd`.
+- [ ] Barostats and NpT MD (#41): `turbomace.md` and `turbomace.dd` (cell, grid and domains rescale).
+- [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
+      boundaries in `turbomace.dd`.
+- [ ] `turbomace.dd` load balancing by work (#43): domain boundaries weighted by edges or measured time.
+- [ ] Multi-GPU through `turbomace.md` / `turbomace.relax` with a flag (#44) instead of the separate dd API.
 - [ ] Exact radial mode on CUDA and Metal (both require splines); mixed heads in one batch; per-atom virials.
 - [x] `TurboMACE.compute` for many structures on CUDA: GPU neighbour list from 128 atoms per call, chunks under
       the automatic atom budget with out-of-memory back-off, any iterable of `ase.Atoms` (`PERF_NOTES.md`,

@@ -226,3 +226,49 @@ def test_unit_cell_construction_is_decomposition_independent():
     pos = torch.cat([p.positions + p.image.double() @ torch.as_tensor(cell, device="cuda:0") for p in parts])
     w = whole.positions + whole.image.double() @ torch.as_tensor(cell, device="cuda:0")
     assert torch.allclose(pos[torch.argsort(ids)], w[order], atol=1e-12, rtol=0)
+
+
+def _blowup_worker(rank, size, port, model_path, out_dir):
+    os.environ.update(RANK=str(rank), WORLD_SIZE=str(size), LOCAL_RANK=str(rank), MASTER_ADDR="127.0.0.1",
+                      MASTER_PORT=str(port))
+    import torch.distributed as dist
+
+    from turbomace import load
+    from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md
+    from turbomace.domain import init_from_slurm
+
+    _, _, dev = init_from_slurm("gloo")
+    tm = load(model_path, device=dev, precision="fp64")
+    at = _structure()
+    grid = Grid(at.cell.array, size, tm.r_max + SKIN)
+    da = DistributedAtoms.from_replicated(at, grid, rank, dev)
+    if rank == 0:
+        da.velocities[0, 0] = float("nan")
+    dom = DomainSystem(tm, da, Comm(), skin=SKIN)
+    ck = os.path.join(out_dir, "ck")
+    try:
+        md(dom, 5, timestep=2.0, log_interval=0, checkpoint_dir=ck, checkpoint_interval=1)
+        msg = "no error"
+    except FloatingPointError as exc:
+        msg = str(exc)
+    with open(os.path.join(out_dir, f"blowup{rank}.txt"), "w") as f:
+        f.write(msg)
+    dist.destroy_process_group()
+
+
+def test_md_stops_on_every_rank_when_it_blows_up(tmp_path):
+    import torch
+    import torch.multiprocessing as mp
+    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
+        pytest.skip("needs a CUDA build and two devices")
+    from helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    path = str(tmp_path / "model.tmace")
+    export_model(make_model()).save(path)
+    mp.start_processes(_blowup_worker, args=(2, 29700 + (os.getpid() % 90), path, str(tmp_path)), nprocs=2,
+                       start_method="spawn")
+    for r in range(2):
+        msg = (tmp_path / f"blowup{r}.txt").read_text()
+        assert msg.startswith("non-finite") and "MD step 1 " in msg, msg
+    assert not (tmp_path / "ck" / "latest").exists()  # nothing written after the blow-up
