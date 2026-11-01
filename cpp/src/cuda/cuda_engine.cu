@@ -450,12 +450,17 @@ struct CudaEngineImpl {
       gv.elem_ptr_h[k] = std::min(std::max(g.elem_ptr_h[k], t.n0), t.n1) - t.n0;
   }
   // point local and proxied values of a tiled segment at their tile buffers, or proxied ones back
+  // Kept values (#34) live in their graph-sized keep buffers tile by tile: the current tile's rows at
+  // gv.n0 * width, in the tile's own block layout, so the forward writes them and the backward reads them in
+  // place (no copies; #39). Nothing reads a keep buffer in graph row order.
   void tile_bind(const TSeg& ts, bool on, bool bwd = false) {
     for (int v : ts.local) {
       const int64_t d = bwd ? ts.d_off_b[size_t(v)] : ts.d_off[size_t(v)];
       values[size_t(v)].data.p = d >= 0 ? tile_arena.p + d : nullptr;
       values[size_t(v)].grad.p = ts.g_off[size_t(v)] >= 0 ? tile_arena.p + ts.g_off[size_t(v)] : nullptr;
     }
+    if (on)
+      for (int v : ts.keep) values[size_t(v)].data.p = keep_glob[size_t(v)] + gv.n0 * values[size_t(v)].width();
     for (int v : ts.proxied) {
       values[size_t(v)].data.p = on ? tile_arena.p + ts.d_off[size_t(v)] : data_cur[size_t(v)];
       if (ts.g_off[size_t(v)] >= 0)
@@ -4138,9 +4143,10 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
           bhi = std::max(bhi, tb(j));
       }
       const bool kept = std::find(ts.keep.begin(), ts.keep.end(), v) != ts.keep.end();
-      tb_list.push_back({v, 0, sz, 0, tf(p), kept ? F : fhi});  // a kept value is copied out after the forward
+      // a kept value lives in its keep buffer (tile_bind): no tile buffer beyond the forward schedule, none in
+      // the backward (#39)
+      tb_list.push_back({v, 0, kept ? 0 : sz, 0, tf(p), fhi});
       if (rpos[size_t(p)] >= 0) tb_list.push_back({v, 1, sz, 0, tr_(p), std::max(tr_(p), bhi)});
-      if (kept) tb_list.push_back({v, 1, sz, 0, F, std::max(F, bhi)});  // and copied in before the backward
       if (grads && values[size_t(v)].needs_grad && runs[size_t(p)]) {  // the producer's backward reads it
         glo = std::min(glo, tb(p));
         ghi = std::max(ghi, tb(p));
@@ -5677,8 +5683,6 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       prof.begin("tile fwd copy in/out");
       for (int v : ts.fwd_scatter)
         E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], false);
-      for (int v : ts.keep)
-        E.tile_rows_copy(v, t, E.keep_glob[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], false);
       prof.end();
     }
     E.tile_bind(ts, false);
@@ -5773,8 +5777,6 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         prof.begin("tile bwd copy in/zero");
         for (int v : ts.bwd_gather)
           E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
-        for (int v : ts.keep)
-          E.tile_rows_copy(v, t, E.keep_glob[size_t(v)], E.tile_arena.p + ts.d_off_b[size_t(v)], true);
         for (int v : ts.gprox)
           if (ts.g_off[size_t(v)] >= 0)
             E.tile_rows_copy(v, t, E.grad_glob[size_t(v)], E.tile_arena.p + ts.g_off[size_t(v)], true);

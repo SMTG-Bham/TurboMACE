@@ -319,6 +319,15 @@ graph-sized geometry when the plan fits: OFF-small 2.65M 1.387 -> 1.535M atom-st
 the automatic choice keeps per-tile geometry and times are unchanged (within 0.2%). Untiled runs are not
 affected. Forced graph-sized at OFF-small 4.21M needs 85 GiB and runs out of memory, as the estimate says.
 
+Kept tile values in place (#39): the values a tiled layer's backward reads (keep_tiles) were written to a
+tile buffer, copied out to a graph-sized buffer after each tile's forward and copied back before its
+backward (two 1536-wide values for OFF-small, about 52 GB each way at 4.2M atoms). The keep buffers are now
+laid out tile by tile (tile rows at n0 * width, in the tile's block layout) and bound directly, so the ops
+write and read them in place; kept values no longer take tile-arena slots. One A100, fp32, same node,
+before -> after (ms per call): OFF-small 2.65M 1729 -> 1654 (+4.5%, 1.605M atom-steps/s against 1.63M
+untiled), 4.21M 3047 -> 2923 (+4.2%), 5.18M 4195 -> 4118 (+1.9%); OFF-medium 3.37M 7394 -> 7325, 5.18M
+11326 -> 11232 (+1%); OMAT 4.0M 10923 -> 10838 (+0.8%), 10M 31633 -> 31638 (unchanged).
+
 Structure files (`turbomace.dd.io.convert`, 10.5M-atom water .gro, 0.47 GB, one process): 30.8 s at first
 (0.34M atoms/s: per-line readline/rstrip/ljust/join and a second parse), 12.6 s (0.84M atoms/s) after
 reading lines in large blocks split with numpy, parsing fixed-width numbers with integer arithmetic, and
