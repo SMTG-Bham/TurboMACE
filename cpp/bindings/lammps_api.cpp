@@ -56,8 +56,7 @@ struct Pinned {  // page-locked host staging buffer (faster device copies than p
 struct State {
   void* engine = nullptr;
   int kind = 0, device = 0;
-  Buf pos, species, system, sender, receiver, shifts, energy, forces, virial, node_e, send_idx, recv_idx, sendbuf,
-      recvbuf;
+  Buf pos, species, system, energy, forces, virial, node_e, send_idx, recv_idx, sendbuf, recvbuf, cells;
   Pinned hsend, hrecv;
   int64_t version = -1, n_rows = -1, n_edges = -1;
 };
@@ -73,20 +72,32 @@ void run(State& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, c
   const size_t esz = s.kind == 1 ? sizeof(float) : sizeof(double);
   s.pos.ensure(size_t(N) * 3 * sizeof(double));
   ck(cudaMemcpy(s.pos.p, x, size_t(N) * 3 * sizeof(double), cudaMemcpyHostToDevice), "copy positions");
+  if (!s.cells.p) {  // image cells for the engine's packed shifts: every shift is zero (ghosts carry images)
+    s.cells.ensure(9 * sizeof(double));
+    ck(cudaMemset(s.cells.p, 0, 9 * sizeof(double)), "zero cells");
+  }
+  e.set_image_cells(s.cells.u());
   if (version != s.version || N != s.n_rows || E != s.n_edges) {  // a new neighbour list or new atoms
     s.species.ensure(size_t(N) * 4);
     s.system.ensure(size_t(N) * 4);
-    s.sender.ensure(size_t(std::max<int64_t>(E, 1)) * 4);
-    s.receiver.ensure(size_t(std::max<int64_t>(E, 1)) * 4);
-    s.shifts.ensure(size_t(std::max<int64_t>(E, 1)) * 3 * sizeof(double));
     ck(cudaMemcpy(s.species.p, species, size_t(N) * 4, cudaMemcpyHostToDevice), "copy species");
     ck(cudaMemset(s.system.p, 0, size_t(N) * 4), "zero systems");
-    if (E) {
-      ck(cudaMemcpy(s.sender.p, sender, size_t(E) * 4, cudaMemcpyHostToDevice), "copy senders");
-      ck(cudaMemcpy(s.receiver.p, receiver, size_t(E) * 4, cudaMemcpyHostToDevice), "copy receivers");
+    {  // the engine builds and owns the graph (packed one-byte image shifts); the edge arrays are freed after
+      Buf snd, rcv, ish;
+      snd.ensure(size_t(std::max<int64_t>(E, 1)) * 4);
+      rcv.ensure(size_t(std::max<int64_t>(E, 1)) * 4);
+      ish.ensure(size_t(std::max<int64_t>(E, 1)) * 3 * 4);
+      if (E) {
+        ck(cudaMemcpy(snd.p, sender, size_t(E) * 4, cudaMemcpyHostToDevice), "copy senders");
+        ck(cudaMemcpy(rcv.p, receiver, size_t(E) * 4, cudaMemcpyHostToDevice), "copy receivers");
+      }
+      ck(cudaMemset(ish.p, 0, size_t(std::max<int64_t>(E, 1)) * 3 * 4), "zero image shifts");
+      size_t free_b = 0, total_b = 0;  // room for the graph build (about 64 bytes per edge) next to the last plan
+      ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
+      if (double(free_b) < 64.0 * 1.1 * double(E) + double(size_t(1) << 30)) e.release_workspace();
+      e.prepare_graph(N, E, 1, s.species.u(), s.system.u(), snd.u(), rcv.u(), ish.u(), version, 0);
+      ck(cudaDeviceSynchronize(), "graph build");
     }
-    ck(cudaMemset(s.shifts.p, 0, size_t(std::max<int64_t>(E, 1)) * 3 * sizeof(double)), "zero shifts");
-    e.prepare_graph(N, E, 1, s.species.u(), s.system.u(), s.sender.u(), s.receiver.u(), 0, version, 0);
     // the halo rows, one peer (LAMMPS moves the rows itself): the border rows out, all ghosts in
     std::vector<int32_t> gh(size_t(std::max<int64_t>(nghost, 1)));
     std::iota(gh.begin(), gh.end(), int32_t(nlocal));
@@ -119,8 +130,8 @@ void run(State& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, c
   s.forces.ensure(size_t(N) * 3 * sizeof(double));
   s.virial.ensure(9 * sizeof(double));
   s.node_e.ensure(size_t(N) * sizeof(double));
-  e.compute(N, E, 1, s.pos.u(), s.species.u(), s.system.u(), s.sender.u(), s.receiver.u(), s.shifts.u(), version,
-            true, virial != nullptr, s.energy.u(), s.forces.u(), s.virial.u(), s.node_e.u(), 0);
+  e.compute(N, E, 1, s.pos.u(), s.species.u(), s.system.u(), 0, 0, 0, version, true, virial != nullptr,
+            s.energy.u(), s.forces.u(), s.virial.u(), s.node_e.u(), 0);
   ck(cudaDeviceSynchronize(), "compute");
   if (nlocal) ck(cudaMemcpy(node_energy, s.node_e.p, size_t(nlocal) * sizeof(double), cudaMemcpyDeviceToHost), "energies");
   ck(cudaMemcpy(forces, s.forces.p, size_t(N) * 3 * sizeof(double), cudaMemcpyDeviceToHost), "forces");
