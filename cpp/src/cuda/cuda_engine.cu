@@ -539,6 +539,14 @@ struct CudaEngineImpl {
   uint32_t keep_chosen = 0;
   std::vector<fp*> keep_glob;  // per value: its graph-sized kept copy
   uint32_t choose_keep(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  // Tiled geometry (#26/#29) recomputes edge geometry and harmonics per tile and per layer in both passes.
+  // geo_mode -1: graph-sized geometry and harmonics when the plan with them fits (after keep_tiles; not with
+  // lazy tile lists), 0: always graph-sized, 1: per tile whenever every layer is tiled (the old behaviour).
+  int geo_mode = -1;
+  bool geo_off = false;  // this call: geometry and harmonics graph-sized although every layer is tiled
+  int64_t geo_key[6] = {-1, -1, -1, -1, -1, -1};
+  bool geo_chosen = false;
+  bool choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows);
   int64_t tiled_need(int64_t N, int64_t Ne, bool grads, int64_t rows);  // bytes of a tiled plan (dry run)
   int64_t choose_tile_rows(int64_t N, int64_t Ne, bool grads);
 
@@ -3534,6 +3542,15 @@ void TM_ENGINE::set_keep_tiles(int mode) {
   impl->drop_graph();
 }
 int TM_ENGINE::keep_tiles() const { return impl->keep_mode; }
+void TM_ENGINE::set_tile_geometry(int mode) {
+  if (mode < -1 || mode > 1) throw std::invalid_argument("tile_geometry must be -1 (auto), 0 or 1");
+  impl->geo_mode = mode;
+  impl->plan_key[0] = -1;
+  impl->geo_key[0] = -1;
+  impl->drop_graph();
+}
+int TM_ENGINE::tile_geometry() const { return impl->geo_mode; }
+bool TM_ENGINE::geometry_tiled() const { return impl->geo_tiled; }
 void TM_ENGINE::set_lazy_tile_lists(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("lazy_tile_lists must be -1 (auto), 0 or 1");
   impl->lazy_mode = mode;
@@ -3997,6 +4014,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     for (size_t q = 0; q < ops[size_t(i)]->in.size(); ++q)
       if (ops[size_t(i)]->in[q] == Y_id && !(conv && q == 1)) y_tiled = false;
   }
+  if (geo_off) y_tiled = false;  // graph-sized geometry and harmonics chosen (choose_geo)
   geo_tiled = y_tiled;  // and nothing outside a tiled layer reads edge geometry (r or its value)
   static const std::set<std::string> geometry_ops = {"conv", "edge_sum", "zbl", "edge_mlp"};
   for (int i = 0; i < n_ops && geo_tiled; ++i) {
@@ -4441,7 +4459,39 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
   const int64_t arena_elems = plan(N, grads, rows, true);
   const int64_t tile_edges = 2 * rows * per_row_edges;  // the largest tile, with room for uneven tiles
   return arena_elems * fsz + tile_edges * (nY * fsz * (grads ? 2 : 1) + 56 + fsz) +
-         (geo_tiled ? N * 96 : Ne * (56 + 2 * fsz));
+         (geo_tiled ? N * 96 : Ne * (56 + 2 * fsz)) + (y_tiled ? 0 : Ne * nY * fsz * (grads ? 2 : 1));
+}
+
+bool CudaEngineImpl::choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows) {
+  if (!rows) return false;
+  if (geo_mode >= 0) return geo_mode == 0;
+  if (lazy_lists) return false;  // memory is short already
+  if (geo_key[0] == N && geo_key[1] == Ne && geo_key[2] == int64_t(grads) && geo_key[3] == rows &&
+      geo_key[4] == int64_t(checkpoint) && geo_key[5] == int64_t(tile_keep))
+    return geo_chosen;
+  auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
+  const DValue& Yv = values[size_t(Y_id)];
+  size_t free_b = 0, total_b = 0;
+  CK(cudaMemGetInfo(&free_b, &total_b));
+  const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
+                       bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
+                       bytes(tile_dvec);
+  const double avail = 0.85 * double(int64_t(free_b) + held);
+  const bool off0 = geo_off;
+  geo_off = true;
+  const double need = double(tiled_need(N, Ne, grads, rows));
+  geo_off = off0;
+  geo_chosen = need <= avail;
+  if (env_flag("TM_DEBUG"))
+    fprintf(stderr, "tile geometry: graph-sized plan needs %.2f GiB of %.2f GiB -> %s\n", need / 1073741824.0,
+            avail / 1073741824.0, geo_chosen ? "graph-sized" : "per tile");
+  geo_key[0] = N;
+  geo_key[1] = Ne;
+  geo_key[2] = int64_t(grads);
+  geo_key[3] = rows;
+  geo_key[4] = int64_t(checkpoint);
+  geo_key[5] = int64_t(tile_keep);
+  return geo_chosen;
 }
 
 // Lazy tile sender lists (#35): forced, or (automatic) when the plan with every tile's sender lists kept would
@@ -5480,6 +5530,10 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.regen_active = false;
     E.lazy_lists = E.regen_want || lazy;  // kept lists would need the stored senders
     E.tile_keep = E.choose_keep(N, Ne, grads, E.active_tile_rows);  // keep instead of replay when it fits
+    if (const bool off = E.choose_geo(N, Ne, grads, E.active_tile_rows); off != E.geo_off) {
+      E.geo_off = off;  // graph-sized geometry when it fits, after keep (#39)
+      E.plan_key[0] = -1;
+    }
     if (E.active_tile_rows) E.build_tiles();  // receiver tiles of tiled layers (#25)
     if (!E.active_tile_rows && grads && E.sender_chunk > 0 && N > E.sender_chunk) {
       E.build_chunks();

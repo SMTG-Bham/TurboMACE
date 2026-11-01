@@ -49,6 +49,12 @@ class CudaEngine {
   // when that fits in device memory, else recompute them per tile (default); 0 always recompute; 1 always keep
   void set_keep_tiles(int mode);
   int keep_tiles() const;
+  // Edge geometry and spherical harmonics when every layer is tiled: -1 graph-sized (computed once per call)
+  // when the plan with them fits after keep_tiles, else per tile and layer (default); 0 always graph-sized;
+  // 1 always per tile (#39). geometry_tiled: what the last call did.
+  void set_tile_geometry(int mode);
+  int tile_geometry() const;
+  bool geometry_tiled() const;
   // Memory/speed trade-offs for large systems, each on its own switch (#35):
   // lazy_tile_lists: build each tile's sender lists in the backward pass instead of keeping them for every
   //   tile (-1 when the plan with kept lists would not fit, the default; 0 keep them; 1 always build);
@@ -161,6 +167,12 @@ class CudaEngineF32 {
   // when that fits in device memory, else recompute them per tile (default); 0 always recompute; 1 always keep
   void set_keep_tiles(int mode);
   int keep_tiles() const;
+  // Edge geometry and spherical harmonics when every layer is tiled: -1 graph-sized (computed once per call)
+  // when the plan with them fits after keep_tiles, else per tile and layer (default); 0 always graph-sized;
+  // 1 always per tile (#39). geometry_tiled: what the last call did.
+  void set_tile_geometry(int mode);
+  int tile_geometry() const;
+  bool geometry_tiled() const;
   // Memory/speed trade-offs for large systems, each on its own switch (#35):
   // lazy_tile_lists: build each tile's sender lists in the backward pass instead of keeping them for every
   //   tile (-1 when the plan with kept lists would not fit, the default; 0 keep them; 1 always build);

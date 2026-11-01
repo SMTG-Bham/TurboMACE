@@ -309,6 +309,16 @@ sender and forward kernels use one 96-channel slab. One A100, fp32, forces + str
 5.18M atoms (tiled) 4810 -> 4257 -> 4195 ms, 1.08 -> 1.24M (+15%). Models with C a multiple of 64 keep
 exactly the old kernels. Racecheck and memcheck clean on 96-channel models.
 
+OFF-small throughput against atoms per A100 (fp32, water): untiled up to 2.04M atoms 1.63M atom-steps/s;
+tiled with every layer's backward reads kept 2.65-4.21M 1.385M (-15%); 5.18M replays layer 1 (both kept
+values, 6 KB per atom each, do not fit) 1.24M (-24%). Profile at 4.21M against untiled 2.04M scaled: the
+conv, linear and symcon kernels cost the same per atom; the extra is edge geometry and harmonics recomputed
+per tile and layer in both passes (+191 ms of 4.3 s) and tile copies (+239 ms). `tile_geometry` (auto):
+graph-sized geometry when the plan fits: OFF-small 2.65M 1.387 -> 1.535M atom-steps/s (+10.7%), OFF-medium
+2.04M 0.493 -> 0.515M (+4.5%); where it does not fit (OMAT 1.6-10M, OFF-medium 3.4-5.2M, OFF-small 4.2-5.2M)
+the automatic choice keeps per-tile geometry and times are unchanged (within 0.2%). Untiled runs are not
+affected. Forced graph-sized at OFF-small 4.21M needs 85 GiB and runs out of memory, as the estimate says.
+
 Structure files (`turbomace.dd.io.convert`, 10.5M-atom water .gro, 0.47 GB, one process): 30.8 s at first
 (0.34M atoms/s: per-line readline/rstrip/ljust/join and a second parse), 12.6 s (0.84M atoms/s) after
 reading lines in large blocks split with numpy, parsing fixed-width numbers with integer arithmetic, and

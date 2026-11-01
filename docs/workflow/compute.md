@@ -144,6 +144,7 @@ call, and switches to receiver tiling on its own when a call would not otherwise
   | `auto_tile` / `tile_rows` | on / 0 | tile layers when the untiled plan does not fit / fixed tile size |
   | `checkpointing` | off | recompute each layer's internals before its backward |
   | `keep_tiles` | -1 | keep what a tiled layer's backward reads (when it fits) instead of recomputing it |
+  | `tile_geometry` | -1 | when every layer is tiled: edge geometry and harmonics computed once per call in graph-sized buffers (about 110 bytes per edge more) instead of per tile and layer in both passes (-1: graph-sized when that plan fits after `keep_tiles` and tile lists are kept; 0 always, 1 never); results differ at rounding level between the two; `geometry_tiled` reports the last call. MACE-OFF23 small, 2.65M atoms on an A100: 11% faster |
   | `lazy_tile_lists` | -1 | build each tile's sender lists in the backward pass instead of keeping them for every tile (-1: when the kept lists would not fit); `tile_lists_lazy` reports the last call |
   | `keep_narrow` | 64 | recomputing tiled layers keep values up to this many columns (0: recompute everything) |
   | `recompute_inputs` | on | rebuild a recomputing layer's species-derived inputs just before its backward instead of holding them |

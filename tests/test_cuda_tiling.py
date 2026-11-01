@@ -70,6 +70,7 @@ def test_tradeoff_switches_keep_results(precision):
     e.tile_rows = 7
     e.checkpointing = True
     e.keep_tiles = 0
+    e.tile_geometry = 1  # fixed: lazy lists would otherwise switch the automatic geometry choice
     e.node_virial = 1  # the per-system virial sums another way (test below)
     ref = None
     for lazy, narrow, rec in itertools.product((0, 1), (0, 64), (False, True)):
@@ -86,6 +87,45 @@ def test_tradeoff_switches_keep_results(precision):
         e.lazy_tile_lists = 2
     with pytest.raises(ValueError):
         e.keep_narrow = -1
+
+
+@pytest.mark.parametrize("name", ["residual", "three_layers", "agnesi_zbl", "bias_readout_multihead"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_tile_geometry_switch(name, precision):
+    """Tiled layers with edge geometry and harmonics graph-sized (computed once) or per tile (recomputed per
+    tile and layer) agree with the untiled run, in either order on the same graph (#39)."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from helpers import make_model, sample_structures
+    from test_export_reference import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model(**VARIANTS[name])), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+    e = tm.engine
+    assert e.tile_geometry == -1
+    ref = tm.compute_graph(g, node_energy=True)
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    e.tile_rows = 7
+    outs = {}
+    for mode in (1, 0, 1, 0, -1):
+        e.tile_geometry = mode
+        out = tm.compute_graph(g, node_energy=True)
+        if mode >= 0:
+            assert e.geometry_tiled == (mode == 1) or not e.geometry_tiled, (mode, e.geometry_tiled)
+        for k in ref:
+            scale = np.abs(ref[k]).max() + 1e-30
+            assert np.abs(out[k] - ref[k]).max() / scale < tol, (mode, k)
+            if mode in outs:
+                assert np.array_equal(outs[mode][k], out[k]), (mode, k)  # deterministic per mode
+        outs[mode] = out
+    assert not e.geometry_tiled  # small graph: auto keeps geometry graph-sized
+    e.tile_rows = 0
+    with pytest.raises(ValueError):
+        e.tile_geometry = 2
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -170,6 +210,7 @@ def test_regenerated_edges_match_stored(monkeypatch):
         tm = load(export_model(make_model()), device="cuda", precision="fp32")
         tm.engine.tile_rows = 128
         tm.engine.node_virial = 1
+        tm.engine.tile_geometry = 1  # per-tile geometry in both runs (regeneration needs it)
         tm.engine.regen_edges = regen
         out = tm.compute(atoms, forces=True, stress=True)
         rep = tm.engine.memory_report()
