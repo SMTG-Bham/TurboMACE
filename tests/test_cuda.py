@@ -66,6 +66,29 @@ def test_cuda_wide_channels_match_cpu(hidden):
         assert np.abs(a[k] - b[k]).max() < tol, (hidden, k)
 
 
+def test_cuda_tf32_switch():
+    """engine.tf32 (opt-in) runs the dense layers on TF32 tensor cores: float32 results move by about the TF32
+    rounding, switching it off restores the same bits, and float64 is unaffected."""
+    model = make_model(hidden="32x0e+32x1o", max_ell=2, correlation=2)
+    prog = export_model(model)
+    structures = sample_structures()
+    for precision in ("fp32", "fp64"):
+        tm = load(prog, device="cuda", precision=precision)
+        assert tm.engine.tf32 is False
+        ref = tm.compute(structures)
+        tm.engine.tf32 = True
+        on = tm.compute(structures)
+        tm.engine.tf32 = False
+        off = tm.compute(structures)
+        for k in ("energy", "forces", "stress"):
+            assert np.array_equal(np.asarray(ref[k]), np.asarray(off[k])), (precision, k)
+            d = np.abs(np.asarray(on[k]) - np.asarray(ref[k])).max() / (np.abs(np.asarray(ref[k])).max() + 1e-30)
+            if precision == "fp64":
+                assert d == 0, (k, d)
+            else:
+                assert d < 1e-2, (k, d)
+
+
 def test_cuda_deterministic():
     model = make_model()
     gpu = load(export_model(model), device="cuda")

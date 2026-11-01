@@ -334,6 +334,14 @@ reserve made layer 1 replay. Now the reserve is max(3 GiB, 5%): OFF-small 5.18M 
 (+13.9%, 1.43M atom-steps/s); OFF-medium 5.18M and OMAT 10M unchanged (their keeps do not fit either way);
 OMAT still holds 16.875M atoms on one A100 (94 s per call). TM_DEBUG prints the keep estimate.
 
+TF32 dense layers (`engine.tf32`, opt-in): OFF-small 2.04M 1.626 -> 1.868M atom-steps/s (+15%), 5.18M
+1.434 -> 1.592M (+11%), OFF-medium 2.04M 0.525 -> 0.586M (+12%). Accuracy against mace-torch fp64 (water
+box, organics): float32 6e-8 eV/atom and 2e-6 eV/A; with TF32 8e-6 to 7e-5 eV/atom and 1.3e-3 to 3.3e-3 eV/A.
+Off by default. Tried and not kept: a register cap on the receiver kernel (`__launch_bounds__` 20 blocks
+per SM: receiver pass 388 -> 375 ms at 2.04M, about 1% of a call; tighter caps spill and are slower), and the
+receiver's edges per barrier (2, 4, 8, 16: no difference). The JIT conv kernels are register bound:
+OFF-small receiver 128-132 registers (12-16 warps per SM), OFF-medium/OMAT 118-165.
+
 OFF-small on one A100 after #39's changes (fp32, water, M atom-steps/s): 0.53M 1.63, 2.04M 1.63 (untiled),
 2.65M 1.61, 4.21M 1.44, 5.18M 1.43.
 

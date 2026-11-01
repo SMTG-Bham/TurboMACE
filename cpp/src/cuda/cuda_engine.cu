@@ -547,6 +547,7 @@ struct CudaEngineImpl {
   // Tiled geometry (#26/#29) recomputes edge geometry and harmonics per tile and per layer in both passes.
   // geo_mode -1: graph-sized geometry and harmonics when the plan with them fits (after keep_tiles; not with
   // lazy tile lists), 0: always graph-sized, 1: per tile whenever every layer is tiled (the old behaviour).
+  bool tf32 = false;  // cuBLAS TF32 tensor-core math for the dense layers (opt-in, #39)
   int geo_mode = -1;
   bool geo_off = false;  // this call: geometry and harmonics graph-sized although every layer is tiled
   int64_t geo_key[6] = {-1, -1, -1, -1, -1, -1};
@@ -3547,6 +3548,15 @@ void TM_ENGINE::set_keep_tiles(int mode) {
   impl->drop_graph();
 }
 int TM_ENGINE::keep_tiles() const { return impl->keep_mode; }
+void TM_ENGINE::set_tf32(bool on) {  // dense layers on TF32 tensor cores (float32 engine; no effect in float64)
+  auto& E = *impl;
+  E.require_usable();
+  CK(cudaSetDevice(E.device));
+  CB(cublasSetMathMode(E.blas, on ? CUBLAS_TF32_TENSOR_OP_MATH : CUBLAS_DEFAULT_MATH));
+  E.tf32 = on;
+  E.drop_graph();  // a captured graph holds the old GEMM kernels
+}
+bool TM_ENGINE::tf32() const { return impl->tf32; }
 void TM_ENGINE::set_tile_geometry(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("tile_geometry must be -1 (auto), 0 or 1");
   impl->geo_mode = mode;

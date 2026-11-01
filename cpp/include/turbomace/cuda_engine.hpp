@@ -55,6 +55,11 @@ class CudaEngine {
   void set_tile_geometry(int mode);
   int tile_geometry() const;
   bool geometry_tiled() const;
+  // Dense layers (cuBLAS GEMMs) on TF32 tensor cores: about 11-15% faster for MACE-OFF23 on an A100, with
+  // energies about 1e-5 eV/atom and forces about 3e-3 eV/A from the float32 results (opt-in; default off; no
+  // effect on the float64 engine)
+  void set_tf32(bool on);
+  bool tf32() const;
   // Memory/speed trade-offs for large systems, each on its own switch (#35):
   // lazy_tile_lists: build each tile's sender lists in the backward pass instead of keeping them for every
   //   tile (-1 when the plan with kept lists would not fit, the default; 0 keep them; 1 always build);
@@ -173,6 +178,11 @@ class CudaEngineF32 {
   void set_tile_geometry(int mode);
   int tile_geometry() const;
   bool geometry_tiled() const;
+  // Dense layers (cuBLAS GEMMs) on TF32 tensor cores: about 11-15% faster for MACE-OFF23 on an A100, with
+  // energies about 1e-5 eV/atom and forces about 3e-3 eV/A from the float32 results (opt-in; default off; no
+  // effect on the float64 engine)
+  void set_tf32(bool on);
+  bool tf32() const;
   // Memory/speed trade-offs for large systems, each on its own switch (#35):
   // lazy_tile_lists: build each tile's sender lists in the backward pass instead of keeping them for every
   //   tile (-1 when the plan with kept lists would not fit, the default; 0 keep them; 1 always build);
