@@ -22,19 +22,19 @@ run() {  # run <tool> <TM_JIT> <TM_GRAPH> <pytest -k expression>
   echo "=== $tool TM_JIT=$jit TM_GRAPH=$graph -k '$k'"
   TM_JIT=$jit TM_GRAPH=$graph timeout 2400 "$SAN" --tool "$tool" --racecheck-report hazard \
     --print-limit 10 --show-backtrace no --error-exitcode 86 \
-    python -m pytest -q -s -W ignore tests/test_cuda.py -k "$k" 2>&1 \
+    python -m pytest -q -s -W ignore tests/qualification/test_q1_parity.py -k "$k" 2>&1 \
     | grep -a -E "passed|failed|SUMMARY|hazard|Error|NVRTC.*ready" | sort | uniq -c | sort -rn | head -8
   [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "FAILED: $tool TM_JIT=$jit TM_GRAPH=$graph '$k'"; status=1; }
 }
-# specialised kernels (default path), eager and with CUDA-graph replay
-run racecheck 1 0 "matches_cpu_and_mace and corr4"
-run racecheck 1 0 "fp32_matches_mace and corr4"
-run racecheck 1 0 "matches_cpu_and_mace and residual"
-run racecheck 1 0 "matches_cpu_and_mace and att"
-run racecheck 1 1 "matches_cpu_and_mace and corr4"
-run synccheck 1 0 "matches_cpu_and_mace and corr4"
-run memcheck  1 0 "matches_cpu_and_mace and corr4"
+# specialised kernels (default path), eager and with CUDA-graph replay; each case runs fp64 against the CPU
+# engine and fp32 against mace-torch (tests/qualification/test_q1_parity.py)
+run racecheck 1 0 "fp32_against_mace and corr4"
+run racecheck 1 0 "fp32_against_mace and residual"
+run racecheck 1 0 "fp32_against_mace and att"
+run racecheck 1 1 "fp32_against_mace and corr4"
+run synccheck 1 0 "fp32_against_mace and corr4"
+run memcheck  1 0 "fp32_against_mace and corr4"
 # generic kernels (TM_JIT=0): the path on which the k_conv_fwd race was found
-run racecheck 0 0 "fp32_matches_mace and corr4"
-run racecheck 0 0 "matches_cpu_and_mace and att"
+run racecheck 0 0 "fp32_against_mace and corr4"
+run racecheck 0 0 "fp32_against_mace and att"
 exit $status

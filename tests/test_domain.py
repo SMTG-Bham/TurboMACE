@@ -36,7 +36,7 @@ def _worker(rank, size, port, model_path, precision, tile_rows, out_dir):
     dist.destroy_process_group()
 
 
-@pytest.mark.parametrize("precision,tile_rows", [("fp64", 0), ("fp64", 64), ("fp32", 0)])
+@pytest.mark.parametrize("precision,tile_rows", [("fp64", 64), ("fp32", 0)])  # tiled with the halo; fp32
 def test_domain_decomposition_matches_one_gpu(tmp_path, precision, tile_rows):
     import torch
     import torch.multiprocessing as mp

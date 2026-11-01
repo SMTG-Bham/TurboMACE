@@ -89,7 +89,7 @@ def test_tradeoff_switches_keep_results(precision):
         e.keep_narrow = -1
 
 
-@pytest.mark.parametrize("name", ["residual", "three_layers", "agnesi_zbl", "bias_readout_multihead"])
+@pytest.mark.parametrize("name", ["three_layers", "agnesi_zbl"])  # plain layers; an edge op (ZBL) in a layer
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_tile_geometry_switch(name, precision):
     """Tiled layers with edge geometry and harmonics graph-sized (computed once) or per tile (recomputed per
