@@ -636,7 +636,7 @@ Instruction-set modules: the same sources are built as `_core` (baseline x86-64)
 
 v4 is at most ~4% faster than v3 on Ice Lake (v3 is ahead in the fp32 one-thread case); drop `_core_v4` if the wheel size matters. fp32 is 1.9x faster than fp64 at every size and thread count; the fp32 engine differs from fp64 by ~1e-7 eV/atom in energy and ~4e-6 eV/A in forces on OMAT-medium.
 
-Next ideas (each estimated at a few percent): block several edges per node so the accumulator rows are loaded and stored once per block (the forward and sender loops are load/store bound, ~1 cycle per vector op); a cheaper spline evaluation (fewer bytes per column); symcon (~8%) with non-leaf monomials only; a threaded native neighbour list; tune `schedule(dynamic, 16)` for small node counts.
+Next ideas (each estimated at a few percent): block several edges per node so the accumulator rows are loaded and stored once per block (the forward and sender loops are load/store bound, ~1 cycle per vector op); a cheaper spline evaluation (fewer bytes per column); a threaded native neighbour list; tune `schedule(dynamic, 16)` for small node counts.
 
 
 ## Neighbour list and the ASE path (2026-10-28, issue #12)
@@ -685,7 +685,7 @@ Whole call, OMAT, 1080 atoms, 16 threads, median of 5 alternating runs (min of t
 | variant | fp32 ms | fp64 ms |
 |---|---|---|
 | before #23 (A) | 79.0 (68.0) | 139.4 (122.3) |
-| all on (arena, first-writer overwrite, leaves-inline symcon) | 79.7 (68.1) | 131.6 (123.2) |
+| all on (arena, first-writer overwrite, leaves-inline symcon O6, since reverted) | 79.7 (68.1) | 131.6 (123.2) |
 | `TM_PLAN=0` (no arena, no overwrite) | 80.1 (68.2) | 145.6 (126.2) |
 | `TM_OVERWRITE=0` | 81.1 (69.1) | 132.8 (124.8) |
 | `TM_SYMCON=0` (every monomial stored) | 79.1 (67.6) | 136.1 (122.6) |

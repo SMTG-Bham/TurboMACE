@@ -216,9 +216,8 @@ Correctness and qualification first, then performance experiments. The original 
 4. **CPU performance ideas** (the conv is 55-80% of the step; spline evaluation about 20%, bound by L2 bandwidth reading ~20 KB of coefficients per edge):
    - block several edges per node so the accumulator rows are loaded and stored once per block (fwd/sender loops are load/store bound);
    - cheaper spline evaluation (fewer bytes per column); a cache of the weights does not pay at one thread;
-   - store only non-leaf monomials in `symcon` (the CUDA version already does); `bwd symcon` is about 8%;
    - Verlet-skin reuse for the plain `compute(atoms)` path (ASE and torch-sim already reuse skin lists).
-   - Tried and rejected: 512-bit vectors (auto-vectorised or explicit: slower on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples), removing table reads (saved 5-12%).
+   - Tried and rejected: storing only non-leaf monomials in `symcon` and 4-node coefficient blocks (#23: 5-15% slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples), removing table reads (saved 5-12%).
 5. **Neighbour list:** the native list is chunked over OpenMP threads and returns numpy arrays; the GPU cell list is `turbomace.neighbors.cuda_neighbor_list` (`cpp/src/cuda/cuda_neighbors.cu`, warp per atom, deterministic order; torch-sim signature, ASE `neighbor_backend="cuda"`). It is the `TorchSimModel` default on CUDA models. Not done: graph building (sort/CSR) on the device.
 6. **Smaller gaps:**
    - the exact radial mode on CUDA (CUDA requires splines);
