@@ -14,6 +14,9 @@
 #include <algorithm>
 #include <array>
 #include <cfloat>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -55,6 +58,40 @@ inline int thread_id() {
 }
 
 using math::Vec3;
+
+// TM_PROFILE=1 (as for the engines): per-stage wall times of each evaluation on stderr.
+bool profiling() {
+  static const bool on = [] {
+    const char* v = std::getenv("TM_PROFILE");
+    return v != nullptr && v[0] != '\0' && !(v[0] == '0' && v[1] == '\0');
+  }();
+  return on;
+}
+
+class StageTimer {
+ public:
+  explicit StageTimer(const char* name, std::size_t n) : name_(name), n_(n), on_(profiling()) { last_ = now(); }
+  void mark(const char* stage) {
+    if (!on_) return;
+    const double t = now();
+    std::fprintf(stderr, "%s%s %.3f", first_ ? "" : " ", stage, (t - last_) * 1e3);
+    first_ = false;
+    last_ = t;
+  }
+  ~StageTimer() {
+    if (on_ && !first_) std::fprintf(stderr, "  [host %s, %zu atoms, ms]\n", name_, n_);
+  }
+
+ private:
+  static double now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+  const char* name_;
+  std::size_t n_;
+  bool on_;
+  bool first_ = true;
+  double last_ = 0.0;
+};
 
 struct PairConst {
   double rc_cn, kappa, r0_6, r0_8, r0_atm, aux;
@@ -966,7 +1003,9 @@ struct D3HostContext::Impl {
     const std::array<double, kViews> radius{
         parameters.cutoffs.cn + skin, parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
         parameters.atm_active() ? parameters.cutoffs.disp3 + skin : 0.0};
+    StageTimer timer("d3", n);
     neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
+    timer.mark("neighbors");
     const Graph& graph = neighbors.graph;
     result.info.cn_edges = graph.view_edges(0);
     result.info.pair_edges = graph.view_edges(1);
@@ -1027,8 +1066,10 @@ struct D3HostContext::Impl {
     contract(m, species, w, u);
     if (derivatives) contract(m, species, dw, du);
     else du.clear();
+    timer.mark("cn_weights");
 
     if (parameters.pair_active()) pair_term(m, graph, x, cell, species, w, u, du, {}, derivatives, acc);
+    timer.mark("pair");
     if (parameters.atm_active()) {
       const AtmCounts counts = atm_term(m, graph, x, cell, species, w, dw, u, du, derivatives,
                                         result.has_atom_energies, acc);
@@ -1036,6 +1077,7 @@ struct D3HostContext::Impl {
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
     }
+    timer.mark("atm");
     // CN-mediated derivatives (owner rows).
     if (derivatives) {
 #pragma omp parallel for schedule(dynamic, 16)
@@ -1066,6 +1108,7 @@ struct D3HostContext::Impl {
         vir.add_to(acc.vir, i, n);
       }
     }
+    timer.mark("cn_reverse");
     finish(acc, properties, result);
     return result;
   }
@@ -1346,7 +1389,9 @@ struct D4HostContext::Impl {
     const std::array<double, kViews> radius{parameters.cn_radius() + skin,
                                             parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
                                             atm ? parameters.cutoffs.disp3 + skin : 0.0};
+    StageTimer timer("d4", n);
     neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
+    timer.mark("neighbors");
     const Graph& graph = neighbors.graph;
     result.info.cn_edges = graph.view_edges(0);
     result.info.pair_edges = graph.view_edges(1);
@@ -1384,6 +1429,7 @@ struct D4HostContext::Impl {
       dxfac[i] = 0.5 * tmp * dcap;
     }
     rhs[n] = charge;
+    timer.mark("cn");
 
     // EEQ: the bordered Coulomb matrix (pairs with the larger index as centre).
     kmat.assign(np * np, 0.0);
@@ -1414,11 +1460,13 @@ struct D4HostContext::Impl {
       k[n * np + i] = 1.0;
     }
     k[n * np + n] = 0.0;
+    timer.mark("eeq_assemble");
     if (!lu_factor(k, static_cast<std::int64_t>(np), pivots)) {
       fail(ErrorCode::ChargeSystemSingular, "the EEQ charge equations are singular");
     }
     std::vector<double> q(rhs);
     lu_solve(k, static_cast<std::int64_t>(np), pivots, q.data());
+    timer.mark("eeq_solve");
 
     // Charge-scaled weights w (dw/dCN, dw/dq) and neutral weights w0 for ATM.
     const std::size_t wsize = n * kPad;
@@ -1492,7 +1540,9 @@ struct D4HostContext::Impl {
       du.clear();
       duq.clear();
     }
+    timer.mark("weights");
     if (parameters.pair_active()) pair_term(m, graph, x, cell, species, w, u, du, duq, derivatives, acc);
+    timer.mark("pair");
 
     // Adjoint of the charge equations, K [nu; lambda] = [dE/dq; 0] (K symmetric).
     std::vector<double> nu;
@@ -1513,9 +1563,11 @@ struct D4HostContext::Impl {
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
     }
+    timer.mark("adjoint_atm");
 
     if (derivatives) {
       eeq_reverse(xe, q, nu, periodic);
+      timer.mark("eeq_reverse");
       // CN reverse: D4 CN through dE/dCN and the EEQ right-hand side through nu.
 #pragma omp parallel for schedule(dynamic, 16)
       for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
@@ -1554,6 +1606,7 @@ struct D4HostContext::Impl {
         vir.add_to(acc.vir, i, n);
       }
     }
+    timer.mark("cn_reverse");
     result.charges.assign(q.begin(), q.begin() + static_cast<std::ptrdiff_t>(n));
     finish(acc, properties, result);
     return result;
