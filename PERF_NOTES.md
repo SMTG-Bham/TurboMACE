@@ -689,3 +689,17 @@ Whole call, OMAT, 1080 atoms, 16 threads, median of 5 alternating runs (min of t
 | `TM_PLAN=0` (no arena, no overwrite) | 80.1 (68.2) | 145.6 (126.2) |
 | `TM_OVERWRITE=0` | 81.1 (69.1) | 132.8 (124.8) |
 | `TM_SYMCON=0` (every monomial stored) | 79.1 (67.6) | 136.1 (122.6) |
+
+**O6, symmetric contraction walk: tried, not kept.** Two variants, both bit-identical to the old walk on all 24
+variants: (1) store only the monomials with children (leaves formed from their parent and used at once), pairs in
+CSR per monomial, compile-time C = 128/64/32; (2) the same with blocks of 4 consecutive same-element nodes sharing
+each coefficient-row load. `TM_PROFILE` symcon fwd + bwd ms per call (OMAT, two alternating runs each):
+| | old (all monomials stored) | (1) leaves inline | (2) + 4-node blocks |
+|---|---|---|---|
+| fp32, 16 threads, 1080 atoms | 7.4 / 7.4 | 8.3 / 8.5 | 12.4 / 11.5 |
+| fp64, 16 threads, 1080 atoms | 16.2 / 16.1 | 16.0 / 15.6 | 21.3 / 20.6 |
+| fp32, 1 thread, 320 atoms | 25.7 / 24.6 | 28.0 / 28.9 | 29.8 / 30.1 |
+| fp64, 1 thread, 320 atoms | 50.3 / 48.6 | 55.4 / 53.9 | 57.4 / 53.7 |
+The stored monomial rows of one node already stay in L1/L2 on the CPU, so skipping the leaf stores saves little,
+and the extra loop structure (per-monomial pair ranges, leaf temporaries) costs more; the per-element coefficient
+table is reused from cache by consecutive species-sorted nodes, so node blocking only adds scratch traffic.

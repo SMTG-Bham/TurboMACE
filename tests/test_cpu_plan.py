@@ -51,9 +51,8 @@ np.savez(sys.argv[1], **out)
 
 
 # TM_PLAN=0: every value in its own vectors (and no first-writer overwrite); TM_OVERWRITE=0: the planned arena
-# with every gradient zeroed and accumulated; TM_SYMCON=0: the symmetric contraction storing every monomial
-@pytest.mark.parametrize("switch,on", [("TM_PLAN", "1"), ("TM_OVERWRITE", "1"), ("TM_SYMCON", "1"),
-                                       ("TM_SYMCON", "2")])
+# with every gradient zeroed and accumulated
+@pytest.mark.parametrize("switch,on", [("TM_PLAN", "1"), ("TM_OVERWRITE", "1")])
 @pytest.mark.parametrize("names", [list(VARIANTS)[i::4] for i in range(4)], ids=lambda n: n[0])
 def test_planned_arena_is_bit_identical(tmp_path, names, switch, on):
     root = Path(__file__).resolve().parents[1]
