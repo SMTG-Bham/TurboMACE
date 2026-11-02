@@ -569,10 +569,9 @@ struct CudaEngineImpl {
   int64_t tiled_need(int64_t N, int64_t Ne, bool grads, int64_t rows);  // bytes of a tiled plan (dry run)
   int64_t choose_tile_rows(int64_t N, int64_t Ne, bool grads);
   // exact radial MLP (#23): Wm/dWm are graph-sized per exact radial op whatever the tiling, plus one shared
-  // forward scratch of at most rex_chunk edges; rex_need is the planned total, rex_held what is allocated now
+  // forward scratch of at most CRadial::chunk_edges edges; rex_need(E, Ne) is the planned total, rex_held(E) what
+  // is allocated now
   DBuf<fp> rex_scratch;
-  int64_t rex_need(int64_t Ne) const;
-  int64_t rex_held() const;
 
   void require_usable() const {
     if (poisoned)
@@ -2331,9 +2330,9 @@ bool radial_exact(const COp& op) {
   const auto* p = dynamic_cast<const CRadial*>(&op);
   return p && p->R.exact;
 }
-int64_t CudaEngineImpl::rex_need(int64_t Ne) const {
+int64_t rex_need(const CudaEngineImpl& E, int64_t Ne) {
   int64_t per_edge = 0, scratch = 0;
-  for (const auto& op : ops)
+  for (const auto& op : E.ops)
     if (const auto* p = dynamic_cast<const CRadial*>(op.get()); p && p->R.exact) {
       const int64_t mw = p->R.host.max_width;
       per_edge += 2 * p->R.host.n_out;
@@ -2341,9 +2340,9 @@ int64_t CudaEngineImpl::rex_need(int64_t Ne) const {
     }
   return (Ne * per_edge + scratch) * int64_t(sizeof(fp));
 }
-int64_t CudaEngineImpl::rex_held() const {
-  int64_t b = int64_t(rex_scratch.n);
-  for (const auto& op : ops)
+int64_t rex_held(const CudaEngineImpl& E) {
+  int64_t b = int64_t(E.rex_scratch.n);
+  for (const auto& op : E.ops)
     if (const auto* p = dynamic_cast<const CRadial*>(op.get())) b += int64_t(p->R.Wm.n + p->R.dWm.n);
   return b * int64_t(sizeof(fp));
 }
@@ -4740,11 +4739,12 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy);
   const int64_t geo_held = bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                           bytes(tile_dvec) + rex_held();
+                           bytes(tile_dvec) + rex_held(*this);
   const double avail = 0.85 * double(int64_t(free_b) + held + geo_held);
   // graph-sized edge geometry (vec, r, dE/dvec, the r value and its gradient) unless the plan tiles it (#29)
   const int64_t geometry = Ne * (56 + 2 * fsz);
-  const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(Ne);
+  const int64_t untiled =
+      plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(*this, Ne);
   chosen = 0;
   if (double(untiled) > avail) {
     chosen = 1024;
@@ -4793,7 +4793,8 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
   const int64_t tile_edges = 2 * rows * per_row_edges;  // the largest tile, with room for uneven tiles
   // the exact radial MLP's per-edge weights are graph-sized whatever the tiles (rex_need, #23)
   return arena_elems * fsz + tile_edges * (nY * fsz * (grads ? 2 : 1) + 56 + fsz) +
-         (geo_tiled ? N * 96 : Ne * (56 + 2 * fsz)) + (y_tiled ? 0 : Ne * nY * fsz * (grads ? 2 : 1)) + rex_need(Ne);
+         (geo_tiled ? N * 96 : Ne * (56 + 2 * fsz)) + (y_tiled ? 0 : Ne * nY * fsz * (grads ? 2 : 1)) +
+         rex_need(*this, Ne);
 }
 
 bool CudaEngineImpl::choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows) {
@@ -4809,7 +4810,7 @@ bool CudaEngineImpl::choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows)
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + rex_held();
+                       bytes(tile_dvec) + rex_held(*this);
   const double avail = 0.85 * double(int64_t(free_b) + held);
   const bool off0 = geo_off;
   geo_off = true;
@@ -4840,7 +4841,7 @@ bool CudaEngineImpl::choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + bytes(t_snodes) + bytes(t_sedges) + bytes(t_sptr) + rex_held();
+                       bytes(tile_dvec) + bytes(t_snodes) + bytes(t_sedges) + bytes(t_sptr) + rex_held(*this);
   const uint32_t keep0 = tile_keep;
   tile_keep = 0;
   const double need = double(tiled_need(N, Ne, grads, rows)) + 4.0 * double(Ne) + 24.0 * double(N);
@@ -4864,7 +4865,7 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + rex_held();
+                       bytes(tile_dvec) + rex_held(*this);
   // the dry-run estimate matches the real peak to about 0.1 GiB (MACE-OFF23 small, 5.18M atoms): a fixed reserve
   // of 3 GiB or 5% instead of 15%, which made 5.18M atoms replay a layer that fitted (#39)
   const double total_room = double(int64_t(free_b) + held);
@@ -5925,12 +5926,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     for (auto& op : E.ops) op->prepare(E);
     E.prepared = true;
   }
-  if (const int64_t rex = E.rex_need(Ne); rex > 0) {
+  if (const int64_t rex = rex_need(E, Ne); rex > 0) {
     // The exact radial MLP (radial="exact" or the spline-budget fallback) keeps its weights for every edge, and
     // tiling cannot reduce that: say so up front instead of failing inside its forward (#23)
     size_t free_b = 0, total_b = 0;
     CK(cudaMemGetInfo(&free_b, &total_b));
-    const double room = double(free_b) + double(E.rex_held());
+    const double room = double(free_b) + double(rex_held(E));
     if (double(rex) > room) {
       char buf[768];
       snprintf(buf, sizeof buf,
@@ -5939,7 +5940,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
                "%.2f GiB for %lld edges, with %.2f GiB available. Tiling cannot reduce this. Let the spline "
                "tables fit (raise spline_tol or spline_mem_budget with model.engine.set_options, or use fewer "
                "distinct elements), or use a smaller system or more GPUs.",
-               double(rex - E.rex_need(0)) / double(std::max<int64_t>(Ne, 1)) / 1024.0, double(rex) / 1073741824.0,
+               double(rex - rex_need(E, 0)) / double(std::max<int64_t>(Ne, 1)) / 1024.0, double(rex) / 1073741824.0,
                (long long)Ne, room / 1073741824.0);
       throw cuda_detail::OutOfMemory(buf);
     }
