@@ -93,3 +93,18 @@ Sources are in `bench/gaudi/`; build them with `bench/gaudi/build.sh`. All figur
   close to the estimate for the low-rank MME path (R1: GEMM at 3.3 ns/edge plus writing and
   re-reading R), and R0 needs no `[E, n_out]` buffers. R0 is the default candidate; E4 compares
   them inside the real conv kernels.
+
+## MACE-MP-0 medium inventory
+
+`python -m bench.op_inventory model.tmace` prints this for any exported program.
+
+- **Checkpoint:** `2023-12-03-mace-128-L1_epoch-199.model`, sha256 `01bfe221…35845`.
+- **Op kinds:** 9, the same as the `residual` synthetic case: embed, radial, elem_linear, linear,
+  conv, symcon, add, act, energy.
+- **Radial:** Bessel ×10 basis, polynomial cutoff p=5, r_max 6 Å. Two MLP groups `[10,64,64,64,n]`
+  with n = 512 and 1280. The last layers are affine, so both groups are eligible for R1.
+- **Conv layer 1:** `128x0e` → 16 output rows; 4 instructions, 16 CG triples. Its input depends
+  only on species, so it has no sender-gradient pass.
+- **Conv layer 2:** `128x0e+128x1o` → 40 output rows; 10 instructions, 86 triples, 76 (M, m1) pairs.
+- **Symmetric contraction:** 16 input components, correlation 3. L=0 has 165 monomials; L=1 has
+  416 monomials (layer 1 only).
