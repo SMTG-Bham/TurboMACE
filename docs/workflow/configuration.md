@@ -13,7 +13,7 @@ This page lists every option and environment variable. Defaults are shown in the
 | `radial` | `"spline"`, `"exact"` | `"spline"` | Spline tables, or the exact radial MLP (CPU and CUDA). Metal supports only `"spline"`. |
 | `spline_tol` | float | `1e-7` | Sampled spline error target relative to the column maximum. Smaller generally means larger tables; unmet targets warn. |
 | `elements` | list of atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements in the structure, so this neither shrinks them nor speeds up steps; it only avoids a rebuild when a new element appears. Extra elements add pair-tables and can exceed the memory budget. |
-| `dispersion` | `None`, `tm.Dispersion(...)` | `None` | Add native CUDA D3(BJ) or D4 energy, forces, strain derivative and atomic energies; see {doc}`dispersion`. |
+| `dispersion` | `None`, `tm.Dispersion(...)` | `None` | Add native D3(BJ) or D4 energy, forces, strain derivative and atomic energies on CUDA (GPU) and CPU (host OpenMP float64) models; Metal raises `ValueError`. See {doc}`dispersion`. |
 
 :::{note}
 `precision="fp32"` runs on the CPU (with `sgemm`), CUDA and Metal. Metal requires it explicitly. Values other than `"fp64"` and `"fp32"` raise `ValueError`.
@@ -97,13 +97,14 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 
 | Variable | Effect |
 | --- | --- |
-| `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine. See below. |
+| `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine; CPU-model dispersion prints its per-stage times to stderr. See below. |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) or the model-specialised kernels (Metal) and use the generic ones. |
 | `TM_JIT_WM=0` | CUDA: keep the generic convolution kernels for materialised weights (attention blocks, exact radial MLP); the other specialised kernels stay on (A/B). |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off or on. Default: automatic for systems under 256 atoms. |
 | `TM_PLAN=0` | CUDA and CPU: keep every node value (data and gradient) in its own buffer for the whole call instead of placing them in one arena by lifetime. For A/B comparisons and debugging; it uses about 2.6x more device memory on MACE-OMAT-0 medium (CPU: about 3x more memory for the values, 172 instead of 57 MB at 1080 atoms in fp32). On CUDA it also disables tiling. |
 | `TM_OVERWRITE=0` | CPU: zero every gradient when its lifetime starts and accumulate into it, instead of letting the op that writes it first overwrite it (no zeroing). For A/B comparisons; results are identical and about 1% slower. |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default `262144`; smaller graphs are sorted on the host). Both builds give identical graphs; `1` forces the GPU build (testing). |
+| `TM_EEQ_MAX_BYTES=n` | CPU-model D4 dispersion: largest dense EEQ matrix in bytes (8 (N+1)^2 per system). Default: half of the physical memory. Above it the evaluation raises `RuntimeError`. Read when the dispersion context is created. |
 | `TM_ISA=base\|v3\|v4` | Force a CPU instruction-set module. Unset selects the best supported module; unavailable forced variants warn and fall back to the baseline. |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy. On Metal also the pipeline thread limits (a register-pressure indicator) and the conv and symmetric-contraction sizes. |
 | `TM_TIMING=1` | Metal: one line per call with host, encode, GPU and post-processing times and a dispatch census. |
@@ -123,7 +124,7 @@ Set CMake options with `-Ccmake.define.<NAME>=<VALUE>`. `TURBOMACE_CUDA`, `TURBO
 | Option | Values | Effect |
 | --- | --- | --- |
 | `TURBOMACE_CUDA` | `AUTO` (default), `ON`, `OFF` | Build the CUDA backend (`AUTO` builds it when `nvcc` is found). |
-| `TURBOMACE_DISPERSION` | `ON` (default), `OFF` | Include the integrated native D3/D4 component when building CUDA. No correction is applied unless requested at model load. |
+| `TURBOMACE_DISPERSION` | `ON` (default), `OFF` | Include the integrated native D3/D4 component: the host (CPU) part with every backend, the CUDA part with the CUDA backend. No correction is applied unless requested at model load. |
 | `TURBOMACE_METAL` | `AUTO` (default), `ON`, `OFF` | Build the Metal backend. `AUTO` builds it on macOS; `ON` fails elsewhere. Needs the Metal and MetalPerformanceShaders frameworks, not the offline Metal compiler. |
 | `TURBOMACE_OPENMP` | `ON` (default), `OFF` | OpenMP threading on the CPU backend. |
 | `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native`, for local builds only. |

@@ -41,6 +41,48 @@ probe. The strict performance gate remains incomparable because build provenance
 changed. See the [validation report](docs/workflow/dispersion-validation.md)
 for timings, throughput, memory, profiling evidence and comparison limits.
 
+### Host (CPU) D3/D4 dispersion (#23, A100 node bear-pg0102u10a, Ice Lake host, 2 November 2026)
+
+CPU models evaluate D3/D4/EEQ/ATM with the host contexts (`cpp/dispersion/src/host`). The node was shared
+with other jobs (load 10+, steps overlapping on the same CPUs), so 8-thread wall times varied by 5x between
+repeats; the numbers below are process CPU time at one thread (`python -m bench.dispersion_cpu --cpu-time`,
+`OMP_NUM_THREADS=1`), stable to 1-2% between alternating runs. SrTiO3 from `bench.memory_breakdown.perovskite`,
+default PBE parameters and cutoffs, energy + forces + virial, warm calls with the cached 0.5 A skin list
+(`*_rebuild` includes a neighbour rebuild), default ISA module (v4):
+
+| atoms | MACE-OMAT-0 CPU `compute` | D3 | D3 rebuild | D4 no ATM | D4 no ATM rebuild | D4 + ATM |
+|---|---|---|---|---|---|---|
+| 40 | 61 ms | 17 ms | 39 ms | 18 ms | 39 ms | 2.9 s |
+| 135 | 196 ms | 56 ms | 103 ms | 102 ms | 148 ms | 9.8 s |
+| 320 | 470 ms | 132 ms | 252 ms | 302 ms | 420 ms | 23.2 s |
+
+The CUDA contexts on the A100 take 0.2-0.7 ms (D3), 1.3-8.7 ms (D4 no ATM, 135-1080 atoms) and 5.8-16.5 ms
+(D4 + ATM, 40-135 atoms). Pair-only D3 and D4 add 25-65% to a single-thread MACE-OMAT step; ATM with its
+default 40 bohr cutoff costs about 50 MACE steps (about 0.1 us per accepted triangle; ~1.5e6 candidate
+triangles per atom in SrTiO3).
+
+Kept (alternating A/B, CPU time, 1 thread, 320 atoms unless stated):
+- Host dispersion compiled into each ISA module (`_core_v3/_v4`, chosen by `_isa`): base -> v4 D3 178 -> 132 ms,
+  rebuild 495 -> 269 ms, D4 no ATM 371 -> 302 ms (the baseline module calls libm `fma` for the exact
+  displacement/`r^2` arithmetic shared with the device code). ATM gains only ~5% (40 atoms: 3207 -> 3037 ms).
+- EEQ lattice sums as the optimised CUDA tiles: translations sorted by length with the exact `erf == 1`
+  screen, reciprocal sums through per-atom structure factors and precomputed `e_G`: D4 no ATM
+  990-1161 -> 302-325 ms, rebuild 1124-1459 -> 436-560 ms. At 1080 atoms (8 threads, before this change)
+  the EEQ assembly took 0.6 s and its reverse 1.0 s against 33 ms for the dense LU.
+
+Tried and reverted:
+- ATM inner loop with SoA upper-site arrays, per-site accumulators flushed once per anchor and fixed-length
+  (zero-padded) C6 dot products: 5% slower (40 atoms, base module: 3207 -> 3387 ms). The per-triangle
+  arithmetic (sqrt, cube root ~17 ns, three divisions, three C6 contractions) dominates, not the scatter.
+
+Determinism: the ATM and EEQ-reverse loops scatter into per-thread buffers reduced in thread order; they use
+`schedule(static, 1)` (a dynamic schedule made repeated evaluations differ in the last bits). Ideas not yet
+tried are in `TODO.md` (SIMD triangle loop with a vector cube root, per-atom-pair C6 cache, host MINRES).
+The buffers are sized by `omp_get_max_threads()`; the reductions skip the empty buffers of threads that a
+smaller team (OMP_THREAD_LIMIT, OMP_DYNAMIC on a loaded node, nested regions) never ran (the EEQ reverse
+segfaulted there before; `test_host_threads_smaller_team_than_max_threads`). The dense EEQ matrix is capped at
+half the physical memory (`TM_EEQ_MAX_BYTES`): 50k atoms would need 20 GB and hours of unblocked LU.
+
 ### CUDA (A100-40GB, SrTiO3, MACE-OMAT-0 medium, energy + forces + stress)
 Atom-steps/s, with the multiplier over `symmetrix bench` serial at the same precision (symmetrix-xl 0.1.1, used as a black box); "TM engine" is the bare engine call, "torch-sim" the Verlet-skin MD path, "batched x8" eight systems per call:
 

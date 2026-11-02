@@ -43,7 +43,7 @@ struct EeqOptions {
   double tolerance = 1e-13;     // accepted normwise backward error
   int max_iterations = 2000;    // Krylov iterations including restarts
   bool warm_start = false;      // start from the previous solution
-  std::size_t max_matrix_bytes = 0;  // 0: half of the device memory
+  std::size_t max_matrix_bytes = 0;  // 0: half of the device memory (CUDA) or of the physical memory (host)
 
   void validate() const;
 };

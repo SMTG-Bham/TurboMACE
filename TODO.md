@@ -75,8 +75,20 @@ has the detail behind most items; this list is the order to work through them in
       (`metal_engine.mm`), drop the guard in `model.py`; test against CPU fp32 exact.
 - [ ] Model-specialised Metal conv kernels for materialised weights (#23 O1, Mac follow-up; CUDA done, 1.2-1.3x on
       attention models): `gen_conv_src` reading `Wm[e*K+col]` and writing `gWm` in the receiver pass; time it.
+- [ ] D3/D4 dispersion on Metal models (Mac follow-up to #23): the host float64 contexts
+      (`_core.HostDispersionContext`, `cpp/dispersion/src/host`) already build on macOS without CUDA; the
+      Metal host-array path (`compute`) can add them after `engine.compute` exactly as the CPU path in
+      `model.py` (`_add_host_dispersion`) does, in float64. Resident MPS tensors (`compute_device`) would need a
+      copy to the host or a float32 GPU port. Lift the `ValueError` in `TurboMACE.__init__`, test against
+      `tests/test_dispersion_cpu.py`'s references on the M1 Max and document it in `docs/workflow/dispersion.md`.
 
 ## Features and scope
+- [x] D3(BJ)/D4 dispersion with ATM and EEQ on CPU models (#23): host OpenMP float64 contexts in every CPU ISA
+      module, checked against the pinned simple-dftd3/dftd4 fixtures and the CUDA contexts.
+- [ ] Host dispersion performance (#23 follow-up): ATM is ~0.1 us per triangle and thread (D4+ATM on 320-atom
+      SrTiO3 is ~23 s on one core); a SIMD inner triangle loop (vector cube root), a per-atom-pair C6 cache
+      for moderate N, and MINRES with a matrix-free or packed EEQ for large D4 systems (the host uses dense LU,
+      capped at half the physical memory via `TM_EEQ_MAX_BYTES`, with a warning above 10,000 atoms).
 - [x] LAMMPS pair style (#40): `lammps/` plugin, CUDA, per-layer ghost exchange (images on the GPU, other
       ranks by MPI), native `.tmace` reader in `libturbomace_lammps.so` (no Python), KOKKOS device-resident
       `turbomace/kk` (docs/workflow/lammps.md). Both paths are wanted: LAMMPS and `turbomace.dd`.

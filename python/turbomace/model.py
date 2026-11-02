@@ -369,10 +369,13 @@ class TurboMACE:
             from .dispersion import Dispersion
             if not isinstance(dispersion, Dispersion):
                 raise TypeError("dispersion must be a turbomace.Dispersion configuration or None")
-            if not self.is_cuda:
-                raise ValueError("dispersion requires a CUDA model; pass device='cuda'")
-            if not getattr(_core, "has_dispersion", False):
+            if self.device == "metal":
+                raise ValueError("dispersion is not available on the Metal backend yet; use device='cpu' "
+                                 "or device='cuda'")
+            if self.is_cuda and not getattr(_core, "has_dispersion", False):
                 raise RuntimeError("turbomace was built without CUDA dispersion support")
+            if not self.is_cuda and not getattr(_core, "has_host_dispersion", False):
+                raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
         self.dispersion = dispersion
         if self.is_cuda:
             idx = int(self.device.split(":")[1]) if ":" in self.device else 0
@@ -422,7 +425,8 @@ class TurboMACE:
         self._dispersion_state = None
         if dispersion is not None:
             from .dispersion import _DispersionState
-            self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers, idx)
+            self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers,
+                                                      idx if self.is_cuda else "cpu")
         if elements is not None:
             self.engine.set_present_elements(self.species_of(elements).tolist())
 
@@ -651,8 +655,8 @@ class TurboMACE:
             CPU and Metal always validate geometry, independently of this option.
         cells, pbc : array_like, optional
             Required with integer ``shifts`` or an engine-owned graph: ``cells`` as a contiguous float64
-            tensor ``(S, 3, 3)`` on the model's device (CUDA or CPU). Required with dispersion: row-vector cells in Angstrom, shape ``(S, 3, 3)``,
-            and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
+            tensor ``(S, 3, 3)`` on the model's device (CUDA or CPU). Required with dispersion:
+            row-vector cells in Angstrom, shape ``(S, 3, 3)``, and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
             device-to-host transfer. D4 requires all or no periodic directions per system.
         atomic_numbers : array_like, optional
             Atomic numbers in input atom order. If omitted, reconstructed from the model's
@@ -807,6 +811,11 @@ class TurboMACE:
                                     np_(receiver), np_(shifts), S, int(version), forces, virial,
                                     energy.numpy(), np_(F), np_(W), np_(NE),
                                     cells=cells.numpy() if image_shifts else None)
+            if self.dispersion is not None:
+                self._add_host_dispersion(positions.numpy(), species, system, S, int(version), cells, pbc,
+                                          atomic_numbers, total_charges, energy.numpy(),
+                                          None if F is None else F.numpy(), None if W is None else W.numpy(),
+                                          None if NE is None else NE.numpy())
         self._flush_notices()
         out = {"energy": energy}
         if forces:
@@ -889,6 +898,9 @@ class TurboMACE:
             np.ascontiguousarray(g.sender, dtype=np.int32),
             np.ascontiguousarray(g.receiver, dtype=np.int32), _f64(g.shifts).reshape(-1, 3),
             S, g.version, forces, virial, out["energy"], F, W, NE)
+        if self.dispersion is not None:
+            self._add_host_dispersion(_f64(g.positions), g.species, g.system, S, int(g.version), cells, pbc,
+                                      atomic_numbers, total_charges, out["energy"], F, W, NE)
         self._flush_notices()
         if forces:
             out["forces"] = F
@@ -897,6 +909,17 @@ class TurboMACE:
         if node_energy:
             out["node_energy"] = NE
         return out
+
+    def _add_host_dispersion(self, positions, species, system, S, version, cells, pbc, atomic_numbers,
+                             total_charges, energy, F, W, NE):
+        """CPU models: add the host dispersion of every system to the engine's NumPy outputs in place."""
+        if self.device == "metal":
+            raise ValueError("dispersion is not available on the Metal backend yet")
+        state = self._dispersion_state
+        contexts, host_cells, host_pbc = state.prepare(species, system, S, version, cells, pbc,
+                                                       atomic_numbers, total_charges)
+        state.add_host(contexts, host_cells, host_pbc, np.ascontiguousarray(positions, dtype=np.float64),
+                       energy, F, W, NE)
 
     def compute(self, atoms_list, forces: bool = True, stress: bool = True,
                 node_energy: bool = False, max_atoms: Optional[int] = None):
@@ -1153,7 +1176,7 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         Geometry and outputs stay float64 except for resident MPS tensors, which are float32.
     dispersion : Dispersion, optional
         Add native CUDA D3(BJ) or D4 energy, forces and strain derivatives. For example,
-        ``Dispersion(model="d3", method="pbe", atm=False)``. Requires ``device="cuda"``.
+        ``Dispersion(model="d3", method="pbe", atm=False)``. CPU and CUDA models (not Metal).
 
     Returns
     -------

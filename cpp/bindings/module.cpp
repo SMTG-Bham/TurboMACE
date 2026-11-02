@@ -6,7 +6,7 @@
 #include "turbomace/cuda_neighbors.hpp"
 #endif
 #include "turbomace/tmace_reader.hpp"
-#ifdef TURBOMACE_DISPERSION
+#ifdef TURBOMACE_HOST_DISPERSION
 #include "dispersion_binding.hpp"
 #endif
 
@@ -75,6 +75,12 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     }
     return nb::make_tuple(meta, ops);
   });
+#ifdef TURBOMACE_HOST_DISPERSION
+  m.attr("has_host_dispersion") = true;
+  bind_host_dispersion(m);
+#else
+  m.attr("has_host_dispersion") = false;
+#endif
 #ifdef TURBOMACE_DISPERSION
   m.attr("has_dispersion") = true;
   bind_dispersion(m);
