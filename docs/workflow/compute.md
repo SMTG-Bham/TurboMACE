@@ -172,7 +172,9 @@ call, and switches to receiver tiling on its own when a call would not otherwise
   the internal graph and the image indices (one byte per edge for -1/0/1, else int8 or int32), and
   `compute_torch(..., None, None, None, ..., cells=)` forms each shift as `n . cell` in float64, so NpT runs
   need no per-step shift update in Python; `relax` and `md` take this path on CPU models too (Metal keeps
-  Cartesian shifts). `model.engine.release_workspace()` frees the CPU engine's per-call buffers (values,
+  Cartesian shifts). The CPU binding `model.engine.compute` converts any integer `shifts` array given with
+  `cells=` (int64, non-contiguous) to int32 image indices, and raises for integer shifts without `cells`
+  or float shifts with `cells`, so image indices are never taken as Cartesian shifts. `model.engine.release_workspace()` frees the CPU engine's per-call buffers (values,
   gradients, op workspaces; the graph is kept) and `model.engine.memory_report()` gives host bytes by
   category (`values_allocated`, `arena`, `node_values`/`edge_values` as unplanned sizes, `graph`,
   `graph_shifts`, `edge_geometry`, `op_workspaces`, `halo`, per value).
