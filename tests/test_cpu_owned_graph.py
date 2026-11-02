@@ -140,8 +140,9 @@ def test_release_workspace_and_memory_report(variant_cases, precision):
 def test_md_and_relax_use_owned_graph_on_cpu(variant_cases, monkeypatch):
     """The md (NpT: the cell changes every step) and relax drivers take the engine-owned path on a CPU model
     and agree with the path that recomputes Cartesian shifts in Python."""
-    from turbomace import md, relax
+    from turbomace.md import md
     from turbomace.model import TurboMACE
+    from turbomace.relax import relax
 
     (prog, _), = variant_cases()
     tm = load(prog)
