@@ -81,7 +81,10 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] Barostats and NpT MD (#41): `turbomace.md` and `turbomace.dd` (cell, grid and domains rescale).
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
       boundaries in `turbomace.dd`.
-- [ ] `turbomace.dd` load balancing by work (#43): domain boundaries weighted by edges or measured time.
+- [x] `turbomace.dd` load balancing by work (#43): cut planes per axis weighted by edges or measured time
+      (`DomainSystem.rebalance`, `imbalance`, `md(balance=)`). Still a tensor-product grid: work that varies
+      along two axes at once (a sphere in water) balances only per slab; a staggered grid or recursive
+      bisection would need neighbour lists of more than 26 domains.
 - [x] Multi-GPU through `turbomace.md` / `turbomace.relax` (#44): `domains=` runs one structure over a
       `torch.distributed` job with `turbomace.dd` (NVE, Langevin, Bussi; FIRE, FIRE 2.0, ABC-FIRE, L-BFGS at
       fixed cell), counter-based noise (`noise="hash"`) so runs agree with one GPU to rounding.
