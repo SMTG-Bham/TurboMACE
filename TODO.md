@@ -72,11 +72,11 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] A test for the conv compile-failure fallback notice (no trigger exists yet).
 
 ## Features and scope
-- [x] LAMMPS pair style, first version (#40): `lammps/` plugin, CUDA, per-layer ghost exchange through LAMMPS
-      communication, model loaded through embedded Python (docs/workflow/lammps.md). Both paths are wanted:
-      LAMMPS and `turbomace.dd`.
-- [ ] LAMMPS follow-ups: Kokkos/device-resident exchange and positions/forces, CPU and Metal engines (needs a
-      halo exchange in those engines), native `.tmace` reader, per-atom virials, a 2-node scaling run.
+- [x] LAMMPS pair style (#40): `lammps/` plugin, CUDA, per-layer ghost exchange (images on the GPU, other
+      ranks by MPI), native `.tmace` reader in `libturbomace_lammps.so` (no Python), KOKKOS device-resident
+      `turbomace/kk` (docs/workflow/lammps.md). Both paths are wanted: LAMMPS and `turbomace.dd`.
+- [ ] LAMMPS follow-ups: CPU and Metal engines (needs a halo exchange in those engines), per-atom virials, a
+      2-node scaling run, a GPU-aware MPI run of `turbomace/kk`.
 - [ ] Barostats and NpT MD (#41): `turbomace.md` and `turbomace.dd` (cell, grid and domains rescale).
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
       boundaries in `turbomace.dd`.

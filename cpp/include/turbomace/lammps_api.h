@@ -1,9 +1,8 @@
-/* C interface between the TurboMACE CUDA engine (in turbomace._core) and the LAMMPS pair style (#40).
+/* C interface between the TurboMACE CUDA engine and the LAMMPS pair styles (#40).
  *
- * The pair style loads a model with Python once (turbomace.load) and then calls the engine through this
- * table of plain C functions, so no Python runs during MD steps and the plugin does not link the engine.
- * turbomace._core.lammps_api() returns a PyCapsule named "turbomace.lammps_api" holding a pointer to the
- * table; turbomace._core.engine_handle(model.engine) returns (pointer, kind) for create().
+ * libturbomace_lammps.so (built with the CUDA backend) exports turbomace_lammps_api(), a table of plain C
+ * functions. The pair style loads a .tmace file through it (native reader, no Python) and evaluates a rank's
+ * atoms each step.
  *
  * One evaluation covers a rank's owned atoms (rows 0 .. nlocal-1) and ghosts (rows nlocal .. nlocal+nghost-1,
  * LAMMPS order). Edges run sender -> receiver with owned receivers only, positions are explicit (ghosts carry
@@ -13,13 +12,13 @@
  * send_off[p+1]) and receives the ghost rows recv_rows[recv_off[p] .. recv_off[p+1]); a row appears at most
  * once per peer. Peers with peer_rank -1 come first: their ghosts are periodic images of this rank's own rows
  * (same number of send and receive rows, in matching order) and are copied on the device. The other peers
- * exchange with MPI rank peer_rank through `exchange`, staged through pinned host memory: before every
- * interaction layer after the first, reverse = 0, `send` holds the remote peers' send rows (in send_off
- * order from the first remote peer) and `recv` receives their ghost rows (recv_off order); after that
- * layer's backward, reverse = 1, `send` holds the ghost rows' gradients (recv_off order) and `recv` receives
- * the gradients for the send rows (send_off order), which the engine adds. Rows are [rows][width] of the
- * engine's element type (elem_size 8: double, 4: float); width is at most chunk_width (wide layers go in
- * column chunks).
+ * exchange with MPI rank peer_rank through `exchange`: before every interaction layer after the first,
+ * reverse = 0, `send` holds the remote peers' send rows (in send_off order from the first remote peer) and
+ * `recv` receives their ghost rows (recv_off order); after that layer's backward, reverse = 1, `send` holds the
+ * ghost rows' gradients (recv_off order) and `recv` receives the gradients for the send rows (send_off order),
+ * which the engine adds. Rows are [rows][width] of the engine's element type (elem_size 8: double, 4: float);
+ * width is at most chunk_width (wide layers go in column chunks). `send` and `recv` are pinned host memory, or
+ * device memory with TM_DEVICE_EXCHANGE (for a GPU-aware MPI).
  */
 #ifndef TURBOMACE_LAMMPS_API_H
 #define TURBOMACE_LAMMPS_API_H
@@ -30,7 +29,12 @@
 extern "C" {
 #endif
 
-#define TM_LAMMPS_API_VERSION 2
+#define TM_LAMMPS_API_VERSION 3
+
+/* compute() flags */
+#define TM_DEVICE_INPUTS 1   /* x, species, sender, receiver are device pointers (else host) */
+#define TM_DEVICE_OUTPUTS 2  /* node_energy and forces are device pointers (else host) */
+#define TM_DEVICE_EXCHANGE 4 /* exchange() gets device buffers (GPU-aware MPI) instead of pinned host ones */
 
 typedef void (*tm_exchange_fn)(void* user, int reverse, int64_t width, int elem_size, const void* send, void* recv);
 
@@ -43,26 +47,36 @@ typedef struct tm_halo_spec {
   const int32_t* recv_rows; /* ghost rows */
 } tm_halo_spec;
 
+typedef struct tm_model_info {
+  double r_max;                /* cutoff (Angstrom) */
+  int n_elements;              /* model species */
+  const int* atomic_numbers;   /* [n_elements], species order (valid while the state lives) */
+  int64_t halo_width;          /* floats per row of the widest exchanged layer input */
+  int node_inputs;             /* the model needs per-atom input features (not supported by the pair styles) */
+} tm_model_info;
+
 typedef struct tm_lammps_api {
   int version; /* TM_LAMMPS_API_VERSION */
-  /* engine: from engine_handle(); kind 0 = CudaEngine (float64 features), 1 = CudaEngineF32; device: CUDA
-     index. Returns a state, or NULL with a message in err. */
-  void* (*create)(void* engine, int kind, int device, char* err, int errlen);
+  /* Read a .tmace file and build its CUDA engine on device `device` (fp32: float32 features, else float64).
+     spline_tol <= 0 and spline_budget <= 0 take the defaults of turbomace.load (1e-7; 1/16 of the device
+     memory in [512 MiB, 4 GiB]). Returns a state, or NULL with a message in err. */
+  void* (*load)(const char* path, int fp32, int device, double spline_tol, int64_t spline_budget, char* err,
+                int errlen);
   void (*destroy)(void* state);
-  /* Energy per owned atom (node_energy[nlocal]), forces on every row (forces[(nlocal+nghost)*3], ghosts
-     included: the caller sums them back to their owners) and, when virial is not NULL, this rank's edges'
-     dE/dstrain (virial[9], row-major: the sum over edges of vec (x) dE/dvec, symmetrised; the global value
-     is the sum over ranks). graph_version: change it whenever the edges, the halo
-     or the species change (the engine rebuilds its graph only then; positions may change on every call). Returns 0,
-     or nonzero with a message in err. */
-  int (*compute)(void* state, int64_t nlocal, int64_t nghost, int64_t n_edges, const double* x,
+  void (*info)(void* state, tm_model_info* out);
+  /* Energy per owned atom (node_energy[nlocal]), forces on every row (forces[(nlocal+nghost)*3], written, not
+     added; ghosts included: the caller sums them back to their owners) and, when virial is not NULL, this
+     rank's edges' dE/dstrain (virial[9], host, row-major: the sum over edges of vec (x) dE/dvec, symmetrised;
+     the global value is the sum over ranks). graph_version: change it whenever the edges, the halo or the
+     species change (the engine rebuilds its graph only then; positions may change on every call). The halo
+     arrays are host memory. Returns 0, or nonzero with a message in err. */
+  int (*compute)(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t n_edges, const double* x,
                  const int32_t* species, const int32_t* sender, const int32_t* receiver,
-                 const tm_halo_spec* halo, int64_t graph_version,
-                 int64_t chunk_width, tm_exchange_fn exchange, void* user, double* node_energy, double* forces,
-                 double* virial, char* err, int errlen);
-  /* floats per row of the widest exchanged layer input */
-  int64_t (*halo_width)(void* state);
+                 const tm_halo_spec* halo, int64_t graph_version, int64_t chunk_width, tm_exchange_fn exchange,
+                 void* user, double* node_energy, double* forces, double* virial, char* err, int errlen);
 } tm_lammps_api;
+
+const tm_lammps_api* turbomace_lammps_api(void);
 
 #ifdef __cplusplus
 }

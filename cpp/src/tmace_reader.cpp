@@ -1,0 +1,615 @@
+// Native .tmace reader (#40); see turbomace/tmace_reader.hpp. Mirrors turbomace.program.Program.load and
+// turbomace.model.lower: change them together.
+#include "turbomace/tmace_reader.hpp"
+
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <stdexcept>
+
+namespace turbomace::tmace {
+namespace {
+
+constexpr int kFormatVersion = 1;  // turbomace.program.FORMAT_VERSION
+
+// ---------------------------------------------------------------- a small JSON reader
+struct J {
+  enum T { Null, Bool, Num, Str, Arr, Obj } t = Null;
+  bool b = false;
+  double num = 0.0;
+  std::string str;
+  std::vector<J> arr;
+  std::vector<std::pair<std::string, J>> obj;
+
+  const J* find(const std::string& k) const {
+    for (const auto& kv : obj)
+      if (kv.first == k) return &kv.second;
+    return nullptr;
+  }
+  const J& at(const std::string& k) const {
+    const J* v = find(k);
+    if (!v) throw std::runtime_error("tmace: missing key '" + k + "'");
+    return *v;
+  }
+  const J& operator[](size_t i) const { return arr.at(i); }
+  bool has(const std::string& k) const { return find(k) != nullptr; }
+  bool is_null() const { return t == Null; }
+  double d() const {
+    if (t == Num) return num;
+    if (t == Bool) return b ? 1.0 : 0.0;
+    throw std::runtime_error("tmace: expected a number");
+  }
+  int64_t i() const {
+    const double v = d();
+    if (v != std::floor(v)) throw std::runtime_error("tmace: expected an integer");
+    return int64_t(v);
+  }
+  const std::string& s() const {
+    if (t != Str) throw std::runtime_error("tmace: expected a string");
+    return str;
+  }
+};
+
+struct Parser {
+  const char* p;
+  const char* end;
+  [[noreturn]] void fail(const char* what) const { throw std::runtime_error(std::string("tmace: bad JSON: ") + what); }
+  void ws() {
+    while (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) ++p;
+  }
+  bool lit(const char* s) {
+    const size_t n = std::strlen(s);
+    if (size_t(end - p) >= n && std::memcmp(p, s, n) == 0) {
+      p += n;
+      return true;
+    }
+    return false;
+  }
+  static void utf8(std::string& o, uint32_t c) {
+    if (c < 0x80) {
+      o += char(c);
+    } else if (c < 0x800) {
+      o += char(0xC0 | (c >> 6));
+      o += char(0x80 | (c & 0x3F));
+    } else if (c < 0x10000) {
+      o += char(0xE0 | (c >> 12));
+      o += char(0x80 | ((c >> 6) & 0x3F));
+      o += char(0x80 | (c & 0x3F));
+    } else {
+      o += char(0xF0 | (c >> 18));
+      o += char(0x80 | ((c >> 12) & 0x3F));
+      o += char(0x80 | ((c >> 6) & 0x3F));
+      o += char(0x80 | (c & 0x3F));
+    }
+  }
+  uint32_t hex4() {
+    if (end - p < 4) fail("short \\u escape");
+    uint32_t c = 0;
+    for (int k = 0; k < 4; ++k) {
+      const char h = *p++;
+      c <<= 4;
+      if (h >= '0' && h <= '9') c |= uint32_t(h - '0');
+      else if (h >= 'a' && h <= 'f') c |= uint32_t(h - 'a' + 10);
+      else if (h >= 'A' && h <= 'F') c |= uint32_t(h - 'A' + 10);
+      else fail("bad \\u escape");
+    }
+    return c;
+  }
+  std::string string() {
+    if (p >= end || *p != '"') fail("expected a string");
+    ++p;
+    std::string o;
+    while (true) {
+      if (p >= end) fail("unterminated string");
+      const char c = *p++;
+      if (c == '"') break;
+      if (c != '\\') {
+        o += c;
+        continue;
+      }
+      if (p >= end) fail("unterminated escape");
+      const char e = *p++;
+      switch (e) {
+        case '"': o += '"'; break;
+        case '\\': o += '\\'; break;
+        case '/': o += '/'; break;
+        case 'b': o += '\b'; break;
+        case 'f': o += '\f'; break;
+        case 'n': o += '\n'; break;
+        case 'r': o += '\r'; break;
+        case 't': o += '\t'; break;
+        case 'u': {
+          uint32_t c1 = hex4();
+          if (c1 >= 0xD800 && c1 < 0xDC00 && lit("\\u")) {  // surrogate pair
+            const uint32_t c2 = hex4();
+            c1 = 0x10000 + ((c1 - 0xD800) << 10) + (c2 - 0xDC00);
+          }
+          utf8(o, c1);
+          break;
+        }
+        default: fail("bad escape");
+      }
+    }
+    return o;
+  }
+  J value() {
+    ws();
+    if (p >= end) fail("unexpected end");
+    J v;
+    if (*p == '{') {
+      ++p;
+      v.t = J::Obj;
+      ws();
+      if (p < end && *p == '}') {
+        ++p;
+        return v;
+      }
+      while (true) {
+        ws();
+        std::string k = string();
+        ws();
+        if (p >= end || *p != ':') fail("expected ':'");
+        ++p;
+        v.obj.emplace_back(std::move(k), value());
+        ws();
+        if (p < end && *p == ',') {
+          ++p;
+          continue;
+        }
+        if (p < end && *p == '}') {
+          ++p;
+          return v;
+        }
+        fail("expected ',' or '}'");
+      }
+    }
+    if (*p == '[') {
+      ++p;
+      v.t = J::Arr;
+      ws();
+      if (p < end && *p == ']') {
+        ++p;
+        return v;
+      }
+      while (true) {
+        v.arr.push_back(value());
+        ws();
+        if (p < end && *p == ',') {
+          ++p;
+          continue;
+        }
+        if (p < end && *p == ']') {
+          ++p;
+          return v;
+        }
+        fail("expected ',' or ']'");
+      }
+    }
+    if (*p == '"') {
+      v.t = J::Str;
+      v.str = string();
+      return v;
+    }
+    if (lit("true")) {
+      v.t = J::Bool;
+      v.b = true;
+      return v;
+    }
+    if (lit("false")) {
+      v.t = J::Bool;
+      return v;
+    }
+    if (lit("null")) return v;
+    if (lit("NaN")) {  // Python's json writes these for non-finite floats
+      v.t = J::Num;
+      v.num = std::nan("");
+      return v;
+    }
+    if (lit("Infinity")) {
+      v.t = J::Num;
+      v.num = INFINITY;
+      return v;
+    }
+    if (lit("-Infinity")) {
+      v.t = J::Num;
+      v.num = -INFINITY;
+      return v;
+    }
+    std::string tok;
+    while (p < end && (std::strchr("+-0123456789.eE", *p) != nullptr)) tok += *p++;
+    if (tok.empty()) fail("unexpected character");
+    char* e = nullptr;
+    v.t = J::Num;
+    v.num = std::strtod(tok.c_str(), &e);
+    if (!e || *e) fail("bad number");
+    return v;
+  }
+};
+
+J parse(const std::string& text) {
+  Parser ps{text.data(), text.data() + text.size()};
+  J v = ps.value();
+  ps.ws();
+  if (ps.p != ps.end) ps.fail("trailing characters");
+  return v;
+}
+
+// ---------------------------------------------------------------- arrays (data + shape, like numpy's)
+struct Arr {
+  std::vector<double> f;
+  std::vector<int64_t> i;
+  std::vector<int64_t> shape;
+  bool is_int = false;
+};
+
+void flatten(const J& v, std::vector<double>& out, std::vector<int64_t>& shape, size_t depth) {
+  if (v.t == J::Arr) {
+    if (shape.size() <= depth) shape.push_back(int64_t(v.arr.size()));
+    else if (shape[depth] != int64_t(v.arr.size())) throw std::runtime_error("tmace: ragged array in an attribute");
+    for (const auto& x : v.arr) flatten(x, out, shape, depth + 1);
+  } else {
+    if (shape.size() != depth) throw std::runtime_error("tmace: ragged array in an attribute");
+    out.push_back(v.d());
+  }
+}
+
+// numpy.asarray(json value): the nested lists' shape (a scalar is 0-d)
+Arr from_json(const J& v) {
+  Arr a;
+  flatten(v, a.f, a.shape, 0);
+  return a;
+}
+
+struct Tensor {
+  std::vector<int64_t> shape;
+  std::vector<double> f;   // float tensors
+  std::vector<int64_t> i;  // integer tensors
+  bool is_int = false;
+};
+
+std::vector<double> to_f(const Tensor& t) {
+  if (!t.is_int) return t.f;
+  return std::vector<double>(t.i.begin(), t.i.end());
+}
+std::vector<int64_t> to_i(const Tensor& t) {
+  if (t.is_int) return t.i;
+  std::vector<int64_t> o(t.f.size());
+  for (size_t k = 0; k < o.size(); ++k) o[k] = int64_t(t.f[k]);
+  return o;
+}
+
+template <class T>
+void decode(const char* src, size_t n, std::vector<double>& f) {
+  f.resize(n);
+  for (size_t k = 0; k < n; ++k) {
+    T v;
+    std::memcpy(&v, src + k * sizeof(T), sizeof(T));
+    f[k] = double(v);
+  }
+}
+template <class T>
+void decode_i(const char* src, size_t n, std::vector<int64_t>& o) {
+  o.resize(n);
+  for (size_t k = 0; k < n; ++k) {
+    T v;
+    std::memcpy(&v, src + k * sizeof(T), sizeof(T));
+    o[k] = int64_t(v);
+  }
+}
+
+double half_to_double(uint16_t h) {
+  const int s = (h >> 15) & 1, e = (h >> 10) & 0x1F, m = h & 0x3FF;
+  double v;
+  if (e == 0) v = std::ldexp(double(m), -24);
+  else if (e == 31) v = m ? std::nan("") : INFINITY;
+  else v = std::ldexp(double(m | 0x400), e - 25);
+  return s ? -v : v;
+}
+
+// ---------------------------------------------------------------- lowering (turbomace.model.lower)
+const std::map<std::string, int64_t> kAct = {{"identity", 0}, {"silu", 1}, {"tanh", 2}, {"abs", 3}, {"sigmoid", 4}};
+
+int64_t act_code(const J& a) {
+  if (a.is_null()) return -1;
+  const auto it = kAct.find(a.at("fn").s());
+  if (it == kAct.end()) throw std::runtime_error("tmace: unknown activation " + a.at("fn").s());
+  return it->second;
+}
+
+struct Builder {
+  Params p;
+  void I(const std::string& k, std::vector<int64_t> v, std::vector<int64_t> shape = {}) {
+    if (shape.empty()) shape = {int64_t(v.size())};
+    p.I[k] = std::move(v);
+    p.shape[k] = std::move(shape);
+  }
+  void F(const std::string& k, std::vector<double> v, std::vector<int64_t> shape = {}) {
+    if (shape.empty()) shape = {int64_t(v.size())};
+    p.F[k] = std::move(v);
+    p.shape[k] = std::move(shape);
+  }
+  void i1(const std::string& k, int64_t v) { I(k, {v}); }
+  void f1(const std::string& k, double v) { F(k, {v}); }
+  void Fj(const std::string& k, const J& v) {  // _f64(json)
+    Arr a = from_json(v);
+    F(k, a.f, a.shape.empty() ? std::vector<int64_t>{} : a.shape);
+    if (a.shape.empty()) p.shape[k] = {};  // a 0-d array
+  }
+  void Ij(const std::string& k, const J& v, bool flat = false) {  // _i64(json) [.reshape(-1)]
+    Arr a = from_json(v);
+    std::vector<int64_t> iv(a.f.size());
+    for (size_t q = 0; q < iv.size(); ++q) iv[q] = int64_t(a.f[q]);
+    I(k, iv, flat || a.shape.empty() ? std::vector<int64_t>{int64_t(iv.size())} : a.shape);
+  }
+  void flat_irreps(const std::string& k, const J& irreps) {  // _flat: every entry of every block, 1-d
+    std::vector<int64_t> v;
+    for (const auto& b : irreps.arr)
+      for (const auto& x : b.arr) v.push_back(x.i());
+    I(k, v);
+  }
+  void Ft(const std::string& k, const Tensor& t) { F(k, to_f(t), t.shape); }
+  void It(const std::string& k, const Tensor& t) { I(k, to_i(t), t.shape); }
+};
+
+}  // namespace
+
+Lowered read(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) throw std::runtime_error("tmace: cannot open " + path);
+  uint64_t hlen = 0;
+  unsigned char lb[8];
+  if (!in.read(reinterpret_cast<char*>(lb), 8)) throw std::runtime_error("tmace: " + path + " is too short");
+  for (int k = 7; k >= 0; --k) hlen = (hlen << 8) | lb[k];  // little endian
+  if (hlen > (uint64_t(1) << 32)) throw std::runtime_error("tmace: implausible header size in " + path);
+  std::string htext(size_t(hlen), '\0');
+  if (!in.read(htext.data(), std::streamsize(hlen))) throw std::runtime_error("tmace: truncated header in " + path);
+  const J header = parse(htext);
+  std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+
+  const J* md = header.find("__metadata__");
+  if (!md || !md->has("turbomace")) throw std::runtime_error("tmace: " + path + " has no turbomace metadata");
+  const J prog = parse(md->at("turbomace").s());
+  if (prog.at("format_version").i() > kFormatVersion)
+    throw std::runtime_error("tmace: " + path + " uses format version " + std::to_string(prog.at("format_version").i()) +
+                             ", this reader supports <= " + std::to_string(kFormatVersion));
+
+  std::map<std::string, Tensor> T;
+  for (const auto& [name, info] : header.obj) {
+    if (name == "__metadata__") continue;
+    Tensor t;
+    for (const auto& x : info.at("shape").arr) t.shape.push_back(x.i());
+    size_t n = 1;
+    for (int64_t s : t.shape) n *= size_t(s);
+    const int64_t b = info.at("data_offsets")[0].i(), e = info.at("data_offsets")[1].i();
+    if (b < 0 || e < b || size_t(e) > data.size()) throw std::runtime_error("tmace: tensor " + name + " out of range");
+    const char* src = data.data() + b;
+    const std::string& dt = info.at("dtype").s();
+    const size_t bytes = size_t(e - b);
+    auto need = [&](size_t w) {
+      if (bytes != n * w) throw std::runtime_error("tmace: tensor " + name + " has the wrong size");
+    };
+    if (dt == "F64") { need(8); decode<double>(src, n, t.f); }
+    else if (dt == "F32") { need(4); decode<float>(src, n, t.f); }
+    else if (dt == "F16") {
+      need(2);
+      t.f.resize(n);
+      for (size_t k = 0; k < n; ++k) {
+        uint16_t h;
+        std::memcpy(&h, src + 2 * k, 2);
+        t.f[k] = half_to_double(h);
+      }
+    }
+    else if (dt == "I64") { need(8); t.is_int = true; decode_i<int64_t>(src, n, t.i); }
+    else if (dt == "I32") { need(4); t.is_int = true; decode_i<int32_t>(src, n, t.i); }
+    else if (dt == "I16") { need(2); t.is_int = true; decode_i<int16_t>(src, n, t.i); }
+    else if (dt == "I8") { need(1); t.is_int = true; decode_i<int8_t>(src, n, t.i); }
+    else if (dt == "U8" || dt == "BOOL") { need(1); t.is_int = true; decode_i<uint8_t>(src, n, t.i); }
+    else throw std::runtime_error("tmace: tensor " + name + " has unsupported dtype " + dt);
+    T.emplace(name, std::move(t));
+  }
+  auto tensor = [&](const J& params, const std::string& role) -> const Tensor& {
+    const std::string& name = params.at(role).s();
+    const auto it = T.find(name);
+    if (it == T.end()) throw std::runtime_error("tmace: missing tensor " + name);
+    return it->second;
+  };
+
+  Lowered L;
+  const J& meta = prog.at("meta");
+  for (const auto& z : meta.at("atomic_numbers").arr) L.atomic_numbers.push_back(int(z.i()));
+  L.n_elements = int(L.atomic_numbers.size());
+  L.sh_lmax = int(meta.at("sh_lmax").i());
+  L.r_max = meta.at("r_max").d();
+
+  std::map<std::string, int> ids = {{"Y", 0}, {"r", 1}, {"E", 2}};  // turbomace.model.RESERVED
+  const J& ops = prog.at("ops");
+  for (const auto& op : ops.arr) {
+    for (const auto& x : op.at("inputs").arr)
+      if (!ids.count(x.s())) ids.emplace(x.s(), int(ids.size()));
+    if (!ids.count(op.at("output").s())) ids.emplace(op.at("output").s(), int(ids.size()));
+  }
+  L.n_values = int(ids.size());
+
+  for (const auto& op : ops.arr) {
+    const std::string k = op.at("op").s();
+    const J& a = op.at("attrs");
+    const J& prm = op.at("params");
+    Builder B;
+    if (k == "embed") {
+      B.flat_irreps("irreps_out", a.at("irreps_out"));
+      B.Ft("table", tensor(prm, "table"));
+    } else if (k == "linear" || k == "elem_linear") {
+      B.flat_irreps("irreps_in", a.at("irreps_in"));
+      B.flat_irreps("irreps_out", a.at("irreps_out"));
+      B.Ij("paths", a.at("paths"), true);
+      for (size_t j = 0; j < a.at("paths").arr.size(); ++j) {
+        const Tensor& w = tensor(prm, "w" + std::to_string(j));
+        B.Ft("w" + std::to_string(j), w);
+        if (k == "elem_linear") B.i1("n_el", w.shape.at(0));
+      }
+      if (a.has("bias_blocks") && !a.at("bias_blocks").arr.empty()) {
+        B.Ij("bias_blocks", a.at("bias_blocks"));
+        for (const auto& bo : a.at("bias_blocks").arr)
+          B.Ft("b" + std::to_string(bo.i()), tensor(prm, "b" + std::to_string(bo.i())));
+      }
+    } else if (k == "radial" || k == "edge_mlp") {
+      const J &b = a.at("basis"), &c = a.at("cutoff"), &t = a.at("transform");
+      const std::string& bt = b.at("type").s();
+      if (bt == "bessel") {
+        B.i1("basis", 0);
+        B.Fj("basis_w", b.at("w"));
+        B.f1("prefactor", b.at("prefactor").d());
+      } else if (bt == "gaussian") {
+        B.i1("basis", 1);
+        B.Fj("basis_w", b.at("w"));
+        B.f1("gcoeff", b.at("coeff").d());
+      } else if (bt == "chebyshev") {
+        B.i1("basis", 2);
+        B.i1("n_basis", b.at("n").i());
+      } else {
+        throw std::runtime_error("tmace: unknown radial basis " + bt);
+      }
+      B.f1("cutoff_rmax", c.at("r_max").d());
+      B.i1("cutoff_p", c.at("p").i());
+      const std::string& tt = t.at("type").s();
+      if (tt == "none") B.i1("transform", 0);
+      else if (tt == "agnesi") {
+        B.i1("transform", 1);
+        B.f1("t_q", t.at("q").d());
+        B.f1("t_p", t.at("p").d());
+        B.f1("t_a", t.at("a").d());
+      } else if (tt == "soft") {
+        B.i1("transform", 2);
+        B.f1("t_alpha", t.at("alpha").d());
+      } else {
+        throw std::runtime_error("tmace: unknown radial transform " + tt);
+      }
+      if (tt != "none") B.Fj("radii", t.at("radii"));
+      B.i1("apply_cutoff", a.at("apply_cutoff").i());
+      B.i1("n_out", a.at("n_out").i());
+      std::vector<int64_t> groups, acts, flags;
+      std::vector<double> csts, eps;
+      if (k == "edge_mlp") {
+        B.f1("r_max", a.at("r_max").d());
+        std::vector<int64_t> ma;
+        std::vector<double> mc;
+        for (const auto& x : a.at("acts").arr) {
+          ma.push_back(act_code(x));
+          mc.push_back(x.is_null() ? 1.0 : x.at("cst").d());
+        }
+        B.I("mlp_acts", ma);
+        B.F("mlp_csts", mc);
+        B.Ft("w_r", tensor(prm, "w_r"));
+        for (size_t j = 1; j < a.at("acts").arr.size(); ++j)
+          B.Ft("w" + std::to_string(j), tensor(prm, "w" + std::to_string(j)));
+      }
+      if (a.has("groups")) {
+        size_t g = 0;
+        for (const auto& grp : a.at("groups").arr) {
+          const bool pair = grp.has("pair_inputs") && grp.at("pair_inputs").d() != 0.0;
+          const size_t nl = grp.at("acts").arr.size();
+          groups.insert(groups.end(), {int64_t(nl), grp.at("post").s() == "tanh_sq" ? 1 : 0, grp.at("col").i(),
+                                       grp.at("ncol").i(), int64_t(pair)});
+          const std::string gp = "g" + std::to_string(g) + "_";
+          for (size_t j = 0; j < nl; ++j) {
+            const J& act = grp.at("acts")[j];
+            acts.push_back(act_code(act));
+            csts.push_back(act.is_null() ? 1.0 : act.at("cst").d());
+            const bool bias = grp.has("bias") && grp.at("bias")[j].d() != 0.0;
+            const bool ln = grp.has("ln_eps") && !grp.at("ln_eps")[j].is_null();
+            flags.push_back(int64_t(bias));
+            flags.push_back(int64_t(ln));
+            eps.push_back(ln ? grp.at("ln_eps")[j].d() : 0.0);
+            const std::string js = std::to_string(j);
+            B.Ft(gp + "w" + js, tensor(prm, gp + "w" + js));
+            if (bias) B.Ft(gp + "b" + js, tensor(prm, gp + "b" + js));
+            if (ln) {
+              B.Ft(gp + "lng" + js, tensor(prm, gp + "lng" + js));
+              B.Ft(gp + "lnb" + js, tensor(prm, gp + "lnb" + js));
+            }
+          }
+          if (pair) {
+            B.Ft(gp + "src", tensor(prm, gp + "src"));
+            B.Ft(gp + "tgt", tensor(prm, gp + "tgt"));
+          }
+          ++g;
+        }
+      }
+      B.I("groups", groups);
+      B.I("acts", acts);
+      B.F("csts", csts);
+      B.I("lflags", flags);
+      B.F("ln_eps", eps);
+    } else if (k == "zbl") {
+      B.Fj("c", a.at("c"));
+      B.Fj("radii", a.at("radii"));
+      B.Fj("Z", a.at("Z"));
+      B.f1("a_exp", a.at("a_exp").d());
+      B.f1("a_prefactor", a.at("a_prefactor").d());
+      B.i1("p", a.at("p").i());
+    } else if (k == "conv") {
+      B.flat_irreps("irreps_in", a.at("irreps_in"));
+      B.flat_irreps("irreps_out", a.at("irreps_out"));
+      std::vector<int64_t> ins;
+      size_t j = 0;
+      for (const auto& x : a.at("instructions").arr) {
+        ins.insert(ins.end(), {x.at("in_block").i(), x.at("out_block").i(), x.at("sh_off").i(), x.at("w_off").i()});
+        B.It("cg_idx" + std::to_string(j), tensor(prm, "cg_idx" + std::to_string(j)));
+        B.Ft("cg_val" + std::to_string(j), tensor(prm, "cg_val" + std::to_string(j)));
+        ++j;
+      }
+      B.I("instructions", ins);
+    } else if (k == "edge_sum") {
+      B.i1("col", a.at("col").i());
+    } else if (k == "node_div") {
+      B.f1("a", a.at("a").d());
+      B.f1("b", a.at("b").d());
+    } else if (k == "add") {
+    } else if (k == "gate") {
+      B.flat_irreps("irreps_in", a.at("irreps_in"));
+      B.flat_irreps("irreps_out", a.at("irreps_out"));
+      B.i1("n_scalars", a.at("n_scalars").i());
+      B.I("acts", {act_code(a.at("act_scalars")), act_code(a.at("act_gates"))});
+      B.F("csts", {a.at("act_scalars").at("cst").d(), a.at("act_gates").at("cst").d()});
+      B.Ij("gated", a.at("gated"), true);
+    } else if (k == "act") {
+      const auto it = kAct.find(a.at("fn").s());
+      if (it == kAct.end()) throw std::runtime_error("tmace: unknown activation " + a.at("fn").s());
+      B.i1("fn", it->second);
+      B.f1("cst", a.at("cst").d());
+    } else if (k == "symcon") {
+      B.flat_irreps("irreps_in", a.at("irreps_in"));
+      B.flat_irreps("irreps_out", a.at("irreps_out"));
+      B.i1("agnostic", a.at("agnostic").i());
+      for (size_t j = 0; j < a.at("blocks").arr.size(); ++j) {
+        const std::string js = std::to_string(j);
+        B.It("mono" + js, tensor(prm, "mono" + js));
+        B.It("uidx" + js, tensor(prm, "uidx" + js));
+        B.Ft("uval" + js, tensor(prm, "uval" + js));
+        B.Ft("w" + js, tensor(prm, "w" + js));
+      }
+    } else if (k == "node_input") {
+      B.flat_irreps("irreps_out", a.at("irreps_out"));
+      L.node_inputs = true;
+    } else if (k == "energy") {
+      B.i1("n_scaled", a.has("n_scaled") ? a.at("n_scaled").i() : int64_t(op.at("inputs").arr.size()));
+      B.f1("scale", a.at("scale").d());
+      B.f1("shift", a.at("shift").d());
+      B.Ft("e0", tensor(prm, "e0"));
+    } else {
+      throw std::runtime_error("tmace: cannot lower op " + k);
+    }
+    OpCall c;
+    c.kind = k;
+    for (const auto& x : op.at("inputs").arr) c.in.push_back(ids.at(x.s()));
+    c.out = ids.at(op.at("output").s());
+    c.params = std::move(B.p);
+    L.ops.push_back(std::move(c));
+  }
+  return L;
+}
+
+}  // namespace turbomace::tmace

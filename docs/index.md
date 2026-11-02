@@ -49,7 +49,7 @@ flowchart LR
 * - Model features
   - Charge and spin embeddings (`embedding_specs`)
 * - Not supported yet
-  - LAMMPS pair style, second derivatives, weight gradients
+  - Second derivatives, weight gradients, LAMMPS on CPU/Metal
 :::
 
 ## Quickstart

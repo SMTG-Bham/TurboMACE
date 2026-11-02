@@ -5,6 +5,9 @@ Needs a LAMMPS with the PLUGIN package, the built plugin and a CUDA device; skip
 TM_LAMMPS_PLUGIN (path of turbomaceplugin.so) and TM_LAMMPS_RUN, a command template run in the case
 directory with {n} for the rank count, for example on BlueBEAR
     TM_LAMMPS_RUN="$PWD/scripts/cluster/lammps_env.sh mpirun --oversubscribe -np {n} lmp"
+The KOKKOS variant (pair_style turbomace/kk) runs the same tests with TM_LAMMPS_KK_PLUGIN (a plugin built with
+TURBOMACE_KOKKOS=ON) and TM_LAMMPS_KK_RUN (a KOKKOS LAMMPS, e.g. "mpirun -np {n} lmp -k on g {n} -sf kk
+-pk kokkos newton on neigh half gpu/aware off").
 """
 
 import os
@@ -18,11 +21,17 @@ from turbomace import _core
 
 pytestmark = pytest.mark.cuda
 
-PLUGIN = os.environ.get("TM_LAMMPS_PLUGIN", "")
-RUN = os.environ.get("TM_LAMMPS_RUN", "")
 BAR = 1.6021765e6  # LAMMPS metal units: bar per eV/A^3
-needs_lammps = pytest.mark.skipif(not (PLUGIN and os.path.exists(PLUGIN) and RUN),
-                                  reason="set TM_LAMMPS_PLUGIN and TM_LAMMPS_RUN to run LAMMPS")
+VARIANTS = {"plain": (os.environ.get("TM_LAMMPS_PLUGIN", ""), os.environ.get("TM_LAMMPS_RUN", "")),
+            "kk": (os.environ.get("TM_LAMMPS_KK_PLUGIN", ""), os.environ.get("TM_LAMMPS_KK_RUN", ""))}
+
+
+def _variant(name):
+    plugin, run = VARIANTS[name]
+    if not (plugin and os.path.exists(plugin) and run):
+        env = "TM_LAMMPS_PLUGIN and TM_LAMMPS_RUN" if name == "plain" else "TM_LAMMPS_KK_PLUGIN and TM_LAMMPS_KK_RUN"
+        pytest.skip(f"set {env} to run LAMMPS ({name})")
+    return plugin, run
 
 
 def _structure():
@@ -36,9 +45,9 @@ def _structure():
     return a
 
 
-def _lammps(case, n, script):
+def _lammps(case, n, script, run_cmd):
     (case / "in.lmp").write_text(script)
-    run = subprocess.run(shlex.split(RUN.format(n=n)) + ["-in", "in.lmp"], cwd=case, capture_output=True,
+    run = subprocess.run(shlex.split(run_cmd.format(n=n)) + ["-in", "in.lmp"], cwd=case, capture_output=True,
                          text=True, timeout=600)
     assert run.returncode == 0, (run.stdout + run.stderr)[-3000:]
     return run.stdout
@@ -50,9 +59,10 @@ def _thermo(out, first):
     return lines[i + 1].split()
 
 
-@needs_lammps
+@pytest.mark.parametrize("variant", ["plain", "kk"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_lammps_matches_turbomace(tmp_path, precision):
+def test_lammps_matches_turbomace(tmp_path, precision, variant):
+    PLUGIN, RUN = _variant(variant)
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA")
@@ -84,7 +94,7 @@ thermo_modify format float %.15g
 dump d all custom 1 f.dump id fx fy fz
 dump_modify d sort id format float %.15g
 run 0
-""")
+""", RUN)
         vals = [float(v) for v in _thermo(out, "Step")]
         fl = np.loadtxt(tmp_path / "f.dump", skiprows=9)
         fl = fl[np.argsort(fl[:, 0]), 1:4]
@@ -93,11 +103,12 @@ run 0
         assert np.abs(np.array(vals[2:8]) - p_ref).max() < tol_p * max(1.0, np.abs(p_ref).max() * 1e-6), n
 
 
-@needs_lammps
+@pytest.mark.parametrize("variant", ["plain", "kk"])
 @pytest.mark.parametrize("ranks", [1, 2])  # one rank: ghost features moved on the GPU; two: through MPI
-def test_lammps_md_with_rebuilds_matches_turbomace(tmp_path, ranks):
+def test_lammps_md_with_rebuilds_matches_turbomace(tmp_path, ranks, variant):
     """NVE with neighbour-list rebuilds every few steps (atoms migrate, the ghosts and the exchanged rows
     change): the final forces equal turbomace.compute on the final positions."""
+    PLUGIN, RUN = _variant(variant)
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA")
@@ -127,7 +138,7 @@ fix nve all nve
 thermo 50
 run 100
 write_dump all custom final.dump id type x y z fx fy fz modify sort id format float %.15g
-""")
+""", RUN)
     builds = [l for l in out.splitlines() if "Neighbor list builds" in l]
     assert builds and int(builds[-1].split("=")[1].split()[0]) >= 2, builds
     d = np.loadtxt(tmp_path / "final.dump", skiprows=9)

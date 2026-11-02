@@ -14,7 +14,8 @@ Optional inputs (skipped when absent):
 
 - ``TM_MACE_OFF_DIR``: directory with ``MACE-OFF23_small.model`` / ``MACE-OFF23_medium.model``;
 - ``TM_OMAT_MODEL``: the mace-torch MACE-OMAT-0 medium checkpoint;
-- ``TM_LAMMPS_PLUGIN`` and ``TM_LAMMPS_RUN``: as for ``tests/test_lammps.py``.
+- ``TM_LAMMPS_PLUGIN`` and ``TM_LAMMPS_RUN`` (and ``TM_LAMMPS_KK_PLUGIN``, ``TM_LAMMPS_KK_RUN`` for
+  ``turbomace/kk``): as for ``tests/test_lammps.py``.
 """
 
 from __future__ import annotations
@@ -626,12 +627,12 @@ def test_domain_grid(dd_case, tmp_path, ranks, precision, tile_rows):
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("ranks", [1, 2])
-def test_lammps(tmp_path, precision, ranks):
-    """pair_style turbomace (one and two MPI ranks, oversubscribed on the visible GPU) against mace-torch."""
-    from test_lammps import BAR, PLUGIN, RUN, _lammps, _structure, _thermo
+@pytest.mark.parametrize("variant", ["plain", "kk"])
+def test_lammps(tmp_path, precision, ranks, variant):
+    """pair_style turbomace and turbomace/kk (one and two MPI ranks) against mace-torch."""
+    from test_lammps import BAR, _lammps, _structure, _thermo, _variant
 
-    if not (PLUGIN and os.path.exists(PLUGIN) and RUN):
-        pytest.skip("set TM_LAMMPS_PLUGIN and TM_LAMMPS_RUN to run LAMMPS")
+    PLUGIN, RUN = _variant(variant)
     _need_cuda()
     from ase.io import write
     from helpers import make_model
@@ -657,7 +658,7 @@ thermo_modify format float %.15g
 dump d all custom 1 f.dump id fx fy fz
 dump_modify d sort id format float %.15g
 run 0
-""")
+""", RUN)
     vals = [float(v) for v in _thermo(out, "Step")]
     fl = np.loadtxt(tmp_path / "f.dump", skiprows=9)
     fl = fl[np.argsort(fl[:, 0]), 1:4]
@@ -666,7 +667,8 @@ run 0
     got = {"energy": np.array([vals[1]]), "forces": fl, "stress": S[None]}
     key = "cuda/fp64/spline1e-7" if precision == "fp64" else "cuda/fp32/spline1e-7"
     tol = T(key)
-    check_mace(f"LAMMPS pair_style turbomace, {ranks} rank(s)", precision, "residual", ref, got, tol)
+    style = "turbomace/kk" if variant == "kk" else "turbomace"
+    check_mace(f"LAMMPS pair_style {style}, {ranks} rank(s)", precision, "residual", ref, got, tol)
 
 
 # -------------------------------------------------------------------------------------------- real models
