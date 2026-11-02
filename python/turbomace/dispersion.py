@@ -310,5 +310,5 @@ class _DispersionState:
         ptr = lambda a: 0 if a is None else a.ctypes.data  # noqa: E731
         pos, e, f, w, ne = ptr(positions), ptr(energy), ptr(forces), ptr(virial), ptr(node_energy)
         for s, context in enumerate(contexts):
-            context.compute_ptr(pos, cells[s], list(pbc[s]), e + 8 * s, f, 0 if virial is None else w + 72 * s,
+            context.compute_ptr(pos, cells[s], [bool(v) for v in pbc[s]], e + 8 * s, f, 0 if virial is None else w + 72 * s,
                                 ne, 0, 0, True)

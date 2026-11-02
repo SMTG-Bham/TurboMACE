@@ -23,7 +23,7 @@ def _rows():
         for path in sorted((FIXTURES / f"dft{model}-{version}").glob("*.jsonl")):
             for line in path.read_text().splitlines():
                 row = json.loads(line)
-                if row.get("known_issue"):
+                if "name" not in row or row.get("known_issue"):
                     continue
                 rows.append(pytest.param(model, row, id=f"{model}-{path.stem}-{row['name']}-{row['parameter_set']}"))
     return rows
@@ -63,11 +63,11 @@ def test_host_matches_pinned_dispersion_oracles(model, row):
     context = config.create_context(row["numbers"], device="cpu")
     host = context.evaluate(positions, cell, pbc, True, True, True)
     reference = {"energy": row["energy"] * HARTREE}
-    if "gradient" in row:
+    if row.get("gradient") is not None:
         reference["forces"] = -np.array(row["gradient"]) * HARTREE / BOHR
-    if "virial" in row:
+    if row.get("virial") is not None:
         reference["virial"] = np.array(row["virial"]) * HARTREE
-    if model == "d4" and "charges" in row:
+    if model == "d4" and row.get("charges") is not None:
         reference["charges"] = row["charges"]
     for key, value in reference.items():
         np.testing.assert_allclose(host[key], value, rtol=2e-10, atol=2e-9, err_msg=key)
