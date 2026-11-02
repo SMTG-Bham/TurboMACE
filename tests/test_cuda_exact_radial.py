@@ -102,3 +102,76 @@ def test_cuda_exact_tiled_and_graph_replay_match(name, precision):
     again = engine_on_oracle_graph(tm, o, version=7)  # same graph: replayed
     for k in ("energy", "forces", "stress"):
         assert np.array_equal(first[k], again[k]), k
+
+
+_CHUNKED = r"""
+import sys, numpy as np
+sys.path.insert(0, {tests!r})
+from model_cases import engine_on_oracle_graph, make_variant_cases
+from turbomace import load
+prog, o = make_variant_cases({name!r})[0]
+r = engine_on_oracle_graph(load(prog, device="cuda", precision={precision!r}, radial="exact"), o)
+np.savez({out!r}, **{{k: r[k] for k in ("energy", "forces", "stress")}})
+"""
+
+
+@pytest.mark.parametrize("name", ["residual", "att"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_exact_chunked_forward_matches(name, precision, tmp_path):
+    """The exact MLP runs in chunks of edges through one shared scratch (#23): tiny chunks (TM_REX_CHUNK, read
+    once per process, so in a subprocess) give the single-chunk result."""
+    import os
+    import subprocess
+    import sys
+
+    prog, o = make_variant_cases(name)[0]
+    base = engine_on_oracle_graph(load(prog, device="cuda", precision=precision, radial="exact"), o)
+    out = tmp_path / "chunked.npz"
+    code = _CHUNKED.format(tests=os.path.dirname(__file__), name=name, precision=precision, out=str(out))
+    env = dict(os.environ, TM_REX_CHUNK="7")
+    subprocess.run([sys.executable, "-c", code], env=env, check=True)
+    got = np.load(out)
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    for k in ("energy", "forces", "stress"):
+        assert rel(base[k], got[k]) < tol, (k, rel(base[k], got[k]))
+
+
+def test_cuda_exact_memory_is_reported_and_bounded():
+    """Only the per-edge weights Wm and dWm grow with the graph; the forward scratch is shared and capped."""
+    prog, o = cases("residual")[0]
+    tm = load(prog, device="cuda", precision="fp64", radial="exact")
+    engine_on_oracle_graph(tm, o)
+    rep = tm.engine.memory_report()
+    n_e = rep["n_edges"]
+    assert n_e > 0 and rep["op_workspaces"] > 0
+    assert rep["op_workspaces"] % (2 * 8 * n_e) == 0  # Wm and dWm: 2 x n_out fp64 values per edge and radial op
+    assert 0 < rep["radial_exact_scratch"] <= 256 << 20
+
+
+@pytest.mark.slow
+def test_cuda_exact_too_large_fails_up_front_with_advice():
+    """Per-edge exact radial weights that cannot fit give an out-of-memory error naming the remedies (spline
+    budget/tolerance) before any allocation, and the engine stays usable (#23)."""
+    import os
+
+    import torch
+
+    model = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+    if not os.path.exists(model):
+        pytest.skip("needs MACE-OMAT-0 medium")
+    import sys
+
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "bench"))
+    from memory_breakdown import perovskite
+
+    tm = load(model, device="cuda", precision="fp64", radial="exact")
+    free, _ = torch.cuda.mem_get_info()
+    small = perovskite(3)
+    e_small = tm.compute(small, forces=True, stress=True)["energy"]
+    per_edge = tm.engine.memory_report()["op_workspaces"] / tm.engine.memory_report()["n_edges"]
+    n = 4
+    while perovskite(1).get_global_number_of_atoms() * n**3 * 74 * per_edge < 1.5 * free:  # about 74 edges per atom
+        n += 2
+    with pytest.raises(torch.cuda.OutOfMemoryError, match="exact radial MLP.*spline_mem_budget"):
+        tm.compute(perovskite(n), forces=True, stress=True, max_atoms=10**9)
+    assert np.allclose(tm.compute(small, forces=True, stress=True)["energy"], e_small, rtol=0, atol=1e-9)
