@@ -149,6 +149,12 @@ struct Op {
     v.insert(v.end(), in.begin(), in.end());
     v.push_back(out);
   }
+  // Backward may overwrite (instead of accumulate into) the gradient of input q when it writes every element of
+  // it (#23, O7; as CUDA's COp::may_overwrite). The planner sets overwrite[q] when this op is that gradient's
+  // first writer and then does not zero it; with the flag clear, backward must accumulate as usual.
+  virtual bool may_overwrite(int /*q*/) const { return false; }
+  std::vector<char> overwrite;
+  bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
 };
 
 std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int out,
@@ -287,7 +293,7 @@ class Engine {
   // dE/dvec at 2K. A gradient is zeroed when its lifetime starts (zero_at), before the backward op at that time.
   struct Plan {
     int64_t N = -1, E = -1;
-    bool backward = false;
+    bool backward = false, halo = false;
     bool on = false;                              // false: every buffer in its own vector (TM_PLAN=0)
     std::vector<std::vector<int>> zero_at;        // per time: values whose gradient is zeroed then
     int64_t used = 0;                             // arena elements in use

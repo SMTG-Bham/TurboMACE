@@ -96,6 +96,7 @@ struct SymconOp : Op {
     }
   }
   std::string name() const override { return "symcon"; }
+  bool may_overwrite(int q) const override { return q == 0; }  // every component of every row
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeFeat;
@@ -199,6 +200,7 @@ struct SymconOp : Op {
     const int64_t N = g.N;
     const real* GO = eng.val(out).grad.data();
     real* GX = Xv.grad.data();
+    const bool set = ovw(0);
     int64_t max_mono = 0;
     for (auto& B : blocks) max_mono = std::max(max_mono, B.n_mono);
     TM_PARALLEL_FOR_DYN
@@ -246,7 +248,10 @@ struct SymconOp : Op {
         const int64_t dd = 2 * Bi.l + 1;
         real* dst = GX + N * Bi.off + (n * dd + comp_m[i]) * C;
         const real* src = GXl.data() + i * C;
-        for (int64_t u = 0; u < C; ++u) dst[u] += src[u];
+        if (set)
+          std::memcpy(dst, src, size_t(C) * sizeof(real));
+        else
+          for (int64_t u = 0; u < C; ++u) dst[u] += src[u];
       }
     }
   }

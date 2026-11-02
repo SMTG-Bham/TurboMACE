@@ -366,13 +366,15 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   };
   if (!enabled) {  // every buffer in its own vector, gradients zeroed together before the backward pass
     plan_.on = false;
+    for (auto& op : ops) op->overwrite.clear();
     for (auto& v : values) {
       const size_t n = size_t(rows(v));
       if (v.data.size() != n) v.data.resize(n);
     }
     return;
   }
-  if (plan_.on && plan_.N == N && plan_.E == E && plan_.backward == backward && int64_t(arena.size()) >= plan_.used)
+  if (plan_.on && plan_.N == N && plan_.E == E && plan_.backward == backward && plan_.halo == halo.on &&
+      int64_t(arena.size()) >= plan_.used)
     return;
   const int K = int(ops.size());
   const int64_t T_END = 2 * int64_t(K);  // dE/dvec, forces, virial
@@ -415,6 +417,33 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     // not list r as an input: live for the whole backward pass (E elements)
     gs[size_t(r_id)] = std::min(gs[size_t(r_id)], int64_t(K));
   }
+  // first writers that overwrite (#23, O7): the gradient is then not zeroed. Not with a halo (ghost rows are
+  // skipped by row-local ops and gradients are exchanged), nor for dE/dr, dE/dY (several writers per element)
+  // or the seeded energy.
+  static const bool overwrite_on = [] {
+    const char* v = std::getenv("TM_OVERWRITE");
+    return !(v && std::string(v) == "0");
+  }();
+  std::vector<char> no_zero(nv, 0);
+  for (auto& op : ops) op->overwrite.assign(op->in.size(), 0);
+  if (bwd && overwrite_on && !halo.on)
+    for (size_t v = 0; v < nv; ++v) {
+      if (!values[v].needs_grad || int(v) == r_id || int(v) == Y_id || int(v) == E_id) continue;
+      int first = -1;
+      for (int i = 0; i < K; ++i)
+        if (runs_bwd[size_t(i)])
+          for (int k : ops[size_t(i)]->in)
+            if (k == int(v)) first = i;
+      if (first < 0) continue;
+      Op& op = *ops[size_t(first)];
+      int slot = -1, uses = 0;
+      for (size_t q = 0; q < op.in.size(); ++q)
+        if (op.in[q] == int(v)) slot = int(q), ++uses;
+      if (uses == 1 && op.may_overwrite(slot)) {
+        op.overwrite[size_t(slot)] = 1;
+        no_zero[v] = 1;
+      }
+    }
   de[size_t(r_id)] = T_END;  // E elements: kept
   struct B {
     int64_t n, s, e, off = -1;
@@ -464,11 +493,12 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   for (const B& b : bufs) {
     Value& v = values[size_t(b.v)];
     (b.grad ? v.grad : v.data).bind(arena.data() + b.off, size_t(b.n));
-    if (b.grad && b.v != E_id) plan_.zero_at[size_t(b.s)].push_back(b.v);
+    if (b.grad && b.v != E_id && !no_zero[size_t(b.v)]) plan_.zero_at[size_t(b.s)].push_back(b.v);
   }
   plan_.N = N;
   plan_.E = E;
   plan_.backward = backward;
+  plan_.halo = halo.on;
   plan_.used = used;
   plan_.on = true;
   if (env_flag("TM_DEBUG")) {

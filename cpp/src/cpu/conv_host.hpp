@@ -205,6 +205,7 @@ struct ConvOp : Op {
     wncol = hi - lo;
   }
   std::string name() const override { return "conv"; }
+  bool may_overwrite(int q) const override { return q == 0 && in[0] != in[1] && in[0] != in[2]; }
   void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }  // not its output
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeFeat;
@@ -392,6 +393,7 @@ struct ConvOp : Op {
     // sender pass: dE/dH (gathers over edges grouped by sender; deterministic)
     if (!Hv.needs_grad) return;
     real* GH = Hv.grad.data();
+    const bool set = ovw(0);  // every sender row is written
     const int64_t idim = ir_in.dim;
     TM_PARALLEL_FOR_DYN
     for (int64_t s = 0; s < N; ++s) {
@@ -454,7 +456,10 @@ struct ConvOp : Op {
         const int64_t w_ = ir_in.block_dim(int(b));
         real* dst = GH + N * Bi.off + s * w_;
         const real* src = gacc.p + Bi.off;
-        for (int64_t k = 0; k < w_; ++k) dst[k] += src[k];
+        if (set)
+          std::memcpy(dst, src, size_t(w_) * sizeof(real));
+        else
+          for (int64_t k = 0; k < w_; ++k) dst[k] += src[k];
       }
     }
   }

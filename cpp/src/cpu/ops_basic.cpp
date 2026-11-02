@@ -54,7 +54,12 @@ struct LinearOp : Op {
       for (auto bo : p.ints("bias_blocks"))
         bias.push_back({int(bo), cvt<real>(p.reals("b" + std::to_string(bo)))});
     if (per_elem) n_el = int(p.i("n_el"));
+    std::vector<char> src(ir_in.b.size(), 0);
+    for (auto& pq : paths) src[size_t(pq.first)] = 1;
+    covers_input = std::all_of(src.begin(), src.end(), [](char c) { return c != 0; });
   }
+  bool covers_input = false;  // every input block is the source of a path: backward can write all of dE/dx
+  bool may_overwrite(int q) const override { return q == 0 && covers_input; }
   std::string name() const override { return per_elem ? "elem_linear" : "linear"; }
   void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
   void declare(Engine& eng) override {
@@ -105,14 +110,17 @@ struct LinearOp : Op {
     const real* gy = eng.val(out).grad.data();
     real* gx = X.grad.data();
     const int64_t N = g.N, NA = g.NA;
+    std::vector<char> written(ir_in.b.size(), 0);  // first-writer overwrite: beta 0 on a block's first path
     for (size_t k = 0; k < paths.size(); ++k) {
       auto [bi, bo] = paths[k];
       const auto& Bi = ir_in.b[bi];
       const auto& Bo = ir_out.b[bo];
       const int64_t d = 2 * Bi.l + 1;
+      const double beta = ovw(0) && !written[size_t(bi)] ? 0.0 : 1.0;
+      written[size_t(bi)] = 1;
       if (!per_elem) {
         blas::gemm_rows(true, NA * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off, Bo.mul,
-                   W[k].data(), Bo.mul, 1.0, gx + N * Bi.off, Bi.mul);
+                   W[k].data(), Bo.mul, beta, gx + N * Bi.off, Bi.mul);
       } else {
         for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r) {  // range r: element r % n_el
           const int64_t a = g.elem_ptr[r], b = std::min(g.elem_ptr[r + 1], NA);
@@ -120,7 +128,7 @@ struct LinearOp : Op {
           const int64_t e = int64_t(r % size_t(g.n_el));
           blas::gemm_rows(true, (b - a) * d, Bi.mul, Bo.mul, 1.0,
                      gy + N * Bo.off + a * d * Bo.mul, Bo.mul,
-                     W[k].data() + e * Bi.mul * Bo.mul, Bo.mul, 1.0,
+                     W[k].data() + e * Bi.mul * Bo.mul, Bo.mul, beta,
                      gx + N * Bi.off + a * d * Bi.mul, Bi.mul);
         }
       }
@@ -147,15 +155,17 @@ struct AddOp : Op {
       for (int64_t i = s; i < s + n; ++i) o[i] = a[i] + b[i];
     });
   }
+  bool may_overwrite(int) const override { return in[0] != in[1]; }
   void backward(Engine& eng, const Graph& g) override {
     Value& O = eng.val(out);
     auto& go = O.grad;
     for (int k = 0; k < 2; ++k) {
       Value& v = eng.val(in[k]);
       if (!v.needs_grad) continue;
+      const bool set = ovw(k);
       row_segments(O, g.N, g.NA, [&](int64_t s, int64_t n) {
         TM_PARALLEL_FOR
-        for (int64_t i = s; i < s + n; ++i) v.grad[i] += go[i];
+        for (int64_t i = s; i < s + n; ++i) v.grad[i] = set ? go[i] : v.grad[i] + go[i];
       });
     }
   }
@@ -167,6 +177,7 @@ struct ActOp : Op {
   real cst;
   ActOp(const Params& p) : fn(int(p.i("fn"))), cst(p.f("cst")) {}
   std::string name() const override { return "act"; }
+  bool may_overwrite(int q) const override { return q == 0; }
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeFeat;
@@ -186,9 +197,13 @@ struct ActOp : Op {
     if (!X.needs_grad) return;
     Value& Y = eng.val(out);
     auto& gy = Y.grad;
+    const bool set = ovw(0);
     row_segments(Y, g.N, g.NA, [&](int64_t s, int64_t n) {
       TM_PARALLEL_FOR
-      for (int64_t i = s; i < s + n; ++i) X.grad[i] += gy[i] * cst * act_df(fn, X.data[i]);
+      for (int64_t i = s; i < s + n; ++i) {
+        const real d = gy[i] * cst * act_df(fn, X.data[i]);
+        X.grad[i] = set ? d : X.grad[i] + d;
+      }
     });
   }
 };
@@ -313,6 +328,7 @@ struct NodeDivOp : Op {
   real a, b;
   NodeDivOp(const Params& p) : a(p.f("a")), b(p.f("b")) {}
   std::string name() const override { return "node_div"; }
+  bool may_overwrite(int) const override { return in[0] != in[1]; }
   void bwd_reads(std::vector<int>& v) const override {  // rho and its own output
     v.push_back(in[1]);
     v.push_back(out);
@@ -342,6 +358,7 @@ struct NodeDivOp : Op {
     const real* gy = eng.val(out).grad.data();
     const real* y = eng.val(out).data.data();
     std::vector<real> grho(Rho.needs_grad ? g.N : 0, real(0));
+    const bool set_x = ovw(0);
     for (size_t bi = 0; bi < X.ir.b.size(); ++bi) {
       const int64_t w = X.ir.block_dim(int(bi));
       const int64_t base = g.N * X.ir.b[bi].off;
@@ -351,14 +368,19 @@ struct NodeDivOp : Op {
         real acc = 0;
         for (int64_t k = 0; k < w; ++k) {
           const real gg = gy[base + n * w + k];
-          if (X.needs_grad) X.grad[base + n * w + k] += gg * inv;
+          if (X.needs_grad) {
+            real& gx = X.grad[base + n * w + k];
+            gx = set_x ? gg * inv : gx + gg * inv;
+          }
           acc += gg * y[base + n * w + k];
         }
         if (Rho.needs_grad) grho[n] += -a * acc * inv;
       }
     }
-    if (Rho.needs_grad)
-      for (int64_t n = 0; n < g.NA; ++n) Rho.grad[n] += grho[n];
+    if (Rho.needs_grad) {
+      const bool set = ovw(1);
+      for (int64_t n = 0; n < g.NA; ++n) Rho.grad[n] = set ? grho[n] : Rho.grad[n] + grho[n];
+    }
   }
 };
 
@@ -435,6 +457,9 @@ struct EnergyOp : Op {
       : scale(p.f("scale")), shift(p.f("shift")), e0(p.reals("e0")),
         n_scaled(p.i("n_scaled")) {}
   std::string name() const override { return "energy"; }
+  bool may_overwrite(int q) const override {  // each input written once (width 1)
+    return std::count(in.begin(), in.end(), in[size_t(q)]) == 1;
+  }
   void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeScalar;
@@ -463,7 +488,10 @@ struct EnergyOp : Op {
       Value& v = eng.val(in[k]);
       if (!v.needs_grad) continue;
       const real f = int64_t(k) < n_scaled ? scale : real(1);
-      for (int64_t n = 0; n < g.NA; ++n) v.grad[n] += f * go[n];
+      if (ovw(int(k)))
+        for (int64_t n = 0; n < g.NA; ++n) v.grad[n] = f * go[n];
+      else
+        for (int64_t n = 0; n < g.NA; ++n) v.grad[n] += f * go[n];
     }
   }
 };
