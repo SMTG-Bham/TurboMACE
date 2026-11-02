@@ -94,9 +94,10 @@ run 0
 
 
 @needs_lammps
-def test_lammps_md_with_rebuilds_matches_turbomace(tmp_path):
-    """NVE on 2 ranks with neighbour-list rebuilds every few steps (atoms migrate, ghosts and the exchanged
-    border change): the final forces equal turbomace.compute on the final positions."""
+@pytest.mark.parametrize("ranks", [1, 2])  # one rank: ghost features moved on the GPU; two: through MPI
+def test_lammps_md_with_rebuilds_matches_turbomace(tmp_path, ranks):
+    """NVE with neighbour-list rebuilds every few steps (atoms migrate, the ghosts and the exchanged rows
+    change): the final forces equal turbomace.compute on the final positions."""
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA")
@@ -110,7 +111,7 @@ def test_lammps_md_with_rebuilds_matches_turbomace(tmp_path):
     export_model(make_model()).save(model)
     atoms = _structure()
     write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
-    out = _lammps(tmp_path, 2, f"""units metal
+    out = _lammps(tmp_path, ranks, f"""units metal
 atom_style atomic
 boundary p p p
 atom_modify map array

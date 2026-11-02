@@ -59,11 +59,25 @@ equal `turbomace.compute` on the final positions to 1e-9 eV/A. MACE-OFF23 small 
 4 ranks, fp64): energies within 4e-12 eV/atom, forces within 8e-15 eV/A, pressure within 5e-11 bar; 200 NVE
 steps with 8 rebuilds on 4 ranks end within 7e-12 eV/A of a fresh evaluation.
 
-One A100, MACE-OFF23 small, fp32, 192k water atoms on one rank: 186 ms per step against 116 ms for the bare
-engine call on the same atoms. The difference is the ghost atoms (29% more atoms here, which every layer
-processes), the skin pairs in the graph (zero beyond the cutoff; LAMMPS's default 1 A skin) and the per-layer
-exchange through host memory. The ghost and border fractions shrink as domains grow. For the fastest single
-large system across GPUs use `turbomace.dd` ({doc}`compute`).
+### Against pair_symmetrix
+
+Both pair styles in one LAMMPS binary (stable_30Sep2026_update1, Kokkos CUDA for the A100, built with
+symmetrix-xl's own build helper; symmetrix used as a black box through its documented interface: converted
+model, prepared fp32 device artifact, `symmetrix/mace/float32/kk ... no_domain_decomposition streamed_edges
+direct`), MACE-OMAT-0 medium, fp32, SrTiO3, one A100 80 GB, one rank, 1 A skin, seconds per MD step:
+
+| atoms | pair_symmetrix (capacity / speed profile) | pair_style turbomace | speed-up |
+|---|---|---|---|
+| 40,000 | 0.182 | 0.116 | 1.57x |
+| 975,560 | 4.47 / 4.56 | 2.62 | 1.71x |
+| 13,140,360 | out of memory | 52.7 | |
+
+Energies agree to float32 rounding (975k atoms: 1.8e-7 eV/atom). The largest system on one A100: symmetrix
+975k atoms (1.31M needs another 2.5 GiB, 1.71M a 33 GiB buffer), TurboMACE 13.1M atoms (14.9M runs out of
+memory). Our bare engine on the same atoms takes 2.30 s at 975k and 92 ms at 40k: inside LAMMPS the ghost
+atoms (every layer processes them) push the 975k case into tiled execution; the skin pairs cost 2% (0.3 A skin:
+2.56 s). On one rank the per-layer ghost exchange stays on the GPU (every ghost is an image of an owned atom);
+on several ranks it goes through LAMMPS communication and host memory.
 
 Not done yet: a Kokkos/device-resident version (the exchange and the positions and forces go through host
 memory), CPU and Metal engines (the per-layer exchange is CUDA only), and a native `.tmace` reader.
