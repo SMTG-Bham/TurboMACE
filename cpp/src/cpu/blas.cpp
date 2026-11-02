@@ -16,7 +16,10 @@ namespace turbomace::blas {
 namespace {
 template <class T>
 inline void scale_c(int64_t m, int64_t n, T beta, T* C, int64_t ldc) {
-  if (beta != T(1))
+  if (beta == T(0))  // BLAS semantics: C is not read (it may be uninitialised)
+    for (int64_t i = 0; i < m; ++i)
+      for (int64_t j = 0; j < n; ++j) C[i * ldc + j] = T(0);
+  else if (beta != T(1))
     for (int64_t i = 0; i < m; ++i)
       for (int64_t j = 0; j < n; ++j) C[i * ldc + j] *= beta;
 }

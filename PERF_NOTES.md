@@ -636,7 +636,7 @@ Instruction-set modules: the same sources are built as `_core` (baseline x86-64)
 
 v4 is at most ~4% faster than v3 on Ice Lake (v3 is ahead in the fp32 one-thread case); drop `_core_v4` if the wheel size matters. fp32 is 1.9x faster than fp64 at every size and thread count; the fp32 engine differs from fp64 by ~1e-7 eV/atom in energy and ~4e-6 eV/A in forces on OMAT-medium.
 
-Next ideas (each estimated at a few percent): block several edges per node so the accumulator rows are loaded and stored once per block (the forward and sender loops are load/store bound, ~1 cycle per vector op); a cheaper spline evaluation (fewer bytes per column); symcon (~8%) with non-leaf monomials only; a threaded native neighbour list; tune `schedule(dynamic, 16)` for small node counts.
+Next ideas (each estimated at a few percent): block several edges per node so the accumulator rows are loaded and stored once per block (the forward and sender loops are load/store bound, ~1 cycle per vector op); a cheaper spline evaluation (fewer bytes per column); a threaded native neighbour list; tune `schedule(dynamic, 16)` for small node counts.
 
 
 ## Neighbour list and the ASE path (2026-10-28, issue #12)
@@ -746,3 +746,47 @@ the scratch size matters. Per-edge cost now limits OMAT-0 medium on SrTiO3 (abou
 atoms in fp32 and 30,000 in fp64 per 80 GB GPU. Only the exact radial path changes; spline models get `rex_need = 0`
 (MACE-OFF23 cannot run on SrTiO3, so the A/B is OMAT only).
 
+## CPU engine parity with CUDA (#23, 2026-11-02, A100 node bear-pg0102u10a, Ice Lake 8360Y, `_core_v4`)
+Setup: MACE-OMAT-0 medium, SrTiO3 (`bench.memory_breakdown.perovskite`), graph cached, energy + forces + stress,
+16 OpenMP threads pinned (`OMP_PROC_BIND=close OMP_PLACES=cores`, `taskset -c 16-31`: cores 0-15 of the shared job
+were busy with other agents' tests), variants alternated in rounds, one process per run (`build/ab/abr.sh`,
+`bench_cpu_ab.py`, git-ignored). The node was shared, so single runs swing by 10-30%; compare medians and minima.
+
+**F8, lifetime-planned arena** (`Engine::plan`, `TM_PLAN=0` A/B, bit-identical on all 24 variants):
+values (data + gradients) 172 -> 57 MB at 1080 atoms fp32, 344 -> 114 MB fp64, 797 -> 265 MB at 5000 atoms fp32
+(3.0x); peak RSS 1797 -> 1683 MB (1080, fp32), 2885 -> 2680 MB (fp64), 2466 -> 1936 MB (5000, fp32).
+
+Whole call, OMAT, 1080 atoms, 16 threads, median of 5 alternating runs (min of the per-run minima):
+| variant | fp32 ms | fp64 ms |
+|---|---|---|
+| before #23 (A) | 79.0 (68.0) | 139.4 (122.3) |
+| all on (arena, first-writer overwrite, leaves-inline symcon O6, since reverted) | 79.7 (68.1) | 131.6 (123.2) |
+| `TM_PLAN=0` (no arena, no overwrite) | 80.1 (68.2) | 145.6 (126.2) |
+| `TM_OVERWRITE=0` | 81.1 (69.1) | 132.8 (124.8) |
+| `TM_SYMCON=0` (every monomial stored) | 79.1 (67.6) | 136.1 (122.6) |
+
+**O6, symmetric contraction walk: tried, not kept.** Two variants, both bit-identical to the old walk on all 24
+variants: (1) store only the monomials with children (leaves formed from their parent and used at once), pairs in
+CSR per monomial, compile-time C = 128/64/32; (2) the same with blocks of 4 consecutive same-element nodes sharing
+each coefficient-row load. `TM_PROFILE` symcon fwd + bwd ms per call (OMAT, two alternating runs each):
+| | old (all monomials stored) | (1) leaves inline | (2) + 4-node blocks |
+|---|---|---|---|
+| fp32, 16 threads, 1080 atoms | 7.4 / 7.4 | 8.3 / 8.5 | 12.4 / 11.5 |
+| fp64, 16 threads, 1080 atoms | 16.2 / 16.1 | 16.0 / 15.6 | 21.3 / 20.6 |
+| fp32, 1 thread, 320 atoms | 25.7 / 24.6 | 28.0 / 28.9 | 29.8 / 30.1 |
+| fp64, 1 thread, 320 atoms | 50.3 / 48.6 | 55.4 / 53.9 | 57.4 / 53.7 |
+The stored monomial rows of one node already stay in L1/L2 on the CPU, so skipping the leaf stores saves little,
+and the extra loop structure (per-monomial pair ranges, leaf temporaries) costs more; the per-element coefficient
+table is reused from cache by consecutive species-sorted nodes, so node blocking only adds scratch traffic.
+
+**O7, first-writer gradient overwrite: kept** (`Op::may_overwrite`, set by the planner for a gradient's first
+writer: linear/elem_linear with every input block a path source (BLAS beta 0 on a block's first path), conv's
+sender pass (dE/dH), symcon, act, add, node_div, energy; that gradient is then not zeroed; never with a halo;
+`TM_OVERWRITE=0` A/B). Small but consistent: 1080 atoms 81.1 -> 79.7 ms fp32, 132.8 -> 131.6 ms fp64 (table
+above); 5000 atoms, median of 3 (min): fp32 339.5 (298.0) -> 334.9 (285.1) ms, fp64 608.2 (536.4) -> 603.3 (535.6) ms.
+
+Before/after #23 (final: arena + overwrite) on MACE-OFF23, periodic water box of 512 molecules (1536 atoms), 16
+threads, median of 3 alternating runs (min): small fp32 27.4 (27.1) -> 26.3 (25.9) ms, small fp64 50.8 (49.6) ->
+48.5 (48.3) ms, medium fp32 84.6 (84.1) -> 84.1 (83.3) ms, medium fp64 151.0 (150.0) -> 152.5 (152.2) ms (+1%,
+inside the 3% gate). Peak RSS 603 -> 567, 782 -> 620, 761 -> 649, 1085 -> 827 MB; value memory 2.5x lower
+(e.g. medium fp64 386 -> 159 MB).

@@ -4,14 +4,20 @@ import numpy as np
 import pytest
 
 from helpers import sample_structures
-from model_cases import FP32_VARIANTS, check, engine_on_oracle_graph
+from model_cases import VARIANTS, check, engine_on_oracle_graph
 from turbomace import load
 
-@pytest.mark.parametrize("name", FP32_VARIANTS)
-def test_cpu_fp32_matches_mace(name, variant_cases):
-    """fp32 features: energy/forces/stress within fp32 tolerances of mace-torch (fp64)."""
-    for prog, o in variant_cases(name):
-        tm = load(prog, precision="fp32")
+@pytest.mark.parametrize("radial", ["spline", "exact"])
+@pytest.mark.parametrize("name", list(VARIANTS))
+def test_cpu_fp32_every_variant_matches_mace(name, radial, variant_cases):
+    """Every architecture variant and head, splined and exact radial functions, against mace-torch (#23, V1).
+
+    The tolerances scale with the outputs (2e-5 eV/atom, 2e-4 eV/A, 2e-5 eV/A^3 times max(1, |reference|)), as
+    for CUDA fp32 in tests/qualification/test_q1_parity.py; chebyshev's forces and stress come from the
+    finite-difference-checked reference executor (mace-torch's Chebyshev basis has no autograd).
+    """
+    for prog, o in variant_cases(name, reference_forces=True):
+        tm = load(prog, precision="fp32", radial=radial)
         check(o, engine_on_oracle_graph(tm, o), 2e-5, 2e-4, 2e-5)
 
 

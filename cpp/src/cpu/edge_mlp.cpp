@@ -41,9 +41,24 @@ struct EdgeMlpOp : Op {
     if (width.back() != K) throw std::runtime_error("edge_mlp: output width mismatch");
   }
   std::string name() const override { return "edge_mlp"; }
+  void bwd_reads(std::vector<int>&) const override {}  // its own stored activations only
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::Edge;
     eng.val(out).cols = K;
+  }
+  size_t workspace_bytes() const override {
+    size_t n = F.capacity() + dF.capacity() + cut.capacity() + dcut.capacity();
+    for (const auto& z : Z) n += z.capacity();
+    for (const auto& h : Hs) n += h.capacity();
+    return n * sizeof(real);
+  }
+  void release_workspace() override {
+    std::vector<real>().swap(F);
+    std::vector<real>().swap(dF);
+    std::vector<real>().swap(cut);
+    std::vector<real>().swap(dcut);
+    std::vector<std::vector<real>>().swap(Z);
+    std::vector<std::vector<real>>().swap(Hs);
   }
 
   void forward(Engine& eng, const Graph& g) override {
@@ -181,6 +196,7 @@ struct NodeInputOp : Op {
   Irreps ir;
   explicit NodeInputOp(const Params& p) : ir(Irreps::from(p.ints("irreps_out"))) {}
   std::string name() const override { return "node_input"; }
+  void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeFeat;
     eng.val(out).ir = ir;

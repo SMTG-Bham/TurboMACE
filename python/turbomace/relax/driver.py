@@ -251,18 +251,28 @@ def _dispersion_inputs(tm, charges, cell, pbc, items):
 
 
 def _image_shift_engine(tm, shifts_idx) -> bool:
-    """Whether to hand int32 image indices to the engine (a CUDA TurboMACE model and the compact list);
-    duck-typed models keep receiving float64 shift vectors."""
+    """Whether the engine should own the graph and its image indices (``prepare_graph``): a CUDA TurboMACE
+    model with the compact (int32) list, or a CPU one (whose list has float64 indices; :func:`_engine_images`
+    converts them). Metal and duck-typed models keep receiving float64 shift vectors."""
     from ..model import TurboMACE
 
-    return bool(isinstance(tm, TurboMACE) and tm.is_cuda and shifts_idx.dtype == torch.int32)
+    if not isinstance(tm, TurboMACE) or tm.is_metal:
+        return False
+    return bool(not tm.is_cuda or shifts_idx.dtype == torch.int32)
+
+
+def _engine_images(shifts_idx):
+    """Integer image indices as the contiguous int32 tensor ``prepare_graph`` takes (a no-op on CUDA's
+    compact list)."""
+    return shifts_idx if shifts_idx.dtype == torch.int32 else shifts_idx.to(torch.int32).contiguous()
 
 
 def _release_for_rebuild(tm, n_atoms: int) -> None:
-    """Free a large CUDA engine's arena before a neighbour-list rebuild, which must fit next to it (#32)."""
+    """Free a large engine's workspace before a neighbour-list rebuild, which must fit next to it (#32; the CPU
+    engine's per-call buffers likewise, #23)."""
     from ..model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
 
-    if isinstance(tm, TurboMACE) and tm.is_cuda and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS:
+    if isinstance(tm, TurboMACE) and not tm.is_metal and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS:
         tm.engine.release_workspace()
 
 
@@ -660,8 +670,8 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
         try:
             if "sender" in nl and _image_shift_engine(tm, nl["shifts_idx"]):
                 # the engine keeps the graph and image indices (#32): the list's arrays are freed here
-                tm.prepare_graph(b.species, b.system32, nl.pop("sender"), nl.pop("receiver"), nl.pop("shifts_idx"),
-                                 len(b.counts), nl["version"])
+                tm.prepare_graph(b.species, b.system32, nl.pop("sender"), nl.pop("receiver"),
+                                 _engine_images(nl.pop("shifts_idx")), len(b.counts), nl["version"])
                 nl.pop("esys", None)
             if "sender" not in nl:  # engine-owned graph: the cell forms the shifts (#31)
                 edges = (None, None, None)

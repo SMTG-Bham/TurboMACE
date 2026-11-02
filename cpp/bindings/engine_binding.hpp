@@ -161,16 +161,75 @@ inline void bind_engine(nb::module_& m, const char* name) {
       .def_prop_ro("owned_rows", &Engine::skipped_ghosts_after)
       .def_prop_ro("spline_error", [](Engine& e) { return e.last_spline_error; })
       .def_prop_ro("notices", [](Engine& e) { return e.notices; })
+      .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
+      .def("memory_report", &Engine::memory_report)
+      .def_prop_ro("owned_version", &Engine::owned_version)
+      .def(
+          "prepare_graph",
+          [](Engine& e, I32 species, I32 system, I32 sender, I32 receiver, I32 image_shifts, int64_t n_systems,
+             int64_t nl_version) {
+            // the engine-owned graph (Engine::prepare_graph): compute may then omit sender/receiver/shifts
+            if (species.ndim() != 1 || sender.ndim() != 1)
+              throw nb::value_error("species must have shape [N] and sender shape [E]");
+            const size_t N = species.shape(0), E = sender.shape(0);
+            if (N > size_t(std::numeric_limits<int32_t>::max()) || E > size_t(std::numeric_limits<int32_t>::max()))
+              throw nb::value_error("atom and edge counts must fit int32 indices");
+            if (n_systems < 0 || n_systems > std::numeric_limits<int32_t>::max())
+              throw nb::value_error("n_systems must be a nonnegative int32-sized integer");
+            require_shape(system, {N}, "system", "[N]");
+            require_shape(receiver, {E}, "receiver", "[E]");
+            require_shape(image_shifts, {E, 3}, "image_shifts", "[E, 3]");
+            nb::gil_scoped_release release;
+            e.prepare_graph(int64_t(N), int64_t(E), n_systems, species.data(), system.data(), sender.data(),
+                            receiver.data(), image_shifts.data(), nl_version);
+          },
+          nb::arg("species"), nb::arg("system"), nb::arg("sender"), nb::arg("receiver"), nb::arg("image_shifts"),
+          nb::arg("n_systems"), nb::arg("nl_version"))
       .def(
           "compute",
-          [](Engine& e, F64 pos, I32 species, I32 system, I32 sender, I32 receiver, F64 shifts,
-             int64_t n_systems, int64_t nl_version, bool need_forces, bool need_virial,
-             F64 energy, nb::object forces, nb::object virial, nb::object node_energy) {
+          [](Engine& e, F64 pos, I32 species, I32 system, nb::object sender_o, nb::object receiver_o,
+             nb::object shifts_o, int64_t n_systems, int64_t nl_version, bool need_forces, bool need_virial,
+             F64 energy, nb::object forces, nb::object virial, nb::object node_energy, nb::object cells_o) {
             if (pos.ndim() != 2 || pos.shape(1) != 3)
               throw nb::value_error("positions must have shape [N, 3]");
-            if (sender.ndim() != 1)
-              throw nb::value_error("sender must have shape [E]");
-            const size_t N = pos.shape(0), E = sender.shape(0);
+            // sender = receiver = shifts = None: the graph prepare_graph built (cells form the shifts);
+            // shifts float64 [E,3] Cartesian, or int32 [E,3] image indices with cells
+            const bool owned = sender_o.is_none() && receiver_o.is_none() && shifts_o.is_none();
+            if (!owned && (sender_o.is_none() || receiver_o.is_none() || shifts_o.is_none()))
+              throw nb::value_error("pass sender, receiver and shifts, or none of them (after prepare_graph)");
+            I32 sender, receiver, ishifts;
+            F64 shifts, cells;
+            if (!owned) {
+              sender = nb::cast<I32>(sender_o);
+              receiver = nb::cast<I32>(receiver_o);
+              // cells given: the shifts are image indices (any integer dtype or layout is converted to
+              // contiguous int32); no cells: Cartesian float64 (other float dtypes converted). An integer
+              // array is never read as Cartesian shifts, nor a float array as image indices.
+              bool is_int = false;
+              if (!nb::try_cast(shifts_o, shifts, /*convert=*/false)) {
+                if (nb::try_cast(shifts_o, ishifts, false)) {
+                  is_int = true;
+                } else {
+                  nb::ndarray<> any;
+                  if (nb::try_cast(shifts_o, any, false)) {
+                    const auto code = any.dtype().code;
+                    is_int = code == uint8_t(nb::dlpack::dtype_code::Int) ||
+                             code == uint8_t(nb::dlpack::dtype_code::UInt) ||
+                             code == uint8_t(nb::dlpack::dtype_code::Bool);
+                  }
+                  if (is_int) ishifts = nb::cast<I32>(shifts_o);
+                  else shifts = nb::cast<F64>(shifts_o);
+                }
+              }
+              if (is_int && cells_o.is_none())
+                throw nb::value_error("integer image shifts need cells [S, 3, 3]");
+              if (!is_int && !cells_o.is_none())
+                throw nb::value_error("cells= is given with float shifts: pass integer image indices with cells, "
+                                      "or Cartesian float64 shifts without cells");
+              if (sender.ndim() != 1) throw nb::value_error("sender must have shape [E]");
+            }
+            const size_t N = pos.shape(0);
+            const size_t E = owned ? size_t(e.graph_edges()) : sender.shape(0);
             if (N > size_t(std::numeric_limits<int32_t>::max()))
               throw nb::value_error("atom count exceeds int32 index range");
             if (E > size_t(std::numeric_limits<int64_t>::max() / 3))
@@ -182,8 +241,17 @@ inline void bind_engine(nb::module_& m, const char* name) {
             const size_t S = size_t(n_systems);
             require_shape(species, {N}, "species", "[N]");
             require_shape(system, {N}, "system", "[N]");
-            require_shape(receiver, {E}, "receiver", "[E]");
-            require_shape(shifts, {E, 3}, "shifts", "[E, 3]");
+            if (!owned) {
+              require_shape(receiver, {E}, "receiver", "[E]");
+              if (shifts.is_valid()) require_shape(shifts, {E, 3}, "shifts", "[E, 3]");
+              else require_shape(ishifts, {E, 3}, "shifts", "[E, 3]");
+            }
+            const bool need_cells = owned || ishifts.is_valid();
+            if (need_cells) {
+              if (cells_o.is_none()) throw nb::value_error("integer image shifts need cells [S, 3, 3]");
+              cells = nb::cast<F64>(cells_o);
+              require_shape(cells, {S, 3, 3}, "cells", "[S, 3, 3]");
+            }
             require_shape(energy, {S}, "energy", "[S]");
             // Outputs are written in place, so they must be the caller's own arrays: a converted copy
             // (other dtype, non-contiguous) would receive the results and the caller would see nothing.
@@ -192,15 +260,31 @@ inline void bind_engine(nb::module_& m, const char* name) {
             if (!virial.is_none()) v = require_output(virial, {S, 3, 3}, "virial", "[S, 3, 3]");
             if (!node_energy.is_none()) ne = require_output(node_energy, {N}, "node_energy", "[N]");
             nb::gil_scoped_release release;
-            e.compute(N, E, n_systems, pos.data(), species.data(), system.data(), sender.data(),
-                      receiver.data(), shifts.data(), nl_version, need_forces, need_virial,
-                      energy.data(), f.is_valid() ? f.data() : nullptr,
-                      v.is_valid() ? v.data() : nullptr, ne.is_valid() ? ne.data() : nullptr);
+            struct CellsGuard {  // the cells are valid for this call only
+              Engine& e;
+              ~CellsGuard() { e.set_image_cells(nullptr); }
+            } guard{e};
+            e.set_image_cells(need_cells ? cells.data() : nullptr);
+            double* fo = f.is_valid() ? f.data() : nullptr;
+            double* vo = v.is_valid() ? v.data() : nullptr;
+            double* no = ne.is_valid() ? ne.data() : nullptr;
+            if (owned)
+              e.compute(int64_t(N), int64_t(E), n_systems, pos.data(), species.data(), system.data(), nullptr,
+                        nullptr, nullptr, nl_version, need_forces, need_virial, energy.data(), fo, vo, no);
+            else if (ishifts.is_valid())
+              e.compute_images(int64_t(N), int64_t(E), n_systems, pos.data(), species.data(), system.data(),
+                               sender.data(), receiver.data(), ishifts.data(), nl_version, need_forces,
+                               need_virial, energy.data(), fo, vo, no);
+            else
+              e.compute(int64_t(N), int64_t(E), n_systems, pos.data(), species.data(), system.data(),
+                        sender.data(), receiver.data(), shifts.data(), nl_version, need_forces, need_virial,
+                        energy.data(), fo, vo, no);
           },
-          nb::arg("positions"), nb::arg("species"), nb::arg("system"), nb::arg("sender"),
-          nb::arg("receiver"), nb::arg("shifts"), nb::arg("n_systems"), nb::arg("nl_version"),
+          nb::arg("positions"), nb::arg("species"), nb::arg("system"), nb::arg("sender").none(),
+          nb::arg("receiver").none(), nb::arg("shifts").none(), nb::arg("n_systems"), nb::arg("nl_version"),
           nb::arg("need_forces"), nb::arg("need_virial"), nb::arg("energy").noconvert(),
-          nb::arg("forces").none(), nb::arg("virial").none(), nb::arg("node_energy").none());
+          nb::arg("forces").none(), nb::arg("virial").none(), nb::arg("node_energy").none(),
+          nb::arg("cells").none() = nb::none());
 }
 TM_PREC_END
 

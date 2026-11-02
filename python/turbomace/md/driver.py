@@ -28,7 +28,7 @@ import torch
 from .._graph_version import next_graph_version
 from ..neighbors import batched_neighbor_list, image_shifts, skin_bound, skin_reference
 from ..relax.driver import (_auto_max_atoms, _dispersion_charges, _dispersion_inputs, _element_groups,
-                            _image_shift_engine, _is_oom, _release_for_rebuild, _structure_list,
+                            _engine_images, _image_shift_engine, _is_oom, _release_for_rebuild, _structure_list,
                             _validate_batch_limits)
 from . import integrators as integ
 
@@ -433,7 +433,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             version = next_graph_version()
             if _image_shift_engine(tm, shifts_idx):
                 # the engine keeps the graph and image indices (#32); the list's arrays are freed here
-                tm.prepare_graph(b.species, b.system32, snd, rcv, shifts_idx, b.S, version)
+                tm.prepare_graph(b.species, b.system32, snd, rcv, _engine_images(shifts_idx), b.S, version)
                 b.nl = {"owned": True, "version": version, "ref": skin_reference(b.pos, b.cell, b.pbc, b.system)}
             else:
                 b.nl = {"owned": False, "version": version, "sender": snd.to(dev), "receiver": rcv.to(dev),

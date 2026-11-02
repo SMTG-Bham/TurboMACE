@@ -56,13 +56,47 @@ TM_PREC_BEGIN
 using real = float;  // feature type of the float32 CPU engine
 #endif
 
+// A value's data or gradient: its own vector (TM_PLAN=0), or a view into the engine's lifetime-planned arena
+// (#23, F8; the CPU twin of CudaEngineImpl::plan). The vector-like interface is what the ops use.
+struct Buf {
+  std::vector<real> own;
+  real* p = nullptr;
+  size_t n = 0;
+  real* data() { return p; }
+  const real* data() const { return p; }
+  size_t size() const { return n; }
+  bool empty() const { return n == 0; }
+  real& operator[](size_t i) { return p[i]; }
+  const real& operator[](size_t i) const { return p[i]; }
+  real* begin() { return p; }
+  real* end() { return p + n; }
+  const real* begin() const { return p; }
+  const real* end() const { return p + n; }
+  void resize(size_t m) {  // own storage of m elements (kept contents as std::vector::resize)
+    own.resize(m);
+    p = own.data();
+    n = m;
+  }
+  void bind(real* q, size_t m) {  // view of arena memory
+    std::vector<real>().swap(own);
+    p = q;
+    n = m;
+  }
+  void release() {
+    std::vector<real>().swap(own);
+    p = nullptr;
+    n = 0;
+  }
+  size_t owned_bytes() const { return own.capacity() * sizeof(real); }
+};
+
 struct Value {
   Kind kind = Kind::NodeFeat;
   Irreps ir;          // NodeFeat
   int64_t cols = 1;   // Edge / NodeScalar columns
   bool needs_grad = false;
   void* provider = nullptr;  // non-materialised values (radial functions)
-  std::vector<real> data, grad;
+  Buf data, grad;
   int64_t width() const { return kind == Kind::NodeFeat ? ir.dim : cols; }
 };
 TM_PREC_END
@@ -105,6 +139,22 @@ struct Op {
   virtual void forward(Engine& eng, const Graph& g) = 0;
   virtual void backward(Engine&, const Graph&) {}
   virtual std::string name() const = 0;
+  // per-call buffers the op keeps between calls (sized by the graph): reported by memory_report, freed by
+  // release_workspace (the next call reallocates them)
+  virtual size_t workspace_bytes() const { return 0; }
+  virtual void release_workspace() {}
+  // values whose *data* backward() reads, besides those it always may: the planner (#23) keeps them alive until
+  // then. The default is conservative (every input and the output); ops that read less say so.
+  virtual void bwd_reads(std::vector<int>& v) const {
+    v.insert(v.end(), in.begin(), in.end());
+    v.push_back(out);
+  }
+  // Backward may overwrite (instead of accumulate into) the gradient of input q when it writes every element of
+  // it (#23, O7; as CUDA's COp::may_overwrite). The planner sets overwrite[q] when this op is that gradient's
+  // first writer and then does not zero it; with the flag clear, backward must accumulate as usual.
+  virtual bool may_overwrite(int /*q*/) const { return false; }
+  std::vector<char> overwrite;
+  bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
 };
 
 std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int out,
@@ -152,6 +202,34 @@ class Engine {
                const int32_t* receiver, const double* shifts, int64_t nl_version,
                bool need_forces, bool need_virial, double* energy, double* forces,
                double* virial, double* node_energy);
+
+  // Engine-owned graph (the CPU twin of CudaEngine::prepare_graph): build the internal graph of a neighbour list
+  // and keep its integer image indices image_shifts [E,3] (user edge order; packed to 1 byte per edge when all
+  // lie in [-1, 1], else int8 or int32, internal order). Later compute calls with the same nl_version and
+  // counts may pass sender = receiver = shifts = nullptr with set_image_cells: the shift of an edge is then
+  // n . cells[system] (row-vector cells, the receiver's system), formed per call in float64, so the caller's
+  // edge arrays can be freed and the shifts follow cell changes (NpT) exactly.
+  void prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* species, const int32_t* system,
+                     const int32_t* sender, const int32_t* receiver, const int32_t* image_shifts,
+                     int64_t nl_version);
+  // cells [S,3,3] (float64, row vectors) for the next compute calls that use integer image shifts (an
+  // engine-owned graph, or compute_images); nullptr clears. The caller keeps the array alive meanwhile.
+  void set_image_cells(const double* cells) { image_cells = cells; }
+  // the version of the graph prepare_graph built, or -1 (none, or replaced by a call with edge arrays)
+  int64_t owned_version() const { return owned ? graph_version : -1; }
+  int64_t graph_edges() const { return g.E; }  // edges of the cached graph
+  // compute with int32 integer image indices [E,3] (user edge order) instead of Cartesian shifts; needs
+  // set_image_cells. Equivalent to compute with shifts = images . cells[system].
+  void compute_images(int64_t N, int64_t E, int64_t S, const double* positions, const int32_t* species,
+                      const int32_t* system, const int32_t* sender, const int32_t* receiver,
+                      const int32_t* image_shifts, int64_t nl_version, bool need_forces, bool need_virial,
+                      double* energy, double* forces, double* virial, double* node_energy);
+  // Free the per-call buffers (node/edge values and gradients, op workspaces, dE/dvec, halo buffers); the next
+  // call reallocates them. The graph (and an engine-owned graph's image indices) is kept, as on CUDA.
+  void release_workspace();
+  // bytes by category (node_values, edge_values, graph, graph_shifts, edge_geometry, op_workspaces, halo, ...)
+  // plus one "value <id> <producer>" entry per allocated value and the n_nodes / n_edges counts
+  std::map<std::string, int64_t> memory_report() const;
 
   Value& val(int id) { return values.at(id); }
   const std::vector<int64_t>& internal_to_user_nodes() const { return node_perm; }
@@ -206,6 +284,27 @@ class Engine {
  private:
   void build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
                    const int32_t* system, const int32_t* sender, const int32_t* receiver);
+  void compute_impl(int64_t N, int64_t E, int64_t S, const double* positions, const int32_t* species,
+                    const int32_t* system, const int32_t* sender, const int32_t* receiver, const double* shifts,
+                    const int32_t* images, int64_t nl_version, bool need_forces, bool need_virial,
+                    double* energy, double* forces, double* virial, double* node_energy);
+  // lifetime-planned arena (#23, F8): every value's data and gradient is a view into one buffer, placed so that
+  // buffers live at the same time do not overlap. Times: forward op i at i, backward op i at 2K-1-i (K ops),
+  // dE/dvec at 2K. A gradient is zeroed when its lifetime starts (zero_at), before the backward op at that time.
+  struct Plan {
+    int64_t N = -1, E = -1;
+    bool backward = false, halo = false;
+    bool on = false;                              // false: every buffer in its own vector (TM_PLAN=0)
+    std::vector<std::vector<int>> zero_at;        // per time: values whose gradient is zeroed then
+    int64_t used = 0;                             // arena elements in use
+  } plan_;
+  std::vector<real> arena;
+  void plan(int64_t N, int64_t E, bool backward);
+  bool owned = false;                 // the cached graph came from prepare_graph and keeps its image indices
+  std::vector<uint8_t> ishp;          // packed images (all in [-1, 1]): (n0+1)*9 + (n1+1)*3 + (n2+1), internal order
+  std::vector<int8_t> ish8;           // [E,3] internal order
+  std::vector<int32_t> ish32;         // [E,3] internal order
+  const double* image_cells = nullptr;
   std::vector<Value> values;
   std::vector<std::unique_ptr<Op>> ops;
   Graph g;
