@@ -703,3 +703,9 @@ each coefficient-row load. `TM_PROFILE` symcon fwd + bwd ms per call (OMAT, two 
 The stored monomial rows of one node already stay in L1/L2 on the CPU, so skipping the leaf stores saves little,
 and the extra loop structure (per-monomial pair ranges, leaf temporaries) costs more; the per-element coefficient
 table is reused from cache by consecutive species-sorted nodes, so node blocking only adds scratch traffic.
+
+**O7, first-writer gradient overwrite: kept** (`Op::may_overwrite`, set by the planner for a gradient's first
+writer: linear/elem_linear with every input block a path source (BLAS beta 0 on a block's first path), conv's
+sender pass (dE/dH), symcon, act, add, node_div, energy; that gradient is then not zeroed; never with a halo;
+`TM_OVERWRITE=0` A/B). Small but consistent: 1080 atoms 81.1 -> 79.7 ms fp32, 132.8 -> 131.6 ms fp64 (table
+above); 5000 atoms, median of 3 (min): fp32 339.5 (298.0) -> 334.9 (285.1) ms, fp64 608.2 (536.4) -> 603.3 (535.6) ms.
