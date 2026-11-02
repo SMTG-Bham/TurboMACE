@@ -26,9 +26,10 @@ import numpy as np
 import torch
 
 from .._graph_version import next_graph_version
-from ..neighbors import batched_neighbor_list, skin_bound, skin_reference
+from ..neighbors import batched_neighbor_list, image_shifts, skin_bound, skin_reference
 from ..relax.driver import (_auto_max_atoms, _dispersion_charges, _dispersion_inputs, _element_groups,
-                            _is_oom, _structure_list, _validate_batch_limits)
+                            _image_shift_engine, _is_oom, _release_for_rebuild, _structure_list,
+                            _validate_batch_limits)
 from . import integrators as integ
 
 ENSEMBLES = ("nve", "nvt_langevin", "nvt_bussi")
@@ -175,7 +176,8 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
        timestep: float = 1.0, steps: int = 1000, friction: float = 0.01, tau: float = 100.0,
        seed: int = 0, fix_com: bool = True, skin: float = 0.5, max_atoms: Optional[int] = None,
        max_systems: Optional[int] = None, log_interval: int = 10, trajectory_interval: int = 0,
-       callback: Optional[Callable[[MDFrame], None]] = None, return_stats: bool = False):
+       callback: Optional[Callable[[MDFrame], None]] = None, return_stats: bool = False,
+       structure_ids: Optional[Sequence[int]] = None):
     """Run molecular dynamics for a list of structures in batches on the model's device.
 
     Parameters
@@ -202,6 +204,10 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         Bussi thermostat time constant in fs (default 100).
     seed : int, optional
         Seed of the initial velocities (per structure) and of the thermostat noise (per batch).
+    structure_ids : sequence of int, optional
+        The id of each structure's initial-velocity stream (``default_rng([seed, id])``); default
+        ``0 .. n-1``. Pass the same ids to give a structure the same velocities in another call or
+        another batch split (``turbomace.MultiGPU.md`` does).
     fix_com : bool, optional
         Remove each system's centre-of-mass momentum from the initial velocities and after every
         Langevin noise step (default ``True``); the temperature then uses ``3n - 3`` degrees of
@@ -263,6 +269,9 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         raise ValueError("temperature must be one value or one per structure")
     if not np.all(np.isfinite(temps)) or np.any(temps < 0):
         raise ValueError("temperature must be finite and non-negative")
+    ids = list(range(len(structures))) if structure_ids is None else [int(k) for k in structure_ids]
+    if len(ids) != len(structures):
+        raise ValueError("structure_ids needs one id per structure")
     tm = model if hasattr(model, "compute_torch") else as_model(model)
     items = []
     for i, at in enumerate(structures):
@@ -274,7 +283,7 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
             if fix_com and n:
                 vel -= (masses[:, None] * vel).sum(0) / masses.sum()
         else:
-            vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), i]), fix_com)
+            vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), ids[i]]), fix_com)
         if not (np.isfinite(at.positions).all() and np.isfinite(vel).all() and np.isfinite(at.cell.array).all()):
             raise ValueError(f"structure {i}: non-finite positions, velocities or cell")
         items.append(_Item(i, np.asarray(at.numbers, dtype=np.int64),
@@ -326,15 +335,30 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
 
     def evaluate(b, rebuild, virial):
         if rebuild or b.nl is None:
-            snd, rcv, esys, shifts_idx = batched_neighbor_list(b.pos, b.cell, b.pbc, r_list, b.system, b.S)
-            b.nl = {"sender": snd.to(dev), "receiver": rcv.to(dev), "version": next_graph_version(),
-                    "shifts": torch.einsum("ej,ejk->ek", shifts_idx.to(dev), b.cell[esys.to(dev)]).contiguous(),
-                    "ref": skin_reference(b.pos, b.cell, b.pbc, b.system)}  # the cell is fixed
+            b.nl = None  # the old list is not needed while the new one is built (about 20 bytes per edge)
+            _release_for_rebuild(tm, b.n_atoms)
+            snd, rcv, esys, shifts_idx = batched_neighbor_list(b.pos, b.cell, b.pbc, r_list, b.system, b.S,
+                                                               compact=True)
+            version = next_graph_version()
+            if _image_shift_engine(tm, shifts_idx):
+                # the engine keeps the graph and image indices (#32); the list's arrays are freed here
+                tm.prepare_graph(b.species, b.system32, snd, rcv, shifts_idx, b.S, version)
+                b.nl = {"owned": True, "version": version, "ref": skin_reference(b.pos, b.cell, b.pbc, b.system)}
+            else:
+                b.nl = {"owned": False, "version": version, "sender": snd.to(dev), "receiver": rcv.to(dev),
+                        "shifts": image_shifts(shifts_idx.to(dev), b.cell, esys.to(dev)),
+                        "ref": skin_reference(b.pos, b.cell, b.pbc, b.system)}  # the cell is fixed
+            del snd, rcv, esys, shifts_idx
             stats.rebuilds += 1
         nl = b.nl
-        res = tm.compute_torch(b.pos, b.species, b.system32, nl["sender"], nl["receiver"], nl["shifts"],
-                               b.S, nl["version"], forces=True, virial=virial,
-                               **_dispersion_inputs(tm, charges, b.cell, b.pbc, b.items))
+        kw = _dispersion_inputs(tm, charges, b.cell, b.pbc, b.items)
+        if nl["owned"]:
+            kw["cells"] = b.cell.contiguous()
+            edges = (None, None, None)
+        else:
+            edges = (nl["sender"], nl["receiver"], nl["shifts"])
+        res = tm.compute_torch(b.pos, b.species, b.system32, *edges, b.S, nl["version"], forces=True, virial=virial,
+                               **kw)
         b.energy, b.forces = res["energy"], res["forces"]
         b.W = res.get("dE_dstrain") if virial else None
         bad_atom = (~torch.isfinite(b.forces)).any(1).to(f64)

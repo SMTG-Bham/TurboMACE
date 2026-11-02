@@ -94,7 +94,7 @@ Everything you can switch, and where. Defaults are in bold.
 | `turbomace.relax.relax(structures, model, ...)` | Batched relaxation without torch-sim: `optimizer` (**`"lbfgs"`**, `"fire"`, `"fire2"`, `"abc_fire"`, `"bfgs"`), `fmax` (**0.01**), `steps` (**1500**), `relax_cell` (**True**; `False` = positions only), `pressure`, `skin`, `max_atoms`, `max_systems`, `batching` (**`"auto"`**, `"batched"`, `"serial"`), `refill` (**`"auto"`**, `"eager"`, a live fraction). See `docs/workflow/relax.md`. |
 | `turbomace.md.md(structures, model, ...)` | Batched molecular dynamics without torch-sim, at fixed cells: `ensemble` (**`"nvt_langevin"`**, `"nve"`, `"nvt_bussi"`), `temperature` (**300** K, one or per structure), `timestep` (**1.0** fs), `steps` (**1000**), `friction` (**0.01**/fs), `tau` (**100** fs), `seed`, `fix_com` (**True**), `skin`, `max_atoms`, `max_systems`, `log_interval` (**10**), `trajectory_interval`, `callback`. See `docs/workflow/md.md`. |
 
-**Engine:** `model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` also sets the spline memory budget (**512 MB**). Past it the CPU falls back to the exact radial MLP (much slower) and emits a `turbomace.TurboMACEWarning`, and CUDA/Metal raise an error.
+**Engine:** `model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` also sets the spline memory budget (default per device: 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 2 GiB on CPU, 512 MiB on Metal; `turbomace.load(..., spline_mem_budget=bytes)` sets it). Past it the CPU falls back to the exact radial MLP (much slower) and emits a `turbomace.TurboMACEWarning`, and CUDA/Metal raise an error.
 
 **Warnings:** slower fallbacks (spline tables over budget on the CPU, generic instead of NVRTC-specialised CUDA or model-specialised Metal kernels, a forced `TM_ISA` that cannot be honoured) and unmet sampled spline-accuracy targets emit a `turbomace.TurboMACEWarning` once per distinct message per model. Accuracy notices mean the tables remain in use despite missing the requested target; the messages are in `model.notices`. Turn them into errors with `warnings.simplefilter("error", turbomace.TurboMACEWarning)`.
 
@@ -153,7 +153,9 @@ results, accuracy checks, and revision-to-revision regression comparisons.
 | Charge/spin `embedding_specs`, AttResidual block | Done on CPU and CUDA |
 | Metal engine, fp32 (`device="metal"`) | Apple GPUs: model-specialised conv and symmetric-contraction kernels compiled at run time, zero-copy torch `mps` tensors, torch-sim on `mps`, the torch op. Within 2e-5 eV/atom, 2e-4 eV/Å of mace-torch on eleven synthetic variants; deterministic. Synthetic models only so far |
 | Geometry and energy precision | CPU/Metal evaluations and checked CUDA paths reject undefined geometry; default CUDA tensor calls stay asynchronous. CPU/CUDA final energies and Metal host-array energies preserve double offsets even with fp32 features; resident MPS outputs remain float32. |
-| Not supported yet | LAMMPS pair style |
+| Several GPUs | `turbomace.MultiGPU`: batches of independent structures split across GPUs (`compute`, `relax`, `md`), 1.9-2.0x on two A100s. `turbomace.dd`: one large system over a 3D grid of GPUs with per-layer exchange of ghost features (NCCL, neighbours only), distributed atoms and MD with migration, for billions of atoms on hundreds of GPUs (tested on two: 31.1M atoms on two A100s); `turbomace.domain` is the simpler slab version |
+| Large systems on CUDA | Lifetime-planned buffers, automatic receiver tiling, GPU graph build and engine-owned graphs: MACE-OMAT-0 medium (fp32) runs 12.3M atoms of SrTiO3 on one A100 80 GB (about 375k untiled). Tiled runs are deterministic and agree with untiled ones to rounding; see the compute guide (Large systems) |
+| LAMMPS (`pair_style turbomace`, a plugin) | CUDA, one GPU per rank; per-layer ghost-feature exchange through LAMMPS communication. Matches `turbomace.compute` to rounding on 1, 2 and 4 ranks and through MD with rebuilds and migration (MACE-OFF23, water). Not Kokkos-resident; no CPU/Metal yet (see the LAMMPS guide) |
 
 Run `pytest -m "not cuda and not slow"` for CPU validation and
 `pytest tests/test_cuda.py tests/test_torchsim.py` on a GPU node for CUDA and
@@ -240,7 +242,8 @@ On Apple Silicon `pip install -e .` also builds the Metal backend; it needs only
 | `TM_TIMING=1` | Metal: a line per call with host, encode, GPU and post-processing times and a dispatch census |
 | `TM_FASTMATH=0`, `TM_FUSE=1`, `TM_GPU_FORCES=1`, `TM_RECV_J=n` | Metal tuning switches (strict-rounding shaders, fused conv backward, float32 GPU forces on the array path, receiver chunk count); defaults are the fastest measured. See `docs/workflow/configuration.md` |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic for systems under 256 atoms) |
-| `TM_PLAN=0` | CUDA: give every node value its own buffers instead of sharing one arena by lifetime (A/B and debugging; uses about 2.6x more device memory) |
+| `TM_PLAN=0` | CUDA: give every node value its own buffers instead of sharing one arena by lifetime (A/B and debugging; uses about 2.6x more device memory). Also disables `model.engine.checkpointing` (recompute layer internals in the backward pass: about 1.3x less memory, about 8% slower) and tiling |
+| `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
 | `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module: `base` (portable x86-64), `v3` (AVX2+FMA), `v4` (AVX-512). Default: the newest one the CPU supports; an unsupported or missing choice falls back to `base` |
 | `OMP_NUM_THREADS` | Number of CPU threads |

@@ -26,6 +26,7 @@ Each result holds the final `ase.Atoms` with velocities and a `SinglePointCalcul
 | `friction` | `0.01` | Langevin friction (1/fs) |
 | `tau` | `100` | Bussi time constant (fs) |
 | `seed` | `0` | Seed of the initial velocities (per structure) and the thermostat noise (per batch) |
+| `structure_ids` | `0 .. n-1` | Id of each structure's initial-velocity stream (`default_rng([seed, id])`); `MultiGPU.md` passes global ids so a structure gets the same velocities on any GPU |
 | `fix_com` | `True` | Remove each structure's centre-of-mass momentum from the initial velocities and after every Langevin noise step; the temperature then counts `3n - 3` degrees of freedom |
 | `skin` | `0.5` | Verlet skin (Å) of the neighbour list |
 | `max_atoms` | auto | Atom budget of a batch. On CUDA it is estimated from free device memory and halved after an out-of-memory error; on the CPU it is 4096 |
@@ -35,7 +36,7 @@ Each result holds the final `ase.Atoms` with velocities and a `SinglePointCalcul
 | `callback` | | Called with an `MDFrame` (step, structure indices, energies, temperatures, pressures of one batch) at every log step; each call costs one host synchronisation |
 | `return_stats` | `False` | Also return counters: steps, atom-steps, rebuilds, host syncs, batches, wall time |
 
-Units are ASE's for the structures and results (Å, eV, amu; velocities in Å per ASE time unit, as `Atoms.get_velocities`). Structures that carry momenta keep their velocities (minus the centre-of-mass motion with `fix_com`); the others get Maxwell-Boltzmann velocities at their temperature, drawn from `seed` and their index, so they do not depend on batching.
+Units are ASE's for the structures and results (Å, eV, amu; velocities in Å per ASE time unit, as `Atoms.get_velocities`). Structures that carry momenta keep their velocities (minus the centre-of-mass motion with `fix_com`); the others get Maxwell-Boltzmann velocities at their temperature, drawn from `seed` and their index (or `structure_ids`), so they do not depend on batching.
 
 The `log` is a structured array with the fields `step`, `energy` (potential, eV), `kinetic` (eV), `temperature` (K) and `pressure` (GPa, including the kinetic term; NaN unless the structure is periodic in all three directions). The virial is computed only on log steps.
 

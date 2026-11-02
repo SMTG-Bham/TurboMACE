@@ -12,6 +12,8 @@ Program
     Architecture-independent op program describing a model.
 TurboMACE
     A loaded model that evaluates energies, forces and stresses.
+MultiGPU
+    One model per CUDA device; batches of structures split across them (``compute``, ``relax``, ``md``).
 load
     Load a ``.tmace`` file or :class:`Program` into a :class:`TurboMACE`.
 TurboMACEWarning
@@ -24,7 +26,8 @@ from ._graph_version import next_graph_version
 from ._warn import TurboMACEWarning
 from .dispersion import Dispersion
 from .model import Graph, TurboMACE, load
+from .multi import MultiGPU
 from .program import Program
 
-__all__ = ["Dispersion", "Graph", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version"]
+__all__ = ["Dispersion", "Graph", "MultiGPU", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version"]
 __version__ = "0.1.0"

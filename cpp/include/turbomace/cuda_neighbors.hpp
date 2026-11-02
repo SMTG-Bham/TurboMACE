@@ -36,6 +36,23 @@ void cuda_nl_assign(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t 
 void cuda_nl_pairs(bool fill, int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t tab,
                    uintptr_t bin_id, uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start,
                    double cutoff, bool self_interaction, uintptr_t counts_or_offsets, uintptr_t snd,
-                   uintptr_t rcv, uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream);
+                   uintptr_t rcv, uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream,
+                   int64_t receiver_limit = -1);  // >= 0: only pairs whose receiver index is below it
+
+#ifdef __CUDACC__
+// The pair test of the search, shared with the engine's per-tile edge regeneration (#35): explicit rounding
+// (no contraction into FMAs), so both evaluate it bit for bit alike. ``q`` is the bin wrap seen from the
+// sender ``i``, ``xi``/``xj`` the wrapped positions; returns |xj + q @ cell - xi|^2.
+__device__ __forceinline__ double nl_pair_r2(const NlSys& T, int q0, int q1, int q2, const double* xj,
+                                             const double* xi) {
+  double d[3];
+  for (int k = 0; k < 3; ++k) {
+    const double sk = __dadd_rn(__dadd_rn(__dmul_rn(double(q0), T.cell[k]), __dmul_rn(double(q1), T.cell[3 + k])),
+                                __dmul_rn(double(q2), T.cell[6 + k]));
+    d[k] = __dsub_rn(__dadd_rn(xj[k], sk), xi[k]);
+  }
+  return __dadd_rn(__dadd_rn(__dmul_rn(d[0], d[0]), __dmul_rn(d[1], d[1])), __dmul_rn(d[2], d[2]));
+}
+#endif
 
 }  // namespace turbomace

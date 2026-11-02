@@ -40,9 +40,16 @@ def _errors(o, r):
     return (de, df, ds), scale
 
 
+# variants whose spline tables at spline_tol=1e-10 must store an error of at most 1e-10 (stored-table check)
+SPLINE_ERROR_VARIANTS = {"residual", "density", "agnesi_zbl", "no_apply_cutoff", "three_layers", "nonlinear",
+                         "nonlinear_mixed", "gaussian_basis", "soft_transform", "att", "att_mixed", "embedding"}
+
+
 @pytest.mark.parametrize("mode,tols", [("exact", (1e-10, 1e-9, 1e-10)), ("spline", (1e-6, 1e-5, 1e-6))])
 @pytest.mark.parametrize("name", list(VARIANTS))
 def test_cpu_against_mace(name, mode, tols, qual, variant_cases):
+    """The CPU engine against mace-torch, exact MLP and spline radials, every variant (the unit-level parity
+    test of the CPU engine)."""
     # spline mode is gated at spline_tol=1e-10, as in tests/test_engine_cpu.py
     cases = variant_cases(name, reference_forces=True)
     for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], cases):
@@ -50,6 +57,8 @@ def test_cpu_against_mace(name, mode, tols, qual, variant_cases):
         (de, df, ds), scale = _errors(o, engine_on_oracle_graph(tm, o))
         if mode == "spline":
             assert_spline_tables_used(tm)
+            if name in SPLINE_ERROR_VARIANTS:
+                assert tm.spline_error <= 1e-10, (name, tm.spline_error)
         tag = f"{name}{'/' + str(head) if head else ''} {mode}"
         qual.check("1 cpu parity", tag + " energy", de, tols[0] * scale[0], "eV/atom")
         qual.check("1 cpu parity", tag + " forces", df, tols[1] * scale[1], "eV/A")
@@ -102,17 +111,19 @@ def test_cuda_fp64_against_cpu_and_fp32_against_mace(name, qual, variant_cases):
         (de, df, ds), scale = _errors(o, engine_on_oracle_graph(f32, o))
         qual.check("1 cuda fp32 vs mace", tag + " energy", de, 2e-5 * scale[0], "eV/atom")
         qual.check("1 cuda fp32 vs mace", tag + " forces", df, 2e-4 * scale[1], "eV/A")
+        qual.check("1 cuda fp32 vs mace", tag + " stress", ds, 2e-5 * scale[2], "eV/A^3")
 
 
 @needs_gpu
 @pytest.mark.cuda
-def test_cuda_is_bitwise_deterministic(qual):
-    tm = load(export_model(make_model(seed=11)), device="cuda")
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_is_bitwise_deterministic(precision, qual):
+    tm = load(export_model(make_model(seed=11)), device="cuda", precision=precision)
     at = sample_structures(seed=3)
     a, b = tm.compute(at), tm.compute(at)
     for k in ("energy", "forces", "stress"):
         assert np.array_equal(a[k], b[k]), k
-    qual.note("1 determinism", "cuda repeat is bitwise identical", 0.0)
+    qual.note("1 determinism", f"cuda {precision} repeat is bitwise identical", 0.0)
 
 
 _CHILD = """

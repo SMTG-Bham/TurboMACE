@@ -36,6 +36,12 @@ has the detail behind most items; this list is the order to work through them in
       CPU, CUDA and Metal; archive the JSON next to the baselines.
 - [ ] Benchmark the AttResidual block (it materialises E x K weights; memory could be large).
 
+## Large systems on CUDA (#19, branch `cuda-tiling`)
+- [ ] Regression tests in `tests/` for tiled runs (tiled vs untiled across variants, NVRTC and `TM_JIT=0`, determinism), the GPU graph build (`TM_DEVICE_GRAPH_EDGES=1` bit identity), `prepare_graph` / `None` edges, int32 image shifts and auto tiling; today these checks are scripts outside the repository.
+- [ ] Speed of tiled runs (#34): the replayed layer forward costs about 25% at 400k atoms and small tiles up to +80%. Ideas: tiles that are spatially compact across species (fewer, denser per-tile sender lists, smaller tile lists), keeping the replayed values when memory allows, fewer launches per tile (CUDA graphs per tile shape).
+- [ ] Conv backward is 61% of an untiled call (receiver pass 37%, sender pass 25%). A warp-per-edge receiver pass was tried and was slower (599 vs 472 ms at 400k atoms); see PERF_NOTES.md.
+- [ ] Multi-system batches with tiling are covered by the variant checks only on small systems; check per-system virials of large tiled batches.
+
 ## Known correctness gaps (`CLAUDE.md`, "Qualification backlog")
 - [x] 30 October audit: validate atomic numbers and element preselection; preserve program weights when adding tensors; reject invalid MD/relax batch controls; guard exact CUDA allocations against byte-count overflow. CPU fp32 benchmarks and CPU ISA/arena-setting provenance are covered by regressions.
 - [x] E16 for FP64 CPU/CUDA: retain double spline coefficients and measure sampled error after storage.
@@ -66,8 +72,16 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] A test for the conv compile-failure fallback notice (no trigger exists yet).
 
 ## Features and scope
-- [ ] LAMMPS pair style (needs ghost-atom feature exchange between layers or a 2x cutoff ghost recompute, and a
-      C++ `.tmace` reader). Decide whether the first release claims MD use without it.
+- [x] LAMMPS pair style, first version (#40): `lammps/` plugin, CUDA, per-layer ghost exchange through LAMMPS
+      communication, model loaded through embedded Python (docs/workflow/lammps.md). Both paths are wanted:
+      LAMMPS and `turbomace.dd`.
+- [ ] LAMMPS follow-ups: Kokkos/device-resident exchange and positions/forces, CPU and Metal engines (needs a
+      halo exchange in those engines), native `.tmace` reader, per-atom virials, a 2-node scaling run.
+- [ ] Barostats and NpT MD (#41): `turbomace.md` and `turbomace.dd` (cell, grid and domains rescale).
+- [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
+      boundaries in `turbomace.dd`.
+- [ ] `turbomace.dd` load balancing by work (#43): domain boundaries weighted by edges or measured time.
+- [ ] Multi-GPU through `turbomace.md` / `turbomace.relax` with a flag (#44) instead of the separate dd API.
 - [ ] Exact radial mode on CUDA and Metal (both require splines); mixed heads in one batch; per-atom virials.
 - [x] `TurboMACE.compute` for many structures on CUDA: GPU neighbour list from 128 atoms per call, chunks under
       the automatic atom budget with out-of-memory back-off, any iterable of `ase.Atoms` (`PERF_NOTES.md`,

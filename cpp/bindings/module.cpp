@@ -4,6 +4,8 @@
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_neighbors.hpp"
+#include "turbomace/lammps_api.h"
+const tm_lammps_api* turbomace_lammps_api();  // lammps_api.cpp
 #endif
 #ifdef TURBOMACE_DISPERSION
 #include "dispersion_binding.hpp"
@@ -90,11 +92,15 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
         [](bool fill, int64_t n, uintptr_t pos, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
            uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, double cutoff,
            bool self_interaction, uintptr_t counts_or_offsets, uintptr_t snd, uintptr_t rcv,
-           uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream) {
+           uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream, int64_t receiver_limit) {
           nb::gil_scoped_release release;
           cuda_nl_pairs(fill, n, pos, system, tab, bin_id, wrap, xw, order, bin_start, cutoff,
-                        self_interaction, counts_or_offsets, snd, rcv, shift, err, bad_pair, stream);
-        });
+                        self_interaction, counts_or_offsets, snd, rcv, shift, err, bad_pair, stream,
+                        receiver_limit);
+        }, nb::arg("fill"), nb::arg("n"), nb::arg("pos"), nb::arg("system"), nb::arg("tab"), nb::arg("bin_id"),
+        nb::arg("wrap"), nb::arg("xw"), nb::arg("order"), nb::arg("bin_start"), nb::arg("cutoff"),
+        nb::arg("self_interaction"), nb::arg("counts_or_offsets"), nb::arg("snd"), nb::arg("rcv"), nb::arg("shift"),
+        nb::arg("err"), nb::arg("bad_pair"), nb::arg("stream"), nb::arg("receiver_limit") = -1);
 
   auto cuda64 = nb::class_<CudaEngine>(m, "CudaEngine")
       .def(nb::init<int, int, int, double, int>(), nb::arg("n_values"), nb::arg("n_elements"),
@@ -113,6 +119,42 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_prop_ro("spline_error", &CudaEngine::spline_error)
       .def_prop_ro("notices", &CudaEngine::notices)
       .def("memory_report", &CudaEngine::memory_report)
+      .def_prop_rw("checkpointing", &CudaEngine::checkpointing, &CudaEngine::set_checkpointing)
+      .def_prop_rw("tile_rows", &CudaEngine::tile_rows, &CudaEngine::set_tile_rows)
+      .def_prop_rw("auto_tile", &CudaEngine::auto_tile, &CudaEngine::set_auto_tile)
+      .def_prop_rw("keep_tiles", &CudaEngine::keep_tiles, &CudaEngine::set_keep_tiles)
+      .def_prop_rw("tile_geometry", &CudaEngine::tile_geometry, &CudaEngine::set_tile_geometry)
+      .def_prop_ro("geometry_tiled", &CudaEngine::geometry_tiled)
+      .def_prop_rw("tf32", &CudaEngine::tf32, &CudaEngine::set_tf32)
+      .def_prop_rw("lazy_tile_lists", &CudaEngine::lazy_tile_lists, &CudaEngine::set_lazy_tile_lists)
+      .def_prop_ro("tile_lists_lazy", &CudaEngine::tile_lists_lazy)
+      .def_prop_rw("keep_narrow", &CudaEngine::keep_narrow, &CudaEngine::set_keep_narrow)
+      .def_prop_rw("recompute_inputs", &CudaEngine::recompute_inputs, &CudaEngine::set_recompute_inputs)
+      .def_prop_rw("regrow_tiles", &CudaEngine::regrow_tiles, &CudaEngine::set_regrow_tiles)
+      .def_prop_rw("sender_chunk_rows", &CudaEngine::sender_chunk_rows, &CudaEngine::set_sender_chunk_rows)
+      .def_prop_rw("node_virial", &CudaEngine::node_virial, &CudaEngine::set_node_virial)
+      .def_prop_rw("regen_edges", &CudaEngine::regen_edges, &CudaEngine::set_regen_edges)
+      .def("set_owned_rows", &CudaEngine::set_owned_rows, nb::arg("n_owned"), nb::arg("n_total"))
+      .def(
+          "set_halo",
+          [](CudaEngine& e, const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
+             uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
+             nb::callable callback) {
+            // the engine calls back with the GIL released (compute_ptr): take it for the Python call
+            nb::object cb = callback;
+            e.set_halo(send_off, send_idx, recv_off, recv_idx, sendbuf, recvbuf, capacity,
+                       [cb](int kind, int64_t width) {
+                         nb::gil_scoped_acquire gil;
+                         cb(kind, width);
+                       });
+          })
+      .def("clear_halo", &CudaEngine::clear_halo)
+      .def_prop_ro("halo_width", &CudaEngine::halo_width)
+      .def("set_cell_list", &CudaEngine::set_cell_list, nb::call_guard<nb::gil_scoped_release>())
+      .def("set_image_cells", &CudaEngine::set_image_cells)
+      .def("prepare_graph", &CudaEngine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
+      .def_prop_ro("graph_owned", &CudaEngine::graph_owned)
+      .def("release_workspace", &CudaEngine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
       .def("set_input_ptr", &CudaEngine::set_input_ptr)
       .def("check_geometry", &CudaEngine::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(
@@ -142,6 +184,42 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_prop_ro("spline_error", &CudaEngineF32::spline_error)
       .def_prop_ro("notices", &CudaEngineF32::notices)
       .def("memory_report", &CudaEngineF32::memory_report)
+      .def_prop_rw("checkpointing", &CudaEngineF32::checkpointing, &CudaEngineF32::set_checkpointing)
+      .def_prop_rw("tile_rows", &CudaEngineF32::tile_rows, &CudaEngineF32::set_tile_rows)
+      .def_prop_rw("auto_tile", &CudaEngineF32::auto_tile, &CudaEngineF32::set_auto_tile)
+      .def_prop_rw("keep_tiles", &CudaEngineF32::keep_tiles, &CudaEngineF32::set_keep_tiles)
+      .def_prop_rw("tile_geometry", &CudaEngineF32::tile_geometry, &CudaEngineF32::set_tile_geometry)
+      .def_prop_ro("geometry_tiled", &CudaEngineF32::geometry_tiled)
+      .def_prop_rw("tf32", &CudaEngineF32::tf32, &CudaEngineF32::set_tf32)
+      .def_prop_rw("lazy_tile_lists", &CudaEngineF32::lazy_tile_lists, &CudaEngineF32::set_lazy_tile_lists)
+      .def_prop_ro("tile_lists_lazy", &CudaEngineF32::tile_lists_lazy)
+      .def_prop_rw("keep_narrow", &CudaEngineF32::keep_narrow, &CudaEngineF32::set_keep_narrow)
+      .def_prop_rw("recompute_inputs", &CudaEngineF32::recompute_inputs, &CudaEngineF32::set_recompute_inputs)
+      .def_prop_rw("regrow_tiles", &CudaEngineF32::regrow_tiles, &CudaEngineF32::set_regrow_tiles)
+      .def_prop_rw("sender_chunk_rows", &CudaEngineF32::sender_chunk_rows, &CudaEngineF32::set_sender_chunk_rows)
+      .def_prop_rw("node_virial", &CudaEngineF32::node_virial, &CudaEngineF32::set_node_virial)
+      .def_prop_rw("regen_edges", &CudaEngineF32::regen_edges, &CudaEngineF32::set_regen_edges)
+      .def("set_owned_rows", &CudaEngineF32::set_owned_rows, nb::arg("n_owned"), nb::arg("n_total"))
+      .def(
+          "set_halo",
+          [](CudaEngineF32& e, const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
+             uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
+             nb::callable callback) {
+            // the engine calls back with the GIL released (compute_ptr): take it for the Python call
+            nb::object cb = callback;
+            e.set_halo(send_off, send_idx, recv_off, recv_idx, sendbuf, recvbuf, capacity,
+                       [cb](int kind, int64_t width) {
+                         nb::gil_scoped_acquire gil;
+                         cb(kind, width);
+                       });
+          })
+      .def("clear_halo", &CudaEngineF32::clear_halo)
+      .def_prop_ro("halo_width", &CudaEngineF32::halo_width)
+      .def("set_cell_list", &CudaEngineF32::set_cell_list, nb::call_guard<nb::gil_scoped_release>())
+      .def("set_image_cells", &CudaEngineF32::set_image_cells)
+      .def("prepare_graph", &CudaEngineF32::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
+      .def_prop_ro("graph_owned", &CudaEngineF32::graph_owned)
+      .def("release_workspace", &CudaEngineF32::release_workspace, nb::call_guard<nb::gil_scoped_release>())
       .def("set_input_ptr", &CudaEngineF32::set_input_ptr)
       .def("check_geometry", &CudaEngineF32::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(
@@ -158,5 +236,14 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   bind_dispersion_compute(cuda64);
   bind_dispersion_compute(cuda32);
 #endif
+  // the C table the LAMMPS pair style uses (#40; turbomace/lammps_api.h)
+  m.def("lammps_api", [] {
+    return nb::capsule(static_cast<const void*>(turbomace_lammps_api()), "turbomace.lammps_api");
+  });
+  m.def("engine_handle", [](nb::handle h) -> std::pair<uintptr_t, int> {
+    if (nb::isinstance<CudaEngine>(h)) return {reinterpret_cast<uintptr_t>(nb::inst_ptr<CudaEngine>(h)), 0};
+    if (nb::isinstance<CudaEngineF32>(h)) return {reinterpret_cast<uintptr_t>(nb::inst_ptr<CudaEngineF32>(h)), 1};
+    throw nb::type_error("engine_handle needs a CudaEngine or CudaEngineF32");
+  });
 #endif
 }

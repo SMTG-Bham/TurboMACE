@@ -167,6 +167,231 @@ fp32 1,080 / 8,640 / 40,000 atoms 5.20 / 28.50 / 127.8 ms vs 5.24 / 28.44 / 127.
 232.6 ms vs 7.27 / 50.37 / 232.3 ms (-0.8% to +0.4%). Edge-sized buffers (about 22 KB/atom) are now a
 quarter of the total.
 
+With the arena allocated exactly: 70.7 KB/atom (fp32) and 132.0 KB/atom (fp64).
+
+**Checkpointing between layers (#24, `model.engine.checkpointing = True`).** The planner splits the ops
+at each conv; for every layer but the last it replays, just before that layer's backward, the ops that
+produce the values the layer's backward reads, so those values are not kept from the forward pass.
+Bit-identical outputs (8 model variants, fp64/fp32). Node arena 49.0 -> 33.0 KB/atom (fp32) and 98.0 ->
+66.0 (fp64); engine total 70.7 -> 54.7 and 132.0 -> 100.0 KB/atom, about 1.45M atoms (fp32) on an 80 GB
+A100. Cost, same binary on vs off (median of 50 calls, 3 rounds): fp32 1,080 / 8,640 / 40,000 atoms
++1.7% / +8.3% / +7.8%, fp64 +8.9% / +7.7% / +7.4%. Off by default. What remains per layer is mostly the
+conv output and its gradient (8 and 20 KB/atom of data in the two layers): the next step is to tile each
+layer over receivers so that only layer inputs and outputs stay graph-sized.
+
+## Large systems on CUDA: tiling, GPU graph build, engine-owned graphs (2026-10-30, A100-80GB, #24-#34)
+
+MACE-OMAT-0 medium, rattled SrTiO3 (74 edges/atom), fp32, energy + forces + stress, `bench.memory_breakdown`
+and two consecutive `compute()` calls with a neighbour-list rebuild between them.
+
+| Step | Engine KB/atom (fp32, 135k atoms) | Largest run |
+|---|---:|---:|
+| start | 213 | ~375k |
+| lifetime arena #22, exact arena | 71 | ~1.1M |
+| receiver tiling #25, readouts moved | 15.6 (4k-row tiles) | 3.07M |
+| per-tile geometry, forces, virial #29 | 10.9 | 5.0M |
+| compact lists, lean graph #30-#33 | 8.1 (planned tile arena #34) | 12.3M (78 GiB) |
+
+Graph build at 127M edges: host sort 31 s, CUB device build about 0.2 s (identical graph). At 12.3M atoms:
+node arena 64.6 GiB (5.5 KB/atom, mostly the layer-2 conv input and its gradient), graph 3.9 GiB (sender,
+row_ptr), packed image shifts 0.9 GiB, tile sender lists 5.2 GiB; a call takes 78-89 s.
+
+Profile at 397,535 atoms (`TM_PROFILE=1`, one steady-state call): untiled 1287 ms = conv backward 788
+(receiver pass 471, sender pass 317), conv forward 230, linear 110, symcon 55. With 32k-row tiles 1725 ms:
+replayed layer forward about 307 (conv 230), sender pass +69 (split per-tile lists), per-tile geometry +34,
+row copies and forces +30. Tile size: 32k 1735 ms, 4k 1877 ms, 1k 2351 ms (launches and small GEMMs).
+
+Tried and not kept: a receiver pass with one warp per edge (lanes over channels, butterfly sums, no shared
+memory or barriers): correct but 599 vs 472 ms; the block-per-receiver kernel's 128 channel threads per edge
+outweigh its per-edge barrier.
+
+Where the conv time goes (400k atoms, fp32, untiled, diagnostic builds): replacing the spline loads by a
+constant cut the three conv passes from 1006 to 652 ms (forward 221 -> 114, receiver 462 -> 308, sender
+323 -> 230); reading only two of the four coefficient rows cut them to 808 ms, so the cost scales with
+coefficient bytes (about 20 KB per edge and pass, L2 traffic: the table size itself does not matter).
+Pointing every sender-feature gather at one node saved only about 40 ms, and Morton-sorting the atoms
+1.5%, so gather locality is not the limit. Factoring the CG contraction (one FMA per entry) gave 1.5%:
+the kernels are not ALU bound. Receiver chunks per node (`J` = 1, 2, 4, 8): 1294, 1310, 1328, 1354 ms.
+
+Tried and not kept: c2/c3 stored as column-scaled binary16 (12 instead of 16 bytes per column): the
+OMAT table (5304 intervals per pair) has large c2 at short range, so the sampled error rose to 1.3e-4
+against 1.0e-7 for float32 and the builder rejected it; the run-time branch for the two layouts also
+cost 25% by itself.
+
+Disorder: with extra Gaussian displacements of 0.1 / 0.2 A on top of the 0.02 A rattle the call goes
+1296 -> 1420 -> 1552 ms at the same edge count (conv backward 789 -> 1009 ms at 0.2 A): more distinct
+spline rows, so the 871 MB OMAT table is read from DRAM more often. Benchmarks on near-perfect lattices
+understate MD-like costs by 10-20%. Tried and not kept: each receiver's edges sorted by r (no change: the
+resident blocks are not in step), and a receiver pass over all edges sorted by table row (1.5x
+slower: the H and dE/dO gathers lose their receiver locality).
+
+Tiled layers (#34): keeping what each layer's backward reads instead of replaying it, 1705 -> 1428 ms
+(400k atoms, 32k-row tiles, +24 KB/atom, chosen per layer when it fits); a per-tile receiver array
+instead of a binary search over row_ptr per edge, 1428 -> 1347 ms (sender pass 387 -> 303 ms). Tile
+size (32k-128k rows) no longer matters (1427 ms each). Tiled is now about 5% behind untiled (1283 ms).
+
+At the capacity limit (12.3M atoms, fp32) nothing is kept (1.2 GiB free) and tile size dominates: replaying
+tiles cost about 1.8 ms each at 400k atoms (1k rows 2312 ms, 2k 1965, 4k 1795, 8k 1695, 32k 1630): small
+cuBLAS GEMMs (+250 ms at 1k rows), a part-empty last wave in the receiver pass (+118) and per-tile kernels.
+The chooser used to fall back to 1k rows when no size met its 15% margin; at 12.3M atoms 4k rows took 60 s
+and 16k rows 56 s per call against 76-82 s, all fitting. It now grows the tiles within half the headroom
+above 2 GiB (8k rows, 57 s per call, 1.3 GiB free). Same-node A/B of the earlier #34 changes at 12.3M with
+1k rows: 83.7 -> 82.5 s per call (sender pass 11.8 -> 10.2 s).
+
+Against symmetrix-xl 0.1.1 (black box, ASE calculator, `execution_profile="capacity",
+allow_fixed_workspace=True`; same A100 node, SrTiO3 `perovskite(n)`, fp32, energy+forces+stress, steady-state
+call including each code's neighbour list): 2,026,120 atoms TurboMACE 8.33 s, symmetrix 14.45 s (1.73x, same
+energy per atom). symmetrix's tiled path stopped with an illegal memory access at 5.0M and 10.0M atoms here;
+its `bench --profile capacity` does not tile and ran out of memory at 10M. TurboMACE: 5.0M atoms 21.0 s,
+10.0M atoms 43.6 s (4.36 us/atom, 32k-row tiles, neighbour list 0.65 s) against symmetrix's published
+6.868 us/atom at 13.1M atoms (A100, fp32): about 1.57x.
+
+Load instructions, not bytes (31 Oct, 400k atoms fp32 untiled, same node): 1283 ms at the start of the day,
+1022 ms after these, all bit-identical or within 1e-10 in forces:
+- receiver pass sums 4 edges per barrier (shared-memory ring): 1277 -> 1248 ms (8 per barrier: 1279);
+- linear outputs without a memset (beta 0 for the first path into a block): 1246 -> 1238 ms;
+- first writers overwrite gradients instead of a zeroing pass (`COp::may_overwrite`: linear, node_div,
+  specialised symcon; also tile-local gradients): 1238 -> 1205 ms (bwd symcon 41 -> 25, bwd linear 57 -> 48,
+  bwd node_div 22 -> 15);
+- receiver dE/dout in registers for all edges of the block (was reloaded per edge and path, L1 hits):
+  1206 -> 1097 ms (receiver 425 -> 316);
+- float4 loads of an edge's harmonics in the receiver pass: 1095 -> 1073 ms (in the forward and sender
+  passes no gain, so not used there);
+- spline rows stored [n_out][4] on the device, one float4 (fp32) or two double2 (fp64) loads per column:
+  1070 -> 1022 ms (sender 323 -> 286).
+Reading 2 of 4 coefficient rows earlier halved the spline cost in proportion to the load count, which
+fits: the conv passes are limited by load issue, so fewer, wider loads help even when they hit L1.
+With these, 10.0M atoms take 37.8 s per call (3.78 us/atom, was 43.6 s; about 1.8x symmetrix's published
+6.868 us/atom) and 12.3M atoms 48.4 s (was 57.1 s, and 76-82 s with 1k-row tiles). Tried and not kept:
+float4 harmonics loads in the forward and sender passes (1021 -> 1034 ms) and loading every receiver
+gradient component once per edge in the sender pass (1019 -> 1040 ms: register pressure; the compiler
+already shares loads between paths).
+Two channels per thread (E22: channels u and u + 64 of C = 128, sharing an edge's spline location,
+harmonics, c(m1,M) = sum cg y and, in the receiver, the cross-warp reduction): receiver and sender passes
+1019 -> 979 ms (receiver 284 -> 273, sender 286 -> 258); the forward pass gained nothing (979 -> 976, twice
+the accumulators), so it stays at one channel (`TM_FWD_CPT`/`TM_RECV_CPT`/`TM_SEND_CPT` override). fp32
+forces move by about 2e-7 relative (another summation order).
+
+Large-system trade-offs (#35, fp32, A100 80 GB, SrTiO3; first built as speed/capacity profiles, now one
+switch each: `lazy_tile_lists`, `keep_narrow`, `recompute_inputs`, `regrow_tiles`). Lazy lists build each tile's sender lists in
+the backward pass (CUB sort of the tile's edges, one host sync per tile) instead of keeping them for every
+tile (4.8 GiB at 12.6M atoms), and never keeps layer values. Cost at 400k atoms with 32k-row replaying
+tiles: 1316 -> 1332 ms. Capacity 12,301,875 -> 13,140,360 atoms (13.43M runs out of memory on the first
+call). The chooser's absolute estimate is a few GiB high near the limit, so it fell back to 1k-row tiles
+(12.58M atoms: 67 s per call); now the first call records the free memory at its end and the next call
+grows the tiles once while the estimated extra stays within half of that above 1 GiB: 12.58M atoms 16k rows
+46.7 s, 12.86M 8k rows 49.0 s, 13.14M 4k rows 53.3 s per call (first call 79-82 s).
+Node arena at its peak (layer 2's backward, replaying tiles): 5.50 KB/atom = layer-2 input features data and
+gradient (4.0), the layer-1 input (0.5, held only for layer 1's backward), the skip connection's data (0.5,
+held only to recompute the 16-wide readout input) and gradient (0.5). Keeping values up to 64 columns wide
+instead of replaying their producers (72 B/atom) frees the skip data: 5.07 KB/atom; recomputing the
+embedding and its projection from species before layer 1's backward frees the layer-1 input: 4.57 KB/atom.
+Capacity 13.14M -> 15.56M atoms (2k rows, 69.5 s per call); 15.24M: 16k rows, 56.2 s; 14.62M: 52.9 s;
+14.02M: 50.7 s; 13.43M: 48.6 s; 15.88M runs out of memory on the first call.
+Untiled conv sender pass in receiver blocks (`sender_chunk_rows`, #36; per-block sender lists, 4 B/edge),
+400k atoms fp32: one pass 982 ms, 8k-row blocks 976, 32k 969, 128k 968. About 1.3%, so off by default.
+Per-system virial sums per tile instead of a per-atom buffer (`node_virial`, 72 B/atom): 15.88M atoms fit
+(1k-row tiles, 84 s per call); 16.21M ran out of memory. Regenerated edges (`regen_edges`): the stored
+senders and image shifts (5 B/edge) are dropped and each tile's rebuilt from the neighbour search's cell
+list (88 B/atom) in the same order, bit-identical (TM_REGEN_CHECK compares every tile). First version (warp
+per receiver counting then writing, CUB segmented sort, gather): 10.0M atoms 36.7 -> 47.8 s per call; with
+one shared-memory append pass and a per-warp bitonic sort: 36.7 -> 37.3 s (+1.8%). The edges had to be
+dropped inside the planner, before the arena is allocated, or the peak still held both. Capacity with the
+defaults: 16,875,000 atoms (94.9 s per call, 1k-row tiles); 16.21M atoms 78.7 s with 16k-row tiles; 17.21M
+runs out of memory.
+Multi-GPU (two A100-SXM4 80 GB on one node, NVLink, fp32, MACE-OMAT-0 medium). Batches (`MultiGPU`, #37):
+24 SrTiO3 cells, 450k atoms, compute 1.26 -> 0.65 s (1.94x), 20 relaxation steps 24.6 -> 12.3 s (1.99x).
+One system (`DomainDecomposition`, #38; slabs, per-layer exchange of the layer-2 input over NCCL):
+10.0M atoms 37.3 -> 18.95 s per call (1.97x; 286k ghosts per rank, 5.7%); 29.16M atoms fit (60.2 s per
+call after the first; 33.2M runs out of memory). Per rank that is about 15.2M local atoms against 16.9M on
+one GPU: the local list still holds the ghosts' own edges until they are filtered out.
+`turbomace.dd` (#39, 3D grid; on two GPUs the grid is 1x1x2): 10.0M atoms 17.1 s per call (285,702 ghosts
+per rank once unsplit axes stay periodic locally instead of carrying ghost images, 592k before), 29.16M
+atoms 54.0 s per call; 31.1M ran out of memory in a fresh process until the per-layer exchange ran in
+column chunks through two 256 MB buffers (`halo_buffer_mb`, instead of buffers for whole 512-float rows):
+31.15M atoms 68.7 s per call (15.57M owned + 609k ghosts per rank; tiles shrink near the limit), 33.2M fails.
+dd MD (NVT Langevin, skin 0.5 A) at 10.0M atoms on two A100s: 19.7 s per step including the initial build and
+one rebuild with migration in 10 steps (0.51M atom-steps/s); a plain force call is 17.1 s.
+Halo exchange share (TM_PROFILE, 10M atoms, NVLink): 32 ms per call on one rank, 175 ms on the other (mostly
+waiting for the slower rank) of 17.1 s, 0.2-1%. Across nodes with full 3D domains (about 1M ghost rows at
+15M atoms per GPU, 2 GB per exchange, four exchanges per call over ~25 GB/s InfiniBand) about 0.3 s of 70 s.
+Overlapping the exchange with interior receivers would gain under 1%, so it was not built.
+
+Three channels per thread for 96-channel models (MACE-OFF23 small, C = 96, which the multiple-of-64 rule
+left on one channel per thread): one warp covers all 96 channels in the receiver (C/3 = 32 threads), the
+sender and forward kernels use one 96-channel slab. One A100, fp32, forces + stress, water, steady state:
+0.53M atoms 381 -> 328 ms (receiver + sender) -> 323 ms (forward too), 1.38 -> 1.63M atom-steps/s (+18%);
+5.18M atoms (tiled) 4810 -> 4257 -> 4195 ms, 1.08 -> 1.24M (+15%). Models with C a multiple of 64 keep
+exactly the old kernels. Racecheck and memcheck clean on 96-channel models.
+
+OFF-small throughput against atoms per A100 (fp32, water): untiled up to 2.04M atoms 1.63M atom-steps/s;
+tiled with every layer's backward reads kept 2.65-4.21M 1.385M (-15%); 5.18M replays layer 1 (both kept
+values, 6 KB per atom each, do not fit) 1.24M (-24%). Profile at 4.21M against untiled 2.04M scaled: the
+conv, linear and symcon kernels cost the same per atom; the extra is edge geometry and harmonics recomputed
+per tile and layer in both passes (+191 ms of 4.3 s) and tile copies (+239 ms). `tile_geometry` (auto):
+graph-sized geometry when the plan fits: OFF-small 2.65M 1.387 -> 1.535M atom-steps/s (+10.7%), OFF-medium
+2.04M 0.493 -> 0.515M (+4.5%); where it does not fit (OMAT 1.6-10M, OFF-medium 3.4-5.2M, OFF-small 4.2-5.2M)
+the automatic choice keeps per-tile geometry and times are unchanged (within 0.2%). Untiled runs are not
+affected. Forced graph-sized at OFF-small 4.21M needs 85 GiB and runs out of memory, as the estimate says.
+
+Kept tile values in place (#39): the values a tiled layer's backward reads (keep_tiles) were written to a
+tile buffer, copied out to a graph-sized buffer after each tile's forward and copied back before its
+backward (two 1536-wide values for OFF-small, about 52 GB each way at 4.2M atoms). The keep buffers are now
+laid out tile by tile (tile rows at n0 * width, in the tile's block layout) and bound directly, so the ops
+write and read them in place; kept values no longer take tile-arena slots. One A100, fp32, same node,
+before -> after (ms per call): OFF-small 2.65M 1729 -> 1654 (+4.5%, 1.605M atom-steps/s against 1.63M
+untiled), 4.21M 3047 -> 2923 (+4.2%), 5.18M 4195 -> 4118 (+1.9%); OFF-medium 3.37M 7394 -> 7325, 5.18M
+11326 -> 11232 (+1%); OMAT 4.0M 10923 -> 10838 (+0.8%), 10M 31633 -> 31638 (unchanged).
+
+Keep margin (#39): `choose_keep` allowed 85% of free memory; at OFF-small 5.18M atoms keeping both layers
+needs 68.4 GiB of 76.4 (and leaves 7.9 GiB free when forced: the estimate is within 0.1 GiB), so the 15%
+reserve made layer 1 replay. Now the reserve is max(3 GiB, 5%): OFF-small 5.18M 4118 -> 3617 ms per call
+(+13.9%, 1.43M atom-steps/s); OFF-medium 5.18M and OMAT 10M unchanged (their keeps do not fit either way);
+OMAT still holds 16.875M atoms on one A100 (94 s per call). TM_DEBUG prints the keep estimate.
+
+TF32 dense layers (`engine.tf32`, opt-in): OFF-small 2.04M 1.626 -> 1.868M atom-steps/s (+15%), 5.18M
+1.434 -> 1.592M (+11%), OFF-medium 2.04M 0.525 -> 0.586M (+12%). Accuracy against mace-torch fp64 (water
+box, organics): float32 6e-8 eV/atom and 2e-6 eV/A; with TF32 8e-6 to 7e-5 eV/atom and 1.3e-3 to 3.3e-3 eV/A.
+Off by default. Tried and not kept: a register cap on the receiver kernel (`__launch_bounds__` 20 blocks
+per SM: receiver pass 388 -> 375 ms at 2.04M, about 1% of a call; tighter caps spill and are slower), and the
+receiver's edges per barrier (2, 4, 8, 16: no difference). The JIT conv kernels are register bound:
+OFF-small receiver 128-132 registers (12-16 warps per SM), OFF-medium/OMAT 118-165.
+
+LAMMPS plugin against pair_symmetrix (#40; same LAMMPS stable_30Sep2026_update1 binary, Kokkos CUDA sm80,
+MACE-OMAT-0 medium fp32, SrTiO3, one A100, one rank, 1 A skin, s per MD step): 40k atoms symmetrix 0.182, ours
+0.213 with the exchange through LAMMPS comm and host memory, 0.116 with it on the GPU (1.57x); 975k atoms
+symmetrix 4.47 (capacity) / 4.56 (speed), ours 3.39 -> 2.62 (1.71x); 13.1M atoms ours 52.7 s, symmetrix out of
+memory (largest that runs: 975k for symmetrix, 13.1M for us). Bare engine on the same atoms: 2.30 s (975k,
+untiled), 92 ms (40k); in LAMMPS the ghosts (23% more rows at 975k) make the plan tiled; a 0.3 A skin instead of
+1 A is only 2% faster, so the skin pairs are not the gap. Two A100s (two ranks, 975k atoms) with the halo of
+images on the GPU and direct MPI for other ranks' rows: ours 1.41 s per step (1.86x one GPU), symmetrix 2.54 s
+(`gpu/aware off`; 1.76x its one GPU): 1.80x.
+
+OFF-small on one A100 after #39's changes (fp32, water, M atom-steps/s): 0.53M 1.63, 2.04M 1.63 (untiled),
+2.65M 1.61, 4.21M 1.44, 5.18M 1.43.
+
+Structure files (`turbomace.dd.io.convert`, 10.5M-atom water .gro, 0.47 GB, one process): 30.8 s at first
+(0.34M atoms/s: per-line readline/rstrip/ljust/join and a second parse), 12.6 s (0.84M atoms/s) after
+reading lines in large blocks split with numpy, parsing fixed-width numbers with integer arithmetic, and
+spooling the parsed arrays so the text is parsed once. About 20 minutes per billion atoms; the rest is spread
+over vectorised numpy work (about 1.25 us per atom). Loading one rank's share of 64 from 2x2x2 blocks: 3.3 s
+(including CUDA start-up).
+
+MACE-OFF23 on water (1 g/cm^3, 64-molecule cell repeated, 10.5M atoms over two A100s, 5.3M per GPU, fp32,
+forces only, skin 0.5 A): OFF-medium 14.1 s per step (0.37M atom-steps/s per GPU), OFF-small 5.2 s (1.0M
+per GPU); the skin's extra pairs (masked beyond r_max, still run through the conv) cost 2% (medium) and 6%
+(small). Rebuild (migration, ghosts, neighbour search, graph, plan) at 5.3M atoms per GPU: OFF-small
+1.16 -> 0.44 s, OFF-medium 0.79 -> about 0.4 s: `build()` no longer frees the engine workspace when free
+memory covers the new list (64 B per previous edge), so the next plan reuses the arena instead of
+reallocating it (plan 676 ms -> 1 ms), and a re-plan that needs a little more (migration) grows the arena
+with 2% headroom when memory allows. What is left: neighbour search 0.28 s (count pass 71 ms, write pass
+127 ms for 288M pairs: candidate tests, not bandwidth), graph build 0.07 s, exchanges. Per rank about 15.2M local atoms
+against 16.9M on one GPU: the two halo buffers (rows x 512 floats, about 1.2 GB each at 583k ghost rows)
+and about 110 B/atom of driver state (ids, wrapped positions, image counters, the local position copy).
+The neighbour search takes a receiver limit, so ghosts get no edges (no filtered copy of the list).
+The largest untiled system (auto_tile off): 1,191,640 atoms (4.76 s per compute() call); 1.25M runs out of
+memory. Per atom, compute() at 1.08M untiled (3.9 us) is no faster than tiled 10M (3.8 us).
+
 ## Batched relaxation, `turbomace.relax` (2026-10-29/30, A100 80 GB and Xeon 8480CL)
 
 MACE-OMAT-0 medium; MgO rocksalt supercells, rattled 0.05 A and strained 2%; FIRE, fmax 0.02, variable cell, 500 steps; jobs 59721212 (sizes, tools), 59765898 (mixed queue), 59773073 (policies after the cost model), 59765899 (CPU). JSON in `bench/results/relax-sweep-*`.

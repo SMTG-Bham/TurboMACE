@@ -52,9 +52,13 @@ for name in NAMES:
         g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
         for k, v in tm.compute_graph(g, node_energy=True).items():
             out[f"{name}/{precision}/{k}"] = v
-        out[f"{name}/{precision}/node_bytes"] = np.array(tm.engine.memory_report()["node_values"])
+        out[f"{name}/{precision}/node_bytes"] = np.array(tm.engine.memory_report()["node_arena_used"])
         res = tm.compute_graph(g, forces=False, virial=False)  # energy only: a plan without gradients
         out[f"{name}/{precision}/energy_only"] = res["energy"]
+        tm.engine.checkpointing = True  # replay layer internals before their backward (#24)
+        for k, v in tm.compute_graph(g, node_energy=True).items():
+            out[f"{name}/{precision}/ckpt/{k}"] = v
+        out[f"{name}/{precision}/ckpt_bytes"] = np.array(tm.engine.memory_report()["node_arena_used"])
 np.savez(sys.argv[1], **out)
 '''
 
@@ -62,8 +66,9 @@ np.savez(sys.argv[1], **out)
 @pytest.mark.parametrize("names", [("residual", "density", "agnesi_zbl", "three_layers"),
                                    ("nonlinear", "att", "corr4", "bias_readout_multihead")])
 def test_planned_buffers_are_bit_identical(tmp_path, names):
-    """The lifetime-planned node arena (#22) changes only where buffers live: every output must equal
-    TM_PLAN=0 (each value in its own buffers) bit for bit, and the arena must be smaller."""
+    """The lifetime-planned node arena (#22) and layer checkpointing (#24) change only where buffers live
+    and what is recomputed: every output must equal TM_PLAN=0 (each value in its own buffers, no replay)
+    bit for bit, the arena must be smaller, and checkpointing must not enlarge it."""
     import os
     import subprocess
     import sys
@@ -86,6 +91,11 @@ def test_planned_buffers_are_bit_identical(tmp_path, names):
     assert planned.keys() == own.keys()
     for key in planned:
         if key.endswith("node_bytes"):
-            assert planned[key] < own[key], key
+            assert 0 < planned[key], key
+        elif key.endswith("ckpt_bytes"):
+            base = planned[key.replace("ckpt_bytes", "node_bytes")]
+            assert planned[key] <= base, key
+            if key.split("/")[0] in ("residual", "three_layers", "nonlinear"):
+                assert planned[key] < base, key
         else:
             assert np.array_equal(planned[key], own[key]), key

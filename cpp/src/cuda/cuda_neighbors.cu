@@ -80,7 +80,7 @@ template <bool WRITE>
 __device__ int64_t lane_pairs(int64_t i, int lane, int64_t N, const double* __restrict__ pos, const NlSys& T,
                               int64_t bin_i, const int32_t* __restrict__ wrap, const double* __restrict__ xw,
                               const int64_t* __restrict__ order, const int64_t* __restrict__ bin_start,
-                              double rc2, bool self_inter, int64_t out, int32_t* __restrict__ snd,
+                              double rc2, bool self_inter, int64_t rcv_limit, int64_t out, int32_t* __restrict__ snd,
                               int32_t* __restrict__ rcv, int32_t* __restrict__ shift, int32_t* err,
                               unsigned long long* bad_pair) {
   const int n0 = T.n[0], n1 = T.n[1], n2 = T.n[2];
@@ -118,14 +118,12 @@ __device__ int64_t lane_pairs(int64_t i, int lane, int64_t N, const double* __re
     } else if (l2 < 0 || l2 >= n2) {
       continue;
     }
-    const double sx = q0 * T.cell[0] + q1 * T.cell[3] + q2 * T.cell[6];
-    const double sy = q0 * T.cell[1] + q1 * T.cell[4] + q2 * T.cell[7];
-    const double sz = q0 * T.cell[2] + q1 * T.cell[5] + q2 * T.cell[8];
     const int64_t cell_id = T.bin_off + (int64_t(l0) * n1 + l1) * n2 + l2;
+    const double xiv[3] = {xi, yi, zi};
     for (int64_t t = bin_start[cell_id]; t < bin_start[cell_id + 1]; ++t) {
       const int64_t j = order[t];
-      const double dx = xw[3 * j] + sx - xi, dy = xw[3 * j + 1] + sy - yi, dz = xw[3 * j + 2] + sz - zi;
-      if (!(dx * dx + dy * dy + dz * dz < rc2)) continue;
+      if (j >= rcv_limit) continue;  // receivers past the limit are not wanted (a domain's ghosts, #39)
+      if (!(nl_pair_r2(T, q0, q1, q2, xw + 3 * j, xiv) < rc2)) continue;
       if (j == i && q0 == 0 && q1 == 0 && q2 == 0 && !self_inter) continue;
       // shift for the unwrapped input positions
       const long long s0 = (long long)q0 - wrap[3 * j] + wi0;
@@ -166,7 +164,7 @@ __global__ void k_nl_pairs(int64_t N, const double* __restrict__ pos, const int6
                            const NlSys* __restrict__ tab, const int64_t* __restrict__ bin_id,
                            const int32_t* __restrict__ wrap, const double* __restrict__ xw,
                            const int64_t* __restrict__ order, const int64_t* __restrict__ bin_start,
-                           double rc2, bool self_inter, int64_t* __restrict__ counts_or_offsets,
+                           double rc2, bool self_inter, int64_t rcv_limit, int64_t* __restrict__ counts_or_offsets,
                            int32_t* __restrict__ snd, int32_t* __restrict__ rcv,
                            int32_t* __restrict__ shift, int32_t* err, unsigned long long* bad_pair) {
   const int lane = threadIdx.x & 31;
@@ -175,7 +173,7 @@ __global__ void k_nl_pairs(int64_t N, const double* __restrict__ pos, const int6
   const NlSys& T = tab[sys[i]];
   // pass 1: this lane's neighbours
   int64_t mine = lane_pairs<false>(i, lane, N, pos, T, bin_id[i], wrap, xw, order, bin_start, rc2, self_inter,
-                                   0, snd, rcv, shift, err, bad_pair);
+                                   rcv_limit, 0, snd, rcv, shift, err, bad_pair);
   // exclusive scan over the lanes (and the total, for the count pass)
   int64_t inclusive = mine;
   for (int d = 1; d < 32; d <<= 1) {
@@ -187,7 +185,7 @@ __global__ void k_nl_pairs(int64_t N, const double* __restrict__ pos, const int6
     return;
   }
   // pass 2: write the neighbours after those of the lanes before this one
-  lane_pairs<true>(i, lane, N, pos, T, bin_id[i], wrap, xw, order, bin_start, rc2, self_inter,
+  lane_pairs<true>(i, lane, N, pos, T, bin_id[i], wrap, xw, order, bin_start, rc2, self_inter, rcv_limit,
                    counts_or_offsets[i] + inclusive - mine, snd, rcv, shift, err, bad_pair);
 }
 
@@ -218,7 +216,8 @@ void cuda_nl_assign(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t 
 void cuda_nl_pairs(bool fill, int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t tab,
                    uintptr_t bin_id, uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start,
                    double cutoff, bool self_interaction, uintptr_t counts_or_offsets, uintptr_t snd,
-                   uintptr_t rcv, uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream) {
+                   uintptr_t rcv, uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream,
+                   int64_t receiver_limit) {
   if (n_atoms <= 0) return;
   const int block = 128;  // four warps, one atom each
   const int64_t grid = (n_atoms + 3) / 4;
@@ -229,7 +228,7 @@ void cuda_nl_pairs(bool fill, int64_t n_atoms, uintptr_t pos, uintptr_t system, 
         n_atoms, ptr<const double>(pos), ptr<const int64_t>(system), ptr<const NlSys>(tab),
         ptr<const int64_t>(bin_id), ptr<const int32_t>(wrap), ptr<const double>(xw),
         ptr<const int64_t>(order), ptr<const int64_t>(bin_start), rc2, self_interaction,
-        ptr<int64_t>(counts_or_offsets), ptr<int32_t>(snd), ptr<int32_t>(rcv), ptr<int32_t>(shift),
+        receiver_limit < 0 ? n_atoms : receiver_limit, ptr<int64_t>(counts_or_offsets), ptr<int32_t>(snd), ptr<int32_t>(rcv), ptr<int32_t>(shift),
         ptr<int32_t>(err), ptr<unsigned long long>(bad_pair));
   };
   if (fill) args(k_nl_pairs<true>);

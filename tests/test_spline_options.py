@@ -124,3 +124,32 @@ def test_cuda_reprepare_resets_error(program, precision):
     tm.engine.set_options(True, 1e-7, BUDGET)
     assert_same_result(tm.compute(structures), expected)
     assert tm.spline_error == fresh.spline_error
+
+
+def test_spline_budget_defaults_per_device():
+    """The default spline budget follows the device (#21): 2 GiB on CPU, 512 MiB on Metal, and on CUDA 1/16
+    of GPU memory between 512 MiB and 4 GiB (MACE-OMAT-0 medium needs 871 MB in fp32, 1742 MB in fp64)."""
+    from turbomace.model import default_spline_budget
+
+    assert default_spline_budget("cpu") == 2 << 30
+    assert default_spline_budget("metal") == 512 << 20
+    b = default_spline_budget("cuda:0")
+    assert 512 << 20 <= b <= 4 << 30
+
+
+def test_load_passes_spline_budget():
+    import pytest
+    from helpers import make_model
+    from turbomace import TurboMACEWarning, load
+    from turbomace.export.mace_export import export_model
+
+    prog = export_model(make_model())
+    assert load(prog).spline_mem_budget == 2 << 30
+    tm = load(prog, spline_mem_budget=1)  # tables cannot fit: the CPU falls back to the exact MLP, with a warning
+    assert tm.spline_mem_budget == 1
+    from helpers import sample_structures
+    with pytest.warns(TurboMACEWarning, match="spline memory budget"):
+        tm.compute(sample_structures()[0])
+    for bad in (-1, 1.5, True, "1"):
+        with pytest.raises(ValueError, match="spline_mem_budget"):
+            load(prog, spline_mem_budget=bad)

@@ -24,7 +24,9 @@ ase
 torchsim
 relax
 md
+lammps
 torch_op
 features
+accuracy
 dispersion
 ```

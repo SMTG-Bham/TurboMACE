@@ -53,11 +53,15 @@ nonnegative integer `steps` and `trajectory_interval`, and positive integer
 
 ## Engine
 
-`model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` sets the radial mode, tolerance, the coefficient-table budget per radial operation (default 512 MiB) and `rmin`, the distance below which the table accuracy is not enforced (it must be positive and below the cutoff; otherwise `ValueError`). The budget excludes other operations, host/device copies and workspaces; it is not a whole-engine memory limit. Past the budget the CPU falls back to the exact radial MLP, and CUDA/Metal raise an error asking you to raise the budget or `spline_tol`. Changing the radial mode or options on a prepared engine rebuilds the tables.
+`model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` sets the radial mode, tolerance, the coefficient-table budget per radial operation (default per device: 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 2 GiB on CPU, 512 MiB on Metal; `turbomace.load(..., spline_mem_budget=bytes)` sets it) and `rmin`, the distance below which the table accuracy is not enforced (it must be positive and below the cutoff; otherwise `ValueError`). The budget excludes other operations, host/device copies and workspaces; it is not a whole-engine memory limit. Past the budget the CPU falls back to the exact radial MLP, and CUDA/Metal raise an error asking you to raise the budget or `spline_tol`. Changing the radial mode or options on a prepared engine rebuilds the tables.
 
 :::{note}
 The spline memory budget behaviour for models with many elements or element-pair-dependent radials has not been tested at scale.
 :::
+
+On CUDA, `model.engine.auto_tile` (default `True`) runs interaction layers over receiver tiles when the untiled plan does not fit in free device memory; `model.engine.tile_rows = n` fixes the tile size (`0`: automatic or off), and `model.engine.keep_tiles` (`-1` automatic, `0`, `1`) chooses between keeping the tile values each layer's backward reads and recomputing them per tile (`TM_TILE_KEEP=0/1` sets the initial value). `model.engine.tf32` (default `False`) runs the float32 engine's dense layers on TF32 tensor cores (faster, less accurate; see {doc}`compute`). `model.engine.tile_geometry`, `lazy_tile_lists`, `keep_narrow`, `recompute_inputs` and `regrow_tiles` switch the other large-system memory/speed trade-offs individually; see the table in {doc}`compute`. `model.prepare_graph(...)` lets the engine own a neighbour list's graph so later `compute_torch` calls pass `sender=receiver=shifts=None` with `cells=`, and `model.engine.release_workspace()` frees the node arena and tile buffers until the next call. See {doc}`compute` (Large systems).
+
+On CUDA, `model.engine.checkpointing = True` recomputes each interaction layer's internal values just before that layer's backward pass instead of keeping them from the forward pass. Results are bit-identical; on MACE-OMAT-0 medium it lowers device memory per atom by about 1.3x (fp32 71 to 55 KB/atom, fp64 132 to 100 KB/atom) and costs about 8% of the call time. It is off by default. `model.engine.memory_report()` returns the engine's device memory by category.
 
 ## Warnings
 
@@ -65,7 +69,7 @@ Fallbacks and unmet spline-accuracy targets produce a `turbomace.TurboMACEWarnin
 
 | Where | Condition | Fallback |
 |---|---|---|
-| CPU | The spline tables exceed the memory budget (512 MB by default) | The exact radial MLP, much slower (about 20 times on MACE-OMAT-0 medium with eight listed elements) |
+| CPU | The spline tables exceed the memory budget (2 GiB by default on CPU) | The exact radial MLP, much slower (about 20 times on MACE-OMAT-0 medium with eight listed elements) |
 | CUDA | A convolution or symmetric-contraction layer cannot use the NVRTC-specialised kernels (the model exceeds the size limits, or NVRTC compilation fails) | The generic CUDA kernels, several times slower |
 | Metal | A convolution layer cannot use the model-specialised kernels (the run-time shader compilation fails) | The generic Metal kernels, several times slower |
 | Metal | The symmetric contraction exceeds the specialisation limits (more than 160 stored monomials, 1500 entries per block, 64 input components or 4000 entries in total) | The generic Metal kernels, much slower |
@@ -95,7 +99,8 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 | `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine. See below. |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) or the model-specialised kernels (Metal) and use the generic ones. |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off or on. Default: automatic for systems under 256 atoms. |
-| `TM_PLAN=0` | CUDA: keep every node value (data and gradient) in its own buffer for the whole call instead of placing them in one arena by lifetime. For A/B comparisons and debugging; it uses about 2.6x more device memory on MACE-OMAT-0 medium. |
+| `TM_PLAN=0` | CUDA: keep every node value (data and gradient) in its own buffer for the whole call instead of placing them in one arena by lifetime. For A/B comparisons and debugging; it uses about 2.6x more device memory on MACE-OMAT-0 medium. Also disables tiling. |
+| `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default `262144`; smaller graphs are sorted on the host). Both builds give identical graphs; `1` forces the GPU build (testing). |
 | `TM_ISA=base\|v3\|v4` | Force a CPU instruction-set module. Unset selects the best supported module; unavailable forced variants warn and fall back to the baseline. |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy. On Metal also the pipeline thread limits (a register-pressure indicator) and the conv and symmetric-contraction sizes. |
 | `TM_TIMING=1` | Metal: one line per call with host, encode, GPU and post-processing times and a dispatch census. |

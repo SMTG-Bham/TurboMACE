@@ -43,7 +43,7 @@ import numpy as np
 import torch
 
 from .._graph_version import next_graph_version
-from ..neighbors import batched_neighbor_list, skin_bound, skin_reference
+from ..neighbors import batched_neighbor_list, image_shifts, skin_bound, skin_reference
 from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, det33, expm
 from .optimizers import OPTIMIZERS, Layout, make_optimizer
 
@@ -247,6 +247,22 @@ def _dispersion_inputs(tm, charges, cell, pbc, items):
     return dict(cells=cell, pbc=pbc, total_charges=q)
 
 
+def _image_shift_engine(tm, shifts_idx) -> bool:
+    """Whether to hand int32 image indices to the engine (a CUDA TurboMACE model and the compact list);
+    duck-typed models keep receiving float64 shift vectors."""
+    from ..model import TurboMACE
+
+    return bool(isinstance(tm, TurboMACE) and tm.is_cuda and shifts_idx.dtype == torch.int32)
+
+
+def _release_for_rebuild(tm, n_atoms: int) -> None:
+    """Free a large CUDA engine's arena before a neighbour-list rebuild, which must fit next to it (#32)."""
+    from ..model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
+
+    if isinstance(tm, TurboMACE) and tm.is_cuda and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS:
+        tm.engine.release_workspace()
+
+
 def _dispersion_charges(tm, structures):
     """Total charge of every structure for a dispersion-corrected model (``None`` otherwise or for D3)."""
     disp = getattr(tm, "dispersion", None)
@@ -420,7 +436,7 @@ def _element_groups(tm, dev, items):
     parts.append((sorted(cur), cur_items))
     warnings.warn(f"radial spline tables for all {len(union)} elements of the run exceed the spline memory "
                   f"budget; relaxing {len(parts)} groups of structures by element set one after another. "
-                  "Raise the budget (model.engine.set_options) to batch them together.",
+                  "Raise the budget (turbomace.load(..., spline_mem_budget=bytes)) to batch them together.",
                   TurboMACEWarning, stacklevel=3)
     return parts
 
@@ -606,19 +622,29 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
                 if need_refill:
                     continue
         if rebuild:
+            b.nl = None  # the old list is not needed while the new one is built (about 20 bytes per edge)
+            _release_for_rebuild(tm, b.n_atoms)
             snd, rcv, esys, shifts_idx = batched_neighbor_list(pos, cell, b.pbc, r_list, b.system,
-                                                               len(b.counts))
+                                                               len(b.counts), compact=True)
             b.nl = {"sender": snd.to(dev), "receiver": rcv.to(dev), "esys": esys.to(dev),
                     "shifts_idx": shifts_idx.to(dev), "version": next_graph_version(),
                     "ref": skin_reference(pos, cell, b.pbc, b.system)}
             stats.rebuilds += 1
         nl = b.nl
-        shifts = torch.einsum("ej,ejk->ek", nl["shifts_idx"], cell[nl["esys"]]).contiguous()
+        kw = _dispersion_inputs(tm, charges, cell, b.pbc, b.items)
         try:
-            res = tm.compute_torch(pos.contiguous(), b.species, b.system32, nl["sender"],
-                                   nl["receiver"], shifts, len(b.counts), nl["version"],
-                                   forces=True, virial=relax_cell,
-                                   **_dispersion_inputs(tm, charges, cell, b.pbc, b.items))
+            if "sender" in nl and _image_shift_engine(tm, nl["shifts_idx"]):
+                # the engine keeps the graph and image indices (#32): the list's arrays are freed here
+                tm.prepare_graph(b.species, b.system32, nl.pop("sender"), nl.pop("receiver"), nl.pop("shifts_idx"),
+                                 len(b.counts), nl["version"])
+                nl.pop("esys", None)
+            if "sender" not in nl:  # engine-owned graph: the cell forms the shifts (#31)
+                edges = (None, None, None)
+                kw["cells"] = cell.contiguous()
+            else:
+                edges = (nl["sender"], nl["receiver"], image_shifts(nl["shifts_idx"], cell, nl["esys"]))
+            res = tm.compute_torch(pos.contiguous(), b.species, b.system32, *edges, len(b.counts), nl["version"],
+                                   forces=True, virial=relax_cell, **kw)
         except RuntimeError as exc:
             if kind != "cuda" or not _is_oom(exc):
                 raise

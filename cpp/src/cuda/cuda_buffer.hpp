@@ -58,7 +58,9 @@ struct DeviceBuffer {
     const size_t max_elements = std::numeric_limits<size_t>::max() / sizeof(T);
     if (m > max_elements || m / 4 > max_elements - m)
       throw std::overflow_error("CUDA buffer allocation size exceeds size_t");
-    const size_t cap = m + m / 4;
+    // 25% headroom for growth, but only about 3% above 64 MiB: multi-GB edge buffers of large systems would
+    // otherwise carry gigabytes of slack (neighbour counts drift by far less between rebuilds)
+    const size_t cap = m + (m * sizeof(T) > (size_t(64) << 20) ? m / 32 : m / 4);
     // Release before allocating to keep growth from requiring both buffers in VRAM. The buffer gives
     // up the pointer first: if cudaFree fails the buffer is already empty, so the destructor cannot
     // free the same pointer a second time.

@@ -1,0 +1,80 @@
+/* LAMMPS pair style for TurboMACE (#40).
+
+   pair_style turbomace model.tmace [precision fp32|fp64] [chunk N]
+   pair_coeff * * El1 El2 ...      (one element symbol per atom type)
+
+   The model is loaded once with Python (turbomace.load) on the rank's GPU; each step runs the CUDA engine
+   on the rank's owned and ghost atoms through the C table of turbomace/lammps_api.h, and the per-layer
+   features (and their gradients) of ghost atoms move through LAMMPS forward/reverse communication. */
+#ifdef PAIR_CLASS
+// clang-format off
+PairStyle(turbomace,PairTurboMACE);
+// clang-format on
+#else
+
+#ifndef LMP_PAIR_TURBOMACE_H
+#define LMP_PAIR_TURBOMACE_H
+
+#include "pair.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+struct tm_lammps_api;
+
+namespace LAMMPS_NS {
+
+class PairTurboMACE : public Pair {
+ public:
+  PairTurboMACE(class LAMMPS *);
+  ~PairTurboMACE() override;
+  void compute(int, int) override;
+  void settings(int, char **) override;
+  void coeff(int, char **) override;
+  void init_style() override;
+  double init_one(int, int) override;
+  int pack_forward_comm(int, int *, double *, int, int *) override;
+  void unpack_forward_comm(int, int, double *) override;
+  int pack_reverse_comm(int, int, double *) override;
+  void unpack_reverse_comm(int, int *, double *) override;
+
+  // called by the engine through the C table: move one column chunk of layer features or gradients
+  void exchange(int reverse, int64_t width, int elem_size, const void *send, void *recv);
+
+ protected:
+  void allocate();
+  void load_model();
+
+  std::string model_path, precision = "fp32";
+  int64_t chunk = 256;     // columns per LAMMPS message, at most (buffers hold rows x chunk doubles)
+  double r_max = 0.0;
+  void *py_model = nullptr;   // the turbomace.TurboMACE object (keeps the engine alive)
+  const tm_lammps_api *api = nullptr;
+  void *state = nullptr;
+  int device = 0;
+  std::vector<int> z_of_type;        // atomic number per LAMMPS type (1-based)
+  std::vector<int> species_of_type;  // model species index per LAMMPS type
+  std::vector<int> model_z;          // atomic numbers of the model, in species order
+
+  // per step
+  std::vector<double> pos, node_e, frc;
+  std::vector<int32_t> species, sender, receiver;
+  int64_t version = 0, last_rows = -1;
+  // owner discovery at rebuild: (rank, row) per atom, LAMMPS order
+  std::vector<double> feat;
+  int64_t width = 0;
+  // the engine halo, rebuilt with the neighbour lists (build_halo): peers with rank -1 (images of own rows,
+  // copied on the device) first, then one peer per (owning rank, image number), exchanged with MPI
+  std::vector<int32_t> peer_rank, peer_tag, send_rows, recv_rows;
+  std::vector<int64_t> send_off, recv_off;
+  int64_t n_self = 0;
+  MPI_Comm halo_comm = MPI_COMM_NULL;
+  int discovering = 0;  // 2: carry (owner rank, owner row) to the ghosts
+  void build_halo();
+};
+
+}    // namespace LAMMPS_NS
+
+#endif
+#endif

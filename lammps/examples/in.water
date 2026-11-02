@@ -1,0 +1,21 @@
+# Water with MACE-OFF through pair_style turbomace (CUDA). Run on 4 ranks, one GPU per rank where possible:
+#   scripts/cluster/lammps_env.sh mpirun -np 4 lmp -in in.water -var model /path/MACE-OFF23_small.tmace \
+#        -var plugin /path/turbomaceplugin.so -var data data.water
+units           metal
+atom_style      atomic
+boundary        p p p
+atom_modify     map array
+read_data       ${data}
+
+plugin          load ${plugin}
+pair_style      turbomace ${model} precision fp32
+pair_coeff      * * H O          # one element per atom type, in the data file's type order
+
+neighbor        1.0 bin
+neigh_modify    every 1 delay 0 check yes
+velocity        all create 300.0 12345 mom yes rot no
+timestep        0.0005           # ps
+fix             nvt all nvt temp 300.0 300.0 0.05
+thermo          50
+thermo_style    custom step temp pe ke etotal press
+run             1000

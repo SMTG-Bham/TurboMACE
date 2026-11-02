@@ -1,0 +1,236 @@
+"""Receiver tiling of interaction layers (#25-#34): tiled results match the untiled path, are deterministic,
+and keeping the tile values the backward reads (#34) gives the same bits as recomputing them per tile."""
+
+import numpy as np
+import pytest
+
+from turbomace import _core
+
+pytestmark = pytest.mark.cuda
+
+
+@pytest.mark.parametrize("name", ["residual", "three_layers", "att", "agnesi_zbl", "bias_readout_multihead"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_tiled_matches_untiled(name, precision):
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from helpers import make_model, sample_structures
+    from model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model(**VARIANTS[name])), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+    ref = tm.compute_graph(g, node_energy=True)
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    for rows in (7, 40):
+        tm.engine.tile_rows = rows
+        for ckpt in (False, True):
+            tm.engine.checkpointing = ckpt
+            by_mode = {}
+            for keep in (0, 1):
+                tm.engine.keep_tiles = keep
+                out = tm.compute_graph(g, node_energy=True)
+                again = tm.compute_graph(g, node_energy=True)
+                for k in ref:
+                    assert np.array_equal(out[k], again[k]), (rows, ckpt, keep, k)
+                    scale = np.abs(ref[k]).max() + 1e-30
+                    assert np.abs(out[k] - ref[k]).max() / scale < tol, (rows, ckpt, keep, k)
+                by_mode[keep] = out
+            for k in ref:
+                assert np.array_equal(by_mode[0][k], by_mode[1][k]), (rows, ckpt, k)
+    tm.engine.keep_tiles = -1
+    tm.engine.tile_rows = 0
+    assert tm.engine.keep_tiles == -1
+    with pytest.raises(ValueError):
+        tm.engine.keep_tiles = 2
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_tradeoff_switches_keep_results(precision):
+    """Each memory/speed trade-off of tiled runs (#35) is its own switch and changes only memory and time:
+    building tile sender lists on demand, keeping narrow values instead of replaying them, recomputing
+    graph-input-derived layer inputs. Same tile size, so every combination must give the same bits."""
+    import itertools
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from helpers import make_model, sample_structures
+    from model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model(**VARIANTS["three_layers"])), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+    e = tm.engine
+    assert (e.lazy_tile_lists, e.keep_narrow, e.recompute_inputs, e.regrow_tiles) == (-1, 64, True, True)
+    e.tile_rows = 7
+    e.checkpointing = True
+    e.keep_tiles = 0
+    e.tile_geometry = 1  # fixed: lazy lists would otherwise switch the automatic geometry choice
+    e.node_virial = 1  # the per-system virial sums another way (test below)
+    ref = None
+    for lazy, narrow, rec in itertools.product((0, 1), (0, 64), (False, True)):
+        e.lazy_tile_lists, e.keep_narrow, e.recompute_inputs = lazy, narrow, rec
+        out = tm.compute_graph(g, node_energy=True)
+        assert e.tile_lists_lazy == bool(lazy)
+        if ref is None:
+            ref = out
+        for k in ref:
+            assert np.array_equal(ref[k], out[k]), (lazy, narrow, rec, k)
+    e.regrow_tiles = False
+    assert not e.regrow_tiles
+    with pytest.raises(ValueError):
+        e.lazy_tile_lists = 2
+    with pytest.raises(ValueError):
+        e.keep_narrow = -1
+
+
+@pytest.mark.parametrize("name", ["three_layers", "agnesi_zbl"])  # plain layers; an edge op (ZBL) in a layer
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_tile_geometry_switch(name, precision):
+    """Tiled layers with edge geometry and harmonics graph-sized (computed once) or per tile (recomputed per
+    tile and layer) agree with the untiled run, in either order on the same graph (#39)."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from helpers import make_model, sample_structures
+    from model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model(**VARIANTS[name])), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+    e = tm.engine
+    assert e.tile_geometry == -1
+    ref = tm.compute_graph(g, node_energy=True)
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    e.tile_rows = 7
+    outs = {}
+    for mode in (1, 0, 1, 0, -1):
+        e.tile_geometry = mode
+        out = tm.compute_graph(g, node_energy=True)
+        if mode >= 0:
+            assert e.geometry_tiled == (mode == 1) or not e.geometry_tiled, (mode, e.geometry_tiled)
+        for k in ref:
+            scale = np.abs(ref[k]).max() + 1e-30
+            assert np.abs(out[k] - ref[k]).max() / scale < tol, (mode, k)
+            if mode in outs:
+                assert np.array_equal(outs[mode][k], out[k]), (mode, k)  # deterministic per mode
+        outs[mode] = out
+    assert not e.geometry_tiled  # small graph: auto keeps geometry graph-sized
+    e.tile_rows = 0
+    with pytest.raises(ValueError):
+        e.tile_geometry = 2
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_sender_chunks_match_one_pass(precision):
+    """Untiled runs can do the conv sender pass in receiver blocks (#36): the same terms summed per block, so
+    results agree to rounding and are deterministic."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from helpers import make_model, sample_structures
+    from model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model(**VARIANTS["three_layers"])), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+    assert tm.engine.sender_chunk_rows == 0
+    ref = tm.compute_graph(g, node_energy=True)
+    tm.engine.sender_chunk_rows = 7
+    out = tm.compute_graph(g, node_energy=True)
+    again = tm.compute_graph(g, node_energy=True)
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    for k in ref:
+        assert np.array_equal(out[k], again[k]), k
+        assert np.abs(out[k] - ref[k]).max() / (np.abs(ref[k]).max() + 1e-30) < tol, k
+    with pytest.raises(ValueError):
+        tm.engine.sender_chunk_rows = -1
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_node_virial_switch(precision):
+    """Tiled runs can add each tile's virials to per-system sums instead of keeping a per-atom buffer (#35):
+    energies and forces unchanged, the virial equal to rounding and deterministic."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model()), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+    e = tm.engine
+    assert e.node_virial == -1
+    e.tile_rows = 7
+    e.node_virial = 1
+    per_atom = tm.compute_graph(g, node_energy=True)
+    e.node_virial = 0
+    per_sys = tm.compute_graph(g, node_energy=True)
+    again = tm.compute_graph(g, node_energy=True)
+    tol = 1e-12 if precision == "fp64" else 1e-6
+    for k in per_atom:
+        assert np.array_equal(per_sys[k], again[k]), k
+        if k == "dE_dstrain":  # the virial
+            assert np.abs(per_sys[k] - per_atom[k]).max() <= tol * (np.abs(per_atom[k]).max() + 1e-30), k
+        else:
+            assert np.array_equal(per_sys[k], per_atom[k]), k
+    with pytest.raises(ValueError):
+        e.node_virial = 3
+
+
+def test_regenerated_edges_match_stored(monkeypatch):
+    """With engine.regen_edges (#35) fully tiled plans drop the stored senders and image shifts and rebuild each
+    tile's from the neighbour search's cell list: TM_REGEN_CHECK compares every tile with the stored graph before
+    dropping it, and the outputs must be the same bits as with stored edges."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    monkeypatch.setenv("TM_REGEN_CHECK", "1")
+    diamond, triclinic, _ = sample_structures()
+    # two systems (GPU neighbour list and compact graph): a rattled diamond cell and a small triclinic one
+    # whose periodic images lie within the cutoff
+    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
+    outs = []
+    for regen in (0, 1):
+        tm = load(export_model(make_model()), device="cuda", precision="fp32")
+        tm.engine.tile_rows = 128
+        tm.engine.node_virial = 1
+        tm.engine.tile_geometry = 1  # per-tile geometry in both runs (regeneration needs it)
+        tm.engine.regen_edges = regen
+        out = tm.compute(atoms, forces=True, stress=True)
+        rep = tm.engine.memory_report()
+        assert (rep["graph_shifts"] == 0) == bool(regen)
+        outs.append(out)
+    for k in outs[0]:
+        assert np.array_equal(np.asarray(outs[0][k]), np.asarray(outs[1][k])), k
+
+
+def test_regen_edges_switch():
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    e = load(export_model(make_model()), device="cuda", precision="fp32").engine
+    assert e.regen_edges == -1
+    e.regen_edges = 1
+    assert e.regen_edges == 1
+    with pytest.raises(ValueError):
+        e.regen_edges = 2
