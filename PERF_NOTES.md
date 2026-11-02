@@ -537,7 +537,7 @@ The generic conv kernels spent ~3000 instructions per edge on index loads, 64-bi
 component indices were runtime tables (layer 2 of OMAT-medium has only Q=86 CG entries and 10 paths). Each conv layer now gets NVRTC-generated kernels
 (recv backward, forward, sender backward) with those constants baked in: h/gout/Y live in registers and every accumulator is a register. Forward and
 sender kernels need no reductions: one warp per (node, 32-channel slab), no shared memory, no barriers. Receiver keeps block-wide shuffle reductions.
-Used only for spline weights (Att block's materialised weights keep the generic kernels); falls back to the generic kernels if NVRTC fails; TM_JIT=0 disables.
+Used for spline weights and, since #23, materialised weights too (Att block, exact radial MLP: a `_wm` variant of each kernel reads Wm[e*K+col], see "Materialised-weight conv kernels" below); falls back to the generic kernels if NVRTC fails; TM_JIT=0 disables.
 Costs: link-time dependency on libnvrtc/libcuda (CUDA::nvrtc, CUDA::cuda_driver), ~1-3 s extra at first call per model.
 
 Steady-state device time per call (SrTiO3, MACE-OMAT-0 medium, A100-40GB, E+F+stress):
@@ -548,8 +548,8 @@ End-to-end harness (bench_vs_symmetrix.py; system-steps/s, torch-sim path with V
 serial fp64 171 / 80.5 (1.38x / 1.47x vs symmetrix fp64 123.6 / 54.7); serial fp32 183 / 118 (1.07x / 1.19x vs symmetrix fp32 171.7 / 99.4);
 batched x8 fp64 306 / 95.4 (2.47x / 1.74x); batched x8 fp32 479 / 162 (2.79x / 1.63x).
 CPU launch is still below device time (e.g. 3.4 ms vs 4.4 ms fp64 at 320 atoms), so CUDA graphs (auto below 256 atoms) would save only 2-4% here.
-Not covered by the JIT: symcon (still generic, ~1.7 ms fp32 at 1080), the edge-MLP/Att path, node ops. Next candidates: JIT symcon, fuse bwd_send into bwd_recv,
-JIT the Att block, ship NVRTC as an optional dependency (dlopen) so wheels without libnvrtc still import.
+Not covered by the JIT: symcon (still generic, ~1.7 ms fp32 at 1080), the edge-MLP itself (GEMMs), node ops. Next candidates: JIT symcon, fuse bwd_send into bwd_recv,
+(done in #23: the Att block's conv) ship NVRTC as an optional dependency (dlopen) so wheels without libnvrtc still import.
 
 
 ## Update: JIT symcon + multi-block virial (commits 6b1a3a0, ac813ae)
@@ -670,3 +670,79 @@ Next ideas (each estimated at a few percent): block several edges per node so th
 End to end (1080 atoms SrTiO3, MACE-OMAT-0 medium, fp32): torch-sim step rebuilding every call 10.67 ms (default list), 10.29 ms (alchemiops), 8.27 ms (ours); list reused 5.51 ms. ASE evaluation with a fresh list: 13.38 ms native, 19.03 ms vesin, 9.51 ms cuda.
 
 The first version (thread per atom) was only 1.04-1.2x alchemiops because ~1000 threads left the GPU idle; warp per atom fixed it. GPU time is about 0.4 ms per call (pair kernels 115 us, sort 49 us); the rest of the 0.75 ms is small torch launches and one sync. Compute-sanitizer (memcheck, racecheck, synccheck, initcheck): 0 errors.
+
+## Materialised-weight conv kernels and the exact radial MLP on CUDA (#23, 2 November 2026)
+
+A100 (bear-pg0102u10a, shared with other jobs on the second GPU), SrTiO3 1080 atoms (`bench/memory_breakdown.perovskite(6)`),
+energy + forces + stress through `TurboMACE.compute`, median of 15 calls after 5 warm-up calls, three alternating runs
+(`build/par_bench.py` in the worktree; not part of the suite).
+
+- **Exact radial MLP on CUDA** (`radial="exact"`, and the over-budget fallback): `CRadial::forward` evaluates the radial
+  MLP per edge in forward mode in r (a `[2E, w]` activation, values in the first E rows and d/dr in the last E, so one
+  cuBLAS GEMM per layer carries both; bias, LayerNorm and activation in one warp-per-edge kernel; post tanh(x^2) and the
+  output cutoff in the last kernel) and materialises `Wm`/`dWm` `[E, n_out]`. The conv reads them through `WSrc`
+  (`dWm` adds dE/dr in the receiver pass, so no chain rule back through the MLP), `edge_sum` likewise. The plan keeps
+  edge geometry graph-sized (`radial_exact` in the geometry check). Memory: 2 x E x n_out values per radial op (Wm,
+  dWm) plus two activations, which are now evaluated in chunks of edges through one scratch shared by all radial ops
+  (see "Exact radial memory" below; first version: two `[2E, max_width]` activations per op).
+  OMAT-0 medium: fp64 spline 10.2 ms, exact 30.4 ms with the generic conv kernels, 19.9 ms with the `_wm` NVRTC kernels
+  (2.0x the tables); fp32 7.2 / 23.0 / 13.5 ms (1.9x). The CPU's exact mode is about 20x its spline mode.
+- **NVRTC conv kernels for materialised weights** (O1): `gen_recv_src`/`gen_fwd_kernel`/`gen_send_kernel` emit a `_wm`
+  variant (no spline location; `w = Wm[e * ws + col]`; receiver pass adds `gWm` for edge_mlp weights or `gw * dWm`
+  into dE/dr for the exact MLP). Built in its own module when a conv first needs it. `TM_JIT_WM=0` keeps the generic
+  kernels for these convs (A/B). Synthetic attention models (`RealAgnosticAttResidualInteractionBlock` in both layers,
+  max_ell 3, r_max 5, elements O/Ti/Sr), TM_JIT_WM=0 -> 1:
+
+  | model | fp64 ms | fp32 ms |
+  |---|---|---|
+  | att 64x0e+64x1o | 24.1 -> 19.4 (1.24x) | 19.4 -> 15.5 (1.25x) |
+  | att 128x0e+128x1o | 36.1 -> 29.0 (1.25x) | 29.5 -> 22.8 (1.30x) |
+  | att 128x0e+128x1o, apply_cutoff=False | 36.2 -> 29.0 (1.25x) | 29.6 -> 23.0 (1.29x) |
+  | OMAT-0 medium, radial="exact" | 30.5 -> 19.9 (1.53x) | 23.1 -> 13.5 (1.71x) |
+
+  Smaller than the 1.9-2.3x of the spline JIT: the rest of an attention step (the edge MLP's GEMMs over E x K, its
+  backward, the materialised E x K weights and gradients) is not touched. The spline path is unchanged (one unused
+  kernel argument): see the before/after rows in the commit message.
+
+
+  Before/after of the whole change (engine-parity build vs par-cuda build, same node, alternating, three runs each,
+  median of the run medians; MACE-OFF23 on a 1536-atom water box `build/make_water.py`, the rest on SrTiO3 1080 atoms):
+
+  | model | fp64 before -> after (ms) | fp32 before -> after (ms) |
+  |---|---|---|
+  | MACE-OMAT-0 medium (spline) | 10.25 -> 10.23 | 7.21 -> 7.25 |
+  | MACE-OFF23 small (spline) | 5.52 -> 5.48 | 4.76 -> 4.77 |
+  | MACE-OFF23 medium (spline) | 11.05 -> 10.68 | 7.46 -> 7.41 |
+  | synthetic residual 128x0e+128x1o | 7.62 -> 7.62 | 5.62 -> 5.58 |
+  | synthetic attention 128x0e+128x1o | 37.01 -> 28.96 | 29.06 -> 22.83 |
+
+  The spline path is within noise (-3% to +0.6%); attention models gain 1.27x.
+
+## Exact radial memory on CUDA (#23 review, 2 November 2026)
+
+The first CUDA exact radial MLP kept two `[2E, max_width]` forward activations per radial op on top of Wm/dWm, none of
+it in the tile planner: MACE-OMAT-0 medium on 1080 atoms of SrTiO3 (79,920 edges) had 5.74 GB of op workspaces in fp64
+(71.8 KB per edge), so the over-budget fallback failed with out-of-memory inside `CRadial::forward` above about 10k atoms
+per 80 GB. Now:
+
+- The activations are evaluated in chunks of edges (offset views of sender/receiver/r and Wm/dWm, no kernel change)
+  through one engine-level `rex_scratch` shared by all radial ops, capped at 1 GiB (`TM_REX_CHUNK` forces a chunk).
+- Wm/dWm (graph-sized whatever the tiles) are in the tile planner (`rex_need`/`rex_held`), and compute throws
+  `OutOfMemory` up front, naming spline_tol/spline_mem_budget, when they cannot fit.
+- The CUDA fallback notice gives the per-edge memory of the radial function and says tiling cannot reduce it.
+
+A100, OMAT-0 medium, SrTiO3 1080 atoms, energy + forces + stress, median of 15 calls after 3 warm-up calls, three
+alternating runs each (`build/rexbench/` in the worktree):
+
+| | fp32 ms | fp32 op workspaces + scratch | fp32 device used | fp64 ms | fp64 op workspaces + scratch | fp64 device used |
+|---|---|---|---|---|---|---|
+| before (per-op `[2E, mw]` x 2) | 14.13, 14.07, 14.11 | 2.87 GB | 3.62 GB | 20.00, 19.98, 19.96 | 5.74 GB | 6.59 GB |
+| chunks, 1 GiB scratch (kept) | 13.64, 14.28, 14.30 | 1.18 + 1.07 GB | 3.00 GB | 20.42, 20.47, 20.45 | 2.37 + 1.07 GB | 4.28 GB |
+| chunks, 256 MiB scratch | 15.04, 15.09, 15.07 | 1.18 + 0.28 GB | 2.20 GB | 21.85, 22.04, 22.32 | 2.37 + 0.28 GB | 3.49 GB |
+
+The 1 GiB cap costs 1% (fp32) and 2% (fp64) at this size for a 2.4x smaller per-edge cost (fp64 71.8 -> 29.6 KB per
+edge, fp32 35.9 -> 14.8 KB). Larger chunks were measured at 20,000/40,000/80,000 edges (fp64 21.0/20.2/20.0 ms): only
+the scratch size matters. Per-edge cost now limits OMAT-0 medium on SrTiO3 (about 74 edges per atom) to roughly 60,000
+atoms in fp32 and 30,000 in fp64 per 80 GB GPU. Only the exact radial path changes; spline models get `rex_need = 0`
+(MACE-OFF23 cannot run on SrTiO3, so the A/B is OMAT only).
+

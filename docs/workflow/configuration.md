@@ -10,7 +10,7 @@ This page lists every option and environment variable. Defaults are shown in the
 | --- | --- | --- | --- |
 | `device` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"` | `"cpu"` | Backend. Anything else raises `ValueError` (`"mps"` is not a device name here: use `"metal"`). `"cuda"` is normalised to `"cuda:0"`. Metal requires a macOS build, `precision="fp32"` and `radial="spline"`. |
 | `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Feature and activation precision; spline coefficients use the same precision. CPU/CUDA geometry and outputs remain float64. Metal host-array geometry and outputs are float64; resident MPS tensors are float32. |
-| `radial` | `"spline"`, `"exact"` | `"spline"` | Spline tables, or the exact radial MLP. CUDA and Metal support only `"spline"`. |
+| `radial` | `"spline"`, `"exact"` | `"spline"` | Spline tables, or the exact radial MLP (CPU and CUDA). Metal supports only `"spline"`. |
 | `spline_tol` | float | `1e-7` | Sampled spline error target relative to the column maximum. Smaller generally means larger tables; unmet targets warn. |
 | `elements` | list of atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements in the structure, so this neither shrinks them nor speeds up steps; it only avoids a rebuild when a new element appears. Extra elements add pair-tables and can exceed the memory budget. |
 | `dispersion` | `None`, `tm.Dispersion(...)` | `None` | Add native CUDA D3(BJ) or D4 energy, forces, strain derivative and atomic energies; see {doc}`dispersion`. |
@@ -53,7 +53,7 @@ nonnegative integer `steps` and `trajectory_interval`, and positive integer
 
 ## Engine
 
-`model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` sets the radial mode, tolerance, the coefficient-table budget per radial operation (default per device: 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 2 GiB on CPU, 512 MiB on Metal; `turbomace.load(..., spline_mem_budget=bytes)` sets it) and `rmin`, the distance below which the table accuracy is not enforced (it must be positive and below the cutoff; otherwise `ValueError`). The budget excludes other operations, host/device copies and workspaces; it is not a whole-engine memory limit. Past the budget the CPU falls back to the exact radial MLP, and CUDA/Metal raise an error asking you to raise the budget or `spline_tol`. Changing the radial mode or options on a prepared engine rebuilds the tables.
+`model.engine.set_options(spline, tol, mem_budget, rmin=0.4)` sets the radial mode, tolerance, the coefficient-table budget per radial operation (default per device: 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 2 GiB on CPU, 512 MiB on Metal; `turbomace.load(..., spline_mem_budget=bytes)` sets it) and `rmin`, the distance below which the table accuracy is not enforced (it must be positive and below the cutoff; otherwise `ValueError`). The budget excludes other operations, host/device copies and workspaces; it is not a whole-engine memory limit. Past the budget the CPU and CUDA fall back to the exact radial MLP with a warning, and Metal raises an error asking you to raise the budget or `spline_tol`. Changing the radial mode or options on a prepared engine rebuilds the tables.
 
 :::{note}
 The spline memory budget behaviour for models with many elements or element-pair-dependent radials has not been tested at scale.
@@ -70,6 +70,7 @@ Fallbacks and unmet spline-accuracy targets produce a `turbomace.TurboMACEWarnin
 | Where | Condition | Fallback |
 |---|---|---|
 | CPU | The spline tables exceed the memory budget (2 GiB by default on CPU) | The exact radial MLP, much slower (about 20 times on MACE-OMAT-0 medium with eight listed elements) |
+| CUDA | The spline tables exceed the memory budget (1/16 of GPU memory between 512 MiB and 4 GiB by default) | The exact radial MLP on the GPU, about 2 times slower on MACE-OMAT-0 medium. It also keeps the radial weights and dW/dr of every edge (2 x K values per edge and radial operation: 15 KB per edge in fp32 and 30 KB in fp64 for MACE-OMAT-0 medium), which tiling cannot reduce, so it caps the system size (MACE-OMAT-0 medium on SrTiO3: about 60,000 atoms in fp32 or 30,000 in fp64 per 80 GB GPU). A system whose weights do not fit fails up front with an out-of-memory error that names the remedies |
 | CUDA | A convolution or symmetric-contraction layer cannot use the NVRTC-specialised kernels (the model exceeds the size limits, or NVRTC compilation fails) | The generic CUDA kernels, several times slower |
 | Metal | A convolution layer cannot use the model-specialised kernels (the run-time shader compilation fails) | The generic Metal kernels, several times slower |
 | Metal | The symmetric contraction exceeds the specialisation limits (more than 160 stored monomials, 1500 entries per block, 64 input components or 4000 entries in total) | The generic Metal kernels, much slower |
@@ -82,7 +83,7 @@ budget accounts for this difference. The sampled diagnostic checks both interval
 endpoints and interior quarter/midpoints above `spline_rmin`; it is not a uniform
 bound over all distances or a total-energy/force tolerance.
 
-Choices you make yourself do not warn: `radial="exact"`, `TM_JIT=0` (CUDA and Metal), and the CUDA convolution with feature-dependent (Att block) weights, which has no specialised kernel. To fail on a fallback, or to silence the messages:
+Choices you make yourself do not warn: `radial="exact"` and `TM_JIT=0` (CUDA and Metal). On CUDA the convolution with materialised weights (the Att block's feature-dependent weights, or the exact radial MLP) has its own NVRTC-specialised kernels (`TM_JIT_WM=0` keeps the generic ones for it, for A/B comparisons). To fail on a fallback, or to silence the messages:
 
 ```python
 import warnings
@@ -98,6 +99,7 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 | --- | --- |
 | `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine. See below. |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) or the model-specialised kernels (Metal) and use the generic ones. |
+| `TM_JIT_WM=0` | CUDA: keep the generic convolution kernels for materialised weights (attention blocks, exact radial MLP); the other specialised kernels stay on (A/B). |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off or on. Default: automatic for systems under 256 atoms. |
 | `TM_PLAN=0` | CUDA: keep every node value (data and gradient) in its own buffer for the whole call instead of placing them in one arena by lifetime. For A/B comparisons and debugging; it uses about 2.6x more device memory on MACE-OMAT-0 medium. Also disables tiling. |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default `262144`; smaller graphs are sorted on the host). Both builds give identical graphs; `1` forces the GPU build (testing). |
@@ -111,7 +113,7 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 | `OMP_NUM_THREADS` | Number of CPU threads. |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Needed to load some mace-torch checkpoints with torch 2.6 or later. The tests and the export command set it. |
 
-`TM_PROFILE` and `TM_DEBUG` are read once per process, before the first call, and behave the same on the CPU and CUDA engines: they are on when set to anything except an empty value or `0`. `TM_JIT` disables NVRTC only for the exact value `0`. `TM_GRAPH` is parsed as an integer; unset means automatic. `TM_PLAN` turns the arena off only for the exact value `0`.
+`TM_PROFILE` and `TM_DEBUG` are read once per process, before the first call, and behave the same on the CPU and CUDA engines: they are on when set to anything except an empty value or `0`. `TM_JIT` and `TM_JIT_WM` disable NVRTC only for the exact value `0`. `TM_GRAPH` is parsed as an integer; unset means automatic. `TM_PLAN` turns the arena off only for the exact value `0`.
 
 ## Build time
 

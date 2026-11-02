@@ -129,7 +129,7 @@ These conditions raise instead of returning a number. They are tested and should
 | Non-finite positions or shifts, zero edge length, or an edge distance/inverse not representable by the backend (CPU/Metal evaluations and checked CUDA paths) | `RuntimeError`, the engine stays usable |
 | Invalid tensor dtype (`compute_torch`) | `TypeError` |
 | Wrong device, layout, shape or system count | `ValueError` |
-| Invalid `device`, `radial` or `precision`; `radial="exact"` on CUDA or Metal; fp64 on Metal; `device="mps"` (the name is `"metal"`) | `ValueError` |
+| Invalid `device`, `radial` or `precision`; `radial="exact"` on Metal; fp64 on Metal; `device="mps"` (the name is `"metal"`) | `ValueError` |
 | A model feature missing from `atoms.info` with no default | `ValueError` |
 | Feature values that are non-finite, wrongly shaped or out of range | `ValueError` |
 | Out-of-range graph indices (species, system, sender, receiver) | `RuntimeError` from the engine, before cached metadata changes |

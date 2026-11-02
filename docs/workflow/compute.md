@@ -11,10 +11,10 @@ model = tm.load("model.tmace")                                   # CPU, fp64, sp
 gpu = tm.load("model.tmace", device="cuda")                      # first CUDA device
 gpu1 = tm.load("model.tmace", device="cuda:1", precision="fp32")
 metal = tm.load("model.tmace", device="metal", precision="fp32") # macOS Metal build
-exact = tm.load("model.tmace", radial="exact")                   # CPU only
+exact = tm.load("model.tmace", radial="exact")                   # CPU and CUDA
 ```
 
-`load` also accepts a `turbomace.Program` instead of a path. The arguments are described in {doc}`configuration`. Invalid values raise `ValueError` rather than being ignored: an unknown `device`, `radial` or `precision`, `radial="exact"` on CUDA/Metal, or `precision="fp64"` on Metal. Loading a backend missing from the build raises `RuntimeError`.
+`load` also accepts a `turbomace.Program` instead of a path. The arguments are described in {doc}`configuration`. Invalid values raise `ValueError` rather than being ignored: an unknown `device`, `radial` or `precision`, `radial="exact"` on Metal, or `precision="fp64"` on Metal. Loading a backend missing from the build raises `RuntimeError`.
 
 `elements=` and `model.species_of(numbers)` validate integer atomic numbers in
 `[0, 118]` and reject elements absent from `model.atomic_numbers` before passing
@@ -56,9 +56,9 @@ fp32 agrees with mace-torch to about 2e-5 eV/atom and 2e-4 eV/Å on the tested v
 
 ### Spline or exact radial
 
-By default the radial network is evaluated from spline tables prepared on the first call. `spline_tol` (default `1e-7`) sets a sampled radial error target relative to the column maximum; smaller values generally mean larger tables. FP64 CPU/CUDA models store double coefficients; FP32 and Metal models store float coefficients. `radial="exact"` evaluates the radial MLP itself: it is the validation mode, it is CPU only, and it is slower. `model.spline_error` measures sampled value and derivative errors after coefficient rounding, using double arithmetic for the diagnostic. It excludes backend evaluation roundoff and is not an energy/force error bound. Unmet targets produce accuracy notices; see {doc}`validation`.
+By default the radial network is evaluated from spline tables prepared on the first call. `spline_tol` (default `1e-7`) sets a sampled radial error target relative to the column maximum; smaller values generally mean larger tables. FP64 CPU/CUDA models store double coefficients; FP32 and Metal models store float coefficients. `radial="exact"` evaluates the radial MLP itself: it is the validation mode, it runs on the CPU and on CUDA (not Metal), and it is slower (about 20 times on the CPU; on CUDA the MLP runs per edge on the GPU and the convolution reads its materialised weights and dW/dr, about 2 times slower than the tables on MACE-OMAT-0 medium). `model.spline_error` measures sampled value and derivative errors after coefficient rounding, using double arithmetic for the diagnostic. It excludes backend evaluation roundoff and is not an energy/force error bound. Unmet targets produce accuracy notices; see {doc}`validation`.
 
-The spline tables are built, on the first call, only for the elements that are in the structure (for a model with element-pair-dependent radials such as OMAT, one table per pair of those elements). `elements=[...]` (a list of atomic numbers) prepares for more elements in advance: it does not make the tables smaller or the steps faster, it only avoids rebuilding them when a new element shows up later. A longer list than the structure needs adds tables, and past the memory budget the CPU falls back to the exact radial MLP (about 20 times slower for MACE-OMAT-0 medium with eight elements, in a test on SrTiO3); see {doc}`../faq`.
+The spline tables are built, on the first call, only for the elements that are in the structure (for a model with element-pair-dependent radials such as OMAT, one table per pair of those elements). `elements=[...]` (a list of atomic numbers) prepares for more elements in advance: it does not make the tables smaller or the steps faster, it only avoids rebuilding them when a new element shows up later. A longer list than the structure needs adds tables, and past the memory budget the CPU and CUDA fall back to the exact radial MLP (on the CPU about 20 times slower for MACE-OMAT-0 medium with eight elements, in a test on SrTiO3; on CUDA about 2 times slower, and its per-edge radial weights, 15 KB per edge in fp32 for MACE-OMAT-0 medium, cap the system size because tiling cannot reduce them); see {doc}`../faq`.
 
 ## Computing for ASE atoms
 

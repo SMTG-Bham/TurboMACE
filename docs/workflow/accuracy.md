@@ -72,7 +72,8 @@ Notes:
   2.6e-14 relative at every `spline_tol`.
 - `agnesi_zbl` has ZBL forces of order 1e3 eV/Å at short range (the triclinic cell). Its absolute spline force error
   at `1e-7` is 1.2e-4 eV/Å, which is 1e-7 relative.
-- CUDA has no exact radial mode, so the exact-versus-spline comparison is CPU only.
+- The exact-versus-spline comparison above is CPU only; the CUDA exact radial mode (#23) is checked against the CPU
+  exact engine and mace-torch in `tests/test_cuda_exact_radial.py`.
 
 ## CUDA engine execution paths (synthetic models, large batch)
 
@@ -82,7 +83,7 @@ Against mace-torch every path below gives the same error as the default path to 
 - fp32: as the fp32 rows above.
 
 The table compares each path with the engine's default (untiled, stored edges, host graph build, JIT kernels,
-planned arena) path. Tolerances: fp64 5e-15 relative, fp32 2e-6 relative (`att` 2e-5), or equal bits where the
+planned arena) path. Tolerances: fp64 5e-15 relative (`att` 3e-14), fp32 2e-6 relative (`att` 2e-5), or equal bits where the
 arithmetic is the same. Models: `residual`, `three_layers`, `agnesi_zbl` and `att` for tiling; the subsets named
 in the test for the others.
 
@@ -97,7 +98,7 @@ in the test for the others.
 | `TM_DEVICE_GRAPH_EDGES=1` (graph built on the GPU) | identical | identical | CUB stable sorts give the host build's order. |
 | `TM_GRAPH=0` / `TM_GRAPH=1` (CUDA graph replay off/on) | identical | identical | The same kernels, launched differently. |
 | `TM_PLAN=0` (each value in its own buffer) | identical | identical | Only buffer placement changes. |
-| `TM_JIT=0` (generic kernels instead of NVRTC-specialised) | F 8.3e-16, NE 4.6e-16 | F 1.3e-7, NE 3.2e-7 | The generic kernels sum the tensor-product paths in another order. |
+| `TM_JIT=0` (generic kernels instead of NVRTC-specialised) | F 8.3e-16, NE 4.6e-16 (`att`: F 3.4e-15, NE 7.8e-15) | F 1.3e-7, NE 3.2e-7 | The generic kernels sum the tensor-product paths in another order. Since #23 the attention conv (materialised weights) is specialised too, so `att` now differs at this level as well. |
 
 ## Domain decomposition and LAMMPS (synthetic `residual` model, against mace-torch on the whole system)
 
@@ -146,7 +147,7 @@ three elements.
 
 ## Not covered
 
-- **Exact radial evaluation on CUDA and Metal.** It does not exist; CUDA and Metal require splines.
+- **Exact radial evaluation on Metal.** It does not exist; Metal requires splines (CUDA has it since #23).
 - **Metal.** No device on the cluster.
 - **NCCL with two GPUs.** The decomposition tests use one GPU (NCCL with one rank, gloo with 2 or 8 ranks).
   `tests/test_domain.py` and `tests/test_dd.py` cover two devices against a single-GPU evaluation.

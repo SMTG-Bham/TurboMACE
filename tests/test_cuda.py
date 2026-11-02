@@ -60,11 +60,13 @@ def test_cuda_tf32_switch():
                 assert d < 1e-2, (k, d)
 
 
-def test_cuda_spline_budget_error_names_the_option():
-    """Over the spline budget CUDA cannot fall back to the exact MLP: the error says how much the tables need
-    and how to raise the budget (#21)."""
+def test_cuda_spline_budget_notice_names_the_option():
+    """Over the spline budget CUDA falls back to the exact MLP (#23) with a notice that says how much the tables
+    need and how to raise the budget (#21)."""
+    from turbomace import TurboMACEWarning
+
     tm = load(export_model(make_model()), device="cuda", spline_mem_budget=1)
-    with pytest.raises(RuntimeError, match=r"spline_mem_budget=bytes.*need .* MB"):
+    with pytest.warns(TurboMACEWarning, match=r"need .* MB.*exact radial MLP.*set_options"):
         tm.compute(sample_structures()[0])
     assert load(export_model(make_model()), device="cuda").spline_mem_budget >= 512 << 20
 
