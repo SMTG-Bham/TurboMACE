@@ -617,7 +617,9 @@ AtmCounts atm_term(const Model& m, const Graph& graph, const double* x, const do
       int j, s;
     };
     std::vector<Site> sites;
-#pragma omp for schedule(dynamic, 1)
+    // Static round-robin: each thread's scatter buffer always receives the same anchors, so the
+    // thread-ordered reduction below is deterministic for a given thread count.
+#pragma omp for schedule(static, 1)
     for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
       const std::size_t i = static_cast<std::size_t>(ii);
       const Vec3 xi = load(x, ii);
@@ -1758,7 +1760,7 @@ struct D4HostContext::Impl {
       std::vector<double>& sgrad = t_grad[static_cast<std::size_t>(tid)];
       sgrad.assign(3 * n, 0.0);
       double vir[6] = {0, 0, 0, 0, 0, 0};
-#pragma omp for schedule(dynamic, 4)
+#pragma omp for schedule(static, 1)  // deterministic thread-ordered reduction (see atm_term)
       for (std::int64_t aa = 0; aa < static_cast<std::int64_t>(n); ++aa) {
         const std::size_t a = static_cast<std::size_t>(aa);
         const std::size_t sa = static_cast<std::size_t>(species[a]);
