@@ -72,12 +72,17 @@ direct`), MACE-OMAT-0 medium, fp32, SrTiO3, one A100 80 GB, one rank, 1 A skin, 
 | 975,560 | 4.47 / 4.56 | 2.62 | 1.71x |
 | 13,140,360 | out of memory | 52.7 | |
 
+Two A100s, two ranks, 975k atoms: symmetrix (`mpi_message_passing`, `-pk kokkos ... gpu/aware off`: this
+OpenMPI is not GPU-aware, and Kokkos border communication with device buffers crashes) 2.54 s per step,
+TurboMACE 1.41 s (1.80x); from one to two GPUs symmetrix gains 1.76x, TurboMACE 1.86x.
+
 Energies agree to float32 rounding (975k atoms: 1.8e-7 eV/atom). The largest system on one A100: symmetrix
 975k atoms (1.31M needs another 2.5 GiB, 1.71M a 33 GiB buffer), TurboMACE 13.1M atoms (14.9M runs out of
 memory). Our bare engine on the same atoms takes 2.30 s at 975k and 92 ms at 40k: inside LAMMPS the ghost
 atoms (every layer processes them) push the 975k case into tiled execution; the skin pairs cost 2% (0.3 A skin:
-2.56 s). On one rank the per-layer ghost exchange stays on the GPU (every ghost is an image of an owned atom);
-on several ranks it goes through LAMMPS communication and host memory.
+2.56 s). The per-layer exchange keeps periodic images of a rank's own atoms on the GPU (on one rank that is every
+ghost) and sends only the rows other ranks need, directly to the owning rank with MPI, staged through pinned
+host memory.
 
 Not done yet: a Kokkos/device-resident version (the exchange and the positions and forces go through host
 memory), CPU and Metal engines (the per-layer exchange is CUDA only), and a native `.tmace` reader.

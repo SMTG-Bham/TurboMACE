@@ -363,7 +363,9 @@ MACE-OMAT-0 medium fp32, SrTiO3, one A100, one rank, 1 A skin, s per MD step): 4
 symmetrix 4.47 (capacity) / 4.56 (speed), ours 3.39 -> 2.62 (1.71x); 13.1M atoms ours 52.7 s, symmetrix out of
 memory (largest that runs: 975k for symmetrix, 13.1M for us). Bare engine on the same atoms: 2.30 s (975k,
 untiled), 92 ms (40k); in LAMMPS the ghosts (23% more rows at 975k) make the plan tiled; a 0.3 A skin instead of
-1 A is only 2% faster, so the skin pairs are not the gap.
+1 A is only 2% faster, so the skin pairs are not the gap. Two A100s (two ranks, 975k atoms) with the halo of
+images on the GPU and direct MPI for other ranks' rows: ours 1.41 s per step (1.86x one GPU), symmetrix 2.54 s
+(`gpu/aware off`; 1.76x its one GPU): 1.80x.
 
 OFF-small on one A100 after #39's changes (fp32, water, M atom-steps/s): 0.53M 1.63, 2.04M 1.63 (untiled),
 2.65M 1.61, 4.21M 1.44, 5.18M 1.43.
