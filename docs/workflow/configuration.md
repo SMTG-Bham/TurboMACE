@@ -96,7 +96,7 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 
 | Variable | Effect |
 | --- | --- |
-| `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine. See below. |
+| `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine; CPU-model dispersion prints its per-stage times to stderr. See below. |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) or the model-specialised kernels (Metal) and use the generic ones. |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off or on. Default: automatic for systems under 256 atoms. |
 | `TM_PLAN=0` | CUDA: keep every node value (data and gradient) in its own buffer for the whole call instead of placing them in one arena by lifetime. For A/B comparisons and debugging; it uses about 2.6x more device memory on MACE-OMAT-0 medium. Also disables tiling. |

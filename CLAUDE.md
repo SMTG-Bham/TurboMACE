@@ -60,7 +60,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 ## Environment variables
 | Variable | Effect |
 |---|---|
-| `TM_PROFILE=1` | Per-op timings (CPU) and CUDA-event timings per op (GPU). `TM_PROFILE` and `TM_DEBUG` are on unless unset, empty or `0`, on both backends (`env_flag` in `turbomace/env.hpp`) |
+| `TM_PROFILE=1` | Per-op timings (CPU) and CUDA-event timings per op (GPU); per-stage times of the host (CPU) dispersion. `TM_PROFILE` and `TM_DEBUG` are on unless unset, empty or `0`, on both backends (`env_flag` in `turbomace/env.hpp`) |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) / model-specialised kernels (Metal) and use the generic ones |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
 | `TM_PLAN=0` | CUDA: every node value in its own buffers instead of the lifetime-planned arena (A/B, debugging); also no tiling |
@@ -98,6 +98,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
   - Nodes are sorted by species.
   - Edges are sorted by receiver (CSR) with a transpose CSR by sender.
   - Reductions are deterministic.
+- `cpp/dispersion/`: D3(BJ)/D4/EEQ/ATM (migrated Vanderfast). CUDA models use `src/cuda` + `bridge.cu` (`_core.DispersionContext`, `compute_dispersion_ptr`); CPU models use the host float64 OpenMP contexts `src/host/host_context.cpp` + `host_bridge.cpp` (`HostDispersionContext`, #23), a separate CMake target built without nvcc into `_core`, `_core_v3` and `_core_v4` (Python takes it from the `_isa`-selected module, `dispersion._host_module`), added after `engine.compute` by `TurboMACE._add_host_dispersion`. The host terms mirror the CUDA kernels (owner rows for pair/CN/reverse passes, ATM once per triangle at the canonical anchor, EEQ lattice sums screened and separable as in `k_eeq_tiles.cu`, dense LU instead of MINRES): change both together. Scatter loops (ATM, EEQ reverse) use static round-robin schedules so per-thread reductions are deterministic. `TM_PROFILE=1` prints host stage times. Metal raises `ValueError` (Mac follow-up in `TODO.md`). Tests: `tests/test_dispersion_cpu.py` (fixtures, CUDA parity marked `cuda`), timings `bench/dispersion_cpu.py` (`--cpu-time` for A/B on a shared node).
 - `cpp/src/cpu/*`: CPU ops. The `*_host.hpp` headers are shared with CUDA for host-side setup.
 - `cpp/src/metal/`: the Metal backend (Apple GPUs). `kernels.hpp` holds the MSL source (compiled at run time with `newLibraryWithSource`, no offline Metal toolchain), `metal_engine.mm` the engine; Python binding in `cpp/bindings/metal_binding.cpp`, tests in `tests/test_metal.py` (marker `metal`).
   - Two entry points: `compute` (host float64 arrays, as above) and `compute_device` (torch MPS tensors in place: buffer handle + storage offset, float32 only; geometry, spline location, dE/dvec, forces and virial are GPU kernels in `kernels.hpp::kDevice`, energies use compensated sums; the spherical-harmonics source is `sph_harm_gen.hpp` converted for MSL by CMake into `build/.../generated/sph_msl.hpp`). `torch.mps.synchronize()` runs before each call. The torch-sim model keeps the neighbour list and skin test on the host in float64.
