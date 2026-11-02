@@ -61,14 +61,17 @@ class PairTurboMACE : public Pair {
   std::vector<double> pos, node_e, frc;
   std::vector<int32_t> species, sender, receiver;
   int64_t version = 0, last_rows = -1;
-  // halo exchange: one chunk of rows x width, LAMMPS atom order (only the border and ghost rows are used)
+  // owner discovery at rebuild: (rank, row) per atom, LAMMPS order
   std::vector<double> feat;
   int64_t width = 0;
-  std::vector<int32_t> border;  // owned rows LAMMPS sends (found once per neighbour-list build)
-  std::vector<char> is_border;
-  std::vector<int32_t> ghost_src;  // one rank: the owned row each ghost is an image of (device-local exchange)
-  int discovering = 0;             // 1: record border rows, 2: carry owner rows to the ghosts
-  void find_border();
+  // the engine halo, rebuilt with the neighbour lists (build_halo): peers with rank -1 (images of own rows,
+  // copied on the device) first, then one peer per (owning rank, image number), exchanged with MPI
+  std::vector<int32_t> peer_rank, peer_tag, send_rows, recv_rows;
+  std::vector<int64_t> send_off, recv_off;
+  int64_t n_self = 0;
+  MPI_Comm halo_comm = MPI_COMM_NULL;
+  int discovering = 0;  // 2: carry (owner rank, owner row) to the ghosts
+  void build_halo();
 };
 
 }    // namespace LAMMPS_NS

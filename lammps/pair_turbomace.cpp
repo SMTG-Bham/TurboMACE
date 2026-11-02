@@ -18,7 +18,10 @@
 #include <mpi.h>
 
 #include <cstring>
+#include <map>
 #include <numeric>
+#include <set>
+#include <unordered_map>
 
 using namespace LAMMPS_NS;
 
@@ -79,6 +82,7 @@ PairTurboMACE::PairTurboMACE(LAMMPS *lmp) : Pair(lmp)
 
 PairTurboMACE::~PairTurboMACE()
 {
+  if (halo_comm != MPI_COMM_NULL) MPI_Comm_free(&halo_comm);
   if (api && state) api->destroy(state);
   if (py_model && Py_IsInitialized()) {
     PyGILState_STATE g = PyGILState_Ensure();
@@ -255,7 +259,7 @@ void PairTurboMACE::compute(int eflag, int vflag)
         receiver.push_back(i);
       }
     }
-    find_border();
+    build_halo();
     ++version;
     last_rows = N;
   }
@@ -263,9 +267,10 @@ void PairTurboMACE::compute(int eflag, int vflag)
   frc.resize(size_t(N) * 3);
   char err[1024] = {0};
   double vir[9] = {0};
+  tm_halo_spec halo{int64_t(peer_rank.size()), peer_rank.data(), send_off.data(), send_rows.data(),
+                    recv_off.data(), recv_rows.data()};
   const int rc = api->compute(state, nlocal, nghost, int64_t(sender.size()), pos.data(), species.data(),
-                              sender.data(), receiver.data(), int64_t(border.size()), border.data(),
-                              comm->nprocs == 1 && !ghost_src.empty() ? ghost_src.data() : nullptr, version,
+                              sender.data(), receiver.data(), &halo, version,
                               int(std::min<int64_t>(chunk, std::max<int64_t>(api->halo_width(state), 1))),
                               &exchange_trampoline, this,
                               node_e.data(), frc.data(), vflag_global ? vir : nullptr, err, sizeof(err));
@@ -288,83 +293,134 @@ void PairTurboMACE::compute(int eflag, int vflag)
   }
 }
 
-// The owned rows LAMMPS sends to other ranks or periodic images: one forward communication of one column
-// whose pack records the owned atoms it is asked for (ghost rows in a list are forwarded copies).
-void PairTurboMACE::find_border()
+// The halo of the current neighbour lists. Each ghost learns its owner (rank, row) from one LAMMPS forward
+// communication of two columns (multi-hop ghosts pass on what they received). Ghosts of this rank's own atoms
+// (periodic images) become device copies; for the others each rank sends its owners the rows it needs, one
+// list per image number (a row appears once per list, as the engine requires per peer), with MPI_Alltoallv.
+void PairTurboMACE::build_halo()
 {
-  const int nlocal = atom->nlocal, nghost = atom->nghost;
-  feat.resize(size_t(int64_t(nlocal) + nghost));
-  width = 1;
-  comm_forward = 1;
-  border.clear();
-  ghost_src.clear();
-  if (comm->nprocs == 1) {  // every ghost is a periodic image of an owned atom: carry the owner row to it
-    for (int i = 0; i < nlocal; ++i) feat[size_t(i)] = double(i);
-    discovering = 2;
-    comm->forward_comm(this);
-    discovering = 0;
-    ghost_src.resize(size_t(nghost));
-    for (int k = 0; k < nghost; ++k) ghost_src[size_t(k)] = int32_t(feat[size_t(nlocal + k)]);
-    return;
+  const int nlocal = atom->nlocal, nghost = atom->nghost, me = comm->me, nprocs = comm->nprocs;
+  const int64_t N = int64_t(nlocal) + nghost;
+  if (halo_comm == MPI_COMM_NULL) MPI_Comm_dup(world, &halo_comm);
+  feat.resize(size_t(2 * N));
+  for (int i = 0; i < nlocal; ++i) {
+    feat[size_t(2 * i)] = double(me);
+    feat[size_t(2 * i + 1)] = double(i);
   }
-  is_border.assign(size_t(nlocal), 0);
-  discovering = 1;
+  width = 2;
+  comm_forward = 2;
+  discovering = 2;
   comm->forward_comm(this);
   discovering = 0;
-  for (int i = 0; i < nlocal; ++i)
-    if (is_border[size_t(i)]) border.push_back(i);
+
+  // per owner rank: per image number, the owner rows wanted and the ghost rows they fill
+  std::map<int, std::vector<std::vector<int32_t>>> want_rows, want_ghosts;
+  std::unordered_map<int64_t, int> seen;
+  for (int k = 0; k < nghost; ++k) {
+    const int r = int(feat[size_t(2 * (nlocal + k))]);
+    const int32_t row = int32_t(feat[size_t(2 * (nlocal + k) + 1)]);
+    const int c = seen[(int64_t(r) << 32) | int64_t(uint32_t(row))]++;
+    auto &wr = want_rows[r], &wg = want_ghosts[r];
+    if (int(wr.size()) <= c) {
+      wr.resize(size_t(c) + 1);
+      wg.resize(size_t(c) + 1);
+    }
+    wr[size_t(c)].push_back(row);
+    wg[size_t(c)].push_back(int32_t(nlocal + k));
+  }
+  // requests to the other owners: [lists, length of each, rows...]
+  std::vector<int> scount(size_t(nprocs), 0), rcount(size_t(nprocs), 0), sdispl(size_t(nprocs), 0),
+      rdispl(size_t(nprocs), 0), sbuf, rbuf;
+  for (int r = 0; r < nprocs; ++r) {
+    sdispl[size_t(r)] = int(sbuf.size());
+    auto it = want_rows.find(r);
+    if (r == me || it == want_rows.end()) continue;
+    sbuf.push_back(int(it->second.size()));
+    for (const auto &l : it->second) sbuf.push_back(int(l.size()));
+    for (const auto &l : it->second) sbuf.insert(sbuf.end(), l.begin(), l.end());
+    scount[size_t(r)] = int(sbuf.size()) - sdispl[size_t(r)];
+  }
+  MPI_Alltoall(scount.data(), 1, MPI_INT, rcount.data(), 1, MPI_INT, halo_comm);
+  int total = 0;
+  for (int r = 0; r < nprocs; ++r) {
+    rdispl[size_t(r)] = total;
+    total += rcount[size_t(r)];
+  }
+  rbuf.resize(size_t(std::max(total, 1)));
+  MPI_Alltoallv(sbuf.data(), scount.data(), sdispl.data(), MPI_INT, rbuf.data(), rcount.data(), rdispl.data(),
+                MPI_INT, halo_comm);
+  std::map<int, std::vector<std::vector<int32_t>>> give;  // per requesting rank: per image number, rows to send
+  for (int r = 0; r < nprocs; ++r) {
+    if (!rcount[size_t(r)]) continue;
+    const int *m = rbuf.data() + rdispl[size_t(r)];
+    const int nl = m[0];
+    auto &g = give[r];
+    g.resize(size_t(nl));
+    int at = 1 + nl;
+    for (int c = 0; c < nl; ++c) {
+      g[size_t(c)].assign(m + at, m + at + m[1 + c]);
+      at += m[1 + c];
+    }
+  }
+  // the engine peers: images of own rows first, then (rank, image number) in rank order
+  peer_rank.clear();
+  peer_tag.clear();
+  send_rows.clear();
+  recv_rows.clear();
+  send_off.assign(1, 0);
+  recv_off.assign(1, 0);
+  auto add = [&](int rank, int tag, const std::vector<int32_t> *snd, const std::vector<int32_t> *rcv) {
+    peer_rank.push_back(rank);
+    peer_tag.push_back(tag);
+    if (snd) send_rows.insert(send_rows.end(), snd->begin(), snd->end());
+    if (rcv) recv_rows.insert(recv_rows.end(), rcv->begin(), rcv->end());
+    send_off.push_back(int64_t(send_rows.size()));
+    recv_off.push_back(int64_t(recv_rows.size()));
+  };
+  if (want_rows.count(me))
+    for (size_t c = 0; c < want_rows[me].size(); ++c) add(-1, 0, &want_rows[me][c], &want_ghosts[me][c]);
+  n_self = int64_t(peer_rank.size());
+  std::set<int> ranks;
+  for (const auto &kv : want_rows)
+    if (kv.first != me) ranks.insert(kv.first);
+  for (const auto &kv : give) ranks.insert(kv.first);
+  for (int r : ranks) {
+    const auto *g = give.count(r) ? &give[r] : nullptr;
+    const auto *w = want_ghosts.count(r) ? &want_ghosts[r] : nullptr;
+    const size_t K = std::max(g ? g->size() : 0, w ? w->size() : 0);
+    for (size_t c = 0; c < K; ++c)
+      add(r, int(c), g && c < g->size() ? &(*g)[c] : nullptr, w && c < w->size() ? &(*w)[c] : nullptr);
+  }
 }
 
-// One column chunk of a layer input (forward: border rows -> ghost rows) or of the ghost rows' gradients
-// (reverse: ghost rows -> their owners, summed), through LAMMPS communication. Only border and ghost rows of
-// `feat` are touched.
+// One column chunk of a layer input (reverse 0: send rows -> the ghosts on other ranks) or of the ghosts'
+// gradients (reverse 1: back to their owners), with MPI between the ranks of each peer. `send` and `recv` hold
+// the MPI peers' rows in the engine's send_off / recv_off layouts (from the first MPI peer).
 void PairTurboMACE::exchange(int reverse, int64_t w, int elem_size, const void *send, void *recv)
 {
-  const int nlocal = atom->nlocal, nghost = atom->nghost;
-  const int64_t N = int64_t(nlocal) + nghost, nb = int64_t(border.size());
-  width = w;
-  if (int64_t(feat.size()) < N * w) feat.resize(size_t(N * w));
-  auto load_row = [&](int64_t row, int64_t k) {  // send row k into feat row `row`
-    double *dst = feat.data() + row * w;
-    if (elem_size == 8)
-      std::memcpy(dst, static_cast<const double *>(send) + k * w, size_t(w) * sizeof(double));
-    else
-      for (int64_t c = 0; c < w; ++c) dst[c] = static_cast<const float *>(send)[k * w + c];
-  };
-  auto store_row = [&](int64_t row, int64_t k) {  // feat row `row` into recv row k
-    const double *src = feat.data() + row * w;
-    if (elem_size == 8)
-      std::memcpy(static_cast<double *>(recv) + k * w, src, size_t(w) * sizeof(double));
-    else
-      for (int64_t c = 0; c < w; ++c) static_cast<float *>(recv)[k * w + c] = float(src[c]);
-  };
-  comm_forward = comm_reverse = int(w);
-  if (!reverse) {
-    for (int64_t k = 0; k < nb; ++k) load_row(border[size_t(k)], k);
-    comm->forward_comm(this);
-    for (int64_t k = 0; k < nghost; ++k) store_row(nlocal + k, k);
-  } else {
-    for (int64_t k = 0; k < nghost; ++k) load_row(nlocal + k, k);
-    for (int64_t k = 0; k < nb; ++k) std::memset(feat.data() + int64_t(border[size_t(k)]) * w, 0, size_t(w) * sizeof(double));
-    comm->reverse_comm(this);
-    for (int64_t k = 0; k < nb; ++k) store_row(border[size_t(k)], k);
+  const MPI_Datatype t = elem_size == 8 ? MPI_DOUBLE : MPI_FLOAT;
+  const std::vector<int64_t> &out = reverse ? recv_off : send_off, &in = reverse ? send_off : recv_off;
+  const int64_t out0 = out[size_t(n_self)], in0 = in[size_t(n_self)];
+  std::vector<MPI_Request> req;
+  req.reserve(2 * peer_rank.size());
+  for (size_t p = size_t(n_self); p < peer_rank.size(); ++p) {
+    const int64_t nin = in[p + 1] - in[p], nout = out[p + 1] - out[p];
+    if (nin) {
+      req.emplace_back();
+      MPI_Irecv(static_cast<char *>(recv) + size_t((in[p] - in0) * w) * size_t(elem_size), int(nin * w), t,
+                peer_rank[p], peer_tag[p], halo_comm, &req.back());
+    }
+    if (nout) {
+      req.emplace_back();
+      MPI_Isend(static_cast<const char *>(send) + size_t((out[p] - out0) * w) * size_t(elem_size), int(nout * w), t,
+                peer_rank[p], peer_tag[p], halo_comm, &req.back());
+    }
   }
+  MPI_Waitall(int(req.size()), req.data(), MPI_STATUSES_IGNORE);
 }
 
 int PairTurboMACE::pack_forward_comm(int n, int *list, double *buf, int, int *)
 {
-  if (discovering == 2) {
-    for (int i = 0; i < n; ++i) buf[i] = feat[size_t(list[i])];
-    return n;
-  }
-  if (discovering) {
-    const int nlocal = atom->nlocal;
-    for (int i = 0; i < n; ++i) {
-      if (list[i] < nlocal) is_border[size_t(list[i])] = 1;
-      buf[i] = 0.0;
-    }
-    return n;
-  }
   for (int i = 0; i < n; ++i) std::memcpy(buf + int64_t(i) * width, feat.data() + int64_t(list[i]) * width, size_t(width) * sizeof(double));
   return int(n * width);
 }

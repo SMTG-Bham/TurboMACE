@@ -59,14 +59,14 @@ struct State {
   Buf pos, species, system, energy, forces, virial, node_e, send_idx, recv_idx, sendbuf, recvbuf, cells;
   Pinned hsend, hrecv;
   int64_t version = -1, n_rows = -1, n_edges = -1;
-  std::vector<int64_t> peer_off;  // device-local exchange: per image peer, prefix offsets (send = recv layout)
+  std::vector<int64_t> send_off, recv_off;  // the halo of the current graph version (copied from the spec)
+  int64_t n_self = 0, n_peers = 0;          // peers with peer_rank -1 first
 };
 
 template <class Eng>
 void run(State& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, const int32_t* species,
-         const int32_t* sender, const int32_t* receiver, int64_t n_send, const int32_t* send_rows,
-         const int32_t* ghost_src, int64_t version, int64_t chunk, tm_exchange_fn exchange,
-         void* user, double* node_energy, double* forces, double* virial) {
+         const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo, int64_t version, int64_t chunk,
+         tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial) {
   Eng& e = *static_cast<Eng*>(s.engine);
   ck(cudaSetDevice(s.device), "cudaSetDevice");
   const int64_t N = nlocal + nghost;
@@ -79,7 +79,7 @@ void run(State& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, c
     ck(cudaMemset(s.cells.p, 0, 9 * sizeof(double)), "zero cells");
   }
   e.set_image_cells(s.cells.u());
-  if (version != s.version || N != s.n_rows || E != s.n_edges) {  // a new neighbour list or new atoms
+  if (version != s.version || N != s.n_rows || E != s.n_edges) {  // a new neighbour list, halo or atoms
     s.species.ensure(size_t(N) * 4);
     s.system.ensure(size_t(N) * 4);
     ck(cudaMemcpy(s.species.p, species, size_t(N) * 4, cudaMemcpyHostToDevice), "copy species");
@@ -100,68 +100,72 @@ void run(State& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, c
       e.prepare_graph(N, E, 1, s.species.u(), s.system.u(), snd.u(), rcv.u(), ish.u(), version, 0);
       ck(cudaDeviceSynchronize(), "graph build");
     }
-    if (ghost_src) {  // every ghost is an image of an owned row here: one peer per image number (a source row
-      // appears once per peer), send and recv rows aligned, so the engine's pack and unpack do the whole exchange
-      std::vector<int32_t> seen(size_t(std::max<int64_t>(nlocal, 1)), 0);
-      std::vector<std::vector<int32_t>> src, dst;
-      for (int64_t k = 0; k < nghost; ++k) {
-        const int32_t r = ghost_src[k];
-        if (r < 0 || r >= nlocal) throw std::runtime_error("ghost_src names a row that is not owned");
-        const int p = seen[size_t(r)]++;
-        if (p >= int(src.size())) {
-          src.emplace_back();
-          dst.emplace_back();
-        }
-        src[size_t(p)].push_back(r);
-        dst[size_t(p)].push_back(int32_t(nlocal + k));
-      }
-      std::vector<int32_t> sidx, ridx;
-      s.peer_off.assign(1, 0);
-      for (size_t p = 0; p < src.size(); ++p) {
-        sidx.insert(sidx.end(), src[p].begin(), src[p].end());
-        ridx.insert(ridx.end(), dst[p].begin(), dst[p].end());
-        s.peer_off.push_back(int64_t(sidx.size()));
-      }
-      if (src.empty()) s.peer_off.push_back(0);
-      s.send_idx.ensure(std::max<size_t>(sidx.size(), 1) * 4);
-      s.recv_idx.ensure(std::max<size_t>(ridx.size(), 1) * 4);
-      if (!sidx.empty()) {
-        ck(cudaMemcpy(s.send_idx.p, sidx.data(), sidx.size() * 4, cudaMemcpyHostToDevice), "copy image sources");
-        ck(cudaMemcpy(s.recv_idx.p, ridx.data(), ridx.size() * 4, cudaMemcpyHostToDevice), "copy image rows");
-      }
-    } else {  // the halo rows, one peer (LAMMPS moves the rows): the border rows out, all ghosts in
-      s.peer_off.clear();
-      std::vector<int32_t> gh(size_t(std::max<int64_t>(nghost, 1)));
-      std::iota(gh.begin(), gh.end(), int32_t(nlocal));
-      s.send_idx.ensure(size_t(std::max<int64_t>(n_send, 1)) * 4);
-      s.recv_idx.ensure(gh.size() * 4);
-      if (n_send) ck(cudaMemcpy(s.send_idx.p, send_rows, size_t(n_send) * 4, cudaMemcpyHostToDevice), "copy send rows");
-      ck(cudaMemcpy(s.recv_idx.p, gh.data(), gh.size() * 4, cudaMemcpyHostToDevice), "copy ghost rows");
+    // the halo peers: images of own rows first (device copies), then MPI peers
+    s.n_peers = halo ? halo->n_peers : 0;
+    s.send_off.assign(halo && s.n_peers ? halo->send_off : nullptr, halo && s.n_peers ? halo->send_off + s.n_peers + 1 : nullptr);
+    s.recv_off.assign(halo && s.n_peers ? halo->recv_off : nullptr, halo && s.n_peers ? halo->recv_off + s.n_peers + 1 : nullptr);
+    if (s.send_off.empty()) {  // no ghosts to fill: one empty peer
+      s.send_off = {0, 0};
+      s.recv_off = {0, 0};
     }
+    s.n_self = 0;
+    while (s.n_self < s.n_peers && halo->peer_rank[s.n_self] < 0) {
+      if (s.send_off[size_t(s.n_self) + 1] - s.send_off[size_t(s.n_self)] !=
+          s.recv_off[size_t(s.n_self) + 1] - s.recv_off[size_t(s.n_self)])
+        throw std::runtime_error("an image peer needs as many send rows as ghost rows");
+      ++s.n_self;
+    }
+    for (int64_t p = s.n_self; p < s.n_peers; ++p)
+      if (halo->peer_rank[p] < 0) throw std::runtime_error("image peers (rank -1) must come first");
+    const int64_t ns = s.send_off.back(), nr = s.recv_off.back();
+    s.send_idx.ensure(size_t(std::max<int64_t>(ns, 1)) * 4);
+    s.recv_idx.ensure(size_t(std::max<int64_t>(nr, 1)) * 4);
+    if (ns) ck(cudaMemcpy(s.send_idx.p, halo->send_rows, size_t(ns) * 4, cudaMemcpyHostToDevice), "copy send rows");
+    if (nr) ck(cudaMemcpy(s.recv_idx.p, halo->recv_rows, size_t(nr) * 4, cudaMemcpyHostToDevice), "copy ghost rows");
     s.version = version;
     s.n_rows = N;
     s.n_edges = E;
   }
-  const int64_t rows = std::max<int64_t>({ghost_src ? nghost : n_send, nghost, 1});
-  const int64_t cap = rows * std::max<int64_t>(chunk, 1);
+  const int64_t ns = s.send_off.back(), nr = s.recv_off.back();
+  const int64_t cap = std::max<int64_t>({ns, nr, 1}) * std::max<int64_t>(chunk, 1);
   s.sendbuf.ensure(size_t(cap) * esz);
-  if (ghost_src) {  // one buffer: the packed source rows are the ghost rows' data (and back)
+  if (s.n_self == s.n_peers) {
+    // only images of own rows: send and receive layouts are the same, so one buffer is both and the engine's
+    // pack and unpack kernels do the exchange (no copy, no host)
     struct Nop {
       void operator()(int, int64_t) const {}
     };
-    e.set_halo(s.peer_off, s.send_idx.u(), s.peer_off, s.recv_idx.u(), s.sendbuf.u(), s.sendbuf.u(), cap, Nop{});
-  }
-  if (!ghost_src) {
-  s.recvbuf.ensure(size_t(cap) * esz);
-  s.hsend.ensure(size_t(cap) * esz);
-  s.hrecv.ensure(size_t(cap) * esz);
-  auto cb = [&s, n_send, nghost, esz, exchange, user](int kind, int64_t width) {
-    const int64_t ns = kind == 0 ? n_send : nghost, nr = kind == 0 ? nghost : n_send;
-    if (ns) ck(cudaMemcpy(s.hsend.p, s.sendbuf.p, size_t(ns * width) * esz, cudaMemcpyDeviceToHost), "halo out");
-    exchange(user, kind, width, int(esz), s.hsend.p, s.hrecv.p);
-    if (nr) ck(cudaMemcpy(s.recvbuf.p, s.hrecv.p, size_t(nr * width) * esz, cudaMemcpyHostToDevice), "halo in");
-  };
-  e.set_halo({0, n_send}, s.send_idx.u(), {0, nghost}, s.recv_idx.u(), s.sendbuf.u(), s.recvbuf.u(), cap, cb);
+    e.set_halo(s.send_off, s.send_idx.u(), s.recv_off, s.recv_idx.u(), s.sendbuf.u(), s.sendbuf.u(), cap, Nop{});
+  } else {
+    // image peers: device copies; MPI peers: their rows staged through pinned host memory to the caller
+    s.recvbuf.ensure(size_t(cap) * esz);
+    const int64_t s0 = s.send_off[size_t(s.n_self)], r0 = s.recv_off[size_t(s.n_self)];
+    s.hsend.ensure(size_t(std::max<int64_t>({ns - s0, nr - r0, 1}) * std::max<int64_t>(chunk, 1)) * esz);
+    s.hrecv.ensure(size_t(std::max<int64_t>({ns - s0, nr - r0, 1}) * std::max<int64_t>(chunk, 1)) * esz);
+    auto cb = [&s, esz, exchange, user, ns, nr, s0, r0](int kind, int64_t w) {
+      char* sb = static_cast<char*>(s.sendbuf.p);
+      char* rb = static_cast<char*>(s.recvbuf.p);
+      const std::vector<int64_t>& from = kind == 0 ? s.send_off : s.recv_off;  // layout of what was packed
+      const std::vector<int64_t>& to = kind == 0 ? s.recv_off : s.send_off;    // layout the engine unpacks
+      for (int64_t p = 0; p < s.n_self; ++p) {
+        const int64_t rows = from[size_t(p) + 1] - from[size_t(p)];
+        if (rows)
+          ck(cudaMemcpyAsync(rb + size_t(to[size_t(p)] * w) * esz, sb + size_t(from[size_t(p)] * w) * esz,
+                             size_t(rows * w) * esz, cudaMemcpyDeviceToDevice, 0),
+             "image rows");
+      }
+      const int64_t out0 = kind == 0 ? s0 : r0, out1 = kind == 0 ? ns : nr;
+      const int64_t in0 = kind == 0 ? r0 : s0, in1 = kind == 0 ? nr : ns;
+      if (out1 > out0)
+        ck(cudaMemcpy(s.hsend.p, sb + size_t(out0 * w) * esz, size_t((out1 - out0) * w) * esz, cudaMemcpyDeviceToHost),
+           "halo out");
+      exchange(user, kind, w, int(esz), s.hsend.p, s.hrecv.p);
+      if (in1 > in0)
+        ck(cudaMemcpy(rb + size_t(in0 * w) * esz, s.hrecv.p, size_t((in1 - in0) * w) * esz, cudaMemcpyHostToDevice),
+           "halo in");
+      ck(cudaDeviceSynchronize(), "image rows");
+    };
+    e.set_halo(s.send_off, s.send_idx.u(), s.recv_off, s.recv_idx.u(), s.sendbuf.u(), s.recvbuf.u(), cap, cb);
   }
   struct Clear {
     Eng& e;
@@ -203,19 +207,17 @@ void tm_destroy(void* state) {
   delete s;
 }
 int tm_compute(void* state, int64_t nlocal, int64_t nghost, int64_t E, const double* x, const int32_t* species,
-               const int32_t* sender, const int32_t* receiver, int64_t n_send, const int32_t* send_rows,
-               const int32_t* ghost_src, int64_t version, int64_t chunk,
+               const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo, int64_t version, int64_t chunk,
                tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial, char* err,
                int errlen) {
   auto& s = *static_cast<State*>(state);
   try {
     if (s.kind == 0)
-      run<turbomace::CudaEngine>(s, nlocal, nghost, E, x, species, sender, receiver, n_send, send_rows, ghost_src, version,
-                                 chunk, exchange, user,
-                                 node_energy, forces, virial);
+      run<turbomace::CudaEngine>(s, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk, exchange,
+                                 user, node_energy, forces, virial);
     else
-      run<turbomace::CudaEngineF32>(s, nlocal, nghost, E, x, species, sender, receiver, n_send, send_rows, ghost_src, version,
-                                    chunk, exchange, user, node_energy, forces, virial);
+      run<turbomace::CudaEngineF32>(s, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk, exchange,
+                                    user, node_energy, forces, virial);
     return 0;
   } catch (const std::exception& ex) {
     s.version = -1;  // rebuild everything next time
