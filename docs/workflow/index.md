@@ -28,5 +28,6 @@ lammps
 torch_op
 features
 accuracy
+metal-parity
 dispersion
 ```
