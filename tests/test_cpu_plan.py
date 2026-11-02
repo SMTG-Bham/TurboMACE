@@ -52,13 +52,14 @@ np.savez(sys.argv[1], **out)
 
 # TM_PLAN=0: every value in its own vectors (and no first-writer overwrite); TM_OVERWRITE=0: the planned arena
 # with every gradient zeroed and accumulated; TM_SYMCON=0: the symmetric contraction storing every monomial
-@pytest.mark.parametrize("switch", ["TM_PLAN", "TM_OVERWRITE", "TM_SYMCON"])
+@pytest.mark.parametrize("switch,on", [("TM_PLAN", "1"), ("TM_OVERWRITE", "1"), ("TM_SYMCON", "1"),
+                                       ("TM_SYMCON", "2")])
 @pytest.mark.parametrize("names", [list(VARIANTS)[i::4] for i in range(4)], ids=lambda n: n[0])
-def test_planned_arena_is_bit_identical(tmp_path, names, switch):
+def test_planned_arena_is_bit_identical(tmp_path, names, switch, on):
     root = Path(__file__).resolve().parents[1]
     script = PLAN_SCRIPT.replace("NAMES", repr(names))
     results = {}
-    for plan in ("1", "0"):
+    for plan in (on, "0"):
         path = tmp_path / f"plan{plan}.npz"
         env = dict(os.environ, PYTHONPATH=str(root / "tests") + os.pathsep + os.environ.get("PYTHONPATH", ""))
         env[switch] = plan
@@ -66,7 +67,7 @@ def test_planned_arena_is_bit_identical(tmp_path, names, switch):
                              capture_output=True, text=True, timeout=1800)
         assert run.returncode == 0, run.stdout + run.stderr
         results[plan] = dict(np.load(path))
-    planned, own = results["1"], results["0"]
+    planned, own = results[on], results["0"]
     assert planned.keys() == own.keys()
     for key in planned:
         if key.endswith("/allocated"):
