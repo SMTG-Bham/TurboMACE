@@ -703,3 +703,16 @@ energy + forces + stress through `TurboMACE.compute`, median of 15 calls after 5
   backward, the materialised E x K weights and gradients) is not touched. The spline path is unchanged (one unused
   kernel argument): see the before/after rows in the commit message.
 
+
+  Before/after of the whole change (engine-parity build vs par-cuda build, same node, alternating, three runs each,
+  median of the run medians; MACE-OFF23 on a 1536-atom water box `build/make_water.py`, the rest on SrTiO3 1080 atoms):
+
+  | model | fp64 before -> after (ms) | fp32 before -> after (ms) |
+  |---|---|---|
+  | MACE-OMAT-0 medium (spline) | 10.25 -> 10.23 | 7.21 -> 7.25 |
+  | MACE-OFF23 small (spline) | 5.52 -> 5.48 | 4.76 -> 4.77 |
+  | MACE-OFF23 medium (spline) | 11.05 -> 10.68 | 7.46 -> 7.41 |
+  | synthetic residual 128x0e+128x1o | 7.62 -> 7.62 | 5.62 -> 5.58 |
+  | synthetic attention 128x0e+128x1o | 37.01 -> 28.96 | 29.06 -> 22.83 |
+
+  The spline path is within noise (-3% to +0.6%); attention models gain 1.27x.
