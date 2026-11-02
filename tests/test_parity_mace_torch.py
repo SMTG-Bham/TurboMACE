@@ -68,6 +68,9 @@ TOL = {
     "cuda/fp32/tf32|att": dict(E=1e-1, F=3e-2, S=1e-2, NE=1e-1),
     # another path of the same engine against its default path
     "path/fp64": 5e-15,
+    # att: since #23 its conv runs the NVRTC kernels for materialised weights, so TM_JIT=0 changes the summation
+    # order of the attention conv too; its cancellations amplify that (7.8e-15 measured on node energies)
+    "path/fp64|att": 3e-14,
     "path/fp32": 2e-6,
     "path/fp32|att": 2e-5,
     "path/tf32": 2e-3,
