@@ -54,3 +54,18 @@ Sources are in `bench/gaudi/`; build them with `bench/gaudi/build.sh`. All figur
   16 µs. This makes O(E) per-step transfers costly at millions of edges: `[E,4]` up and `[E,3]`
   down cost about 17 ms per step at 6M edges.
 - **Determinism.** Repeated launches are bitwise identical.
+
+### E1: custom TPC kernels
+
+- **Basic route works.** A glue library that exports `GetKernelGuids`, `InstantiateTpcKernel`,
+  `GetShapeInference` and `GetLibVersion` is prepended to `GC_KERNEL_PATH`. Its kernel runs
+  inside a GEMM → custom → GEMM graph with relative error 3.6e-7 against float64.
+- **Load order.** The host process `dlopen`s the glue library before `synInitialize`, so the
+  graph compiler and the host share one instance and one ELF registry.
+- **Runtime-registered kernels.** An ELF registered at run time and selected by a variant key in
+  the node's user params gives bitwise the same results as the embedded one. This is the route
+  for model-specialised kernels compiled at load time with tpc-clang.
+- **Recipe serialisation.** A recipe written with `synRecipeSerialize` replays in a fresh process
+  with no glue library: kernel binaries travel inside the recipe, so a disk cache works.
+- **No C++ runtime in the glue.** The glue libraries depend only on libc, so they cannot clash
+  with whichever libstdc++ the process has loaded.
