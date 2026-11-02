@@ -45,6 +45,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 ### Workstation (Linux, RTX 4080 SUPER)
 - **CUDA env:** `.conda/cuda13`, a venv layered on `.conda/dev` (`--system-site-packages`) with torch 2.9.1+cu130, built with the system CUDA 13.3 (`/usr/local/cuda-13.3`), g++-15 and sm_89. Rebuild with the command in `build_tools/README.md` (CUDA development); it needs `CXXFLAGS=-I.conda/dev/include` for `cblas.h` because the venv is not Conda-activated.
 - The older `.conda/cuda` (torch 2.8.0+cu126) lost its toolkit when Ubuntu's nvcc 12.4 and g++-13 were removed. On 2 November it was rebuilt once for a CUDA 12.6 A/B with a borrowed nvcc 12.6 and the headers from the cu12 pip wheels, so it cannot be rebuilt reproducibly and imports only after `torch`. Use `.conda/cuda13`.
+- **2 November 2026:** the full suite passes (1217 passed, 122 skipped) once `test_receiver_tiling[fp32-agnesi_zbl]` uses the `path/fp32|agnesi_zbl` override (5e-6). Under the earlier 2e-6 it failed at 2.16e-6. That value is bit-identical on CUDA 12.6 and 13.3, and it comes from cuBLAS picking other GEMM kernels for tiles on this GPU, not from tiling error; `docs/workflow/accuracy.md` has the measurements.
 
 ### Both
 - **e3nn with torch>=2.6:** set `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`. The tests and the CLI already set it.

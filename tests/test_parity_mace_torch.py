@@ -69,6 +69,10 @@ TOL = {
     "path/fp64": 5e-15,
     "path/fp32": 2e-6,
     "path/fp32|att": 2e-5,
+    # agnesi_zbl's fp32 forces carry about 1.4e-6 rounding error per path, and a path rounds independently of the
+    # default one when cuBLAS picks other GEMM kernels for its shapes (split-K depends on the SM count): the gap
+    # reaches 2.3e-6 on an RTX 4080 SUPER, with neither path further from fp64 than the default
+    "path/fp32|agnesi_zbl": 5e-6,
     "path/tf32": 2e-3,
     "path/tf32|att": 1e-1,
 }
