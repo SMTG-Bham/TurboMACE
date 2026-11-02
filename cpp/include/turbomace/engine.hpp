@@ -56,13 +56,47 @@ TM_PREC_BEGIN
 using real = float;  // feature type of the float32 CPU engine
 #endif
 
+// A value's data or gradient: its own vector (TM_PLAN=0), or a view into the engine's lifetime-planned arena
+// (#23, F8; the CPU twin of CudaEngineImpl::plan). The vector-like interface is what the ops use.
+struct Buf {
+  std::vector<real> own;
+  real* p = nullptr;
+  size_t n = 0;
+  real* data() { return p; }
+  const real* data() const { return p; }
+  size_t size() const { return n; }
+  bool empty() const { return n == 0; }
+  real& operator[](size_t i) { return p[i]; }
+  const real& operator[](size_t i) const { return p[i]; }
+  real* begin() { return p; }
+  real* end() { return p + n; }
+  const real* begin() const { return p; }
+  const real* end() const { return p + n; }
+  void resize(size_t m) {  // own storage of m elements (kept contents as std::vector::resize)
+    own.resize(m);
+    p = own.data();
+    n = m;
+  }
+  void bind(real* q, size_t m) {  // view of arena memory
+    std::vector<real>().swap(own);
+    p = q;
+    n = m;
+  }
+  void release() {
+    std::vector<real>().swap(own);
+    p = nullptr;
+    n = 0;
+  }
+  size_t owned_bytes() const { return own.capacity() * sizeof(real); }
+};
+
 struct Value {
   Kind kind = Kind::NodeFeat;
   Irreps ir;          // NodeFeat
   int64_t cols = 1;   // Edge / NodeScalar columns
   bool needs_grad = false;
   void* provider = nullptr;  // non-materialised values (radial functions)
-  std::vector<real> data, grad;
+  Buf data, grad;
   int64_t width() const { return kind == Kind::NodeFeat ? ir.dim : cols; }
 };
 TM_PREC_END
@@ -109,6 +143,12 @@ struct Op {
   // release_workspace (the next call reallocates them)
   virtual size_t workspace_bytes() const { return 0; }
   virtual void release_workspace() {}
+  // values whose *data* backward() reads, besides those it always may: the planner (#23) keeps them alive until
+  // then. The default is conservative (every input and the output); ops that read less say so.
+  virtual void bwd_reads(std::vector<int>& v) const {
+    v.insert(v.end(), in.begin(), in.end());
+    v.push_back(out);
+  }
 };
 
 std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int out,
@@ -242,6 +282,18 @@ class Engine {
                     const int32_t* system, const int32_t* sender, const int32_t* receiver, const double* shifts,
                     const int32_t* images, int64_t nl_version, bool need_forces, bool need_virial,
                     double* energy, double* forces, double* virial, double* node_energy);
+  // lifetime-planned arena (#23, F8): every value's data and gradient is a view into one buffer, placed so that
+  // buffers live at the same time do not overlap. Times: forward op i at i, backward op i at 2K-1-i (K ops),
+  // dE/dvec at 2K. A gradient is zeroed when its lifetime starts (zero_at), before the backward op at that time.
+  struct Plan {
+    int64_t N = -1, E = -1;
+    bool backward = false;
+    bool on = false;                              // false: every buffer in its own vector (TM_PLAN=0)
+    std::vector<std::vector<int>> zero_at;        // per time: values whose gradient is zeroed then
+    int64_t used = 0;                             // arena elements in use
+  } plan_;
+  std::vector<real> arena;
+  void plan(int64_t N, int64_t E, bool backward);
   bool owned = false;                 // the cached graph came from prepare_graph and keeps its image indices
   std::vector<uint8_t> ishp;          // packed images (all in [-1, 1]): (n0+1)*9 + (n1+1)*3 + (n2+1), internal order
   std::vector<int8_t> ish8;           // [E,3] internal order

@@ -19,6 +19,7 @@ struct EmbedOp : Op {
   EmbedOp(const Params& p)
       : ir(Irreps::from(p.ints("irreps_out"))), table(cvt<real>(p.reals("table"))) {}
   std::string name() const override { return "embed"; }
+  void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
   void declare(Engine& eng) override {
     auto& v = eng.val(out);
     v.kind = Kind::NodeFeat;
@@ -55,6 +56,7 @@ struct LinearOp : Op {
     if (per_elem) n_el = int(p.i("n_el"));
   }
   std::string name() const override { return per_elem ? "elem_linear" : "linear"; }
+  void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
   void declare(Engine& eng) override {
     auto& v = eng.val(out);
     v.kind = Kind::NodeFeat;
@@ -129,6 +131,7 @@ struct LinearOp : Op {
 // ---------------------------------------------------------------- add
 struct AddOp : Op {
   std::string name() const override { return "add"; }
+  void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
   void declare(Engine& eng) override {
     eng.val(out).kind = eng.val(in[0]).kind;
     eng.val(out).ir = eng.val(in[0]).ir;
@@ -164,6 +167,7 @@ struct ActOp : Op {
   real cst;
   ActOp(const Params& p) : fn(int(p.i("fn"))), cst(p.f("cst")) {}
   std::string name() const override { return "act"; }
+  void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeFeat;
     eng.val(out).ir = eng.val(in[0]).ir;
@@ -209,6 +213,7 @@ struct GateOp : Op {
     for (size_t k = 0; k + 2 < gg.size(); k += 3) gated.push_back({gg[k], gg[k + 1], gg[k + 2]});
   }
   std::string name() const override { return "gate"; }
+  void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeFeat;
     eng.val(out).ir = ir_out;
@@ -272,6 +277,7 @@ struct EdgeSumOp : Op {
   int64_t col;
   EdgeSumOp(const Params& p) : col(p.i("col")) {}
   std::string name() const override { return "edge_sum"; }
+  void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeScalar;
     eng.val(out).cols = 1;
@@ -307,6 +313,10 @@ struct NodeDivOp : Op {
   real a, b;
   NodeDivOp(const Params& p) : a(p.f("a")), b(p.f("b")) {}
   std::string name() const override { return "node_div"; }
+  void bwd_reads(std::vector<int>& v) const override {  // rho and its own output
+    v.push_back(in[1]);
+    v.push_back(out);
+  }
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeFeat;
     eng.val(out).ir = eng.val(in[0]).ir;
@@ -362,6 +372,7 @@ struct ZblOp : Op {
         a_exp(prm.f("a_exp")), a_pref(prm.f("a_prefactor")) {}
   double r_cut = 0;  // model cutoff: edges beyond it (Verlet skin) contribute nothing
   std::string name() const override { return "zbl"; }
+  void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
   void prepare(Engine& eng, const Graph&) override { r_cut = eng.r_max; }
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeScalar;
@@ -424,6 +435,7 @@ struct EnergyOp : Op {
       : scale(p.f("scale")), shift(p.f("shift")), e0(p.reals("e0")),
         n_scaled(p.i("n_scaled")) {}
   std::string name() const override { return "energy"; }
+  void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeScalar;
     eng.val(out).cols = 1;

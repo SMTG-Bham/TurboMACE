@@ -96,6 +96,7 @@ struct SymconOp : Op {
     }
   }
   std::string name() const override { return "symcon"; }
+  void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeFeat;
     eng.val(out).ir = ir_out;

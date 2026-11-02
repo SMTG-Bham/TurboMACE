@@ -41,6 +41,7 @@ struct EdgeMlpOp : Op {
     if (width.back() != K) throw std::runtime_error("edge_mlp: output width mismatch");
   }
   std::string name() const override { return "edge_mlp"; }
+  void bwd_reads(std::vector<int>&) const override {}  // its own stored activations only
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::Edge;
     eng.val(out).cols = K;
@@ -195,6 +196,7 @@ struct NodeInputOp : Op {
   Irreps ir;
   explicit NodeInputOp(const Params& p) : ir(Irreps::from(p.ints("irreps_out"))) {}
   std::string name() const override { return "node_input"; }
+  void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeFeat;
     eng.val(out).ir = ir;

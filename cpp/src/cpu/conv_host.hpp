@@ -205,6 +205,7 @@ struct ConvOp : Op {
     wncol = hi - lo;
   }
   std::string name() const override { return "conv"; }
+  void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }  // not its output
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeFeat;
     eng.val(out).ir = ir_out;

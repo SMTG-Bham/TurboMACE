@@ -61,6 +61,7 @@ void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const
   values.at(op->out).needs_grad = values.at(op->out).needs_grad || ng;
   ops.push_back(std::move(op));
   prepared = false;
+  plan_.N = -1;  // replan
 }
 
 void Engine::set_present_elements(const std::vector<int32_t>& els) {
@@ -352,11 +353,135 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
   owned = true;
 }
 
+// Lifetime-planned arena (#23, F8). Every value's data and gradient gets an interval of times in which it must
+// keep its contents; buffers whose intervals intersect get disjoint arena ranges (first fit, largest first).
+void Engine::plan(int64_t N, int64_t E, bool backward) {
+  static const bool enabled = [] {
+    const char* v = std::getenv("TM_PLAN");
+    return !(v && std::string(v) == "0");
+  }();
+  auto rows = [&](const Value& v) -> int64_t {
+    if (v.provider) return 0;
+    return v.kind == Kind::Edge ? E * v.cols : N * v.width();
+  };
+  if (!enabled) {  // every buffer in its own vector, gradients zeroed together before the backward pass
+    plan_.on = false;
+    for (auto& v : values) {
+      const size_t n = size_t(rows(v));
+      if (v.data.size() != n) v.data.resize(n);
+    }
+    return;
+  }
+  if (plan_.on && plan_.N == N && plan_.E == E && plan_.backward == backward && int64_t(arena.size()) >= plan_.used)
+    return;
+  const int K = int(ops.size());
+  const int64_t T_END = 2 * int64_t(K);  // dE/dvec, forces, virial
+  auto tb = [&](int i) { return 2 * int64_t(K) - 1 - i; };
+  const size_t nv = values.size();
+  std::vector<int> prod(nv, -2);  // producing op, -1: before the ops (harmonics, distances), -2: none
+  prod[size_t(Y_id)] = prod[size_t(r_id)] = -1;
+  for (int i = 0; i < K; ++i)
+    if (ops[size_t(i)]->out >= 0 && prod[size_t(ops[size_t(i)]->out)] == -2) prod[size_t(ops[size_t(i)]->out)] = i;
+  std::vector<char> runs_bwd(size_t(K), 0);
+  for (int i = 0; i < K; ++i)
+    for (int k : ops[size_t(i)]->in) runs_bwd[size_t(i)] = runs_bwd[size_t(i)] || values[size_t(k)].needs_grad;
+  const bool bwd = backward && values[size_t(E_id)].needs_grad;
+  std::vector<int64_t> ds(nv), de(nv), gs(nv, -1), ge(nv, -1);
+  for (size_t v = 0; v < nv; ++v) {
+    ds[v] = prod[v] == -2 ? -1 : prod[v];
+    de[v] = prod[v] == -2 ? T_END : ds[v];
+  }
+  for (int i = 0; i < K; ++i) {
+    for (int k : ops[size_t(i)]->in) de[size_t(k)] = std::max(de[size_t(k)], int64_t(i));
+    if (bwd && runs_bwd[size_t(i)]) {
+      std::vector<int> r;
+      ops[size_t(i)]->bwd_reads(r);
+      for (int k : r) de[size_t(k)] = std::max(de[size_t(k)], tb(i));
+    }
+  }
+  if (bwd) {
+    for (size_t v = 0; v < nv; ++v) {
+      if (!values[v].needs_grad) continue;
+      ge[v] = prod[v] == -2 || prod[v] == -1 ? T_END : tb(prod[v]);  // read by the producer's backward
+      gs[v] = ge[v];
+    }
+    for (int i = 0; i < K; ++i) {
+      if (!runs_bwd[size_t(i)]) continue;
+      for (int k : ops[size_t(i)]->in)
+        if (values[size_t(k)].needs_grad) gs[size_t(k)] = std::min(gs[size_t(k)], tb(i));  // first writer
+    }
+    gs[size_t(E_id)] = std::min(gs[size_t(E_id)], int64_t(K));  // seeded at the start of the backward pass
+  }
+  struct B {
+    int64_t n, s, e, off = -1;
+    int v;
+    bool grad;
+  };
+  std::vector<B> bufs;
+  for (size_t v = 0; v < nv; ++v) {
+    const int64_t n = rows(values[v]);
+    if (n <= 0) continue;
+    bufs.push_back({n, ds[v], de[v], -1, int(v), false});
+    if (bwd && values[v].needs_grad) bufs.push_back({n, gs[v], ge[v], -1, int(v), true});
+  }
+  constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
+  auto up = [&](int64_t n) { return (n + kAlign - 1) / kAlign * kAlign; };
+  std::vector<size_t> order(bufs.size());
+  std::iota(order.begin(), order.end(), size_t(0));
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return bufs[a].n > bufs[b].n; });
+  std::vector<size_t> placed;
+  int64_t used = 0;
+  for (size_t idx : order) {
+    B& b = bufs[idx];
+    std::vector<std::pair<int64_t, int64_t>> busy;  // [off, end) of placed buffers live at the same time
+    for (size_t q : placed) {
+      const B& o = bufs[q];
+      if (o.s <= b.e && b.s <= o.e) busy.push_back({o.off, o.off + up(o.n)});
+    }
+    std::sort(busy.begin(), busy.end());
+    int64_t off = 0;
+    for (auto& [a, z] : busy) {
+      if (a >= off + up(b.n)) break;
+      off = std::max(off, z);
+    }
+    b.off = off;
+    used = std::max(used, off + up(b.n));
+    placed.push_back(idx);
+  }
+  if (int64_t(arena.size()) < used) {
+    std::vector<real>().swap(arena);
+    arena.resize(size_t(used));
+  }
+  for (auto& v : values) {
+    v.data.release();
+    v.grad.release();
+  }
+  plan_.zero_at.assign(size_t(T_END + 1), {});
+  for (const B& b : bufs) {
+    Value& v = values[size_t(b.v)];
+    (b.grad ? v.grad : v.data).bind(arena.data() + b.off, size_t(b.n));
+    if (b.grad && b.v != E_id) plan_.zero_at[size_t(b.s)].push_back(b.v);
+  }
+  plan_.N = N;
+  plan_.E = E;
+  plan_.backward = backward;
+  plan_.used = used;
+  plan_.on = true;
+  if (env_flag("TM_DEBUG")) {
+    int64_t total = 0;
+    for (const B& b : bufs) total += b.n;
+    fprintf(stderr, "[turbomace] plan: %zu buffers, %.1f MB unplanned -> arena %.1f MB\n", bufs.size(),
+            double(total) * sizeof(real) / 1e6, double(used) * sizeof(real) / 1e6);
+  }
+}
+
 void Engine::release_workspace() {
   for (auto& v : values) {
-    std::vector<real>().swap(v.data);
-    std::vector<real>().swap(v.grad);
+    v.data.release();
+    v.grad.release();
   }
+  std::vector<real>().swap(arena);
+  plan_ = Plan{};
   for (auto& op : ops) op->release_workspace();
   std::vector<double>().swap(g_vec);
   std::vector<real>().swap(halo.sendbuf);
@@ -370,14 +495,22 @@ std::map<std::string, int64_t> Engine::memory_report() const {
   if (producer.size() > 1) producer[0] = "sph", producer[1] = "r";
   for (const auto& op : ops)
     if (op->out >= 0 && size_t(op->out) < producer.size()) producer[size_t(op->out)] = op->name();
+  // node_values / edge_values: the sizes of the values' data and gradients (what they would take unplanned);
+  // values_allocated: what is allocated for them, i.e. the planned arena (#23, F8; buffers overlap by lifetime)
+  // plus any value in its own vector
   m["node_values"] = 0;
   m["edge_values"] = 0;
+  int64_t owned_b = 0;
   for (size_t i = 0; i < values.size(); ++i) {
     const Value& v = values[i];
-    const int64_t b = bytes(v.data) + bytes(v.grad);
+    const int64_t b = int64_t((v.data.size() + v.grad.size()) * sizeof(real));
+    owned_b += int64_t(v.data.owned_bytes() + v.grad.owned_bytes());
     m[v.kind == Kind::Edge ? "edge_values" : "node_values"] += b;
     if (b) m["value " + std::to_string(i) + " " + producer[i]] = b;
   }
+  m["arena"] = bytes(arena);
+  m["arena_used"] = plan_.used * int64_t(sizeof(real));
+  m["values_allocated"] = bytes(arena) + owned_b;
   m["n_nodes"] = g.N;
   m["n_edges"] = g.E;
   m["graph"] = bytes(g.species) + bytes(g.system) + bytes(g.elem_ptr) + bytes(g.sender) + bytes(g.receiver) +
@@ -554,10 +687,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       throw std::runtime_error("geometry: nonfinite squared distance for edge " + std::to_string(ue));
     }
   }
-  for (auto& v : values) {
-    if (v.kind == Kind::Edge) v.data.resize(size_t(E * v.cols));
-    else v.data.resize(size_t(N * v.width()));
-  }
+  plan(N, E, need_forces || need_virial);
   {
     Value& Y = values[Y_id];
     const int64_t nY = Y.cols;
@@ -596,15 +726,19 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   if (!need_forces && !need_virial) return;
 
   // ------------------------------------------------------------ backward
-  for (auto& v : values) {
-    if (!v.needs_grad) continue;
-    v.grad.resize(v.data.size());
+  auto zero_grad = [](Value& v) {
     real* gp = v.grad.data();
     const int64_t n = int64_t(v.grad.size()), blk = int64_t(1) << 16;
     const int64_t nblk = (n + blk - 1) / blk;
     TM_PARALLEL_FOR  // gradient buffers are tens of MB: zero them with all threads
     for (int64_t c = 0; c < nblk; ++c) std::fill(gp + c * blk, gp + std::min(n, (c + 1) * blk), real(0));
-  }
+  };
+  if (!plan_.on)
+    for (auto& v : values) {
+      if (!v.needs_grad) continue;
+      if (v.grad.size() != v.data.size()) v.grad.resize(v.data.size());
+      zero_grad(v);
+    }
   if (!values[E_id].needs_grad) {  // energy independent of positions
     if (forces) std::fill(forces, forces + 3 * N, 0.0);
     if (virial) std::fill(virial, virial + 9 * S, 0.0);
@@ -614,9 +748,12 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   if (halo.on)  // ghosts carry no energy
     for (int64_t j = 0; j < N; ++j)
       if (halo.ghost[size_t(j)]) values[E_id].grad[size_t(j)] = real(0);
+  const int64_t K2 = 2 * int64_t(ops.size());
   for (size_t i = ops.size(); i-- > 0;) {
     auto& op = ops[i];
     g.NA = rows_for(i);
+    if (plan_.on)  // gradients whose lifetime starts here (their first writer is this op's backward)
+      for (int v : plan_.zero_at[size_t(K2 - 1 - int64_t(i))]) zero_grad(values[size_t(v)]);
     bool any = false;
     for (int k : op->in) any = any || values[k].needs_grad;
     if (any) {
@@ -629,6 +766,8 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     for (int hv : halo_values(i)) halo_exchange(hv, true);  // ghost rows' gradients to their owners
   }
   g.NA = N;
+  if (plan_.on)  // gradients no op writes (read only at the end)
+    for (int v : plan_.zero_at[size_t(K2)]) zero_grad(values[size_t(v)]);
 
   // dE/dvec per edge from dE/dY and dE/dr
   g_vec.resize(3 * E);
