@@ -72,6 +72,8 @@ class RelaxResult:
         ``VOLUME_RANGE`` of its start (or a single structure ran out of device memory).
     steps : int
         Optimiser steps taken.
+    domain : turbomace.dd.DomainSystem or None
+        With ``domains``: this rank's part of the run (its atoms in ``domain.atoms``).
     """
 
     atoms: object
@@ -79,6 +81,7 @@ class RelaxResult:
     converged: bool
     failed: bool
     steps: int
+    domain: Optional[object] = None
 
 
 @dataclass
@@ -290,7 +293,8 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
           steps: int = 1500, relax_cell: bool = True, pressure: float = 0.0, skin: float = 0.5,
           max_atoms: Optional[int] = None, max_systems: Optional[int] = None,
           batching: str = "auto", serial_atoms: Optional[int] = None, refill="auto",
-          optimizer_kwargs: Optional[dict] = None, return_stats: bool = False):
+          optimizer_kwargs: Optional[dict] = None, return_stats: bool = False, domains=None, gather="auto",
+          halo_buffer_mb: float = 256.0):
     """Relax a list of structures in batches on the model's device.
 
     Parameters
@@ -335,6 +339,16 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
         Overrides of the optimiser's parameters (for example ``maxstep``, ``memory``, ``dt``).
     return_stats : bool, optional
         Also return a :class:`RelaxStats`.
+    domains : None, "auto", tuple or turbomace.dd.Grid, optional
+        Relax one fully periodic structure over the ranks of a ``torch.distributed`` job with
+        :mod:`turbomace.dd` (one GPU per rank, the model loaded on it; every rank calls ``relax`` with the same
+        arguments). Positions only (``relax_cell=False``), with ``"fire"``, ``"fire2"``, ``"abc_fire"`` or
+        ``"lbfgs"``: the optimiser's sums run over all ranks, so the result is the single-GPU one to rounding.
+        ``structures`` may also be a :class:`turbomace.dd.DistributedAtoms`.
+    gather : bool or "auto", optional
+        With ``domains``: gather the final structure on every rank (``"auto"``: up to 20 million atoms).
+    halo_buffer_mb : float, optional
+        With ``domains``: size of each per-layer exchange buffer.
 
     Returns
     -------
@@ -352,6 +366,14 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
     """
     from ..model import as_model
 
+    if domains is not None:
+        from .domains import relax_domains
+
+        if max_atoms is not None or max_systems is not None or serial_atoms is not None:
+            raise ValueError("max_atoms / max_systems / serial_atoms are batch limits; domains= runs one structure")
+        return relax_domains(structures, model, optimizer=optimizer, fmax=fmax, steps=steps, relax_cell=relax_cell,
+                             pressure=pressure, skin=skin, optimizer_kwargs=optimizer_kwargs,
+                             return_stats=return_stats, domains=domains, gather=gather, halo_buffer_mb=halo_buffer_mb)
     if optimizer.lower() not in OPTIMIZERS:
         raise ValueError(f"unknown optimizer {optimizer!r}; choose one of {', '.join(OPTIMIZERS)}")
     if batching not in ("auto", "batched", "serial"):

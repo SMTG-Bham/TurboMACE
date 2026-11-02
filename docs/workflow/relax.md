@@ -32,6 +32,8 @@ Each result holds the final `ase.Atoms`, with a `SinglePointCalculator` that sto
 | `refill` | `"auto"` | When finished structures are replaced by queued ones (see below): `"auto"`, `"eager"` or a live-atom fraction |
 | `optimizer_kwargs` | | Overrides of the optimiser parameters, for example `{"maxstep": 0.1}`, `{"memory": 50}` |
 | `return_stats` | `False` | Also return counters: steps, rebuilds, refills, host syncs, wall time |
+| `domains` | `None` | Relax one structure over many GPUs (see below): `"auto"`, `(px, py, pz)` or a `turbomace.dd.Grid` |
+| `gather` | `"auto"` | With `domains`: gather the final structure on every rank (`"auto"`: up to 20 million atoms) |
 
 Batch limits (`max_atoms`, `max_systems`, `serial_atoms`) must be positive integers
 or `None`. `fmax` must be positive and finite, `steps` a positive integer, and
@@ -46,6 +48,18 @@ All five optimisers run batched on the device, with float64 state. Each structur
 - **ABC-FIRE** (`"abc_fire"`): Echeverri Restrepo and Andric, Comput. Mater. Sci. 218, 111978 (2023). FIRE 2.0 with bias-corrected mixing and a velocity cap per component.
 - **L-BFGS** (`"lbfgs"`): Nocedal and Wright, *Numerical Optimization*, Algorithm 7.4. 20 stored pairs, scaled initial Hessian. The longest row of a step is capped at 0.2 Å.
 - **BFGS** (`"bfgs"`): the inverse-Hessian update (Nocedal and Wright, eq. 6.17). Initial Hessian 70 eV/Å² as in ASE. A pair with non-positive curvature is skipped. It stores a dense matrix per structure, so batches of large cells are limited by a 2 GiB budget.
+
+## Many GPUs
+
+`relax(structure, model, optimizer="fire", relax_cell=False, domains="auto")` relaxes one large structure over
+the ranks of a `torch.distributed` job with `turbomace.dd` (one GPU per rank, the model on it; every rank calls it
+with the same arguments). Each rank's atoms are the optimiser's rows; the optimisers run unchanged with their
+per-structure sums and maxima reduced over the ranks, so every rank takes the same decisions, and atoms that move
+to another domain take their optimiser state (FIRE velocities, L-BFGS history) along. FIRE, FIRE 2.0, ABC-FIRE and
+L-BFGS are supported (BFGS keeps a dense matrix per structure), at a fixed cell only. The result is the
+single-GPU one to rounding (`tests/test_md_domains.py`: eight ranks against one GPU). L-BFGS is sensitive to
+rounding on rough energy surfaces: on the synthetic test model a 1e-12 Å change of the start already grows to
+3e-7 Å after 40 steps on one GPU.
 
 ## Variable cell
 

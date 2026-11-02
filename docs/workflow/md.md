@@ -35,6 +35,9 @@ Each result holds the final `ase.Atoms` with velocities and a `SinglePointCalcul
 | `trajectory_interval` | `0` | Keep the positions every this many steps (`0`: none) |
 | `callback` | | Called with an `MDFrame` (step, structure indices, energies, temperatures, pressures of one batch) at every log step; each call costs one host synchronisation |
 | `return_stats` | `False` | Also return counters: steps, atom-steps, rebuilds, host syncs, batches, wall time |
+| `noise` | `"auto"` | Thermostat random numbers: `"torch"` (one generator per batch), `"hash"` (counter-based: from the seed, the atom and the step, so independent of batching and of the number of GPUs) or `"auto"` (`"torch"`, and `"hash"` with `domains`) |
+| `domains` | `None` | Run one structure over many GPUs (see below): `"auto"`, `(px, py, pz)` or a `turbomace.dd.Grid` |
+| `gather` | `"auto"` | With `domains`: gather the final structure and trajectory frames on every rank (`"auto"`: up to 20 million atoms) |
 
 Units are ASE's for the structures and results (Å, eV, amu; velocities in Å per ASE time unit, as `Atoms.get_velocities`). Structures that carry momenta keep their velocities (minus the centre-of-mass motion with `fix_com`); the others get Maxwell-Boltzmann velocities at their temperature, drawn from `seed` and their index (or `structure_ids`), so they do not depend on batching.
 
@@ -63,7 +66,36 @@ Each step evaluates the whole batch in one engine call and reads one small statu
 
 A structure whose energy or forces become non-finite is returned as `failed`, with its input geometry; the other structures of its batch go on from their last step. On CUDA, an out-of-memory error halves the atom budget and continues the batch's structures from their last completed step in smaller batches; a single structure that does not fit on its own is returned as `failed`.
 
-Velocity Verlet does not depend on the batching: a structure's NVE trajectory is the same alone or in any batch. The thermostat noise comes from one random generator per batch, so a Langevin or Bussi trajectory depends on how the structures were batched (its statistics do not).
+Velocity Verlet does not depend on the batching: a structure's NVE trajectory is the same alone or in any batch. By default the thermostat noise comes from one random generator per batch, so a Langevin or Bussi trajectory depends on how the structures were batched (its statistics do not); with `noise="hash"` it does not.
+
+## Many GPUs
+
+`md(structure, model, ..., domains="auto")` runs one large structure over the ranks of a `torch.distributed` job,
+one GPU per rank, with {doc}`compute`'s `turbomace.dd` underneath: the structure is split over a grid of domains,
+each rank integrates its atoms, and ghost features are exchanged per layer. Every rank calls `md` with the same
+arguments and gets the same result:
+
+```python
+from turbomace import load
+from turbomace.domain import init_from_slurm
+from turbomace.md import md
+
+rank, size, device = init_from_slurm()             # srun: one task per GPU
+model = load("model.tmace", device=device, precision="fp32")
+r = md(atoms, model, ensemble="nvt_langevin", temperature=300, timestep=2.0, steps=100_000, domains="auto")
+```
+
+The integrators are the same steps as above, with the per-structure sums (kinetic energy, centre-of-mass
+momentum, the Bussi chi-square variate) reduced over the ranks. Initial velocities come from the structure's
+single-GPU stream and the thermostat noise is counter-based (`noise="hash"`, the default here), so a trajectory
+does not depend on the number of GPUs: `md(atoms, model, noise="hash")` on one GPU gives the same trajectory to
+rounding (`tests/test_md_domains.py`: NVE, Langevin and Bussi, eight ranks against one GPU, positions within
+1e-8 Å after 30 steps with rebuilds and migration). Results come back in the same form (`MDResult`, `log`,
+`trajectory`), gathered on every rank; `result.domain` is this rank's `DomainSystem`. For systems too large to
+replicate, pass a `turbomace.dd.DistributedAtoms` instead of an `ase.Atoms` and `gather=False` (`result.atoms`
+is then `None`); `turbomace.dd.md` offers checkpoints, per-rank trajectory files and load balancing for those
+runs. `domains` needs a fully periodic structure, a positive `skin` and one structure per call: batches of
+structures go to `turbomace.MultiGPU`.
 
 ## Neighbour lists
 

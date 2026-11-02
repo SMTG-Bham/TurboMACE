@@ -63,6 +63,9 @@ class MDResult:
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
     trajectory_steps : numpy.ndarray or None
         The step of every frame.
+    domain : turbomace.dd.DomainSystem or None
+        With ``domains``: this rank's part of the run (its atoms in ``domain.atoms``), also when nothing is
+        gathered.
     """
 
     atoms: object
@@ -72,6 +75,7 @@ class MDResult:
     log: np.ndarray
     trajectory: Optional[np.ndarray] = None
     trajectory_steps: Optional[np.ndarray] = None
+    domain: Optional[object] = None
 
 
 @dataclass
@@ -116,6 +120,7 @@ class _Item:
     pbc: np.ndarray
     kt: float
     dof: int
+    sid: int = 0  # structure id: initial-velocity stream and noise keys
     steps_done: int = 0
     log: list = field(default_factory=list)
     frames: list = field(default_factory=list)
@@ -161,6 +166,15 @@ class _Batch:
         if langevin_c1 is not None:
             self.lang_sigma = torch.sqrt((1 - langevin_c1 ** 2) * self.kt[self.system] * self.inv_mass)[:, None]
         self.fix_com = fix_com
+        # counter-based noise (noise="hash"): per-atom keys, the atom's index in its structure, its structure's
+        # size and degrees of freedom, and each system's key
+        idx = np.concatenate([np.arange(n) for n in counts]) if S else np.zeros(0, dtype=np.int64)
+        sid = np.repeat([it.sid for it in items], counts)
+        self.keys = t((sid.astype(np.int64) << 32) + idx, torch.int64)
+        self.flat = t(idx, torch.int64)
+        self.n_per_atom = t(np.repeat(counts, counts), torch.int64)
+        self.dof_per_atom = t(np.repeat([it.dof for it in items], counts), torch.int64)
+        self.sys_keys = t([it.sid for it in items], torch.int64)
         self.step = items[0].steps_done
         self.energy = torch.full((S,), float("nan"), dtype=torch.float64, device=dev)
         self.forces = torch.zeros_like(self.pos)
@@ -177,7 +191,8 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
        seed: int = 0, fix_com: bool = True, skin: float = 0.5, max_atoms: Optional[int] = None,
        max_systems: Optional[int] = None, log_interval: int = 10, trajectory_interval: int = 0,
        callback: Optional[Callable[[MDFrame], None]] = None, return_stats: bool = False,
-       structure_ids: Optional[Sequence[int]] = None):
+       structure_ids: Optional[Sequence[int]] = None, noise: str = "auto", domains=None,
+       gather="auto", halo_buffer_mb: float = 256.0):
     """Run molecular dynamics for a list of structures in batches on the model's device.
 
     Parameters
@@ -227,6 +242,23 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         Called with an :class:`MDFrame` at every log step (one extra host sync per call).
     return_stats : bool, optional
         Also return an :class:`MDStats`.
+    noise : str, optional
+        Thermostat random numbers: ``"torch"`` (one ``torch.Generator`` per batch: depends on the batching),
+        ``"hash"`` (counter-based, from the seed, the atom and the step: the same on one GPU and over many with
+        ``domains``) or ``"auto"`` (default: ``"torch"``, and ``"hash"`` with ``domains``).
+    domains : None, "auto", tuple or turbomace.dd.Grid, optional
+        Run one structure over the ranks of a ``torch.distributed`` job with :mod:`turbomace.dd` (one GPU per
+        rank, the model loaded on it): ``"auto"`` picks a grid of domains, ``(px, py, pz)`` sets it. Every rank
+        calls ``md`` with the same arguments. ``structures`` is one fully periodic ``ase.Atoms`` (the same on
+        every rank) or a :class:`turbomace.dd.DistributedAtoms` (each rank's part, for systems too large to
+        replicate). Integrators, logs and results are those of the single-GPU path, and with ``noise="hash"``
+        (the default here) the trajectory is the single-GPU one to rounding. See ``docs/workflow/md.md``.
+    gather : bool or "auto", optional
+        With ``domains``: gather the final structure (and trajectory frames) on every rank (``True``), keep
+        per-rank results only (``False``: ``result.atoms`` is ``None``, ``result.domain`` holds this rank's
+        atoms), or gather up to 20 million atoms (``"auto"``).
+    halo_buffer_mb : float, optional
+        With ``domains``: size of each per-layer exchange buffer (see :class:`turbomace.dd.DomainSystem`).
 
     Returns
     -------
@@ -247,6 +279,17 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
 
     from ..model import as_model
 
+    if noise not in ("auto", "torch", "hash"):
+        raise ValueError("noise must be 'auto', 'torch' or 'hash'")
+    if domains is not None:
+        from .domains import md_domains
+
+        return md_domains(structures, model, ensemble=ensemble, temperature=temperature, timestep=timestep,
+                          steps=steps, friction=friction, tau=tau, seed=seed, fix_com=fix_com, skin=skin,
+                          log_interval=log_interval, trajectory_interval=trajectory_interval, callback=callback,
+                          return_stats=return_stats, structure_ids=structure_ids,
+                          noise="hash" if noise == "auto" else noise, domains=domains, gather=gather,
+                          halo_buffer_mb=halo_buffer_mb, max_atoms=max_atoms, max_systems=max_systems)
     if ensemble not in ENSEMBLES:
         raise ValueError(f"unknown ensemble {ensemble!r}; choose one of {', '.join(ENSEMBLES)}")
     for name, value in (("timestep", timestep), ("friction", friction), ("tau", tau)):
@@ -290,13 +333,14 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
                            np.array(at.positions, dtype=np.float64), vel, masses,
                            np.array(at.cell.array, dtype=np.float64),
                            np.asarray(at.pbc, dtype=bool).reshape(3), kt,
-                           max(3 * n - 3, 0) if fix_com else 3 * n))
+                           max(3 * n - 3, 0) if fix_com else 3 * n, ids[i]))
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     kind = "cuda" if dev.type == "cuda" else "cpu"
     cfg = dict(ensemble=ensemble, dt=float(timestep) * units.fs, steps=int(steps),
                c1=math.exp(-friction * timestep), c_bussi=math.exp(-timestep / tau), seed=int(seed),
                fix_com=fix_com, skin=float(skin), log_interval=int(log_interval),
-               traj_interval=int(trajectory_interval), callback=callback, kB=units.kB, GPa=units.GPa)
+               traj_interval=int(trajectory_interval), callback=callback, kB=units.kB, GPa=units.GPa,
+               hash_noise=noise == "hash")
     stats = MDStats()
     results: list = [None] * len(items)
     t0 = time.perf_counter()
@@ -475,7 +519,10 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             integ.half_kick(b.vel, b.forces, b.inv_mass, half)
             if ens == "nvt_langevin":
                 b.pos.add_(b.vel, alpha=half)
-                integ.langevin_o(b.vel, cfg["c1"], b.lang_sigma, gen)
+                if cfg["hash_noise"]:
+                    integ.langevin_o_hash(b.vel, cfg["c1"], b.lang_sigma, b.keys, b.step + 1, cfg["seed"])
+                else:
+                    integ.langevin_o(b.vel, cfg["c1"], b.lang_sigma, gen)
                 if b.fix_com:
                     integ.remove_com_velocity(b.vel, b.mass, b.system, b.S, b.total_mass)
                 b.pos.add_(b.vel, alpha=half)
@@ -500,7 +547,14 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 outcome = "oom"
                 break
             integ.half_kick(b.vel, b.forces, b.inv_mass, half)
-            if ens == "nvt_bussi":
+            if ens == "nvt_bussi" and cfg["hash_noise"]:
+                k = integ.kinetic_energy(b.vel, b.mass, b.system, b.S)
+                chi_atom, r1 = integ.bussi_hash_terms(b.keys, b.flat, b.n_per_atom, b.dof_per_atom, nxt,
+                                                      cfg["seed"], b.sys_keys)
+                alpha = integ.bussi_alpha(k, b.dof, b.kt, cfg["c_bussi"], integ.system_sum(chi_atom, b.system, b.S),
+                                          r1)
+                b.vel.mul_(alpha[b.system][:, None])
+            elif ens == "nvt_bussi":
                 integ.bussi_rescale(b.vel, b.mass, b.system, b.S, b.dof, b.kt, cfg["c_bussi"], b.chi_mask, gen)
             b.step = nxt
             stats.steps += 1

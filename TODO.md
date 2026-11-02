@@ -82,7 +82,10 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
       boundaries in `turbomace.dd`.
 - [ ] `turbomace.dd` load balancing by work (#43): domain boundaries weighted by edges or measured time.
-- [ ] Multi-GPU through `turbomace.md` / `turbomace.relax` with a flag (#44) instead of the separate dd API.
+- [x] Multi-GPU through `turbomace.md` / `turbomace.relax` (#44): `domains=` runs one structure over a
+      `torch.distributed` job with `turbomace.dd` (NVE, Langevin, Bussi; FIRE, FIRE 2.0, ABC-FIRE, L-BFGS at
+      fixed cell), counter-based noise (`noise="hash"`) so runs agree with one GPU to rounding.
+- [ ] `domains=` follow-ups: variable cell and NpT (with #41), BFGS, checkpoints through `md(...)`.
 - [ ] Exact radial mode on CUDA and Metal (both require splines); mixed heads in one batch; per-atom virials.
 - [x] `TurboMACE.compute` for many structures on CUDA: GPU neighbour list from 128 atoms per call, chunks under
       the automatic atom budget with out-of-memory back-off, any iterable of `ase.Atoms` (`PERF_NOTES.md`,

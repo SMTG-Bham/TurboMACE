@@ -21,9 +21,10 @@ Written from the papers, not from other MD codes:
 Units are ASE's: Angstrom, eV, amu and ASE time (``ase.units.fs`` per femtosecond), so ``kT/m``
 is a squared velocity in (Angstrom / ASE time)^2.
 
-Atoms are packed by system (``system`` maps atoms to systems). The random numbers come from one
+Atoms are packed by system (``system`` maps atoms to systems). By default the random numbers come from one
 ``torch.Generator`` per batch, so a trajectory depends on the inputs and on how they were batched;
-deterministic steps (velocity Verlet) do not.
+deterministic steps (velocity Verlet) do not. With counter-based noise (``noise="hash"``, the functions at the
+end) they depend only on the seed, the atom and the step.
 """
 
 from __future__ import annotations
@@ -73,15 +74,7 @@ def bussi_rescale(vel, mass, system, n_systems, dof, kt, c, chi_mask, generator)
     normals = torch.randn(shape, dtype=vel.dtype, device=vel.device, generator=generator)
     chi = system_sum((normals * normals * chi_mask).sum(1), system, n_systems)
     r1 = torch.randn((n_systems,), dtype=vel.dtype, device=vel.device, generator=generator)
-    ok = (dof > 0) & (k > 0)
-    k_safe = torch.where(ok, k, torch.ones_like(k))
-    nf = torch.where(ok, dof, torch.ones_like(dof))
-    target = 0.5 * nf * kt  # Kt
-    ratio = target / (nf * k_safe)
-    alpha2 = c + (1 - c) * (r1 * r1 + chi) * ratio + 2 * r1 * torch.sqrt(c * (1 - c) * ratio)
-    sign = torch.sign(r1 + torch.sqrt(c * nf * k_safe / ((1 - c) * target).clamp_min(1e-300)))
-    one = torch.ones_like(k)
-    alpha = torch.where(ok, torch.where(sign < 0, -one, one) * torch.sqrt(alpha2.clamp_min(0)), one)
+    alpha = bussi_alpha(k, dof, kt, c, chi, r1)
     vel.mul_(alpha[system][:, None])
 
 
@@ -106,3 +99,64 @@ def maxwell_boltzmann(masses, kt, rng, fix_com=True):
     if fix_com and len(masses):
         vel -= (masses[:, None] * vel).sum(0) / masses.sum()
     return vel
+
+
+# ---------------------------------------------------------------- counter-based noise (#44)
+# With ``noise="hash"`` the random numbers depend only on (seed, atom key, step), not on how atoms are batched or
+# distributed: a run of one structure on one GPU and over many GPUs (``domains=``) draws the same numbers. An
+# atom's key is ``(structure id << 32) + atom index``; the normals come from turbomace.dd.system._hash_normal.
+_STEP_MUL = 1_000_003
+
+
+def atom_keys(structure_id: int, index):
+    """Noise keys of atoms ``index`` (int64 tensor) of structure ``structure_id``."""
+    return (int(structure_id) << 32) + index.to(torch.int64)
+
+
+def hashed_normals(keys, step: int, stream: int):
+    """Standard normals ``(len(keys), 3)`` for ``keys`` at ``step`` in ``stream``."""
+    from ..dd.system import _hash_normal
+
+    return _hash_normal(keys * _STEP_MUL + int(step), int(stream))
+
+
+def langevin_stream(seed: int) -> int:
+    return 2 * int(seed) + 2
+
+
+def bussi_streams(seed: int):
+    """(per-component normals for the chi-square variate, the per-system R1)."""
+    return 2 * int(seed) + 3, 2 * int(seed) + 4
+
+
+def langevin_o_hash(vel, c1, sigma, keys, step, seed):
+    """:func:`langevin_o` with counter-based noise."""
+    vel.mul_(c1).addcmul_(hashed_normals(keys, step, langevin_stream(seed)), sigma)
+
+
+def bussi_alpha(k, dof, kt, c, chi, r1):
+    """The Bussi rescaling factor of systems with kinetic energy ``k``, chi-square variate ``chi`` (``dof - 1``
+    squared normals) and normal ``r1`` (all per system); see :func:`bussi_rescale`."""
+    ok = (dof > 0) & (k > 0)
+    k_safe = torch.where(ok, k, torch.ones_like(k))
+    nf = torch.where(ok, dof, torch.ones_like(dof))
+    target = 0.5 * nf * kt
+    ratio = target / (nf * k_safe)
+    alpha2 = c + (1 - c) * (r1 * r1 + chi) * ratio + 2 * r1 * torch.sqrt(c * (1 - c) * ratio)
+    sign = torch.sign(r1 + torch.sqrt(c * nf * k_safe / ((1 - c) * target).clamp_min(1e-300)))
+    one = torch.ones_like(k)
+    return torch.where(ok, torch.where(sign < 0, -one, one) * torch.sqrt(alpha2.clamp_min(0)), one)
+
+
+def bussi_hash_terms(keys, flat_index, n_atoms, dof, step, seed, system_keys):
+    """Counter-based inputs of :func:`bussi_alpha` from this process's atoms: their partial chi-square sum (keep
+    a component if its index ``3 * atom index + c`` within its structure is at least ``3 n - (dof - 1)``, the
+    components :func:`chi_square_mask` keeps) and R1 of each system (from ``system_keys``). ``flat_index``,
+    ``n_atoms`` and ``dof`` are per atom; the caller sums the chi-square over atoms of a system (and ranks)."""
+    s_chi, s_r1 = bussi_streams(seed)
+    z = hashed_normals(keys, step, s_chi)
+    comp = flat_index[:, None] * 3 + torch.arange(3, device=keys.device)[None, :]
+    keep = comp >= (3 * n_atoms - (dof - 1).clamp_min(0))[:, None]
+    chi_atom = (z * z * keep.to(z.dtype)).sum(1)
+    r1 = hashed_normals(system_keys, step, s_r1)[:, 0]
+    return chi_atom, r1

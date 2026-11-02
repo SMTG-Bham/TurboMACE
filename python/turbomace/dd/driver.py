@@ -232,9 +232,10 @@ def _kinetic(at, comm):
     return float(ke.item()), int(n.item())
 
 
-def _migrate(dom):
+def _migrate(dom, extra=None):
     """Send owned atoms that left this rank's domain to their new owners (neighbours: atoms move less than
-    half the skin between rebuilds) and append the ones that arrive."""
+    half the skin between rebuilds) and append the ones that arrive. ``extra``: per-atom tensors (first
+    dimension the owned atoms, e.g. optimiser state) that move with their atoms; returns them in the new order."""
     import torch
 
     at, comm = dom.atoms, dom.comm
@@ -255,16 +256,19 @@ def _migrate(dom):
     comm.exchange([counts[d:d + 1] for d in range(nd)], dom.send_rank, [incoming[d:d + 1] for d in range(nd)],
                   dom.recv_rank)
     inc = incoming.tolist()
-    fields = ["ids", "positions", "velocities", "numbers", "masses", "image"]
+    fields = [f for f in ["ids", "positions", "velocities", "numbers", "masses", "image"] if getattr(at, f) is not None]
+    tensors = {name: getattr(at, name) for name in fields}
+    for k, v in (extra or {}).items():
+        tensors[("extra", k)] = v
     got = {}
-    for name in fields:
-        v = getattr(at, name)
+    for name, v in tensors.items():
         sends = [v[r] for r in rows]
         recvs = [torch.empty((n,) + tuple(v.shape[1:]), dtype=v.dtype, device=v.device) for n in inc]
         comm.exchange(sends, dom.send_rank, recvs, dom.recv_rank)
         got[name] = torch.cat([v[~leave]] + recvs)
     for name in fields:
         setattr(at, name, got[name])
+    return {k: got[("extra", k)] for k in (extra or {})}
 
 
 def _blowup(step: int, what: str, checkpoint_dir):
