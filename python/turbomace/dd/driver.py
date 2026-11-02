@@ -106,6 +106,7 @@ class DomainSystem:
         self.species = torch.as_tensor(tm.species_of(numbers.cpu().numpy()), device=dev)
         self.system32 = system.to(torch.int32)
         self.version = next_graph_version()
+        tm.engine.set_owned_rows(n_own, N)  # ghosts after the owned atoms: tiled layers skip them (#40)
         tm.prepare_graph(self.species, self.system32, snd, rcv, sh, 1, self.version)
         n_edges = int(snd.numel())
         del snd, rcv, sh

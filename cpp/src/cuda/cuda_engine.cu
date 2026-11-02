@@ -180,7 +180,11 @@ struct DValue {
 
 struct DGraph {
   int64_t N = 0, E = 0, S = 0;
-  std::vector<int64_t> elem_ptr_h;  // host copy
+  // host copy of the node ranges per element; with owned rows set (set_owned_rows, #40) the nodes are sorted by
+  // (ghost, species) and there are 2 * n_elements ranges: range r holds element r % n_elements
+  std::vector<int64_t> elem_ptr_h;
+  int64_t n_active = 0;  // rows before the ghosts in internal order (N without owned rows)
+  int64_t owned_built = -1;  // the owned rows this graph was sorted for (-1: none)
   DBuf<int32_t> species, system, sender, receiver, send_edges32, edge_perm;
   DBuf<int64_t> row_ptr, send_ptr, node_perm, sys_node_ptr, sys_edge_ptr;
   DBuf<int32_t> sys_nodes, sys_edges;
@@ -329,7 +333,14 @@ struct CudaEngineImpl {
   std::vector<Tile> tiles;
   DBuf<int32_t> t_snodes, t_sedges;  // per tile: senders of its edges and their edges, grouped by sender
   DBuf<int64_t> t_sptr;
-  int64_t tile_key[3] = {-1, -1, -1};  // graph version, tile_rows and lazy_lists the tile lists were built for
+  int64_t tile_key[4] = {-1, -1, -1, -1};  // graph version, tile_rows, lazy_lists and covered rows of the tile lists
+  // owned rows (#40): when a graph of owned_total rows is built, the rows from owned_rows on (input order) are
+  // ghosts: they sort after the owned rows, and when every interaction layer is tiled the tiles cover only the
+  // owned rows, so the ghosts' per-node layer work is skipped (their layer inputs come from the halo exchange)
+  int64_t owned_rows = -1, owned_total = -1;
+  bool split_rows(int64_t N) const { return owned_rows > 0 && owned_rows < N && owned_total == N; }
+  bool cover_full = false;  // a conv outside every tiled segment: the tiles cover the ghosts too
+  int64_t tile_cover() const;  // rows the tiles cover: g.n_active when the ghosts can be skipped, else g.N
   DBuf<fp> tile_arena;
   struct TSeg {
     int first = 0, last = 0;
@@ -356,7 +367,7 @@ struct CudaEngineImpl {
   std::vector<int64_t> row_ptr_h;  // host copy of the internal row_ptr (tile edge ranges)
   void build_tiles();  // on the device: each tile's edges stable-sorted by sender (#28)
   void build_sender_lists(int64_t R, const std::vector<int64_t>& seg, std::vector<Tile>& out, DBuf<int32_t>& snodes,
-                          DBuf<int64_t>& sptr, DBuf<int32_t>& sedges);
+                          DBuf<int64_t>& sptr, DBuf<int32_t>& sedges, int64_t rows = -1);
   // Untiled runs: the conv sender pass in blocks of this many receivers (0: one pass), each block's senders
   // over its own edges as tiles do; better cache reuse of the receivers' gradients, for 4 bytes per edge (#36)
   // Regenerated edges (#35, engine.regen_edges): with the cell list of the neighbour search that built the graph
@@ -1901,12 +1912,12 @@ struct CLinear : COp {
         E.gemm(false, false, N * d, Bo.mul, Bi.mul, 1.0, x + N * Bi.off, Bi.mul, W[k].p, Bo.mul,
                beta, y + N * Bo.off, Bo.mul);
       } else {
-        const auto& ep = E.gv.elem_ptr_h;
+        const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements (ghost ranges follow, #40)
         for (size_t e = 0; e + 1 < ep.size(); ++e) {
           const int64_t a = ep[e], b = ep[e + 1];
           if (b == a) continue;
           E.gemm(false, false, (b - a) * d, Bo.mul, Bi.mul, 1.0, x + N * Bi.off + a * d * Bi.mul,
-                 Bi.mul, W[k].p + int64_t(e) * Bi.mul * Bo.mul, Bo.mul, beta,
+                 Bi.mul, W[k].p + int64_t(e % size_t(E.n_elements)) * Bi.mul * Bo.mul, Bo.mul, beta,
                  y + N * Bo.off + a * d * Bo.mul, Bo.mul);
         }
       }
@@ -1935,12 +1946,12 @@ struct CLinear : COp {
         E.gemm(false, true, N * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off, Bo.mul, W[k].p, Bo.mul,
                beta, gx + N * Bi.off, Bi.mul);
       } else {
-        const auto& ep = E.gv.elem_ptr_h;
+        const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements (ghost ranges follow, #40)
         for (size_t e = 0; e + 1 < ep.size(); ++e) {
           const int64_t a = ep[e], b = ep[e + 1];
           if (b == a) continue;
           E.gemm(false, true, (b - a) * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off + a * d * Bo.mul,
-                 Bo.mul, W[k].p + int64_t(e) * Bi.mul * Bo.mul, Bo.mul, beta,
+                 Bo.mul, W[k].p + int64_t(e % size_t(E.n_elements)) * Bi.mul * Bo.mul, Bo.mul, beta,
                  gx + N * Bi.off + a * d * Bi.mul, Bi.mul);
         }
       }
@@ -3619,6 +3630,12 @@ void TM_ENGINE::set_regen_edges(int mode) {
   impl->drop_graph();
 }
 int TM_ENGINE::regen_edges() const { return impl->regen_mode; }
+void TM_ENGINE::set_owned_rows(int64_t n_owned, int64_t n_total) {
+  if (n_owned >= 0 && n_owned > n_total) throw std::invalid_argument("set_owned_rows: more owned rows than rows");
+  impl->owned_rows = n_owned < 0 ? -1 : n_owned;
+  impl->owned_total = n_owned < 0 ? -1 : n_total;
+  impl->cover_full = false;
+}
 static __global__ void k_inv_perm(int64_t N, const int64_t* __restrict__ perm, int32_t* inv);
 static __global__ void k_map_local(int64_t n, const int32_t* __restrict__ inv, int32_t* idx);
 static __global__ void k_mark_ghost(int64_t n, const int32_t* __restrict__ idx, uint8_t* flag);
@@ -4621,6 +4638,26 @@ void key_offsets(cudaStream_t st, int64_t n, const int32_t* key, int64_t K, DBuf
 // by species, edges by internal receiver, the sender transpose, per-system node and edge lists), so results
 // are bit-identical. Returns false when an index or system is invalid; the caller then uses the host path,
 // which reports the exact error.
+// Rows the receiver tiles cover. A domain's ghost rows (set_owned_rows, #40) sort after the owned ones and receive
+// no edges; when the halo exchange fills their layer inputs and every conv starts a tiled segment, nothing reads
+// their tiled-layer outputs, so the tiles stop at the owned rows.
+int64_t CudaEngineImpl::tile_cover() const {
+  const int64_t NA = g.n_active;
+  if (cover_full || !halo.on || g.owned_built < 0 || NA <= 0 || NA >= g.N) return g.N;
+  if (row_ptr_h.size() != size_t(g.N + 1) || row_ptr_h[size_t(NA)] != g.E) return g.N;
+  return NA;
+}
+
+// node sort keys: species, ghosts (rows from owned on, input order) after the owned rows (#40)
+static __global__ void k_split_key(int64_t n, int64_t owned, int n_el, const int32_t* __restrict__ sp, int32_t* key) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) key[i] = sp[i] + (i >= owned ? n_el : 0);
+}
+static __global__ void k_mod32(int64_t n, int m, int32_t* p) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) p[i] %= m;
+}
+
 bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
                         const int32_t* system, const int32_t* sender, const int32_t* receiver) {
   const int64_t max_index = std::numeric_limits<int32_t>::max();
@@ -4641,18 +4678,26 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   DBuf<int32_t> iota, perm, inv, k1, v1;
   iota.ensure(size_t(std::max(N, Ne)));
   k_iota32<<<nblocks(std::max(N, Ne), 256), 256, 0, st>>>(std::max(N, Ne), iota.p);
-  // nodes: stable by species
+  // nodes: stable by species; owned rows set (#40): by (ghost, species)
   perm.ensure(size_t(N));
   inv.ensure(size_t(N));
   g.species.ensure(size_t(N));
-  sort_pairs(st, N, E.n_elements - 1, species, g.species.p, iota.p, perm.p);
+  const bool split = E.split_rows(N);
+  const int n_keys = split ? 2 * E.n_elements : E.n_elements;
+  DBuf<int32_t> skey;
+  if (split) {
+    skey.ensure(size_t(N));
+    k_split_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, skey.p);
+  }
+  sort_pairs(st, N, n_keys - 1, split ? skey.p : species, g.species.p, iota.p, perm.p);
   g.node_perm.ensure(size_t(N));
   k_widen<<<nblocks(N, 256), 256, 0, st>>>(N, perm.p, g.node_perm.p);
   k_scatter_inv<<<nblocks(N, 256), 256, 0, st>>>(N, perm.p, inv.p);
   g.system.ensure(size_t(N));
   k_gather32<<<nblocks(N, 256), 256, 0, st>>>(N, perm.p, system, g.system.p);
   DBuf<int64_t> elem;
-  key_offsets(st, N, g.species.p, E.n_elements, elem);
+  key_offsets(st, N, g.species.p, n_keys, elem);
+  if (split) k_mod32<<<nblocks(N, 256), 256, 0, st>>>(N, E.n_elements, g.species.p);
   // edges: stable by internal receiver
   k1.ensure(size_t(std::max<int64_t>(Ne, 1)));
   v1.ensure(size_t(std::max<int64_t>(Ne, 1)));
@@ -4673,11 +4718,13 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   g.has_transpose = g.has_sys_edges = false;
   g.has_receiver = true;
   // host copies: element ranges and row_ptr
-  g.elem_ptr_h.resize(size_t(E.n_elements + 1));
+  g.elem_ptr_h.resize(size_t(n_keys + 1));
   E.row_ptr_h.resize(size_t(N + 1));
   CK(cudaMemcpyAsync(g.elem_ptr_h.data(), elem.p, g.elem_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
   CK(cudaMemcpyAsync(E.row_ptr_h.data(), g.row_ptr.p, E.row_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
   CK(cudaStreamSynchronize(st));  // the scratch buffers above are freed on return
+  g.n_active = split ? g.elem_ptr_h[size_t(E.n_elements)] : N;
+  g.owned_built = split ? E.owned_rows : -1;
   return true;
 }
 
@@ -4745,38 +4792,43 @@ void ensure_sys_edges(CudaEngineImpl& E) {
 }
 
 void CudaEngineImpl::build_tiles() {
+  const int64_t NA = tile_cover();  // the owned rows only when the ghosts are skipped (#40)
   if (tile_key[0] == version && tile_key[1] == active_tile_rows && tile_key[2] == int64_t(lazy_lists) &&
-      !tiles.empty())
+      tile_key[3] == NA && !tiles.empty())
     return;
   tiles.clear();
   tile_max_edges = 0;
-  const int64_t R = active_tile_rows, T = (g.N + R - 1) / R, Ne = g.E;
+  const int64_t R = active_tile_rows, T = (NA + R - 1) / R, Ne = g.E;
   std::vector<int64_t> seg(size_t(T + 1));
   for (int64_t t = 0; t < T; ++t) {
     seg[size_t(t)] = row_ptr_h[size_t(t * R)];
-    tile_max_edges = std::max(tile_max_edges, row_ptr_h[size_t(std::min(g.N, (t + 1) * R))] - seg[size_t(t)]);
+    tile_max_edges = std::max(tile_max_edges, row_ptr_h[size_t(std::min(NA, (t + 1) * R))] - seg[size_t(t)]);
   }
   seg[size_t(T)] = Ne;
   if (lazy_lists) {  // only the ranges; each tile's lists are built when needed (tile_lists)
     t_snodes = DBuf<int32_t>();
     t_sedges = DBuf<int32_t>();
     t_sptr = DBuf<int64_t>();
-    for (int64_t t = 0; t < T; ++t) tiles.push_back({t * R, std::min(g.N, (t + 1) * R), 0, 0, 0});
+    for (int64_t t = 0; t < T; ++t) tiles.push_back({t * R, std::min(NA, (t + 1) * R), 0, 0, 0});
     tile_key[0] = version;
     tile_key[1] = active_tile_rows;
     tile_key[2] = 1;
+    tile_key[3] = NA;
     return;
   }
-  build_sender_lists(R, seg, tiles, t_snodes, t_sptr, t_sedges);
+  build_sender_lists(R, seg, tiles, t_snodes, t_sptr, t_sedges, NA);
   tile_key[0] = version;
   tile_key[1] = active_tile_rows;
   tile_key[2] = 0;
+  tile_key[3] = NA;
 }
 
 // Receiver blocks of R rows: each block's edges stable-sorted by sender, its senders and where their edges start
 // (CUB segmented sort on the device; the order build_tiles and tile_lists give). seg: each block's first edge.
 void CudaEngineImpl::build_sender_lists(int64_t R, const std::vector<int64_t>& seg, std::vector<Tile>& out,
-                                        DBuf<int32_t>& snodes, DBuf<int64_t>& sptr, DBuf<int32_t>& sedges) {
+                                        DBuf<int32_t>& snodes, DBuf<int64_t>& sptr, DBuf<int32_t>& sedges,
+                                        int64_t rows) {
+  if (rows < 0) rows = g.N;
   const int64_t T = int64_t(seg.size()) - 1, Ne = g.E;
   out.clear();
   DBuf<int64_t> dseg, idx, off;
@@ -4820,7 +4872,7 @@ void CudaEngineImpl::build_sender_lists(int64_t R, const std::vector<int64_t>& s
   CK(cudaMemcpyAsync(sptr.p + U, &seg[size_t(T)], 8, cudaMemcpyHostToDevice, stream));
   CK(cudaStreamSynchronize(stream));  // seg is a host temporary
   for (int64_t t = 0; t < T; ++t) {
-    const int64_t n0 = t * R, n1 = std::min(g.N, n0 + R);
+    const int64_t n0 = t * R, n1 = std::min(rows, n0 + R);
     out.push_back({n0, n1, off_h[size_t(t)], off_h[size_t(t + 1)] - off_h[size_t(t)], off_h[size_t(t)]});
   }
 }
@@ -5406,7 +5458,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
 
   // ------------------------------------------------ graph (host sort on NL change)
   const auto t_graph0 = std::chrono::steady_clock::now();
-  const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S;
+  const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
+                       (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built;
   if (rebuild || !E.prepared) E.drop_graph();
   // large graphs are built on the device (#28); small ones, and any graph the device check rejects (for the
   // host path's exact error), on the host
@@ -5433,10 +5486,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     g.S = S;
     E.version = nl_version;
     std::vector<int32_t> need = E.present;
-    for (int el = 0; el < E.n_elements; ++el)
-      if (g.elem_ptr_h[size_t(el) + 1] > g.elem_ptr_h[size_t(el)] &&
-          !std::binary_search(E.present.begin(), E.present.end(), el))
+    for (size_t r = 0; r + 1 < g.elem_ptr_h.size(); ++r) {  // range r: element r % n_elements (#40)
+      const int el = int(r % size_t(E.n_elements));
+      if (g.elem_ptr_h[r + 1] > g.elem_ptr_h[r] && !std::binary_search(E.present.begin(), E.present.end(), el) &&
+          std::find(need.begin(), need.end(), el) == need.end())
         need.push_back(el);
+    }
     if (need.size() != E.present.size()) {
       std::sort(need.begin(), need.end());
       E.present = need;
@@ -5454,8 +5509,17 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       CK(cudaMemcpyAsync(rc.data(), (const void*)receiver, Ne * 4, cudaMemcpyDeviceToHost, E.stream));
     }
     CK(cudaStreamSynchronize(E.stream));
-    build_graph_host(E.hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, N, Ne, S, sp.data(),
-                     sy.data(), sn.data(), rc.data());
+    // owned rows set (#40): sort by (ghost, species); only valid species are keyed (the host build reports others)
+    bool split = E.split_rows(N);
+    for (int64_t i = 0; split && i < N; ++i) split = sp[size_t(i)] >= 0 && sp[size_t(i)] < E.n_elements;
+    if (split)
+      for (int64_t i = E.owned_rows; i < N; ++i) sp[size_t(i)] += E.n_elements;
+    build_graph_host(E.hg, E.node_perm, E.node_inv, E.edge_perm, split ? 2 * E.n_elements : E.n_elements, N, Ne, S,
+                     sp.data(), sy.data(), sn.data(), rc.data());
+    if (split) {
+      for (auto& v : E.hg.species) v %= E.n_elements;
+      E.hg.n_el = E.n_elements;
+    }
     // per-system node / edge lists (internal ids) for deterministic reductions
     std::vector<int64_t> snp(S + 1, 0), sep(S + 1, 0);
     for (int64_t j = 0; j < N; ++j) snp[E.hg.system[j] + 1]++;
@@ -5474,6 +5538,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     g.E = Ne;
     g.S = S;
     g.elem_ptr_h = E.hg.elem_ptr;
+    g.n_active = split ? E.hg.elem_ptr[size_t(E.n_elements)] : N;
+    g.owned_built = split ? E.owned_rows : -1;
     g.species.upload(E.hg.species);
     g.system.upload(E.hg.system);
     g.sender.upload(E.hg.sender);
@@ -5492,10 +5558,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.version = nl_version;
     // elements present in this graph extend the prepared set
     std::vector<int32_t> need = E.present;
-    for (int el = 0; el < E.n_elements; ++el)
-      if (E.hg.elem_ptr[el + 1] > E.hg.elem_ptr[el] &&
-          !std::binary_search(E.present.begin(), E.present.end(), el))
+    for (size_t r = 0; r + 1 < E.hg.elem_ptr.size(); ++r) {  // range r: element r % n_elements (#40)
+      const int el = int(r % size_t(E.n_elements));
+      if (E.hg.elem_ptr[r + 1] > E.hg.elem_ptr[r] && !std::binary_search(E.present.begin(), E.present.end(), el) &&
+          std::find(need.begin(), need.end(), el) == need.end())
         need.push_back(el);
+    }
     if (need.size() != E.present.size()) {
       std::sort(need.begin(), need.end());
       E.present = need;
@@ -5549,6 +5617,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     const bool grads = need_forces || need_virial;
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
     if (rows == 0 && E.auto_tile) rows = E.choose_tile_rows(N, Ne, grads);
+    // a domain's ghosts (#40): tiled layers cover only the owned rows; untiled, one tile of them
+    const bool skip_ghosts = !E.cover_full && E.tile_cover() < N;
+    if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
     E.active_tile_rows = rows > 0 && rows < N ? rows : 0;
     E.tile_keep = 0;
     const bool lazy = E.choose_lazy(N, Ne, grads, E.active_tile_rows);
@@ -5572,6 +5643,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       E.chunk_key[0] = -1;
     }
     E.plan(N, grads, E.active_tile_rows);   // node values: arena offsets by lifetime (#22)
+    if (skip_ghosts) {  // the ghosts' tiled-layer outputs are never computed: every conv must be tiled
+      bool all = true;
+      for (size_t i = 0; i < E.ops.size(); ++i)
+        if (E.ops[i]->tag == "conv" && E.tseg_first[i] < 0) all = false;
+      if (!all) {
+        E.cover_full = true;  // this model: the tiles cover the ghosts as before
+        E.build_tiles();
+      }
+    }
     E.regen_active = E.regen_want && E.geo_tiled;  // plan() dropped the stored senders and shifts
     if (!E.regen_active && !g.sender.p && Ne)
       throw std::runtime_error("the graph's edges were dropped for regeneration (regen_edges) but this call's plan is "
@@ -5712,6 +5792,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }
   prof.begin("sys_energy");
   const double* node_e = E.final_node_energy.p;
+  if (const int64_t na = E.active_tile_rows && !E.tiles.empty() ? E.tiles.back().n1 : N; na < N)  // skipped ghosts carry no energy (#40)
+    CK(cudaMemsetAsync(E.final_node_energy.p + na, 0, sizeof(double) * size_t(N - na), E.stream));
   if (S)
     k_sys_energy<<<unsigned(S), 256, 256 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
                                                                        node_e, (double*)en_p);

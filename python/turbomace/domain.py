@@ -163,6 +163,7 @@ class DomainDecomposition:
         species_t = torch.as_tensor(tm.species_of(local_num), device=dev)
         system32 = system.to(torch.int32)
         version = next_graph_version()
+        tm.engine.set_owned_rows(n_own, n_own + n_gh)  # ghosts after the owned atoms: tiled layers skip them (#40)
         tm.prepare_graph(species_t, system32, snd, rcv, sh, 1, version)
         n_edges = int(snd.numel())
         del snd, rcv, sh

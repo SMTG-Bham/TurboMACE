@@ -134,6 +134,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_prop_rw("sender_chunk_rows", &CudaEngine::sender_chunk_rows, &CudaEngine::set_sender_chunk_rows)
       .def_prop_rw("node_virial", &CudaEngine::node_virial, &CudaEngine::set_node_virial)
       .def_prop_rw("regen_edges", &CudaEngine::regen_edges, &CudaEngine::set_regen_edges)
+      .def("set_owned_rows", &CudaEngine::set_owned_rows, nb::arg("n_owned"), nb::arg("n_total"))
       .def(
           "set_halo",
           [](CudaEngine& e, const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
@@ -198,6 +199,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_prop_rw("sender_chunk_rows", &CudaEngineF32::sender_chunk_rows, &CudaEngineF32::set_sender_chunk_rows)
       .def_prop_rw("node_virial", &CudaEngineF32::node_virial, &CudaEngineF32::set_node_virial)
       .def_prop_rw("regen_edges", &CudaEngineF32::regen_edges, &CudaEngineF32::set_regen_edges)
+      .def("set_owned_rows", &CudaEngineF32::set_owned_rows, nb::arg("n_owned"), nb::arg("n_total"))
       .def(
           "set_halo",
           [](CudaEngineF32& e, const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,

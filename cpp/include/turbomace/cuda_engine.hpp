@@ -108,6 +108,10 @@ class CudaEngine {
   int64_t halo_width() const;  // floats per row of the widest exchanged layer input (buffer sizing)
   void set_regen_edges(int mode);
   int regen_edges() const;
+  // A domain's owned rows (#40): a graph of n_total rows prepared after this holds owned atoms in rows
+  // [0, n_owned) and ghosts after them (input order). With a halo set, tiled layers then skip the ghost rows
+  // (their layer inputs come from the exchange). n_owned < 0 clears it. Takes effect at the next graph build.
+  void set_owned_rows(int64_t n_owned, int64_t n_total);
   void set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
                      uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, int64_t n_bin_start,
                      double cutoff, bool self_interaction, uintptr_t stream);
@@ -231,6 +235,10 @@ class CudaEngineF32 {
   int64_t halo_width() const;  // floats per row of the widest exchanged layer input (buffer sizing)
   void set_regen_edges(int mode);
   int regen_edges() const;
+  // A domain's owned rows (#40): a graph of n_total rows prepared after this holds owned atoms in rows
+  // [0, n_owned) and ghosts after them (input order). With a halo set, tiled layers then skip the ghost rows
+  // (their layer inputs come from the exchange). n_owned < 0 clears it. Takes effect at the next graph build.
+  void set_owned_rows(int64_t n_owned, int64_t n_total);
   void set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
                      uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, int64_t n_bin_start,
                      double cutoff, bool self_interaction, uintptr_t stream);

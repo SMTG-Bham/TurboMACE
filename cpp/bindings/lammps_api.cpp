@@ -97,6 +97,7 @@ void run(State& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, c
       size_t free_b = 0, total_b = 0;  // room for the graph build (about 64 bytes per edge) next to the last plan
       ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
       if (double(free_b) < 64.0 * 1.1 * double(E) + double(size_t(1) << 30)) e.release_workspace();
+      e.set_owned_rows(nlocal, N);  // ghosts after the owned atoms: tiled layers skip them (#40)
       e.prepare_graph(N, E, 1, s.species.u(), s.system.u(), snd.u(), rcv.u(), ish.u(), version, 0);
       ck(cudaDeviceSynchronize(), "graph build");
     }
