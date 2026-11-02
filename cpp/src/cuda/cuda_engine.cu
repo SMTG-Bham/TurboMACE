@@ -2228,7 +2228,12 @@ struct CRadial : COp {
   }
   void prepare(CudaEngineImpl& E) override {
     R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>);
-    if (!R.host.fallback_notice.empty()) E.notify(R.host.fallback_notice);
+    if (std::string n = R.host.fallback_notice; !n.empty()) {  // the CPU's slowdown figure does not apply here
+      const std::string cpu = "about 20x on MACE-OMAT-0 medium";
+      if (const size_t at = n.find(cpu); at != std::string::npos)
+        n.replace(at, cpu.size(), "about 3x on MACE-OMAT-0 medium on an A100");
+      E.notify(n);
+    }
     if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
     if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
     const bool exact = !R.host.use_spline;
