@@ -23,12 +23,17 @@ CASES = {
 
 
 def _median_ms(fn, repeat):
+    """Median wall time in ms, or process CPU time with --cpu-time (robust on a shared node at 1 thread)."""
+    clock = time.process_time if CPU_TIME else time.perf_counter
     times = []
     for _ in range(repeat):
-        t0 = time.perf_counter()
+        t0 = clock()
         fn()
-        times.append(time.perf_counter() - t0)
+        times.append(clock() - t0)
     return 1e3 * float(np.median(times))
+
+
+CPU_TIME = False
 
 
 def main():
@@ -40,7 +45,11 @@ def main():
     ap.add_argument("--model", default=None, help=".tmace file for the MACE CPU step (optional)")
     ap.add_argument("--repeat", type=int, default=5)
     ap.add_argument("--cuda", action="store_true", help="also time the CUDA dispersion context")
+    ap.add_argument("--cpu-time", action="store_true",
+                    help="report process CPU time instead of wall time (use with OMP_NUM_THREADS=1)")
     args = ap.parse_args()
+    global CPU_TIME
+    CPU_TIME = args.cpu_time
     rows = []
     for n in args.sizes:
         atoms = perovskite(n)
@@ -54,9 +63,10 @@ def main():
             config = Dispersion(**CASES[name])
             for device in (["cpu", 0] if args.cuda else ["cpu"]):
                 ctx = config.create_context(atoms.numbers, device=device)
-                t0 = time.perf_counter()
+                clock = time.process_time if CPU_TIME else time.perf_counter
+                t0 = clock()
                 ctx.evaluate(x, cell, pbc, True, True, False)
-                cold = 1e3 * (time.perf_counter() - t0)
+                cold = 1e3 * (clock() - t0)
                 warm = _median_ms(lambda: ctx.evaluate(x, cell, pbc, True, True, False), args.repeat)
                 tag = name if device == "cpu" else name + "_cuda"
                 row[tag + "_ms"] = round(warm, 2)
