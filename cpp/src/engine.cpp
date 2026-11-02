@@ -411,7 +411,11 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
         if (values[size_t(k)].needs_grad) gs[size_t(k)] = std::min(gs[size_t(k)], tb(i));  // first writer
     }
     gs[size_t(E_id)] = std::min(gs[size_t(E_id)], int64_t(K));  // seeded at the start of the backward pass
+    // dE/dr is written by every op that evaluates a radial function (conv, edge_sum, edge_mlp, ...), which do
+    // not list r as an input: live for the whole backward pass (E elements)
+    gs[size_t(r_id)] = std::min(gs[size_t(r_id)], int64_t(K));
   }
+  de[size_t(r_id)] = T_END;  // E elements: kept
   struct B {
     int64_t n, s, e, off = -1;
     int v;
