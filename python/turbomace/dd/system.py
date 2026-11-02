@@ -117,7 +117,8 @@ class DistributedAtoms:
         final = os.path.join(directory, f"rank{self.rank:06d}")
         _write_part(final, arrays, step)
         if self.rank == 0:
-            write_meta(directory, self.grid.cell, self.grid.dims, step, self.grid.halo)
+            write_meta(directory, self.grid.cell, self.grid.dims, step, self.grid.halo,
+                       cuts=None if self.grid.uniform else self.grid.cuts)
 
     @classmethod
     def load(cls, directory: str, grid, rank: int, device):
@@ -136,14 +137,18 @@ class DistributedAtoms:
         if not np.allclose(np.asarray(meta["cell"]), grid.cell):
             raise ValueError("saved cell differs from the grid's cell")
         P_old, dims_old, step = int(meta["P"]), tuple(meta["dims"]), int(meta["step"])
-        if P_old == grid.P and dims_old == grid.dims:
+        cuts_old = meta.get("cuts")  # balanced cut planes (#43); absent: even
+        same = P_old == grid.P and dims_old == grid.dims and (
+            all(np.array_equal(np.asarray(c), g) for c, g in zip(cuts_old, grid.cuts)) if cuts_old is not None
+            else grid.uniform)
+        if same:
             wanted = [rank]
         else:  # saved domains overlapping ours (periodically), widened by the saved halo
             lo, hi = grid.bounds(rank)
             pad = np.asarray(meta["halo"], dtype=np.float64) + 1e-9
             wanted = [r for r in range(P_old)
                       if all(_overlap_periodic(a0 - pad[a], a1 + pad[a], lo[a], hi[a])
-                             for a, (a0, a1) in enumerate(zip(*_bounds(dims_old, r))))]
+                             for a, (a0, a1) in enumerate(zip(*_bounds(dims_old, r, cuts_old))))]
         dev = torch.device(device)
         cat = {k: [] for k in cls._FIELDS}
         for r in wanted:
@@ -190,14 +195,17 @@ class DistributedAtoms:
 
 
 
-def write_meta(directory: str, cell, dims, step: int, halo):
-    """``meta.json`` of a saved or converted structure: cell, grid of parts, step and the halo they may overlap."""
+def write_meta(directory: str, cell, dims, step: int, halo, cuts=None):
+    """``meta.json`` of a saved or converted structure: cell, grid of parts (and its cut planes when uneven),
+    step and the halo they may overlap."""
     import json
     import os
 
     meta = dict(cell=np.asarray(cell, dtype=np.float64).tolist(), dims=[int(x) for x in dims],
                 P=int(np.prod(dims)), step=int(step), halo=np.broadcast_to(np.asarray(halo, dtype=np.float64),
                                                                             (3,)).tolist())
+    if cuts is not None:
+        meta["cuts"] = [np.asarray(c, dtype=np.float64).tolist() for c in cuts]
     tmp = os.path.join(directory, "meta.json.tmp")
     with open(tmp, "w") as f:
         json.dump(meta, f)
@@ -219,12 +227,15 @@ def _write_part(final: str, arrays: dict, step: int):
     shutil.rmtree(final, ignore_errors=True)
     os.replace(tmp, final)
 
-def _bounds(dims, rank: int):
-    """Fractional corners of domain ``rank`` of a grid with ``dims``."""
+def _bounds(dims, rank: int, cuts=None):
+    """Fractional corners of domain ``rank`` of a grid with ``dims`` (and cut planes ``cuts``; default even)."""
     Px, Py, Pz = dims
-    c = np.array([rank // (Py * Pz), (rank // Pz) % Py, rank % Pz], dtype=np.float64)
-    d = np.array(dims, dtype=np.float64)
-    return c / d, (c + 1) / d
+    c = np.array([rank // (Py * Pz), (rank // Pz) % Py, rank % Pz], dtype=np.int64)
+    if cuts is None:
+        d = np.array(dims, dtype=np.float64)
+        return c / d, (c + 1) / d
+    return (np.array([cuts[a][c[a]] for a in range(3)], dtype=np.float64),
+            np.array([cuts[a][c[a] + 1] for a in range(3)], dtype=np.float64))
 
 
 def _overlap_periodic(a0: float, a1: float, b0: float, b1: float) -> bool:

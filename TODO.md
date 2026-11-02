@@ -80,7 +80,10 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] Barostats and NpT MD (#41): `turbomace.md` and `turbomace.dd` (cell, grid and domains rescale).
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
       boundaries in `turbomace.dd`.
-- [ ] `turbomace.dd` load balancing by work (#43): domain boundaries weighted by edges or measured time.
+- [x] `turbomace.dd` load balancing by work (#43): cut planes per axis weighted by edges or measured time
+      (`DomainSystem.rebalance`, `imbalance`, `md(balance=)`). Still a tensor-product grid: work that varies
+      along two axes at once (a sphere in water) balances only per slab; a staggered grid or recursive
+      bisection would need neighbour lists of more than 26 domains.
 - [ ] Multi-GPU through `turbomace.md` / `turbomace.relax` with a flag (#44) instead of the separate dd API.
 - [ ] Exact radial mode on CUDA and Metal (both require splines); mixed heads in one batch; per-atom virials.
 - [x] `TurboMACE.compute` for many structures on CUDA: GPU neighbour list from 128 atoms per call, chunks under

@@ -287,6 +287,26 @@ one file per rank for the whole run. `turbomace.dd.traj.read_frames(dir)` gather
 (for systems that fit in memory), `iter_rank_frames(path)` reads one rank's file. A restarted run cuts frames
 written after its checkpoint before appending.
 
+Load balance: every rank waits for the slowest at each per-layer exchange, so the most loaded domain sets the
+step time. The grid starts with even cut planes, which suits uniform systems; for proteins in water,
+interfaces or systems with voids, `system.rebalance()` moves the cut planes along each axis so every slab of
+ranks has the same work (the grid stays a tensor product, so each domain keeps the same 26 neighbours, and
+every domain stays at least one cutoff plus skin thick), sends the atoms to their new owners and rebuilds.
+`rebalance("edges")` weighs atoms by their neighbour count; `rebalance("time")` (the default once calls have
+been timed) also scales each rank's atoms by its measured compute time per edge. `system.imbalance()` returns
+the max/mean over the ranks of the compute time per call (waits in the exchange excluded) and of the edges;
+`system.stats` holds them (`time_imbalance`, `edges_imbalance`, also `owned_imbalance`, `ghosts_imbalance`).
+In MD, `md(..., balance=1.1)` checks the time imbalance at every neighbour-list rebuild and rebalances above
+the threshold. Checkpoints record the cut planes; a restart on any grid reads the overlapping parts. On two
+A100s (NCCL, MACE-OMAT-0 medium fp32, 192k atoms of SrTiO3 filling 60% of the cell along the split axis) the
+even grid takes 389 ms per call at a time imbalance of 1.67, the balanced grid 234 ms at 1.00.
+
+```python
+system = DomainSystem(model, atoms, Comm(), skin=0.5)
+system.rebalance()                                  # before the run: cut planes by work
+log = md(system, steps=100000, timestep=2.0, balance=1.1)   # and again when the imbalance passes 1.1
+```
+
 `scripts/cluster/dd_md.slurm` runs this across nodes (checkpoints, resumes, and writes a trajectory when
 `TM_TRAJ_EVERY` is set). Results match one GPU to rounding (2 ranks with
 NCCL, 2x2x2 and 3x3x3 grids with gloo; 40 NVE steps with 13 rebuilds and migrations agree to 2e-14 A).

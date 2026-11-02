@@ -272,3 +272,99 @@ def test_md_stops_on_every_rank_when_it_blows_up(tmp_path):
         msg = (tmp_path / f"blowup{r}.txt").read_text()
         assert msg.startswith("non-finite") and "MD step 1 " in msg, msg
     assert not (tmp_path / "ck" / "latest").exists()  # nothing written after the blow-up
+
+
+def _voided():
+    """The test structure with the atoms beyond 60% of the first axis removed: dense on one side, empty on the
+    other, so an even grid puts most of the work on half of the ranks (#43)."""
+    at = _structure()
+    keep = at.get_scaled_positions(wrap=True)[:, 0] < 0.6
+    return at[keep]
+
+
+def _balance_worker(rank, size, port, model_path, out_dir):
+    os.environ.update(RANK=str(rank), WORLD_SIZE=str(size), LOCAL_RANK=str(rank), MASTER_ADDR="127.0.0.1",
+                      MASTER_PORT=str(port))
+    import torch
+    import torch.distributed as dist
+
+    from turbomace import load
+    from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md
+    from turbomace.domain import init_from_slurm
+
+    _, _, dev = init_from_slurm("gloo")
+    tm = load(model_path, device=dev, precision="fp64")
+    at = _voided()
+    N = len(at)
+    comm = Comm()
+    grid = Grid(at.cell.array, size, tm.r_max + SKIN)
+    da = DistributedAtoms.from_replicated(at, grid, rank, dev)
+    dom = DomainSystem(tm, da, comm, skin=SKIN)
+    even = dom.compute()
+    dom.compute()
+    even_stats = dict(dom.stats, **{f"t_{k}": v for k, v in dom.imbalance().items()})
+    cuts = dom.rebalance("edges")
+    assert not grid.uniform and min(np.diff(c).min() for c, n in zip(cuts, grid.dims) if n > 1) >= grid.halo.min()
+    bal = dom.compute()
+    edges_bal = dom.stats["edges_imbalance"]
+    F1 = torch.zeros((N, 3), dtype=torch.float64, device=dev)  # balanced forces by global id
+    F1[da.ids] = bal["forces"]
+    comm.allreduce(F1)
+    owned = torch.zeros(N, dtype=torch.float64, device=dev)
+    owned[da.ids] = 1
+    comm.allreduce(owned)  # every atom owned exactly once after the redistribution
+    # a checkpoint of the balanced grid restarts on an even grid with every atom
+    ck = os.path.join(out_dir, "bal_ck")
+    da.save(ck, 0)
+    comm.allreduce(torch.zeros(1, dtype=torch.float64, device=dev))  # barrier: every rank has written
+    back, _ = DistributedAtoms.load(ck, Grid(at.cell.array, size, tm.r_max + SKIN), rank, dev)
+    n_back = torch.tensor([float(len(back))], dtype=torch.float64, device=dev)
+    comm.allreduce(n_back)
+    # MD with rebalancing at every rebuild (threshold 1): the trajectory of one GPU
+    md(dom, 30, timestep=2.0, ensemble="nve", log_interval=30, balance=1.0)
+    X, V = _gather(da, N, comm, dev)
+    if rank == 0:
+        np.savez(os.path.join(out_dir, "bal.npz"), e_even=even["energy"], e_bal=bal["energy"],
+                 f_bal=F1.cpu().numpy(), s_even=even["stress"].cpu().numpy(), s_bal=bal["stress"].cpu().numpy(),
+                 owned=owned.cpu().numpy(), n_back=float(n_back.item()), x=X, v=V,
+                 edges_even=even_stats["edges_imbalance"], edges_bal=edges_bal,
+                 t_even=even_stats["t_time"], rebalances=dom.stats["rebalances"], rebuilds=dom.stats["rebuilds"])
+    dist.destroy_process_group()
+
+
+def test_load_balance_moves_cuts_and_keeps_results(tmp_path):
+    """Cut planes weighted by work (#43) on a half-empty cell: the edge imbalance drops, energy, forces and
+    stress equal the even grid's and one GPU's to rounding, every atom is owned once, a balanced checkpoint
+    restarts on an even grid, and MD that rebalances at every rebuild follows the one-GPU trajectory."""
+    import torch
+    import torch.multiprocessing as mp
+    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
+        pytest.skip("needs a CUDA build and two devices")
+    from helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.md import md
+
+    path = str(tmp_path / "model.tmace")
+    export_model(make_model()).save(path)
+    mp.start_processes(_balance_worker, args=(8, 29600 + (os.getpid() % 90), path, str(tmp_path)), nprocs=8,
+                       start_method="spawn")
+    got = np.load(tmp_path / "bal.npz")
+    at = _voided()
+    ref = load(path, device="cuda:0", precision="fp64").compute(at)
+    print("edge imbalance even", float(got["edges_even"]), "balanced", float(got["edges_bal"]),
+          "time imbalance even", float(got["t_even"]), "rebalances", int(got["rebalances"]))
+    assert float(got["edges_even"]) > 1.5 and float(got["edges_bal"]) < 1.1
+    E = float(ref["energy"])
+    for e in (float(got["e_even"]), float(got["e_bal"])):
+        assert abs(e - E) <= 1e-11 * abs(E)
+    assert np.abs(got["f_bal"] - ref["forces"]).max() <= 1e-11 * np.abs(ref["forces"]).max()
+    for k in ("s_even", "s_bal"):
+        assert np.abs(got[k] - ref["stress"]).max() <= 1e-11 * (np.abs(ref["stress"]).max() + 1e-12)
+    assert np.array_equal(got["owned"], np.ones(len(at)))
+    assert int(got["n_back"]) == len(at)
+    assert int(got["rebuilds"]) >= 1 and int(got["rebalances"]) >= 1
+    traj = md(at, load(path, device="cuda:0", precision="fp64"), ensemble="nve", steps=30, timestep=2.0,
+              fix_com=False, skin=SKIN, log_interval=30)
+    assert np.abs(got["x"] - traj.atoms.positions).max() < 1e-8
+    assert np.abs(got["v"] - traj.atoms.get_velocities()).max() < 1e-8
