@@ -1,4 +1,4 @@
-"""Optional native CUDA D3(BJ)/D4 corrections, in the same call as MACE.
+"""Optional native D3(BJ)/D4 corrections (CUDA, or host OpenMP float64 on the CPU), in the same call as MACE.
 
 Public geometry and cutoffs use Angstrom. Damping parameters retain the
 published atomic-unit convention (in particular, ``a2`` is in bohr).
@@ -57,7 +57,7 @@ def _method_key(name: str, model: str) -> str:
 
 @dataclass(frozen=True)
 class Dispersion:
-    """Configure an additive CUDA dispersion correction.
+    """Configure an additive dispersion correction (CUDA and CPU models).
 
     ``model`` is ``"d3"`` (BJ damping) or ``"d4"``. Supply a functional
     ``method``, or a complete ``parameters`` mapping in atomic units. With a
@@ -150,23 +150,32 @@ class Dispersion:
         return dict(self._resolved)
 
     def create_context(self, numbers, device=0, *, charge=None, indices=None):
-        """Create a persistent native context for standalone checks or a batch system."""
+        """Create a persistent native context for standalone checks or a batch system.
+
+        ``device`` is a CUDA device index, or ``"cpu"`` for the host (OpenMP, float64) context.
+        """
         from . import _core
 
-        if not getattr(_core, "has_dispersion", False):
+        host = isinstance(device, str)
+        if host and device != "cpu":
+            raise ValueError("device must be 'cpu' or a nonnegative int32-sized CUDA device index")
+        if host and not getattr(_core, "has_host_dispersion", False):
+            raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
+        if not host and not getattr(_core, "has_dispersion", False):
             raise RuntimeError("turbomace was built without CUDA dispersion support")
         numbers = np.asarray(numbers)
         if (numbers.ndim != 1 or numbers.dtype.kind not in "iu"
                 or np.any((numbers < 1) | (numbers > 118))):
             raise ValueError("atomic numbers must be a one-dimensional integer array in [1, 118]")
-        if isinstance(device, (bool, np.bool_)):
-            raise ValueError("device must be a nonnegative int32-sized integer")
-        try:
-            device_index = operator.index(device)
-        except TypeError:
-            raise ValueError("device must be a nonnegative int32-sized integer") from None
-        if not 0 <= device_index <= _INT32_MAX:
-            raise ValueError("device must be a nonnegative int32-sized integer")
+        if not host:
+            if isinstance(device, (bool, np.bool_)):
+                raise ValueError("device must be a nonnegative int32-sized integer")
+            try:
+                device_index = operator.index(device)
+            except TypeError:
+                raise ValueError("device must be a nonnegative int32-sized integer") from None
+            if not 0 <= device_index <= _INT32_MAX:
+                raise ValueError("device must be a nonnegative int32-sized integer")
         if indices is not None:
             indices = _host(indices)
             if (indices.ndim != 1 or indices.shape != numbers.shape
@@ -176,6 +185,10 @@ class Dispersion:
                                  "int32-sized entry per atom")
             indices = np.ascontiguousarray(indices, dtype=np.int32)
         total_charge = float(self.total_charges(1, charge)[0])
+        if host:
+            return _core.HostDispersionContext(
+                np.ascontiguousarray(numbers, dtype=np.int32), self.model, self.resolved_parameters,
+                self.skin, total_charge, self.ewald, indices=indices)
         return _core.DispersionContext(
             np.ascontiguousarray(numbers, dtype=np.int32), self.model, self.resolved_parameters,
             device_index, self.skin, total_charge, self.ewald, indices=indices)
@@ -291,3 +304,11 @@ class _DispersionState:
     @property
     def stats(self):
         return [context.stats for context in self.contexts]
+
+    def add_host(self, contexts, cells, pbc, positions, energy, forces=None, virial=None, node_energy=None):
+        """Add each system's host dispersion to float64 C-contiguous NumPy outputs in place."""
+        ptr = lambda a: 0 if a is None else a.ctypes.data  # noqa: E731
+        pos, e, f, w, ne = ptr(positions), ptr(energy), ptr(forces), ptr(virial), ptr(node_energy)
+        for s, context in enumerate(contexts):
+            context.compute_ptr(pos, cells[s], list(pbc[s]), e + 8 * s, f, 0 if virial is None else w + 72 * s,
+                                ne, 0, 0, True)
