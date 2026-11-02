@@ -27,3 +27,30 @@ unless marked otherwise.
   It takes 11 min with 18 cores.
 - **libstdc++ load order.** Without `LD_LIBRARY_PATH`, importing torch before turbomace loads
   the system libstdc++ (GCC 11). `_core` then fails with `GLIBCXX_3.4.31 not found`.
+
+## Experiments
+
+Sources are in `bench/gaudi/`; build them with `bench/gaudi/build.sh`. All figures are from job
+326463 on gaudi002, module 1.
+
+### E0: runtime and MME
+
+- **GEMM accuracy.** fp32 GEMMs with `syn_type_single` are IEEE: the relative error against
+  float64 is 3e-7 to 9e-7.
+- **GEMM throughput:**
+
+  | Shape | TFLOPS |
+  |---|---|
+  | `[262144,128]×[128,128]` | 67.6 |
+  | `[393216,64]×[64,1280]` | 50.3 |
+  | `[393216,1280]×[1280,64]` | 53.7 |
+
+- **Other data types.** `syn_type_tf32` is 2.7e-4 off and barely faster. Both `tf32` and
+  `hb_float` give wrong results (relative error 1.36) for `[E,64]×[64,1280]`, so they are not
+  used.
+- **Compile and launch.** Single-node graphs compile in milliseconds. Launch plus sync is 31 µs;
+  pipelined launches cost 7 µs each.
+- **Host transfers.** Pinned H2D is 9.4 GB/s and D2H 10.6 GB/s. A 4 KiB copy plus sync takes
+  16 µs. This makes O(E) per-step transfers costly at millions of edges: `[E,4]` up and `[E,3]`
+  down cost about 17 ms per step at 6M edges.
+- **Determinism.** Repeated launches are bitwise identical.
