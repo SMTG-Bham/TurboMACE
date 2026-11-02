@@ -680,3 +680,12 @@ were busy with other agents' tests), variants alternated in rounds, one process 
 **F8, lifetime-planned arena** (`Engine::plan`, `TM_PLAN=0` A/B, bit-identical on all 24 variants):
 values (data + gradients) 172 -> 57 MB at 1080 atoms fp32, 344 -> 114 MB fp64, 797 -> 265 MB at 5000 atoms fp32
 (3.0x); peak RSS 1797 -> 1683 MB (1080, fp32), 2885 -> 2680 MB (fp64), 2466 -> 1936 MB (5000, fp32).
+
+Whole call, OMAT, 1080 atoms, 16 threads, median of 5 alternating runs (min of the per-run minima):
+| variant | fp32 ms | fp64 ms |
+|---|---|---|
+| before #23 (A) | 79.0 (68.0) | 139.4 (122.3) |
+| all on (arena, first-writer overwrite, leaves-inline symcon) | 79.7 (68.1) | 131.6 (123.2) |
+| `TM_PLAN=0` (no arena, no overwrite) | 80.1 (68.2) | 145.6 (126.2) |
+| `TM_OVERWRITE=0` | 81.1 (69.1) | 132.8 (124.8) |
+| `TM_SYMCON=0` (every monomial stored) | 79.1 (67.6) | 136.1 (122.6) |
