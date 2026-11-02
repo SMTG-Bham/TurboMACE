@@ -99,6 +99,7 @@ has the detail behind most items; this list is the order to work through them in
       "TurboMACE.compute on many structures"). Open: the ~0.9 ms fixed cost per call of the GPU path, which sets
       the 128-atom threshold.
 - [ ] Remaining CUDA and CPU performance ideas in `CLAUDE.md` and `PERF_NOTES.md`.
+- [x] #23 CPU parity with CUDA: engine-owned graph (`prepare_graph`, int32 image shifts with cells) used by md/relax on CPU, `release_workspace`/`memory_report`, lifetime-planned value arena (3x less value memory), first-writer gradient overwrite (~1%), CPU fp32 against mace-torch on all 24 variants (spline and exact). Tried and not kept: non-leaf-only symcon and node-blocked symcon (slower). Not done: the same API on Metal.
 - [ ] Batched relaxation (`turbomace.relax`; user docs `docs/workflow/relax.md`, results `PERF_NOTES.md`):
   - Done: FIRE, FIRE 2.0, ABC-FIRE, L-BFGS, BFGS; fixed and variable cell; in-flight refill with a cost model
     (`refill="auto"` within 1.1% of the best fixed policy); batching never slower than serial (A100 and CPU), so
