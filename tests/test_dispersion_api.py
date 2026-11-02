@@ -50,16 +50,21 @@ def test_explicit_parameters_are_copied_and_validated():
         Dispersion(parameters={**params, "alp": 0})
 
 
-def test_dispersion_requires_cuda_and_native_support(monkeypatch):
+def test_dispersion_backend_and_native_support(monkeypatch):
     from turbomace.model import TurboMACE
     config = Dispersion(method="pbe")
-    with pytest.raises(ValueError, match="requires a CUDA model"):
-        TurboMACE(None, dispersion=config)
+    with pytest.raises(ValueError, match="Metal backend"):
+        TurboMACE(None, device="metal", dispersion=config)
     monkeypatch.setattr(_core, "has_dispersion", False, raising=False)
     with pytest.raises(RuntimeError, match="without CUDA dispersion"):
         TurboMACE(None, device="cuda", dispersion=config)
     with pytest.raises(RuntimeError, match="without CUDA dispersion"):
         config.create_context(np.array([1, 1], dtype=np.int32))
+    monkeypatch.setattr(_core, "has_host_dispersion", False, raising=False)
+    with pytest.raises(RuntimeError, match="without dispersion support"):
+        TurboMACE(None, dispersion=config)
+    with pytest.raises(RuntimeError, match="without dispersion support"):
+        config.create_context(np.array([1, 1], dtype=np.int32), device="cpu")
 
 
 @pytest.mark.parametrize("indices", [
