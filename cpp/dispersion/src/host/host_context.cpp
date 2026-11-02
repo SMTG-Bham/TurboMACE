@@ -475,6 +475,15 @@ struct Sym6 {
   }
 };
 
+// C6 contractions over the padded reference slots: weights (and their derivatives) are zero
+// beyond each species' reference count, so the fixed length adds exact zeros after the same
+// sequential sum and needs no branch.
+inline double dot8(const double* x, const double* y) {
+  double sum = 0.0;
+  for (int b = 0; b < kPad; ++b) sum += x[b] * y[b];
+  return sum;
+}
+
 inline double dot(const double* x, const double* y, int n) {
   double sum = 0.0;
   for (int b = 0; b < n; ++b) sum += x[b] * y[b];
@@ -612,11 +621,10 @@ AtmCounts atm_term(const Model& m, const Graph& graph, const double* x, const do
     if (split) se.assign(n, 0.0);
     Sym6 vir;
     AtmCounts counts;
-    struct Site {
-      double dx, dy, dz, r2, c6, dc6_i, dc6_u, r0;
-      int j, s;
-    };
-    std::vector<Site> sites;
+    // Upper sites of the anchor (SoA) and their accumulators (dE/dx, dE/dCN, energy share),
+    // flushed to the atoms once per anchor instead of per triangle.
+    std::vector<double> sx, sy, sz, sr2, sc6, sdc6i, sdc6u, sr0, ax, ay, az, ag, ae;
+    std::vector<int> sj, ss;
 #pragma omp for schedule(dynamic, 1)
     for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
       const std::size_t i = static_cast<std::size_t>(ii);
@@ -624,7 +632,8 @@ AtmCounts atm_term(const Model& m, const Graph& graph, const double* x, const do
       const int si = species[i];
       const double* ui = u.data() + i * static_cast<std::size_t>(S) * kPad;
       const double* dui = derivatives ? du.data() + i * static_cast<std::size_t>(S) * kPad : nullptr;
-      sites.clear();
+      sx.clear(); sy.clear(); sz.clear(); sr2.clear(); sc6.clear(); sdc6i.clear(); sdc6u.clear(); sr0.clear();
+      sj.clear(); ss.clear();
       const std::int64_t begin = graph.row_ptr[i];
       const std::int64_t end = begin + graph.len[2][i];
       for (std::int64_t e = begin; e < end; ++e) {
@@ -634,48 +643,52 @@ AtmCounts atm_term(const Model& m, const Graph& graph, const double* x, const do
         const double r2 = math::norm2(d);
         if (!screened(r2, m.disp3_cutoff2)) continue;
         const int j = edge.j;
-        const int sj = species[static_cast<std::size_t>(j)];
-        const int nref_j = m.nref[static_cast<std::size_t>(sj)];
+        const int sjj = species[static_cast<std::size_t>(j)];
         const double* wj = w.data() + static_cast<std::size_t>(j) * kPad;
-        Site site{d.x, d.y, d.z, r2, dot(ui + sj * kPad, wj, nref_j), 0.0, 0.0,
-                  m.pair[static_cast<std::size_t>(si * S + sj)].r0_atm, j, sj};
-        if (derivatives) {
-          site.dc6_i = dot(dui + sj * kPad, wj, nref_j);
-          site.dc6_u = dot(ui + sj * kPad, dw.data() + static_cast<std::size_t>(j) * kPad, nref_j);
-        }
-        sites.push_back(site);
+        sx.push_back(d.x);
+        sy.push_back(d.y);
+        sz.push_back(d.z);
+        sr2.push_back(r2);
+        sc6.push_back(dot8(ui + sjj * kPad, wj));
+        sdc6i.push_back(derivatives ? dot8(dui + sjj * kPad, wj) : 0.0);
+        sdc6u.push_back(derivatives ? dot8(ui + sjj * kPad, dw.data() + static_cast<std::size_t>(j) * kPad) : 0.0);
+        sr0.push_back(m.pair[static_cast<std::size_t>(si * S + sjj)].r0_atm);
+        sj.push_back(j);
+        ss.push_back(sjj);
       }
+      const std::size_t k = sx.size();
+      ax.assign(k, 0.0); ay.assign(k, 0.0); az.assign(k, 0.0); ag.assign(k, 0.0); ae.assign(k, 0.0);
       double energy = 0.0, g_i = 0.0;
       Vec3 grad_i{0, 0, 0};
-      const std::size_t k = sites.size();
       for (std::size_t p = 0; p < k; ++p) {
-        const Site& su = sites[p];
-        const Vec3 diu{su.dx, su.dy, su.dz};
-        const double r2iu = su.r2;
-        const double c6iu = su.c6;
+        const Vec3 diu{sx[p], sy[p], sz[p]};
+        const double r2iu = sr2[p];
+        const double c6iu = sc6[p];
         const double inv_c6iu = 1.0 / c6iu;
-        const double* uu = u.data() + static_cast<std::size_t>(su.j) * S * kPad;
-        const double* duu = derivatives ? du.data() + static_cast<std::size_t>(su.j) * S * kPad : nullptr;
+        const int su = ss[p];
+        const double r0iu = sr0[p];
+        const double* uu = u.data() + static_cast<std::size_t>(sj[p]) * S * kPad;
+        const double* duu = derivatives ? du.data() + static_cast<std::size_t>(sj[p]) * S * kPad : nullptr;
+        const PairConst* pair_u = m.pair.data() + static_cast<std::size_t>(su * S);
         double g_u = 0.0, e_u = 0.0;
         Vec3 grad_u{0, 0, 0};
         for (std::size_t q = p + 1; q < k; ++q) {
-          const Site& sv = sites[q];
           counts.candidates += 1;
-          const Vec3 div{sv.dx, sv.dy, sv.dz};
+          const Vec3 div{sx[q], sy[q], sz[q]};
           const Vec3 duv{div.x - diu.x, div.y - diu.y, div.z - diu.z};
           const double r2uv = math::norm2(duv);
           if (!screened(r2uv, m.disp3_cutoff2)) continue;
-          const int nref_v = m.nref[static_cast<std::size_t>(sv.s)];
-          const double* wv = w.data() + static_cast<std::size_t>(sv.j) * kPad;
-          const double c6iv = sv.c6;
-          const double c6uv = dot(uu + sv.s * kPad, wv, nref_v);
+          const int sv = ss[q];
+          const double* wv = w.data() + static_cast<std::size_t>(sj[q]) * kPad;
+          const double c6iv = sc6[q];
+          const double c6uv = dot8(uu + sv * kPad, wv);
           if (std::fabs(c6iu) < m.c6_floor || std::fabs(c6iv) < m.c6_floor || std::fabs(c6uv) < m.c6_floor) {
             counts.c6_skipped += 1;
             continue;
           }
           counts.accepted += 1;
-          const double r2iv = sv.r2;
-          const double r0 = su.r0 * sv.r0 * m.pair[static_cast<std::size_t>(su.s * S + sv.s)].r0_atm;
+          const double r2iv = sr2[q];
+          const double r0 = r0iu * sr0[q] * pair_u[sv].r0_atm;
           const double r2 = r2iu * r2iv * r2uv;
           const double ir1 = 1.0 / std::sqrt(r2);
           const double ir2 = ir1 * ir1;
@@ -694,12 +707,12 @@ AtmCounts atm_term(const Model& m, const Graph& graph, const double* x, const do
           if (split) {
             const double third = e / 3.0;
             e_u += third;
-            se[static_cast<std::size_t>(sv.j)] += third;
+            ae[q] += third;
           }
           if (derivatives) {
-            const double* dwv = dw.data() + static_cast<std::size_t>(sv.j) * kPad;
-            const double dc6uv_u = dot(duu + sv.s * kPad, wv, nref_v);
-            const double dc6uv_v = dot(uu + sv.s * kPad, dwv, nref_v);
+            const double* dwv = dw.data() + static_cast<std::size_t>(sj[q]) * kPad;
+            const double dc6uv_u = dot8(duu + sv * kPad, wv);
+            const double dc6uv_v = dot8(uu + sv * kPad, dwv);
             const double dfac = fdmp * fdmp * (0.5 * m.alp3) * qd;
             const double base_ang = 0.375 * ir5;
             const double tail = -2.5 * abc * base_ang - 1.5 * ir3;
@@ -723,23 +736,29 @@ AtmCounts atm_term(const Model& m, const Graph& graph, const double* x, const do
             vir.add_outer(duv, g_uv);
             const double inv_pair = 1.0 / (c6iv * c6uv);
             const double half = 0.5 * e;
-            g_i += half * (su.dc6_i * inv_c6iu + sv.dc6_i * c6uv * inv_pair);
-            g_u += half * (su.dc6_u * inv_c6iu + dc6uv_u * c6iv * inv_pair);
-            double* gv = sgrad.data() + 3 * static_cast<std::size_t>(sv.j);
-            gv[0] += g_iv.x + g_uv.x;
-            gv[1] += g_iv.y + g_uv.y;
-            gv[2] += g_iv.z + g_uv.z;
-            sg[static_cast<std::size_t>(sv.j)] += half * (sv.dc6_u * c6uv + dc6uv_v * c6iv) * inv_pair;
+            g_i += half * (sdc6i[p] * inv_c6iu + sdc6i[q] * c6uv * inv_pair);
+            g_u += half * (sdc6u[p] * inv_c6iu + dc6uv_u * c6iv * inv_pair);
+            ax[q] += g_iv.x + g_uv.x;
+            ay[q] += g_iv.y + g_uv.y;
+            az[q] += g_iv.z + g_uv.z;
+            ag[q] += half * (sdc6u[q] * c6uv + dc6uv_v * c6iv) * inv_pair;
           }
         }
+        ax[p] += grad_u.x;
+        ay[p] += grad_u.y;
+        az[p] += grad_u.z;
+        ag[p] += g_u;
+        ae[p] += e_u;
+      }
+      for (std::size_t p = 0; p < k; ++p) {
+        const std::size_t j = static_cast<std::size_t>(sj[p]);
         if (derivatives) {
-          double* gu = sgrad.data() + 3 * static_cast<std::size_t>(su.j);
-          gu[0] += grad_u.x;
-          gu[1] += grad_u.y;
-          gu[2] += grad_u.z;
-          sg[static_cast<std::size_t>(su.j)] += g_u;
+          sgrad[3 * j] += ax[p];
+          sgrad[3 * j + 1] += ay[p];
+          sgrad[3 * j + 2] += az[p];
+          sg[j] += ag[p];
         }
-        if (split) se[static_cast<std::size_t>(su.j)] += e_u;
+        if (split) se[j] += ae[p];
       }
       acc.e_atm[i] += energy;
       if (split) se[i] += energy / 3.0;
