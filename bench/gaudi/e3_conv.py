@@ -52,6 +52,9 @@ def main() -> int:
     ap.add_argument("--table-mem", choices=["input", "hbm", "sram"], default="input",
                     help="vlm design: table as a graph input, or as a glue auxiliary tensor in HBM or SRAM")
     ap.add_argument("--edges-per-iter", type=int, default=1, help="vlm2 design: edges per loop iteration")
+    ap.add_argument("--reg-acc", type=int, default=0, help="vlm2 design: accumulator vectors kept in registers")
+    ap.add_argument("--graph", choices=["random", "lattice"], default="random",
+                    help="random senders, or a jittered periodic cubic lattice in spatial order")
     ap.add_argument("--design", choices=["groups", "vlm", "vlm2"], default="groups",
                     help="groups: (chunk, group, channel block) members with register accumulators; "
                          "vlm: one member per chunk over everything, accumulators in VLM")
@@ -69,7 +72,7 @@ def main() -> int:
     ablate = [a for a in args.ablate.split(',') if a]
     if args.design == "vlm2":
         src, meta = generate_forward_vlm2(spec, "input" if args.radial_input else "spline", args.edges_per_iter,
-                                          args.prefetch)
+                                          args.prefetch, args.reg_acc)
     elif args.design == "vlm":
         src, meta = generate_forward_vlm(spec, table2d=args.table2d, prefetch=args.prefetch,
                                          table_aux=args.table_mem != "input", radial_input=args.radial_input)
@@ -79,11 +82,31 @@ def main() -> int:
         args.no_check = True
     C, N = spec.C, args.atoms
     rng = np.random.default_rng(5)
-    deg = np.clip(rng.poisson(args.degree, N), 1, None)
-    rptr = np.concatenate([[0], np.cumsum(deg)]).astype(np.int32)
-    E = int(rptr[-1])
-    rcv = np.repeat(np.arange(N), deg)
-    snd = rng.integers(0, N, E).astype(np.int32)
+    if args.graph == "lattice":
+        # jittered simple-cubic lattice (periodic), atoms numbered in spatial order; neighbours are
+        # the `degree` nearest lattice sites, so senders are local in index space as in real systems
+        n_side = int(round(N ** (1 / 3)))
+        N = n_side ** 3
+        offs = []
+        r = 1
+        while len(offs) < args.degree:
+            cand = [(i, j, k) for i in range(-r, r + 1) for j in range(-r, r + 1) for k in range(-r, r + 1)
+                    if (i, j, k) != (0, 0, 0)]
+            cand.sort(key=lambda v: v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
+            offs = cand[:args.degree]
+            r += 1
+        idx = np.arange(N)
+        x, y, z = idx // (n_side * n_side), (idx // n_side) % n_side, idx % n_side
+        deg = np.full(N, len(offs))
+        snd = np.stack([((x + i) % n_side) * n_side * n_side + ((y + j) % n_side) * n_side + (z + k) % n_side
+                        for i, j, k in offs], axis=1).reshape(-1).astype(np.int32)
+        rptr = np.concatenate([[0], np.cumsum(deg)]).astype(np.int32)
+        E = int(rptr[-1])
+    else:
+        deg = np.clip(rng.poisson(args.degree, N), 1, None)
+        rptr = np.concatenate([[0], np.cumsum(deg)]).astype(np.int32)
+        E = int(rptr[-1])
+        snd = rng.integers(0, N, E).astype(np.int32)
     n_cols = max(i.w_off for i in spec.instrs) + C - spec.col0
     H = rng.standard_normal((N * spec.rows_in, C)).astype(np.float32)  # [rows, C] == device [C, rows]
     Y = rng.uniform(-1, 1, (E, 16)).astype(np.float32)
@@ -141,7 +164,7 @@ def main() -> int:
     ms = float(res.stdout.split()[1])
     got = np.fromfile(out_file, dtype=np.float32).reshape(N * spec.rows_out, C)
     report = {"experiment": "E3-conv-fwd", "op": args.op, "C": C, "atoms": N, "edges": E,
-              "groups": meta["groups"], "budget": args.budget, "unroll": args.unroll, "cflags": args.cflags, "design": args.design, "edges_per_iter": args.edges_per_iter, "radial_input": args.radial_input, "table2d": args.table2d, "table_mem": args.table_mem, "n_int": args.n_int, "ablate": ablate, "prefetch": args.prefetch, "chunks": n_chunks, "ms": ms,
+              "groups": meta["groups"], "budget": args.budget, "unroll": args.unroll, "cflags": args.cflags, "design": args.design, "graph": args.graph, "reg_acc": args.reg_acc, "edges_per_iter": args.edges_per_iter, "radial_input": args.radial_input, "table2d": args.table2d, "table_mem": args.table_mem, "n_int": args.n_int, "ablate": ablate, "prefetch": args.prefetch, "chunks": n_chunks, "ms": ms,
               "ns_per_edge": ms * 1e6 / E, "tpc_compile_s": round(tpc_compile_s, 2)}
 
     if not args.no_check:

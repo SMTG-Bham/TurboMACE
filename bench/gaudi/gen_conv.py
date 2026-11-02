@@ -422,7 +422,7 @@ def generate_forward_vlm(spec: ConvSpec, y_from_unit: bool = False, unroll_edges
 
 
 def generate_forward_vlm2(spec: ConvSpec, radial: str = "spline", edges_per_iter: int = 1,
-                          prefetch: bool = False) -> Tuple[str, Dict]:
+                          prefetch: bool = False, reg_acc: int = 0) -> Tuple[str, Dict]:
     """Conv forward, one member per receiver chunk, VLM accumulators, several edges per iteration.
 
     radial: ``spline`` evaluates the cubic table (2D layout [64, n_int * n_blocks * 4], row
@@ -434,6 +434,8 @@ def generate_forward_vlm2(spec: ConvSpec, radial: str = "spline", edges_per_iter
     prefetch (edges_per_iter == 1, radial input): the next edge's sender, its feature rows and the
     first instruction's radial rows are loaded while the current edge computes, so the global-load
     latency at the start of each edge is hidden. Costs 2 * ncb + rows registers across the loop.
+    reg_acc: the first reg_acc accumulator vectors are kept in registers instead of VLM, saving a
+    VLM load and store each per edge at the cost of register pressure.
     """
     if prefetch and (edges_per_iter != 1 or radial != "input"):
         raise NotImplementedError("prefetch is implemented for edges_per_iter=1 and radial='input'")
@@ -446,6 +448,8 @@ def generate_forward_vlm2(spec: ConvSpec, radial: str = "spline", edges_per_iter
     n_acc = spec.rows_out * ncb
     n_blocks = (max(i.w_off for i in spec.instrs) + spec.C - spec.col0) // 64
     acc_idx = lambda ob, M, cb: (roff_out[ob] + M) * ncb + cb
+    reg_acc = max(0, min(reg_acc, n_acc))
+    aref = lambda i: f"r{i}" if i < reg_acc else f"acc[{i}]"
     pairs: Dict[Tuple[int, int, int], List[Tuple[int, float]]] = {}
     for k, ins in enumerate(spec.instrs):
         for M, m1, m2, cg in ins.triples:
@@ -481,7 +485,10 @@ def generate_forward_vlm2(spec: ConvSpec, radial: str = "spline", edges_per_iter
     w("            const int p0 = s_i32_ld_g((__global__ int*)gen_addr(ci, rptr));")
     w("            ci[0] = n + 1;")
     w("            const int p1 = s_i32_ld_g((__global__ int*)gen_addr(ci, rptr));")
-    w(f"            for (int i = 0; i < {n_acc}; i++) acc[i] = 0;")
+    if reg_acc < n_acc:
+        w(f"            for (int i = {reg_acc}; i < {n_acc}; i++) acc[i] = 0;")
+    for i in range(reg_acc):
+        w(f"            float64 r{i} = 0;")
     w("            int ed = p0;")
 
     def body(U: int) -> None:
@@ -529,11 +536,11 @@ def generate_forward_vlm2(spec: ConvSpec, radial: str = "spline", edges_per_iter
                     if not terms:
                         continue
                     i = acc_idx(ins.out_block, M, cb)
-                    w(f"                {{ float64 a = acc[{i}];")
+                    w(f"                {{ float64 a = {aref(i)};")
                     for u in range(U):
                         for m1 in terms:
                             w(f"                  a = v_f32_mac_b(x{k}_{m1}_{cb}_{u}, T{k}_{M}_{m1}_{u}, a, 0, 1, 0);")
-                    w(f"                  acc[{i}] = a; }}")
+                    w(f"                  {aref(i)} = a; }}")
 
     if prefetch:
         k0 = spec.instrs[0]
@@ -591,10 +598,10 @@ def generate_forward_vlm2(spec: ConvSpec, radial: str = "spline", edges_per_iter
                     if not terms:
                         continue
                     i = acc_idx(ins.out_block, M, cb)
-                    w(f"                {{ float64 a = acc[{i}];")
+                    w(f"                {{ float64 a = {aref(i)};")
                     for m1 in terms:
                         w(f"                  a = v_f32_mac_b(x{k}_{m1}_{cb}_0, T{k}_{M}_{m1}_0, a, 0, 1, 0);")
-                    w(f"                  acc[{i}] = a; }}")
+                    w(f"                  {aref(i)} = a; }}")
         w("            }")
         w("            }")
     else:
@@ -610,11 +617,11 @@ def generate_forward_vlm2(spec: ConvSpec, radial: str = "spline", edges_per_iter
         for M in range(d):
             w(f"            co[1] = N * {roff_out[ob]} + n * {d} + {M};")
             for cb in range(ncb):
-                w(f"            co[0] = {cb * 64}; v_f32_st_tnsr(co, out, acc[{acc_idx(ob, M, cb)}]);")
+                w(f"            co[0] = {cb * 64}; v_f32_st_tnsr(co, out, {aref(acc_idx(ob, M, cb))});")
     w("        }")
     w("    }")
     w("}")
-    meta = {"design": "vlm2", "prefetch": prefetch, "radial": radial, "edges_per_iter": edges_per_iter, "n_blocks": n_blocks,
+    meta = {"design": "vlm2", "reg_acc": reg_acc, "prefetch": prefetch, "radial": radial, "edges_per_iter": edges_per_iter, "n_blocks": n_blocks,
             "table2d": spline, "radial_input": not spline, "n_groups": 1, "ncb": 1,
             "groups": [list(range(len(spec.instrs)))], "accumulators": n_acc}
     return "\n".join(L) + "\n", meta

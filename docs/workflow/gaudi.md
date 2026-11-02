@@ -154,6 +154,10 @@ random senders. Every variant is checked against float64 on a 2k-atom graph (rel
 | 9 | **precomputed R** (the R1 path; 20 instead of 80 global loads per edge, `--radial-input`) | 10.5 |
 | 10 | + 2, 3 or 4 edges per iteration (`--design vlm2 --edges-per-iter`) | 14.3–33.9 (spline: 29.9–287) |
 | 11 | + prefetch the next edge's sender rows and first R rows across the loop (`--prefetch`) | 10.1 |
+| 12 | precomputed R, first 8 accumulator vectors in registers (`--reg-acc 8`; 16 gives 10.1, 22 gives 12.1) | 9.7 |
+| 13 | precomputed R, 4 register accumulators + prefetch | **9.6** |
+| – | spline kernel with register accumulators (8 or 16) | 14.8 |
+| – | spatially sorted lattice graph (`--graph lattice`, 9261 atoms) instead of random senders | unchanged (10.5 / 14.2) |
 
 **Ablations** (groups design, step 1; each removes one access class, so results are wrong):
 
@@ -168,7 +172,9 @@ random senders. Every variant is checked against float64 on a 2k-atom graph (rel
 
 A constant spline row instead makes every TPC hit the same addresses and costs 120 ns/edge.
 
-**Where it stands.**
+**Where it stands.** Best so far: **13.8 ns/edge for the fused spline kernel and 9.6 ns/edge with
+precomputed R**, against 22.3 at the start (1.6× and 2.3×). Sender locality makes no difference,
+so random graphs are representative.
 - **Spline kernel (step 7):** 260 bundles per edge, a 10.1 ns/edge issue floor at 25.7 G bundles/s,
   against 13.8 measured. It moves 22 KB per edge, about 1.6 TB/s.
 - **Precomputed-R kernel (step 11):** 144 bundles per edge, a 5.6 ns/edge floor, against 10.1
