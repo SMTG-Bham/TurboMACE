@@ -682,8 +682,9 @@ energy + forces + stress through `TurboMACE.compute`, median of 15 calls after 5
   cuBLAS GEMM per layer carries both; bias, LayerNorm and activation in one warp-per-edge kernel; post tanh(x^2) and the
   output cutoff in the last kernel) and materialises `Wm`/`dWm` `[E, n_out]`. The conv reads them through `WSrc`
   (`dWm` adds dE/dr in the receiver pass, so no chain rule back through the MLP), `edge_sum` likewise. The plan keeps
-  edge geometry graph-sized (`radial_exact` in the geometry check). Memory: 2 x E x n_out values per radial op plus two
-  `[2E, max_width]` activations.
+  edge geometry graph-sized (`radial_exact` in the geometry check). Memory: 2 x E x n_out values per radial op (Wm,
+  dWm) plus two activations, which are now evaluated in chunks of edges through one scratch shared by all radial ops
+  (see "Exact radial memory" below; first version: two `[2E, max_width]` activations per op).
   OMAT-0 medium: fp64 spline 10.2 ms, exact 30.4 ms with the generic conv kernels, 19.9 ms with the `_wm` NVRTC kernels
   (2.0x the tables); fp32 7.2 / 23.0 / 13.5 ms (1.9x). The CPU's exact mode is about 20x its spline mode.
 - **NVRTC conv kernels for materialised weights** (O1): `gen_recv_src`/`gen_fwd_kernel`/`gen_send_kernel` emit a `_wm`
@@ -716,3 +717,32 @@ energy + forces + stress through `TurboMACE.compute`, median of 15 calls after 5
   | synthetic attention 128x0e+128x1o | 37.01 -> 28.96 | 29.06 -> 22.83 |
 
   The spline path is within noise (-3% to +0.6%); attention models gain 1.27x.
+
+## Exact radial memory on CUDA (#23 review, 2 November 2026)
+
+The first CUDA exact radial MLP kept two `[2E, max_width]` forward activations per radial op on top of Wm/dWm, none of
+it in the tile planner: MACE-OMAT-0 medium on 1080 atoms of SrTiO3 (79,920 edges) had 5.74 GB of op workspaces in fp64
+(71.8 KB per edge), so the over-budget fallback failed with out-of-memory inside `CRadial::forward` above about 10k atoms
+per 80 GB. Now:
+
+- The activations are evaluated in chunks of edges (offset views of sender/receiver/r and Wm/dWm, no kernel change)
+  through one engine-level `rex_scratch` shared by all radial ops, capped at 1 GiB (`TM_REX_CHUNK` forces a chunk).
+- Wm/dWm (graph-sized whatever the tiles) are in the tile planner (`rex_need`/`rex_held`), and compute throws
+  `OutOfMemory` up front, naming spline_tol/spline_mem_budget, when they cannot fit.
+- The CUDA fallback notice gives the per-edge memory of the radial function and says tiling cannot reduce it.
+
+A100, OMAT-0 medium, SrTiO3 1080 atoms, energy + forces + stress, median of 15 calls after 3 warm-up calls, three
+alternating runs each (`build/rexbench/` in the worktree):
+
+| | fp32 ms | fp32 op workspaces + scratch | fp32 device used | fp64 ms | fp64 op workspaces + scratch | fp64 device used |
+|---|---|---|---|---|---|---|
+| before (per-op `[2E, mw]` x 2) | 14.13, 14.07, 14.11 | 2.87 GB | 3.62 GB | 20.00, 19.98, 19.96 | 5.74 GB | 6.59 GB |
+| chunks, 1 GiB scratch (kept) | 13.64, 14.28, 14.30 | 1.18 + 1.07 GB | 3.00 GB | 20.42, 20.47, 20.45 | 2.37 + 1.07 GB | 4.28 GB |
+| chunks, 256 MiB scratch | 15.04, 15.09, 15.07 | 1.18 + 0.28 GB | 2.20 GB | 21.85, 22.04, 22.32 | 2.37 + 0.28 GB | 3.49 GB |
+
+The 1 GiB cap costs 1% (fp32) and 2% (fp64) at this size for a 2.4x smaller per-edge cost (fp64 71.8 -> 29.6 KB per
+edge, fp32 35.9 -> 14.8 KB). Larger chunks were measured at 20,000/40,000/80,000 edges (fp64 21.0/20.2/20.0 ms): only
+the scratch size matters. Per-edge cost now limits OMAT-0 medium on SrTiO3 (about 74 edges per atom) to roughly 60,000
+atoms in fp32 and 30,000 in fp64 per 80 GB GPU. Only the exact radial path changes; spline models get `rex_need = 0`
+(MACE-OFF23 cannot run on SrTiO3, so the A/B is OMAT only).
+

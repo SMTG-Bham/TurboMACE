@@ -72,7 +72,8 @@ Notes:
   2.6e-14 relative at every `spline_tol`.
 - `agnesi_zbl` has ZBL forces of order 1e3 eV/Å at short range (the triclinic cell). Its absolute spline force error
   at `1e-7` is 1.2e-4 eV/Å, which is 1e-7 relative.
-- CUDA has no exact radial mode, so the exact-versus-spline comparison is CPU only.
+- The exact-versus-spline comparison above is CPU only; the CUDA exact radial mode (#23) is checked against the CPU
+  exact engine and mace-torch in `tests/test_cuda_exact_radial.py`.
 
 ## CUDA engine execution paths (synthetic models, large batch)
 
@@ -146,7 +147,7 @@ three elements.
 
 ## Not covered
 
-- **Exact radial evaluation on CUDA and Metal.** It does not exist; CUDA and Metal require splines.
+- **Exact radial evaluation on Metal.** It does not exist; Metal requires splines (CUDA has it since #23).
 - **Metal.** No device on the cluster.
 - **NCCL with two GPUs.** The decomposition tests use one GPU (NCCL with one rank, gloo with 2 or 8 ranks).
   `tests/test_domain.py` and `tests/test_dd.py` cover two devices against a single-GPU evaluation.

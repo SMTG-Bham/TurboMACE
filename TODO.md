@@ -99,7 +99,8 @@ has the detail behind most items; this list is the order to work through them in
       BFGS (gathered, within the dense budget), checkpoints with automatic resume, per-rank trajectories and load
       balancing through `md(...)`.
 - [x] Exact radial mode on CUDA (#23): `radial="exact"` and the over-budget fallback with a notice, fp64 and fp32;
-      NVRTC conv kernels for materialised weights (Att block and exact radial, 1.2-1.7x).
+      NVRTC conv kernels for materialised weights (Att block and exact radial, 1.2-1.7x); chunked forward scratch,
+      per-edge weights in the tile planner and an up-front out-of-memory error when they cannot fit.
 - [ ] Mixed heads in one batch; per-atom virials.
 - [x] `TurboMACE.compute` for many structures on CUDA: GPU neighbour list from 128 atoms per call, chunks under
       the automatic atom budget with out-of-memory back-off, any iterable of `ase.Atoms` (`PERF_NOTES.md`,
