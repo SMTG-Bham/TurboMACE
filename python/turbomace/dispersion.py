@@ -159,7 +159,8 @@ class Dispersion:
         host = isinstance(device, str)
         if host and device != "cpu":
             raise ValueError("device must be 'cpu' or a nonnegative int32-sized CUDA device index")
-        if host and not getattr(_core, "has_host_dispersion", False):
+        native = _host_module() if host else _core
+        if host and not getattr(native, "has_host_dispersion", False):
             raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
         if not host and not getattr(_core, "has_dispersion", False):
             raise RuntimeError("turbomace was built without CUDA dispersion support")
@@ -186,7 +187,7 @@ class Dispersion:
             indices = np.ascontiguousarray(indices, dtype=np.int32)
         total_charge = float(self.total_charges(1, charge)[0])
         if host:
-            return _core.HostDispersionContext(
+            return native.HostDispersionContext(
                 np.ascontiguousarray(numbers, dtype=np.int32), self.model, self.resolved_parameters,
                 self.skin, total_charge, self.ewald, indices=indices)
         return _core.DispersionContext(
@@ -217,6 +218,20 @@ class Dispersion:
         values = [atoms.info.get("total_charge", atoms.info.get("charge", default))
                   for atoms in atoms_list]
         return self.total_charges(len(atoms_list), values)
+
+
+def _host_module():
+    """The extension module of the host contexts: the selected CPU ISA module (``turbomace._isa``) when it
+    has them, else ``_core``."""
+    from . import _core
+    try:
+        from . import _isa
+        module = _isa.cpu
+    except Exception:  # noqa: BLE001 - fall back to the baseline module
+        return _core
+    if getattr(module, "has_host_dispersion", False) and getattr(_core, "has_host_dispersion", False):
+        return module
+    return _core
 
 
 def _host(value):
