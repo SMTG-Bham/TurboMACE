@@ -1,12 +1,14 @@
 #pragma once
 #include "engine_binding.hpp"
 #include "turbomace/dispersion.hpp"
+#include "turbomace/dispersion_host.hpp"
 
 using DispersionF64 = nb::ndarray<const double, nb::c_contig, nb::device::cpu>;
 using DispersionI32 = nb::ndarray<const int32_t, nb::c_contig, nb::device::cpu>;
 using DispersionBools = nb::ndarray<const bool, nb::c_contig, nb::device::cpu>;
 
-void bind_dispersion(nb::module_& m);
+void bind_dispersion(nb::module_& m);       // CUDA contexts (TURBOMACE_DISPERSION)
+void bind_host_dispersion(nb::module_& m);  // host contexts (TURBOMACE_HOST_DISPERSION)
 
 template <class Engine>
 void bind_dispersion_compute(nb::class_<Engine>& cls) {
