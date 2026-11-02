@@ -402,8 +402,6 @@ class TurboMACE:
         if self.is_cuda:
             import functools
 
-            if radial != "spline":
-                raise ValueError("the CUDA backend evaluates radial functions from spline tables")
             cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[precision]
             engine_cls = functools.partial(getattr(_core, cls), device=idx)
         elif self.is_metal:
