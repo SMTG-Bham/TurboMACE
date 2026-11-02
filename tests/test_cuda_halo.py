@@ -56,8 +56,14 @@ def _run(tm, g, version, halo=None):
     snd, rcv = t(g["sender"], torch.int32), t(g["receiver"], torch.int32)
     shifts = t(g["shifts"], torch.float64)
     calls = []
-    if halo is not None:
+    edges = (snd, rcv, shifts)
+    cells = None
+    if halo is not None:  # as turbomace.domain: the engine owns the graph (prepare_graph), ghosts after the owned
         tm.engine.set_owned_rows(g["n_own"], N)
+        tm.prepare_graph(species, system, snd, rcv, torch.zeros((len(g["sender"]), 3), dtype=torch.int32,
+                                                                 device=dev), 1, version)
+        edges = (None, None, None)
+        cells = torch.eye(3, dtype=torch.float64, device=dev)[None].contiguous()
         width = int(tm.engine.halo_width)
         rows = max(int(g["off"][-1]), 1)
         dtype = torch.float32 if type(tm.engine).__name__.endswith("F32") else torch.float64
@@ -74,8 +80,8 @@ def _run(tm, g, version, halo=None):
         tm.engine.set_halo(list(g["off"]), send_idx.data_ptr(), list(g["off"]), recv_idx.data_ptr(),
                            sendbuf.data_ptr(), recvbuf.data_ptr(), int(sendbuf.numel()), exchange)
     try:
-        res = tm.compute_torch(pos, species, system, snd, rcv, shifts, 1, version, forces=True, virial=True,
-                               node_energy=True)
+        res = tm.compute_torch(pos, species, system, *edges, 1, version, forces=True, virial=True,
+                               node_energy=True, cells=cells)
         torch.cuda.synchronize(dev)
     finally:
         if halo is not None:
