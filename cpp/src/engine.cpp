@@ -314,19 +314,135 @@ void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species
   owned_rows = g.elem_ptr[size_t(n_elements)];
 }
 
-void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
-                     const int32_t* species, const int32_t* system, const int32_t* sender,
-                     const int32_t* receiver, const double* shifts, int64_t nl_version,
-                     bool need_forces, bool need_virial, double* energy, double* forces,
+void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* species, const int32_t* system,
+                           const int32_t* sender, const int32_t* receiver, const int32_t* image_shifts,
+                           int64_t nl_version) {
+  if (nl_version < 0) throw std::invalid_argument("prepare_graph needs a non-negative graph version");
+  if (E > 0 && !image_shifts) throw std::invalid_argument("prepare_graph needs the image shifts");
+  build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
+  split_built = skip_ghosts();
+  graph_version = nl_version;
+  halo.mapped_version = -2;
+  int32_t lo = 0, hi = 0;
+  for (int64_t k = 0; k < 3 * E; ++k) {
+    lo = std::min(lo, image_shifts[k]);
+    hi = std::max(hi, image_shifts[k]);
+  }
+  std::vector<uint8_t>().swap(ishp);
+  std::vector<int8_t>().swap(ish8);
+  std::vector<int32_t>().swap(ish32);
+  if (lo >= -1 && hi <= 1) {
+    ishp.resize(size_t(E));
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e) {
+      const int32_t* n = image_shifts + 3 * edge_perm[size_t(e)];
+      ishp[size_t(e)] = uint8_t((n[0] + 1) * 9 + (n[1] + 1) * 3 + (n[2] + 1));
+    }
+  } else if (lo >= -128 && hi <= 127) {
+    ish8.resize(size_t(3 * E));
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e)
+      for (int k = 0; k < 3; ++k) ish8[size_t(3 * e + k)] = int8_t(image_shifts[3 * edge_perm[size_t(e)] + k]);
+  } else {
+    ish32.resize(size_t(3 * E));
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e)
+      for (int k = 0; k < 3; ++k) ish32[size_t(3 * e + k)] = image_shifts[3 * edge_perm[size_t(e)] + k];
+  }
+  owned = true;
+}
+
+void Engine::release_workspace() {
+  for (auto& v : values) {
+    std::vector<real>().swap(v.data);
+    std::vector<real>().swap(v.grad);
+  }
+  for (auto& op : ops) op->release_workspace();
+  std::vector<double>().swap(g_vec);
+  std::vector<real>().swap(halo.sendbuf);
+  std::vector<real>().swap(halo.recvbuf);
+}
+
+std::map<std::string, int64_t> Engine::memory_report() const {
+  std::map<std::string, int64_t> m;
+  auto bytes = [](const auto& v) { return int64_t(v.capacity() * sizeof(v[0])); };
+  std::vector<std::string> producer(values.size());
+  if (producer.size() > 1) producer[0] = "sph", producer[1] = "r";
+  for (const auto& op : ops)
+    if (op->out >= 0 && size_t(op->out) < producer.size()) producer[size_t(op->out)] = op->name();
+  m["node_values"] = 0;
+  m["edge_values"] = 0;
+  for (size_t i = 0; i < values.size(); ++i) {
+    const Value& v = values[i];
+    const int64_t b = bytes(v.data) + bytes(v.grad);
+    m[v.kind == Kind::Edge ? "edge_values" : "node_values"] += b;
+    if (b) m["value " + std::to_string(i) + " " + producer[i]] = b;
+  }
+  m["n_nodes"] = g.N;
+  m["n_edges"] = g.E;
+  m["graph"] = bytes(g.species) + bytes(g.system) + bytes(g.elem_ptr) + bytes(g.sender) + bytes(g.receiver) +
+               bytes(g.row_ptr) + bytes(g.send_ptr) + bytes(g.send_edges) + bytes(node_perm) + bytes(node_inv) +
+               bytes(edge_perm);
+  m["graph_shifts"] = bytes(ishp) + bytes(ish8) + bytes(ish32);
+  m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(g.unit) + bytes(g_vec);
+  m["outputs"] = bytes(final_node_energy);
+  int64_t ws = 0;
+  for (const auto& op : ops) ws += int64_t(op->workspace_bytes());
+  m["op_workspaces"] = ws;
+  int64_t inp = 0;
+  for (const auto& kv : inputs) inp += bytes(kv.second);
+  m["inputs"] = inp;
+  m["halo"] = bytes(halo.sendbuf) + bytes(halo.recvbuf) + bytes(halo.send_idx) + bytes(halo.recv_idx) +
+              bytes(halo.ghost) + bytes(halo.send_user) + bytes(halo.recv_user);
+  return m;
+}
+
+void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions, const int32_t* species,
+                     const int32_t* system, const int32_t* sender, const int32_t* receiver, const double* shifts,
+                     int64_t nl_version, bool need_forces, bool need_virial, double* energy, double* forces,
                      double* virial, double* node_energy) {
+  compute_impl(N, E, S, positions, species, system, sender, receiver, shifts, nullptr, nl_version, need_forces,
+               need_virial, energy, forces, virial, node_energy);
+}
+
+void Engine::compute_images(int64_t N, int64_t E, int64_t S, const double* positions, const int32_t* species,
+                            const int32_t* system, const int32_t* sender, const int32_t* receiver,
+                            const int32_t* image_shifts, int64_t nl_version, bool need_forces, bool need_virial,
+                            double* energy, double* forces, double* virial, double* node_energy) {
+  if (E > 0 && !image_shifts) throw std::invalid_argument("compute_images needs the image shifts");
+  compute_impl(N, E, S, positions, species, system, sender, receiver, nullptr, image_shifts, nl_version,
+               need_forces, need_virial, energy, forces, virial, node_energy);
+}
+
+void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positions, const int32_t* species,
+                          const int32_t* system, const int32_t* sender, const int32_t* receiver,
+                          const double* shifts, const int32_t* images, int64_t nl_version, bool need_forces,
+                          bool need_virial, double* energy, double* forces, double* virial, double* node_energy) {
   const bool rebuild = nl_version < 0 || nl_version != graph_version || N != g.N || E != g.E ||
                        S != g.S;
   const bool want_split = skip_ghosts();
-  if (rebuild || want_split != split_built) {
+  // an engine-owned graph (prepare_graph): no edge arrays from the caller, the cells form the shifts
+  const bool use_owned = !sender && !receiver && !shifts && !images;
+  if (use_owned) {
+    if (!owned || rebuild)
+      throw std::invalid_argument("sender, receiver and shifts may be omitted only for the version, atom, edge and "
+                                  "system counts of the last prepare_graph call");
+    if (want_split != split_built)
+      throw std::invalid_argument("the halo changed since prepare_graph: prepare the graph again");
+  } else if (!sender || !receiver || (!shifts && !images)) {
+    throw std::invalid_argument("compute needs sender, receiver and shifts (or none of them, after prepare_graph)");
+  }
+  if ((use_owned || images) && E > 0 && !image_cells)
+    throw std::invalid_argument("integer image shifts need cells (set_image_cells)");
+  if (!use_owned && (rebuild || want_split != split_built)) {
     build_graph(N, E, S, species, system, sender, receiver);
     split_built = want_split;
     graph_version = nl_version;
     halo.mapped_version = -2;
+    owned = false;  // these edge arrays replace the graph prepare_graph built
+    std::vector<uint8_t>().swap(ishp);
+    std::vector<int8_t>().swap(ish8);
+    std::vector<int32_t>().swap(ish32);
   }
   if (halo.on) halo_map();
   // present elements: requested set, extended by anything in this graph
@@ -360,17 +476,43 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
           throw std::runtime_error("geometry: nonfinite position for atom " + std::to_string(i));
     int64_t bad_edge = E;
     const bool need_inverse_feature = (need_forces || need_virial) && values[E_id].needs_grad;
+    const double* cells = image_cells;
+    if (!shifts && E > 0)
+      for (int64_t k = 0; k < 9 * S; ++k)
+        if (!std::isfinite(cells[k])) throw std::runtime_error("geometry: nonfinite cell of system " +
+                                                               std::to_string(k / 9));
+    // the shift of internal edge e (user edge ue): Cartesian from the caller, or image indices . cell
+    auto shift_of = [&](int64_t e, int64_t ue, double* sh) {
+      if (shifts) {
+        for (int k = 0; k < 3; ++k) sh[k] = shifts[3 * ue + k];
+        return;
+      }
+      int32_t n[3];
+      if (images) {
+        for (int k = 0; k < 3; ++k) n[k] = images[3 * ue + k];
+      } else if (!ishp.empty()) {
+        const int p = ishp[size_t(e)];
+        n[0] = p / 9 - 1, n[1] = (p / 3) % 3 - 1, n[2] = p % 3 - 1;
+      } else if (!ish8.empty()) {
+        for (int k = 0; k < 3; ++k) n[k] = ish8[size_t(3 * e + k)];
+      } else {
+        for (int k = 0; k < 3; ++k) n[k] = ish32[size_t(3 * e + k)];
+      }
+      const double* c = cells + 9 * int64_t(g.system[size_t(g.receiver[size_t(e)])]);
+      for (int k = 0; k < 3; ++k) sh[k] = double(n[0]) * c[k] + double(n[1]) * c[3 + k] + double(n[2]) * c[6 + k];
+    };
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(static) reduction(min : bad_edge)
 #endif
     for (int64_t e = 0; e < E; ++e) {
       const int64_t ue = edge_perm[e];
       const int64_t s = node_perm[g.sender[e]], r = node_perm[g.receiver[e]];
-      double v[3];
+      double v[3], sh[3];
+      shift_of(e, ue, sh);
       bool finite = true;
       for (int k = 0; k < 3; ++k) {
-        v[k] = pos[3 * r + k] - pos[3 * s + k] + shifts[3 * ue + k];
-        finite = finite && std::isfinite(shifts[3 * ue + k]) && std::isfinite(v[k]);
+        v[k] = pos[3 * r + k] - pos[3 * s + k] + sh[k];
+        finite = finite && std::isfinite(sh[k]) && std::isfinite(v[k]);
       }
       const double r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
       if (!finite || !std::isfinite(r2) || r2 == 0) {
@@ -392,11 +534,12 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
     if (bad_edge != E) {
       const int64_t ue = edge_perm[bad_edge];
       const int64_t s = node_perm[g.sender[bad_edge]], r = node_perm[g.receiver[bad_edge]];
-      double v[3];
+      double v[3], sh[3];
+      shift_of(bad_edge, ue, sh);
       for (int k = 0; k < 3; ++k) {
-        if (!std::isfinite(shifts[3 * ue + k]))
+        if (!std::isfinite(sh[k]))
           throw std::runtime_error("geometry: nonfinite shift for edge " + std::to_string(ue));
-        v[k] = pos[3 * r + k] - pos[3 * s + k] + shifts[3 * ue + k];
+        v[k] = pos[3 * r + k] - pos[3 * s + k] + sh[k];
         if (!std::isfinite(v[k]))
           throw std::runtime_error("geometry: nonfinite displacement for edge " + std::to_string(ue));
       }

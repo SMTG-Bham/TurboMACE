@@ -45,6 +45,20 @@ struct EdgeMlpOp : Op {
     eng.val(out).kind = Kind::Edge;
     eng.val(out).cols = K;
   }
+  size_t workspace_bytes() const override {
+    size_t n = F.capacity() + dF.capacity() + cut.capacity() + dcut.capacity();
+    for (const auto& z : Z) n += z.capacity();
+    for (const auto& h : Hs) n += h.capacity();
+    return n * sizeof(real);
+  }
+  void release_workspace() override {
+    std::vector<real>().swap(F);
+    std::vector<real>().swap(dF);
+    std::vector<real>().swap(cut);
+    std::vector<real>().swap(dcut);
+    std::vector<std::vector<real>>().swap(Z);
+    std::vector<std::vector<real>>().swap(Hs);
+  }
 
   void forward(Engine& eng, const Graph& g) override {
     const int64_t E = g.E;
