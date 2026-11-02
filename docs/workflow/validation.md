@@ -120,7 +120,7 @@ Reductions in the engine are deterministic, and CUDA results repeat from run to 
 
 These conditions raise instead of returning a number. They are tested and should not be relaxed silently.
 
-- CUDA `compute_torch` with int32 `shifts` (image indices) without `cells` as a float64 `(S, 3, 3)` tensor on the model's device, or with `sender=receiver=shifts=None` for any version, atom count or system count other than the last `prepare_graph` call.
+- CUDA or CPU `compute_torch` with int32 `shifts` (image indices) without `cells` as a float64 `(S, 3, 3)` tensor on the model's device, or with `sender=receiver=shifts=None` for any version, atom count or system count other than the last `prepare_graph` call (CPU: also nonfinite cells, and a call with edge arrays replaces the prepared graph). Metal has no `prepare_graph`.
 
 | Condition | Result |
 | --- | --- |

@@ -168,7 +168,14 @@ call, and switches to receiver tiling on its own when a call would not otherwise
   `cells=`, so the caller can free its neighbour list. `compute_torch` also accepts int32 image indices as
   `shifts` together with `cells` (the engine forms the shift vectors). `compute()`, `turbomace.relax` and
   `turbomace.md` use both on CUDA, and `model.engine.release_workspace()` before building a neighbour list
-  for 1M atoms or more.
+  for 1M atoms or more. The CPU engine has the same API (#23): `prepare_graph` with int32 CPU tensors keeps
+  the internal graph and the image indices (one byte per edge for -1/0/1, else int8 or int32), and
+  `compute_torch(..., None, None, None, ..., cells=)` forms each shift as `n . cell` in float64, so NpT runs
+  need no per-step shift update in Python; `relax` and `md` take this path on CPU models too (Metal keeps
+  Cartesian shifts). `model.engine.release_workspace()` frees the CPU engine's per-call buffers (values,
+  gradients, op workspaces; the graph is kept) and `model.engine.memory_report()` gives host bytes by
+  category (`values_allocated`, `arena`, `node_values`/`edge_values` as unplanned sizes, `graph`,
+  `graph_shifts`, `edge_geometry`, `op_workspaces`, `halo`, per value).
 
 On one A100 80 GB, MACE-OMAT-0 medium in fp32 evaluates about 375k atoms of SrTiO3 untiled and 12.3M
 atoms tiled (energy, forces and stress; two consecutive calls with a neighbour-list rebuild between them).
