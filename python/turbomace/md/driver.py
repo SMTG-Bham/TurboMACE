@@ -32,9 +32,13 @@ from ..relax.driver import (_auto_max_atoms, _dispersion_charges, _dispersion_in
                             _validate_batch_limits)
 from . import integrators as integ
 
-ENSEMBLES = ("nve", "nvt_langevin", "nvt_bussi")
+ENSEMBLES = ("nve", "nvt_langevin", "nvt_bussi", "npt_langevin", "npt_bussi")
 LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np.float64),
-                      ("temperature", np.float64), ("pressure", np.float64)])
+                      ("temperature", np.float64), ("pressure", np.float64), ("volume", np.float64)])
+
+
+def _thermostat(ensemble: str) -> str:
+    return "langevin" if ensemble.endswith("langevin") else "bussi" if ensemble.endswith("bussi") else "none"
 
 
 @dataclass
@@ -57,8 +61,8 @@ class MDResult:
     log : numpy.ndarray
         Structured array with fields ``step``, ``energy`` (potential, eV), ``kinetic`` (eV),
         ``temperature`` (K) and ``pressure`` (GPa, with the kinetic term; NaN unless the
-        structure is periodic in all three directions), every ``log_interval`` steps and at the
-        last step (and step 0 of a fresh start).
+        structure is periodic in all three directions) and ``volume`` (Angstrom^3, NaN unless periodic),
+        every ``log_interval`` steps and at the last step (and step 0 of a fresh start).
     trajectory : numpy.ndarray or None
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
     trajectory_steps : numpy.ndarray or None
@@ -107,6 +111,7 @@ class MDFrame:
     kinetic: np.ndarray
     temperature: np.ndarray
     pressure: np.ndarray
+    volume: Optional[np.ndarray] = None
 
 
 @dataclass
@@ -192,7 +197,9 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
        max_systems: Optional[int] = None, log_interval: int = 10, trajectory_interval: int = 0,
        callback: Optional[Callable[[MDFrame], None]] = None, return_stats: bool = False,
        structure_ids: Optional[Sequence[int]] = None, noise: str = "auto", domains=None,
-       gather="auto", halo_buffer_mb: float = 256.0):
+       gather="auto", halo_buffer_mb: float = 256.0, pressure: float = 0.0, compressibility: float = 0.45,
+       tau_p: float = 1000.0, checkpoint_dir=None, checkpoint_interval: int = 0, trajectory_dir=None,
+       balance=None):
     """Run molecular dynamics for a list of structures in batches on the model's device.
 
     Parameters
@@ -205,7 +212,8 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         A loaded model or a ``.tmace`` path (loaded on the CPU).
     ensemble : str, optional
         ``"nve"`` (velocity Verlet), ``"nvt_langevin"`` (BAOAB Langevin, default) or
-        ``"nvt_bussi"`` (velocity Verlet with stochastic velocity rescaling).
+        ``"nvt_bussi"`` (velocity Verlet with stochastic velocity rescaling), or NpT with either thermostat and
+        isotropic stochastic cell rescaling: ``"npt_langevin"``, ``"npt_bussi"`` (fully periodic structures).
     temperature : float or sequence of float, optional
         Target temperature in K (default 300), one value or one per structure. It also sets the
         Maxwell-Boltzmann velocities of structures that carry none.
@@ -217,6 +225,14 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         Langevin friction in 1/fs (default 0.01).
     tau : float, optional
         Bussi thermostat time constant in fs (default 100).
+    pressure : float, optional
+        NpT: target pressure in GPa (default 0).
+    compressibility : float, optional
+        NpT: the barostat's estimate of the isothermal compressibility in 1/GPa (default 0.45, water; about
+        0.005-0.03 for solids). Any positive value samples the right ensemble; with ``tau_p`` it sets how fast the
+        volume relaxes.
+    tau_p : float, optional
+        NpT: barostat time constant in fs (default 1000).
     seed : int, optional
         Seed of the initial velocities (per structure) and of the thermostat noise (per batch).
     structure_ids : sequence of int, optional
@@ -259,6 +275,17 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         atoms), or gather up to 20 million atoms (``"auto"``).
     halo_buffer_mb : float, optional
         With ``domains``: size of each per-layer exchange buffer (see :class:`turbomace.dd.DomainSystem`).
+    checkpoint_dir, checkpoint_interval : optional
+        With ``domains``: checkpoint every ``checkpoint_interval`` steps and at the end
+        (:func:`turbomace.dd.checkpoint`, one file per rank). If ``checkpoint_dir`` already holds a checkpoint the
+        run resumes from it (any number of ranks) and runs to ``steps`` in total, so the same call can be
+        repeated in a chain of jobs.
+    trajectory_dir : str, optional
+        With ``domains``: write trajectory frames (every ``trajectory_interval`` steps) to one file per rank
+        (:mod:`turbomace.dd.traj`) instead of gathering them.
+    balance : float, optional
+        With ``domains``: balance the domains by work (:meth:`turbomace.dd.DomainSystem.rebalance`) at the start
+        and whenever the measured imbalance passes this threshold at a neighbour-list rebuild (e.g. 1.1).
 
     Returns
     -------
@@ -289,12 +316,20 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
                           log_interval=log_interval, trajectory_interval=trajectory_interval, callback=callback,
                           return_stats=return_stats, structure_ids=structure_ids,
                           noise="hash" if noise == "auto" else noise, domains=domains, gather=gather,
-                          halo_buffer_mb=halo_buffer_mb, max_atoms=max_atoms, max_systems=max_systems)
+                          halo_buffer_mb=halo_buffer_mb, max_atoms=max_atoms, max_systems=max_systems,
+                          pressure=pressure, compressibility=compressibility, tau_p=tau_p,
+                          checkpoint_dir=checkpoint_dir, checkpoint_interval=checkpoint_interval,
+                          trajectory_dir=trajectory_dir, balance=balance)
+    if checkpoint_dir is not None or trajectory_dir is not None or balance is not None:
+        raise ValueError("checkpoint_dir, trajectory_dir and balance need domains= (one structure over many GPUs)")
     if ensemble not in ENSEMBLES:
         raise ValueError(f"unknown ensemble {ensemble!r}; choose one of {', '.join(ENSEMBLES)}")
-    for name, value in (("timestep", timestep), ("friction", friction), ("tau", tau)):
+    for name, value in (("timestep", timestep), ("friction", friction), ("tau", tau), ("tau_p", tau_p),
+                        ("compressibility", compressibility)):
         if not (math.isfinite(value) and value > 0):
             raise ValueError(f"{name} must be positive and finite")
+    if not math.isfinite(pressure):
+        raise ValueError("pressure must be finite")
     if not math.isfinite(steps) or int(steps) != steps or steps < 0:
         raise ValueError("steps must be a nonnegative integer")
     if not math.isfinite(skin) or skin < 0:
@@ -329,6 +364,8 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
             vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), ids[i]]), fix_com)
         if not (np.isfinite(at.positions).all() and np.isfinite(vel).all() and np.isfinite(at.cell.array).all()):
             raise ValueError(f"structure {i}: non-finite positions, velocities or cell")
+        if ensemble.startswith("npt") and not np.asarray(at.pbc, dtype=bool).all():
+            raise ValueError(f"structure {i}: NpT needs periodic boundaries in all three directions")
         items.append(_Item(i, np.asarray(at.numbers, dtype=np.int64),
                            np.array(at.positions, dtype=np.float64), vel, masses,
                            np.array(at.cell.array, dtype=np.float64),
@@ -340,7 +377,8 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
                c1=math.exp(-friction * timestep), c_bussi=math.exp(-timestep / tau), seed=int(seed),
                fix_com=fix_com, skin=float(skin), log_interval=int(log_interval),
                traj_interval=int(trajectory_interval), callback=callback, kB=units.kB, GPa=units.GPa,
-               hash_noise=noise == "hash")
+               hash_noise=noise == "hash", thermostat=_thermostat(ensemble), npt=ensemble.startswith("npt"),
+               p0=float(pressure) * units.GPa, beta=float(compressibility) / units.GPa, tau_p=float(tau_p) * units.fs)
     stats = MDStats()
     results: list = [None] * len(items)
     t0 = time.perf_counter()
@@ -391,7 +429,9 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             else:
                 b.nl = {"owned": False, "version": version, "sender": snd.to(dev), "receiver": rcv.to(dev),
                         "shifts": image_shifts(shifts_idx.to(dev), b.cell, esys.to(dev)),
-                        "ref": skin_reference(b.pos, b.cell, b.pbc, b.system)}  # the cell is fixed
+                        "ref": skin_reference(b.pos, b.cell, b.pbc, b.system)}
+                if cfg["npt"]:  # the cell changes every step: keep the integer images
+                    b.nl["shifts_idx"], b.nl["esys"] = shifts_idx.to(dev), esys.to(dev)
             del snd, rcv, esys, shifts_idx
             stats.rebuilds += 1
         nl = b.nl
@@ -400,6 +440,8 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             kw["cells"] = b.cell.contiguous()
             edges = (None, None, None)
         else:
+            if cfg["npt"] and not rebuild:
+                nl["shifts"] = image_shifts(nl["shifts_idx"], b.cell, nl["esys"])
             edges = (nl["sender"], nl["receiver"], nl["shifts"])
         res = tm.compute_torch(b.pos, b.species, b.system32, *edges, b.S, nl["version"], forces=True, virial=virial,
                                **kw)
@@ -417,13 +459,13 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             pressure = (2 * k - tr) / (3 * b.volume) / cfg["GPa"]
         else:
             pressure = torch.full_like(k, float("nan"))
-        row = torch.stack([b.energy, k, temp, pressure], 1)
+        row = torch.stack([b.energy, k, temp, pressure, b.volume], 1)
         if cfg["callback"] is not None:
             host = row.cpu().numpy()
             stats.host_syncs += 1
             b.logs.append((b.step, torch.from_numpy(host)))
             cfg["callback"](MDFrame(b.step, [it.index for it in b.items], host[:, 0].copy(),
-                                    host[:, 1].copy(), host[:, 2].copy(), host[:, 3].copy()))
+                                    host[:, 1].copy(), host[:, 2].copy(), host[:, 3].copy(), host[:, 4].copy()))
         else:
             b.logs.append((b.step, row.to("cpu", non_blocking=True)))
 
@@ -440,14 +482,16 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 it.frame_steps.append(step)
         b.logs, b.frames = [], []
 
-    def to_items(b, pos, vel):
-        """Host items of the batch at ``pos``/``vel`` (its state after ``b.step`` steps)."""
+    def to_items(b, pos, vel, cell=None):
+        """Host items of the batch at ``pos``/``vel``/``cell`` (its state after ``b.step`` steps)."""
         flush(b)
         pos, vel = pos.cpu().numpy(), vel.cpu().numpy()
+        cells = (b.cell if cell is None else cell).cpu().numpy()
         out = []
         for j, it in enumerate(b.items):
             sl = slice(b.offsets[j], b.offsets[j + 1])
             it.positions, it.velocities, it.steps_done = pos[sl].copy(), vel[sl].copy(), b.step
+            it.cell = cells[j].copy()
             out.append(it)
         return out
 
@@ -456,6 +500,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
 
         at = structures[it.index].copy()
         if not failed:
+            at.set_cell(it.cell)  # NpT: the final cell (positions are set as they are, not scaled)
             at.positions = it.positions
             at.set_velocities(it.velocities)
             props = {"energy": energy, "forces": forces}
@@ -485,19 +530,20 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     def requeue(b, budget_now):
         """Return the batch's structures to the front of the queue at their last completed step."""
         nonlocal budget
-        for it in reversed(to_items(b, b.x0, b.v0)):
+        for it in reversed(to_items(b, b.x0, b.v0, b.c0)):
             queue.appendleft(it)
         budget = budget_now
 
     while queue:
         b = _Batch(_admit(queue, budget, max_systems), dev, tm.species_of,
-                   cfg["c1"] if ens == "nvt_langevin" else None, cfg["fix_com"])
+                   cfg["c1"] if cfg["thermostat"] == "langevin" else None, cfg["fix_com"])
         stats.batches += 1
         stats.batch_atoms.append(b.n_atoms)
         gen = torch.Generator(device=dev)
         gen.manual_seed(cfg["seed"] * 1_000_003 + stats.batches)
         b.x0.copy_(b.pos)
         b.v0.copy_(b.vel)
+        b.c0 = b.cell.clone()
         try:
             evaluate(b, True, b.any_periodic)
         except RuntimeError as exc:
@@ -505,7 +551,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 raise
             stats.oom_retries += 1
             if b.S == 1:
-                finish(to_items(b, b.x0, b.v0)[0], True)
+                finish(to_items(b, b.x0, b.v0, b.c0)[0], True)
                 continue
             requeue(b, max(1, b.n_atoms // 2))
             torch.cuda.empty_cache()
@@ -516,8 +562,9 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         while b.step < steps:
             b.x0.copy_(b.pos)
             b.v0.copy_(b.vel)
+            b.c0.copy_(b.cell)
             integ.half_kick(b.vel, b.forces, b.inv_mass, half)
-            if ens == "nvt_langevin":
+            if cfg["thermostat"] == "langevin":
                 b.pos.add_(b.vel, alpha=half)
                 if cfg["hash_noise"]:
                     integ.langevin_o_hash(b.vel, cfg["c1"], b.lang_sigma, b.keys, b.step + 1, cfg["seed"])
@@ -540,22 +587,35 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             nxt = b.step + 1
             log_now = nxt % log_every == 0 or nxt == steps
             try:
-                evaluate(b, bool(status[0]), b.any_periodic and log_now)
+                evaluate(b, bool(status[0]), b.any_periodic and (log_now or cfg["npt"]))
             except RuntimeError as exc:
                 if kind != "cuda" or not _is_oom(exc):
                     raise
                 outcome = "oom"
                 break
             integ.half_kick(b.vel, b.forces, b.inv_mass, half)
-            if ens == "nvt_bussi" and cfg["hash_noise"]:
+            if cfg["thermostat"] == "bussi" and cfg["hash_noise"]:
                 k = integ.kinetic_energy(b.vel, b.mass, b.system, b.S)
                 chi_atom, r1 = integ.bussi_hash_terms(b.keys, b.flat, b.n_per_atom, b.dof_per_atom, nxt,
                                                       cfg["seed"], b.sys_keys)
                 alpha = integ.bussi_alpha(k, b.dof, b.kt, cfg["c_bussi"], integ.system_sum(chi_atom, b.system, b.S),
                                           r1)
                 b.vel.mul_(alpha[b.system][:, None])
-            elif ens == "nvt_bussi":
+            elif cfg["thermostat"] == "bussi":
                 integ.bussi_rescale(b.vel, b.mass, b.system, b.S, b.dof, b.kt, cfg["c_bussi"], b.chi_mask, gen)
+            if cfg["npt"]:  # stochastic cell rescaling (Bernetti and Bussi 2020), after the velocity Verlet step
+                k = integ.kinetic_energy(b.vel, b.mass, b.system, b.S)
+                tr_w = b.W.diagonal(dim1=1, dim2=2).sum(1)
+                if cfg["hash_noise"]:
+                    xi = integ.hashed_normals(b.sys_keys, nxt, integ.barostat_stream(cfg["seed"]))[:, 0]
+                else:
+                    xi = torch.randn((b.S,), dtype=f64, device=dev, generator=gen)
+                deps = integ.crescale_deps(k, tr_w, b.volume, b.kt, cfg["p0"], cfg["beta"], cfg["tau_p"], dt, xi)
+                mu = torch.exp(deps / 3)
+                b.pos.mul_(mu[b.system][:, None])
+                b.vel.div_(mu[b.system][:, None])
+                b.cell.mul_(mu[:, None, None])
+                b.volume = b.volume * mu ** 3
             b.step = nxt
             stats.steps += 1
             stats.atom_steps += b.n_atoms
@@ -568,7 +628,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         elif outcome == "bad":
             bad = b.bad.cpu().numpy()
             stats.host_syncs += 1
-            items_now = to_items(b, b.x0, b.v0)
+            items_now = to_items(b, b.x0, b.v0, b.c0)
             keep = []
             for j, it in enumerate(items_now):
                 if bad[j]:
@@ -580,7 +640,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         else:  # out of memory in the middle of the run: smaller batches from the last completed step
             stats.oom_retries += 1
             if b.S == 1:
-                finish(to_items(b, b.x0, b.v0)[0], True)
+                finish(to_items(b, b.x0, b.v0, b.c0)[0], True)
             else:
                 requeue(b, max(1, b.n_atoms // 2))
             torch.cuda.empty_cache()

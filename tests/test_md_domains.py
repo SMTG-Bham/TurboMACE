@@ -2,8 +2,10 @@
 
 Eight ranks (2x2x2 domains) share the available GPUs through gloo, as in tests/test_dd.py. With counter-based
 noise (``noise="hash"``) MD on one GPU and over the domains follows the same trajectory to rounding for NVE,
-Langevin (with fresh Maxwell-Boltzmann velocities) and Bussi; FIRE, FIRE 2.0 and L-BFGS relaxations take the same
-steps to the same positions. Logs and results come back in the single-GPU form.
+Langevin (with fresh Maxwell-Boltzmann velocities), Bussi, NpT with either thermostat (stochastic cell rescaling)
+and with load balancing; FIRE, FIRE 2.0, L-BFGS and BFGS relaxations, at fixed and variable cell, take the same
+steps to the same positions. A run checkpointed and resumed through md(...) equals an unbroken one, and per-rank
+trajectory files hold the gathered frames. Logs and results come back in the single-GPU form.
 """
 
 import os
@@ -20,10 +22,18 @@ MD_CASES = {
     "nve": dict(ensemble="nve"),
     "langevin": dict(ensemble="nvt_langevin", temperature=900.0, friction=0.02, momenta=False),
     "bussi": dict(ensemble="nvt_bussi", temperature=600.0, tau=40.0),
+    "npt_bussi": dict(ensemble="npt_bussi", temperature=600.0, tau=40.0, pressure=2.0, compressibility=0.05,
+                      tau_p=50.0),
+    "npt_langevin": dict(ensemble="npt_langevin", temperature=600.0, friction=0.02, pressure=-1.0,
+                         compressibility=0.05, tau_p=50.0),
+    "nve_balanced": dict(ensemble="nve", balance=1.0),  # domains only (rebalance at every rebuild)
 }
+DOMAINS_ONLY = ("balance",)
 # steps per optimiser: L-BFGS amplifies rounding on this rough synthetic landscape (one GPU alone: a 1e-12 A
 # perturbation grows to 3e-7 A in 40 steps and to 28 eV in 80), FIRE does not
-RELAX_CASES = {"fire": 80, "fire2": 80, "lbfgs": 20}
+RELAX_CASES = {"fire": 80, "fire2": 80, "lbfgs": 20, "fire_cell": 60, "lbfgs_cell": 20, "bfgs": 20,
+               "bfgs_cell": 20}
+LOG_FIELDS = ("step", "energy", "kinetic", "temperature", "pressure", "volume")
 MD_KW = dict(timestep=2.0, steps=30, skin=SKIN, log_interval=10, seed=3, trajectory_interval=15)
 RELAX_KW = dict(fmax=0.05, relax_cell=False, skin=SKIN)  # the synthetic model's minimum is far: a fixed number
 # of steps compares the paths step by step
@@ -38,12 +48,18 @@ def _md_structure(momenta=True):
     return at
 
 
-def _relax_structure():
+def _relax_structure(small=False):
     from helpers import sample_structures
 
-    a = sample_structures()[0] * (8, 8, 4)
+    a = sample_structures()[0] * ((4, 4, 2) if small else (8, 8, 4))  # small: BFGS's dense matrix (2x2x2 domains)
     a.rattle(0.12, seed=11)
     return a
+
+
+def _relax_args(case, n):
+    opt = case.split("_")[0]
+    kw = dict(RELAX_KW, steps=n, optimizer=opt, relax_cell=case.endswith("_cell"))
+    return _relax_structure(small=opt == "bfgs"), kw
 
 
 def _md_args(case):
@@ -71,15 +87,31 @@ def _worker(rank, size, port, model_path, out_dir):
         assert r.domain.grid.dims == (2, 2, 2) and not r.failed
         save[f"md_{case}_x"] = r.atoms.positions
         save[f"md_{case}_v"] = r.atoms.get_velocities()
-        save[f"md_{case}_log"] = np.stack([r.log[k] for k in ("step", "energy", "kinetic", "temperature", "pressure")])
+        save[f"md_{case}_cell"] = r.atoms.cell.array
+        save[f"md_{case}_log"] = np.stack([r.log[k] for k in LOG_FIELDS])
         save[f"md_{case}_traj"] = r.trajectory
-        save[f"md_{case}_rebuilds"] = r.domain.stats.get("edges", 0)
-    for opt, n in RELAX_CASES.items():
-        r = relax(_relax_structure(), tm, optimizer=opt, domains="auto", steps=n, **RELAX_KW)
-        save[f"relax_{opt}_x"] = r.atoms.positions
-        save[f"relax_{opt}_e"] = r.energy
-        save[f"relax_{opt}_steps"] = r.steps
-        save[f"relax_{opt}_conv"] = r.converged
+        if case == "nve_balanced":
+            save["balanced_cuts_moved"] = not r.domain.grid.uniform
+    # checkpoints through md(...): 15 steps, then the same call to 30 steps resumes; per-rank trajectory files
+    at, kw = _md_args("bussi")
+    ck = os.path.join(out_dir, "ck")
+    traj = os.path.join(out_dir, "traj")
+    kw2 = dict(MD_KW, steps=15, checkpoint_dir=ck, checkpoint_interval=10, trajectory_dir=traj, gather=False)
+    md(at, tm, domains="auto", **kw, **kw2)
+    kw2["steps"] = 30
+    r = md(at, tm, domains="auto", **kw, **dict(kw2, gather=True))
+    save["resumed_x"] = r.atoms.positions
+    save["resumed_v"] = r.atoms.get_velocities()
+    save["resumed_first_log"] = r.log["step"][0]
+    for case, n in RELAX_CASES.items():
+        a, kw = _relax_args(case, n)
+        r = relax(a, tm, domains="auto", **kw)
+        assert not r.failed, case
+        save[f"relax_{case}_x"] = r.atoms.positions
+        save[f"relax_{case}_cell"] = r.atoms.cell.array
+        save[f"relax_{case}_e"] = r.energy
+        save[f"relax_{case}_steps"] = r.steps
+        save[f"relax_{case}_conv"] = r.converged
     if rank == 0:
         np.savez(os.path.join(out_dir, "domains.npz"), **save)
     dist.destroy_process_group()
@@ -104,20 +136,39 @@ def test_md_and_relax_over_domains_match_one_gpu(tmp_path):
     tm = load(path, device="cuda:0", precision="fp64")
     for case in MD_CASES:
         at, kw = _md_args(case)
+        kw.pop("balance", None)
         ref = md(at, tm, noise="hash", **kw, **MD_KW)
         assert not ref.failed
-        log = np.stack([ref.log[k] for k in ("step", "energy", "kinetic", "temperature", "pressure")])
+        log = np.stack([ref.log[k] for k in LOG_FIELDS])
         assert np.array_equal(got[f"md_{case}_log"][0], log[0]), case  # same log steps
         np.testing.assert_allclose(got[f"md_{case}_log"][1:], log[1:], rtol=1e-8, atol=1e-8, err_msg=case)
         assert np.abs(got[f"md_{case}_x"] - ref.atoms.positions).max() < 1e-8, case
         assert np.abs(got[f"md_{case}_v"] - ref.atoms.get_velocities()).max() < 1e-8, case
         assert np.abs(got[f"md_{case}_traj"] - ref.trajectory).max() < 1e-8, case
-    for opt, n in RELAX_CASES.items():
-        ref = relax(_relax_structure(), tm, optimizer=opt, steps=n, **RELAX_KW)
-        assert bool(got[f"relax_{opt}_conv"]) == ref.converged, opt
-        assert int(got[f"relax_{opt}_steps"]) == ref.steps, (opt, int(got[f"relax_{opt}_steps"]), ref.steps)
-        assert abs(float(got[f"relax_{opt}_e"]) - ref.energy) <= 1e-9 * abs(ref.energy), opt
-        assert np.abs(got[f"relax_{opt}_x"] - ref.atoms.positions).max() < 1e-7, opt
+        assert np.abs(got[f"md_{case}_cell"] - ref.atoms.cell.array).max() < 1e-9, case
+        if case.startswith("npt"):
+            assert abs(ref.log["volume"][-1] / ref.log["volume"][0] - 1) > 1e-4, case  # the cell did move
+    assert bool(got["balanced_cuts_moved"])
+    # resumed from the final (step 15) checkpoint of a 15-step run: the 30-step bussi trajectory
+    at, kw = _md_args("bussi")
+    ref = md(at, tm, noise="hash", **kw, **MD_KW)
+    assert int(got["resumed_first_log"]) == 20  # logs of the resumed part only
+    assert np.abs(got["resumed_x"] - ref.atoms.positions).max() < 1e-8
+    assert np.abs(got["resumed_v"] - ref.atoms.get_velocities()).max() < 1e-8
+    from turbomace.dd.traj import read_frames
+    frames = list(read_frames(str(tmp_path / "traj")))
+    assert [f[0] for f in frames] == [0, 15, 30]
+    assert np.abs(frames[1][1] - ref.trajectory[0]).max() < 1e-4  # fp32 frames
+    assert np.abs(frames[2][1] - ref.trajectory[1]).max() < 1e-4
+    for case, n in RELAX_CASES.items():
+        a, kw = _relax_args(case, n)
+        ref = relax(a, tm, **kw)
+        assert not ref.failed
+        assert bool(got[f"relax_{case}_conv"]) == ref.converged, case
+        assert int(got[f"relax_{case}_steps"]) == ref.steps, (case, int(got[f"relax_{case}_steps"]), ref.steps)
+        assert abs(float(got[f"relax_{case}_e"]) - ref.energy) <= 1e-9 * abs(ref.energy), case
+        assert np.abs(got[f"relax_{case}_x"] - ref.atoms.positions).max() < 1e-7, case
+        assert np.abs(got[f"relax_{case}_cell"] - ref.atoms.cell.array).max() < 1e-8, case
 
 
 def test_hash_noise_is_independent_of_batching():
@@ -158,5 +209,5 @@ def test_domains_needs_a_distributed_job():
     at = sample_structures()[0] * (2, 2, 2)
     with pytest.raises(ValueError, match="torch.distributed"):
         md(at, tm, domains="auto", steps=1)
-    with pytest.raises(ValueError, match="relax_cell=False"):
-        relax(at, tm, domains="auto")
+    with pytest.raises(ValueError, match="domains="):
+        md(at, tm, checkpoint_dir="ck", steps=1)

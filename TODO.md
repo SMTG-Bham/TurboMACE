@@ -78,7 +78,9 @@ has the detail behind most items; this list is the order to work through them in
 - [x] LAMMPS on CPUs (`device cpu`, CPU engine halo) and GPU-aware MPI exchange (`gpu_aware`, `turbomace/kk`
       `gpu/aware on`; OpenMPI needs `pml ucx`).
 - [ ] LAMMPS follow-ups: Metal engine (needs a halo exchange there), per-atom virials, a 2-node scaling run.
-- [ ] Barostats and NpT MD (#41): `turbomace.md` and `turbomace.dd` (cell, grid and domains rescale).
+- [ ] Barostats and NpT MD (#41): isotropic stochastic cell rescaling done in `turbomace.md` on one GPU and with
+      `domains` (cell, grid and domains rescale); still open: the anisotropic (full-cell) barostat and the E20
+      long-run pressure qualification.
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
       boundaries in `turbomace.dd`.
 - [x] `turbomace.dd` load balancing by work (#43): cut planes per axis weighted by edges or measured time
@@ -88,7 +90,9 @@ has the detail behind most items; this list is the order to work through them in
 - [x] Multi-GPU through `turbomace.md` / `turbomace.relax` (#44): `domains=` runs one structure over a
       `torch.distributed` job with `turbomace.dd` (NVE, Langevin, Bussi; FIRE, FIRE 2.0, ABC-FIRE, L-BFGS at
       fixed cell), counter-based noise (`noise="hash"`) so runs agree with one GPU to rounding.
-- [ ] `domains=` follow-ups: variable cell and NpT (with #41), BFGS, checkpoints through `md(...)`.
+- [x] `domains=` follow-ups: NpT (isotropic stochastic cell rescaling, also on one GPU), variable-cell relax,
+      BFGS (gathered, within the dense budget), checkpoints with automatic resume, per-rank trajectories and load
+      balancing through `md(...)`.
 - [ ] Exact radial mode on CUDA and Metal (both require splines); mixed heads in one batch; per-atom virials.
 - [x] `TurboMACE.compute` for many structures on CUDA: GPU neighbour list from 128 atoms per call, chunks under
       the automatic atom budget with out-of-memory back-off, any iterable of `ase.Atoms` (`PERF_NOTES.md`,

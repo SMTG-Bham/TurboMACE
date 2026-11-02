@@ -160,3 +160,24 @@ def bussi_hash_terms(keys, flat_index, n_atoms, dof, step, seed, system_keys):
     chi_atom = (z * z * keep.to(z.dtype)).sum(1)
     r1 = hashed_normals(system_keys, step, s_r1)[:, 0]
     return chi_atom, r1
+
+
+# ---------------------------------------------------------------- stochastic cell rescaling (NpT)
+# M. Bernetti and G. Bussi, J. Chem. Phys. 153, 114107 (2020), eq. 5, isotropic, integrated with the Euler scheme of
+# their Sec. II.4 (the volume moves once per step after velocity Verlet; forces are not recomputed after the
+# change): for eps = ln V,
+#   d eps = -(beta_T / tau_P) (P0 - P_int) dt + sqrt(2 kT beta_T / (V tau_P)) dW,
+#   P_int = 2K / (3V) - dU/dV = (2K - tr W) / (3V)   (W = dE/dstrain, the engine's virial),
+# positions and the cell scale by exp(d eps / 3), velocities (momenta) by exp(-d eps / 3). Any beta_T > 0 samples
+# the isothermal-isobaric distribution; it and tau_P set how fast the volume relaxes.
+
+
+def barostat_stream(seed: int) -> int:
+    return 2 * int(seed) + 5
+
+
+def crescale_deps(k, tr_w, volume, kt, p0, beta, tau_p, dt, xi):
+    """``d eps`` of every system (all per-system tensors; ``xi`` standard normals)."""
+    p_int = (2 * k - tr_w) / (3 * volume)
+    drift = -(beta / tau_p) * (p0 - p_int) * dt
+    return drift + torch.sqrt(2 * kt * beta * dt / (volume * tau_p)) * xi

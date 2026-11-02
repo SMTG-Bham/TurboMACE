@@ -1,6 +1,6 @@
 # Molecular dynamics
 
-`turbomace.md.md` runs molecular dynamics for many structures at once on the model's device, at fixed cells: NVE, or NVT with a Langevin or a Bussi thermostat. Like {doc}`relax`, it drives the engine directly, without torch-sim or ASE, and needs torch.
+`turbomace.md.md` runs molecular dynamics for many structures at once on the model's device: NVE, NVT with a Langevin or a Bussi thermostat, or NpT with either thermostat and stochastic cell rescaling. Like {doc}`relax`, it drives the engine directly, without torch-sim or ASE, and needs torch.
 
 ```python
 import turbomace as tm
@@ -19,12 +19,15 @@ Each result holds the final `ase.Atoms` with velocities and a `SinglePointCalcul
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `ensemble` | `"nvt_langevin"` | `"nve"`, `"nvt_langevin"` or `"nvt_bussi"` (see below) |
+| `ensemble` | `"nvt_langevin"` | `"nve"`, `"nvt_langevin"`, `"nvt_bussi"`, `"npt_langevin"` or `"npt_bussi"` (see below) |
 | `temperature` | `300` | Target temperature (K), one value or one per structure. It also sets the Maxwell-Boltzmann velocities of structures that carry none |
 | `timestep` | `1.0` | Time step (fs) |
 | `steps` | `1000` | Number of steps |
 | `friction` | `0.01` | Langevin friction (1/fs) |
 | `tau` | `100` | Bussi time constant (fs) |
+| `pressure` | `0` | NpT target pressure (GPa) |
+| `compressibility` | `0.45` | NpT: the barostat's estimate of the isothermal compressibility (1/GPa; water 0.45, solids about 0.005-0.03). Any positive value samples the right ensemble; with `tau_p` it sets how fast the volume relaxes |
+| `tau_p` | `1000` | NpT barostat time constant (fs) |
 | `seed` | `0` | Seed of the initial velocities (per structure) and the thermostat noise (per batch) |
 | `structure_ids` | `0 .. n-1` | Id of each structure's initial-velocity stream (`default_rng([seed, id])`); `MultiGPU.md` passes global ids so a structure gets the same velocities on any GPU |
 | `fix_com` | `True` | Remove each structure's centre-of-mass momentum from the initial velocities and after every Langevin noise step; the temperature then counts `3n - 3` degrees of freedom |
@@ -38,6 +41,9 @@ Each result holds the final `ase.Atoms` with velocities and a `SinglePointCalcul
 | `noise` | `"auto"` | Thermostat random numbers: `"torch"` (one generator per batch), `"hash"` (counter-based: from the seed, the atom and the step, so independent of batching and of the number of GPUs) or `"auto"` (`"torch"`, and `"hash"` with `domains`) |
 | `domains` | `None` | Run one structure over many GPUs (see below): `"auto"`, `(px, py, pz)` or a `turbomace.dd.Grid` |
 | `gather` | `"auto"` | With `domains`: gather the final structure and trajectory frames on every rank (`"auto"`: up to 20 million atoms) |
+| `checkpoint_dir`, `checkpoint_interval` | | With `domains`: checkpoint every `checkpoint_interval` steps and at the end (one file per rank); if the directory already holds a checkpoint the run resumes from it and runs to `steps` in total, so the same call can be repeated job after job |
+| `trajectory_dir` | | With `domains`: write the frames to one file per rank (`turbomace.dd.traj.read_frames` gathers them) instead of gathering them |
+| `balance` | | With `domains`: balance the domains by work at the start and whenever the measured imbalance passes this threshold at a rebuild (e.g. `1.1`) |
 
 Units are ASE's for the structures and results (Å, eV, amu; velocities in Å per ASE time unit, as `Atoms.get_velocities`). Structures that carry momenta keep their velocities (minus the centre-of-mass motion with `fix_com`); the others get Maxwell-Boltzmann velocities at their temperature, drawn from `seed` and their index (or `structure_ids`), so they do not depend on batching.
 
@@ -56,7 +62,14 @@ The integrators are written from the papers:
 - **Langevin** (`"nvt_langevin"`): the BAOAB splitting of Leimkuhler and Matthews, Appl. Math. Res. Express 2013, 34 (2013), with the exact Ornstein-Uhlenbeck step `v ← c₁ v + √((1 − c₁²) kT/m) ξ`, `c₁ = exp(−γ Δt)`.
 - **Bussi** (`"nvt_bussi"`): velocity Verlet followed by stochastic velocity rescaling, Bussi, Donadio and Parrinello, J. Chem. Phys. 126, 014101 (2007), eq. A7. The chi-square variate is a sum of squared normals, so it is exact for any number of degrees of freedom.
 
-The Langevin and Bussi kinetic energies follow the canonical (Gamma) distribution (`tests/test_md.py`). Both are coupling times, not instant temperature control: the kinetic energy relaxes to the target over `tau` (Bussi) or about `1/(2 friction)` (Langevin). Structures that are still releasing potential energy, such as rattled or strained starts relaxing towards a minimum, run hot by roughly the heating rate times that time until they settle (on strained, rattled 2–24 atom cells, Bussi with `tau=100` fs averaged 318 K over 0.5–1 ps and 301 K over 2–4 ps). Equilibrate before sampling, or use a shorter `tau` or a larger `friction` for the equilibration. NPT is not available yet; it waits for the pressure-bias qualification across neighbour-list rebuilds (see {doc}`validation`).
+- **NpT** (`"npt_langevin"`, `"npt_bussi"`): either thermostat with isotropic stochastic cell rescaling, Bernetti and Bussi, J. Chem. Phys. 153, 114107 (2020), eq. 5, integrated with their Euler scheme: after each velocity Verlet step `ε = ln V` moves by `−(β_T/τ_P)(P₀ − P_int)Δt + √(2 kT β_T Δt/(V τ_P)) ξ` with `P_int = (2K − tr W)/(3V)` (W the engine's virial), positions and the cell scale by `exp(Δε/3)` and velocities by `exp(−Δε/3)`; forces are not recomputed after the volume change. The virial is computed every step. Fully periodic structures only.
+
+The Langevin and Bussi kinetic energies follow the canonical (Gamma) distribution (`tests/test_md.py`). Both are coupling times, not instant temperature control: the kinetic energy relaxes to the target over `tau` (Bussi) or about `1/(2 friction)` (Langevin). Structures that are still releasing potential energy, such as rattled or strained starts relaxing towards a minimum, run hot by roughly the heating rate times that time until they settle (on strained, rattled 2–24 atom cells, Bussi with `tau=100` fs averaged 318 K over 0.5–1 ps and 301 K over 2–4 ps). Equilibrate before sampling, or use a shorter `tau` or a larger `friction` for the equilibration.
+
+NpT check (MACE-OMAT-0 medium, SrTiO3, 135 atoms, 300 K, Bussi, `compressibility=0.006`, `tau_p=500`, 2 fs, 20 ps per seed with neighbour-list rebuilds under the changing cell): the mean pressure over six independent seeds is −0.12 ± 0.06 GPa for a 0 GPa target, and the lattice constant goes from 3.957 Å at 0 GPa to 3.879 Å at 10 GPa. The volume fluctuations sample the
+ensemble: four 40 ps runs at 0 GPa (`tau_p=200`) give a compressibility from the fluctuations,
+`var(V) / (<V> kT)`, of 0.00768/GPa, against 0.00749/GPa from the mean volumes at ±1 GPa (ratio 1.03), with a
+mean pressure of −0.02 GPa. The barostat is isotropic; an anisotropic (full-cell) version and the long-run qualification of the pressure across rebuilds (E20, {doc}`validation`) are still open (#41).
 
 ## Batching
 
@@ -85,17 +98,20 @@ model = load("model.tmace", device=device, precision="fp32")
 r = md(atoms, model, ensemble="nvt_langevin", temperature=300, timestep=2.0, steps=100_000, domains="auto")
 ```
 
-The integrators are the same steps as above, with the per-structure sums (kinetic energy, centre-of-mass
-momentum, the Bussi chi-square variate) reduced over the ranks. Initial velocities come from the structure's
+The integrators are the same steps as above (NpT included: the grid's cell follows the barostat, the domains
+keep their fractional bounds, and neighbour lists are rebuilt by the strain-aware skin rule), with the
+per-structure sums (kinetic energy, centre-of-mass momentum, the Bussi chi-square variate, the virial) reduced
+over the ranks. Initial velocities come from the structure's
 single-GPU stream and the thermostat noise is counter-based (`noise="hash"`, the default here), so a trajectory
 does not depend on the number of GPUs: `md(atoms, model, noise="hash")` on one GPU gives the same trajectory to
 rounding (`tests/test_md_domains.py`: NVE, Langevin and Bussi, eight ranks against one GPU, positions within
 1e-8 Å after 30 steps with rebuilds and migration). Results come back in the same form (`MDResult`, `log`,
 `trajectory`), gathered on every rank; `result.domain` is this rank's `DomainSystem`. For systems too large to
-replicate, pass a `turbomace.dd.DistributedAtoms` instead of an `ase.Atoms` and `gather=False` (`result.atoms`
-is then `None`); `turbomace.dd.md` offers checkpoints, per-rank trajectory files and load balancing for those
-runs. `domains` needs a fully periodic structure, a positive `skin` and one structure per call: batches of
-structures go to `turbomace.MultiGPU`.
+replicate, pass a `turbomace.dd.DistributedAtoms` instead of an `ase.Atoms`, `gather=False` (`result.atoms` is
+then `None`) and `trajectory_dir` for per-rank trajectory files. Long runs checkpoint and resume through the same
+call (`checkpoint_dir`, `checkpoint_interval`: a chain of jobs repeats one command), and `balance` moves the
+domain boundaries by measured work. `domains` needs a fully periodic structure, a positive `skin` and one
+structure per call: batches of structures go to `turbomace.MultiGPU`.
 
 ## Neighbour lists
 

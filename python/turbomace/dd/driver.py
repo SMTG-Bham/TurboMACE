@@ -43,7 +43,8 @@ class DomainSystem:
         self.skin = float(skin)
         self.halo_buffer_mb = float(halo_buffer_mb)
         self.send_rank, self.recv_rank, image = self.grid.neighbours(comm.rank)
-        self.shift = image.astype(np.float64) @ self.grid.cell  # subtracted from atoms sent per direction
+        self._image = image.astype(np.float64)
+        self.shift = self._image @ self.grid.cell  # subtracted from atoms sent per direction
         self._bufs = None
         self.version = None
         self.stats = {}
@@ -214,14 +215,26 @@ class DomainSystem:
         self.stats.update(time_imbalance=ti, busy_ms=busy * 1e3)
         return dict(time=ti, edges=self.stats.get("edges_imbalance", 1.0))
 
-    def rebalance(self, by: str = "auto"):
+    def set_cell(self, cell):
+        """Follow a deformed cell (NpT, variable-cell relaxation): the grid, the image shifts of sent atoms and the
+        cell the engine uses. The caller moves the atoms; ghost positions follow at the next
+        :meth:`update_ghosts` (same lists while the skin rule allows) or :meth:`build`."""
+        import torch
+
+        self.grid.set_cell(cell)
+        self.shift = self._image @ self.grid.cell
+        if self.version is not None:
+            self.cell_t = torch.as_tensor(self.grid.cell, dtype=torch.float64, device=self.atoms.device)[None].contiguous()
+
+    def rebalance(self, by: str = "auto", extra=None):
         """Move the grid's cut planes so every slab of ranks along each axis has the same work, send the atoms to
         their new owners and rebuild.
 
         ``by="edges"`` weighs each atom by its edges (neighbours within cutoff plus skin); ``"time"`` also
         scales each rank's atoms by its measured compute time per edge (it accounts for per-atom work and
         uneven devices); ``"auto"`` uses time when calls were timed since the last :meth:`reset_timing`.
-        Every rank calls it together. The domains stay at least one halo thick."""
+        Every rank calls it together. The domains stay at least one halo thick. ``extra``: per-atom tensors that
+        move with their atoms (returned in the new order; the return value is then ``(cuts, extra)``)."""
         import torch
 
         at = self.atoms
@@ -239,10 +252,10 @@ class DomainSystem:
             raise ValueError("by must be 'auto', 'edges' or 'time'")
         cuts = self.grid.balance(torch.remainder(at.frac(), 1.0), w, self.comm)
         self.grid.set_cuts(cuts)
-        _redistribute(self)
+        moved = _redistribute(self, extra)
         self.build()
         self.reset_timing()
-        return cuts
+        return cuts if extra is None else (cuts, moved)
 
     # ---------------------------------------------------------------- evaluation
     def compute(self, forces: bool = True, stress: bool = True):
@@ -341,8 +354,9 @@ def _migrate(dom, extra=None):
     return {k: got[("extra", k)] for k in (extra or {})}
 
 
-def _redistribute(dom):
-    """Send every owned atom to its owner under the grid's current cuts (any rank; after the cuts moved)."""
+def _redistribute(dom, extra=None):
+    """Send every owned atom to its owner under the grid's current cuts (any rank; after the cuts moved), with the
+    per-atom tensors ``extra`` (returned in the new order)."""
     import torch
 
     at, comm = dom.atoms, dom.comm
@@ -356,14 +370,20 @@ def _redistribute(dom):
     comm.exchange([counts[r:r + 1] for r in ranks], ranks, [incoming[r:r + 1] for r in ranks], ranks)
     split = counts.tolist()
     inc = incoming.tolist()
-    for name in ["ids", "positions", "velocities", "numbers", "masses", "image"]:
-        v = getattr(at, name)
-        if v is None:
-            continue
+    tensors = {name: getattr(at, name) for name in ["ids", "positions", "velocities", "numbers", "masses", "image"]
+               if getattr(at, name) is not None}
+    for k, v in (extra or {}).items():
+        tensors[("extra", k)] = v
+    got = {}
+    for name, v in tensors.items():
         sends = list(torch.split(v[order], split))
         recvs = [torch.empty((n,) + tuple(v.shape[1:]), dtype=v.dtype, device=v.device) for n in inc]
         comm.exchange(sends, ranks, recvs, ranks)
-        setattr(at, name, torch.cat(recvs))
+        got[name] = torch.cat(recvs)
+    for name, v in got.items():
+        if not isinstance(name, tuple):
+            setattr(at, name, v)
+    return {k: got[("extra", k)] for k in (extra or {})}
 
 
 def _blowup(step: int, what: str, checkpoint_dir):

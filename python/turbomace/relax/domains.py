@@ -1,11 +1,15 @@
 """Relaxation of one structure over the ranks of a ``torch.distributed`` job (#44).
 
-``turbomace.relax(structure, model, ..., domains="auto", relax_cell=False)`` lands here. Every rank holds its
-domain's atoms (:mod:`turbomace.dd`) as the optimiser's rows; the optimisers of :mod:`turbomace.relax.optimizers`
-run unchanged through :class:`DistLayout`, whose per-system sums and maxima are reduced over the ranks, so every
-rank takes the same decisions (FIRE's velocity mixing and time step, L-BFGS's two-loop scalars). Atoms that move
-to another domain take their optimiser state (velocities, L-BFGS history rows) with them. The optimiser works on
-unwrapped positions, as the single-GPU path does. Fixed cell only.
+``turbomace.relax(structure, model, ..., domains="auto")`` lands here. Every rank holds its domain's atoms
+(:mod:`turbomace.dd`). As in the single-GPU path, the optimiser's rows are the atoms' positions ``s`` in the
+starting frame (unwrapped) and, for a variable cell, three rows of the cell's log-strain ``L`` (deformation
+``F = expm(L / n)``, cell ``C0 F^T``, positions ``s F^T``; :mod:`turbomace.relax.cell`).
+
+FIRE, FIRE 2.0, ABC-FIRE and L-BFGS run unchanged through :class:`DistLayout`, whose per-system sums and maxima are
+reduced over the ranks, so every rank takes the same decisions; each rank's rows are its atoms, the cell rows live
+on rank 0 (their step is broadcast), and atoms that move to another domain take their optimiser state with them.
+BFGS keeps a dense inverse Hessian over all rows: its rows are gathered on every rank (by atom id, the single-GPU
+order) and the step of rank 0 is used, within the single-GPU path's dense-matrix budget.
 """
 
 from __future__ import annotations
@@ -14,11 +18,13 @@ import math
 import time
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 
+from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, det33, expm
 from .optimizers import Layout, make_optimizer
 
-DOMAIN_OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs")
+DOMAIN_OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs")
 
 
 @dataclass
@@ -44,95 +50,193 @@ def _layout(comm, n, dev):
 
 def relax_domains(structures, model, optimizer="lbfgs", fmax=0.01, steps=1500, relax_cell=True, pressure=0.0,
                   skin=0.5, optimizer_kwargs=None, return_stats=False, domains="auto", gather="auto",
-                  halo_buffer_mb=256.0):
+                  halo_buffer_mb=256.0, balance=None):
     """:func:`turbomace.relax.relax` with ``domains``; see there."""
     from ase.calculators.singlepoint import SinglePointCalculator
 
     from ..dd.driver import _migrate
-    from ..md.domains import gather_rows, setup, unwrapped, want_gather
-    from .driver import RelaxResult, RelaxStats
+    from ..md.domains import SkinRule, gather_rows, setup, unwrapped, want_gather
+    from .driver import BFGS_BUDGET, RelaxResult, RelaxStats
 
-    if relax_cell:
-        raise ValueError("domains= relaxes positions at a fixed cell: pass relax_cell=False")
-    if optimizer.lower() not in DOMAIN_OPTIMIZERS:
-        raise ValueError(f"domains= supports the optimizers {', '.join(DOMAIN_OPTIMIZERS)} (BFGS keeps a dense "
-                         "matrix per structure)")
+    name = optimizer.lower()
+    if name not in DOMAIN_OPTIMIZERS:
+        raise ValueError(f"unknown optimizer {optimizer!r}; choose one of {', '.join(DOMAIN_OPTIMIZERS)}")
     if not math.isfinite(fmax) or fmax <= 0:
         raise ValueError("fmax must be positive and finite")
     if not math.isfinite(steps) or steps <= 0 or int(steps) != steps:
         raise ValueError("steps must be a positive integer")
+    if not math.isfinite(pressure):
+        raise ValueError("pressure must be finite")
     if not math.isfinite(skin) or skin <= 0:
         raise ValueError("domains= needs a positive skin (the domains' halo is cutoff + skin)")
     t_start = time.perf_counter()
-    tm, dev, comm, dom, at_in, n_total, single = setup(structures, model, domains, float(skin), 0, False,
-                                                       lambda: 0.0, 0, halo_buffer_mb, False)
+    tm, dev, comm, dom, at_in, n_total, single, _ = setup(structures, model, domains, float(skin), 0, False,
+                                                          lambda: 0.0, 0, halo_buffer_mb, False)
     gathering = want_gather(gather, n_total)
     at = dom.atoms
-    opt = make_optimizer(optimizer, **dict(optimizer_kwargs or {}))
     f64 = torch.float64
-    st = opt.new_state(len(at), 1, max(len(at), 1), at.positions)
+    rank0 = comm.rank == 0
+    n_cell = 3 if relax_cell else 0
+    dense = name == "bfgs"
+    if dense and 8 * (3 * (n_total + n_cell)) ** 2 > BFGS_BUDGET:
+        raise ValueError(f"BFGS over {n_total} atoms needs a {3 * (n_total + n_cell)}-row dense inverse Hessian "
+                         f"(over {BFGS_BUDGET >> 30} GiB): use L-BFGS or FIRE")
+    opt = make_optimizer(name, **dict(optimizer_kwargs or {}))
     stats = RelaxStats(max_atoms=n_total, batch_atoms=[n_total])
     live = torch.ones(1, dtype=torch.bool, device=dev)
-
-    def move_state(state):
-        """The row state of the optimiser as per-atom tensors (history slots after the atom dimension)."""
-        out = {}
-        for k, tag in opt.tags.items():
-            if tag == "row":
-                out[k] = state[k]
-            elif tag == "hist_row":
-                out[k] = state[k].transpose(0, 1).contiguous()
-        return out
+    cf = float(n_total)  # the cell rows are scaled by the number of atoms (single-GPU path)
 
     dom.build()
+    if balance is not None:
+        dom.rebalance("edges")
     stats.rebuilds += 1
-    ref = at.positions.clone()
+    ref_cell = torch.as_tensor(dom.grid.cell, dtype=f64, device=dev)
+    x_cell = torch.zeros((3, 3), dtype=f64, device=dev)
+    s = unwrapped(at)  # positions in the starting frame
+
+    def rows_now():
+        return n_total + n_cell if dense else len(at) + (n_cell if rank0 else 0)
+
+    st = opt.new_state(rows_now(), 1, rows_now(), s)
+
+    def deformation():
+        if not relax_cell:
+            return torch.eye(3, dtype=f64, device=dev)
+        return expm((x_cell / cf)[None])[0]
+
+    def place(f_def):
+        """Cell and Cartesian positions from s and the deformation (images kept by the domains)."""
+        cell = ref_cell @ f_def.T
+        if relax_cell:
+            dom.set_cell(cell.cpu().numpy())
+        cnow = torch.as_tensor(dom.grid.cell, dtype=f64, device=dev)
+        at.positions = s @ f_def.T - at.image.to(f64) @ cnow
+
+    def split_state():
+        """Optimiser state rows of this rank's atoms (they migrate), and of the cell rows (they stay)."""
+        mine, keep = {}, {}
+        n = len(at)
+        for k, tag in opt.tags.items():
+            if tag == "row":
+                mine[k], keep[k] = st[k][:n], st[k][n:]
+            elif tag == "hist_row":
+                mine[k], keep[k] = st[k][:, :n].transpose(0, 1).contiguous(), st[k][:, n:]
+        return mine, keep
+
+    def join_state(mine, keep):
+        for k, tag in opt.tags.items():
+            if tag == "row":
+                st[k] = torch.cat([mine[k], keep[k]])
+            elif tag == "hist_row":
+                st[k] = torch.cat([mine[k].transpose(0, 1), keep[k]], 1).contiguous()
+
+    rule = SkinRule(dom, tm.r_max + dom.skin)
     n_steps, converged, failed = 0, False, False
+    stress = None
     while True:
-        out = dom.compute(forces=True, stress=False)
-        f = out["forces"]
-        fa = torch.linalg.vector_norm(f, dim=-1).max().reshape(1) if len(at) else torch.zeros(1, dtype=f64, device=dev)
-        bad = torch.tensor([0.0 if math.isfinite(out["energy"]) else 1.0], dtype=f64, device=dev)
-        bad = bad + (~torch.isfinite(fa)).to(f64)
+        f_def = deformation()
+        out = dom.compute(forces=True, stress=relax_cell)
+        forces = out["forces"]
+        fa = torch.linalg.vector_norm(forces, dim=-1).max().reshape(1) if len(at) else torch.zeros(1, dtype=f64,
+                                                                                                      device=dev)
         comm.allreduce(fa, "max")
-        comm.allreduce(bad)
-        failed = bool(bad.item() > 0) or not math.isfinite(float(fa.item()))
-        converged = (float(fa.item()) < fmax) and not failed
+        energy = out["energy"]
+        if relax_cell:
+            vol = abs(float(np.linalg.det(dom.grid.cell)))
+            w = out["stress"] * vol  # dE/dstrain over all ranks
+            stress = out["stress"]
+            log_f = x_cell / cf
+            cell_f = -cell_gradient(log_f[None], f_def[None], w[None], torch.tensor([vol], dtype=f64, device=dev),
+                                    pressure)[0] / cf
+            fc = float(torch.linalg.vector_norm(cell_f, dim=-1).max())
+            f_atoms = forces @ f_def
+        else:
+            cell_f, fc, f_atoms = None, 0.0, forces
+        failed = not (math.isfinite(energy) and math.isfinite(float(fa.item())) and math.isfinite(fc))
+        converged = not failed and float(fa.item()) < fmax and fc < fmax
         if converged or failed or n_steps >= steps:
             break
-        f_rows = torch.where(torch.isfinite(f), f, torch.zeros_like(f))
-        lay = _layout(comm, len(at), dev)
-        dx = opt.step(st, lay, unwrapped(at), f_rows, live)
-        at.positions.add_(dx)
+        f_atoms = torch.where(torch.isfinite(f_atoms), f_atoms, torch.zeros_like(f_atoms))
+        if dense:  # every row on every rank, in atom-id order; rank 0's step is used
+            x_rows = gather_rows(at, n_total, comm, s)
+            f_rows = gather_rows(at, n_total, comm, f_atoms)
+            if relax_cell:
+                x_rows = torch.cat([x_rows, x_cell])
+                f_rows = torch.cat([f_rows, cell_f])
+            R = x_rows.shape[0]
+            lay = Layout(torch.zeros(R, dtype=torch.int64, device=dev), 1, torch.arange(R, device=dev), R)
+            dx_all = opt.step(st, lay, x_rows, f_rows, live)
+            if not rank0:
+                dx_all = torch.zeros_like(dx_all)
+            comm.allreduce(dx_all)
+            dx_atoms, dx_cell = dx_all[at.ids], dx_all[n_total:]
+        else:
+            x_rows, f_rows = s, f_atoms
+            if relax_cell and rank0:
+                x_rows = torch.cat([s, x_cell])
+                f_rows = torch.cat([f_atoms, cell_f])
+            dx = opt.step(st, _layout(comm, x_rows.shape[0], dev), x_rows, f_rows, live)
+            dx_atoms = dx[:len(at)]
+            dx_cell = torch.zeros((3, 3), dtype=f64, device=dev)
+            if relax_cell:
+                if rank0:
+                    dx_cell = dx[len(at):].clone()
+                comm.allreduce(dx_cell)  # the cell rows' step from rank 0
         n_steps += 1
         stats.steps += 1
-        moved = ((at.positions - ref) ** 2).sum(1).max().sqrt().reshape(1) if len(at) else \
-            torch.zeros(1, dtype=f64, device=dev)
-        comm.allreduce(moved, "max")
-        if float(moved.item()) > 0.5 * dom.skin:  # rebuild; atoms leaving the domain take their state along
-            moved_state = _migrate(dom, move_state(st))
-            for k, v in moved_state.items():
-                st[k] = v.transpose(0, 1).contiguous() if opt.tags[k] == "hist_row" else v
+        s = s + dx_atoms
+        if relax_cell:
+            x_new = x_cell + dx_cell
+            lim = MAX_LOG_STRAIN * cf
+            x_new = torch.maximum(torch.minimum(x_new, torch.full_like(x_new, lim)), torch.full_like(x_new, -lim))
+            ratio = math.exp(float(torch.diagonal(x_new / cf).sum()))
+            if not (VOLUME_RANGE[0] <= ratio <= VOLUME_RANGE[1]):  # runaway cell: stop, as the single-GPU path
+                s = s - dx_atoms
+                failed = True
+                break
+            x_cell = x_new
+        try:
+            place(deformation())
+            due = rule.due()
+        except (ValueError, FloatingPointError):
+            failed = True
+            break
+        if due:  # rebuild; atoms leaving the domain take s and their optimiser state along
+            if dense:
+                moved = _migrate(dom, {"s": s})
+            else:
+                mine, keep = split_state()
+                mine["__s"] = s
+                moved = _migrate(dom, mine)
+                s = moved.pop("__s")
+                join_state(moved, keep)
+            if dense:
+                s = moved["s"]
             dom.build()
-            ref = at.positions.clone()
+            rule.take()
             stats.rebuilds += 1
         else:
             dom.update_ghosts()
     stats.wall = time.perf_counter() - t_start
     atoms = None
-    energy = float("nan") if failed else float(out["energy"])
+    energy_out = float("nan") if failed else float(out["energy"])
     if gathering:
         atoms = at_in.copy() if at_in is not None else None
         if not failed:
-            pos = gather_rows(at, n_total, comm, unwrapped(at)).cpu().numpy()
+            f_def = deformation()
+            pos = gather_rows(at, n_total, comm, s @ f_def.T).cpu().numpy()
             if atoms is None:
                 from ase import Atoms
 
                 num = gather_rows(at, n_total, comm, at.numbers.to(f64)).cpu().numpy().astype(int)
                 atoms = Atoms(numbers=num, positions=pos, cell=dom.grid.cell, pbc=True)
+            atoms.set_cell(dom.grid.cell)
             atoms.positions = pos
-            atoms.calc = SinglePointCalculator(atoms, energy=energy,
-                                               forces=gather_rows(at, n_total, comm, out["forces"]).cpu().numpy())
-    result = RelaxResult(atoms, energy, converged, failed, n_steps, dom)
+            props = {"energy": energy_out, "forces": gather_rows(at, n_total, comm, forces).cpu().numpy()}
+            if relax_cell and stress is not None:
+                st3 = stress.cpu().numpy()
+                props["stress"] = np.array([st3[0, 0], st3[1, 1], st3[2, 2], st3[1, 2], st3[0, 2], st3[0, 1]])
+            atoms.calc = SinglePointCalculator(atoms, **props)
+    result = RelaxResult(atoms, energy_out, converged, failed, n_steps, dom)
     res = result if single else [result]
     return (res, stats) if return_stats else res

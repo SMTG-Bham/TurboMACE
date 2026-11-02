@@ -51,12 +51,14 @@ All five optimisers run batched on the device, with float64 state. Each structur
 
 ## Many GPUs
 
-`relax(structure, model, optimizer="fire", relax_cell=False, domains="auto")` relaxes one large structure over
-the ranks of a `torch.distributed` job with `turbomace.dd` (one GPU per rank, the model on it; every rank calls it
-with the same arguments). Each rank's atoms are the optimiser's rows; the optimisers run unchanged with their
-per-structure sums and maxima reduced over the ranks, so every rank takes the same decisions, and atoms that move
-to another domain take their optimiser state (FIRE velocities, L-BFGS history) along. FIRE, FIRE 2.0, ABC-FIRE and
-L-BFGS are supported (BFGS keeps a dense matrix per structure), at a fixed cell only. The result is the
+`relax(structure, model, domains="auto")` relaxes one large structure over the ranks of a `torch.distributed`
+job with `turbomace.dd` (one GPU per rank, the model on it; every rank calls it with the same arguments), at a
+fixed or variable cell. Each rank's atoms are the optimiser's rows (positions in the starting frame) and the three
+cell rows of a variable cell live on rank 0; the optimisers run unchanged with their per-structure sums and
+maxima reduced over the ranks, so every rank takes the same decisions, and atoms that move to another domain take
+their optimiser state (FIRE velocities, L-BFGS history) along. The grid's cell follows the relaxed cell. BFGS
+gathers its rows on every rank (atom-id order) and uses rank 0's step, within the same 2 GiB dense-matrix budget as
+on one GPU (about 5,000 atoms). `balance=True` balances the domains by neighbour counts first. The result is the
 single-GPU one to rounding (`tests/test_md_domains.py`: eight ranks against one GPU). L-BFGS is sensitive to
 rounding on rough energy surfaces: on the synthetic test model a 1e-12 Å change of the start already grows to
 3e-7 Å after 40 steps on one GPU.

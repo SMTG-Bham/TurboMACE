@@ -294,7 +294,7 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
           max_atoms: Optional[int] = None, max_systems: Optional[int] = None,
           batching: str = "auto", serial_atoms: Optional[int] = None, refill="auto",
           optimizer_kwargs: Optional[dict] = None, return_stats: bool = False, domains=None, gather="auto",
-          halo_buffer_mb: float = 256.0):
+          halo_buffer_mb: float = 256.0, balance=None):
     """Relax a list of structures in batches on the model's device.
 
     Parameters
@@ -342,13 +342,15 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
     domains : None, "auto", tuple or turbomace.dd.Grid, optional
         Relax one fully periodic structure over the ranks of a ``torch.distributed`` job with
         :mod:`turbomace.dd` (one GPU per rank, the model loaded on it; every rank calls ``relax`` with the same
-        arguments). Positions only (``relax_cell=False``), with ``"fire"``, ``"fire2"``, ``"abc_fire"`` or
-        ``"lbfgs"``: the optimiser's sums run over all ranks, so the result is the single-GPU one to rounding.
-        ``structures`` may also be a :class:`turbomace.dd.DistributedAtoms`.
+        arguments), at a fixed or variable cell, with every optimiser: the optimiser's sums run over all ranks
+        (BFGS: its rows are gathered, within the dense-matrix budget), so the result is the single-GPU one to
+        rounding. ``structures`` may also be a :class:`turbomace.dd.DistributedAtoms`.
     gather : bool or "auto", optional
         With ``domains``: gather the final structure on every rank (``"auto"``: up to 20 million atoms).
     halo_buffer_mb : float, optional
         With ``domains``: size of each per-layer exchange buffer.
+    balance : bool, optional
+        With ``domains``: balance the domains by work (neighbour counts) before relaxing.
 
     Returns
     -------
@@ -373,7 +375,8 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
             raise ValueError("max_atoms / max_systems / serial_atoms are batch limits; domains= runs one structure")
         return relax_domains(structures, model, optimizer=optimizer, fmax=fmax, steps=steps, relax_cell=relax_cell,
                              pressure=pressure, skin=skin, optimizer_kwargs=optimizer_kwargs,
-                             return_stats=return_stats, domains=domains, gather=gather, halo_buffer_mb=halo_buffer_mb)
+                             return_stats=return_stats, domains=domains, gather=gather, halo_buffer_mb=halo_buffer_mb,
+                             balance=True if balance else None)
     if optimizer.lower() not in OPTIMIZERS:
         raise ValueError(f"unknown optimizer {optimizer!r}; choose one of {', '.join(OPTIMIZERS)}")
     if batching not in ("auto", "batched", "serial"):

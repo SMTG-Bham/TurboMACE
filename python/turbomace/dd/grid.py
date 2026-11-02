@@ -101,6 +101,19 @@ class Grid:
                              "use fewer ranks along that direction or a larger cell")
         self.set_cuts(cuts)
 
+    def set_cell(self, cell):
+        """A deformed cell (NpT, variable-cell relaxation): the domains keep their fractional bounds; the halo in
+        fractional units follows the new plane spacings. Raises if a domain becomes thinner than the halo."""
+        cell = np.asarray(cell, dtype=np.float64)
+        cinv = np.linalg.inv(cell)
+        spacing = 1.0 / np.linalg.norm(cinv, axis=0)
+        halo = self.cutoff / spacing
+        thick = np.array([np.diff(c).min() for c in self.cuts])
+        if np.any((thick < halo * (1 - 1e-12)) & ~self.periodic_local):
+            raise ValueError("the cell shrank until a domain is thinner than the halo (cutoff plus skin): "
+                             "use fewer ranks along that direction")
+        self.cell, self.cinv, self.spacing, self.halo = cell, cinv, spacing, halo
+
     def set_cuts(self, cuts=None):
         """Use these cut planes (``None``: even). Each slab must be at least one halo thick."""
         if cuts is None:
