@@ -69,3 +69,27 @@ Sources are in `bench/gaudi/`; build them with `bench/gaudi/build.sh`. All figur
   with no glue library: kernel binaries travel inside the recipe, so a disk cache works.
 - **No C++ runtime in the glue.** The glue libraries depend only on libc, so they cannot clash
   with whichever libstdc++ the process has loaded.
+
+### E2: TPC memory access
+
+| Pattern | Result |
+|---|---|
+| Contiguous copy, 1 GiB each way | 1.29 TB/s read+write |
+| Row gather by scalar index (`s_i32_ld_g`), 256 B / 512 B / 1 KB / 2 KB rows | 0.53 / 0.67 / 0.98 / 1.92 ns per row (up to 2.1 TB/s) |
+| Spline rows, 1280 columns × 4 coefficients per edge, one 64-column block per index-space member | 24 ns/edge (0.85 TB/s), latency bound |
+| Same, interleaved `[row][block][4][64]` layout | 24 ns/edge (layout is not the limit) |
+| Same, one member covers all 20 blocks of its edges (block count a compile-time constant) | **9.0 ns/edge (2.27 TB/s)** |
+| Row and t formed from r on the scalar unit, one block per member | 36 ns/edge (longer dependency chain) |
+
+**Decisions:**
+- **Kernel shape.** An index-space member owns a chunk of edges and loops over all channel and
+  radial-column blocks with compile-time trip counts. That keeps enough independent loads in
+  flight to reach near-peak HBM bandwidth. Model-specialised kernels are the main path.
+- **Per-edge interval data.** Spline row and t are computed once per edge per step by a small
+  edge kernel and read with scalar loads.
+- **Float-to-int conversion.** `(int)x` rounds to nearest on TPC. Interval location must correct
+  it to floor.
+- **Radial path.** The fused spline path (R0) evaluates 1280 columns in about 9 ns/edge. That is
+  close to the estimate for the low-rank MME path (R1: GEMM at 3.3 ns/edge plus writing and
+  re-reading R), and R0 needs no `[E, n_out]` buffers. R0 is the default candidate; E4 compares
+  them inside the real conv kernels.
