@@ -2,6 +2,7 @@
 // gathering by index and accumulation into the engine's output arrays.
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <numeric>
@@ -96,6 +97,15 @@ struct HostDispersionContext::Impl {
     if (is_d4) {
       vanderfast::EeqOptions eeq;
       eeq.ewald = ewald == "upstream" ? vanderfast::EwaldMode::Upstream : vanderfast::EwaldMode::Converged;
+      // TM_EEQ_MAX_BYTES: cap of the dense host EEQ matrix (default: half of the physical memory).
+      if (const char* limit = std::getenv("TM_EEQ_MAX_BYTES"); limit != nullptr && limit[0] != '\0') {
+        char* end = nullptr;
+        const unsigned long long bytes = std::strtoull(limit, &end, 10);
+        if (end == limit || *end != '\0' || limit[0] == '-') {
+          throw std::invalid_argument("TM_EEQ_MAX_BYTES must be a nonnegative integer number of bytes");
+        }
+        eeq.max_matrix_bytes = static_cast<std::size_t>(bytes);
+      }
       d4 = std::make_unique<vanderfast::D4HostContext>(number_data, n, d4_parameters, skin, charge, eeq);
     } else {
       d3 = std::make_unique<vanderfast::D3HostContext>(number_data, n, d3_parameters, skin);

@@ -209,6 +209,73 @@ def test_d4_converged_ewald_and_charge_update():
     np.testing.assert_allclose(charged["energy"], fresh["energy"], rtol=1e-14)
 
 
+_TEAM_SCRIPT = """
+import sys, numpy as np
+from turbomace import Dispersion
+data = np.load(sys.argv[1])
+config = Dispersion(model=sys.argv[2], method="pbe", atm=True, cutoff={"cn": 6, "disp2": 8, "disp3": 6})
+out = config.create_context(data["numbers"], device="cpu").evaluate(
+    data["positions"], data["cell"], [sys.argv[3] == "1"] * 3, True, True, True)
+np.savez(sys.argv[4], **{k: np.asarray(out[k]) for k in ("energy", "forces", "virial", "node_energy")})
+"""
+
+
+@pytest.mark.parametrize("model", ["d3", "d4"])
+@pytest.mark.parametrize("periodic", [False, True])
+def test_host_threads_smaller_team_than_max_threads(model, periodic, tmp_path):
+    """OpenMP teams smaller than omp_get_max_threads() (OMP_THREAD_LIMIT, OMP_DYNAMIC, nested
+    regions) leave per-thread scatter buffers unused; the reductions must skip them."""
+    import os
+    import subprocess
+    import sys
+    numbers, positions, cell = _crystal(17, n=27, box=8.0)
+    geometry = tmp_path / "geometry.npz"
+    np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
+    results = {}
+    for name, env in (("serial", {"OMP_NUM_THREADS": "1"}),
+                      ("limited", {"OMP_NUM_THREADS": "8", "OMP_THREAD_LIMIT": "2"})):
+        out = tmp_path / f"{name}.npz"
+        proc = subprocess.run([sys.executable, "-c", _TEAM_SCRIPT, str(geometry), model, str(int(periodic)), str(out)],
+                              env={**os.environ, **env}, capture_output=True, text=True, timeout=300)
+        assert proc.returncode == 0, f"{name}: exit {proc.returncode}\n{proc.stderr[-2000:]}"
+        results[name] = np.load(out)
+    for key in ("energy", "forces", "virial", "node_energy"):
+        np.testing.assert_allclose(results["limited"][key], results["serial"][key], rtol=1e-12, atol=1e-12,
+                                   err_msg=key)
+
+
+def test_host_d4_dense_eeq_limit_is_actionable(monkeypatch):
+    numbers, positions, cell = _crystal(19, n=10)
+    config = Dispersion(model="d4", method="pbe", cutoff=CUTOFFS)
+    monkeypatch.setenv("TM_EEQ_MAX_BYTES", str(8 * 11 * 11 - 1))  # one byte below the 11 x 11 matrix
+    context = config.create_context(numbers, device="cpu")
+    for pbc in ([False] * 3, [True] * 3):
+        with pytest.raises(RuntimeError, match="dense 11 x 11.*O\\(N\\^3\\).*CUDA model"):
+            context.evaluate(positions, cell, pbc, True, True, True)
+    monkeypatch.setenv("TM_EEQ_MAX_BYTES", str(8 * 11 * 11))
+    ok = config.create_context(numbers, device="cpu").evaluate(positions, cell, [True] * 3, True, True, True)
+    monkeypatch.delenv("TM_EEQ_MAX_BYTES")
+    ref = config.create_context(numbers, device="cpu").evaluate(positions, cell, [True] * 3, True, True, True)
+    np.testing.assert_array_equal(ok["forces"], ref["forces"])
+    monkeypatch.setenv("TM_EEQ_MAX_BYTES", "lots")
+    with pytest.raises(ValueError, match="TM_EEQ_MAX_BYTES"):
+        config.create_context(numbers, device="cpu")
+
+
+def test_host_d4_warns_for_large_systems(monkeypatch):
+    from turbomace import dispersion as dispersion_module
+    from turbomace._warn import TurboMACEWarning
+    monkeypatch.setattr(dispersion_module, "_HOST_EEQ_WARN_ATOMS", 5)
+    numbers = np.full(6, 8, np.int32)
+    with pytest.warns(TurboMACEWarning, match="O\\(N\\^3\\)"):
+        Dispersion(model="d4", method="pbe").create_context(numbers, device="cpu")
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        Dispersion(model="d3", method="pbe").create_context(numbers, device="cpu")
+        Dispersion(model="d4", method="pbe").create_context(numbers[:5], device="cpu")
+
+
 # --------------------------------------------------------------------------- CPU against CUDA
 
 @pytest.mark.cuda

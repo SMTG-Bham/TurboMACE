@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import operator
+import warnings
 from dataclasses import dataclass, field
 from functools import lru_cache
 from importlib.resources import files
@@ -17,6 +18,11 @@ from types import MappingProxyType
 from typing import Mapping, Optional
 
 import numpy as np
+
+from ._warn import TurboMACEWarning
+
+# CPU D4 contexts above this size warn about the dense O(N^2)/O(N^3) host EEQ solve.
+_HOST_EEQ_WARN_ATOMS = 10000
 
 _BOHR = 0.5291772105638411
 _INT32_MAX = np.iinfo(np.int32).max
@@ -186,6 +192,12 @@ class Dispersion:
                                  "int32-sized entry per atom")
             indices = np.ascontiguousarray(indices, dtype=np.int32)
         total_charge = float(self.total_charges(1, charge)[0])
+        if host and self.model == "d4" and numbers.size > _HOST_EEQ_WARN_ATOMS:
+            warnings.warn(
+                f"CPU D4 dispersion of {numbers.size} atoms: the host charge model (EEQ) solves a dense "
+                f"system with O(N^2) memory ({8 * (numbers.size + 1) ** 2 / 2**30:.1f} GiB) and O(N^3) "
+                "time per step; use a CUDA model (iterative EEQ solver) or D3 for large systems",
+                TurboMACEWarning, stacklevel=2)
         if host:
             return native.HostDispersionContext(
                 np.ascontiguousarray(numbers, dtype=np.int32), self.model, self.resolved_parameters,

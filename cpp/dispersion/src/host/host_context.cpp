@@ -23,6 +23,10 @@
 #include <string>
 #include <vector>
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <unistd.h>
+#endif
+
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -58,6 +62,16 @@ inline int thread_id() {
 }
 
 using math::Vec3;
+
+// Physical memory of the host in bytes (0 if unknown); half of it caps the dense EEQ matrix.
+std::size_t host_memory_bytes() {
+#if defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+  const long pages = sysconf(_SC_PHYS_PAGES);
+  const long page = sysconf(_SC_PAGESIZE);
+  if (pages > 0 && page > 0) return static_cast<std::size_t>(pages) * static_cast<std::size_t>(page);
+#endif
+  return 0;
+}
 
 // TM_PROFILE=1 (as for the engines): per-stage wall times of each evaluation on stderr.
 bool profiling() {
@@ -1501,10 +1515,14 @@ struct D4HostContext::Impl {
     const std::size_t np = n + 1;
     const std::size_t matrix_bytes = checked_mul(checked_mul(np, np, "EEQ matrix size"), sizeof(double),
                                                  "EEQ matrix size");
-    if (eeq.max_matrix_bytes > 0 && matrix_bytes > eeq.max_matrix_bytes) {
-      fail(ErrorCode::OutOfDeviceMemory, "the EEQ matrix of " + std::to_string(n) + " atoms needs " +
-                                             std::to_string(matrix_bytes) + " bytes, above the limit of " +
-                                             std::to_string(eeq.max_matrix_bytes) + " bytes");
+    const std::size_t matrix_limit = eeq.max_matrix_bytes > 0 ? eeq.max_matrix_bytes : host_memory_bytes() / 2;
+    if (matrix_limit > 0 && matrix_bytes > matrix_limit) {
+      fail(ErrorCode::OutOfDeviceMemory,
+           "the host D4 charge model (EEQ) solves a dense " + std::to_string(np) + " x " + std::to_string(np) +
+               " system (O(N^2) memory, O(N^3) time): " + std::to_string(n) + " atoms need " +
+               std::to_string(matrix_bytes) + " bytes, above the limit of " + std::to_string(matrix_limit) +
+               " bytes (" + (eeq.max_matrix_bytes > 0 ? "the configured limit" : "half of the physical memory") +
+               "); use a CUDA model (iterative EEQ solver) or D3 for systems of this size");
     }
     result.eeq.matrix_bytes = matrix_bytes;
     const double* x = geometry.positions;
@@ -1802,7 +1820,13 @@ struct D4HostContext::Impl {
     }
 #pragma omp parallel for schedule(static)
     for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(3 * n); ++ii) {
-      for (int th = 0; th < threads; ++th) acc.grad[static_cast<std::size_t>(ii)] += t_grad[static_cast<std::size_t>(th)][static_cast<std::size_t>(ii)];
+      for (int th = 0; th < threads; ++th) {
+        // A team smaller than omp_get_max_threads() (OMP_THREAD_LIMIT, OMP_DYNAMIC, nested
+        // regions) leaves the buffers of the absent threads empty.
+        const std::vector<double>& sgrad = t_grad[static_cast<std::size_t>(th)];
+        if (sgrad.empty()) continue;
+        acc.grad[static_cast<std::size_t>(ii)] += sgrad[static_cast<std::size_t>(ii)];
+      }
     }
     for (int th = 0; th < threads; ++th) {
       for (int c = 0; c < 6; ++c) acc.vir[static_cast<std::size_t>(c) * n] += t_vir[static_cast<std::size_t>(th)][static_cast<std::size_t>(c)];
