@@ -1,6 +1,6 @@
 # D3 and D4 dispersion
 
-TurboMACE can add D3(BJ) or D4 dispersion to a CUDA model's energy, forces, strain derivative and per-atom energies. The native implementation has been migrated from Vanderfast into this repository and linked into TurboMACE. Neither the `vanderfast` Python package nor a sibling checkout is needed to build or run it.
+TurboMACE can add D3(BJ) or D4 dispersion (with ATM and, for D4, the EEQ charges) to the energy, forces, strain derivative and per-atom energies of a CUDA or CPU model. CUDA models evaluate it on the GPU; CPU models use a host implementation in float64 with OpenMP, which follows the CUDA pipeline term by term and agrees with it to about 1e-10 relative. Metal models do not support it yet. The native implementation has been migrated from Vanderfast into this repository and linked into TurboMACE. Neither the `vanderfast` Python package nor a sibling checkout is needed to build or run it.
 
 Dispersion is optional and disabled unless requested when loading a model. Choose damping parameters appropriate to the potential being evaluated: adding a correction changes that potential, and a correction already included in the target must not be added again.
 
@@ -111,14 +111,20 @@ Only first-order position derivatives are supported. Cell and total-charge tenso
 
 ## Building and current execution limits
 
-The correction requires a CUDA build. `TURBOMACE_DISPERSION` defaults to `ON` when CUDA is built; disable it explicitly if it is not needed:
+`TURBOMACE_DISPERSION` defaults to `ON`. The host (CPU) part builds with every backend and needs no CUDA compiler; the CUDA part is added when CUDA is built. Disable it explicitly if it is not needed:
 
 ```bash
 pip install -e . -Ccmake.define.TURBOMACE_CUDA=ON -Ccmake.define.TURBOMACE_DISPERSION=ON
 pip install -e . -Ccmake.define.TURBOMACE_DISPERSION=OFF
 ```
 
-CPU and Metal MACE remain available, but requesting dispersion on either raises an error. A CUDA build without the optional component also raises an explicit error rather than falling back to a CPU calculator.
+Requesting dispersion on a Metal model raises `ValueError` (the host code could serve Metal's host-array path in float64; that is a Mac follow-up in `TODO.md`). A build without the component raises an explicit error; a CUDA model never falls back to the host implementation.
+
+### CPU models
+
+On a CPU model (`device="cpu"`, fp64 or fp32 MACE features) the correction runs after the MACE engine call and is added to its outputs in place; geometry, dispersion and outputs stay float64. It uses the same parameters, cutoffs, Ewald conventions (`ewald="upstream"` or `"converged"`), neighbour-list skin and reuse rule as CUDA, and each triangle of the ATM term is visited once at its canonical anchor. The host contexts are compiled into each CPU instruction-set module (`_core`, `_core_v3`, `_core_v4`) and follow the module `turbomace._isa` selects (`TM_ISA`). Threads follow OpenMP (`OMP_NUM_THREADS`); results are deterministic for a given thread count. `TM_PROFILE=1` prints the per-stage times of every evaluation to stderr.
+
+The D4 charge equations are solved with a dense LU factorisation (no MINRES on the host), so memory grows as 8 (N+1)^2 bytes per system and time as N^3; the periodic EEQ lattice sums are O(N^2). ATM with the default 40 bohr cutoff is by far the most expensive term on the CPU (about 0.1 us per triangle and thread; a 320-atom SrTiO3 cell has about 5e8 triangle candidates): see `PERF_NOTES.md` for timings. Standalone host contexts come from `Dispersion.create_context(numbers, device="cpu")`.
 
 The resident path converts and gathers coordinates on the GPU and accumulates the correction directly into the MACE output buffers. It retains one small cache-validity/rebuild decision transferred to the host per system; coordinates are downloaded when a dispersion neighbor list must be rebuilt. D4 also retains charge-solver convergence checks and cell-dependent Ewald updates. GPU cell, PBC or charge tensors supplied through Python may require further metadata transfers.
 

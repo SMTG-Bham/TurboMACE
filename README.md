@@ -73,7 +73,7 @@ Everything you can switch, and where. Defaults are in bold.
 | `radial` | **`"spline"`**, `"exact"` | Spline tables, or the exact radial MLP. CUDA and Metal support only `"spline"`. |
 | `spline_tol` | float, **`1e-7`** | Sampled spline error target relative to the column maximum. Smaller generally means larger tables; see accuracy notices below. |
 | `elements` | list of atomic numbers, **none** | Prepare for these elements in advance. The spline tables are always built for the elements that are in the structure, so this does not make them smaller or the steps faster; it only avoids rebuilding them when a new element appears later. A list longer than the structure needs adds pair-tables and can exceed the memory budget (see below). |
-| `dispersion` | **none**, `tm.Dispersion(...)` | Add native CUDA D3(BJ) or D4 energy, forces, strain derivative and atomic energies. See the [dispersion guide](docs/workflow/dispersion.md). |
+| `dispersion` | **none**, `tm.Dispersion(...)` | Add native D3(BJ) or D4 energy, forces, strain derivative and atomic energies on CUDA and CPU models (not Metal). See the [dispersion guide](docs/workflow/dispersion.md). |
 
 **Per call:** `model.compute(atoms, ...)`, and the graph-level `compute_graph` / `compute_torch`
 
@@ -105,7 +105,7 @@ Everything you can switch, and where. Defaults are in bold.
 | Option | Values | Effect |
 |---|---|---|
 | `TURBOMACE_CUDA` | **`AUTO`**, `ON`, `OFF` | Build the CUDA backend (`AUTO` builds it when `nvcc` is found). |
-| `TURBOMACE_DISPERSION` | **`ON`**, `OFF` | Include the integrated native D3/D4 component when building CUDA. No correction is applied unless requested at model load. |
+| `TURBOMACE_DISPERSION` | **`ON`**, `OFF` | Include the integrated native D3/D4 component (host part with every backend, CUDA part with CUDA). No correction is applied unless requested at model load. |
 | `TURBOMACE_METAL` | **`AUTO`**, `ON`, `OFF` | Build the Metal backend (`AUTO` builds it on macOS). |
 | `TURBOMACE_OPENMP` | **`ON`**, `OFF` | OpenMP threading on the CPU backend. |
 | `TURBOMACE_NATIVE` | `ON`, **`OFF`** | Compile with `-march=native`, for local builds only. |
