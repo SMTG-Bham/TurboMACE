@@ -70,6 +70,11 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] torch-sim's own `validate_model_outputs` fails on MPS inside torch-sim (int64 `allclose` under a float64
       default dtype); report upstream or work around.
 - [ ] A test for the conv compile-failure fallback notice (no trigger exists yet).
+- [ ] Exact radial MLP on Metal (#23 F1, Mac follow-up; CUDA done): fp32 per-edge MLP kernel (value and d/dr),
+      `use_wm=1` conv with a dW/dr buffer, fallback with a notice past the budget instead of `fail(...)`
+      (`metal_engine.mm`), drop the guard in `model.py`; test against CPU fp32 exact.
+- [ ] Model-specialised Metal conv kernels for materialised weights (#23 O1, Mac follow-up; CUDA done, 1.2-1.3x on
+      attention models): `gen_conv_src` reading `Wm[e*K+col]` and writing `gWm` in the receiver pass; time it.
 
 ## Features and scope
 - [x] LAMMPS pair style (#40): `lammps/` plugin, CUDA, per-layer ghost exchange (images on the GPU, other
@@ -93,7 +98,9 @@ has the detail behind most items; this list is the order to work through them in
 - [x] `domains=` follow-ups: NpT (isotropic stochastic cell rescaling, also on one GPU), variable-cell relax,
       BFGS (gathered, within the dense budget), checkpoints with automatic resume, per-rank trajectories and load
       balancing through `md(...)`.
-- [ ] Exact radial mode on CUDA and Metal (both require splines); mixed heads in one batch; per-atom virials.
+- [x] Exact radial mode on CUDA (#23): `radial="exact"` and the over-budget fallback with a notice, fp64 and fp32;
+      NVRTC conv kernels for materialised weights (Att block and exact radial, 1.2-1.7x).
+- [ ] Mixed heads in one batch; per-atom virials.
 - [x] `TurboMACE.compute` for many structures on CUDA: GPU neighbour list from 128 atoms per call, chunks under
       the automatic atom budget with out-of-memory back-off, any iterable of `ase.Atoms` (`PERF_NOTES.md`,
       "TurboMACE.compute on many structures"). Open: the ~0.9 ms fixed cost per call of the GPU path, which sets

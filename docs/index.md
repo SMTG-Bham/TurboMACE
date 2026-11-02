@@ -43,7 +43,7 @@ flowchart LR
 * - Precision
   - `fp64` (default) or `fp32` on CPU/CUDA; Metal requires `fp32`. Resident MPS geometry and outputs are float32; host-array geometry and outputs are float64.
 * - Radial mode
-  - Spline tables (default, all backends); exact radial MLP (CPU only)
+  - Spline tables (default, all backends); exact radial MLP (CPU and CUDA)
 * - Batching
   - Several structures per call through `compute`, `compute_graph` and torch-sim
 * - Model features

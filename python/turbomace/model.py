@@ -93,7 +93,7 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
     spline_mem_budget : int, optional
         Maximum size in bytes of the spline tables (default 512 MiB here; :class:`TurboMACE` passes the
         per-device :func:`default_spline_budget`). If the tables would be
-        larger the CPU engine falls back to the exact MLP, and the CUDA engine raises an error.
+        larger the CPU and CUDA engines fall back to the exact MLP with a warning.
 
     Returns
     -------
@@ -298,14 +298,14 @@ class TurboMACE:
         ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
     radial : str, optional
         ``"spline"`` (default) evaluates the radial functions from splines; ``"exact"`` evaluates
-        the radial MLP directly. CUDA and Metal only support ``"spline"``.
+        the radial MLP directly (CPU and CUDA). Metal only supports ``"spline"``.
     spline_tol : float, optional
         Spline accuracy relative to the column maximum (default ``1e-7``). Ignored for
         ``radial="exact"``.
     spline_mem_budget : int, optional
         Largest size in bytes of the spline tables. Default (``None``): :func:`default_spline_budget`
         for the device (CUDA: 1/16 of GPU memory between 512 MiB and 4 GiB; CPU: 2 GiB; Metal: 512 MiB).
-        Above it the CPU falls back to the exact MLP and CUDA/Metal raise an error.
+        Above it the CPU and CUDA fall back to the exact MLP (with a warning) and Metal raises an error.
     elements : sequence of int, optional
         Atomic numbers of the elements to prepare the engine for in advance. Elements that
         appear in a graph are always added automatically, so this only avoids re-preparing the
@@ -346,7 +346,7 @@ class TurboMACE:
     ------
     ValueError
         If ``device``, ``radial`` or ``precision`` is invalid, or ``radial="exact"`` is requested
-        on CUDA.
+        on Metal.
     RuntimeError
         If a CUDA device is requested but the package was built without CUDA support.
     """

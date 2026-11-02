@@ -537,7 +537,7 @@ The generic conv kernels spent ~3000 instructions per edge on index loads, 64-bi
 component indices were runtime tables (layer 2 of OMAT-medium has only Q=86 CG entries and 10 paths). Each conv layer now gets NVRTC-generated kernels
 (recv backward, forward, sender backward) with those constants baked in: h/gout/Y live in registers and every accumulator is a register. Forward and
 sender kernels need no reductions: one warp per (node, 32-channel slab), no shared memory, no barriers. Receiver keeps block-wide shuffle reductions.
-Used only for spline weights (Att block's materialised weights keep the generic kernels); falls back to the generic kernels if NVRTC fails; TM_JIT=0 disables.
+Used for spline weights and, since #23, materialised weights too (Att block, exact radial MLP: a `_wm` variant of each kernel reads Wm[e*K+col], see "Materialised-weight conv kernels" below); falls back to the generic kernels if NVRTC fails; TM_JIT=0 disables.
 Costs: link-time dependency on libnvrtc/libcuda (CUDA::nvrtc, CUDA::cuda_driver), ~1-3 s extra at first call per model.
 
 Steady-state device time per call (SrTiO3, MACE-OMAT-0 medium, A100-40GB, E+F+stress):
@@ -548,8 +548,8 @@ End-to-end harness (bench_vs_symmetrix.py; system-steps/s, torch-sim path with V
 serial fp64 171 / 80.5 (1.38x / 1.47x vs symmetrix fp64 123.6 / 54.7); serial fp32 183 / 118 (1.07x / 1.19x vs symmetrix fp32 171.7 / 99.4);
 batched x8 fp64 306 / 95.4 (2.47x / 1.74x); batched x8 fp32 479 / 162 (2.79x / 1.63x).
 CPU launch is still below device time (e.g. 3.4 ms vs 4.4 ms fp64 at 320 atoms), so CUDA graphs (auto below 256 atoms) would save only 2-4% here.
-Not covered by the JIT: symcon (still generic, ~1.7 ms fp32 at 1080), the edge-MLP/Att path, node ops. Next candidates: JIT symcon, fuse bwd_send into bwd_recv,
-JIT the Att block, ship NVRTC as an optional dependency (dlopen) so wheels without libnvrtc still import.
+Not covered by the JIT: symcon (still generic, ~1.7 ms fp32 at 1080), the edge-MLP itself (GEMMs), node ops. Next candidates: JIT symcon, fuse bwd_send into bwd_recv,
+(done in #23: the Att block's conv) ship NVRTC as an optional dependency (dlopen) so wheels without libnvrtc still import.
 
 
 ## Update: JIT symcon + multi-block virial (commits 6b1a3a0, ac813ae)
@@ -670,3 +670,36 @@ Next ideas (each estimated at a few percent): block several edges per node so th
 End to end (1080 atoms SrTiO3, MACE-OMAT-0 medium, fp32): torch-sim step rebuilding every call 10.67 ms (default list), 10.29 ms (alchemiops), 8.27 ms (ours); list reused 5.51 ms. ASE evaluation with a fresh list: 13.38 ms native, 19.03 ms vesin, 9.51 ms cuda.
 
 The first version (thread per atom) was only 1.04-1.2x alchemiops because ~1000 threads left the GPU idle; warp per atom fixed it. GPU time is about 0.4 ms per call (pair kernels 115 us, sort 49 us); the rest of the 0.75 ms is small torch launches and one sync. Compute-sanitizer (memcheck, racecheck, synccheck, initcheck): 0 errors.
+
+## Materialised-weight conv kernels and the exact radial MLP on CUDA (#23, 2 November 2026)
+
+A100 (bear-pg0102u10a, shared with other jobs on the second GPU), SrTiO3 1080 atoms (`bench/memory_breakdown.perovskite(6)`),
+energy + forces + stress through `TurboMACE.compute`, median of 15 calls after 5 warm-up calls, three alternating runs
+(`build/par_bench.py` in the worktree; not part of the suite).
+
+- **Exact radial MLP on CUDA** (`radial="exact"`, and the over-budget fallback): `CRadial::forward` evaluates the radial
+  MLP per edge in forward mode in r (a `[2E, w]` activation, values in the first E rows and d/dr in the last E, so one
+  cuBLAS GEMM per layer carries both; bias, LayerNorm and activation in one warp-per-edge kernel; post tanh(x^2) and the
+  output cutoff in the last kernel) and materialises `Wm`/`dWm` `[E, n_out]`. The conv reads them through `WSrc`
+  (`dWm` adds dE/dr in the receiver pass, so no chain rule back through the MLP), `edge_sum` likewise. The plan keeps
+  edge geometry graph-sized (`radial_exact` in the geometry check). Memory: 2 x E x n_out values per radial op plus two
+  `[2E, max_width]` activations.
+  OMAT-0 medium: fp64 spline 10.2 ms, exact 30.4 ms with the generic conv kernels, 19.9 ms with the `_wm` NVRTC kernels
+  (2.0x the tables); fp32 7.2 / 23.0 / 13.5 ms (1.9x). The CPU's exact mode is about 20x its spline mode.
+- **NVRTC conv kernels for materialised weights** (O1): `gen_recv_src`/`gen_fwd_kernel`/`gen_send_kernel` emit a `_wm`
+  variant (no spline location; `w = Wm[e * ws + col]`; receiver pass adds `gWm` for edge_mlp weights or `gw * dWm`
+  into dE/dr for the exact MLP). Built in its own module when a conv first needs it. `TM_JIT_WM=0` keeps the generic
+  kernels for these convs (A/B). Synthetic attention models (`RealAgnosticAttResidualInteractionBlock` in both layers,
+  max_ell 3, r_max 5, elements O/Ti/Sr), TM_JIT_WM=0 -> 1:
+
+  | model | fp64 ms | fp32 ms |
+  |---|---|---|
+  | att 64x0e+64x1o | 24.1 -> 19.4 (1.24x) | 19.4 -> 15.5 (1.25x) |
+  | att 128x0e+128x1o | 36.1 -> 29.0 (1.25x) | 29.5 -> 22.8 (1.30x) |
+  | att 128x0e+128x1o, apply_cutoff=False | 36.2 -> 29.0 (1.25x) | 29.6 -> 23.0 (1.29x) |
+  | OMAT-0 medium, radial="exact" | 30.5 -> 19.9 (1.53x) | 23.1 -> 13.5 (1.71x) |
+
+  Smaller than the 1.9-2.3x of the spline JIT: the rest of an attention step (the edge MLP's GEMMs over E x K, its
+  backward, the materialised E x K weights and gradients) is not touched. The spline path is unchanged (one unused
+  kernel argument): see the before/after rows in the commit message.
+
