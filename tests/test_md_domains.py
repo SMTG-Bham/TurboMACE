@@ -26,6 +26,8 @@ MD_CASES = {
                       tau_p=50.0),
     "npt_langevin": dict(ensemble="npt_langevin", temperature=600.0, friction=0.02, pressure=-1.0,
                          compressibility=0.05, tau_p=50.0),
+    "npt_aniso": dict(ensemble="npt_bussi", barostat="anisotropic", temperature=600.0, tau=40.0, pressure=2.0,
+                      compressibility=0.05, tau_p=50.0),
     "nve_balanced": dict(ensemble="nve", balance=1.0),  # domains only (rebalance at every rebuild)
 }
 DOMAINS_ONLY = ("balance",)

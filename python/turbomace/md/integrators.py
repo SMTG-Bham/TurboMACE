@@ -181,3 +181,49 @@ def crescale_deps(k, tr_w, volume, kt, p0, beta, tau_p, dt, xi):
     p_int = (2 * k - tr_w) / (3 * volume)
     drift = -(beta / tau_p) * (p0 - p_int) * dt
     return drift + torch.sqrt(2 * kt * beta * dt / (volume * tau_p)) * xi
+
+
+# Anisotropic (full-cell) stochastic cell rescaling: V. Del Tatto, P. Raiteri, M. Bernetti and G. Bussi, Appl. Sci.
+# 12, 1139 (2022) (arXiv:2111.06402), eqs. 2.16-2.17 and the Euler step 2.27-2.29 for a hydrostatic target P0. With
+# the box vectors as the columns of h, one step rescales h -> mu h, positions q -> mu q and momenta p^T -> p^T mu^-1,
+#   mu = I - (beta_T / (3 tau_P)) [(P0 - kT/V) I - P_int] dt + sqrt(2 beta_T kT dt / (3 V tau_P)) R,
+# R a 3x3 matrix of standard normals and P_int = (2 K - W) / V the pressure tensor (K = sum m v v^T / 2, W = dE/dstrain).
+# Rotations of the box are removed by symmetrising P_int and the noise, which is the same as symmetrising mu (their
+# Sec. 2.6, eqs. 2.46-2.47). A symmetric mu acts identically on row vectors, the convention here: cell -> cell mu,
+# positions -> x mu, velocities -> v mu^-1.
+
+
+def kinetic_tensor(vel, mass, system, n_systems):
+    """``sum m v v^T / 2`` of every system, ``(S, 3, 3)``."""
+    return 0.5 * system_sum(mass[:, None, None] * vel[:, :, None] * vel[:, None, :], system, n_systems)
+
+
+def crescale_mu_aniso(k_tensor, w, volume, kt, p0, beta, tau_p, dt, r):
+    """Symmetric rescaling matrices ``(S, 3, 3)`` (``k_tensor``, ``w``, ``r`` per system ``(S, 3, 3)``; ``volume``
+    and ``kt`` per system)."""
+    eye = torch.eye(3, dtype=w.dtype, device=w.device)
+    v = volume[:, None, None]
+    pint = (2 * k_tensor - w) / v
+    pint = 0.5 * (pint + pint.transpose(1, 2))
+    kt3 = kt[:, None, None] if torch.is_tensor(kt) else kt
+    drift = ((p0 - kt3 / v) * eye - pint) * (-(beta / (3 * tau_p)) * dt)
+    noise = torch.sqrt(2 * beta * kt3 * dt / (3 * v * tau_p)) * r
+    mu = eye + drift + noise
+    return 0.5 * (mu + mu.transpose(1, 2))
+
+
+def barostat_normals_aniso(sys_keys, step, seed):
+    """Counter-based ``(S, 3, 3)`` standard normals for the anisotropic barostat."""
+    keys = (sys_keys[:, None] * 3 + torch.arange(3, device=sys_keys.device)[None, :]).reshape(-1)
+    return hashed_normals(keys, step, barostat_stream(seed)).reshape(-1, 3, 3)
+
+
+def unrotate(cell, ref_cell):
+    """Rotations ``Q`` ``(S, 3, 3)`` that make each ``ref_cell^-1 (cell Q)`` symmetric (row convention).
+
+    Symmetric rescaling steps add no rotation of their own, but their product is not symmetric, so the box would
+    slowly turn; rotating the whole system (cell, positions, velocities, forces) by ``Q`` after each step removes
+    it exactly. ``Q = V W^T`` from the SVD ``ref^-1 cell = W Sigma V^T`` (the polar decomposition)."""
+    g = torch.linalg.solve(ref_cell, cell)
+    w, _, vh = torch.linalg.svd(g)
+    return vh.transpose(1, 2) @ w.transpose(1, 2)

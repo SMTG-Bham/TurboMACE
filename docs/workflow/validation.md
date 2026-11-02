@@ -98,6 +98,7 @@ What the first run showed, before the FP64 coefficient-storage fix (synthetic se
 - At the default `spline_tol=1e-7` the spline stress differs from mace-torch by up to 6e-5 eV/Å³ on a randomised model with very large outputs. The parity gate uses `spline_tol=1e-10`; the default-tolerance errors are only recorded.
 - The CUDA fp64 engine differs from the CPU engine by about 2e-11 relative with the AVX modules (`TM_ISA=v3`, `v4`) and up to 1e-9 relative on models whose outputs reach 1e29; the baseline module meets 1e-11. The CUDA-versus-CPU gate in `tests/test_cuda.py` is therefore relative, at 1e-9.
 - Over 150 NPT steps the list was built 6 times with `skin=0.5` and 301 times with `skin=0`, and the two trajectories were identical.
+- E20 for `turbomace.md`'s own NpT (stochastic cell rescaling, isotropic and anisotropic; `test_md_npt_reuse_matches_fresh_lists`): with the same counter-based noise, 150 steps with the list reused (6 and 7 builds) and rebuilt every step (151 builds) agree to 1e-13 Å in positions and cell and 2e-15 eV/Å³ in the pressure series. The long-run comparison on a real model is in {doc}`md` (NpT).
 - Forces at a 1e9 Å offset move by about 2e-7 eV/Å.
 
 The real-checkpoint parity and bond-scan tests run when `TM_QUAL_CHECKPOINT` names
@@ -107,8 +108,9 @@ Increase `TM_QUAL_NPT_STEPS` (default 150), `TM_QUAL_ENSEMBLE_REPLICAS` (default
 and `TM_QUAL_ENSEMBLE_STEPS` (default 200) for longer qualification. The ensemble
 comparison uses independent paired trajectories to estimate uncertainty in means
 and quantiles; it tests agreement with MACE, not canonical sampling or convergence
-of every physical observable. Material-specific long-run pressure bias, phonons
-and broader checkpoint coverage remain separate qualification tasks.
+of every physical observable. Phonons and broader checkpoint coverage remain separate
+qualification tasks; the long-run pressure across rebuilds (E20) is checked for MACE-OMAT-0
+on SrTiO3 in {doc}`md`.
 
 ## Determinism
 

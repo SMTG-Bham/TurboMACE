@@ -55,8 +55,8 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] Transactional whole-engine allocation-failure recovery; resource limits for very large image enumerations.
 - [x] fp32 total energies with large atomic offsets: CPU/CUDA and Metal host outputs preserve double offsets.
       Resident MPS outputs remain float32 and cannot preserve sub-ULP changes at large total energies.
-- [ ] E19-E21 before trusting accelerated simulations: phonon/Hessian convergence, pressure bias across neighbour
-      rebuilds (needed before NPT), ensemble distributions and effective samples per second.
+- [ ] E19 and E21 before trusting accelerated simulations: phonon/Hessian convergence, ensemble distributions and
+      effective samples per second (E20, the pressure across neighbour rebuilds, is done for turbomace.md's NpT).
 - [x] Scale test above 10k atoms on CPU and Metal (27k atoms in `tests/test_scale.py`, 64k checked).
 - [ ] Scale tests still open: more than 2^31 flat feature elements on GPU (CUDA), spline-table memory with many
       elements and pair-dependent radials.
@@ -78,9 +78,9 @@ has the detail behind most items; this list is the order to work through them in
 - [x] LAMMPS on CPUs (`device cpu`, CPU engine halo) and GPU-aware MPI exchange (`gpu_aware`, `turbomace/kk`
       `gpu/aware on`; OpenMPI needs `pml ucx`).
 - [ ] LAMMPS follow-ups: Metal engine (needs a halo exchange there), per-atom virials, a 2-node scaling run.
-- [ ] Barostats and NpT MD (#41): isotropic stochastic cell rescaling done in `turbomace.md` on one GPU and with
-      `domains` (cell, grid and domains rescale); still open: the anisotropic (full-cell) barostat and the E20
-      long-run pressure qualification.
+- [x] Barostats and NpT MD (#41): isotropic and anisotropic (full-cell) stochastic cell rescaling in
+      `turbomace.md`, on one GPU and with `domains` (cell, grid and domains follow); average pressure, volume
+      fluctuations and the E20 pressure across rebuilds checked (docs/workflow/md.md).
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
       boundaries in `turbomace.dd`.
 - [x] `turbomace.dd` load balancing by work (#43): cut planes per axis weighted by edges or measured time
@@ -136,7 +136,7 @@ has the detail behind most items; this list is the order to work through them in
     (`bench/diagnose_md_thermostat.py`); after 4 ps, or with `tau` 20 fs, it is 300-301 K. The full ensemble
     qualification (E21: distributions, effective samples per second) is still open.
   - Then decide whether to deprecate `turbomace.torchsim` (torch-sim kept only as a benchmark reference).
-  - NPT (stochastic cell rescaling, Bernetti and Bussi 2020) after the pressure-bias qualification (E20).
+  - [x] NPT (stochastic cell rescaling, isotropic and anisotropic; #41).
   - Move the shared batching helpers of `relax/driver.py` and `md/driver.py` into one module.
   - Metal check.
 

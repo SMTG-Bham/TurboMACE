@@ -211,7 +211,8 @@ def md_domains(structures, model, ensemble="nvt_langevin", temperature=300.0, ti
                friction=0.01, tau=100.0, seed=0, fix_com=True, skin=0.5, log_interval=10, trajectory_interval=0,
                callback=None, return_stats=False, structure_ids=None, noise="hash", domains="auto", gather="auto",
                halo_buffer_mb=256.0, max_atoms=None, max_systems=None, pressure=0.0, compressibility=0.45,
-               tau_p=1000.0, checkpoint_dir=None, checkpoint_interval=0, trajectory_dir=None, balance=None):
+               tau_p=1000.0, checkpoint_dir=None, checkpoint_interval=0, trajectory_dir=None, balance=None,
+               barostat="isotropic"):
     """:func:`turbomace.md.md` with ``domains``; see there."""
     from ase import units
 
@@ -289,8 +290,9 @@ def md_domains(structures, model, ensemble="nvt_langevin", temperature=300.0, ti
 
     def evaluate(stress):
         out = dom.compute(forces=True, stress=stress)
-        if "stress" in out:  # tr(dE/dstrain) at this volume (the barostat may move the cell before it is logged)
-            out["tr_w"] = float(torch.diagonal(out["stress"]).sum()) * volume()
+        if "stress" in out:  # dE/dstrain at this volume (the barostat may move the cell before it is logged)
+            out["w"] = out["stress"] * volume()
+            out["tr_w"] = float(torch.diagonal(out["w"]).sum())
         f = out["forces"]
         bad = torch.tensor([0.0 if math.isfinite(out["energy"]) else 1.0], dtype=f64, device=dev)
         bad = bad + (~torch.isfinite(f)).any().to(f64).reshape(1)
@@ -310,6 +312,7 @@ def md_domains(structures, model, ensemble="nvt_langevin", temperature=300.0, ti
             callback(MDFrame(step, [sid], np.array([out["energy"]]), np.array([k]), np.array([temp]),
                              np.array([pres]), np.array([vol])))
 
+    cell_ref = torch.as_tensor(at_in.cell.array if at_in is not None else dom.grid.cell, dtype=f64, device=dev)
     dom.build()
     if balance is not None:
         dom.rebalance("edges")
@@ -364,7 +367,25 @@ def md_domains(structures, model, ensemble="nvt_langevin", temperature=300.0, ti
             alpha = integ.bussi_alpha(k, torch.tensor([float(dof)], dtype=f64, device=dev),
                                       torch.tensor([kt], dtype=f64, device=dev), c_b, chi, r1)
             at.velocities.mul_(alpha[0])
-        if npt:  # stochastic cell rescaling after the velocity Verlet step (as the single-GPU path)
+        if npt and barostat == "anisotropic":  # full-cell rescaling (as the single-GPU path)
+            vol = volume()
+            kten = 0.5 * (at.masses[:, None, None] * at.velocities[:, :, None] * at.velocities[:, None, :]).sum(0)
+            comm.allreduce(kten)
+            mu = integ.crescale_mu_aniso(kten[None], out["w"][None], torch.tensor([vol], dtype=f64, device=dev),
+                                         torch.tensor([kt], dtype=f64, device=dev), p0, beta, tau_pa, dt,
+                                         integ.barostat_normals_aniso(sys_key, nxt, seed))[0]
+            cell = torch.as_tensor(dom.grid.cell, dtype=f64, device=dev) @ mu
+            q = integ.unrotate(cell[None], cell_ref[None])[0]  # keep the box's orientation (as the single-GPU path)
+            m = mu @ q
+            at.positions.copy_(at.positions @ m)
+            at.velocities.copy_(at.velocities @ torch.linalg.inv(mu) @ q)
+            out["forces"] = out["forces"] @ q
+            try:
+                dom.set_cell((cell @ q).cpu().numpy())
+            except ValueError:
+                failed = True
+                break
+        elif npt:  # stochastic cell rescaling after the velocity Verlet step (as the single-GPU path)
             vol = volume()
             k = torch.tensor([kinetic()], dtype=f64, device=dev)
             tr_w = torch.tensor([out["tr_w"]], dtype=f64, device=dev)

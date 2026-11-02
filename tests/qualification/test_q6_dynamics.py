@@ -158,3 +158,37 @@ def test_langevin_independent_ensembles(program, qual):
         qual.note("6 ensembles", label + " paired SEM", sem[i], unit)
         qual.check("6 ensembles", label + " backend difference",
                    abs(delta[:, i].mean()), 5 * sem[i] + floors[i], unit)
+
+
+@pytest.mark.parametrize("barostat", ["isotropic", "anisotropic"])
+def test_md_npt_reuse_matches_fresh_lists(program, qual, barostat):
+    """E20 for turbomace.md's own NpT (stochastic cell rescaling, #41): the neighbour lists are reused under the
+    changing cell by the strain-aware skin rule; with the same counter-based noise, a run that rebuilds every step
+    (skin 0) follows the same trajectory and pressure series."""
+    import torch
+
+    from turbomace.md import md
+
+    if not torch.cuda.is_available():
+        pytest.skip("needs CUDA")
+    steps = int(os.environ.get("TM_QUAL_NPT_STEPS", "150"))
+    model = load(program, device="cuda", radial="spline", spline_tol=1e-7)
+    results, rebuilds = {}, {}
+    for skin in (0.5, 0.0):
+        r, stats = md(_system(seed=2), model, ensemble="npt_bussi", barostat=barostat, temperature=300.0,
+                      pressure=1.0, compressibility=0.02, tau_p=100.0, timestep=0.5, steps=steps, seed=4,
+                      noise="hash", skin=skin, log_interval=1, return_stats=True)
+        assert not r.failed
+        rebuilds[skin] = stats.rebuilds
+        results[skin] = (r.atoms.positions.copy(), r.atoms.cell.array.copy(), r.log["pressure"].copy())
+    tag = f"md {barostat}"
+    qual.note("6 npt", f"{tag} list builds with skin=0.5", rebuilds[0.5])
+    qual.note("6 npt", f"{tag} list builds with skin=0", rebuilds[0.0])
+    assert rebuilds[0.5] < rebuilds[0.0] / 2, rebuilds
+    gpa = units.GPa  # log pressures are GPa
+    qual.check("6 npt", f"{tag} positions skin=0.5 vs 0", np.abs(results[0.5][0] - results[0.0][0]).max(), 1e-7, "A")
+    qual.check("6 npt", f"{tag} cell skin=0.5 vs 0", np.abs(results[0.5][1] - results[0.0][1]).max(), 1e-7, "A")
+    qual.check("6 npt", f"{tag} pressure series skin=0.5 vs 0",
+               np.abs(results[0.5][2] - results[0.0][2]).max() * gpa, 1e-8, "eV/A^3")
+    qual.check("6 npt", f"{tag} mean pressure skin=0.5 vs 0",
+               abs(results[0.5][2].mean() - results[0.0][2].mean()) * gpa, 1e-9, "eV/A^3")

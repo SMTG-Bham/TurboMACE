@@ -126,6 +126,7 @@ class _Item:
     kt: float
     dof: int
     sid: int = 0  # structure id: initial-velocity stream and noise keys
+    cell_ref: Optional[np.ndarray] = None  # the input cell (anisotropic NpT keeps the box's orientation to it)
     steps_done: int = 0
     log: list = field(default_factory=list)
     frames: list = field(default_factory=list)
@@ -158,6 +159,7 @@ class _Batch:
         self.inv_mass = 1.0 / self.mass
         self.total_mass = integ.system_sum(self.mass, self.system, S)
         self.cell = t(np.stack([it.cell for it in items]))
+        self.cell_ref = t(np.stack([it.cell if it.cell_ref is None else it.cell_ref for it in items]))
         pbc = np.stack([it.pbc for it in items])
         self.pbc = t(pbc, torch.bool)
         periodic = pbc.all(1)
@@ -199,7 +201,7 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
        structure_ids: Optional[Sequence[int]] = None, noise: str = "auto", domains=None,
        gather="auto", halo_buffer_mb: float = 256.0, pressure: float = 0.0, compressibility: float = 0.45,
        tau_p: float = 1000.0, checkpoint_dir=None, checkpoint_interval: int = 0, trajectory_dir=None,
-       balance=None):
+       balance=None, barostat: str = "isotropic"):
     """Run molecular dynamics for a list of structures in batches on the model's device.
 
     Parameters
@@ -233,6 +235,9 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         volume relaxes.
     tau_p : float, optional
         NpT: barostat time constant in fs (default 1000).
+    barostat : str, optional
+        NpT: ``"isotropic"`` (default; the cell keeps its shape) or ``"anisotropic"`` (every cell length and angle
+        fluctuates under the hydrostatic target; Del Tatto et al. 2022, rotations removed).
     seed : int, optional
         Seed of the initial velocities (per structure) and of the thermostat noise (per batch).
     structure_ids : sequence of int, optional
@@ -308,6 +313,8 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
 
     if noise not in ("auto", "torch", "hash"):
         raise ValueError("noise must be 'auto', 'torch' or 'hash'")
+    if barostat not in ("isotropic", "anisotropic"):
+        raise ValueError("barostat must be 'isotropic' or 'anisotropic'")
     if domains is not None:
         from .domains import md_domains
 
@@ -319,7 +326,7 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
                           halo_buffer_mb=halo_buffer_mb, max_atoms=max_atoms, max_systems=max_systems,
                           pressure=pressure, compressibility=compressibility, tau_p=tau_p,
                           checkpoint_dir=checkpoint_dir, checkpoint_interval=checkpoint_interval,
-                          trajectory_dir=trajectory_dir, balance=balance)
+                          trajectory_dir=trajectory_dir, balance=balance, barostat=barostat)
     if checkpoint_dir is not None or trajectory_dir is not None or balance is not None:
         raise ValueError("checkpoint_dir, trajectory_dir and balance need domains= (one structure over many GPUs)")
     if ensemble not in ENSEMBLES:
@@ -370,7 +377,8 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
                            np.array(at.positions, dtype=np.float64), vel, masses,
                            np.array(at.cell.array, dtype=np.float64),
                            np.asarray(at.pbc, dtype=bool).reshape(3), kt,
-                           max(3 * n - 3, 0) if fix_com else 3 * n, ids[i]))
+                           max(3 * n - 3, 0) if fix_com else 3 * n, ids[i],
+                           np.array(at.cell.array, dtype=np.float64)))
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     kind = "cuda" if dev.type == "cuda" else "cpu"
     cfg = dict(ensemble=ensemble, dt=float(timestep) * units.fs, steps=int(steps),
@@ -378,7 +386,8 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
                fix_com=fix_com, skin=float(skin), log_interval=int(log_interval),
                traj_interval=int(trajectory_interval), callback=callback, kB=units.kB, GPa=units.GPa,
                hash_noise=noise == "hash", thermostat=_thermostat(ensemble), npt=ensemble.startswith("npt"),
-               p0=float(pressure) * units.GPa, beta=float(compressibility) / units.GPa, tau_p=float(tau_p) * units.fs)
+               p0=float(pressure) * units.GPa, beta=float(compressibility) / units.GPa, tau_p=float(tau_p) * units.fs,
+               aniso=barostat == "anisotropic")
     stats = MDStats()
     results: list = [None] * len(items)
     t0 = time.perf_counter()
@@ -603,7 +612,22 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 b.vel.mul_(alpha[b.system][:, None])
             elif cfg["thermostat"] == "bussi":
                 integ.bussi_rescale(b.vel, b.mass, b.system, b.S, b.dof, b.kt, cfg["c_bussi"], b.chi_mask, gen)
-            if cfg["npt"]:  # stochastic cell rescaling (Bernetti and Bussi 2020), after the velocity Verlet step
+            if cfg["npt"] and cfg["aniso"]:  # full-cell stochastic cell rescaling (Del Tatto et al. 2022)
+                kt_ = integ.kinetic_tensor(b.vel, b.mass, b.system, b.S)
+                if cfg["hash_noise"]:
+                    r = integ.barostat_normals_aniso(b.sys_keys, nxt, cfg["seed"])
+                else:
+                    r = torch.randn((b.S, 3, 3), dtype=f64, device=dev, generator=gen)
+                mu = integ.crescale_mu_aniso(kt_, b.W, b.volume, b.kt, cfg["p0"], cfg["beta"], cfg["tau_p"], dt, r)
+                b.pos.copy_(torch.einsum("ni,nij->nj", b.pos, mu[b.system]))
+                b.vel.copy_(torch.einsum("ni,nij->nj", b.vel, torch.linalg.inv(mu)[b.system]))
+                b.cell.copy_(b.cell @ mu)
+                q = integ.unrotate(b.cell, b.cell_ref)  # keep the box's orientation (a rigid rotation of everything)
+                b.cell.copy_(b.cell @ q)
+                for x in (b.pos, b.vel, b.forces):
+                    x.copy_(torch.einsum("ni,nij->nj", x, q[b.system]))
+                b.volume = torch.linalg.det(b.cell).abs()
+            elif cfg["npt"]:  # stochastic cell rescaling (Bernetti and Bussi 2020), after the velocity Verlet step
                 k = integ.kinetic_energy(b.vel, b.mass, b.system, b.S)
                 tr_w = b.W.diagonal(dim1=1, dim2=2).sum(1)
                 if cfg["hash_noise"]:
