@@ -42,6 +42,10 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 - The build is a portable Release CPU build by default (`TURBOMACE_CUDA=OFF`, `TURBOMACE_NATIVE=OFF`). Builds record compiler and BLAS/OpenMP hashes under `build/provenance/`; `bench.suite compare` requires that record. After a plain `pip install -e .`, run `python build_tools/record_build.py --build-dir <dir>`.
 - Reports under `bench/results/` and logs under `build/` are git-ignored; archive useful baselines deliberately.
 
+### Workstation (Linux, RTX 4080 SUPER)
+- **CUDA env:** `.conda/cuda13`, a venv layered on `.conda/dev` (`--system-site-packages`) with torch 2.9.1+cu130, built with the system CUDA 13.3 (`/usr/local/cuda-13.3`), g++-15 and sm_89. Rebuild with the command in `build_tools/README.md` (CUDA development); it needs `CXXFLAGS=-I.conda/dev/include` for `cblas.h` because the venv is not Conda-activated.
+- The older `.conda/cuda` (torch 2.8.0+cu126) lost its toolkit when Ubuntu's nvcc 12.4 and g++-13 were removed. On 2 November it was rebuilt once for a CUDA 12.6 A/B with a borrowed nvcc 12.6 and the headers from the cu12 pip wheels, so it cannot be rebuilt reproducibly and imports only after `torch`. Use `.conda/cuda13`.
+
 ### Both
 - **e3nn with torch>=2.6:** set `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`. The tests and the CLI already set it.
 - **Models:** MACE-MP-0 medium is fetched into `~/.cache/mace/` by `mace_mp(model='medium')`. The GPU benchmarks use a MACE-OMAT-0 medium model.

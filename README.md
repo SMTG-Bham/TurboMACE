@@ -143,7 +143,7 @@ results, accuracy checks, and revision-to-revision regression comparisons.
 |---|---|
 | Exporter + torch reference executor | 24 architecture variants match mace-torch to ~1e-15 |
 | CPU engine (OpenMP + BLAS/Accelerate/OpenBLAS) | Exact mode within 1e-10 eV/atom of mace-torch. Spline mode ~1e-8 eV/atom, ~2e-6 eV/Å. Tested on macOS (Accelerate) and Linux (OpenBLAS + gcc) |
-| CUDA engine, fp64 | Compiled with nvcc 12.6 and tested on an A100: matches the CPU engine to 1e-11 (scaled with output magnitude) and mace-torch within the spline tolerances; deterministic run to run |
+| CUDA engine, fp64 | Compiled with nvcc 12.6 and tested on an A100, and with nvcc 13.3 on an RTX 4080 SUPER: matches the CPU engine to 1e-11 (scaled with output magnitude) and mace-torch within the spline tolerances; deterministic run to run |
 | CPU instruction sets (x86-64) | The wheel carries the CPU engine for baseline x86-64, AVX2+FMA and AVX-512 and imports the best one the CPU can run (`TM_ISA` overrides). The baseline is 1.4–1.7× slower than the others, which are within 2–9% of a `-march=native` build |
 | CPU engine, fp32 (`precision="fp32"`) | Float32 features, activations, gradients and spline coefficients, with `sgemm`; geometry, ZBL and final energy/force/virial accumulation stay float64. Same tolerances as CUDA fp32 against mace-torch on the tested variants. Built as a second copy of the CPU engine (`turbomace::f32`) |
 | CUDA engine, fp32 (`precision="fp32"`) | Float32 features, activations and gradients with cuBLAS Sgemm; geometry and outputs stay float64. Within ~2e-5 eV/atom, ~2e-4 eV/Å of mace-torch on the tested variants |
