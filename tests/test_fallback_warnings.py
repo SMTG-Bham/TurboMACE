@@ -74,6 +74,28 @@ def test_cuda_normal_run_is_silent(case):
             assert tm.notices == []
 
 
+@pytest.mark.cuda
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_spline_budget_fallback_warns_once_and_stays_correct(case, precision):
+    """Over the budget CUDA falls back to the exact radial MLP on the GPU (#23) with the CPU's notice."""
+    import torch
+    import turbomace._core as core
+
+    if not (core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    prog, o = case
+    tm = load(prog, device="cuda", precision=precision, spline_mem_budget=1)
+    with pytest.warns(TurboMACEWarning, match="spline memory budget.*exact radial MLP") as rec:
+        res = engine_on_oracle_graph(tm, o, version=1)
+    assert len(rec) == 1 and "set_options" in tm.notices[0]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        engine_on_oracle_graph(tm, o, version=2)
+    exact = engine_on_oracle_graph(load(prog, radial="exact", precision=precision), o)
+    tol = 1e-9 if precision == "fp64" else 2e-4
+    assert np.abs(res["forces"] - exact["forces"]).max() < tol * max(1.0, np.abs(exact["forces"]).max())
+
+
 # ---------------------------------------------------------------- Metal
 def _metal_available():
     import turbomace._core as core
