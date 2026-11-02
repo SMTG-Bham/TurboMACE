@@ -1206,50 +1206,181 @@ unsigned ws_images(const EwaldSetup& e, const double* xa, const double* xb, int&
   return mask;
 }
 
-double pair_value(const EwaldSetup& e, const double* xa, const double* xb, double gam) {
-  const double vec0[3] = {xb[0] - xa[0], xb[1] - xa[1], xb[2] - xa[2]};
-  if (e.mode != EwaldMode::Upstream) return ewald_value(e, vec0, gam);
-  int count = 0;
-  const unsigned mask = ws_images(e, xa, xb, count);
-  const double wsw = 1.0 / static_cast<double>(count);
-  double total = 0.0;
-  for (int c = 0; c < 27; ++c) {
-    if (!((mask >> c) & 1u)) continue;
-    const double* t = e.ws_candidates.data() + 3 * c;
-    const double v[3] = {vec0[0] + t[0], vec0[1] + t[1], vec0[2] + t[2]};
-    total += ewald_value(e, v, gam) * wsw;
-  }
-  return total;
-}
+constexpr double kErfOne = 5.9;           // erf(x) rounds to exactly 1 beyond (erfc(5.9) = 3.7e-17 < 2^-54)
+constexpr double kConvergedScreen = 6.5;  // erfc(x) < 4e-20 beyond
+constexpr double kExpZero = 6.8;          // exp(-x^2) < 1e-20 beyond
 
-// dg: derivative with respect to the displacement x_b - x_a; ds: Voigt strain derivative.
-void pair_derivative(const EwaldSetup& e, const double* xa, const double* xb, double gam, double dg[3],
-                     double ds[6]) {
-  const double vec0[3] = {xb[0] - xa[0], xb[1] - xa[1], xb[2] - xa[2]};
-  double g[3], s[9];
-  for (int k = 0; k < 3; ++k) dg[k] = 0.0;
-  for (int k = 0; k < 6; ++k) ds[k] = 0.0;
-  auto add = [&](double weight) {
-    for (int k = 0; k < 3; ++k) dg[k] += g[k] * weight;
-    const double voigt[6] = {s[0], s[4], s[8], s[5], s[2], s[1]};
-    for (int k = 0; k < 6; ++k) ds[k] += voigt[k] * weight;
-  };
-  if (e.mode != EwaldMode::Upstream) {
-    ewald_derivative(e, vec0, gam, g, s);
-    add(1.0);
-    return;
+// Periodic EEQ lattice sums, as the optimised CUDA tiles: real-space terms over the translations
+// sorted by length, stopped once both error functions are exactly one (upstream) or erfc is
+// below 4e-20 (converged); the reciprocal sum is separable, sum_G e_G cos(G.(x_b - x_a)) =
+// sum_G e_G (c_a c_b + s_a s_b), and equal for every Wigner-Seitz image (G.T is a multiple of 2 pi).
+struct FastEwald {
+  const EwaldSetup* setup = nullptr;
+  std::vector<double> trans;     // [T * 4] x, y, z, |T| sorted by length
+  std::vector<double> recip;     // [G * 4] Gx, Gy, Gz, e_G = 4 pi / V exp(-G^2 / 4 alpha^2) / G^2
+  std::vector<double> recip_s;   // [G * 6] e_G (gfac G_a G_b - delta_ab), Voigt order
+  std::vector<double> c, s;      // [n * G] cos and sin of G . x_a
+
+  void build(const EwaldSetup& e) {
+    setup = &e;
+    const std::size_t T = e.n_trans();
+    std::vector<std::size_t> order(T);
+    std::vector<double> len(T);
+    for (std::size_t k = 0; k < T; ++k) {
+      const double* t = e.dtrans.data() + 3 * k;
+      len[k] = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+      order[k] = k;
+    }
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return len[a] < len[b]; });
+    trans.resize(4 * T);
+    for (std::size_t k = 0; k < T; ++k) {
+      std::copy_n(e.dtrans.data() + 3 * order[k], 3, trans.data() + 4 * k);
+      trans[4 * k + 3] = len[order[k]];
+    }
+    const std::size_t G = e.n_recip();
+    recip.resize(4 * G);
+    recip_s.resize(6 * G);
+    const double fac = 4 * 3.141592653589793 / e.volume;
+    const double alp2 = e.alpha * e.alpha;
+    for (std::size_t k = 0; k < G; ++k) {
+      const double* g = e.rtrans.data() + 3 * k;
+      const double g2 = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+      const double etmp = fac * std::exp(-0.25 * g2 / alp2) / g2;
+      const double gfac = 2.0 / g2 + 0.5 / alp2;
+      std::copy_n(g, 3, recip.data() + 4 * k);
+      recip[4 * k + 3] = etmp;
+      const double t6[6] = {gfac * g[0] * g[0] - 1.0, gfac * g[1] * g[1] - 1.0, gfac * g[2] * g[2] - 1.0,
+                            gfac * g[1] * g[2], gfac * g[0] * g[2], gfac * g[0] * g[1]};
+      for (int v = 0; v < 6; ++v) recip_s[6 * k + static_cast<std::size_t>(v)] = etmp * t6[v];
+    }
   }
-  int count = 0;
-  const unsigned mask = ws_images(e, xa, xb, count);
-  const double wsw = 1.0 / static_cast<double>(count);
-  for (int c = 0; c < 27; ++c) {
-    if (!((mask >> c) & 1u)) continue;
-    const double* t = e.ws_candidates.data() + 3 * c;
-    const double v[3] = {vec0[0] + t[0], vec0[1] + t[1], vec0[2] + t[2]};
-    ewald_derivative(e, v, gam, g, s);
-    add(wsw);
+
+  void structure_factors(const double* x, std::size_t n) {
+    const std::size_t G = setup->n_recip();
+    c.resize(n * G);
+    s.resize(n * G);
+#pragma omp parallel for schedule(static)
+    for (std::int64_t aa = 0; aa < static_cast<std::int64_t>(n); ++aa) {
+      const std::size_t a = static_cast<std::size_t>(aa);
+      for (std::size_t k = 0; k < G; ++k) {
+        const double* g = recip.data() + 4 * k;
+        const double phase = x[3 * a] * g[0] + x[3 * a + 1] * g[1] + x[3 * a + 2] * g[2];
+        c[a * G + k] = std::cos(phase);
+        s[a * G + k] = std::sin(phase);
+      }
+    }
   }
-}
+
+  // Real-space sums for one displacement: value and, weighted by ``scale``, dg and ds.
+  template <bool Value, bool Deriv>
+  void real_sums(const double vec[3], double gam, double scale, double& value, double dg[3], double ds[6]) const {
+    const EwaldSetup& e = *setup;
+    const bool converged = e.mode == EwaldMode::Converged;
+    const double cut = converged ? kConvergedScreen : kErfOne;
+    const double screened = cut / std::fmin(e.alpha, gam);
+    const double limit = converged ? std::fmin(screened, e.real_cutoff) : screened;
+    const double limit2 = limit * limit;
+    const double vlen = std::sqrt(vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]);
+    const double gam2 = gam * gam, alp2 = e.alpha * e.alpha;
+    const std::size_t T = trans.size() / 4;
+    for (std::size_t t = 0; t < T; ++t) {
+      const double* tr = trans.data() + 4 * t;
+      if (tr[3] - vlen > limit) break;  // |vec + T| >= |T| - |vec|
+      const double vx = vec[0] + tr[0], vy = vec[1] + tr[1], vz = vec[2] + tr[2];
+      const double r2 = vx * vx + vy * vy + vz * vz;
+      if (r2 > limit2 || r2 < kEwaldEps * kEwaldEps) continue;
+      const double r1 = std::sqrt(r2);
+      const double inv = 1.0 / r1;
+      const double xg = gam * r1, xa = e.alpha * r1;
+      double fg, fa;
+      if (!converged) {
+        fg = xg > cut ? 1.0 : std::erf(xg);
+        fa = xa > cut ? 1.0 : std::erf(xa);
+        if (Value) value += (fg - fa) * inv;
+      } else {
+        fa = xa > cut ? 0.0 : std::erfc(xa);
+        fg = xg > cut ? 0.0 : std::erfc(xg);
+        if (Value) value += (fa - fg) * inv;
+      }
+      if (Deriv) {
+        const double inv2 = inv * inv;
+        const double eg = xg > kExpZero ? 0.0 : 2 * gam * std::exp(-r2 * gam2);
+        const double ea = xa > kExpZero ? 0.0 : 2 * e.alpha * std::exp(-r2 * alp2);
+        double dtmp = !converged ? (eg - ea) * inv2 / kSqrtPi + (fa - fg) * inv2 * inv
+                                 : ((eg - ea) / kSqrtPi - (fa - fg) * inv) * inv2;
+        dtmp *= scale;
+        dg[0] += dtmp * vx;
+        dg[1] += dtmp * vy;
+        dg[2] += dtmp * vz;
+        ds[0] += dtmp * vx * vx;
+        ds[1] += dtmp * vy * vy;
+        ds[2] += dtmp * vz * vz;
+        ds[3] += dtmp * vy * vz;
+        ds[4] += dtmp * vx * vz;
+        ds[5] += dtmp * vx * vy;
+      }
+    }
+  }
+
+  // Real-space part of a pair (Wigner-Seitz averaged in upstream mode).
+  template <bool Value, bool Deriv>
+  void pair_real(const double* xa, const double* xb, double gam, double& value, double dg[3], double ds[6]) const {
+    const double vec0[3] = {xb[0] - xa[0], xb[1] - xa[1], xb[2] - xa[2]};
+    if (setup->mode == EwaldMode::Converged) {
+      real_sums<Value, Deriv>(vec0, gam, 1.0, value, dg, ds);
+      return;
+    }
+    int count = 0;
+    const unsigned mask = ws_images(*setup, xa, xb, count);
+    const double wsw = 1.0 / static_cast<double>(count);
+    for (int cand = 0; cand < 27; ++cand) {
+      if (!((mask >> cand) & 1u)) continue;
+      const double* t = setup->ws_candidates.data() + 3 * cand;
+      const double v[3] = {vec0[0] + t[0], vec0[1] + t[1], vec0[2] + t[2]};
+      double part = 0.0;
+      real_sums<Value, Deriv>(v, gam, wsw, part, dg, ds);
+      value += part * wsw;
+    }
+  }
+
+  double value(std::size_t a, std::size_t b, const double* xa, const double* xb, double gam) const {
+    double v = 0.0;
+    pair_real<true, false>(xa, xb, gam, v, nullptr, nullptr);
+    const std::size_t G = recip.size() / 4;
+    const double* ca = c.data() + a * G;
+    const double* sa = s.data() + a * G;
+    const double* cb = c.data() + b * G;
+    const double* sb = s.data() + b * G;
+    double rec = 0.0;
+    for (std::size_t k = 0; k < G; ++k) rec += recip[4 * k + 3] * (ca[k] * cb[k] + sa[k] * sb[k]);
+    return v + rec;
+  }
+
+  // d(element)/d(x_b - x_a) and its Voigt strain derivative.
+  void derivative(std::size_t a, std::size_t b, const double* xa, const double* xb, double gam, double dg[3],
+                  double ds[6]) const {
+    for (int k = 0; k < 3; ++k) dg[k] = 0.0;
+    for (int k = 0; k < 6; ++k) ds[k] = 0.0;
+    double unused = 0.0;
+    pair_real<false, true>(xa, xb, gam, unused, dg, ds);
+    const std::size_t G = recip.size() / 4;
+    const double* ca = c.data() + a * G;
+    const double* sa = s.data() + a * G;
+    const double* cb = c.data() + b * G;
+    const double* sb = s.data() + b * G;
+    for (std::size_t k = 0; k < G; ++k) {
+      const double* g = recip.data() + 4 * k;
+      const double cosk = ca[k] * cb[k] + sa[k] * sb[k];
+      const double sink = sb[k] * ca[k] - cb[k] * sa[k];  // sin(G.(x_b - x_a))
+      const double sine = -sink * g[3];
+      dg[0] += sine * g[0];
+      dg[1] += sine * g[1];
+      dg[2] += sine * g[2];
+      const double* t6 = recip_s.data() + 6 * k;
+      for (int v = 0; v < 6; ++v) ds[v] += cosk * t6[v];
+    }
+  }
+};
 
 }  // namespace
 
@@ -1339,6 +1470,7 @@ struct D4HostContext::Impl {
       const double voigt[6] = {ds[0], ds[4], ds[8], ds[5], ds[2], ds[1]};
       std::copy(voigt, voigt + 6, self_vir.begin() + static_cast<std::ptrdiff_t>(6 * s));
     }
+    fast.build(setup);
     ewald_valid = true;
     ewald_cell = geometry.cell;
     ewald_mode = eeq.ewald;
@@ -1382,6 +1514,7 @@ struct D4HostContext::Impl {
       wrap_to_central_cell(wrapped, geometry.cell);
       xe = wrapped.data();
       if (!ewald_valid || ewald_cell != geometry.cell || ewald_mode != eeq.ewald) build_ewald(geometry);
+      fast.structure_factors(xe, n);
       result.eeq.alpha = setup.alpha;
       result.eeq.n_trans = static_cast<std::int64_t>(setup.n_trans());
       result.eeq.n_recip = static_cast<std::int64_t>(setup.n_recip());
@@ -1450,7 +1583,7 @@ struct D4HostContext::Impl {
           value = std::erf(std::sqrt(r2 * gam)) / std::sqrt(r2);
         } else {
           const double gam = 1.0 / std::sqrt(t.rad[si] * t.rad[si] + t.rad[sj] * t.rad[sj]);
-          value = pair_value(setup, xe + 3 * i, xe + 3 * j, gam);
+          value = fast.value(i, j, xe + 3 * i, xe + 3 * j, gam);
         }
         k[i * np + j] = value;
       }
@@ -1649,7 +1782,7 @@ struct D4HostContext::Impl {
             ds[4] = dtmp * v[0] * v[2];
             ds[5] = dtmp * v[0] * v[1];
           } else {
-            pair_derivative(setup, xa, xb, gam, dg, ds);
+            fast.derivative(a, b, xa, xb, gam, dg, ds);
           }
           const double wgt = nu[a] * q[b] + nu[b] * q[a];
           for (int c = 0; c < 3; ++c) {
@@ -1687,6 +1820,7 @@ struct D4HostContext::Impl {
   Accum acc;
   EwaldSetup setup;
   std::vector<double> self_diag, self_vir;
+  FastEwald fast;
   bool ewald_valid = false;
   std::array<double, 9> ewald_cell{};
   EwaldMode ewald_mode = EwaldMode::Upstream;
