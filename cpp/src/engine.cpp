@@ -122,6 +122,7 @@ void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int
     g.species[j] = species[node_perm[j]];
     g.system[j] = system[node_perm[j]];
   }
+  g.NA = N;
   // edges: stable counting sort by (internal) receiver
   g.row_ptr.assign(N + 1, 0);
   for (int64_t e = 0; e < E; ++e) g.row_ptr[node_inv[receiver[e]] + 1]++;
@@ -172,6 +173,7 @@ void Engine::set_halo(const std::vector<int64_t>& send_off, const int32_t* send_
   h.cb = std::move(callback);
   h.on = true;
   halo = std::move(h);
+  graph_version = -1;  // the ghost rows decide the node order (skip_ghosts): rebuild on the next compute
 }
 
 int64_t Engine::halo_width() const {
@@ -282,11 +284,34 @@ void Engine::halo_exchange(int v, bool reverse) {
   }
 }
 
+// With a halo, the ghosts (its receive rows) sort after the owned rows, by (ghost, species): the row-local ops
+// after the first interaction layer then process only the owned rows (#40, as the CUDA engine's tiles do).
+bool Engine::skip_ghosts() const {
+  static const bool on = [] {
+    const char* v = std::getenv("TM_SKIP_GHOSTS");
+    return !(v && std::string(v) == "0");
+  }();
+  return on && halo.on && !halo.recv_user.empty();
+}
+
 void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
                          const int32_t* system, const int32_t* sender,
                          const int32_t* receiver) {
-  build_graph_host(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system,
-                   sender, receiver);
+  owned_rows = -1;
+  bool split = skip_ghosts();
+  for (int64_t i = 0; split && i < N; ++i) split = species[i] >= 0 && species[i] < n_elements;  // else: exact error
+  for (int32_t r : halo.recv_user) split = split && r >= 0 && r < N;
+  if (!split) {
+    build_graph_host(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver);
+    return;
+  }
+  std::vector<int32_t> key(species, species + N);
+  for (int32_t r : halo.recv_user)
+    if (key[size_t(r)] < n_elements) key[size_t(r)] += n_elements;
+  build_graph_host(g, node_perm, node_inv, edge_perm, 2 * n_elements, N, E, S, key.data(), system, sender, receiver);
+  for (auto& v : g.species) v %= n_elements;
+  g.n_el = n_elements;
+  owned_rows = g.elem_ptr[size_t(n_elements)];
 }
 
 void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
@@ -296,8 +321,10 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
                      double* virial, double* node_energy) {
   const bool rebuild = nl_version < 0 || nl_version != graph_version || N != g.N || E != g.E ||
                        S != g.S;
-  if (rebuild) {
+  const bool want_split = skip_ghosts();
+  if (rebuild || want_split != split_built) {
     build_graph(N, E, S, species, system, sender, receiver);
+    split_built = want_split;
     graph_version = nl_version;
     halo.mapped_version = -2;
   }
@@ -305,10 +332,12 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
   // present elements: requested set, extended by anything in this graph
   {
     std::vector<int32_t> need = present;
-    for (int e = 0; e < n_elements; ++e)
-      if (g.elem_ptr[e + 1] > g.elem_ptr[e] &&
-          !std::binary_search(present.begin(), present.end(), e))
+    for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r) {  // range r: element r % n_elements
+      const int e = int(r % size_t(n_elements));
+      if (g.elem_ptr[r + 1] > g.elem_ptr[r] && !std::binary_search(present.begin(), present.end(), e) &&
+          std::find(need.begin(), need.end(), e) == need.end())
         need.push_back(e);
+    }
     if (need.size() != present.size()) {
       std::sort(need.begin(), need.end());
       present = need;
@@ -399,8 +428,15 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
   // ------------------------------------------------------------ forward
   static const bool prof = env_flag("TM_PROFILE");
   auto now = [] { return std::chrono::steady_clock::now(); };
+  // rows per op: all up to the first interaction layer (its senders' inputs include ghosts), then the owned rows
+  size_t first_conv = ops.size();
+  for (size_t i = 0; i < ops.size() && first_conv == ops.size(); ++i)
+    if (ops[i]->name() == "conv") first_conv = i;
+  const bool skip = owned_rows >= 0 && skip_ghosts();
+  auto rows_for = [&](size_t i) { return skip && i >= first_conv ? owned_rows : N; };
   for (size_t i = 0; i < ops.size(); ++i) {
     auto& op = ops[i];
+    g.NA = rows_for(i);
     for (int hv : halo_values(i)) halo_exchange(hv, false);  // this layer's inputs at ghosts from their owners
     auto t0 = now();
     op->forward(*this, g);
@@ -409,6 +445,7 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
               std::chrono::duration<double, std::milli>(now() - t0).count());
   }
 
+  g.NA = N;
   std::fill(energy, energy + S, 0.0);
   for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += final_node_energy[j];
   if (node_energy)
@@ -436,6 +473,7 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
       if (halo.ghost[size_t(j)]) values[E_id].grad[size_t(j)] = real(0);
   for (size_t i = ops.size(); i-- > 0;) {
     auto& op = ops[i];
+    g.NA = rows_for(i);
     bool any = false;
     for (int k : op->in) any = any || values[k].needs_grad;
     if (any) {
@@ -447,6 +485,7 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
     }
     for (int hv : halo_values(i)) halo_exchange(hv, true);  // ghost rows' gradients to their owners
   }
+  g.NA = N;
 
   // dE/dvec per edge from dE/dY and dE/dr
   g_vec.resize(3 * E);

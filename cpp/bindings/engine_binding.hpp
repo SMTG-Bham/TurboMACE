@@ -158,6 +158,7 @@ inline void bind_engine(nb::module_& m, const char* name) {
           nb::arg("max_cols"), nb::arg("callback"))
       .def("clear_halo", &Engine::clear_halo)
       .def_prop_ro("halo_width", &Engine::halo_width)
+      .def_prop_ro("owned_rows", &Engine::skipped_ghosts_after)
       .def_prop_ro("spline_error", [](Engine& e) { return e.last_spline_error; })
       .def_prop_ro("notices", [](Engine& e) { return e.notices; })
       .def(

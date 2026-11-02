@@ -65,6 +65,19 @@ inline real dot8(const real* __restrict a, const real* __restrict b, int64_t n) 
 TM_PREC_END
 
 // MACE polynomial envelope and its derivative (float64 in every build); exactly 0 for r >= r_max.
+// The contiguous [offset, length) segments of a value's data that hold its first `rows` nodes (block-major node
+// features: one per irreps block; node scalars: one; edge values: all of it).
+template <class V, class F>  // V: Value of either precision
+inline void row_segments(const V& v, int64_t N, int64_t rows, F&& f) {
+  if (v.kind == Kind::NodeFeat) {
+    for (size_t b = 0; b < v.ir.b.size(); ++b) f(N * v.ir.b[b].off, rows * v.ir.block_dim(int(b)));
+  } else if (v.kind == Kind::NodeScalar) {
+    f(int64_t(0), rows * v.cols);
+  } else {
+    f(int64_t(0), int64_t(v.data.size()));
+  }
+}
+
 inline void poly_cutoff(double r, double r_max, int p, double& f, double& df) {
   if (r >= r_max) {
     f = df = 0;

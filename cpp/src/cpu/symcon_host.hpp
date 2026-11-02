@@ -167,7 +167,7 @@ struct SymconOp : Op {
     int64_t max_mono = 0;
     for (auto& B : blocks) max_mono = std::max(max_mono, B.n_mono);
     TM_PARALLEL_FOR_DYN
-    for (int64_t n = 0; n < N; ++n) {
+    for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> X, V;
       X.resize(size_t(n_comp * C));
       V.resize(size_t(max_mono * C));
@@ -201,7 +201,7 @@ struct SymconOp : Op {
     int64_t max_mono = 0;
     for (auto& B : blocks) max_mono = std::max(max_mono, B.n_mono);
     TM_PARALLEL_FOR_DYN
-    for (int64_t n = 0; n < N; ++n) {
+    for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> X, V, GV, GXl;
       X.resize(size_t(n_comp * C));
       V.resize(size_t(max_mono * C));

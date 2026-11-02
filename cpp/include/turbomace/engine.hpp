@@ -69,10 +69,14 @@ TM_PREC_END
 
 struct Graph {
   int64_t N = 0, E = 0, S = 0;
+  // rows the row-local CPU ops process: N, or the owned rows (first in internal order) when a domain's ghost rows
+  // are skipped after the first interaction layer (#40); strides of the block-major layout stay N
+  int64_t NA = 0;
   int n_el = 0;
   std::vector<int32_t> species;     // internal node order
   std::vector<int32_t> system;      // internal node -> system
-  std::vector<int64_t> elem_ptr;    // [n_el+1] node ranges per element
+  std::vector<int64_t> elem_ptr;    // node ranges per element: [n_el+1], or [2 n_el+1] with ghosts sorted last
+                                    // (range r holds element r % n_el)
   std::vector<int32_t> sender, receiver;  // internal edge order (sorted by receiver)
   std::vector<int64_t> row_ptr;     // [N+1] edges per receiver
   std::vector<int64_t> send_ptr;    // [N+1] transpose CSR
@@ -174,8 +178,13 @@ class Engine {
   using HaloFn = std::function<void(int reverse, int64_t cols, const real* send, real* recv)>;
   void set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows, const std::vector<int64_t>& recv_off,
                 const int32_t* recv_rows, int64_t max_cols, HaloFn callback);
-  void clear_halo() { halo = Halo{}; }
+  void clear_halo() {
+    halo = Halo{};
+    graph_version = -1;
+  }
   int64_t halo_width() const;  // floats per row of the widest exchanged layer input
+  // owned rows the row-local ops stop at after the first layer (ghosts skipped), or -1 (every row processed)
+  int64_t skipped_ghosts_after() const { return owned_rows; }
   Options opt;
   int sh_lmax;
   double r_max;
@@ -221,6 +230,9 @@ class Engine {
   // such reader: conv's features, edge_mlp's sender term); with set_halo only, or regardless (`any`)
   std::vector<int> halo_values(size_t op, bool any = false) const;
   void halo_map();                            // input-order halo rows to the current internal order
+  int64_t owned_rows = -1;  // with ghosts sorted after the owned rows: their count (-1: not sorted)
+  bool split_built = false; // the graph was built while skip_ghosts() held
+  bool skip_ghosts() const;
   void halo_exchange(int v, bool reverse);
 };
 TM_PREC_END

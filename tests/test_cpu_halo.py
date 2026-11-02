@@ -1,10 +1,13 @@
-"""The CPU engine's domain-decomposition halo (#40, Engine.set_halo; used by the LAMMPS pair style on the CPU).
+"""The CPU engine's domain-decomposition halo (#40, Engine.set_halo; used by the LAMMPS pair style on the CPU), with
+the ghost rows sorted last and skipped by the row-local ops after the first layer.
 
 One domain holding a whole periodic cell: the periodic images within the cutoff become explicit ghost atoms (no
 shifts), only owned atoms receive edges, and before every interaction layer after the first the ghosts' layer
 inputs come from their owners through the halo (here a copy, as the LAMMPS library does for images of a rank's
 own atoms); their gradients go back after the layer's backward. Energy, forces (ghost forces added to their
 owners) and virial must equal the same engine on the periodic graph. Runs without a GPU or LAMMPS."""
+
+import os
 
 import numpy as np
 import pytest
@@ -113,6 +116,8 @@ def test_cpu_halo_matches_periodic(name, precision):
     max_cols = 7  # small chunks: exercises the column chunking
     eng.set_halo(dom["off"], dom["send_rows"], dom["off"], dom["recv_rows"], max_cols, exchange)
     _, f, v, ne = _run(eng, dom, 1)
+    skip = os.environ.get("TM_SKIP_GHOSTS", "1") != "0"
+    assert eng.owned_rows == (dom["n_own"] if skip else -1)  # ghosts sorted last and skipped after the first layer
     eng.clear_halo()
     n = dom["n_own"]
     e_own = ne[:n].sum()

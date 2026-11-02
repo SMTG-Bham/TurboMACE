@@ -140,15 +140,15 @@ On CPUs (`device cpu`; `libturbomace_lammps.so` built with `-DTURBOMACE_LAMMPS_M
 
 | atoms | 1 rank x 32 threads | 2 x 16 | 4 x 8 | 8 x 4 | 16 x 2 | 32 x 1 | `turbomace.compute` (32 threads) |
 |---|---|---|---|---|---|---|---|
-| 2,560 | 0.204 | 0.209 | 0.217 | 0.230 | 0.281 | 0.376 | 0.106 |
-| 8,640 | 0.562 | 0.564 | 0.577 | 0.594 | 0.686 | 0.824 | 0.374 |
+| 2,560 | 0.161 | 0.149 | 0.144 | 0.142 | 0.148 | 0.157 | 0.108 |
+| 8,640 | 0.475 | 0.466 | 0.453 | 0.452 | 0.466 | 0.485 | 0.370 |
 
-Energies agree to float32 rounding across all layouts. One rank with all cores is fastest at these sizes:
-every rank carries a ghost shell of one cutoff plus skin (7 A), and the CPU engine does the ghosts' per-atom
-layer work (the GPU skips it), so at 2,560 and 8,640 atoms a rank works on 3.0 and 2.2 times its own atoms.
-The skin pairs cost about 10% (0.01 A skin: 0.185 and 0.503 s). Larger systems per rank have relatively
-thinner shells; skipping ghost rows on the CPU as on the GPU would remove most of the difference to
-`turbomace.compute`.
+Energies agree to float32 rounding across all layouts. As on the GPU, the CPU engine sorts a rank's ghosts after its
+owned atoms and the row-local ops after the first interaction layer skip them (`TM_SKIP_GHOSTS=0` turns that
+off: then 0.204 to 0.376 s at 2,560 atoms and 0.562 to 0.824 s at 8,640, slower with more ranks, because each rank
+carries a ghost shell of one cutoff plus skin, here 2.2 to 3 times its own atoms). What remains against
+`turbomace.compute` is the skin pairs (about 10%), the ghosts' first-layer inputs, the convolutions' sender
+passes over ghost rows and the exchange.
 
 Energies agree to float32 rounding (975k atoms: 1.8e-7 eV/atom). The largest system on one A100: symmetrix
 975k atoms (1.31M needs another 2.5 GiB, 1.71M a 33 GiB buffer), TurboMACE 13.1M atoms (14.9M runs out of
@@ -159,5 +159,4 @@ and the exchange. Before the ghost rows were skipped the plugin took 116 ms (40k
 (975k on two GPUs). The per-layer exchange keeps periodic images of a rank's own atoms on the GPU (on one rank
 that is every ghost) and sends only the rows other ranks need, directly to the owning rank with MPI.
 
-Not done yet: the Metal engine (no per-layer exchange there), ghost-row skipping on the CPU, per-atom virials,
-and a run across nodes.
+Not done yet: the Metal engine (no per-layer exchange there), per-atom virials, and a run across nodes.
