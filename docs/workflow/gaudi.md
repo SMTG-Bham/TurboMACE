@@ -98,23 +98,31 @@ Sources are in `bench/gaudi/`; build them with `bench/gaudi/build.sh`. All figur
 
 **Tools:**
 - `bench/gaudi/gen_conv.py` generates a model-specialised TPC-C conv forward kernel from an
-  exported `conv` op:
+  exported `conv` op. It implements the design that won the sweep below:
   - CG coefficients, block offsets and trip counts are compile-time constants;
-  - an index-space member is (receiver chunk, instruction group, 64-channel block);
-  - groups pack instructions so their output rows fit a register budget of accumulators;
-  - per edge, the kernel loads the sender, spline row, t and the needed Y components as scalars,
-    forms the `CG·Y` products on the scalar unit, loads each sender row once, evaluates the
-    spline columns inline and does one vector-scalar MAC per (M, m1) pair.
-- `bench/gaudi/e3_conv.py` runs the kernel on a random receiver-sorted graph through
-  `bench/gaudi/run_node` and checks it against a float64 numpy reference.
+  - one index-space member per receiver chunk covers every instruction and both 64-channel
+    blocks;
+  - output accumulators live in VLM, optionally the first few in registers (`--reg-acc`);
+  - per edge, the sender, spline interval, t and harmonics are loaded once and the `CG·Y`
+    products formed per instruction; each pair is one explicit vector-scalar MAC;
+  - every coordinate is a loop-variant base plus an immediate;
+  - the next edge's scalars are prefetched; with precomputed R also its sender rows and first R
+    rows (`--no-prefetch` turns this off).
+- `bench/gaudi/e3_conv.py PROGRAM --radial spline|input` builds the graph (`--graph
+  random|lattice`), runs the kernel through `bench/gaudi/run_node` and checks it against a float64
+  numpy reference. It writes into a temporary directory unless `--keep` is given.
+- The variants that lost (the groups design, ablation switches, SRAM auxiliary table, several
+  edges per iteration) are in the history: `git show 6b3dd07:bench/gaudi/gen_conv.py`. The steps
+  in the sweep table refer to that version.
 
 **Results, MACE-MP-0 medium layer 2** (10 instructions, 86 triples, 40 output rows, C=128):
-- **Correct:** maximum relative error 4.7e-7 to 5.9e-7 against float64.
-- **Groups design, register budget:** with 2 groups × 2 channel blocks the budget of 21 is best.
-  16 gives 29.1 ns/edge, 28 gives 22.0, and a single group (spilling) gives 29.0. The number of
-  receiver chunks (96–1536) makes no difference.
-- **Speed:** the sweep below takes it from 22.3 to 13.8 ns/edge (spline) and 10.1 ns/edge
-  (precomputed R).
+- **Correct:** maximum relative error 4.0e-7 to 5.9e-7 against float64, in every variant.
+- **Current generator,** 10k atoms × 60 neighbours (600k edges):
+  - `--radial spline`: **13.9 ns/edge** (15.1 without prefetch);
+  - `--radial input --reg-acc 4`: **9.6 ns/edge** (10.2 with `--reg-acc 8 --no-prefetch`).
+- **Groups design, register budget** (historical, step 0): with 2 groups × 2 channel blocks the
+  budget of 21 is best. 16 gives 29.1 ns/edge, 28 gives 22.0, and a single spilling group 29.0.
+  The number of receiver chunks (96–1536) makes no difference in either design.
 
 **TPC calibration.** `bench/gaudi/tpc/e2_clock.c` runs independent vector MACs on every TPC.
 Exactly 24 TPCs run in parallel (a 25th index-space member doubles the time), and each issues
@@ -136,9 +144,9 @@ edge loop costs about 1 ns/edge.
 - Straight-line bodies with more than about 40 live vectors spill heavily. Interleaving two or
   more edges per iteration is therefore slower in every design tried.
 
-**Speed-up sweep, systematic.** MACE-MP-0 medium layer 2, 10k atoms × 60 neighbours (600k edges),
-random senders. Every variant is checked against float64 on a 2k-atom graph (relative error
-4.7e-7 to 5.1e-7).
+**Speed-up sweep, systematic** (flags as in commit 6b3dd07). MACE-MP-0 medium layer 2, 10k atoms ×
+60 neighbours (600k edges), random senders. Every variant is checked against float64 on a 2k-atom
+graph (relative error 4.7e-7 to 5.1e-7).
 
 | Step | Variant | ns/edge |
 |---|---|---|

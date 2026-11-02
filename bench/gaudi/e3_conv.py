@@ -1,11 +1,14 @@
 """E3: model-specialised conv forward kernel on Gaudi2 against a float64 numpy reference.
 
-    python bench/gaudi/e3_conv.py PROGRAM.tmace --op 11 --atoms 4096 --degree 50 [--budget 21]
+    python bench/gaudi/e3_conv.py PROGRAM.tmace [--op 11] [--atoms 10000] [--degree 60]
+        [--radial spline|input] [--reg-acc N] [--no-prefetch] [--graph random|lattice] [--no-check]
 
-Builds a random receiver-sorted graph with the given mean degree, random node features,
-spherical-harmonic values and spline coefficients, runs the generated kernel through
-build/gaudi/run_node, and reports the maximum relative error and time per edge. --no-check skips
-the reference (for timing large graphs).
+Builds a receiver-sorted graph, random node features, spherical-harmonic values and spline
+coefficients, generates the kernel with gen_conv.generate_forward, runs it through
+build/gaudi/run_node (build with bench/gaudi/build.sh) and prints one JSON line with the time per
+edge and, unless --no-check, the maximum relative error against float64. With --radial input the
+kernel reads radial weights evaluated on the host from the same spline (what the matrix engine
+would supply on the R1 path). Generated files go to a temporary directory unless --keep is given.
 """
 
 from __future__ import annotations
@@ -21,174 +24,141 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gen_conv import generate_forward, generate_forward_vlm, generate_forward_vlm2, spec_from_program  # noqa: E402
+from gen_conv import ConvSpec, generate_forward, spec_from_program  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+RUN_NODE = os.path.join(ROOT, "build", "gaudi", "run_node")
+GLUE = os.path.join(ROOT, "build", "gaudi", "libtm_bench.so")
+
+
+def make_graph(kind: str, atoms: int, degree: int, rng):
+    """Receiver-sorted CSR: (N, rptr, snd). ``lattice`` is a periodic cubic lattice in spatial
+    order whose neighbours are the ``degree`` nearest sites (senders local in index space)."""
+    if kind == "random":
+        deg = np.clip(rng.poisson(degree, atoms), 1, None)
+        rptr = np.concatenate([[0], np.cumsum(deg)]).astype(np.int32)
+        return atoms, rptr, rng.integers(0, atoms, int(rptr[-1])).astype(np.int32)
+    side = round(atoms ** (1 / 3))
+    N = side ** 3
+    r = 1
+    while True:
+        offs = sorted(((i, j, k) for i in range(-r, r + 1) for j in range(-r, r + 1) for k in range(-r, r + 1)
+                       if (i, j, k) != (0, 0, 0)), key=lambda v: v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
+        if len(offs) >= degree:
+            offs = offs[:degree]
+            break
+        r += 1
+    idx = np.arange(N)
+    x, y, z = idx // (side * side), (idx // side) % side, idx % side
+    snd = np.stack([((x + i) % side) * side * side + ((y + j) % side) * side + (z + k) % side
+                    for i, j, k in offs], axis=1).reshape(-1).astype(np.int32)
+    return N, (np.arange(N + 1) * degree).astype(np.int32), snd
 
 
 def balanced_chunks(rptr: np.ndarray, n_chunks: int) -> np.ndarray:
     """Receiver boundaries so that each chunk holds about the same number of edges (+1 per node)."""
     N = len(rptr) - 1
-    work = rptr + np.arange(N + 1)  # edges plus a per-node cost
-    targets = np.linspace(0, work[-1], n_chunks + 1)
-    b = np.searchsorted(work, targets, side="left").astype(np.int64)
+    work = rptr + np.arange(N + 1)
+    b = np.searchsorted(work, np.linspace(0, work[-1], n_chunks + 1), side="left")
     b[0], b[-1] = 0, N
     return np.unique(b).astype(np.int32)
 
 
+def spline_values(table: np.ndarray, erow: np.ndarray, et: np.ndarray, cols: slice, dtype) -> np.ndarray:
+    """Radial values [E, ncols] from cubic coefficients table[n_int, 4, n_cols]."""
+    c = table[erow][:, :, cols].astype(dtype)
+    t = et.astype(dtype)[:, None]
+    return c[:, 0] + t * (c[:, 1] + t * (c[:, 2] + t * c[:, 3]))
+
+
+def reference(spec: ConvSpec, N, rptr, snd, H, Y, table, erow, et) -> np.ndarray:
+    """float64 conv forward, aggregated by receiver with segment sums."""
+    C, ref = spec.C, np.zeros((N * spec.rows_out, spec.C))
+    deg = np.diff(rptr)
+    nz = deg > 0
+    for ins in spec.instrs:
+        R = spline_values(table, erow, et, slice(ins.w_off - spec.col0, ins.w_off - spec.col0 + C), np.float64)
+        d1, d_out = 2 * spec.in_l[ins.in_block] + 1, 2 * spec.out_l[ins.out_block] + 1
+        for M, m1, m2, cg in ins.triples:
+            h = H[N * spec.roff_in[ins.in_block] + snd.astype(np.int64) * d1 + m1].astype(np.float64)
+            seg = np.add.reduceat(cg * Y[:, ins.sh_off + m2, None].astype(np.float64) * h * R, rptr[:-1][nz], axis=0)
+            ref[N * spec.roff_out[ins.out_block] + np.nonzero(nz)[0] * d_out + M] += seg
+    return ref
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("program")
-    ap.add_argument("--op", type=int, default=11)
-    ap.add_argument("--atoms", type=int, default=4096)
-    ap.add_argument("--degree", type=int, default=50)
-    ap.add_argument("--budget", type=int, default=21)
-    ap.add_argument("--unroll", type=int, default=1)
-    ap.add_argument("--cflags", default="-O2", help="tpc-clang optimisation flags (use --cflags=...)")
-    ap.add_argument("--prefetch", action="store_true", help="rotate next-edge scalar loads")
-    ap.add_argument("--table2d", action="store_true", help="vlm design: 2D spline table layout")
-    ap.add_argument("--radial-input", action="store_true",
-                    help="vlm design: read precomputed R [E, n_cols] (the R1 path) instead of the spline")
-    ap.add_argument("--table-mem", choices=["input", "hbm", "sram"], default="input",
-                    help="vlm design: table as a graph input, or as a glue auxiliary tensor in HBM or SRAM")
-    ap.add_argument("--edges-per-iter", type=int, default=1, help="vlm2 design: edges per loop iteration")
-    ap.add_argument("--reg-acc", type=int, default=0, help="vlm2 design: accumulator vectors kept in registers")
-    ap.add_argument("--graph", choices=["random", "lattice"], default="random",
-                    help="random senders, or a jittered periodic cubic lattice in spatial order")
-    ap.add_argument("--design", choices=["groups", "vlm", "vlm2"], default="groups",
-                    help="groups: (chunk, group, channel block) members with register accumulators; "
-                         "vlm: one member per chunk over everything, accumulators in VLM")
-    ap.add_argument("--ablate", default="", help="comma list of accesses to remove (timing only)")
-    ap.add_argument("--chunks", type=int, default=24 * 16)
-    ap.add_argument("--n-int", type=int, default=2048)
+    ap.add_argument("--op", type=int, default=11, help="index of the conv op in the program")
+    ap.add_argument("--atoms", type=int, default=10000)
+    ap.add_argument("--degree", type=int, default=60)
+    ap.add_argument("--graph", choices=["random", "lattice"], default="random")
+    ap.add_argument("--radial", choices=["spline", "input"], default="spline",
+                    help="evaluate the spline table in the kernel, or read precomputed R (R1 path)")
+    ap.add_argument("--reg-acc", type=int, default=0, help="accumulator vectors kept in registers")
+    ap.add_argument("--no-prefetch", action="store_true", help="disable the next-edge prefetch")
+    ap.add_argument("--chunks", type=int, default=24 * 16, help="receiver chunks (index-space size)")
+    ap.add_argument("--n-int", type=int, default=1024, help="spline intervals")
+    ap.add_argument("--cflags", default="-O2", help="tpc-clang flags (write --cflags=...)")
     ap.add_argument("--reps", type=int, default=10)
-    ap.add_argument("--no-check", action="store_true")
-    ap.add_argument("--keep", help="directory to keep generated files in")
+    ap.add_argument("--no-check", action="store_true", help="skip the float64 reference")
+    ap.add_argument("--keep", help="keep the generated kernel and data in this directory")
     args = ap.parse_args()
 
     from turbomace.program import Program
 
     spec = spec_from_program(Program.load(args.program), args.op)
-    ablate = [a for a in args.ablate.split(',') if a]
-    if args.design == "vlm2":
-        src, meta = generate_forward_vlm2(spec, "input" if args.radial_input else "spline", args.edges_per_iter,
-                                          args.prefetch, args.reg_acc)
-    elif args.design == "vlm":
-        src, meta = generate_forward_vlm(spec, table2d=args.table2d, prefetch=args.prefetch,
-                                         table_aux=args.table_mem != "input", radial_input=args.radial_input)
-    else:
-        src, meta = generate_forward(spec, args.budget, args.unroll, ablate, args.prefetch)
-    if ablate:
-        args.no_check = True
-    C, N = spec.C, args.atoms
+    src, meta = generate_forward(spec, args.radial, args.reg_acc, not args.no_prefetch)
     rng = np.random.default_rng(5)
-    if args.graph == "lattice":
-        # jittered simple-cubic lattice (periodic), atoms numbered in spatial order; neighbours are
-        # the `degree` nearest lattice sites, so senders are local in index space as in real systems
-        n_side = int(round(N ** (1 / 3)))
-        N = n_side ** 3
-        offs = []
-        r = 1
-        while len(offs) < args.degree:
-            cand = [(i, j, k) for i in range(-r, r + 1) for j in range(-r, r + 1) for k in range(-r, r + 1)
-                    if (i, j, k) != (0, 0, 0)]
-            cand.sort(key=lambda v: v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
-            offs = cand[:args.degree]
-            r += 1
-        idx = np.arange(N)
-        x, y, z = idx // (n_side * n_side), (idx // n_side) % n_side, idx % n_side
-        deg = np.full(N, len(offs))
-        snd = np.stack([((x + i) % n_side) * n_side * n_side + ((y + j) % n_side) * n_side + (z + k) % n_side
-                        for i, j, k in offs], axis=1).reshape(-1).astype(np.int32)
-        rptr = np.concatenate([[0], np.cumsum(deg)]).astype(np.int32)
-        E = int(rptr[-1])
-    else:
-        deg = np.clip(rng.poisson(args.degree, N), 1, None)
-        rptr = np.concatenate([[0], np.cumsum(deg)]).astype(np.int32)
-        E = int(rptr[-1])
-        snd = rng.integers(0, N, E).astype(np.int32)
-    n_cols = max(i.w_off for i in spec.instrs) + C - spec.col0
+    N, rptr, snd = make_graph(args.graph, args.atoms, args.degree, rng)
+    E, C, nc, nb = int(rptr[-1]), spec.C, spec.n_cols, meta["n_blocks"]
     H = rng.standard_normal((N * spec.rows_in, C)).astype(np.float32)  # [rows, C] == device [C, rows]
     Y = rng.uniform(-1, 1, (E, 16)).astype(np.float32)
-    table = (rng.standard_normal((args.n_int, 4, n_cols)) * 0.5).astype(np.float32)
+    table = (rng.standard_normal((args.n_int, 4, nc)) * 0.5).astype(np.float32)
     erow = rng.integers(0, args.n_int, E).astype(np.int32)
     et = rng.uniform(0, 1, E).astype(np.float32)
     chunks = balanced_chunks(rptr, args.chunks)
-    n_chunks = len(chunks) - 1
 
-    work = args.keep or tempfile.mkdtemp(prefix="e3_", dir=os.path.join(ROOT, "build", "gaudi"))
-    os.makedirs(work, exist_ok=True)
-    with open(os.path.join(work, "conv_fwd.c"), "w") as f:
-        f.write(src)
-    elf = os.path.join(work, "conv_fwd.o")
-    t0 = time.time()
-    subprocess.run(["tpc-clang", "-march=gaudi2", *args.cflags.split(), "-c", os.path.join(work, "conv_fwd.c"),
-                    "-o", elf], check=True)
-    tpc_compile_s = time.time() - t0
-    table_dev, table_dims = table, f"{n_cols} 4 {args.n_int}"
-    if meta.get("table2d"):
-        nb = n_cols // 64  # [n_int, 4, nb, 64] -> [n_int, nb, 4, 64]
-        table_dev = table.reshape(args.n_int, 4, nb, 64).transpose(0, 2, 1, 3)
-        table_dims = f"64 {args.n_int * nb * 4}"
-    if args.radial_input:  # R evaluated on the host from the same spline (what the MME would produce)
-        tq = et.astype(np.float32)[:, None, None]
-        cf = table[erow]  # [E, 4, n_cols]
-        R_host = (cf[:, 0] + tq[:, 0] * (cf[:, 1] + tq[:, 0] * (cf[:, 2] + tq[:, 0] * cf[:, 3]))).astype(np.float32)
-        table_dev, table_dims = R_host, f"64 {E * (n_cols // 64)}"
-    files = {}
-    for name, arr in [("H", H), ("Y", Y), ("table", table_dev), ("erow", erow), ("et", et), ("snd", snd),
-                      ("rptr", rptr), ("chunks", chunks)]:
-        files[name] = os.path.join(work, name + ".bin")
-        np.ascontiguousarray(arr).tofile(files[name])
-    out_file = os.path.join(work, "out.bin")
-    if args.radial_input:
-        spec_txt = [f"elf {elf}", f"index_space {n_chunks}", f"scalar_i32 {N}",
-                    f"input H f32 {files['H']} {C} {N * spec.rows_in}", f"input Y f32 {files['Y']} 16 {E}",
-                    f"input R f32 {files['table']} {table_dims}", f"input snd i32 {files['snd']} {E}",
-                    f"input rptr i32 {files['rptr']} {N + 1}", f"input chunks i32 {files['chunks']} {n_chunks + 1}",
-                    f"output out f32 {out_file} {C} {N * spec.rows_out}", f"reps {args.reps}"]
-    else:
-      spec_txt = [f"elf {elf}", f"index_space {n_chunks} {meta['n_groups']} {meta['ncb']}", f"scalar_i32 {N}",
-                f"input H f32 {files['H']} {C} {N * spec.rows_in}",
-                f"input Y f32 {files['Y']} 16 {E}",
-                *([f"input table f32 {files['table']} {table_dims}"] if args.table_mem == "input" else
-                  [f"aux {files['table']} {args.table_mem} {table_dims}"]),
-                f"input erow i32 {files['erow']} {E}", f"input et f32 {files['et']} {E}",
-                f"input snd i32 {files['snd']} {E}", f"input rptr i32 {files['rptr']} {N + 1}",
-                f"input chunks i32 {files['chunks']} {n_chunks + 1}",
-                f"output out f32 {out_file} {C} {N * spec.rows_out}", f"reps {args.reps}"]
-    with open(os.path.join(work, "spec.txt"), "w") as f:
-        f.write("\n".join(spec_txt) + "\n")
-    res = subprocess.run([os.path.join(ROOT, "build/gaudi/run_node"), os.path.join(ROOT, "build/gaudi/libtm_bench.so"),
-                          os.path.join(work, "spec.txt")], check=True, capture_output=True, text=True)
-    ms = float(res.stdout.split()[1])
-    got = np.fromfile(out_file, dtype=np.float32).reshape(N * spec.rows_out, C)
-    report = {"experiment": "E3-conv-fwd", "op": args.op, "C": C, "atoms": N, "edges": E,
-              "groups": meta["groups"], "budget": args.budget, "unroll": args.unroll, "cflags": args.cflags, "design": args.design, "graph": args.graph, "reg_acc": args.reg_acc, "edges_per_iter": args.edges_per_iter, "radial_input": args.radial_input, "table2d": args.table2d, "table_mem": args.table_mem, "n_int": args.n_int, "ablate": ablate, "prefetch": args.prefetch, "chunks": n_chunks, "ms": ms,
-              "ns_per_edge": ms * 1e6 / E, "tpc_compile_s": round(tpc_compile_s, 2)}
+    with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build", "gaudi")) as tmp:
+        work = args.keep or tmp
+        os.makedirs(work, exist_ok=True)
+        path = lambda name: os.path.join(work, name)
+        with open(path("conv_fwd.c"), "w") as f:
+            f.write(src)
+        t0 = time.time()
+        subprocess.run(["tpc-clang", "-march=gaudi2", *args.cflags.split(), "-c", path("conv_fwd.c"),
+                        "-o", path("conv_fwd.o")], check=True)
+        compile_s = time.time() - t0
 
+        def tensor(kind, name, arr, dims):
+            np.ascontiguousarray(arr).tofile(path(name + ".bin"))
+            dt = "i32" if arr.dtype == np.int32 else "f32"
+            return f"{kind} {name} {dt} {path(name + '.bin')} {dims}"
+
+        lines = [f"elf {path('conv_fwd.o')}", f"index_space {len(chunks) - 1}", f"scalar_i32 {N}",
+                 tensor("input", "H", H, f"{C} {N * spec.rows_in}"), tensor("input", "Y", Y, f"16 {E}")]
+        if args.radial == "spline":  # [n_int, 4, nb, 64] -> [n_int, nb, 4, 64] = device [64, n_int*nb*4]
+            lines += [tensor("input", "table", table.reshape(args.n_int, 4, nb, 64).transpose(0, 2, 1, 3),
+                             f"64 {args.n_int * nb * 4}"),
+                      tensor("input", "erow", erow, f"{E}"), tensor("input", "et", et, f"{E}")]
+        else:
+            R = spline_values(table, erow, et, slice(0, nc), np.float32).astype(np.float32)
+            lines.append(tensor("input", "R", R, f"64 {E * nb}"))
+        lines += [tensor("input", "snd", snd, f"{E}"), tensor("input", "rptr", rptr, f"{N + 1}"),
+                  tensor("input", "chunks", chunks, f"{len(chunks)}"),
+                  f"output out f32 {path('out.bin')} {C} {N * spec.rows_out}", f"reps {args.reps}"]
+        with open(path("spec.txt"), "w") as f:
+            f.write("\n".join(lines) + "\n")
+        res = subprocess.run([RUN_NODE, GLUE, path("spec.txt")], check=True, capture_output=True, text=True)
+        ms = float(res.stdout.split()[1])
+        got = np.fromfile(path("out.bin"), dtype=np.float32).reshape(N * spec.rows_out, C)
+
+    report = {"experiment": "E3-conv-fwd", "op": args.op, "C": C, "graph": args.graph, "atoms": N, "edges": E,
+              "chunks": len(chunks) - 1, **meta, "cflags": args.cflags, "n_int": args.n_int,
+              "ms": ms, "ns_per_edge": ms * 1e6 / E, "tpc_compile_s": round(compile_s, 2)}
     if not args.no_check:
-        ref = np.zeros((N * spec.rows_out, C))
-        Hd = H.astype(np.float64)
-        starts = rptr[:-1]
-        nonempty = deg > 0
-        roff_in, roff_out = spec.roff_in, spec.roff_out
-        for ins in spec.instrs:
-            cols = slice(ins.w_off - spec.col0, ins.w_off - spec.col0 + C)
-            coef = table[erow][:, :, cols].astype(np.float64)  # [E, 4, C]
-            t = et.astype(np.float64)[:, None]
-            R = coef[:, 0] + t * (coef[:, 1] + t * (coef[:, 2] + t * coef[:, 3]))
-            d1 = 2 * spec.in_l[ins.in_block] + 1
-            d_out = 2 * spec.out_l[ins.out_block] + 1
-            for M, m1, m2, cg in ins.triples:
-                hrow = Hd[N * roff_in[ins.in_block] + snd.astype(np.int64) * d1 + m1]
-                contrib = cg * Y[:, ins.sh_off + m2, None].astype(np.float64) * hrow * R
-                seg = np.add.reduceat(contrib, starts[nonempty], axis=0)
-                rows = N * roff_out[ins.out_block] + np.nonzero(nonempty)[0] * d_out + M
-                ref[rows] += seg
-        err = np.abs(got - ref).max()
-        scale = np.abs(ref).max()
-        report.update(max_abs_err=float(err), rel_err=float(err / scale))
+        ref = reference(spec, N, rptr, snd, H, Y, table, erow, et)
+        report["rel_err"] = float(np.abs(got - ref).max() / np.abs(ref).max())
     print(json.dumps(report))
     return 0 if args.no_check or report["rel_err"] < 1e-5 else 2
 
