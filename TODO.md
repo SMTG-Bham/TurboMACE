@@ -82,7 +82,8 @@ has the detail behind most items; this list is the order to work through them in
       module, checked against the pinned simple-dftd3/dftd4 fixtures and the CUDA contexts.
 - [ ] Host dispersion performance (#23 follow-up): ATM is ~0.1 us per triangle and thread (D4+ATM on 320-atom
       SrTiO3 is ~23 s on one core); a SIMD inner triangle loop (vector cube root), a per-atom-pair C6 cache
-      for moderate N, and MINRES with a matrix-free or packed EEQ for large D4 systems (the host uses dense LU).
+      for moderate N, and MINRES with a matrix-free or packed EEQ for large D4 systems (the host uses dense LU,
+      capped at half the physical memory via `TM_EEQ_MAX_BYTES`, with a warning above 10,000 atoms).
 - [x] LAMMPS pair style (#40): `lammps/` plugin, CUDA, per-layer ghost exchange (images on the GPU, other
       ranks by MPI), native `.tmace` reader in `libturbomace_lammps.so` (no Python), KOKKOS device-resident
       `turbomace/kk` (docs/workflow/lammps.md). Both paths are wanted: LAMMPS and `turbomace.dd`.

@@ -78,6 +78,10 @@ Tried and reverted:
 Determinism: the ATM and EEQ-reverse loops scatter into per-thread buffers reduced in thread order; they use
 `schedule(static, 1)` (a dynamic schedule made repeated evaluations differ in the last bits). Ideas not yet
 tried are in `TODO.md` (SIMD triangle loop with a vector cube root, per-atom-pair C6 cache, host MINRES).
+The buffers are sized by `omp_get_max_threads()`; the reductions skip the empty buffers of threads that a
+smaller team (OMP_THREAD_LIMIT, OMP_DYNAMIC on a loaded node, nested regions) never ran (the EEQ reverse
+segfaulted there before; `test_host_threads_smaller_team_than_max_threads`). The dense EEQ matrix is capped at
+half the physical memory (`TM_EEQ_MAX_BYTES`): 50k atoms would need 20 GB and hours of unblocked LU.
 
 ### CUDA (A100-40GB, SrTiO3, MACE-OMAT-0 medium, energy + forces + stress)
 Atom-steps/s, with the multiplier over `symmetrix bench` serial at the same precision (symmetrix-xl 0.1.1, used as a black box); "TM engine" is the bare engine call, "torch-sim" the Verlet-skin MD path, "batched x8" eight systems per call:

@@ -101,6 +101,7 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 | `TM_GRAPH=0/1` | Force CUDA graph replay off or on. Default: automatic for systems under 256 atoms. |
 | `TM_PLAN=0` | CUDA: keep every node value (data and gradient) in its own buffer for the whole call instead of placing them in one arena by lifetime. For A/B comparisons and debugging; it uses about 2.6x more device memory on MACE-OMAT-0 medium. Also disables tiling. |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default `262144`; smaller graphs are sorted on the host). Both builds give identical graphs; `1` forces the GPU build (testing). |
+| `TM_EEQ_MAX_BYTES=n` | CPU-model D4 dispersion: largest dense EEQ matrix in bytes (8 (N+1)^2 per system). Default: half of the physical memory. Above it the evaluation raises `RuntimeError`. Read when the dispersion context is created. |
 | `TM_ISA=base\|v3\|v4` | Force a CPU instruction-set module. Unset selects the best supported module; unavailable forced variants warn and fall back to the baseline. |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy. On Metal also the pipeline thread limits (a register-pressure indicator) and the conv and symmetric-contraction sizes. |
 | `TM_TIMING=1` | Metal: one line per call with host, encode, GPU and post-processing times and a dispatch census. |
