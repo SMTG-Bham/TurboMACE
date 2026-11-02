@@ -568,6 +568,11 @@ struct CudaEngineImpl {
   bool choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows);
   int64_t tiled_need(int64_t N, int64_t Ne, bool grads, int64_t rows);  // bytes of a tiled plan (dry run)
   int64_t choose_tile_rows(int64_t N, int64_t Ne, bool grads);
+  // exact radial MLP (#23): Wm/dWm are graph-sized per exact radial op whatever the tiling, plus one shared
+  // forward scratch of at most rex_chunk edges; rex_need is the planned total, rex_held what is allocated now
+  DBuf<fp> rex_scratch;
+  int64_t rex_need(int64_t Ne) const;
+  int64_t rex_held() const;
 
   void require_usable() const {
     if (poisoned)
@@ -2168,7 +2173,8 @@ struct CudaRadial {
 
 struct CRadial : COp {
   CudaRadial R;
-  // exact mode: device copies of the MLP and the basis, and the forward-mode activations [2 E, max_width]
+  // exact mode: device copies of the MLP and the basis. The forward-mode activations [2 chunk, max_width] (twice:
+  // input and output of a layer) live in the engine's shared E.rex_scratch, evaluated chunk by chunk of edges
   struct DLayer {
     DBuf<fp> W, b, lng, lnb;
     RexLayerDev L{};
@@ -2179,10 +2185,16 @@ struct CRadial : COp {
   };
   std::vector<DGroup> dg;
   BasisDev B{};
-  DBuf<fp> bw, radii, P, Q;
+  DBuf<fp> bw, radii;
   bool uploaded = false;
   explicit CRadial(const Params& p) : R(p) {}
-  size_t workspace_bytes() const override { return (R.Wm.n + R.dWm.n + P.n + Q.n) * sizeof(fp); }
+  size_t workspace_bytes() const override { return (R.Wm.n + R.dWm.n) * sizeof(fp); }
+  // edges per chunk of the forward: the two activation buffers stay within 256 MiB (TM_REX_CHUNK: edges, for tests)
+  static int64_t chunk_edges(int64_t mw) {
+    static const int64_t env = [] { const char* v = std::getenv("TM_REX_CHUNK"); return v ? std::atoll(v) : 0; }();
+    if (env > 0) return env;
+    return std::max<int64_t>(1024, (int64_t(256) << 20) / (4 * std::max<int64_t>(mw, 1) * int64_t(sizeof(fp))));
+  }
   void declare(CudaEngineImpl& E) override {
     auto& v = E.val(out);
     v.kind = Kind::Edge;
@@ -2229,9 +2241,16 @@ struct CRadial : COp {
   void prepare(CudaEngineImpl& E) override {
     R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>);
     if (std::string n = R.host.fallback_notice; !n.empty()) {  // the CPU's slowdown figure does not apply here
-      const std::string cpu = "about 20x on MACE-OMAT-0 medium";
-      if (const size_t at = n.find(cpu); at != std::string::npos)
-        n.replace(at, cpu.size(), "about 2x on MACE-OMAT-0 medium on an A100");
+      const std::string cpu = "about 20x on MACE-OMAT-0 medium)";
+      if (const size_t at = n.find(cpu); at != std::string::npos) {
+        char mem[320];
+        snprintf(mem, sizeof mem,
+                 "about 2x on MACE-OMAT-0 medium on an A100, and it keeps the radial weights and their r "
+                 "derivatives of every edge on the GPU: %.1f KB per edge for this radial function, which tiling "
+                 "cannot reduce, so it caps the system size)",
+                 2.0 * double(R.host.n_out) * double(sizeof(fp)) / 1024.0);
+        n.replace(at, cpu.size(), mem);
+      }
       E.notify(n);
     }
     if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
@@ -2251,8 +2270,6 @@ struct CRadial : COp {
     }
     R.Wm = DBuf<fp>();
     R.dWm = DBuf<fp>();
-    P = DBuf<fp>();
-    Q = DBuf<fp>();
     {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column)
       const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (4 * no) : 0;
       std::vector<std::decay_t<decltype(R.host.table[0])>> il(R.host.table.size());
@@ -2281,31 +2298,54 @@ struct CRadial : COp {
       throw std::runtime_error("exact radial MLP: graph-sized edge geometry is not available");
     R.Wm.ensure(size_t(Ne * no));
     R.dWm.ensure(size_t(Ne * no));
-    P.ensure(size_t(2 * Ne * mw));
-    Q.ensure(size_t(2 * Ne * mw));
-    for (size_t g = 0; g < dg.size(); ++g) {
-      const Group& G = R.host.groups[g];
-      int w = int(R.host.n_basis + 2 * G.pair_w);
-      k_rex_in<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, B, E.gv.sender.p, E.gv.receiver.p, E.gv.species.p,
-                                                       E.gv.r.p, int(G.pair_w), dg[g].src.p, dg[g].tgt.p, w, P.p);
-      fp* x = P.p;
-      fp* z = Q.p;
-      for (size_t j = 0; j < G.layers.size(); ++j) {
-        const int wo = int(G.layers[j].n_out);
-        E.gemm(false, false, 2 * Ne, wo, w, 1.0, x, w, dg[g].layers[j].W.p, wo, 0.0, z, wo);
-        k_rex_layer<<<nblocks(Ne * 32, 128), 128, 0, E.stream>>>(Ne, wo, dg[g].layers[j].L, z);
-        std::swap(x, z);
-        w = wo;
+    const int64_t chunk = std::min(Ne, chunk_edges(mw)), half = 2 * chunk * mw;
+    E.rex_scratch.ensure(size_t(2 * half));
+    fp* const P = E.rex_scratch.p;
+    fp* const Q = E.rex_scratch.p + half;
+    for (int64_t e0 = 0; e0 < Ne; e0 += chunk) {
+      const int64_t n = std::min(chunk, Ne - e0);  // edges [e0, e0 + n): offset views of the edge arrays
+      const double* r = E.gv.r.p + e0;
+      for (size_t g = 0; g < dg.size(); ++g) {
+        const Group& G = R.host.groups[g];
+        int w = int(R.host.n_basis + 2 * G.pair_w);
+        k_rex_in<<<nblocks(n, 128), 128, 0, E.stream>>>(n, B, E.gv.sender.p + e0, E.gv.receiver.p + e0,
+                                                        E.gv.species.p, r, int(G.pair_w), dg[g].src.p, dg[g].tgt.p,
+                                                        w, P);
+        fp* x = P;
+        fp* z = Q;
+        for (size_t j = 0; j < G.layers.size(); ++j) {
+          const int wo = int(G.layers[j].n_out);
+          E.gemm(false, false, 2 * n, wo, w, 1.0, x, w, dg[g].layers[j].W.p, wo, 0.0, z, wo);
+          k_rex_layer<<<nblocks(n * 32, 128), 128, 0, E.stream>>>(n, wo, dg[g].layers[j].L, z);
+          std::swap(x, z);
+          w = wo;
+        }
+        k_rex_out<<<nblocks(n * G.ncol, 256), 256, 0, E.stream>>>(
+            n, w, int(G.ncol), G.col, no, G.post, R.host.apply_cutoff, R.host.cut_p, R.host.cut_rmax, r, x,
+            R.Wm.p + e0 * no, R.dWm.p + e0 * no);
       }
-      k_rex_out<<<nblocks(Ne * G.ncol, 256), 256, 0, E.stream>>>(
-          Ne, w, int(G.ncol), G.col, no, G.post, R.host.apply_cutoff, R.host.cut_p, R.host.cut_rmax, E.gv.r.p, x,
-          R.Wm.p, R.dWm.p);
     }
   }
 };
 bool radial_exact(const COp& op) {
   const auto* p = dynamic_cast<const CRadial*>(&op);
   return p && p->R.exact;
+}
+int64_t CudaEngineImpl::rex_need(int64_t Ne) const {
+  int64_t per_edge = 0, scratch = 0;
+  for (const auto& op : ops)
+    if (const auto* p = dynamic_cast<const CRadial*>(op.get()); p && p->R.exact) {
+      const int64_t mw = p->R.host.max_width;
+      per_edge += 2 * p->R.host.n_out;
+      scratch = std::max(scratch, 4 * std::min(Ne, CRadial::chunk_edges(mw)) * mw);
+    }
+  return (Ne * per_edge + scratch) * int64_t(sizeof(fp));
+}
+int64_t CudaEngineImpl::rex_held() const {
+  int64_t b = int64_t(rex_scratch.n);
+  for (const auto& op : ops)
+    if (const auto* p = dynamic_cast<const CRadial*>(op.get())) b += int64_t(p->R.Wm.n + p->R.dWm.n);
+  return b * int64_t(sizeof(fp));
 }
 const DSpline& spline_of(CudaEngineImpl& E, int id) {
   auto* p = static_cast<CudaRadial*>(E.val(id).provider);
@@ -4699,11 +4739,12 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy);
-  const int64_t geo_held = bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) + bytes(tile_dvec);
+  const int64_t geo_held = bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
+                           bytes(tile_dvec) + rex_held();
   const double avail = 0.85 * double(int64_t(free_b) + held + geo_held);
   // graph-sized edge geometry (vec, r, dE/dvec, the r value and its gradient) unless the plan tiles it (#29)
   const int64_t geometry = Ne * (56 + 2 * fsz);
-  const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry;
+  const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(Ne);
   chosen = 0;
   if (double(untiled) > avail) {
     chosen = 1024;
@@ -4750,8 +4791,9 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
   const int64_t per_row_edges = N ? (Ne + N - 1) / N : 0;
   const int64_t arena_elems = plan(N, grads, rows, true);
   const int64_t tile_edges = 2 * rows * per_row_edges;  // the largest tile, with room for uneven tiles
+  // the exact radial MLP's per-edge weights are graph-sized whatever the tiles (rex_need, #23)
   return arena_elems * fsz + tile_edges * (nY * fsz * (grads ? 2 : 1) + 56 + fsz) +
-         (geo_tiled ? N * 96 : Ne * (56 + 2 * fsz)) + (y_tiled ? 0 : Ne * nY * fsz * (grads ? 2 : 1));
+         (geo_tiled ? N * 96 : Ne * (56 + 2 * fsz)) + (y_tiled ? 0 : Ne * nY * fsz * (grads ? 2 : 1)) + rex_need(Ne);
 }
 
 bool CudaEngineImpl::choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows) {
@@ -4767,7 +4809,7 @@ bool CudaEngineImpl::choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows)
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec);
+                       bytes(tile_dvec) + rex_held();
   const double avail = 0.85 * double(int64_t(free_b) + held);
   const bool off0 = geo_off;
   geo_off = true;
@@ -4798,7 +4840,7 @@ bool CudaEngineImpl::choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + bytes(t_snodes) + bytes(t_sedges) + bytes(t_sptr);
+                       bytes(tile_dvec) + bytes(t_snodes) + bytes(t_sedges) + bytes(t_sptr) + rex_held();
   const uint32_t keep0 = tile_keep;
   tile_keep = 0;
   const double need = double(tiled_need(N, Ne, grads, rows)) + 4.0 * double(Ne) + 24.0 * double(N);
@@ -4822,7 +4864,7 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec);
+                       bytes(tile_dvec) + rex_held();
   // the dry-run estimate matches the real peak to about 0.1 GiB (MACE-OFF23 small, 5.18M atoms): a fixed reserve
   // of 3 GiB or 5% instead of 15%, which made 5.18M atoms replay a layer that fitted (#39)
   const double total_room = double(int64_t(free_b) + held);
@@ -5666,6 +5708,7 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   int64_t ws = 0;
   for (const auto& op : E.ops) ws += int64_t(op->workspace_bytes());
   m["op_workspaces"] = ws;
+  m["radial_exact_scratch"] = bytes(E.rex_scratch);
   m["tile_arena"] = bytes(E.tile_arena);
   m["tile_lists"] = bytes(E.t_snodes) + bytes(E.t_sedges) + bytes(E.t_sptr) + bytes(E.c_snodes) + bytes(E.c_sedges) +
                     bytes(E.c_sptr) + bytes(E.ts_snodes) + bytes(E.ts_sedges) + bytes(E.ts_sptr);
@@ -5881,6 +5924,25 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.spline_err = 0.0;
     for (auto& op : E.ops) op->prepare(E);
     E.prepared = true;
+  }
+  if (const int64_t rex = E.rex_need(Ne); rex > 0) {
+    // The exact radial MLP (radial="exact" or the spline-budget fallback) keeps its weights for every edge, and
+    // tiling cannot reduce that: say so up front instead of failing inside its forward (#23)
+    size_t free_b = 0, total_b = 0;
+    CK(cudaMemGetInfo(&free_b, &total_b));
+    const double room = double(free_b) + double(E.rex_held());
+    if (double(rex) > room) {
+      char buf[768];
+      snprintf(buf, sizeof buf,
+               "CUDA out of memory: the exact radial MLP (radial=\"exact\", or the fallback when the spline tables "
+               "exceed spline_mem_budget) keeps the radial weights of every edge on the GPU, %.1f KB per edge: "
+               "%.2f GiB for %lld edges, with %.2f GiB available. Tiling cannot reduce this. Let the spline "
+               "tables fit (raise spline_tol or spline_mem_budget with model.engine.set_options, or use fewer "
+               "distinct elements), or use a smaller system or more GPUs.",
+               double(rex - E.rex_need(0)) / double(std::max<int64_t>(Ne, 1)) / 1024.0, double(rex) / 1073741824.0,
+               (long long)Ne, room / 1073741824.0);
+      throw cuda_detail::OutOfMemory(buf);
+    }
   }
   {
     const bool grads = need_forces || need_virial;
