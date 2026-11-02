@@ -2188,11 +2188,13 @@ struct CRadial : COp {
   bool uploaded = false;
   explicit CRadial(const Params& p) : R(p) {}
   size_t workspace_bytes() const override { return (R.Wm.n + R.dWm.n) * sizeof(fp); }
-  // edges per chunk of the forward: the two activation buffers stay within 256 MiB (TM_REX_CHUNK: edges, for tests)
+  // edges per chunk of the forward: the two activation buffers stay within 1 GiB (TM_REX_CHUNK: edges, for tests).
+  // OMAT-0 medium, 1080 atoms of SrTiO3 on an A100: unchunked 14.1/20.0 ms (fp32/fp64), 1 GiB 14.3/20.4 ms,
+  // 256 MiB 15.0/22.0 ms
   static int64_t chunk_edges(int64_t mw) {
     static const int64_t env = [] { const char* v = std::getenv("TM_REX_CHUNK"); return v ? std::atoll(v) : 0; }();
     if (env > 0) return env;
-    return std::max<int64_t>(1024, (int64_t(256) << 20) / (4 * std::max<int64_t>(mw, 1) * int64_t(sizeof(fp))));
+    return std::max<int64_t>(1024, (int64_t(1) << 30) / (4 * std::max<int64_t>(mw, 1) * int64_t(sizeof(fp))));
   }
   void declare(CudaEngineImpl& E) override {
     auto& v = E.val(out);

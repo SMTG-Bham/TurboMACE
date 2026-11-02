@@ -145,7 +145,7 @@ def test_cuda_exact_memory_is_reported_and_bounded():
     n_e = rep["n_edges"]
     assert n_e > 0 and rep["op_workspaces"] > 0
     assert rep["op_workspaces"] % (2 * 8 * n_e) == 0  # Wm and dWm: 2 x n_out fp64 values per edge and radial op
-    assert 0 < rep["radial_exact_scratch"] <= 256 << 20
+    assert 0 < rep["radial_exact_scratch"] <= 1 << 30
 
 
 @pytest.mark.slow
