@@ -118,6 +118,36 @@ def test_owned_graph_contract(variant_cases):
     assert tm.engine.owned_version == -1
 
 
+def test_binding_integer_shifts_are_never_cartesian(variant_cases):
+    """engine.compute converts any integer image-index array (int64, non-contiguous int32) with cells to
+    int32 indices; an integer array without cells or a float array with cells is an error, never a
+    silent reinterpretation of image indices as Cartesian shifts in Angstrom."""
+    (prog, _), = variant_cases()
+    tm = load(prog)
+    atoms = sample_structures()
+    pos, cell, sys32, species, snd, rcv, esys, sh = _batch(tm, atoms, tm.r_max)
+    S = len(atoms)
+    assert (sh != 0).any()
+    cells = np.ascontiguousarray(cell.numpy())
+
+    def run(shifts, cells_arg):
+        energy = np.zeros(S)
+        tm.engine.compute(pos.numpy(), species.numpy(), sys32.numpy(), snd.numpy(), rcv.numpy(), shifts, S,
+                          next_graph_version(), False, False, energy, None, None, None, cells=cells_arg)
+        return energy
+
+    ref = run(np.ascontiguousarray(image_shifts(sh, cell, esys).numpy()), None)
+    i32 = np.ascontiguousarray(sh.numpy().astype(np.int32))
+    np.testing.assert_allclose(run(i32, cells), ref, rtol=1e-12, atol=1e-12)
+    for other in (i32.astype(np.int64), np.asfortranarray(i32), i32.astype(np.int16)):
+        np.testing.assert_allclose(run(other, cells), ref, rtol=1e-12, atol=1e-12)
+    for ints in (i32, i32.astype(np.int64)):
+        with pytest.raises(ValueError, match="need cells"):
+            run(ints, None)
+    with pytest.raises(ValueError, match="float shifts"):
+        run(i32.astype(np.float64), cells)
+
+
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_release_workspace_and_memory_report(variant_cases, precision):
     (prog, o), = variant_cases("att")

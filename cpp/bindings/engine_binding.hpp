@@ -202,8 +202,30 @@ inline void bind_engine(nb::module_& m, const char* name) {
             if (!owned) {
               sender = nb::cast<I32>(sender_o);
               receiver = nb::cast<I32>(receiver_o);
-              if (!nb::try_cast(shifts_o, shifts, /*convert=*/false) && !nb::try_cast(shifts_o, ishifts, false))
-                shifts = nb::cast<F64>(shifts_o);
+              // cells given: the shifts are image indices (any integer dtype or layout is converted to
+              // contiguous int32); no cells: Cartesian float64 (other float dtypes converted). An integer
+              // array is never read as Cartesian shifts, nor a float array as image indices.
+              bool is_int = false;
+              if (!nb::try_cast(shifts_o, shifts, /*convert=*/false)) {
+                if (nb::try_cast(shifts_o, ishifts, false)) {
+                  is_int = true;
+                } else {
+                  nb::ndarray<> any;
+                  if (nb::try_cast(shifts_o, any, false)) {
+                    const auto code = any.dtype().code;
+                    is_int = code == uint8_t(nb::dlpack::dtype_code::Int) ||
+                             code == uint8_t(nb::dlpack::dtype_code::UInt) ||
+                             code == uint8_t(nb::dlpack::dtype_code::Bool);
+                  }
+                  if (is_int) ishifts = nb::cast<I32>(shifts_o);
+                  else shifts = nb::cast<F64>(shifts_o);
+                }
+              }
+              if (is_int && cells_o.is_none())
+                throw nb::value_error("integer image shifts need cells [S, 3, 3]");
+              if (!is_int && !cells_o.is_none())
+                throw nb::value_error("cells= is given with float shifts: pass integer image indices with cells, "
+                                      "or Cartesian float64 shifts without cells");
               if (sender.ndim() != 1) throw nb::value_error("sender must have shape [E]");
             }
             const size_t N = pos.shape(0);
