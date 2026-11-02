@@ -670,3 +670,13 @@ Next ideas (each estimated at a few percent): block several edges per node so th
 End to end (1080 atoms SrTiO3, MACE-OMAT-0 medium, fp32): torch-sim step rebuilding every call 10.67 ms (default list), 10.29 ms (alchemiops), 8.27 ms (ours); list reused 5.51 ms. ASE evaluation with a fresh list: 13.38 ms native, 19.03 ms vesin, 9.51 ms cuda.
 
 The first version (thread per atom) was only 1.04-1.2x alchemiops because ~1000 threads left the GPU idle; warp per atom fixed it. GPU time is about 0.4 ms per call (pair kernels 115 us, sort 49 us); the rest of the 0.75 ms is small torch launches and one sync. Compute-sanitizer (memcheck, racecheck, synccheck, initcheck): 0 errors.
+
+## CPU engine parity with CUDA (#23, 2026-11-02, A100 node bear-pg0102u10a, Ice Lake 8360Y, `_core_v4`)
+Setup: MACE-OMAT-0 medium, SrTiO3 (`bench.memory_breakdown.perovskite`), graph cached, energy + forces + stress,
+16 OpenMP threads pinned (`OMP_PROC_BIND=close OMP_PLACES=cores`, `taskset -c 16-31`: cores 0-15 of the shared job
+were busy with other agents' tests), variants alternated in rounds, one process per run (`build/ab/abr.sh`,
+`bench_cpu_ab.py`, git-ignored). The node was shared, so single runs swing by 10-30%; compare medians and minima.
+
+**F8, lifetime-planned arena** (`Engine::plan`, `TM_PLAN=0` A/B, bit-identical on all 24 variants):
+values (data + gradients) 172 -> 57 MB at 1080 atoms fp32, 344 -> 114 MB fp64, 797 -> 265 MB at 5000 atoms fp32
+(3.0x); peak RSS 1797 -> 1683 MB (1080, fp32), 2885 -> 2680 MB (fp64), 2466 -> 1936 MB (5000, fp32).
