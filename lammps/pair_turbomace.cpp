@@ -264,7 +264,8 @@ void PairTurboMACE::compute(int eflag, int vflag)
   char err[1024] = {0};
   double vir[9] = {0};
   const int rc = api->compute(state, nlocal, nghost, int64_t(sender.size()), pos.data(), species.data(),
-                              sender.data(), receiver.data(), int64_t(border.size()), border.data(), version,
+                              sender.data(), receiver.data(), int64_t(border.size()), border.data(),
+                              comm->nprocs == 1 && !ghost_src.empty() ? ghost_src.data() : nullptr, version,
                               int(std::min<int64_t>(chunk, std::max<int64_t>(api->halo_width(state), 1))),
                               &exchange_trampoline, this,
                               node_e.data(), frc.data(), vflag_global ? vir : nullptr, err, sizeof(err));
@@ -292,14 +293,24 @@ void PairTurboMACE::compute(int eflag, int vflag)
 void PairTurboMACE::find_border()
 {
   const int nlocal = atom->nlocal, nghost = atom->nghost;
-  is_border.assign(size_t(nlocal), 0);
   feat.resize(size_t(int64_t(nlocal) + nghost));
   width = 1;
-  discovering = true;
   comm_forward = 1;
-  comm->forward_comm(this);
-  discovering = false;
   border.clear();
+  ghost_src.clear();
+  if (comm->nprocs == 1) {  // every ghost is a periodic image of an owned atom: carry the owner row to it
+    for (int i = 0; i < nlocal; ++i) feat[size_t(i)] = double(i);
+    discovering = 2;
+    comm->forward_comm(this);
+    discovering = 0;
+    ghost_src.resize(size_t(nghost));
+    for (int k = 0; k < nghost; ++k) ghost_src[size_t(k)] = int32_t(feat[size_t(nlocal + k)]);
+    return;
+  }
+  is_border.assign(size_t(nlocal), 0);
+  discovering = 1;
+  comm->forward_comm(this);
+  discovering = 0;
   for (int i = 0; i < nlocal; ++i)
     if (is_border[size_t(i)]) border.push_back(i);
 }
@@ -342,6 +353,10 @@ void PairTurboMACE::exchange(int reverse, int64_t w, int elem_size, const void *
 
 int PairTurboMACE::pack_forward_comm(int n, int *list, double *buf, int, int *)
 {
+  if (discovering == 2) {
+    for (int i = 0; i < n; ++i) buf[i] = feat[size_t(list[i])];
+    return n;
+  }
   if (discovering) {
     const int nlocal = atom->nlocal;
     for (int i = 0; i < n; ++i) {

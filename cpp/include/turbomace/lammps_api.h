@@ -13,6 +13,9 @@
  * after that layer's backward it moves the ghost rows' gradients back (reverse = 1: send = ghost rows,
  * recv = border rows, which the engine adds). Rows are [rows][width] of the engine's element type (elem_size
  * 8: double, 4: float); width is at most chunk_width (the engine sends wide layers in column chunks).
+ *
+ * When every ghost is a periodic image of an owned atom of the same rank (one rank), ghost_src[k] gives the
+ * owned row of ghost row nlocal + k and the exchange stays on the device: no exchange callback, no host copy.
  */
 #ifndef TURBOMACE_LAMMPS_API_H
 #define TURBOMACE_LAMMPS_API_H
@@ -41,7 +44,7 @@ typedef struct tm_lammps_api {
      or nonzero with a message in err. */
   int (*compute)(void* state, int64_t nlocal, int64_t nghost, int64_t n_edges, const double* x,
                  const int32_t* species, const int32_t* sender, const int32_t* receiver, int64_t n_send,
-                 const int32_t* send_rows, int64_t graph_version,
+                 const int32_t* send_rows, const int32_t* ghost_src, int64_t graph_version,
                  int64_t chunk_width, tm_exchange_fn exchange, void* user, double* node_energy, double* forces,
                  double* virial, char* err, int errlen);
   /* floats per row of the widest exchanged layer input */

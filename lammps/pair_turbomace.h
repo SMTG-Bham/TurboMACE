@@ -66,7 +66,8 @@ class PairTurboMACE : public Pair {
   int64_t width = 0;
   std::vector<int32_t> border;  // owned rows LAMMPS sends (found once per neighbour-list build)
   std::vector<char> is_border;
-  bool discovering = false;
+  std::vector<int32_t> ghost_src;  // one rank: the owned row each ghost is an image of (device-local exchange)
+  int discovering = 0;             // 1: record border rows, 2: carry owner rows to the ghosts
   void find_border();
 };
 
