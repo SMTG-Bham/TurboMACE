@@ -110,30 +110,82 @@ Sources are in `bench/gaudi/`; build them with `bench/gaudi/build.sh`. All figur
 
 **Results, MACE-MP-0 medium layer 2** (10 instructions, 86 triples, 40 output rows, C=128):
 - **Correct:** maximum relative error 4.7e-7 to 5.9e-7 against float64.
-- **Speed:** 10k atoms × 60 neighbours (600k edges): **20.4 ns/edge** with register budget 21
-  (2 groups × 2 channel blocks) and explicit MACs. A budget of 16 gives 29.1 ns/edge, 28 gives
-  22.0, and a single group (spilling) gives 29.0. The number of receiver chunks (96–1536) makes
-  no difference.
+- **Groups design, register budget:** with 2 groups × 2 channel blocks the budget of 21 is best.
+  16 gives 29.1 ns/edge, 28 gives 22.0, and a single group (spilling) gives 29.0. The number of
+  receiver chunks (96–1536) makes no difference.
+- **Speed:** the sweep below takes it from 22.3 to 13.8 ns/edge (spline) and 10.1 ns/edge
+  (precomputed R).
+
+**TPC calibration.** `bench/gaudi/tpc/e2_clock.c` runs independent vector MACs on every TPC.
+Exactly 24 TPCs run in parallel (a 25th index-space member doubles the time), and each issues
+about **1.07 G VLIW bundles/s**. The aggregate is 25.7 G bundles/s, so every 26 bundles in an
+edge loop costs about 1 ns/edge.
 
 **Compiler findings:**
-- tpc-clang does not contract `a*b + c` into `mac`, even with `-ffp-contract=fast`. The generator
-  emits `v_f32_mac_b(x, scalar, acc, 0, 1, 0)` explicitly. That took the group-0 edge loop from
-  98 to 70 VLIW bundles and its spills from 20 to 2.
+- tpc-clang does not contract `a*b + c` into `mac`, even with `-ffp-contract=fast`. The
+  generators emit `v_f32_mac_b(x, scalar, acc, 0, 1, 0)` explicitly.
 - `-O3` takes over 150 s to compile, which is too slow for load-time specialisation. `-O2` takes
-  about 0.3–0.4 s.
-- Interleaving two edges per iteration (`--unroll 2`) is 1.3–1.7× slower. Not yet understood.
+  0.3–0.5 s.
+- `-mllvm -enable-loop-swp-pass`, `-enable-pipeliner` and `-enable-tpc-machine-unroll-and-jam` do
+  not change these loops.
+- Local-memory (VLM) arrays need file scope (`__local__ float64 acc[n];` outside `main`).
+- If a load coordinate has a constant part per load (for example `ct[0] = col; ct[1] = j`), the
+  compiler hoists each one out of the loop, runs out of index registers and reloads them from
+  scalar local memory on every iteration. Writing every coordinate as a loop-variant base plus an
+  immediate avoids this.
+- Straight-line bodies with more than about 40 live vectors spill heavily. Interleaving two or
+  more edges per iteration is therefore slower in every design tried.
 
-**Open.** Each member-edge costs about 200 cycles against 70 bundles, so the loop is limited by
-the exposed latency of the per-edge dependent loads (scalar index, then sender row and spline
-rows). Candidates, to try next:
-- prefetch the next edge's scalars (software pipelining by register rotation);
-- one member covering both channel blocks with VLM accumulators, so per-edge scalar work and
-  `CG·Y` happen once per edge;
-- precomputed per-edge `CG·Y` products;
-- Y formed from the unit vector on the scalar unit.
+**Speed-up sweep, systematic.** MACE-MP-0 medium layer 2, 10k atoms × 60 neighbours (600k edges),
+random senders. Every variant is checked against float64 on a 2k-atom graph (relative error
+4.7e-7 to 5.1e-7).
 
-At 20 ns/edge, the layer-2 forward alone would take about 120 ms at 6M edges. The full step
-needs roughly another 2–3× from this kernel family to reach the A100-class target.
+| Step | Variant | ns/edge |
+|---|---|---|
+| 0 | groups design, register budget 21, compiler `mul` + `add` | 22.3 |
+| 1 | explicit vector-scalar MACs | 20.4 |
+| 2 | TPC software-pipelining and unroll-and-jam compiler options | 20.5 |
+| 3 | rotate next-edge scalars (groups design) | 20.4 |
+| 4 | **one member per receiver chunk over all instructions and both channel blocks, output accumulators in VLM** (`--design vlm`) | 15.0 |
+| 5 | `CG·Y` products formed per instruction | 16.3 |
+| 6 | **2D table `[64, n_int·n_blocks·4]`**: coordinates are base plus immediate, removing 80 scalar reloads per edge (`--table2d`) | 14.1 |
+| 7 | + rotate next-edge sender, interval and t | 13.8 |
+| 8 | table as an SRAM, or HBM, glue auxiliary tensor; table half the size | 14.2 |
+| 9 | **precomputed R** (the R1 path; 20 instead of 80 global loads per edge, `--radial-input`) | 10.5 |
+| 10 | + 2, 3 or 4 edges per iteration (`--design vlm2 --edges-per-iter`) | 14.3–33.9 (spline: 29.9–287) |
+| 11 | + prefetch the next edge's sender rows and first R rows across the loop (`--prefetch`) | 10.1 |
+
+**Ablations** (groups design, step 1; each removes one access class, so results are wrong):
+
+| Removed | Saving (ns/edge) |
+|---|---|
+| Y scalar loads | 7.0 |
+| spline loads | 8.5 |
+| sender index | 3.8 |
+| interval and t (rows spread over the table) | 4.8 |
+| sender rows | 0.8 |
+| all loads (pure compute) | down to 3.7 |
+
+A constant spline row instead makes every TPC hit the same addresses and costs 120 ns/edge.
+
+**Where it stands.**
+- **Spline kernel (step 7):** 260 bundles per edge, a 10.1 ns/edge issue floor at 25.7 G bundles/s,
+  against 13.8 measured. It moves 22 KB per edge, about 1.6 TB/s.
+- **Precomputed-R kernel (step 11):** 144 bundles per edge, a 5.6 ns/edge floor, against 10.1
+  measured. Its load slot is saturated: 98 VLM loads (80 accumulators plus spills), 28 tensor
+  loads and 17 scalar loads in 144 bundles. The vector unit holds 152 pair MACs and 44
+  sender×R products; the scalar unit holds the `CG·Y` products, index set-up and addresses.
+- **R1 is not cheaper in total yet.** It also needs the matrix-engine GEMM (`[E,64]×[64,1280]`,
+  3.3 ns/edge from E0) and an `[E,1280]` R buffer (5 KB/edge). Counting the GEMM, the two paths
+  are close, unless the graph compiler overlaps the R GEMMs with other layers' TPC work.
+
+**Next structural options:**
+1. Edge blocks of about 16 with sender rows staged in VLM and `Y` in SLM, then per instruction a
+   register-accumulator loop over the block. This removes the 80 VLM accumulator loads and
+   stores per edge in exchange for about 44 VLM sender-row loads.
+2. Some output accumulators held in registers.
+3. Y formed from the unit vector on the scalar unit (fewer scalar loads; the scalar unit is busy).
+4. Measure on spatially sorted graphs (real structures) rather than random senders.
 
 ## MACE-MP-0 medium inventory
 

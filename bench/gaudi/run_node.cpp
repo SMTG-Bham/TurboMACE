@@ -8,6 +8,8 @@
 //   scalar_i32 <value> | scalar_f32 <value>      (in kernel-argument order)
 //   input  <name> f32|i32 <file> <dim0> [<dim1> ...]
 //   output <name> f32|i32 <file> <dim0> [<dim1> ...]
+//   aux    <file> sram|hbm <dim0> [<dim1> ...]       (float32 constant, attached by the glue after
+//                                                  the outputs; sram asks for on-chip placement)
 //   reps <n>                                     (timed launches after one warm-up, default 10)
 // Writes each output file after the warm-up launch and prints "ms <per-launch time>".
 #include "bench_util.hpp"
@@ -57,6 +59,25 @@ int main(int argc, char** argv) {
       else if (key == "scalar_i32") { int32_t v; ss >> v; bp.i32(v); }
       else if (key == "scalar_f32") { float v; ss >> v; bp.f32(v); }
       else if (key == "reps") ss >> reps;
+      else if (key == "aux") {
+        std::string file, where;
+        ss >> file >> where;
+        std::vector<uint64_t> dims;
+        uint64_t d;
+        while (ss >> d) dims.push_back(d);
+        uint64_t n = 4;
+        for (auto v : dims) n *= v;
+        std::ifstream f(file, std::ios::binary);
+        std::vector<char> buf(n);
+        f.read(buf.data(), std::streamsize(n));
+        if (uint64_t(f.gcount()) != n) throw std::runtime_error(file + " is shorter than its dims");
+        if (!glue.reg_aux || bp.n_aux >= 4) throw std::runtime_error("cannot register aux tensor");
+        const uint64_t key = 1000 + bp.n_aux;
+        if (glue.reg_aux(key, buf.data(), n, uint32_t(dims.size()), dims.data()) != 0)
+          throw std::runtime_error("aux registry full");
+        if (where == "sram") bp.aux_sram |= 1u << bp.n_aux;
+        bp.aux_key[bp.n_aux++] = key;
+      }
       else if (key == "input" || key == "output") {
         TensorSpec t;
         std::string dt;

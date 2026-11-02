@@ -21,7 +21,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gen_conv import generate_forward, spec_from_program  # noqa: E402
+from gen_conv import generate_forward, generate_forward_vlm, generate_forward_vlm2, spec_from_program  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -44,7 +44,18 @@ def main() -> int:
     ap.add_argument("--degree", type=int, default=50)
     ap.add_argument("--budget", type=int, default=21)
     ap.add_argument("--unroll", type=int, default=1)
-    ap.add_argument("--cflags", default="-O2", help="tpc-clang optimisation flags")
+    ap.add_argument("--cflags", default="-O2", help="tpc-clang optimisation flags (use --cflags=...)")
+    ap.add_argument("--prefetch", action="store_true", help="rotate next-edge scalar loads")
+    ap.add_argument("--table2d", action="store_true", help="vlm design: 2D spline table layout")
+    ap.add_argument("--radial-input", action="store_true",
+                    help="vlm design: read precomputed R [E, n_cols] (the R1 path) instead of the spline")
+    ap.add_argument("--table-mem", choices=["input", "hbm", "sram"], default="input",
+                    help="vlm design: table as a graph input, or as a glue auxiliary tensor in HBM or SRAM")
+    ap.add_argument("--edges-per-iter", type=int, default=1, help="vlm2 design: edges per loop iteration")
+    ap.add_argument("--design", choices=["groups", "vlm", "vlm2"], default="groups",
+                    help="groups: (chunk, group, channel block) members with register accumulators; "
+                         "vlm: one member per chunk over everything, accumulators in VLM")
+    ap.add_argument("--ablate", default="", help="comma list of accesses to remove (timing only)")
     ap.add_argument("--chunks", type=int, default=24 * 16)
     ap.add_argument("--n-int", type=int, default=2048)
     ap.add_argument("--reps", type=int, default=10)
@@ -55,7 +66,17 @@ def main() -> int:
     from turbomace.program import Program
 
     spec = spec_from_program(Program.load(args.program), args.op)
-    src, meta = generate_forward(spec, args.budget, args.unroll)
+    ablate = [a for a in args.ablate.split(',') if a]
+    if args.design == "vlm2":
+        src, meta = generate_forward_vlm2(spec, "input" if args.radial_input else "spline", args.edges_per_iter,
+                                          args.prefetch)
+    elif args.design == "vlm":
+        src, meta = generate_forward_vlm(spec, table2d=args.table2d, prefetch=args.prefetch,
+                                         table_aux=args.table_mem != "input", radial_input=args.radial_input)
+    else:
+        src, meta = generate_forward(spec, args.budget, args.unroll, ablate, args.prefetch)
+    if ablate:
+        args.no_check = True
     C, N = spec.C, args.atoms
     rng = np.random.default_rng(5)
     deg = np.clip(rng.poisson(args.degree, N), 1, None)
@@ -81,16 +102,34 @@ def main() -> int:
     subprocess.run(["tpc-clang", "-march=gaudi2", *args.cflags.split(), "-c", os.path.join(work, "conv_fwd.c"),
                     "-o", elf], check=True)
     tpc_compile_s = time.time() - t0
+    table_dev, table_dims = table, f"{n_cols} 4 {args.n_int}"
+    if meta.get("table2d"):
+        nb = n_cols // 64  # [n_int, 4, nb, 64] -> [n_int, nb, 4, 64]
+        table_dev = table.reshape(args.n_int, 4, nb, 64).transpose(0, 2, 1, 3)
+        table_dims = f"64 {args.n_int * nb * 4}"
+    if args.radial_input:  # R evaluated on the host from the same spline (what the MME would produce)
+        tq = et.astype(np.float32)[:, None, None]
+        cf = table[erow]  # [E, 4, n_cols]
+        R_host = (cf[:, 0] + tq[:, 0] * (cf[:, 1] + tq[:, 0] * (cf[:, 2] + tq[:, 0] * cf[:, 3]))).astype(np.float32)
+        table_dev, table_dims = R_host, f"64 {E * (n_cols // 64)}"
     files = {}
-    for name, arr in [("H", H), ("Y", Y), ("table", table), ("erow", erow), ("et", et), ("snd", snd),
+    for name, arr in [("H", H), ("Y", Y), ("table", table_dev), ("erow", erow), ("et", et), ("snd", snd),
                       ("rptr", rptr), ("chunks", chunks)]:
         files[name] = os.path.join(work, name + ".bin")
         np.ascontiguousarray(arr).tofile(files[name])
     out_file = os.path.join(work, "out.bin")
-    spec_txt = [f"elf {elf}", f"index_space {n_chunks} {meta['n_groups']} {meta['ncb']}", f"scalar_i32 {N}",
+    if args.radial_input:
+        spec_txt = [f"elf {elf}", f"index_space {n_chunks}", f"scalar_i32 {N}",
+                    f"input H f32 {files['H']} {C} {N * spec.rows_in}", f"input Y f32 {files['Y']} 16 {E}",
+                    f"input R f32 {files['table']} {table_dims}", f"input snd i32 {files['snd']} {E}",
+                    f"input rptr i32 {files['rptr']} {N + 1}", f"input chunks i32 {files['chunks']} {n_chunks + 1}",
+                    f"output out f32 {out_file} {C} {N * spec.rows_out}", f"reps {args.reps}"]
+    else:
+      spec_txt = [f"elf {elf}", f"index_space {n_chunks} {meta['n_groups']} {meta['ncb']}", f"scalar_i32 {N}",
                 f"input H f32 {files['H']} {C} {N * spec.rows_in}",
                 f"input Y f32 {files['Y']} 16 {E}",
-                f"input table f32 {files['table']} {n_cols} 4 {args.n_int}",
+                *([f"input table f32 {files['table']} {table_dims}"] if args.table_mem == "input" else
+                  [f"aux {files['table']} {args.table_mem} {table_dims}"]),
                 f"input erow i32 {files['erow']} {E}", f"input et f32 {files['et']} {E}",
                 f"input snd i32 {files['snd']} {E}", f"input rptr i32 {files['rptr']} {N + 1}",
                 f"input chunks i32 {files['chunks']} {n_chunks + 1}",
@@ -102,7 +141,7 @@ def main() -> int:
     ms = float(res.stdout.split()[1])
     got = np.fromfile(out_file, dtype=np.float32).reshape(N * spec.rows_out, C)
     report = {"experiment": "E3-conv-fwd", "op": args.op, "C": C, "atoms": N, "edges": E,
-              "groups": meta["groups"], "budget": args.budget, "unroll": args.unroll, "cflags": args.cflags, "chunks": n_chunks, "ms": ms,
+              "groups": meta["groups"], "budget": args.budget, "unroll": args.unroll, "cflags": args.cflags, "design": args.design, "edges_per_iter": args.edges_per_iter, "radial_input": args.radial_input, "table2d": args.table2d, "table_mem": args.table_mem, "n_int": args.n_int, "ablate": ablate, "prefetch": args.prefetch, "chunks": n_chunks, "ms": ms,
               "ns_per_edge": ms * 1e6 / E, "tpc_compile_s": round(tpc_compile_s, 2)}
 
     if not args.no_check:

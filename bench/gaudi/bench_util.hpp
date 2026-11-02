@@ -15,6 +15,9 @@ struct BenchParams {  // must match tm_bench_glue.cpp
   uint32_t n_scalars = 0;
   uint64_t geometry[5] = {1, 1, 1, 1, 1};
   uint32_t scalars[32] = {0};
+  uint32_t n_aux = 0;
+  uint32_t aux_sram = 0;
+  uint64_t aux_key[4] = {0, 0, 0, 0};
 
   BenchParams& index_space(std::initializer_list<uint64_t> g) {
     rank = uint32_t(g.size());
@@ -36,11 +39,14 @@ struct BenchParams {  // must match tm_bench_glue.cpp
 // compiler and this process share one instance (and therefore one ELF registry).
 struct BenchGlue {
   int (*reg)(uint64_t, const void*, uint32_t) = nullptr;
+  int (*reg_aux)(uint64_t, const void*, uint64_t, uint32_t, const uint64_t*) = nullptr;
   explicit BenchGlue(const std::string& path) {
     void* h = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
     if (!h) throw std::runtime_error(std::string("dlopen: ") + dlerror());
     reg = reinterpret_cast<int (*)(uint64_t, const void*, uint32_t)>(dlsym(h, "tm_bench_register"));
     if (!reg) throw std::runtime_error("tm_bench_register not exported");
+    reg_aux = reinterpret_cast<int (*)(uint64_t, const void*, uint64_t, uint32_t, const uint64_t*)>(
+        dlsym(h, "tm_bench_register_aux"));
     std::string p = path;
     if (const char* old = std::getenv("GC_KERNEL_PATH"); old && *old) p += std::string(":") + old;
     setenv("GC_KERNEL_PATH", p.c_str(), 1);
