@@ -709,3 +709,9 @@ writer: linear/elem_linear with every input block a path source (BLAS beta 0 on 
 sender pass (dE/dH), symcon, act, add, node_div, energy; that gradient is then not zeroed; never with a halo;
 `TM_OVERWRITE=0` A/B). Small but consistent: 1080 atoms 81.1 -> 79.7 ms fp32, 132.8 -> 131.6 ms fp64 (table
 above); 5000 atoms, median of 3 (min): fp32 339.5 (298.0) -> 334.9 (285.1) ms, fp64 608.2 (536.4) -> 603.3 (535.6) ms.
+
+Before/after #23 (final: arena + overwrite) on MACE-OFF23, periodic water box of 512 molecules (1536 atoms), 16
+threads, median of 3 alternating runs (min): small fp32 27.4 (27.1) -> 26.3 (25.9) ms, small fp64 50.8 (49.6) ->
+48.5 (48.3) ms, medium fp32 84.6 (84.1) -> 84.1 (83.3) ms, medium fp64 151.0 (150.0) -> 152.5 (152.2) ms (+1%,
+inside the 3% gate). Peak RSS 603 -> 567, 782 -> 620, 761 -> 649, 1085 -> 827 MB; value memory 2.5x lower
+(e.g. medium fp64 386 -> 159 MB).
