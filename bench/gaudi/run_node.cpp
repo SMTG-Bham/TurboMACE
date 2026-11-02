@@ -1,0 +1,126 @@
+// Run one custom TPC kernel node from a text spec (used by the Python kernel experiments).
+//
+//   run_node <tm_bench_glue.so> <spec>
+//
+// Spec lines (dims fastest first, files are raw little-endian arrays):
+//   elf <path>
+//   index_space <d0> [<d1> ...]
+//   scalar_i32 <value> | scalar_f32 <value>      (in kernel-argument order)
+//   input  <name> f32|i32 <file> <dim0> [<dim1> ...]
+//   output <name> f32|i32 <file> <dim0> [<dim1> ...]
+//   reps <n>                                     (timed launches after one warm-up, default 10)
+// Writes each output file after the warm-up launch and prints "ms <per-launch time>".
+#include "bench_util.hpp"
+
+#include <fstream>
+#include <sstream>
+
+using namespace tmg;
+
+namespace {
+
+struct TensorSpec {
+  std::string name, file;
+  synDataType dt = syn_type_single;
+  std::vector<uint64_t> dims;
+  uint64_t bytes() const {
+    uint64_t n = 4;
+    for (auto d : dims) n *= d;
+    return n;
+  }
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc != 3) {
+    std::fprintf(stderr, "usage: run_node <tm_bench_glue.so> <spec>\n");
+    return 64;
+  }
+  try {
+    BenchGlue glue(argv[1]);
+    std::ifstream in(argv[2]);
+    if (!in) throw std::runtime_error(std::string("cannot open spec ") + argv[2]);
+    std::string elf;
+    BenchParams bp;
+    bp.variant = 1;
+    std::vector<uint64_t> space;
+    std::vector<TensorSpec> ins, outs;
+    int reps = 10;
+    std::string line;
+    while (std::getline(in, line)) {
+      std::istringstream ss(line);
+      std::string key;
+      if (!(ss >> key) || key[0] == '#') continue;
+      if (key == "elf") ss >> elf;
+      else if (key == "index_space") { uint64_t v; while (ss >> v) space.push_back(v); }
+      else if (key == "scalar_i32") { int32_t v; ss >> v; bp.i32(v); }
+      else if (key == "scalar_f32") { float v; ss >> v; bp.f32(v); }
+      else if (key == "reps") ss >> reps;
+      else if (key == "input" || key == "output") {
+        TensorSpec t;
+        std::string dt;
+        ss >> t.name >> dt >> t.file;
+        t.dt = dt == "i32" ? syn_type_int32 : syn_type_single;
+        uint64_t d;
+        while (ss >> d) t.dims.push_back(d);
+        (key == "input" ? ins : outs).push_back(t);
+      } else throw std::runtime_error("unknown spec key " + key);
+    }
+    if (space.empty() || space.size() > 5) throw std::runtime_error("index_space needs 1-5 dims");
+    bp.rank = uint32_t(space.size());
+    for (size_t i = 0; i < space.size(); ++i) bp.geometry[i] = space[i];
+
+    Device dev;
+    glue.add(1, elf);
+    Graph g;
+    std::vector<synTensor> ti, to;
+    std::vector<std::pair<std::string, uint64_t>> bind;
+    for (auto& t : ins) {
+      ti.push_back(g.tensor(t.name, t.dims, t.dt, true));
+      std::ifstream f(t.file, std::ios::binary);
+      if (!f) throw std::runtime_error("cannot open " + t.file);
+      std::vector<char> buf(t.bytes());
+      f.read(buf.data(), std::streamsize(buf.size()));
+      if (uint64_t(f.gcount()) != t.bytes()) throw std::runtime_error(t.file + " is shorter than its dims");
+      const uint64_t d = dev.dmalloc(t.bytes());
+      void* h = dev.hmalloc(t.bytes());
+      std::memcpy(h, buf.data(), buf.size());
+      dev.h2d(h, d, t.bytes());
+      dev.sync();
+      synHostFree(dev.id, h, 0);
+      bind.push_back({t.name, d});
+    }
+    std::vector<uint64_t> out_addr;
+    for (auto& t : outs) {
+      to.push_back(g.tensor(t.name, t.dims, t.dt, true));
+      out_addr.push_back(dev.dmalloc(t.bytes()));
+      bind.push_back({t.name, out_addr.back()});
+    }
+    g.node("tm_bench_f32", "kernel", ti, to, &bp, sizeof(bp));
+    Recipe rec(dev, g, "run_node");
+    auto info = rec.bind(bind);
+    rec.launch(info);
+    dev.sync();
+    for (size_t i = 0; i < outs.size(); ++i) {
+      void* h = dev.hmalloc(outs[i].bytes());
+      dev.d2h(out_addr[i], h, outs[i].bytes());
+      dev.sync();
+      std::ofstream f(outs[i].file, std::ios::binary);
+      f.write(static_cast<char*>(h), std::streamsize(outs[i].bytes()));
+      synHostFree(dev.id, h, 0);
+    }
+    double ms = 0;
+    if (reps > 0) {
+      const double t0 = now_s();
+      for (int r = 0; r < reps; ++r) rec.launch(info);
+      dev.sync();
+      ms = (now_s() - t0) / reps * 1e3;
+    }
+    std::printf("ms %.6f\ncompile_s %.4f\n", ms, rec.compile_s);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "run_node failed: %s\n", e.what());
+    return 1;
+  }
+  return 0;
+}

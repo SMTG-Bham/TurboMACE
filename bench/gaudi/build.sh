@@ -26,7 +26,7 @@ glue() {  # glue <name> <source> [extra flags]
 glue tm_e1 "$SRC/e1_glue.cpp" -DAXPY_ELF_PATH="\"$OUT/e1_axpy.o\""
 glue tm_bench "$SRC/tm_bench_glue.cpp"
 
-for prog in e0_smoke e1_custom e2_bandwidth; do
+for prog in e0_smoke e1_custom e2_bandwidth run_node; do
     $CXX -O2 -std=c++17 -Wall -I"$SYN_INC" "$SRC/$prog.cpp" -L"$SYN_LIB" -Wl,-rpath,"$SYN_LIB" -lSynapse -ldl \
         -o "$OUT/$prog"
 done

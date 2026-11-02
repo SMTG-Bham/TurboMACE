@@ -94,6 +94,47 @@ Sources are in `bench/gaudi/`; build them with `bench/gaudi/build.sh`. All figur
   re-reading R), and R0 needs no `[E, n_out]` buffers. R0 is the default candidate; E4 compares
   them inside the real conv kernels.
 
+### E3: conv forward kernel (in progress)
+
+**Tools:**
+- `bench/gaudi/gen_conv.py` generates a model-specialised TPC-C conv forward kernel from an
+  exported `conv` op:
+  - CG coefficients, block offsets and trip counts are compile-time constants;
+  - an index-space member is (receiver chunk, instruction group, 64-channel block);
+  - groups pack instructions so their output rows fit a register budget of accumulators;
+  - per edge, the kernel loads the sender, spline row, t and the needed Y components as scalars,
+    forms the `CG·Y` products on the scalar unit, loads each sender row once, evaluates the
+    spline columns inline and does one vector-scalar MAC per (M, m1) pair.
+- `bench/gaudi/e3_conv.py` runs the kernel on a random receiver-sorted graph through
+  `bench/gaudi/run_node` and checks it against a float64 numpy reference.
+
+**Results, MACE-MP-0 medium layer 2** (10 instructions, 86 triples, 40 output rows, C=128):
+- **Correct:** maximum relative error 4.7e-7 to 5.9e-7 against float64.
+- **Speed:** 10k atoms × 60 neighbours (600k edges): **20.4 ns/edge** with register budget 21
+  (2 groups × 2 channel blocks) and explicit MACs. A budget of 16 gives 29.1 ns/edge, 28 gives
+  22.0, and a single group (spilling) gives 29.0. The number of receiver chunks (96–1536) makes
+  no difference.
+
+**Compiler findings:**
+- tpc-clang does not contract `a*b + c` into `mac`, even with `-ffp-contract=fast`. The generator
+  emits `v_f32_mac_b(x, scalar, acc, 0, 1, 0)` explicitly. That took the group-0 edge loop from
+  98 to 70 VLIW bundles and its spills from 20 to 2.
+- `-O3` takes over 150 s to compile, which is too slow for load-time specialisation. `-O2` takes
+  about 0.3–0.4 s.
+- Interleaving two edges per iteration (`--unroll 2`) is 1.3–1.7× slower. Not yet understood.
+
+**Open.** Each member-edge costs about 200 cycles against 70 bundles, so the loop is limited by
+the exposed latency of the per-edge dependent loads (scalar index, then sender row and spline
+rows). Candidates, to try next:
+- prefetch the next edge's scalars (software pipelining by register rotation);
+- one member covering both channel blocks with VLM accumulators, so per-edge scalar work and
+  `CG·Y` happen once per edge;
+- precomputed per-edge `CG·Y` products;
+- Y formed from the unit vector on the scalar unit.
+
+At 20 ns/edge, the layer-2 forward alone would take about 120 ms at 6M edges. The full step
+needs roughly another 2–3× from this kernel family to reach the A100-class target.
+
 ## MACE-MP-0 medium inventory
 
 `python -m bench.op_inventory model.tmace` prints this for any exported program.
