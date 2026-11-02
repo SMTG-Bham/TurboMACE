@@ -126,7 +126,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
   - Exact mode: within 1e-10 eV/atom and 1e-9 eV/Å.
   - Spline mode: within about 1e-8 eV/atom and 2e-6 eV/Å on MACE-MP-medium.
 - **CUDA (nvcc 12.6, A100):** all CUDA and torch-sim GPU tests pass. CUDA agrees with the CPU engine (magnitude-scaled tolerance) and with mace-torch, and results are deterministic run to run. fp32 mode matches mace-torch to about 2e-5 eV/atom and 2e-4 eV/Å (`tests/qualification/test_q1_parity.py::test_cuda_fp64_against_cpu_and_fp32_against_mace`, which with `test_cpu_against_mace` is the parity test of every variant; the unit files no longer repeat it).
-- **CPU fp32 (`precision="fp32"`):** 16 tests pass (nine model variants against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å, 2e-5 on stress; agreement with the fp64 engine; exact radial mode; determinism), and the CUDA suite still passes with the shared headers changed. Only synthetic models so far; accuracy on real checkpoints and the speed-up are measured separately.
+- **CPU fp32 (`precision="fp32"`):** all 24 model variants (every head) against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å, 2e-5 on stress (times max(1, |reference|), as CUDA fp32; chebyshev against the FD-checked reference executor), with splined and with exact radial functions (`tests/test_cpu_fp32.py::test_cpu_fp32_every_variant_matches_mace`, #23); agreement with the fp64 engine; determinism, and the CUDA suite still passes with the shared headers changed. Only synthetic models so far; accuracy on real checkpoints and the speed-up are measured separately.
 - **Linux CPU build** (OpenBLAS + gcc OpenMP) builds and passes the CPU tests.
 - **Speed:**
   - MACE-MP-medium fp64 on CPU: 20–33× faster than mace-torch for 64–1000 atoms.
