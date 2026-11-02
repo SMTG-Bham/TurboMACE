@@ -13,8 +13,10 @@
 
 #include "turbomace/lammps_api.h"
 
-#include <cuda_runtime.h>
 #include <mpi.h>
+#if __has_include(<mpi-ext.h>)
+#include <mpi-ext.h>  // OpenMPI: MPIX_Query_cuda_support
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -83,13 +85,23 @@ void PairTurboMACE::allocate()
 
 void PairTurboMACE::settings(int narg, char **arg)
 {
-  if (narg < 1) error->all(FLERR, "Illegal pair_style turbomace command: pair_style turbomace model.tmace [precision fp32|fp64] [chunk N]");
+  if (narg < 1)
+    error->all(FLERR, "Illegal pair_style turbomace command: pair_style turbomace model.tmace [precision fp32|fp64] "
+                      "[chunk N] [device cuda|cpu|auto] [gpu_aware yes|no|auto]");
   model_path = arg[0];
   for (int i = 1; i < narg; i += 2) {
     if (i + 1 >= narg) error->all(FLERR, "pair_style turbomace: missing value for {}", arg[i]);
     if (std::strcmp(arg[i], "precision") == 0) {
       precision = arg[i + 1];
       if (precision != "fp32" && precision != "fp64") error->all(FLERR, "pair_style turbomace: precision must be fp32 or fp64");
+    } else if (std::strcmp(arg[i], "device") == 0) {
+      device_kind = arg[i + 1];
+      if (device_kind != "cuda" && device_kind != "cpu" && device_kind != "auto")
+        error->all(FLERR, "pair_style turbomace: device must be cuda, cpu or auto");
+    } else if (std::strcmp(arg[i], "gpu_aware") == 0) {
+      gpu_aware_opt = arg[i + 1];
+      if (gpu_aware_opt != "yes" && gpu_aware_opt != "no" && gpu_aware_opt != "auto")
+        error->all(FLERR, "pair_style turbomace: gpu_aware must be yes, no or auto");
     } else if (std::strcmp(arg[i], "chunk") == 0) {
       chunk = utils::inumeric(FLERR, arg[i + 1], false, lmp);
       if (chunk < 1) error->all(FLERR, "pair_style turbomace: chunk must be positive");
@@ -100,23 +112,32 @@ void PairTurboMACE::settings(int narg, char **arg)
   load_model();
 }
 
-// Read the model natively on this rank's GPU: local rank modulo the visible GPUs (TM_LAMMPS_DEVICE overrides).
+// Read the model natively on this rank's GPU (local rank modulo the visible GPUs; TM_LAMMPS_DEVICE overrides) or
+// on the CPU (device cpu, or auto without a GPU; OpenMP threads per rank: OMP_NUM_THREADS).
 void PairTurboMACE::load_model()
 {
+  api = turbomace_lammps_api();
+  if (!api || api->version != TM_LAMMPS_API_VERSION)
+    error->one(FLERR, "pair_style turbomace: libturbomace_lammps has C table version {}, this plugin needs {}",
+               api ? api->version : -1, TM_LAMMPS_API_VERSION);
   MPI_Comm local;
   MPI_Comm_split_type(world, MPI_COMM_TYPE_SHARED, comm->me, MPI_INFO_NULL, &local);
   int local_rank = 0;
   MPI_Comm_rank(local, &local_rank);
   MPI_Comm_free(&local);
-  int ngpu = 0;
-  if (cudaGetDeviceCount(&ngpu) != cudaSuccess || ngpu == 0)
-    error->one(FLERR, "pair_style turbomace needs a CUDA device");
-  device = local_rank % ngpu;
-  if (const char *d = std::getenv("TM_LAMMPS_DEVICE")) device = std::atoi(d);
-  api = turbomace_lammps_api();
-  if (!api || api->version != TM_LAMMPS_API_VERSION)
-    error->one(FLERR, "pair_style turbomace: libturbomace_lammps has C table version {}, this plugin needs {}",
-               api ? api->version : -1, TM_LAMMPS_API_VERSION);
+  const int ngpu = device_kind == "cpu" ? 0 : api->cuda_devices();
+  if (device_kind == "cuda" && ngpu == 0) error->one(FLERR, "pair_style turbomace: no CUDA device (device cuda)");
+  on_cpu = ngpu == 0;
+  device = on_cpu ? -1 : local_rank % ngpu;
+  if (const char *d = std::getenv("TM_LAMMPS_DEVICE"); d && !on_cpu) device = std::atoi(d);
+  // The exchange with other ranks straight from device buffers needs a CUDA-aware MPI *transport*: OpenMPI built
+  // with CUDA reports support (MPIX_Query_cuda_support) but its default single-node path (pml ob1) segfaults on
+  // device pointers; pml ucx works. So it is opt-in: gpu_aware yes, or auto (trust the MPI's report).
+  gpu_aware = false;
+  if (!on_cpu && gpu_aware_opt == "yes") gpu_aware = true;
+#if defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
+  if (!on_cpu && gpu_aware_opt == "auto") gpu_aware = MPIX_Query_cuda_support() == 1;
+#endif
   if (api && state) api->destroy(state);
   char err[1024] = {0};
   state = api->load(model_path.c_str(), precision == "fp32", device, 0.0, 0, err, sizeof(err));
@@ -129,9 +150,15 @@ void PairTurboMACE::load_model()
   r_max = info.r_max;
   halo_cols = std::max<int64_t>(info.halo_width, 1);
   model_z.assign(info.atomic_numbers, info.atomic_numbers + info.n_elements);
-  if (comm->me == 0)
-    utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, CUDA device {} on rank 0\n", model_path,
-                   precision, r_max, model_z.size(), device);
+  if (comm->me == 0) {
+    if (on_cpu)
+      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the CPU\n", model_path, precision, r_max,
+                     model_z.size());
+    else
+      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, CUDA device {} on rank 0, {} exchange\n",
+                     model_path, precision, r_max, model_z.size(), device,
+                     kokkos_variant ? "KOKKOS gpu/aware" : gpu_aware ? "GPU-aware MPI" : "host-staged MPI");
+  }
 }
 
 int64_t PairTurboMACE::chunk_width() const
@@ -215,7 +242,7 @@ void PairTurboMACE::compute(int eflag, int vflag)
   double vir[9] = {0};
   tm_halo_spec halo{int64_t(peer_rank.size()), peer_rank.data(), send_off.data(), send_rows.data(),
                     recv_off.data(), recv_rows.data()};
-  const int rc = api->compute(state, 0, nlocal, nghost, int64_t(sender.size()), pos.data(), species.data(),
+  const int rc = api->compute(state, gpu_aware ? TM_DEVICE_EXCHANGE : 0, nlocal, nghost, int64_t(sender.size()), pos.data(), species.data(),
                               sender.data(), receiver.data(), &halo, version, chunk_width(),
                               &exchange_trampoline, this,
                               node_e.data(), frc.data(), vflag_global ? vir : nullptr, err, sizeof(err));

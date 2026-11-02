@@ -6,8 +6,9 @@
 #
 # LAMMPS_HEADER_DIR is the src directory of the LAMMPS version the plugin runs in (it needs lammpsplugin.h,
 # version.h and the core headers; scripts/lammps/fetch_headers.sh gets them for a release tag). The plugin
-# links libturbomace_lammps.so (built with TurboMACE's CUDA backend), which reads .tmace files natively and
-# runs the engine through the C table in cpp/include/turbomace/lammps_api.h: no Python at run time.
+# links libturbomace_lammps.so (built with TurboMACE; CPU engines always, the CUDA engine with the CUDA backend),
+# which reads .tmace files natively and runs the engine through the C table in
+# cpp/include/turbomace/lammps_api.h: no Python at run time.
 #
 # KOKKOS variant (turbomace/kk): configure with the LAMMPS build's nvcc_wrapper as the C++ compiler and
 #   -DTURBOMACE_KOKKOS=ON -DLAMMPS_BUILD_DIR=<the LAMMPS cmake build directory> -DKokkos_ARCH=sm_80
@@ -26,7 +27,6 @@ if(NOT EXISTS "${TURBOMACE_LAMMPS_LIBRARY}")
   message(FATAL_ERROR "set TURBOMACE_LAMMPS_LIBRARY to libturbomace_lammps.so (TurboMACE CUDA build directory)")
 endif()
 find_package(MPI REQUIRED COMPONENTS CXX)
-find_package(CUDAToolkit REQUIRED)
 
 option(TURBOMACE_KOKKOS "Also build pair_style turbomace/kk (needs a KOKKOS LAMMPS build)" OFF)
 set(TM_SOURCES turbomaceplugin.cpp pair_turbomace.cpp)
@@ -39,7 +39,7 @@ target_include_directories(turbomaceplugin PRIVATE ${LAMMPS_HEADER_DIR}
 # must match the LAMMPS build (the default; -DLAMMPS_BIGBIG builds need it here too)
 set(LAMMPS_SIZES "LAMMPS_SMALLBIG" CACHE STRING "LAMMPS integer sizes of the LAMMPS build")
 target_compile_definitions(turbomaceplugin PRIVATE ${LAMMPS_SIZES})
-target_link_libraries(turbomaceplugin PRIVATE MPI::MPI_CXX CUDA::cudart ${TURBOMACE_LAMMPS_LIBRARY})
+target_link_libraries(turbomaceplugin PRIVATE MPI::MPI_CXX ${TURBOMACE_LAMMPS_LIBRARY})
 get_filename_component(TM_LIB_DIR "${TURBOMACE_LAMMPS_LIBRARY}" DIRECTORY)
 set_target_properties(turbomaceplugin PROPERTIES PREFIX "" SUFFIX ".so" BUILD_RPATH "${TM_LIB_DIR}"
                       INSTALL_RPATH "${TM_LIB_DIR}")

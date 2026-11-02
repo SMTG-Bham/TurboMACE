@@ -1,19 +1,20 @@
 # LAMMPS
 
-`pair_style turbomace` runs a TurboMACE model inside LAMMPS on CUDA GPUs, one GPU per MPI rank. LAMMPS does
-the domain decomposition, ghost atoms, neighbour lists, migration, integration and I/O; the pair style
-evaluates each rank's owned and ghost atoms with the CUDA engine. Message passing needs the features of
+`pair_style turbomace` runs a TurboMACE model inside LAMMPS on CUDA GPUs (one GPU per MPI rank) or on CPUs.
+LAMMPS does the domain decomposition, ghost atoms, neighbour lists, migration, integration and I/O; the pair
+style evaluates each rank's owned and ghost atoms with the CUDA or CPU engine. Message passing needs the features of
 ghost atoms at every layer, so before each interaction layer after the first the engine fills the ghosts'
 layer inputs from their owners, and after that layer's backward pass it returns the ghosts' gradients (the
-same per-layer exchange as {doc}`compute`'s `turbomace.dd`). Ghosts that are periodic images of a rank's own
-atoms are copied on the GPU; rows owned by other ranks go directly to and from those ranks with MPI. The
-ghost shell is one cutoff (plus skin) wide, not one cutoff per layer, and the interaction layers skip the
-ghosts' per-atom work.
+same per-layer exchange as {doc}`compute`'s `turbomace.dd`). The exchanged values are everything a layer reads
+at its edges' senders: the convolution's input features and, in attention blocks, the sender term of the
+edge MLP. Ghosts that are periodic images of a rank's own atoms are copied locally; rows owned by other ranks
+go directly to and from those ranks with MPI. The ghost shell is one cutoff (plus skin) wide, not one cutoff
+per layer, and on the GPU the interaction layers skip the ghosts' per-atom work.
 
 It is a LAMMPS plugin: build it against the headers of the LAMMPS you run, then load it with
 `plugin load` (no LAMMPS rebuild). The plugin reads the `.tmace` file natively and drives the engine through
-`libturbomace_lammps.so`, a C library built with TurboMACE's CUDA backend (`cpp/include/turbomace/lammps_api.h`):
-no Python at run time.
+`libturbomace_lammps.so`, a C library built with TurboMACE (`cpp/include/turbomace/lammps_api.h`; the CPU
+engines always, the CUDA engine with the CUDA backend): no Python at run time.
 
 ```text
 plugin       load /path/turbomaceplugin.so
@@ -21,8 +22,17 @@ pair_style   turbomace model.tmace precision fp32
 pair_coeff   * * H O
 ```
 
-- `pair_style turbomace <model.tmace> [precision fp32|fp64] [chunk N]`: `precision` as in `turbomace.load`
-  (default `fp32`); `chunk` caps the columns per message of the per-layer exchange (default 256).
+- `pair_style turbomace <model.tmace> [precision fp32|fp64] [chunk N] [device cuda|cpu|auto]
+  [gpu_aware yes|no|auto]`:
+  - `precision` as in `turbomace.load` (default `fp32`);
+  - `chunk` caps the columns per message of the per-layer exchange (default 256);
+  - `device`: `auto` (default) uses a GPU when the process sees one, else the CPU; `cpu` runs the CPU engine
+    with `OMP_NUM_THREADS` OpenMP threads per rank;
+  - `gpu_aware`: `yes` passes the engine's device buffers straight to MPI for the exchange with other ranks
+    (no host staging); `auto` does so when the MPI reports CUDA support (`MPIX_Query_cuda_support`); `no`
+    (default) stages through pinned host memory. The MPI's *transport* must handle device memory: OpenMPI
+    built with CUDA reports support, but its default single-node path (`pml ob1`) crashes on device pointers;
+    use `mpirun --mca pml ucx` (or `OMPI_MCA_pml=ucx`).
 - `pair_coeff * * El1 El2 ...`: one element symbol per atom type, in type order. Every element must be in the
   model.
 - Needs `newton pair on` (the default) and atom IDs. Each rank uses GPU `local rank % visible GPUs`
@@ -35,12 +45,13 @@ pair_coeff   * * H O
 A plugin built with `TURBOMACE_KOKKOS=ON` also registers `pair_style turbomace/kk` (and `turbomace/kk/device`),
 which `-sf kk` selects. It is device resident: positions are read from the KOKKOS device view in place, the
 edges are built on the GPU from the KOKKOS neighbour list (only when it is rebuilt), forces and per-atom
-energies are added on the device. With a GPU-aware MPI (`-pk kokkos gpu/aware on`, the KOKKOS default when it
-detects one) the per-layer exchange with other ranks goes through device buffers too; otherwise through pinned
-host memory. Only the halo discovery at neighbour-list rebuilds runs on the host.
+energies are added on the device. With `-pk kokkos gpu/aware on` (the KOKKOS default when the MPI reports CUDA
+support) the per-layer exchange with other ranks goes through device buffers too; with `gpu/aware off`
+through pinned host memory. As above, the MPI transport must handle device memory (OpenMPI: `--mca pml ucx`).
+Only the halo discovery at neighbour-list rebuilds runs on the host.
 
 ```bash
-mpirun -np 4 lmp -k on g 4 -sf kk -pk kokkos newton on neigh half -in in.water
+mpirun --mca pml ucx -np 4 lmp -k on g 4 -sf kk -pk kokkos newton on neigh half -in in.water
 ```
 
 The pair style asks for its own full neighbour list, so the KOKKOS `neigh` setting does not matter (`neigh
@@ -49,8 +60,9 @@ full` with `newton on` is refused by KOKKOS itself). The LAMMPS build must use d
 
 ## Building
 
-TurboMACE built with CUDA provides `libturbomace_lammps.so` in its build directory (`build/cuda` with the
-cluster scripts). The plugin needs the LAMMPS `src` headers of the exact release you run (`lmp -h` prints it;
+TurboMACE provides `libturbomace_lammps.so` in its build directory (`build/cuda` with the cluster scripts; a
+build without CUDA has the CPU engines only; `-DTURBOMACE_LAMMPS_MARCH=native` compiles its CPU engine for the
+build machine, which is 1.4-1.7x faster than the portable default). The plugin needs the LAMMPS `src` headers of the exact release you run (`lmp -h` prints it;
 the PLUGIN package must be installed) and an MPI matching that build.
 
 ```bash
@@ -110,9 +122,33 @@ OpenMPI is not GPU-aware, and Kokkos border communication with device buffers cr
 TurboMACE 1.36 s (1.87x); from one to two GPUs symmetrix gains 1.76x, TurboMACE 1.88x.
 
 `turbomace/kk` against the plain plugin, same runs: 40k atoms 0.106 s per step both; 975k atoms on one GPU
-2.53 s against 2.55 s, on two 1.35 s against 1.36 s. The engine dominates the step, so keeping positions,
-forces and the edge list on the device saves little at these sizes; with a GPU-aware MPI it also keeps the
-exchange off the host (not tested here: BlueBEAR's OpenMPI is not GPU-aware).
+2.53 s against 2.55 s. The engine dominates the step, so keeping positions, forces and the edge list on the
+device saves little at these sizes.
+
+GPU-aware exchange, two A100s, 975k atoms, seconds per step (OpenMPI 5.0.3 with `--mca pml ucx`):
+
+| | host-staged exchange | GPU-aware exchange |
+|---|---|---|
+| `pair_style turbomace` | 1.354 | 1.285 (`gpu_aware yes`) |
+| `pair_style turbomace/kk` | 1.350 | 1.273 (`gpu/aware on`) |
+
+Energies agree to float32 rounding. The exchange is a few percent of the step on two GPUs of one node; its share,
+and the gain, grow with the number of ranks and across nodes.
+
+On CPUs (`device cpu`; `libturbomace_lammps.so` built with `-DTURBOMACE_LAMMPS_MARCH=native`; Xeon Platinum
+8360Y, 32 cores, MACE-OMAT-0 medium fp32, SrTiO3, 1 A skin), seconds per step:
+
+| atoms | 1 rank x 32 threads | 2 x 16 | 4 x 8 | 8 x 4 | 16 x 2 | 32 x 1 | `turbomace.compute` (32 threads) |
+|---|---|---|---|---|---|---|---|
+| 2,560 | 0.204 | 0.209 | 0.217 | 0.230 | 0.281 | 0.376 | 0.106 |
+| 8,640 | 0.562 | 0.564 | 0.577 | 0.594 | 0.686 | 0.824 | 0.374 |
+
+Energies agree to float32 rounding across all layouts. One rank with all cores is fastest at these sizes:
+every rank carries a ghost shell of one cutoff plus skin (7 A), and the CPU engine does the ghosts' per-atom
+layer work (the GPU skips it), so at 2,560 and 8,640 atoms a rank works on 3.0 and 2.2 times its own atoms.
+The skin pairs cost about 10% (0.01 A skin: 0.185 and 0.503 s). Larger systems per rank have relatively
+thinner shells; skipping ghost rows on the CPU as on the GPU would remove most of the difference to
+`turbomace.compute`.
 
 Energies agree to float32 rounding (975k atoms: 1.8e-7 eV/atom). The largest system on one A100: symmetrix
 975k atoms (1.31M needs another 2.5 GiB, 1.71M a 33 GiB buffer), TurboMACE 13.1M atoms (14.9M runs out of
@@ -123,5 +159,5 @@ and the exchange. Before the ghost rows were skipped the plugin took 116 ms (40k
 (975k on two GPUs). The per-layer exchange keeps periodic images of a rank's own atoms on the GPU (on one rank
 that is every ghost) and sends only the rows other ranks need, directly to the owning rank with MPI.
 
-Not done yet: CPU and Metal engines (the per-layer exchange is CUDA only), per-atom virials, and a run
-across nodes.
+Not done yet: the Metal engine (no per-layer exchange there), ghost-row skipping on the CPU, per-atom virials,
+and a run across nodes.

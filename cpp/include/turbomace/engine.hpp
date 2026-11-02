@@ -11,6 +11,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -159,6 +160,22 @@ class Engine {
     static const std::vector<real> empty;
     return it == inputs.end() ? empty : it->second;
   }
+
+  // Domain decomposition (#40, the CPU twin of CudaEngine::set_halo): the graph holds this rank's owned atoms
+  // (the only receivers) and its ghosts. send_off/recv_off are per-peer prefix offsets into send_rows (owned rows
+  // each peer needs) and recv_rows (ghost rows each peer owns), node indices in input order. Before every
+  // interaction layer after the first the engine packs those owned rows of the layer's input into its send
+  // buffer ([rows][cols], send_off order), calls callback(0, cols, send, recv) to fill the receive buffer with the
+  // peers' rows in recv_off order, and writes them into the ghost rows; after that layer's backward it packs the
+  // ghost rows' gradients (recv_off order, the ghost rows are then zeroed), calls callback(1, cols, send, recv)
+  // and adds the receive buffer (send_off order) to the owned rows, peer by peer. Layers wider than max_cols
+  // (0: no limit) go in column chunks. Ghost rows get no energy gradient (callers sum the owned node energies).
+  // Takes effect from the next compute(); clear_halo() ends it.
+  using HaloFn = std::function<void(int reverse, int64_t cols, const real* send, real* recv)>;
+  void set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows, const std::vector<int64_t>& recv_off,
+                const int32_t* recv_rows, int64_t max_cols, HaloFn callback);
+  void clear_halo() { halo = Halo{}; }
+  int64_t halo_width() const;  // floats per row of the widest exchanged layer input
   Options opt;
   int sh_lmax;
   double r_max;
@@ -189,6 +206,22 @@ class Engine {
   std::vector<double> g_vec;                 // dE/dvec per internal edge
   std::map<int, std::vector<real>> inputs;
   bool prepared = false;
+  struct Halo {
+    bool on = false;
+    std::vector<int64_t> send_off, recv_off;
+    std::vector<int32_t> send_user, recv_user;  // input order (as given)
+    std::vector<int64_t> send_idx, recv_idx;    // internal order, for the current graph
+    std::vector<uint8_t> ghost;                 // per internal node
+    int64_t mapped_version = -2, mapped_N = -1;
+    int64_t max_cols = 0;
+    std::vector<real> sendbuf, recvbuf;
+    HaloFn cb;
+  } halo;
+  // node values exchanged at op (in a layer after the first, the values op reads at edges' senders, at their first
+  // such reader: conv's features, edge_mlp's sender term); with set_halo only, or regardless (`any`)
+  std::vector<int> halo_values(size_t op, bool any = false) const;
+  void halo_map();                            // input-order halo rows to the current internal order
+  void halo_exchange(int v, bool reverse);
 };
 TM_PREC_END
 

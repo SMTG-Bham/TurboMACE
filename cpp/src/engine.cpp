@@ -154,6 +154,134 @@ void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int
 }
 #endif  // !TM_CPU_F32
 
+void Engine::set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows,
+                      const std::vector<int64_t>& recv_off, const int32_t* recv_rows, int64_t max_cols,
+                      HaloFn callback) {
+  if (send_off.empty() || recv_off.size() != send_off.size())
+    throw std::invalid_argument("set_halo: send_off and recv_off need one prefix offset per peer plus one");
+  for (size_t p = 0; p + 1 < send_off.size(); ++p)
+    if (send_off[p + 1] < send_off[p] || recv_off[p + 1] < recv_off[p] || send_off[0] != 0 || recv_off[0] != 0)
+      throw std::invalid_argument("set_halo: offsets must start at 0 and not decrease");
+  if (max_cols < 0) throw std::invalid_argument("set_halo: max_cols must be nonnegative");
+  Halo h;
+  h.send_off = send_off;
+  h.recv_off = recv_off;
+  h.send_user.assign(send_rows, send_rows + send_off.back());
+  h.recv_user.assign(recv_rows, recv_rows + recv_off.back());
+  h.max_cols = max_cols;
+  h.cb = std::move(callback);
+  h.on = true;
+  halo = std::move(h);
+}
+
+int64_t Engine::halo_width() const {
+  int64_t w = 0;
+  for (size_t i = 0; i < ops.size(); ++i)
+    for (int v : halo_values(i, true)) w = std::max(w, values[size_t(v)].width());
+  return w;
+}
+
+namespace {
+// node values an op reads at its edges' senders (they must be exact on ghost rows)
+template <class OpT>
+std::vector<int> sender_reads(const OpT& op, const std::string& kind) {
+  if (kind == "conv") return {op.in[0]};
+  if (kind == "edge_mlp") return {op.in[1]};
+  return {};
+}
+}  // namespace
+
+std::vector<int> Engine::halo_values(size_t op, bool any) const {
+  std::vector<int> out;
+  if (!any && !halo.on) return out;
+  const std::vector<int> mine = sender_reads(*ops[op], ops[op]->name());
+  if (mine.empty()) return out;
+  bool layer = false;  // a conv before: the values are made from neighbours' features
+  for (size_t j = 0; j < op; ++j) layer = layer || ops[j]->name() == "conv";
+  if (!layer) return out;
+  for (int v : mine) {
+    bool first = true;  // exchanged once, before its first reader at senders (gradients back after its backward)
+    for (size_t j = 0; j < op && first; ++j)
+      for (int u : sender_reads(*ops[j], ops[j]->name())) first = first && u != v;
+    if (first && std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
+  }
+  return out;
+}
+
+void Engine::halo_map() {
+  if (halo.mapped_version == graph_version && halo.mapped_N == g.N && graph_version >= 0) return;
+  const int64_t N = g.N;
+  auto map = [&](const std::vector<int32_t>& user, std::vector<int64_t>& out) {
+    out.resize(user.size());
+    for (size_t k = 0; k < user.size(); ++k) {
+      if (user[k] < 0 || user[k] >= N) throw std::out_of_range("halo row " + std::to_string(user[k]) + " out of range");
+      out[k] = node_inv[size_t(user[k])];
+    }
+  };
+  map(halo.send_user, halo.send_idx);
+  map(halo.recv_user, halo.recv_idx);
+  halo.ghost.assign(size_t(N), 0);
+  for (int64_t r : halo.recv_idx) halo.ghost[size_t(r)] = 1;
+  halo.mapped_version = graph_version;
+  halo.mapped_N = N;
+}
+
+void Engine::halo_exchange(int v, bool reverse) {
+  Value& d = values[size_t(v)];
+  std::vector<int64_t> off, dim, cum;  // per irreps block: offset (x N), row width, first column
+  int64_t width = 0;
+  if (d.kind == Kind::NodeFeat) {
+    for (size_t k = 0; k < d.ir.b.size(); ++k) {
+      off.push_back(d.ir.b[k].off);
+      dim.push_back(d.ir.block_dim(int(k)));
+      cum.push_back(width);
+      width += dim.back();
+    }
+  } else {
+    off = {0};
+    dim = {d.cols};
+    cum = {0};
+    width = d.cols;
+  }
+  const int64_t N = g.N, ns = halo.send_off.back(), nr = halo.recv_off.back();
+  const int64_t chunk = halo.max_cols > 0 ? std::min(width, halo.max_cols) : width;
+  const size_t cap = size_t(std::max<int64_t>({ns, nr, 1}) * std::max<int64_t>(chunk, 1));
+  if (halo.sendbuf.size() < cap) halo.sendbuf.resize(cap);
+  if (halo.recvbuf.size() < cap) halo.recvbuf.resize(cap);
+  real* src = reverse ? d.grad.data() : d.data.data();
+  // element (row, column q) of the value in its block-major layout
+  auto at = [&](int64_t row, int64_t q) -> int64_t {
+    size_t b = 0;
+    while (b + 1 < off.size() && q >= cum[b + 1]) ++b;
+    return N * off[b] + row * dim[b] + (q - cum[b]);
+  };
+  for (int64_t q0 = 0; q0 < width; q0 += chunk) {
+    const int64_t cw = std::min(chunk, width - q0);
+    real* sb = halo.sendbuf.data();
+    real* rb = halo.recvbuf.data();
+    if (!reverse) {  // owned rows to the ranks that hold them as ghosts; ghost rows from their owners
+      TM_PARALLEL_FOR
+      for (int64_t k = 0; k < ns; ++k)
+        for (int64_t q = 0; q < cw; ++q) sb[k * cw + q] = src[at(halo.send_idx[size_t(k)], q0 + q)];
+      halo.cb(0, cw, sb, rb);
+      TM_PARALLEL_FOR
+      for (int64_t k = 0; k < nr; ++k)
+        for (int64_t q = 0; q < cw; ++q) src[at(halo.recv_idx[size_t(k)], q0 + q)] = rb[k * cw + q];
+    } else {  // ghost rows' gradients back to their owners, added in peer order (a row can be a ghost on several)
+      for (int64_t k = 0; k < nr; ++k)
+        for (int64_t q = 0; q < cw; ++q) {
+          real& gq = src[at(halo.recv_idx[size_t(k)], q0 + q)];
+          sb[k * cw + q] = gq;
+        }
+      for (int64_t k = 0; k < nr; ++k)  // zeroed after packing: a ghost row may be listed for several peers
+        for (int64_t q = 0; q < cw; ++q) src[at(halo.recv_idx[size_t(k)], q0 + q)] = real(0);
+      halo.cb(1, cw, sb, rb);
+      for (int64_t k = 0; k < ns; ++k)  // sequential: an owned row can appear for several peers
+        for (int64_t q = 0; q < cw; ++q) src[at(halo.send_idx[size_t(k)], q0 + q)] += rb[k * cw + q];
+    }
+  }
+}
+
 void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
                          const int32_t* system, const int32_t* sender,
                          const int32_t* receiver) {
@@ -171,7 +299,9 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
   if (rebuild) {
     build_graph(N, E, S, species, system, sender, receiver);
     graph_version = nl_version;
+    halo.mapped_version = -2;
   }
+  if (halo.on) halo_map();
   // present elements: requested set, extended by anything in this graph
   {
     std::vector<int32_t> need = present;
@@ -269,7 +399,9 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
   // ------------------------------------------------------------ forward
   static const bool prof = env_flag("TM_PROFILE");
   auto now = [] { return std::chrono::steady_clock::now(); };
-  for (auto& op : ops) {
+  for (size_t i = 0; i < ops.size(); ++i) {
+    auto& op = ops[i];
+    for (int hv : halo_values(i)) halo_exchange(hv, false);  // this layer's inputs at ghosts from their owners
     auto t0 = now();
     op->forward(*this, g);
     if (prof)
@@ -299,16 +431,21 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
     return;
   }
   std::fill(values[E_id].grad.begin(), values[E_id].grad.end(), real(1));
-  for (auto it = ops.rbegin(); it != ops.rend(); ++it) {
+  if (halo.on)  // ghosts carry no energy
+    for (int64_t j = 0; j < N; ++j)
+      if (halo.ghost[size_t(j)]) values[E_id].grad[size_t(j)] = real(0);
+  for (size_t i = ops.size(); i-- > 0;) {
+    auto& op = ops[i];
     bool any = false;
-    for (int i : (*it)->in) any = any || values[i].needs_grad;
+    for (int k : op->in) any = any || values[k].needs_grad;
     if (any) {
       auto t0 = now();
-      (*it)->backward(*this, g);
+      op->backward(*this, g);
       if (prof)
-        fprintf(stderr, "bwd %-12s %8.3f ms\n", (*it)->name().c_str(),
+        fprintf(stderr, "bwd %-12s %8.3f ms\n", op->name().c_str(),
                 std::chrono::duration<double, std::milli>(now() - t0).count());
     }
+    for (int hv : halo_values(i)) halo_exchange(hv, true);  // ghost rows' gradients to their owners
   }
 
   // dE/dvec per edge from dE/dY and dE/dr

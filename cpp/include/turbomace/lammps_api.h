@@ -1,8 +1,8 @@
-/* C interface between the TurboMACE CUDA engine and the LAMMPS pair styles (#40).
+/* C interface between the TurboMACE engines and the LAMMPS pair styles (#40).
  *
- * libturbomace_lammps.so (built with the CUDA backend) exports turbomace_lammps_api(), a table of plain C
- * functions. The pair style loads a .tmace file through it (native reader, no Python) and evaluates a rank's
- * atoms each step.
+ * libturbomace_lammps.so exports turbomace_lammps_api(), a table of plain C functions. The pair style loads a
+ * .tmace file through it (native reader, no Python) onto a CUDA device or the CPU and evaluates a rank's atoms
+ * each step.
  *
  * One evaluation covers a rank's owned atoms (rows 0 .. nlocal-1) and ghosts (rows nlocal .. nlocal+nghost-1,
  * LAMMPS order). Edges run sender -> receiver with owned receivers only, positions are explicit (ghosts carry
@@ -17,8 +17,8 @@
  * `recv` receives their ghost rows (recv_off order); after that layer's backward, reverse = 1, `send` holds the
  * ghost rows' gradients (recv_off order) and `recv` receives the gradients for the send rows (send_off order),
  * which the engine adds. Rows are [rows][width] of the engine's element type (elem_size 8: double, 4: float);
- * width is at most chunk_width (wide layers go in column chunks). `send` and `recv` are pinned host memory, or
- * device memory with TM_DEVICE_EXCHANGE (for a GPU-aware MPI).
+ * width is at most chunk_width (wide layers go in column chunks). `send` and `recv` are host memory (pinned on
+ * CUDA), or device memory with TM_DEVICE_EXCHANGE (for a GPU-aware MPI).
  */
 #ifndef TURBOMACE_LAMMPS_API_H
 #define TURBOMACE_LAMMPS_API_H
@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-#define TM_LAMMPS_API_VERSION 3
+#define TM_LAMMPS_API_VERSION 4
 
 /* compute() flags */
 #define TM_DEVICE_INPUTS 1   /* x, species, sender, receiver are device pointers (else host) */
@@ -53,13 +53,15 @@ typedef struct tm_model_info {
   const int* atomic_numbers;   /* [n_elements], species order (valid while the state lives) */
   int64_t halo_width;          /* floats per row of the widest exchanged layer input */
   int node_inputs;             /* the model needs per-atom input features (not supported by the pair styles) */
+  int on_cpu;                  /* loaded on the CPU: compute takes host arrays only (flags 0) */
 } tm_model_info;
 
 typedef struct tm_lammps_api {
   int version; /* TM_LAMMPS_API_VERSION */
-  /* Read a .tmace file and build its CUDA engine on device `device` (fp32: float32 features, else float64).
-     spline_tol <= 0 and spline_budget <= 0 take the defaults of turbomace.load (1e-7; 1/16 of the device
-     memory in [512 MiB, 4 GiB]). Returns a state, or NULL with a message in err. */
+  /* Read a .tmace file and build its engine on CUDA device `device`, or on the CPU when device < 0 (OpenMP
+     threads: OMP_NUM_THREADS); fp32: float32 features, else float64. spline_tol <= 0 and spline_budget <= 0
+     take the defaults of turbomace.load (1e-7; CUDA 1/16 of the device memory in [512 MiB, 4 GiB], CPU 2 GiB).
+     Returns a state, or NULL with a message in err. */
   void* (*load)(const char* path, int fp32, int device, double spline_tol, int64_t spline_budget, char* err,
                 int errlen);
   void (*destroy)(void* state);
@@ -74,6 +76,8 @@ typedef struct tm_lammps_api {
                  const int32_t* species, const int32_t* sender, const int32_t* receiver,
                  const tm_halo_spec* halo, int64_t graph_version, int64_t chunk_width, tm_exchange_fn exchange,
                  void* user, double* node_energy, double* forces, double* virial, char* err, int errlen);
+  /* CUDA devices visible to this process (0 without CUDA or without a device) */
+  int (*cuda_devices)(void);
 } tm_lammps_api;
 
 const tm_lammps_api* turbomace_lammps_api(void);

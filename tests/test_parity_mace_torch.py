@@ -627,13 +627,12 @@ def test_domain_grid(dd_case, tmp_path, ranks, precision, tile_rows):
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("ranks", [1, 2])
-@pytest.mark.parametrize("variant", ["plain", "kk"])
+@pytest.mark.parametrize("variant", ["plain", "kk", "cpu"])
 def test_lammps(tmp_path, precision, ranks, variant):
-    """pair_style turbomace and turbomace/kk (one and two MPI ranks) against mace-torch."""
+    """pair_style turbomace (CUDA, and the CPU engine) and turbomace/kk, one and two MPI ranks, against mace-torch."""
     from test_lammps import BAR, _lammps, _structure, _thermo, _variant
 
-    PLUGIN, RUN = _variant(variant)
-    _need_cuda()
+    PLUGIN, RUN, extra = _variant(variant)
     from ase.io import write
     from helpers import make_model
     from turbomace.export.mace_export import export_model
@@ -650,7 +649,7 @@ boundary p p p
 atom_modify map array
 read_data data.lmp
 plugin load {PLUGIN}
-pair_style turbomace {path} precision {precision}
+pair_style turbomace {path} precision {precision} {extra}
 pair_coeff * * H C O
 compute vir all pressure NULL virial
 thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6]
@@ -665,9 +664,10 @@ run 0
     p = np.array(vals[2:8]) / BAR  # pressure tensor = -stress
     S = -np.array([[p[0], p[3], p[4]], [p[3], p[1], p[5]], [p[4], p[5], p[2]]])
     got = {"energy": np.array([vals[1]]), "forces": fl, "stress": S[None]}
-    key = "cuda/fp64/spline1e-7" if precision == "fp64" else "cuda/fp32/spline1e-7"
+    dev = "cpu" if variant == "cpu" else "cuda"
+    key = f"{dev}/fp64/spline1e-7" if precision == "fp64" else f"{dev}/fp32/spline1e-7"
     tol = T(key)
-    style = "turbomace/kk" if variant == "kk" else "turbomace"
+    style = {"kk": "turbomace/kk", "cpu": "turbomace (CPU)"}.get(variant, "turbomace")
     check_mace(f"LAMMPS pair_style {style}, {ranks} rank(s)", precision, "residual", ref, got, tol)
 
 

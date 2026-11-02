@@ -32,6 +32,7 @@ template <class DeviceType>
 PairTurboMACEKokkos<DeviceType>::PairTurboMACEKokkos(LAMMPS *lmp) : PairTurboMACE(lmp)
 {
   kokkosable = 1;
+  kokkos_variant = true;
   atomKK = (AtomKokkos *) atom;
   execution_space = ExecutionSpaceFromDevice<DeviceType>::space;
   datamask_read = X_MASK | F_MASK | TYPE_MASK | ENERGY_MASK | VIRIAL_MASK;
@@ -113,6 +114,7 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
 {
   ev_init(eflag, vflag, 0);
   if (vflag_atom) error->all(FLERR, "pair_style turbomace/kk does not compute per-atom virials");
+  if (on_cpu) error->all(FLERR, "pair_style turbomace/kk needs the model on a CUDA device (not device cpu)");
   if (eflag_atom) {
     memoryKK->destroy_kokkos(k_eatom, eatom);
     memoryKK->create_kokkos(k_eatom, eatom, maxeatom, "pair:eatom");

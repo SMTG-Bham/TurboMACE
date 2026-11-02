@@ -75,8 +75,9 @@ has the detail behind most items; this list is the order to work through them in
 - [x] LAMMPS pair style (#40): `lammps/` plugin, CUDA, per-layer ghost exchange (images on the GPU, other
       ranks by MPI), native `.tmace` reader in `libturbomace_lammps.so` (no Python), KOKKOS device-resident
       `turbomace/kk` (docs/workflow/lammps.md). Both paths are wanted: LAMMPS and `turbomace.dd`.
-- [ ] LAMMPS follow-ups: CPU and Metal engines (needs a halo exchange in those engines), per-atom virials, a
-      2-node scaling run, a GPU-aware MPI run of `turbomace/kk`.
+- [x] LAMMPS on CPUs (`device cpu`, CPU engine halo) and GPU-aware MPI exchange (`gpu_aware`, `turbomace/kk`
+      `gpu/aware on`; OpenMPI needs `pml ucx`).
+- [ ] LAMMPS follow-ups: Metal engine (needs a halo exchange there), per-atom virials, a 2-node scaling run.
 - [ ] Barostats and NpT MD (#41): `turbomace.md` and `turbomace.dd` (cell, grid and domains rescale).
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
       boundaries in `turbomace.dd`.

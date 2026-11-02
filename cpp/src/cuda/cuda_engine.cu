@@ -404,7 +404,9 @@ struct CudaEngineImpl {
     std::function<void(int, int64_t)> cb;     // (0 forward, 1 reverse; row width)
   } halo;
   void halo_exchange(int v, bool reverse);
-  bool halo_value(int op, int& v) const;  // op is an interaction layer (conv) whose input is exchanged
+  // node values exchanged at op: in a layer after the first, the values op reads at edges' senders (conv's
+  // features, edge_mlp's sender term), at their first such reader; with a halo set, or regardless (`any`)
+  std::vector<int> halo_values(int op, bool any = false) const;
   void check_regen();  // TM_REGEN_CHECK: every tile's regenerated edges against the stored ones
   int64_t sender_chunk = 0;
   std::vector<Tile> chunks;
@@ -3675,12 +3677,8 @@ void TM_ENGINE::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_id
 int64_t TM_ENGINE::halo_width() const {  // floats per row of the widest exchanged layer input
   auto& E = *impl;
   int64_t w = 0;
-  bool first = true;
-  for (const auto& op : E.ops)
-    if (op->tag == "conv") {
-      if (!first) w = std::max(w, E.values[size_t(op->in[0])].width());
-      first = false;
-    }
+  for (int i = 0; i < int(E.ops.size()); ++i)
+    for (int v : E.halo_values(i, true)) w = std::max(w, E.values[size_t(v)].width());
   return w;
 }
 void TM_ENGINE::clear_halo() {
@@ -5160,14 +5158,26 @@ static __global__ void k_map_local(int64_t n, const int32_t* __restrict__ inv, i
   if (i < n) idx[i] = inv[idx[i]];
 }
 
-bool CudaEngineImpl::halo_value(int op, int& v) const {
-  if (!halo.on || ops[size_t(op)]->tag != "conv") return false;
-  for (int j = 0; j < op; ++j)
-    if (ops[size_t(j)]->tag == "conv") {  // not the first layer: its input is made from neighbours' features
-      v = ops[size_t(op)]->in[0];
-      return true;
-    }
-  return false;
+static std::vector<int> sender_reads(const COp& op) {  // node values an op reads at its edges' senders
+  if (op.tag == "conv") return {op.in[0]};
+  if (op.tag == "edge_mlp") return {op.in[1]};
+  return {};
+}
+std::vector<int> CudaEngineImpl::halo_values(int op, bool any) const {
+  std::vector<int> out;
+  if (!any && !halo.on) return out;
+  const std::vector<int> mine = sender_reads(*ops[size_t(op)]);
+  if (mine.empty()) return out;
+  bool layer = false;  // a conv before: the values are made from neighbours' features
+  for (int j = 0; j < op; ++j) layer = layer || ops[size_t(j)]->tag == "conv";
+  if (!layer) return out;
+  for (int v : mine) {
+    bool first = true;  // exchanged once, before its first reader at senders (gradients back after its backward)
+    for (int j = 0; j < op && first; ++j)
+      for (int u : sender_reads(*ops[size_t(j)])) first = first && u != v;
+    if (first && std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
+  }
+  return out;
 }
 
 void CudaEngineImpl::halo_exchange(int v, bool reverse) {
@@ -5750,7 +5760,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   prof.end();
   for (int i = 0; i < int(E.ops.size());) {
     const int ti = E.tseg_first[size_t(i)];
-    if (int hv = -1; E.halo_value(i, hv)) {  // this layer's input from the other ranks (#38)
+    for (int hv : E.halo_values(i)) {  // this layer's inputs at ghosts from their owners (#38)
       prof.begin("halo forward");
       E.halo_exchange(hv, false);
       prof.end();
@@ -5937,7 +5947,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       }
       E.tile_bind(ts, false);
       E.full_view();
-      if (int hv = -1; E.halo_value(ts.first, hv)) {  // ghost rows' gradients to their owners (#38)
+      for (int hv : E.halo_values(ts.first)) {  // ghost rows' gradients to their owners (#38)
         prof.begin("halo reverse");
         E.halo_exchange(hv, true);
         prof.end();
@@ -5961,7 +5971,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       op.backward(E);
       prof.end();
     }
-    if (int hv = -1; E.halo_value(i, hv)) {
+    for (int hv : E.halo_values(i)) {
       prof.begin("halo reverse");
       E.halo_exchange(hv, true);
       prof.end();

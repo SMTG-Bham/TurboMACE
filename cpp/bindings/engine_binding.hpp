@@ -129,6 +129,35 @@ inline void bind_engine(nb::module_& m, const char* name) {
              get_radial(e, id)->debug(rs, s, t, spline, o, d);
              return std::make_pair(o, d);
            })
+      .def(
+          "set_halo",
+          [](Engine& e, const std::vector<int64_t>& send_off, I32 send_rows, const std::vector<int64_t>& recv_off,
+             I32 recv_rows, int64_t max_cols, nb::callable callback) {
+            // the domain-decomposition halo (#40; Engine::set_halo): callback(reverse, cols, send, recv) gets
+            // NumPy views of the engine's buffers ([rows * cols] of the feature type) and fills recv
+            if (send_off.empty() || recv_off.size() != send_off.size())
+              throw nb::value_error("send_off and recv_off need one prefix offset per peer plus one");
+            if (int64_t(send_rows.size()) != send_off.back() || int64_t(recv_rows.size()) != recv_off.back())
+              throw nb::value_error("send_rows / recv_rows must have send_off[-1] / recv_off[-1] entries");
+            const int64_t ns = send_off.back(), nr = recv_off.back();
+            nb::object cb = callback;
+            e.set_halo(send_off, send_rows.data(), recv_off, recv_rows.data(), max_cols,
+                       [cb, ns, nr](int reverse, int64_t cols, const real* send, real* recv) {
+                         nb::gil_scoped_acquire gil;
+                         const size_t n_out = size_t((reverse ? nr : ns) * cols);
+                         const size_t n_in = size_t((reverse ? ns : nr) * cols);
+                         // views of the engine's buffers (an owner with a no-op deleter: without one nanobind
+                         // would hand Python a copy, and writes to recv would be lost)
+                         nb::capsule keep(recv, [](void*) noexcept {});
+                         nb::ndarray<nb::numpy, real, nb::ndim<1>> so(const_cast<real*>(send), {n_out}, keep);
+                         nb::ndarray<nb::numpy, real, nb::ndim<1>> ri(recv, {n_in}, keep);
+                         cb(reverse, cols, so, ri);
+                       });
+          },
+          nb::arg("send_off"), nb::arg("send_rows"), nb::arg("recv_off"), nb::arg("recv_rows"),
+          nb::arg("max_cols"), nb::arg("callback"))
+      .def("clear_halo", &Engine::clear_halo)
+      .def_prop_ro("halo_width", &Engine::halo_width)
       .def_prop_ro("spline_error", [](Engine& e) { return e.last_spline_error; })
       .def_prop_ro("notices", [](Engine& e) { return e.notices; })
       .def(
