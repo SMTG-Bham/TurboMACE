@@ -6409,6 +6409,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       }
     }
     if (!updated) CK(cudaGraphInstantiate(&E.gexec, gr.handle, 0));
+    if (env_flag("TM_DEBUG")) fprintf(stderr, "cuda graph: %s\n", updated ? "updated in place" : "instantiated");
     std::copy(key, key + 8, E.gkey);
     std::copy(key, key + 8, E.gwarm);
   }
