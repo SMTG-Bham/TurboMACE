@@ -651,69 +651,126 @@ struct RadialOp : Op, RadialFn {
     std::vector<int> capped(kSeg, 0);
     double err_all = 0;
     static constexpr double kTs[3] = {0.25, 0.5, 0.75};
-    blas_serial();
-#ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(dynamic, 1)  // 32 segments: one per task (was 16, so two threads did all)
-#endif
-    for (int sgi = 0; sgi < kSeg; ++sgi) {
-      const double a = sgi * seg_len;
-      if (a + seg_len <= rmin) continue;
+    // sampled interpolation error of segment sgi with n intervals for one element pair
+    struct SearchScratch {
       RexBuf<double> buf;
       std::vector<double> rr, Y, D;
       std::vector<int> ks;
-      int32_t n = 4;
+    };
+    auto seg_err = [&](int sgi, int32_t n, const std::pair<int, int>& pr, SearchScratch& sc) {
+      const double a = sgi * seg_len;
+      const double hh = seg_len / n;
       double err = 0;
-      for (; n <= 4096; n *= 2) {
-        const double hh = seg_len / n;
-        err = 0;
-        const int stride = std::max(1, n / 64);
-        ks.clear();
-        for (int k = 0; k < n; k = k == n - 1 ? n : std::min(k + stride, n - 1))
-          if (a + k * hh + hh >= rmin) ks.push_back(k);
-        // rows per sampled interval: its two knots (clamped), then the three test points
-        const int64_t m = int64_t(ks.size()), rows = 5 * m;
-        rr.resize(size_t(rows));
-        Y.resize(size_t(rows * n_out));
-        D.resize(size_t(rows * n_out));
-        for (int64_t q = 0; q < m; ++q) {
-          const double r0 = a + ks[size_t(q)] * hh;
-          rr[size_t(5 * q)] = knot_r(r0);
-          rr[size_t(5 * q + 1)] = knot_r(r0 + hh);
-          for (int j = 0; j < 3; ++j) rr[size_t(5 * q + 2 + j)] = r0 + kTs[j] * hh;
-        }
-        for (const auto& pr : pairs) {
-          eval_rows(rows, rr.data(), pr.first, pr.second, Y.data(), D.data(), buf);
-          for (int64_t q = 0; q < m; ++q) {
-            const double r0 = a + ks[size_t(q)] * hh;
-            const double* y0 = &Y[size_t(5 * q * n_out)];
-            const double* d0 = &D[size_t(5 * q * n_out)];
-            const double* y1 = y0 + n_out;
-            const double* d1 = d0 + n_out;
-            for (int j = 0; j < 3; ++j) {
-              const double t = kTs[j];
-              if (r0 + t * hh < rmin) continue;
-              const double* ye = y0 + (2 + j) * n_out;
-              const double* de = d0 + (2 + j) * n_out;
-              // Value error and derivative error over a 0.1 A length scale.
-              for (int64_t c = 0; c < n_out; ++c) {
-                const double A = y0[c], B = hh * d0[c], m1 = hh * d1[c];
-                const double C = 3 * (y1[c] - A) - 2 * B - m1, Dd = 2 * (A - y1[c]) + B + m1;
-                const double v = A + t * (B + t * (C + t * Dd));
-                const double dv = (B + t * (2 * C + 3 * t * Dd)) / hh;
-                err = std::max(err, scaled_error(v - ye[c], colmax[c]));
-                err = std::max(err, scaled_error(0.1 * (dv - de[c]), colmax[c]));
-              }
-            }
+      const int stride = std::max(1, n / 64);
+      auto& ks = sc.ks;
+      ks.clear();
+      for (int k = 0; k < n; k = k == n - 1 ? n : std::min(k + stride, n - 1))
+        if (a + k * hh + hh >= rmin) ks.push_back(k);
+      // rows per sampled interval: its two knots (clamped), then the three test points
+      const int64_t m = int64_t(ks.size()), rows = 5 * m;
+      sc.rr.resize(size_t(rows));
+      sc.Y.resize(size_t(rows * n_out));
+      sc.D.resize(size_t(rows * n_out));
+      for (int64_t q = 0; q < m; ++q) {
+        const double r0 = a + ks[size_t(q)] * hh;
+        sc.rr[size_t(5 * q)] = knot_r(r0);
+        sc.rr[size_t(5 * q + 1)] = knot_r(r0 + hh);
+        for (int j = 0; j < 3; ++j) sc.rr[size_t(5 * q + 2 + j)] = r0 + kTs[j] * hh;
+      }
+      eval_rows(rows, sc.rr.data(), pr.first, pr.second, sc.Y.data(), sc.D.data(), sc.buf);
+      for (int64_t q = 0; q < m; ++q) {
+        const double r0 = a + ks[size_t(q)] * hh;
+        const double* y0 = &sc.Y[size_t(5 * q * n_out)];
+        const double* d0 = &sc.D[size_t(5 * q * n_out)];
+        const double* y1 = y0 + n_out;
+        const double* d1 = d0 + n_out;
+        for (int j = 0; j < 3; ++j) {
+          const double t = kTs[j];
+          if (r0 + t * hh < rmin) continue;
+          const double* ye = y0 + (2 + j) * n_out;
+          const double* de = d0 + (2 + j) * n_out;
+          // Value error and derivative error over a 0.1 A length scale.
+          for (int64_t c = 0; c < n_out; ++c) {
+            const double A = y0[c], B = hh * d0[c], m1 = hh * d1[c];
+            const double C = 3 * (y1[c] - A) - 2 * B - m1, Dd = 2 * (A - y1[c]) + B + m1;
+            const double v = A + t * (B + t * (C + t * Dd));
+            const double dv = (B + t * (2 * C + 3 * t * Dd)) / hh;
+            err = std::max(err, scaled_error(v - ye[c], colmax[c]));
+            err = std::max(err, scaled_error(0.1 * (dv - de[c]), colmax[c]));
           }
         }
-        if (err <= eng.opt.spline_tol || !std::isfinite(err)) break;
       }
-      nseg[sgi] = std::min<int32_t>(n, 4096);
-      capped[sgi] = err > eng.opt.spline_tol;
+      return err;
+    };
+    // TM_TABLE_LEVEL=0 (A/B): one task per segment walks its powers of two over every pair in order, so the
+    // segments that need 1024-4096 intervals finish last on a few threads. Default: level-synchronous, one task
+    // per (active segment, pair) at each power, a segment stops once all its pairs meet the tolerance. Same
+    // evaluations and the same maxima, so the same tables.
+    static const bool by_level = [] {
+      const char* v = std::getenv("TM_TABLE_LEVEL");
+      return !(v && std::string(v) == "0");
+    }();
+    blas_serial();
+    if (by_level) {
+      std::vector<int32_t> cur(kSeg, 4);
+      std::vector<int> active;
+      for (int sgi = 0; sgi < kSeg; ++sgi)
+        if (!(sgi * seg_len + seg_len <= rmin)) active.push_back(sgi);
+      std::vector<double> terr;
+      while (!active.empty()) {
+        const int64_t na = int64_t(active.size()), n_tasks = na * P;
+        terr.assign(size_t(n_tasks), 0.0);
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel if (n_tasks > 1)
+#endif
+        {
+          SearchScratch sc;
+#ifdef TURBOMACE_OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+          for (int64_t task = 0; task < n_tasks; ++task) {
+            const int sgi = active[size_t(task / P)];
+            terr[size_t(task)] = seg_err(sgi, cur[size_t(sgi)], pairs[size_t(task % P)], sc);
+          }
+        }
+        std::vector<int> next;
+        for (int64_t ia = 0; ia < na; ++ia) {
+          const int sgi = active[size_t(ia)];
+          double err = 0;
+          for (int64_t pi = 0; pi < P; ++pi) err = std::max(err, terr[size_t(ia * P + pi)]);
+          if (err <= eng.opt.spline_tol || !std::isfinite(err) || cur[size_t(sgi)] >= 4096) {
+            nseg[size_t(sgi)] = cur[size_t(sgi)];
+            capped[size_t(sgi)] = err > eng.opt.spline_tol;
+            err_all = std::max(err_all, err);
+          } else {
+            cur[size_t(sgi)] *= 2;
+            next.push_back(sgi);
+          }
+        }
+        active.swap(next);
+      }
+    } else {
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(dynamic, 1)  // 32 segments: one per task (was 16, so two threads did all)
+#endif
+      for (int sgi = 0; sgi < kSeg; ++sgi) {
+        const double a = sgi * seg_len;
+        if (a + seg_len <= rmin) continue;
+        SearchScratch sc;
+        int32_t n = 4;
+        double err = 0;
+        for (; n <= 4096; n *= 2) {
+          err = 0;
+          for (const auto& pr : pairs) err = std::max(err, seg_err(sgi, n, pr, sc));
+          if (err <= eng.opt.spline_tol || !std::isfinite(err)) break;
+        }
+        nseg[sgi] = std::min<int32_t>(n, 4096);
+        capped[sgi] = err > eng.opt.spline_tol;
 #ifdef TURBOMACE_OPENMP
 #pragma omp critical
 #endif
-      err_all = std::max(err_all, err);
+        err_all = std::max(err_all, err);
+      }
     }
     if (!std::isfinite(err_all))
       throw std::runtime_error("radial spline preparation encountered nonfinite values or derivatives");
