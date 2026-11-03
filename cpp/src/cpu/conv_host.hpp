@@ -11,7 +11,9 @@
 // so that each output row is read and written once per edge and instruction.
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "ops_common.hpp"
 #include "simd.hpp"
@@ -134,6 +136,60 @@ struct ConvOp : Op {
   int64_t n_pairs_total = 0;
   std::vector<int64_t> t_off;  // offset of each instruction's pairs in the per-edge T buffer
 
+  // Fused sender pass (TM_CONV_FUSE=0 disables, #23 residual): when every edge e = s->n has a reverse edge
+  // rev[e] = n->s with exactly the negated vector (so the same r) and the radial weights do not depend on the
+  // direction (radial function, not pair-ordered), the receiver pass of node n also forms dE/dH[n] from the
+  // reverse edges of its incoming edges: same weights, so the separate sender pass and its spline evaluations go.
+  std::vector<int64_t> rev;
+  bool rev_sym = false;  // weights checked direction-independent for the current map
+
+  // true when rev (rebuilt if needed) pairs every edge with its reverse and the weights are symmetric
+  bool reverse_map(const Graph& g, const WeightSource& R) {
+    const int64_t E = g.E;
+    if (!R.R || E == 0 || int64_t(g.vec.size()) != 3 * E) return false;
+    auto valid = [&](int64_t e, int64_t q) {
+      return q >= 0 && q < E && g.sender[q] == g.receiver[e] && g.receiver[q] == g.sender[e] &&
+             g.vec[3 * q] == -g.vec[3 * e] && g.vec[3 * q + 1] == -g.vec[3 * e + 1] &&
+             g.vec[3 * q + 2] == -g.vec[3 * e + 2];
+    };
+    int bad = 0;
+    if (int64_t(rev.size()) == E) {
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) reduction(| : bad)
+#endif
+      for (int64_t e = 0; e < E; ++e) bad |= valid(e, rev[size_t(e)]) ? 0 : 1;
+      if (!bad) return rev_sym;
+    }
+    rev.assign(size_t(E), -1);
+    bad = 0;
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(dynamic, 1024) reduction(| : bad)
+#endif
+    for (int64_t e = 0; e < E; ++e) {
+      const int64_t s = g.sender[e];
+      int64_t hit = -1, nhit = 0;
+      for (int64_t q = g.row_ptr[s]; q < g.row_ptr[s + 1]; ++q)
+        if (valid(e, q)) { hit = q; ++nhit; }
+      if (nhit != 1) bad |= 1;
+      rev[size_t(e)] = hit;
+    }
+    rev_sym = false;
+    if (bad) { rev.clear(); return false; }
+    // weights must not depend on the direction: compare both directions of one edge per ordered species pair
+    std::vector<real> w0(size_t(wncol)), w1(size_t(wncol));
+    std::vector<char> seen(size_t(g.n_el) * size_t(g.n_el), 0);
+    for (int64_t e = 0; e < E; ++e) {
+      const int a = g.species[g.sender[e]], b = g.species[g.receiver[e]];
+      if (a == b || seen[size_t(a) * g.n_el + b]) continue;
+      seen[size_t(a) * g.n_el + b] = 1;
+      R.get(g, e, w0.data(), nullptr);
+      R.get(g, rev[size_t(e)], w1.data(), nullptr);
+      if (std::memcmp(w0.data(), w1.data(), w0.size() * sizeof(real)) != 0) { rev.clear(); return false; }
+    }
+    rev_sym = true;
+    return true;
+  }
+
   ConvOp(const Params& p) {
     ir_in = Irreps::from(p.ints("irreps_in"));
     ir_out = Irreps::from(p.ints("irreps_out"));
@@ -218,6 +274,45 @@ struct ConvOp : Op {
       real t = 0;
       for (int k = I.pair_k[p]; k < I.pair_k[p + 1]; ++k) t += I.tcg[k] * Y[I.sh_off + I.tm2[k]];
       T[p] = t;
+    }
+  }
+
+  // dE/dH of the sender of one edge and instruction: gh[m1][u] += w[u] * sum_{pairs (M, m1)} T[p] go[M][u]
+  template <int CC>
+  static inline void send_instr(const Instr& I, const real* T, const real* gob, const real* __restrict wb,
+                                real* gh, real* tmpp, int64_t Cn_) {
+    const int64_t Cn = CC ? CC : Cn_;
+    for (int m1 = 0; m1 < I.d1; ++m1) {
+      const int a0 = I.mm_ptr[m1], np = I.mm_ptr[m1 + 1] - a0;
+      if (np == 0) continue;
+      real* __restrict gm = gh + m1 * Cn;
+      const int32_t* pp = I.mm_pairs.data() + a0;
+      if (np == 1) {
+        const real t0 = T[pp[0]];
+        const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
+        for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * (t0 * g0[u]);
+      } else if (np == 2) {
+        const real t0 = T[pp[0]], t1 = T[pp[1]];
+        const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
+        const real* __restrict g1 = gob + int64_t(I.pM[pp[1]]) * Cn;
+        for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * (t0 * g0[u] + t1 * g1[u]);
+      } else if (np == 3) {
+        const real t0 = T[pp[0]], t1 = T[pp[1]], t2 = T[pp[2]];
+        const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
+        const real* __restrict g1 = gob + int64_t(I.pM[pp[1]]) * Cn;
+        const real* __restrict g2 = gob + int64_t(I.pM[pp[2]]) * Cn;
+        for (int64_t u = 0; u < Cn; ++u)
+          gm[u] += wb[u] * (t0 * g0[u] + t1 * g1[u] + t2 * g2[u]);
+      } else {
+        real* __restrict tp = tmpp;
+        for (int64_t u = 0; u < Cn; ++u) tp[u] = 0;
+        for (int q = 0; q < np; ++q) {
+          const real tq = T[pp[q]];
+          const real* __restrict gq = gob + int64_t(I.pM[pp[q]]) * Cn;
+          for (int64_t u = 0; u < Cn; ++u) tp[u] += tq * gq[u];
+        }
+        for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * tp[u];
+      }
     }
   }
 
@@ -324,16 +419,27 @@ struct ConvOp : Op {
     const real* GO = eng.val(out).grad.data();
     const int64_t nY = Yv.cols;
     real* gr = eng.val(eng.r_id).grad.data();
+    static const bool fuse_env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return !(v && std::string(v) == "0"); }();
+    const bool fuse = fuse_env && Hv.needs_grad && reverse_map(g, R);
+    real* GHf = fuse ? Hv.grad.data() : nullptr;
+    const bool setf = ovw(0);
+    const int64_t idim = ir_in.dim;
 
-    // receiver pass: dE/dY and dE/dr per edge
+    // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
     TM_PARALLEL_FOR_DYN
     for (int64_t n = 0; n < N; ++n) {
-      thread_local ScratchBuf w, dw, gw, Tb, gT;
+      thread_local ScratchBuf w, dw, gw, Tb, gT, Tr, gacc, tmp;
       w.resize(size_t(wncol));
       dw.resize(size_t(wncol));
       gw.resize(size_t(wncol));
       Tb.resize(size_t(n_pairs_total));
       gT.resize(size_t(n_pairs_total));
+      if (fuse) {
+        Tr.resize(size_t(n_pairs_total));
+        gacc.resize(size_t(idim));
+        gacc.zero(size_t(idim));
+        tmp.resize(size_t(Cn));
+      }
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         R.get(g, e, w.p, dw.p);
         gw.zero(size_t(wncol));
@@ -385,16 +491,32 @@ struct ConvOp : Op {
             for (int k = I.pair_k[pi]; k < I.pair_k[pi + 1]; ++k)
               gY[I.sh_off + I.tm2[k]] += I.tcg[k] * gp;
           }
+          if (fuse) {  // reverse edge n -> s: same weights, its own harmonics, dE/dout of s
+            real* Tq = Tr.p + t_off[ii];
+            pair_T(I, Yv.data.data() + rev[size_t(e)] * nY, Tq);
+            send_instr<CC>(I, Tq, GO + N * Bo.off + s * I.d2 * Cn, wb, gacc.p + Bi.off, tmp.p, Cn);
+          }
         }
         R.add_grad(e, gw.p, dw.p, gr);
       }
+      if (fuse)
+        for (size_t b = 0; b < ir_in.b.size(); ++b) {
+          const auto& Bi = ir_in.b[b];
+          const int64_t w_ = ir_in.block_dim(int(b));
+          real* dst = GHf + N * Bi.off + n * w_;
+          const real* src = gacc.p + Bi.off;
+          if (setf)
+            std::memcpy(dst, src, size_t(w_) * sizeof(real));
+          else
+            for (int64_t k = 0; k < w_; ++k) dst[k] += src[k];
+        }
     }
+    if (fuse) return;
 
     // sender pass: dE/dH (gathers over edges grouped by sender; deterministic)
     if (!Hv.needs_grad) return;
     real* GH = Hv.grad.data();
-    const bool set = ovw(0);  // every sender row is written
-    const int64_t idim = ir_in.dim;
+    const bool set = setf;  // every sender row is written
     TM_PARALLEL_FOR_DYN
     for (int64_t s = 0; s < N; ++s) {
       thread_local ScratchBuf w, gacc, Tb, tmp;
@@ -416,39 +538,7 @@ struct ConvOp : Op {
           const real* __restrict wb = w.p + (I.w_off - wcol0);
           real* T = Tb.p + t_off[ii];
           pair_T(I, Y, T);
-          real* gh = gacc.p + Bi.off;
-          for (int m1 = 0; m1 < I.d1; ++m1) {
-            const int a0 = I.mm_ptr[m1], np = I.mm_ptr[m1 + 1] - a0;
-            if (np == 0) continue;
-            real* __restrict gm = gh + m1 * Cn;
-            const int32_t* pp = I.mm_pairs.data() + a0;
-            if (np == 1) {
-              const real t0 = T[pp[0]];
-              const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
-              for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * (t0 * g0[u]);
-            } else if (np == 2) {
-              const real t0 = T[pp[0]], t1 = T[pp[1]];
-              const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
-              const real* __restrict g1 = gob + int64_t(I.pM[pp[1]]) * Cn;
-              for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * (t0 * g0[u] + t1 * g1[u]);
-            } else if (np == 3) {
-              const real t0 = T[pp[0]], t1 = T[pp[1]], t2 = T[pp[2]];
-              const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
-              const real* __restrict g1 = gob + int64_t(I.pM[pp[1]]) * Cn;
-              const real* __restrict g2 = gob + int64_t(I.pM[pp[2]]) * Cn;
-              for (int64_t u = 0; u < Cn; ++u)
-                gm[u] += wb[u] * (t0 * g0[u] + t1 * g1[u] + t2 * g2[u]);
-            } else {
-              real* __restrict tp = tmp.p;
-              for (int64_t u = 0; u < Cn; ++u) tp[u] = 0;
-              for (int q = 0; q < np; ++q) {
-                const real tq = T[pp[q]];
-                const real* __restrict gq = gob + int64_t(I.pM[pp[q]]) * Cn;
-                for (int64_t u = 0; u < Cn; ++u) tp[u] += tq * gq[u];
-              }
-              for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * tp[u];
-            }
-          }
+          send_instr<CC>(I, T, gob, wb, gacc.p + Bi.off, tmp.p, Cn);
         }
       }
       for (size_t b = 0; b < ir_in.b.size(); ++b) {
