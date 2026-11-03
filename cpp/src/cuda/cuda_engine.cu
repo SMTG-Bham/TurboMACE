@@ -1951,6 +1951,87 @@ __global__ void k_symcon_bwd(int64_t N, SymDev d, SymBlockDev b, const int32_t* 
     GX[N * d.comp_off[i] + (n * d.comp_d[i] + d.comp_m[i]) * int64_t(d.C) + u] += gx[i];
 }
 
+// Depth-first walk of the union monomial forest of every output block (#23, TM_SYMCON_DFS): one thread per
+// (node, channel), one launch for all blocks. A monomial's value and gradient live only while its subtree is walked,
+// so per-thread state is the walk depth (<= correlation) instead of every stored monomial (the kernels above keep
+// up to kMaxStore values and gradients per thread in local memory). walk[4 i] = {last component, depth, first pair,
+// end pair} in preorder; pair p = {output slot, coefficient row in the concatenated table [n_slots][P_total][C]}.
+constexpr int kWalkDepth = 8;
+constexpr int kWalkOut = 64;  // output components of all blocks
+struct SymWalkDev {
+  int n_walk, n_out, P_total, ovw;
+  const int32_t *walk, *pairs;
+  const fp* coef;
+  const int64_t* out_off;     // per output slot: block offset (times N)
+  const int32_t *out_d, *out_m;
+};
+__global__ void k_symcon_fwd_walk(int64_t N, SymDev d, SymWalkDev w, const int32_t* species,
+                                  const fp* __restrict__ in, fp* __restrict__ O) {
+  const int64_t gid = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (gid >= N * d.C) return;
+  const int64_t n = gid / d.C;
+  const int u = int(gid % d.C);
+  fp X[kMaxComp], val[kWalkDepth], acc[kWalkOut];
+  sym_gather(d, in, N, n, u, X);
+  for (int s = 0; s < w.n_out; ++s) acc[s] = 0;
+  const int slot = d.el_slot[d.agnostic ? 0 : species[n]];
+  const fp* cf = w.coef + int64_t(slot) * w.P_total * d.C + u;
+  for (int i = 0; i < w.n_walk; ++i) {
+    const int4 t = reinterpret_cast<const int4*>(w.walk)[i];
+    const fp v = t.y == 0 ? X[t.x] : val[t.y - 1] * X[t.x];
+    val[t.y] = v;
+    for (int p = t.z; p < t.w; ++p) {
+      const int2 pr = reinterpret_cast<const int2*>(w.pairs)[p];
+      acc[pr.x] += cf[int64_t(pr.y) * d.C] * v;
+    }
+  }
+  for (int s = 0; s < w.n_out; ++s)
+    O[N * w.out_off[s] + (n * w.out_d[s] + w.out_m[s]) * int64_t(d.C) + u] = acc[s];
+}
+__global__ void k_symcon_bwd_walk(int64_t N, SymDev d, SymWalkDev w, const int32_t* species,
+                                  const fp* __restrict__ in, const fp* __restrict__ GO,
+                                  fp* __restrict__ GX) {
+  const int64_t gid = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (gid >= N * d.C) return;
+  const int64_t n = gid / d.C;
+  const int u = int(gid % d.C);
+  fp X[kMaxComp], gx[kMaxComp], go[kWalkOut], val[kWalkDepth], g[kWalkDepth];
+  int lst[kWalkDepth];
+  sym_gather(d, in, N, n, u, X);
+  for (int i = 0; i < d.n_comp; ++i) gx[i] = 0;
+  for (int s = 0; s < w.n_out; ++s)
+    go[s] = GO[N * w.out_off[s] + (n * w.out_d[s] + w.out_m[s]) * int64_t(d.C) + u];
+  const int slot = d.el_slot[d.agnostic ? 0 : species[n]];
+  const fp* cf = w.coef + int64_t(slot) * w.P_total * d.C + u;
+  int top = -1;
+  auto finish = [&](int k) {
+    if (k == 0) {
+      gx[lst[0]] += g[0];
+    } else {
+      gx[lst[k]] += g[k] * val[k - 1];
+      g[k - 1] += g[k] * X[lst[k]];
+    }
+  };
+  for (int i = 0; i < w.n_walk; ++i) {
+    const int4 t = reinterpret_cast<const int4*>(w.walk)[i];
+    for (; top >= t.y; --top) finish(top);
+    val[t.y] = t.y == 0 ? X[t.x] : val[t.y - 1] * X[t.x];
+    lst[t.y] = t.x;
+    fp gg = 0;
+    for (int p = t.z; p < t.w; ++p) {
+      const int2 pr = reinterpret_cast<const int2*>(w.pairs)[p];
+      gg += cf[int64_t(pr.y) * d.C] * go[pr.x];
+    }
+    g[t.y] = gg;
+    top = t.y;
+  }
+  for (; top >= 0; --top) finish(top);
+  for (int i = 0; i < d.n_comp; ++i) {
+    fp* dst = GX + N * d.comp_off[i] + (n * d.comp_d[i] + d.comp_m[i]) * int64_t(d.C) + u;
+    *dst = (w.ovw ? fp(0) : *dst) + gx[i];
+  }
+}
+
 // ============================================================================ ops
 struct CEmbed : COp {
   Irreps ir;
@@ -3299,6 +3380,27 @@ struct CSymcon : COp {
   cuda_detail::DriverModule jit_mod;  // NVRTC-specialised kernels (monomials, entries and indices baked in)
   CUfunction jit_fwd = nullptr, jit_bwd = nullptr;
   bool jit_tried = false;
+  // depth-first walk of the union monomial forest (#23): NVRTC code generation and the generic walk kernels.
+  // TM_SYMCON_DFS=0 restores the per-block kernels with every stored monomial live (A/B).
+  const bool dfs = [] {
+    const char* e = std::getenv("TM_SYMCON_DFS");
+    return !(e && std::string(e) == "0");
+  }();
+  struct WNode {
+    int32_t last, depth, pb, pe;
+  };
+  struct WPair {
+    int32_t slot, blk, q;
+  };
+  std::vector<WNode> wnodes;  // preorder
+  std::vector<WPair> wpairs;
+  std::vector<int32_t> slot_base;  // first output slot of each block
+  int n_out = 0, max_depth = 0;
+  bool walk_ok = false;  // the generic walk kernels can run this model
+  SymWalkDev wd{};
+  DBuf<int32_t> w_walk, w_pairs, w_out_d, w_out_m;
+  DBuf<int64_t> w_out_off;
+  DBuf<fp> w_coef;  // [n_slots][P_total][C]
   explicit CSymcon(const Params& p) : host(p) {
     std::vector<int64_t> co;
     std::vector<int32_t> cd;
@@ -3350,10 +3452,195 @@ struct CSymcon : COp {
       K.dev.pmono = K.pmono.p;
       K.dev.coef = K.coef.p;
     }
+    if (dfs) build_walk();
     if (!jit_tried) {
       jit_tried = true;
       build_jit(E);
     }
+    if (dfs && walk_ok && !jit_fwd) upload_walk();
+  }
+
+  // union of every block's monomials as a forest (a monomial's parent is its prefix), children ordered by their
+  // last component, flattened in preorder; each node lists the (output slot, block, coefficient row) of its pairs
+  void build_walk() {
+    struct TNode {
+      int32_t last = -1, depth = 0;
+      std::map<int32_t, int32_t> kids;
+      std::vector<WPair> pairs;
+    };
+    std::vector<TNode> t;
+    std::map<int32_t, int32_t> roots;
+    slot_base.clear();
+    n_out = 0;
+    for (const auto& B : host.blocks) {
+      slot_base.push_back(n_out);
+      n_out += 2 * B.L + 1;
+    }
+    for (size_t b = 0; b < host.blocks.size(); ++b) {
+      const auto& B = host.blocks[b];
+      std::vector<int32_t> id(size_t(B.n_mono));
+      for (int64_t i = 0; i < B.n_mono; ++i) {  // parents come first (topological order)
+        auto& kids = B.parent[i] < 0 ? roots : t[size_t(id[size_t(B.parent[i])])].kids;
+        auto it = kids.find(B.last[i]);
+        if (it == kids.end()) {
+          TNode nd;
+          nd.last = B.last[i];
+          nd.depth = B.parent[i] < 0 ? 0 : t[size_t(id[size_t(B.parent[i])])].depth + 1;
+          t.push_back(std::move(nd));
+          // re-find the container: push_back may have moved the parent's map
+          auto& kids2 = B.parent[i] < 0 ? roots : t[size_t(id[size_t(B.parent[i])])].kids;
+          it = kids2.emplace(B.last[i], int32_t(t.size() - 1)).first;
+        }
+        id[size_t(i)] = it->second;
+      }
+      for (size_t q = 0; q < B.pM.size(); ++q)
+        t[size_t(id[size_t(B.pmono[q])])].pairs.push_back({slot_base[b] + B.pM[q], int32_t(b), int32_t(q)});
+    }
+    wnodes.clear();
+    wpairs.clear();
+    max_depth = 0;
+    std::vector<int32_t> st;
+    for (auto it = roots.rbegin(); it != roots.rend(); ++it) st.push_back(it->second);
+    while (!st.empty()) {
+      const TNode& nd = t[size_t(st.back())];
+      st.pop_back();
+      WNode w{nd.last, nd.depth, int32_t(wpairs.size()), 0};
+      for (const auto& pr : nd.pairs) wpairs.push_back(pr);
+      w.pe = int32_t(wpairs.size());
+      wnodes.push_back(w);
+      max_depth = std::max(max_depth, nd.depth + 1);
+      for (auto it = nd.kids.rbegin(); it != nd.kids.rend(); ++it) st.push_back(it->second);
+    }
+    walk_ok = n_out <= kWalkOut && max_depth <= kWalkDepth;
+  }
+
+  // device tables of the generic walk kernels (only when the NVRTC kernels are not used)
+  void upload_walk() {
+    std::vector<int32_t> wk, pr, od, om;
+    std::vector<int64_t> oo;
+    for (const auto& w : wnodes) wk.insert(wk.end(), {w.last, w.depth, w.pb, w.pe});
+    std::vector<int64_t> pbase;
+    int64_t P_total = 0;
+    for (const auto& B : host.blocks) {
+      pbase.push_back(P_total);
+      P_total += int64_t(B.pM.size());
+    }
+    for (const auto& p : wpairs) pr.insert(pr.end(), {p.slot, int32_t(pbase[size_t(p.blk)] + p.q)});
+    for (size_t b = 0; b < host.blocks.size(); ++b) {
+      const int dd = 2 * host.blocks[b].L + 1;
+      for (int m = 0; m < dd; ++m) {
+        oo.push_back(host.ir_out.b[b].off);
+        od.push_back(dd);
+        om.push_back(m);
+      }
+    }
+    const int64_t C = host.C;
+    std::vector<fp> cf(size_t(host.n_slots * P_total * C));
+    for (int sl = 0; sl < host.n_slots; ++sl)
+      for (size_t b = 0; b < host.blocks.size(); ++b) {
+        const auto& B = host.blocks[b];
+        const int64_t P = int64_t(B.pM.size());
+        std::copy(B.coef.begin() + sl * P * C, B.coef.begin() + (sl + 1) * P * C,
+                  cf.begin() + (sl * P_total + pbase[b]) * C);
+      }
+    w_walk.upload(wk);
+    w_pairs.upload(pr);
+    w_out_d.upload(od);
+    w_out_m.upload(om);
+    w_out_off.upload(oo);
+    w_coef.upload(cf);
+    wd.n_walk = int(wnodes.size());
+    wd.n_out = n_out;
+    wd.P_total = int(P_total);
+    wd.walk = w_walk.p;
+    wd.pairs = w_pairs.p;
+    wd.coef = w_coef.p;
+    wd.out_off = w_out_off.p;
+    wd.out_d = w_out_d.p;
+    wd.out_m = w_out_m.p;
+  }
+
+  // NVRTC source of the depth-first walk: one scope per monomial (its value w<depth>, in the backward pass also its
+  // gradient g<depth>), so the live state is the walk depth plus the accumulators
+  std::string gen_src_dfs() const {
+    std::ostringstream o;
+    o.precision(17);
+    o << "typedef " << (std::is_same_v<fp, float> ? "float" : "double") << " fp;\n";
+    std::string params;
+    for (size_t b = 0; b < host.blocks.size(); ++b) params += ", const fp* __restrict__ cf" + std::to_string(b);
+    std::ostringstream g;
+    g << "  const long long gid = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n  if (gid >= N * C) return;\n"
+      << "  const long long n = gid / C;\n  const int u = (int)(gid % C);\n";
+    for (int i = 0; i < host.n_comp; ++i) {
+      const auto& B = host.ir_in.b[host.comp_block[i]];
+      g << "  const fp x" << i << " = in[N * " << B.off << "LL + (n * " << 2 * B.l + 1 << "LL + " << host.comp_m[i]
+        << ") * C + u];\n";
+    }
+    g << "  const int slot = el_slot[" << (host.agnostic ? "0" : "species[n]") << "];\n";
+    for (size_t b = 0; b < host.blocks.size(); ++b)
+      g << "  const fp* c" << b << " = cf" << b << " + (long long)slot * " << host.blocks[b].pM.size() << "LL * C + u;\n";
+    auto wexpr = [](const WNode& w) {
+      return w.depth == 0 ? "x" + std::to_string(w.last)
+                          : "w" + std::to_string(w.depth - 1) + " * x" + std::to_string(w.last);
+    };
+    auto out_at = [&](int b, int m, const char* arr) {
+      const int dd = 2 * host.blocks[size_t(b)].L + 1;
+      return std::string(arr) + "[N * " + std::to_string(host.ir_out.b[size_t(b)].off) + "LL + (n * " +
+             std::to_string(dd) + "LL + " + std::to_string(m) + ") * C + u]";
+    };
+    // ---- forward
+    o << "extern \"C\" __global__ void symcon_fwd_jit(long long N, int C, const int* __restrict__ species, "
+         "const int* __restrict__ el_slot, const fp* __restrict__ in, fp* __restrict__ O"
+      << params << ") {\n" << g.str();
+    for (int sl = 0; sl < n_out; ++sl) o << "  fp a" << sl << " = 0;\n";
+    int open = 0;
+    for (const auto& w : wnodes) {
+      for (; open > w.depth; --open) o << "}\n";
+      o << "{ const fp w" << w.depth << " = " << wexpr(w) << ";\n";
+      for (int p = w.pb; p < w.pe; ++p)
+        o << "a" << wpairs[size_t(p)].slot << " += c" << wpairs[size_t(p)].blk << "[" << wpairs[size_t(p)].q
+          << "LL * C] * w" << w.depth << ";\n";
+      open = w.depth + 1;
+    }
+    for (; open > 0; --open) o << "}\n";
+    for (size_t b = 0; b < host.blocks.size(); ++b)
+      for (int m = 0; m < 2 * host.blocks[b].L + 1; ++m)
+        o << "  " << out_at(int(b), m, "O") << " = a" << slot_base[b] + m << ";\n";
+    o << "}\n";
+    // ---- backward
+    o << "extern \"C\" __global__ void symcon_bwd_jit(long long N, int C, const int* __restrict__ species, "
+         "const int* __restrict__ el_slot, const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX"
+      << params << ", int ovw) {\n" << g.str();
+    for (int i = 0; i < host.n_comp; ++i) o << "  fp gx" << i << " = 0;\n";
+    for (size_t b = 0; b < host.blocks.size(); ++b)
+      for (int m = 0; m < 2 * host.blocks[b].L + 1; ++m)
+        o << "  const fp go" << slot_base[b] + m << " = " << out_at(int(b), m, "GO") << ";\n";
+    std::vector<int32_t> lasts;  // last component of each open scope
+    auto close = [&]() {
+      const int k = int(lasts.size()) - 1;
+      const int l = lasts.back();
+      if (k == 0) o << "gx" << l << " += g0; }\n";
+      else
+        o << "gx" << l << " += g" << k << " * w" << k - 1 << "; g" << k - 1 << " += g" << k << " * x" << l << "; }\n";
+      lasts.pop_back();
+    };
+    for (const auto& w : wnodes) {
+      while (int(lasts.size()) > w.depth) close();
+      o << "{ const fp w" << w.depth << " = " << wexpr(w) << "; fp g" << w.depth << " = 0;\n";
+      for (int p = w.pb; p < w.pe; ++p)
+        o << "g" << w.depth << " += c" << wpairs[size_t(p)].blk << "[" << wpairs[size_t(p)].q << "LL * C] * go"
+          << wpairs[size_t(p)].slot << ";\n";
+      lasts.push_back(w.last);
+    }
+    while (!lasts.empty()) close();
+    for (int i = 0; i < host.n_comp; ++i) {
+      const auto& B = host.ir_in.b[host.comp_block[i]];
+      const std::string at = "GX[N * " + std::to_string(B.off) + "LL + (n * " + std::to_string(2 * B.l + 1) + "LL + " +
+                             std::to_string(host.comp_m[i]) + ") * C + u]";
+      o << "  " << at << " = (ovw ? (fp)0 : " << at << ") + gx" << i << ";\n";
+    }
+    o << "}\n";
+    return o.str();
   }
 
   // monomial value expression of block B, monomial index `mo` (stored ones are v<i>, leaves are computed)
@@ -3466,21 +3753,36 @@ struct CSymcon : COp {
         "the symmetric contraction could not use the NVRTC-specialised kernels (see the NVRTC "
         "message on standard error, if any; check that libnvrtc is available): using the generic "
         "CUDA kernels, which are much slower";
-    size_t total = 0;
-    for (const auto& B : host.blocks) {
-      int n_store = 0;
-      for (auto pr : B.parent) n_store = std::max(n_store, pr + 1);
-      if (n_store > 160 || B.pM.size() > 1500) {
+    // depth-first walk: the generated code has one line per monomial and per pair, and its live state is the
+    // walk depth, so only the code size is limited (TM_SYMCON_JIT_MAX, default 16000 lines per kernel)
+    const char* symcon_dfs_notice =
+        "the symmetric contraction of this model is too large for the NVRTC-specialised kernels "
+        "(limit: TM_SYMCON_JIT_MAX monomials plus coefficient entries, default 16000, and 64 input components): "
+        "using the generic depth-first CUDA kernels, which are slower";
+    if (dfs) {
+      const char* lim_env = std::getenv("TM_SYMCON_JIT_MAX");
+      const size_t lim = lim_env && *lim_env ? size_t(std::atoll(lim_env)) : size_t(16000);
+      if (host.n_comp > 64 || n_out > 64 || wnodes.size() + wpairs.size() > lim) {
+        E.notify(walk_ok ? symcon_dfs_notice : symcon_size_notice);
+        return;
+      }
+    } else {
+      size_t total = 0;
+      for (const auto& B : host.blocks) {
+        int n_store = 0;
+        for (auto pr : B.parent) n_store = std::max(n_store, pr + 1);
+        if (n_store > 160 || B.pM.size() > 1500) {
+          E.notify(symcon_size_notice);
+          return;
+        }
+        total += B.pM.size() + size_t(n_store);
+      }
+      if (host.n_comp > 64 || total > 4000) {
         E.notify(symcon_size_notice);
         return;
       }
-      total += B.pM.size() + size_t(n_store);
     }
-    if (host.n_comp > 64 || total > 4000) {
-      E.notify(symcon_size_notice);
-      return;
-    }
-    if (!nvrtc_load(gen_src(), "symcon.cu", E.device, jit_mod)) {
+    if (!nvrtc_load(dfs ? gen_src_dfs() : gen_src(), "symcon.cu", E.device, jit_mod)) {
       E.notify(symcon_fail_notice);
       return;
     }
@@ -3508,10 +3810,17 @@ struct CSymcon : COp {
         throw cuda_detail::RuntimeError("NVRTC symcon forward launch failed");
       return;
     }
+    if (use_walk()) {
+      const int64_t thr = E.gv.N * d.C;
+      k_symcon_fwd_walk<<<nblocks(thr, 128), 128, 0, E.stream>>>(E.gv.N, d, wd, E.gv.species.p,
+                                                                 E.val(in[0]).data.p, E.val(out).data.p);
+      return;
+    }
     for (auto& K : blks)
       k_symcon_fwd<<<unsigned(E.gv.N), threads, 0, E.stream>>>(E.gv.N, d, K.dev, E.gv.species.p,
                                                               E.val(in[0]).data.p, E.val(out).data.p);
   }
+  bool use_walk() const { return dfs && walk_ok && !jit_fwd; }
   void backward(CudaEngineImpl& E) override {
     if (E.gv.N == 0 || !E.val(in[0]).needs_grad) return;
     if (jit_bwd) {
@@ -3530,12 +3839,21 @@ struct CSymcon : COp {
         throw cuda_detail::RuntimeError("NVRTC symcon backward launch failed");
       return;
     }
+    if (use_walk()) {
+      SymWalkDev w = wd;
+      w.ovw = ovw(0) ? 1 : 0;
+      const int64_t thr = E.gv.N * d.C;
+      k_symcon_bwd_walk<<<nblocks(thr, 128), 128, 0, E.stream>>>(E.gv.N, d, w, E.gv.species.p, E.val(in[0]).data.p,
+                                                                 E.val(out).grad.p, E.val(in[0]).grad.p);
+      return;
+    }
     for (auto& K : blks)
       k_symcon_bwd<<<unsigned(E.gv.N), threads, 0, E.stream>>>(
           E.gv.N, d, K.dev, E.gv.species.p, E.val(in[0]).data.p, E.val(out).grad.p,
           E.val(in[0]).grad.p);
   }
-  bool may_overwrite(int q) const override { return q == 0 && jit_bwd != nullptr; }  // generic path accumulates
+  // the NVRTC and the walk kernels write every component of every row once; the per-block generic kernels accumulate
+  bool may_overwrite(int q) const override { return q == 0 && (jit_bwd != nullptr || use_walk()); }
 };
 
 struct CEdgeMlp : COp {
