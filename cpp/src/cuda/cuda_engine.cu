@@ -3792,7 +3792,15 @@ struct CSymcon : COp {
       jit_mod.reset();
       E.notify(symcon_fail_notice);
     }
-    if (env_flag("TM_DEBUG") && jit_fwd) fprintf(stderr, "symcon: NVRTC kernels ready\n");
+    if (env_flag("TM_DEBUG") && jit_fwd) {
+      int rf = 0, lf = 0, rb = 0, lb = 0;
+      cuFuncGetAttribute(&rf, CU_FUNC_ATTRIBUTE_NUM_REGS, jit_fwd);
+      cuFuncGetAttribute(&lf, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, jit_fwd);
+      cuFuncGetAttribute(&rb, CU_FUNC_ATTRIBUTE_NUM_REGS, jit_bwd);
+      cuFuncGetAttribute(&lb, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, jit_bwd);
+      fprintf(stderr, "symcon: NVRTC kernels ready (%s; %zu walk nodes, %zu pairs; registers/local bytes fwd %d/%d, "
+              "bwd %d/%d)\n", dfs ? "depth-first" : "stored monomials", wnodes.size(), wpairs.size(), rf, lf, rb, lb);
+    }
   }
   void forward(CudaEngineImpl& E) override {
     if (E.gv.N == 0) return;
