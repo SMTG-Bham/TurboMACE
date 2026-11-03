@@ -115,11 +115,14 @@ np.savez({out!r}, **{{k: r[k] for k in ("energy", "forces", "stress")}})
 """
 
 
-@pytest.mark.parametrize("name", ["residual", "att"])
+@pytest.mark.parametrize("name,env", [("residual", "TM_REX_CHUNK=7"), ("att", "TM_REX_CHUNK=7"),
+                                      ("residual", "TM_REX_DIRECT=0"), ("no_apply_cutoff", "TM_REX_DIRECT=0"),
+                                      ("density", "TM_REX_DIRECT=0"), ("no_apply_cutoff", "TM_REX_CHUNK=7")])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_exact_chunked_forward_matches(name, precision, tmp_path):
+def test_cuda_exact_chunked_forward_matches(name, env, precision, tmp_path):
     """The exact MLP runs in chunks of edges through one shared scratch (#23): tiny chunks (TM_REX_CHUNK, read
-    once per process, so in a subprocess) give the single-chunk result."""
+    once per process, so in a subprocess) give the single-chunk result. The last layer writing straight into the
+    weights with the cutoff folded into its input (#23 follow-up) matches the old layer path (TM_REX_DIRECT=0)."""
     import os
     import subprocess
     import sys
@@ -128,10 +131,10 @@ def test_cuda_exact_chunked_forward_matches(name, precision, tmp_path):
     base = engine_on_oracle_graph(load(prog, device="cuda", precision=precision, radial="exact"), o)
     out = tmp_path / "chunked.npz"
     code = _CHUNKED.format(tests=os.path.dirname(__file__), name=name, precision=precision, out=str(out))
-    env = dict(os.environ, TM_REX_CHUNK="7")
-    subprocess.run([sys.executable, "-c", code], env=env, check=True)
+    key, val = env.split("=")
+    subprocess.run([sys.executable, "-c", code], env=dict(os.environ, **{key: val}), check=True)
     got = np.load(out)
-    tol = 1e-12 if precision == "fp64" else 1e-5
+    tol = (1e-12 if key == "TM_REX_CHUNK" else 1e-11) if precision == "fp64" else 1e-5
     for k in ("energy", "forces", "stress"):
         assert rel(base[k], got[k]) < tol, (k, rel(base[k], got[k]))
 
