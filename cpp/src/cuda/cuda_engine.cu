@@ -1274,11 +1274,25 @@ __global__ void k_node_div_v(int64_t N, NdBlocks B, fp a, fp b, const fp* __rest
     for (int64_t q = threadIdx.x; q < B.w[k]; q += blockDim.x) yv[base + q] = nd_scale(xv[base + q], inv);
   }
 }
-template <int V>
+// The edge_sum backward of rho's producer, fused into the node_div backward (TM_NODE_DIV=2, the default, when
+// rho has no other consumer and the plan is untiled): dE/dr[e] += dE/drho[n] * d(rho column)/dr for the node's
+// edges, with the same dE/drho value and the same per-edge arithmetic as k_edge_sum's backward.
+struct NdEdgeSum {
+  const fp* Wm = nullptr;  // exact radial MLP: materialised value / d/dr ([E, n_out]); else the spline table
+  const fp* dWm = nullptr;
+  int64_t col = 0;
+  const int64_t* row_ptr = nullptr;
+  const int32_t *snd = nullptr, *species = nullptr, *species_r = nullptr;
+  const double* r = nullptr;
+  fp* gr = nullptr;
+};
+template <int V, bool ES = false>
 __global__ void k_node_div_bwd_v(int64_t N, NdBlocks B, fp a, fp b, const fp* __restrict__ rho, const fp* __restrict__ y,
-                                 const fp* __restrict__ gy, fp* gx, fp* grho, bool set_gx) {
+                                 const fp* __restrict__ gy, fp* gx, fp* grho, bool set_gx, DSpline sp,
+                                 NdEdgeSum es) {
   using T = typename NdVec<V>::T;
   __shared__ fp wsum[32];
+  __shared__ fp go_s;
   const int64_t n = blockIdx.x;
   const fp inv = fp(1) / (a * rho[n] + b);
   const T* yv = reinterpret_cast<const T*>(y);
@@ -1301,7 +1315,23 @@ __global__ void k_node_div_bwd_v(int64_t N, NdBlocks B, fp a, fp b, const fp* __
   if (threadIdx.x == 0) {
     fp t = 0;
     for (int w = 0; w < int(blockDim.x >> 5); ++w) t += wsum[w];  // fixed order: deterministic
-    grho[n] += -a * t * inv;
+    if constexpr (ES) go_s = fp(0) + -a * t * inv;  // as the zeroed rho gradient plus this op's term
+    else grho[n] += -a * t * inv;
+  }
+  if constexpr (ES) {
+    __syncthreads();
+    const fp go = go_s;
+    for (int64_t e = es.row_ptr[n] + threadIdx.x; e < es.row_ptr[n + 1]; e += blockDim.x) {
+      if (es.Wm) {
+        if (es.r[e] >= sp.r_cut) continue;
+        es.gr[e] += go * es.dWm[e * sp.n_out + es.col];
+        continue;
+      }
+      const fp* row;
+      fp tt, ih;
+      if (!sp.locate(es.species[es.snd[e]], es.species_r[n], es.r[e], row, tt, ih)) continue;
+      es.gr[e] += go * sp.der(row, tt, ih, es.col);
+    }
   }
 }
 
@@ -2432,11 +2462,17 @@ struct CEdgeSum : COp {
     E.val(out).cols = 1;
   }
   void forward(CudaEngineImpl& E) override {
+    bwd_done = false;
     k_edge_sum<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
         E.gv.N, spline_of(E, in[0]), wm(E), dwm(E), col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
         E.gv.species.p, E.gv.r.p, nullptr, E.val(out).data.p, nullptr);
   }
+  bool bwd_done = false;  // set by the consuming node_div when it did this backward (fused, this call only)
   void backward(CudaEngineImpl& E) override {
+    if (bwd_done) {
+      bwd_done = false;
+      return;
+    }
     k_edge_sum<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
         E.gv.N, spline_of(E, in[0]), wm(E), dwm(E), col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
         E.gv.species.p, E.gv.r.p, E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p);
@@ -2477,6 +2513,9 @@ struct CNodeDiv : COp {
     }
   }
   static constexpr int kV = std::is_same_v<fp, float> ? 4 : 2;
+  // rho's producer when its backward can run inside this op's backward: TM_NODE_DIV unset or 2, rho made by an
+  // edge_sum and read by no other op, an untiled plan (one view of the graph for both ops) and no halo
+  CEdgeSum* fused_edge_sum(CudaEngineImpl& E);
   NdBlocks vb{};
   static bool al(const void* p) { return (reinterpret_cast<uintptr_t>(p) & 15u) == 0; }
   void forward(CudaEngineImpl& E) override {
@@ -2496,9 +2535,27 @@ struct CNodeDiv : COp {
     if (E.gv.N == 0) return;
     fp* gx = X.needs_grad ? X.grad.p : nullptr;
     if (vb.nb && al(E.val(out).data.p) && al(E.val(out).grad.p) && (!gx || al(gx))) {
+      CEdgeSum* es = fused_edge_sum(E);
+      if (es && Rho.needs_grad) {
+        NdEdgeSum p;
+        p.Wm = es->wm(E);
+        p.dWm = es->dwm(E);
+        p.col = es->col;
+        p.row_ptr = E.gv.row_ptr.p;
+        p.snd = E.gv.sender.p;
+        p.species = E.gv.species_all.p;
+        p.species_r = E.gv.species.p;
+        p.r = E.gv.r.p;
+        p.gr = E.val(E.r_id).grad.p;
+        k_node_div_bwd_v<kV, true><<<unsigned(E.gv.N), 128, 0, E.stream>>>(
+            E.gv.N, vb, a, b, Rho.data.p, E.val(out).data.p, E.val(out).grad.p, gx, Rho.grad.p, ovw(0),
+            spline_of(E, es->in[0]), p);
+        es->bwd_done = true;
+        return;
+      }
       k_node_div_bwd_v<kV><<<unsigned(E.gv.N), 128, 0, E.stream>>>(
           E.gv.N, vb, a, b, Rho.data.p, E.val(out).data.p, E.val(out).grad.p, gx,
-          Rho.needs_grad ? Rho.grad.p : nullptr, ovw(0));
+          Rho.needs_grad ? Rho.grad.p : nullptr, ovw(0), DSpline{}, NdEdgeSum{});
       return;
     }
     k_node_div_bwd<<<unsigned(E.gv.N), 128, 0, E.stream>>>(
@@ -2507,6 +2564,18 @@ struct CNodeDiv : COp {
   }
   bool may_overwrite(int q) const override { return q == 0 && in[0] != in[1]; }
 };
+
+CEdgeSum* CNodeDiv::fused_edge_sum(CudaEngineImpl& E) {
+  static const bool on = [] { const char* v = std::getenv("TM_NODE_DIV"); return !v || std::string(v) != "1"; }();
+  if (!on || !E.tsegs.empty()) return nullptr;
+  CEdgeSum* es = nullptr;
+  int uses = 0;
+  for (auto& op : E.ops) {
+    if (op->out == in[1]) es = dynamic_cast<CEdgeSum*>(op.get());
+    for (int v : op->in) uses += v == in[1];
+  }
+  return uses == 1 ? es : nullptr;
+}
 
 struct CZbl : COp {
   ZblParams z{};
