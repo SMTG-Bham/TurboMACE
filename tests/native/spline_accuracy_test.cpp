@@ -125,9 +125,9 @@ void check_storage_and_continuity(bool rounded_float) {
 int main() {
   std::cout << std::setprecision(17);
 #ifdef TM_CPU_F32
-  static_assert(std::is_same_v<decltype(Radial::table), std::vector<float>>);
+  static_assert(std::is_same_v<decltype(Radial::table)::value_type, float>);
 #else
-  static_assert(std::is_same_v<decltype(Radial::table), std::vector<double>>);
+  static_assert(std::is_same_v<decltype(Radial::table)::value_type, double>);
   check_storage_and_continuity(false);
 #endif
   check_storage_and_continuity(true);
