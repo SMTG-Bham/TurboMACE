@@ -832,3 +832,40 @@ threads, median of 3 alternating runs (min): small fp32 27.4 (27.1) -> 26.3 (25.
 48.5 (48.3) ms, medium fp32 84.6 (84.1) -> 84.1 (83.3) ms, medium fp64 151.0 (150.0) -> 152.5 (152.2) ms (+1%,
 inside the 3% gate). Peak RSS 603 -> 567, 782 -> 620, 761 -> 649, 1085 -> 827 MB; value memory 2.5x lower
 (e.g. medium fp64 386 -> 159 MB).
+
+## Kernel optimisation: radial (#23 follow-up, November 2026)
+
+Scope: exact radial MLP (`radial="exact"`, CPU and CUDA), radial bases, spline table build (first-call setup).
+Timings through `opt_bench.sh` (A100 GPU 1, 16 cores, affinity 16 checked in every process), alternating rounds,
+median of per-run medians, MACE-OMAT-0 medium on SrTiO3 unless stated; base = opt-base (kernel-opt).
+
+Kept:
+- CPU exact radial materialised (`TM_REX`, default on): the weights and dW/dr of every edge are computed once per
+  call with batched forward-mode GEMMs per layer, and the consumers read them (as CUDA does). 320 atoms (4^3 cells),
+  E+F+S: fp64 1581 -> 96.6 ms, fp32 1530 -> 55.8 ms (16x / 27x; per-edge path `TM_REX=0` 1639 / 1643 ms). The
+  exact path is now about 1.6x the tables (fp32 34.4 ms, fp64 59.4 ms) instead of 25x. Memory: 2 x K values per edge
+  and radial op; above `TM_REX_MB` (default a quarter of physical memory) the per-edge path is used.
+- CUDA exact radial: the last layer's GEMM writes straight into Wm/dWm with the cutoff folded in, an elementwise
+  activation kernel, one basis input shared by the groups without pair inputs (`TM_REX_DIRECT=0` = old path). 1080
+  atoms (6^3 cells): fp64 20.65 -> 14.71 ms, fp32 14.39 -> 11.01 ms (old path 20.79 / 14.43 ms); spline path
+  unchanged (7.26 -> 7.24 ms).
+- Spline table build: MLP evaluated in batched GEMMs (`TM_TABLE_BATCH=0` = per distance), column maxima over pairs in
+  parallel, the fill split in (pair, segment, 128-interval block) tasks, interval search one task per segment.
+  First call (load + table build + one E+F+S call), fp64 CPU: OMAT 4^3 7988 -> 996 ms (8.0x), MACE-OFF23 small
+  water 64 molecules 633 -> 112 ms, OFF23 medium 1362 -> 208 ms, MACE-MP-0 medium 1630 -> 340 ms; CUDA fp32 OMAT
+  13042 -> 4905 ms, OFF23 medium 4601 -> 3539 ms (the CUDA remainder is NVRTC/module setup, not the tables).
+  OMAT phase times now: colmax 25 ms, search 380 ms, fill 515 ms (6 pairs, 5304 intervals, 1794 columns).
+  Steady-state spline calls unchanged (fp64 59.2 vs 59.4 ms, fp32 34.3 vs 34.4 ms, within noise). The CPU
+  spline call path: the exact branch was moved out of line after an A/B showed fp32 spline +6% with it inline.
+
+Reverted:
+- Predicted interval search (`TM_TABLE_SEARCH`: jump to the power of two the h^4 error predicts, then step down).
+  Same tables, but no gain: OMAT 996.0 vs 995.2 ms (every power), OFF23 small 112.0 vs 111.6, OFF23 medium 208.1 vs
+  201.2, MP-0 210 vs 326 -> 340.1 vs 326.4 ms; search phase 379 vs 385 ms on OMAT. Most segments need few
+  intervals, so the doubling steps are cheap; reverted.
+
+Not finished / ideas: the search phase (380 ms on OMAT) evaluates up to 65 sampled intervals x 5 rows per power;
+reusing the knots of n for 2n (every other knot is shared) would cut it by about 40%. Fill (515 ms) is bound by the
+batched MLP GEMMs: fp32 table evaluation would halve it but changes the tables. Metal (not built here): the table
+build is shared host code, so Metal gets the setup gain for free; the materialised exact path does not apply
+(Metal has no exact radial).
