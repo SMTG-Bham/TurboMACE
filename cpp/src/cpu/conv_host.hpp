@@ -176,7 +176,7 @@ struct ConvOp : Op {
     rev_sym = false;
     if (bad) { rev.clear(); return false; }
     // weights must not depend on the direction: compare both directions of one edge per ordered species pair
-    std::vector<real> w0(size_t(wncol)), w1(size_t(wncol));
+    std::vector<real> w0(static_cast<size_t>(wncol)), w1(static_cast<size_t>(wncol));
     std::vector<char> seen(size_t(g.n_el) * size_t(g.n_el), 0);
     for (int64_t e = 0; e < E; ++e) {
       const int a = g.species[g.sender[e]], b = g.species[g.receiver[e]];
