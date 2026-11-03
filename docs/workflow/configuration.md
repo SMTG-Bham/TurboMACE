@@ -100,7 +100,7 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 | `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine; CPU-model dispersion prints its per-stage times to stderr. See below. |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) or the model-specialised kernels (Metal) and use the generic ones. |
 | `TM_JIT_WM=0` | CUDA: keep the generic convolution kernels for materialised weights (attention blocks, exact radial MLP); the other specialised kernels stay on (A/B). |
-| `TM_SYMCON_DFS=0` | CPU and CUDA: per-block symmetric contraction kernels instead of the depth-first walk (A/B; the walk is 4.5x faster on CUDA for correlation 4 and 5-13% faster on the CPU). |
+| `TM_SYMCON_DFS=0` | CPU and CUDA: per-block symmetric contraction kernels instead of the depth-first walk (A/B; the walk is 4.5x faster on CUDA for correlation 4, neutral for correlation 2-3, and on the CPU 5-8% faster for correlation 3 and 13-37% for correlation 4). |
 | `TM_SYMCON_CHUNK=n` | CPU: channels per chunk of the depth-first symmetric contraction (default 32; 4, 8, 16, 32 or 64). With `TM_SYMCON_DFS=0`, `0` selects the whole-row kernels (default) and `n>0` chunked per-block kernels (A/B). |
 | `TM_SYMCON_JIT_MAX=n` | CUDA: largest symmetric contraction (walk monomials plus coefficient entries, default 20000) compiled with NVRTC; larger ones use the generic depth-first kernels with a notice. `TM_SYMCON_JIT_PART=n` (default 2000) splits the NVRTC code into parts compiled in parallel. |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off or on. Default: automatic for systems under 256 atoms. |
