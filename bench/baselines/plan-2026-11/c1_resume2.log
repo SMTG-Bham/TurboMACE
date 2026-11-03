@@ -1,0 +1,35 @@
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+MAX_ATOMS mt fp32 11830
+[tm fp64] n=304200 ok 1609.670791309327 ms 39664.0 MB 
+[tm fp64] n=612500 ok 3269.0301882103086 ms 77882.0 MB 
+[tm fp64] n=1230390 oom None ms None MB OutOfMemoryError('CUDA out of memory in the TurboMACE engine (CUDA error from cudaMalloc: out of memory)')
+[tm fp64] n=878080 oom None ms None MB OutOfMemoryError('CUDA out of memory in the TurboMACE engine (CUDA error from cudaMalloc: out of memory)')
+[tm fp64] n=744385 oom None ms None MB OutOfMemoryError('CUDA out of memory in the TurboMACE engine (CUDA error from cudaMalloc: out of memory)')
+[tm fp64] n=676260 oom None ms None MB OutOfMemoryError('CUDA out of memory in the TurboMACE engine (CUDA error from cudaMalloc: out of memory)')
+[tm fp64] n=650000 oom None ms None MB OutOfMemoryError('CUDA out of memory in the TurboMACE engine (CUDA error from cudaMalloc: out of memory)')
+[tm fp64] n=637500 oom None ms None MB OutOfMemoryError('CUDA out of memory in the TurboMACE engine (CUDA error from cudaMalloc: out of memory)')
+MAX_ATOMS tm fp64 612500
+[tm-tiled fp64] n=2026120 ok 13176.662519108504 ms 57058.0 MB 
+[tm-tiled fp64] n=4065030 ok 28560.261333361268 ms 45726.0 MB 
+[tm-tiled fp64] n=8145540 ok 74589.31449335068 ms 76804.0 MB 
+[tm-tiled fp64] n=16318480 oom None ms None MB OutOfMemoryError('CUDA out of memory in the TurboMACE engine (CUDA error from cudaMalloc: out of memory)')
+[tm-tiled fp64] n=11586960 oom None ms None MB OutOfMemoryError('CUDA out of memory in the TurboMACE engine (CUDA error from cudaMalloc: out of memory)')
+[tm-tiled fp64] n=9765625 oom None ms None MB OutOfMemoryError('CUDA out of memory in the TurboMACE engine (CUDA error from cudaMalloc: out of memory)')
+[tm-tiled fp64] n=8931010 oom None ms None MB OutOfMemoryError('CUDA out of memory in the TurboMACE engine (CUDA error from cudaMalloc: out of memory)')
+[tm-tiled fp64] n=8567405 ok 78563.84034594521 ms 80628.0 MB 
+MAX_ATOMS tm-tiled fp64 8567405
+[mt-cueq fp64] n=10140 ok 722.4192740395665 ms 27220.0 MB 
+[mt-cueq fp64] n=20480 ok 973.3634269796312 ms 54634.0 MB 
+[mt-cueq fp64] n=42000 oom None ms None MB OutOfMemoryError('CUDA out of memory. Tried to allocate 1.60 GiB. GPU 0 has a total capacity of 79.25 GiB of which 1.07 GiB is free. Includi
+[mt-cueq fp64] n=30780 oom None ms None MB OutOfMemoryError('CUDA out of memory. Tried to allocate 21.72 GiB. GPU 0 has a total capacity of 79.25 GiB of which 21.70 GiB is free. Inclu
+[mt-cueq fp64] n=26010 ok 1144.607954658568 ms 69386.0 MB 
+[mt-cueq fp64] n=29160 ok 1297.9571199975908 ms 77784.0 MB 
+[mt-cueq fp64] n=30780 oom None ms None MB OutOfMemoryError('CUDA out of memory. Tried to allocate 21.72 GiB. GPU 0 has a total capacity of 79.25 GiB of which 21.70 GiB is free. Inclu
+MAX_ATOMS mt-cueq fp64 29160
+[mt fp64] n=3200 ok 771.16141282022 ms 51390.0 MB 
+[mt fp64] n=6655 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp64] n=5000 ok 1092.620002105832 ms 80216.0 MB 
+[mt fp64] n=6000 ok 1263.5335829108953 ms 80190.0 MB 
+[mt fp64] n=6655 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+MAX_ATOMS mt fp64 6000
+C1 RESUME2 DONE 18:12
