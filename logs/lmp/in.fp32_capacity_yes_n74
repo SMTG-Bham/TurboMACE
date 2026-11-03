@@ -14,4 +14,4 @@ fix nve all nve
 thermo 1
 thermo_style custom step pe ke etotal press
 thermo_modify format float %.10g
-run 2
+run 1

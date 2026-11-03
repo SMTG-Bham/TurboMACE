@@ -1,0 +1,83 @@
+[1793735715.184021] [bear-pg0102u29a:2517779:0]     ucp_context.c:1192 UCX  WARN  network devices 'mlx5_2:1','mlx5_3:1' are not available, please use one or more of: 'eno1'(tcp), 'eno1.1005'(tcp), 'enp0s20f0u1u6'(tcp), 'ib0'(tcp), 'lo'(tcp), 'mlx5_0:1'(ib), 'mlx5_1:1'(ib)
+LAMMPS (30 Sep 2026 - Update 1)
+KOKKOS mode with Kokkos version 5.2.1 is enabled
+  using double precision
+  using view layout = legacy
+  will use up to 1 GPU(s) per node
+  using 1 OpenMP thread(s) per MPI task
+Reading data file ...
+  orthogonal box = (0 0 0) to (3.905 3.905 3.905)
+  1 by 1 by 1 MPI processor grid
+  reading atoms ...
+  5 atoms
+  read_data CPU = 0.012 seconds
+Replication is creating a 62x62x62 = 238328 times larger system...
+  orthogonal box = (0 0 0) to (242.11 242.11 242.11)
+  1 by 1 by 1 MPI processor grid
+  1191640 atoms
+  replicate CPU = 0.098 seconds
+Loading MACEKokkos model from '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/sxl/omat.json' ... (h1_affine_mode m0_composite) success
+Symmetrix streamed_edges requested='direct' resolved='direct'
+Activated Execution JIT device artifact 'jit-r1-gen11-f32-6fdf3e63624a0e45'
+Symmetrix execution profile='capacity'
+  mapping LAMMPS type 1 (O) to MACEKokkos type 7
+  mapping LAMMPS type 2 (Ti) to MACEKokkos type 21
+  mapping LAMMPS type 3 (Sr) to MACEKokkos type 37
+
+CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE
+
+Your simulation uses code contributions which should be cited:
+- KOKKOS package: https://doi.org/10.1145/3731599.3767498
+The log file lists these citations in BibTeX format.
+
+CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE
+
+Neighbor list info ...
+  update: every = 1 steps, delay = 0 steps, check = yes
+  max neighbors/atom: 2000, page size: 100000
+  master list distance cutoff = 6.5
+  ghost atom cutoff = 6.5
+  binsize = 6.5, bins = 38 38 38
+  1 neighbor lists, perpetual/occasional/extra = 1 0 0
+  (1) pair symmetrix/mace/float32/kk, perpetual
+      attributes: full, newton on, kokkos_device
+      pair build: full/bin/kk/device
+      stencil: full/bin/3d
+      bin: kk/device
+Setting up Verlet run ...
+  Unit style    : metal
+  Current step  : 0
+  Time step     : 0.001
+Per MPI rank memory allocation (min/avg/max) = 252.7 | 252.7 | 252.7 Mbytes
+   Step         PotEng         KinEng         TotEng         Press     
+         0  -9519094.077 46209.42898 -9472884.648 51132.06494
+         1  -9518873.532 45989.31704 -9472884.215 51188.81803
+Loop time of 5.23112 on 1 procs for 1 steps with 1191640 atoms
+
+Performance: 0.017 ns/day, 1453.088 hours/ns, 0.191 timesteps/s, 227.798 katom-step/s
+84.6% CPU use with 1 MPI tasks x 1 OpenMP threads
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Pair    | 5.2182     | 5.2182     | 5.2182     |   0.0 | 99.75
+Neigh   | 0          | 0          | 0          |   0.0 |  0.00
+Comm    | 0.000885   | 0.000885   | 0.000885   |   0.0 |  0.02
+Output  | 0.0046581  | 0.0046581  | 0.0046581  |   0.0 |  0.09
+Modify  | 0.00067029 | 0.00067029 | 0.00067029 |   0.0 |  0.01
+Other   |            | 0.006728   |            |       |  0.13
+
+Nlocal:    1.19164e+06 ave 1.19164e+06 max 1.19164e+06 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Nghost:         219901 ave      219901 max      219901 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Neighs:              0 ave           0 max           0 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+FullNghs:  1.19641e+08 ave 1.19641e+08 max 1.19641e+08 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+
+Total # of neighbors = 1.1964066e+08
+Ave neighs/atom = 100.4
+Neighbor list builds = 0
+Dangerous builds = 0
+Total wall time: 0:00:25

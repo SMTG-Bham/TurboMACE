@@ -219,7 +219,7 @@ def main():
         low = msg.lower()
         oom = any(k in low for k in ("out of memory", "outofmemory", "cudamalloc", "memoryerror", "bad_alloc", "failed to allocate", "memory space"))
         out["status"] = "oom" if oom else "failed"
-        out["reason"] = msg[:400]
+        out["reason"] = msg[:400] + (" ... " + msg[-350:] if len(msg) > 750 else msg[400:])
     out["wall_s"] = time.perf_counter() - t_start
     out["host_rss_gb"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
     print("PROBE_JSON " + json.dumps(out), flush=True)
