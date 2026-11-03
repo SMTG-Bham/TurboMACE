@@ -20,8 +20,8 @@ has the detail behind most items; this list is the order to work through them in
 ## Needed to back the accuracy and speed claims
 - [ ] Run real trained models, not only synthetic ones: MACE-MP-0 small, OFF23, a
       real multihead model, a real embedding-spec model (OMOL) or NonLinear block. Check accuracy against
-      mace-torch and speed on CPU, CUDA and Metal. (MPA-0 medium: checked by hand on CPU/CUDA, #23 density,
-      PERF_NOTES; not yet a test, nor on Metal.)
+      mace-torch and speed on CPU, CUDA and Metal. (MPA-0 medium: `tests/test_mace_mpa.py` on CPU/CUDA with
+      `TM_MPA0_MODEL`, #23 density, PERF_NOTES; not yet on Metal.)
 - [ ] Density blocks (#23 density follow-up, proposals in PERF_NOTES): fold `node_div` into its consumer
       (the symmetric contraction's load of A, or the first layer's skip `elem_linear`) and `edge_sum`'s forward
       into the conv forward; batch the first plain block's 12 per-element skip GEMMs; Metal: port the
