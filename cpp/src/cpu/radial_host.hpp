@@ -626,11 +626,6 @@ struct RadialOp : Op, RadialFn {
     const auto t_search0 = clk::now();
     std::vector<int32_t> nseg(kSeg, 4);
     std::vector<int> capped(kSeg, 0);
-    // interval search: predicted jumps (default) or every power of two (TM_TABLE_SEARCH=0, A/B)
-    static const bool search_predict = [] {
-      const char* v = std::getenv("TM_TABLE_SEARCH");
-      return !(v && std::string(v) == "0");
-    }();
     double err_all = 0;
     static constexpr double kTs[3] = {0.25, 0.5, 0.75};
     blas_serial();
@@ -643,10 +638,11 @@ struct RadialOp : Op, RadialFn {
       RexBuf<double> buf;
       std::vector<double> rr, Y, D;
       std::vector<int> ks;
-      // sampled interpolation error of this segment with n intervals
-      auto check = [&](int32_t n) {
+      int32_t n = 4;
+      double err = 0;
+      for (; n <= 4096; n *= 2) {
         const double hh = seg_len / n;
-        double err = 0;
+        err = 0;
         const int stride = std::max(1, n / 64);
         ks.clear();
         for (int k = 0; k < n; k = k == n - 1 ? n : std::min(k + stride, n - 1))
@@ -687,50 +683,7 @@ struct RadialOp : Op, RadialFn {
             }
           }
         }
-        return err;
-      };
-      auto ok = [&](double e) { return e <= eng.opt.spline_tol || !std::isfinite(e); };
-      int32_t n = 4;
-      double err = check(n);
-      if (!search_predict) {  // TM_TABLE_SEARCH=0: every power of two from 4 up
-        while (!ok(err) && n < 4096) err = check(n *= 2);
-      } else if (!ok(err)) {
-        // Cubic Hermite error ~ h^4: from 16 intervals up, jump to the power of two the last error predicts, then
-        // step down while half as many intervals still pass. Same choice as stepping up through every power of two
-        // when the error falls with n; about half the evaluations for the finely resolved segments.
-        int32_t fail = 4;  // largest count known to fail
-        double efail = err;
-        int32_t pass = 0;
-        double epass = 0;
-        while (fail < 4096) {
-          int32_t next = 2 * fail;
-          if (fail >= 16 && std::isfinite(efail) && efail > 0) {
-            const double want = double(fail) * std::pow(efail / eng.opt.spline_tol, 0.25);
-            while (next < 4096 && double(next) < want) next *= 2;
-          }
-          next = std::min<int32_t>(next, 4096);
-          const double e = check(next);
-          if (ok(e)) {
-            pass = next;
-            epass = e;
-            break;
-          }
-          fail = next;
-          efail = e;
-        }
-        if (pass) {
-          while (pass / 2 > fail) {
-            const double e = check(pass / 2);
-            if (!ok(e)) break;
-            pass /= 2;
-            epass = e;
-          }
-          n = pass;
-          err = epass;
-        } else {  // capped at 4096 intervals
-          n = 4096;
-          err = efail;
-        }
+        if (err <= eng.opt.spline_tol || !std::isfinite(err)) break;
       }
       nseg[sgi] = std::min<int32_t>(n, 4096);
       capped[sgi] = err > eng.opt.spline_tol;
