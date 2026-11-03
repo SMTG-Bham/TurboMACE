@@ -67,6 +67,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_PLAN=0` | CUDA and CPU: every node value in its own buffers instead of the lifetime-planned arena (A/B, debugging); on CUDA also no tiling |
 | `TM_OVERWRITE=0` | CPU: zero every gradient and accumulate into it, instead of letting a gradient's first writer overwrite it (#23, A/B; ~1% slower) |
 | `TM_CONV_FUSE=0/1` | Conv dE/dH formed in the receiver pass through reverse edges when the list is symmetric and the radial weights direction-independent (#23 residual). CPU: default on, 0 off. CUDA: untiled NVRTC path, device symmetry check per graph epoch (`graph_epoch`, `symf`), default on only for recv CPT 3 (C % 96 == 0, C % 64 != 0); 1 forces, 0 off |
+| `TM_CONV_CHUNK=n` | CPU: nodes per dynamic-schedule chunk in the conv node loops (default 4, was 16; #23 residual, 5-7% faster at 1080 atoms and 16 threads) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy (CUDA also: tile choice, tiled layers' kept/replayed values, each gradient's first writer) |
 | `TM_TILE_KEEP=0/1` | CUDA: initial `engine.keep_tiles` (0 replay, 1 keep tiled layers' backward reads; default automatic) |
