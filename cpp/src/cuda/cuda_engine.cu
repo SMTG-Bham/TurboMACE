@@ -2361,20 +2361,28 @@ struct CRadial : COp {
     R.Wm.ensure(size_t(Ne * no));
     R.dWm.ensure(size_t(Ne * no));
     const int64_t chunk = std::min(Ne, chunk_edges(mw)), half = 2 * chunk * mw;
-    E.rex_scratch.ensure(size_t(2 * half));
+    // groups without pair inputs share one basis input [2 chunk, n_basis] (TM_REX_DIRECT=0: per group, as before)
+    const int64_t nb = R.host.n_basis, shared_in = direct_on() ? 2 * chunk * nb : 0;
+    E.rex_scratch.ensure(size_t(2 * half + shared_in));
     fp* const P = E.rex_scratch.p;
     fp* const Q = E.rex_scratch.p + half;
+    fp* const Bin = E.rex_scratch.p + 2 * half;
     for (int64_t e0 = 0; e0 < Ne; e0 += chunk) {
       const int64_t n = std::min(chunk, Ne - e0);  // edges [e0, e0 + n): offset views of the edge arrays
       const double* r = E.gv.r.p + e0;
+      bool have_in = false;
       for (size_t g = 0; g < dg.size(); ++g) {
         const Group& G = R.host.groups[g];
         const bool dir = direct(G);
         int w = int(R.host.n_basis + 2 * G.pair_w);
-        k_rex_in<<<nblocks(n, 128), 128, 0, E.stream>>>(n, B, E.gv.sender.p + e0, E.gv.receiver.p + e0,
-                                                        E.gv.species.p, r, int(G.pair_w), dg[g].src.p, dg[g].tgt.p,
-                                                        w, P);
-        fp* x = P;
+        const bool share = shared_in && G.pair_w == 0 && !G.layers.empty();
+        fp* const in = share ? Bin : P;
+        if (!share || !have_in)
+          k_rex_in<<<nblocks(n, 128), 128, 0, E.stream>>>(n, B, E.gv.sender.p + e0, E.gv.receiver.p + e0,
+                                                          E.gv.species.p, r, int(G.pair_w), dg[g].src.p,
+                                                          dg[g].tgt.p, w, in);
+        have_in = have_in || share;
+        fp* x = in;
         fp* z = Q;
         const size_t nl = G.layers.size();
         for (size_t j = 0; j < nl; ++j) {
@@ -2398,7 +2406,8 @@ struct CRadial : COp {
             k_rex_layer<<<nblocks(n * 32, 128), 128, 0, E.stream>>>(n, wo, dg[g].layers[j].L, F, z);
           else if (!L.b.empty() || L.act >= 0 || F.mode)  // nothing to do for a plain linear layer
             k_rex_act<<<nblocks(n * wo, 256), 256, 0, E.stream>>>(n, wo, dg[g].layers[j].L, F, z);
-          std::swap(x, z);
+          x = z;  // the next layer's output goes to the other buffer (never the shared input)
+          z = z == P ? Q : P;
           w = wo;
         }
         if (!dir)
@@ -2419,7 +2428,8 @@ int64_t rex_need(const CudaEngineImpl& E, int64_t Ne) {
     if (const auto* p = dynamic_cast<const CRadial*>(op.get()); p && p->R.exact) {
       const int64_t mw = CRadial::scratch_width(p->R.host);
       per_edge += 2 * p->R.host.n_out;
-      scratch = std::max(scratch, 4 * std::min(Ne, CRadial::chunk_edges(mw)) * mw);
+      const int64_t ch = std::min(Ne, CRadial::chunk_edges(mw));
+      scratch = std::max(scratch, 4 * ch * mw + (CRadial::direct_on() ? 2 * ch * p->R.host.n_basis : 0));
     }
   return (Ne * per_edge + scratch) * int64_t(sizeof(fp));
 }
