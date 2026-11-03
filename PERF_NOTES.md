@@ -942,7 +942,8 @@ them. (b) Aliasing dE/dR with R (sender pass first, then the receiver pass overw
 save one [E, K] buffer (10 KB/edge fp64, 553 MB at 1080 atoms); not done (TODO). (c) CPU: the edge MLP's
 activations call scalar `std::exp` through a per-element switch (`act_f`); a vectorisable SiLU (polynomial exp) was
 1.3x faster on the activation loop alone in a micro-benchmark on the shared dev cores, too small and too noisy to
-justify a change in the time left. (d) Chunking the last GEMM into the conv (R never materialised) would remove
+justify a change in the time left. (e) Not measured (the benchmark lock queue ran out of time): `engine.tf32` on
+the attention model and memory at 5000 atoms (`build/att/spec8m.json` is ready to run). (d) Chunking the last GEMM into the conv (R never materialised) would remove
 both [E, K] edge values; a larger change to the materialised-weight conv path.
 
 **Proposals for ops owned by others.** residual: on the CPU the dense `linear` ops are the largest item of the
