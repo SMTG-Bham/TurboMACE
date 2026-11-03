@@ -61,6 +61,28 @@ class Unsupported(Exception):
     pass
 
 
+def resolve(name):
+    """Model record. ``syn:<variant>[:<channels>]``: random-weight mace-torch model from tests/model_cases.VARIANTS,
+    cached as a pickled fp64 model (written in the tm env, read everywhere); tm loads its exported program."""
+    if name in MODELS:
+        return MODELS[name]
+    if not name.startswith("syn:"):
+        raise ValueError(name)
+    parts = name.split(":")
+    variant, ch = parts[1], int(parts[2]) if len(parts) > 2 else None
+    path = CACHE / f"syn-{variant}-{ch or 'def'}.model"
+    if not path.exists():
+        import torch
+        from helpers import make_model
+        from model_cases import VARIANTS
+        kw = dict(VARIANTS[variant])
+        if ch:
+            kw["hidden"] = f"{ch}x0e+{ch}x1o"
+        CACHE.mkdir(parents=True, exist_ok=True)
+        torch.save(make_model(**kw), path)
+    return dict(mt=path, tm="program", sx=None, elements=(1, 6, 8))
+
+
 # ------------------------------------------------------------------ structures
 def make_structure(kind: str, spec, seed: int = 1, rattle: float = 0.02):
     """Deterministic test structure. ``srtio3``: cubic perovskite supercell, ``spec`` = repeats (n or (a,b,c))."""
@@ -91,6 +113,13 @@ def make_structure(kind: str, spec, seed: int = 1, rattle: float = 0.02):
                     out += m
         out.rattle(0.02, seed=seed)
         return out
+    if kind == "cho":  # rattled diamond cell with random H/C/O, 8 n^3 atoms
+        import numpy as np
+        from ase.build import bulk
+        at = bulk("C", "diamond", a=5.43, cubic=True).repeat((int(spec),) * 3)
+        at.rattle(0.05, seed=seed)
+        at.set_atomic_numbers(np.random.default_rng(seed).choice([1, 6, 8], size=len(at)))
+        return at
     raise ValueError(kind)
 
 
@@ -210,11 +239,16 @@ def build_tm(case):
     import torch
     import turbomace
 
-    m = MODELS[case["model"]]
+    m = resolve(case["model"])
     if m["tm"] is None:
         raise Unsupported("no .tmace file for this model")
     prec = case["precision"]
-    tm = turbomace.load(str(m["tm"]), device="cuda", precision=prec)
+    if m["tm"] == "program":
+        from turbomace.export.mace_export import export_model
+        tm = turbomace.load(export_model(torch.load(str(m["mt"]), map_location="cpu", weights_only=False)),
+                            device="cuda", precision=prec)
+    else:
+        tm = turbomace.load(str(m["tm"]), device="cuda", precision=prec)
     ats = structure_batch(case)
     want_f, want_s = outputs_flags(case)
     if case["scope"] == "e2e":
@@ -264,7 +298,7 @@ def _mace_calc(case, cueq):
     import torch
     from mace.calculators import MACECalculator
 
-    m = MODELS[case["model"]]
+    m = resolve(case["model"])
     dt = "float32" if case["precision"] == "fp32" else "float64"
     return MACECalculator(model_paths=str(m["mt"]), device="cuda", default_dtype=dt, enable_cueq=cueq)
 
@@ -324,7 +358,7 @@ def build_mt(case, cueq=False, force_dtype=None):
 def build_sx(case, profile):
     import numpy as np
 
-    m = MODELS[case["model"]]
+    m = resolve(case["model"])
     if m["sx"] is None:
         raise Unsupported("no Symmetrix JSON for this model (extraction of this model type not attempted/unsupported)")
     from symmetrix import Symmetrix
@@ -408,6 +442,7 @@ def worker(case):
     rec.update(status="ok", reason="", metric=None, samples=0, fidelity=None)
     print("affinity cpus:", len(os.sched_getaffinity(0)), flush=True)
     try:
+        resolve(case["model"])
         call, kind, result = build(case)
         if case["package"] == "ref":
             e, f, s = result()
