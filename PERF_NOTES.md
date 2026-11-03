@@ -853,9 +853,10 @@ Profile before (`TM_PROFILE=1`, per call, both layers summed; wall medians nl / 
 | | CUDA fp64 | CUDA fp32 | CPU fp64 | CPU fp32 |
 |---|---|---|---|---|
 | wall nl / nlm / res (ms) | 25.3 / 23.3 / 20.2 | 15.4 / 13.2 / 12.0 | 134.8 / 125.2 / 110.1 | 72.2 / 67.2 / 59.6 |
-| node_div + add + gate fwd (ms) | 0.90 | 0.56 | | 2.4 |
-| node_div + add + gate bwd (ms) | 1.74 (add incl. other adds) | 1.09 | | 2.6 |
-| edge_sum fwd + bwd (ms) | 0.06 | 0.07 | | 0.34 |
+| node_div + add + gate fwd (ms) | 0.90 | 0.56 | | 2.35 |
+| node_div + add + gate bwd (ms) | 1.74 (add incl. other adds) | 1.09 | | 2.31 |
+| edge_sum fwd + bwd (ms) | 0.06 | 0.07 | | 0.33 |
+| after N1: nl_gate fwd / bwd (ms) | 0.29 / 0.43 | 0.22 / 0.30 | 1.32 / 2.72 | 0.48 / 1.08 |
 The rest of the extra time over `res` is in GEMMs (`linear_res` and the 4x wider `linear_1`, owned by the
 residual agent) and the slightly wider layer-0 conv output.
 
@@ -885,5 +886,6 @@ the frozen opt-base build, off/on are `TM_NL_FUSE` in the worktree):
 CUDA: 8% (nl) and 5% (nlm) faster; CPU: 4-7% (nl) and 2-3% (nlm). After fusion (CUDA fp32, nl) `nl_gate` takes
 0.22 ms forward and 0.30 ms backward for both layers, against 0.56 + 1.09 ms for the three ops before. That is
 within ~1.5x of the DRAM roofline for its traffic (forward ~100 MB, backward ~160 MB per layer in fp32 at 5000
-atoms), so a faster `nl_gate` kernel was not attempted.
+atoms), so a faster `nl_gate` kernel was not attempted. The CPU `nl_gate` (fp32 0.24 ms forward, 0.54 ms backward
+per layer at 1080 atoms, ~35 MB of traffic in the backward) is likewise close to the 16-core memory bandwidth.
 
