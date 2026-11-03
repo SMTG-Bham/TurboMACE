@@ -390,6 +390,10 @@ struct RadialOp : Op, RadialFn {
     }
     const int64_t P = int64_t(pairs.size());
     per_pair = pair_grid && P > 1;
+    const bool fine_steps = per_pair && [] {
+      const char* v = std::getenv("TM_GRID_STEPS");
+      return !(v && std::string(v) == "0");
+    }();
     const int64_t NG = per_pair ? P : 1;  // grids: one per table, or one shared
     seg_len = cut_rmax / kSeg;
     inv_seg_len = 1 / seg_len;
@@ -424,9 +428,9 @@ struct RadialOp : Op, RadialFn {
       std::vector<double> y0(n_out), d0(n_out), y1(n_out), d1(n_out), T(4 * n_out), ye(n_out), de(n_out);
       int32_t n = 4;
       double err = 0;
-      for (; n <= 4096; n *= 2) {
+      auto seg_err = [&](int n) {
+        double err = 0;
         const double hh = seg_len / n;
-        err = 0;
         const int stride = std::max(1, n / 64);
         for (const auto* pp = pb; pp != pe; ++pp)
           for (int k = 0; k < n; k = k == n - 1 ? n : std::min(k + stride, n - 1)) {
@@ -448,8 +452,23 @@ struct RadialOp : Op, RadialFn {
               }
             }
           }
+        return err;
+      };
+      for (; n <= 4096; n *= 2) {
+        err = seg_err(n);
         if (err <= eng.opt.spline_tol || !std::isfinite(err)) break;
       }
+      // per-pair grids (TM_GRID_STEPS=0 disables): try 5/8, 3/4 and 7/8 of the power of two that met the
+      // tolerance (the cubic Hermite error falls as h^4, so the first power of two often overshoots)
+      if (fine_steps && std::isfinite(err) && n > 4 && n <= 4096 && err <= eng.opt.spline_tol)
+        for (int m : {5 * n / 8, 3 * n / 4, 7 * n / 8}) {
+          const double e = seg_err(m);
+          if (std::isfinite(e) && e <= eng.opt.spline_tol) {
+            n = m;
+            err = e;
+            break;
+          }
+        }
       nseg[gs] = std::min<int32_t>(n, 4096);
       capped[gs] = err > eng.opt.spline_tol;
 #ifdef TURBOMACE_OPENMP
@@ -478,6 +497,12 @@ struct RadialOp : Op, RadialFn {
         }
         pseg_start[pi * (kSeg + 1) + kSeg] = n_int;
       }
+      if (env_flag("TM_DEBUG"))
+        for (int64_t pi = 0; pi < P; ++pi) {
+          fprintf(stderr, "radial grid %d-%d:", pairs[pi].first, pairs[pi].second);
+          for (int sgi = 0; sgi < kSeg; ++sgi) fprintf(stderr, " %d", pseg_n[pi * kSeg + sgi]);
+          fprintf(stderr, "\n");
+        }
       int64_t s0 = 0;
       for (int sgi = 0; sgi < kSeg; ++sgi) {
         seg_start[sgi] = s0;
