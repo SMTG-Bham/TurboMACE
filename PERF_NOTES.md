@@ -877,6 +877,10 @@ Kept:
   `TM_TABLE_SIMD=0` (so about 330 ms from (a): one thread zeroed 1.8 GB before) and 162 ms with all three.
   Steady-state spline calls: the second call of each setup run is within noise of the base (OMAT CPU fp64 60.8 vs
   60.0 ms, OFF23 medium 32.7 vs 33.5 ms, CUDA fp32 OMAT 10.6 vs 10.5 ms).
+  Not run (the shared bench queue did not reach them before the job's end): a separate A/B of `TM_TABLE_PAR=0`
+  and `TM_TABLE_LEVEL=0` on first-call time, and a 15-call steady-state spline A/B with `TM_TABLE_PAR=0` (the
+  parallel first touch spreads the table over the NUMA nodes of the filling threads; on the one-socket bench
+  cores this cannot show; worth checking on a full two-socket node).
 
 Reverted:
 - Predicted interval search (`TM_TABLE_SEARCH`: jump to the power of two the h^4 error predicts, then step down).
