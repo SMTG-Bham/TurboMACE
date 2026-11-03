@@ -40,6 +40,10 @@ struct WeightSource {
       if (dw) std::fill(dw, dw + ncol, real(0));
     }
   }
+  inline void prefetch(const Graph& g, int64_t e) const {
+    if (R) R->prefetch(g, e, col0, ncol);
+    else tm_prefetch_range(V->data.data() + e * V->cols + col0, ncol * int64_t(sizeof(real)));
+  }
   // dE/dweights of edge e: chain to dE/dr (radial) or store (materialised)
   inline void add_grad(int64_t e, const real* gw, const real* dw, real* gr) const {
     if (R) {
@@ -66,6 +70,20 @@ inline int conv_chunk() {
     return x > 0 ? x : 4;
   }();
   return c;
+}
+
+// Software prefetch of the next edge's operands in the conv edge loops (TM_CONV_PF, #23 residual): its
+// spline table row (4 x ncol coefficients) and the gathered node rows, while the current edge computes.
+inline bool conv_pf() {
+  static const bool on = [] { const char* v = std::getenv("TM_CONV_PF"); return !(v && std::string(v) == "0"); }();
+  return on;
+}
+// prefetch node `node`'s row of every irreps block of a node-feature array (block-major layout)
+inline void prefetch_node(const Irreps& ir, const real* base, int64_t N, int64_t node) {
+  for (size_t b = 0; b < ir.b.size(); ++b) {
+    const int64_t w = ir.block_dim(int(b));
+    tm_prefetch_range(base + N * ir.b[b].off + node * w, w * int64_t(sizeof(real)));
+  }
 }
 
 // 64-byte aligned per-thread scratch memory
@@ -361,6 +379,7 @@ struct ConvOp : Op {
     real* O = eng.val(out).data.data();
     const int64_t nY = Yv.cols;
     const int64_t odim = ir_out.dim;
+    const bool pf = conv_pf();
     [[maybe_unused]] const int chunk = conv_chunk();
     TM_CONV_FOR(chunk)
     for (int64_t n = 0; n < N; ++n) {
@@ -371,6 +390,10 @@ struct ConvOp : Op {
       hw.resize(size_t(max_d1 * Cn));
       Tb.resize(size_t(n_pairs_total));
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+        if (pf && e + 1 < g.row_ptr[n + 1]) {
+          R.prefetch(g, e + 1);
+          prefetch_node(ir_in, H, N, g.sender[e + 1]);
+        }
         R.get(g, e, w.p, nullptr);
         const real* Y = Yv.data.data() + e * nY;
         const int64_t s = g.sender[e];
@@ -442,6 +465,7 @@ struct ConvOp : Op {
     real* GHf = fuse ? Hv.grad.data() : nullptr;
     const bool setf = ovw(0);
     const int64_t idim = ir_in.dim;
+    const bool pf = conv_pf();
 
     // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
     [[maybe_unused]] const int chunk = conv_chunk();
@@ -460,6 +484,12 @@ struct ConvOp : Op {
         tmp.resize(size_t(Cn));
       }
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+        if (pf && e + 1 < g.row_ptr[n + 1]) {
+          const int64_t s1 = g.sender[e + 1];
+          R.prefetch(g, e + 1);
+          prefetch_node(ir_in, H, N, s1);
+          if (fuse) prefetch_node(ir_out, GO, N, s1);
+        }
         R.get(g, e, w.p, dw.p);
         gw.zero(size_t(wncol));
         const real* Y = Yv.data.data() + e * nY;
@@ -547,6 +577,11 @@ struct ConvOp : Op {
       for (int64_t q0 = g.send_ptr[s]; q0 < g.send_ptr[s + 1]; ++q0) {
         const int64_t e = g.send_edges[q0];
         const int64_t n = g.receiver[e];
+        if (pf && q0 + 1 < g.send_ptr[s + 1]) {
+          const int64_t e1 = g.send_edges[q0 + 1];
+          R.prefetch(g, e1);
+          prefetch_node(ir_out, GO, N, g.receiver[e1]);
+        }
         R.get(g, e, w.p, nullptr);
         const real* Y = Yv.data.data() + e * nY;
         for (size_t ii = 0; ii < ins.size(); ++ii) {

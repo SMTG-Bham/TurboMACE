@@ -101,7 +101,19 @@ struct RadialFn {
                     real* dout) const = 0;
   virtual void debug(const std::vector<double>& rs, int s, int t, bool spline,
                      std::vector<double>& out, std::vector<double>& dout) const = 0;
+  // Hint: edge e's columns [col0, col0+ncol) will be evaluated soon (spline: prefetch its table row).
+  virtual void prefetch(const Graph&, int64_t, int64_t, int64_t) const {}
 };
+#if defined(__GNUC__) || defined(__clang__)
+#define TM_PREFETCH(p) __builtin_prefetch((const void*)(p), 0, 3)
+#else
+#define TM_PREFETCH(p) ((void)0)
+#endif
+// prefetch [p, p + bytes) into cache, one hint per 64-byte line
+inline void tm_prefetch_range(const void* p, int64_t bytes) {
+  const char* c = static_cast<const char*>(p);
+  for (int64_t o = 0; o < bytes; o += 64) TM_PREFETCH(c + o);
+}
 RadialFn* get_radial(Engine& eng, int value_id);
 
 std::unique_ptr<Op> make_basic_op(const std::string& kind, const Params& p);

@@ -575,6 +575,19 @@ struct RadialOp : Op, RadialFn {
     if (dout) std::copy(d.begin() + col0, d.begin() + col0 + ncol, dout);
   }
 
+  void prefetch(const Graph& g, int64_t e, int64_t col0, int64_t ncol) const override {
+    if (!use_spline) return;
+    const double r = g.r[e];
+    if (r >= cut_rmax) return;
+    const int s = g.species[g.sender[e]], t = g.species[g.receiver[e]];
+    int sgi = int(r * inv_seg_len);
+    if (sgi >= kSeg) sgi = kSeg - 1;
+    int64_t i = int64_t((r - sgi * seg_len) * seg_inv_h[sgi]);
+    if (i >= seg_n[sgi]) i = seg_n[sgi] - 1;
+    const real* T = table.data() + (size_t(pair_table[s * n_el + t]) * n_int + seg_start[sgi] + i) * 4 * n_out + col0;
+    for (int k = 0; k < 4; ++k) tm_prefetch_range(T + k * n_out, ncol * int64_t(sizeof(real)));
+  }
+
   void forward(Engine&, const Graph&) override {}
 
   void debug(const std::vector<double>& rs, int s, int t, bool spline, std::vector<double>& out,
