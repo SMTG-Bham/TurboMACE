@@ -44,7 +44,10 @@ def test_cpu_per_system_rows_match_per_atom_rows(program, precision):
     assert model._hx_per_system
     g = _graph(model, sample_structures())
     for k in range(len(CHARGES)):  # cache misses, a hit, a changed feature and back
-        a, b = _run(model, g, True, k), _run(model, g, False, k)
+        model._hx_cache = None  # a hit would skip set_input and silently reuse the other layout's rows
+        b = _run(model, g, False, k)
+        model._hx_cache = None
+        a = _run(model, g, True, k)
         for key in a:
             np.testing.assert_array_equal(a[key], b[key])
 
