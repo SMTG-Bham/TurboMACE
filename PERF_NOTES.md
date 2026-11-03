@@ -882,6 +882,8 @@ this branch with `TM_PAIR_GRID=0 TM_ZBL_SKIP=0`, "on" = default):
 | OMAT SrTiO3 1080, CUDA fp64 | 8.61 | 8.68 | 8.69 (+0.8%) |
 | OMAT SrTiO3 1080, CUDA fp32 | 6.15 | 5.84 | 5.85 (-4.9%, noise: off equals base code) |
 | soft8 org8 864, CUDA fp32 (09:50 build, off adds `TM_PAIR_DEDUP=0`) | 5.88 | 5.67 | 5.59 (-1.4% vs off; load 53 -> 12 s) |
+| agnesi8 org8 256, CPU fp32 | 22.04 | 21.94 | 21.46 (-2.2% vs off; load 16.4 -> 4.4 s) |
+| agnesi8 org8 864, CUDA fp64 | 8.74 | 8.33 | 8.41 (+1.0% vs off, inside the 8.33-8.74 spread) |
 | OFF23 medium org8 864, CUDA fp64 (no pair tables) | 6.19 | 5.82 | 5.82 (on = off) |
 | OFF23 medium org8 256, CPU fp32 (no pair tables) | 24.12 | 17.69 | 17.48 (on = off) |
 
@@ -893,7 +895,7 @@ base column 5% slower than off although the code is the same. Read the on/off co
 in `tests/test_pair_grid.py`): the polynomial envelope is exactly zero beyond radii[s] + radii[r], so the four
 exponentials are skipped there. On the CPU the per-pair screening length is precomputed and the node loops use a
 dynamic schedule (nodes are species-sorted, so short-range pairs cluster). zbl is 0.1-0.8% of a call, so the gain is
-inside the noise of a full call; the per-op TM_PROFILE comparison is queued in `build/pr/queue5.sh` (prof5.log).
+inside the noise of a full call; the per-op TM_PROFILE comparison could not run before the job deadline (the timing lock was shared by nine agents).
 
 **P3, shared tables for pairs with equal covalent-radius sums: kept** (`TM_PAIR_DEDUP=0` A/B; host-side in
 `RadialOp::prepare_tables`, so CPU, CUDA and (untested here) Metal all use it). Without pair inputs the radial MLP sees an
@@ -912,3 +914,8 @@ Tests: 04:29 build (P1, P2): full CPU suite 1506 passed / 95 skipped; CUDA suite
 full CPU suite 1510 passed / 95 skipped; `tests/test_pair_grid.py` 32 passed (CPU + CUDA); `test_cuda.py`,
 `test_cuda_memory.py`, `test_cuda_tiling.py` 38 passed; `TM_JIT=0 TM_GRAPH=0` pair grid + q1 parity for
 agnesi/soft/nonlinear/zbl 20 passed.
+
+
+Not measured before the deadline (queued behind the shared timing lock, stopped at 10:56): OMAT-0 mix8 CUDA fp32 and
+CPU fp32 with all 8 elements (where P3 moves fp64 inside the CPU budget), MPA-0 timings, nlsoft8, soft8 CPU fp64, the
+per-op zbl profile. Scripts: `build/pr/queue9.sh` (not committed, `build/` is ignored).
