@@ -877,16 +877,20 @@ for all its irreps paths (64x64 to 128x64 tiles, fp32 and fp64) instead of a cuB
 400 us vs 448-538 / 716-958 us at 8640 atoms. In the engine, OMAT-0 1080 fp32 4.14 -> 4.38 ms. The launch overhead
 it removes is already hidden by CUDA graphs / stream queueing at these sizes; cuBLAS tiles are much better.
 
-**G2, fused conv sender pass on CUDA (`TM_CONV_FUSE`, kept for three channels per thread only).** The NVRTC
-receiver kernel also accumulates dE/dH[n] through the reverse edges (same weights, harmonics of the reverse edge),
-and the sender kernel is skipped; the symmetry of the list is checked on the device once per graph epoch (`symf`)
-and an asymmetric graph runs the sender kernel (bit identical). Untiled plans only. With two channels per receiver
+**G2, fused conv sender pass on CUDA (`TM_CONV_FUSE=1`, kept as opt-in only).** The NVRTC receiver kernel also
+accumulates dE/dH[n] through the reverse edges (same weights, harmonics of the reverse edge), and the sender
+kernel is skipped; the symmetry of the list is checked on the device once per graph epoch (`symf`) and an
+asymmetric graph runs the sender kernel (bit identical). Untiled plans only. With two channels per receiver
 thread (C = 128: OMAT-0, MP-0, OFF23 medium) the extra accumulators and registers make the receiver pass slower
 than the two passes together: OMAT-0 1080 fp32 4.14 -> 4.52 ms, fp64 7.19 -> 7.30-7.88 ms, 8640 atoms fp32 21.8
--> 27.3 ms. With three channels per thread (C = 96, MACE-OFF23 small, 12288 atoms of water, fp32) it is faster:
-8.97 -> 8.64 ms. Default: on only when the receiver kernel runs three channels per thread; `TM_CONV_FUSE=1`
-forces it, `0` disables it. Final numbers:
-FINAL_CUDA_TABLE
+-> 27.3 ms. With three channels per thread (C = 96, MACE-OFF23 small) a first run looked faster (8.97 -> 8.64 ms
+fp32, 12288 atoms of water), so it was briefly the default there; the final alternating runs against opt-base
+(build/res/ab8_cuda.txt, ab3_cuda.txt; rounds are bimodal by about 0.35 ms between processes) do not support it:
+fp32 opt-base 8.28 / 8.28 / 9.01 ms, fused 8.63 / 9.33 / 8.63, not fused 8.97 / 8.97 / 9.00; fp64 (5184 atoms)
+opt-base 7.16-7.20, fused 7.67 / 8.27 / 8.30. It is now off by default (the fused kernel is not even compiled);
+`TM_CONV_FUSE=1` turns it on. Final CUDA defaults vs opt-base (same code paths; medians of 3 rounds of 30
+event-timed calls): OMAT-0 1080 fp32 4.148 / 4.156 ms, fp64 7.194 / 7.184; OFF23 medium water 5184 fp32 10.771 /
+10.767; MP-0 medium SrTiO3 5000 fp32 11.893 / 11.866: unchanged.
 
 **C3, conv node-loop chunk size (`TM_CONV_CHUNK`, kept, default 4).** The three CPU conv node loops used
 `schedule(dynamic, 16)`; at 1080 atoms and 16 threads that is about 4 chunks per thread, so the threads finish
