@@ -3250,7 +3250,7 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
         E.gv.N, E.gv.NH, c, spl(E), wsrc(E), E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
         E.gv.r.p, Yv.data.p, int(Yv.cols), E.val(in[0]).data.p, E.val(out).data.p);
   }
-  // Fused sender pass (TM_CONV_FUSE=0 disables, #23 residual): spline weights that do not depend on the edge
+  // Fused sender pass (opt-in with TM_CONV_FUSE=1, #23 residual): spline weights that do not depend on the edge
   // direction, the whole graph (untiled, no tile view), dE/dH wanted. Whether the graph is symmetric is decided
   // on the device (symf); without it the receiver kernel skips the extra work and the sender kernel runs.
   bool fused_ok(CudaEngineImpl& E, const DValue& Hv) {
