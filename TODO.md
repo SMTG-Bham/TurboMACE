@@ -172,6 +172,10 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] Decide the paper or preprint scope: engine design, accuracy qualification, benchmarks on named hardware,
       comparison with mace-torch and symmetrix-xl.
 
-- Spline table build (radial, #23 follow-up): the interval search (380 ms of ~1 s first call on MACE-OMAT-0
-  medium, CPU fp64) re-evaluates shared knots at every power of two; reuse the knots of n for 2n. A predicted
-  power-of-two search gave no gain (reverted, see PERF_NOTES "Kernel optimisation: radial").
+- Spline table build (radial, #23 follow-up): first call on MACE-OMAT-0 medium is now about 0.53 s on the CPU
+  (search 277 ms, fill 162 ms). Next: reuse the knots of n for 2n in the interval search (about 40% of its MLP
+  rows); on CUDA, evaluate the table MLP on the GPU with the exact-path kernels and write the interleaved
+  coefficients on the device. A predicted power-of-two search gave no gain (reverted, see PERF_NOTES "Kernel
+  optimisation: radial").
+- CUDA exact radial (#23 follow-up): fuse the last radial layer into the conv `_wm` kernels so Wm/dWm are not
+  materialised (2 GB per call in fp64 on MACE-OMAT-0 medium 6^3); needs the att/residual kernel owners.
