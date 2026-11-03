@@ -888,6 +888,17 @@ exponentials are skipped there. On the CPU the per-pair screening length is prec
 dynamic schedule (nodes are species-sorted, so short-range pairs cluster). zbl is 0.1-0.8% of a call, so the gain is
 inside the noise of a full call; the per-op TM_PROFILE comparison is queued in `build/pr/queue5.sh` (prof5.log).
 
+**P3, shared tables for pairs with equal covalent-radius sums: kept** (`TM_PAIR_DEDUP=0` A/B; host-side in
+`RadialOp::prepare_tables`, so CPU, CUDA and (untested here) Metal all use it). Without pair inputs the radial MLP sees an
+element pair only through the Agnesi/Soft transform, which depends on radii[s] + radii[t]; pairs with the same sum get
+bit-identical tables, now built once. ASE's covalent radii are rounded to 0.01 A, so coincidences are common: Zr and
+Hf (1.75 A) collapse 9 of 36 tables, and sums such as C+F = N+O... recur among light elements. Table memory (CPU fp64,
+per-pair grids, MiB, DEDUP=0 -> 1): OMAT-0 medium mix8 with all 8 elements (4x4x4 cell) 36 -> 27 tables, 2621 -> 1979
+(now inside the 2 GiB CPU budget); MPA-0 medium mix8 36 -> 27, 2109 -> 1593 (inside the budget); agnesi8 / soft8 org8
+36 -> 32, 1169 -> 1038 / 1649 -> 1470; OMAT and MPA-0 SrTiO3 unchanged (6, no equal sums); nlsoft8 unchanged (pair
+inputs: never shared). Results bit-identical (`tests/test_pair_grid.py::test_pairs_with_equal_radii_share_a_table`,
+O/Zr/Hf, Agnesi and Soft, CPU and CUDA, fp64 and fp32). Timings: see the A/B table below (OMAT mix8 rows).
+
 Tests (this branch, 04:29 build): full CPU suite 1506 passed / 95 skipped; CUDA suite 80 passed; `TM_JIT=0 TM_GRAPH=0`
 pair grid + q1 parity for agnesi/soft/nonlinear/zbl/corr4 17 passed (08:25); compute-sanitizer racecheck 0 hazards on
 corr4, att, agnesi_zbl, soft_transform and nonlinear_mixed with TM_JIT=1 and 0.
