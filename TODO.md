@@ -176,3 +176,6 @@ has the detail behind most items; this list is the order to work through them in
       other reference code (clean room, see `CLAUDE.md`).
 - [ ] Decide the paper or preprint scope: engine design, accuracy qualification, benchmarks on named hardware,
       comparison with mace-torch and symmetrix-xl.
+- [ ] ASE calculator, joint-embedding models: read the features from `atoms.info` once per step instead of four
+      times (two `check_state`, the state copy in `calculate`, `_compute_built`); ~0.065 ms per step together,
+      ~2.5% of a 64-atom CUDA step (#23 embedding follow-up, `build/emb/aseprof.py`).
