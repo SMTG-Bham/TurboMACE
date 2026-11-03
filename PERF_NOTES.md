@@ -902,6 +902,22 @@ The capture call is 0.13-0.19 ms faster in every case; per call with a rebuild e
 (steady replay is unchanged; the steady medians of separate processes differ by up to 4% either way, so the mean column
 alone is within process-to-process noise, the capture column is not). No effect without graph replay (N >= 256).
 
+Review re-measurement (build/review/rv2_drive.py, log build/review/rv2_a.log; fresh process per variant, re-rattled
+structure and new neighbour list every 10 calls so edge counts change, 300 calls, 4 alternating rounds, CUDA timing slot
+GPU 1; "base" is opt-base, i.e. kernel-opt before this branch; medians over rounds in ms):
+
+| case | capture: update / re-instantiate / base | first call of a version | steady replay | mean per call |
+|---|---|---|---|---|
+| OMAT fp32 40 atoms | 1.887 / 2.075 / 2.108 | 1.951 / 2.024 / 2.052 | 1.426 / 1.431 / 1.427 | 1.568 / 1.609 / 1.583 |
+| OMAT fp32 135 atoms | 2.131 / 2.342 / 2.366 | 2.312 / 2.419 / 2.465 | 1.712 / 1.713 / 1.714 | 1.855 / 1.886 / 1.894 |
+| OFF23 small fp32 81 atoms | 1.284 / 1.330 / 1.436 | 1.390 / 1.347 / 1.497 | 0.937 / 0.916 / 0.956 | 1.037 / 1.024 / 1.076 |
+
+The capture call with the update is faster than re-instantiation in 10 of 12 rounds (all 8 OMAT rounds, 0.05-0.37 ms)
+and faster than opt-base in 12 of 12; steady replay is unchanged (no regression). The mean per call moves by -2.6% to
++1.2% against re-instantiation, i.e. within noise, as before. Kept on that basis: a consistent per-rebuild saving of
+about 0.1-0.2 ms (5-10% of that call) with no cost on any other call; the gain in a whole MD run is small (well under
+3% at a rebuild every 10 steps, less with longer skin intervals) and limited to graph replay sizes (N < 256).
+
 CPU: readouts are about 0.1% of the call (OMAT fp32 1080 atoms, 16 threads: 0.04 ms forward + 0.05 ms backward of
 82 ms), so their small GEMMs were not worth re-threading. Proposals for other owners and Metal ideas: the remaining
 launch cost on CUDA at 320-1080 atoms is the ~70 small cuBLAS GEMMs of linear/elem_linear (residual owner: linear alone is
