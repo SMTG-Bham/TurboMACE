@@ -18,9 +18,14 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] Tag a first release (0.1.0) and write a changelog.
 
 ## Needed to back the accuracy and speed claims
-- [ ] Run real trained models, not only synthetic ones: MACE-MP-0 small, MPA-0 (Density + Agnesi + ZBL), OFF23, a
+- [ ] Run real trained models, not only synthetic ones: MACE-MP-0 small, OFF23, a
       real multihead model, a real embedding-spec model (OMOL) or NonLinear block. Check accuracy against
-      mace-torch and speed on CPU, CUDA and Metal.
+      mace-torch and speed on CPU, CUDA and Metal. (MPA-0 medium: checked by hand on CPU/CUDA, #23 density,
+      PERF_NOTES; not yet a test, nor on Metal.)
+- [ ] Density blocks (#23 density follow-up, proposals in PERF_NOTES): fold `node_div` into its consumer
+      (the symmetric contraction's load of A, or the first layer's skip `elem_linear`) and `edge_sum`'s forward
+      into the conv forward; batch the first plain block's 12 per-element skip GEMMs; Metal: port the
+      vectorised/fused `node_div`.
 - [ ] Run the qualification set (`tests/qualification/`) on Metal and additional real checkpoints; the
       28 October follow-up includes cached MACE-MP-0 medium parity and bond scans.
 - [ ] Re-run the batched-driver comparisons (`relax_sweep.slurm`, `relax_gpu.slurm`, `md_gpu.slurm`) on an idle node
