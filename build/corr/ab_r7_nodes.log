@@ -1,0 +1,19 @@
+affinity 16
+  run 0 c4_128:cpu:fp32:5 n1 43.082
+  run 0 c4_128:cpu:fp32:5 n2 43.877
+  run 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 n1 71.274
+  run 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 n2 71.454
+  run 1 c4_128:cpu:fp32:5 n2 44.877
+  run 1 c4_128:cpu:fp32:5 n1 42.912
+  run 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 n2 71.593
+  run 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 n1 71.481
+  run 2 c4_128:cpu:fp32:5 n1 42.813
+  run 2 c4_128:cpu:fp32:5 n2 44.909
+  run 2 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 n1 71.682
+  run 2 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 n2 71.886
+== c4_128:cpu:fp32:5
+   n1             median    42.912 ms  min    42.452  ( +0.0%)  runs 43.08 42.91 42.81  E=392.9658190096
+   n2             median    44.877 ms  min    43.528  ( +4.6%)  runs 43.88 44.88 44.91  E=392.9658190096
+== /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6
+   n1             median    71.481 ms  min    71.116  ( +0.0%)  runs 71.27 71.48 71.68  E=-8343.7018360289
+   n2             median    71.593 ms  min    71.084  ( +0.2%)  runs 71.45 71.59 71.89  E=-8343.7018360289
