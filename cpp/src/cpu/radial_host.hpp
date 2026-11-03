@@ -841,6 +841,11 @@ struct RadialOp : Op, RadialFn {
       spline_eval(pair_table[s * n_el + t], g.r[e], col0, ncol, out, dout);
       return;
     }
+    eval_exact(g, e, s, t, col0, ncol, out, dout);
+  }
+  // exact mode, out of line so that eval's spline path stays as small as before
+  __attribute__((noinline)) void eval_exact(const Graph& g, int64_t e, int s, int t, int64_t col0, int64_t ncol,
+                                            real* out, real* dout) const {
     if (rex_rows == g.E && (rex_d || !dout)) {  // materialised by forward()
       std::memcpy(out, Wm.data() + size_t(e * n_out + col0), size_t(ncol) * sizeof(real));
       if (dout) std::memcpy(dout, dWm.data() + size_t(e * n_out + col0), size_t(ncol) * sizeof(real));
