@@ -378,18 +378,27 @@ struct NlGateOp : GateOp {
     const bool set_m = ovw(0), set_r = ovw(2), set_rho = ovw(1);
     const bool gm = M.needs_grad, gr = Rs.needs_grad, grh = Rh.needs_grad;
     auto put = [](real* p, real v, bool set) { *p = set ? v : *p + v; };
+    int64_t maxmul = 1;
+    for (auto& gk : gated) maxmul = std::max<int64_t>(maxmul, ir_in.b[gk[0]].mul);
     TM_PARALLEL_FOR
     for (int64_t n = 0; n < g.NA; ++n) {
       const real inv = real(1) / (a * rho[n] + b);
-      thread_local std::vector<real> xs, gxs;
+      thread_local std::vector<real> xs, gxs, ag, dg, acc, rs;
       xs.resize(size_t(S0));
       gxs.resize(size_t(S0));
+      ag.resize(size_t(S0 - ns));
+      dg.resize(size_t(S0 - ns));
+      acc.resize(size_t(maxmul));
+      rs.assign(size_t(maxmul), real(0));  // per channel: sum of dE/dx * m1 / (a rho + b) over the gated blocks
       const real* m0 = M.data.data() + n * S0;
       const int r0 = rmap[0];
       const real* q0 = r0 >= 0 ? Rs.data.data() + N * Rs.ir.b[size_t(r0)].off + n * S0 : nullptr;
       for (int64_t u = 0; u < S0; ++u) xs[size_t(u)] = q0 ? m0[u] * inv + q0[u] : m0[u] * inv;
       for (int u = 0; u < ns; ++u) gxs[size_t(u)] = gy[n * ns + u] * cs * act_df(fs, xs[size_t(u)]);
-      real racc = 0;  // sum over the node's features of dE/dx * m1 / (a rho + b)
+      for (int64_t u = 0; u < S0 - ns; ++u) {
+        ag[size_t(u)] = cg * act_f(fg, xs[size_t(ns + u)]);
+        dg[size_t(u)] = cg * act_df(fg, xs[size_t(ns + u)]);
+      }
       for (auto& gk : gated) {
         const auto& Bi = ir_in.b[gk[0]];
         const auto& Bo = ir_out.b[gk[1]];
@@ -400,22 +409,29 @@ struct NlGateOp : GateOp {
         const int rj = rmap[size_t(gk[0])];
         const real* qb = rj >= 0 ? Rs.data.data() + N * Rs.ir.b[size_t(rj)].off + n * w : nullptr;
         real* grb = rj >= 0 && gr ? Rs.grad.data() + N * Rs.ir.b[size_t(rj)].off + n * w : nullptr;
-        for (int64_t u = 0; u < mul; ++u) {
-          const real z = xs[size_t(ns + gk[2] + u)];
-          const real ag = cg * act_f(fg, z), dg = cg * act_df(fg, z);
-          real acc = 0;
-          for (int64_t m = 0; m < d; ++m) {
-            const int64_t i = m * mul + u;
-            const real xm = xb[i] * inv;
-            const real gx = gyb[i] * ag;
-            acc += gyb[i] * (qb ? xm + qb[i] : xm);
-            racc += gx * xm;
-            if (gmb) put(gmb + i, gx * inv, set_m);
-            if (grb) put(grb + i, gx, set_r);
+        const real* agb = ag.data() + gk[2];
+        real* ac = acc.data();
+        real* rr = rs.data();
+        std::fill(ac, ac + mul, real(0));
+        for (int64_t m = 0; m < d; ++m) {  // contiguous over channels
+          const real* xr = xb + m * mul;
+          const real* gyr = gyb + m * mul;
+          const real* qr = qb ? qb + m * mul : nullptr;
+          for (int64_t u = 0; u < mul; ++u) {
+            const real xm = xr[u] * inv;
+            const real gx = gyr[u] * agb[u];
+            ac[u] += gyr[u] * (qr ? xm + qr[u] : xm);
+            rr[u] += gx * xm;
           }
-          gxs[size_t(ns + gk[2] + u)] = acc * dg;
+          if (gmb)
+            for (int64_t u = 0; u < mul; ++u) put(gmb + m * mul + u, gyr[u] * agb[u] * inv, set_m);
+          if (grb)
+            for (int64_t u = 0; u < mul; ++u) put(grb + m * mul + u, gyr[u] * agb[u], set_r);
         }
+        for (int64_t u = 0; u < mul; ++u) gxs[size_t(ns + gk[2] + u)] = ac[u] * dg[size_t(gk[2] + u)];
       }
+      real racc = 0;
+      for (int64_t u = 0; u < maxmul; ++u) racc += rs[size_t(u)];
       real* gm0 = gm ? M.grad.data() + n * S0 : nullptr;
       real* gr0 = q0 && gr ? Rs.grad.data() + N * Rs.ir.b[size_t(r0)].off + n * S0 : nullptr;
       for (int64_t u = 0; u < S0; ++u) {
