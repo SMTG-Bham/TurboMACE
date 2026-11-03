@@ -101,6 +101,9 @@ struct RadialFn {
                     real* dout) const = 0;
   virtual void debug(const std::vector<double>& rs, int s, int t, bool spline,
                      std::vector<double>& out, std::vector<double>& dout) const = 0;
+  // true when R(s->t, r) == R(t->s, r) for every species pair by construction (no element-pair inputs).
+  // The conv fused sender pass (TM_CONV_FUSE) relies on it; decided from the model, never from sampled edges.
+  virtual bool direction_symmetric() const { return false; }
 };
 RadialFn* get_radial(Engine& eng, int value_id);
 

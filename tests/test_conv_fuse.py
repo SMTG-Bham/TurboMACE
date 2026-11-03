@@ -108,3 +108,55 @@ def test_cuda_asymmetric_graph_falls_back(tmp_path):
     got = _run(tmp_path, ["residual"], "cuda", "fp64", {"TM_CONV_FUSE": "1"}, drop=True)
     for k in ref:  # the fused kernel skipped its extra work and the sender kernel ran: bit identical
         assert np.array_equal(got[k], ref[k]), k
+
+
+SKIN_SCRIPT = r'''
+import sys
+import numpy as np
+from helpers import make_model, sample_structures
+from model_cases import VARIANTS
+from turbomace import load, Graph
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+out = {}
+for name in NAMES:
+    tm = load(export_model(make_model(**VARIANTS[name])), device="cpu", precision=sys.argv[2])
+    at = sample_structures()[0]
+    for skin in (0.0, 1.5):
+        g, _, _ = build_graph([at], tm.r_max + skin, tm.species_of)
+        r = np.linalg.norm(g.positions[g.receiver] - g.positions[g.sender] + g.shifts, axis=1)
+        idx = np.lexsort((r < tm.r_max, g.receiver))  # per receiver: skin edges (r >= r_max) first
+        G = Graph(positions=g.positions, species=g.species, system=g.system, sender=g.sender[idx],
+                  receiver=g.receiver[idx], shifts=g.shifts[idx], n_systems=g.n_systems)
+        res = tm.compute_graph(G, forces=True, virial=True)
+        for k in ("energy", "forces", "virial"):
+            out[f"{name}/skin{skin}/{k}"] = res[k]
+np.savez(sys.argv[1], **out)
+'''
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_fused_sender_skin_pair_dependent(tmp_path, precision):
+    """Review of #23: a pair-dependent radial (NonLinear block, ordered element-pair inputs) must never take the
+    fused pass. With skin edges (r >= r_max) checked first, a sampled weight comparison saw zero weights in both
+    directions and passed wrongly (forces off by up to 13 eV/A). Also checks fusion with a skin list on a
+    direction-symmetric radial."""
+    root = Path(__file__).resolve().parents[1]
+    names = ["nonlinear", "residual"]
+    res = {}
+    for tag, extra in (("ref", {"TM_CONV_FUSE": "0"}), ("def", {})):
+        path = tmp_path / f"skin_{precision}_{tag}.npz"
+        env = dict(os.environ, PYTHONPATH=str(root / "tests") + os.pathsep + os.environ.get("PYTHONPATH", ""))
+        env.pop("TM_CONV_FUSE", None)
+        env.update(extra)
+        run = subprocess.run([sys.executable, "-c", SKIN_SCRIPT.replace("NAMES", repr(names)), str(path), precision],
+                             cwd=root, env=env, capture_output=True, text=True, timeout=1800)
+        assert run.returncode == 0, run.stdout + run.stderr
+        res[tag] = dict(np.load(path))
+    _close(res["def"], res["ref"], precision)
+    tol = 1e-9 if precision == "fp64" else 2e-4
+    for name in names:  # skin edges contribute nothing
+        for k in ("energy", "forces", "virial"):
+            a, b = res["def"][f"{name}/skin1.5/{k}"], res["def"][f"{name}/skin0.0/{k}"]
+            assert np.abs(a - b).max() <= tol * max(1.0, float(np.abs(b).max())), (name, k)

@@ -163,7 +163,10 @@ struct ConvOp : Op {
   // true when rev (rebuilt if needed) pairs every edge with its reverse and the weights are symmetric
   bool reverse_map(const Graph& g, const WeightSource& R) {
     const int64_t E = g.E;
-    if (!R.R || E == 0 || int64_t(g.vec.size()) != 3 * E) return false;
+    // The weights must not depend on the direction: decided from the radial's structure (no element-pair
+    // inputs), not by sampling edges; skin edges (r >= r_max) give zero weights both ways even for
+    // pair-dependent radials, so a sampled check passed wrongly (review of #23).
+    if (!R.R || !R.R->direction_symmetric() || E == 0 || int64_t(g.vec.size()) != 3 * E) return false;
     auto valid = [&](int64_t e, int64_t q) {
       return q >= 0 && q < E && g.sender[q] == g.receiver[e] && g.receiver[q] == g.sender[e] &&
              g.vec[3 * q] == -g.vec[3 * e] && g.vec[3 * q + 1] == -g.vec[3 * e + 1] &&
@@ -192,17 +195,6 @@ struct ConvOp : Op {
     }
     rev_sym = false;
     if (bad) { rev.clear(); return false; }
-    // weights must not depend on the direction: compare both directions of one edge per ordered species pair
-    std::vector<real> w0(static_cast<size_t>(wncol)), w1(static_cast<size_t>(wncol));
-    std::vector<char> seen(size_t(g.n_el) * size_t(g.n_el), 0);
-    for (int64_t e = 0; e < E; ++e) {
-      const int a = g.species[g.sender[e]], b = g.species[g.receiver[e]];
-      if (a == b || seen[size_t(a) * g.n_el + b]) continue;
-      seen[size_t(a) * g.n_el + b] = 1;
-      R.get(g, e, w0.data(), nullptr);
-      R.get(g, rev[size_t(e)], w1.data(), nullptr);
-      if (std::memcmp(w0.data(), w1.data(), w0.size() * sizeof(real)) != 0) { rev.clear(); return false; }
-    }
     rev_sym = true;
     return true;
   }
