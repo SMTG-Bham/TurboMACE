@@ -199,7 +199,7 @@ CPU, MACE-OMAT-0 medium, SrTiO3 supercells, one Ice Lake node (Xeon 8360Y, OpenM
 | 16 | 320 | 60.5 | 45.4 (1.33×) | 45.1 | 26.9 (1.68×) |
 | 16 | 1080 | 141.4 | 111.2 (1.27×) | 84.5 | 66.7 (1.27×) |
 
-Since the per-pair spline grids (#23, `TM_PAIR_GRID`) the CPU OMAT-0 timings are lower than this table (16 threads, 320 atoms fp64 57.0 -> 48.4 ms, 1080 atoms fp32 69.8 -> 67.2 ms, `PERF_NOTES.md`). TurboMACE's fp32 engine is 1.9× faster than its own fp64 one. mace-torch (fp64, same node) takes 1026 ms (1 thread, 40 atoms), 8811 ms (1 thread, 320 atoms), 310 ms (16 threads, 40 atoms) and 2040 ms (16 threads, 320 atoms). One node and one model: treat the ratios as indicative.
+The per-pair spline grids (#23, `TM_PAIR_GRID`) are a memory and load-time win; the speed gain is at most about 3% (CPU fp32 OMAT-0 1080 atoms 73.3 -> 70.8 ms) and absent on CUDA and on CPU fp64 (independent re-measurement, `PERF_NOTES.md`). TurboMACE's fp32 engine is 1.9× faster than its own fp64 one. mace-torch (fp64, same node) takes 1026 ms (1 thread, 40 atoms), 8811 ms (1 thread, 320 atoms), 310 ms (16 threads, 40 atoms) and 2040 ms (16 threads, 320 atoms). One node and one model: treat the ratios as indicative.
 
 These come from a single GPU model and one test system; treat them as indicative. The bare engine call is another 5-10% faster than the torch-sim path (see `PERF_NOTES.md`). `bench/` has the benchmark scripts.
 

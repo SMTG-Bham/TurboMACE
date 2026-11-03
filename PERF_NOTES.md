@@ -872,7 +872,9 @@ load. Table memory and load + first call (CPU fp64, `TM_DEBUG=1`, MiB, shared ->
 32 segments 617 / 1752, 64: 520 / 1661, 128: 464 / 1649, 256: 478 / 1847 (128 kept). The sampled error stays at
 the 1e-7 target; energies move by the interpolation error (OMAT SrTiO3 1080 atoms CPU fp32 2.4e-5 eV total).
 
-Timings, median of 3 alternating rounds, each a process median of 3x10-15 calls (ms; base = opt-base, "off" =
+**Correction after an independent re-measurement (alternating rounds, pooled medians, n=30-90): the speed claims in the table below do not hold.** CPU fp64 OMAT 320: base 51.5, new 51.1, off 52.1 ms (-0.9%; the 57.0 base below was an outlier, off = 49.4 there already). CPU fp32 OMAT 1080: 73.3 / 70.8 / 73.1 (-3.4%, small real gain). CPU fp32 agnesi8 256: 20.51 -> 20.15 (-1.8%). CUDA: OMAT fp64 9.33/8.80/8.76, OMAT fp32 6.19/6.19/6.28, agnesi8 fp32 5.61/5.69/5.66: no gain. OFF23 medium unchanged (CPU +0.7%, CUDA +0.3%). P1 is kept for memory (tables 1.7-3.8x smaller) and load time (40 s -> 5.7 s on mix8, no exact-MLP fallback), not for speed; the ZBL early return is not visible in a full call.
+
+Timings below (superseded where they conflict with the above), median of 3 alternating rounds, each a process median of 3x10-15 calls (ms; base = opt-base, "off" =
 this branch with `TM_PAIR_GRID=0 TM_ZBL_SKIP=0`, "on" = default):
 
 | case | base | off | on |
