@@ -832,3 +832,51 @@ threads, median of 3 alternating runs (min): small fp32 27.4 (27.1) -> 26.3 (25.
 48.5 (48.3) ms, medium fp32 84.6 (84.1) -> 84.1 (83.3) ms, medium fp64 151.0 (150.0) -> 152.5 (152.2) ms (+1%,
 inside the 3% gate). Peak RSS 603 -> 567, 782 -> 620, 761 -> 649, 1085 -> 827 MB; value memory 2.5x lower
 (e.g. medium fp64 386 -> 159 MB).
+
+## Kernel optimisation: pairrep (#23 follow-up, November 2026)
+
+Scope: element-pair-dependent radials (Agnesi and Soft distance transforms, NonLinear blocks with pair inputs; MACE-OMAT-0
+and MPA-0 use Agnesi + ZBL) and the ZBL pair repulsion. A100 node bear-pg0102u30a, 16 pinned OpenMP threads (affinity
+checked in every timed process), GPU 1 reserved for timings. "Before" is `opt-base` (kernel-opt). Synthetic models
+(`build/pr/mkmodels.py`, not committed): 8 elements (H C N O F P S Cl), 128x0e+128x1o, l_max 3, r_max 5.5, 2 layers,
+correlation 3, radial MLP [64,64,64], `pair_repulsion=True`: `agnesi8` (Agnesi), `soft8` (Soft), `nlsoft8` (Soft +
+`RealAgnosticResidualNonLinearInteractionBlock`, ordered pair tables). Structures: SrTiO3 n^3 supercells, `mix8`
+((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, 8 elements), `org8` (random fcc packing of the 8 elements, nearest neighbour 2.4 A).
+
+**Profile (TM_PROFILE=1, per call, energy + forces + stress).** The pair-specific ops are small; the pair tables
+matter through the conv's spline lookups. OMAT-0 medium SrTiO3 1080 atoms (79920 edges): CUDA fp64 11.0 ms (conv
+fwd/bwd/recv/send 86%, zbl fwd+bwd 0.05 ms = 0.4%, radial 0.006 ms); CUDA fp32 6.1 ms (conv 70%, linear 13%, zbl 0.8%);
+CPU fp32 76 ms (bwd conv 56%, fwd conv 20%, symcon 11%, zbl 0.2 ms = 0.3%). `agnesi8` org8: CUDA fp32 864 atoms
+5.8 ms (conv 75%, zbl 0.4%), CPU fp32 256 atoms 21 ms (conv 74%, zbl 0.1%).
+
+**P1, per-pair spline grids: kept** (`TM_PAIR_GRID=0` A/B; CPU and CUDA; Metal keeps the shared grid). Before, all
+pair tables shared one grid of 32 segments whose interval count per segment was the maximum over all pairs: the
+Agnesi/Soft transforms move the steep short-range part of each pair to that pair's own r0, so every table carried
+every pair's fine region. Now each table has its own grid of 128 segments (`TM_PAIR_SEGS`), each segment the
+smallest of {power of two, 5/8, 3/4, 7/8 of it} (`TM_GRID_STEPS=0`: powers of two only) that meets `spline_tol` at the
+same sampled points. `RadialOp::pseg_*` hold the layout; CUDA's `DSpline::locate` reads one 16-byte record
+{inv_h, start, n} per (ordered element pair, segment) (`pseg_rec`), which also removes the dependent `pair_table`
+load. Table memory and load + first call (CPU fp64, `TM_DEBUG=1`, MiB, shared -> per-pair):
+
+| model / structure | tables | rows per table (mean) | memory | load + first call |
+|---|---|---|---|---|
+| OMAT-0 medium / SrTiO3 | 6 | 5304 -> 1413 | 1742 -> 464 | 8.9 -> 3.5 s |
+| OMAT-0 medium / mix8 | 28 | 5304 -> 1334 | 8131 -> 2045 | 33.7 -> 8.1 s |
+| agnesi8 / org8 | 36 | 936 -> 594 | 1843 -> 1169 | 17.7 -> 4.3 s |
+| soft8 / org8 | 36 | 2616 -> 838 | 5150 -> 1649 | 39.0 -> 6.2 s |
+| nlsoft8 / org8 | 64 | 2808 -> 918 | 9839 -> 3217 | 110 -> 17.8 s |
+
+fp32 halves each. OMAT-0 medium with 8 elements now fits the default 2 GiB CPU budget in fp64 (it fell back to the
+exact MLP, about 20x slower) and the CUDA budget in both precisions. Segment count (OMAT SrTiO3 / soft8, MiB):
+32 segments 617 / 1752, 64: 520 / 1661, 128: 464 / 1649, 256: 478 / 1847 (128 kept). The sampled error stays at
+the 1e-7 target; energies move by the interpolation error (OMAT SrTiO3 1080 atoms CPU fp32 2.4e-5 eV total).
+
+Timings, median of 3 alternating rounds, each a process median of 3x10-15 calls (ms; base = opt-base, "off" =
+this branch with `TM_PAIR_GRID=0 TM_ZBL_SKIP=0`, "on" = default):
+
+| case | base | off | on |
+|---|---|---|---|
+| OMAT SrTiO3 320, CPU fp64 | 57.03 | 49.44 | 48.43 (-15.1%) |
+| OMAT SrTiO3 1080, CPU fp32 | 69.83 | 69.41 | 67.23 (-3.7%) |
+| OMAT SrTiO3 1080, CUDA fp64 | 8.61 | 8.68 | 8.69 (+0.8%) |
+| OMAT SrTiO3 1080, CUDA fp32 | 6.15 | 5.84 | 5.85 (-4.9%, noise: off equals base code) |
