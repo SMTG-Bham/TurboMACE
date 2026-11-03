@@ -844,11 +844,13 @@ Profile (MACE-OMAT-0 medium, SrTiO3, energy + forces + stress):
 - CUDA fp32, 1080 atoms (TM_PROFILE): separate readout ops ~46 us forward + ~42 us backward (2-3 cuBLAS GEMMs and
   1-2 activation kernels per readout and pass), about 1.4% of a 6.2 ms call.
 
-Tried: fused CUDA readout op `CReadout` (`fuse_readouts` in cuda_engine.cu, `TM_FUSE_READOUT=0` disables), one
+Tried and reverted (commits 01c630e..f90d1e7 on opt-readout, reverted in 122f951): fused CUDA readout op `CReadout`
+(`fuse_readouts` in cuda_engine.cu, `TM_FUSE_READOUT=0` disabled it), one
 forward and one backward kernel per readout chain linear(C->H) -> act -> [linear(H->H) -> act]{0,2} -> linear(H->1)
 whose output only the energy op reads; two kernel families: T lanes per row (`TM_READOUT_WARP=0`) and warp per row
-with a warp reduce-scatter (default, HP <= 32). Tests: tests/test_cuda_readout.py (fused vs unfused vs mace-torch,
-fp32/fp64, single and multihead, NonLinearBias, one/three layers; fusion actually happens).
+with a warp reduce-scatter (default, HP <= 32). Its tests became tests/test_cuda_readout.py (kept after the revert: CUDA fp64/fp32 against the CPU engine
+for NonLinear/NonLinearBias readouts, MLP widths 8/24/40/64, every head of a multihead model, one/three
+layers, no scale/shift, the embedding readout, receiver tiles and graph replay).
 TM_PROFILE at 1080: fused 33 us forward + 54 us backward vs ~46 + ~42 us separate: the backward recomputes the
 hidden layer and is slower than the GEMM pair it replaces.
 
