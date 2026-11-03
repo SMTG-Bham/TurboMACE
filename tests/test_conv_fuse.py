@@ -90,9 +90,12 @@ def test_cuda_fused_sender_matches(tmp_path, precision):
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device")
     ref = _run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "0"})
-    _close(_run(tmp_path, NAMES, "cuda", precision, {}), ref, precision)
+    # forced on (by default only for three channels per receiver thread, C a multiple of 96 but not 64)
+    _close(_run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "1"}), ref, precision)
     # graph replay of the fused kernels (the symmetry check runs before capture)
-    _close(_run(tmp_path, NAMES, "cuda", precision, {"TM_GRAPH": "1"}), ref, precision)
+    _close(_run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "1", "TM_GRAPH": "1"}), ref, precision)
+    # three channels per thread: on by default
+    _close(_run(tmp_path, NAMES, "cuda", precision, {"TM_RECV_CPT": "3", "TM_SEND_CPT": "3"}), ref, precision)
 
 
 @pytest.mark.cuda
@@ -103,6 +106,6 @@ def test_cuda_asymmetric_graph_falls_back(tmp_path):
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device")
     ref = _run(tmp_path, ["residual"], "cuda", "fp64", {"TM_CONV_FUSE": "0"}, drop=True)
-    got = _run(tmp_path, ["residual"], "cuda", "fp64", {}, drop=True)
+    got = _run(tmp_path, ["residual"], "cuda", "fp64", {"TM_CONV_FUSE": "1"}, drop=True)
     for k in ref:  # the fused kernel skipped its extra work and the sender kernel ran: bit identical
         assert np.array_equal(got[k], ref[k]), k
