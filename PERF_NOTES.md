@@ -887,7 +887,7 @@ than the two passes together: OMAT-0 1080 fp32 4.14 -> 4.52 ms, fp64 7.19 -> 7.3
 fp32, 12288 atoms of water), so it was briefly the default there; the final alternating runs against opt-base
 (build/res/ab8_cuda.txt, ab3_cuda.txt; rounds are bimodal by about 0.35 ms between processes) do not support it:
 fp32 opt-base 8.28 / 8.28 / 9.01 ms, fused 8.63 / 9.33 / 8.63, not fused 8.97 / 8.97 / 9.00; fp64 (5184 atoms)
-opt-base 7.16-7.20, fused 7.67 / 8.27 / 8.30. It is now off by default (the fused kernel is not even compiled);
+opt-base 7.16-7.20, fused 7.67 / 8.27 / 8.30. It is now off by default (the fused receiver code is not compiled; the generated sender kernel still carries an unused `skip` parameter and a one-line early-out check, and the receiver launch passes 19 arguments, so the kernel source is NOT identical to opt-base; no timing effect was measurable: OMAT-0 fp32 4.167 vs 4.160 ms, fp64 7.192 vs 7.184 ms);
 `TM_CONV_FUSE=1` turns it on. Final CUDA defaults vs opt-base (same code paths; medians of 3 rounds of 30
 event-timed calls): OMAT-0 1080 fp32 4.148 / 4.156 ms, fp64 7.194 / 7.184; OFF23 medium water 5184 fp32 10.771 /
 10.767; MP-0 medium SrTiO3 5000 fp32 11.893 / 11.866: unchanged.
@@ -929,3 +929,5 @@ variant shows that registers, not memory traffic, limit it at C = 128, so a per-
 receiver pass, summed per sender) remains the better route for two channels per thread. CPU spline evaluation
 (~20% of the conv) is shared with the radial owner's table layout; ZBL (3% of the CPU call on OMAT) belongs to
 pairrep; symcon (10%) to corr.
+
+**Review fixes (#23, 3 November).** (1) CPU fused conv pass: the symmetry of the weights is now decided from the radial structure (`RadialFn::direction_symmetric()`, false for pair-dependent groups), not from sampled edges (skin edges gave zero weights both ways and passed wrongly; forces off by up to 12.9 eV/A); test `test_cpu_fused_sender_skin_pair_dependent` fails on the old code. (2) A failed reverse map (asymmetric list, e.g. LAMMPS ghost domains) is now cached via the first edge without a unique reverse (`bad_e`), re-checked in O(degree) per call, instead of an O(E*degree) rebuild per call (reviewer: +1.6% on an asymmetric list). (3) Executable bit of the LAMMPS scripts restored. (4) The "kernel source unchanged" claim above corrected. The reviewer's re-measurement confirms both kept CPU optimisations (OMAT fp32 -9.3%, fp64 -12.5%, OFF23 medium -5.8%; CUDA unchanged), so nothing is reverted.

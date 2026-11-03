@@ -158,6 +158,7 @@ struct ConvOp : Op {
   // direction (radial function, not pair-ordered), the receiver pass of node n also forms dE/dH[n] from the
   // reverse edges of its incoming edges: same weights, so the separate sender pass and its spline evaluations go.
   std::vector<int64_t> rev;
+  int64_t bad_e = -1, bad_E = 0;  // an edge without a unique reverse edge in the last failed scan
   bool rev_sym = false;  // weights checked direction-independent for the current map
 
   // true when rev (rebuilt if needed) pairs every edge with its reverse and the weights are symmetric
@@ -172,6 +173,15 @@ struct ConvOp : Op {
              g.vec[3 * q] == -g.vec[3 * e] && g.vec[3 * q + 1] == -g.vec[3 * e + 1] &&
              g.vec[3 * q + 2] == -g.vec[3 * e + 2];
     };
+    auto nhits = [&](int64_t e) {
+      int64_t nh = 0;
+      for (int64_t q = g.row_ptr[g.sender[e]]; q < g.row_ptr[g.sender[e] + 1]; ++q) nh += valid(e, q) ? 1 : 0;
+      return nh;
+    };
+    // negative cache: the edge that had no unique reverse last time still has none (one O(degree) scan), so the
+    // list is still asymmetric and the full O(E * degree) rebuild is skipped (every call on LAMMPS ghost domains)
+    if (bad_e >= 0 && bad_e < E && bad_E == E && nhits(bad_e) != 1) return false;
+    bad_e = -1;
     int bad = 0;
     if (int64_t(rev.size()) == E) {
 #ifdef TURBOMACE_OPENMP
@@ -194,7 +204,12 @@ struct ConvOp : Op {
       rev[size_t(e)] = hit;
     }
     rev_sym = false;
-    if (bad) { rev.clear(); return false; }
+    if (bad) {
+      rev.clear();
+      for (int64_t e = 0; e < E; ++e)
+        if (nhits(e) != 1) { bad_e = e; bad_E = E; break; }
+      return false;
+    }
     rev_sym = true;
     return true;
   }
