@@ -907,8 +907,8 @@ per-pair grids, MiB, DEDUP=0 -> 1): OMAT-0 medium mix8 with all 8 elements (4x4x
 inputs: never shared). Results bit-identical (`tests/test_pair_grid.py::test_pairs_with_equal_radii_share_a_table`,
 O/Zr/Hf, Agnesi and Soft, CPU and CUDA, fp64 and fp32). Timings: see the A/B table below (OMAT mix8 rows).
 
-Tests (this branch, 04:29 build): full CPU suite 1506 passed / 95 skipped; CUDA suite 80 passed; `TM_JIT=0 TM_GRAPH=0`
-pair grid + q1 parity for agnesi/soft/nonlinear/zbl/corr4 17 passed (08:25); compute-sanitizer racecheck 0 hazards on
-corr4, att, agnesi_zbl, soft_transform and nonlinear_mixed with TM_JIT=1 and 0.
-Results still pending when this was written: build/pr/ab_other4.log (OFF23 medium CUDA fp64/CPU fp32, soft8 CUDA fp32),
-ab_8el4.log (agnesi8 CPU fp32/CUDA fp64, OMAT mix8 CUDA fp32), ab_more4.log, prof5.log.
+Tests: 04:29 build (P1, P2): full CPU suite 1506 passed / 95 skipped; CUDA suite 80 passed; compute-sanitizer racecheck
+0 hazards on corr4, att, agnesi_zbl, soft_transform and nonlinear_mixed with TM_JIT=1 and 0. 08:50 build (P3, host-only):
+full CPU suite 1510 passed / 95 skipped; `tests/test_pair_grid.py` 32 passed (CPU + CUDA); `test_cuda.py`,
+`test_cuda_memory.py`, `test_cuda_tiling.py` 38 passed; `TM_JIT=0 TM_GRAPH=0` pair grid + q1 parity for
+agnesi/soft/nonlinear/zbl 20 passed.
