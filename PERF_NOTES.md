@@ -881,6 +881,13 @@ this branch with `TM_PAIR_GRID=0 TM_ZBL_SKIP=0`, "on" = default):
 | OMAT SrTiO3 1080, CPU fp32 | 69.83 | 69.41 | 67.23 (-3.7%) |
 | OMAT SrTiO3 1080, CUDA fp64 | 8.61 | 8.68 | 8.69 (+0.8%) |
 | OMAT SrTiO3 1080, CUDA fp32 | 6.15 | 5.84 | 5.85 (-4.9%, noise: off equals base code) |
+| soft8 org8 864, CUDA fp32 (09:50 build, off adds `TM_PAIR_DEDUP=0`) | 5.88 | 5.67 | 5.59 (-1.4% vs off; load 53 -> 12 s) |
+| OFF23 medium org8 864, CUDA fp64 (no pair tables) | 6.19 | 5.82 | 5.82 (on = off) |
+| OFF23 medium org8 256, CPU fp32 (no pair tables) | 24.12 | 17.69 | 17.48 (on = off) |
+
+The OFF23 rows use no pair table and no ZBL, so on = off as expected; their base column differs by run-to-run noise
+between processes (base rounds 5.79-6.30 ms on CUDA, 18.2-24.5 ms on CPU), the same spread that makes the OMAT CUDA
+base column 5% slower than off although the code is the same. Read the on/off columns for the effect of the switches.
 
 **P2, ZBL early return beyond the covalent radii: kept** (`TM_ZBL_SKIP=0` A/B, CPU and CUDA, bit-identical, tested
 in `tests/test_pair_grid.py`): the polynomial envelope is exactly zero beyond radii[s] + radii[r], so the four
