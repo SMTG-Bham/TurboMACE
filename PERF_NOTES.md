@@ -832,3 +832,33 @@ threads, median of 3 alternating runs (min): small fp32 27.4 (27.1) -> 26.3 (25.
 48.5 (48.3) ms, medium fp32 84.6 (84.1) -> 84.1 (83.3) ms, medium fp64 151.0 (150.0) -> 152.5 (152.2) ms (+1%,
 inside the 3% gate). Peak RSS 603 -> 567, 782 -> 620, 761 -> 649, 1085 -> 827 MB; value memory 2.5x lower
 (e.g. medium fp64 386 -> 159 MB).
+
+## Kernel optimisation: readout (#23 follow-up, November 2026)
+
+Scope: readout blocks (NonLinearReadoutBlock, NonLinearBiasReadoutBlock, LinearReadoutBlock), multihead head
+selection (done at export: only the chosen head's columns are kept), scale/shift (already folded into the energy op).
+
+Profile (MACE-OMAT-0 medium, SrTiO3, energy + forces + stress):
+- CPU fp32, 1080 atoms, 16 threads: 82 ms per call; the readout ops (two readouts: linear, linear+act+linear,
+  forward and backward) are 0.04 ms forward + 0.05 ms backward, about 0.1% of the call. Nothing to gain on CPU.
+- CUDA fp32, 1080 atoms (TM_PROFILE): separate readout ops ~46 us forward + ~42 us backward (2-3 cuBLAS GEMMs and
+  1-2 activation kernels per readout and pass), about 1.4% of a 6.2 ms call.
+
+Tried: fused CUDA readout op `CReadout` (`fuse_readouts` in cuda_engine.cu, `TM_FUSE_READOUT=0` disables), one
+forward and one backward kernel per readout chain linear(C->H) -> act -> [linear(H->H) -> act]{0,2} -> linear(H->1)
+whose output only the energy op reads; two kernel families: T lanes per row (`TM_READOUT_WARP=0`) and warp per row
+with a warp reduce-scatter (default, HP <= 32). Tests: tests/test_cuda_readout.py (fused vs unfused vs mace-torch,
+fp32/fp64, single and multihead, NonLinearBias, one/three layers; fusion actually happens).
+TM_PROFILE at 1080: fused 33 us forward + 54 us backward vs ~46 + ~42 us separate: the backward recomputes the
+hidden layer and is slower than the GEMM pair it replaces.
+
+A/B (opt_bench, 5 alternating rounds x median of 20 calls, compute_graph E+F+S, ms; base = opt-base):
+
+| OMAT CUDA fp32 | fused (warp) | TM_FUSE_READOUT=0 | opt-base | TM_READOUT_WARP=0 |
+|---|---|---|---|---|
+| 40 atoms (CUDA graph) | 1.811 | 1.811 | 1.808 | 1.830 |
+| 1080 atoms | 6.211 | 6.232 | 6.177 | 6.261 |
+| 5000 atoms | 16.789 | 16.713 | 16.858 | 16.846 |
+
+All differences are within run-to-run noise (ranges overlap). Result: no measurable gain on the complete call;
+readouts are below 2% of the CUDA call and under CUDA graphs (small systems) launch counts do not matter.
