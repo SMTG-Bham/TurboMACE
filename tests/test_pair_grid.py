@@ -46,6 +46,12 @@ def _run(program, device, precision, monkeypatch, env, budget=None, radial="spli
     return m, out
 
 
+def _close(x, ref, tol):
+    """|x - ref| <= tol * max(1, |ref|) (the short-range test cell has forces of ~1000 eV/A)."""
+    x, ref = np.asarray(x), np.asarray(ref)
+    assert np.all(np.abs(x - ref) <= tol * np.maximum(1.0, np.abs(ref))), np.max(np.abs(x - ref))
+
+
 def _table_mb(text):
     found = re.findall(r"radial: \d+ pair tables x .* ([0-9.]+) MB", text)
     assert found, text[-2000:]
@@ -68,8 +74,8 @@ def test_pair_grids_are_smaller_and_accurate(program, device, precision, monkeyp
     tol_e, tol_f = (2e-6, 2e-5) if precision == "fp64" else (2e-5, 2e-4)
     n = np.array([len(a) for a in sample_structures()])
     for ref in (exact, shared):
-        assert np.max(np.abs(pair["energy"] - ref["energy"]) / n) < tol_e
-        assert np.max(np.abs(np.concatenate(pair["forces"]) - np.concatenate(ref["forces"]))) < tol_f
+        _close(pair["energy"] / n, ref["energy"] / n, tol_e)
+        _close(np.concatenate(pair["forces"]), np.concatenate(ref["forces"]), tol_f)
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -94,8 +100,8 @@ def test_pair_grid_segment_counts_agree(program, device, segs, monkeypatch, capf
     _, b = _run(program, device, "fp64", monkeypatch, {})
     capfd.readouterr()
     n = np.array([len(x) for x in sample_structures()])
-    assert np.max(np.abs(a["energy"] - b["energy"]) / n) < 2e-6
-    assert np.max(np.abs(np.concatenate(a["forces"]) - np.concatenate(b["forces"]))) < 2e-5
+    _close(a["energy"] / n, b["energy"] / n, 2e-6)
+    _close(np.concatenate(a["forces"]), np.concatenate(b["forces"]), 2e-5)
 
 
 @pytest.mark.parametrize("device", DEVICES)
