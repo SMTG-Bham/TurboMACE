@@ -892,7 +892,8 @@ inside the noise of a full call; the per-op TM_PROFILE comparison is queued in `
 `RadialOp::prepare_tables`, so CPU, CUDA and (untested here) Metal all use it). Without pair inputs the radial MLP sees an
 element pair only through the Agnesi/Soft transform, which depends on radii[s] + radii[t]; pairs with the same sum get
 bit-identical tables, now built once. ASE's covalent radii are rounded to 0.01 A, so coincidences are common: Zr and
-Hf (1.75 A) collapse 9 of 36 tables, and sums such as C+F = N+O... recur among light elements. Table memory (CPU fp64,
+Hf (1.75 A) collapse 9 of 36 tables, and among H C N O F P S Cl four pairs coincide in floating point
+(H-Cl = C-F, C-O = N-N, C-Cl = N-P, N-Cl = O-P). Table memory (CPU fp64,
 per-pair grids, MiB, DEDUP=0 -> 1): OMAT-0 medium mix8 with all 8 elements (4x4x4 cell) 36 -> 27 tables, 2621 -> 1979
 (now inside the 2 GiB CPU budget); MPA-0 medium mix8 36 -> 27, 2109 -> 1593 (inside the budget); agnesi8 / soft8 org8
 36 -> 32, 1169 -> 1038 / 1649 -> 1470; OMAT and MPA-0 SrTiO3 unchanged (6, no equal sums); nlsoft8 unchanged (pair
