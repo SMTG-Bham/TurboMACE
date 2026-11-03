@@ -538,9 +538,11 @@ class TurboMACE:
         """Per-system embedding rows (``graph_embedding``), cached by feature values; the engine gathers them."""
         from .embedding import graph_embedding
 
-        key = (n_systems,) + tuple(sorted((k, v.dtype.str, v.shape, v.tobytes()) for k, v in feats.items()))
+        key = None  # object arrays' bytes are pointers, not values: no cache
+        if all(v.dtype.kind in "biuf" for v in feats.values()):
+            key = (n_systems,) + tuple(sorted((k, v.dtype.str, v.shape, v.tobytes()) for k, v in feats.items()))
         c = self._hx_cache
-        if c is not None and c[0] == key:
+        if key is not None and c is not None and c[0] == key:
             rows = c[1]
             if self.is_cuda:  # the engine holds a raw pointer: the cached tensor keeps it alive
                 self.engine.set_input_ptr(self._hx_id, rows.data_ptr(), rows.numel(), True)
