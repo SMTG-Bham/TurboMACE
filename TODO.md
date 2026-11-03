@@ -62,7 +62,10 @@ has the detail behind most items; this list is the order to work through them in
       elements and pair-dependent radials is measured (#23 pairrep, PERF_NOTES): per-pair grids (`TM_PAIR_GRID`) cut
       MACE-OMAT-0 medium with 8 elements from 8131 to 2045 MiB (fp64; fp32 half), just inside the 2 GiB CPU budget
       (it fell back to the exact MLP before); 9-10 elements in fp64 will exceed it again. Open: the same per-pair grids on Metal (`kernels.hpp` k_locate,
-      `metal_engine.mm` fill_sploc, which keep the shared grid); a real MPA-0 checkpoint.
+      `metal_engine.mm` fill_sploc, which keep the shared grid). MACE-MPA-0 medium with 8 elements needs 2109 MiB in
+      fp64 (4431 before), just over the CPU budget: decide whether the default CPU budget should rise to 4 GiB, or
+      share tables between pairs whose transforms coincide; for `apply_cutoff=False` models one table in the
+      transformed distance would serve every pair.
 - [ ] torch-sim on GPU in long runs: autobatching with the Verlet skin, NPT and cell filters.
 
 ## Metal backend follow-ups
