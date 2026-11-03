@@ -907,3 +907,22 @@ brackets; base = the frozen `opt-base` build):
 CUDA: -0.6% fp64, -1.4% fp32 on the whole call, consistent in every round; CPU fp64 -0.9%, fp32 within noise
 (op level 0.2 ms faster). Only density and NonLinear blocks have `node_div`/`edge_sum`, so OMAT-0, MACE-OFF23 and
 every other architecture run unchanged code.
+
+**Not done, proposals for ops other agents own** (MPA-0 CUDA fp64 at 1080 atoms unless noted):
+- First plain density block's skip `elem_linear` (residual/linear owner): 12 per-element GEMMs over the 2048-wide
+  message, 0.30 ms fwd + bwd against 0.08 ms for the residual model's skip of the same size, i.e. +0.22 ms, about
+  3% of the call and as much as all the density ops together. A grouped (batched) GEMM over the elements, or
+  one GEMM over a species-sorted concatenation with per-element weight offsets, would remove most of the launch
+  and small-M overhead.
+- Fold `node_div`'s scale 1/(a rho + b) into its consumer: a per-node row scale applied when the symmetric
+  contraction (corr owner) loads A, and its dE/drho dot product into the symmetric contraction's backward,
+  removing one read + write of the 2048-wide message per layer (node_div fwd + bwd now 0.13 ms fp64, 0.08 fp32).
+- `edge_sum`'s forward inside the conv's receiver pass (residual owner): the conv already locates every edge's
+  spline row; adding the density column to the per-receiver sum would drop `edge_sum` entirely (now fused into
+  `node_div` on CUDA, so the remaining cost is the second table lookup, about 0.02 ms per layer).
+- ZBL (pairrep owner) is 1.4 ms fwd + bwd on the CPU (fp64 and fp32 alike, 1.4% of fp64 and 2.6% of fp32 at 625
+  atoms), 20x its CUDA time relative to the call: worth a look at its CPU loop (vectorisation, float path in fp32).
+
+**Metal ideas (not built here):** port `k_node_div_v` (float4 loads, the irreps block table as a constant
+argument) and the fused `edge_sum` backward/forward into `node_div` to the MSL kernels; on Metal the separate
+`edge_sum` dispatches cost a launch each, so the fusion should matter more there than on CUDA.
