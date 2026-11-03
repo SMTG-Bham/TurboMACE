@@ -921,3 +921,24 @@ OMAT-0 and OFF23 do not run any attention op and are unchanged within noise (run
 only reader of R and its paths cover every column, so it stores dE/dR instead of `+=` into a zeroed buffer:
 fp64 16.89 -> 15.66 ms (7%, one 553 MB memset and a read-modify-write less), fp32 13.20 -> 13.10 (within noise).
 Bit-identical (tests/test_att.py).
+
+**Not tried / left over.** (a) The remaining CUDA edge-MLP time is its four cuBLAS GEMMs per direction (layer 2:
+[E, 256] x [256, 256] twice and [E, 256] x [256, 1280], about 50 GFLOP per direction at 1080 atoms), already at
+about 60% of the A100's fp64 tensor-core peak and near the fp32 SIMT peak; `engine.tf32` (opt-in) also applies to
+them. (b) Aliasing dE/dR with R (sender pass first, then the receiver pass overwrites the weights it has read) would
+save one [E, K] buffer (10 KB/edge fp64, 553 MB at 1080 atoms); not done (TODO). (c) CPU: the edge MLP's
+activations call scalar `std::exp` through a per-element switch (`act_f`); a vectorisable SiLU (polynomial exp) was
+1.3x faster on the activation loop alone in a micro-benchmark on the shared dev cores, too small and too noisy to
+justify a change in the time left. (d) Chunking the last GEMM into the conv (R never materialised) would remove
+both [E, K] edge values; a larger change to the materialised-weight conv path.
+
+**Proposals for ops owned by others.** residual: on the CPU the dense `linear` ops are the largest item of the
+attention step after these changes (profile above, 52% on the shared cores); they are the same linears every
+residual model runs, so any gain there carries over. radial: none (the first block's pair radial reuses the
+existing spline-table path; its tables are 9 ordered pairs x 512 columns here).
+
+**Metal ideas (not built here).** Port the lean edge MLP to `MEdgeMlp`: MPS GEMM straight into R, mask on the
+last hidden layer's rows, the backward from P = dE/dR W_out^T with one fused kernel for G and the dcut term, hidden
+activations in one buffer reused for dE/dz. The exporter change (first block as a pair radial) already applies to
+Metal through the existing spline path. The dE/dR overwrite maps to the receiver kernel storing instead of adding
+when the conv is R's only reader.
