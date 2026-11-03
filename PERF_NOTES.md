@@ -874,7 +874,7 @@ CUDA graph coverage (is the automatic `N < 256` limit for graph replay still rig
 | OMAT fp32 320 atoms | 2.921 | 2.920 |
 | OMAT fp32 625 atoms | 4.266 | 4.243 |
 | OMAT fp32 1080 atoms | 6.207 | 6.202 |
-| OFF23 small fp32, 192 waters (576 atoms) | 1.408 | 1.420 |
+| OFF23 small fp32, 64 waters (192 atoms: graphs on in both, a noise check) | 1.408 | 1.420 |
 | OMAT fp64 320 atoms | 3.727 | 3.752 |
 
 Replay gains nothing from 320 atoms up (the launches are hidden behind the GPU work), so the limit stays.
