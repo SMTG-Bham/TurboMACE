@@ -243,6 +243,7 @@ On Apple Silicon `pip install -e .` also builds the Metal backend; it needs only
 | `TM_TIMING=1` | Metal: a line per call with host, encode, GPU and post-processing times and a dispatch census |
 | `TM_FASTMATH=0`, `TM_FUSE=1`, `TM_GPU_FORCES=1`, `TM_RECV_J=n` | Metal tuning switches (strict-rounding shaders, fused conv backward, float32 GPU forces on the array path, receiver chunk count); defaults are the fastest measured. See `docs/workflow/configuration.md` |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic for systems under 256 atoms) |
+| `TM_GRAPH_UPDATE=0` | CUDA: re-instantiate the captured graph after each neighbour-list rebuild instead of updating it in place (`cudaGraphExecUpdate`, about 0.15 ms saved per rebuild; A/B) |
 | `TM_PLAN=0` | CUDA and CPU: give every node value its own buffers instead of sharing one arena by lifetime (A/B and debugging; uses about 2.6x more device memory on CUDA, about 3x more value memory on the CPU). Also disables `model.engine.checkpointing` (recompute layer internals in the backward pass: about 1.3x less memory, about 8% slower) and tiling |
 | `TM_OVERWRITE=0` | CPU: zero every gradient and accumulate, instead of letting each gradient's first writer overwrite it (A/B; about 1% slower) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |

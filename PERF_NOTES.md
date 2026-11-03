@@ -878,3 +878,31 @@ CUDA graph coverage (is the automatic `N < 256` limit for graph replay still rig
 | OMAT fp64 320 atoms | 3.727 | 3.752 |
 
 Replay gains nothing from 320 atoms up (the launches are hidden behind the GPU work), so the limit stays.
+
+Kept: in-place update of the captured CUDA graph (`TM_GRAPH_UPDATE=0` disables). Under graph replay (N < 256) every
+neighbour-list rebuild used to destroy the executable graph (`drop_graph` on the new graph, plan or buffers) and
+instantiate the next capture afresh. Now those in-compute invalidations only reset the key (`stale_graph`), keeping the
+executable, and the next capture is applied with `cudaGraphExecUpdate` (instantiation only when the update is refused);
+the executable is never launched before the update succeeds. Option changes, halos and errors still destroy it. The
+pipeline's topology does not change with the edge count, so in tests 5 of 6 rebuilds update in place
+(tests/test_cuda_graph_update.py: results equal to `TM_GRAPH=0` and to re-instantiation).
+A/B (build/rd/graphmd.py: a new graph version every 10 calls as in MD with a skin list, 300 calls, 4 alternating
+rounds, medians in ms; "capture" is the second call of each version, which captures and instantiates or updates):
+
+| case | capture: update | capture: re-instantiate | mean per call: update | mean: re-instantiate |
+|---|---|---|---|---|
+| OMAT fp32 40 atoms | 1.728 | 1.922 | 1.462 | 1.499 |
+| OMAT fp32 135 atoms | 1.969 | 2.121 | 1.751 | 1.763 |
+| OMAT fp64 40 atoms | 1.943 | 2.104 | 1.682 | 1.692 |
+| OFF23 small fp32 72 atoms | 1.121 | 1.247 | 0.909 | 0.934 |
+
+The capture call is 0.13-0.19 ms faster in every case; per call with a rebuild every 10 steps that is 0.6-2.7%
+(steady replay is unchanged; the steady medians of separate processes differ by up to 4% either way, so the mean column
+alone is within process-to-process noise, the capture column is not). No effect without graph replay (N >= 256).
+
+CPU: readouts are about 0.1% of the call (OMAT fp32 1080 atoms, 16 threads: 0.04 ms forward + 0.05 ms backward of
+82 ms), so their small GEMMs were not worth re-threading. Proposals for other owners and Metal ideas: the remaining
+launch cost on CUDA at 320-1080 atoms is the ~70 small cuBLAS GEMMs of linear/elem_linear (residual owner: 0.36 ms
+forward + 0.36 ms backward at 1080 atoms in 11 launches of linear alone); on Metal, where there is no graph replay and
+small systems are dispatch bound (about 80 dispatches at 64 atoms), a fused readout kernel (one dispatch per readout
+and pass instead of 3-5) is more likely to pay than it did on CUDA.

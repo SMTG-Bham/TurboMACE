@@ -64,6 +64,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) / model-specialised kernels (Metal) and use the generic ones |
 | `TM_JIT_WM=0` | CUDA: generic conv kernels for materialised weights (Att block, exact radial MLP) only (A/B) |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
+| `TM_GRAPH_UPDATE=0` | CUDA: re-instantiate the captured graph on a new key instead of `cudaGraphExecUpdate` in place (#23, A/B; `stale_graph` keeps the executable for the update, `drop_graph` destroys it) |
 | `TM_PLAN=0` | CUDA and CPU: every node value in its own buffers instead of the lifetime-planned arena (A/B, debugging); on CUDA also no tiling |
 | `TM_OVERWRITE=0` | CPU: zero every gradient and accumulate into it, instead of letting a gradient's first writer overwrite it (#23, A/B; ~1% slower) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |

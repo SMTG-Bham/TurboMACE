@@ -101,6 +101,7 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) or the model-specialised kernels (Metal) and use the generic ones. |
 | `TM_JIT_WM=0` | CUDA: keep the generic convolution kernels for materialised weights (attention blocks, exact radial MLP); the other specialised kernels stay on (A/B). |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off or on. Default: automatic for systems under 256 atoms. |
+| `TM_GRAPH_UPDATE=0` | CUDA: when graph replay is on, destroy and re-instantiate the captured graph after a neighbour-list rebuild (or any change of atom, edge or system counts) instead of updating the executable graph in place with `cudaGraphExecUpdate` (it falls back to instantiation when the update is refused). For A/B comparisons; the update saves about 0.15 ms per rebuild on A100. |
 | `TM_PLAN=0` | CUDA and CPU: keep every node value (data and gradient) in its own buffer for the whole call instead of placing them in one arena by lifetime. For A/B comparisons and debugging; it uses about 2.6x more device memory on MACE-OMAT-0 medium (CPU: about 3x more memory for the values, 172 instead of 57 MB at 1080 atoms in fp32). On CUDA it also disables tiling. |
 | `TM_OVERWRITE=0` | CPU: zero every gradient when its lifetime starts and accumulate into it, instead of letting the op that writes it first overwrite it (no zeroing). For A/B comparisons; results are identical and about 1% slower. |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default `262144`; smaller graphs are sorted on the host). Both builds give identical graphs; `1` forces the GPU build (testing). |
@@ -115,7 +116,7 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 | `OMP_NUM_THREADS` | Number of CPU threads. |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Needed to load some mace-torch checkpoints with torch 2.6 or later. The tests and the export command set it. |
 
-`TM_PROFILE` and `TM_DEBUG` are read once per process, before the first call, and behave the same on the CPU and CUDA engines: they are on when set to anything except an empty value or `0`. `TM_JIT` and `TM_JIT_WM` disable NVRTC only for the exact value `0`. `TM_GRAPH` is parsed as an integer; unset means automatic. `TM_PLAN` turns the arena off only for the exact value `0`.
+`TM_PROFILE` and `TM_DEBUG` are read once per process, before the first call, and behave the same on the CPU and CUDA engines: they are on when set to anything except an empty value or `0`. `TM_JIT` and `TM_JIT_WM` disable NVRTC only for the exact value `0`. `TM_GRAPH` is parsed as an integer; unset means automatic. `TM_GRAPH_UPDATE` turns the in-place update off only for the exact value `0`. `TM_PLAN` turns the arena off only for the exact value `0`.
 
 ## Build time
 
