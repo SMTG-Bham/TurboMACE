@@ -1,0 +1,20 @@
+affinity 16
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cuda:fp32:10 ACE/opt-base ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cuda:fp32:10 base med 13.2659 min 13.2352 rounds 14.473 13.267 13.265 13.260
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cuda:fp32:10 pt-nonlinear ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cuda:fp32:10 wt med 13.2864 min 13.2413 rounds 14.479 13.306 13.267 13.264
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 ACE/opt-base ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 base med 68.6824 min 68.3877 rounds 80.138 68.724 68.579 68.640
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 pt-nonlinear ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 wt med 68.8455 min 68.4967 rounds 80.103 68.815 68.876 68.670
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cuda:fp32:10 ACE/opt-base ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cuda:fp32:10 base med 13.2726 min 13.2475 rounds 14.546 13.271 13.274 13.262
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cuda:fp32:10 pt-nonlinear ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cuda:fp32:10 wt med 13.2577 min 13.2260 rounds 14.465 13.258 13.249 13.258
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 ACE/opt-base ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 base med 68.7954 min 68.5282 rounds 80.205 68.812 68.727 68.779
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 pt-nonlinear ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp32:6 wt med 68.5827 min 68.2007 rounds 79.748 68.570 68.595 68.500
+SUMMARY median of round medians (min round)
+omat.tmace:cuda:fp32:10          base   13.269 (  13.260) | wt   13.265 (  13.249)
+omat.tmace:cpu:fp32:6            base   68.753 (  68.579) | wt   68.743 (  68.500)

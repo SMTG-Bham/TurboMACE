@@ -879,13 +879,19 @@ the frozen opt-base build, off/on are `TM_NL_FUSE` in the worktree):
 | nlm | CPU fp32 | 58.09 | 57.61 | 56.41 |
 | nl | CPU fp64 | 114.0 | 119.5 (noisy round) | 109.3 |
 | nlm | CPU fp64 | 107.0 | 106.2 | 102.7 |
-| nl | CUDA fp64 | | 22.55 | 20.69 |
-| nl | CUDA fp32 | | 12.32 | 11.27 |
-| nlm | CUDA fp64 | | 21.28 | 20.25 |
-| nlm | CUDA fp32 | | 11.23 | 10.66 |
-CUDA: 8% (nl) and 5% (nlm) faster; CPU: 4-7% (nl) and 2-3% (nlm). After fusion (CUDA fp32, nl) `nl_gate` takes
+| nl | CUDA fp64 | 22.56 | 22.54 | 20.68 |
+| nl | CUDA fp32 | 12.31 | 12.31 | 11.26 |
+| nlm | CUDA fp64 | 21.25 | 21.26 | 20.23 |
+| nlm | CUDA fp32 | 11.21 | 11.21 | 10.64 |
+CUDA: 8% (nl) and 5% (nlm) faster; CPU: 4-7% (nl) and 2-3% (nlm). Other models do not fuse and run the same code: MACE-OMAT-0
+medium on SrTiO3, base vs worktree, CUDA fp32 5000 atoms 13.27 vs 13.27 ms, CPU fp32 1080 atoms 68.75 vs 68.74 ms. After fusion (CUDA fp32, nl) `nl_gate` takes
 0.22 ms forward and 0.30 ms backward for both layers, against 0.56 + 1.09 ms for the three ops before. That is
 within ~1.5x of the DRAM roofline for its traffic (forward ~100 MB, backward ~160 MB per layer in fp32 at 5000
 atoms), so a faster `nl_gate` kernel was not attempted. The CPU `nl_gate` (fp32 0.24 ms forward, 0.54 ms backward
 per layer at 1080 atoms, ~35 MB of traffic in the backward) is likewise close to the 16-core memory bandwidth.
 
+Not tried / proposals: the remaining extra cost of the block over `res` is GEMM work (`linear_res`, the 4x wider
+`linear_1` and `linear_2` on the 2048-wide gate output: CUDA fp32 fwd + bwd linear 3.4 ms of 13.7 ms). A gate
+applied in the A-operand load of `linear_2` (no stored gate output) belongs to the linear owner. Dropping
+`edge_sum` when `beta == 0` is exact but only untrained models have `beta == 0`. Metal: port `nl_gate` (one
+threadgroup per node, same layout as the CUDA kernels; Metal currently keeps the three ops).
