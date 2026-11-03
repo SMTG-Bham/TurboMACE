@@ -51,6 +51,23 @@ struct WeightSource {
   }
 };
 
+// Chunk of nodes per dynamic-schedule grab in the conv node loops (TM_CONV_CHUNK, #23 residual; was 16).
+// Smaller chunks shorten the tail when a thread has only a few chunks of work (1080 atoms / 16 threads = 4
+// chunks of 16).
+#ifdef TURBOMACE_OPENMP
+#define TM_CONV_FOR(c) TM_PRAGMA(omp parallel for schedule(dynamic, c))
+#else
+#define TM_CONV_FOR(c)
+#endif
+inline int conv_chunk() {
+  static const int c = [] {
+    const char* v = std::getenv("TM_CONV_CHUNK");
+    const int x = v ? std::atoi(v) : 0;
+    return x > 0 ? x : 4;
+  }();
+  return c;
+}
+
 // 64-byte aligned per-thread scratch memory
 struct ScratchBuf {
   std::vector<real> v;
@@ -344,7 +361,8 @@ struct ConvOp : Op {
     real* O = eng.val(out).data.data();
     const int64_t nY = Yv.cols;
     const int64_t odim = ir_out.dim;
-    TM_PARALLEL_FOR_DYN
+    [[maybe_unused]] const int chunk = conv_chunk();
+    TM_CONV_FOR(chunk)
     for (int64_t n = 0; n < N; ++n) {
       thread_local ScratchBuf acc, w, hw, Tb;
       acc.resize(size_t(odim));
@@ -426,7 +444,8 @@ struct ConvOp : Op {
     const int64_t idim = ir_in.dim;
 
     // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
-    TM_PARALLEL_FOR_DYN
+    [[maybe_unused]] const int chunk = conv_chunk();
+    TM_CONV_FOR(chunk)
     for (int64_t n = 0; n < N; ++n) {
       thread_local ScratchBuf w, dw, gw, Tb, gT, Tr, gacc, tmp;
       w.resize(size_t(wncol));
@@ -517,7 +536,8 @@ struct ConvOp : Op {
     if (!Hv.needs_grad) return;
     real* GH = Hv.grad.data();
     const bool set = setf;  // every sender row is written
-    TM_PARALLEL_FOR_DYN
+    [[maybe_unused]] const int chunk = conv_chunk();
+    TM_CONV_FOR(chunk)
     for (int64_t s = 0; s < N; ++s) {
       thread_local ScratchBuf w, gacc, Tb, tmp;
       w.resize(size_t(wncol));
