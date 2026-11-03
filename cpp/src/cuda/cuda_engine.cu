@@ -1335,6 +1335,46 @@ __global__ void k_node_div_bwd_v(int64_t N, NdBlocks B, fp a, fp b, const fp* __
   }
 }
 
+// node_div forward with rho's edge_sum forward fused in (TM_NODE_DIV=2, untiled plans without checkpointing):
+// warp 0 sums the node's edges exactly as k_edge_sum's warp does (lane stride, then the same shuffle tree), writes
+// rho[n] and the other warps wait for 1 / (a rho + b).
+template <int V>
+__global__ void k_node_div_es_v(int64_t N, NdBlocks B, fp a, fp b, fp* __restrict__ rho, const fp* __restrict__ x,
+                                fp* __restrict__ y, DSpline sp, NdEdgeSum es) {
+  using T = typename NdVec<V>::T;
+  __shared__ fp inv_s;
+  const int64_t n = blockIdx.x;
+  if (threadIdx.x < 32) {
+    const int lane = threadIdx.x;
+    fp s = 0;
+    for (int64_t e = es.row_ptr[n] + lane; e < es.row_ptr[n + 1]; e += 32) {
+      if (es.Wm) {
+        if (es.r[e] >= sp.r_cut) continue;
+        s += es.Wm[e * sp.n_out + es.col];
+        continue;
+      }
+      const fp* row;
+      fp t, ih;
+      if (!sp.locate(es.species[es.snd[e]], es.species_r[n], es.r[e], row, t, ih)) continue;
+      s += sp.val(row, t, es.col);
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) s += __shfl_down_sync(0xffffffffu, s, o);
+    if (lane == 0) {
+      rho[n] = s;
+      inv_s = fp(1) / (a * s + b);
+    }
+  }
+  __syncthreads();
+  const fp inv = inv_s;
+  const T* xv = reinterpret_cast<const T*>(x);
+  T* yv = reinterpret_cast<T*>(y);
+  for (int k = 0; k < B.nb; ++k) {
+    const int64_t base = N * B.off[k] + n * B.w[k];
+    for (int64_t q = threadIdx.x; q < B.w[k]; q += blockDim.x) yv[base + q] = nd_scale(xv[base + q], inv);
+  }
+}
+
 // one warp per node: lanes stride over the node's edges, fixed-order shuffle sum (deterministic)
 __device__ __forceinline__ fp warp_sum(fp s) {
 #pragma unroll
@@ -2461,12 +2501,7 @@ struct CEdgeSum : COp {
     E.val(out).kind = Kind::NodeScalar;
     E.val(out).cols = 1;
   }
-  void forward(CudaEngineImpl& E) override {
-    bwd_done = false;
-    k_edge_sum<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
-        E.gv.N, spline_of(E, in[0]), wm(E), dwm(E), col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
-        E.gv.species.p, E.gv.r.p, nullptr, E.val(out).data.p, nullptr);
-  }
+  void forward(CudaEngineImpl& E) override;  // after CNodeDiv (its consumer may do this forward)
   bool bwd_done = false;  // set by the consuming node_div when it did this backward (fused, this call only)
   void backward(CudaEngineImpl& E) override {
     if (bwd_done) {
@@ -2516,6 +2551,25 @@ struct CNodeDiv : COp {
   // rho's producer when its backward can run inside this op's backward: TM_NODE_DIV unset or 2, rho made by an
   // edge_sum and read by no other op, an untiled plan (one view of the graph for both ops) and no halo
   CEdgeSum* fused_edge_sum(CudaEngineImpl& E);
+  // the same for the forward: also no checkpoint replay (a replayed edge_sum must compute rho itself) and the
+  // vectorised kernel's alignment
+  CEdgeSum* fuse_fwd(CudaEngineImpl& E) {
+    if (!vb.nb || E.checkpoint || !al(E.val(in[0]).data.p) || !al(E.val(out).data.p)) return nullptr;
+    return fused_edge_sum(E);
+  }
+  static NdEdgeSum es_args(CudaEngineImpl& E, const CEdgeSum& es) {
+    NdEdgeSum p;
+    p.Wm = es.wm(E);
+    p.dWm = es.dwm(E);
+    p.col = es.col;
+    p.row_ptr = E.gv.row_ptr.p;
+    p.snd = E.gv.sender.p;
+    p.species = E.gv.species_all.p;
+    p.species_r = E.gv.species.p;
+    p.r = E.gv.r.p;
+    p.gr = E.val(E.r_id).grad.p;
+    return p;
+  }
   NdBlocks vb{};
   static bool al(const void* p) { return (reinterpret_cast<uintptr_t>(p) & 15u) == 0; }
   void forward(CudaEngineImpl& E) override {
@@ -2523,6 +2577,11 @@ struct CNodeDiv : COp {
     const fp* x = E.val(in[0]).data.p;
     fp* y = E.val(out).data.p;
     if (vb.nb && al(x) && al(y)) {
+      if (CEdgeSum* es = fuse_fwd(E)) {
+        k_node_div_es_v<kV><<<unsigned(E.gv.N), 128, 0, E.stream>>>(E.gv.N, vb, a, b, E.val(in[1]).data.p, x, y,
+                                                                     spline_of(E, es->in[0]), es_args(E, *es));
+        return;
+      }
       k_node_div_v<kV><<<unsigned(E.gv.N), 128, 0, E.stream>>>(E.gv.N, vb, a, b, E.val(in[1]).data.p, x, y);
       return;
     }
@@ -2537,19 +2596,9 @@ struct CNodeDiv : COp {
     if (vb.nb && al(E.val(out).data.p) && al(E.val(out).grad.p) && (!gx || al(gx))) {
       CEdgeSum* es = fused_edge_sum(E);
       if (es && Rho.needs_grad) {
-        NdEdgeSum p;
-        p.Wm = es->wm(E);
-        p.dWm = es->dwm(E);
-        p.col = es->col;
-        p.row_ptr = E.gv.row_ptr.p;
-        p.snd = E.gv.sender.p;
-        p.species = E.gv.species_all.p;
-        p.species_r = E.gv.species.p;
-        p.r = E.gv.r.p;
-        p.gr = E.val(E.r_id).grad.p;
         k_node_div_bwd_v<kV, true><<<unsigned(E.gv.N), 128, 0, E.stream>>>(
             E.gv.N, vb, a, b, Rho.data.p, E.val(out).data.p, E.val(out).grad.p, gx, Rho.grad.p, ovw(0),
-            spline_of(E, es->in[0]), p);
+            spline_of(E, es->in[0]), es_args(E, *es));
         es->bwd_done = true;
         return;
       }
@@ -2575,6 +2624,15 @@ CEdgeSum* CNodeDiv::fused_edge_sum(CudaEngineImpl& E) {
     for (int v : op->in) uses += v == in[1];
   }
   return uses == 1 ? es : nullptr;
+}
+
+void CEdgeSum::forward(CudaEngineImpl& E) {
+  bwd_done = false;
+  for (auto& op : E.ops)  // the consuming node_div computes rho itself (TM_NODE_DIV=2)
+    if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == out && nd->fuse_fwd(E) == this) return;
+  k_edge_sum<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
+      E.gv.N, spline_of(E, in[0]), wm(E), dwm(E), col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+      E.gv.species.p, E.gv.r.p, nullptr, E.val(out).data.p, nullptr);
 }
 
 struct CZbl : COp {
