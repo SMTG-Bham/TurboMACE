@@ -28,6 +28,7 @@ for r in range(rounds):
                 print("FAIL", c, label, p.stderr[-1500:]); continue
             d = json.loads([l for l in p.stdout.splitlines() if l.startswith("{")][-1])
             res[(c, label)].append((st.median(d["ms"]), min(d["ms"]), d["energy"], d["fmax"]))
+            print("  run", r, c, label, f"{st.median(d['ms']):.3f}", flush=True)
             if d.get("aff") != 16: print("WARN affinity", d.get("aff"), flush=True)
 for c in cases:
     print(f"== {c}")
