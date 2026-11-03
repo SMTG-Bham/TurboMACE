@@ -902,7 +902,7 @@ alone is within process-to-process noise, the capture column is not). No effect 
 
 CPU: readouts are about 0.1% of the call (OMAT fp32 1080 atoms, 16 threads: 0.04 ms forward + 0.05 ms backward of
 82 ms), so their small GEMMs were not worth re-threading. Proposals for other owners and Metal ideas: the remaining
-launch cost on CUDA at 320-1080 atoms is the ~70 small cuBLAS GEMMs of linear/elem_linear (residual owner: 0.36 ms
-forward + 0.36 ms backward at 1080 atoms in 11 launches of linear alone); on Metal, where there is no graph replay and
+launch cost on CUDA at 320-1080 atoms is the ~70 small cuBLAS GEMMs of linear/elem_linear (residual owner: linear alone is
+0.39 ms forward in 9 launches + 0.39 ms backward in 8 at 1080 atoms, fp32); on Metal, where there is no graph replay and
 small systems are dispatch bound (about 80 dispatches at 64 atoms), a fused readout kernel (one dispatch per readout
 and pass instead of 3-5) is more likely to pay than it did on CUDA.
