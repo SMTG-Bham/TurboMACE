@@ -1,0 +1,24 @@
+affinity 16
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cpu:fp32:6 ACE/opt-base ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cpu:fp32:6 base med 61.9701 min 61.1662 rounds 70.176 62.287 61.241 61.653
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cpu:fp32:6 pt-nonlinear ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cpu:fp32:6 off med 60.6004 min 60.2147 rounds 69.601 60.445 60.568 60.632
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cpu:fp32:6 on med 57.8939 min 57.4153 rounds 62.382 57.885 57.766 57.902
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cpu:fp32:6 ACE/opt-base ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cpu:fp32:6 base med 62.3056 min 57.8520 rounds 66.484 66.563 58.036 58.127
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cpu:fp32:6 pt-nonlinear ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cpu:fp32:6 off med 57.0227 min 56.5391 rounds 64.961 56.830 57.037 57.009
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cpu:fp32:6 on med 55.9138 min 55.5154 rounds 63.195 55.902 55.923 55.904
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cpu:fp32:6 ACE/opt-base ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cpu:fp32:6 base med 63.1945 min 60.9392 rounds 70.189 65.080 61.261 61.309
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cpu:fp32:6 pt-nonlinear ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cpu:fp32:6 off med 59.8863 min 59.5259 rounds 69.142 59.788 59.854 59.918
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cpu:fp32:6 on med 57.4063 min 57.1485 rounds 67.031 57.409 57.404 57.398
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cpu:fp32:6 ACE/opt-base ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cpu:fp32:6 base med 58.0185 min 57.7374 rounds 66.225 57.993 57.924 58.044
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cpu:fp32:6 pt-nonlinear ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cpu:fp32:6 off med 57.6559 min 57.2567 rounds 66.241 57.669 57.643 57.582
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cpu:fp32:6 on med 56.4610 min 56.1315 rounds 65.031 56.430 56.492 56.384
+SUMMARY median of round medians (min round)
+nl.tmace:cpu:fp32:6              base   61.970 (  61.241) | off   60.507 (  59.788) | on   57.825 (  57.398)
+nlm.tmace:cpu:fp32:6             base   58.085 (  57.924) | off   57.612 (  56.830) | on   56.407 (  55.902)
