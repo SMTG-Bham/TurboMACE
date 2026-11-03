@@ -91,6 +91,7 @@ def bisect(a, emit):
     pa = ["--package", a.package, "--precision", a.precision, "--model", a.model,
           "--structure", a.structure, "--calls", str(a.calls)]
     ok_n, bad_n, n = a.known_ok, a.known_bad, a.start
+    seen = {x for x in (a.known_ok, a.known_bad) if x}
     if ok_n and bad_n:
         n = int((ok_n * bad_n) ** 0.5)
     while True:
@@ -98,6 +99,8 @@ def bisect(a, emit):
         rec = record(a, d, n)
         emit(rec)
         got = rec["atoms"] or n
+        no_new = got in seen  # sizes are discrete (supercells): a probe landing on a size already tried cannot refine further
+        seen.add(got)
         m = rec["metric"]
         print(f"[{a.package} {a.precision}] n={got} {rec['status']} {m['ms_per_call']} ms {m['peak_mem_mb']} MB "
               f"{rec['reason'][:140]}", flush=True)
@@ -118,7 +121,7 @@ def bisect(a, emit):
                 if n <= 1000:
                     return 0, rec
                 continue
-            if bad_n <= ok_n * (1 + a.tol):
+            if bad_n <= ok_n * (1 + a.tol) or no_new:
                 return ok_n, None
             n = int((ok_n * bad_n) ** 0.5)
 
