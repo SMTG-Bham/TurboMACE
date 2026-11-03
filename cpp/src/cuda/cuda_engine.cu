@@ -108,11 +108,9 @@ struct DSpline {
   int64_t seg_start[RadialOp::kSeg + 1];
   int32_t seg_n[RadialOp::kSeg];
   double seg_inv_h[RadialOp::kSeg];
-  // per-pair grids (RadialOp::per_pair, TM_PAIR_GRID): device copies of pseg_start/pseg_n/pseg_inv_h, else null.
+  // per-pair grids (RadialOp::per_pair, TM_PAIR_GRID): device copy of RadialOp::pseg_rec, else null.
   // Must stay the last members, in the same order as the NVRTC copy of this struct.
-  const int64_t* pseg_start = nullptr;
-  const int32_t* pseg_n = nullptr;
-  const double* pseg_inv_h = nullptr;
+  const double2* pseg = nullptr;  // [n_el * n_el][nsp] {inv_h, (start, n) as two int32}
   double pseg_len = 0, inv_pseg_len = 0;
   int nsp = 0;
 
@@ -120,21 +118,21 @@ struct DSpline {
   __device__ __forceinline__ bool locate(int s, int t, double r, const fp*& row, fp& tt,
                                          fp& ih) const {
     if (r >= r_cut) return false;
-    const int tab = pair_table[s * n_el + t];
-    if (pseg_n) {
+    if (pseg) {  // one 16-byte record per (ordered pair, segment): no dependent pair_table load
       int sg = int(r * inv_pseg_len);
       if (sg >= nsp) sg = nsp - 1;
-      const int k = tab * nsp + sg;
-      const double inv_h = pseg_inv_h[k];
+      const double2 rec = __ldg(pseg + (s * n_el + t) * nsp + sg);
+      const double inv_h = rec.x;
+      const int2 sn = *reinterpret_cast<const int2*>(&rec.y);
       const double x = (r - sg * pseg_len) * inv_h;
       int64_t i = int64_t(x);
-      const int nk = pseg_n[k];
-      if (i >= nk) i = nk - 1;
+      if (i >= sn.y) i = sn.y - 1;
       tt = fp(x - double(i));
       ih = fp(inv_h);
-      row = table + (pseg_start[k + tab] + i) * 4 * n_out;
+      row = table + (int64_t(sn.x) + i) * 4 * n_out;
       return true;
     }
+    const int tab = pair_table[s * n_el + t];
     int sg = int(r * inv_seg_len);
     if (sg >= RadialOp::kSeg) sg = RadialOp::kSeg - 1;
     const double x = (r - sg * seg_len) * seg_inv_h[sg];
@@ -2186,9 +2184,7 @@ struct CudaRadial {
   RadialOp host;
   DBuf<fp> table;
   DBuf<int32_t> pair_table;
-  DBuf<int64_t> pseg_start;
-  DBuf<int32_t> pseg_n;
-  DBuf<double> pseg_inv_h;
+  DBuf<double2> pseg;  // RadialOp::pseg_rec
   DSpline sp{};
   // exact radial MLP (#23): radial="exact", or the spline tables over budget. Wm/dWm are [E, n_out]
   bool exact = false;
@@ -2318,12 +2314,9 @@ struct CRadial : COp {
       s.seg_inv_h[k] = R.host.seg_inv_h[k];
     }
     if (R.host.per_pair) {
-      R.pseg_start.upload(R.host.pseg_start);
-      R.pseg_n.upload(R.host.pseg_n);
-      R.pseg_inv_h.upload(R.host.pseg_inv_h);
-      s.pseg_start = R.pseg_start.p;
-      s.pseg_n = R.pseg_n.p;
-      s.pseg_inv_h = R.pseg_inv_h.p;
+      static_assert(sizeof(RadialOp::PairSeg) == sizeof(double2));
+      R.pseg.upload(reinterpret_cast<const double2*>(R.host.pseg_rec.data()), R.host.pseg_rec.size());
+      s.pseg = R.pseg.p;
       s.pseg_len = R.host.pseg_len;
       s.inv_pseg_len = R.host.inv_pseg_len;
       s.nsp = R.host.nsp;
@@ -2750,25 +2743,25 @@ struct CConv : COp {
 struct DSpline {
   const fp* table; const int* pair_table; long long n_int, n_out; int n_el;
   double r_cut, seg_len, inv_seg_len; long long seg_start[KSEG + 1]; int seg_n[KSEG]; double seg_inv_h[KSEG];
-  const long long* pseg_start; const int* pseg_n; const double* pseg_inv_h;  // per-pair grids or null
+  const double2* pseg;  // per-pair grids or null: [n_el * n_el][nsp] {inv_h, (start, n)}
   double pseg_len, inv_pseg_len; int nsp;
   __device__ __forceinline__ bool locate(int s, int t, double r, const fp*& row, fp& tt, fp& ih) const {
     if (r >= r_cut) return false;
-    const int tab = pair_table[s * n_el + t];
-    if (pseg_n) {
+    if (pseg) {
       int sg = int(r * inv_pseg_len);
       if (sg >= nsp) sg = nsp - 1;
-      const int k = tab * nsp + sg;
-      const double inv_h = pseg_inv_h[k];
+      const double2 rec = __ldg(pseg + (s * n_el + t) * nsp + sg);
+      const double inv_h = rec.x;
+      const int2 sn = *reinterpret_cast<const int2*>(&rec.y);
       const double x = (r - sg * pseg_len) * inv_h;
       long long i = (long long)x;
-      const int nk = pseg_n[k];
-      if (i >= nk) i = nk - 1;
+      if (i >= sn.y) i = sn.y - 1;
       tt = fp(x - double(i));
       ih = fp(inv_h);
-      row = table + (unsigned long long)(pseg_start[k + tab] + i) * 4 * n_out;
+      row = table + ((long long)sn.x + i) * 4 * n_out;
       return true;
     }
+    const int tab = pair_table[s * n_el + t];
     int sg = int(r * inv_seg_len);
     if (sg >= KSEG) sg = KSEG - 1;
     const double x = (r - sg * seg_len) * seg_inv_h[sg];

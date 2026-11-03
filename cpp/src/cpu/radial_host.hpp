@@ -80,6 +80,13 @@ struct RadialOp : Op, RadialFn {
   std::vector<int64_t> pseg_start;  // [P][nsp + 1]
   std::vector<int32_t> pseg_n;      // [P][nsp]
   std::vector<double> pseg_inv_h;   // [P][nsp]
+  // the same per ordered element pair (s * n_el + t) and segment, packed in one 16-byte record: CUDA's locate
+  // reads it with one load and skips the dependent pair_table load. Absent pairs: n = 1, start = 0.
+  struct PairSeg {
+    double inv_h;
+    int32_t start, n;
+  };
+  std::vector<PairSeg> pseg_rec;  // [n_el * n_el][nsp]
   std::string fallback_notice;  // set when the spline tables were dropped for the exact MLP
   std::string accuracy_notice;  // interpolation target not met at the interval cap
   std::string storage_notice;   // sampled error exceeds the target after coefficient storage
@@ -509,6 +516,16 @@ struct RadialOp : Op, RadialFn {
           n_int += nseg[pi * NS + sgi];
         }
         pseg_start[pi * (NS + 1) + NS] = n_int;
+      }
+      if (n_int >= (int64_t(1) << 31)) throw std::runtime_error("radial spline: too many per-pair rows");
+      pseg_rec.assign(size_t(n_el) * n_el * NS, PairSeg{0.0, 0, 1});
+      for (int64_t st = 0; st < int64_t(n_el) * n_el; ++st) {
+        const int32_t tab = pair_table[size_t(st)];
+        if (tab < 0) continue;
+        for (int sgi = 0; sgi < NS; ++sgi)
+          pseg_rec[size_t(st * NS + sgi)] = PairSeg{pseg_inv_h[tab * NS + sgi],
+                                                    int32_t(pseg_start[tab * (NS + 1) + sgi]),
+                                                    pseg_n[tab * NS + sgi]};
       }
       if (env_flag("TM_DEBUG"))
         for (int64_t pi = 0; pi < P; ++pi) {
