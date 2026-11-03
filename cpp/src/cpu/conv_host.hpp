@@ -74,8 +74,9 @@ inline int conv_chunk() {
 
 // Software prefetch of the next edge's operands in the conv edge loops (TM_CONV_PF, #23 residual): its
 // spline table row (4 x ncol coefficients) and the gathered node rows, while the current edge computes.
-inline bool conv_pf() {
-  static const bool on = [] { const char* v = std::getenv("TM_CONV_PF"); return !(v && std::string(v) == "0"); }();
+// bit 1: spline row, bit 2: node rows (A/B)
+inline int conv_pf() {
+  static const int on = [] { const char* v = std::getenv("TM_CONV_PF"); return v ? std::atoi(v) : 3; }();
   return on;
 }
 // prefetch node `node`'s row of every irreps block of a node-feature array (block-major layout)
@@ -379,7 +380,7 @@ struct ConvOp : Op {
     real* O = eng.val(out).data.data();
     const int64_t nY = Yv.cols;
     const int64_t odim = ir_out.dim;
-    const bool pf = conv_pf();
+    const int pf = conv_pf();
     [[maybe_unused]] const int chunk = conv_chunk();
     TM_CONV_FOR(chunk)
     for (int64_t n = 0; n < N; ++n) {
@@ -391,8 +392,8 @@ struct ConvOp : Op {
       Tb.resize(size_t(n_pairs_total));
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         if (pf && e + 1 < g.row_ptr[n + 1]) {
-          R.prefetch(g, e + 1);
-          prefetch_node(ir_in, H, N, g.sender[e + 1]);
+          if (pf & 1) R.prefetch(g, e + 1);
+          if (pf & 2) prefetch_node(ir_in, H, N, g.sender[e + 1]);
         }
         R.get(g, e, w.p, nullptr);
         const real* Y = Yv.data.data() + e * nY;
@@ -465,7 +466,7 @@ struct ConvOp : Op {
     real* GHf = fuse ? Hv.grad.data() : nullptr;
     const bool setf = ovw(0);
     const int64_t idim = ir_in.dim;
-    const bool pf = conv_pf();
+    const int pf = conv_pf();
 
     // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
     [[maybe_unused]] const int chunk = conv_chunk();
@@ -486,9 +487,9 @@ struct ConvOp : Op {
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         if (pf && e + 1 < g.row_ptr[n + 1]) {
           const int64_t s1 = g.sender[e + 1];
-          R.prefetch(g, e + 1);
-          prefetch_node(ir_in, H, N, s1);
-          if (fuse) prefetch_node(ir_out, GO, N, s1);
+          if (pf & 1) R.prefetch(g, e + 1);
+          if (pf & 2) prefetch_node(ir_in, H, N, s1);
+          if ((pf & 2) && fuse) prefetch_node(ir_out, GO, N, s1);
         }
         R.get(g, e, w.p, dw.p);
         gw.zero(size_t(wncol));
@@ -579,8 +580,8 @@ struct ConvOp : Op {
         const int64_t n = g.receiver[e];
         if (pf && q0 + 1 < g.send_ptr[s + 1]) {
           const int64_t e1 = g.send_edges[q0 + 1];
-          R.prefetch(g, e1);
-          prefetch_node(ir_out, GO, N, g.receiver[e1]);
+          if (pf & 1) R.prefetch(g, e1);
+          if (pf & 2) prefetch_node(ir_out, GO, N, g.receiver[e1]);
         }
         R.get(g, e, w.p, nullptr);
         const real* Y = Yv.data.data() + e * nY;
