@@ -293,3 +293,150 @@ first call 0.8236311548389494 rss MB 1193.63671875
 median 76.19 ms  13126 atom-steps/s  cpu_util=16.0
 {"row": "P1", "package": "sx-thr", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 0.8236311548389494, "atom_steps_per_s"
 === 17:25:33 P1 mt fp64 2000
+affinity=16 OMP_NUM_THREADS=16 pkg=mt model=omat0 atoms=2000 prec=fp64
+setup {'import_s': 4.922565586864948, 'load_s': 0.13195654517039657}
+first call 12.946410079021007 rss MB 22832.96484375
+median 12643.90 ms  158 atom-steps/s  cpu_util=10.1
+{"row": "P1", "package": "mt", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 2000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 12.946410079021007, "atom_steps_per_s": 15
+=== 17:27:00 P1 tm fp64 2000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=2000 prec=fp64
+setup {'import_s': 1.9622550271451473, 'load_s': 0.09153045201674104}
+first call 8.35410556383431 rss MB 2648.18359375
+median 271.27 ms  7373 atom-steps/s  cpu_util=15.9
+{"row": "P1", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 2000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 8.35410556383431, "atom_steps_per_s": 7372
+=== 17:27:19 P1 sx-cap fp64 2000
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-cap model=omat0 atoms=2000 prec=fp64
+setup {'import_s': 0.07385802222415805, 'load_s': 16.098098933231086}
+first call 1.175639376975596 rss MB 1279.78125
+median 264.76 ms  7554 atom-steps/s  cpu_util=15.7
+{"row": "P1", "package": "sx-cap", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 2000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 1.175639376975596, "atom_steps_per_s":
+=== 17:27:44 P1 sx-thr fp64 2000
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-thr model=omat0 atoms=2000 prec=fp64
+setup {'import_s': 0.07346615055575967, 'load_s': 16.00827650912106}
+first call 1.1380582530982792 rss MB 1279.31640625
+median 269.86 ms  7411 atom-steps/s  cpu_util=15.8
+{"row": "P1", "package": "sx-thr", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 2000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 1.1380582530982792, "atom_steps_per_s"
+=== 17:28:09 P1 mt fp32 2000
+affinity=16 OMP_NUM_THREADS=16 pkg=mt model=omat0 atoms=2000 prec=fp32
+setup {'import_s': 4.77632060367614, 'load_s': 0.13369922619313002}
+first call 8.793395497370511 rss MB 12207.1875
+median 8564.82 ms  234 atom-steps/s  cpu_util=8.3
+{"row": "P1", "package": "mt", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 2000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 8.793395497370511, "atom_steps_per_s": 233
+=== 17:29:19 P1 tm fp32 2000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=2000 prec=fp32
+setup {'import_s': 1.597026300150901, 'load_s': 0.07556844083592296}
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not d
+first call 7.856942351907492 rss MB 1620.19140625
+median 171.15 ms  11686 atom-steps/s  cpu_util=16.0
+{"row": "P1", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 2000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 7.856942351907492, "atom_steps_per_s": 116
+=== 17:29:36 P1 sx-cap fp32 2000
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-cap model=omat0 atoms=2000 prec=fp32
+setup {'import_s': 0.07332435622811317, 'load_s': 16.194009201601148}
+first call 0.9245824590325356 rss MB 1194.15234375
+median 136.21 ms  14683 atom-steps/s  cpu_util=16.0
+{"row": "P1", "package": "sx-cap", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 2000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 0.9245824590325356, "atom_steps_per_s"
+=== 17:29:59 P1 sx-thr fp32 2000
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-thr model=omat0 atoms=2000 prec=fp32
+setup {'import_s': 0.09279194194823503, 'load_s': 16.459837194997817}
+first call 0.9725076360628009 rss MB 1194.0078125
+median 147.13 ms  13594 atom-steps/s  cpu_util=16.0
+{"row": "P1", "package": "sx-thr", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 2000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 0.9725076360628009, "atom_steps_per_s"
+=== 17:30:23 P1 mt fp64 4000
+affinity=16 OMP_NUM_THREADS=16 pkg=mt model=omat0 atoms=4000 prec=fp64
+setup {'import_s': 5.010749101638794, 'load_s': 0.12708971416577697}
+first call 25.198506524320692 rss MB 44514.12890625
+median 24743.56 ms  162 atom-steps/s  cpu_util=9.9
+{"row": "P1", "package": "mt", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 4000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 25.198506524320692, "atom_steps_per_s": 16
+=== 17:33:03 P1 tm fp64 4000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=4000 prec=fp64
+setup {'import_s': 1.667934447992593, 'load_s': 0.08013334590941668}
+first call 9.035318724345416 rss MB 2910.328125
+median 547.79 ms  7302 atom-steps/s  cpu_util=15.9
+{"row": "P1", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 4000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 9.035318724345416, "atom_steps_per_s": 730
+=== 17:33:26 P1 sx-cap fp64 4000
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-cap model=omat0 atoms=4000 prec=fp64
+setup {'import_s': 0.14424799103289843, 'load_s': 16.649563706945628}
+first call 1.4557774309068918 rss MB 1279.51171875
+median 462.99 ms  8640 atom-steps/s  cpu_util=15.6
+{"row": "P1", "package": "sx-cap", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 4000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 1.4557774309068918, "atom_steps_per_s"
+=== 17:33:55 P1 sx-thr fp64 4000
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-thr model=omat0 atoms=4000 prec=fp64
+setup {'import_s': 0.0730933640152216, 'load_s': 15.833042543847114}
+first call 1.4535151477903128 rss MB 1279.48046875
+median 466.89 ms  8567 atom-steps/s  cpu_util=15.7
+{"row": "P1", "package": "sx-thr", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 4000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 1.4535151477903128, "atom_steps_per_s"
+=== 17:34:23 P1 mt fp32 4000
+affinity=16 OMP_NUM_THREADS=16 pkg=mt model=omat0 atoms=4000 prec=fp32
+setup {'import_s': 4.198265271726996, 'load_s': 0.1322151799686253}
+first call 16.85772581398487 rss MB 23697.80859375
+median 16379.27 ms  244 atom-steps/s  cpu_util=8.1
+{"row": "P1", "package": "mt", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 4000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 16.85772581398487, "atom_steps_per_s": 244
+=== 17:36:11 P1 tm fp32 4000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=4000 prec=fp32
+setup {'import_s': 1.5922927958890796, 'load_s': 0.0760598611086607}
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not d
+first call 8.559230619575828 rss MB 1768.96484375
+median 290.48 ms  13770 atom-steps/s  cpu_util=16.0
+{"row": "P1", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 4000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 8.559230619575828, "atom_steps_per_s": 137
+=== 17:36:30 P1 sx-cap fp32 4000
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-cap model=omat0 atoms=4000 prec=fp32
+setup {'import_s': 0.07408395409584045, 'load_s': 16.409357519820333}
+first call 1.1155563443899155 rss MB 1194.515625
+median 265.86 ms  15045 atom-steps/s  cpu_util=15.8
+{"row": "P1", "package": "sx-cap", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 4000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 1.1155563443899155, "atom_steps_per_s"
+=== 17:36:55 P1 sx-thr fp32 4000
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-thr model=omat0 atoms=4000 prec=fp32
+setup {'import_s': 0.07441884092986584, 'load_s': 15.833499773871154}
+first call 1.123458530753851 rss MB 1194.01171875
+median 284.08 ms  14081 atom-steps/s  cpu_util=15.9
+{"row": "P1", "package": "sx-thr", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 4000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 1.123458530753851, "atom_steps_per_s":
+=== 17:37:21 P1 mt fp64 10000
+affinity=16 OMP_NUM_THREADS=16 pkg=mt model=omat0 atoms=10000 prec=fp64
+setup {'import_s': 4.311237843707204, 'load_s': 0.1290959818288684}
+first call 62.02146296296269 rss MB 108955.79296875
+median 61711.07 ms  162 atom-steps/s  cpu_util=9.8
+{"row": "P1", "package": "mt", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 10000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 62.02146296296269, "atom_steps_per_s": 16
+=== 17:43:41 P1 tm fp64 10000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=10000 prec=fp64
+setup {'import_s': 1.844999812077731, 'load_s': 0.07856822805479169}
+first call 8.251861148048192 rss MB 3703.48046875
+median 1316.26 ms  7597 atom-steps/s  cpu_util=15.7
+{"row": "P1", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 10000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 8.251861148048192, "atom_steps_per_s": 75
+=== 17:44:14 P1 sx-cap fp64 10000
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-cap model=omat0 atoms=10000 prec=fp64
+setup {'import_s': 0.16060566995292902, 'load_s': 16.861457152292132}
+first call 2.4159572841599584 rss MB 1832.46875
+median 1167.70 ms  8564 atom-steps/s  cpu_util=15.4
+{"row": "P1", "package": "sx-cap", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 10000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 2.4159572841599584, "atom_steps_per_s
+=== 17:44:54 P1 sx-thr fp64 10000
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-thr model=omat0 atoms=10000 prec=fp64
+setup {'import_s': 0.07363782497122884, 'load_s': 15.891048613935709}
+first call 2.4520457168109715 rss MB 1832.24609375
+median 1180.13 ms  8474 atom-steps/s  cpu_util=15.5
+{"row": "P1", "package": "sx-thr", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 10000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 2.4520457168109715, "atom_steps_per_s
+=== 17:45:34 P1 mt fp32 10000
+affinity=16 OMP_NUM_THREADS=16 pkg=mt model=omat0 atoms=10000 prec=fp32
+setup {'import_s': 6.585609534755349, 'load_s': 0.15705742873251438}
+first call 41.699623201042414 rss MB 56651.93359375
+median 40929.01 ms  244 atom-steps/s  cpu_util=8.0
+{"row": "P1", "package": "mt", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 10000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 41.699623201042414, "atom_steps_per_s": 2
+=== 17:49:54 P1 tm fp32 10000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=10000 prec=fp32
+setup {'import_s': 1.8052066690288484, 'load_s': 0.07330241100862622}
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not d
+first call 9.172078107018024 rss MB 2261.6328125
+median 708.22 ms  14120 atom-steps/s  cpu_util=15.9
+{"row": "P1", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 10000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 9.172078107018024, "atom_steps_per_s": 14
+=== 17:50:19 P1 sx-cap fp32 10000
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-cap model=omat0 atoms=10000 prec=fp32
+setup {'import_s': 0.17087745014578104, 'load_s': 16.91181086935103}
+first call 1.6184524013660848 rss MB 1194.18359375
+median 565.80 ms  17674 atom-steps/s  cpu_util=15.4
+{"row": "P1", "package": "sx-cap", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 10000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 1.6184524013660848, "atom_steps_per_s
+=== 17:50:51 P1 sx-thr fp32 10000
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-thr model=omat0 atoms=10000 prec=fp32
+setup {'import_s': 0.0740019204095006, 'load_s': 15.914938949979842}
+first call 1.7060999777168036 rss MB 1194.48046875
+median 607.49 ms  16461 atom-steps/s  cpu_util=15.5
+{"row": "P1", "package": "sx-thr", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 10000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 1.7060999777168036, "atom_steps_per_s
+P1 DONE

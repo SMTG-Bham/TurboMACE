@@ -1,0 +1,73 @@
+=== 17:51:22 K9 isa=base fp64 n=200
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=200 prec=fp64
+median 59.46 ms  3363 atom-steps/s  cpu_util=14.9
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 200, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=base", "metric": {"
+=== 17:51:38 K9 isa=v3 fp64 n=200
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=200 prec=fp64
+median 44.63 ms  4482 atom-steps/s  cpu_util=15.4
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 200, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=v3", "metric": {"fi
+=== 17:51:54 K9 isa=v4 fp64 n=200
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=200 prec=fp64
+median 44.72 ms  4473 atom-steps/s  cpu_util=15.4
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 200, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=v4", "metric": {"fi
+=== 17:52:09 K9 isa=auto fp64 n=200
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=200 prec=fp64
+median 44.58 ms  4487 atom-steps/s  cpu_util=15.4
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 200, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=auto", "metric": {"
+=== 17:52:23 K9 isa=base fp32 n=200
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=200 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 34.29 ms  5832 atom-steps/s  cpu_util=15.6
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 200, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=base", "metric": {"
+=== 17:52:40 K9 isa=v3 fp32 n=200
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=200 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 25.88 ms  7728 atom-steps/s  cpu_util=15.9
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 200, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=v3", "metric": {"fi
+=== 17:52:56 K9 isa=v4 fp32 n=200
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=200 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 24.31 ms  8226 atom-steps/s  cpu_util=15.9
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 200, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=v4", "metric": {"fi
+=== 17:53:09 K9 isa=auto fp32 n=200
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=200 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 25.88 ms  7728 atom-steps/s  cpu_util=15.9
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 200, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=auto", "metric": {"
+=== 17:53:25 K9 isa=base fp64 n=1000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 181.89 ms  5498 atom-steps/s  cpu_util=15.9
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=base", "metric": {
+=== 17:53:44 K9 isa=v3 fp64 n=1000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 140.09 ms  7138 atom-steps/s  cpu_util=15.9
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=v3", "metric": {"f
+=== 17:53:59 K9 isa=v4 fp64 n=1000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 159.83 ms  6257 atom-steps/s  cpu_util=15.9
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=v4", "metric": {"f
+=== 17:54:14 K9 isa=auto fp64 n=1000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 140.33 ms  7126 atom-steps/s  cpu_util=15.9
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=auto", "metric": {
+=== 17:54:31 K9 isa=base fp32 n=1000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 103.65 ms  9648 atom-steps/s  cpu_util=15.9
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=base", "metric": {
+=== 17:54:47 K9 isa=v3 fp32 n=1000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 91.62 ms  10915 atom-steps/s  cpu_util=16.0
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=v3", "metric": {"f
+=== 17:55:01 K9 isa=v4 fp32 n=1000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 89.58 ms  11164 atom-steps/s  cpu_util=15.9
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=v4", "metric": {"f
+=== 17:55:15 K9 isa=auto fp32 n=1000
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 91.01 ms  10988 atom-steps/s  cpu_util=15.9
+{"row": "K9", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "isa=auto", "metric": {
+K9 DONE
