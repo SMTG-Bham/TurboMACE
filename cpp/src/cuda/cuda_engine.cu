@@ -108,6 +108,11 @@ struct DSpline {
   int64_t seg_start[RadialOp::kSeg + 1];
   int32_t seg_n[RadialOp::kSeg];
   double seg_inv_h[RadialOp::kSeg];
+  // per-pair grids (RadialOp::per_pair, TM_PAIR_GRID): device copies of pseg_start/pseg_n/pseg_inv_h, else null.
+  // Must stay the last members, in the same order as the NVRTC copy of this struct.
+  const int64_t* pseg_start = nullptr;
+  const int32_t* pseg_n = nullptr;
+  const double* pseg_inv_h = nullptr;
 
   // locate the table row of (edge species pair, r); returns false beyond r_cut
   __device__ __forceinline__ bool locate(int s, int t, double r, const fp*& row, fp& tt,
@@ -115,12 +120,24 @@ struct DSpline {
     if (r >= r_cut) return false;
     int sg = int(r * inv_seg_len);
     if (sg >= RadialOp::kSeg) sg = RadialOp::kSeg - 1;
+    const int tab = pair_table[s * n_el + t];
+    if (pseg_n) {
+      const int k = tab * RadialOp::kSeg + sg;
+      const double inv_h = pseg_inv_h[k];
+      const double x = (r - sg * seg_len) * inv_h;
+      int64_t i = int64_t(x);
+      const int nk = pseg_n[k];
+      if (i >= nk) i = nk - 1;
+      tt = fp(x - double(i));
+      ih = fp(inv_h);
+      row = table + (pseg_start[k + tab] + i) * 4 * n_out;
+      return true;
+    }
     const double x = (r - sg * seg_len) * seg_inv_h[sg];
     int64_t i = int64_t(x);
     if (i >= seg_n[sg]) i = seg_n[sg] - 1;
     tt = fp(x - double(i));
     ih = fp(seg_inv_h[sg]);
-    const int tab = pair_table[s * n_el + t];
     row = table + (size_t(tab) * n_int + seg_start[sg] + i) * 4 * n_out;
     return true;
   }
@@ -2165,6 +2182,9 @@ struct CudaRadial {
   RadialOp host;
   DBuf<fp> table;
   DBuf<int32_t> pair_table;
+  DBuf<int64_t> pseg_start;
+  DBuf<int32_t> pseg_n;
+  DBuf<double> pseg_inv_h;
   DSpline sp{};
   // exact radial MLP (#23): radial="exact", or the spline tables over budget. Wm/dWm are [E, n_out]
   bool exact = false;
@@ -2242,7 +2262,8 @@ struct CRadial : COp {
     }
   }
   void prepare(CudaEngineImpl& E) override {
-    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>);
+    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
+                          RadialOp::pair_grid_enabled());
     if (std::string n = R.host.fallback_notice; !n.empty()) {  // the CPU's slowdown figure does not apply here
       const std::string cpu = "about 20x on MACE-OMAT-0 medium)";
       if (const size_t at = n.find(cpu); at != std::string::npos) {
@@ -2291,6 +2312,14 @@ struct CRadial : COp {
     for (int k = 0; k < RadialOp::kSeg; ++k) {
       s.seg_n[k] = R.host.seg_n[k];
       s.seg_inv_h[k] = R.host.seg_inv_h[k];
+    }
+    if (R.host.per_pair) {
+      R.pseg_start.upload(R.host.pseg_start);
+      R.pseg_n.upload(R.host.pseg_n);
+      R.pseg_inv_h.upload(R.host.pseg_inv_h);
+      s.pseg_start = R.pseg_start.p;
+      s.pseg_n = R.pseg_n.p;
+      s.pseg_inv_h = R.pseg_inv_h.p;
     }
   }
   void forward(CudaEngineImpl& E) override {
@@ -2714,16 +2743,29 @@ struct CConv : COp {
 struct DSpline {
   const fp* table; const int* pair_table; long long n_int, n_out; int n_el;
   double r_cut, seg_len, inv_seg_len; long long seg_start[KSEG + 1]; int seg_n[KSEG]; double seg_inv_h[KSEG];
+  const long long* pseg_start; const int* pseg_n; const double* pseg_inv_h;  // per-pair grids or null
   __device__ __forceinline__ bool locate(int s, int t, double r, const fp*& row, fp& tt, fp& ih) const {
     if (r >= r_cut) return false;
     int sg = int(r * inv_seg_len);
     if (sg >= KSEG) sg = KSEG - 1;
+    const int tab = pair_table[s * n_el + t];
+    if (pseg_n) {
+      const int k = tab * KSEG + sg;
+      const double inv_h = pseg_inv_h[k];
+      const double x = (r - sg * seg_len) * inv_h;
+      long long i = (long long)x;
+      const int nk = pseg_n[k];
+      if (i >= nk) i = nk - 1;
+      tt = fp(x - double(i));
+      ih = fp(inv_h);
+      row = table + (unsigned long long)(pseg_start[k + tab] + i) * 4 * n_out;
+      return true;
+    }
     const double x = (r - sg * seg_len) * seg_inv_h[sg];
     long long i = (long long)x;
     if (i >= seg_n[sg]) i = seg_n[sg] - 1;
     tt = fp(x - double(i));
     ih = fp(seg_inv_h[sg]);
-    const int tab = pair_table[s * n_el + t];
     row = table + ((unsigned long long)tab * n_int + seg_start[sg] + i) * 4 * n_out;
     return true;
   }

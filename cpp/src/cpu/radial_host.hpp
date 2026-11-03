@@ -68,6 +68,14 @@ struct RadialOp : Op, RadialFn {
   std::vector<real> table;           // [n_tables][n_int][4][n_out]
   std::vector<int32_t> pair_table;   // [n_el*n_el] -> table id (or -1)
   int n_el = 0;
+  // Per-pair grids (CPU/CUDA, TM_PAIR_GRID=0 disables; Metal keeps the shared grid): with several tables each
+  // table chooses its own interval count per segment instead of the maximum over all pairs (the Agnesi and Soft
+  // transforms move the rough short-range part of every pair to its own r0). Rows of table p, segment g start
+  // at pseg_start[p * (kSeg + 1) + g] (absolute, so n_int is then the total row count of all tables).
+  bool per_pair = false;
+  std::vector<int64_t> pseg_start;  // [P][kSeg + 1]
+  std::vector<int32_t> pseg_n;      // [P][kSeg]
+  std::vector<double> pseg_inv_h;   // [P][kSeg]
   std::string fallback_notice;  // set when the spline tables were dropped for the exact MLP
   std::string accuracy_notice;  // interpolation target not met at the interval cap
   std::string storage_notice;   // sampled error exceeds the target after coefficient storage
@@ -324,7 +332,8 @@ struct RadialOp : Op, RadialFn {
   }
 
   void prepare(Engine& eng, const Graph&) override {
-    prepare_tables(eng.n_elements, eng.opt, eng.present, eng.last_spline_error);
+    prepare_tables(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>,
+                   pair_grid_enabled());
     if (!fallback_notice.empty()) eng.notify(fallback_notice);
     if (!accuracy_notice.empty()) eng.notify(accuracy_notice);
     if (!storage_notice.empty()) eng.notify(storage_notice);
@@ -339,8 +348,14 @@ struct RadialOp : Op, RadialFn {
 
   // Build spline tables for the present elements (host). Returns via use_spline
   // whether tables are in use; err is max-accumulated.
+  static bool pair_grid_enabled() {
+    const char* v = std::getenv("TM_PAIR_GRID");
+    return !(v && std::string(v) == "0");
+  }
+
   void prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
-                      double& last_err, bool store_float = std::is_same_v<real, float>) {
+                      double& last_err, bool store_float = std::is_same_v<real, float>,
+                      bool pair_grid = false) {
     struct {
       int n_elements;
       const Options& opt;
@@ -374,6 +389,8 @@ struct RadialOp : Op, RadialFn {
         }
     }
     const int64_t P = int64_t(pairs.size());
+    per_pair = pair_grid && P > 1;
+    const int64_t NG = per_pair ? P : 1;  // grids: one per table, or one shared
     seg_len = cut_rmax / kSeg;
     inv_seg_len = 1 / seg_len;
     // column scale: max |R| over the physical range, per column
@@ -393,13 +410,17 @@ struct RadialOp : Op, RadialFn {
     // choose intervals per segment: smallest power of two meeting the tolerance
     // at quarter/mid/three-quarter points, for every pair. Midpoints alone miss
     // the leading derivative error of a cubic Hermite interpolant.
-    std::vector<int32_t> nseg(kSeg, 4);
-    std::vector<int> capped(kSeg, 0);
+    std::vector<int32_t> nseg(NG * kSeg, 4);
+    std::vector<int> capped(NG * kSeg, 0);
     double err_all = 0;
     TM_PARALLEL_FOR_DYN
-    for (int sgi = 0; sgi < kSeg; ++sgi) {
+    for (int64_t gs = 0; gs < NG * kSeg; ++gs) {
+      const int64_t gi = gs / kSeg;
+      const int sgi = int(gs % kSeg);
       const double a = sgi * seg_len;
       if (a + seg_len <= eng.opt.spline_rmin) continue;
+      const auto* pb = per_pair ? &pairs[gi] : pairs.data();
+      const auto* pe = per_pair ? pb + 1 : pairs.data() + pairs.size();
       std::vector<double> y0(n_out), d0(n_out), y1(n_out), d1(n_out), T(4 * n_out), ye(n_out), de(n_out);
       int32_t n = 4;
       double err = 0;
@@ -407,8 +428,9 @@ struct RadialOp : Op, RadialFn {
         const double hh = seg_len / n;
         err = 0;
         const int stride = std::max(1, n / 64);
-        for (const auto& pr : pairs)
+        for (const auto* pp = pb; pp != pe; ++pp)
           for (int k = 0; k < n; k = k == n - 1 ? n : std::min(k + stride, n - 1)) {
+            const auto& pr = *pp;
             const double r0 = a + k * hh;
             if (r0 + hh < eng.opt.spline_rmin) continue;
             interval_coefs(pr.first, pr.second, r0, hh, T.data(), y0, d0, y1, d1);
@@ -428,8 +450,8 @@ struct RadialOp : Op, RadialFn {
           }
         if (err <= eng.opt.spline_tol || !std::isfinite(err)) break;
       }
-      nseg[sgi] = std::min<int32_t>(n, 4096);
-      capped[sgi] = err > eng.opt.spline_tol;
+      nseg[gs] = std::min<int32_t>(n, 4096);
+      capped[gs] = err > eng.opt.spline_tol;
 #ifdef TURBOMACE_OPENMP
 #pragma omp critical
 #endif
@@ -438,14 +460,41 @@ struct RadialOp : Op, RadialFn {
     if (!std::isfinite(err_all))
       throw std::runtime_error("radial spline preparation encountered nonfinite values or derivatives");
     n_int = 0;
-    for (int sgi = 0; sgi < kSeg; ++sgi) {
-      seg_start[sgi] = n_int;
-      seg_n[sgi] = nseg[sgi];
-      seg_inv_h[sgi] = double(nseg[sgi]) / seg_len;
-      n_int += nseg[sgi];
+    pseg_start.assign(per_pair ? P * (kSeg + 1) : 0, 0);
+    pseg_n.assign(per_pair ? P * kSeg : 0, 0);
+    pseg_inv_h.assign(per_pair ? P * kSeg : 0, 0);
+    if (per_pair) {  // shared-grid fields keep the per-segment maximum (diagnostics only)
+      for (int sgi = 0; sgi < kSeg; ++sgi) {
+        seg_n[sgi] = 0;
+        for (int64_t pi = 0; pi < P; ++pi) seg_n[sgi] = std::max(seg_n[sgi], nseg[pi * kSeg + sgi]);
+        seg_inv_h[sgi] = double(seg_n[sgi]) / seg_len;
+      }
+      for (int64_t pi = 0; pi < P; ++pi) {
+        for (int sgi = 0; sgi < kSeg; ++sgi) {
+          pseg_start[pi * (kSeg + 1) + sgi] = n_int;
+          pseg_n[pi * kSeg + sgi] = nseg[pi * kSeg + sgi];
+          pseg_inv_h[pi * kSeg + sgi] = double(nseg[pi * kSeg + sgi]) / seg_len;
+          n_int += nseg[pi * kSeg + sgi];
+        }
+        pseg_start[pi * (kSeg + 1) + kSeg] = n_int;
+      }
+      int64_t s0 = 0;
+      for (int sgi = 0; sgi < kSeg; ++sgi) {
+        seg_start[sgi] = s0;
+        s0 += seg_n[sgi];
+      }
+      seg_start[kSeg] = s0;
+    } else {
+      for (int sgi = 0; sgi < kSeg; ++sgi) {
+        seg_start[sgi] = n_int;
+        seg_n[sgi] = nseg[sgi];
+        seg_inv_h[sgi] = double(nseg[sgi]) / seg_len;
+        n_int += nseg[sgi];
+      }
+      seg_start[kSeg] = n_int;
     }
-    seg_start[kSeg] = n_int;
-    const int64_t bytes = P * n_int * 4 * n_out * int64_t(store_float ? sizeof(float) : sizeof(real));
+    const int64_t rows_all = per_pair ? n_int : P * n_int;  // rows of all tables
+    const int64_t bytes = rows_all * 4 * n_out * int64_t(store_float ? sizeof(float) : sizeof(real));
     if (bytes > eng.opt.spline_mem_budget) {
       use_spline = false;  // fall back to the exact MLP
       table.clear();
@@ -459,17 +508,28 @@ struct RadialOp : Op, RadialFn {
       fallback_notice = buf;
       return;
     }
-    table.assign(size_t(P * n_int * 4 * n_out), real(0));
+    table.assign(size_t(rows_all * 4 * n_out), real(0));
     double stored_err = 0;
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(dynamic, 16) reduction(max : stored_err)
 #endif
-    for (int64_t q = 0; q < P * n_int; ++q) {
-      const int64_t pi = q / n_int, i = q % n_int;
+    for (int64_t q = 0; q < rows_all; ++q) {
+      int64_t pi, i;  // table, row within the table's segment layout
+      const int64_t* sst = seg_start;
+      const int32_t* sn = seg_n;
+      if (per_pair) {
+        pi = int64_t(std::upper_bound(pseg_start.begin(), pseg_start.end(), q) - pseg_start.begin() - 1) / (kSeg + 1);
+        sst = &pseg_start[pi * (kSeg + 1)];
+        sn = &pseg_n[pi * kSeg];
+        i = q;
+      } else {
+        pi = q / n_int;
+        i = q % n_int;
+      }
       int sgi = 0;
-      while (seg_start[sgi + 1] <= i) ++sgi;
-      const double hh = seg_len / seg_n[sgi];
-      const double r0 = sgi * seg_len + (i - seg_start[sgi]) * hh;
+      while (sst[sgi + 1] <= i) ++sgi;
+      const double hh = seg_len / sn[sgi];
+      const double r0 = sgi * seg_len + (i - sst[sgi]) * hh;
       thread_local std::vector<double> y0, d0, y1, d1, Tq, ye, de;
       y0.resize(n_out); d0.resize(n_out); y1.resize(n_out); d1.resize(n_out);
       ye.resize(n_out); de.resize(n_out);
@@ -495,8 +555,8 @@ struct RadialOp : Op, RadialFn {
       };
       measure(0, y0, d0);
       measure(1, y1, d1);
-      const int64_t local = i - seg_start[sgi];
-      if (local % std::max(1, seg_n[sgi] / 64) == 0 || local == seg_n[sgi] - 1)
+      const int64_t local = i - sst[sgi];
+      if (local % std::max(1, sn[sgi] / 64) == 0 || local == sn[sgi] - 1)
         for (double t : {0.25, 0.5, 0.75}) {
           const double r = r0 + t * hh;
           if (r < eng.opt.spline_rmin || r >= cut_rmax) continue;
@@ -507,7 +567,12 @@ struct RadialOp : Op, RadialFn {
     if (!std::isfinite(stored_err))
       throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
     last_err = std::max(last_err, stored_err);
-    const int capped_count = int(std::count(capped.begin(), capped.end(), 1));
+    int capped_count = 0;  // segments capped in any table
+    for (int sgi = 0; sgi < kSeg; ++sgi) {
+      bool c = false;
+      for (int64_t gi = 0; gi < NG; ++gi) c = c || capped[gi * kSeg + sgi];
+      capped_count += c;
+    }
     if (capped_count) {
       char buf[512];
       snprintf(buf, sizeof buf,
@@ -528,8 +593,9 @@ struct RadialOp : Op, RadialFn {
       storage_notice = buf;
     }
     if (env_flag("TM_DEBUG"))
-      fprintf(stderr, "radial: %lld pair tables x %lld intervals x %lld cols, err %.2e, %.1f MB\n",
-              (long long)P, (long long)n_int, (long long)n_out, stored_err, bytes / 1048576.0);
+      fprintf(stderr, "radial: %lld pair tables x %.0f intervals%s x %lld cols, err %.2e, %.1f MB\n",
+              (long long)P, double(rows_all) / double(P), per_pair ? " (mean, per-pair grids)" : "",
+              (long long)n_out, stored_err, bytes / 1048576.0);
   }
 
   template <class O>
@@ -541,12 +607,22 @@ struct RadialOp : Op, RadialFn {
     }
     int sgi = int(r * inv_seg_len);
     if (sgi >= kSeg) sgi = kSeg - 1;
-    const double s = (r - sgi * seg_len) * seg_inv_h[sgi];
+    double inv_h = seg_inv_h[sgi];
+    int64_t base, nseg_i;
+    if (per_pair) {
+      inv_h = pseg_inv_h[size_t(tab) * kSeg + sgi];
+      base = pseg_start[size_t(tab) * (kSeg + 1) + sgi];
+      nseg_i = pseg_n[size_t(tab) * kSeg + sgi];
+    } else {
+      base = int64_t(tab) * n_int + seg_start[sgi];
+      nseg_i = seg_n[sgi];
+    }
+    const double s = (r - sgi * seg_len) * inv_h;
     int64_t i = int64_t(s);
-    if (i >= seg_n[sgi]) i = seg_n[sgi] - 1;
+    if (i >= nseg_i) i = nseg_i - 1;
     const O t = O(s - double(i));
-    const O ih = O(seg_inv_h[sgi]);
-    const real* T = table.data() + (size_t(tab) * n_int + seg_start[sgi] + i) * 4 * n_out + col0;
+    const O ih = O(inv_h);
+    const real* T = table.data() + size_t(base + i) * 4 * n_out + col0;
     const real* A = T;
     const real* B = T + n_out;
     const real* C = T + 2 * n_out;
