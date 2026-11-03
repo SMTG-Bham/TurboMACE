@@ -3664,30 +3664,32 @@ struct CEdgeMlp : COp {
     fp* gr = E.val(E.r_id).grad.p;
     int64_t maxh = 0;
     for (size_t j = 0; j + 1 < L; ++j) maxh = std::max(maxh, width[j]);
-    G.ensure(Ne * maxh);
+    // dE/dz lives in Hb (the forward activations are not read again) and Gp: no third [E, max hidden] buffer
+    Hb.ensure(Ne * maxh);
     Gp.ensure(Ne * maxh);
+    fp* g = Hb.p;
+    fp* gp = Gp.p;
     const int64_t wl = width[L - 2];
     // P = GR W_out^T into Gp, then G = mask * P * act'
     E.gemm(false, true, Ne, wl, K, 1.0, E.val(out).grad.p, K, W[L - 1].p, K, 0.0, Gp.p, wl);
     k_mlp_gact_last<<<nblocks(Ne * 32, 256), 256, 0, E.stream>>>(Ne, int(wl), act[L - 2], cst[L - 2], r_max,
                                                                 B.apply_cutoff, E.gv.r.p, cut.p, dcut.p, Gp.p,
-                                                                Z[L - 2].p, G.p, gr);
+                                                                Z[L - 2].p, g, gr);
     for (size_t j = L - 2; j > 0; --j) {
-      E.gemm(false, true, Ne, width[j - 1], width[j], 1.0, G.p, width[j], W[j].p, width[j], 0.0, Gp.p,
-             width[j - 1]);
-      std::swap(G, Gp);
+      E.gemm(false, true, Ne, width[j - 1], width[j], 1.0, g, width[j], W[j].p, width[j], 0.0, gp, width[j - 1]);
+      std::swap(g, gp);
       if (act[j - 1] >= 0)
         k_mlp_dact<<<nblocks(Ne * width[j - 1], 256), 256, 0, E.stream>>>(Ne * width[j - 1], act[j - 1],
-                                                                          cst[j - 1], Z[j - 1].p, G.p);
+                                                                          cst[j - 1], Z[j - 1].p, g);
     }
     gF.ensure(Ne * nb);
-    E.gemm(false, true, Ne, nb, width[0], 1.0, G.p, width[0], W[0].p, width[0], 0.0, gF.p, nb);
+    E.gemm(false, true, Ne, nb, width[0], 1.0, g, width[0], W[0].p, width[0], 0.0, gF.p, nb);
     k_mlp_gr<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, int(nb), gF.p, dF.p, gr);
     DValue& Av = E.val(in[1]);
     DValue& Bv = E.val(in[2]);
     if (N && (Av.needs_grad || Bv.needs_grad))
       k_mlp_gnodes<<<nblocks(N * width[0], 256), 256, 0, E.stream>>>(
-          N, width[0], E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.row_ptr.p, G.p,
+          N, width[0], E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.row_ptr.p, g,
           Av.needs_grad ? Av.grad.p : nullptr, Bv.needs_grad ? Bv.grad.p : nullptr);
   }
   void forward(CudaEngineImpl& E) override {

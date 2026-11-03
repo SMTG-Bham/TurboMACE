@@ -26,7 +26,7 @@ struct EdgeMlpOp : Op {
   std::vector<real> F, dF;               // [E, nb] features and d/dr
   std::vector<std::vector<real>> Z, Hs;  // pre-activations / activations per layer
   std::vector<real> cut, dcut;
-  std::vector<real> Hb, G, Gp, gF;  // lean path: current hidden activation, backward scratch (kept across calls)
+  std::vector<real> Hb, Gp, gF;  // lean path: hidden activation (then dE/dz), backward scratch (kept across calls)
 
   explicit EdgeMlpOp(const Params& p) : basis(p) {
     nb = basis.n_basis;
@@ -50,7 +50,7 @@ struct EdgeMlpOp : Op {
     eng.val(out).cols = K;
   }
   size_t workspace_bytes() const override {
-    size_t n = F.capacity() + dF.capacity() + cut.capacity() + dcut.capacity() + Hb.capacity() + G.capacity() +
+    size_t n = F.capacity() + dF.capacity() + cut.capacity() + dcut.capacity() + Hb.capacity() +
                Gp.capacity() + gF.capacity();
     for (const auto& z : Z) n += z.capacity();
     for (const auto& h : Hs) n += h.capacity();
@@ -62,7 +62,6 @@ struct EdgeMlpOp : Op {
     std::vector<real>().swap(cut);
     std::vector<real>().swap(dcut);
     std::vector<real>().swap(Hb);
-    std::vector<real>().swap(G);
     std::vector<real>().swap(Gp);
     std::vector<real>().swap(gF);
     std::vector<std::vector<real>>().swap(Z);
@@ -161,8 +160,11 @@ struct EdgeMlpOp : Op {
     real* gr = eng.val(eng.r_id).grad.data();
     int64_t maxh = 0;
     for (size_t j = 0; j + 1 < L; ++j) maxh = std::max(maxh, width[j]);
-    if (int64_t(G.size()) < E * maxh) G.resize(size_t(E * maxh));
+    // dE/dz lives in Hb (the forward activations are not read again) and Gp: no third [E, max hidden] buffer
+    if (int64_t(Hb.size()) < E * maxh) Hb.resize(size_t(E * maxh));
     if (int64_t(Gp.size()) < E * maxh) Gp.resize(size_t(E * maxh));
+    real* G0 = Hb.data();
+    real* G1 = Gp.data();
     const int64_t wl = width[L - 2];
     // P = GR W_out^T; G = mask * P * act'; dE/dr += dcut <P, act(Z)> when the cutoff multiplies the output
     blas::gemm_rows(true, E, wl, K, 1.0, eng.val(out).grad.data(), K, W[L - 1].data(), K, 0.0, Gp.data(), wl);
@@ -176,7 +178,7 @@ struct EdgeMlpOp : Op {
         const real m = on ? (ac ? real(1) : cut[e]) : real(0);
         const real* p = Gp.data() + e * wl;
         const real* z = Z[L - 2].data() + e * wl;
-        real* gg = G.data() + e * wl;
+        real* gg = G0 + e * wl;
         if (on && !ac) {
           real acc = 0;
           for (int64_t k = 0; k < wl; ++k) acc += p[k] * (fn >= 0 ? cj * act_f(fn, z[k]) : z[k]);
@@ -191,19 +193,19 @@ struct EdgeMlpOp : Op {
     }
     for (size_t j = L - 2; j > 0; --j) {
       const int64_t wp = width[j - 1];
-      blas::gemm_rows(true, E, wp, width[j], 1.0, G.data(), width[j], W[j].data(), width[j], 0.0, Gp.data(), wp);
-      G.swap(Gp);
+      blas::gemm_rows(true, E, wp, width[j], 1.0, G0, width[j], W[j].data(), width[j], 0.0, G1, wp);
+      std::swap(G0, G1);
       if (act[j - 1] >= 0) {
         const int fn = act[j - 1];
         const real cj = cst[j - 1];
         const real* z = Z[j - 1].data();
-        real* gg = G.data();
+        real* gg = G0;
         const int64_t n = E * wp;
         TM_PARALLEL_FOR
         for (int64_t i = 0; i < n; ++i) gg[i] *= cj * act_df(fn, z[i]);
       }
     }
-    backward_tail(eng, g, G.data());
+    backward_tail(eng, g, G0);
     (void)N;
   }
   // from G = dE/dz1 [E, H0]: dE/dr through the basis, dE/dA (senders), dE/dB (receivers)
