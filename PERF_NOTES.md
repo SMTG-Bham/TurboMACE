@@ -862,8 +862,7 @@ relative, fp32 to 2e-5; an asymmetric list runs the old sender pass, bit identic
 | OMAT-0 medium SrTiO3 1080 fp64 | 125.6 / 134.5 / 127.3 | 121.0 / 123.0 / 121.3 | 129.5 / 125.9 / 126.3 |
 | MACE-OFF23 medium water 1536 fp32 | 84.5 / 84.4 / 85.8 | 82.8 / 82.8 / 83.2 | |
 | MACE-MP-0 medium SrTiO3 1080 fp64 | 171.5 (min 146.8) | 157.4 (min 144.0) | |
-(the OMAT fp32 rows are bimodal run to run: per-call minima 69-72 ms in every column.) Final HEAD vs opt-base:
-FINAL_CPU_TABLE
+(the OMAT fp32 rows are bimodal run to run: per-call minima 69-72 ms in every column.) Final HEAD vs opt-base: see "Complete call" below.
 
 **C2, edge-blocked CPU conv forward (`TM_FWD_EB`, reverted).** The forward loop over a node's incoming edges ran
 over blocks of 2-4 edges, accumulating each output row once per block with explicit SIMD multiply-adds over
@@ -889,11 +888,25 @@ than the two passes together: OMAT-0 1080 fp32 4.14 -> 4.52 ms, fp64 7.19 -> 7.3
 forces it, `0` disables it. Final numbers:
 FINAL_CUDA_TABLE
 
-**C3, conv node-loop chunk size (`TM_CONV_CHUNK`, in measurement).** The three CPU conv node loops used
-`schedule(dynamic, 16)`; at 1080 atoms and 16 threads that is about 4 chunks per thread, so the tail is long.
-`TM_CONV_CHUNK=<n>` sets the chunk (default 4 under test). Tests: tests/test_conv_fuse.py CPU 3 passed (build
-08:29). A/B (16, 4, 2, 1 nodes per chunk; OMAT-0 1080/320 atoms fp32/fp64, OFF23 medium 1536 fp32) running in
-build/res/ab7_chunk.txt: RESULT_C3
+**C3, conv node-loop chunk size (`TM_CONV_CHUNK`, kept, default 4).** The three CPU conv node loops used
+`schedule(dynamic, 16)`; at 1080 atoms and 16 threads that is about 4 chunks per thread, so the threads finish
+unevenly. `TM_CONV_CHUNK=<n>` sets the chunk; the default is now 4. A/B (build/res/ab9_pf.txt, 3 rounds, all with
+the C4 prefetch on, so chunk 16 vs 4 isolates the chunk): OMAT-0 1080 fp32 83.8 -> 78.1 ms, fp64 128.1 -> 120.6 ms,
+MACE-OFF23 medium water 1536 fp32 89.6 -> 87.5 ms; chunk 2 (fp32 OMAT) 77.0 ms, within noise of 4. More nodes per
+thread (larger systems) make the chunk matter less; 4 nodes still amortise the scheduling cost (a node is ~74
+edges of several microseconds each).
+
+**C4, software prefetch of the next edge's operands (`TM_CONV_PF`, see below).** In the three conv edge loops,
+prefetch hints for edge e+1's spline table row (4 x ncol coefficients) and the gathered node rows (H[s] in the
+forward and receiver pass, dE/dout rows in the sender / fused pass), issued while edge e computes. With both
+(TM_CONV_PF=3) it is clearly slower: OMAT-0 1080 fp32 78.1 vs 72.1 ms without, fp64 120.6 vs 115.4 ms, MACE-OFF23
+medium 87.5 vs 80.6 ms, MP-0 fp64 162.0 vs 153.5 ms (the hardware prefetchers already stream each contiguous
+row once its first lines miss; ~300 extra hint instructions per edge and the earlier evictions cost more).
+RESULT_C4
+
+**Complete call vs opt-base (CPU, 16 threads, fused sender pass + chunk 4, no prefetch; ab9).** OMAT-0 medium
+SrTiO3 1080 atoms fp32 80.0 -> 72.1 ms (-10%), fp64 130.2 -> 115.4 ms (-11%); MACE-OFF23 medium water 1536 fp32
+84.8 -> 80.6 ms (-5%); MP-0 medium SrTiO3 1080 fp64 171.5 (earlier run) -> 153.5 ms.
 
 **Correctness.** `tests/test_conv_fuse.py` (CPU fp64/fp32 fused vs not fused on residual, plain_first, agnostic,
 three_layers, agnesi_zbl, density; asymmetric fallback bit identical; CUDA forced on, with graph replay, with
