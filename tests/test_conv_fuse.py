@@ -88,12 +88,13 @@ def test_cuda_fused_sender_matches(tmp_path, precision):
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device")
     ref = _run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "0"})
-    # forced on (by default only for three channels per receiver thread, C a multiple of 96 but not 64)
+    # opt-in on CUDA (TM_CONV_FUSE=1)
     _close(_run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "1"}), ref, precision)
     # graph replay of the fused kernels (the symmetry check runs before capture)
     _close(_run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "1", "TM_GRAPH": "1"}), ref, precision)
-    # three channels per thread: on by default
-    _close(_run(tmp_path, NAMES, "cuda", precision, {"TM_RECV_CPT": "3", "TM_SEND_CPT": "3"}), ref, precision)
+    # three channels per thread
+    _close(_run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "1", "TM_RECV_CPT": "3", "TM_SEND_CPT": "3"}),
+           ref, precision)
 
 
 @pytest.mark.cuda

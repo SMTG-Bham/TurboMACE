@@ -2711,6 +2711,11 @@ struct CConv : COp {
     return pick_cpt(env > 0 ? env : 2);
   }
   // receiver-pass channels per thread: a thread handles u, u + C/CPT, ... (E22), sharing the per-edge work
+  // TM_CONV_FUSE (#23 residual): 1 = fused sender pass (opt-in), 0 or unset = separate sender kernel
+  static int conv_fuse_env() {
+    static const int env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return v && *v ? std::atoi(v) : 0; }();
+    return env;
+  }
   int recv_cpt() const {
     static const int env = [] { const char* v = std::getenv("TM_RECV_CPT"); return v ? std::atoi(v) : 0; }();
     return pick_cpt(env > 0 ? env : 2);
@@ -3101,8 +3106,9 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
     const char* en = std::getenv("TM_JIT");
     if (en && std::string(en) == "0") return;
     const int NY = int(E.values[0].cols);
+    const bool want_fused = !wm && conv_fuse_env() == 1;  // opt-in (TM_CONV_FUSE=1): only then compiled
     const std::string src = gen_recv_src(NY, wm, true) + gen_fwd_kernel(NY, wm) + gen_send_kernel(NY, wm) +
-                            (wm ? std::string() : gen_recv_src(NY, false, false, true));
+                            (want_fused ? gen_recv_src(NY, false, false, true) : std::string());
     cuda_detail::DriverModule& mod = wm ? jit_mod_wm : jit_mod;
     CUfunction& f_recv = wm ? jit_recv_wm : jit_recv;
     CUfunction& f_fwd = wm ? jit_fwd_wm : jit_fwd;
@@ -3141,7 +3147,7 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
         cuModuleGetFunction(&f_recv, mod, ("conv_recv_jit" + sfx).c_str()) != CUDA_SUCCESS ||
         cuModuleGetFunction(&f_fwd, mod, ("conv_fwd_jit" + sfx).c_str()) != CUDA_SUCCESS ||
         cuModuleGetFunction(&f_send, mod, ("conv_send_jit" + sfx).c_str()) != CUDA_SUCCESS ||
-        (!wm && cuModuleGetFunction(&jit_recv_fused, mod, "conv_recv_fused_jit") != CUDA_SUCCESS)) {
+        (want_fused && cuModuleGetFunction(&jit_recv_fused, mod, "conv_recv_fused_jit") != CUDA_SUCCESS)) {
       fprintf(stderr, "turbomace: loading the NVRTC receiver kernel failed (using the generic kernel)\n");
       f_recv = f_fwd = f_send = nullptr;
       if (!wm) jit_recv_fused = nullptr;
@@ -3248,12 +3254,11 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
   // direction, the whole graph (untiled, no tile view), dE/dH wanted. Whether the graph is symmetric is decided
   // on the device (symf); without it the receiver kernel skips the extra work and the sender kernel runs.
   bool fused_ok(CudaEngineImpl& E, const DValue& Hv) {
-    // default: only with three channels per receiver thread (C a multiple of 96 but not 64, e.g. MACE-OFF23
-    // small), where it measured faster; with two channels per thread (C = 128) the extra registers made the
-    // receiver pass slower than the two passes it replaces (OMAT-0 medium 1080 atoms 4.14 -> 4.52 ms).
-    // TM_CONV_FUSE=1 forces it on, 0 off.
-    static const int env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return v && *v ? std::atoi(v) : -1; }();
-    if (env == 0 || (env < 0 && recv_cpt() != 3)) return false;
+    // opt-in (TM_CONV_FUSE=1): with two channels per receiver thread (C = 128) the extra registers made the
+    // receiver pass slower than the two passes it replaces (OMAT-0 medium 1080 atoms 4.14 -> 4.52 ms); with
+    // three (MACE-OFF23 small) it was not faster than opt-base in alternating rounds (fp32 8.63 vs 8.28 ms,
+    // fp64 8.27 vs 7.17 ms at 12288 / 5184 atoms of water).
+    if (conv_fuse_env() != 1) return false;
     if (!jit_recv_fused || !Hv.needs_grad || !spline_w(E)) return false;
     if (E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.NH != E.g.N || E.geo_tiled || !E.g.receiver.p || !E.g.vec.p) return false;
     if (pair_sym < 0) {
