@@ -43,13 +43,6 @@ inline bool symcon_dfs_env() {
   const char* e = std::getenv("TM_SYMCON_DFS");
   return !(e && std::string(e) == "0");
 }
-inline int symcon_nodes_env() {  // TM_SYMCON_NODES: same-element rows per CPU walk (1 or 2)
-  static const int v = [] {
-    const char* e = std::getenv("TM_SYMCON_NODES");
-    return e && *e ? std::atoi(e) : 1;
-  }();
-  return v;
-}
 inline int symcon_chunk_env() {
   const char* e = std::getenv("TM_SYMCON_CHUNK");
   if (!e || !*e) return -1;  // default
@@ -510,196 +503,6 @@ struct SymconOp : Op {
     }
   }
 
-  // ---- NN same-element nodes per walk (#23, TM_SYMCON_NODES=2): each coefficient row load serves NN nodes; each
-  // node's arithmetic is the one-node walk's, in the same order (bit-identical)
-  template <int W, int NN>
-  struct WalkCtxN {
-    const WalkNode* walk;
-    const WalkPair* pairs;
-    const real* X[NN];
-    const real* cf;
-    int64_t C;
-    real* acc[NN];
-    const real* const* go[NN];
-  };
-  template <int W, int NN, int D>
-  static void walk_fwd_n(const WalkCtxN<W, NN>& c, int32_t i, const typename simd::Vec<real>::v* wp) {
-    using SV = simd::Vec<real>;
-    constexpr int VW = SV::W, NV = W / VW > 0 ? W / VW : 1;
-    const WalkNode& nd = c.walk[i];
-    typename SV::v wv[NN * NV];
-    for (int r = 0; r < NN; ++r) {
-      const real* x = c.X[r] + int64_t(nd.last) * W;
-      for (int k = 0; k < NV; ++k)
-        wv[r * NV + k] = D == 0 ? simd::load(x + k * VW) : wp[r * NV + k] * simd::load(x + k * VW);
-    }
-    for (int32_t p = nd.pb; p < nd.pe; ++p) {
-      const real* cf = c.cf + int64_t(c.pairs[p].qg) * c.C;
-      const int64_t so = int64_t(c.pairs[p].slot) * W;
-      for (int k = 0; k < NV; ++k) {
-        const auto cv = simd::load(cf + k * VW);
-        for (int r = 0; r < NN; ++r) {
-          real* a = c.acc[r] + so;
-          simd::store(a + k * VW, simd::load(a + k * VW) + cv * wv[r * NV + k]);
-        }
-      }
-    }
-    if constexpr (D + 1 < kWalkMaxDepth)
-      for (int32_t j = i + 1; j < nd.end; j = c.walk[j].end) walk_fwd_n<W, NN, D + 1>(c, j, wv);
-  }
-  template <int W, int NN, int D>
-  static void walk_bwd_n(const WalkCtxN<W, NN>& c, int32_t i, const typename simd::Vec<real>::v* wp,
-                         typename simd::Vec<real>::v* gp) {
-    using SV = simd::Vec<real>;
-    constexpr int VW = SV::W, NV = W / VW > 0 ? W / VW : 1;
-    const WalkNode& nd = c.walk[i];
-    typename SV::v xv[NN * NV], wv[NN * NV], g[NN * NV];
-    for (int r = 0; r < NN; ++r) {
-      const real* x = c.X[r] + int64_t(nd.last) * W;
-      for (int k = 0; k < NV; ++k) {
-        xv[r * NV + k] = simd::load(x + k * VW);
-        wv[r * NV + k] = D == 0 ? xv[r * NV + k] : wp[r * NV + k] * xv[r * NV + k];
-        g[r * NV + k] = simd::zero<real>();
-      }
-    }
-    for (int32_t p = nd.pb; p < nd.pe; ++p) {
-      const real* cf = c.cf + int64_t(c.pairs[p].qg) * c.C;
-      const int32_t sl = c.pairs[p].slot;
-      for (int k = 0; k < NV; ++k) {
-        const auto cv = simd::load(cf + k * VW);
-        for (int r = 0; r < NN; ++r) g[r * NV + k] += cv * simd::load(c.go[r][sl] + k * VW);
-      }
-    }
-    if constexpr (D + 1 < kWalkMaxDepth)
-      for (int32_t j = i + 1; j < nd.end; j = c.walk[j].end) walk_bwd_n<W, NN, D + 1>(c, j, wv, g);
-    for (int r = 0; r < NN; ++r) {
-      real* gx = c.acc[r] + int64_t(nd.last) * W;
-      for (int k = 0; k < NV; ++k) {
-        if constexpr (D == 0) {
-          simd::store(gx + k * VW, simd::load(gx + k * VW) + g[r * NV + k]);
-        } else {
-          simd::store(gx + k * VW, simd::load(gx + k * VW) + g[r * NV + k] * wp[r * NV + k]);
-          gp[r * NV + k] += g[r * NV + k] * xv[r * NV + k];
-        }
-      }
-    }
-  }
-
-  // NN consecutive rows of the same element per task (a lone or mixed-element row runs the one-node walk)
-  template <int W, int NN>
-  void forward_walk_n(const Graph& g, const real* in_, real* O) const {
-    if constexpr (W % simd::Vec<real>::W != 0) return;
-    const int64_t N = g.N;
-    const int64_t NT = (g.NA + NN - 1) / NN;
-    TM_PARALLEL_FOR_DYN
-    for (int64_t t = 0; t < NT; ++t) {
-      thread_local std::vector<real> Xs, As;
-      Xs.resize(size_t(NN * n_comp * W));
-      As.resize(size_t(NN * n_out * W));
-      const int64_t n0 = t * NN;
-      const int slot = el_slot[agnostic ? 0 : g.species[n0]];
-      bool same = n0 + NN <= g.NA;
-      for (int r = 1; same && r < NN; ++r) same = el_slot[agnostic ? 0 : g.species[n0 + r]] == slot;
-      if (same) {
-        WalkCtxN<W, NN> c{walk.data(), wpairs.data(), {}, nullptr, C, {}, {}};
-        for (int r = 0; r < NN; ++r) {
-          c.X[r] = Xs.data() + r * n_comp * W;
-          c.acc[r] = As.data() + r * n_out * W;
-        }
-        for (int64_t u0 = 0; u0 < C; u0 += W) {
-          for (int r = 0; r < NN; ++r) gather_chunk<W>(in_, N, n0 + r, u0, Xs.data() + r * n_comp * W);
-          std::fill(As.begin(), As.end(), real(0));
-          c.cf = coef_all.data() + int64_t(slot) * P_total * C + u0;
-          for (int32_t i = 0; i < int32_t(walk.size()); i = walk[size_t(i)].end) walk_fwd_n<W, NN, 0>(c, i, nullptr);
-          for (int r = 0; r < NN; ++r)
-            for (size_t b = 0; b < blocks.size(); ++b) {
-              const int64_t d = 2 * blocks[b].L + 1;
-              real* o = O + N * ir_out.b[b].off + (n0 + r) * d * C + u0;
-              for (int64_t m = 0; m < d; ++m)
-                std::memcpy(o + m * C, As.data() + (r * n_out + slot_base[b] + m) * W, W * sizeof(real));
-            }
-        }
-        continue;
-      }
-      for (int64_t n = n0; n < std::min(g.NA, n0 + NN); ++n) {
-        const int sl = el_slot[agnostic ? 0 : g.species[n]];
-        WalkCtx<W> c{walk.data(), wpairs.data(), Xs.data(), nullptr, C, As.data(), nullptr};
-        for (int64_t u0 = 0; u0 < C; u0 += W) {
-          gather_chunk<W>(in_, N, n, u0, Xs.data());
-          std::fill(As.begin(), As.begin() + n_out * W, real(0));
-          c.cf = coef_all.data() + int64_t(sl) * P_total * C + u0;
-          for (int32_t i = 0; i < int32_t(walk.size()); i = walk[size_t(i)].end) walk_fwd<W, 0>(c, i, nullptr);
-          for (size_t b = 0; b < blocks.size(); ++b) {
-            const int64_t d = 2 * blocks[b].L + 1;
-            real* o = O + N * ir_out.b[b].off + n * d * C + u0;
-            for (int64_t m = 0; m < d; ++m)
-              std::memcpy(o + m * C, As.data() + (slot_base[b] + m) * W, W * sizeof(real));
-          }
-        }
-      }
-    }
-  }
-
-  template <int W, int NN>
-  void backward_walk_n(const Graph& g, const real* in_, const real* GO, real* GX, bool set) const {
-    if constexpr (W % simd::Vec<real>::W != 0) return;
-    const int64_t N = g.N;
-    const int64_t NT = (g.NA + NN - 1) / NN;
-    TM_PARALLEL_FOR_DYN
-    for (int64_t t = 0; t < NT; ++t) {
-      thread_local std::vector<real> Xs, GXs;
-      thread_local std::vector<const real*> gop;
-      Xs.resize(size_t(NN * n_comp * W));
-      GXs.resize(size_t(NN * n_comp * W));
-      gop.resize(size_t(NN * n_out));
-      const int64_t n0 = t * NN;
-      const int slot = el_slot[agnostic ? 0 : g.species[n0]];
-      bool same = n0 + NN <= g.NA;
-      for (int r = 1; same && r < NN; ++r) same = el_slot[agnostic ? 0 : g.species[n0 + r]] == slot;
-      const int nr = same ? NN : 1;  // rows walked together
-      for (int64_t nb = n0; nb < std::min(g.NA, n0 + NN); nb += nr) {
-        const int sl = el_slot[agnostic ? 0 : g.species[nb]];
-        for (int64_t u0 = 0; u0 < C; u0 += W) {
-          for (int r = 0; r < nr; ++r) {
-            const int64_t n = nb + r;
-            gather_chunk<W>(in_, N, n, u0, Xs.data() + r * n_comp * W);
-            for (size_t b = 0; b < blocks.size(); ++b) {
-              const int64_t d = 2 * blocks[b].L + 1;
-              for (int64_t m = 0; m < d; ++m)
-                gop[size_t(r * n_out + slot_base[b] + m)] = GO + N * ir_out.b[b].off + (n * d + m) * C + u0;
-            }
-          }
-          std::fill(GXs.begin(), GXs.begin() + nr * n_comp * W, real(0));
-          const real* cfp = coef_all.data() + int64_t(sl) * P_total * C + u0;
-          if (nr == NN) {
-            WalkCtxN<W, NN> c{walk.data(), wpairs.data(), {}, cfp, C, {}, {}};
-            for (int r = 0; r < NN; ++r) {
-              c.X[r] = Xs.data() + r * n_comp * W;
-              c.acc[r] = GXs.data() + r * n_comp * W;
-              c.go[r] = gop.data() + r * n_out;
-            }
-            for (int32_t i = 0; i < int32_t(walk.size()); i = walk[size_t(i)].end)
-              walk_bwd_n<W, NN, 0>(c, i, nullptr, nullptr);
-          } else {
-            WalkCtx<W> c{walk.data(), wpairs.data(), Xs.data(), cfp, C, GXs.data(), gop.data()};
-            for (int32_t i = 0; i < int32_t(walk.size()); i = walk[size_t(i)].end) walk_bwd<W, 0>(c, i, nullptr, nullptr);
-          }
-          for (int r = 0; r < nr; ++r)
-            for (int64_t i = 0; i < n_comp; ++i) {
-              const auto& Bi = ir_in.b[comp_block[i]];
-              const int64_t dd = 2 * Bi.l + 1;
-              real* dst = GX + N * Bi.off + ((nb + r) * dd + comp_m[i]) * C + u0;
-              const real* src = GXs.data() + (r * n_comp + i) * W;
-              if (set)
-                for (int u = 0; u < W; ++u) dst[u] = src[u];
-              else
-                for (int u = 0; u < W; ++u) dst[u] += src[u];
-            }
-        }
-      }
-    }
-  }
-
   template <int W>
   void forward_walk(const Graph& g, const real* in_, real* O) const {
     if constexpr (W % simd::Vec<real>::W != 0) return;  // walk_w() only selects whole vectors
@@ -767,12 +570,6 @@ struct SymconOp : Op {
     if (const int w = chunk_w(); w && dfs && max_depth <= kWalkMaxDepth) {
       const real* in_ = eng.val(in[0]).data.data();
       real* O = eng.val(out).data.data();
-      if (symcon_nodes_env() == 2) switch (w) {
-          case 8: forward_walk_n<8, 2>(g, in_, O); return;
-          case 16: forward_walk_n<16, 2>(g, in_, O); return;
-          case 32: forward_walk_n<32, 2>(g, in_, O); return;
-          default: break;
-        }
       switch (w) {
         case 4: forward_walk<4>(g, in_, O); return;
         case 8: forward_walk<8>(g, in_, O); return;
@@ -804,12 +601,6 @@ struct SymconOp : Op {
       const real* GO = eng.val(out).grad.data();
       real* GX = Xv.grad.data();
       const bool set = ovw(0);
-      if (symcon_nodes_env() == 2) switch (w) {
-          case 8: backward_walk_n<8, 2>(g, in_, GO, GX, set); return;
-          case 16: backward_walk_n<16, 2>(g, in_, GO, GX, set); return;
-          case 32: backward_walk_n<32, 2>(g, in_, GO, GX, set); return;
-          default: break;
-        }
       switch (w) {
         case 4: backward_walk<4>(g, in_, GO, GX, set); return;
         case 8: backward_walk<8>(g, in_, GO, GX, set); return;

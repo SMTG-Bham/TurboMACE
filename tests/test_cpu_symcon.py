@@ -35,8 +35,6 @@ CASES = {
 VARIANTS = {
     "default": {},
     "walk_w8": {"TM_SYMCON_CHUNK": "8"},
-    "walk_2nodes": {"TM_SYMCON_NODES": "2"},
-    "walk_2nodes_w8": {"TM_SYMCON_NODES": "2", "TM_SYMCON_CHUNK": "8"},
     "chunked": {"TM_SYMCON_DFS": "0", "TM_SYMCON_CHUNK": "32"},
     "rows_default": {"TM_SYMCON_DFS": "0"},
     "rows": {"TM_SYMCON_DFS": "0", "TM_SYMCON_CHUNK": "0"},
@@ -46,7 +44,7 @@ VARIANTS = {
 def _run(kw, env_add, isa=None):
     tests = Path(__file__).resolve().parent
     env = os.environ.copy()
-    for k in ("TM_SYMCON_DFS", "TM_SYMCON_CHUNK", "TM_SYMCON_NODES", "TM_PROFILE"):
+    for k in ("TM_SYMCON_DFS", "TM_SYMCON_CHUNK", "TM_PROFILE"):
         env.pop(k, None)
     env.update(env_add)
     if isa:
@@ -66,8 +64,3 @@ def test_cpu_symcon_kernels_agree(case):
             for key in ("energy", "forces", "stress"):
                 x, y = np.asarray(out[v][p][key]), np.asarray(out["rows"][p][key])
                 assert np.abs(x - y).max() <= rel * max(1.0, np.abs(y).max()), (v, p, key, np.abs(x - y).max())
-    # two same-element rows per walk (TM_SYMCON_NODES=2) repeat each row's arithmetic: bit-identical
-    for a, b in (("walk_2nodes", "default"), ("walk_2nodes_w8", "walk_w8")):
-        for p in ("fp64", "fp32"):
-            for key in ("energy", "forces", "stress"):
-                assert np.array_equal(np.asarray(out[a][p][key]), np.asarray(out[b][p][key])), (a, p, key)
