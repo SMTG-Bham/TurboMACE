@@ -1458,6 +1458,53 @@ __global__ void k_mlp_gr(int64_t E, int nb, const fp* gF, const fp* dF, fp* gr) 
   for (int k = 0; k < nb; ++k) acc += gF[e * nb + k] * dF[e * nb + k];
   gr[e] += acc;
 }
+// ---- lean edge MLP (#23 att, TM_ATT_MLP=0 disables): the output layer's GEMM writes R directly. The output mask
+// m_e (0 past r_max, cut(r) when the cutoff multiplies the output) scales the last hidden activation's rows
+// instead of the [E, K] output, so neither the [E, K] pre-activation, its copy nor the [E, K] gradients exist.
+__device__ __forceinline__ fp mlp_mask(double r, fp r_max, int apply_cutoff, fp c) {
+  return r < r_max ? (apply_cutoff ? fp(1) : c) : fp(0);
+}
+// Z (+)= A[snd] + B[rcv] (when A), then H = mask * cst * act(Z) (mask when `masked`; act < 0: identity)
+__global__ void k_mlp_act_fused(int64_t E, int64_t H, const int32_t* snd, const int32_t* rcv, const fp* A,
+                                const fp* Bn, int fn, fp cst, int masked, fp r_max, int apply_cutoff,
+                                const double* r, const fp* cut, fp* Z, fp* Hs) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= E * H) return;
+  const int64_t e = i / H, k = i % H;
+  fp z = Z[i];
+  if (A) {
+    z += A[int64_t(snd[e]) * H + k] + Bn[int64_t(rcv[e]) * H + k];
+    Z[i] = z;
+  }
+  fp h = fn >= 0 ? cst * d_act(fn, z) : z;
+  if (masked) h = mlp_mask(r[e], r_max, apply_cutoff, cut[e]) * h;
+  Hs[i] = h;
+}
+// P = dE/d(masked last hidden activation) = GR W_out^T [E, w]: G = mask * P * cst * act'(Z), and (cutoff on the
+// output) dE/dr += dcut * <P, cst * act(Z)> (= dcut * <GR, unmasked output>). One warp per edge.
+__global__ void k_mlp_gact_last(int64_t E, int w, int fn, fp cst, fp r_max, int apply_cutoff, const double* r,
+                                const fp* cut, const fp* dcut, const fp* P, const fp* Z, fp* G, fp* gr) {
+  const int64_t e = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  if (e >= E) return;
+  const bool on = r[e] < r_max;
+  const fp m = on ? (apply_cutoff ? fp(1) : cut[e]) : fp(0);
+  const bool want = on && !apply_cutoff;
+  fp acc = 0;
+  for (int k = lane; k < w; k += 32) {
+    const int64_t i = e * w + k;
+    const fp p = P[i], z = Z[i];
+    if (want) acc += p * (fn >= 0 ? cst * d_act(fn, z) : z);
+    fp g = m * p;
+    if (fn >= 0) g *= cst * d_dact(fn, z);
+    G[i] = g;
+  }
+  if (want) {
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    if (lane == 0) gr[e] += dcut[e] * acc;
+  }
+}
 // gA[n] += sum over edges sent by n; gB[n] += sum over edges received by n
 __global__ void k_mlp_gnodes(int64_t N, int64_t H, const int64_t* send_ptr, const int32_t* send_edges,
                              const int64_t* row_ptr, const fp* G, fp* gA, fp* gB) {
@@ -3551,7 +3598,7 @@ struct CEdgeMlp : COp {
   DBuf<fp> F, dF, cut, dcut, G, Gp, gF;
   std::vector<DBuf<fp>> Z, Hs;
   size_t workspace_bytes() const override {
-    size_t n = F.n + dF.n + cut.n + dcut.n + G.n + Gp.n + gF.n;
+    size_t n = F.n + dF.n + cut.n + dcut.n + G.n + Gp.n + gF.n + Hb.n;
     for (const auto& b : Z) n += b.n;
     for (const auto& b : Hs) n += b.n;
     return n * sizeof(fp);
@@ -3584,9 +3631,69 @@ struct CEdgeMlp : COp {
     E.val(out).kind = Kind::Edge;
     E.val(out).cols = K;
   }
+  // lean path (#23 att): last layer linear and at least one hidden layer; TM_ATT_MLP=0 keeps the old path (A/B)
+  DBuf<fp> Hb;  // the current hidden activation (masked for the last hidden layer)
+  bool lean() const {
+    static const bool on = [] { const char* v = std::getenv("TM_ATT_MLP"); return !(v && std::string(v) == "0"); }();
+    return on && W.size() >= 2 && act.back() < 0;
+  }
+  void forward_lean(CudaEngineImpl& E) {
+    const int64_t Ne = E.gv.E;
+    const size_t L = W.size();
+    F.ensure(Ne * nb); dF.ensure(Ne * nb); cut.ensure(Ne); dcut.ensure(Ne);
+    k_mlp_feats<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, B, E.gv.sender.p, E.gv.receiver.p,
+                                                        E.gv.species.p, E.gv.r.p, F.p, dF.p, cut.p, dcut.p);
+    int64_t maxh = 0;
+    for (size_t j = 0; j + 1 < L; ++j) maxh = std::max(maxh, width[j]);
+    Hb.ensure(Ne * maxh);
+    for (size_t j = 0; j + 1 < L; ++j) {
+      const int64_t w = width[j];
+      Z[j].ensure(Ne * w);
+      if (j == 0) E.gemm(false, false, Ne, w, nb, 1.0, F.p, nb, W[0].p, w, 0.0, Z[0].p, w);
+      else E.gemm(false, false, Ne, w, width[j - 1], 1.0, Hb.p, width[j - 1], W[j].p, w, 0.0, Z[j].p, w);
+      k_mlp_act_fused<<<nblocks(Ne * w, 256), 256, 0, E.stream>>>(
+          Ne, w, E.gv.sender.p, E.gv.receiver.p, j == 0 ? E.val(in[1]).data.p : nullptr,
+          j == 0 ? E.val(in[2]).data.p : nullptr, act[j], cst[j], j + 2 == L ? 1 : 0, r_max, B.apply_cutoff,
+          E.gv.r.p, cut.p, Z[j].p, Hb.p);
+    }
+    E.gemm(false, false, Ne, K, width[L - 2], 1.0, Hb.p, width[L - 2], W[L - 1].p, K, 0.0, E.val(out).data.p, K);
+  }
+  void backward_lean(CudaEngineImpl& E) {
+    const int64_t Ne = E.gv.E, N = E.gv.N;
+    const size_t L = W.size();
+    fp* gr = E.val(E.r_id).grad.p;
+    int64_t maxh = 0;
+    for (size_t j = 0; j + 1 < L; ++j) maxh = std::max(maxh, width[j]);
+    G.ensure(Ne * maxh);
+    Gp.ensure(Ne * maxh);
+    const int64_t wl = width[L - 2];
+    // P = GR W_out^T into Gp, then G = mask * P * act'
+    E.gemm(false, true, Ne, wl, K, 1.0, E.val(out).grad.p, K, W[L - 1].p, K, 0.0, Gp.p, wl);
+    k_mlp_gact_last<<<nblocks(Ne * 32, 256), 256, 0, E.stream>>>(Ne, int(wl), act[L - 2], cst[L - 2], r_max,
+                                                                B.apply_cutoff, E.gv.r.p, cut.p, dcut.p, Gp.p,
+                                                                Z[L - 2].p, G.p, gr);
+    for (size_t j = L - 2; j > 0; --j) {
+      E.gemm(false, true, Ne, width[j - 1], width[j], 1.0, G.p, width[j], W[j].p, width[j], 0.0, Gp.p,
+             width[j - 1]);
+      std::swap(G, Gp);
+      if (act[j - 1] >= 0)
+        k_mlp_dact<<<nblocks(Ne * width[j - 1], 256), 256, 0, E.stream>>>(Ne * width[j - 1], act[j - 1],
+                                                                          cst[j - 1], Z[j - 1].p, G.p);
+    }
+    gF.ensure(Ne * nb);
+    E.gemm(false, true, Ne, nb, width[0], 1.0, G.p, width[0], W[0].p, width[0], 0.0, gF.p, nb);
+    k_mlp_gr<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, int(nb), gF.p, dF.p, gr);
+    DValue& Av = E.val(in[1]);
+    DValue& Bv = E.val(in[2]);
+    if (N && (Av.needs_grad || Bv.needs_grad))
+      k_mlp_gnodes<<<nblocks(N * width[0], 256), 256, 0, E.stream>>>(
+          N, width[0], E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.row_ptr.p, G.p,
+          Av.needs_grad ? Av.grad.p : nullptr, Bv.needs_grad ? Bv.grad.p : nullptr);
+  }
   void forward(CudaEngineImpl& E) override {
     const int64_t Ne = E.gv.E;
     if (Ne == 0) return;
+    if (lean()) return forward_lean(E);
     F.ensure(Ne * nb); dF.ensure(Ne * nb); cut.ensure(Ne); dcut.ensure(Ne);
     k_mlp_feats<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, B, E.gv.sender.p, E.gv.receiver.p,
                                                         E.gv.species.p, E.gv.r.p, F.p, dF.p, cut.p, dcut.p);
@@ -3614,6 +3721,7 @@ struct CEdgeMlp : COp {
   void backward(CudaEngineImpl& E) override {
     const int64_t Ne = E.gv.E, N = E.gv.N;
     if (Ne == 0) return;
+    if (lean()) return backward_lean(E);
     const size_t L = W.size();
     fp* gr = E.val(E.r_id).grad.p;
     int64_t maxw = 0;
