@@ -165,7 +165,7 @@ def main():
     except BaseException as e:  # noqa: BLE001
         msg = repr(e)
         low = msg.lower()
-        oom = any(k in low for k in ("out of memory", "outofmemory", "cudamalloc", "memoryerror", "bad_alloc"))
+        oom = any(k in low for k in ("out of memory", "outofmemory", "cudamalloc", "memoryerror", "bad_alloc", "failed to allocate", "memory space"))
         out["status"] = "oom" if oom else "failed"
         out["reason"] = msg[:400]
     out["wall_s"] = time.perf_counter() - t_start

@@ -17,3 +17,5 @@ cap sx sx-cap fp64 1000000
 cap sx sx-thr fp64 250000
 cap cueq mt-cueq fp64 10000
 cap tm mt fp64 3000
+# rerun after the OOM classifier fix (Kokkos "failed to allocate" was recorded as 'failed')
+cap sx sx-cap fp32 250000
