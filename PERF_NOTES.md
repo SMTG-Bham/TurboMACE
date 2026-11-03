@@ -885,7 +885,9 @@ instantiate the next capture afresh. Now those in-compute invalidations only res
 executable, and the next capture is applied with `cudaGraphExecUpdate` (instantiation only when the update is refused);
 the executable is never launched before the update succeeds. Option changes, halos and errors still destroy it. The
 pipeline's topology does not change with the edge count, so in tests 5 of 6 rebuilds update in place
-(tests/test_cuda_graph_update.py: results equal to `TM_GRAPH=0` and to re-instantiation).
+(tests/test_cuda_graph_update.py: results equal to `TM_GRAPH=0` and to re-instantiation). Tests on the final head:
+CPU suite 1494 passed; CUDA test_cuda, test_cuda_resources, test_cuda_memory, test_cuda_tiling, test_torchsim,
+test_cuda_exact_radial, test_cuda_readout, test_cuda_graph_update, test_md/test_relax (cuda) and the q1 readout cases pass.
 A/B (build/rd/graphmd.py: a new graph version every 10 calls as in MD with a skin list, 300 calls, 4 alternating
 rounds, medians in ms; "capture" is the second call of each version, which captures and instantiates or updates):
 
