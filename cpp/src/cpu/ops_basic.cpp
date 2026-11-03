@@ -303,6 +303,7 @@ struct EdgeSumOp : Op {
   // backward evaluates the table again)
   std::vector<real> dv;
   bool dv_ok = false;
+  int64_t dv_na = -1;  // the rows the forward evaluated (the backward must see the same)
   static bool keep_dv() {
     static const bool on = [] { const char* v = std::getenv("TM_NODE_DIV"); return !(v && std::string(v) == "0"); }();
     return on;
@@ -316,6 +317,7 @@ struct EdgeSumOp : Op {
     const RadialFn* R = get_radial(eng, in[0]);
     real* o = eng.val(out).data.data();
     dv_ok = keep_dv();
+    dv_na = g.NA;
     if (dv_ok) {
       if (int64_t(dv.size()) < g.E) dv.resize(size_t(g.E));
       real* d = dv.data();
@@ -344,7 +346,7 @@ struct EdgeSumOp : Op {
     const RadialFn* R = get_radial(eng, in[0]);
     const real* go = eng.val(out).grad.data();
     real* gr = eng.val(eng.r_id).grad.data();
-    if (dv_ok) {
+    if (dv_ok && dv_na == g.NA) {
       dv_ok = false;
       const real* d = dv.data();
       TM_PARALLEL_FOR
