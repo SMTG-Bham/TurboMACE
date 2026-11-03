@@ -244,6 +244,8 @@ On Apple Silicon `pip install -e .` also builds the Metal backend; it needs only
 | `TM_REX_MB=n` | CPU, exact radial MLP: largest materialised weights + dW/dr per radial operation in MB (default a quarter of the physical memory); above it the per-edge path is used |
 | `TM_REX_DIRECT=0` | CUDA, exact radial MLP: the previous layer kernels (last layer through the scratch and `k_rex_out`, per-group basis input) instead of the last GEMM writing straight into the weights (A/B) |
 | `TM_TABLE_BATCH=0` | Spline table build (CPU and CUDA hosts): evaluate the radial MLP one distance at a time instead of in batched GEMMs (A/B) |
+| `TM_TABLE_LEVEL=0` | Spline table build: search the intervals per segment with one task per segment walking its powers of two (A/B) instead of one task per (segment, element pair) at each power; same tables |
+| `TM_TABLE_PAR=0` | Spline table build: zero the host table on one thread before the fill, and on CUDA interleave the device layout serially into a host vector (A/B); default: the fill tasks first-touch the table and the CUDA interleave runs in parallel into the device-typed buffer; same tables |
 | `TM_TIMING=1` | Metal: a line per call with host, encode, GPU and post-processing times and a dispatch census |
 | `TM_FASTMATH=0`, `TM_FUSE=1`, `TM_GPU_FORCES=1`, `TM_RECV_J=n` | Metal tuning switches (strict-rounding shaders, fused conv backward, float32 GPU forces on the array path, receiver chunk count); defaults are the fastest measured. See `docs/workflow/configuration.md` |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic for systems under 256 atoms) |
