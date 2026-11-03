@@ -8,6 +8,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <new>
+#include <utility>
 #include <type_traits>
 #include <unistd.h>
 
@@ -72,7 +75,27 @@ struct RadialOp : Op, RadialFn {
   double seg_inv_h[kSeg] = {};
   // Match CPU feature precision. CUDA/Metal can request float-rounded coefficients
   // in the double host copy before converting them on upload.
-  std::vector<real> table;           // [n_tables][n_int][4][n_out]
+  // Allocator whose resize leaves the values uninitialised: the table build's parallel fill tasks write (and
+  // first-touch) every entry, instead of one thread zeroing up to 1.8 GB first (TM_TABLE_PAR=0 zeroes, A/B).
+  template <class T>
+  struct NoInitAlloc : std::allocator<T> {
+    template <class U>
+    struct rebind {
+      using other = NoInitAlloc<U>;
+    };
+    NoInitAlloc() = default;
+    template <class U>
+    NoInitAlloc(const NoInitAlloc<U>&) noexcept {}
+    template <class U>
+    void construct(U* p) noexcept {
+      ::new (static_cast<void*>(p)) U;
+    }
+    template <class U, class... A>
+    void construct(U* p, A&&... a) {
+      ::new (static_cast<void*>(p)) U(std::forward<A>(a)...);
+    }
+  };
+  std::vector<real, NoInitAlloc<real>> table;  // [n_tables][n_int][4][n_out]
   std::vector<int32_t> pair_table;   // [n_el*n_el] -> table id (or -1)
   int n_el = 0;
   std::string fallback_notice;  // set when the spline tables were dropped for the exact MLP
@@ -720,7 +743,14 @@ struct RadialOp : Op, RadialFn {
       return;
     }
     const auto t_fill0 = clk::now();
-    table.assign(size_t(P * n_int * 4 * n_out), real(0));
+    static const bool par_alloc = [] {
+      const char* v = std::getenv("TM_TABLE_PAR");
+      return !(v && std::string(v) == "0");
+    }();
+    table.clear();
+    table.shrink_to_fit();
+    table.resize(size_t(P * n_int * 4 * n_out));  // every entry is written by the fill tasks below
+    if (!par_alloc) std::fill(table.begin(), table.end(), real(0));
     double stored_err = 0;
     // One task per (pair, segment, block of kFill intervals): the block's nl + 1 knots are evaluated in one batch
     // (a knot shared by two blocks is evaluated by both), plus the quarter/midpoints of the sampled intervals (up to

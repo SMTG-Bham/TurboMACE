@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <memory>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -2308,12 +2309,38 @@ struct CRadial : COp {
     R.Wm = DBuf<fp>();
     R.dWm = DBuf<fp>();
     {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column)
+      const auto t_il0 = std::chrono::steady_clock::now();
       const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (4 * no) : 0;
-      std::vector<std::decay_t<decltype(R.host.table[0])>> il(R.host.table.size());
-      for (int64_t q = 0; q < rows; ++q)
-        for (int64_t c = 0; c < no; ++c)
-          for (int k = 0; k < 4; ++k) il[size_t((q * no + c) * 4 + k)] = R.host.table[size_t((q * 4 + k) * no + c)];
-      R.table.upload(il);
+      // TM_TABLE_PAR=0 (A/B): the serial interleave into a zeroed vector plus the converting copy of
+      // DBuf::upload(vector). Default: one uninitialised device-typed buffer filled by the rows in parallel
+      // (MACE-OMAT-0 medium, three elements: 871 MB in fp32, three serial passes before).
+      static const bool par = [] {
+        const char* v = std::getenv("TM_TABLE_PAR");
+        return !(v && std::string(v) == "0");
+      }();
+      if (par) {
+        const size_t n = R.host.table.size();
+        std::unique_ptr<fp[]> il(new fp[n]);
+        const auto* src = R.host.table.data();
+        fp* dst = il.get();
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (int64_t q = 0; q < rows; ++q)
+          for (int64_t c = 0; c < no; ++c)
+            for (int k = 0; k < 4; ++k) dst[size_t((q * no + c) * 4 + k)] = fp(src[size_t((q * 4 + k) * no + c)]);
+        R.table.upload(il.get(), n);
+      } else {
+        std::vector<std::decay_t<decltype(R.host.table[0])>> il(R.host.table.size());
+        for (int64_t q = 0; q < rows; ++q)
+          for (int64_t c = 0; c < no; ++c)
+            for (int k = 0; k < 4; ++k) il[size_t((q * no + c) * 4 + k)] = R.host.table[size_t((q * 4 + k) * no + c)];
+        R.table.upload(il);
+      }
+      if (env_flag("TM_PROFILE"))
+        fprintf(stderr, "spline tables: device layout + upload %.1f ms (%.0f MB)\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_il0).count(),
+                double(R.host.table.size()) * sizeof(fp) / 1048576.0);
     }
     R.pair_table.upload(R.host.pair_table);
     s.table = R.table.p;
