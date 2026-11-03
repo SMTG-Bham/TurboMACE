@@ -118,6 +118,18 @@ def evaluate(calc, at, package):
                 stress=at.get_stress() if at.pbc.all() else None)
 
 
+def versions():
+    import importlib.metadata as md
+    v = {}
+    for k in ("torch", "mace-torch", "cuequivariance", "cuequivariance-torch", "cuequivariance-ops-torch-cu12",
+              "symmetrix-xl", "symmetrix", "e3nn", "ase", "turbomace"):
+        try:
+            v[k] = md.version(k)
+        except Exception:  # noqa: BLE001
+            pass
+    return v
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--package", required=True)
@@ -129,7 +141,8 @@ def main():
     ap.add_argument("--spline-tol", type=float, default=1e-7)
     ap.add_argument("--dump", default="", help="save E/F/S of the first call to this npz (fidelity)")
     a = ap.parse_args()
-    out = dict(package=a.package, atoms_requested=a.atoms, precision=a.precision, model=a.model)
+    out = dict(package=a.package, atoms_requested=a.atoms, precision=a.precision, model=a.model,
+               affinity_cores=len(os.sched_getaffinity(0)), versions=versions())
     t_start = time.perf_counter()
     try:
         watch = DeviceWatch()

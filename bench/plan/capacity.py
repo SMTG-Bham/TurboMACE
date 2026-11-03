@@ -83,13 +83,16 @@ def record(a, d, n_req, row="C1"):
                            "gpu": os.environ.get("CUDA_VISIBLE_DEVICES"), "calls": a.calls,
                            "neighbour_list": "native GPU cell list" if a.package.startswith("tm")
                            else "package internal (ASE calculator)",
-                           "memory_report": d.get("memory_report")}}
+                           "memory_report": d.get("memory_report"),
+                           "affinity_cores": d.get("affinity_cores"), "versions": d.get("versions")}}
 
 
 def bisect(a, emit):
     pa = ["--package", a.package, "--precision", a.precision, "--model", a.model,
           "--structure", a.structure, "--calls", str(a.calls)]
-    ok_n, bad_n, n = 0, None, a.start
+    ok_n, bad_n, n = a.known_ok, a.known_bad, a.start
+    if ok_n and bad_n:
+        n = int((ok_n * bad_n) ** 0.5)
     while True:
         d = run_probe(pa + ["--atoms", str(n)], a.timeout, a.rss_cap)
         rec = record(a, d, n)
@@ -133,6 +136,8 @@ def main(argv=None):
     ap.add_argument("--timeout", type=int, default=1500)
     ap.add_argument("--rss-cap", type=float, default=170.0, help="host GB; the node has 256 GB")
     ap.add_argument("--max-atoms", type=int, default=40_000_000)
+    ap.add_argument("--known-ok", type=int, default=0, help="resume: largest size already ok")
+    ap.add_argument("--known-bad", type=int, default=None, help="resume: smallest size already failed")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
 
