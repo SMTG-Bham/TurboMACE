@@ -7,9 +7,11 @@
 // shared across all outputs; the backward pass is one reverse sweep.
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 #include <map>
 
 #include "ops_common.hpp"
+#include "simd.hpp"
 
 namespace turbomace {
 
@@ -27,7 +29,20 @@ struct Block {
   // prepared: unique (M, mono) pairs sorted by mono; coef per present element
   std::vector<int32_t> pM, pmono;
   std::vector<real> coef;  // [n_present, n_pairs, C]
+  // channel-chunked CPU kernels (#23): pairs grouped by output component M (q order kept within M),
+  // and the pair range of each monomial (pairs are sorted by monomial)
+  std::vector<int32_t> fM_off, fM_q;  // [d + 1], [n_pairs]
+  std::vector<int32_t> mono_poff;     // [n_mono + 1]
 };
+
+// Channel chunk of the CPU symmetric contraction (TM_SYMCON_CHUNK, #23): every node is processed in chunks of
+// W channels so that its monomial values (and gradients) stay in L1 (the whole-row walk keeps n_mono x C values,
+// 213 KB in fp32 for a 128-channel L=1 block, in L2). 0 = whole rows (the previous kernel), else 8/16/32.
+inline int symcon_chunk_env() {
+  const char* e = std::getenv("TM_SYMCON_CHUNK");
+  if (!e || !*e) return -1;  // default
+  return std::atoi(e);
+}
 
 struct SymconOp : Op {
   Irreps ir_in, ir_out;
@@ -123,6 +138,18 @@ struct SymconOp : Op {
         B.pM.push_back(k.second);
       }
       const int64_t P = int64_t(B.pM.size());
+      const int dd = 2 * B.L + 1;
+      B.fM_off.assign(size_t(dd + 1), 0);
+      for (int64_t q = 0; q < P; ++q) ++B.fM_off[size_t(B.pM[q] + 1)];
+      for (int m = 0; m < dd; ++m) B.fM_off[size_t(m + 1)] += B.fM_off[size_t(m)];
+      B.fM_q.assign(size_t(P), 0);
+      {
+        std::vector<int32_t> fill(B.fM_off.begin(), B.fM_off.end() - 1);
+        for (int64_t q = 0; q < P; ++q) B.fM_q[size_t(fill[size_t(B.pM[q])]++)] = int32_t(q);
+      }
+      B.mono_poff.assign(size_t(B.n_mono + 1), 0);
+      for (int64_t q = 0; q < P; ++q) ++B.mono_poff[size_t(B.pmono[q] + 1)];
+      for (int64_t i = 0; i < B.n_mono; ++i) B.mono_poff[size_t(i + 1)] += B.mono_poff[size_t(i)];
       B.coef.assign(size_t(els.size() * P * C), real(0));
       std::vector<double> cf64(size_t(P * C));  // accumulate in float64, store in the feature type
       for (size_t ei = 0; ei < els.size(); ++ei) {
@@ -162,7 +189,186 @@ struct SymconOp : Op {
     }
   }
 
+  // ---- channel-chunked kernels (#23): one node, W channels at a time (see symcon_chunk_env)
+  int chunk_w() const {
+    static const int env = symcon_chunk_env();
+    constexpr int VW = simd::Vec<real>::W;
+    const int w = env < 0 ? int(64 / sizeof(real)) * 2 : env;  // default: two cache lines per row
+    if (w <= 0 || w % VW || C % w || (w != 4 && w != 8 && w != 16 && w != 32)) return 0;
+    return w;
+  }
+
+  template <int W>
+  inline void gather_chunk(const real* in, int64_t N, int64_t n, int64_t u0, real* X) const {
+    for (int64_t i = 0; i < n_comp; ++i) {
+      const auto& Bi = ir_in.b[comp_block[i]];
+      const int64_t d = 2 * Bi.l + 1;
+      const real* s = in + N * Bi.off + (n * d + comp_m[i]) * C + u0;
+      for (int u = 0; u < W; ++u) X[i * W + u] = s[u];
+    }
+  }
+  template <int W>
+  static inline void monomials_chunk(const Block& B, const real* X, real* V) {
+    for (int64_t i = 0; i < B.n_mono; ++i) {
+      const real* x = X + int64_t(B.last[i]) * W;
+      real* v = V + i * W;
+      if (B.parent[i] < 0) {
+        for (int u = 0; u < W; ++u) v[u] = x[u];
+      } else {
+        const real* pv = V + int64_t(B.parent[i]) * W;
+        for (int u = 0; u < W; ++u) v[u] = pv[u] * x[u];
+      }
+    }
+  }
+
+  template <int W>
+  void forward_chunked(const Graph& g, const real* in_, real* O) const {
+    using SV = simd::Vec<real>;
+    constexpr int VW = SV::W, NV = W / VW > 0 ? W / VW : 1;
+    if constexpr (W % VW != 0) return;  // chunk_w() only selects whole vectors
+    const int64_t N = g.N;
+    int64_t max_mono = 0;
+    for (auto& B : blocks) max_mono = std::max(max_mono, B.n_mono);
+    TM_PARALLEL_FOR_DYN
+    for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
+      thread_local std::vector<real> Xs, Vs;
+      Xs.resize(size_t(n_comp * W));
+      Vs.resize(size_t(max_mono * W));
+      real* X = Xs.data();
+      real* V = Vs.data();
+      const int slot = el_slot[agnostic ? 0 : g.species[n]];
+      for (int64_t u0 = 0; u0 < C; u0 += W) {
+        gather_chunk<W>(in_, N, n, u0, X);
+        for (size_t b = 0; b < blocks.size(); ++b) {
+          const Block& B = blocks[b];
+          monomials_chunk<W>(B, X, V);
+          const auto& Bo = ir_out.b[b];
+          const int64_t d = 2 * B.L + 1;
+          real* o = O + N * Bo.off + n * d * C + u0;
+          const int64_t P = int64_t(B.pM.size());
+          const real* cf = B.coef.data() + int64_t(slot) * P * C + u0;
+          for (int64_t M = 0; M < d; ++M) {
+            typename SV::v a[NV];
+            for (int k = 0; k < NV; ++k) a[k] = simd::zero<real>();
+            for (int32_t t = B.fM_off[size_t(M)]; t < B.fM_off[size_t(M + 1)]; ++t) {
+              const int32_t q = B.fM_q[size_t(t)];
+              const real* c = cf + int64_t(q) * C;
+              const real* v = V + int64_t(B.pmono[size_t(q)]) * W;
+              for (int k = 0; k < NV; ++k) a[k] += simd::load(c + k * VW) * simd::load(v + k * VW);
+            }
+            for (int k = 0; k < NV; ++k) simd::store(o + M * C + k * VW, a[k]);
+          }
+        }
+      }
+    }
+  }
+
+  template <int W>
+  void backward_chunked(const Graph& g, const real* in_, const real* GO, real* GX, bool set) const {
+    using SV = simd::Vec<real>;
+    constexpr int VW = SV::W, NV = W / VW > 0 ? W / VW : 1;
+    if constexpr (W % VW != 0) return;  // chunk_w() only selects whole vectors
+    const int64_t N = g.N;
+    int64_t max_mono = 0;
+    for (auto& B : blocks) max_mono = std::max(max_mono, B.n_mono);
+    TM_PARALLEL_FOR_DYN
+    for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
+      thread_local std::vector<real> Xs, Vs, GVs, GXs;
+      Xs.resize(size_t(n_comp * W));
+      Vs.resize(size_t(max_mono * W));
+      GVs.resize(size_t(max_mono * W));
+      GXs.resize(size_t(n_comp * W));
+      real* X = Xs.data();
+      real* V = Vs.data();
+      real* GV = GVs.data();
+      real* GXl = GXs.data();
+      const int slot = el_slot[agnostic ? 0 : g.species[n]];
+      for (int64_t u0 = 0; u0 < C; u0 += W) {
+        gather_chunk<W>(in_, N, n, u0, X);
+        std::fill(GXl, GXl + n_comp * W, real(0));
+        for (size_t b = 0; b < blocks.size(); ++b) {
+          const Block& B = blocks[b];
+          monomials_chunk<W>(B, X, V);
+          const auto& Bo = ir_out.b[b];
+          const int64_t d = 2 * B.L + 1;
+          const real* go = GO + N * Bo.off + n * d * C + u0;
+          const int64_t P = int64_t(B.pM.size());
+          const real* cf = B.coef.data() + int64_t(slot) * P * C + u0;
+          // dE/dV of every monomial from its pairs (pairs are sorted by monomial, then M)
+          for (int64_t i = 0; i < B.n_mono; ++i) {
+            typename SV::v a[NV];
+            for (int k = 0; k < NV; ++k) a[k] = simd::zero<real>();
+            for (int32_t q = B.mono_poff[size_t(i)]; q < B.mono_poff[size_t(i + 1)]; ++q) {
+              const real* c = cf + int64_t(q) * C;
+              const real* gm = go + int64_t(B.pM[size_t(q)]) * C;
+              for (int k = 0; k < NV; ++k) a[k] += simd::load(c + k * VW) * simd::load(gm + k * VW);
+            }
+            for (int k = 0; k < NV; ++k) simd::store(GV + i * W + k * VW, a[k]);
+          }
+          for (int64_t i = B.n_mono - 1; i >= 0; --i) {
+            const real* gv = GV + i * W;
+            real* gx = GXl + int64_t(B.last[i]) * W;
+            if (B.parent[i] < 0) {
+              for (int u = 0; u < W; ++u) gx[u] += gv[u];
+            } else {
+              const real* pv = V + int64_t(B.parent[i]) * W;
+              const real* x = X + int64_t(B.last[i]) * W;
+              real* gp = GV + int64_t(B.parent[i]) * W;
+              for (int u = 0; u < W; ++u) {
+                gx[u] += gv[u] * pv[u];
+                gp[u] += gv[u] * x[u];
+              }
+            }
+          }
+        }
+        for (int64_t i = 0; i < n_comp; ++i) {
+          const auto& Bi = ir_in.b[comp_block[i]];
+          const int64_t dd = 2 * Bi.l + 1;
+          real* dst = GX + N * Bi.off + (n * dd + comp_m[i]) * C + u0;
+          const real* src = GXl + i * W;
+          if (set)
+            for (int u = 0; u < W; ++u) dst[u] = src[u];
+          else
+            for (int u = 0; u < W; ++u) dst[u] += src[u];
+        }
+      }
+    }
+  }
+
   void forward(Engine& eng, const Graph& g) override {
+    if (const int w = chunk_w()) {
+      const real* in_ = eng.val(in[0]).data.data();
+      real* O = eng.val(out).data.data();
+      switch (w) {
+        case 4: forward_chunked<4>(g, in_, O); return;
+        case 8: forward_chunked<8>(g, in_, O); return;
+        case 16: forward_chunked<16>(g, in_, O); return;
+        case 32: forward_chunked<32>(g, in_, O); return;
+      }
+    }
+    forward_rows(eng, g);
+  }
+
+  void backward(Engine& eng, const Graph& g) override {
+    Value& Xv = eng.val(in[0]);
+    if (!Xv.needs_grad) return;
+    if (const int w = chunk_w()) {
+      const real* in_ = Xv.data.data();
+      const real* GO = eng.val(out).grad.data();
+      real* GX = Xv.grad.data();
+      const bool set = ovw(0);
+      switch (w) {
+        case 4: backward_chunked<4>(g, in_, GO, GX, set); return;
+        case 8: backward_chunked<8>(g, in_, GO, GX, set); return;
+        case 16: backward_chunked<16>(g, in_, GO, GX, set); return;
+        case 32: backward_chunked<32>(g, in_, GO, GX, set); return;
+      }
+    }
+    backward_rows(eng, g);
+  }
+
+  // whole-row kernels (TM_SYMCON_CHUNK=0)
+  void forward_rows(Engine& eng, const Graph& g) {
     const int64_t N = g.N;
     const real* in_ = eng.val(in[0]).data.data();
     real* O = eng.val(out).data.data();
@@ -194,9 +400,8 @@ struct SymconOp : Op {
     }
   }
 
-  void backward(Engine& eng, const Graph& g) override {
+  void backward_rows(Engine& eng, const Graph& g) {
     Value& Xv = eng.val(in[0]);
-    if (!Xv.needs_grad) return;
     const int64_t N = g.N;
     const real* GO = eng.val(out).grad.data();
     real* GX = Xv.grad.data();
