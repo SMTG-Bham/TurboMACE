@@ -2237,6 +2237,125 @@ __global__ void k_readout_bwd(int64_t N, ReadoutDev P, const fp* __restrict__ x,
   }
 }
 
+// Warp per row (HP <= 32): lanes split the C inputs (coalesced loads), each lane forms partial sums of all HP
+// hidden units, and a reduce-scatter over the warp leaves lane l with unit readout_unit<HP>(l) (32 / HP lanes
+// hold each unit). Short dependency chains instead of a C-long dot product per lane: the T-lane kernels above
+// were latency bound at small N (40 atoms: ~30 us per kernel, slower than the GEMMs they replace).
+template <int HP>
+__device__ __forceinline__ int readout_unit(int lane) {
+  int u = 0;
+#pragma unroll
+  for (int o = 16, n = HP; n > 1; o >>= 1, n >>= 1) u = 2 * u + ((lane & o) ? 1 : 0);
+  return u;
+}
+template <int HP>
+__device__ __forceinline__ int readout_lane(int u) {  // the first lane holding unit u
+  constexpr int L = HP == 8 ? 3 : HP == 16 ? 4 : 5;
+  int l = 0;
+#pragma unroll
+  for (int k = 0; k < L; ++k) l |= ((u >> (L - 1 - k)) & 1) ? (16 >> k) : 0;
+  return l;
+}
+// v[0..HP) per lane -> v[0] = sum over the warp of unit readout_unit<HP>(lane)
+template <int HP>
+__device__ __forceinline__ void readout_reduce_scatter(fp (&v)[HP], int lane) {
+  const unsigned mask = 0xffffffffu;
+#pragma unroll
+  for (int n = HP, o = 16; o >= 1; o >>= 1) {
+    if (n > 1) {
+      const bool up = (lane & o) != 0;
+#pragma unroll
+      for (int q = 0; q < HP / 2; ++q)
+        if (q < n / 2) {
+          const fp lo = v[q], hi = v[q + n / 2];
+          v[q] = (up ? hi : lo) + __shfl_xor_sync(mask, up ? lo : hi, o);
+        }
+      n >>= 1;
+    } else {
+      v[0] += __shfl_xor_sync(mask, v[0], o);
+    }
+  }
+}
+template <int HP>
+__device__ __forceinline__ void readout_warp_hidden(const ReadoutDev& P, const fp* __restrict__ xr, int lane,
+                                                    fp (&z)[kReadoutMaxMid + 1], fp& a) {
+  const unsigned mask = 0xffffffffu;
+  const int u = readout_unit<HP>(lane);
+  fp v[HP];
+#pragma unroll
+  for (int j = 0; j < HP; ++j) v[j] = 0;
+  if (xr)
+    for (int i = lane; i < P.C; i += 32) {
+      const fp xi = __ldg(xr + i);
+      const fp* w = P.W1 + int64_t(i) * HP;
+#pragma unroll
+      for (int j = 0; j < HP; ++j) v[j] += xi * __ldg(w + j);
+    }
+  readout_reduce_scatter<HP>(v, lane);
+  z[0] = v[0] + __ldg(P.b1 + u);
+  a = P.cst[0] * d_act(P.fn[0], z[0]);
+#pragma unroll
+  for (int m = 0; m < kReadoutMaxMid; ++m) {
+    if (m >= P.M) break;
+    fp s = __ldg(P.bm + m * HP + u);
+    const fp* w = P.Wm + int64_t(m) * HP * HP + u;
+#pragma unroll
+    for (int k = 0; k < HP; ++k) s += __shfl_sync(mask, a, readout_lane<HP>(k)) * __ldg(w + k * HP);
+    z[m + 1] = s;
+    a = P.cst[m + 1] * d_act(P.fn[m + 1], s);
+  }
+}
+template <int HP>
+__global__ void k_readout_warp_fwd(int64_t N, ReadoutDev P, const fp* __restrict__ x, fp* __restrict__ y) {
+  const unsigned mask = 0xffffffffu;
+  const int lane = threadIdx.x & 31;
+  const int64_t warps = int64_t(gridDim.x) * (blockDim.x >> 5);
+  for (int64_t r = int64_t(blockIdx.x) * (blockDim.x >> 5) + (threadIdx.x >> 5); r < N; r += warps) {
+    fp z[kReadoutMaxMid + 1], a;
+    readout_warp_hidden<HP>(P, x + r * P.C, lane, z, a);
+    fp s = (lane & (32 / HP - 1)) == 0 ? a * __ldg(P.w2 + readout_unit<HP>(lane)) : fp(0);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(mask, s, o);
+    if (lane == 0) y[r] = s + P.b2;
+  }
+}
+template <int HP>
+__global__ void k_readout_warp_bwd(int64_t N, ReadoutDev P, const fp* __restrict__ x, const fp* __restrict__ gy,
+                                   fp* __restrict__ gx, bool overwrite) {
+  const unsigned mask = 0xffffffffu;
+  const int lane = threadIdx.x & 31;
+  const int u = readout_unit<HP>(lane);
+  const int64_t warps = int64_t(gridDim.x) * (blockDim.x >> 5);
+  for (int64_t r = int64_t(blockIdx.x) * (blockDim.x >> 5) + (threadIdx.x >> 5); r < N; r += warps) {
+    fp z[kReadoutMaxMid + 1], a;
+    readout_warp_hidden<HP>(P, x + r * P.C, lane, z, a);
+    fp gz = gy[r] * __ldg(P.w2 + u);  // dE/da of the last hidden layer (unit u)
+#pragma unroll
+    for (int m = kReadoutMaxMid; m >= 0; --m) {
+      if (m > P.M) continue;
+      gz *= P.cst[m] * d_dact(P.fn[m], z[m]);
+      if (m == 0) break;
+      fp s = 0;  // dE/da_u of layer m - 1 = sum_j Wm[u, j] gz_j
+      const fp* w = P.Wm + int64_t(m - 1) * HP * HP + int64_t(u) * HP;
+#pragma unroll
+      for (int j = 0; j < HP; ++j) s += __shfl_sync(mask, gz, readout_lane<HP>(j)) * __ldg(w + j);
+      gz = s;
+    }
+    fp gall[HP];
+#pragma unroll
+    for (int j = 0; j < HP; ++j) gall[j] = __shfl_sync(mask, gz, readout_lane<HP>(j));
+    fp* gr = gx + r * P.C;
+    for (int i = lane; i < P.C; i += 32) {
+      const fp* w = P.W1 + int64_t(i) * HP;
+      fp s = 0;
+#pragma unroll
+      for (int j = 0; j < HP; ++j) s += gall[j] * __ldg(w + j);
+      if (overwrite) gr[i] = s;
+      else gr[i] += s;
+    }
+  }
+}
+
 struct CReadout : COp {
   int64_t in_off = 0;  // offset of the 0e input block in the input value's per-node layout
   int C = 0, H = 0, HP = 8, M = 0, n_in_blocks = 1;
@@ -2307,6 +2426,20 @@ struct CReadout : COp {
     else if (HP == 32) f(std::integral_constant<int, 32>{}, std::integral_constant<int, 1>{});
     else f(std::integral_constant<int, 32>{}, std::integral_constant<int, 2>{});
   }
+  // warp per row for HP <= 32 (TM_READOUT_WARP=0: the T-lane kernels, A/B)
+  bool warp_kernels() const {
+    static const bool on = [] {
+      const char* e = std::getenv("TM_READOUT_WARP");
+      return !(e && std::string(e) == "0");
+    }();
+    return on && HP <= 32;
+  }
+  template <class F>
+  void warp_dispatch(F&& f) const {
+    if (HP == 8) f(std::integral_constant<int, 8>{});
+    else if (HP == 16) f(std::integral_constant<int, 16>{});
+    else f(std::integral_constant<int, 32>{});
+  }
   int grid(CudaEngineImpl& E, int rows_per_block) const {
     const int64_t want = (E.gv.N + rows_per_block - 1) / rows_per_block;
     return int(std::max<int64_t>(1, std::min<int64_t>(want, int64_t(E.n_sm) * 8)));
@@ -2316,6 +2449,12 @@ struct CReadout : COp {
     if (!N) return;
     const fp* x = E.val(in[0]).data.p + N * in_off;
     fp* y = E.val(out).data.p;
+    if (warp_kernels()) {
+      warp_dispatch([&](auto H) {
+        k_readout_warp_fwd<H.value><<<grid(E, 8), 256, 0, E.stream>>>(N, P, x, y);
+      });
+      return;
+    }
     dispatch([&](auto T, auto J) {
       constexpr int threads = 256;
       k_readout_fwd<T.value, J.value><<<grid(E, threads / T.value), threads, 0, E.stream>>>(N, P, x, y);
@@ -2329,6 +2468,12 @@ struct CReadout : COp {
     fp* gx = X.grad.p + N * in_off;
     const fp* gy = E.val(out).grad.p;
     const bool ow = ovw(0);
+    if (warp_kernels()) {
+      warp_dispatch([&](auto H) {
+        k_readout_warp_bwd<H.value><<<grid(E, 8), 256, 0, E.stream>>>(N, P, x, gy, gx, ow);
+      });
+      return;
+    }
     dispatch([&](auto T, auto J) {
       constexpr int threads = 256;
       k_readout_bwd<T.value, J.value><<<grid(E, threads / T.value), threads, 0, E.stream>>>(N, P, x, gy, gx, ow);
