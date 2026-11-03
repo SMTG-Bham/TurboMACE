@@ -67,6 +67,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_PLAN=0` | CUDA and CPU: every node value in its own buffers instead of the lifetime-planned arena (A/B, debugging); on CUDA also no tiling |
 | `TM_OVERWRITE=0` | CPU: zero every gradient and accumulate into it, instead of letting a gradient's first writer overwrite it (#23, A/B; ~1% slower) |
 | `TM_PAIR_GRID=0` | CPU and CUDA: element-pair spline tables on one shared grid instead of a grid per pair (`RadialOp::per_pair`, `pseg_*`; #23 pairrep, A/B). `TM_GRID_STEPS=0`: power-of-two interval counts only; `TM_PAIR_SEGS=n`: segments per pair grid (default 128). Metal always uses the shared grid |
+| `TM_PAIR_DEDUP=0` | One spline table per unordered element pair; by default pairs with equal `radii[s] + radii[t]` share one (bit-identical; `RadialOp::prepare_tables`, #23 pairrep, A/B). Pair-input (NonLinear) tables are never shared. |
 | `TM_ZBL_SKIP=0` | CPU and CUDA: full ZBL evaluation of every edge instead of returning beyond the covalent radii (A/B, bit-identical) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy (CUDA also: tile choice, tiled layers' kept/replayed values, each gradient's first writer) |
