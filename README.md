@@ -245,6 +245,9 @@ On Apple Silicon `pip install -e .` also builds the Metal backend; it needs only
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic for systems under 256 atoms) |
 | `TM_PLAN=0` | CUDA and CPU: give every node value its own buffers instead of sharing one arena by lifetime (A/B and debugging; uses about 2.6x more device memory on CUDA, about 3x more value memory on the CPU). Also disables `model.engine.checkpointing` (recompute layer internals in the backward pass: about 1.3x less memory, about 8% slower) and tiling |
 | `TM_OVERWRITE=0` | CPU: zero every gradient and accumulate, instead of letting each gradient's first writer overwrite it (A/B; about 1% slower) |
+| `TM_PAIR_GRID=0` | CPU and CUDA: element-pair spline tables (Agnesi/Soft transforms, NonLinear pair inputs) on one grid shared by all pairs instead of a grid per pair (A/B; per-pair grids are 1.7-3.8x smaller, e.g. MACE-OMAT-0 medium on SrTiO3 1742 -> 464 MB in fp64, and build 2-4x faster) |
+| `TM_GRID_STEPS=0`, `TM_PAIR_SEGS=n` | CPU and CUDA per-pair grids: only power-of-two interval counts per segment (A/B); segments per pair grid (default 128; 32 is the shared grid's count) |
+| `TM_ZBL_SKIP=0` | CPU and CUDA: evaluate the ZBL repulsion of every edge in full instead of returning before the exponentials beyond the sum of covalent radii (A/B; bit-identical results) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
 | `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module: `base` (portable x86-64), `v3` (AVX2+FMA), `v4` (AVX-512). Default: the newest one the CPU supports; an unsupported or missing choice falls back to `base` |
