@@ -240,6 +240,9 @@ On Apple Silicon `pip install -e .` also builds the Metal backend; it needs only
 | `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine (and per-stage times of CPU-model dispersion); on for any value except empty or `0`, on both backends |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (use the generic CUDA kernels) or the model-specialised Metal kernels |
 | `TM_JIT_WM=0` | CUDA: keep the generic convolution kernels for materialised weights (attention blocks, exact radial MLP) while the spline-weight convolutions stay specialised (A/B) |
+| `TM_ATT_MLP=0` | CPU and CUDA: the original attention edge MLP (an [E, K] pre-activation, its copy and [E, K] gradients) instead of the lean one whose output GEMM writes the conv weights directly (A/B; the lean path is 1.4-1.5x faster on attention models and needs 3-4x less workspace) |
+| `TM_ATT_OVW=0` | CPU and CUDA: zero the attention conv weights' gradient and add into it, instead of letting the conv's receiver pass write it (A/B; identical results) |
+| `TM_ATT_PAIR=0` | Exporter: keep the per-edge `edge_mlp` op for the first attention block instead of exporting its radial MLP (a function of r and the two species there) as an element-pair spline radial (A/B; set when calling `export_model`) |
 | `TM_TIMING=1` | Metal: a line per call with host, encode, GPU and post-processing times and a dispatch census |
 | `TM_FASTMATH=0`, `TM_FUSE=1`, `TM_GPU_FORCES=1`, `TM_RECV_J=n` | Metal tuning switches (strict-rounding shaders, fused conv backward, float32 GPU forces on the array path, receiver chunk count); defaults are the fastest measured. See `docs/workflow/configuration.md` |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic for systems under 256 atoms) |

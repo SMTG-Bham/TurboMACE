@@ -63,6 +63,9 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_PROFILE=1` | Per-op timings (CPU) and CUDA-event timings per op (GPU); per-stage times of the host (CPU) dispersion. `TM_PROFILE` and `TM_DEBUG` are on unless unset, empty or `0`, on both backends (`env_flag` in `turbomace/env.hpp`) |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) / model-specialised kernels (Metal) and use the generic ones |
 | `TM_JIT_WM=0` | CUDA: generic conv kernels for materialised weights (Att block, exact radial MLP) only (A/B) |
+| `TM_ATT_MLP=0` | CPU and CUDA: original attention edge MLP (E x K pre-activation, copy and gradients) instead of the lean path (output GEMM into R, mask on the last hidden layer; #23 att, A/B) |
+| `TM_ATT_OVW=0` | CPU and CUDA: zero dE/dR of the attention conv weights and add, instead of the conv receiver pass writing it (#23 att, A/B, bit-identical) |
+| `TM_ATT_PAIR=0` | Exporter: keep `edge_mlp` for the first attention block instead of the element-pair radial (#23 att, A/B) |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
 | `TM_PLAN=0` | CUDA and CPU: every node value in its own buffers instead of the lifetime-planned arena (A/B, debugging); on CUDA also no tiling |
 | `TM_OVERWRITE=0` | CPU: zero every gradient and accumulate into it, instead of letting a gradient's first writer overwrite it (#23, A/B; ~1% slower) |
