@@ -832,3 +832,66 @@ threads, median of 3 alternating runs (min): small fp32 27.4 (27.1) -> 26.3 (25.
 48.5 (48.3) ms, medium fp32 84.6 (84.1) -> 84.1 (83.3) ms, medium fp64 151.0 (150.0) -> 152.5 (152.2) ms (+1%,
 inside the 3% gate). Peak RSS 603 -> 567, 782 -> 620, 761 -> 649, 1085 -> 827 MB; value memory 2.5x lower
 (e.g. medium fp64 386 -> 159 MB).
+
+## Kernel optimisation: att (#23 follow-up, November 2026)
+
+Attention MACE (`RealAgnosticAttResidualInteractionBlock` in both layers). A100-80GB (BlueBEAR job 60537418,
+bear-pg0102u30a; timings on the reserved GPU 1 and cores 16-31, 16 OpenMP threads, exclusive lock), energy + forces
++ stress through `TurboMACE.compute`, median of 15-20 steady-state calls per process after warm-up, variants and the
+frozen `opt-base` build alternated in three rounds, median of the round medians (scripts in `build/att/`, not part of
+the suite). Model: production-sized synthetic attention model, hidden 128x0e+128x1o, max_ell 3, correlation 3,
+r_max 5, 8 Bessel functions, radial_MLP [64, 64, 64] (mace widens the attention MLP to 256 hidden units), elements
+O/Ti/Sr, randomised weights; SrTiO3 `perovskite(6)` (1080 atoms, 54,000 edges) on CUDA and `perovskite(5)` (625
+atoms, 31,250 edges) on the CPU. Edge MLP widths: layer 1 8 -> 256 -> 256 -> 256 -> K = 512, layer 2 K = 1280.
+
+**Profile before** (TM_PROFILE, CUDA fp64 / fp32 ms per call): edge_mlp backward 13.2 / 11.0, edge_mlp forward
+7.9 / 6.1, conv backward 3.1 / 1.5 (receiver 2.1 / 1.2, sender 0.9 / 0.4), conv forward 0.7 / 0.3, everything else
+about 2 ms: the edge MLP was 71-78% of the step. CUPTI (fp32): `k_mlp_gout` alone 5.7 ms (one thread per edge looping
+over K = 1280 columns: uncoalesced), the cuBLAS GEMMs about 9 ms, `k_mlp_out`/`k_act`/device copies of [E, K] about
+1.5 ms. Memory (fp64, 128,000 edges): op workspaces 85 KB per edge (Z and Hs of every layer including the [E, K]
+output layer, its copy, G and Gp sized [E, K] in the backward) plus 30 KB per edge of edge values (R and dE/dR).
+
+**1. Lean edge MLP (kept, `TM_ATT_MLP=0` for the original).** When the output layer is linear (always in mace) the
+output GEMM writes R directly, and the output mask m_e (0 past r_max; cut(r) without `apply_cutoff`) scales the last
+hidden activation's rows instead of the [E, K] output (R = (m h) W = m (h W)). The backward starts from
+P = dE/dR W_out^T ([E, 256]); one warp-per-edge kernel forms G = m P act'(z) and, without `apply_cutoff`, adds
+dcut <P, act(z)> = dcut <dE/dR, h W> to dE/dr. The bias-free add of the node terms is fused into the first
+activation kernel; hidden activations share one buffer, which then holds dE/dz in the backward. So no [E, K]
+pre-activation, copy or gradient buffers remain and `k_mlp_gout`/`k_mlp_out`/the copies are gone. With
+`apply_cutoff=True` the arithmetic is the same (the A/B test checks 1e-12); otherwise it differs at rounding level.
+
+| att128, before -> lean (ms) | base | `TM_ATT_MLP=0` | lean |
+|---|---|---|---|
+| CUDA fp64 | 29.70 | 28.52 | 19.58 (1.52x) |
+| CUDA fp32 | 23.29 | 23.22 | 16.82 (1.38x) |
+| CUDA fp64, `apply_cutoff=False` | 29.48 | 29.04 | 19.64 (1.50x) |
+| CPU fp64 (625 atoms) | 460.9 | 454.8 | 265.8 (1.73x) |
+| CPU fp32 (625 atoms) | 230.6 | 219.2 | 131.1 (1.76x) |
+
+Memory: CUDA op workspaces fp64 85.0 -> 21.6 KB per edge (first lean version 25.9; sharing Hb with dE/dz), device
+used at 1080 atoms 6.98 -> 3.55 GB (fp64), 3.95 -> 2.21 GB (fp32); CPU workspaces 1673 -> 653 MB, peak RSS 3.09 ->
+1.78 GB (fp64, 625 atoms). The CPU gains more than the memory traffic alone suggests: the original backward allocated
+and value-initialised two [E, K] vectors per call.
+
+**2. First attention block as an element-pair spline radial (kept, exporter; `TM_ATT_PAIR=0` keeps edge_mlp).** The
+first block reads the bare species embedding, so `down[node]` is a row of a [n_el, 256] table and the block's MLP
+input [basis(r), down[s], down[t]] is a function of (r, Z_s, Z_t) only: exactly the NonLinear block's pair radial.
+The exporter emits it as a radial group with `src = tgt = linear_down(embedding rows)` (columns of the shared radial
+op), so layer 1 runs the spline-weight NVRTC conv and no edge MLP at all. Only when the block reads the bare
+embedding (layer 0, no joint embedding). Accuracy is now that of the spline tables: fp64 at the default
+spline_tol=1e-7 relative errors E 5.3e-9, F 3.1e-7, S 3.6e-7 on the randomised test model (whose cancellations
+amplify the spline error; `docs/workflow/accuracy.md`), `radial="exact"` unchanged at rounding level.
+
+| att128 (lean engine) | per-edge MLP in both layers | layer 1 splined |
+|---|---|---|
+| CUDA fp64 | 19.99 | 15.91 |
+| CUDA fp32 | 16.57 | 12.58 |
+| CPU fp64 (625 atoms) | 263.5 | 175.7 |
+| CPU fp32 (625 atoms) | 131.5 | 90.0 |
+
+Memory (CUDA fp64, 1080 atoms): op workspaces 1169 -> 584 MB, edge values 1615 -> 1159 MB, device used 3.55 ->
+2.58 GB; CPU fp64 RSS 1.75 -> 1.40 GB. Spline table memory: 9 ordered pairs x 512 columns, built for the present
+elements only; with many elements the budget fallback (exact radial MLP, with its notice) applies as for NonLinear.
+
+Before -> after (both kept, the model as exported now): CUDA fp64 29.7 -> 15.9 ms (1.87x), fp32 23.3 -> 12.6 ms
+(1.85x); CPU fp64 461 -> 176 ms (2.6x), fp32 231 -> 90 ms (2.6x).
