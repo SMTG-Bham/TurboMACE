@@ -903,5 +903,21 @@ Before -> after (both kept, the model as exported now): CUDA fp64 29.7 -> 15.9 m
 the dev cores are shared, so the absolute time is not representative): linear fwd 275 + bwd 238 ms (52%), edge_mlp
 bwd 138 + fwd 114 (26%), conv 71, add 72, symcon 41. The remaining edge-MLP time is its cuBLAS/BLAS GEMMs over
 [E, 256] x [256, 256] and [E, 256] x [256, 1280]; on the CPU the linears (owned by residual) are now the largest
-item. A re-run of the before/after A/B on the reserved GPU (`build/att/spec7g.json`, `spec7c.json`, driver `q7.sh`)
-was queued at 08:25.
+item. **Re-run on the reserved GPU (3 November 08:45-08:58, three alternating rounds, 20 calls each; `build/att/ab8g.log`).**
+
+| CUDA, 1080 atoms (ms; device used) | base, old export | base, new export | new | new, `TM_ATT_OVW=0` |
+|---|---|---|---|---|
+| att128 fp64 | 29.74 (6.98 GB) | 22.40 (4.98 GB) | 15.66 (2.58 GB) | 16.89 |
+| att128 fp32 | 23.51 (3.95 GB) | 17.53 (2.88 GB) | 13.10 (1.67 GB) | 13.20 |
+| att128_mixed fp64 (new export) | | 22.36 | 15.08 | |
+| OMAT-0 medium SrTiO3 fp32 | 7.33 | | 7.26 | |
+| OFF23-medium water fp32 | 7.58 | | 7.68 | |
+
+Before -> after on CUDA: fp64 1.90x, fp32 1.79x, device memory 2.7x / 2.4x less. "base, new export" isolates the
+engine changes (lean MLP + overwrite: 1.43x fp64, 1.34x fp32) from the exporter's first-block spline radial.
+OMAT-0 and OFF23 do not run any attention op and are unchanged within noise (run-to-run spread about 0.2 ms).
+
+**3. dE/dR written, not zeroed and added (kept, `TM_ATT_OVW=0` for A/B).** The Att conv's receiver pass is the
+only reader of R and its paths cover every column, so it stores dE/dR instead of `+=` into a zeroed buffer:
+fp64 16.89 -> 15.66 ms (7%, one 553 MB memset and a read-modify-write less), fp32 13.20 -> 13.10 (within noise).
+Bit-identical (tests/test_att.py).
