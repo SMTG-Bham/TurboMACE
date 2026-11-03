@@ -1238,6 +1238,73 @@ __global__ void k_node_div_bwd(int64_t N, int nb, const int64_t* boff, const int
   }
 }
 
+// Vectorised node_div (#23 density follow-up, TM_NODE_DIV=0 for the kernels above): the block table is a
+// kernel argument (no int64 loads per block), and the node's features move as 16-byte vectors (float4 / double2)
+// when every block offset and width is a multiple of the vector width and the buffers are 16-byte aligned.
+// The per-node sum of the backward is reduced in the same fixed order as k_node_div_bwd (per-thread partials,
+// warp shuffle, warps in order), but each thread's partial covers V consecutive elements, so the rounding
+// differs from the scalar kernel.
+constexpr int kNdMaxBlocks = 8;
+struct NdBlocks {
+  int nb;
+  int64_t off[kNdMaxBlocks], w[kNdMaxBlocks];  // in vectors of V elements
+};
+template <int V> struct NdVec;
+template <> struct NdVec<4> { using T = float4; };
+template <> struct NdVec<2> { using T = double2; };
+__device__ __forceinline__ float4 nd_scale(float4 v, float s) { return make_float4(v.x * s, v.y * s, v.z * s, v.w * s); }
+__device__ __forceinline__ double2 nd_scale(double2 v, double s) { return make_double2(v.x * s, v.y * s); }
+__device__ __forceinline__ float nd_dot(float4 a, float4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+__device__ __forceinline__ double nd_dot(double2 a, double2 b) { return a.x * b.x + a.y * b.y; }
+__device__ __forceinline__ float4 nd_fma(float4 g, float s, float4 c) {
+  return make_float4(c.x + g.x * s, c.y + g.y * s, c.z + g.z * s, c.w + g.w * s);
+}
+__device__ __forceinline__ double2 nd_fma(double2 g, double s, double2 c) { return make_double2(c.x + g.x * s, c.y + g.y * s); }
+
+template <int V>
+__global__ void k_node_div_v(int64_t N, NdBlocks B, fp a, fp b, const fp* __restrict__ rho, const fp* __restrict__ x,
+                             fp* __restrict__ y) {
+  using T = typename NdVec<V>::T;
+  const int64_t n = blockIdx.x;
+  const fp inv = fp(1) / (a * rho[n] + b);
+  const T* xv = reinterpret_cast<const T*>(x);
+  T* yv = reinterpret_cast<T*>(y);
+  for (int k = 0; k < B.nb; ++k) {
+    const int64_t base = N * B.off[k] + n * B.w[k];
+    for (int64_t q = threadIdx.x; q < B.w[k]; q += blockDim.x) yv[base + q] = nd_scale(xv[base + q], inv);
+  }
+}
+template <int V>
+__global__ void k_node_div_bwd_v(int64_t N, NdBlocks B, fp a, fp b, const fp* __restrict__ rho, const fp* __restrict__ y,
+                                 const fp* __restrict__ gy, fp* gx, fp* grho, bool set_gx) {
+  using T = typename NdVec<V>::T;
+  __shared__ fp wsum[32];
+  const int64_t n = blockIdx.x;
+  const fp inv = fp(1) / (a * rho[n] + b);
+  const T* yv = reinterpret_cast<const T*>(y);
+  const T* gyv = reinterpret_cast<const T*>(gy);
+  T* gxv = reinterpret_cast<T*>(gx);
+  fp acc = 0;
+  for (int k = 0; k < B.nb; ++k) {
+    const int64_t base = N * B.off[k] + n * B.w[k];
+    for (int64_t q = threadIdx.x; q < B.w[k]; q += blockDim.x) {
+      const T g = gyv[base + q];
+      if (gx) gxv[base + q] = set_gx ? nd_scale(g, inv) : nd_fma(g, inv, gxv[base + q]);
+      if (grho) acc += nd_dot(g, yv[base + q]);
+    }
+  }
+  if (!grho) return;  // uniform
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1) acc += __shfl_down_sync(0xffffffffu, acc, o);
+  if ((threadIdx.x & 31) == 0) wsum[threadIdx.x >> 5] = acc;
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    fp t = 0;
+    for (int w = 0; w < int(blockDim.x >> 5); ++w) t += wsum[w];  // fixed order: deterministic
+    grho[n] += -a * t * inv;
+  }
+}
+
 // one warp per node: lanes stride over the node's edges, fixed-order shuffle sum (deterministic)
 __device__ __forceinline__ fp warp_sum(fp s) {
 #pragma unroll
@@ -2396,17 +2463,44 @@ struct CNodeDiv : COp {
     nb = int(o.size());
     boff.upload(o);
     bw.upload(w);
+    // vectorised kernels when every block offset and width is a multiple of the vector width
+    static const bool vec_on = [] { const char* v = std::getenv("TM_NODE_DIV"); return !(v && std::string(v) == "0"); }();
+    vb.nb = 0;
+    bool ok = vec_on && nb <= kNdMaxBlocks;
+    for (int k = 0; ok && k < nb; ++k) ok = o[size_t(k)] % kV == 0 && w[size_t(k)] % kV == 0;
+    if (ok) {
+      vb.nb = nb;
+      for (int k = 0; k < nb; ++k) {
+        vb.off[k] = o[size_t(k)] / kV;
+        vb.w[k] = w[size_t(k)] / kV;
+      }
+    }
   }
+  static constexpr int kV = std::is_same_v<fp, float> ? 4 : 2;
+  NdBlocks vb{};
+  static bool al(const void* p) { return (reinterpret_cast<uintptr_t>(p) & 15u) == 0; }
   void forward(CudaEngineImpl& E) override {
     if (E.gv.N == 0) return;
+    const fp* x = E.val(in[0]).data.p;
+    fp* y = E.val(out).data.p;
+    if (vb.nb && al(x) && al(y)) {
+      k_node_div_v<kV><<<unsigned(E.gv.N), 128, 0, E.stream>>>(E.gv.N, vb, a, b, E.val(in[1]).data.p, x, y);
+      return;
+    }
     k_node_div<<<unsigned(E.gv.N), 128, 0, E.stream>>>(E.gv.N, nb, boff.p, bw.p, a, b,
-                                                          E.val(in[1]).data.p, E.val(in[0]).data.p,
-                                                          E.val(out).data.p);
+                                                          E.val(in[1]).data.p, x, y);
   }
   void backward(CudaEngineImpl& E) override {
     DValue& X = E.val(in[0]);
     DValue& Rho = E.val(in[1]);
     if (E.gv.N == 0) return;
+    fp* gx = X.needs_grad ? X.grad.p : nullptr;
+    if (vb.nb && al(E.val(out).data.p) && al(E.val(out).grad.p) && (!gx || al(gx))) {
+      k_node_div_bwd_v<kV><<<unsigned(E.gv.N), 128, 0, E.stream>>>(
+          E.gv.N, vb, a, b, Rho.data.p, E.val(out).data.p, E.val(out).grad.p, gx,
+          Rho.needs_grad ? Rho.grad.p : nullptr, ovw(0));
+      return;
+    }
     k_node_div_bwd<<<unsigned(E.gv.N), 128, 0, E.stream>>>(
         E.gv.N, nb, boff.p, bw.p, a, b, Rho.data.p, E.val(out).data.p, E.val(out).grad.p,
         X.needs_grad ? X.grad.p : nullptr, Rho.needs_grad ? Rho.grad.p : nullptr, ovw(0));
