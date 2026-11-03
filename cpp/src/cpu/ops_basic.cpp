@@ -494,7 +494,14 @@ struct ZblOp : Op {
   double a_exp, a_pref;
   ZblOp(const Params& prm)
       : c(prm.reals("c")), radii(prm.reals("radii")), Z(prm.reals("Z")), p(int(prm.i("p"))),
-        a_exp(prm.f("a_exp")), a_pref(prm.f("a_prefactor")) {}
+        a_exp(prm.f("a_exp")), a_pref(prm.f("a_prefactor")) {
+    const size_t n = Z.size();  // screening length per element pair, as edge() computed it per edge
+    a_pair.resize(n * n);
+    for (size_t i = 0; i < n; ++i)
+      for (size_t j = 0; j < n; ++j)
+        a_pair[i * n + j] = a_pref * 0.529 / (std::pow(Z[i], a_exp) + std::pow(Z[j], a_exp));
+  }
+  std::vector<double> a_pair;
   double r_cut = 0;  // model cutoff: edges beyond it (Verlet skin) contribute nothing
   std::string name() const override { return "zbl"; }
   void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
@@ -503,15 +510,19 @@ struct ZblOp : Op {
     eng.val(out).kind = Kind::NodeScalar;
     eng.val(out).cols = 1;
   }
+  // TM_ZBL_SKIP=0: evaluate every edge in full (the envelope makes edges beyond the covalent radii sum
+  // exactly zero; skipping them first leaves the results bit-identical)
+  const bool skip = [] { const char* v = std::getenv("TM_ZBL_SKIP"); return !(v && std::string(v) == "0"); }();
   // energy of one edge and dV/dr
   inline void edge(int si, int ri, double r, double& V, double& dV) const {
-    if (r >= r_cut) {
+    if (r >= r_cut || (skip && r >= radii[si] + radii[ri])) {
       V = dV = 0;
       return;
     }
     static constexpr double B[4] = {3.2, 0.9423, 0.4028, 0.2016};
     const double Zu = Z[si], Zv = Z[ri];
-    const double a = a_pref * 0.529 / (std::pow(Zu, a_exp) + std::pow(Zv, a_exp));
+    const double a = skip ? a_pair[size_t(si) * Z.size() + ri]
+                          : a_pref * 0.529 / (std::pow(Zu, a_exp) + std::pow(Zv, a_exp));
     double phi = 0, dphi = 0;
     for (int k = 0; k < 4; ++k) {
       const double t = c[k] * std::exp(-B[k] * r / a);
@@ -527,7 +538,7 @@ struct ZblOp : Op {
   }
   void forward(Engine& eng, const Graph& g) override {
     real* o = eng.val(out).data.data();
-    TM_PARALLEL_FOR
+    TM_PARALLEL_FOR_DYN  // nodes are sorted by species: the short-range pairs cluster in a few blocks
     for (int64_t n = 0; n < g.NA; ++n) {
       double s = 0;
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
@@ -541,12 +552,12 @@ struct ZblOp : Op {
   void backward(Engine& eng, const Graph& g) override {
     const real* go = eng.val(out).grad.data();
     Value& rv = eng.val(in[0]);
-    TM_PARALLEL_FOR
+    TM_PARALLEL_FOR_DYN  // nodes are sorted by species: the short-range pairs cluster in a few blocks
     for (int64_t n = 0; n < g.NA; ++n)
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         double V, dV;
         edge(g.species[g.sender[e]], g.species[n], g.r[e], V, dV);
-        rv.grad[e] += real(go[n] * dV);
+        if (!skip || dV != 0) rv.grad[e] += real(go[n] * dV);
       }
   }
 };

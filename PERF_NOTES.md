@@ -1028,3 +1028,91 @@ every other architecture run unchanged code.
 **Metal ideas (not built here):** port `k_node_div_v` (float4 loads, the irreps block table as a constant
 argument) and the fused `edge_sum` backward/forward into `node_div` to the MSL kernels; on Metal the separate
 `edge_sum` dispatches cost a launch each, so the fusion should matter more there than on CUDA.
+## Kernel optimisation: pairrep (#23 follow-up, November 2026)
+
+Scope: element-pair-dependent radials (Agnesi and Soft distance transforms, NonLinear blocks with pair inputs; MACE-OMAT-0
+and MPA-0 use Agnesi + ZBL) and the ZBL pair repulsion. A100 node bear-pg0102u30a, 16 pinned OpenMP threads (affinity
+checked in every timed process), GPU 1 reserved for timings. "Before" is `opt-base` (kernel-opt). Synthetic models
+(`build/pr/mkmodels.py`, not committed): 8 elements (H C N O F P S Cl), 128x0e+128x1o, l_max 3, r_max 5.5, 2 layers,
+correlation 3, radial MLP [64,64,64], `pair_repulsion=True`: `agnesi8` (Agnesi), `soft8` (Soft), `nlsoft8` (Soft +
+`RealAgnosticResidualNonLinearInteractionBlock`, ordered pair tables). Structures: SrTiO3 n^3 supercells, `mix8`
+((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, 8 elements), `org8` (random fcc packing of the 8 elements, nearest neighbour 2.4 A).
+
+**Profile (TM_PROFILE=1, per call, energy + forces + stress).** The pair-specific ops are small; the pair tables
+matter through the conv's spline lookups. OMAT-0 medium SrTiO3 1080 atoms (79920 edges): CUDA fp64 11.0 ms (conv
+fwd/bwd/recv/send 86%, zbl fwd+bwd 0.05 ms = 0.4%, radial 0.006 ms); CUDA fp32 6.1 ms (conv 70%, linear 13%, zbl 0.8%);
+CPU fp32 76 ms (bwd conv 56%, fwd conv 20%, symcon 11%, zbl 0.2 ms = 0.3%). `agnesi8` org8: CUDA fp32 864 atoms
+5.8 ms (conv 75%, zbl 0.4%), CPU fp32 256 atoms 21 ms (conv 74%, zbl 0.1%).
+
+**P1, per-pair spline grids: kept** (`TM_PAIR_GRID=0` A/B; CPU and CUDA; Metal keeps the shared grid). Before, all
+pair tables shared one grid of 32 segments whose interval count per segment was the maximum over all pairs: the
+Agnesi/Soft transforms move the steep short-range part of each pair to that pair's own r0, so every table carried
+every pair's fine region. Now each table has its own grid of 128 segments (`TM_PAIR_SEGS`), each segment the
+smallest of {power of two, 5/8, 3/4, 7/8 of it} (`TM_GRID_STEPS=0`: powers of two only) that meets `spline_tol` at the
+same sampled points. `RadialOp::pseg_*` hold the layout; CUDA's `DSpline::locate` reads one 16-byte record
+{inv_h, start, n} per (ordered element pair, segment) (`pseg_rec`), which also removes the dependent `pair_table`
+load. Table memory and load + first call (CPU fp64, `TM_DEBUG=1`, MiB, shared -> per-pair):
+
+| model / structure | tables | rows per table (mean) | memory | load + first call |
+|---|---|---|---|---|
+| OMAT-0 medium / SrTiO3 | 6 | 5304 -> 1413 | 1742 -> 464 | 8.9 -> 3.5 s |
+| OMAT-0 medium / mix8, 7 elements (2x2x2 cell) | 28 | 5304 -> 1334 | 8131 -> 2045 | 33.7 -> 8.1 s |
+| agnesi8 / org8 | 36 | 936 -> 594 | 1843 -> 1169 | 17.7 -> 4.3 s |
+| soft8 / org8 | 36 | 2616 -> 838 | 5150 -> 1649 | 39.0 -> 6.2 s |
+| nlsoft8 / org8 | 64 | 2808 -> 918 | 9839 -> 3217 | 110 -> 17.8 s |
+| MACE-MPA-0 medium / SrTiO3 | 6 | 2248 -> 1143 | 738 -> 376 | 13.3 -> 14.2 s* |
+| MACE-MPA-0 medium / mix8 | 36 | 2248 -> 1070 | 4431 -> 2109 | 77 -> 81 s* |
+
+(*) MPA-0 (`mace_mp(model="medium-mpa-0")`, Agnesi + ZBL, exported to `build/pr/models/mpa0.tmace`) load times were taken on the shared development cores (opt_run.sh) while other agents ran and are dominated by the 89-element model load, not the tables; the memory figures are exact. MPA-0 with 8 elements fits the CPU budget in fp32 (1054 MiB; before 2215 MiB fell back to the exact MLP); in fp64 it needs P3 below. fp32 halves each. The OMAT mix8 row has only 7 distinct elements (the 2x2x2 cell); with all 8 (4x4x4 cell) per-pair grids need 2621 MiB in fp64 (36 tables), still over the CPU budget until P3, and fit the CUDA budget in both precisions. Segment count (OMAT SrTiO3 / soft8, MiB):
+32 segments 617 / 1752, 64: 520 / 1661, 128: 464 / 1649, 256: 478 / 1847 (128 kept). The sampled error stays at
+the 1e-7 target; energies move by the interpolation error (OMAT SrTiO3 1080 atoms CPU fp32 2.4e-5 eV total).
+
+**Correction after an independent re-measurement (alternating rounds, pooled medians, n=30-90): the speed claims in the table below do not hold.** CPU fp64 OMAT 320: base 51.5, new 51.1, off 52.1 ms (-0.9%; the 57.0 base below was an outlier, off = 49.4 there already). CPU fp32 OMAT 1080: 73.3 / 70.8 / 73.1 (-3.4%, small real gain). CPU fp32 agnesi8 256: 20.51 -> 20.15 (-1.8%). CUDA: OMAT fp64 9.33/8.80/8.76, OMAT fp32 6.19/6.19/6.28, agnesi8 fp32 5.61/5.69/5.66: no gain. OFF23 medium unchanged (CPU +0.7%, CUDA +0.3%). P1 is kept for memory (tables 1.7-3.8x smaller) and load time (40 s -> 5.7 s on mix8, no exact-MLP fallback), not for speed; the ZBL early return is not visible in a full call.
+
+Timings below (superseded where they conflict with the above), median of 3 alternating rounds, each a process median of 3x10-15 calls (ms; base = opt-base, "off" =
+this branch with `TM_PAIR_GRID=0 TM_ZBL_SKIP=0`, "on" = default):
+
+| case | base | off | on |
+|---|---|---|---|
+| OMAT SrTiO3 320, CPU fp64 | 57.03 | 49.44 | 48.43 (-15.1%) |
+| OMAT SrTiO3 1080, CPU fp32 | 69.83 | 69.41 | 67.23 (-3.7%) |
+| OMAT SrTiO3 1080, CUDA fp64 | 8.61 | 8.68 | 8.69 (+0.8%) |
+| OMAT SrTiO3 1080, CUDA fp32 | 6.15 | 5.84 | 5.85 (-4.9%, noise: off equals base code) |
+| soft8 org8 864, CUDA fp32 (09:50 build, off adds `TM_PAIR_DEDUP=0`) | 5.88 | 5.67 | 5.59 (-1.4% vs off; load 53 -> 12 s) |
+| agnesi8 org8 256, CPU fp32 | 22.04 | 21.94 | 21.46 (-2.2% vs off; load 16.4 -> 4.4 s) |
+| agnesi8 org8 864, CUDA fp64 | 8.74 | 8.33 | 8.41 (+1.0% vs off, inside the 8.33-8.74 spread) |
+| OFF23 medium org8 864, CUDA fp64 (no pair tables) | 6.19 | 5.82 | 5.82 (on = off) |
+| OFF23 medium org8 256, CPU fp32 (no pair tables) | 24.12 | 17.69 | 17.48 (on = off) |
+
+The OFF23 rows use no pair table and no ZBL, so on = off as expected; their base column differs by run-to-run noise
+between processes (base rounds 5.79-6.30 ms on CUDA, 18.2-24.5 ms on CPU), the same spread that makes the OMAT CUDA
+base column 5% slower than off although the code is the same. Read the on/off columns for the effect of the switches.
+
+**P2, ZBL early return beyond the covalent radii: kept** (`TM_ZBL_SKIP=0` A/B, CPU and CUDA, bit-identical, tested
+in `tests/test_pair_grid.py`): the polynomial envelope is exactly zero beyond radii[s] + radii[r], so the four
+exponentials are skipped there. On the CPU the per-pair screening length is precomputed and the node loops use a
+dynamic schedule (nodes are species-sorted, so short-range pairs cluster). zbl is 0.1-0.8% of a call, so the gain is
+inside the noise of a full call; the per-op TM_PROFILE comparison could not run before the job deadline (the timing lock was shared by nine agents).
+
+**P3, shared tables for pairs with equal covalent-radius sums: kept** (`TM_PAIR_DEDUP=0` A/B; host-side in
+`RadialOp::prepare_tables`, so CPU, CUDA and (untested here) Metal all use it). Without pair inputs the radial MLP sees an
+element pair only through the Agnesi/Soft transform, which depends on radii[s] + radii[t]; pairs with the same sum get
+bit-identical tables, now built once. ASE's covalent radii are rounded to 0.01 A, so coincidences are common: Zr and
+Hf (1.75 A) collapse 9 of 36 tables, and among H C N O F P S Cl four pairs coincide in floating point
+(H-Cl = C-F, C-O = N-N, C-Cl = N-P, N-Cl = O-P). Table memory (CPU fp64,
+per-pair grids, MiB, DEDUP=0 -> 1): OMAT-0 medium mix8 with all 8 elements (4x4x4 cell) 36 -> 27 tables, 2621 -> 1979
+(now inside the 2 GiB CPU budget); MPA-0 medium mix8 36 -> 27, 2109 -> 1593 (inside the budget); agnesi8 / soft8 org8
+36 -> 32, 1169 -> 1038 / 1649 -> 1470; OMAT and MPA-0 SrTiO3 unchanged (6, no equal sums); nlsoft8 unchanged (pair
+inputs: never shared). Results bit-identical (`tests/test_pair_grid.py::test_pairs_with_equal_radii_share_a_table`,
+O/Zr/Hf, Agnesi and Soft, CPU and CUDA, fp64 and fp32). Timings: see the A/B table below (OMAT mix8 rows).
+
+Tests: 04:29 build (P1, P2): full CPU suite 1506 passed / 95 skipped; CUDA suite 80 passed; compute-sanitizer racecheck
+0 hazards on corr4, att, agnesi_zbl, soft_transform and nonlinear_mixed with TM_JIT=1 and 0. 08:50 build (P3, host-only):
+full CPU suite 1510 passed / 95 skipped; `tests/test_pair_grid.py` 32 passed (CPU + CUDA); `test_cuda.py`,
+`test_cuda_memory.py`, `test_cuda_tiling.py` 38 passed; `TM_JIT=0 TM_GRAPH=0` pair grid + q1 parity for
+agnesi/soft/nonlinear/zbl 20 passed.
+
+
+Not measured before the deadline (queued behind the shared timing lock, stopped at 10:56): OMAT-0 mix8 CUDA fp32 and
+CPU fp32 with all 8 elements (where P3 moves fp64 inside the CPU budget), MPA-0 timings, nlsoft8, soft8 CPU fp64, the
+per-op zbl profile. Scripts: `build/pr/queue9.sh` (not committed, `build/` is ignored).

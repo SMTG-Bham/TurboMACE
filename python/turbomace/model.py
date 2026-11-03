@@ -57,7 +57,9 @@ def default_spline_budget(device: str = "cpu") -> int:
     """Default spline-table memory budget (bytes) for a device (#21).
 
     CUDA: 1/16 of the GPU's memory, between 512 MiB and 4 GiB (4 GiB on an 80 GB A100, 1 GiB on a 16 GB card);
-    MACE-OMAT-0 medium needs 871 MB (fp32) and 1742 MB (fp64) for three elements. CPU: 2 GiB (host memory is
+    MACE-OMAT-0 medium needs 232 MiB (fp32) and 464 MiB (fp64) for three elements with per-pair grids
+    (TM_PAIR_GRID=0, the shared grid: 871 / 1742 MiB) and 1979 MiB in fp64 for eight
+    ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, pairs with equal radii sums sharing tables). CPU: 2 GiB (host memory is
     rarely the limit, and over budget the CPU falls back to the exact MLP, about 20x slower). Metal: 512 MiB."""
     if device.startswith("cuda"):
         try:
