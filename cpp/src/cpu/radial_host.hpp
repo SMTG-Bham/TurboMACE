@@ -2,6 +2,7 @@
 // Host-side radial functions: exact MLP (forward-mode d/dr) and the adaptive
 // cubic-Hermite tables built from it. Shared by the CPU and CUDA backends.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -565,6 +566,11 @@ struct RadialOp : Op, RadialFn {
         }
     }
     const int64_t P = int64_t(pairs.size());
+    // TM_PROFILE: phase times of the table build on stderr (model load / first call setup cost)
+    const bool prof = turbomace::env_flag("TM_PROFILE");
+    using clk = std::chrono::steady_clock;
+    const auto t_start = clk::now();
+    auto ms_since = [](clk::time_point a) { return std::chrono::duration<double, std::milli>(clk::now() - a).count(); };
     seg_len = cut_rmax / kSeg;
     inv_seg_len = 1 / seg_len;
     // column scale: max |R| over the physical range, per column
@@ -586,15 +592,28 @@ struct RadialOp : Op, RadialFn {
       }
     };
     auto knot_r = [&](double r) { return std::min<double>(std::max<double>(r, 1e-4), cut_rmax * (1 - 1e-12)); };
+    blas_serial();
     {
-      std::vector<double> rr(600), Y(size_t(600 * n_out));
-      RexBuf<double> buf;
-      for (auto& pr : pairs) {
+      // pairs in parallel (element-pair-dependent models have many), per-thread maxima merged at the end
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel if (P > 1)
+#endif
+      {
+        std::vector<double> rr(600), Y(size_t(600 * n_out)), cm(size_t(n_out), 0.0);
+        RexBuf<double> buf;
         for (int k = 0; k < 600; ++k) rr[size_t(k)] = rmin + (cut_rmax - rmin) * (k + 0.5) / 600;
-        eval_rows(600, rr.data(), pr.first, pr.second, Y.data(), nullptr, buf);
-        for (int k = 0; k < 600; ++k)
-          for (int64_t c = 0; c < n_out; ++c)
-            colmax[c] = std::max(colmax[c], std::abs(Y[size_t(k * n_out + c)]));
+#ifdef TURBOMACE_OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int64_t pi = 0; pi < P; ++pi) {
+          eval_rows(600, rr.data(), pairs[size_t(pi)].first, pairs[size_t(pi)].second, Y.data(), nullptr, buf);
+          for (int k = 0; k < 600; ++k)
+            for (int64_t c = 0; c < n_out; ++c) cm[size_t(c)] = std::max(cm[size_t(c)], std::abs(Y[size_t(k * n_out + c)]));
+        }
+#ifdef TURBOMACE_OPENMP
+#pragma omp critical
+#endif
+        for (int64_t c = 0; c < n_out; ++c) colmax[size_t(c)] = std::max(colmax[size_t(c)], cm[size_t(c)]);
       }
       double gmax = 0;
       for (double v : colmax) gmax = std::max(gmax, v);
@@ -603,6 +622,8 @@ struct RadialOp : Op, RadialFn {
     // choose intervals per segment: smallest power of two meeting the tolerance
     // at quarter/mid/three-quarter points, for every pair. Midpoints alone miss
     // the leading derivative error of a cubic Hermite interpolant.
+    const double t_colmax = prof ? ms_since(t_start) : 0;
+    const auto t_search0 = clk::now();
     std::vector<int32_t> nseg(kSeg, 4);
     std::vector<int> capped(kSeg, 0);
     double err_all = 0;
@@ -673,6 +694,7 @@ struct RadialOp : Op, RadialFn {
     }
     if (!std::isfinite(err_all))
       throw std::runtime_error("radial spline preparation encountered nonfinite values or derivatives");
+    const double t_search = prof ? ms_since(t_search0) : 0;
     n_int = 0;
     for (int sgi = 0; sgi < kSeg; ++sgi) {
       seg_start[sgi] = n_int;
@@ -697,40 +719,47 @@ struct RadialOp : Op, RadialFn {
       fallback_notice = buf;
       return;
     }
+    const auto t_fill0 = clk::now();
     table.assign(size_t(P * n_int * 4 * n_out), real(0));
     double stored_err = 0;
-    // One task per (pair, segment): its knots are evaluated once each (shared by neighbouring intervals) in blocks
-    // of kFill intervals, plus the quarter/midpoints of up to 65 sampled intervals.
+    // One task per (pair, segment, block of kFill intervals): the block's nl + 1 knots are evaluated in one batch
+    // (a knot shared by two blocks is evaluated by both), plus the quarter/midpoints of the sampled intervals (up to
+    // 65 per segment). Before, one task per (pair, segment) walked its blocks in order, so the finest segment (up to
+    // 4096 intervals) ran on one thread while the others idled.
     static constexpr int64_t kFill = 128;
+    struct FillTask {
+      int64_t pi, l0;
+      int sgi;
+    };
+    std::vector<FillTask> tasks;
+    for (int64_t pi = 0; pi < P; ++pi)
+      for (int sgi = 0; sgi < kSeg; ++sgi)
+        for (int64_t l0 = 0; l0 < seg_n[sgi]; l0 += kFill) tasks.push_back({pi, l0, sgi});
+    const int64_t n_tasks = int64_t(tasks.size());
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(dynamic, 1) reduction(max : stored_err)
 #endif
-    for (int64_t task = 0; task < P * kSeg; ++task) {
-      const int64_t pi = task / kSeg;
-      const int sgi = int(task % kSeg);
+    for (int64_t task = 0; task < n_tasks; ++task) {
+      const int64_t pi = tasks[size_t(task)].pi, l0 = tasks[size_t(task)].l0;
+      const int sgi = tasks[size_t(task)].sgi;
       const int s = pairs[size_t(pi)].first, t = pairs[size_t(pi)].second;
       const int64_t ns = seg_n[sgi];
       const double hh = seg_len / ns;
       RexBuf<double> buf;
-      std::vector<double> rr, Y(size_t((kFill + 1) * n_out)), D(size_t((kFill + 1) * n_out));
-      std::vector<double> te, Ye, De;
+      std::vector<double> rr, Y, D, te, Ye, De;
       std::vector<int64_t> tl;
-      for (int64_t l0 = 0; l0 < ns; l0 += kFill) {
+      {
         const int64_t nl = std::min(kFill, ns - l0);
-        // knots l0 .. l0 + nl; knot l0 carried over from the previous block
-        const int64_t k0 = l0 == 0 ? 0 : 1;
-        if (l0 > 0) {
-          std::copy(Y.begin() + kFill * n_out, Y.begin() + (kFill + 1) * n_out, Y.begin());
-          std::copy(D.begin() + kFill * n_out, D.begin() + (kFill + 1) * n_out, D.begin());
-        }
         rr.resize(size_t(nl + 1));
-        for (int64_t k = k0; k <= nl; ++k) {
+        Y.resize(size_t((nl + 1) * n_out));
+        D.resize(size_t((nl + 1) * n_out));
+        for (int64_t k = 0; k <= nl; ++k) {
           const int64_t local = l0 + k;
           // as before: an interval's left end is r0, its right end r0 + hh
           const double r0 = sgi * seg_len + (local < ns ? local : local - 1) * hh;
           rr[size_t(k)] = knot_r(local < ns ? r0 : r0 + hh);
         }
-        eval_rows(nl + 1 - k0, rr.data() + k0, s, t, Y.data() + k0 * n_out, D.data() + k0 * n_out, buf);
+        eval_rows(nl + 1, rr.data(), s, t, Y.data(), D.data(), buf);
         // sampled test points of this block
         tl.clear();
         te.clear();
@@ -786,6 +815,10 @@ struct RadialOp : Op, RadialFn {
         }
       }
     }
+    if (prof)
+      fprintf(stderr, "spline tables: %lld pair(s), %lld intervals, %lld columns: colmax %.1f ms, search %.1f ms, "
+              "fill %.1f ms\n", (long long)P, (long long)n_int, (long long)n_out, t_colmax, t_search,
+              ms_since(t_fill0));
     if (!std::isfinite(stored_err))
       throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
     last_err = std::max(last_err, stored_err);
