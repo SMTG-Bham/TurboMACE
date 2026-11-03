@@ -919,7 +919,10 @@ three_layers, agnesi_zbl, density; asymmetric fallback bit identical; CUDA force
 three channels per thread, asymmetric fallback). Full CPU suite; CUDA test_cuda, test_cuda_memory,
 test_cuda_tiling, test_q1_parity, also with `TM_JIT=0 TM_GRAPH=0` and with `TM_CONV_FUSE=1`; compute-sanitizer
 racecheck (fp32 corr4, fp64 corr4, fp64 att, fp64 residual, `TM_JIT=0` fp64 corr4) and memcheck with the fused
-kernel forced on: no hazards.
+kernel forced on: no hazards. Final code (CPU chunk 4, CUDA fusion opt-in): full CPU suite 1497 passed; CUDA test_conv_fuse,
+test_cuda, test_cuda_memory, test_cuda_tiling 41 passed, the same with `TM_JIT=0 TM_GRAPH=0` (test_cuda,
+test_conv_fuse) 15 passed, test_q1_parity CUDA 30 passed; racecheck with `TM_CONV_FUSE=1` on att (JIT and
+`TM_JIT=0`), residual and corr4 (each test covers fp64 against the CPU and fp32 against mace-torch): no hazards.
 
 **Not done / for others.** The CUDA conv backward receiver pass (22%) is the largest single item; the fused
 variant shows that registers, not memory traffic, limit it at C = 128, so a per-edge dE/dH buffer (written by the
