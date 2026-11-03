@@ -832,3 +832,73 @@ threads, median of 3 alternating runs (min): small fp32 27.4 (27.1) -> 26.3 (25.
 48.5 (48.3) ms, medium fp32 84.6 (84.1) -> 84.1 (83.3) ms, medium fp64 151.0 (150.0) -> 152.5 (152.2) ms (+1%,
 inside the 3% gate). Peak RSS 603 -> 567, 782 -> 620, 761 -> 649, 1085 -> 827 MB; value memory 2.5x lower
 (e.g. medium fp64 386 -> 159 MB).
+
+## Kernel optimisation: density (#23 follow-up, November 2026)
+
+Density-normalised MACE (MPA-0 style: `RealAgnosticDensityInteractionBlock` first, then
+`RealAgnosticDensityResidualInteractionBlock`). The block adds two ops per layer to the residual program:
+`edge_sum` (rho[n] = sum over the node's edges of the radial table's density column, tanh(MLP(r)^2)) and
+`node_div` (the message after the `msg` linear divided by a rho + b, per node); the first, non-residual block also
+has a per-element skip `elem_linear` on the full message. A100 node (job 60537418, GPU 1 and cores 16-31 held
+by the bench lock), SrTiO3 `bench.memory_breakdown.perovskite`, energy + forces + stress through the engine-owned
+graph (`prepare_graph` + `compute_torch` on CUDA, `compute` on CPU), CUDA 1080 atoms (event timed), CPU 625 atoms
+with 16 pinned threads. Real model: MACE-MPA-0 medium (`mace_mp(model="medium-mpa-0")`, exported here; Agnesi
+transform and ZBL, 89 elements, 128x0e+128x1o, max_ell 3, message 16 x 128 = 2048 values per node).
+
+**MPA-0 accuracy** (new `tests/test_mace_mpa.py`, slow, `TM_MPA0_MODEL`; 135 atoms): CPU and CUDA fp64 1.3e-10
+eV/atom and 1.4e-7 eV/A against mace-torch; CPU fp32 2.8e-7 eV/atom and 3.0e-6 eV/A, CUDA fp32 4.2e-8 and 2.4e-6.
+
+**Profile before** (`TM_PROFILE`, ms per call, median of 10 calls):
+
+| | CUDA fp64 | CUDA fp32 | CPU fp64 | CPU fp32 |
+|---|---|---|---|---|
+| whole call (profiled) | 7.87 | 4.76 | 101 | 55.3 |
+| conv fwd + bwd | 5.48 | 2.51 | 67.4 | 37.0 |
+| linear + elem_linear | 1.03 | 1.12 | 16.1 | 6.7 |
+| symcon | 0.30 | 0.19 | 9.9 | 5.0 |
+| node_div fwd / bwd | 0.053 / 0.096 | 0.038 / 0.067 | 0.375 / 0.441 | 0.141 / 0.324 |
+| edge_sum fwd / bwd | 0.029 / 0.031 | 0.029 / 0.031 | 0.146 / 0.166 | 0.133 / 0.158 |
+| zbl fwd / bwd | 0.024 / 0.026 | 0.024 / 0.026 | 0.689 / 0.733 | 0.695 / 0.738 |
+
+The density ops are 2.7% (fp64) and 3.5% (fp32) of the CUDA call and about 1.1-1.4% on the CPU. Against a
+residual model of the same size (synthetic 128x0e+128x1o, max_ell 3, r_max 6, O/Ti/Sr), the density model costs
+CUDA fp64 7.55 vs 7.06 ms: +0.21 ms node_div/edge_sum and +0.22 ms the first plain block's skip `elem_linear`
+(0.30 ms fwd + bwd vs 0.08 for the residual model's, 12 per-element GEMMs over the 2048-wide message; owned by the
+linear agent, see the proposals). On CUDA node_div was already close to the A100's bandwidth in fp64 (forward 35 MB
+per layer in 26 us, 1.35 TB/s; backward 53 MB in 48 us), less so in fp32 (0.8-0.9 TB/s).
+
+**Kept, `TM_NODE_DIV` (0: previous kernels, 1: CUDA vector kernels only, unset/2: the default):**
+- CUDA: `k_node_div_v` / `k_node_div_bwd_v`: the irreps-block table as a kernel argument (no int64 loads per block),
+  16-byte vectors (float4 / double2) when every block offset and width is a multiple of the vector width and the
+  buffers are aligned (the arena aligns to 64 elements); otherwise the old kernels.
+- CUDA: rho's `edge_sum` fused into `node_div` when rho has no other reader and the plan is untiled: the backward
+  (dE/dr[e] += dE/drho[n] d(col)/dr, the same value and arithmetic as `k_edge_sum`'s backward, so bit-identical to
+  `TM_NODE_DIV=1`) always, the forward also without checkpointing (warp 0 of the node's block sums its edges with
+  `k_edge_sum`'s lane stride and shuffle tree, writes rho and broadcasts 1/(a rho + b)); `edge_sum` then launches
+  nothing (`bwd_done` flag per call; the decision is re-made each call, so tiling or checkpointing switch it off).
+- CPU: one parallel region over the nodes doing every irreps block (was one per block plus a serial dE/drho pass and
+  a g.N scratch vector per call), and the dE/drho dot product with 8 interleaved partial sums (was a sequential,
+  latency-bound sum; the order changes, so forces agree with `TM_NODE_DIV=0` to rounding, energies bit for bit).
+
+Per-op (`TM_PROFILE`, MPA-0, median of 2 alternating runs x 15 calls, ms per call):
+
+| | base | TM_NODE_DIV=0 | default |
+|---|---|---|---|
+| CUDA fp64 node_div fwd / bwd / edge_sum bwd | 0.053 / 0.096 / 0.031 | 0.053 / 0.096 / 0.031 | 0.046 / 0.086 / 0.006 (empty) |
+| CUDA fp32 | 0.039 / 0.067 / 0.031 | 0.039 / 0.067 / 0.031 | 0.030 / 0.050 / 0.006 (empty) |
+| CPU fp64 node_div fwd / bwd | 0.297 / 0.354 | 0.323 / 0.370 | 0.263 / 0.294 |
+| CPU fp32 | 0.129 / 0.322 | 0.127 / 0.335 | 0.101 / 0.144 |
+
+Whole call (MPA-0, median of 3 alternating rounds of 20 calls each after 5 warm-up calls; per-round medians in
+brackets; base = the frozen `opt-base` build):
+
+| | base | TM_NODE_DIV=0 | =1 | default (bwd fusion only) |
+|---|---|---|---|---|
+| CUDA fp64 | 7.256 [7.28 7.26 7.25] | 7.258 | 7.218 [7.24 7.21 7.22] | 7.214 [6.96 7.24 7.21] |
+| CUDA fp32 | 4.193 [4.19 4.19 4.19] | 4.188 | 4.160 [4.17 4.16 4.16] | 4.134 [4.15 4.13 4.13] |
+| CPU fp64 (625 atoms) | 98.84 [98.84 93.07 99.08] | 98.05 | - | 97.19 [97.62 96.66 97.19] |
+| CPU fp32 | 54.06 [53.95 54.06 54.09] | 54.18 | - | 54.00 [54.00 53.79 54.30] |
+
+CUDA: -0.6% fp64, -1.4% fp32 on the whole call, consistent in every round; CPU fp64 -0.9%, fp32 within noise
+(op level 0.2 ms faster). Only density and NonLinear blocks have `node_div`/`edge_sum`, so OMAT-0, MACE-OFF23 and
+every other architecture run unchanged code.
