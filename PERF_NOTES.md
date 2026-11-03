@@ -861,7 +861,7 @@ Kept:
 Reverted:
 - Predicted interval search (`TM_TABLE_SEARCH`: jump to the power of two the h^4 error predicts, then step down).
   Same tables, but no gain: OMAT 996.0 vs 995.2 ms (every power), OFF23 small 112.0 vs 111.6, OFF23 medium 208.1 vs
-  201.2, MP-0 210 vs 326 -> 340.1 vs 326.4 ms; search phase 379 vs 385 ms on OMAT. Most segments need few
+  201.2, MACE-MP-0 medium 340.1 vs 326.4 ms; search phase 379 vs 385 ms on OMAT. Most segments need few
   intervals, so the doubling steps are cheap; reverted.
 
 Not finished / ideas: the search phase (380 ms on OMAT) evaluates up to 65 sampled intervals x 5 rows per power;

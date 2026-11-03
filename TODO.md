@@ -171,3 +171,7 @@ has the detail behind most items; this list is the order to work through them in
       other reference code (clean room, see `CLAUDE.md`).
 - [ ] Decide the paper or preprint scope: engine design, accuracy qualification, benchmarks on named hardware,
       comparison with mace-torch and symmetrix-xl.
+
+- Spline table build (radial, #23 follow-up): the interval search (380 ms of ~1 s first call on MACE-OMAT-0
+  medium, CPU fp64) re-evaluates shared knots at every power of two; reuse the knots of n for 2n. A predicted
+  power-of-two search gave no gain (reverted, see PERF_NOTES "Kernel optimisation: radial").
