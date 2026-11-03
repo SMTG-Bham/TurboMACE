@@ -203,7 +203,7 @@ TurboMACE's fp32 engine is 1.9× faster than its own fp64 one. mace-torch (fp64,
 
 These come from a single GPU model and one test system; treat them as indicative. The bare engine call is another 5-10% faster than the torch-sim path (see `PERF_NOTES.md`). `bench/` has the benchmark scripts.
 
-How it gets there on CUDA: each convolution layer and the symmetric contraction are specialised at load time with NVRTC (paths, Clebsch-Gordan entries and component indices become compile-time constants, so accumulators live in registers). Models whose contraction is very large, or that use the Att block's materialised weights, fall back to the generic kernels automatically.
+How it gets there on CUDA: each convolution layer and the symmetric contraction are specialised at load time with NVRTC (paths, Clebsch-Gordan entries and component indices become compile-time constants, so accumulators live in registers). Models whose contraction is very large fall back to the generic kernels automatically; the Att block's materialised weights have their own specialised kernels. Attention models (#23): the first attention block's radial MLP depends only on r and the two species, so it is exported as an element-pair spline radial; later blocks run a lean per-edge MLP whose output GEMM writes the convolution weights directly. On a production-sized synthetic attention model (128x0e+128x1o, 1080-atom SrTiO3, A100) a step takes 15.9 ms in fp64 and 12.6 ms in fp32, 1.9x faster than before, with 2.7x less device memory; on 16 Ice Lake cores (625 atoms) 2.6x faster (see `PERF_NOTES.md`).
 
 ### Batched relaxation and MD (`turbomace.relax`, `turbomace.md`)
 
