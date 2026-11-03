@@ -1,5 +1,6 @@
-"""CPU symmetric contraction kernels (#23): the depth-first walk in channel chunks (default), the chunked
-per-block kernel (TM_SYMCON_DFS=0) and the whole-row kernel (TM_SYMCON_DFS=0 TM_SYMCON_CHUNK=0) agree.
+"""CPU symmetric contraction kernels (#23): the depth-first walk in channel chunks (default), the whole-row
+per-block kernel (TM_SYMCON_DFS=0) and the opt-in chunked per-block kernel (TM_SYMCON_DFS=0 TM_SYMCON_CHUNK=32)
+agree.
 The switches are read once per process, so each variant runs in its own process."""
 
 import json
@@ -28,12 +29,14 @@ print("@@" + json.dumps(out))
 CASES = {
     "corr4_l3": dict(hidden="8x0e+8x1o", max_ell=3, correlation=4),
     "hidden_l2": dict(hidden="16x0e+16x1o+16x2e", max_ell=2),
+    "c24": dict(hidden="24x0e+24x1o", max_ell=3),  # walk chunk falls back to 8 channels
     "c96": dict(hidden="96x0e+96x1o", max_ell=3, correlation=[3, 2]),
 }
 VARIANTS = {
     "default": {},
     "walk_w8": {"TM_SYMCON_CHUNK": "8"},
-    "chunked": {"TM_SYMCON_DFS": "0"},
+    "chunked": {"TM_SYMCON_DFS": "0", "TM_SYMCON_CHUNK": "32"},
+    "rows_default": {"TM_SYMCON_DFS": "0"},
     "rows": {"TM_SYMCON_DFS": "0", "TM_SYMCON_CHUNK": "0"},
 }
 

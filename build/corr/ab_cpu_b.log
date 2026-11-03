@@ -1,0 +1,35 @@
+affinity 16
+  run 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp64:6 base 124.069
+  run 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp64:6 walk 111.463
+  run 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp64:6 chunked 117.407
+  run 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp64:6 rows 124.879
+  run 0 c3_128:cpu:fp32:5 base 34.006
+  run 0 c3_128:cpu:fp32:5 walk 31.544
+  run 0 c3_128:cpu:fp32:5 chunked 43.016
+  run 0 c3_128:cpu:fp32:5 rows 34.294
+  run 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp64:6 rows 117.583
+  run 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp64:6 chunked 121.731
+  run 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp64:6 walk 121.611
+  run 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp64:6 base 121.178
+  run 1 c3_128:cpu:fp32:5 rows 33.949
+  run 1 c3_128:cpu:fp32:5 chunked 34.099
+  run 1 c3_128:cpu:fp32:5 walk 31.763
+  run 1 c3_128:cpu:fp32:5 base 34.109
+  run 2 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp64:6 base 118.555
+  run 2 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp64:6 walk 114.434
+  run 2 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp64:6 chunked 121.518
+  run 2 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp64:6 rows 117.237
+  run 2 c3_128:cpu:fp32:5 base 34.035
+  run 2 c3_128:cpu:fp32:5 walk 31.694
+  run 2 c3_128:cpu:fp32:5 chunked 34.099
+  run 2 c3_128:cpu:fp32:5 rows 43.602
+== /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace:cpu:fp64:6
+   base           median   121.178 ms  min   117.181  ( +0.0%)  runs 124.07 121.18 118.55  E=-8343.7019219354
+   walk           median   114.434 ms  min   109.833  ( -5.6%)  runs 111.46 121.61 114.43  E=-8343.7019219354
+   chunked        median   121.518 ms  min   116.135  ( +0.3%)  runs 117.41 121.73 121.52  E=-8343.7019219354
+   rows           median   117.583 ms  min   116.017  ( -3.0%)  runs 124.88 117.58 117.24  E=-8343.7019219354
+== c3_128:cpu:fp32:5
+   base           median    34.035 ms  min    33.853  ( +0.0%)  runs 34.01 34.11 34.03  E=-325.2481142810
+   walk           median    31.694 ms  min    31.383  ( -6.9%)  runs 31.54 31.76 31.69  E=-325.2481138451
+   chunked        median    34.099 ms  min    33.974  ( +0.2%)  runs 43.02 34.10 34.10  E=-325.2481142810
+   rows           median    34.294 ms  min    33.739  ( +0.8%)  runs 34.29 33.95 43.60  E=-325.2481142810

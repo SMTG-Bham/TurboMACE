@@ -297,7 +297,12 @@ struct SymconOp : Op {
   int chunk_w() const {
     static const int env = symcon_chunk_env();
     constexpr int VW = simd::Vec<real>::W;
-    const int w = env < 0 ? 32 : env;  // default 32 channels (single core, OMAT-0 / corr4: 16 and 8 are slower)
+    if (env < 0) {  // default 32 channels (single core, OMAT-0 / corr4: 16 and 8 are slower), else the widest
+      for (int w : {32, 16, 8, 4})  // that divides C
+        if (w % VW == 0 && C % w == 0) return w;
+      return 0;
+    }
+    const int w = env;
     if (w <= 0 || w % VW || C % w || (w != 4 && w != 8 && w != 16 && w != 32 && w != 64)) return 0;
     return w;
   }
@@ -573,7 +578,7 @@ struct SymconOp : Op {
         case 64: forward_walk<64>(g, in_, O); return;
       }
     }
-    if (const int w = chunk_w()) {
+    if (const int w = symcon_chunk_env() > 0 ? chunk_w() : 0) {  // chunked rows: opt-in, not faster than rows
       const real* in_ = eng.val(in[0]).data.data();
       real* O = eng.val(out).data.data();
       switch (w) {
@@ -604,7 +609,7 @@ struct SymconOp : Op {
         case 64: backward_walk<64>(g, in_, GO, GX, set); return;
       }
     }
-    if (const int w = chunk_w()) {
+    if (const int w = symcon_chunk_env() > 0 ? chunk_w() : 0) {  // chunked rows: opt-in, not faster than rows
       const real* in_ = Xv.data.data();
       const real* GO = eng.val(out).grad.data();
       real* GX = Xv.grad.data();
