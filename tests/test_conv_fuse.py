@@ -130,7 +130,7 @@ for name in NAMES:
         G = Graph(positions=g.positions, species=g.species, system=g.system, sender=g.sender[idx],
                   receiver=g.receiver[idx], shifts=g.shifts[idx], n_systems=g.n_systems)
         res = tm.compute_graph(G, forces=True, virial=True)
-        for k in ("energy", "forces", "virial"):
+        for k in ("energy", "forces", "dE_dstrain"):
             out[f"{name}/skin{skin}/{k}"] = res[k]
 np.savez(sys.argv[1], **out)
 '''
@@ -157,6 +157,6 @@ def test_cpu_fused_sender_skin_pair_dependent(tmp_path, precision):
     _close(res["def"], res["ref"], precision)
     tol = 1e-9 if precision == "fp64" else 2e-4
     for name in names:  # skin edges contribute nothing
-        for k in ("energy", "forces", "virial"):
+        for k in ("energy", "forces", "dE_dstrain"):
             a, b = res["def"][f"{name}/skin1.5/{k}"], res["def"][f"{name}/skin0.0/{k}"]
             assert np.abs(a - b).max() <= tol * max(1.0, float(np.abs(b).max())), (name, k)
