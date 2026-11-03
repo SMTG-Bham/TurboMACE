@@ -1,0 +1,6 @@
+=== LAMMPS sx fp32_capacity_no_n20 (40000 atoms) skin=0.5
+         0  -319529.1891 1551.082962 -317978.1062 51131.97569
+Loop time of 0.360098 on 1 procs for 2 steps with 40000 atoms
+Pair    | 0.35699    | 0.35699    | 0.35699    |   0.0 | 99.14
+Total wall time: 0:00:12
+=== LAMMPS sx fp32_capacity_yes_n74 (2026120 atoms) skin=0.5

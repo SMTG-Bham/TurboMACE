@@ -1,0 +1,25 @@
+PROBE_JSON {"package": "mt", "atoms_requested": 135, "precision": "fp64", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.17", "cuequivariance": "0.11.1", "cuequivariance-torch": "0.11.1", "cuequivariance-ops-torch-cu12
+PROBE_JSON {"package": "tm", "atoms_requested": 135, "precision": "fp32", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.16", "e3nn": "0.4.4", "ase": "3.29.0", "turbomace": "0.1.0"}, "atoms": 135, "scope": "e2e", "load
+PROBE_JSON {"package": "tm-tiled", "atoms_requested": 135, "precision": "fp32", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.16", "e3nn": "0.4.4", "ase": "3.29.0", "turbomace": "0.1.0"}, "atoms": 135, "scope": "e2e",
+PROBE_JSON {"package": "mt", "atoms_requested": 135, "precision": "fp32", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.17", "cuequivariance": "0.11.1", "cuequivariance-torch": "0.11.1", "cuequivariance-ops-torch-cu12
+PROBE_JSON {"package": "mt-cueq", "atoms_requested": 135, "precision": "fp32", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.17", "cuequivariance": "0.11.1", "cuequivariance-torch": "0.11.1", "cuequivariance-ops-torch
+PROBE_JSON {"package": "sx-cap", "atoms_requested": 135, "precision": "fp32", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.16", "symmetrix-xl": "0.1.1", "e3nn": "0.4.4", "ase": "3.29.0"}, "atoms": 135, "scope": "ase"
+PROBE_JSON {"package": "sx-thr", "atoms_requested": 135, "precision": "fp32", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.16", "symmetrix-xl": "0.1.1", "e3nn": "0.4.4", "ase": "3.29.0"}, "atoms": 135, "scope": "ase"
+PROBE_JSON {"package": "tm", "atoms_requested": 135, "precision": "fp64", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.16", "e3nn": "0.4.4", "ase": "3.29.0", "turbomace": "0.1.0"}, "atoms": 135, "scope": "e2e", "load
+PROBE_JSON {"package": "tm-tiled", "atoms_requested": 135, "precision": "fp64", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.16", "e3nn": "0.4.4", "ase": "3.29.0", "turbomace": "0.1.0"}, "atoms": 135, "scope": "e2e",
+PROBE_JSON {"package": "mt", "atoms_requested": 135, "precision": "fp64", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.17", "cuequivariance": "0.11.1", "cuequivariance-torch": "0.11.1", "cuequivariance-ops-torch-cu12
+PROBE_JSON {"package": "mt-cueq", "atoms_requested": 135, "precision": "fp64", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.17", "cuequivariance": "0.11.1", "cuequivariance-torch": "0.11.1", "cuequivariance-ops-torch
+PROBE_JSON {"package": "sx-cap", "atoms_requested": 135, "precision": "fp64", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.16", "symmetrix-xl": "0.1.1", "e3nn": "0.4.4", "ase": "3.29.0"}, "atoms": 135, "scope": "ase"
+PROBE_JSON {"package": "sx-thr", "atoms_requested": 135, "precision": "fp64", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.16", "symmetrix-xl": "0.1.1", "e3nn": "0.4.4", "ase": "3.29.0"}, "atoms": 135, "scope": "ase"
+mt-cueq-fp32 {'E': 5.879148728935332e-07, 'F': 2.0924179804537868e-05, 'S': 1.118044688462605e-07, 'ok': True}
+mt-cueq-fp64 {'E': 5.052748343182935e-15, 'F': 9.325873406851315e-15, 'S': 3.0531133177191805e-16, 'ok': True}
+mt-fp32 {'E': 3.163096641435038e-07, 'F': 2.241271421865587e-05, 'S': 9.690330765241284e-08, 'ok': True}
+mt-fp64 {'E': 0.0, 'F': 0.0, 'S': 0.0, 'ok': True}
+sx-cap-fp32 {'E': 1.312943721940327e-07, 'F': 4.134930873334053e-05, 'S': 3.0840117610717033e-07, 'ok': True}
+sx-cap-fp64 {'E': 1.282755420106696e-07, 'F': 4.131030801007851e-05, 'S': 2.7579234452082546e-07, 'ok': True}
+sx-thr-fp32 {'E': 1.312943721940327e-07, 'F': 4.134930873306297e-05, 'S': 3.084011761037009e-07, 'ok': True}
+sx-thr-fp64 {'E': 1.282755420106696e-07, 'F': 4.13103080105226e-05, 'S': 2.75792344517356e-07, 'ok': True}
+tm-fp32 {'E': 4.761479970141038e-08, 'F': 3.6822816197809582e-06, 'S': 1.528865918934419e-08, 'ok': True}
+tm-fp64 {'E': 2.47719408771782e-11, 'F': 1.7879785571550677e-07, 'S': 4.319952312537012e-10, 'ok': True}
+tm-tiled-fp32 {'E': 4.761479970141038e-08, 'F': 3.6822816197809582e-06, 'S': 1.528865918934419e-08, 'ok': True}
+tm-tiled-fp64 {'E': 2.47719408771782e-11, 'F': 1.7879785571550677e-07, 'S': 4.319952312537012e-10, 'ok': True}

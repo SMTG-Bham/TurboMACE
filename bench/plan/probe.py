@@ -105,8 +105,10 @@ def make_calc(a):
                               default_dtype="float32" if f32 else "float64", **kw), "ase"
     if a.package in ("sx-cap", "sx-thr"):
         from symmetrix import Symmetrix
-        return Symmetrix(m["sx"], dtype="float32" if f32 else "float64", use_kokkos=True,
-                         execution_profile="capacity" if a.package == "sx-cap" else "speed"), "ase"
+        kw = json.loads(a.sx_kw) if a.sx_kw else {}
+        c = Symmetrix(m["sx"], dtype="float32" if f32 else "float64", use_kokkos=True, streamed_edges="direct",
+                      execution_profile="capacity" if a.package == "sx-cap" else "speed", **kw)
+        return c, "ase"
     raise SystemExit(f"unknown package {a.package}")
 
 
@@ -115,7 +117,7 @@ def evaluate(calc, at, package):
         return calc.compute(at, forces=True, stress=True, max_atoms=len(at))
     at.calc = calc
     return dict(energy=at.get_potential_energy(), forces=at.get_forces(),
-                stress=at.get_stress() if at.pbc.all() else None)
+                stress=at.get_stress() if (at.pbc.all() and not os.environ.get('PROBE_NOSTRESS')) else None)
 
 
 def versions():
@@ -139,15 +141,18 @@ def main():
     ap.add_argument("--atoms", type=int, required=True)
     ap.add_argument("--calls", type=int, default=2)
     ap.add_argument("--spline-tol", type=float, default=1e-7)
+    ap.add_argument("--sx-kw", default="", help="JSON of extra Symmetrix() keyword arguments")
     ap.add_argument("--dump", default="", help="save E/F/S of the first call to this npz (fidelity)")
     a = ap.parse_args()
     out = dict(package=a.package, atoms_requested=a.atoms, precision=a.precision, model=a.model,
                affinity_cores=len(os.sched_getaffinity(0)), versions=versions())
     t_start = time.perf_counter()
     try:
-        watch = DeviceWatch()
-        import torch
-        at = perovskite(a.atoms) if a.structure == "srtio3" else water(a.atoms)
+        notorch = a.package.startswith('sx')  # symmetrix runs without torch in the process (own CUDA/Kokkos context)
+        if not notorch:
+            import torch
+        watch = DeviceWatch() if not notorch else None
+        at = perovskite(a.atoms, rattle=float(os.environ.get("PROBE_RATTLE", 0.02))) if a.structure == "srtio3" else water(a.atoms)
         out["atoms"] = len(at)
         t0 = time.perf_counter()
         calc, scope = make_calc(a)
@@ -159,7 +164,8 @@ def main():
                 at.positions += 0.002 * rng.normal(size=at.positions.shape)
             t0 = time.perf_counter()
             r = evaluate(calc, at, a.package)
-            torch.cuda.synchronize()
+            if not notorch:
+                torch.cuda.synchronize()
             times.append(time.perf_counter() - t0)
             if i == 0 and a.dump:
                 np.savez(a.dump, E=r["energy"], F=r["forces"], S=r["stress"])
@@ -172,8 +178,15 @@ def main():
                     except Exception as e:  # noqa: BLE001
                         out["memory_report_error"] = repr(e)
         out["call_s"] = times
-        out["peak_mem_mb"] = watch.finish()
-        out["bytes_per_atom"] = out["peak_mem_mb"] * 2**20 / len(at)
+        if a.package.startswith("sx"):
+            try:
+                out["sx_plan"] = str(getattr(calc, "execution_plan", ""))[:1500]
+                out["sx_jit"] = [str(getattr(calc, k, None)) for k in ("jit_status", "jit_reason")]
+            except Exception:  # noqa: BLE001
+                pass
+        if watch:
+            out["peak_mem_mb"] = watch.finish()
+            out["bytes_per_atom"] = out["peak_mem_mb"] * 2**20 / len(at)
         out["status"] = "ok"
     except BaseException as e:  # noqa: BLE001
         msg = repr(e)
