@@ -917,9 +917,22 @@ Before -> after on CUDA: fp64 1.90x, fp32 1.79x, device memory 2.7x / 2.4x less.
 engine changes (lean MLP + overwrite: 1.43x fp64, 1.34x fp32) from the exporter's first-block spline radial.
 OMAT-0 and OFF23 do not run any attention op and are unchanged within noise (run-to-run spread about 0.2 ms).
 
+**CPU re-run on the reserved cores (10:00-10:08, 16 threads, affinity checked, three rounds; `build/att/ab8c.log`;
+625 atoms).** These replace the CPU numbers above, which were taken before the opt_bench binding fix.
+
+| CPU, 625 atoms (ms; peak RSS) | base, old export | base, new export | new | new, `TM_ATT_OVW=0` |
+|---|---|---|---|---|
+| att128 fp32 | 225.8 (1.66 GB) | 151.7 (1.31 GB) | 90.5 (0.82 GB) | 91.5 |
+| att128 fp64 | | 298.1 (2.46 GB) | 175.3 (1.40 GB) | |
+| OMAT-0 medium SrTiO3 fp32 (1080 atoms) | 85.3 | | 85.4 | |
+
+CPU before -> after: fp32 2.5x (op workspaces 837 -> 163 MB, edge values 452 -> 324 MB); the engine changes alone
+1.68x fp32 and 1.70x fp64. OMAT-0 is unchanged.
+
 **3. dE/dR written, not zeroed and added (kept, `TM_ATT_OVW=0` for A/B).** The Att conv's receiver pass is the
 only reader of R and its paths cover every column, so it stores dE/dR instead of `+=` into a zeroed buffer:
-fp64 16.89 -> 15.66 ms (7%, one 553 MB memset and a read-modify-write less), fp32 13.20 -> 13.10 (within noise).
+fp64 16.89 -> 15.66 ms (7%, one 553 MB memset and a read-modify-write less), fp32 13.20 -> 13.10 (within noise);
+CPU fp32 91.5 -> 90.5 ms (1%).
 Bit-identical (tests/test_att.py).
 
 **Not tried / left over.** (a) The remaining CUDA edge-MLP time is its four cuBLAS GEMMs per direction (layer 2:
