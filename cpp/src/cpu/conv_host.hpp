@@ -536,7 +536,6 @@ struct ConvOp : Op {
     if (!Hv.needs_grad) return;
     real* GH = Hv.grad.data();
     const bool set = setf;  // every sender row is written
-    [[maybe_unused]] const int chunk = conv_chunk();
     TM_CONV_FOR(chunk)
     for (int64_t s = 0; s < N; ++s) {
       thread_local ScratchBuf w, gacc, Tb, tmp;
