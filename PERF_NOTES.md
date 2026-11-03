@@ -864,3 +864,17 @@ A/B (opt_bench, 5 alternating rounds x median of 20 calls, compute_graph E+F+S, 
 
 All differences are within run-to-run noise (ranges overlap). Result: no measurable gain on the complete call;
 readouts are below 2% of the CUDA call and under CUDA graphs (small systems) launch counts do not matter.
+
+CUDA graph coverage (is the automatic `N < 256` limit for graph replay still right?). A/B on the current head, steady state
+(same graph version every call), 3 alternating rounds x median of 20 E+F+S calls, ms, auto (no graphs at these sizes) vs
+`TM_GRAPH=1`:
+
+| case | auto | TM_GRAPH=1 |
+|---|---|---|
+| OMAT fp32 320 atoms | 2.921 | 2.920 |
+| OMAT fp32 625 atoms | 4.266 | 4.243 |
+| OMAT fp32 1080 atoms | 6.207 | 6.202 |
+| OFF23 small fp32, 192 waters (576 atoms) | 1.408 | 1.420 |
+| OMAT fp64 320 atoms | 3.727 | 3.752 |
+
+Replay gains nothing from 320 atoms up (the launches are hidden behind the GPU work), so the limit stays.
