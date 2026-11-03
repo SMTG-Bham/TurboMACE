@@ -56,6 +56,13 @@ TOL = {
     # tight tables: the remaining spline error is near the fp64 floor (engine-path and decomposition tests)
     "cpu/fp64/spline1e-10": dict(E=5e-13, F=1e-9, S=1e-10, NE=5e-13),
     "cuda/fp64/spline1e-10": dict(E=5e-13, F=1e-9, S=1e-10, NE=5e-13),
+    # att: since #23 the first attention block's radial MLP (a function of r and the two species) is splined like
+    # any other radial; the randomised model's cancellations amplify the spline error (measured 1e-7: E 5.3e-9,
+    # F 3.1e-7, S 3.6e-7, NE 7.0e-9; 1e-10: S 3.1e-10, NE 3.7e-13, relative to outputs of order 1e5)
+    "cpu/fp64/spline1e-7|att": dict(E=2e-8, F=1e-6, S=1.2e-6, NE=2.5e-8),
+    "cuda/fp64/spline1e-7|att": dict(E=2e-8, F=1e-6, S=1.2e-6, NE=2.5e-8),
+    "cpu/fp64/spline1e-10|att": dict(E=5e-13, F=1e-9, S=1e-9, NE=1.5e-12),
+    "cuda/fp64/spline1e-10|att": dict(E=5e-13, F=1e-9, S=1e-9, NE=1.5e-12),
     # float32 features and float spline coefficients
     "cpu/fp32/exact": dict(E=1e-6, F=5e-6, S=1e-6, NE=3e-6),
     "cpu/fp32/spline1e-7": dict(E=1e-6, F=5e-6, S=1e-6, NE=3e-6),
