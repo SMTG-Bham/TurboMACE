@@ -2,6 +2,8 @@
 // turbomace.model.lower: change them together.
 #include "turbomace/tmace_reader.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -354,6 +356,104 @@ struct Builder {
   void It(const std::string& k, const Tensor& t) { I(k, to_i(t), t.shape); }
 };
 
+// turbomace.model.fuse_nl_gate: gate(node_div(m1, rho) + res) -> nl_gate(m1, rho, res), the res linear narrowed to
+// the blocks it writes, value ids renumbered without the removed values (reserved ids 0-2 kept). TM_NL_FUSE=0 off.
+void fuse_nl_gate(Lowered& L) {
+  if (const char* e = std::getenv("TM_NL_FUSE")) {
+    std::string v(e);
+    while (!v.empty() && std::isspace((unsigned char)v.back())) v.pop_back();
+    while (!v.empty() && std::isspace((unsigned char)v.front())) v.erase(v.begin());
+    if (v == "0") return;
+  }
+  auto& ops = L.ops;
+  std::map<int, size_t> producer;
+  std::map<int, int> uses;
+  for (size_t j = 0; j < ops.size(); ++j) {
+    producer[ops[j].out] = j;
+    for (int v : ops[j].in) ++uses[v];
+  }
+  auto prod = [&](int v) -> long { auto it = producer.find(v); return it == producer.end() ? -1 : long(it->second); };
+  auto used_once = [&](int v) { auto it = uses.find(v); return it != uses.end() && it->second == 1; };
+  std::vector<char> dead(ops.size(), 0);
+  for (size_t j = 0; j < ops.size(); ++j) {
+    OpCall& c = ops[j];
+    if (c.kind != "gate" || c.in.size() != 1) continue;
+    const int s = c.in[0];
+    const long ja = prod(s);
+    if (ja < 0 || ops[size_t(ja)].kind != "add" || !used_once(s) || dead[size_t(ja)]) continue;
+    const int p = ops[size_t(ja)].in[0], q = ops[size_t(ja)].in[1];
+    if (p == q) continue;
+    long jd = -1;
+    int res = -1;
+    for (int t = 0; t < 2 && jd < 0; ++t) {
+      const int d = t == 0 ? p : q, r = t == 0 ? q : p;
+      const long k = prod(d);
+      if (k >= 0 && ops[size_t(k)].kind == "node_div" && used_once(d) && !dead[size_t(k)]) {
+        jd = k;
+        res = r;
+      }
+    }
+    if (jd < 0) continue;
+    const int m1 = ops[size_t(jd)].in[0], rho = ops[size_t(jd)].in[1];
+    if (res == m1 || res == rho || m1 == rho) continue;
+    const auto& xin = c.params.I.at("irreps_in");
+    const int64_t nb = int64_t(xin.size() / 3);
+    std::vector<int64_t> res_blocks;
+    for (int64_t b = 0; b < nb; ++b) res_blocks.push_back(b);
+    const long jr = prod(res);
+    if (jr >= 0 && (ops[size_t(jr)].kind == "linear" || ops[size_t(jr)].kind == "elem_linear") && used_once(res) &&
+        !ops[size_t(jr)].params.I.count("bias_blocks")) {
+      Params& rp = ops[size_t(jr)].params;
+      auto& paths = rp.I.at("paths");
+      std::vector<int64_t> hit;
+      for (size_t k = 1; k < paths.size(); k += 2) hit.push_back(paths[k]);
+      std::sort(hit.begin(), hit.end());
+      hit.erase(std::unique(hit.begin(), hit.end()), hit.end());
+      if (!hit.empty() && int64_t(hit.size()) < nb) {
+        const auto& io = rp.I.at("irreps_out");
+        std::vector<int64_t> nio;
+        for (int64_t bo : hit) nio.insert(nio.end(), io.begin() + 3 * bo, io.begin() + 3 * bo + 3);
+        for (size_t k = 1; k < paths.size(); k += 2)
+          paths[k] = int64_t(std::lower_bound(hit.begin(), hit.end(), paths[k]) - hit.begin());
+        rp.shape["irreps_out"] = {int64_t(nio.size())};
+        rp.I["irreps_out"] = std::move(nio);
+        res_blocks = hit;
+      }
+    }
+    Params np = c.params;
+    np.I["res_blocks"] = res_blocks;
+    np.shape["res_blocks"] = {int64_t(res_blocks.size())};
+    for (const char* k : {"a", "b"}) {
+      np.F[k] = ops[size_t(jd)].params.F.at(k);
+      np.shape[k] = ops[size_t(jd)].params.shape.at(k);
+    }
+    c.kind = "nl_gate";
+    c.in = {m1, rho, res};
+    c.params = std::move(np);
+    dead[size_t(ja)] = dead[size_t(jd)] = 1;
+  }
+  if (std::find(dead.begin(), dead.end(), char(1)) == dead.end()) return;
+  std::vector<OpCall> kept;
+  for (size_t j = 0; j < ops.size(); ++j)
+    if (!dead[j]) kept.push_back(std::move(ops[j]));
+  std::vector<char> used(size_t(L.n_values), 0);
+  used[0] = used[1] = used[2] = 1;  // turbomace.model.RESERVED
+  for (const auto& c : kept) {
+    for (int v : c.in) used[size_t(v)] = 1;
+    used[size_t(c.out)] = 1;
+  }
+  std::vector<int> nid(used.size(), -1);
+  int n = 0;
+  for (size_t v = 0; v < used.size(); ++v)
+    if (used[v]) nid[v] = n++;
+  for (auto& c : kept) {
+    for (int& v : c.in) v = nid[size_t(v)];
+    c.out = nid[size_t(c.out)];
+  }
+  L.n_values = n;
+  ops = std::move(kept);
+}
+
 }  // namespace
 
 Lowered read(const std::string& path) {
@@ -609,6 +709,7 @@ Lowered read(const std::string& path) {
     c.params = std::move(B.p);
     L.ops.push_back(std::move(c));
   }
+  fuse_nl_gate(L);
   return L;
 }
 
