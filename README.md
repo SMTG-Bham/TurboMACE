@@ -247,6 +247,7 @@ On Apple Silicon `pip install -e .` also builds the Metal backend; it needs only
 | `TM_OVERWRITE=0` | CPU: zero every gradient and accumulate, instead of letting each gradient's first writer overwrite it (A/B; about 1% slower) |
 | `TM_CONV_FUSE=0/1` | Conv sender pass (dE/dH) formed in the receiver pass through each edge's reverse edge, when the neighbour list is symmetric and the radial weights do not depend on the edge direction. CPU: on by default (`0` disables). CUDA: off by default (it was not faster), `1` turns it on (A/B) |
 | `TM_CONV_CHUNK=n` | CPU: nodes per OpenMP dynamic-schedule chunk in the conv loops (default 4; A/B) |
+| `TM_NODE_DIV=0/1` | Density-normalised blocks (MPA-0 style): `0` the previous `node_div`/`edge_sum` kernels (CPU and CUDA); `1` (CUDA) the vectorised kernels without the fused `edge_sum`. Default: vectorised `node_div` with `edge_sum` fused into it on untiled CUDA plans (A/B) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
 | `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module: `base` (portable x86-64), `v3` (AVX2+FMA), `v4` (AVX-512). Default: the newest one the CPU supports; an unsupported or missing choice falls back to `base` |

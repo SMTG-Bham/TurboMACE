@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include "ops_common.hpp"
@@ -297,9 +298,40 @@ struct EdgeSumOp : Op {
     eng.val(out).kind = Kind::NodeScalar;
     eng.val(out).cols = 1;
   }
+  // d(column)/dr per edge, evaluated in the forward pass with the value (same table row, same arithmetic as the
+  // backward's own evaluation), so the backward is a streaming pass (#23 density follow-up; TM_NODE_DIV=0: the
+  // backward evaluates the table again)
+  std::vector<real> dv;
+  bool dv_ok = false;
+  int64_t dv_na = -1;  // the rows the forward evaluated (the backward must see the same)
+  static bool keep_dv() {
+    static const bool on = [] { const char* v = std::getenv("TM_NODE_DIV"); return !(v && std::string(v) == "0"); }();
+    return on;
+  }
+  size_t workspace_bytes() const override { return dv.capacity() * sizeof(real); }
+  void release_workspace() override {
+    std::vector<real>().swap(dv);
+    dv_ok = false;
+  }
   void forward(Engine& eng, const Graph& g) override {
     const RadialFn* R = get_radial(eng, in[0]);
     real* o = eng.val(out).data.data();
+    dv_ok = keep_dv();
+    dv_na = g.NA;
+    if (dv_ok) {
+      if (int64_t(dv.size()) < g.E) dv.resize(size_t(g.E));
+      real* d = dv.data();
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < g.NA; ++n) {
+        real s = 0, v;
+        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+          R->eval(g, e, col, 1, &v, &d[e]);
+          s += v;
+        }
+        o[n] = s;
+      }
+      return;
+    }
     TM_PARALLEL_FOR
     for (int64_t n = 0; n < g.NA; ++n) {
       real s = 0, v;
@@ -314,6 +346,14 @@ struct EdgeSumOp : Op {
     const RadialFn* R = get_radial(eng, in[0]);
     const real* go = eng.val(out).grad.data();
     real* gr = eng.val(eng.r_id).grad.data();
+    if (dv_ok && dv_na == g.NA) {
+      dv_ok = false;
+      const real* d = dv.data();
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < g.NA; ++n)
+        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) gr[e] += go[n] * d[e];
+      return;
+    }
     TM_PARALLEL_FOR
     for (int64_t n = 0; n < g.NA; ++n)
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
@@ -337,10 +377,32 @@ struct NodeDivOp : Op {
     eng.val(out).kind = Kind::NodeFeat;
     eng.val(out).ir = eng.val(in[0]).ir;
   }
+  // TM_NODE_DIV=0: the per-block loops below (one parallel region per irreps block, a scratch vector for
+  // dE/drho); otherwise one parallel region over nodes doing every block (#23 density follow-up), same arithmetic
+  static bool fused() {
+    static const bool on = [] { const char* v = std::getenv("TM_NODE_DIV"); return !(v && std::string(v) == "0"); }();
+    return on;
+  }
   void forward(Engine& eng, const Graph& g) override {
     const Value& X = eng.val(in[0]);
     const real* rho = eng.val(in[1]).data.data();
     real* y = eng.val(out).data.data();
+    if (fused()) {
+      const int nbk = int(X.ir.b.size());
+      const real* xd = X.data.data();
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < g.NA; ++n) {
+        const real inv = real(1) / (a * rho[n] + b);
+        for (int bi = 0; bi < nbk; ++bi) {
+          const int64_t w = X.ir.block_dim(bi), o = g.N * X.ir.b[size_t(bi)].off + n * w;
+          const real* xb = xd + o;
+          real* yb = y + o;
+#pragma omp simd
+          for (int64_t k = 0; k < w; ++k) yb[k] = xb[k] * inv;
+        }
+      }
+      return;
+    }
     for (size_t bi = 0; bi < X.ir.b.size(); ++bi) {
       const int64_t w = X.ir.block_dim(int(bi));
       const real* xb = X.data.data() + g.N * X.ir.b[bi].off;
@@ -357,8 +419,49 @@ struct NodeDivOp : Op {
     Value& Rho = eng.val(in[1]);
     const real* gy = eng.val(out).grad.data();
     const real* y = eng.val(out).data.data();
-    std::vector<real> grho(Rho.needs_grad ? g.N : 0, real(0));
     const bool set_x = ovw(0);
+    if (fused()) {
+      const int nbk = int(X.ir.b.size());
+      const bool gxn = X.needs_grad, grn = Rho.needs_grad, set_r = ovw(1);
+      real* gxd = gxn ? X.grad.data() : nullptr;
+      real* grd = grn ? Rho.grad.data() : nullptr;
+      const real* rd = Rho.data.data();
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < g.NA; ++n) {
+        const real inv = real(1) / (a * rd[n] + b);
+        real gr = 0;
+        for (int bi = 0; bi < nbk; ++bi) {
+          const int64_t w = X.ir.block_dim(bi), o = g.N * X.ir.b[size_t(bi)].off + n * w;
+          const real* gyb = gy + o;
+          const real* yb = y + o;
+          if (gxn) {
+            real* gxb = gxd + o;
+            if (set_x) {
+#pragma omp simd
+              for (int64_t k = 0; k < w; ++k) gxb[k] = gyb[k] * inv;
+            } else {
+#pragma omp simd
+              for (int64_t k = 0; k < w; ++k) gxb[k] = gxb[k] + gyb[k] * inv;
+            }
+          }
+          if (grn) {
+            // 8 interleaved partial sums combined in a fixed order (vectorisable, deterministic; the
+            // sequential sum of TM_NODE_DIV=0 was latency bound)
+            real p[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+            int64_t k = 0;
+            for (; k + 8 <= w; k += 8)
+#pragma omp simd
+              for (int j = 0; j < 8; ++j) p[j] += gyb[k + j] * yb[k + j];
+            for (; k < w; ++k) p[k & 7] += gyb[k] * yb[k];
+            const real acc = ((p[0] + p[4]) + (p[1] + p[5])) + ((p[2] + p[6]) + (p[3] + p[7]));
+            gr += -a * acc * inv;
+          }
+        }
+        if (grn) grd[n] = set_r ? gr : grd[n] + gr;
+      }
+      return;
+    }
+    std::vector<real> grho(Rho.needs_grad ? g.N : 0, real(0));
     for (size_t bi = 0; bi < X.ir.b.size(); ++bi) {
       const int64_t w = X.ir.block_dim(int(bi));
       const int64_t base = g.N * X.ir.b[bi].off;

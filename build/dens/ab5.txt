@@ -1,0 +1,36 @@
+bench affinity 16 OMP=16
+r0 mpa0 cpu fp64 n=5 base: 98.372 ms (min 86.447) ['AFF 16']
+r0 mpa0 cpu fp64 n=5 nd0: 98.682 ms (min 86.313) ['AFF 16']
+r0 mpa0 cpu fp64 n=5 nd2: 97.786 ms (min 85.523) ['AFF 16']
+r0 mpa0 cpu fp32 n=5 base: 55.323 ms (min 54.357) ['AFF 16']
+r0 mpa0 cpu fp32 n=5 nd0: 54.842 ms (min 54.351) ['AFF 16']
+r0 mpa0 cpu fp32 n=5 nd2: 54.074 ms (min 53.536) ['AFF 16']
+r1 mpa0 cpu fp64 n=5 nd2: 98.657 ms (min 86.535) ['AFF 16']
+r1 mpa0 cpu fp64 n=5 nd0: 98.365 ms (min 87.585) ['AFF 16']
+r1 mpa0 cpu fp64 n=5 base: 98.246 ms (min 85.991) ['AFF 16']
+r1 mpa0 cpu fp32 n=5 nd2: 54.054 ms (min 53.773) ['AFF 16']
+r1 mpa0 cpu fp32 n=5 nd0: 54.206 ms (min 53.989) ['AFF 16']
+r1 mpa0 cpu fp32 n=5 base: 54.559 ms (min 54.304) ['AFF 16']
+r2 mpa0 cpu fp64 n=5 base: 94.337 ms (min 85.853) ['AFF 16']
+r2 mpa0 cpu fp64 n=5 nd0: 97.954 ms (min 85.753) ['AFF 16']
+r2 mpa0 cpu fp64 n=5 nd2: 97.468 ms (min 85.430) ['AFF 16']
+r2 mpa0 cpu fp32 n=5 base: 54.176 ms (min 53.810) ['AFF 16']
+r2 mpa0 cpu fp32 n=5 nd0: 54.351 ms (min 53.836) ['AFF 16']
+r2 mpa0 cpu fp32 n=5 nd2: 54.463 ms (min 54.036) ['AFF 16']
+r3 mpa0 cpu fp64 n=5 nd2: 98.262 ms (min 85.412) ['AFF 16']
+r3 mpa0 cpu fp64 n=5 nd0: 98.426 ms (min 85.308) ['AFF 16']
+r3 mpa0 cpu fp64 n=5 base: 98.544 ms (min 85.693) ['AFF 16']
+r3 mpa0 cpu fp32 n=5 nd2: 54.270 ms (min 53.678) ['AFF 16']
+r3 mpa0 cpu fp32 n=5 nd0: 54.752 ms (min 53.879) ['AFF 16']
+r3 mpa0 cpu fp32 n=5 base: 54.228 ms (min 53.894) ['AFF 16']
+== summary: median of per-round medians (all rounds)
+mpa0 cpu fp64 n=5: base 98.309 [98.37, 98.25, 94.34, 98.54] | nd0 98.395 [98.68, 98.36, 97.95, 98.43] | nd2 98.024 [97.79, 98.66, 97.47, 98.26]
+mpa0 cpu fp32 n=5: base 54.394 [55.32, 54.56, 54.18, 54.23] | nd0 54.551 [54.84, 54.21, 54.35, 54.75] | nd2 54.172 [54.07, 54.05, 54.46, 54.27]
+mpa0 cpu fp64 fwd node_div: base 0.3475 | nd0 0.3370 | nd2 0.3035
+mpa0 cpu fp64 bwd node_div: base 0.4070 | nd0 0.4150 | nd2 0.3320
+mpa0 cpu fp64 fwd edge_sum: base 0.1455 | nd0 0.1420 | nd2 0.1795
+mpa0 cpu fp64 bwd edge_sum: base 0.1625 | nd0 0.1575 | nd2 0.0200
+mpa0 cpu fp32 fwd node_div: base 0.1275 | nd0 0.1345 | nd2 0.1015
+mpa0 cpu fp32 bwd node_div: base 0.3165 | nd0 0.3260 | nd2 0.1465
+mpa0 cpu fp32 fwd edge_sum: base 0.1380 | nd0 0.1335 | nd2 0.1675
+mpa0 cpu fp32 bwd edge_sum: base 0.1580 | nd0 0.1580 | nd2 0.0120

@@ -68,6 +68,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_OVERWRITE=0` | CPU: zero every gradient and accumulate into it, instead of letting a gradient's first writer overwrite it (#23, A/B; ~1% slower) |
 | `TM_CONV_FUSE=0/1` | Conv dE/dH formed in the receiver pass through reverse edges when the list is symmetric and the radial weights direction-independent (#23 residual). CPU: default on, 0 off. CUDA: opt-in (`1`; not faster than opt-base on any model measured), untiled NVRTC path, device symmetry check per graph epoch (`graph_epoch`, `symf`) |
 | `TM_CONV_CHUNK=n` | CPU: nodes per dynamic-schedule chunk in the conv node loops (default 4, was 16; #23 residual, 5-7% faster at 1080 atoms and 16 threads) |
+| `TM_NODE_DIV=0/1` | `node_div` (density blocks): `0` the previous kernels (CPU and CUDA; CPU `edge_sum` re-evaluates d/dr in its backward instead of keeping it from the forward); `1` CUDA vectorised kernels without the fused `edge_sum`; default (unset/2) also fuses rho's `edge_sum` forward (untiled, no checkpointing) and backward (untiled) into `node_div` on CUDA (#23 density, A/B) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy (CUDA also: tile choice, tiled layers' kept/replayed values, each gradient's first writer) |
 | `TM_TILE_KEEP=0/1` | CUDA: initial `engine.keep_tiles` (0 replay, 1 keep tiled layers' backward reads; default automatic) |
@@ -147,7 +148,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 ## NEEDS TESTING
 1. **The CI workflows** (`.github/workflows/ci.yml`, `wheels.yml`) have never run. That covers CPU tests on Linux and macOS, the CUDA compile job in the `nvidia/cuda` container, and cibuildwheel (Linux OpenBLAS, macOS libomp).
 2. **Real foundation models beyond MACE-MP-0 medium and OMAT medium** have not been run. Missing:
-   - MP-0 small, MPA-0 (Density + Agnesi + ZBL);
+   - MP-0 small (MPA-0 medium (Density + Agnesi + ZBL) checked by hand on SrTiO3 135 atoms, #23 density: CPU/CUDA fp64 1.3e-10 eV/atom and 1.4e-7 eV/A against mace-torch, fp32 within 2.8e-7 eV/atom and 3e-6 eV/A; `tests/test_mace_mpa.py` with `TM_MPA0_MODEL`, slow);
    - (done: MACE-OFF23 small and medium against mace-torch in `tests/test_mace_off.py`, water box, periodic organics with H C N O S F P Cl, a cluster: fp64 CPU/CUDA within 2e-11 eV/atom and 2.6e-7 eV/A, CUDA fp32 within 7e-8 eV/atom and 1.8e-6 eV/A; run with `TM_MACE_OFF_DIR` pointing at the checkpoints);
    - a real multihead model (e.g. MH-1);
    - a real model using embedding_specs (e.g. OMOL) or the NonLinear block.
