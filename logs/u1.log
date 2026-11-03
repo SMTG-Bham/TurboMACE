@@ -1,0 +1,117 @@
+=== 18:53:42 U1 tm(tmace) omat0 fp64
+setup {'import_s': 1.922637299168855, 'load_s': 0.08877109410241246}
+first call 8.117626396007836 rss MB 2384.9921875
+{"row": "U1", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "source=tmace", "metric"
+=== 18:53:57 U1 tm(model) omat0 fp64
+setup {'import_s': 1.596470627002418, 'export_s': 27.468252325896174, 'load_s': 0.023498476017266512}
+first call 6.379055310040712 rss MB 2824.984375
+{"row": "U1", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "source=model", "metric"
+=== U1 mt omat0 fp64
+setup {'import_s': 4.745267651043832, 'load_s': 0.13091637985780835}
+first call 1.1173495021648705 rss MB 2491.26953125
+{"row": "U1", "package": "mt", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_ca
+=== U1 sx-cap omat0 fp64 cold
+setup {'import_s': 0.09094651322811842, 'load_s': 16.56556245079264}
+first call 0.8776890649460256 rss MB 1279.4140625
+{"row": "U1", "package": "sx-cap", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "cold_jit_cache", "m
+=== U1 sx-cap omat0 fp64 warm
+setup {'import_s': 0.09181725420057774, 'load_s': 16.39658594597131}
+first call 0.8709959927946329 rss MB 1279.82421875
+{"row": "U1", "package": "sx-cap", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "warm_jit_cache", "m
+=== U1 sx-thr omat0 fp64 cold
+setup {'import_s': 0.09158410923555493, 'load_s': 16.25621050130576}
+first call 0.8698794241063297 rss MB 1279.51171875
+{"row": "U1", "package": "sx-thr", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "cold_jit_cache", "m
+=== U1 sx-thr omat0 fp64 warm
+setup {'import_s': 0.09427108196541667, 'load_s': 16.238065394107252}
+first call 0.8712267018854618 rss MB 1279.453125
+{"row": "U1", "package": "sx-thr", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "warm_jit_cache", "m
+=== 18:56:16 U1 tm(tmace) omat0 fp32
+setup {'import_s': 1.9318518419750035, 'load_s': 0.08612659340724349}
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+first call 7.952775372192264 rss MB 1492.04296875
+{"row": "U1", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "source=tmace", "metric"
+=== 18:56:31 U1 tm(model) omat0 fp32
+setup {'import_s': 1.9674002318643034, 'export_s': 27.10074581997469, 'load_s': 0.01905215624719858}
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+first call 8.22562363371253 rss MB 1890.375
+{"row": "U1", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "source=model", "metric"
+=== U1 mt omat0 fp32
+setup {'import_s': 4.715241346973926, 'load_s': 0.133805925026536}
+first call 0.818420059978962 rss MB 1774.47265625
+{"row": "U1", "package": "mt", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_ca
+=== U1 sx-cap omat0 fp32 cold
+setup {'import_s': 0.09111551707610488, 'load_s': 16.84335174690932}
+first call 0.7477229563519359 rss MB 1194.53515625
+{"row": "U1", "package": "sx-cap", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "cold_jit_cache", "m
+=== U1 sx-cap omat0 fp32 warm
+setup {'import_s': 0.09081298904493451, 'load_s': 16.375023341737688}
+first call 0.7451111199334264 rss MB 1193.9375
+{"row": "U1", "package": "sx-cap", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "warm_jit_cache", "m
+=== U1 sx-thr omat0 fp32 cold
+setup {'import_s': 0.09204371273517609, 'load_s': 16.27494521299377}
+first call 0.7794018862769008 rss MB 1195.83984375
+{"row": "U1", "package": "sx-thr", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "cold_jit_cache", "m
+=== U1 sx-thr omat0 fp32 warm
+setup {'import_s': 0.09126722626388073, 'load_s': 16.18306751875207}
+first call 0.7499898602254689 rss MB 1194.01953125
+{"row": "U1", "package": "sx-thr", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "warm_jit_cache", "m
+=== 18:58:51 U1 tm(tmace) off23m fp64
+setup {'import_s': 1.9340508398599923, 'load_s': 0.07228134386241436}
+first call 1.3051658920012414 rss MB 732.0625
+{"row": "U1", "package": "tm", "model": "off23m", "device": "IceLake", "precision": "fp64", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "source=tmace", "metric"
+=== 18:59:00 U1 tm(model) off23m fp64
+setup {'import_s': 1.9852012689225376, 'export_s': 5.462593272794038, 'load_s': 0.00416230596601963}
+first call 0.9879433391615748 rss MB 1202.4453125
+{"row": "U1", "package": "tm", "model": "off23m", "device": "IceLake", "precision": "fp64", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "source=model", "metric"
+=== U1 mt off23m fp64
+setup {'import_s': 4.46416554460302, 'load_s': 0.10117047280073166}
+first call 1.2773102852515876 rss MB 2754.36328125
+{"row": "U1", "package": "mt", "model": "off23m", "device": "IceLake", "precision": "fp64", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_ca
+=== U1 sx-cap off23m fp64 cold
+setup {'import_s': 0.04634096100926399, 'extract_s': 29.821136543992907, 'load_s': 145.55401988886297}
+first call 0.6160096540115774 rss MB 802.43359375
+{"row": "U1", "package": "sx-cap", "model": "off23m", "device": "IceLake", "precision": "fp64", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "cold_jit_cache", "m
+=== U1 sx-cap off23m fp64 warm
+setup {'import_s': 0.04690107423812151, 'load_s': 1.1996073848567903}
+first call 0.5201954678632319 rss MB 803.7265625
+{"row": "U1", "package": "sx-cap", "model": "off23m", "device": "IceLake", "precision": "fp64", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "warm_jit_cache", "m
+=== U1 sx-thr off23m fp64 cold
+setup {'import_s': 0.04573646327480674, 'load_s': 1.0695843398571014}
+first call 0.5307957399636507 rss MB 804.3046875
+{"row": "U1", "package": "sx-thr", "model": "off23m", "device": "IceLake", "precision": "fp64", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "cold_jit_cache", "m
+=== U1 sx-thr off23m fp64 warm
+setup {'import_s': 0.04602445475757122, 'load_s': 1.033305883873254}
+first call 0.5161641710437834 rss MB 805.13671875
+{"row": "U1", "package": "sx-thr", "model": "off23m", "device": "IceLake", "precision": "fp64", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "warm_jit_cache", "m
+=== 19:02:56 U1 tm(tmace) off23m fp32
+setup {'import_s': 1.9579959088005126, 'load_s': 0.09644176065921783}
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.17e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+first call 1.4337128247134387 rss MB 627.8359375
+{"row": "U1", "package": "tm", "model": "off23m", "device": "IceLake", "precision": "fp32", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "source=tmace", "metric"
+=== 19:03:05 U1 tm(model) off23m fp32
+setup {'import_s': 1.9662132770754397, 'export_s': 5.356286723166704, 'load_s': 0.0038125640712678432}
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.17e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+first call 1.0496217417530715 rss MB 1208.52734375
+{"row": "U1", "package": "tm", "model": "off23m", "device": "IceLake", "precision": "fp32", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "source=model", "metric"
+=== U1 mt off23m fp32
+setup {'import_s': 4.42950894497335, 'load_s': 0.10206854483112693}
+first call 0.8989233099855483 rss MB 1872.515625
+{"row": "U1", "package": "mt", "model": "off23m", "device": "IceLake", "precision": "fp32", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_ca
+=== U1 sx-cap off23m fp32 cold
+setup {'import_s': 0.04456528928130865, 'load_s': 158.98140257131308}
+first call 0.5274559650570154 rss MB 653.98828125
+{"row": "U1", "package": "sx-cap", "model": "off23m", "device": "IceLake", "precision": "fp32", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "cold_jit_cache", "m
+=== U1 sx-cap off23m fp32 warm
+setup {'import_s': 0.046618661377578974, 'load_s': 1.2869404130615294}
+first call 0.5254841321147978 rss MB 682.984375
+{"row": "U1", "package": "sx-cap", "model": "off23m", "device": "IceLake", "precision": "fp32", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "warm_jit_cache", "m
+=== U1 sx-thr off23m fp32 cold
+setup {'import_s': 0.045275417156517506, 'load_s': 1.095955444034189}
+first call 0.4457698683254421 rss MB 679.32421875
+{"row": "U1", "package": "sx-thr", "model": "off23m", "device": "IceLake", "precision": "fp32", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "cold_jit_cache", "m
+=== U1 sx-thr off23m fp32 warm
+setup {'import_s': 0.045365975238382816, 'load_s': 1.0610720291733742}
+first call 0.437210903968662 rss MB 653.75390625
+{"row": "U1", "package": "sx-thr", "model": "off23m", "device": "IceLake", "precision": "fp32", "structure": "water", "atoms": 192, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "warm_jit_cache", "m
+U1 DONE
