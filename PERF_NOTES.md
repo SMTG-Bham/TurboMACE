@@ -879,6 +879,11 @@ per layer in 26 us, 1.35 TB/s; backward 53 MB in 48 us), less so in fp32 (0.8-0.
 - CPU: one parallel region over the nodes doing every irreps block (was one per block plus a serial dE/drho pass and
   a g.N scratch vector per call), and the dE/drho dot product with 8 interleaved partial sums (was a sequential,
   latency-bound sum; the order changes, so forces agree with `TM_NODE_DIV=0` to rounding, energies bit for bit).
+- CPU: `edge_sum` keeps d(column)/dr per edge from its forward (the table row is located once; `R->eval` returns
+  value and derivative together) and the backward is a streaming pass over the edges (only when the backward sees
+  the same rows; `TM_NODE_DIV=0` evaluates the table again). Bit-identical. MPA-0 625 atoms, 16 threads (median of
+  2 alternating runs x 15 calls): edge_sum fwd + bwd 0.308 -> 0.200 ms fp64, 0.296 -> 0.180 ms fp32 (forward
+  +0.035 ms for the extra store, backward 0.16 -> 0.02 ms).
 
 Per-op (`TM_PROFILE`, MPA-0, median of 2 alternating runs x 15 calls, ms per call):
 
