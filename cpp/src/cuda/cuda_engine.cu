@@ -3633,6 +3633,104 @@ struct CSymcon : COp {
     return parts;
   }
 
+  // monomial value expression of block B, monomial index `mo` (stored ones are v<i>, leaves are computed)
+  static std::string sym_val(const Block& B, int n_store, int mo) {
+    if (mo < n_store) return "v" + std::to_string(mo);
+    const std::string x = "x" + std::to_string(B.last[mo]);
+    return B.parent[mo] < 0 ? x : "v" + std::to_string(B.parent[mo]) + " * " + x;
+  }
+  std::string gen_src() const {
+    std::ostringstream o;
+    o.precision(17);
+    o << "typedef " << (std::is_same_v<fp, float> ? "float" : "double") << " fp;\n";
+    std::string params, args_cf;
+    for (size_t b = 0; b < host.blocks.size(); ++b) params += ", const fp* __restrict__ cf" + std::to_string(b);
+    auto gather = [&](bool grad_out) {
+      std::ostringstream g;
+      g << "  const long long gid = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n  if (gid >= N * C) return;\n"
+        << "  const long long n = gid / C;\n  const int u = (int)(gid % C);\n";
+      for (int i = 0; i < host.n_comp; ++i) {
+        const auto& B = host.ir_in.b[host.comp_block[i]];
+        g << "  const fp x" << i << " = in[N * " << B.off << "LL + (n * " << 2 * B.l + 1 << "LL + " << host.comp_m[i]
+          << ") * C + u];\n";
+      }
+      g << "  const int slot = el_slot[" << (host.agnostic ? "0" : "species[n]") << "];\n";
+      (void)grad_out;
+      return g.str();
+    };
+    auto vdefs = [&](const Block& B, int n_store, const char* ind) {
+      std::ostringstream v;
+      for (int i = 0; i < n_store; ++i)
+        v << ind << "const fp v" << i << " = "
+          << (B.parent[i] < 0 ? "x" + std::to_string(B.last[i])
+                              : "v" + std::to_string(B.parent[i]) + " * x" + std::to_string(B.last[i]))
+          << ";\n";
+      return v.str();
+    };
+    // ---- forward
+    o << "extern \"C\" __global__ void symcon_fwd_jit(long long N, int C, const int* __restrict__ species, "
+         "const int* __restrict__ el_slot, const fp* __restrict__ in, fp* __restrict__ O"
+      << params << ") {\n"
+      << gather(false);
+    for (size_t b = 0; b < host.blocks.size(); ++b) {
+      const auto& B = host.blocks[b];
+      int n_store = 0;
+      for (auto pr : B.parent) n_store = std::max(n_store, pr + 1);
+      const int dd = 2 * B.L + 1, P = int(B.pM.size());
+      o << "  {\n    const fp* cf = cf" << b << " + (long long)slot * " << P << "LL * C + u;\n"
+        << vdefs(B, n_store, "    ");
+      for (int m = 0; m < dd; ++m) o << "    fp a" << m << " = 0;\n";
+      for (int q = 0; q < P; ++q)
+        o << "    a" << B.pM[q] << " += cf[" << q << "LL * C] * (" << sym_val(B, n_store, B.pmono[q]) << ");\n";
+      for (int m = 0; m < dd; ++m)
+        o << "    O[N * " << host.ir_out.b[b].off << "LL + (n * " << dd << "LL + " << m << ") * C + u] = a" << m << ";\n";
+      o << "  }\n";
+    }
+    o << "}\n";
+    // ---- backward
+    o << "extern \"C\" __global__ void symcon_bwd_jit(long long N, int C, const int* __restrict__ species, "
+         "const int* __restrict__ el_slot, const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX"
+      << params << ", int ovw) {\n"
+      << gather(true);
+    for (int i = 0; i < host.n_comp; ++i) o << "  fp gx" << i << " = 0;\n";
+    for (size_t b = 0; b < host.blocks.size(); ++b) {
+      const auto& B = host.blocks[b];
+      int n_store = 0;
+      for (auto pr : B.parent) n_store = std::max(n_store, pr + 1);
+      const int dd = 2 * B.L + 1, P = int(B.pM.size());
+      o << "  {\n    const fp* cf = cf" << b << " + (long long)slot * " << P << "LL * C + u;\n"
+        << vdefs(B, n_store, "    ");
+      for (int m = 0; m < dd; ++m)
+        o << "    const fp go" << m << " = GO[N * " << host.ir_out.b[b].off << "LL + (n * " << dd << "LL + " << m
+          << ") * C + u];\n";
+      for (int i = 0; i < n_store; ++i) o << "    fp gv" << i << " = 0;\n";
+      for (int q = 0; q < P; ++q) {
+        const int mo = B.pmono[q];
+        o << "    { const fp g = cf[" << q << "LL * C] * go" << B.pM[q] << "; ";
+        if (mo < n_store) o << "gv" << mo << " += g;";
+        else if (B.parent[mo] < 0) o << "gx" << B.last[mo] << " += g;";
+        else
+          o << "gx" << B.last[mo] << " += g * v" << B.parent[mo] << "; gv" << B.parent[mo] << " += g * x"
+            << B.last[mo] << ";";
+        o << " }\n";
+      }
+      for (int i = n_store - 1; i >= 0; --i) {
+        if (B.parent[i] < 0) o << "    gx" << B.last[i] << " += gv" << i << ";\n";
+        else
+          o << "    gx" << B.last[i] << " += gv" << i << " * v" << B.parent[i] << "; gv" << B.parent[i] << " += gv" << i
+            << " * x" << B.last[i] << ";\n";
+      }
+      o << "  }\n";
+    }
+    for (int i = 0; i < host.n_comp; ++i) {
+      const auto& B = host.ir_in.b[host.comp_block[i]];
+      const std::string at = "GX[N * " + std::to_string(B.off) + "LL + (n * " + std::to_string(2 * B.l + 1) + "LL + " +
+                             std::to_string(host.comp_m[i]) + ") * C + u]";
+      o << "  " << at << " = (ovw ? (fp)0 : " << at << ") + gx" << i << ";\n";
+    }
+    o << "}\n";
+    return o.str();
+  }
   // compile every part's forward and backward kernel (NVRTC programs in parallel threads), then load them
   bool build_parts(CudaEngineImpl& E) {
     const char* pe = std::getenv("TM_SYMCON_JIT_PART");
