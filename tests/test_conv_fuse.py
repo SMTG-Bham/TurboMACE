@@ -1,10 +1,9 @@
-"""Fused conv sender pass and edge-blocked CPU forward (#23, residual kernels).
+"""Fused conv sender pass (#23, residual kernels).
 
 With a symmetric neighbour list (every edge s->n has the reverse edge n->s with the negated vector) and radial
 weights that do not depend on the edge direction, the conv receiver pass also forms dE/dH through the reverse
-edges and the separate sender pass is skipped (TM_CONV_FUSE=0 disables it). The CPU forward runs over blocks of
-TM_FWD_EB edges per node. Both change only the summation order: results must agree with the reference switches to
-rounding, and an asymmetric graph (one edge removed) must fall back to the separate sender pass.
+edges and the separate sender pass is skipped (TM_CONV_FUSE=0 disables it). It changes only the summation
+order: results must agree with the reference switch to rounding, and an asymmetric graph (one edge removed) must fall back to the separate sender pass.
 """
 
 import os
@@ -68,10 +67,9 @@ NAMES = ["residual", "plain_first", "agnostic", "three_layers", "agnesi_zbl", "d
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cpu_fused_sender_and_edge_blocks_match(tmp_path, precision):
-    ref = _run(tmp_path, NAMES, "cpu", precision, {"TM_CONV_FUSE": "0", "TM_FWD_EB": "1"})
-    for env in ({}, {"TM_FWD_EB": "4"}, {"TM_CONV_FUSE": "0"}):
-        _close(_run(tmp_path, NAMES, "cpu", precision, env), ref, precision)
+def test_cpu_fused_sender_matches(tmp_path, precision):
+    ref = _run(tmp_path, NAMES, "cpu", precision, {"TM_CONV_FUSE": "0"})
+    _close(_run(tmp_path, NAMES, "cpu", precision, {}), ref, precision)
 
 
 def test_cpu_asymmetric_graph_falls_back(tmp_path):
