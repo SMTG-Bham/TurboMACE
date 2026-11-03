@@ -175,6 +175,9 @@ struct DValue {
   bool needs_grad = false;
   Slot data, grad;
   void* provider = nullptr;  // CudaRadial*
+  // edge value whose only reader (an Att conv's receiver pass) writes every element of its gradient: the
+  // gradient is not zeroed and the conv writes instead of adding (#23 att; set per call, TM_ATT_OVW=0 disables)
+  bool grad_overwrite = false;
   int64_t width() const { return kind == Kind::NodeFeat ? ir.dim : cols; }
 };
 
@@ -1670,6 +1673,7 @@ struct WSrc {
   fp* gWm = nullptr;
   const fp* dWm = nullptr;
   int64_t wstride = 0;
+  int64_t ovw = 0;  // gWm is not zeroed: write instead of add (every (edge, column) is written once)
 };
 
 // Forward convolution. A block is (node n, 32-channel slab); lane = channel, warp = owner of a subset of
@@ -1776,7 +1780,11 @@ __global__ void k_conv_bwd_recv(int64_t N, int64_t NH, ConvDev c, DSpline sp, WS
           gw += c.ecg[q] * Ye[m2] * hg;
           col[m2 * B] += c.ecg[q] * hg * w;
         }
-        if (ws.gWm) ws.gWm[e * ws.wstride + wc] += gw;  // thread-exclusive column
+        if (ws.gWm) {  // thread-exclusive column
+          fp* q = ws.gWm + e * ws.wstride + wc;
+          if (ws.ovw) *q = gw;
+          else *q += gw;
+        }
         if (!ws.Wm || ws.dWm) grp += gw * dw;
       }
     }
@@ -2789,7 +2797,7 @@ struct DSpline {
     return (b + t * (2 * cc + 3 * t * d)) * ih;
   }
 };
-struct WSrc { const fp* Wm; fp* gWm; const fp* dWm; long long ws; };
+struct WSrc { const fp* Wm; fp* gWm; const fp* dWm; long long ws; long long ovw; };
 __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_ptr, long long n, long long e) {
   long long lo = 0, hi = n - 1;
   while (lo < hi) {
@@ -2883,7 +2891,8 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
           o << " tq += (fp)" << I.cg[qs[i]] << " * hg" << I.m1[qs[i]] << "_" << I.M[qs[i]] << ";";
         o << " gw += y" << m2 << " * tq; gyl[" << m2 << "] += w * tq; }\n";
       }
-      if (wm) o << "        if (wm.gWm) wm.gWm[e * wm.ws + col] += gw;\n";
+      if (wm)
+        o << "        if (wm.gWm) { fp* q = wm.gWm + e * wm.ws + col; if (wm.ovw) *q = gw; else *q += gw; }\n";
       o << "        grp += gw * dw;\n      }\n";
     }
     o << "      }\n";  // channels of this thread
@@ -3126,7 +3135,26 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
   size_t sh_send() const {
     return sizeof(fp) * (4 * (2 * size_t(c.nT) + size_t(c.n_ins) * 32) + 4 * size_t(c.nci) * 32);
   }
+  // the receiver pass writes every column of every edge of a materialised edge value that only this conv
+  // reads (Att block), so its gradient needs no zeroing (#23 att)
+  bool gw_full = false;
   void prepare(CudaEngineImpl& E) override {
+    {
+      const DValue& v = E.val(in[2]);
+      int readers = 0;
+      for (const auto& op : E.ops)
+        for (int k : op->in) readers += k == in[2];
+      std::vector<char> hit(size_t(std::max<int64_t>(v.cols, 0)), 0);
+      bool ok = !v.provider && v.kind == Kind::Edge && readers == 1;
+      for (const auto& I : host.ins)
+        for (int64_t u = 0; ok && u < host.C; ++u) {
+          const int64_t col = I.w_off + u;
+          ok = col >= 0 && col < v.cols && !hit[size_t(col)];
+          if (ok) hit[size_t(col)] = 1;
+        }
+      for (char h : hit) ok = ok && h;
+      gw_full = ok;
+    }
     const size_t sh_f = sh_fwd();
     const size_t sh_b = sh_send();
     if (std::max(sh_f, sh_b) > E.max_shared)
@@ -3172,6 +3200,7 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
       w.Wm = v.data.p;
       w.gWm = v.needs_grad ? v.grad.p : nullptr;
       w.wstride = v.cols;
+      w.ovw = v.grad_overwrite ? 1 : 0;
     } else if (const auto* R = static_cast<const CudaRadial*>(v.provider); R->exact) {
       w.Wm = R->Wm.p;  // exact radial MLP (#23): materialised weights and dW/dr
       w.dWm = R->dWm.p;
@@ -6270,9 +6299,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     flush();
   };
   {
+    static const bool ovw_on = [] { const char* v = std::getenv("TM_ATT_OVW"); return !(v && std::string(v) == "0"); }();
+    for (auto& v : E.values) v.grad_overwrite = false;
+    if (ovw_on && E.active_tile_rows == 0 && !E.checkpoint && !E.halo.on)
+      for (auto& op : E.ops)
+        if (const auto* cv = dynamic_cast<const CConv*>(op.get()); cv && cv->gw_full)
+          E.val(cv->in[2]).grad_overwrite = true;
     std::vector<std::pair<fp*, int64_t>> regions = E.zero_init;
     for (auto& v : E.values)
-      if (v.needs_grad && v.grad.p && v.grad.p == v.grad.own.p)
+      if (v.needs_grad && v.grad.p && v.grad.p == v.grad.own.p && !v.grad_overwrite)
         regions.push_back({v.grad.p, v.kind == Kind::Edge ? Ne * v.cols : N * v.width()});
     zero(regions);
   }

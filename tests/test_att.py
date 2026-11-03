@@ -69,11 +69,13 @@ np.savez({out!r}, energy=r["energy"], forces=r["forces"], stress=r["stress"])
 """
 
 
-def _run(tmp_path, name, device, precision, lean):
-    out = tmp_path / f"{name}_{device}_{precision}_{int(lean)}.npz"
+def _run(tmp_path, name, device, precision, lean, extra=None):
+    tag = "_".join(f"{k}{v}" for k, v in (extra or {}).items())
+    out = tmp_path / f"{name}_{device}_{precision}_{int(lean)}{tag}.npz"
     env = os.environ.copy()
     env["TM_ATT_MLP"] = "1" if lean else "0"
     env["TM_ATT_PAIR"] = "0"  # both edge_mlp layers, so both paths run twice
+    env.update(extra or {})
     env.pop("TM_PROFILE", None)
     tests = str(Path(__file__).resolve().parent)
     src = _SCRIPT.format(tests=tests, name=name, device=device, precision=precision, out=str(out))
@@ -107,3 +109,19 @@ def test_att_lean_mlp_matches_original_cuda(tmp_path, name, precision):
     if not (core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA build and device")
     _lean_matches_original(tmp_path, name, "cuda", precision)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("jit", ["1", "0"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_att_conv_weight_gradient_overwrite_cuda(tmp_path, precision, jit):
+    """The Att conv's receiver pass writes dE/dR instead of adding into a zeroed buffer (TM_ATT_OVW=0 zeroes and
+    adds): bit-identical, on the NVRTC and the generic kernels."""
+    import torch
+    import turbomace._core as core
+    if not (core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    a = _run(tmp_path, "att_mixed", "cuda", precision, True, {"TM_ATT_OVW": "1", "TM_JIT": jit, "TM_GRAPH": "0"})
+    b = _run(tmp_path, "att_mixed", "cuda", precision, True, {"TM_ATT_OVW": "0", "TM_JIT": jit, "TM_GRAPH": "0"})
+    for k in ("energy", "forces", "stress"):
+        assert np.array_equal(a[k], b[k]), k
