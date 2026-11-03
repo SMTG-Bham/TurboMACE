@@ -861,15 +861,14 @@ load. Table memory and load + first call (CPU fp64, `TM_DEBUG=1`, MiB, shared ->
 | model / structure | tables | rows per table (mean) | memory | load + first call |
 |---|---|---|---|---|
 | OMAT-0 medium / SrTiO3 | 6 | 5304 -> 1413 | 1742 -> 464 | 8.9 -> 3.5 s |
-| OMAT-0 medium / mix8 | 28 | 5304 -> 1334 | 8131 -> 2045 | 33.7 -> 8.1 s |
+| OMAT-0 medium / mix8, 7 elements (2x2x2 cell) | 28 | 5304 -> 1334 | 8131 -> 2045 | 33.7 -> 8.1 s |
 | agnesi8 / org8 | 36 | 936 -> 594 | 1843 -> 1169 | 17.7 -> 4.3 s |
 | soft8 / org8 | 36 | 2616 -> 838 | 5150 -> 1649 | 39.0 -> 6.2 s |
 | nlsoft8 / org8 | 64 | 2808 -> 918 | 9839 -> 3217 | 110 -> 17.8 s |
 | MACE-MPA-0 medium / SrTiO3 | 6 | 2248 -> 1143 | 738 -> 376 | 13.3 -> 14.2 s* |
 | MACE-MPA-0 medium / mix8 | 36 | 2248 -> 1070 | 4431 -> 2109 | 77 -> 81 s* |
 
-(*) MPA-0 (`mace_mp(model="medium-mpa-0")`, Agnesi + ZBL, exported to `build/pr/models/mpa0.tmace`) load times were taken on the shared development cores (opt_run.sh) while other agents ran and are dominated by the 89-element model load, not the tables; the memory figures are exact. MPA-0 with 8 elements now fits the CPU budget in fp32 (1054 MiB; before 2215 MiB fell back to the exact MLP) but still just exceeds 2 GiB in fp64 (2109 MiB). fp32 halves each. OMAT-0 medium with 8 elements now fits the default 2 GiB CPU budget in fp64 (it fell back to the
-exact MLP, about 20x slower) and the CUDA budget in both precisions. Segment count (OMAT SrTiO3 / soft8, MiB):
+(*) MPA-0 (`mace_mp(model="medium-mpa-0")`, Agnesi + ZBL, exported to `build/pr/models/mpa0.tmace`) load times were taken on the shared development cores (opt_run.sh) while other agents ran and are dominated by the 89-element model load, not the tables; the memory figures are exact. MPA-0 with 8 elements fits the CPU budget in fp32 (1054 MiB; before 2215 MiB fell back to the exact MLP); in fp64 it needs P3 below. fp32 halves each. The OMAT mix8 row has only 7 distinct elements (the 2x2x2 cell); with all 8 (4x4x4 cell) per-pair grids need 2621 MiB in fp64 (36 tables), still over the CPU budget until P3, and fit the CUDA budget in both precisions. Segment count (OMAT SrTiO3 / soft8, MiB):
 32 segments 617 / 1752, 64: 520 / 1661, 128: 464 / 1649, 256: 478 / 1847 (128 kept). The sampled error stays at
 the 1e-7 target; energies move by the interpolation error (OMAT SrTiO3 1080 atoms CPU fp32 2.4e-5 eV total).
 
