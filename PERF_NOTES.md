@@ -895,3 +895,13 @@ elements only; with many elements the budget fallback (exact radial MLP, with it
 
 Before -> after (both kept, the model as exported now): CUDA fp64 29.7 -> 15.9 ms (1.87x), fp32 23.3 -> 12.6 ms
 (1.85x); CPU fp64 461 -> 176 ms (2.6x), fp32 231 -> 90 ms (2.6x).
+
+**Profile after (restart, 3 November 08:25; dev GPU 0, shared, so per-op shares only; att128p, 1080 atoms CUDA,
+625 atoms CPU).** CUDA fp32 13.2 ms: edge_mlp backward 3.5 + forward 3.5 (layer 2 only now, 61%), conv backward 1.4
+(receiver 1.0, sender 0.4), conv forward 0.4, linear 0.9 (fwd + bwd), symcon 0.2. CUDA fp64 16.1 ms: edge_mlp 4.0 +
+4.0 (50%), conv backward 2.9 (receiver 1.9, sender 1.0), conv forward 0.8, linear 0.85. CPU fp32 (16 threads, but
+the dev cores are shared, so the absolute time is not representative): linear fwd 275 + bwd 238 ms (52%), edge_mlp
+bwd 138 + fwd 114 (26%), conv 71, add 72, symcon 41. The remaining edge-MLP time is its cuBLAS/BLAS GEMMs over
+[E, 256] x [256, 256] and [E, 256] x [256, 1280]; on the CPU the linears (owned by residual) are now the largest
+item. A re-run of the before/after A/B on the reserved GPU (`build/att/spec7g.json`, `spec7c.json`, driver `q7.sh`)
+was queued at 08:25.
