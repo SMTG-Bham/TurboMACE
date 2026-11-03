@@ -13,6 +13,12 @@ CHARGES = [[1.0, -2.0, 0.0], [1.0, -2.0, 0.0], [2.0, 0.0, -1.0], [1.0, -2.0, 0.0
 SPINS = [[1.0, 3.0, 2.0], [1.0, 3.0, 2.0], [1.0, 1.0, 4.0], [1.0, 3.0, 2.0]]
 
 
+@pytest.fixture(autouse=True)
+def _default_switches(monkeypatch):
+    """These tests cover the new paths: the A/B switches must not turn them off (TM_EMB_SYSTEM is read at load)."""
+    monkeypatch.delenv("TM_EMB_SYSTEM", raising=False)
+
+
 @pytest.fixture(scope="module")
 def program():
     return export_model(make_model(embedding=True))
