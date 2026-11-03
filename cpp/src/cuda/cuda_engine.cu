@@ -4351,7 +4351,7 @@ void TM_ENGINE::set_regrow_tiles(bool on) {
 bool TM_ENGINE::regrow_tiles() const { return impl->regrow_tiles; }
 // Ops a tiled layer can run row by row (besides its leading conv)
 static const std::set<std::string>& row_local_ops() {
-  static const std::set<std::string> s = {"linear", "elem_linear", "add", "act", "gate", "node_div",
+  static const std::set<std::string> s = {"linear", "elem_linear", "add", "act", "gate", "node_div", "readout",
                                           "symcon", "edge_sum", "zbl", "energy"};
   return s;
 }
