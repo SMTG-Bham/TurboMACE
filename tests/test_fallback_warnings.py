@@ -27,6 +27,7 @@ def test_spline_budget_fallback_warns_once_and_stays_correct(case, precision):
         res = engine_on_oracle_graph(tm, o, version=1)
     assert len(rec) == 1
     assert tm.notices and "set_options" in tm.notices[0]
+    assert "on the CPU" in tm.notices[0] and "KB per edge" in tm.notices[0]  # cost and memory of the fallback
     with warnings.catch_warnings():  # the same notice is not repeated
         warnings.simplefilter("error", TurboMACEWarning)
         engine_on_oracle_graph(tm, o, version=2)

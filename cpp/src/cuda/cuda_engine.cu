@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <memory>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1858,8 +1859,43 @@ struct RexLayerDev {
   fp eps, cst;
   int act;
 };
+// The output cutoff folded into the input rows of a group's last (plain linear) layer, so that its GEMM writes the
+// final weights (#23 follow-up): fold 1 zeroes rows past r_cut (the basis carries the cutoff), fold 2 multiplies by
+// the cutoff c(r) in forward mode (x' = c x, dx' = c dx + c' x), as k_rex_out does after the layer.
+struct RexFold {
+  const double* r = nullptr;
+  double r_cut = 0;
+  int cut_p = 0, mode = 0;  // 0 none, 1 zero past r_cut, 2 multiply by the cutoff
+};
+__device__ __forceinline__ void rex_fold(const RexFold& F, int64_t e, fp& v, fp& dv) {
+  if (!F.mode) return;
+  const double re = F.r[e];
+  if (re >= F.r_cut) {
+    v = dv = 0;
+  } else if (F.mode == 2) {
+    double c, dc;
+    d_poly_cutoff(re, F.r_cut, F.cut_p, c, dc);
+    dv = dv * fp(c) + v * fp(dc);
+    v = v * fp(c);
+  }
+}
+// bias and activation (no LayerNorm) with their forward-mode derivatives, in place on Z: one thread per element
+__global__ void k_rex_act(int64_t Ne, int w, RexLayerDev L, RexFold F, fp* Z) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= Ne * w) return;
+  const int64_t e = i / w;
+  const int o = int(i - e * w);
+  fp v = Z[i] + (L.b ? L.b[o] : fp(0)), dv = Z[Ne * w + i];
+  if (L.act >= 0) {
+    dv = L.cst * d_dact(L.act, v) * dv;
+    v = L.cst * d_act(L.act, v);
+  }
+  rex_fold(F, e, v, dv);
+  Z[i] = v;
+  Z[Ne * w + i] = dv;
+}
 // bias, LayerNorm and activation with their forward-mode derivatives, in place on Z (one warp per edge)
-__global__ void k_rex_layer(int64_t Ne, int w, RexLayerDev L, fp* Z) {
+__global__ void k_rex_layer(int64_t Ne, int w, RexLayerDev L, RexFold F, fp* Z) {
   const int64_t e = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
   if (e >= Ne) return;
@@ -1895,6 +1931,7 @@ __global__ void k_rex_layer(int64_t Ne, int w, RexLayerDev L, fp* Z) {
       dv = L.cst * d_dact(L.act, v) * dv;
       v = L.cst * d_act(L.act, v);
     }
+    rex_fold(F, e, v, dv);
     z[o] = v;
     dz[o] = dv;
   }
@@ -2742,15 +2779,15 @@ struct CRadial : COp {
     R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
                           RadialOp::pair_grid_enabled());
     if (std::string n = R.host.fallback_notice; !n.empty()) {  // the CPU's slowdown figure does not apply here
-      const std::string cpu = "about 20x on MACE-OMAT-0 medium)";
-      if (const size_t at = n.find(cpu); at != std::string::npos) {
+      if (const size_t at = n.find(RadialOp::kExactCostCpu), close = n.find(')', at);
+          at != std::string::npos && close != std::string::npos) {
         char mem[320];
         snprintf(mem, sizeof mem,
                  "about 2x on MACE-OMAT-0 medium on an A100, and it keeps the radial weights and their r "
                  "derivatives of every edge on the GPU: %.1f KB per edge for this radial function, which tiling "
                  "cannot reduce, so it caps the system size)",
                  2.0 * double(R.host.n_out) * double(sizeof(fp)) / 1024.0);
-        n.replace(at, cpu.size(), mem);
+        n.replace(at, close + 1 - at, mem);
       }
       E.notify(n);
     }
@@ -2772,12 +2809,38 @@ struct CRadial : COp {
     R.Wm = DBuf<fp>();
     R.dWm = DBuf<fp>();
     {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column)
+      const auto t_il0 = std::chrono::steady_clock::now();
       const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (4 * no) : 0;
-      std::vector<std::decay_t<decltype(R.host.table[0])>> il(R.host.table.size());
-      for (int64_t q = 0; q < rows; ++q)
-        for (int64_t c = 0; c < no; ++c)
-          for (int k = 0; k < 4; ++k) il[size_t((q * no + c) * 4 + k)] = R.host.table[size_t((q * 4 + k) * no + c)];
-      R.table.upload(il);
+      // TM_TABLE_PAR=0 (A/B): the serial interleave into a zeroed vector plus the converting copy of
+      // DBuf::upload(vector). Default: one uninitialised device-typed buffer filled by the rows in parallel
+      // (MACE-OMAT-0 medium, three elements: 871 MB in fp32, three serial passes before).
+      static const bool par = [] {
+        const char* v = std::getenv("TM_TABLE_PAR");
+        return !(v && std::string(v) == "0");
+      }();
+      if (par) {
+        const size_t n = R.host.table.size();
+        std::unique_ptr<fp[]> il(new fp[n]);
+        const auto* src = R.host.table.data();
+        fp* dst = il.get();
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (int64_t q = 0; q < rows; ++q)
+          for (int64_t c = 0; c < no; ++c)
+            for (int k = 0; k < 4; ++k) dst[size_t((q * no + c) * 4 + k)] = fp(src[size_t((q * 4 + k) * no + c)]);
+        R.table.upload(il.get(), n);
+      } else {
+        std::vector<std::decay_t<decltype(R.host.table[0])>> il(R.host.table.size());
+        for (int64_t q = 0; q < rows; ++q)
+          for (int64_t c = 0; c < no; ++c)
+            for (int k = 0; k < 4; ++k) il[size_t((q * no + c) * 4 + k)] = R.host.table[size_t((q * 4 + k) * no + c)];
+        R.table.upload(il);
+      }
+      if (env_flag("TM_PROFILE"))
+        fprintf(stderr, "spline tables: device layout + upload %.1f ms (%.0f MB)\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_il0).count(),
+                double(R.host.table.size()) * sizeof(fp) / 1048576.0);
     }
     R.pair_table.upload(R.host.pair_table);
     s.table = R.table.p;
@@ -2799,39 +2862,93 @@ struct CRadial : COp {
       s.nsp = R.host.nsp;
     }
   }
+  // A group is "direct" (#23 follow-up; TM_REX_DIRECT=0 disables) when it has at least two layers, its last layer is
+  // a plain linear map (no bias, LayerNorm or activation) and it has no post function: the output cutoff is folded
+  // into the previous layer's rows (RexFold) and the last GEMM writes straight into Wm/dWm, so neither the
+  // [2 chunk, ncol] layer output in the scratch nor the k_rex_out pass over it remain, and the scratch only holds
+  // the hidden widths (much larger chunks in the same 1 GiB).
+  static bool direct_on() {
+    static const bool on = [] { const char* v = std::getenv("TM_REX_DIRECT"); return !(v && std::string(v) == "0"); }();
+    return on;
+  }
+  static bool direct(const Group& G) {
+    if (!direct_on() || G.layers.size() < 2 || G.post != 0) return false;
+    const Layer& L = G.layers.back();
+    return L.b.empty() && L.ln_g.empty() && L.act < 0 && L.n_out == G.ncol;
+  }
+  // widest activation a chunk keeps in the scratch
+  static int64_t scratch_width(const RadialOp& h) {
+    if (!direct_on()) return h.max_width;
+    int64_t mw = 1;
+    for (const Group& G : h.groups) {
+      mw = std::max(mw, h.n_basis + 2 * G.pair_w);
+      for (size_t j = 0; j < G.layers.size(); ++j)
+        if (j + 1 < G.layers.size() || !direct(G)) mw = std::max(mw, G.layers[j].n_out);
+    }
+    return mw;
+  }
   void forward(CudaEngineImpl& E) override {
     if (!R.exact) return;
-    const int64_t Ne = E.gv.E, no = R.host.n_out, mw = R.host.max_width;
+    const int64_t Ne = E.gv.E, no = R.host.n_out, mw = scratch_width(R.host);
     if (Ne == 0) return;
     if (!E.gv.r.p || !E.gv.receiver.p)
       throw std::runtime_error("exact radial MLP: graph-sized edge geometry is not available");
     R.Wm.ensure(size_t(Ne * no));
     R.dWm.ensure(size_t(Ne * no));
     const int64_t chunk = std::min(Ne, chunk_edges(mw)), half = 2 * chunk * mw;
-    E.rex_scratch.ensure(size_t(2 * half));
+    // groups without pair inputs share one basis input [2 chunk, n_basis] (TM_REX_DIRECT=0: per group, as before)
+    const int64_t nb = R.host.n_basis, shared_in = direct_on() ? 2 * chunk * nb : 0;
+    E.rex_scratch.ensure(size_t(2 * half + shared_in));
     fp* const P = E.rex_scratch.p;
     fp* const Q = E.rex_scratch.p + half;
+    fp* const Bin = E.rex_scratch.p + 2 * half;
     for (int64_t e0 = 0; e0 < Ne; e0 += chunk) {
       const int64_t n = std::min(chunk, Ne - e0);  // edges [e0, e0 + n): offset views of the edge arrays
       const double* r = E.gv.r.p + e0;
+      bool have_in = false;
       for (size_t g = 0; g < dg.size(); ++g) {
         const Group& G = R.host.groups[g];
+        const bool dir = direct(G);
         int w = int(R.host.n_basis + 2 * G.pair_w);
-        k_rex_in<<<nblocks(n, 128), 128, 0, E.stream>>>(n, B, E.gv.sender.p + e0, E.gv.receiver.p + e0,
-                                                        E.gv.species.p, r, int(G.pair_w), dg[g].src.p, dg[g].tgt.p,
-                                                        w, P);
-        fp* x = P;
+        const bool share = shared_in && G.pair_w == 0 && !G.layers.empty();
+        fp* const in = share ? Bin : P;
+        if (!share || !have_in)
+          k_rex_in<<<nblocks(n, 128), 128, 0, E.stream>>>(n, B, E.gv.sender.p + e0, E.gv.receiver.p + e0,
+                                                          E.gv.species.p, r, int(G.pair_w), dg[g].src.p,
+                                                          dg[g].tgt.p, w, in);
+        have_in = have_in || share;
+        fp* x = in;
         fp* z = Q;
-        for (size_t j = 0; j < G.layers.size(); ++j) {
+        const size_t nl = G.layers.size();
+        for (size_t j = 0; j < nl; ++j) {
           const int wo = int(G.layers[j].n_out);
+          const Layer& L = G.layers[j];
+          if (dir && j + 1 == nl) {  // values into Wm, d/dr into dWm (row stride n_out)
+            E.gemm(false, false, n, wo, w, 1.0, x, w, dg[g].layers[j].W.p, wo, 0.0, R.Wm.p + e0 * no + G.col, no);
+            E.gemm(false, false, n, wo, w, 1.0, x + n * w, w, dg[g].layers[j].W.p, wo, 0.0,
+                   R.dWm.p + e0 * no + G.col, no);
+            break;
+          }
           E.gemm(false, false, 2 * n, wo, w, 1.0, x, w, dg[g].layers[j].W.p, wo, 0.0, z, wo);
-          k_rex_layer<<<nblocks(n * 32, 128), 128, 0, E.stream>>>(n, wo, dg[g].layers[j].L, z);
-          std::swap(x, z);
+          RexFold F;
+          if (dir && j + 2 == nl) {  // input of the last layer
+            F.r = r;
+            F.r_cut = R.host.cut_rmax;
+            F.cut_p = R.host.cut_p;
+            F.mode = R.host.apply_cutoff ? 1 : 2;
+          }
+          if (!L.ln_g.empty() || !direct_on())
+            k_rex_layer<<<nblocks(n * 32, 128), 128, 0, E.stream>>>(n, wo, dg[g].layers[j].L, F, z);
+          else if (!L.b.empty() || L.act >= 0 || F.mode)  // nothing to do for a plain linear layer
+            k_rex_act<<<nblocks(n * wo, 256), 256, 0, E.stream>>>(n, wo, dg[g].layers[j].L, F, z);
+          x = z;  // the next layer's output goes to the other buffer (never the shared input)
+          z = z == P ? Q : P;
           w = wo;
         }
-        k_rex_out<<<nblocks(n * G.ncol, 256), 256, 0, E.stream>>>(
-            n, w, int(G.ncol), G.col, no, G.post, R.host.apply_cutoff, R.host.cut_p, R.host.cut_rmax, r, x,
-            R.Wm.p + e0 * no, R.dWm.p + e0 * no);
+        if (!dir)
+          k_rex_out<<<nblocks(n * G.ncol, 256), 256, 0, E.stream>>>(
+              n, w, int(G.ncol), G.col, no, G.post, R.host.apply_cutoff, R.host.cut_p, R.host.cut_rmax, r, x,
+              R.Wm.p + e0 * no, R.dWm.p + e0 * no);
       }
     }
   }
@@ -2844,9 +2961,10 @@ int64_t rex_need(const CudaEngineImpl& E, int64_t Ne) {
   int64_t per_edge = 0, scratch = 0;
   for (const auto& op : E.ops)
     if (const auto* p = dynamic_cast<const CRadial*>(op.get()); p && p->R.exact) {
-      const int64_t mw = p->R.host.max_width;
+      const int64_t mw = CRadial::scratch_width(p->R.host);
       per_edge += 2 * p->R.host.n_out;
-      scratch = std::max(scratch, 4 * std::min(Ne, CRadial::chunk_edges(mw)) * mw);
+      const int64_t ch = std::min(Ne, CRadial::chunk_edges(mw));
+      scratch = std::max(scratch, 4 * ch * mw + (CRadial::direct_on() ? 2 * ch * p->R.host.n_basis : 0));
     }
   return (Ne * per_edge + scratch) * int64_t(sizeof(fp));
 }

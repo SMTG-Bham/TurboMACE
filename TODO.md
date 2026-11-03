@@ -207,3 +207,11 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] ASE calculator, joint-embedding models: read the features from `atoms.info` once per step instead of four
       times (two `check_state`, the state copy in `calculate`, `_compute_built`); ~0.065 ms per step together,
       ~2.5% of a 64-atom CUDA step (#23 embedding follow-up, `build/emb/aseprof.py`).
+
+- Spline table build (radial, #23 follow-up): first call on MACE-OMAT-0 medium is now about 0.53 s on the CPU
+  (search 277 ms, fill 162 ms). Next: reuse the knots of n for 2n in the interval search (about 40% of its MLP
+  rows); on CUDA, evaluate the table MLP on the GPU with the exact-path kernels and write the interleaved
+  coefficients on the device. A predicted power-of-two search gave no gain (reverted, see PERF_NOTES "Kernel
+  optimisation: radial").
+- CUDA exact radial (#23 follow-up): fuse the last radial layer into the conv `_wm` kernels so Wm/dWm are not
+  materialised (2 GB per call in fp64 on MACE-OMAT-0 medium 6^3); needs the att/residual kernel owners.

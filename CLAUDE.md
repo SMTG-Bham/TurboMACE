@@ -66,6 +66,13 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_ATT_MLP=0` | CPU and CUDA: original attention edge MLP (E x K pre-activation, copy and gradients) instead of the lean path (output GEMM into R, mask on the last hidden layer; #23 att, A/B) |
 | `TM_ATT_OVW=0` | CPU and CUDA: zero dE/dR of the attention conv weights and add, instead of the conv receiver pass writing it (#23 att, A/B, bit-identical) |
 | `TM_ATT_PAIR=0` | Exporter: keep `edge_mlp` for the first attention block instead of the element-pair radial (#23 att, A/B) |
+| `TM_REX=0` | CPU, exact radial MLP: evaluate the MLP per edge inside each consumer (the old path) instead of materialising the weights and dW/dr of every edge once per call with batched GEMMs (A/B) |
+| `TM_REX_MB=n` | CPU, exact radial MLP: largest materialised weights + dW/dr per radial operation in MB (default a quarter of the physical memory); above it the per-edge path is used |
+| `TM_REX_DIRECT=0` | CUDA, exact radial MLP: the previous layer kernels (last layer through the scratch and `k_rex_out`, per-group basis input) instead of the last GEMM writing straight into the weights (A/B) |
+| `TM_TABLE_BATCH=0` | Spline table build (CPU and CUDA hosts): evaluate the radial MLP one distance at a time instead of in batched GEMMs (A/B) |
+| `TM_TABLE_LEVEL=0` | Spline table build: search the intervals per segment with one task per segment walking its powers of two (A/B) instead of one task per (segment, element pair) at each power; same tables |
+| `TM_TABLE_PAR=0` | Spline table build: zero the host table on one thread before the fill, and on CUDA interleave the device layout serially into a host vector (A/B); default: the fill tasks first-touch the table and the CUDA interleave runs in parallel into the device-typed buffer; same tables |
+| `TM_TABLE_SIMD=0` | Spline table build: measure the stored-table error column by column instead of in one vectorised pass per sample point (A/B); same tables and error |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
 | `TM_SYMCON_DFS=0` | CPU and CUDA: per-block symmetric contraction kernels with every stored monomial live instead of the depth-first walk of the union monomial forest (#23, A/B) |
 | `TM_SYMCON_CHUNK=n` | CPU: channels per chunk of the depth-first symcon walk (default 32, else the widest of 16/8/4 dividing C; 4-64); with `TM_SYMCON_DFS=0`, `n>0` selects the chunked per-block kernels (not faster) and `0` the whole-row ones (A/B) |

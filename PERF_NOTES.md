@@ -1512,3 +1512,69 @@ OMAT-0 medium on SrTiO3 (control): fp32 135 atoms 1.544 -> 1.411 ms, fp64 135 1.
 Merge with opt-readout (scratch worktree): two conflicts. cuda_engine.cu: keep both blocks, drop readout's `inputs` declaration (embedding's
 `std::map<int, Input> inputs`); the capture block auto-merges, st_in_cap is set after the update-or-instantiate branch. PERF_NOTES.md: keep both sections.
 Merged tree builds (CUDA and CPU) and test_embedding_engine, test_cuda_memory, test_cuda_tiling, graph/readout CUDA tests: 235 passed.
+## Kernel optimisation: radial (#23 follow-up, November 2026)
+
+Scope: exact radial MLP (`radial="exact"`, CPU and CUDA), radial bases, spline table build (first-call setup).
+Timings through `opt_bench.sh` (A100 GPU 1, 16 cores, affinity 16 checked in every process), alternating rounds,
+median of per-run medians, MACE-OMAT-0 medium on SrTiO3 unless stated; base = opt-base (kernel-opt).
+
+Kept:
+- CPU exact radial materialised (`TM_REX`, default on): the weights and dW/dr of every edge are computed once per
+  call with batched forward-mode GEMMs per layer, and the consumers read them (as CUDA does). 320 atoms (4^3 cells),
+  E+F+S: fp64 1581 -> 96.6 ms, fp32 1530 -> 55.8 ms (16x / 27x; per-edge path `TM_REX=0` 1639 / 1643 ms). The
+  exact path is now about 1.6x the tables (fp32 34.4 ms, fp64 59.4 ms) instead of 25x. Memory: 2 x K values per edge
+  and radial op; above `TM_REX_MB` (default a quarter of physical memory) the per-edge path is used.
+- CUDA exact radial: the last layer's GEMM writes straight into Wm/dWm with the cutoff folded in, an elementwise
+  activation kernel, one basis input shared by the groups without pair inputs (`TM_REX_DIRECT=0` = old path). 1080
+  atoms (6^3 cells): fp64 20.65 -> 14.71 ms, fp32 14.39 -> 11.01 ms (old path 20.79 / 14.43 ms); spline path
+  unchanged (7.26 -> 7.24 ms).
+- Spline table build: MLP evaluated in batched GEMMs (`TM_TABLE_BATCH=0` = per distance), column maxima over pairs in
+  parallel, the fill split in (pair, segment, 128-interval block) tasks, interval search one task per segment.
+  First call (load + table build + one E+F+S call), fp64 CPU: OMAT 4^3 7988 -> 996 ms (8.0x), MACE-OFF23 small
+  water 64 molecules 633 -> 112 ms, OFF23 medium 1362 -> 208 ms, MACE-MP-0 medium 1630 -> 340 ms; CUDA fp32 OMAT
+  13042 -> 4905 ms, OFF23 medium 4601 -> 3539 ms (the CUDA remainder is NVRTC/module setup, not the tables).
+  OMAT phase times now: colmax 25 ms, search 380 ms, fill 515 ms (6 pairs, 5304 intervals, 1794 columns).
+  Steady-state spline calls unchanged (fp64 59.2 vs 59.4 ms, fp32 34.3 vs 34.4 ms, within noise). The CPU
+  spline call path: the exact branch was moved out of line after an A/B showed fp32 spline +6% with it inline.
+- Table build, second pass (3 November, after the restart): (a) `TM_TABLE_PAR`: the host table is no longer
+  zeroed on one thread before the fill (a no-init allocator; the fill tasks write and first-touch every entry), and
+  the CUDA upload interleaves the device layout in parallel straight into a device-typed buffer (before: a serial
+  interleave into a zeroed double vector, then a converting copy); (b) `TM_TABLE_LEVEL`: the interval search runs
+  level-synchronously, one task per (active segment, element pair) at each power of two, instead of one task per
+  segment walking all its powers and pairs (the segments needing 1024-4096 intervals finished last on a few
+  threads); (c) `TM_TABLE_SIMD`: the stored-table error of the fill is measured in one `omp simd` pass per sample
+  point (same quotients and maximum; per-column `scaled_error` with `TM_TABLE_SIMD=0`). All three give the same
+  tables (bit-identical results, `test_table_search_and_alloc_switches_bit_identical`).
+  First call (load + tables + one E+F+S call), 3 alternating rounds, median: OMAT 4^3 CPU fp64 base 7409 ->
+  534 ms (996 ms before this pass; `TM_TABLE_SIMD=0` 561 ms), OFF23 small water 667 -> 101 ms, OFF23 medium 1391
+  -> 158 ms, MACE-MP-0 medium 1753 -> 262 ms, CUDA fp32 OMAT 13376 -> 3782 ms (4905 before this pass), OFF23
+  medium 4558 -> 3320 ms. OMAT CPU phases now: colmax 24 ms, search 277 ms (380 before), fill 162 ms (515 before;
+  183 ms with `TM_TABLE_SIMD=0`; the batched MLP is 1470 thread-ms of it); CUDA device layout + upload 125 ms for
+  871 MB. The CUDA first call is now dominated by NVRTC/module setup (the exact path's first call is about 3.1 s).
+  Split between (a) and (b), from the TM_PROFILE phase times of the earlier rounds (setup_ab3, same bench): the
+  search phase is changed only by (b), 380 -> 277 ms on OMAT; the fill only by (a) and (c), 515 -> 183 ms with
+  `TM_TABLE_SIMD=0` (so about 330 ms from (a): one thread zeroed 1.8 GB before) and 162 ms with all three.
+  Steady-state spline calls: the second call of each setup run is within noise of the base (OMAT CPU fp64 60.8 vs
+  60.0 ms, OFF23 medium 32.7 vs 33.5 ms, CUDA fp32 OMAT 10.6 vs 10.5 ms).
+  Not run (the shared bench queue did not reach them before the job's end): a separate A/B of `TM_TABLE_PAR=0`
+  and `TM_TABLE_LEVEL=0` on first-call time, and a 15-call steady-state spline A/B with `TM_TABLE_PAR=0` (the
+  parallel first touch spreads the table over the NUMA nodes of the filling threads; on the one-socket bench
+  cores this cannot show; worth checking on a full two-socket node).
+
+Reverted:
+- Predicted interval search (`TM_TABLE_SEARCH`: jump to the power of two the h^4 error predicts, then step down).
+  Same tables, but no gain: OMAT 996.0 vs 995.2 ms (every power), OFF23 small 112.0 vs 111.6, OFF23 medium 208.1 vs
+  201.2, MACE-MP-0 medium 340.1 vs 326.4 ms; search phase 379 vs 385 ms on OMAT. Most segments need few
+  intervals, so the doubling steps are cheap; reverted.
+
+Not finished / ideas: the search phase (277 ms on OMAT) evaluates up to 65 sampled intervals x 5 rows per power;
+reusing the knots of n for 2n (the left knot and the midpoint of the old interval are shared) would cut about 40%
+of its MLP rows, but needs the previous level's rows per (segment, pair) kept (up to 1.8 GB on OMAT) or a
+segment-serial walk again. On CUDA the table MLP could run on the GPU with the exact-path kernels (knots as edges)
+and write the interleaved coefficients on the device: the host fill MLP is about 1.5 thread-s on OMAT. Fill is
+bound by the batched MLP GEMMs: fp32 table evaluation would halve it but changes the tables. CUDA exact radial:
+near its roofline as materialised (last-layer GEMM E x 64 x n_out for values and d/dr, then Wm/dWm written,
+2 GB per call in fp64 on OMAT 6^3); the next step is fusing the last layer into the conv's _wm kernels so Wm never
+reaches memory (owned by att / residual, proposal). Metal (not built here): the table
+build is shared host code, so Metal gets the setup gain for free; the materialised exact path does not apply
+(Metal has no exact radial).
