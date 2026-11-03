@@ -37,6 +37,10 @@ has the detail behind most items; this list is the order to work through them in
 - [x] Benchmark the AttResidual block (#23 att: PERF_NOTES "Kernel optimisation: att"; lean edge MLP, first block splined).
 - [ ] Attention conv weights: alias dE/dR with R (run the conv's sender pass before the receiver pass, which then
       writes dE/dR over the weight it has just read): one [E, K] buffer less, about 10 KB/edge in fp64 (#23 att follow-up).
+- [ ] CPU attention edge MLP: vectorisable activations (polynomial exp for SiLU instead of scalar `std::exp` behind a
+      per-element switch); measure on the reserved cores first (#23 att follow-up).
+- [ ] Attention conv: compute R per edge chunk inside the conv (last edge-MLP GEMM fused into the materialised-weight
+      conv) so neither R nor dE/dR is materialised (#23 att follow-up).
 - [ ] Lean attention edge MLP and the first-block element-pair radial on Metal (`MEdgeMlp`: MPS GEMM straight into R,
       mask on the last hidden layer; the exporter change already applies) (#23 att, Mac follow-up).
 
