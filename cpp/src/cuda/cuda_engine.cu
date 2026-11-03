@@ -2420,6 +2420,9 @@ static bool fuse_readouts(CudaEngineImpl& E) {
     R->in_off = in_off;
     R->n_in_blocks = n_in;
     R->build(layers);
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "fused readout: value %d, %d -> %d x %d hidden (padded %d) -> 1, %zu ops\n", cur, R->C,
+              R->M + (layers.size() > 1 ? 1 : 0), layers.size() > 1 ? H : 0, R->HP, chain.size());
     for (size_t k = 1; k < chain.size(); ++k) drop[size_t(chain[k])] = 1;
     for (int v : hidden) {  // no longer produced or read
       DValue& d = E.values[size_t(v)];

@@ -76,14 +76,18 @@ def _child(name, precision, tile, env_overrides):
         res = subprocess.run([sys.executable, "-W", "ignore", "-c", src], env=env, capture_output=True,
                              text=True, timeout=600)
         assert res.returncode == 0, res.stderr[-3000:]
-        return dict(np.load(out))
+        return dict(np.load(out)), res.stderr
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("name", list(CASES))
 def test_fused_readout_matches_separate_ops(name, precision):
-    fused = _child(name, precision, 0, {})
-    separate = _child(name, precision, 0, {"TM_FUSE_READOUT": "0"})
+    fused, log = _child(name, precision, 0, {"TM_DEBUG": "1"})
+    separate, log0 = _child(name, precision, 0, {"TM_FUSE_READOUT": "0", "TM_DEBUG": "1"})
+    kw = CASES[name]
+    n_readouts = kw.get("num_interactions", 2) + int(bool(kw.get("embedding")))
+    assert log.count("fused readout:") == n_readouts, log[-3000:]
+    assert "fused readout:" not in log0
     tol = 1e-11 if precision == "fp64" else 2e-5
     for k in fused:
         rel = np.abs(fused[k] - separate[k]).max() / max(1.0, np.abs(separate[k]).max())
@@ -92,10 +96,10 @@ def test_fused_readout_matches_separate_ops(name, precision):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_fused_readout_tiled_and_graph_replay(precision):
-    ref = _child("multihead_c", precision, 0, {"TM_FUSE_READOUT": "0", "TM_GRAPH": "0"})
+    ref, _ = _child("multihead_c", precision, 0, {"TM_FUSE_READOUT": "0", "TM_GRAPH": "0"})
     tol = 1e-11 if precision == "fp64" else 2e-5
     for env, tile in (({"TM_GRAPH": "0"}, 3), ({"TM_GRAPH": "1"}, 0)):
-        got = _child("multihead_c", precision, tile, env)
+        got, _ = _child("multihead_c", precision, tile, env)
         for k in got:
             rel = np.abs(got[k] - ref[k]).max() / max(1.0, np.abs(ref[k]).max())
             assert rel <= tol, (precision, tile, env, k, rel)
