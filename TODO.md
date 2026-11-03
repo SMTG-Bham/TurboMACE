@@ -58,8 +58,11 @@ has the detail behind most items; this list is the order to work through them in
 - [ ] E19 and E21 before trusting accelerated simulations: phonon/Hessian convergence, ensemble distributions and
       effective samples per second (E20, the pressure across neighbour rebuilds, is done for turbomace.md's NpT).
 - [x] Scale test above 10k atoms on CPU and Metal (27k atoms in `tests/test_scale.py`, 64k checked).
-- [ ] Scale tests still open: more than 2^31 flat feature elements on GPU (CUDA), spline-table memory with many
-      elements and pair-dependent radials.
+- [ ] Scale tests still open: more than 2^31 flat feature elements on GPU (CUDA). Spline-table memory with many
+      elements and pair-dependent radials is measured (#23 pairrep, PERF_NOTES): per-pair grids (`TM_PAIR_GRID`) cut
+      MACE-OMAT-0 medium with 8 elements from 10.5 to 2.6 GB (fp64) / 5.2 to 1.3 GB (fp32); fp64 still exceeds the
+      2 GiB CPU budget there (exact fallback). Open: the same per-pair grids on Metal (`kernels.hpp` k_locate,
+      `metal_engine.mm` fill_sploc, which keep the shared grid); a real MPA-0 checkpoint.
 - [ ] torch-sim on GPU in long runs: autobatching with the Verlet skin, NPT and cell filters.
 
 ## Metal backend follow-ups
