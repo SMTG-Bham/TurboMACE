@@ -1,5 +1,7 @@
 """Per-system joint-embedding rows gathered by the engines, the cached rows and CUDA graph replay (#23)."""
 
+import os
+
 import numpy as np
 import pytest
 import torch
@@ -93,3 +95,23 @@ def test_cuda_per_system_rows_with_device_system_tensor(program):
     ref = _run(cpu, g, True, 2)
     np.testing.assert_allclose(res["energy"].cpu().numpy(), ref["energy"], rtol=1e-9, atol=1e-9)
     np.testing.assert_allclose(res["forces"].cpu().numpy(), ref["forces"], rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_cuda_graph_with_node_inputs_replays_without_recapture(program, monkeypatch, capfd):
+    """The captured graph records what node inputs it reads (st_in_cap); repeated calls, and new feature values in
+    the same layout, replay it; only a layout change recaptures (guards the merge with the graph-update path)."""
+    if os.environ.get("TM_GRAPH", "") == "0" or os.environ.get("TM_INPUT_GRAPH", "") == "0":
+        pytest.skip("CUDA graphs with node inputs switched off (read once per process)")
+    gpu = load(program, device="cuda")
+    g = _graph(gpu, sample_structures())
+    assert len(g.positions) < 256  # small enough for graph replay by default
+    monkeypatch.setenv("TM_DEBUG", "1")
+    capfd.readouterr()
+    for k in [0, 0, 0, 0, 1, 2, 1]:
+        _run(gpu, g, True, k)
+    assert capfd.readouterr().err.count("cuda graph: captured with node inputs") == 1
+    for k in [0, 0, 0]:
+        _run(gpu, g, False, k)
+    assert capfd.readouterr().err.count("cuda graph: captured with node inputs") == 1

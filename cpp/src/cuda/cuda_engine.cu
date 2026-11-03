@@ -6440,9 +6440,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
              uintptr_t(E.st_vi.p), uintptr_t(E.st_ne.p));
     CK(cudaStreamEndCapture(E.stream, &gr.handle));
     CK(cudaGraphInstantiate(&E.gexec, gr.handle, 0));
-    E.st_in_cap = E.inputs;
     std::copy(key, key + 8, E.gkey);
     std::copy(key, key + 8, E.gwarm);
+    // what the executable graph now reads (set after it is instantiated or updated in place, whichever path
+    // made it; a stale st_in_cap would recapture every call, #23)
+    E.st_in_cap = E.inputs;
+    if (env_flag("TM_DEBUG") && !E.inputs.empty()) fprintf(stderr, "cuda graph: captured with node inputs\n");
   }
   CK(cudaGraphLaunch(E.gexec, E.stream));
   if (S) CK(cudaMemcpyAsync((void*)energy, E.st_en.p, S * 8, cudaMemcpyDeviceToDevice, E.stream));
