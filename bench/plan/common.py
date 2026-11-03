@@ -47,12 +47,12 @@ TOL = {"fp32": (1e-3, 5e-3, 5e-4), "fp64": (1e-6, 1e-6, 1e-6)}
 MODELS = {
     "omat0": dict(mt=TM / "models/mace-omat-0-medium.model", tm=TM / "omat.tmace", sx=TM / "sxl/omat.json",
                   elements=(38, 22, 8)),
-    "mpa0": dict(mt=TM / "models/mace-mpa-0-medium.model", tm=TM / "tiling/build/dens/mpa0.tmace", sx=None,
+    "mpa0": dict(mt=TM / "models/mace-mpa-0-medium.model", tm="program", sx=CACHE / "sxjson/mpa0.json",
                  elements=(38, 22, 8)),
     "mp0b3": dict(mt=Path("/rds/projects/s/scanlodo-sse-workflows/Li-S-N/mace/foundation_models/mace-mp-0b3-medium.model"),
-                  tm=None, sx=None, elements=(38, 22, 8)),
-    "off23s": dict(mt=TM / "models/MACE-OFF23_small.model", tm=TM / "models/off_small.tmace", sx=None, elements=(1, 6, 8)),
-    "off23m": dict(mt=TM / "models/MACE-OFF23_medium.model", tm=TM / "models/off_medium.tmace", sx=None, elements=(1, 6, 8)),
+                  tm="program", sx=CACHE / "sxjson/mp0b3.json", elements=(38, 22, 8)),
+    "off23s": dict(mt=TM / "models/MACE-OFF23_small.model", tm=TM / "models/off_small.tmace", sx=CACHE / "sxjson/off23s.json", elements=(1, 6, 8)),
+    "off23m": dict(mt=TM / "models/MACE-OFF23_medium.model", tm=TM / "models/off_medium.tmace", sx=CACHE / "sxjson/off23m.json", elements=(1, 6, 8)),
 }
 ENV = {"tm": "tm", "mt": "tm", "ref": "tm", "mt-cueq": "cueq", "sx-cap": "sx", "sx-thr": "sx"}
 
@@ -359,8 +359,8 @@ def build_sx(case, profile):
     import numpy as np
 
     m = resolve(case["model"])
-    if m["sx"] is None:
-        raise Unsupported("no Symmetrix JSON for this model (extraction of this model type not attempted/unsupported)")
+    if m["sx"] is None or not Path(m["sx"]).exists():
+        raise Unsupported("Symmetrix JSON not available for this model (symmetrix_extract_mace produced none)")
     from symmetrix import Symmetrix
 
     calc = Symmetrix(str(m["sx"]), dtype="float32" if case["precision"] == "fp32" else "float64", use_kokkos=True,
