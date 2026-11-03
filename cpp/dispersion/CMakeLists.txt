@@ -24,12 +24,17 @@ set(VANDERFAST_CUDA_ARCHITECTURES_RESOLVED "${CMAKE_CUDA_ARCHITECTURES}")
 set(VANDERFAST_CUDA_FMAD_VALUE 1)
 configure_file(cmake/build_info.hpp.in "${VANDERFAST_GENERATED}/vanderfast/build_info.hpp" @ONLY)
 file(GLOB host_sources CONFIGURE_DEPENDS src/core/*.cpp src/host/*.cpp)
+# The embedded reference data is compiled once and shared by every host target: listing the generated
+# sources in several targets makes parallel Makefile builds run the generator concurrently (a race on
+# the same output file).
+add_library(turbomace_dispersion_data OBJECT
+  "${VANDERFAST_GENERATED}/embedded_d3.cpp" "${VANDERFAST_GENERATED}/embedded_d4.cpp")
+set_target_properties(turbomace_dispersion_data PROPERTIES CXX_STANDARD 17 POSITION_INDEPENDENT_CODE ON)
 # Host part (no CUDA): reference data, setup, and the OpenMP float64 contexts. Built once per CPU
 # module: baseline for _core, and with -march=x86-64-v3/v4 for _core_v3/_core_v4 (hardware FMA and
 # AVX2 make the pair and neighbour passes 1.7-3x faster than the baseline build).
 function(turbomace_dispersion_host target)
-  add_library(${target} STATIC ${host_sources} host_bridge.cpp
-    "${VANDERFAST_GENERATED}/embedded_d3.cpp" "${VANDERFAST_GENERATED}/embedded_d4.cpp")
+  add_library(${target} STATIC ${host_sources} host_bridge.cpp $<TARGET_OBJECTS:turbomace_dispersion_data>)
   target_include_directories(${target} PUBLIC include ../include PRIVATE src "${VANDERFAST_GENERATED}")
   set_target_properties(${target} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
   # NaN/Inf handling and the EEQ residual checks require IEEE arithmetic.
