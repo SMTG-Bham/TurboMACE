@@ -103,3 +103,13 @@ def test_fused_readout_tiled_and_graph_replay(precision):
         for k in got:
             rel = np.abs(got[k] - ref[k]).max() / max(1.0, np.abs(ref[k]).max())
             assert rel <= tol, (precision, tile, env, k, rel)
+
+
+@pytest.mark.parametrize("name", ["mlp24", "multihead_c", "embedding"])
+def test_warp_and_lane_kernels_agree(name):
+    """Warp-per-row kernels (default for hidden widths up to 32) against the T-lane kernels."""
+    warp, _ = _child(name, "fp64", 0, {})
+    lane, _ = _child(name, "fp64", 0, {"TM_READOUT_WARP": "0"})
+    for k in warp:
+        rel = np.abs(warp[k] - lane[k]).max() / max(1.0, np.abs(lane[k]).max())
+        assert rel <= 1e-11, (name, k, rel)
