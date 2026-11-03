@@ -66,6 +66,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
 | `TM_PLAN=0` | CUDA and CPU: every node value in its own buffers instead of the lifetime-planned arena (A/B, debugging); on CUDA also no tiling |
 | `TM_OVERWRITE=0` | CPU: zero every gradient and accumulate into it, instead of letting a gradient's first writer overwrite it (#23, A/B; ~1% slower) |
+| `TM_NODE_DIV=0/1` | `node_div` (density blocks): `0` the previous kernels (CPU and CUDA); `1` CUDA vectorised kernels without the fused `edge_sum`; default (unset/2) also fuses rho's `edge_sum` forward (untiled, no checkpointing) and backward (untiled) into `node_div` on CUDA (#23 density, A/B) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy (CUDA also: tile choice, tiled layers' kept/replayed values, each gradient's first writer) |
 | `TM_TILE_KEEP=0/1` | CUDA: initial `engine.keep_tiles` (0 replay, 1 keep tiled layers' backward reads; default automatic) |
