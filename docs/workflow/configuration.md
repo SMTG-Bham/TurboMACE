@@ -100,6 +100,7 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 | `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine; CPU-model dispersion prints its per-stage times to stderr. See below. |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) or the model-specialised kernels (Metal) and use the generic ones. |
 | `TM_JIT_WM=0` | CUDA: keep the generic convolution kernels for materialised weights (attention blocks, exact radial MLP); the other specialised kernels stay on (A/B). |
+| `TM_FUSE_READOUT=0` | CUDA: run each readout as its separate linear and activation ops (2-3 cuBLAS GEMMs and 1-2 activation kernels per pass) instead of one fused kernel per pass (A/B). |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off or on. Default: automatic for systems under 256 atoms. |
 | `TM_PLAN=0` | CUDA and CPU: keep every node value (data and gradient) in its own buffer for the whole call instead of placing them in one arena by lifetime. For A/B comparisons and debugging; it uses about 2.6x more device memory on MACE-OMAT-0 medium (CPU: about 3x more memory for the values, 172 instead of 57 MB at 1080 atoms in fp32). On CUDA it also disables tiling. |
 | `TM_OVERWRITE=0` | CPU: zero every gradient when its lifetime starts and accumulate into it, instead of letting the op that writes it first overwrite it (no zeroing). For A/B comparisons; results are identical and about 1% slower. |
@@ -115,7 +116,7 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 | `OMP_NUM_THREADS` | Number of CPU threads. |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Needed to load some mace-torch checkpoints with torch 2.6 or later. The tests and the export command set it. |
 
-`TM_PROFILE` and `TM_DEBUG` are read once per process, before the first call, and behave the same on the CPU and CUDA engines: they are on when set to anything except an empty value or `0`. `TM_JIT` and `TM_JIT_WM` disable NVRTC only for the exact value `0`. `TM_GRAPH` is parsed as an integer; unset means automatic. `TM_PLAN` turns the arena off only for the exact value `0`.
+`TM_PROFILE` and `TM_DEBUG` are read once per process, before the first call, and behave the same on the CPU and CUDA engines: they are on when set to anything except an empty value or `0`. `TM_JIT` and `TM_JIT_WM` disable NVRTC only for the exact value `0`; `TM_FUSE_READOUT` likewise turns the fused readout off only for `0`. `TM_GRAPH` is parsed as an integer; unset means automatic. `TM_PLAN` turns the arena off only for the exact value `0`.
 
 ## Build time
 
