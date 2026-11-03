@@ -1,0 +1,2 @@
+affinity 16
+  run 0 c4_128:cpu:fp64:5 base 132.148

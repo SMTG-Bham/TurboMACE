@@ -1301,3 +1301,35 @@ last hidden layer's rows, the backward from P = dE/dR W_out^T with one fused ker
 activations in one buffer reused for dE/dz. The exporter change (first block as a pair radial) already applies to
 Metal through the existing spline path. The dE/dR overwrite maps to the receiver kernel storing instead of adding
 when the conv is R's only reader.
+## Kernel optimisation: corr (#23 follow-up, November 2026)
+
+Symmetric contraction across correlation orders (corr4, corr2_lmax2, per-layer correlation, L=2 hidden, correlation 3 with 128-256 channels). Branch `opt-corr`. Timings: full call (energy + forces + stress), `build/corr/ab.py` alternating variants in rounds inside one locked `opt_bench.sh` call (GPU 1 / cores 16-31, 16 OpenMP threads, affinity checked = 16), median of the per-round medians, 15-20 calls after warm-up; base = `opt-base` (kernel-opt). Synthetic models from `build/corr/mkmodels.py` (elements O/Ti/Sr, r_max 5, max_ell 3), SrTiO3 rattled supercells (cells^3 x 5 atoms: 5 -> 625, 6 -> 1080, 8 -> 2560 atoms). Logs in `build/corr/*.log`.
+
+**Profile (before).** CUDA corr4 (128x0e+128x1o, 2560 atoms): the symmetric contraction dominated (fp64 52 ms call), because the per-block NVRTC kernels keep every stored monomial value and gradient live per thread (up to 160 -> local memory spills) and a 16-component correlation-4 model was beyond the NVRTC limits (generic kernels, a notice). CUDA corr3 (OMAT-0, c3_128): symcon is a small share; conv dominates. CPU: symcon is 10-20% of an OMAT-0 call, more for corr4.
+
+**1. Depth-first walk of the union monomial forest (CUDA, KEPT, `TM_SYMCON_DFS=0` for A/B).** The union of every output block's monomials is one forest (parent = prefix, preorder). One thread per (node, channel) walks it; a monomial's value and gradient live only during its subtree, so state is the walk depth (<= correlation). NVRTC code is generated in parts (`TM_SYMCON_JIT_PART`, default 2000 lines, compiled in parallel threads; later parts reopen ancestors and accumulate); beyond `TM_SYMCON_JIT_MAX` (20000) generic walk kernels run (a notice). Measured (ms, base -> walk):
+
+| model | atoms | fp64 | fp32 |
+|---|---|---|---|
+| c4_128 (corr 4) | 2560 | 52.4 -> 11.5 (-78%) | 31.4 -> 6.7 (-79%) |
+| c4_32l3 (corr 4, L<=3 hidden 32ch) | 2560 | | 25.5 -> 6.4 (-75%) |
+| OMAT-0 medium (corr 3) | 1080 | 6.47 -> 6.40 (-1%) | 4.12 -> 4.12 (0%) |
+| c3_128 | 2560 | | 5.61 -> 5.63 (+0.4%, noise) |
+
+`TM_SYMCON_DFS=0` reproduces base timings and energies bit for bit (52.38/31.35 ms). Correctness: q1 parity (JIT and `TM_JIT=0`), `tests/test_cuda_symcon.py` (fp64 1e-10, fp32 2e-5 vs CPU).
+
+**2. Several rows per thread sharing coefficient loads (CUDA, `TM_SYMCON_NB`, REVERTED).** NB=2/4 nodes per thread: c4_128 fp64 11.57 -> 12.02/14.16 ms, fp32 6.73 -> 9.10/9.87, c4_32l3 fp32 6.35 -> 10.88/10.76. Register pressure outweighs the shared coefficient loads. Commits ff1505f/e97a2ea reverted.
+
+**3. CPU depth-first walk in channel chunks (KEPT, default 32 channels, `TM_SYMCON_CHUNK`).** Same walk on the CPU, W channels per node at a time (values and gradients for the walk depth stay in L1). 16 threads (ms, base -> walk): c4_128 fp32 625 atoms 58.5 -> 50.7 (-13%); OMAT-0 1080 fp32 74.9 -> 71.5 (-4.5%), fp64 121.2 -> 114.4 (-5.6%); c3_128 fp32 625 atoms 34.0 -> 31.7 (-6.9%). Width 16 and 8 were slower than 32 at one core (OMAT-0, corr4). When 32 does not divide C the widest of 16/8/4 is used (MACE-OFF small, 96 channels: 32 does divide; 24 channels: 8).
+
+**More models (restart 3, `build/corr/ab_r4_*.log`, 3 alternating rounds, median ms, base -> branch).** CPU, 16 threads, 625 atoms: hl2_128 (L=2 hidden) fp32 63.5 -> 59.4 (-6.4%), c2_128 (corr 2, max_ell 2) fp32 17.5 -> 17.4 (-0.7%), plc_128 (corr [3, 2]) fp32 34.1 -> 32.0 (-6.3%), MACE-OFF23 medium fp32 36.2 -> 33.3 (-8.1%), c4_128 fp64 130.7 -> 82.4 (-37%). CUDA, 2560 atoms: hl2_128 fp32 8.51 -> 8.43 (-1.0%), c2_128 fp32 3.72 -> 3.74 (+0.6%), plc_128 fp32 5.58 -> 5.55 (-0.5%), c3_256 fp32 10.93 -> 10.87 (-0.5%), MACE-OFF23 small fp32 2.57 -> 2.61 (+1.3%, all three rounds), MACE-OFF23 medium fp64 10.16 -> 9.58 (-5.7%). The CUDA walk is neutral for correlation 2-3 (the symmetric contraction is a few percent of those calls) and a large gain for correlation 4.
+
+**4. Chunked per-block CPU kernels (no walk) (NOT KEPT as a default).** c4_128 fp32 +9.7%, OMAT-0 fp32 -0.2%, fp64 +0.3%, c3_128 +0.2% against base: no gain. Now only with `TM_SYMCON_DFS=0 TM_SYMCON_CHUNK=n>0`; `TM_SYMCON_DFS=0` alone gives the previous whole-row kernels (bit-identical to base).
+
+**5. Two same-element rows per CPU walk sharing each coefficient load (`TM_SYMCON_NODES=2`, REVERTED).** Bit-identical to one row (each row's arithmetic in the same order); 3 alternating rounds, 16 threads, fp32: c4_128 625 atoms 42.9 -> 44.9 ms (+4.6%), OMAT-0 1080 atoms 71.5 -> 71.6 (+0.2%) (`build/corr/ab_r7_nodes.log`). As with O6's 4-node blocks and CUDA's `TM_SYMCON_NB`, the doubled live vectors cost more than the halved coefficient loads (the per-element table slice of a 32-channel chunk stays in L1/L2 across consecutive species-sorted rows anyway). Commit 3b54f8e reverted.
+
+**Profile after (branch, `TM_PROFILE=1`, `build/corr/prof_r7*.log`).** CUDA c4_128 fp32, 2560 atoms: symcon fwd + bwd 0.67 + 0.87 ms of 8.5 ms op sum (18%; before 7.2 + 19.4 of 33.0, 80%); the conv (receiver + sender + forward) is now 50%. CPU OMAT-0 fp32, 1080 atoms: symcon 1.8 + 2.5 ms of 70.9 (6%), conv 77%. CPU c4_128 fp32, 625 atoms: symcon 6.0 + 7.7 ms of 42.5 (32%), conv 55%. MACE-OFF23 small CUDA fp32 (96 channels, L=0 output only), 2560 atoms, two alternating runs each: symcon fwd + bwd 0.085 + 0.081 ms with the walk, 0.048 + 0.073 ms with `TM_SYMCON_DFS=0` (the +0.045 ms is the +1.3% of the full call above). Not finished: choosing the stored-monomial NVRTC kernels on CUDA when the model has only an L=0 output and they fit their limits (a one-line selection in `CSymcon::build_jit`, needs an A/B on OFF small/medium, OMAT-0 and MP-0).
+
+**NVRTC fallback (CLAUDE.md NEEDS TESTING 6) exercised:** `tests/test_cuda_symcon.py` runs a 16-component correlation-4 model (2652 walk nodes, 2091 coefficient entries; formerly over the NVRTC limits) through NVRTC (now silent), many parts, the forced generic walk fallback (tiled and untiled, overwrite and accumulate), and the old per-block generic fallback; all match the CPU engine.
+
+Not finished: the O6 leaves-inline / node-blocked ideas were not repeated. Metal ideas (for a Mac session): Metal already walks depth-first per block; a single union walk across output blocks (one dispatch, shared prefix monomials between L=0 and L=1 outputs) as on CUDA should cut the walk work by the shared prefixes; splitting very large generated walks into parts as on CUDA would let corr4 models with many components stay specialised.
