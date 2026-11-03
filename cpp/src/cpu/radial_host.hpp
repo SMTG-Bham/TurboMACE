@@ -809,6 +809,15 @@ struct RadialOp : Op, RadialFn {
     table.resize(size_t(P * n_int * 4 * n_out));  // every entry is written by the fill tasks below
     if (!par_alloc) std::fill(table.begin(), table.end(), real(0));
     double stored_err = 0, t_mlp = 0;
+    // TM_TABLE_SIMD=0 (A/B): the stored-table error measured column by column through scaled_error. Default: one
+    // vectorised pass per sample point when every column scale is positive and finite (same values).
+    static const bool simd_env = [] {
+      const char* v = std::getenv("TM_TABLE_SIMD");
+      return !(v && std::string(v) == "0");
+    }();
+    const bool simd_measure = simd_env && std::all_of(colmax.begin(), colmax.end(), [](double v) {
+      return v > 0 && v <= std::numeric_limits<double>::max();
+    });
     // One task per (pair, segment, block of kFill intervals): the block's nl + 1 knots are evaluated in one batch
     // (a knot shared by two blocks is evaluated by both), plus the quarter/midpoints of the sampled intervals (up to
     // 65 per segment). Before, one task per (pair, segment) walked its blocks in order, so the finest segment (up to
@@ -889,6 +898,25 @@ struct RadialOp : Op, RadialFn {
           auto measure = [&](double tq, const double* y, const double* d) {
             const double r = r0 + tq * hh;
             if (r < rmin || r >= cut_rmax) return;
+            if (simd_measure) {
+              // the same quotients and maximum as scaled_error (positive finite scales), in one vectorised pass;
+              // a nonfinite or overflowing quotient makes the error infinite, as there
+              double mx = 0;
+              int bad = 0;
+#ifdef TURBOMACE_OPENMP
+#pragma omp simd reduction(max : mx) reduction(| : bad)
+#endif
+              for (int64_t c = 0; c < n_out; ++c) {
+                const double A = dst[c], B = dst[n_out + c], C = dst[2 * n_out + c], Dd = dst[3 * n_out + c];
+                const double v = A + tq * (B + tq * (C + tq * Dd));
+                const double dv = (B + tq * (2 * C + 3 * tq * Dd)) / hh;
+                const double e1 = std::abs(v - y[c]) / colmax[c], e2 = std::abs(0.1 * (dv - d[c])) / colmax[c];
+                bad |= int(!(e1 <= std::numeric_limits<double>::max())) | int(!(e2 <= std::numeric_limits<double>::max()));
+                mx = std::max(mx, std::max(e1, e2));
+              }
+              stored_err = bad ? std::numeric_limits<double>::infinity() : std::max(stored_err, mx);
+              return;
+            }
             for (int64_t c = 0; c < n_out; ++c) {
               const double A = dst[c], B = dst[n_out + c], C = dst[2 * n_out + c], Dd = dst[3 * n_out + c];
               const double v = A + tq * (B + tq * (C + tq * Dd));
