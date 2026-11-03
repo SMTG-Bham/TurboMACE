@@ -61,8 +61,10 @@ TOL = {
     # F 3.1e-7, S 3.6e-7, NE 7.0e-9; 1e-10: S 3.1e-10, NE 3.7e-13, relative to outputs of order 1e5)
     "cpu/fp64/spline1e-7|att": dict(E=2e-8, F=1e-6, S=1.2e-6, NE=2.5e-8),
     "cuda/fp64/spline1e-7|att": dict(E=2e-8, F=1e-6, S=1.2e-6, NE=2.5e-8),
-    "cpu/fp64/spline1e-10|att": dict(E=5e-13, F=1e-9, S=1e-9, NE=1.5e-12),
-    "cuda/fp64/spline1e-10|att": dict(E=5e-13, F=1e-9, S=1e-9, NE=1.5e-12),
+    # the first attention block is an element-pair spline radial since #23 (TM_ATT_PAIR; TM_ATT_PAIR=0 meets the
+    # old 5e-13 / 1.5e-12): measured E 5.9e-13, NE 1.75e-12
+    "cpu/fp64/spline1e-10|att": dict(E=1e-12, F=1e-9, S=1e-9, NE=3e-12),
+    "cuda/fp64/spline1e-10|att": dict(E=1e-12, F=1e-9, S=1e-9, NE=3e-12),
     # float32 features and float spline coefficients
     "cpu/fp32/exact": dict(E=1e-6, F=5e-6, S=1e-6, NE=3e-6),
     "cpu/fp32/spline1e-7": dict(E=1e-6, F=5e-6, S=1e-6, NE=3e-6),

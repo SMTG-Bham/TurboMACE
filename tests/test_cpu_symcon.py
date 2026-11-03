@@ -27,6 +27,9 @@ print("@@" + json.dumps(out))
 """
 
 CASES = {
+    # correlation 4 at max_ell=2: 4 s and 0.8 GB to export; max_ell=3 needs 11 GB and 32 s (the Clebsch-Gordan
+    # tensors), which killed the 7-16 GB GitHub runner, so that case is "slow"
+    "corr4_l2": dict(hidden="8x0e+8x1o", max_ell=2, correlation=4),
     "corr4_l3": dict(hidden="8x0e+8x1o", max_ell=3, correlation=4),
     "hidden_l2": dict(hidden="16x0e+16x1o+16x2e", max_ell=2),
     "c24": dict(hidden="24x0e+24x1o", max_ell=3),  # walk chunk falls back to 8 channels
@@ -56,7 +59,7 @@ def _run(kw, env_add, isa=None):
     return json.loads([ln for ln in r.stdout.splitlines() if ln.startswith("@@")][-1][2:])
 
 
-@pytest.mark.parametrize("case", list(CASES))
+@pytest.mark.parametrize("case", [pytest.param(c, marks=pytest.mark.slow) if c == "corr4_l3" else c for c in CASES])
 def test_cpu_symcon_kernels_agree(case):
     out = {v: _run(CASES[case], env) for v, env in VARIANTS.items()}
     for v in VARIANTS:
