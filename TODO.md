@@ -100,6 +100,11 @@ has the detail behind most items; this list is the order to work through them in
       `model.py` (`_add_host_dispersion`) does, in float64. Resident MPS tensors (`compute_device`) would need a
       copy to the host or a float32 GPU port. Lift the `ValueError` in `TurboMACE.__init__`, test against
       `tests/test_dispersion_cpu.py`'s references on the M1 Max and document it in `docs/workflow/dispersion.md`.
+- [ ] Per-system joint-embedding rows on Metal (Mac follow-up to the #23 embedding work; CPU/CUDA done): Metal
+      models still evaluate per-atom rows in numpy and upload `[N, D]` doubles on every call. Give
+      `MetalEngine::set_input` a `per_system` flag and gather `inputs[id][system[j]]` in `MNodeInput` (host
+      memory, the graph's internal `system`), then drop the `not self.is_metal` guard of `_hx_per_system` in
+      `model.py`; `tests/test_embedding_engine.py` shows the checks to port.
 
 ## Features and scope
 - [x] D3(BJ)/D4 dispersion with ATM and EEQ on CPU models (#23): host OpenMP float64 contexts in every CPU ISA
@@ -199,3 +204,6 @@ has the detail behind most items; this list is the order to work through them in
       other reference code (clean room, see `CLAUDE.md`).
 - [ ] Decide the paper or preprint scope: engine design, accuracy qualification, benchmarks on named hardware,
       comparison with mace-torch and symmetrix-xl.
+- [ ] ASE calculator, joint-embedding models: read the features from `atoms.info` once per step instead of four
+      times (two `check_state`, the state copy in `calculate`, `_compute_built`); ~0.065 ms per step together,
+      ~2.5% of a 64-atom CUDA step (#23 embedding follow-up, `build/emb/aseprof.py`).

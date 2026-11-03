@@ -261,6 +261,8 @@ On Apple Silicon `pip install -e .` also builds the Metal backend; it needs only
 | `TM_ZBL_SKIP=0` | CPU and CUDA: evaluate the ZBL repulsion of every edge in full instead of returning before the exponentials beyond the sum of covalent radii (A/B; bit-identical results) |
 | `TM_NL_FUSE=0` | CPU and CUDA: keep the NonLinear interaction block's `node_div`, `add` and `gate` as three ops instead of the fused `nl_gate` (A/B; read when a model is loaded) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
+| `TM_EMB_SYSTEM=0` | Joint embedding (charge/spin): evaluate per-atom rows on every call instead of one cached row per system that the CPU/CUDA engine gathers to the atoms (A/B) |
+| `TM_INPUT_GRAPH=0` | CUDA: no graph replay for models with a node input (the joint embedding), as before #23 (A/B); by default the input is staged like the positions |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
 | `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module: `base` (portable x86-64), `v3` (AVX2+FMA), `v4` (AVX-512). Default: the newest one the CPU supports; an unsupported or missing choice falls back to `base` |
 | `OMP_NUM_THREADS` | Number of CPU threads |

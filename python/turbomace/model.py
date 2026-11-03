@@ -17,6 +17,7 @@ RESERVED : dict of str to int
 from __future__ import annotations
 
 import operator
+import os
 import re
 import warnings
 from dataclasses import dataclass
@@ -529,6 +530,13 @@ class TurboMACE:
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
         self._hx_id = self.value_ids.get("hx")
+        # joint embedding with per-system features only: the engine gathers one row per system to the atoms, and
+        # the last rows are reused while the features do not change (#23; TM_EMB_SYSTEM=0: per-atom rows, A/B)
+        from .embedding import per_system
+
+        self._hx_per_system = (self._hx_id is not None and not self.is_metal and per_system(program)
+                               and os.environ.get("TM_EMB_SYSTEM", "1") not in ("0", ""))
+        self._hx_cache = None  # (key, rows: numpy array (CPU) or device tensor (CUDA))
         self._prepared = None  # (version, N, E, S) of the graph the CUDA engine owns (prepare_graph)
         self._dispersion_state = None
         if dispersion is not None:
@@ -617,11 +625,13 @@ class TurboMACE:
         """Evaluate the joint embedding (if any) and hand it to the engine."""
         if self._hx_id is None:
             return None
+        feats = {k: (v.cpu().numpy() if hasattr(v, "cpu") else np.asarray(v))
+                 for k, v in (features or {}).items()}
+        if self._hx_per_system:
+            return self._set_system_features(int(n_systems), feats)
         from .embedding import joint_embedding
 
         sys_np = system.cpu().numpy() if hasattr(system, "cpu") else np.asarray(system)
-        feats = {k: (v.cpu().numpy() if hasattr(v, "cpu") else np.asarray(v))
-                 for k, v in (features or {}).items()}
         hx = joint_embedding(self.program, sys_np, n_systems, feats)
         if self.is_cuda:
             import torch
@@ -631,6 +641,31 @@ class TurboMACE:
             return t  # keep alive for the call
         self.engine.set_input(self._hx_id, _f64(hx))
         return None
+
+    def _set_system_features(self, n_systems, feats):
+        """Per-system embedding rows (``graph_embedding``), cached by feature values; the engine gathers them."""
+        from .embedding import graph_embedding
+
+        key = None  # object arrays' bytes are pointers, not values: no cache
+        if all(v.dtype.kind in "biuf" for v in feats.values()):
+            key = (n_systems,) + tuple(sorted((k, v.dtype.str, v.shape, v.tobytes()) for k, v in feats.items()))
+        c = self._hx_cache
+        if key is not None and c is not None and c[0] == key:
+            rows = c[1]
+            if self.is_cuda:  # the engine holds a raw pointer: the cached tensor keeps it alive
+                self.engine.set_input_ptr(self._hx_id, rows.data_ptr(), rows.numel(), True)
+            return rows  # CPU: the engine still holds these rows
+        hx = graph_embedding(self.program, n_systems, feats)
+        if self.is_cuda:
+            import torch
+
+            rows = torch.as_tensor(hx, dtype=torch.float64, device=self.device).contiguous()
+            self.engine.set_input_ptr(self._hx_id, rows.data_ptr(), rows.numel(), True)
+        else:
+            rows = hx
+            self.engine.set_input(self._hx_id, _f64(hx), True)
+        self._hx_cache = (key, rows)
+        return rows
 
     def prepare_graph(self, species, system, sender, receiver, image_shifts, n_systems: int, version: int):
         """CUDA and CPU: build the internal graph of a neighbour list and keep its image indices, without evaluating.

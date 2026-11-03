@@ -128,8 +128,9 @@ class CudaEngine {
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
   void release_workspace();
-  // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
-  void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
+  // device buffer [N, D] (user atom order) for a node_input op, or with per_system [S, D] (one row per
+  // system, gathered to the atoms by the graph's system index, #23); must outlive compute()
+  void set_input_ptr(int value_id, uintptr_t ptr, int64_t n, bool per_system = false);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
   void check_geometry() const;
 
@@ -255,8 +256,9 @@ class CudaEngineF32 {
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
   void release_workspace();
-  // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
-  void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
+  // device buffer [N, D] (user atom order) for a node_input op, or with per_system [S, D] (one row per
+  // system, gathered to the atoms by the graph's system index, #23); must outlive compute()
+  void set_input_ptr(int value_id, uintptr_t ptr, int64_t n, bool per_system = false);
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
   void check_geometry() const;
 

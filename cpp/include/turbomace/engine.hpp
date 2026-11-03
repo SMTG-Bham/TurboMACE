@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -233,10 +234,16 @@ class Engine {
 
   Value& val(int id) { return values.at(id); }
   const std::vector<int64_t>& internal_to_user_nodes() const { return node_perm; }
-  // per-atom inputs (user order) for node_input ops, keyed by value id
-  void set_input(int id, const std::vector<double>& v) {
+  // inputs for node_input ops, keyed by value id: per-atom rows (user order), or with per_system one row per
+  // system that the op gathers to the atoms through the graph's system index (#23, the joint embedding)
+  void set_input(int id, const std::vector<double>& v, bool per_system = false) {
     inputs[id] = std::vector<real>(v.begin(), v.end());
+    if (per_system)
+      system_inputs.insert(id);
+    else
+      system_inputs.erase(id);
   }
+  bool input_per_system(int id) const { return system_inputs.count(id) != 0; }
   const std::vector<real>& input(int id) const {
     auto it = inputs.find(id);
     static const std::vector<real> empty;
@@ -313,6 +320,7 @@ class Engine {
   std::vector<int64_t> edge_perm;            // internal edge -> user edge
   std::vector<double> g_vec;                 // dE/dvec per internal edge
   std::map<int, std::vector<real>> inputs;
+  std::set<int> system_inputs;  // inputs given per system (set_input per_system)
   bool prepared = false;
   struct Halo {
     bool on = false;

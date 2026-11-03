@@ -359,8 +359,14 @@ struct NodeInputOp : Op {
     const auto& src = eng.input(out);
     const auto& perm = eng.internal_to_user_nodes();
     const int64_t D = ir.dim;
-    if (int64_t(src.size()) != g.N * D) throw std::runtime_error("node_input: missing or wrong-size input");
     real* o = eng.val(out).data.data();
+    if (eng.input_per_system(out)) {  // one row per system, gathered by the graph's system index (#23)
+      if (int64_t(src.size()) != g.S * D) throw std::runtime_error("node_input: missing or wrong-size input");
+      for (int64_t j = 0; j < g.N; ++j)
+        std::memcpy(o + j * D, src.data() + int64_t(g.system[size_t(j)]) * D, size_t(D) * sizeof(real));
+      return;
+    }
+    if (int64_t(src.size()) != g.N * D) throw std::runtime_error("node_input: missing or wrong-size input");
     for (int64_t j = 0; j < g.N; ++j)
       std::memcpy(o + j * D, src.data() + perm[j] * D, size_t(D) * sizeof(real));
   }

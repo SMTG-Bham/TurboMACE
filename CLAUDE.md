@@ -80,6 +80,8 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_PAIR_DEDUP=0` | One spline table per unordered element pair; by default pairs with equal `radii[s] + radii[t]` share one (bit-identical; `RadialOp::prepare_tables`, #23 pairrep, A/B). Pair-input (NonLinear) tables are never shared. |
 | `TM_ZBL_SKIP=0` | CPU and CUDA: full ZBL evaluation of every edge instead of returning beyond the covalent radii (A/B, bit-identical) |
 | `TM_NL_FUSE=0` | CPU and CUDA: no `nl_gate` fusion of the NonLinear block's `node_div -> add -> gate` (`model.fuse_nl_gate`, mirrored in `tmace_reader.cpp`; read at load; #23, A/B) |
+| `TM_EMB_SYSTEM=0` | Joint embedding with per-system features only: per-atom rows from `joint_embedding` on every call instead of `graph_embedding`'s cached `[S, D]` rows gathered by the engine (`set_input(..., per_system=True)` / `set_input_ptr(..., per_system=True)`, `node_input` reads `g.system`) (#23, A/B) |
+| `TM_INPUT_GRAPH=0` | CUDA: no graph replay with node inputs (the old rule); by default `compute` stages each input into `st_in` and the captured graph reads it there (#23, A/B) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy (CUDA also: tile choice, tiled layers' kept/replayed values, each gradient's first writer) |
 | `TM_TILE_KEEP=0/1` | CUDA: initial `engine.keep_tiles` (0 replay, 1 keep tiled layers' backward reads; default automatic) |
