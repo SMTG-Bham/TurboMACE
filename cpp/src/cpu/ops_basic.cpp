@@ -400,9 +400,12 @@ struct ZblOp : Op {
     eng.val(out).kind = Kind::NodeScalar;
     eng.val(out).cols = 1;
   }
+  // TM_ZBL_SKIP=0: evaluate every edge in full (the envelope makes edges beyond the covalent radii sum
+  // exactly zero; skipping them first leaves the results bit-identical)
+  const bool skip = [] { const char* v = std::getenv("TM_ZBL_SKIP"); return !(v && std::string(v) == "0"); }();
   // energy of one edge and dV/dr
   inline void edge(int si, int ri, double r, double& V, double& dV) const {
-    if (r >= r_cut) {
+    if (r >= r_cut || (skip && r >= radii[si] + radii[ri])) {
       V = dV = 0;
       return;
     }
@@ -443,7 +446,7 @@ struct ZblOp : Op {
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         double V, dV;
         edge(g.species[g.sender[e]], g.species[n], g.r[e], V, dV);
-        rv.grad[e] += real(go[n] * dV);
+        if (!skip || dV != 0) rv.grad[e] += real(go[n] * dV);
       }
   }
 };

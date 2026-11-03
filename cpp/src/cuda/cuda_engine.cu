@@ -1275,6 +1275,7 @@ struct ZblParams {
   double c[4];
   double a_exp, a_pref, r_cut;
   int p;
+  int skip;  // TM_ZBL_SKIP (default 1): return before the exponentials beyond the covalent radii (exact zeros)
   const double* radii;
   const double* Z;
 };
@@ -1291,6 +1292,7 @@ __device__ void d_poly_cutoff(double r, double r_max, int p, double& f, double& 
 __device__ void d_zbl(const ZblParams& z, int si, int ri, double r, double& V, double& dV) {
   V = dV = 0;
   if (r >= z.r_cut) return;
+  if (z.skip && r >= z.radii[si] + z.radii[ri]) return;
   const double B[4] = {3.2, 0.9423, 0.4028, 0.2016};
   const double Zu = z.Z[si], Zv = z.Z[ri];
   const double a = z.a_pref * 0.529 / (pow(Zu, z.a_exp) + pow(Zv, z.a_exp));
@@ -1316,7 +1318,7 @@ __global__ void k_zbl(int64_t N, ZblParams z, const int64_t* row_ptr, const int3
   for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
     double V, dV;
     d_zbl(z, species[snd[e]], species_r[n], r[e], V, dV);
-    if (go) gr[e] += go[n] * dV;
+    if (go && (!z.skip || dV != 0)) gr[e] += go[n] * dV;
     s += V;
   }
   if (!go) {
@@ -2423,6 +2425,7 @@ struct CZbl : COp {
     z.p = int(p.i("p"));
     z.a_exp = p.f("a_exp");
     z.a_pref = p.f("a_prefactor");
+    { const char* v = std::getenv("TM_ZBL_SKIP"); z.skip = !(v && std::string(v) == "0"); }
     radii.upload(p.reals("radii"));
     Z.upload(p.reals("Z"));
     z.radii = radii.p;
