@@ -198,7 +198,8 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def("prepare_graph", &CudaEngine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("graph_owned", &CudaEngine::graph_owned)
       .def("release_workspace", &CudaEngine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
-      .def("set_input_ptr", &CudaEngine::set_input_ptr)
+      .def("set_input_ptr", &CudaEngine::set_input_ptr, nb::arg("value_id"), nb::arg("ptr"), nb::arg("n"),
+           nb::arg("per_system") = false)
       .def("check_geometry", &CudaEngine::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "compute_ptr",
@@ -263,7 +264,8 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def("prepare_graph", &CudaEngineF32::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("graph_owned", &CudaEngineF32::graph_owned)
       .def("release_workspace", &CudaEngineF32::release_workspace, nb::call_guard<nb::gil_scoped_release>())
-      .def("set_input_ptr", &CudaEngineF32::set_input_ptr)
+      .def("set_input_ptr", &CudaEngineF32::set_input_ptr, nb::arg("value_id"), nb::arg("ptr"), nb::arg("n"),
+           nb::arg("per_system") = false)
       .def("check_geometry", &CudaEngineF32::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "compute_ptr",

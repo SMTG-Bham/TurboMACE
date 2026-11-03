@@ -50,6 +50,98 @@ def _feature_array(value, feature, n_rows, width):
     return value.reshape(n_rows, width)
 
 
+def per_system(program) -> bool:
+    """Whether every joint-embedding feature of ``program`` is declared per system (graph).
+
+    Then the embedding is a function of the system alone and :func:`graph_embedding` gives it as one
+    row per system, which the CPU and CUDA engines gather to the atoms themselves.
+    """
+    spec = program.meta.get("embedding")
+    return bool(spec) and all(f["per"] == "graph" for f in spec["features"])
+
+
+def _embed_rows(program, spec, rows, n_rows):
+    """Embedding of ``n_rows`` rows whose validated feature values are ``rows`` (name -> (n_rows, w))."""
+    T = program.tensors
+    embs = []
+    for f in spec["features"]:
+        v = rows[f["name"]]
+        if f["type"] == "categorical":
+            embs.append(T[f["table"]][rows["#idx:" + f["name"]]])
+        else:
+            h = v @ T[f["w1"]] + (T[f["b1"]] if "b1" in f else 0.0)
+            h = _act(h, f["act"])
+            embs.append(h @ T[f["w2"]] + (T[f["b2"]] if "b2" in f else 0.0))
+    x = np.concatenate(embs, axis=-1) if embs else np.zeros((n_rows, 0))
+    return np.ascontiguousarray(_act(x @ T[spec["proj"]], spec["proj_act"]))
+
+
+def _validated_features(program, spec, n_systems, n_atoms, features):
+    """Validate every feature (rows, width, finiteness, categories); per-feature arrays and indices."""
+    T = program.tensors
+    out = {}
+    for f in spec["features"]:
+        name = f["name"]
+        v = features.get(name)
+        n_rows = n_systems if f["per"] == "graph" else n_atoms
+        if v is None:
+            if name not in DEFAULTS:
+                raise ValueError(f"model needs per-{f['per']} feature '{name}'")
+            v = np.full(n_rows, DEFAULTS[name])
+        width = 1 if f["type"] == "categorical" else T[f["w1"]].shape[0]
+        v = _feature_array(v, f, n_rows, width)
+        if f["type"] == "categorical":
+            table = T[f["table"]]
+            idx = v[:, 0] + f["offset"]
+            if not np.isfinite(idx).all() or not np.equal(idx, np.floor(idx)).all():
+                raise ValueError(f"categorical feature '{name}' must give finite integer "
+                                 "indices after applying its offset")
+            if (idx < 0).any() or (idx >= len(table)).any():
+                raise ValueError(f"categorical feature '{name}' indices must be in "
+                                 f"[0, {len(table)}) after applying its offset")
+            out["#idx:" + name] = idx.astype(np.int64)
+        out[name] = v
+    return out
+
+
+def graph_embedding(program, n_systems: int,
+                    features: Optional[Dict[str, np.ndarray]] = None) -> Optional[np.ndarray]:
+    """Evaluate a joint embedding whose features are all per system, one row per system.
+
+    The rows equal those :func:`joint_embedding` gives the atoms of each system (#23: the
+    engines gather them to the atoms, so the per-call work and upload scale with the number of
+    systems instead of atoms).
+
+    Parameters
+    ----------
+    program : Program
+        Model program (see :func:`joint_embedding`); every feature must be declared per graph
+        (:func:`per_system`).
+    n_systems : int
+        Number of systems in the batch.
+    features : dict of str to numpy.ndarray, optional
+        Per-system feature values by name, validated as in :func:`joint_embedding`.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        C-contiguous float64 array of shape ``(n_systems, D)``, or ``None`` if the model has no
+        joint embedding.
+
+    Raises
+    ------
+    ValueError
+        As :func:`joint_embedding` for the features, or if a feature is declared per atom.
+    """
+    spec = program.meta.get("embedding")
+    if not spec:
+        return None
+    if not per_system(program):
+        raise ValueError("graph_embedding needs every embedding feature declared per graph")
+    rows = _validated_features(program, spec, n_systems, 0, features or {})
+    return _embed_rows(program, spec, rows, n_systems)
+
+
 def joint_embedding(program, system: np.ndarray, n_systems: int,
                     features: Optional[Dict[str, np.ndarray]] = None) -> Optional[np.ndarray]:
     """Evaluate the joint embedding of a model for the engine's ``hx`` input.
@@ -92,7 +184,6 @@ def joint_embedding(program, system: np.ndarray, n_systems: int,
     spec = program.meta.get("embedding")
     if not spec:
         return None
-    T = program.tensors
     features = features or {}
     system = np.asarray(system)
     if system.ndim != 1 or system.dtype.kind not in "iuf":
@@ -103,35 +194,15 @@ def joint_embedding(program, system: np.ndarray, n_systems: int,
     if (system < 0).any() or (system >= n_systems).any():
         raise ValueError(f"system indices must be in [0, {n_systems})")
     system = system.astype(np.int64, copy=False)
-    embs = []
-    for f in spec["features"]:
-        name = f["name"]
-        v = features.get(name)
-        if v is None:
-            if name not in DEFAULTS:
-                raise ValueError(f"model needs per-{f['per']} feature '{name}'")
-            v = np.full(n_systems if f["per"] == "graph" else len(system), DEFAULTS[name])
-        n_rows = n_systems if f["per"] == "graph" else len(system)
-        width = 1 if f["type"] == "categorical" else T[f["w1"]].shape[0]
-        v = _feature_array(v, f, n_rows, width)
-        if f["type"] == "categorical":
-            table = T[f["table"]]
-            idx = v[:, 0] + f["offset"]
-            if not np.isfinite(idx).all() or not np.equal(idx, np.floor(idx)).all():
-                raise ValueError(f"categorical feature '{name}' must give finite integer "
-                                 "indices after applying its offset")
-            if (idx < 0).any() or (idx >= len(table)).any():
-                raise ValueError(f"categorical feature '{name}' indices must be in "
-                                 f"[0, {len(table)}) after applying its offset")
-            idx = idx.astype(np.int64)
-            embs.append(table[idx[system] if f["per"] == "graph" else idx])
-        else:
-            x = v[system] if f["per"] == "graph" else v
-            h = x @ T[f["w1"]] + (T[f["b1"]] if "b1" in f else 0.0)
-            h = _act(h, f["act"])
-            embs.append(h @ T[f["w2"]] + (T[f["b2"]] if "b2" in f else 0.0))
-    x = np.concatenate(embs, axis=-1)
-    return np.ascontiguousarray(_act(x @ T[spec["proj"]], spec["proj_act"]))
+    rows = _validated_features(program, spec, n_systems, len(system), features)
+    if per_system(program):  # embed each system once, then gather its row to the atoms (#23)
+        return np.ascontiguousarray(_embed_rows(program, spec, rows, n_systems)[system])
+    for f in spec["features"]:  # per-atom rows: broadcast the per-system features first
+        if f["per"] == "graph":
+            rows[f["name"]] = rows[f["name"]][system]
+            if "#idx:" + f["name"] in rows:
+                rows["#idx:" + f["name"]] = rows["#idx:" + f["name"]][system]
+    return _embed_rows(program, spec, rows, len(system))
 
 
 def features_from_atoms(program, atoms_list) -> Dict[str, np.ndarray]:

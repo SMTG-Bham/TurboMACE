@@ -300,7 +300,17 @@ struct CudaEngineImpl {
     for (auto& k : gkey) k = -1;
     for (auto& k : gwarm) k = -1;
   }
-  std::map<int, std::pair<const double*, int64_t>> inputs;  // node_input: device ptr, size
+  // node_input: device pointer, size and layout (per_system: one row per system, gathered by the graph's
+  // system index, #23); st_in: their graph-replay staging copies, st_in_cap: what the captured graph read
+  struct Input {
+    const double* p = nullptr;
+    int64_t n = 0;
+    bool per_system = false;
+    bool operator==(const Input& o) const { return p == o.p && n == o.n && per_system == o.per_system; }
+  };
+  std::map<int, Input> inputs;
+  std::map<int, DBuf<double>> st_in;
+  std::map<int, Input> st_in_cap;
   // TM_PROFILE: ops may time parts of themselves (set by compute while profiling)
   std::function<void(const char*)> prof_begin;
   std::function<void()> prof_end;
@@ -1576,6 +1586,13 @@ __global__ void k_node_input(int64_t N, int64_t D, const int64_t* node_perm, con
   if (i >= N * D) return;
   const int64_t j = i / D, k = i % D;
   dst[i] = src[node_perm[j] * D + k];
+}
+// one row per system (the joint embedding of per-system features, #23): row of node j is src[system[j]]
+__global__ void k_node_input_sys(int64_t N, int64_t D, const int32_t* system, const double* src, fp* dst) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * D) return;
+  const int64_t j = i / D, k = i % D;
+  dst[i] = fp(src[int64_t(system[j]) * D + k]);
 }
 
 // ---------------------------------------------------------------- convolution
@@ -3652,12 +3669,17 @@ struct CNodeInput : COp {
   }
   void forward(CudaEngineImpl& E) override {
     auto it = E.inputs.find(out);
-    if (it == E.inputs.end() || it->second.second != E.gv.N * ir.dim)
+    const bool per_sys = it != E.inputs.end() && it->second.per_system;
+    // per-atom rows cover the graph's nodes (NH; the view's rows when untiled), per-system rows its systems
+    if (it == E.inputs.end() || it->second.n != (per_sys ? E.g.S : E.gv.NH) * ir.dim)
       throw std::runtime_error("node_input: missing or wrong-size input");
     const int64_t n = E.gv.N * ir.dim;
-    if (n)
+    if (n && per_sys)
+      k_node_input_sys<<<nblocks(n, 256), 256, 0, E.stream>>>(E.gv.N, ir.dim, E.g.system.p + E.gv.n0,
+                                                              it->second.p, E.val(out).data.p);
+    else if (n)
       k_node_input<<<nblocks(n, 256), 256, 0, E.stream>>>(E.gv.N, ir.dim, E.gv.node_perm.p,
-                                                          it->second.first, E.val(out).data.p);
+                                                          it->second.p, E.val(out).data.p);
   }
 };
 
@@ -5708,6 +5730,7 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   m["outputs"] = bytes(E.final_node_energy) + bytes(E.vir_part) + bytes(E.geometry_error);
   m["graph_replay_staging"] = bytes(E.st_pos) + bytes(E.st_shift) + bytes(E.st_cells) + bytes(E.st_en) + bytes(E.st_fo) +
                               bytes(E.st_vi) + bytes(E.st_ne);
+  for (const auto& kv : E.st_in) m["graph_replay_staging"] += bytes(kv.second);
   int64_t ws = 0;
   for (const auto& op : E.ops) ws += int64_t(op->workspace_bytes());
   m["op_workspaces"] = ws;
@@ -5727,8 +5750,8 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   (void)cudaGetLastError();
   return m;
 }
-void TM_ENGINE::set_input_ptr(int id, uintptr_t ptr, int64_t n) {
-  impl->inputs[id] = {reinterpret_cast<const double*>(ptr), n};
+void TM_ENGINE::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {
+  impl->inputs[id] = {reinterpret_cast<const double*>(ptr), n, per_system};
 }
 void TM_ENGINE::check_geometry() const {
   auto& E = *impl;
@@ -6341,7 +6364,13 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     return v ? std::atoi(v) : -1;
   }();
   const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < 256));  // no host callbacks in a graph
-  if (!graphs_on || !E.inputs.empty() || prof.on || N == 0) {
+  // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (#23;
+  // TM_INPUT_GRAPH=0: no graphs with node inputs, as before, A/B)
+  static const bool input_graphs = [] {
+    const char* v = std::getenv("TM_INPUT_GRAPH");
+    return !(v && v[0] == '0');
+  }();
+  if (!graphs_on || (!E.inputs.empty() && !input_graphs) || prof.on || N == 0) {
     pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, node_energy);
     CK(cudaGetLastError());
     return;
@@ -6355,7 +6384,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   E.st_fo.ensure(3 * size_t(N) + 1);
   E.st_vi.ensure(9 * size_t(S) + 1);
   E.st_ne.ensure(size_t(N) + 1);
-  const bool replay = E.gexec && same(E.gkey);
+  // the captured graph reads each node input from its staging buffer; replay only while those are the same
+  bool inputs_same = E.st_in_cap.size() == E.inputs.size();
+  for (const auto& [id, in] : E.inputs) {
+    auto& b = E.st_in[id];
+    b.ensure(size_t(in.n) + 1);
+    auto c = E.st_in_cap.find(id);
+    inputs_same = inputs_same && c != E.st_in_cap.end() && c->second == CudaEngineImpl::Input{b.p, in.n, in.per_system};
+  }
+  const bool replay = E.gexec && same(E.gkey) && inputs_same;
   if (!replay && !same(E.gwarm)) {  // first call for this key: run directly (warms cuBLAS etc.)
     pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, node_energy);
     CK(cudaGetLastError());
@@ -6381,6 +6418,16 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.st_cells.ensure(9 * size_t(S));
     CK(cudaMemcpyAsync(E.st_cells.p, E.image_cells, 9 * S * 8, cudaMemcpyDeviceToDevice, E.stream));
   }
+  struct RestoreInputs {  // the ops read the staged inputs; the caller's pointers are back after the call
+    std::map<int, CudaEngineImpl::Input>& live;
+    std::map<int, CudaEngineImpl::Input> user;
+    ~RestoreInputs() { live = user; }
+  } restore{E.inputs, E.inputs};
+  for (auto& [id, in] : E.inputs) {
+    auto& b = E.st_in[id];
+    if (in.n) CK(cudaMemcpyAsync(b.p, in.p, size_t(in.n) * 8, cudaMemcpyDeviceToDevice, E.stream));
+    in.p = b.p;
+  }
   if (!replay) {
     E.drop_graph();
     struct CapturedGraph {
@@ -6393,6 +6440,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
              uintptr_t(E.st_vi.p), uintptr_t(E.st_ne.p));
     CK(cudaStreamEndCapture(E.stream, &gr.handle));
     CK(cudaGraphInstantiate(&E.gexec, gr.handle, 0));
+    E.st_in_cap = E.inputs;
     std::copy(key, key + 8, E.gkey);
     std::copy(key, key + 8, E.gwarm);
   }
