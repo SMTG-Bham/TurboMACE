@@ -19,3 +19,5 @@ CLAUDE.local.md
 *.model
 *.pt
 *.traj
+bench/plan/cache/
+logs/

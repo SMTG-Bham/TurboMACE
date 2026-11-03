@@ -1,0 +1,540 @@
+"""Common harness of the comprehensive benchmark set (docs/workflow/benchmark-plan.md).
+
+One fresh subprocess per (package, case); every record is one JSON line in
+``bench/baselines/plan-2026-11/<row>-<package>.jsonl``.
+
+Driver:   python -m bench.plan.common run --row P1 --pkgs tm,mt --sizes 2,3,4 --prec fp32 ...   (see ``--help``)
+Worker:   python -m bench.plan.common worker '<case json>'      (called by the driver inside the package's env)
+
+Packages (key -> environment script in ``envs/``):
+  tm       TurboMACE CUDA; scope ``graph`` (engine on a prepared graph, compute_torch) or ``e2e`` (TurboMACE.compute)
+  mt       mace-torch (e3nn); scope ``graph`` (model forward on a prebuilt batch) or ``ase`` (MACECalculator)
+  mt-cueq  mace-torch + cuEquivariance (enable_cueq); same scopes as mt
+  sx-cap, sx-thr  Symmetrix-XL 0.1.1, execution_profile capacity / speed; scope ``ase`` only (no graph entry point)
+  ref      mace-torch fp64 reference (not timed): writes the fidelity reference arrays
+
+Fidelity: before timing, energy, forces and stress of the SAME structure are compared with the mace-torch fp64
+reference (cached in ``bench/plan/cache``). Gate (``fidelity.ok``): energy/atom <= 1e-3 eV (fp32) / 1e-6 (fp64),
+max force <= 5e-3 (fp32) / 1e-6 (fp64) eV/A, max stress <= 5e-4 (fp32) / 1e-6 eV/A^3; ``ok`` is None when
+no reference exists (system larger than FID_MAX_ATOMS or batched cases).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import re
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]  # worktree root
+OUT_DIR = ROOT / "bench" / "baselines" / "plan-2026-11"
+CACHE = HERE / "cache"
+TM = Path("/rds/projects/s/scanlodo-sse-workflows/TurboMACE")
+FID_MAX_ATOMS = 3000
+TOL = {"fp32": (1e-3, 5e-3, 5e-4), "fp64": (1e-6, 1e-6, 1e-6)}
+
+MODELS = {
+    "omat0": dict(mt=TM / "models/mace-omat-0-medium.model", tm=TM / "omat.tmace", sx=TM / "sxl/omat.json",
+                  elements=(38, 22, 8)),
+    "mpa0": dict(mt=TM / "models/mace-mpa-0-medium.model", tm=TM / "tiling/build/dens/mpa0.tmace", sx=None,
+                 elements=(38, 22, 8)),
+    "mp0b3": dict(mt=Path("/rds/projects/s/scanlodo-sse-workflows/Li-S-N/mace/foundation_models/mace-mp-0b3-medium.model"),
+                  tm=None, sx=None, elements=(38, 22, 8)),
+    "off23s": dict(mt=TM / "models/MACE-OFF23_small.model", tm=TM / "models/off_small.tmace", sx=None, elements=(1, 6, 8)),
+    "off23m": dict(mt=TM / "models/MACE-OFF23_medium.model", tm=TM / "models/off_medium.tmace", sx=None, elements=(1, 6, 8)),
+}
+ENV = {"tm": "tm", "mt": "tm", "ref": "tm", "mt-cueq": "cueq", "sx-cap": "sx", "sx-thr": "sx"}
+
+
+class Unsupported(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ structures
+def make_structure(kind: str, spec, seed: int = 1, rattle: float = 0.02):
+    """Deterministic test structure. ``srtio3``: cubic perovskite supercell, ``spec`` = repeats (n or (a,b,c))."""
+    import numpy as np
+    from ase.spacegroup import crystal
+
+    if kind == "srtio3":
+        at = crystal(["Sr", "Ti", "O", "O", "O"], [(0, 0, 0), (.5, .5, .5), (.5, .5, 0), (.5, 0, .5), (0, .5, .5)],
+                     spacegroup=221, cellpar=[3.905] * 3 + [90] * 3)
+        rep = (spec,) * 3 if isinstance(spec, int) else tuple(spec)
+        at = at.repeat(rep)
+        at.rattle(rattle, seed=seed)
+        return at
+    if kind == "water":
+        from ase.build import molecule
+        n = int(spec)
+        w = molecule("H2O")
+        rng = np.random.default_rng(seed)
+        rep = max(1, round(n ** (1 / 3)))
+        from ase import Atoms
+        out = Atoms(cell=[3.1 * rep] * 3, pbc=True)
+        for i in range(rep):
+            for j in range(rep):
+                for k in range(rep):
+                    m = w.copy()
+                    m.rotate(rng.uniform(0, 360), rng.normal(size=3))
+                    m.translate([3.1 * i + 1.5, 3.1 * j + 1.5, 3.1 * k + 1.5])
+                    out += m
+        out.rattle(0.02, seed=seed)
+        return out
+    raise ValueError(kind)
+
+
+def structure_batch(case):
+    return [make_structure(case["structure"], case["spec"], seed=1 + i) for i in range(case.get("batch", 1))]
+
+
+# ------------------------------------------------------------------ provenance
+def sh(cmd):
+    try:
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=20).stdout.strip()
+    except Exception:
+        return ""
+
+
+def provenance(pkg):
+    import torch
+    import importlib.metadata as md
+
+    p = {"git_rev": sh(f"git -C {ROOT} rev-parse --short HEAD"), "node": socket.gethostname(),
+         "python": platform.python_version(), "torch": torch.__version__, "cuda": torch.version.cuda,
+         "affinity_cpus": len(os.sched_getaffinity(0)), "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
+         "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES")}
+    if torch.cuda.is_available():
+        p["gpu"] = torch.cuda.get_device_name(0)
+        p["driver"] = sh("nvidia-smi --query-gpu=driver_version,clocks.sm,clocks.mem --format=csv,noheader | head -1")
+    for name in ("mace-torch", "symmetrix-xl", "cuequivariance", "cuequivariance-torch", "e3nn"):
+        try:
+            p[name] = md.version(name)
+        except Exception:
+            pass
+    if pkg == "tm":
+        try:
+            import turbomace
+            p["turbomace_file"] = str(turbomace.__file__)
+        except Exception:
+            pass
+    return p
+
+
+def gpu_mem_mb():
+    import torch
+    free, total = torch.cuda.mem_get_info()
+    return (total - free) / 2**20
+
+
+# ------------------------------------------------------------------ timing helpers
+def n_samples(t):
+    return int(min(50, max(15, 8.0 / max(t, 1e-6))))
+
+
+def time_cuda(fn):
+    """fn() enqueues the call. CUDA-event timed (ms per call), warm-up first, >= 15 samples."""
+    import torch
+
+    for _ in range(3):
+        fn()
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    fn()
+    torch.cuda.synchronize()
+    n = n_samples(time.perf_counter() - t0)
+    out = []
+    for _ in range(n):
+        a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        a.record()
+        fn()
+        b.record()
+        b.synchronize()
+        out.append(a.elapsed_time(b))
+    return out
+
+
+def time_wall(fn):
+    """Synchronous call (host results), perf_counter. ms."""
+    import torch
+
+    for _ in range(3):
+        fn()
+    t0 = time.perf_counter()
+    fn()
+    n = n_samples(time.perf_counter() - t0)
+    out = []
+    for _ in range(n):
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        fn()
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        out.append((time.perf_counter() - t0) * 1e3)
+    return out
+
+
+def metric(ms, atoms, batch):
+    med = statistics.median(ms)
+    return {"atom_steps_per_s": atoms * batch / (med * 1e-3), "ms_per_call": med, "ms_min": min(ms), "ms_max": max(ms)}
+
+
+# ------------------------------------------------------------------ adapters: build a "runner" per package
+# A runner returns (call, kind, result_fn): call() performs one evaluation; result_fn() -> (E, F(N,3), S(3,3)|None) numpy.
+def outputs_flags(case):
+    o = case["outputs"]
+    return "f" in o, "s" in o
+
+
+def stress_voigt_to_3x3(v):
+    import numpy as np
+    v = np.asarray(v)
+    if v.shape == (3, 3):
+        return v
+    return np.array([[v[0], v[5], v[4]], [v[5], v[1], v[3]], [v[4], v[3], v[2]]])
+
+
+def build_tm(case):
+    import numpy as np
+    import torch
+    import turbomace
+
+    m = MODELS[case["model"]]
+    if m["tm"] is None:
+        raise Unsupported("no .tmace file for this model")
+    prec = case["precision"]
+    tm = turbomace.load(str(m["tm"]), device="cuda", precision=prec)
+    ats = structure_batch(case)
+    want_f, want_s = outputs_flags(case)
+    if case["scope"] == "e2e":
+        def call():
+            return tm.compute(ats if len(ats) > 1 else ats[0], forces=want_f, stress=want_s)
+
+        def result():
+            r = tm.compute(ats[0] if len(ats) == 1 else ats, forces=True, stress=True)
+            return (float(np.atleast_1d(r["energy"])[0]), np.asarray(r["forces"])[:len(ats[0])],
+                    np.asarray(r["stress"]).reshape(-1, 3, 3)[0])
+        return call, "wall", result
+
+    from turbomace._graph_version import next_graph_version
+    from turbomace.neighbors import batched_neighbor_list
+
+    dev = torch.device("cuda")
+    S = len(ats)
+    counts = np.array([len(a) for a in ats])
+    f64 = dict(dtype=torch.float64, device=dev)
+    pos = torch.as_tensor(np.concatenate([a.positions for a in ats]), **f64).contiguous()
+    cell = torch.as_tensor(np.stack([a.cell.array for a in ats]), **f64)
+    pbc = torch.as_tensor(np.stack([a.pbc for a in ats]), dtype=torch.bool, device=dev)
+    system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
+    snd, rcv, esys, sh_ = batched_neighbor_list(pos, cell, pbc, tm.r_max, system, S, compact=True)
+    species = torch.as_tensor(tm.species_of(np.concatenate([a.numbers for a in ats])), device=dev)
+    sys32 = system.to(torch.int32)
+    version = next_graph_version()
+    tm.prepare_graph(species, sys32, snd, rcv, sh_, S, version)
+    del snd, rcv, sh_, esys
+    cellc = cell.contiguous()
+
+    def run(f, s):
+        return tm.compute_torch(pos, species, sys32, None, None, None, S, version, forces=f, virial=s, cells=cellc)
+
+    def call():
+        run(want_f, want_s)
+
+    def result():
+        r = run(True, True)
+        vol = abs(float(np.linalg.det(ats[0].cell.array)))
+        e = float(r["energy"].cpu().numpy().reshape(-1)[0])
+        return (e, r["forces"].cpu().numpy()[:len(ats[0])], r["dE_dstrain"].cpu().numpy().reshape(-1, 3, 3)[0] / vol)
+    return call, "cuda", result
+
+
+def _mace_calc(case, cueq):
+    import torch
+    from mace.calculators import MACECalculator
+
+    m = MODELS[case["model"]]
+    dt = "float32" if case["precision"] == "fp32" else "float64"
+    return MACECalculator(model_paths=str(m["mt"]), device="cuda", default_dtype=dt, enable_cueq=cueq)
+
+
+def build_mt(case, cueq=False, force_dtype=None):
+    import numpy as np
+    import torch
+    from mace import data as mace_data
+    from mace.tools import torch_geometric, torch_tools
+
+    if force_dtype:
+        case = {**case, "precision": force_dtype}
+    calc = _mace_calc(case, cueq)
+    ats = structure_batch(case)
+    want_f, want_s = outputs_flags(case)
+    if case["scope"] == "ase":
+        at = ats[0]
+        at.calc = calc
+
+        def call():
+            calc.reset()
+            at.get_potential_energy()
+            if want_f:
+                at.get_forces()
+            if want_s:
+                at.get_stress()
+
+        def result():
+            calc.reset()
+            return float(at.get_potential_energy()), np.array(at.get_forces()), stress_voigt_to_3x3(at.get_stress())
+        return call, "wall", result
+
+    keyspec = mace_data.KeySpecification(info_keys=calc.info_keys, arrays_keys=dict(calc.arrays_keys))
+    graphs = []
+    with torch_tools.default_dtype(calc.default_dtype):
+        for a in ats:
+            cfg = mace_data.config_from_atoms(a, key_specification=keyspec, head_name=calc.head)
+            graphs.append(mace_data.AtomicData.from_config(cfg, z_table=calc.z_table, cutoff=calc.r_max,
+                                                           heads=calc.available_heads))
+    batch = torch_geometric.Batch.from_data_list(graphs).to("cuda")
+    model = calc.models[0]
+    n0 = len(ats[0])
+
+    def run(f, s):
+        return model(batch.to_dict(), compute_force=f, compute_stress=s, training=False)
+
+    def call():
+        run(want_f, want_s)
+
+    def result():
+        r = run(True, True)
+        return (float(r["energy"][0]), r["forces"][:n0].detach().cpu().numpy().astype(float),
+                r["stress"][0].detach().cpu().numpy().astype(float))
+    return call, "cuda", result
+
+
+def build_sx(case, profile):
+    import numpy as np
+
+    m = MODELS[case["model"]]
+    if m["sx"] is None:
+        raise Unsupported("no Symmetrix JSON for this model (extraction of this model type not attempted/unsupported)")
+    from symmetrix import Symmetrix
+
+    calc = Symmetrix(str(m["sx"]), dtype="float32" if case["precision"] == "fp32" else "float64", use_kokkos=True,
+                     execution_profile=profile)
+    ats = structure_batch(case)
+    want_f, want_s = outputs_flags(case)
+    if case["scope"] != "ase":
+        raise Unsupported("Symmetrix-XL has no graph-only entry point: scope ase only")
+    if len(ats) > 1:
+        # serial evaluation of the batch members
+        for a in ats:
+            a.calc = calc
+    base = [a.positions.copy() for a in ats]
+    rng = np.random.default_rng(0)
+
+    def once(a, b, jit):
+        a.positions = b + jit * rng.normal(size=b.shape)
+        a.get_potential_energy()
+        if want_f:
+            a.get_forces()
+        if want_s:
+            a.get_stress()
+
+    def call():
+        for a, b in zip(ats, base):
+            a.calc = calc
+            once(a, b, 1e-3)
+
+    def result():
+        a = ats[0]
+        a.calc = calc
+        a.positions = base[0]
+        calc.reset() if hasattr(calc, "reset") else None
+        return float(a.get_potential_energy()), np.array(a.get_forces()), stress_voigt_to_3x3(a.get_stress())
+    return call, "wall", result
+
+
+def build(case):
+    pkg = case["package"]
+    if pkg == "tm":
+        return build_tm(case)
+    if pkg == "mt":
+        return build_mt(case)
+    if pkg == "mt-cueq":
+        return build_mt(case, cueq=True)
+    if pkg == "ref":
+        return build_mt({**case, "scope": "graph", "precision": "fp64", "batch": 1}, force_dtype="fp64")
+    if pkg in ("sx-cap", "sx-thr"):
+        return build_sx(case, "capacity" if pkg == "sx-cap" else "speed")
+    raise ValueError(pkg)
+
+
+def ref_path(case):
+    return CACHE / f"ref-{case['model']}-{case['structure']}-{'x'.join(map(str, [case['spec']] if isinstance(case['spec'], int) else case['spec']))}.npz"
+
+
+def fidelity(case, result):
+    import numpy as np
+
+    p = ref_path(case)
+    if case.get("batch", 1) != 1 or not p.exists():
+        return {"E": None, "F": None, "S": None, "ok": None}
+    z = np.load(p)
+    e, f, s = result()
+    n = len(f)
+    fe = abs(e - float(z["E"])) / n
+    ff = float(np.max(np.abs(f - z["F"])))
+    fs = float(np.max(np.abs(s - z["S"])))
+    te, tf, ts = TOL[case["precision"]]
+    return {"E": fe, "F": ff, "S": fs, "ok": bool(fe <= te and ff <= tf and fs <= ts)}
+
+
+def worker(case):
+    import numpy as np
+    import torch
+
+    rec = {k: case[k] for k in ("row", "package", "model", "device", "precision", "structure", "atoms", "batch",
+                                "outputs", "scope", "threads") if k in case}
+    rec.update(status="ok", reason="", metric=None, samples=0, fidelity=None)
+    print("affinity cpus:", len(os.sched_getaffinity(0)), flush=True)
+    try:
+        call, kind, result = build(case)
+        if case["package"] == "ref":
+            e, f, s = result()
+            CACHE.mkdir(parents=True, exist_ok=True)
+            np.savez(ref_path(case), E=e, F=f, S=s)
+            rec["reason"] = "reference written"
+        else:
+            rec["fidelity"] = fidelity(case, result)
+            ms = (time_cuda if kind == "cuda" else time_wall)(call)
+            rec["metric"] = metric(ms, case["atoms"], case.get("batch", 1))
+            rec["metric"]["peak_mem_mb"] = gpu_mem_mb()
+            rec["samples"] = len(ms)
+    except Unsupported as ex:
+        rec.update(status="unsupported", reason=str(ex))
+    except Exception as ex:  # noqa
+        msg = f"{type(ex).__name__}: {ex}"
+        oom = "out of memory" in msg.lower() or "outofmemory" in msg.lower() or "cudamalloc" in msg.lower() \
+            or "bad_alloc" in msg.lower()
+        rec.update(status="oom" if oom else "failed", reason=msg[:500])
+    rec["provenance"] = provenance(case["package"])
+    print("RESULT " + json.dumps(rec), flush=True)
+
+
+# ------------------------------------------------------------------ driver
+def run_case(case, timeout=900):
+    """Run one case in a fresh subprocess; returns the record (never raises)."""
+    pkg = case["package"]
+    cmd = ["bash", str(HERE / "envs" / f"{ENV[pkg]}.sh"), "python", "-m", "bench.plan.common", "worker", json.dumps(case)]
+    base = {k: case[k] for k in ("row", "package", "model", "device", "precision", "structure", "atoms", "batch",
+                                 "outputs", "scope", "threads") if k in case}
+    t0 = time.time()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        return {**base, "status": "failed", "reason": f"timeout after {timeout}s", "metric": None, "samples": 0,
+                "fidelity": None, "provenance": {"node": socket.gethostname()}}
+    for line in reversed(out.splitlines()):
+        if line.startswith("RESULT "):
+            return json.loads(line[7:])
+    tail = " | ".join((err or "").strip().splitlines()[-3:])
+    oom = "out of memory" in (err or "").lower() or "bad_alloc" in (err or "").lower()
+    return {**base, "status": "oom" if oom else "failed",
+            "reason": f"worker exit {proc.returncode} after {time.time()-t0:.0f}s: {tail[:400]}", "metric": None,
+            "samples": 0, "fidelity": None, "provenance": {"node": socket.gethostname()}}
+
+
+def append(rec):
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    f = OUT_DIR / f"{rec['row']}-{rec['package']}.jsonl"
+    with open(f, "a") as fh:
+        fh.write(json.dumps(rec) + "\n")
+
+
+def atoms_of(structure, spec):
+    return len(make_structure(structure, spec))
+
+
+def parse_spec(s):
+    return int(s) if s.isdigit() else tuple(int(x) for x in s.split("x"))
+
+
+def driver(a):
+    pkgs = a.pkgs.split(",")
+    precs = a.prec.split(",")
+    specs = [parse_spec(s) for s in a.sizes.split(",")]
+    outs = a.outputs.split(",")
+    batches = [int(b) for b in a.batches.split(",")]
+    for spec in specs:
+        n = atoms_of(a.structure, spec)
+        for prec in precs:
+            for out in outs:
+                for batch in batches:
+                    for pkg in pkgs:
+                        if pkg.startswith("sx") and prec == "fp64" and a.skip_sx_fp64:
+                            pass
+                        scope = a.scope if not pkg.startswith("sx") else "ase"
+                        if pkg.startswith("sx") and scope != "ase":
+                            scope = "ase"
+                        if pkg in a.skip_after_fail:  # package already failed/oom at a smaller size
+                            continue
+                        case = dict(row=a.row, package=pkg, model=a.model, device="A100-80", precision=prec,
+                                    structure=a.structure, spec=spec, atoms=n, batch=batch, outputs=out,
+                                    scope=scope, threads=None)
+                        if pkg in ("tm", "mt", "mt-cueq") and scope == "ase":
+                            case["scope"] = "ase" if pkg != "tm" else "e2e"
+                        if prec == "fp32" or True:
+                            if n <= FID_MAX_ATOMS and batch == 1 and not ref_path(case).exists():
+                                r = run_case({**case, "package": "ref", "precision": "fp64", "scope": "graph"}, 900)
+                                print("ref", n, r["status"], r["reason"][:100], flush=True)
+                        rec = run_case(case, a.timeout)
+                        m = rec.get("metric") or {}
+                        print(f"{a.row} {pkg:8s} {prec} n={n:<7d} b={batch:<3d} {out:3s} {rec['status']:11s} "
+                              f"{m.get('atom_steps_per_s', 0):12.4g} at-st/s {m.get('ms_per_call', 0):9.2f} ms "
+                              f"fid={rec.get('fidelity')} {rec['reason'][:120]}", flush=True)
+                        append(rec)
+                        if rec["status"] in ("oom", "failed") and a.stop_on_fail:
+                            a.skip_after_fail.add(pkg)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    w = sub.add_parser("worker")
+    w.add_argument("case")
+    r = sub.add_parser("run")
+    r.add_argument("--row", required=True)
+    r.add_argument("--pkgs", default="tm,mt")
+    r.add_argument("--model", default="omat0")
+    r.add_argument("--structure", default="srtio3")
+    r.add_argument("--sizes", default="2,3,4", help="supercell repeats n (n^3 cells x 5 atoms) or AxBxC, comma separated")
+    r.add_argument("--prec", default="fp32")
+    r.add_argument("--outputs", default="efs")
+    r.add_argument("--batches", default="1")
+    r.add_argument("--scope", default="graph", help="graph or e2e/ase (sx is always ase)")
+    r.add_argument("--timeout", type=int, default=900)
+    r.add_argument("--stop-on-fail", action="store_true", help="skip larger sizes of a package after oom/failed")
+    r.add_argument("--skip-sx-fp64", action="store_true")
+    a = ap.parse_args()
+    if a.cmd == "worker":
+        worker(json.loads(a.case))
+    else:
+        a.skip_after_fail = set()
+        driver(a)
+
+
+if __name__ == "__main__":
+    main()
