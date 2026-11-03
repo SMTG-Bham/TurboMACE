@@ -58,7 +58,7 @@ def default_spline_budget(device: str = "cpu") -> int:
 
     CUDA: 1/16 of the GPU's memory, between 512 MiB and 4 GiB (4 GiB on an 80 GB A100, 1 GiB on a 16 GB card);
     MACE-OMAT-0 medium needs 871 MB (fp32) and 1742 MB (fp64) for three elements. CPU: 2 GiB (host memory is
-    rarely the limit, and over budget the CPU falls back to the exact MLP, about 20x slower). Metal: 512 MiB."""
+    rarely the limit, and over budget the CPU falls back to the exact MLP, about 1.6x slower). Metal: 512 MiB."""
     if device.startswith("cuda"):
         try:
             import torch

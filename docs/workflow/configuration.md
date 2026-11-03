@@ -69,7 +69,7 @@ Fallbacks and unmet spline-accuracy targets produce a `turbomace.TurboMACEWarnin
 
 | Where | Condition | Fallback |
 |---|---|---|
-| CPU | The spline tables exceed the memory budget (2 GiB by default on CPU) | The exact radial MLP, much slower (about 20 times on MACE-OMAT-0 medium with eight listed elements) |
+| CPU | The spline tables exceed the memory budget (2 GiB by default on CPU) | The exact radial MLP, evaluated for every edge once per call in batched GEMMs (about 1.6 times slower than the tables on MACE-OMAT-0 medium; it keeps the radial weights and dW/dr of every edge, 2 x K values per edge and radial operation). Past `TM_REX_MB` (a quarter of the physical memory) it evaluates the MLP per edge inside each consumer, about 25 times slower |
 | CUDA | The spline tables exceed the memory budget (1/16 of GPU memory between 512 MiB and 4 GiB by default) | The exact radial MLP on the GPU, about 2 times slower on MACE-OMAT-0 medium. It also keeps the radial weights and dW/dr of every edge (2 x K values per edge and radial operation: 15 KB per edge in fp32 and 30 KB in fp64 for MACE-OMAT-0 medium), which tiling cannot reduce, so it caps the system size (MACE-OMAT-0 medium on SrTiO3: about 60,000 atoms in fp32 or 30,000 in fp64 per 80 GB GPU). A system whose weights do not fit fails up front with an out-of-memory error that names the remedies |
 | CUDA | A convolution or symmetric-contraction layer cannot use the NVRTC-specialised kernels (the model exceeds the size limits, or NVRTC compilation fails) | The generic CUDA kernels, several times slower |
 | Metal | A convolution layer cannot use the model-specialised kernels (the run-time shader compilation fails) | The generic Metal kernels, several times slower |
