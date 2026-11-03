@@ -63,6 +63,7 @@ def make_model(
     scale_shift=True,
     radial_type="bessel",
     embedding=False,
+    mlp="8x0e",
 ):
     from e3nn import o3
     from mace import modules
@@ -83,7 +84,7 @@ def make_model(
         num_interactions=num_interactions,
         num_elements=len(zs),
         hidden_irreps=o3.Irreps(hidden),
-        MLP_irreps=o3.Irreps("8x0e"),
+        MLP_irreps=o3.Irreps(mlp),
         atomic_energies=e0,
         avg_num_neighbors=7.3,
         atomic_numbers=list(zs),

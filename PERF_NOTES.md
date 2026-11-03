@@ -1333,3 +1333,95 @@ Symmetric contraction across correlation orders (corr4, corr2_lmax2, per-layer c
 **NVRTC fallback (CLAUDE.md NEEDS TESTING 6) exercised:** `tests/test_cuda_symcon.py` runs a 16-component correlation-4 model (2652 walk nodes, 2091 coefficient entries; formerly over the NVRTC limits) through NVRTC (now silent), many parts, the forced generic walk fallback (tiled and untiled, overwrite and accumulate), and the old per-block generic fallback; all match the CPU engine.
 
 Not finished: the O6 leaves-inline / node-blocked ideas were not repeated. Metal ideas (for a Mac session): Metal already walks depth-first per block; a single union walk across output blocks (one dispatch, shared prefix monomials between L=0 and L=1 outputs) as on CUDA should cut the walk work by the shared prefixes; splitting very large generated walks into parts as on CUDA would let corr4 models with many components stay specialised.
+## Kernel optimisation: readout (#23 follow-up, November 2026)
+
+Scope: readout blocks (NonLinearReadoutBlock, NonLinearBiasReadoutBlock, LinearReadoutBlock), multihead head
+selection (done at export: only the chosen head's columns are kept), scale/shift (already folded into the energy op).
+
+Profile (MACE-OMAT-0 medium, SrTiO3, energy + forces + stress):
+- CPU fp32, 1080 atoms, 16 threads: 82 ms per call; the readout ops (two readouts: linear, linear+act+linear,
+  forward and backward) are 0.04 ms forward + 0.05 ms backward, about 0.1% of the call. Nothing to gain on CPU.
+- CUDA fp32, 1080 atoms (TM_PROFILE): separate readout ops ~46 us forward + ~42 us backward (2-3 cuBLAS GEMMs and
+  1-2 activation kernels per readout and pass), about 1.4% of a 6.2 ms call.
+
+Tried and reverted (commits 01c630e..f90d1e7 on opt-readout, reverted in 122f951): fused CUDA readout op `CReadout`
+(`fuse_readouts` in cuda_engine.cu, `TM_FUSE_READOUT=0` disabled it), one
+forward and one backward kernel per readout chain linear(C->H) -> act -> [linear(H->H) -> act]{0,2} -> linear(H->1)
+whose output only the energy op reads; two kernel families: T lanes per row (`TM_READOUT_WARP=0`) and warp per row
+with a warp reduce-scatter (default, HP <= 32). Its tests became tests/test_cuda_readout.py (kept after the revert: CUDA fp64/fp32 against the CPU engine
+for NonLinear/NonLinearBias readouts, MLP widths 8/24/40/64, every head of a multihead model, one/three
+layers, no scale/shift, the embedding readout, receiver tiles and graph replay).
+TM_PROFILE at 1080: fused 33 us forward + 54 us backward vs ~46 + ~42 us separate: the backward recomputes the
+hidden layer and is slower than the GEMM pair it replaces.
+
+A/B (opt_bench, 5 alternating rounds x median of 20 calls, compute_graph E+F+S, ms; base = opt-base):
+
+| OMAT CUDA fp32 | fused (warp) | TM_FUSE_READOUT=0 | opt-base | TM_READOUT_WARP=0 |
+|---|---|---|---|---|
+| 40 atoms (CUDA graph) | 1.811 | 1.811 | 1.808 | 1.830 |
+| 1080 atoms | 6.211 | 6.232 | 6.177 | 6.261 |
+| 5000 atoms | 16.789 | 16.713 | 16.858 | 16.846 |
+
+All differences are within run-to-run noise (ranges overlap). Result: no measurable gain on the complete call;
+readouts are below 2% of the CUDA call and under CUDA graphs (small systems) launch counts do not matter.
+
+CUDA graph coverage (is the automatic `N < 256` limit for graph replay still right?). A/B on the current head, steady state
+(same graph version every call), 3 alternating rounds x median of 20 E+F+S calls, ms, auto (no graphs at these sizes) vs
+`TM_GRAPH=1`:
+
+| case | auto | TM_GRAPH=1 |
+|---|---|---|
+| OMAT fp32 320 atoms | 2.921 | 2.920 |
+| OMAT fp32 625 atoms | 4.266 | 4.243 |
+| OMAT fp32 1080 atoms | 6.207 | 6.202 |
+| OFF23 small fp32, 64 waters (192 atoms: graphs on in both, a noise check) | 1.408 | 1.420 |
+| OMAT fp64 320 atoms | 3.727 | 3.752 |
+
+Replay gains nothing from 320 atoms up (the launches are hidden behind the GPU work), so the limit stays.
+
+Kept: in-place update of the captured CUDA graph (`TM_GRAPH_UPDATE=0` disables). Under graph replay (N < 256) every
+neighbour-list rebuild used to destroy the executable graph (`drop_graph` on the new graph, plan or buffers) and
+instantiate the next capture afresh. Now those in-compute invalidations only reset the key (`stale_graph`), keeping the
+executable, and the next capture is applied with `cudaGraphExecUpdate` (instantiation only when the update is refused);
+the executable is never launched before the update succeeds. Option changes, halos and errors still destroy it. The
+pipeline's topology does not change with the edge count, so in tests 5 of 6 rebuilds update in place
+(tests/test_cuda_graph_update.py: results equal to `TM_GRAPH=0` and to re-instantiation). Tests on the final head:
+CPU suite 1494 passed; CUDA test_cuda, test_cuda_resources, test_cuda_memory, test_cuda_tiling, test_torchsim,
+test_cuda_exact_radial, test_cuda_readout, test_cuda_graph_update, test_md/test_relax (cuda) and the q1 readout cases pass.
+A/B (build/rd/graphmd.py: a new graph version every 10 calls as in MD with a skin list, 300 calls, 4 alternating
+rounds, medians in ms; "capture" is the second call of each version, which captures and instantiates or updates):
+
+| case | capture: update | capture: re-instantiate | mean per call: update | mean: re-instantiate |
+|---|---|---|---|---|
+| OMAT fp32 40 atoms | 1.728 | 1.922 | 1.462 | 1.499 |
+| OMAT fp32 135 atoms | 1.969 | 2.121 | 1.751 | 1.763 |
+| OMAT fp64 40 atoms | 1.943 | 2.104 | 1.682 | 1.692 |
+| OFF23 small fp32 72 atoms | 1.121 | 1.247 | 0.909 | 0.934 |
+
+The capture call is 0.13-0.19 ms faster in every case; per call with a rebuild every 10 steps that is 0.6-2.7%
+(steady replay is unchanged; the steady medians of separate processes differ by up to 4% either way, so the mean column
+alone is within process-to-process noise, the capture column is not). No effect without graph replay (N >= 256).
+
+Review re-measurement (build/review/rv2_drive.py, log build/review/rv2_a.log; fresh process per variant, re-rattled
+structure and new neighbour list every 10 calls so edge counts change, 300 calls, 4 alternating rounds, CUDA timing slot
+GPU 1; "base" is opt-base, i.e. kernel-opt before this branch; medians over rounds in ms):
+
+| case | capture: update / re-instantiate / base | first call of a version | steady replay | mean per call |
+|---|---|---|---|---|
+| OMAT fp32 40 atoms | 1.887 / 2.075 / 2.108 | 1.951 / 2.024 / 2.052 | 1.426 / 1.431 / 1.427 | 1.568 / 1.609 / 1.583 |
+| OMAT fp32 135 atoms | 2.131 / 2.342 / 2.366 | 2.312 / 2.419 / 2.465 | 1.712 / 1.713 / 1.714 | 1.855 / 1.886 / 1.894 |
+| OFF23 small fp32 81 atoms | 1.284 / 1.330 / 1.436 | 1.390 / 1.347 / 1.497 | 0.937 / 0.916 / 0.956 | 1.037 / 1.024 / 1.076 |
+
+The capture call with the update is faster than re-instantiation in 10 of 12 rounds (all 8 OMAT rounds, 0.05-0.37 ms)
+and faster than opt-base in 12 of 12; steady replay is unchanged (no regression). The mean per call moves by -2.6% to
++1.2% against re-instantiation, i.e. within noise, as before. Kept on that basis: a consistent per-rebuild saving of
+about 0.1-0.2 ms (5-10% of that call) with no cost on any other call; the gain in a whole MD run is small (well under
+3% at a rebuild every 10 steps, less with longer skin intervals) and limited to graph replay sizes (N < 256). Tests after the re-measurement: CPU suite 1494 passed / 95 skipped;
+test_cuda_graph_update, test_cuda_readout, test_cuda, test_cuda_memory, test_cuda_tiling 52 passed.
+
+CPU: readouts are about 0.1% of the call (OMAT fp32 1080 atoms, 16 threads: 0.04 ms forward + 0.05 ms backward of
+82 ms), so their small GEMMs were not worth re-threading. Proposals for other owners and Metal ideas: the remaining
+launch cost on CUDA at 320-1080 atoms is the ~70 small cuBLAS GEMMs of linear/elem_linear (residual owner: linear alone is
+0.39 ms forward in 9 launches + 0.39 ms backward in 8 at 1080 atoms, fp32); on Metal, where there is no graph replay and
+small systems are dispatch bound (about 80 dispatches at 64 atoms), a fused readout kernel (one dispatch per readout
+and pass instead of 3-5) is more likely to pay than it did on CUDA.
