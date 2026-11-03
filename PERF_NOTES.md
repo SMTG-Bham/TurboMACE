@@ -873,3 +873,30 @@ Models without node inputs take the same path as before (an empty map compare).
 | CUDA fp64, 64 atoms, ASE step | 2.860 | 2.461 (-14%) | 2.666 | 2.609 |
 | CUDA fp32, 64 atoms, `compute_torch` | 1.549 | 1.165 (-25%) | 1.359 | 1.306 |
 | CUDA fp32, 64 atoms, ASE step | 2.503 | 2.094 (-16%) | 2.315 | 2.239 |
+| CUDA fp32, 3136 atoms, `compute_torch` | 12.741 | 10.323 (-19%) | | |
+| CUDA fp64, 3136 atoms, `compute_torch` | 21.837 | 19.452 (-11%) | | |
+| CPU fp32, 512 atoms, `compute_graph` | 42.39 | 41.04 (-3%) | | |
+| CPU fp64, 512 atoms, `compute_graph` | 79.01 | 77.35 (-2%) | | |
+| CPU fp32, 512 atoms, ASE step | 53.47 | 52.09 (-3%) | | |
+| `embedding_density`, CUDA fp32, 64 atoms, `compute_torch` | 1.643 | 1.244 (-24%) | | |
+| `embedding_density`, CUDA fp32, 64 atoms, ASE step | 2.606 | 2.179 (-16%) | | |
+
+The large-system rows (second run, 3 rounds x 15 calls, `build/emb/multi.sh`, 16 threads checked) and the
+64-atom rows above are taken with the same driver. On CPU the embedding front end was only ~0.45 ms, and the
+`opt-base` and worktree builds differ by a few percent even on models without an embedding (OMAT-0 1080 fp32
+CPU 80.8 vs 76.6 ms with no code difference on that path), so the CPU gains are within the tree-to-tree spread;
+the CPU fp64 ASE step (93.4 -> 80.3 ms, all three rounds) is larger than the removed work explains and is not
+claimed.
+
+**No slowdown on models without an embedding** (median ms, base vs new): OMAT-0 medium SrTiO3 CUDA fp32 135 atoms
+`compute_torch` 1.508 / 1.509, ASE 2.506 / 2.499; 1080 atoms 4.174 / 4.167; MACE-OFF23 small water CUDA fp32 192
+atoms 0.857 / 0.856, ASE 1.789 / 1.802; CPU fp32 648 atoms 13.79 / 13.82.
+
+**Not done (small):** the ASE calculator reads the features from `atoms.info` four times per step (two
+`check_state`, `calculate`'s state copy and `_compute_built`), ~0.065 ms per step together (cProfile,
+`build/emb/aseprof.py`, ~2.5% of a 64-atom CUDA step); `calculate` could read them once and pass them on.
+The engine side of the embedding (`node_input` 0.01 ms, the `add` 0.03 ms on CUDA at 3136 atoms) has nothing left.
+
+**Tests:** full CPU suite (1497 passed, 95 skipped), CUDA `test_cuda.py`, `test_cuda_memory.py`,
+`test_cuda_tiling.py`, `test_embedding*.py`, `test_ase.py` (41 passed), the embedding CUDA tests also with
+`TM_JIT=0 TM_GRAPH=0`. No conv kernel changed (no racecheck needed).
