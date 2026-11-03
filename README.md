@@ -240,6 +240,10 @@ On Apple Silicon `pip install -e .` also builds the Metal backend; it needs only
 | `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine (and per-stage times of CPU-model dispersion); on for any value except empty or `0`, on both backends |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (use the generic CUDA kernels) or the model-specialised Metal kernels |
 | `TM_JIT_WM=0` | CUDA: keep the generic convolution kernels for materialised weights (attention blocks, exact radial MLP) while the spline-weight convolutions stay specialised (A/B) |
+| `TM_REX=0` | CPU, exact radial MLP: evaluate the MLP per edge inside each consumer (the old path) instead of materialising the weights and dW/dr of every edge once per call with batched GEMMs (A/B) |
+| `TM_REX_MB=n` | CPU, exact radial MLP: largest materialised weights + dW/dr per radial operation in MB (default a quarter of the physical memory); above it the per-edge path is used |
+| `TM_REX_DIRECT=0` | CUDA, exact radial MLP: the previous layer kernels (last layer through the scratch and `k_rex_out`, per-group basis input) instead of the last GEMM writing straight into the weights (A/B) |
+| `TM_TABLE_BATCH=0` | Spline table build (CPU and CUDA hosts): evaluate the radial MLP one distance at a time instead of in batched GEMMs (A/B) |
 | `TM_TIMING=1` | Metal: a line per call with host, encode, GPU and post-processing times and a dispatch census |
 | `TM_FASTMATH=0`, `TM_FUSE=1`, `TM_GPU_FORCES=1`, `TM_RECV_J=n` | Metal tuning switches (strict-rounding shaders, fused conv backward, float32 GPU forces on the array path, receiver chunk count); defaults are the fastest measured. See `docs/workflow/configuration.md` |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic for systems under 256 atoms) |

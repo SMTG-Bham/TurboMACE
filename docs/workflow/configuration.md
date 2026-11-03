@@ -100,6 +100,10 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 | `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine; CPU-model dispersion prints its per-stage times to stderr. See below. |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (CUDA) or the model-specialised kernels (Metal) and use the generic ones. |
 | `TM_JIT_WM=0` | CUDA: keep the generic convolution kernels for materialised weights (attention blocks, exact radial MLP); the other specialised kernels stay on (A/B). |
+| `TM_REX=0` | CPU, exact radial MLP: evaluate the MLP per edge inside each consumer (the old path) instead of materialising the weights and dW/dr of every edge once per call with batched GEMMs (A/B) |
+| `TM_REX_MB=n` | CPU, exact radial MLP: largest materialised weights + dW/dr per radial operation in MB (default a quarter of the physical memory); above it the per-edge path is used |
+| `TM_REX_DIRECT=0` | CUDA, exact radial MLP: the previous layer kernels (last layer through the scratch and `k_rex_out`, per-group basis input) instead of the last GEMM writing straight into the weights (A/B) |
+| `TM_TABLE_BATCH=0` | Spline table build (CPU and CUDA hosts): evaluate the radial MLP one distance at a time instead of in batched GEMMs (A/B) |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off or on. Default: automatic for systems under 256 atoms. |
 | `TM_PLAN=0` | CUDA and CPU: keep every node value (data and gradient) in its own buffer for the whole call instead of placing them in one arena by lifetime. For A/B comparisons and debugging; it uses about 2.6x more device memory on MACE-OMAT-0 medium (CPU: about 3x more memory for the values, 172 instead of 57 MB at 1080 atoms in fp32). On CUDA it also disables tiling. |
 | `TM_OVERWRITE=0` | CPU: zero every gradient when its lifetime starts and accumulate into it, instead of letting the op that writes it first overwrite it (no zeroing). For A/B comparisons; results are identical and about 1% slower. |
