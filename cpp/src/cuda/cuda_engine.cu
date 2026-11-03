@@ -113,18 +113,20 @@ struct DSpline {
   const int64_t* pseg_start = nullptr;
   const int32_t* pseg_n = nullptr;
   const double* pseg_inv_h = nullptr;
+  double pseg_len = 0, inv_pseg_len = 0;
+  int nsp = 0;
 
   // locate the table row of (edge species pair, r); returns false beyond r_cut
   __device__ __forceinline__ bool locate(int s, int t, double r, const fp*& row, fp& tt,
                                          fp& ih) const {
     if (r >= r_cut) return false;
-    int sg = int(r * inv_seg_len);
-    if (sg >= RadialOp::kSeg) sg = RadialOp::kSeg - 1;
     const int tab = pair_table[s * n_el + t];
     if (pseg_n) {
-      const int k = tab * RadialOp::kSeg + sg;
+      int sg = int(r * inv_pseg_len);
+      if (sg >= nsp) sg = nsp - 1;
+      const int k = tab * nsp + sg;
       const double inv_h = pseg_inv_h[k];
-      const double x = (r - sg * seg_len) * inv_h;
+      const double x = (r - sg * pseg_len) * inv_h;
       int64_t i = int64_t(x);
       const int nk = pseg_n[k];
       if (i >= nk) i = nk - 1;
@@ -133,6 +135,8 @@ struct DSpline {
       row = table + (pseg_start[k + tab] + i) * 4 * n_out;
       return true;
     }
+    int sg = int(r * inv_seg_len);
+    if (sg >= RadialOp::kSeg) sg = RadialOp::kSeg - 1;
     const double x = (r - sg * seg_len) * seg_inv_h[sg];
     int64_t i = int64_t(x);
     if (i >= seg_n[sg]) i = seg_n[sg] - 1;
@@ -2320,6 +2324,9 @@ struct CRadial : COp {
       s.pseg_start = R.pseg_start.p;
       s.pseg_n = R.pseg_n.p;
       s.pseg_inv_h = R.pseg_inv_h.p;
+      s.pseg_len = R.host.pseg_len;
+      s.inv_pseg_len = R.host.inv_pseg_len;
+      s.nsp = R.host.nsp;
     }
   }
   void forward(CudaEngineImpl& E) override {
@@ -2744,15 +2751,16 @@ struct DSpline {
   const fp* table; const int* pair_table; long long n_int, n_out; int n_el;
   double r_cut, seg_len, inv_seg_len; long long seg_start[KSEG + 1]; int seg_n[KSEG]; double seg_inv_h[KSEG];
   const long long* pseg_start; const int* pseg_n; const double* pseg_inv_h;  // per-pair grids or null
+  double pseg_len, inv_pseg_len; int nsp;
   __device__ __forceinline__ bool locate(int s, int t, double r, const fp*& row, fp& tt, fp& ih) const {
     if (r >= r_cut) return false;
-    int sg = int(r * inv_seg_len);
-    if (sg >= KSEG) sg = KSEG - 1;
     const int tab = pair_table[s * n_el + t];
     if (pseg_n) {
-      const int k = tab * KSEG + sg;
+      int sg = int(r * inv_pseg_len);
+      if (sg >= nsp) sg = nsp - 1;
+      const int k = tab * nsp + sg;
       const double inv_h = pseg_inv_h[k];
-      const double x = (r - sg * seg_len) * inv_h;
+      const double x = (r - sg * pseg_len) * inv_h;
       long long i = (long long)x;
       const int nk = pseg_n[k];
       if (i >= nk) i = nk - 1;
@@ -2761,6 +2769,8 @@ struct DSpline {
       row = table + (unsigned long long)(pseg_start[k + tab] + i) * 4 * n_out;
       return true;
     }
+    int sg = int(r * inv_seg_len);
+    if (sg >= KSEG) sg = KSEG - 1;
     const double x = (r - sg * seg_len) * seg_inv_h[sg];
     long long i = (long long)x;
     if (i >= seg_n[sg]) i = seg_n[sg] - 1;
