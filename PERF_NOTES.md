@@ -916,7 +916,8 @@ The capture call with the update is faster than re-instantiation in 10 of 12 rou
 and faster than opt-base in 12 of 12; steady replay is unchanged (no regression). The mean per call moves by -2.6% to
 +1.2% against re-instantiation, i.e. within noise, as before. Kept on that basis: a consistent per-rebuild saving of
 about 0.1-0.2 ms (5-10% of that call) with no cost on any other call; the gain in a whole MD run is small (well under
-3% at a rebuild every 10 steps, less with longer skin intervals) and limited to graph replay sizes (N < 256).
+3% at a rebuild every 10 steps, less with longer skin intervals) and limited to graph replay sizes (N < 256). Tests after the re-measurement: CPU suite 1494 passed / 95 skipped;
+test_cuda_graph_update, test_cuda_readout, test_cuda, test_cuda_memory, test_cuda_tiling 52 passed.
 
 CPU: readouts are about 0.1% of the call (OMAT fp32 1080 atoms, 16 threads: 0.04 ms forward + 0.05 ms backward of
 82 ms), so their small GEMMs were not worth re-threading. Proposals for other owners and Metal ideas: the remaining
