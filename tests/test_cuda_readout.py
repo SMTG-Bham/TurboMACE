@@ -1,9 +1,9 @@
-"""CUDA fused readout (#23): one kernel per readout and pass (CReadout) against the separate linear/act ops.
+"""CUDA readouts (#23, readout): the readout variants against the CPU engine, with receiver tiles and CUDA-graph
+replay. The cases cover NonLinear and NonLinearBias readouts, every head of a multihead model, hidden MLP widths
+(8, 24, 40, 64), one and three interaction layers, no scale/shift and the embedding readout (added outside
+scale/shift). Parity of the default variants with mace-torch is tests/qualification/test_q1_parity.py.
 
-``TM_FUSE_READOUT`` is read once per process, so both paths run in fresh subprocesses. The cases cover
-NonLinear and NonLinearBias readouts, every head of a multihead model, hidden widths that are padded
-(8, 24, 40) or need two units per lane (64), one and three interaction layers, no scale/shift, the
-embedding readout (added outside scale/shift), receiver tiles and CUDA-graph replay.
+``TM_GRAPH`` is read once per process, so the graph replay case runs in a fresh subprocess.
 """
 
 import os
@@ -46,11 +46,11 @@ sys.path.insert(0, {tests!r})
 from helpers import make_model, sample_structures, FEATURES
 from turbomace import load
 from turbomace.export.mace_export import export_model
-from turbomace.neighbors import build_graph
 kw = json.loads({kw!r})
 head = kw.pop("head", None)
-tm = load(export_model(make_model(seed=5, **kw), head=head), device="cuda", precision={precision!r})
-tm.engine.tile_rows = {tile}
+tm = load(export_model(make_model(seed=5, **kw), head=head), device={device!r}, precision={precision!r})
+if {device!r} == "cuda":
+    tm.engine.tile_rows = {tile}
 structs = sample_structures(seed=2)
 if kw.get("embedding"):
     for i, a in enumerate(structs):
@@ -64,52 +64,38 @@ np.savez({out!r}, **out)
 """
 
 
-def _child(name, precision, tile, env_overrides):
+def _child(name, device, precision, tile=0, env_overrides=None):
     import json
     tests = str(Path(__file__).resolve().parent)
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "r.npz")
         env = os.environ.copy()
         env.pop("TM_PROFILE", None)
-        env.update(env_overrides)
-        src = _CHILD.format(tests=tests, kw=json.dumps(CASES[name]), precision=precision, tile=tile, out=out)
+        env.update(env_overrides or {})
+        src = _CHILD.format(tests=tests, kw=json.dumps(CASES[name]), device=device, precision=precision,
+                            tile=tile, out=out)
         res = subprocess.run([sys.executable, "-W", "ignore", "-c", src], env=env, capture_output=True,
                              text=True, timeout=600)
         assert res.returncode == 0, res.stderr[-3000:]
-        return dict(np.load(out)), res.stderr
+        return dict(np.load(out))
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def _close(got, ref, tol, what):
+    for k in ref:
+        rel = np.abs(got[k] - ref[k]).max() / max(1.0, np.abs(ref[k]).max())
+        assert rel <= tol, (what, k, rel)
+
+
 @pytest.mark.parametrize("name", list(CASES))
-def test_fused_readout_matches_separate_ops(name, precision):
-    fused, log = _child(name, precision, 0, {"TM_DEBUG": "1"})
-    separate, log0 = _child(name, precision, 0, {"TM_FUSE_READOUT": "0", "TM_DEBUG": "1"})
-    kw = CASES[name]
-    n_readouts = kw.get("num_interactions", 2) + int(bool(kw.get("embedding")))
-    assert log.count("fused readout:") == n_readouts, log[-3000:]
-    assert "fused readout:" not in log0
-    tol = 1e-11 if precision == "fp64" else 2e-5
-    for k in fused:
-        rel = np.abs(fused[k] - separate[k]).max() / max(1.0, np.abs(separate[k]).max())
-        assert rel <= tol, (name, precision, k, rel)
+def test_cuda_readout_matches_cpu(name):
+    cpu = _child(name, "cpu", "fp64")
+    _close(_child(name, "cuda", "fp64"), cpu, 1e-9, (name, "fp64"))
+    _close(_child(name, "cuda", "fp32"), cpu, 2e-4, (name, "fp32"))
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_fused_readout_tiled_and_graph_replay(precision):
-    ref, _ = _child("multihead_c", precision, 0, {"TM_FUSE_READOUT": "0", "TM_GRAPH": "0"})
+def test_cuda_readout_tiled_and_graph_replay(precision):
+    ref = _child("multihead_c", "cuda", precision, 0, {"TM_GRAPH": "0"})
     tol = 1e-11 if precision == "fp64" else 2e-5
     for env, tile in (({"TM_GRAPH": "0"}, 3), ({"TM_GRAPH": "1"}, 0)):
-        got, _ = _child("multihead_c", precision, tile, env)
-        for k in got:
-            rel = np.abs(got[k] - ref[k]).max() / max(1.0, np.abs(ref[k]).max())
-            assert rel <= tol, (precision, tile, env, k, rel)
-
-
-@pytest.mark.parametrize("name", ["mlp24", "multihead_c", "embedding"])
-def test_warp_and_lane_kernels_agree(name):
-    """Warp-per-row kernels (default for hidden widths up to 32) against the T-lane kernels."""
-    warp, _ = _child(name, "fp64", 0, {})
-    lane, _ = _child(name, "fp64", 0, {"TM_READOUT_WARP": "0"})
-    for k in warp:
-        rel = np.abs(warp[k] - lane[k]).max() / max(1.0, np.abs(lane[k]).max())
-        assert rel <= 1e-11, (name, k, rel)
+        _close(_child("multihead_c", "cuda", precision, tile, env), ref, tol, (precision, tile, env))
