@@ -39,7 +39,15 @@ has the detail behind most items; this list is the order to work through them in
       comparison on the A100 (symmetrix has no Metal backend); keep the setup notes in `bench/README.md` current.
 - [ ] Run `bench/compare_serial.py` and `bench/compare_batched.py` with a real checkpoint (e.g. MACE-MP-0 medium) on
       CPU, CUDA and Metal; archive the JSON next to the baselines.
-- [ ] Benchmark the AttResidual block (it materialises E x K weights; memory could be large).
+- [x] Benchmark the AttResidual block (#23 att: PERF_NOTES "Kernel optimisation: att"; lean edge MLP, first block splined).
+- [ ] Attention conv weights: alias dE/dR with R (run the conv's sender pass before the receiver pass, which then
+      writes dE/dR over the weight it has just read): one [E, K] buffer less, about 10 KB/edge in fp64 (#23 att follow-up).
+- [ ] CPU attention edge MLP: vectorisable activations (polynomial exp for SiLU instead of scalar `std::exp` behind a
+      per-element switch); measure on the reserved cores first (#23 att follow-up).
+- [ ] Attention conv: compute R per edge chunk inside the conv (last edge-MLP GEMM fused into the materialised-weight
+      conv) so neither R nor dE/dR is materialised (#23 att follow-up).
+- [ ] Lean attention edge MLP and the first-block element-pair radial on Metal (`MEdgeMlp`: MPS GEMM straight into R,
+      mask on the last hidden layer; the exporter change already applies) (#23 att, Mac follow-up).
 
 ## Large systems on CUDA (#19, branch `cuda-tiling`)
 - [ ] Regression tests in `tests/` for tiled runs (tiled vs untiled across variants, NVRTC and `TM_JIT=0`, determinism), the GPU graph build (`TM_DEVICE_GRAPH_EDGES=1` bit identity), `prepare_graph` / `None` edges, int32 image shifts and auto tiling; today these checks are scripts outside the repository.

@@ -194,6 +194,9 @@ struct DValue {
   bool needs_grad = false;
   Slot data, grad;
   void* provider = nullptr;  // CudaRadial*
+  // edge value whose only reader (an Att conv's receiver pass) writes every element of its gradient: the
+  // gradient is not zeroed and the conv writes instead of adding (#23 att; set per call, TM_ATT_OVW=0 disables)
+  bool grad_overwrite = false;
   int64_t width() const { return kind == Kind::NodeFeat ? ir.dim : cols; }
 };
 
@@ -1731,6 +1734,53 @@ __global__ void k_mlp_gr(int64_t E, int nb, const fp* gF, const fp* dF, fp* gr) 
   for (int k = 0; k < nb; ++k) acc += gF[e * nb + k] * dF[e * nb + k];
   gr[e] += acc;
 }
+// ---- lean edge MLP (#23 att, TM_ATT_MLP=0 disables): the output layer's GEMM writes R directly. The output mask
+// m_e (0 past r_max, cut(r) when the cutoff multiplies the output) scales the last hidden activation's rows
+// instead of the [E, K] output, so neither the [E, K] pre-activation, its copy nor the [E, K] gradients exist.
+__device__ __forceinline__ fp mlp_mask(double r, fp r_max, int apply_cutoff, fp c) {
+  return r < r_max ? (apply_cutoff ? fp(1) : c) : fp(0);
+}
+// Z (+)= A[snd] + B[rcv] (when A), then H = mask * cst * act(Z) (mask when `masked`; act < 0: identity)
+__global__ void k_mlp_act_fused(int64_t E, int64_t H, const int32_t* snd, const int32_t* rcv, const fp* A,
+                                const fp* Bn, int fn, fp cst, int masked, fp r_max, int apply_cutoff,
+                                const double* r, const fp* cut, fp* Z, fp* Hs) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= E * H) return;
+  const int64_t e = i / H, k = i % H;
+  fp z = Z[i];
+  if (A) {
+    z += A[int64_t(snd[e]) * H + k] + Bn[int64_t(rcv[e]) * H + k];
+    Z[i] = z;
+  }
+  fp h = fn >= 0 ? cst * d_act(fn, z) : z;
+  if (masked) h = mlp_mask(r[e], r_max, apply_cutoff, cut[e]) * h;
+  Hs[i] = h;
+}
+// P = dE/d(masked last hidden activation) = GR W_out^T [E, w]: G = mask * P * cst * act'(Z), and (cutoff on the
+// output) dE/dr += dcut * <P, cst * act(Z)> (= dcut * <GR, unmasked output>). One warp per edge.
+__global__ void k_mlp_gact_last(int64_t E, int w, int fn, fp cst, fp r_max, int apply_cutoff, const double* r,
+                                const fp* cut, const fp* dcut, const fp* P, const fp* Z, fp* G, fp* gr) {
+  const int64_t e = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  if (e >= E) return;
+  const bool on = r[e] < r_max;
+  const fp m = on ? (apply_cutoff ? fp(1) : cut[e]) : fp(0);
+  const bool want = on && !apply_cutoff;
+  fp acc = 0;
+  for (int k = lane; k < w; k += 32) {
+    const int64_t i = e * w + k;
+    const fp p = P[i], z = Z[i];
+    if (want) acc += p * (fn >= 0 ? cst * d_act(fn, z) : z);
+    fp g = m * p;
+    if (fn >= 0) g *= cst * d_dact(fn, z);
+    G[i] = g;
+  }
+  if (want) {
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    if (lane == 0) gr[e] += dcut[e] * acc;
+  }
+}
 // gA[n] += sum over edges sent by n; gB[n] += sum over edges received by n
 __global__ void k_mlp_gnodes(int64_t N, int64_t H, const int64_t* send_ptr, const int32_t* send_edges,
                              const int64_t* row_ptr, const fp* G, fp* gA, fp* gB) {
@@ -1896,6 +1946,7 @@ struct WSrc {
   fp* gWm = nullptr;
   const fp* dWm = nullptr;
   int64_t wstride = 0;
+  int64_t ovw = 0;  // gWm is not zeroed: write instead of add (every (edge, column) is written once)
 };
 
 // Forward convolution. A block is (node n, 32-channel slab); lane = channel, warp = owner of a subset of
@@ -2002,7 +2053,11 @@ __global__ void k_conv_bwd_recv(int64_t N, int64_t NH, ConvDev c, DSpline sp, WS
           gw += c.ecg[q] * Ye[m2] * hg;
           col[m2 * B] += c.ecg[q] * hg * w;
         }
-        if (ws.gWm) ws.gWm[e * ws.wstride + wc] += gw;  // thread-exclusive column
+        if (ws.gWm) {  // thread-exclusive column
+          fp* q = ws.gWm + e * ws.wstride + wc;
+          if (ws.ovw) *q = gw;
+          else *q += gw;
+        }
         if (!ws.Wm || ws.dWm) grp += gw * dw;
       }
     }
@@ -3189,7 +3244,7 @@ struct DSpline {
     return (b + t * (2 * cc + 3 * t * d)) * ih;
   }
 };
-struct WSrc { const fp* Wm; fp* gWm; const fp* dWm; long long ws; };
+struct WSrc { const fp* Wm; fp* gWm; const fp* dWm; long long ws; long long ovw; };
 __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_ptr, long long n, long long e) {
   long long lo = 0, hi = n - 1;
   while (lo < hi) {
@@ -3289,7 +3344,8 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
           o << " tq += (fp)" << I.cg[qs[i]] << " * hg" << I.m1[qs[i]] << "_" << I.M[qs[i]] << ";";
         o << " gw += y" << m2 << " * tq; gyl[" << m2 << "] += w * tq; }\n";
       }
-      if (wm) o << "        if (wm.gWm) wm.gWm[e * wm.ws + col] += gw;\n";
+      if (wm)
+        o << "        if (wm.gWm) { fp* q = wm.gWm + e * wm.ws + col; if (wm.ovw) *q = gw; else *q += gw; }\n";
       o << "        grp += gw * dw;\n";
       if (fused) {  // reverse edge n -> s: the same weight, Y(-x) = (-1)^l Y(x), dE/dout of s
         int lsh = 0;
@@ -3575,7 +3631,26 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
   size_t sh_send() const {
     return sizeof(fp) * (4 * (2 * size_t(c.nT) + size_t(c.n_ins) * 32) + 4 * size_t(c.nci) * 32);
   }
+  // the receiver pass writes every column of every edge of a materialised edge value that only this conv
+  // reads (Att block), so its gradient needs no zeroing (#23 att)
+  bool gw_full = false;
   void prepare(CudaEngineImpl& E) override {
+    {
+      const DValue& v = E.val(in[2]);
+      int readers = 0;
+      for (const auto& op : E.ops)
+        for (int k : op->in) readers += k == in[2];
+      std::vector<char> hit(size_t(std::max<int64_t>(v.cols, 0)), 0);
+      bool ok = !v.provider && v.kind == Kind::Edge && readers == 1;
+      for (const auto& I : host.ins)
+        for (int64_t u = 0; ok && u < host.C; ++u) {
+          const int64_t col = I.w_off + u;
+          ok = col >= 0 && col < v.cols && !hit[size_t(col)];
+          if (ok) hit[size_t(col)] = 1;
+        }
+      for (char h : hit) ok = ok && h;
+      gw_full = ok;
+    }
     const size_t sh_f = sh_fwd();
     const size_t sh_b = sh_send();
     if (std::max(sh_f, sh_b) > E.max_shared)
@@ -3621,6 +3696,7 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
       w.Wm = v.data.p;
       w.gWm = v.needs_grad ? v.grad.p : nullptr;
       w.wstride = v.cols;
+      w.ovw = v.grad_overwrite ? 1 : 0;
     } else if (const auto* R = static_cast<const CudaRadial*>(v.provider); R->exact) {
       w.Wm = R->Wm.p;  // exact radial MLP (#23): materialised weights and dW/dr
       w.dWm = R->dWm.p;
@@ -4083,7 +4159,7 @@ struct CEdgeMlp : COp {
   DBuf<fp> F, dF, cut, dcut, G, Gp, gF;
   std::vector<DBuf<fp>> Z, Hs;
   size_t workspace_bytes() const override {
-    size_t n = F.n + dF.n + cut.n + dcut.n + G.n + Gp.n + gF.n;
+    size_t n = F.n + dF.n + cut.n + dcut.n + G.n + Gp.n + gF.n + Hb.n;
     for (const auto& b : Z) n += b.n;
     for (const auto& b : Hs) n += b.n;
     return n * sizeof(fp);
@@ -4116,9 +4192,71 @@ struct CEdgeMlp : COp {
     E.val(out).kind = Kind::Edge;
     E.val(out).cols = K;
   }
+  // lean path (#23 att): last layer linear and at least one hidden layer; TM_ATT_MLP=0 keeps the old path (A/B)
+  DBuf<fp> Hb;  // the current hidden activation (masked for the last hidden layer)
+  bool lean() const {
+    static const bool on = [] { const char* v = std::getenv("TM_ATT_MLP"); return !(v && std::string(v) == "0"); }();
+    return on && W.size() >= 2 && act.back() < 0;
+  }
+  void forward_lean(CudaEngineImpl& E) {
+    const int64_t Ne = E.gv.E;
+    const size_t L = W.size();
+    F.ensure(Ne * nb); dF.ensure(Ne * nb); cut.ensure(Ne); dcut.ensure(Ne);
+    k_mlp_feats<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, B, E.gv.sender.p, E.gv.receiver.p,
+                                                        E.gv.species.p, E.gv.r.p, F.p, dF.p, cut.p, dcut.p);
+    int64_t maxh = 0;
+    for (size_t j = 0; j + 1 < L; ++j) maxh = std::max(maxh, width[j]);
+    Hb.ensure(Ne * maxh);
+    for (size_t j = 0; j + 1 < L; ++j) {
+      const int64_t w = width[j];
+      Z[j].ensure(Ne * w);
+      if (j == 0) E.gemm(false, false, Ne, w, nb, 1.0, F.p, nb, W[0].p, w, 0.0, Z[0].p, w);
+      else E.gemm(false, false, Ne, w, width[j - 1], 1.0, Hb.p, width[j - 1], W[j].p, w, 0.0, Z[j].p, w);
+      k_mlp_act_fused<<<nblocks(Ne * w, 256), 256, 0, E.stream>>>(
+          Ne, w, E.gv.sender.p, E.gv.receiver.p, j == 0 ? E.val(in[1]).data.p : nullptr,
+          j == 0 ? E.val(in[2]).data.p : nullptr, act[j], cst[j], j + 2 == L ? 1 : 0, r_max, B.apply_cutoff,
+          E.gv.r.p, cut.p, Z[j].p, Hb.p);
+    }
+    E.gemm(false, false, Ne, K, width[L - 2], 1.0, Hb.p, width[L - 2], W[L - 1].p, K, 0.0, E.val(out).data.p, K);
+  }
+  void backward_lean(CudaEngineImpl& E) {
+    const int64_t Ne = E.gv.E, N = E.gv.N;
+    const size_t L = W.size();
+    fp* gr = E.val(E.r_id).grad.p;
+    int64_t maxh = 0;
+    for (size_t j = 0; j + 1 < L; ++j) maxh = std::max(maxh, width[j]);
+    // dE/dz lives in Hb (the forward activations are not read again) and Gp: no third [E, max hidden] buffer
+    Hb.ensure(Ne * maxh);
+    Gp.ensure(Ne * maxh);
+    fp* g = Hb.p;
+    fp* gp = Gp.p;
+    const int64_t wl = width[L - 2];
+    // P = GR W_out^T into Gp, then G = mask * P * act'
+    E.gemm(false, true, Ne, wl, K, 1.0, E.val(out).grad.p, K, W[L - 1].p, K, 0.0, Gp.p, wl);
+    k_mlp_gact_last<<<nblocks(Ne * 32, 256), 256, 0, E.stream>>>(Ne, int(wl), act[L - 2], cst[L - 2], r_max,
+                                                                B.apply_cutoff, E.gv.r.p, cut.p, dcut.p, Gp.p,
+                                                                Z[L - 2].p, g, gr);
+    for (size_t j = L - 2; j > 0; --j) {
+      E.gemm(false, true, Ne, width[j - 1], width[j], 1.0, g, width[j], W[j].p, width[j], 0.0, gp, width[j - 1]);
+      std::swap(g, gp);
+      if (act[j - 1] >= 0)
+        k_mlp_dact<<<nblocks(Ne * width[j - 1], 256), 256, 0, E.stream>>>(Ne * width[j - 1], act[j - 1],
+                                                                          cst[j - 1], Z[j - 1].p, g);
+    }
+    gF.ensure(Ne * nb);
+    E.gemm(false, true, Ne, nb, width[0], 1.0, g, width[0], W[0].p, width[0], 0.0, gF.p, nb);
+    k_mlp_gr<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, int(nb), gF.p, dF.p, gr);
+    DValue& Av = E.val(in[1]);
+    DValue& Bv = E.val(in[2]);
+    if (N && (Av.needs_grad || Bv.needs_grad))
+      k_mlp_gnodes<<<nblocks(N * width[0], 256), 256, 0, E.stream>>>(
+          N, width[0], E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.row_ptr.p, g,
+          Av.needs_grad ? Av.grad.p : nullptr, Bv.needs_grad ? Bv.grad.p : nullptr);
+  }
   void forward(CudaEngineImpl& E) override {
     const int64_t Ne = E.gv.E;
     if (Ne == 0) return;
+    if (lean()) return forward_lean(E);
     F.ensure(Ne * nb); dF.ensure(Ne * nb); cut.ensure(Ne); dcut.ensure(Ne);
     k_mlp_feats<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, B, E.gv.sender.p, E.gv.receiver.p,
                                                         E.gv.species.p, E.gv.r.p, F.p, dF.p, cut.p, dcut.p);
@@ -4146,6 +4284,7 @@ struct CEdgeMlp : COp {
   void backward(CudaEngineImpl& E) override {
     const int64_t Ne = E.gv.E, N = E.gv.N;
     if (Ne == 0) return;
+    if (lean()) return backward_lean(E);
     const size_t L = W.size();
     fp* gr = E.val(E.r_id).grad.p;
     int64_t maxw = 0;
@@ -6695,9 +6834,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     flush();
   };
   {
+    static const bool ovw_on = [] { const char* v = std::getenv("TM_ATT_OVW"); return !(v && std::string(v) == "0"); }();
+    for (auto& v : E.values) v.grad_overwrite = false;
+    if (ovw_on && E.active_tile_rows == 0 && !E.checkpoint && !E.halo.on)
+      for (auto& op : E.ops)
+        if (const auto* cv = dynamic_cast<const CConv*>(op.get()); cv && cv->gw_full)
+          E.val(cv->in[2]).grad_overwrite = true;
     std::vector<std::pair<fp*, int64_t>> regions = E.zero_init;
     for (auto& v : E.values)
-      if (v.needs_grad && v.grad.p && v.grad.p == v.grad.own.p)
+      if (v.needs_grad && v.grad.p && v.grad.p == v.grad.own.p && !v.grad_overwrite)
         regions.push_back({v.grad.p, v.kind == Kind::Edge ? Ne * v.cols : N * v.width()});
     zero(regions);
   }

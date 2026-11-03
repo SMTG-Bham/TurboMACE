@@ -203,7 +203,7 @@ The per-pair spline grids (#23, `TM_PAIR_GRID`) are a memory and load-time win; 
 
 These come from a single GPU model and one test system; treat them as indicative. The bare engine call is another 5-10% faster than the torch-sim path (see `PERF_NOTES.md`). `bench/` has the benchmark scripts.
 
-How it gets there on CUDA: each convolution layer and the symmetric contraction are specialised at load time with NVRTC (paths, Clebsch-Gordan entries and component indices become compile-time constants, so accumulators live in registers). Models whose contraction is very large, or that use the Att block's materialised weights, fall back to the generic kernels automatically.
+How it gets there on CUDA: each convolution layer and the symmetric contraction are specialised at load time with NVRTC (paths, Clebsch-Gordan entries and component indices become compile-time constants, so accumulators live in registers). Models whose contraction is very large fall back to the generic kernels automatically; the Att block's materialised weights have their own specialised kernels. Attention models (#23): the first attention block's radial MLP depends only on r and the two species, so it is exported as an element-pair spline radial; later blocks run a lean per-edge MLP whose output GEMM writes the convolution weights directly. On a production-sized synthetic attention model (128x0e+128x1o, 1080-atom SrTiO3, A100) a step takes 15.9 ms in fp64 and 12.6 ms in fp32, 1.9x faster than before, with 2.7x less device memory; on 16 Ice Lake cores (625 atoms) 2.5x faster (see `PERF_NOTES.md`).
 
 ### Batched relaxation and MD (`turbomace.relax`, `turbomace.md`)
 
@@ -240,6 +240,9 @@ On Apple Silicon `pip install -e .` also builds the Metal backend; it needs only
 | `TM_PROFILE=1` | Per-op timings on the CPU engine and CUDA-event timings per op on the GPU engine (and per-stage times of CPU-model dispersion); on for any value except empty or `0`, on both backends |
 | `TM_JIT=0` | Disable the NVRTC-specialised kernels (use the generic CUDA kernels) or the model-specialised Metal kernels |
 | `TM_JIT_WM=0` | CUDA: keep the generic convolution kernels for materialised weights (attention blocks, exact radial MLP) while the spline-weight convolutions stay specialised (A/B) |
+| `TM_ATT_MLP=0` | CPU and CUDA: the original attention edge MLP (an [E, K] pre-activation, its copy and [E, K] gradients) instead of the lean one whose output GEMM writes the conv weights directly (A/B; the lean path is 1.4-1.5x faster on attention models and needs 3-4x less workspace) |
+| `TM_ATT_OVW=0` | CPU and CUDA: zero the attention conv weights' gradient and add into it, instead of letting the conv's receiver pass write it (A/B; identical results) |
+| `TM_ATT_PAIR=0` | Exporter: keep the per-edge `edge_mlp` op for the first attention block instead of exporting its radial MLP (a function of r and the two species there) as an element-pair spline radial (A/B; set when calling `export_model`) |
 | `TM_TIMING=1` | Metal: a line per call with host, encode, GPU and post-processing times and a dispatch census |
 | `TM_FASTMATH=0`, `TM_FUSE=1`, `TM_GPU_FORCES=1`, `TM_RECV_J=n` | Metal tuning switches (strict-rounding shaders, fused conv backward, float32 GPU forces on the array path, receiver chunk count); defaults are the fastest measured. See `docs/workflow/configuration.md` |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic for systems under 256 atoms) |

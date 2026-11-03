@@ -1178,3 +1178,126 @@ Not tried / proposals: the remaining extra cost of the block over `res` is GEMM 
 applied in the A-operand load of `linear_2` (no stored gate output) belongs to the linear owner. Dropping
 `edge_sum` when `beta == 0` is exact but only untrained models have `beta == 0`. Metal: port `nl_gate` (one
 threadgroup per node, same layout as the CUDA kernels; Metal currently keeps the three ops).
+## Kernel optimisation: att (#23 follow-up, November 2026)
+
+Attention MACE (`RealAgnosticAttResidualInteractionBlock` in both layers). A100-80GB (BlueBEAR job 60537418,
+bear-pg0102u30a; timings on the reserved GPU 1 and cores 16-31, 16 OpenMP threads, exclusive lock), energy + forces
++ stress through `TurboMACE.compute`, median of 15-20 steady-state calls per process after warm-up, variants and the
+frozen `opt-base` build alternated in three rounds, median of the round medians (scripts in `build/att/`, not part of
+the suite). Model: production-sized synthetic attention model, hidden 128x0e+128x1o, max_ell 3, correlation 3,
+r_max 5, 8 Bessel functions, radial_MLP [64, 64, 64] (mace widens the attention MLP to 256 hidden units), elements
+O/Ti/Sr, randomised weights; SrTiO3 `perovskite(6)` (1080 atoms, 54,000 edges) on CUDA and `perovskite(5)` (625
+atoms, 31,250 edges) on the CPU. Edge MLP widths: layer 1 8 -> 256 -> 256 -> 256 -> K = 512, layer 2 K = 1280.
+
+**Profile before** (TM_PROFILE, CUDA fp64 / fp32 ms per call): edge_mlp backward 13.2 / 11.0, edge_mlp forward
+7.9 / 6.1, conv backward 3.1 / 1.5 (receiver 2.1 / 1.2, sender 0.9 / 0.4), conv forward 0.7 / 0.3, everything else
+about 2 ms: the edge MLP was 71-78% of the step. CUPTI (fp32): `k_mlp_gout` alone 5.7 ms (one thread per edge looping
+over K = 1280 columns: uncoalesced), the cuBLAS GEMMs about 9 ms, `k_mlp_out`/`k_act`/device copies of [E, K] about
+1.5 ms. Memory (fp64, 128,000 edges): op workspaces 85 KB per edge (Z and Hs of every layer including the [E, K]
+output layer, its copy, G and Gp sized [E, K] in the backward) plus 30 KB per edge of edge values (R and dE/dR).
+
+**1. Lean edge MLP (kept, `TM_ATT_MLP=0` for the original).** When the output layer is linear (always in mace) the
+output GEMM writes R directly, and the output mask m_e (0 past r_max; cut(r) without `apply_cutoff`) scales the last
+hidden activation's rows instead of the [E, K] output (R = (m h) W = m (h W)). The backward starts from
+P = dE/dR W_out^T ([E, 256]); one warp-per-edge kernel forms G = m P act'(z) and, without `apply_cutoff`, adds
+dcut <P, act(z)> = dcut <dE/dR, h W> to dE/dr. The bias-free add of the node terms is fused into the first
+activation kernel; hidden activations share one buffer, which then holds dE/dz in the backward. So no [E, K]
+pre-activation, copy or gradient buffers remain and `k_mlp_gout`/`k_mlp_out`/the copies are gone. With
+`apply_cutoff=True` the arithmetic is the same (the A/B test checks 1e-12); otherwise it differs at rounding level.
+
+| att128, before -> lean (ms) | base | `TM_ATT_MLP=0` | lean |
+|---|---|---|---|
+| CUDA fp64 | 29.70 | 28.52 | 19.58 (1.52x) |
+| CUDA fp32 | 23.29 | 23.22 | 16.82 (1.38x) |
+| CUDA fp64, `apply_cutoff=False` | 29.48 | 29.04 | 19.64 (1.50x) |
+| CPU fp64 (625 atoms) | 460.9 | 454.8 | 265.8 (1.73x) |
+| CPU fp32 (625 atoms) | 230.6 | 219.2 | 131.1 (1.76x) |
+
+Memory: CUDA op workspaces fp64 85.0 -> 21.6 KB per edge (first lean version 25.9; sharing Hb with dE/dz), device
+used at 1080 atoms 6.98 -> 3.55 GB (fp64), 3.95 -> 2.21 GB (fp32); CPU workspaces 1673 -> 653 MB, peak RSS 3.09 ->
+1.78 GB (fp64, 625 atoms). The CPU gains more than the memory traffic alone suggests: the original backward allocated
+and value-initialised two [E, K] vectors per call.
+
+**2. First attention block as an element-pair spline radial (kept, exporter; `TM_ATT_PAIR=0` keeps edge_mlp).** The
+first block reads the bare species embedding, so `down[node]` is a row of a [n_el, 256] table and the block's MLP
+input [basis(r), down[s], down[t]] is a function of (r, Z_s, Z_t) only: exactly the NonLinear block's pair radial.
+The exporter emits it as a radial group with `src = tgt = linear_down(embedding rows)` (columns of the shared radial
+op), so layer 1 runs the spline-weight NVRTC conv and no edge MLP at all. Only when the block reads the bare
+embedding (layer 0, no joint embedding). Accuracy is now that of the spline tables: fp64 at the default
+spline_tol=1e-7 relative errors E 5.3e-9, F 3.1e-7, S 3.6e-7 on the randomised test model (whose cancellations
+amplify the spline error; `docs/workflow/accuracy.md`), `radial="exact"` unchanged at rounding level.
+
+| att128 (lean engine) | per-edge MLP in both layers | layer 1 splined |
+|---|---|---|
+| CUDA fp64 | 19.99 | 15.91 |
+| CUDA fp32 | 16.57 | 12.58 |
+| CPU fp64 (625 atoms) | 263.5 | 175.7 |
+| CPU fp32 (625 atoms) | 131.5 | 90.0 |
+
+Memory (CUDA fp64, 1080 atoms): op workspaces 1169 -> 584 MB, edge values 1615 -> 1159 MB, device used 3.55 ->
+2.58 GB; CPU fp64 RSS 1.75 -> 1.40 GB. Spline table memory: 9 ordered pairs x 512 columns, built for the present
+elements only; with many elements the budget fallback (exact radial MLP, with its notice) applies as for NonLinear.
+
+Before -> after (both kept, the model as exported now): CUDA fp64 29.7 -> 15.9 ms (1.87x), fp32 23.3 -> 12.6 ms
+(1.85x); CPU fp64 461 -> 176 ms (2.6x), fp32 231 -> 90 ms (2.6x).
+
+**Profile after (restart, 3 November 08:25; dev GPU 0, shared, so per-op shares only; att128p, 1080 atoms CUDA,
+625 atoms CPU).** CUDA fp32 13.2 ms: edge_mlp backward 3.5 + forward 3.5 (layer 2 only now, 61%), conv backward 1.4
+(receiver 1.0, sender 0.4), conv forward 0.4, linear 0.9 (fwd + bwd), symcon 0.2. CUDA fp64 16.1 ms: edge_mlp 4.0 +
+4.0 (50%), conv backward 2.9 (receiver 1.9, sender 1.0), conv forward 0.8, linear 0.85. CPU fp32 (16 threads, but
+the dev cores are shared, so the absolute time is not representative): linear fwd 275 + bwd 238 ms (52%), edge_mlp
+bwd 138 + fwd 114 (26%), conv 71, add 72, symcon 41. The remaining edge-MLP time is its cuBLAS/BLAS GEMMs over
+[E, 256] x [256, 256] and [E, 256] x [256, 1280]; on the CPU the linears (owned by residual) are now the largest
+item. **Re-run on the reserved GPU (3 November 08:45-08:58, three alternating rounds, 20 calls each; `build/att/ab8g.log`).**
+
+| CUDA, 1080 atoms (ms; device used) | base, old export | base, new export | new | new, `TM_ATT_OVW=0` |
+|---|---|---|---|---|
+| att128 fp64 | 29.74 (6.98 GB) | 22.40 (4.98 GB) | 15.66 (2.58 GB) | 16.89 |
+| att128 fp32 | 23.51 (3.95 GB) | 17.53 (2.88 GB) | 13.10 (1.67 GB) | 13.20 |
+| att128_mixed fp64 (new export) | | 22.36 | 15.08 | |
+| OMAT-0 medium SrTiO3 fp32 | 7.33 | | 7.26 | |
+| OFF23-medium water fp32 | 7.58 | | 7.68 | |
+
+Before -> after on CUDA: fp64 1.90x, fp32 1.79x, device memory 2.7x / 2.4x less. "base, new export" isolates the
+engine changes (lean MLP + overwrite: 1.43x fp64, 1.34x fp32) from the exporter's first-block spline radial.
+OMAT-0 and OFF23 do not run any attention op and are unchanged within noise (run-to-run spread about 0.2 ms).
+
+**CPU re-run on the reserved cores (10:00-10:08, 16 threads, affinity checked, three rounds; `build/att/ab8c.log`;
+625 atoms).** These replace the CPU numbers above, which were taken before the opt_bench binding fix.
+
+| CPU, 625 atoms (ms; peak RSS) | base, old export | base, new export | new | new, `TM_ATT_OVW=0` |
+|---|---|---|---|---|
+| att128 fp32 | 225.8 (1.66 GB) | 151.7 (1.31 GB) | 90.5 (0.82 GB) | 91.5 |
+| att128 fp64 | | 298.1 (2.46 GB) | 175.3 (1.40 GB) | |
+| OMAT-0 medium SrTiO3 fp32 (1080 atoms) | 85.3 | | 85.4 | |
+
+CPU before -> after: fp32 2.5x (op workspaces 837 -> 163 MB, edge values 452 -> 324 MB); the engine changes alone
+1.68x fp32 and 1.70x fp64. OMAT-0 is unchanged.
+
+**3. dE/dR written, not zeroed and added (kept, `TM_ATT_OVW=0` for A/B).** The Att conv's receiver pass is the
+only reader of R and its paths cover every column, so it stores dE/dR instead of `+=` into a zeroed buffer:
+fp64 16.89 -> 15.66 ms (7%, one 553 MB memset and a read-modify-write less), fp32 13.20 -> 13.10 (within noise);
+CPU fp32 91.5 -> 90.5 ms (1%).
+Bit-identical (tests/test_att.py).
+
+**Not tried / left over.** (a) The remaining CUDA edge-MLP time is its four cuBLAS GEMMs per direction (layer 2:
+[E, 256] x [256, 256] twice and [E, 256] x [256, 1280], about 50 GFLOP per direction at 1080 atoms), already at
+about 60% of the A100's fp64 tensor-core peak and near the fp32 SIMT peak; `engine.tf32` (opt-in) also applies to
+them. (b) Aliasing dE/dR with R (sender pass first, then the receiver pass overwrites the weights it has read) would
+save one [E, K] buffer (10 KB/edge fp64, 553 MB at 1080 atoms); not done (TODO). (c) CPU: the edge MLP's
+activations call scalar `std::exp` through a per-element switch (`act_f`); a vectorisable SiLU (polynomial exp) was
+1.3x faster on the activation loop alone in a micro-benchmark on the shared dev cores, too small and too noisy to
+justify a change in the time left. (e) Not measured (the benchmark lock queue ran out of time): `engine.tf32` on
+the attention model and memory at 5000 atoms (`build/att/spec8m.json` is ready to run). (d) Chunking the last GEMM into the conv (R never materialised) would remove
+both [E, K] edge values; a larger change to the materialised-weight conv path.
+
+**Proposals for ops owned by others.** residual: on the CPU the dense `linear` ops are the largest item of the
+attention step after these changes (profile above, 52% on the shared cores); they are the same linears every
+residual model runs, so any gain there carries over. radial: none (the first block's pair radial reuses the
+existing spline-table path; its tables are 9 ordered pairs x 512 columns here).
+
+**Metal ideas (not built here).** Port the lean edge MLP to `MEdgeMlp`: MPS GEMM straight into R, mask on the
+last hidden layer's rows, the backward from P = dE/dR W_out^T with one fused kernel for G and the dcut term, hidden
+activations in one buffer reused for dE/dz. The exporter change (first block as a pair radial) already applies to
+Metal through the existing spline path. The dE/dR overwrite maps to the receiver kernel storing instead of adding
+when the conv is R's only reader.

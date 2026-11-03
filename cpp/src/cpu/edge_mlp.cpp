@@ -4,7 +4,9 @@
 // materialised [E, K]; the backward chains to dE/dr and to dE/dA, dE/dB
 // (gathers over the receiver CSR and the transpose sender CSR: deterministic).
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "radial_host.hpp"
 
@@ -24,6 +26,7 @@ struct EdgeMlpOp : Op {
   std::vector<real> F, dF;               // [E, nb] features and d/dr
   std::vector<std::vector<real>> Z, Hs;  // pre-activations / activations per layer
   std::vector<real> cut, dcut;
+  std::vector<real> Hb, Gp, gF;  // lean path: hidden activation (then dE/dz), backward scratch (kept across calls)
 
   explicit EdgeMlpOp(const Params& p) : basis(p) {
     nb = basis.n_basis;
@@ -47,7 +50,8 @@ struct EdgeMlpOp : Op {
     eng.val(out).cols = K;
   }
   size_t workspace_bytes() const override {
-    size_t n = F.capacity() + dF.capacity() + cut.capacity() + dcut.capacity();
+    size_t n = F.capacity() + dF.capacity() + cut.capacity() + dcut.capacity() + Hb.capacity() +
+               Gp.capacity() + gF.capacity();
     for (const auto& z : Z) n += z.capacity();
     for (const auto& h : Hs) n += h.capacity();
     return n * sizeof(real);
@@ -57,15 +61,15 @@ struct EdgeMlpOp : Op {
     std::vector<real>().swap(dF);
     std::vector<real>().swap(cut);
     std::vector<real>().swap(dcut);
+    std::vector<real>().swap(Hb);
+    std::vector<real>().swap(Gp);
+    std::vector<real>().swap(gF);
     std::vector<std::vector<real>>().swap(Z);
     std::vector<std::vector<real>>().swap(Hs);
   }
 
-  void forward(Engine& eng, const Graph& g) override {
+  void features(const Graph& g) {
     const int64_t E = g.E;
-    const real* A = eng.val(in[1]).data.data();
-    const real* B = eng.val(in[2]).data.data();
-    const int64_t H0 = width[0];
     F.resize(size_t(E * nb));
     dF.resize(size_t(E * nb));
     cut.resize(size_t(E));
@@ -95,6 +99,155 @@ struct EdgeMlpOp : Op {
       cut[e] = real(c);
       dcut[e] = real(dc);
     }
+  }
+
+  // Lean path (#23 att; TM_ATT_MLP=0 keeps the original one for A/B): with a linear output layer and at least one
+  // hidden layer, the output GEMM writes R directly and the output mask m_e (0 past r_max, cut(r) when the cutoff
+  // multiplies the output) scales the rows of the last hidden activation instead, so no [E, K] pre-activation,
+  // copy or gradient exists; hidden activations share one buffer (backward needs only the pre-activations).
+  bool lean() const {
+    static const bool on = [] { const char* v = std::getenv("TM_ATT_MLP"); return !(v && std::string(v) == "0"); }();
+    return on && W.size() >= 2 && act.back() < 0;
+  }
+  real mask(const Graph& g, int64_t e) const {
+    return g.r[e] < r_max ? (basis.apply_cutoff ? real(1) : cut[e]) : real(0);
+  }
+  void forward_lean(Engine& eng, const Graph& g) {
+    const int64_t E = g.E;
+    const size_t L = W.size();
+    const real* A = eng.val(in[1]).data.data();
+    const real* B = eng.val(in[2]).data.data();
+    int64_t maxh = 0;
+    for (size_t j = 0; j + 1 < L; ++j) maxh = std::max(maxh, width[j]);
+    if (int64_t(Hb.size()) < E * maxh) Hb.resize(size_t(E * maxh));
+    Z.resize(L - 1);
+    Hs.clear();
+    for (size_t j = 0; j + 1 < L; ++j) {
+      const int64_t w = width[j];
+      if (int64_t(Z[j].size()) < E * w) Z[j].resize(size_t(E * w));
+      if (j == 0) blas::gemm_rows(false, E, w, nb, 1.0, F.data(), nb, W[0].data(), w, 0.0, Z[0].data(), w);
+      else
+        blas::gemm_rows(false, E, w, width[j - 1], 1.0, Hb.data(), width[j - 1], W[j].data(), w, 0.0, Z[j].data(),
+                        w);
+      const bool first = j == 0, masked = j + 2 == L;
+      const int fn = act[j];
+      const real cj = cst[j];
+      TM_PARALLEL_FOR
+      for (int64_t e = 0; e < E; ++e) {
+        real* z = Z[j].data() + e * w;
+        real* h = Hb.data() + e * w;
+        if (first) {
+          const real* a = A + int64_t(g.sender[e]) * w;
+          const real* b = B + int64_t(g.receiver[e]) * w;
+          for (int64_t k = 0; k < w; ++k) z[k] += a[k] + b[k];
+        }
+        if (fn >= 0)
+          for (int64_t k = 0; k < w; ++k) h[k] = cj * act_f(fn, z[k]);
+        else
+          std::copy(z, z + w, h);
+        if (masked) {
+          const real m = mask(g, e);
+          for (int64_t k = 0; k < w; ++k) h[k] = m * h[k];
+        }
+      }
+    }
+    const int64_t wl = width[L - 2];
+    blas::gemm_rows(false, E, K, wl, 1.0, Hb.data(), wl, W[L - 1].data(), K, 0.0, eng.val(out).data.data(), K);
+  }
+  void backward_lean(Engine& eng, const Graph& g) {
+    const int64_t E = g.E, N = g.N;
+    const size_t L = W.size();
+    real* gr = eng.val(eng.r_id).grad.data();
+    int64_t maxh = 0;
+    for (size_t j = 0; j + 1 < L; ++j) maxh = std::max(maxh, width[j]);
+    // dE/dz lives in Hb (the forward activations are not read again) and Gp: no third [E, max hidden] buffer
+    if (int64_t(Hb.size()) < E * maxh) Hb.resize(size_t(E * maxh));
+    if (int64_t(Gp.size()) < E * maxh) Gp.resize(size_t(E * maxh));
+    real* G0 = Hb.data();
+    real* G1 = Gp.data();
+    const int64_t wl = width[L - 2];
+    // P = GR W_out^T; G = mask * P * act'; dE/dr += dcut <P, act(Z)> when the cutoff multiplies the output
+    blas::gemm_rows(true, E, wl, K, 1.0, eng.val(out).grad.data(), K, W[L - 1].data(), K, 0.0, Gp.data(), wl);
+    {
+      const int fn = act[L - 2];
+      const real cj = cst[L - 2];
+      const bool ac = basis.apply_cutoff;
+      TM_PARALLEL_FOR
+      for (int64_t e = 0; e < E; ++e) {
+        const bool on = g.r[e] < r_max;
+        const real m = on ? (ac ? real(1) : cut[e]) : real(0);
+        const real* p = Gp.data() + e * wl;
+        const real* z = Z[L - 2].data() + e * wl;
+        real* gg = G0 + e * wl;
+        if (on && !ac) {
+          real acc = 0;
+          for (int64_t k = 0; k < wl; ++k) acc += p[k] * (fn >= 0 ? cj * act_f(fn, z[k]) : z[k]);
+          gr[e] += dcut[e] * acc;
+        }
+        for (int64_t k = 0; k < wl; ++k) {
+          real v = m * p[k];
+          if (fn >= 0) v *= cj * act_df(fn, z[k]);
+          gg[k] = v;
+        }
+      }
+    }
+    for (size_t j = L - 2; j > 0; --j) {
+      const int64_t wp = width[j - 1];
+      blas::gemm_rows(true, E, wp, width[j], 1.0, G0, width[j], W[j].data(), width[j], 0.0, G1, wp);
+      std::swap(G0, G1);
+      if (act[j - 1] >= 0) {
+        const int fn = act[j - 1];
+        const real cj = cst[j - 1];
+        const real* z = Z[j - 1].data();
+        real* gg = G0;
+        const int64_t n = E * wp;
+        TM_PARALLEL_FOR
+        for (int64_t i = 0; i < n; ++i) gg[i] *= cj * act_df(fn, z[i]);
+      }
+    }
+    backward_tail(eng, g, G0);
+    (void)N;
+  }
+  // from G = dE/dz1 [E, H0]: dE/dr through the basis, dE/dA (senders), dE/dB (receivers)
+  void backward_tail(Engine& eng, const Graph& g, const real* Gz) {
+    const int64_t E = g.E, N = g.N;
+    real* gr = eng.val(eng.r_id).grad.data();
+    const int64_t H0 = width[0];
+    if (int64_t(gF.size()) < E * nb) gF.resize(size_t(E * nb));
+    blas::gemm_rows(true, E, nb, H0, 1.0, Gz, H0, W[0].data(), H0, 0.0, gF.data(), nb);
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e) gr[e] += dot8(gF.data() + e * nb, dF.data() + e * nb, nb);
+    Value& Av = eng.val(in[1]);
+    Value& Bv = eng.val(in[2]);
+    if (Av.needs_grad) {
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < N; ++n) {
+        real* ga = Av.grad.data() + n * H0;
+        for (int64_t q = g.send_ptr[n]; q < g.send_ptr[n + 1]; ++q) {
+          const real* gz = Gz + g.send_edges[q] * H0;
+          for (int64_t k = 0; k < H0; ++k) ga[k] += gz[k];
+        }
+      }
+    }
+    if (Bv.needs_grad) {
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < N; ++n) {
+        real* gb = Bv.grad.data() + n * H0;
+        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+          const real* gz = Gz + e * H0;
+          for (int64_t k = 0; k < H0; ++k) gb[k] += gz[k];
+        }
+      }
+    }
+  }
+
+  void forward(Engine& eng, const Graph& g) override {
+    const int64_t E = g.E;
+    const real* A = eng.val(in[1]).data.data();
+    const real* B = eng.val(in[2]).data.data();
+    const int64_t H0 = width[0];
+    features(g);
+    if (lean()) return forward_lean(eng, g);
     const size_t L = W.size();
     Z.resize(L);
     Hs.resize(L);
@@ -133,6 +286,7 @@ struct EdgeMlpOp : Op {
   }
 
   void backward(Engine& eng, const Graph& g) override {
+    if (lean()) return backward_lean(eng, g);
     const int64_t E = g.E, N = g.N;
     const real* GR = eng.val(out).grad.data();
     real* gr = eng.val(eng.r_id).grad.data();

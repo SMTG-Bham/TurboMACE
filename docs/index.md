@@ -10,7 +10,7 @@ Start with {doc}`installation`, then follow the {doc}`workflow/index` from expor
 
 - Backward passes are written by hand, so forces and stress do not go through an autograd graph.
 - The radial network is evaluated from spline tables by default (`radial="spline"`), with an exact mode kept for validation.
-- On CUDA, each convolution layer and the symmetric contraction are specialised at load time with NVRTC, so paths, Clebsch-Gordan entries and component indices become compile-time constants and accumulators live in registers. Models that are too large for this, or that use the attention block's materialised weights, fall back to generic kernels automatically.
+- On CUDA, each convolution layer and the symmetric contraction are specialised at load time with NVRTC, so paths, Clebsch-Gordan entries and component indices become compile-time constants and accumulators live in registers. Models that are too large for this fall back to generic kernels automatically; the attention block's materialised weights have their own specialised kernels.
 - On Metal, the same model-specialised convolution and symmetric-contraction kernels are generated and compiled at run time, spline rows are stored interleaved for float4 loads, and the symmetric contraction shares its coefficient table between atoms through threadgroup memory.
 - Reductions are deterministic, so results repeat from run to run.
 
