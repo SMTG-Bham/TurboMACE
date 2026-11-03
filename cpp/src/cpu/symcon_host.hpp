@@ -297,8 +297,8 @@ struct SymconOp : Op {
   int chunk_w() const {
     static const int env = symcon_chunk_env();
     constexpr int VW = simd::Vec<real>::W;
-    const int w = env < 0 ? int(64 / sizeof(real)) * 2 : env;  // default: two cache lines per row
-    if (w <= 0 || w % VW || C % w || (w != 4 && w != 8 && w != 16 && w != 32)) return 0;
+    const int w = env < 0 ? 32 : env;  // default 32 channels (single core, OMAT-0 / corr4: 16 and 8 are slower)
+    if (w <= 0 || w % VW || C % w || (w != 4 && w != 8 && w != 16 && w != 32 && w != 64)) return 0;
     return w;
   }
 
@@ -570,6 +570,7 @@ struct SymconOp : Op {
         case 8: forward_walk<8>(g, in_, O); return;
         case 16: forward_walk<16>(g, in_, O); return;
         case 32: forward_walk<32>(g, in_, O); return;
+        case 64: forward_walk<64>(g, in_, O); return;
       }
     }
     if (const int w = chunk_w()) {
@@ -580,6 +581,7 @@ struct SymconOp : Op {
         case 8: forward_chunked<8>(g, in_, O); return;
         case 16: forward_chunked<16>(g, in_, O); return;
         case 32: forward_chunked<32>(g, in_, O); return;
+        case 64: forward_chunked<64>(g, in_, O); return;
       }
     }
     forward_rows(eng, g);
@@ -599,6 +601,7 @@ struct SymconOp : Op {
         case 8: backward_walk<8>(g, in_, GO, GX, set); return;
         case 16: backward_walk<16>(g, in_, GO, GX, set); return;
         case 32: backward_walk<32>(g, in_, GO, GX, set); return;
+        case 64: backward_walk<64>(g, in_, GO, GX, set); return;
       }
     }
     if (const int w = chunk_w()) {
@@ -611,6 +614,7 @@ struct SymconOp : Op {
         case 8: backward_chunked<8>(g, in_, GO, GX, set); return;
         case 16: backward_chunked<16>(g, in_, GO, GX, set); return;
         case 32: backward_chunked<32>(g, in_, GO, GX, set); return;
+        case 64: backward_chunked<64>(g, in_, GO, GX, set); return;
       }
     }
     backward_rows(eng, g);
