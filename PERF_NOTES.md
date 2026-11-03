@@ -1515,6 +1515,13 @@ Merged tree builds (CUDA and CPU) and test_embedding_engine, test_cuda_memory, t
 ## Kernel optimisation: radial (#23 follow-up, November 2026)
 
 Scope: exact radial MLP (`radial="exact"`, CPU and CUDA), radial bases, spline table build (first-call setup).
+
+Combination with per-pair grids (merge of opt-pairrep and opt-radial, #23): the batched exact evaluation (`exact_rows`), the level-synchronous
+parallel search (tasks per (grid, segment, pair), `TM_TABLE_LEVEL`) and the parallel block fill (`TM_TABLE_PAR`, `TM_TABLE_SIMD`) run over
+the per-pair grid structure (per-pair segment counts, the `TM_GRID_STEPS` 5/8-3/4-7/8 refinement as a parallel post-pass, `TM_PAIR_DEDUP`
+shared tables). Tables equal kernel-opt's within fp64 round-off (OMAT-0, SrTiO3 and the 8-element mix, CPU and CUDA: energy <= 2.3e-13,
+forces <= 6.4e-13, stress <= 7e-15); table memory unchanged (464 MiB / 1979 MiB fp64); CPU fp64 load + first call on OMAT-0 135 atoms
+(16 cores): 0.61 s merged, 0.60-0.67 s radial alone, 2.3 s kernel-opt before.
 Timings through `opt_bench.sh` (A100 GPU 1, 16 cores, affinity 16 checked in every process), alternating rounds,
 median of per-run medians, MACE-OMAT-0 medium on SrTiO3 unless stated; base = opt-base (kernel-opt).
 
