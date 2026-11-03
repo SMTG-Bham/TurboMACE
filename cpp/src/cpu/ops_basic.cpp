@@ -298,9 +298,38 @@ struct EdgeSumOp : Op {
     eng.val(out).kind = Kind::NodeScalar;
     eng.val(out).cols = 1;
   }
+  // d(column)/dr per edge, evaluated in the forward pass with the value (same table row, same arithmetic as the
+  // backward's own evaluation), so the backward is a streaming pass (#23 density follow-up; TM_NODE_DIV=0: the
+  // backward evaluates the table again)
+  std::vector<real> dv;
+  bool dv_ok = false;
+  static bool keep_dv() {
+    static const bool on = [] { const char* v = std::getenv("TM_NODE_DIV"); return !(v && std::string(v) == "0"); }();
+    return on;
+  }
+  size_t workspace_bytes() const override { return dv.capacity() * sizeof(real); }
+  void release_workspace() override {
+    std::vector<real>().swap(dv);
+    dv_ok = false;
+  }
   void forward(Engine& eng, const Graph& g) override {
     const RadialFn* R = get_radial(eng, in[0]);
     real* o = eng.val(out).data.data();
+    dv_ok = keep_dv();
+    if (dv_ok) {
+      if (int64_t(dv.size()) < g.E) dv.resize(size_t(g.E));
+      real* d = dv.data();
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < g.NA; ++n) {
+        real s = 0, v;
+        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+          R->eval(g, e, col, 1, &v, &d[e]);
+          s += v;
+        }
+        o[n] = s;
+      }
+      return;
+    }
     TM_PARALLEL_FOR
     for (int64_t n = 0; n < g.NA; ++n) {
       real s = 0, v;
@@ -315,6 +344,14 @@ struct EdgeSumOp : Op {
     const RadialFn* R = get_radial(eng, in[0]);
     const real* go = eng.val(out).grad.data();
     real* gr = eng.val(eng.r_id).grad.data();
+    if (dv_ok) {
+      dv_ok = false;
+      const real* d = dv.data();
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < g.NA; ++n)
+        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) gr[e] += go[n] * d[e];
+      return;
+    }
     TM_PARALLEL_FOR
     for (int64_t n = 0; n < g.NA; ++n)
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
