@@ -905,7 +905,11 @@ brackets; base = the frozen `opt-base` build):
 | CPU fp32 | 54.06 [53.95 54.06 54.09] | 54.18 | - | 54.00 [54.00 53.79 54.30] |
 
 CUDA: -0.6% fp64, -1.4% fp32 on the whole call, consistent in every round; CPU fp64 -0.9%, fp32 within noise
-(op level 0.2 ms faster). Only density and NonLinear blocks have `node_div`/`edge_sum`, so OMAT-0, MACE-OFF23 and
+(op level 0.2 ms faster). Synthetic models on the CPU (625 atoms, 16 threads, 5 alternating rounds of 20 calls,
+3 November 09:00, base vs default): density (128x0e+128x1o, max_ell 3) fp32 51.28 vs 51.40 ms, fp64 89.45 vs 89.37
+(no change beyond noise); NonLinear block (`node_div` without the density `edge_sum` cache path) fp32 57.22 vs 56.33
+ms (-1.6%), fp64 99.60 vs 97.58 (-2.0%, base noisier). CUDA synthetic (3 rounds): density fp64 6.98 -> 6.94, fp32
+4.04 -> 3.98 ms; no_apply_cutoff fp32 3.80 -> 3.74; NonLinear fp64 7.68 -> 7.63, fp32 4.56 -> 4.50. Only density and NonLinear blocks have `node_div`/`edge_sum`, so OMAT-0, MACE-OFF23 and
 every other architecture run unchanged code.
 
 **Not done, proposals for ops other agents own** (MPA-0 CUDA fp64 at 1080 atoms unless noted):
