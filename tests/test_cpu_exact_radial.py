@@ -1,6 +1,6 @@
 """CPU exact radial MLP materialised by batched GEMMs, and the batched spline-table build (#23 follow-up).
 
-The switches (TM_REX, TM_REX_MB, TM_TABLE_BATCH, TM_TABLE_LEVEL, TM_TABLE_PAR) are read once per process, so each variant runs in its own
+The switches (TM_REX, TM_REX_MB, TM_TABLE_BATCH, TM_TABLE_LEVEL, TM_TABLE_PAR, TM_TABLE_SIMD) are read once per process, so each variant runs in its own
 subprocess and the results are compared here: the batched paths reorder floating-point sums only.
 """
 import json
@@ -76,5 +76,5 @@ def test_batched_table_build_matches_per_distance(variant):
 def test_table_search_and_alloc_switches_bit_identical(variant):
     """Level-synchronous interval search (TM_TABLE_LEVEL) and the uninitialised table fill (TM_TABLE_PAR) change
     only the task order: the same evaluations and maxima, so bit-identical tables and results."""
-    ref = run(variant, "spline", "fp64", {"TM_TABLE_LEVEL": "0", "TM_TABLE_PAR": "0"})
+    ref = run(variant, "spline", "fp64", {"TM_TABLE_LEVEL": "0", "TM_TABLE_PAR": "0", "TM_TABLE_SIMD": "0"})
     assert run(variant, "spline", "fp64", {}) == ref

@@ -69,6 +69,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_TABLE_BATCH=0` | Spline table build (CPU and CUDA hosts): evaluate the radial MLP one distance at a time instead of in batched GEMMs (A/B) |
 | `TM_TABLE_LEVEL=0` | Spline table build: search the intervals per segment with one task per segment walking its powers of two (A/B) instead of one task per (segment, element pair) at each power; same tables |
 | `TM_TABLE_PAR=0` | Spline table build: zero the host table on one thread before the fill, and on CUDA interleave the device layout serially into a host vector (A/B); default: the fill tasks first-touch the table and the CUDA interleave runs in parallel into the device-typed buffer; same tables |
+| `TM_TABLE_SIMD=0` | Spline table build: measure the stored-table error column by column instead of in one vectorised pass per sample point (A/B); same tables and error |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
 | `TM_PLAN=0` | CUDA and CPU: every node value in its own buffers instead of the lifetime-planned arena (A/B, debugging); on CUDA also no tiling |
 | `TM_OVERWRITE=0` | CPU: zero every gradient and accumulate into it, instead of letting a gradient's first writer overwrite it (#23, A/B; ~1% slower) |
