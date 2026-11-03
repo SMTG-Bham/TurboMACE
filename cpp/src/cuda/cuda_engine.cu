@@ -3386,16 +3386,6 @@ struct CSymcon : COp {
     const char* e = std::getenv("TM_SYMCON_DFS");
     return !(e && std::string(e) == "0");
   }();
-  struct WNode {
-    int32_t last, depth, pb, pe;
-  };
-  struct WPair {
-    int32_t slot, blk, q;
-  };
-  std::vector<WNode> wnodes;  // preorder
-  std::vector<WPair> wpairs;
-  std::vector<int32_t> slot_base;  // first output slot of each block
-  int n_out = 0, max_depth = 0;
   bool walk_ok = false;  // the generic walk kernels can run this model
   SymWalkDev wd{};
   DBuf<int32_t> w_walk, w_pairs, w_out_d, w_out_m;
@@ -3460,72 +3450,15 @@ struct CSymcon : COp {
     if (dfs && walk_ok && !jit_fwd) upload_walk();
   }
 
-  // union of every block's monomials as a forest (a monomial's parent is its prefix), children ordered by their
-  // last component, flattened in preorder; each node lists the (output slot, block, coefficient row) of its pairs
-  void build_walk() {
-    struct TNode {
-      int32_t last = -1, depth = 0;
-      std::map<int32_t, int32_t> kids;
-      std::vector<WPair> pairs;
-    };
-    std::vector<TNode> t;
-    std::map<int32_t, int32_t> roots;
-    slot_base.clear();
-    n_out = 0;
-    for (const auto& B : host.blocks) {
-      slot_base.push_back(n_out);
-      n_out += 2 * B.L + 1;
-    }
-    for (size_t b = 0; b < host.blocks.size(); ++b) {
-      const auto& B = host.blocks[b];
-      std::vector<int32_t> id(size_t(B.n_mono));
-      for (int64_t i = 0; i < B.n_mono; ++i) {  // parents come first (topological order)
-        auto& kids = B.parent[i] < 0 ? roots : t[size_t(id[size_t(B.parent[i])])].kids;
-        auto it = kids.find(B.last[i]);
-        if (it == kids.end()) {
-          TNode nd;
-          nd.last = B.last[i];
-          nd.depth = B.parent[i] < 0 ? 0 : t[size_t(id[size_t(B.parent[i])])].depth + 1;
-          t.push_back(std::move(nd));
-          // re-find the container: push_back may have moved the parent's map
-          auto& kids2 = B.parent[i] < 0 ? roots : t[size_t(id[size_t(B.parent[i])])].kids;
-          it = kids2.emplace(B.last[i], int32_t(t.size() - 1)).first;
-        }
-        id[size_t(i)] = it->second;
-      }
-      for (size_t q = 0; q < B.pM.size(); ++q)
-        t[size_t(id[size_t(B.pmono[q])])].pairs.push_back({slot_base[b] + B.pM[q], int32_t(b), int32_t(q)});
-    }
-    wnodes.clear();
-    wpairs.clear();
-    max_depth = 0;
-    std::vector<int32_t> st;
-    for (auto it = roots.rbegin(); it != roots.rend(); ++it) st.push_back(it->second);
-    while (!st.empty()) {
-      const TNode& nd = t[size_t(st.back())];
-      st.pop_back();
-      WNode w{nd.last, nd.depth, int32_t(wpairs.size()), 0};
-      for (const auto& pr : nd.pairs) wpairs.push_back(pr);
-      w.pe = int32_t(wpairs.size());
-      wnodes.push_back(w);
-      max_depth = std::max(max_depth, nd.depth + 1);
-      for (auto it = nd.kids.rbegin(); it != nd.kids.rend(); ++it) st.push_back(it->second);
-    }
-    walk_ok = n_out <= kWalkOut && max_depth <= kWalkDepth;
-  }
+  // the union monomial forest is built by the host op (SymconOp::build_walk)
+  void build_walk() { walk_ok = host.n_out <= kWalkOut && host.max_depth <= kWalkDepth; }
 
   // device tables of the generic walk kernels (only when the NVRTC kernels are not used)
   void upload_walk() {
     std::vector<int32_t> wk, pr, od, om;
     std::vector<int64_t> oo;
-    for (const auto& w : wnodes) wk.insert(wk.end(), {w.last, w.depth, w.pb, w.pe});
-    std::vector<int64_t> pbase;
-    int64_t P_total = 0;
-    for (const auto& B : host.blocks) {
-      pbase.push_back(P_total);
-      P_total += int64_t(B.pM.size());
-    }
-    for (const auto& p : wpairs) pr.insert(pr.end(), {p.slot, int32_t(pbase[size_t(p.blk)] + p.q)});
+    for (const auto& w : host.walk) wk.insert(wk.end(), {w.last, w.depth, w.pb, w.pe});
+    for (const auto& p : host.wpairs) pr.insert(pr.end(), {p.slot, p.qg});
     for (size_t b = 0; b < host.blocks.size(); ++b) {
       const int dd = 2 * host.blocks[b].L + 1;
       for (int m = 0; m < dd; ++m) {
@@ -3534,24 +3467,15 @@ struct CSymcon : COp {
         om.push_back(m);
       }
     }
-    const int64_t C = host.C;
-    std::vector<fp> cf(size_t(host.n_slots * P_total * C));
-    for (int sl = 0; sl < host.n_slots; ++sl)
-      for (size_t b = 0; b < host.blocks.size(); ++b) {
-        const auto& B = host.blocks[b];
-        const int64_t P = int64_t(B.pM.size());
-        std::copy(B.coef.begin() + sl * P * C, B.coef.begin() + (sl + 1) * P * C,
-                  cf.begin() + (sl * P_total + pbase[b]) * C);
-      }
     w_walk.upload(wk);
     w_pairs.upload(pr);
     w_out_d.upload(od);
     w_out_m.upload(om);
     w_out_off.upload(oo);
-    w_coef.upload(cf);
-    wd.n_walk = int(wnodes.size());
-    wd.n_out = n_out;
-    wd.P_total = int(P_total);
+    w_coef.upload(host.coef_all);
+    wd.n_walk = int(host.walk.size());
+    wd.n_out = host.n_out;
+    wd.P_total = int(host.P_total);
     wd.walk = w_walk.p;
     wd.pairs = w_pairs.p;
     wd.coef = w_coef.p;
@@ -3579,7 +3503,7 @@ struct CSymcon : COp {
     g << "  const int slot = el_slot[" << (host.agnostic ? "0" : "species[n]") << "];\n";
     for (size_t b = 0; b < host.blocks.size(); ++b)
       g << "  const fp* c" << b << " = cf" << b << " + (long long)slot * " << host.blocks[b].pM.size() << "LL * C + u;\n";
-    auto wexpr = [](const WNode& w) {
+    auto wexpr = [](const SymconOp::WalkNode& w) {
       return w.depth == 0 ? "x" + std::to_string(w.last)
                           : "w" + std::to_string(w.depth - 1) + " * x" + std::to_string(w.last);
     };
@@ -3592,20 +3516,20 @@ struct CSymcon : COp {
     o << "extern \"C\" __global__ void symcon_fwd_jit(long long N, int C, const int* __restrict__ species, "
          "const int* __restrict__ el_slot, const fp* __restrict__ in, fp* __restrict__ O"
       << params << ") {\n" << g.str();
-    for (int sl = 0; sl < n_out; ++sl) o << "  fp a" << sl << " = 0;\n";
+    for (int sl = 0; sl < host.n_out; ++sl) o << "  fp a" << sl << " = 0;\n";
     int open = 0;
-    for (const auto& w : wnodes) {
+    for (const auto& w : host.walk) {
       for (; open > w.depth; --open) o << "}\n";
       o << "{ const fp w" << w.depth << " = " << wexpr(w) << ";\n";
       for (int p = w.pb; p < w.pe; ++p)
-        o << "a" << wpairs[size_t(p)].slot << " += c" << wpairs[size_t(p)].blk << "[" << wpairs[size_t(p)].q
+        o << "a" << host.wpairs[size_t(p)].slot << " += c" << host.wpairs[size_t(p)].blk << "[" << host.wpairs[size_t(p)].q
           << "LL * C] * w" << w.depth << ";\n";
       open = w.depth + 1;
     }
     for (; open > 0; --open) o << "}\n";
     for (size_t b = 0; b < host.blocks.size(); ++b)
       for (int m = 0; m < 2 * host.blocks[b].L + 1; ++m)
-        o << "  " << out_at(int(b), m, "O") << " = a" << slot_base[b] + m << ";\n";
+        o << "  " << out_at(int(b), m, "O") << " = a" << host.slot_base[b] + m << ";\n";
     o << "}\n";
     // ---- backward
     o << "extern \"C\" __global__ void symcon_bwd_jit(long long N, int C, const int* __restrict__ species, "
@@ -3614,7 +3538,7 @@ struct CSymcon : COp {
     for (int i = 0; i < host.n_comp; ++i) o << "  fp gx" << i << " = 0;\n";
     for (size_t b = 0; b < host.blocks.size(); ++b)
       for (int m = 0; m < 2 * host.blocks[b].L + 1; ++m)
-        o << "  const fp go" << slot_base[b] + m << " = " << out_at(int(b), m, "GO") << ";\n";
+        o << "  const fp go" << host.slot_base[b] + m << " = " << out_at(int(b), m, "GO") << ";\n";
     std::vector<int32_t> lasts;  // last component of each open scope
     auto close = [&]() {
       const int k = int(lasts.size()) - 1;
@@ -3624,12 +3548,12 @@ struct CSymcon : COp {
         o << "gx" << l << " += g" << k << " * w" << k - 1 << "; g" << k - 1 << " += g" << k << " * x" << l << "; }\n";
       lasts.pop_back();
     };
-    for (const auto& w : wnodes) {
+    for (const auto& w : host.walk) {
       while (int(lasts.size()) > w.depth) close();
       o << "{ const fp w" << w.depth << " = " << wexpr(w) << "; fp g" << w.depth << " = 0;\n";
       for (int p = w.pb; p < w.pe; ++p)
-        o << "g" << w.depth << " += c" << wpairs[size_t(p)].blk << "[" << wpairs[size_t(p)].q << "LL * C] * go"
-          << wpairs[size_t(p)].slot << ";\n";
+        o << "g" << w.depth << " += c" << host.wpairs[size_t(p)].blk << "[" << host.wpairs[size_t(p)].q << "LL * C] * go"
+          << host.wpairs[size_t(p)].slot << ";\n";
       lasts.push_back(w.last);
     }
     while (!lasts.empty()) close();
@@ -3762,7 +3686,7 @@ struct CSymcon : COp {
     if (dfs) {
       const char* lim_env = std::getenv("TM_SYMCON_JIT_MAX");
       const size_t lim = lim_env && *lim_env ? size_t(std::atoll(lim_env)) : size_t(16000);
-      if (host.n_comp > 64 || n_out > 64 || wnodes.size() + wpairs.size() > lim) {
+      if (host.n_comp > 64 || host.n_out > 64 || host.walk.size() + host.wpairs.size() > lim) {
         E.notify(walk_ok ? symcon_dfs_notice : symcon_size_notice);
         return;
       }
@@ -3799,7 +3723,7 @@ struct CSymcon : COp {
       cuFuncGetAttribute(&rb, CU_FUNC_ATTRIBUTE_NUM_REGS, jit_bwd);
       cuFuncGetAttribute(&lb, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, jit_bwd);
       fprintf(stderr, "symcon: NVRTC kernels ready (%s; %zu walk nodes, %zu pairs; registers/local bytes fwd %d/%d, "
-              "bwd %d/%d)\n", dfs ? "depth-first" : "stored monomials", wnodes.size(), wpairs.size(), rf, lf, rb, lb);
+              "bwd %d/%d)\n", dfs ? "depth-first" : "stored monomials", host.walk.size(), host.wpairs.size(), rf, lf, rb, lb);
     }
   }
   void forward(CudaEngineImpl& E) override {

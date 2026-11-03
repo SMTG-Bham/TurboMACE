@@ -38,6 +38,11 @@ struct Block {
 // Channel chunk of the CPU symmetric contraction (TM_SYMCON_CHUNK, #23): every node is processed in chunks of
 // W channels so that its monomial values (and gradients) stay in L1 (the whole-row walk keeps n_mono x C values,
 // 213 KB in fp32 for a 128-channel L=1 block, in L2). 0 = whole rows (the previous kernel), else 8/16/32.
+constexpr int kWalkMaxDepth = 8;  // CPU walk recursion depth (correlation order); deeper models use the row kernels
+inline bool symcon_dfs_env() {
+  const char* e = std::getenv("TM_SYMCON_DFS");
+  return !(e && std::string(e) == "0");
+}
 inline int symcon_chunk_env() {
   const char* e = std::getenv("TM_SYMCON_CHUNK");
   if (!e || !*e) return -1;  // default
@@ -53,6 +58,22 @@ struct SymconOp : Op {
   std::vector<int32_t> el_slot;  // model element -> slot in coef tables
   int n_slots = 0;
   std::vector<int32_t> comp_block, comp_m;  // component i -> (input block, m)
+  // Depth-first walk (#23, TM_SYMCON_DFS): the union of every block's monomials as one forest (a monomial's parent
+  // is its prefix, children ordered by their last component), flattened in preorder. Node i's subtree is
+  // [i, end); its pairs [pb, pe) are (output slot = slot_base[block] + M, block, coefficient row q of the block,
+  // row qg of the concatenated table coef_all). Used by the CPU kernels and the CUDA ones.
+  struct WalkNode {
+    int32_t last, depth, pb, pe, end;
+  };
+  struct WalkPair {
+    int32_t slot, blk, q, qg;
+  };
+  std::vector<WalkNode> walk;
+  std::vector<WalkPair> wpairs;
+  std::vector<int32_t> slot_base;  // first output slot of each block
+  int n_out = 0, max_depth = 0;
+  int64_t P_total = 0;
+  std::vector<real> coef_all;  // [n_slots][P_total][C] (CPU walk only)
 
   SymconOp(const Params& p) {
     ir_in = Irreps::from(p.ints("irreps_in"));
@@ -109,7 +130,79 @@ struct SymconOp : Op {
       if (wsh[2] != C) throw std::runtime_error("symcon: channel mismatch");
       blocks.push_back(std::move(B));
     }
+    build_walk();
   }
+
+  void build_walk() {
+    struct TNode {
+      int32_t last = -1, depth = 0;
+      std::map<int32_t, int32_t> kids;
+      std::vector<WalkPair> pairs;
+    };
+    std::vector<TNode> t;
+    std::map<int32_t, int32_t> roots;
+    slot_base.clear();
+    n_out = 0;
+    P_total = 0;
+    for (const auto& B : blocks) {
+      slot_base.push_back(n_out);
+      n_out += 2 * B.L + 1;
+    }
+    for (size_t b = 0; b < blocks.size(); ++b) {
+      const Block& B = blocks[b];
+      // pairs of this block: unique (M, mono) sorted by mono then M, as prepare_coefs orders them
+      std::map<std::pair<int32_t, int32_t>, int32_t> pid;
+      for (size_t q = 0; q < B.uM.size(); ++q) pid[{B.umono[q], B.uM[q]}] = 0;
+      std::vector<int32_t> id(size_t(B.n_mono));
+      for (int64_t i = 0; i < B.n_mono; ++i) {  // parents come first (topological order)
+        const int32_t par = B.parent[size_t(i)] < 0 ? -1 : id[size_t(B.parent[size_t(i)])];
+        auto& kids = par < 0 ? roots : t[size_t(par)].kids;
+        auto it = kids.find(B.last[size_t(i)]);
+        int32_t node;
+        if (it == kids.end()) {
+          node = int32_t(t.size());
+          kids.emplace(B.last[size_t(i)], node);  // before push_back, which may move the parent's map
+          TNode nd;
+          nd.last = B.last[size_t(i)];
+          nd.depth = par < 0 ? 0 : t[size_t(par)].depth + 1;
+          t.push_back(std::move(nd));
+        } else {
+          node = it->second;
+        }
+        id[size_t(i)] = node;
+      }
+      int32_t q = 0;
+      for (const auto& [k, v] : pid) {
+        (void)v;
+        t[size_t(id[size_t(k.first)])].pairs.push_back({slot_base[b] + k.second, int32_t(b), q, int32_t(P_total + q)});
+        ++q;
+      }
+      P_total += q;
+    }
+    walk.clear();
+    wpairs.clear();
+    max_depth = 0;
+    // preorder with subtree ends: explicit stack of (node, walk index or -1 before entry)
+    std::vector<std::pair<int32_t, int32_t>> st;
+    for (auto it = roots.rbegin(); it != roots.rend(); ++it) st.push_back({it->second, -1});
+    while (!st.empty()) {
+      auto [ni, wi] = st.back();
+      st.pop_back();
+      if (wi >= 0) {  // subtree done
+        walk[size_t(wi)].end = int32_t(walk.size());
+        continue;
+      }
+      const TNode& nd = t[size_t(ni)];
+      WalkNode w{nd.last, nd.depth, int32_t(wpairs.size()), 0, 0};
+      for (const auto& pr : nd.pairs) wpairs.push_back(pr);
+      w.pe = int32_t(wpairs.size());
+      st.push_back({ni, int32_t(walk.size())});
+      walk.push_back(w);
+      max_depth = std::max(max_depth, nd.depth + 1);
+      for (auto it = nd.kids.rbegin(); it != nd.kids.rend(); ++it) st.push_back({it->second, -1});
+    }
+  }
+
   std::string name() const override { return "symcon"; }
   bool may_overwrite(int q) const override { return q == 0; }  // every component of every row
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
@@ -163,6 +256,17 @@ struct SymconOp : Op {
         }
         real* cf = B.coef.data() + ei * P * C;
         for (size_t k = 0; k < cf64.size(); ++k) cf[k] = real(cf64[k]);
+      }
+    }
+    // concatenated table of the CPU walk: [slot][P_total][C]
+    coef_all.assign(size_t(n_slots * P_total * C), real(0));
+    for (int sl = 0; sl < n_slots; ++sl) {
+      int64_t base = 0;
+      for (const Block& B : blocks) {
+        const int64_t P = int64_t(B.pM.size());
+        std::copy(B.coef.begin() + sl * P * C, B.coef.begin() + (sl + 1) * P * C,
+                  coef_all.begin() + (sl * P_total + base) * C);
+        base += P;
       }
     }
   }
@@ -335,7 +439,139 @@ struct SymconOp : Op {
     }
   }
 
+  // ---- depth-first walk kernels (#23): one node, W channels at a time; a monomial's value (and, backward, its
+  // gradient) is a W-wide register block alive only while its subtree is walked
+  template <int W>
+  struct WalkCtx {
+    const WalkNode* walk;
+    const WalkPair* pairs;
+    const real* X;    // [n_comp][W]
+    const real* cf;   // coef_all + slot * P_total * C + u0
+    int64_t C;
+    real* acc;        // forward: [n_out][W]; backward: dE/dX [n_comp][W]
+    const real* const* go;  // backward: dE/dout row of each output slot (+ u0)
+  };
+  template <int W, int D>
+  static void walk_fwd(const WalkCtx<W>& c, int32_t i, const typename simd::Vec<real>::v* wp) {
+    using SV = simd::Vec<real>;
+    constexpr int VW = SV::W, NV = W / VW > 0 ? W / VW : 1;
+    const WalkNode& nd = c.walk[i];
+    const real* x = c.X + int64_t(nd.last) * W;
+    typename SV::v wv[NV];
+    for (int k = 0; k < NV; ++k) wv[k] = D == 0 ? simd::load(x + k * VW) : wp[k] * simd::load(x + k * VW);
+    for (int32_t p = nd.pb; p < nd.pe; ++p) {
+      const real* cf = c.cf + int64_t(c.pairs[p].qg) * c.C;
+      real* a = c.acc + int64_t(c.pairs[p].slot) * W;
+      for (int k = 0; k < NV; ++k) simd::store(a + k * VW, simd::load(a + k * VW) + simd::load(cf + k * VW) * wv[k]);
+    }
+    if constexpr (D + 1 < kWalkMaxDepth)
+      for (int32_t j = i + 1; j < nd.end; j = c.walk[j].end) walk_fwd<W, D + 1>(c, j, wv);
+  }
+  template <int W, int D>
+  static void walk_bwd(const WalkCtx<W>& c, int32_t i, const typename simd::Vec<real>::v* wp,
+                       typename simd::Vec<real>::v* gp) {
+    using SV = simd::Vec<real>;
+    constexpr int VW = SV::W, NV = W / VW > 0 ? W / VW : 1;
+    const WalkNode& nd = c.walk[i];
+    const real* x = c.X + int64_t(nd.last) * W;
+    typename SV::v xv[NV], wv[NV], g[NV];
+    for (int k = 0; k < NV; ++k) {
+      xv[k] = simd::load(x + k * VW);
+      wv[k] = D == 0 ? xv[k] : wp[k] * xv[k];
+      g[k] = simd::zero<real>();
+    }
+    for (int32_t p = nd.pb; p < nd.pe; ++p) {
+      const real* cf = c.cf + int64_t(c.pairs[p].qg) * c.C;
+      const real* gm = c.go[c.pairs[p].slot];
+      for (int k = 0; k < NV; ++k) g[k] += simd::load(cf + k * VW) * simd::load(gm + k * VW);
+    }
+    if constexpr (D + 1 < kWalkMaxDepth)
+      for (int32_t j = i + 1; j < nd.end; j = c.walk[j].end) walk_bwd<W, D + 1>(c, j, wv, g);
+    real* gx = c.acc + int64_t(nd.last) * W;
+    for (int k = 0; k < NV; ++k) {
+      if constexpr (D == 0) {
+        simd::store(gx + k * VW, simd::load(gx + k * VW) + g[k]);
+      } else {
+        simd::store(gx + k * VW, simd::load(gx + k * VW) + g[k] * wp[k]);
+        gp[k] += g[k] * xv[k];
+      }
+    }
+  }
+
+  template <int W>
+  void forward_walk(const Graph& g, const real* in_, real* O) const {
+    if constexpr (W % simd::Vec<real>::W != 0) return;  // walk_w() only selects whole vectors
+    const int64_t N = g.N;
+    TM_PARALLEL_FOR_DYN
+    for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
+      thread_local std::vector<real> Xs, As;
+      Xs.resize(size_t(n_comp * W));
+      As.resize(size_t(n_out * W));
+      const int slot = el_slot[agnostic ? 0 : g.species[n]];
+      WalkCtx<W> c{walk.data(), wpairs.data(), Xs.data(), nullptr, C, As.data(), nullptr};
+      for (int64_t u0 = 0; u0 < C; u0 += W) {
+        gather_chunk<W>(in_, N, n, u0, Xs.data());
+        std::fill(As.begin(), As.end(), real(0));
+        c.cf = coef_all.data() + int64_t(slot) * P_total * C + u0;
+        for (int32_t i = 0; i < int32_t(walk.size()); i = walk[size_t(i)].end) walk_fwd<W, 0>(c, i, nullptr);
+        for (size_t b = 0; b < blocks.size(); ++b) {
+          const int64_t d = 2 * blocks[b].L + 1;
+          real* o = O + N * ir_out.b[b].off + n * d * C + u0;
+          for (int64_t m = 0; m < d; ++m)
+            std::memcpy(o + m * C, As.data() + (slot_base[b] + m) * W, W * sizeof(real));
+        }
+      }
+    }
+  }
+
+  template <int W>
+  void backward_walk(const Graph& g, const real* in_, const real* GO, real* GX, bool set) const {
+    if constexpr (W % simd::Vec<real>::W != 0) return;
+    const int64_t N = g.N;
+    TM_PARALLEL_FOR_DYN
+    for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
+      thread_local std::vector<real> Xs, GXs;
+      thread_local std::vector<const real*> gop;
+      Xs.resize(size_t(n_comp * W));
+      GXs.resize(size_t(n_comp * W));
+      gop.resize(size_t(n_out));
+      const int slot = el_slot[agnostic ? 0 : g.species[n]];
+      WalkCtx<W> c{walk.data(), wpairs.data(), Xs.data(), nullptr, C, GXs.data(), gop.data()};
+      for (int64_t u0 = 0; u0 < C; u0 += W) {
+        gather_chunk<W>(in_, N, n, u0, Xs.data());
+        std::fill(GXs.begin(), GXs.end(), real(0));
+        for (size_t b = 0; b < blocks.size(); ++b) {
+          const int64_t d = 2 * blocks[b].L + 1;
+          for (int64_t m = 0; m < d; ++m) gop[size_t(slot_base[b] + m)] = GO + N * ir_out.b[b].off + (n * d + m) * C + u0;
+        }
+        c.cf = coef_all.data() + int64_t(slot) * P_total * C + u0;
+        for (int32_t i = 0; i < int32_t(walk.size()); i = walk[size_t(i)].end) walk_bwd<W, 0>(c, i, nullptr, nullptr);
+        for (int64_t i = 0; i < n_comp; ++i) {
+          const auto& Bi = ir_in.b[comp_block[i]];
+          const int64_t dd = 2 * Bi.l + 1;
+          real* dst = GX + N * Bi.off + (n * dd + comp_m[i]) * C + u0;
+          const real* src = GXs.data() + i * W;
+          if (set)
+            for (int u = 0; u < W; ++u) dst[u] = src[u];
+          else
+            for (int u = 0; u < W; ++u) dst[u] += src[u];
+        }
+      }
+    }
+  }
+
   void forward(Engine& eng, const Graph& g) override {
+    static const bool dfs = symcon_dfs_env();
+    if (const int w = chunk_w(); w && dfs && max_depth <= kWalkMaxDepth) {
+      const real* in_ = eng.val(in[0]).data.data();
+      real* O = eng.val(out).data.data();
+      switch (w) {
+        case 4: forward_walk<4>(g, in_, O); return;
+        case 8: forward_walk<8>(g, in_, O); return;
+        case 16: forward_walk<16>(g, in_, O); return;
+        case 32: forward_walk<32>(g, in_, O); return;
+      }
+    }
     if (const int w = chunk_w()) {
       const real* in_ = eng.val(in[0]).data.data();
       real* O = eng.val(out).data.data();
@@ -352,6 +588,19 @@ struct SymconOp : Op {
   void backward(Engine& eng, const Graph& g) override {
     Value& Xv = eng.val(in[0]);
     if (!Xv.needs_grad) return;
+    static const bool dfs = symcon_dfs_env();
+    if (const int w = chunk_w(); w && dfs && max_depth <= kWalkMaxDepth) {
+      const real* in_ = Xv.data.data();
+      const real* GO = eng.val(out).grad.data();
+      real* GX = Xv.grad.data();
+      const bool set = ovw(0);
+      switch (w) {
+        case 4: backward_walk<4>(g, in_, GO, GX, set); return;
+        case 8: backward_walk<8>(g, in_, GO, GX, set); return;
+        case 16: backward_walk<16>(g, in_, GO, GX, set); return;
+        case 32: backward_walk<32>(g, in_, GO, GX, set); return;
+      }
+    }
     if (const int w = chunk_w()) {
       const real* in_ = Xv.data.data();
       const real* GO = eng.val(out).grad.data();
