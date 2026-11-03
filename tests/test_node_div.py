@@ -1,6 +1,7 @@
 """node_div kernels (#23 density follow-up): the default kernels against the previous ones (TM_NODE_DIV=0).
 
-CPU: one parallel region over nodes doing every irreps block, the dE/drho sum with 8 partial accumulators.
+CPU: one parallel region over nodes doing every irreps block, the dE/drho sum with 8 partial accumulators, and
+edge_sum keeps d(column)/dr from its forward for the backward (bit-identical to evaluating it again).
 CUDA: the block table as a kernel argument and 16-byte vector loads (float4 / double2), and (the default,
 TM_NODE_DIV=2) rho's edge_sum backward fused into the node_div backward when the plan is untiled; fusing
 changes no arithmetic, so it is bit-identical to TM_NODE_DIV=1. The forward is the same arithmetic as before;
