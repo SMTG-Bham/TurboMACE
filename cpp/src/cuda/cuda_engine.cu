@@ -3248,8 +3248,13 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
   // direction, the whole graph (untiled, no tile view), dE/dH wanted. Whether the graph is symmetric is decided
   // on the device (symf); without it the receiver kernel skips the extra work and the sender kernel runs.
   bool fused_ok(CudaEngineImpl& E, const DValue& Hv) {
-    static const bool env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return !(v && std::string(v) == "0"); }();
-    if (!env || !jit_recv_fused || !Hv.needs_grad || !spline_w(E)) return false;
+    // default: only with three channels per receiver thread (C a multiple of 96 but not 64, e.g. MACE-OFF23
+    // small), where it measured faster; with two channels per thread (C = 128) the extra registers made the
+    // receiver pass slower than the two passes it replaces (OMAT-0 medium 1080 atoms 4.14 -> 4.52 ms).
+    // TM_CONV_FUSE=1 forces it on, 0 off.
+    static const int env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return v && *v ? std::atoi(v) : -1; }();
+    if (env == 0 || (env < 0 && recv_cpt() != 3)) return false;
+    if (!jit_recv_fused || !Hv.needs_grad || !spline_w(E)) return false;
     if (E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.NH != E.g.N || E.geo_tiled || !E.g.receiver.p || !E.g.vec.p) return false;
     if (pair_sym < 0) {
       const auto& R = static_cast<const CudaRadial*>(E.val(in[2]).provider)->host;
