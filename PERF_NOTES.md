@@ -896,13 +896,15 @@ MACE-OFF23 medium water 1536 fp32 89.6 -> 87.5 ms; chunk 2 (fp32 OMAT) 77.0 ms, 
 thread (larger systems) make the chunk matter less; 4 nodes still amortise the scheduling cost (a node is ~74
 edges of several microseconds each).
 
-**C4, software prefetch of the next edge's operands (`TM_CONV_PF`, see below).** In the three conv edge loops,
+**C4, software prefetch of the next edge's operands (`TM_CONV_PF`, reverted).** In the three conv edge loops,
 prefetch hints for edge e+1's spline table row (4 x ncol coefficients) and the gathered node rows (H[s] in the
 forward and receiver pass, dE/dout rows in the sender / fused pass), issued while edge e computes. With both
 (TM_CONV_PF=3) it is clearly slower: OMAT-0 1080 fp32 78.1 vs 72.1 ms without, fp64 120.6 vs 115.4 ms, MACE-OFF23
 medium 87.5 vs 80.6 ms, MP-0 fp64 162.0 vs 153.5 ms (the hardware prefetchers already stream each contiguous
 row once its first lines miss; ~300 extra hint instructions per edge and the earlier evictions cost more).
-RESULT_C4
+The split variants (spline row only, node rows only) were built but could not be measured before the deadline
+(the shared timing lock was queued for over an hour); the code was removed. If retried: prefetch only the spline
+row, and two or more edges ahead.
 
 **Complete call vs opt-base (CPU, 16 threads, fused sender pass + chunk 4, no prefetch; ab9).** OMAT-0 medium
 SrTiO3 1080 atoms fp32 80.0 -> 72.1 ms (-10%), fp64 130.2 -> 115.4 ms (-11%); MACE-OFF23 medium water 1536 fp32
