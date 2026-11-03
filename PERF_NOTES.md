@@ -900,3 +900,23 @@ The engine side of the embedding (`node_input` 0.01 ms, the `add` 0.03 ms on CUD
 **Tests:** full CPU suite (1497 passed, 95 skipped), CUDA `test_cuda.py`, `test_cuda_memory.py`,
 `test_cuda_tiling.py`, `test_embedding*.py`, `test_ase.py` (41 passed), the embedding CUDA tests also with
 `TM_JIT=0 TM_GRAPH=0`. No conv kernel changed (no racecheck needed).
+
+### Embedding: review re-measurement on CUDA and merge with opt-readout (#23, 3 November)
+
+Independent A/B (build/review/rv.py, A100, 3 alternating rounds x 20 calls, median; synthetic embedding model, compute_torch):
+
+| case | base | new | TM_EMB_SYSTEM=0 | TM_INPUT_GRAPH=0 |
+|---|---|---|---|---|
+| fp32 64 atoms | 1.543 ms | 1.172 (-24%) | 1.367 (-11%) | 1.313 (-15%) |
+| fp64 64 atoms | 1.931 | 1.538 (-20%) | 1.735 (-10%) | 1.684 (-13%) |
+| fp32 ASE 64 atoms | 2.527 | 2.132 (-16%) | 2.342 | 2.269 |
+| fp32 3136 atoms | 47.0 (noisy, one round 12.9) | 10.3 | 10.6 | 10.3 |
+| fp64 3136 atoms | 57.4 | 19.3 (-66%) | 20.6 | 21.0 |
+
+The 3136-atom base is far above the new numbers because the base expands the per-atom feature rows on the host every call; the
+per-system gather removes that. Within the new tree, per-system rows (new vs TM_EMB_SYSTEM=0) save 0-7% at 3136 atoms, so the earlier
+-19%/-11% claim is mostly the base-vs-worktree gap. Both switches help at 64 atoms; both kept.
+OMAT-0 medium on SrTiO3 (control): fp32 135 atoms 1.544 -> 1.411 ms, fp64 135 1.897 -> 1.895, fp32 1080 atoms 4.180 -> 4.196 (+0.4%): no slowdown.
+Merge with opt-readout (scratch worktree): two conflicts. cuda_engine.cu: keep both blocks, drop readout's `inputs` declaration (embedding's
+`std::map<int, Input> inputs`); the capture block auto-merges, st_in_cap is set after the update-or-instantiate branch. PERF_NOTES.md: keep both sections.
+Merged tree builds (CUDA and CPU) and test_embedding_engine, test_cuda_memory, test_cuda_tiling, graph/readout CUDA tests: 235 passed.
