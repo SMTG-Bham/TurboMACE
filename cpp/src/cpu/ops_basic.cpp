@@ -406,8 +406,15 @@ struct NodeDivOp : Op {
             }
           }
           if (grn) {
-            real acc = 0;
-            for (int64_t k = 0; k < w; ++k) acc += gyb[k] * yb[k];  // sequential: same sum as TM_NODE_DIV=0
+            // 8 interleaved partial sums combined in a fixed order (vectorisable, deterministic; the
+            // sequential sum of TM_NODE_DIV=0 was latency bound)
+            real p[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+            int64_t k = 0;
+            for (; k + 8 <= w; k += 8)
+#pragma omp simd
+              for (int j = 0; j < 8; ++j) p[j] += gyb[k + j] * yb[k + j];
+            for (; k < w; ++k) p[k & 7] += gyb[k] * yb[k];
+            const real acc = ((p[0] + p[4]) + (p[1] + p[5])) + ((p[2] + p[6]) + (p[3] + p[7]));
             gr += -a * acc * inv;
           }
         }
