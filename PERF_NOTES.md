@@ -845,8 +845,9 @@ core) were redone.
 **Profile.** CPU (OMAT-0 medium, SrTiO3 1080 atoms, 79920 edges, `TM_PROFILE=1`): the conv is ~78% of the call
 (backward 58%: receiver pass with dE/dY, dE/dr and dE/dweights, then the sender pass for dE/dH; forward 20%),
 symcon 10%, linear 6%, elem_linear 2%, ZBL 3%; the same split on MACE-OFF23 medium (water, 1536 atoms). CUDA
-(same system, fp32, 4.1 ms per call): conv backward ~60% (receiver pass ~31%, sender pass ~13%, the rest the
-dE/dr/dE/dY chain), conv forward 12%, linear + elem_linear ~17% (about 70 small cuBLAS calls), symcon 3%.
+(same system, fp32, 4.1 ms per call; shares of the profiled op sum): conv backward 41% (receiver pass 22%, sender
+pass 18%), conv forward 17%, linear + elem_linear 26% (about 70 small cuBLAS calls), symcon 4%, the final
+force/virial reduction 3%; fp64 and the larger MACE-OFF23 / MP-0 cases have the same order.
 
 **C1, fused conv sender pass on the CPU (`TM_CONV_FUSE`, kept).** When every edge e = s->n has a reverse edge
 n->s with exactly the negated vector (full neighbour list; checked per graph, the map `rev` is rebuilt only when
@@ -895,7 +896,7 @@ test_cuda_tiling, test_q1_parity, also with `TM_JIT=0 TM_GRAPH=0` and with `TM_C
 racecheck (fp32 corr4, fp64 corr4, fp64 att, fp64 residual, `TM_JIT=0` fp64 corr4) and memcheck with the fused
 kernel forced on: no hazards.
 
-**Not done / for others.** The CUDA conv backward receiver pass (~31%) is the largest single item; the fused
+**Not done / for others.** The CUDA conv backward receiver pass (22%) is the largest single item; the fused
 variant shows that registers, not memory traffic, limit it at C = 128, so a per-edge dE/dH buffer (written by the
 receiver pass, summed per sender) remains the better route for two channels per thread. CPU spline evaluation
 (~20% of the conv) is shared with the radial owner's table layout; ZBL (3% of the CPU call on OMAT) belongs to
