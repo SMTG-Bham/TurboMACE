@@ -61,6 +61,8 @@ struct RadialOp : Op, RadialFn {
   // own power-of-two number of uniform intervals (adaptive knot density: the
   // trained radial MLPs are far rougher at short range than near r_max).
   static constexpr int kSeg = 32;
+  // the CPU exact MLP's cost in the fallback notice (CUDA replaces this part of the message with its own)
+  static constexpr const char* kExactCostCpu = "about 1.6x on MACE-OMAT-0 medium on the CPU";
   bool use_spline = false;
   int64_t n_int = 0;                 // total intervals per table
   double seg_len = 0, inv_seg_len = 0;
@@ -686,10 +688,12 @@ struct RadialOp : Op, RadialFn {
       char buf[512];
       snprintf(buf, sizeof buf,
                "the %lld spline table(s) need %.0f MB, above the spline memory budget of %.0f MB: "
-               "falling back to the exact radial MLP, which is much slower (about 20x on "
-               "MACE-OMAT-0 medium). Use fewer distinct elements, raise spline_tol, or raise the budget "
+               "falling back to the exact radial MLP, which is slower (%s; it keeps the radial weights and "
+               "their r derivatives of every edge, %.1f KB per edge for this radial function). Use fewer distinct "
+               "elements, raise spline_tol, or raise the budget "
                "with model.engine.set_options(True, spline_tol, budget_in_bytes).",
-               (long long)P, bytes / 1048576.0, eng.opt.spline_mem_budget / 1048576.0);
+               (long long)P, bytes / 1048576.0, eng.opt.spline_mem_budget / 1048576.0, kExactCostCpu,
+               2.0 * double(n_out) * double(store_float ? sizeof(float) : sizeof(real)) / 1024.0);
       fallback_notice = buf;
       return;
     }

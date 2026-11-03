@@ -74,6 +74,8 @@ def test_cuda_spline_budget_falls_back_to_exact_with_a_notice(precision):
     with pytest.warns(TurboMACEWarning, match="spline memory budget.*exact radial MLP") as rec:
         res = engine_on_oracle_graph(tm, o, version=1)
     assert len(rec) == 1
+    msg = str(rec[0].message)  # the CPU's cost figure is replaced by the GPU's
+    assert "on an A100" in msg and "on the CPU" not in msg and "KB per edge" in msg, msg
     exact = engine_on_oracle_graph(load(prog, device="cuda", precision=precision, radial="exact"), o)
     for k in ("energy", "forces", "stress"):
         assert np.array_equal(res[k], exact[k]), k

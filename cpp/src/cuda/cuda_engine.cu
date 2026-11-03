@@ -2278,15 +2278,15 @@ struct CRadial : COp {
   void prepare(CudaEngineImpl& E) override {
     R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>);
     if (std::string n = R.host.fallback_notice; !n.empty()) {  // the CPU's slowdown figure does not apply here
-      const std::string cpu = "about 20x on MACE-OMAT-0 medium)";
-      if (const size_t at = n.find(cpu); at != std::string::npos) {
+      if (const size_t at = n.find(RadialOp::kExactCostCpu), close = n.find(')', at);
+          at != std::string::npos && close != std::string::npos) {
         char mem[320];
         snprintf(mem, sizeof mem,
                  "about 2x on MACE-OMAT-0 medium on an A100, and it keeps the radial weights and their r "
                  "derivatives of every edge on the GPU: %.1f KB per edge for this radial function, which tiling "
                  "cannot reduce, so it caps the system size)",
                  2.0 * double(R.host.n_out) * double(sizeof(fp)) / 1024.0);
-        n.replace(at, cpu.size(), mem);
+        n.replace(at, close + 1 - at, mem);
       }
       E.notify(n);
     }
