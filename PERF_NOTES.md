@@ -832,3 +832,71 @@ threads, median of 3 alternating runs (min): small fp32 27.4 (27.1) -> 26.3 (25.
 48.5 (48.3) ms, medium fp32 84.6 (84.1) -> 84.1 (83.3) ms, medium fp64 151.0 (150.0) -> 152.5 (152.2) ms (+1%,
 inside the 3% gate). Peak RSS 603 -> 567, 782 -> 620, 761 -> 649, 1085 -> 827 MB; value memory 2.5x lower
 (e.g. medium fp64 386 -> 159 MB).
+
+## Kernel optimisation: residual (#23 follow-up, November 2026)
+
+Standard MACE (RealAgnosticResidualInteractionBlock after a RealAgnosticInteractionBlock, Bessel basis, linear
+readouts): MACE-OMAT-0 medium, MACE-MP-0 medium, MACE-OFF23 small/medium. A100 node bear-pg0102u30a, Ice Lake
+8360Y; timings through `opt_bench.sh` (GPU 1, cores 16-31, 16 OpenMP threads), complete call (energy + forces +
+stress), each case in a fresh process per round, rounds alternating with the frozen `opt-base` build, 15 (CPU) or
+30 (CUDA, event-timed) steady-state calls per round. CPU timings taken before the `opt_bench.sh` pinning fix (one
+core) were redone.
+
+**Profile.** CPU (OMAT-0 medium, SrTiO3 1080 atoms, 79920 edges, `TM_PROFILE=1`): the conv is ~78% of the call
+(backward 58%: receiver pass with dE/dY, dE/dr and dE/dweights, then the sender pass for dE/dH; forward 20%),
+symcon 10%, linear 6%, elem_linear 2%, ZBL 3%; the same split on MACE-OFF23 medium (water, 1536 atoms). CUDA
+(same system, fp32, 4.1 ms per call): conv backward ~60% (receiver pass ~31%, sender pass ~13%, the rest the
+dE/dr/dE/dY chain), conv forward 12%, linear + elem_linear ~17% (about 70 small cuBLAS calls), symcon 3%.
+
+**C1, fused conv sender pass on the CPU (`TM_CONV_FUSE`, kept).** When every edge e = s->n has a reverse edge
+n->s with exactly the negated vector (full neighbour list; checked per graph, the map `rev` is rebuilt only when
+it no longer validates) and the radial weights do not depend on the direction (radial functions; checked on one
+edge per ordered species pair, so ordered element-pair tables fall back), the receiver pass of node n also forms
+dE/dH[n] through the reverse edges of its incoming edges, reusing the weights it has just evaluated. The separate
+sender pass and its second spline evaluation per edge go. Only the summation order changes (fp64 agrees to 1e-11
+relative, fp32 to 2e-5; an asymmetric list runs the old sender pass, bit identical). Medians of 3 rounds:
+| ms per call (16 threads) | opt-base | fused | not fused (`TM_CONV_FUSE=0`) |
+|---|---|---|---|
+| OMAT-0 medium SrTiO3 1080 fp32 | 80.2 / 79.8 / 80.8 | 78.3 / 78.0 / 72.2 | 82.1 / 81.2 / 82.2 |
+| OMAT-0 medium SrTiO3 1080 fp64 | 125.6 / 134.5 / 127.3 | 121.0 / 123.0 / 121.3 | 129.5 / 125.9 / 126.3 |
+| MACE-OFF23 medium water 1536 fp32 | 84.5 / 84.4 / 85.8 | 82.8 / 82.8 / 83.2 | |
+| MACE-MP-0 medium SrTiO3 1080 fp64 | 171.5 (min 146.8) | 157.4 (min 144.0) | |
+(the OMAT fp32 rows are bimodal run to run: per-call minima 69-72 ms in every column.) Final HEAD vs opt-base:
+FINAL_CPU_TABLE
+
+**C2, edge-blocked CPU conv forward (`TM_FWD_EB`, reverted).** The forward loop over a node's incoming edges ran
+over blocks of 2-4 edges, accumulating each output row once per block with explicit SIMD multiply-adds over
+pointer arrays. It looked faster when measured on one core (the pinning bug: OMAT fp32 896 -> 867 ms), but with 16
+threads it is slower: OMAT-0 fp32 EB=2 80.8 vs EB=1 78.3 / 78.0 ms (fused), 83.9-85.1 vs 81.2-82.2 ms (not
+fused); MACE-OFF23 medium fp32 84.6-84.7 vs 82.8-83.2 ms. With 16 threads the per-node accumulator rows stay in L1
+anyway and the gather of several edges' rows adds pressure; the code was removed.
+
+**G1, grouped small-GEMM kernel on CUDA (`TM_GLINEAR`, reverted).** One hand-written kernel per linear/elem_linear
+for all its irreps paths (64x64 to 128x64 tiles, fp32 and fp64) instead of a cuBLAS call per path. Micro-benchmark
+(4 paths of a 128-channel l<=3 linear): cuBLAS 72 / 70 us (fp32 / fp64) at 1080 atoms vs 69-81 / 116-145 us; 301 /
+400 us vs 448-538 / 716-958 us at 8640 atoms. In the engine, OMAT-0 1080 fp32 4.14 -> 4.38 ms. The launch overhead
+it removes is already hidden by CUDA graphs / stream queueing at these sizes; cuBLAS tiles are much better.
+
+**G2, fused conv sender pass on CUDA (`TM_CONV_FUSE`, kept for three channels per thread only).** The NVRTC
+receiver kernel also accumulates dE/dH[n] through the reverse edges (same weights, harmonics of the reverse edge),
+and the sender kernel is skipped; the symmetry of the list is checked on the device once per graph epoch (`symf`)
+and an asymmetric graph runs the sender kernel (bit identical). Untiled plans only. With two channels per receiver
+thread (C = 128: OMAT-0, MP-0, OFF23 medium) the extra accumulators and registers make the receiver pass slower
+than the two passes together: OMAT-0 1080 fp32 4.14 -> 4.52 ms, fp64 7.19 -> 7.30-7.88 ms, 8640 atoms fp32 21.8
+-> 27.3 ms. With three channels per thread (C = 96, MACE-OFF23 small, 12288 atoms of water, fp32) it is faster:
+8.97 -> 8.64 ms. Default: on only when the receiver kernel runs three channels per thread; `TM_CONV_FUSE=1`
+forces it, `0` disables it. Final numbers:
+FINAL_CUDA_TABLE
+
+**Correctness.** `tests/test_conv_fuse.py` (CPU fp64/fp32 fused vs not fused on residual, plain_first, agnostic,
+three_layers, agnesi_zbl, density; asymmetric fallback bit identical; CUDA forced on, with graph replay, with
+three channels per thread, asymmetric fallback). Full CPU suite; CUDA test_cuda, test_cuda_memory,
+test_cuda_tiling, test_q1_parity, also with `TM_JIT=0 TM_GRAPH=0` and with `TM_CONV_FUSE=1`; compute-sanitizer
+racecheck (fp32 corr4, fp64 corr4, fp64 att, fp64 residual, `TM_JIT=0` fp64 corr4) and memcheck with the fused
+kernel forced on: no hazards.
+
+**Not done / for others.** The CUDA conv backward receiver pass (~31%) is the largest single item; the fused
+variant shows that registers, not memory traffic, limit it at C = 128, so a per-edge dE/dH buffer (written by the
+receiver pass, summed per sender) remains the better route for two channels per thread. CPU spline evaluation
+(~20% of the conv) is shared with the radial owner's table layout; ZBL (3% of the CPU call on OMAT) belongs to
+pairrep; symcon (10%) to corr.
