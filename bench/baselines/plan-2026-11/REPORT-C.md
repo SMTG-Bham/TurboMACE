@@ -92,3 +92,9 @@ Edge counts agree across packages at each size. Peak RSS at 1e6: tm 6-8 GB, vesi
 - mt fp32 fidelity gate fails at >=1000 atoms (timed anyway; error reported).
 - sx on MPA-0 (density block) / OFF23 for P1: not attempted; sx JSON extraction and run for OFF23 medium works (U1), MPA-0 untested.
 - Not run: tm graph scope, sx0, P1/S1/K9 for models other than OMAT-0, S1 fp32.
+
+## Addendum: where the CPU time goes (TurboMACE, OMAT-0, 1000 atoms, fp64, 16 threads, ASE scope)
+
+Single-call timings on the same 16 cores: tm graph scope 132.8 ms, tm ASE scope 160.8 ms, Symmetrix capacity ASE 131.9 ms. cProfile of the ASE calculator shows 158 of 160 ms inside `compute_graph`, so the wrapper and the neighbour list are not the gap. The engine alone is about equal to Symmetrix in this configuration, not 2x faster.
+`TM_PROFILE=1` per call: layer-2 conv forward 24.5 ms plus backward 79.4 ms (65% of the call); layer-1 conv forward 8.2 ms plus backward 13.4 ms; symmetric contraction about 17 ms; everything else under 15 ms. The layer-2 conv backward is 3.2x its forward pass, where about 2x is expected. That is the first target.
+Open question: the earlier "1.11-2.5x faster" figure (CLAUDE.md, PERF_NOTES.md) was graph-only on an older build; this run is on kernel-opt after the nine merges, so a CPU regression from those merges has not been ruled out.
