@@ -125,3 +125,13 @@ def test_att_conv_weight_gradient_overwrite_cuda(tmp_path, precision, jit):
     b = _run(tmp_path, "att_mixed", "cuda", precision, True, {"TM_ATT_OVW": "0", "TM_JIT": jit, "TM_GRAPH": "0"})
     for k in ("energy", "forces", "stress"):
         assert np.array_equal(a[k], b[k]), k
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_att_conv_weight_gradient_overwrite_cpu(tmp_path, precision):
+    """CPU: the Att conv's receiver pass stores dE/dR into an unzeroed gradient (TM_ATT_OVW=0: zero and add),
+    bit-identical."""
+    a = _run(tmp_path, "att_mixed", "cpu", precision, True, {"TM_ATT_OVW": "1"})
+    b = _run(tmp_path, "att_mixed", "cpu", precision, True, {"TM_ATT_OVW": "0"})
+    for k in ("energy", "forces", "stress"):
+        assert np.array_equal(a[k], b[k]), k

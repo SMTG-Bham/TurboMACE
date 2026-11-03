@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
+#include <string>
 
 #include "ops_common.hpp"
 #include "simd.hpp"
@@ -38,13 +40,16 @@ struct WeightSource {
       if (dw) std::fill(dw, dw + ncol, real(0));
     }
   }
-  // dE/dweights of edge e: chain to dE/dr (radial) or store (materialised)
-  inline void add_grad(int64_t e, const real* gw, const real* dw, real* gr) const {
+  // dE/dweights of edge e: chain to dE/dr (radial) or store (materialised; `set`: the gradient was not zeroed and
+  // this writes every column, #23 att)
+  inline void add_grad(int64_t e, const real* gw, const real* dw, real* gr, bool set = false) const {
     if (R) {
       gr[e] += dot8(gw, dw, ncol);
     } else if (V->needs_grad) {
       real* dst = V->grad.data() + e * V->cols + col0;
-      for (int64_t c = 0; c < ncol; ++c) dst[c] += gw[c];
+      if (set) std::memcpy(dst, gw, size_t(ncol) * sizeof(real));
+      else
+        for (int64_t c = 0; c < ncol; ++c) dst[c] += gw[c];
     }
   }
 };
@@ -203,11 +208,31 @@ struct ConvOp : Op {
     }
     wcol0 = lo;
     wncol = hi - lo;
+    std::vector<char> hit(size_t(std::max<int64_t>(wncol, 0)), 0);
+    w_cover = true;
+    for (const auto& I : ins)
+      for (int64_t u = 0; u < C; ++u) {
+        const int64_t c = I.w_off + u - lo;
+        w_cover = w_cover && !hit[size_t(c)];
+        hit[size_t(c)] = 1;
+      }
+    for (char h : hit) w_cover = w_cover && h;
   }
+  // materialised weights (Att block): the receiver pass writes every column of every edge when the paths cover
+  // the whole edge value, so it may overwrite that gradient (#23 att; TM_ATT_OVW=0 disables)
+  bool w_cover = false;
+  Engine* eng_ = nullptr;
   std::string name() const override { return "conv"; }
-  bool may_overwrite(int q) const override { return q == 0 && in[0] != in[1] && in[0] != in[2]; }
+  bool may_overwrite(int q) const override {
+    if (q == 0) return in[0] != in[1] && in[0] != in[2];
+    static const bool att_ovw = [] { const char* v = std::getenv("TM_ATT_OVW"); return !(v && std::string(v) == "0"); }();
+    if (q != 2 || !att_ovw || !eng_ || !w_cover || in[2] == in[0] || in[2] == in[1]) return false;
+    const Value& v = eng_->val(in[2]);
+    return !v.provider && v.kind == Kind::Edge && wcol0 == 0 && wncol == v.cols;
+  }
   void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }  // not its output
   void declare(Engine& eng) override {
+    eng_ = &eng;
     eng.val(out).kind = Kind::NodeFeat;
     eng.val(out).ir = ir_out;
   }
@@ -320,6 +345,7 @@ struct ConvOp : Op {
     Value& Hv = eng.val(in[0]);
     Value& Yv = eng.val(in[1]);
     const WeightSource R(eng, in[2], wcol0, wncol);
+    const bool gw_set = ovw(2);
     const real* H = Hv.data.data();
     const real* GO = eng.val(out).grad.data();
     const int64_t nY = Yv.cols;
@@ -386,7 +412,7 @@ struct ConvOp : Op {
               gY[I.sh_off + I.tm2[k]] += I.tcg[k] * gp;
           }
         }
-        R.add_grad(e, gw.p, dw.p, gr);
+        R.add_grad(e, gw.p, dw.p, gr, gw_set);
       }
     }
 
