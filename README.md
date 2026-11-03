@@ -245,7 +245,7 @@ On Apple Silicon `pip install -e .` also builds the Metal backend; it needs only
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic for systems under 256 atoms) |
 | `TM_PLAN=0` | CUDA and CPU: give every node value its own buffers instead of sharing one arena by lifetime (A/B and debugging; uses about 2.6x more device memory on CUDA, about 3x more value memory on the CPU). Also disables `model.engine.checkpointing` (recompute layer internals in the backward pass: about 1.3x less memory, about 8% slower) and tiling |
 | `TM_OVERWRITE=0` | CPU: zero every gradient and accumulate, instead of letting each gradient's first writer overwrite it (A/B; about 1% slower) |
-| `TM_CONV_FUSE=0` | CPU and CUDA: run the conv sender pass (dE/dH) separately instead of forming it in the receiver pass through each edge's reverse edge (used when the neighbour list is symmetric and the radial weights do not depend on the edge direction; A/B) |
+| `TM_CONV_FUSE=0/1` | Conv sender pass (dE/dH) formed in the receiver pass through each edge's reverse edge, when the neighbour list is symmetric and the radial weights do not depend on the edge direction. CPU: on by default (`0` disables). CUDA: on by default only with three channels per receiver thread (128-channel models were slower with it); `1` forces it on, `0` off (A/B) |
 | `TM_FWD_EB=n` | CPU: edges per block in the conv forward pass (default 2; 1 = one edge at a time, up to 4; A/B) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
