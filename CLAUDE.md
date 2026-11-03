@@ -67,7 +67,6 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_REX_MB=n` | CPU, exact radial MLP: largest materialised weights + dW/dr per radial operation in MB (default a quarter of the physical memory); above it the per-edge path is used |
 | `TM_REX_DIRECT=0` | CUDA, exact radial MLP: the previous layer kernels (last layer through the scratch and `k_rex_out`, per-group basis input) instead of the last GEMM writing straight into the weights (A/B) |
 | `TM_TABLE_BATCH=0` | Spline table build (CPU and CUDA hosts): evaluate the radial MLP one distance at a time instead of in batched GEMMs (A/B) |
-| `TM_TABLE_SEARCH=0` | Spline table build: step through every power of two of intervals per segment instead of jumping to the count the last error predicts (h^4) and stepping down (same tables; A/B) |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
 | `TM_PLAN=0` | CUDA and CPU: every node value in its own buffers instead of the lifetime-planned arena (A/B, debugging); on CUDA also no tiling |
 | `TM_OVERWRITE=0` | CPU: zero every gradient and accumulate into it, instead of letting a gradient's first writer overwrite it (#23, A/B; ~1% slower) |

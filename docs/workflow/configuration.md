@@ -104,7 +104,6 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)   # or hide them
 | `TM_REX_MB=n` | CPU, exact radial MLP: largest materialised weights + dW/dr per radial operation in MB (default a quarter of the physical memory); above it the per-edge path is used |
 | `TM_REX_DIRECT=0` | CUDA, exact radial MLP: the previous layer kernels (last layer through the scratch and `k_rex_out`, per-group basis input) instead of the last GEMM writing straight into the weights (A/B) |
 | `TM_TABLE_BATCH=0` | Spline table build (CPU and CUDA hosts): evaluate the radial MLP one distance at a time instead of in batched GEMMs (A/B) |
-| `TM_TABLE_SEARCH=0` | Spline table build: step through every power of two of intervals per segment instead of jumping to the count the last error predicts (h^4) and stepping down (same tables; A/B) |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off or on. Default: automatic for systems under 256 atoms. |
 | `TM_PLAN=0` | CUDA and CPU: keep every node value (data and gradient) in its own buffer for the whole call instead of placing them in one arena by lifetime. For A/B comparisons and debugging; it uses about 2.6x more device memory on MACE-OMAT-0 medium (CPU: about 3x more memory for the values, 172 instead of 57 MB at 1080 atoms in fp32). On CUDA it also disables tiling. |
 | `TM_OVERWRITE=0` | CPU: zero every gradient when its lifetime starts and accumulate into it, instead of letting the op that writes it first overwrite it (no zeroing). For A/B comparisons; results are identical and about 1% slower. |

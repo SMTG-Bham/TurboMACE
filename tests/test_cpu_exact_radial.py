@@ -1,6 +1,6 @@
 """CPU exact radial MLP materialised by batched GEMMs, and the batched spline-table build (#23 follow-up).
 
-The switches (TM_REX, TM_REX_MB, TM_TABLE_BATCH, TM_TABLE_SEARCH) are read once per process, so each variant runs in its own
+The switches (TM_REX, TM_REX_MB, TM_TABLE_BATCH) are read once per process, so each variant runs in its own
 subprocess and the results are compared here: the batched paths reorder floating-point sums only.
 """
 import json
@@ -31,7 +31,6 @@ for at in sample_structures(zs):
     r = tm.compute(at, forces=True, stress=True)
     out.append({"e": float(np.sum(r["energy"])), "f": np.asarray(r["forces"]).tolist(),
                 "s": np.asarray(r["stress"]).tolist()})
-out.append({"spline_error": float(tm.spline_error)})
 print("RESULT" + json.dumps(out))
 """
 
@@ -47,7 +46,7 @@ def run(variant, radial, precision, env):
 
 
 def close(a, b, tol_e, tol_f):
-    for x, y in zip(a[:-1], b[:-1]):
+    for x, y in zip(a, b):
         assert abs(x["e"] - y["e"]) <= tol_e * max(1.0, abs(y["e"]))
         assert np.allclose(x["f"], y["f"], rtol=0, atol=tol_f * max(1.0, np.abs(y["f"]).max()))
         assert np.allclose(x["s"], y["s"], rtol=0, atol=tol_f * max(1.0, np.abs(y["s"]).max()))
@@ -71,13 +70,3 @@ def test_batched_table_build_matches_per_distance(variant):
     """Spline tables built from batched GEMMs against the per-distance build (TM_TABLE_BATCH=0)."""
     ref = run(variant, "spline", "fp64", {"TM_TABLE_BATCH": "0"})
     close(run(variant, "spline", "fp64", {}), ref, 1e-10, 1e-8)
-
-
-@pytest.mark.parametrize("variant", ["residual", "agnesi_zbl", "nonlinear"])
-def test_predicted_interval_search_matches_every_power(variant):
-    """The interval search that jumps to the predicted power of two (default) chooses the same intervals as
-    stepping through every power of two (TM_TABLE_SEARCH=0): same tables, so the same sampled error and results."""
-    ref = run(variant, "spline", "fp64", {"TM_TABLE_SEARCH": "0"})
-    new = run(variant, "spline", "fp64", {})
-    assert new[-1]["spline_error"] == ref[-1]["spline_error"] > 0
-    close(new, ref, 1e-13, 1e-12)
