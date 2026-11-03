@@ -396,10 +396,26 @@ struct RadialOp : Op, RadialFn {
       pairs.push_back({pres.empty() ? 0 : pres[0], pres.empty() ? 0 : pres[0]});
       std::fill(pair_table.begin(), pair_table.end(), 0);
     } else {
+      // The MLP sees the pair only through the transform, which depends on radii[s] + radii[t]: pairs
+      // with the same sum (e.g. Zr and Hf, both 1.75 A) get bit-identical tables, so they share one
+      // (TM_PAIR_DEDUP=0: one table per unordered pair, for A/B).
+      const bool dedup = [] {
+        const char* v = std::getenv("TM_PAIR_DEDUP");
+        return !(v && std::string(v) == "0");
+      }();
+      std::vector<double> sums;
       for (size_t i = 0; i < pres.size(); ++i)
         for (size_t j = i; j < pres.size(); ++j) {
-          const int id = int(pairs.size());
-          pairs.push_back({pres[i], pres[j]});
+          const double sum = radii[pres[i]] + radii[pres[j]];
+          int id = -1;
+          if (dedup)
+            for (size_t k = 0; k < sums.size(); ++k)
+              if (sums[k] == sum) { id = int(k); break; }
+          if (id < 0) {
+            id = int(pairs.size());
+            pairs.push_back({pres[i], pres[j]});
+            sums.push_back(sum);
+          }
           pair_table[pres[i] * n_el + pres[j]] = id;
           pair_table[pres[j] * n_el + pres[i]] = id;  // symmetric transform
         }

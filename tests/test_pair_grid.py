@@ -115,3 +115,30 @@ def test_zbl_skip_is_bit_identical(device, precision, monkeypatch):
         x = np.concatenate([np.ravel(v) for v in a[k]]) if isinstance(a[k], list) else np.ravel(a[k])
         y = np.concatenate([np.ravel(v) for v in b[k]]) if isinstance(b[k], list) else np.ravel(b[k])
         assert np.array_equal(x, y), k
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("precision", PRECISIONS)
+@pytest.mark.parametrize("transform", ["Agnesi", "Soft"])
+def test_pairs_with_equal_radii_share_a_table(device, precision, transform, monkeypatch, capfd):
+    """Zr and Hf have the same covalent radius (1.75 A): O-Zr/O-Hf and Zr-Zr/Zr-Hf/Hf-Hf share tables
+    (TM_PAIR_DEDUP), 3 tables instead of 6, and the results are bit-identical."""
+    _need(device)
+    zs = (8, 40, 72)
+    prog = export_model(make_model(zs=zs, distance_transform=transform, pair_repulsion=True))
+    outs, counts = [], []
+    for env in ({"TM_PAIR_DEDUP": "0"}, {}):
+        monkeypatch.delenv("TM_PAIR_DEDUP", raising=False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        monkeypatch.setenv("TM_DEBUG", "1")
+        m = load(prog, device=device, precision=precision)
+        outs.append(m.compute(sample_structures(zs=zs), forces=True, stress=True))
+        found = re.findall(r"radial: (\d+) pair tables", capfd.readouterr().err)
+        assert found
+        counts.append(int(found[-1]))
+    assert counts == [6, 3], counts
+    for k in ("energy", "forces", "stress"):
+        x = np.concatenate([np.ravel(v) for v in outs[0][k]]) if isinstance(outs[0][k], list) else np.ravel(outs[0][k])
+        y = np.concatenate([np.ravel(v) for v in outs[1][k]]) if isinstance(outs[1][k], list) else np.ravel(outs[1][k])
+        assert np.array_equal(x, y), k
