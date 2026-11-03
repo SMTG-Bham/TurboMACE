@@ -808,7 +808,7 @@ struct RadialOp : Op, RadialFn {
     table.shrink_to_fit();
     table.resize(size_t(P * n_int * 4 * n_out));  // every entry is written by the fill tasks below
     if (!par_alloc) std::fill(table.begin(), table.end(), real(0));
-    double stored_err = 0;
+    double stored_err = 0, t_mlp = 0;
     // One task per (pair, segment, block of kFill intervals): the block's nl + 1 knots are evaluated in one batch
     // (a knot shared by two blocks is evaluated by both), plus the quarter/midpoints of the sampled intervals (up to
     // 65 per segment). Before, one task per (pair, segment) walked its blocks in order, so the finest segment (up to
@@ -824,7 +824,7 @@ struct RadialOp : Op, RadialFn {
         for (int64_t l0 = 0; l0 < seg_n[sgi]; l0 += kFill) tasks.push_back({pi, l0, sgi});
     const int64_t n_tasks = int64_t(tasks.size());
 #ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(dynamic, 1) reduction(max : stored_err)
+#pragma omp parallel for schedule(dynamic, 1) reduction(max : stored_err) reduction(+ : t_mlp)
 #endif
     for (int64_t task = 0; task < n_tasks; ++task) {
       const int64_t pi = tasks[size_t(task)].pi, l0 = tasks[size_t(task)].l0;
@@ -846,6 +846,7 @@ struct RadialOp : Op, RadialFn {
           const double r0 = sgi * seg_len + (local < ns ? local : local - 1) * hh;
           rr[size_t(k)] = knot_r(local < ns ? r0 : r0 + hh);
         }
+        const auto t_m0 = clk::now();
         eval_rows(nl + 1, rr.data(), s, t, Y.data(), D.data(), buf);
         // sampled test points of this block
         tl.clear();
@@ -866,6 +867,7 @@ struct RadialOp : Op, RadialFn {
         Ye.resize(te.size() * size_t(n_out));
         De.resize(te.size() * size_t(n_out));
         eval_rows(int64_t(te.size()), te.data(), s, t, Ye.data(), De.data(), buf);
+        if (prof) t_mlp += ms_since(t_m0);
         size_t ti = 0;
         for (int64_t k = 0; k < nl; ++k) {
           const int64_t local = l0 + k, i = seg_start[sgi] + local;
@@ -904,8 +906,8 @@ struct RadialOp : Op, RadialFn {
     }
     if (prof)
       fprintf(stderr, "spline tables: %lld pair(s), %lld intervals, %lld columns: colmax %.1f ms, search %.1f ms, "
-              "fill %.1f ms\n", (long long)P, (long long)n_int, (long long)n_out, t_colmax, t_search,
-              ms_since(t_fill0));
+              "fill %.1f ms (MLP %.1f thread-ms)\n", (long long)P, (long long)n_int, (long long)n_out, t_colmax,
+              t_search, ms_since(t_fill0), t_mlp);
     if (!std::isfinite(stored_err))
       throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
     last_err = std::max(last_err, stored_err);
