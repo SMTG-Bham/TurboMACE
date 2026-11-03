@@ -110,6 +110,45 @@ inline void recv_group(const real* __restrict go, const real* const* h, const re
   for (int i = 0; i < NP; ++i) gt[i] = r[i];
 }
 
+// Forward accumulation of K (t, x) terms into one output row: a[u] += sum_i t[i] x[i][u] (explicit SIMD; the
+// pointer arrays defeat the auto-vectoriser's alias analysis)
+template <int K>
+inline void acc_k(real* __restrict a, const real* const* x, const real* t, int64_t Cn) {
+  using V = simd::Vec<real>;
+  constexpr int W = V::W;
+  typename V::v tv[K];
+  for (int i = 0; i < K; ++i) tv[i] = simd::splat<real>(t[i]);
+  int64_t u = 0;
+  for (; u + W <= Cn; u += W) {
+    auto sum = tv[0] * simd::load(x[0] + u);
+    for (int i = 1; i < K; ++i) sum += tv[i] * simd::load(x[i] + u);
+    simd::store(a + u, simd::load(a + u) + sum);
+  }
+  for (; u < Cn; ++u) {
+    real sum = t[0] * x[0][u];
+    for (int i = 1; i < K; ++i) sum += t[i] * x[i][u];
+    a[u] += sum;
+  }
+}
+inline void acc_any(real* a, const real* const* x, const real* t, int k, int64_t Cn) {
+  while (k > 0) {
+    const int c = k > 8 ? 8 : k;
+    switch (c) {
+      case 1: acc_k<1>(a, x, t, Cn); break;
+      case 2: acc_k<2>(a, x, t, Cn); break;
+      case 3: acc_k<3>(a, x, t, Cn); break;
+      case 4: acc_k<4>(a, x, t, Cn); break;
+      case 5: acc_k<5>(a, x, t, Cn); break;
+      case 6: acc_k<6>(a, x, t, Cn); break;
+      case 7: acc_k<7>(a, x, t, Cn); break;
+      default: acc_k<8>(a, x, t, Cn); break;
+    }
+    x += c;
+    t += c;
+    k -= c;
+  }
+}
+
 struct Instr {
   int in_block, out_block, sh_off;
   int64_t w_off;  // column in the radial function
@@ -334,8 +373,89 @@ struct ConvOp : Op {
   }
 
   // CC = channel count as a compile-time constant (0: use the runtime value C)
+  // edges per block in the forward pass (TM_FWD_EB, default 2; 1 = the per-edge loop): the output rows of a
+  // node are read and written once per block of edges instead of once per edge (#23 residual)
+  static int fwd_eb() {
+    static const int v = [] {
+      const char* e = std::getenv("TM_FWD_EB");
+      const int k = e ? std::atoi(e) : 2;
+      return k < 1 ? 1 : (k > 4 ? 4 : k);
+    }();
+    return v;
+  }
+  template <int CC>
+  void forward_blk(Engine& eng, const Graph& g, int EB) {
+    const int64_t N = g.N;
+    const int64_t Cn = CC ? CC : C;
+    const real* H = eng.val(in[0]).data.data();
+    const Value& Yv = eng.val(in[1]);
+    const WeightSource R(eng, in[2], wcol0, wncol);
+    real* O = eng.val(out).data.data();
+    const int64_t nY = Yv.cols;
+    const int64_t odim = ir_out.dim;
+    const int64_t hws = max_d1 * Cn;
+    TM_PARALLEL_FOR_DYN
+    for (int64_t n = 0; n < N; ++n) {
+      thread_local ScratchBuf acc, w, hw, Tb;
+      thread_local std::vector<const real*> xs;
+      thread_local std::vector<real> ts;
+      acc.resize(size_t(odim));
+      acc.zero(size_t(odim));
+      w.resize(size_t(EB * wncol));
+      hw.resize(size_t(EB * hws));
+      Tb.resize(size_t(EB * n_pairs_total));
+      for (int64_t e0 = g.row_ptr[n]; e0 < g.row_ptr[n + 1]; e0 += EB) {
+        const int nb = int(std::min<int64_t>(EB, g.row_ptr[n + 1] - e0));
+        int64_t sj[4];
+        for (int j = 0; j < nb; ++j) {
+          R.get(g, e0 + j, w.p + j * wncol, nullptr);
+          sj[j] = g.sender[e0 + j];
+        }
+        for (size_t ii = 0; ii < ins.size(); ++ii) {
+          const Instr& I = ins[ii];
+          const auto& Bi = ir_in.b[I.in_block];
+          const auto& Bo = ir_out.b[I.out_block];
+          for (int j = 0; j < nb; ++j) {
+            const real* hb = H + N * Bi.off + sj[j] * I.d1 * Cn;
+            const real* __restrict wb = w.p + j * wncol + (I.w_off - wcol0);
+            pair_T(I, Yv.data.data() + (e0 + j) * nY, Tb.p + j * n_pairs_total + t_off[ii]);
+            for (int m1 = 0; m1 < I.d1; ++m1) {
+              if (I.mm_ptr[m1] == I.mm_ptr[m1 + 1]) continue;
+              const real* __restrict h = hb + m1 * Cn;
+              real* __restrict x = hw.p + j * hws + m1 * Cn;
+              for (int64_t u = 0; u < Cn; ++u) x[u] = h[u] * wb[u];
+            }
+          }
+          real* ab = acc.p + Bo.off;
+          const int ng = int(I.grp_M.size());
+          for (int gi = 0; gi < ng; ++gi) {
+            const int p0 = I.grp_p[gi], np = I.grp_p[gi + 1] - p0;
+            const int K = np * nb;
+            if (int(xs.size()) < K) {
+              xs.resize(size_t(K));
+              ts.resize(size_t(K));
+            }
+            int k = 0;
+            for (int j = 0; j < nb; ++j)
+              for (int q = p0; q < p0 + np; ++q, ++k) {
+                xs[size_t(k)] = hw.p + j * hws + I.pm1[q] * Cn;
+                ts[size_t(k)] = Tb.p[j * n_pairs_total + t_off[ii] + q];
+              }
+            acc_any(ab + int64_t(I.grp_M[gi]) * Cn, xs.data(), ts.data(), K, Cn);
+          }
+        }
+      }
+      for (size_t b = 0; b < ir_out.b.size(); ++b) {
+        const auto& Bo = ir_out.b[b];
+        const int64_t w_ = ir_out.block_dim(int(b));
+        std::memcpy(O + N * Bo.off + n * w_, acc.p + Bo.off, w_ * sizeof(real));
+      }
+    }
+  }
+
   template <int CC>
   void forward_impl(Engine& eng, const Graph& g) {
+    if (fwd_eb() > 1) return forward_blk<CC>(eng, g, fwd_eb());
     const int64_t N = g.N;
     const int64_t Cn = CC ? CC : C;
     const real* H = eng.val(in[0]).data.data();
