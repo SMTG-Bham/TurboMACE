@@ -832,3 +832,44 @@ threads, median of 3 alternating runs (min): small fp32 27.4 (27.1) -> 26.3 (25.
 48.5 (48.3) ms, medium fp32 84.6 (84.1) -> 84.1 (83.3) ms, medium fp64 151.0 (150.0) -> 152.5 (152.2) ms (+1%,
 inside the 3% gate). Peak RSS 603 -> 567, 782 -> 620, 761 -> 649, 1085 -> 827 MB; value memory 2.5x lower
 (e.g. medium fp64 386 -> 159 MB).
+
+## Kernel optimisation: embedding (#23 follow-up, November 2026)
+
+Joint-embedding models (OMOL style `embedding_specs`: charge/spin; variants `embedding`, `embedding_density`).
+Model for timings: the `embedding` variant scaled to 128x0e+128x1o, lmax 3, r_max 5, 2 interactions, H/C/N/O on
+a rattled diamond lattice (E/N ~ 89), energy + forces + stress; A100 (GPU 1) and 16 pinned Ice Lake cores,
+alternating rounds of subprocesses against the frozen `opt-base` build (`build/emb/ab.py`, not committed).
+
+**Profile (before).** The embedding adds no engine op of note (`node_input` is one gather kernel); its cost was
+all in the front end. `_set_features` evaluated the embedding MLP per atom in numpy (the per-system features
+broadcast to N rows, two small GEMMs, a SiLU over N x 128, then an `[N, 128]` float64 upload), and on CUDA it
+read the system array back to the host first (a device sync). Per call: CPU 0.45 ms of 78 ms (fp64) / 45 ms
+(fp32) at 512 atoms (under 1%); CUDA 2.5-2.6 ms of 12.6 ms (fp32) / 22.6 ms (fp64) `compute_torch` at 3136 atoms
+(11-20%); 0.22 ms of 1.9 ms at 64 atoms. Worse, the CUDA engine never replayed a CUDA graph while a node input
+was set (`!E.inputs.empty()` in `compute`), so small embedding models paid the full launch cost of ~200 kernels.
+
+**Kept 1: per-system rows gathered by the engine, cached (`TM_EMB_SYSTEM=0` to disable).** When every feature is
+per system, `embedding.graph_embedding` evaluates one row per system; `TurboMACE._set_system_features` keeps
+the rows (numpy on CPU, a device tensor on CUDA) keyed by the feature values' bytes and only re-evaluates and
+uploads when they change. The engines take them with `set_input(..., per_system=True)` /
+`set_input_ptr(..., per_system=True)` and `node_input` gathers row `system[j]` of each internal node
+(`k_node_input_sys`; the CPU op reads `g.system`). The host no longer reads the system array (no sync);
+invalid system indices are rejected by the engines' graph checks. `joint_embedding` (per-atom rows, Metal and
+per-atom features) now also embeds per system and gathers. Results are bit-identical to the per-atom rows
+(`tests/test_embedding_engine.py`).
+
+**Kept 2: CUDA graph replay with node inputs (`TM_INPUT_GRAPH=0` to disable).** In the graph path `compute`
+copies each node input into an engine-owned staging buffer (`st_in`, like the positions), points the op at it
+for the call and restores the caller's pointer afterwards; the captured graph is replayed only while every
+staged input has the same buffer, size and layout as at capture (`st_in_cap`), otherwise it is captured again.
+Models without node inputs take the same path as before (an empty map compare).
+
+**Numbers (median ms per call, 3 alternating rounds x 20 calls; `new-noemb` = TM_EMB_SYSTEM=0,
+`new-nograph` = TM_INPUT_GRAPH=0):**
+
+| case | opt-base | new | new-noemb | new-nograph |
+|---|---|---|---|---|
+| CUDA fp64, 64 atoms, `compute_torch` | 1.923 | 1.534 (-20%) | 1.731 | 1.677 |
+| CUDA fp64, 64 atoms, ASE step | 2.860 | 2.461 (-14%) | 2.666 | 2.609 |
+| CUDA fp32, 64 atoms, `compute_torch` | 1.549 | 1.165 (-25%) | 1.359 | 1.306 |
+| CUDA fp32, 64 atoms, ASE step | 2.503 | 2.094 (-16%) | 2.315 | 2.239 |
