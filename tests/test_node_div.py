@@ -1,9 +1,11 @@
 """node_div kernels (#23 density follow-up): the default kernels against the previous ones (TM_NODE_DIV=0).
 
 CPU: one parallel region over nodes doing every irreps block, the dE/drho sum with 8 partial accumulators.
-CUDA: the block table as a kernel argument and 16-byte vector loads (float4 / double2). The forward is the
-same arithmetic (energies bit-identical); the backward sums in a different order, so forces and stress agree
-to rounding. The switch is read once per process, hence one subprocess per setting.
+CUDA: the block table as a kernel argument and 16-byte vector loads (float4 / double2), and (the default,
+TM_NODE_DIV=2) rho's edge_sum backward fused into the node_div backward when the plan is untiled; fusing
+changes no arithmetic, so it is bit-identical to TM_NODE_DIV=1. The forward is the same arithmetic as before;
+the backward sums dE/drho in a different order, so forces and stress agree with TM_NODE_DIV=0 to rounding.
+The switch is read once per process, hence one subprocess per setting.
 """
 
 import os
@@ -39,7 +41,7 @@ np.savez(sys.argv[1], **out)
 def _run(tmp_path, device):
     root = Path(__file__).resolve().parents[1]
     results = {}
-    for flag in ("1", "0"):
+    for flag in ("2", "1", "0"):
         path = tmp_path / f"nd{flag}.npz"
         env = dict(os.environ, PYTHONPATH=str(root / "tests") + os.pathsep + os.environ.get("PYTHONPATH", ""),
                    TM_NODE_DIV=flag)
@@ -47,8 +49,10 @@ def _run(tmp_path, device):
                              capture_output=True, text=True, timeout=1800)
         assert run.returncode == 0, run.stdout + run.stderr
         results[flag] = dict(np.load(path))
-    new, old = results["1"], results["0"]
-    assert new.keys() == old.keys() and new
+    new, old = results["2"], results["0"]
+    assert new.keys() == old.keys() == results["1"].keys() and new
+    for key in new:
+        assert np.array_equal(new[key], results["1"][key]), key
     for key in new:
         a, b = new[key], old[key]
         if "energy" in key and device == "cpu":
