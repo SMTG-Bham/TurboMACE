@@ -575,6 +575,9 @@ struct RadialOp : Op, RadialFn {
     if (dout) std::copy(d.begin() + col0, d.begin() + col0 + ncol, dout);
   }
 
+  // pair-dependent groups use ordered (sender, receiver) inputs; the distance transforms are symmetric
+  bool direction_symmetric() const override { return !pair_dependent; }
+
   void forward(Engine&, const Graph&) override {}
 
   void debug(const std::vector<double>& rs, int s, int t, bool spline, std::vector<double>& out,

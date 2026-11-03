@@ -66,6 +66,8 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
 | `TM_PLAN=0` | CUDA and CPU: every node value in its own buffers instead of the lifetime-planned arena (A/B, debugging); on CUDA also no tiling |
 | `TM_OVERWRITE=0` | CPU: zero every gradient and accumulate into it, instead of letting a gradient's first writer overwrite it (#23, A/B; ~1% slower) |
+| `TM_CONV_FUSE=0/1` | Conv dE/dH formed in the receiver pass through reverse edges when the list is symmetric and the radial weights direction-independent (#23 residual). CPU: default on, 0 off. CUDA: opt-in (`1`; not faster than opt-base on any model measured), untiled NVRTC path, device symmetry check per graph epoch (`graph_epoch`, `symf`) |
+| `TM_CONV_CHUNK=n` | CPU: nodes per dynamic-schedule chunk in the conv node loops (default 4, was 16; #23 residual, 5-7% faster at 1080 atoms and 16 threads) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy (CUDA also: tile choice, tiled layers' kept/replayed values, each gradient's first writer) |
 | `TM_TILE_KEEP=0/1` | CUDA: initial `engine.keep_tiles` (0 replay, 1 keep tiled layers' backward reads; default automatic) |
@@ -211,15 +213,16 @@ Correctness and qualification first, then performance experiments. The original 
    - Metal fallback notices: tested for the symmetric contraction beyond the specialisation limits (`tests/test_fallback_warnings.py`, a 16-component correlation-4 model); the conv compile-failure notice has no trigger to test.
 2. **LAMMPS pair style (#40) done** (`lammps/`, `docs/workflow/lammps.md`): a LAMMPS plugin, CUDA and CPU engines, native `.tmace` reader, KOKKOS device-resident variant, GPU-aware MPI exchange. Not done: Metal (no halo exchange in the Metal engine), per-atom virials, a multi-node run.
 3. **Remaining CUDA performance ideas** (each worth single-digit percent; see `PERF_NOTES.md`):
-   - batch the roughly 70 small cuBLAS GEMM launches (about 0.9 ms at 1080 atoms);
-   - a per-edge gH buffer so the conv sender pass becomes a plain sum (needs a size guard);
+   - batch the roughly 70 small cuBLAS GEMM launches (about 0.9 ms at 1080 atoms); a grouped hand-written GEMM kernel (one launch per linear, all paths) was slower than cuBLAS (#23 residual: OMAT-0 1080 atoms fp32 4.14 -> 4.38 ms), so batching needs cuBLAS grouped/batched calls or CUDA-graph-only gains;
+   - a per-edge gH buffer so the conv sender pass becomes a plain sum (needs a size guard); the reverse-edge fused sender pass (`TM_CONV_FUSE`, #23) only pays with three channels per thread: with two (C = 128) the receiver kernel's extra registers cost more than the sender pass (OMAT-0 1080 atoms fp32 4.14 -> 4.52 ms, 8640 atoms 21.8 -> 27.3 ms);
    - two channels per thread in the conv kernels;
    - neighbour-list graph build on device with CUB, instead of the host sort on rebuild;
    - a torch-allocator workspace callback;
    - make `libnvrtc` an optional `dlopen` dependency, falling back to the generic kernels.
 4. **CPU performance ideas** (the conv is 55-80% of the step; spline evaluation about 20%, bound by L2 bandwidth reading ~20 KB of coefficients per edge):
-   - block several edges per node so the accumulator rows are loaded and stored once per block (fwd/sender loops are load/store bound);
+   - blocking several edges per node in the conv forward was tried (#23 residual, `TM_FWD_EB`, 2-4 edges): 2-3% slower at 16 threads (the gain seen at one thread does not survive); the sender pass is now fused into the receiver pass through reverse edges (`TM_CONV_FUSE`, 3-4% faster);
    - cheaper spline evaluation (fewer bytes per column); a cache of the weights does not pay at one thread;
+   - software prefetch of the next edge's spline row and node rows in the conv loops was tried (#23 residual, `TM_CONV_PF`): 5-8% slower at 16 threads; the conv node-loop chunk is now 4 nodes (`TM_CONV_CHUNK`, was 16: 5-7% faster at 1080 atoms);
    - Verlet-skin reuse for the plain `compute(atoms)` path (ASE and torch-sim already reuse skin lists).
    - Tried and rejected: storing only non-leaf monomials in `symcon` and 4-node coefficient blocks (#23: 5-15% slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples), removing table reads (saved 5-12%).
 5. **Neighbour list:** the native list is chunked over OpenMP threads and returns numpy arrays; the GPU cell list is `turbomace.neighbors.cuda_neighbor_list` (`cpp/src/cuda/cuda_neighbors.cu`, warp per atom, deterministic order; torch-sim signature, ASE `neighbor_backend="cuda"`). It is the `TorchSimModel` default on CUDA models. Not done: graph building (sort/CSR) on the device.
