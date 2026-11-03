@@ -1115,114 +1115,6 @@ __global__ void k_add_parts(int64_t n, int J, const fp* __restrict__ parts, fp* 
   for (int j = 0; j < J; ++j) v += parts[int64_t(j) * n + i];
   GH[i] += v;
 }
-// Grouped small GEMMs (#23 residual, TM_GLINEAR=0 disables): every path (and element range) of one linear op
-// in one launch, C[r, :] (+)= A[r, :] W (W [K][Nc]) or A[r, :] W^T (trans, W [Nc][K]). At ~1k atoms the separate
-// cuBLAS calls were launch/tail bound (a 1080 x 128 x 128 GEMM fills 9 of 108 SMs). Problems in one launch
-// write disjoint outputs; each output element is summed by one thread in a fixed order (deterministic).
-constexpr int kGlinMax = 32;
-struct GlinProb {
-  const fp* A;
-  const fp* W;
-  fp* C;
-  int rows, K, Nc, lda, ldw, ldc, beta, tile0, tn;
-};
-struct GlinBatch {
-  int n, trans;
-  GlinProb p[kGlinMax];
-};
-template <int BM, int BN, int BK, int TM, int TN>
-__global__ void __launch_bounds__((BM / TM) * (BN / TN)) k_glinear(const __grid_constant__ GlinBatch b) {
-  constexpr int NT = (BM / TM) * (BN / TN);
-  const int t = blockIdx.x;
-  int q = 0;
-  while (q + 1 < b.n && b.p[q + 1].tile0 <= t) ++q;
-  const GlinProb& P = b.p[q];
-  const int lt = t - P.tile0, r0 = (lt / P.tn) * BM, c0 = (lt % P.tn) * BN;
-  __shared__ fp As[BK][BM + 1];
-  __shared__ fp Bs[BK][BN];
-  const int tid = threadIdx.x, tx = tid % (BN / TN), ty = tid / (BN / TN);
-  fp acc[TM][TN];
-#pragma unroll
-  for (int i = 0; i < TM; ++i)
-#pragma unroll
-    for (int j = 0; j < TN; ++j) acc[i][j] = 0;
-  for (int k0 = 0; k0 < P.K; k0 += BK) {
-    for (int i = tid; i < BM * BK; i += NT) {
-      const int kk = i % BK, r = i / BK;
-      As[kk][r] = (r0 + r < P.rows) ? P.A[int64_t(r0 + r) * P.lda + k0 + kk] : fp(0);
-    }
-    if (!b.trans)
-      for (int i = tid; i < BN * BK; i += NT) {
-        const int n = i % BN, kk = i / BN;
-        Bs[kk][n] = (c0 + n < P.Nc) ? P.W[int64_t(k0 + kk) * P.ldw + c0 + n] : fp(0);
-      }
-    else
-      for (int i = tid; i < BN * BK; i += NT) {
-        const int kk = i % BK, n = i / BK;
-        Bs[kk][n] = (c0 + n < P.Nc) ? P.W[int64_t(c0 + n) * P.ldw + k0 + kk] : fp(0);
-      }
-    __syncthreads();
-#pragma unroll
-    for (int kk = 0; kk < BK; ++kk) {
-      fp a[TM], w[TN];
-#pragma unroll
-      for (int i = 0; i < TM; ++i) a[i] = As[kk][ty + i * (BM / TM)];
-#pragma unroll
-      for (int j = 0; j < TN; ++j) w[j] = Bs[kk][tx + j * (BN / TN)];
-#pragma unroll
-      for (int i = 0; i < TM; ++i)
-#pragma unroll
-        for (int j = 0; j < TN; ++j) acc[i][j] += a[i] * w[j];
-    }
-    __syncthreads();
-  }
-#pragma unroll
-  for (int i = 0; i < TM; ++i) {
-    const int r = r0 + ty + i * (BM / TM);
-    if (r >= P.rows) continue;
-#pragma unroll
-    for (int j = 0; j < TN; ++j) {
-      const int c = c0 + tx + j * (BN / TN);
-      if (c >= P.Nc) continue;
-      fp* d = P.C + int64_t(r) * P.ldc + c;
-      *d = P.beta ? *d + acc[i][j] : acc[i][j];
-    }
-  }
-}
-constexpr int kGlinBM = 64, kGlinBN = 64, kGlinBK = 16, kGlinTM = 4, kGlinTN = 4;
-inline bool glinear_on() {
-  static const bool on = [] { const char* v = std::getenv("TM_GLINEAR"); return !(v && std::string(v) == "0"); }();
-  return on;
-}
-// queue of grouped problems; flushes (one launch) when full or on demand
-struct GlinQueue {
-  GlinBatch b{};
-  cudaStream_t st;
-  explicit GlinQueue(cudaStream_t s) : st(s) {}
-  static bool fits(int64_t rows, int64_t K, int64_t Nc) {
-    return rows > 0 && rows < (int64_t(1) << 30) && K % kGlinBK == 0 && K > 0 && Nc >= 32;
-  }
-  void add(const fp* A, int64_t lda, const fp* W, int64_t ldw, fp* C, int64_t ldc, int64_t rows, int64_t K,
-           int64_t Nc, bool beta) {
-    if (rows <= 0) return;
-    if (b.n == kGlinMax) flush();
-    b.p[b.n++] = GlinProb{A, W, C, int(rows), int(K), int(Nc), int(lda), int(ldw), int(ldc), beta ? 1 : 0, 0, 0};
-  }
-  void flush() {
-    if (b.n == 0) return;
-    int tiles = 0;
-    for (int q = 0; q < b.n; ++q) {
-      b.p[q].tn = (b.p[q].Nc + kGlinBN - 1) / kGlinBN;
-      b.p[q].tile0 = tiles;
-      tiles += ((b.p[q].rows + kGlinBM - 1) / kGlinBM) * b.p[q].tn;
-    }
-    if (tiles == 0) { b.n = 0; return; }
-    k_glinear<kGlinBM, kGlinBN, kGlinBK, kGlinTM, kGlinTN>
-        <<<tiles, (kGlinBM / kGlinTM) * (kGlinBN / kGlinTN), 0, st>>>(b);
-    CK(cudaGetLastError());
-    b.n = 0;
-  }
-};
 __global__ void k_bias(int64_t N, int mul, const fp* b, fp* y) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < N * mul) y[i] += b[i % mul];
@@ -2138,9 +2030,6 @@ struct CLinear : COp {
     for (size_t b = 0; b < ir_out.b.size(); ++b)
       if (!written[b])
         CK(cudaMemsetAsync(y + N * ir_out.b[b].off, 0, sizeof(fp) * N * ir_out.block_dim(int(b)), E.stream));
-    if (grouped(E, false)) {
-      run_grouped(E, false, x, y, false);
-    } else {
     std::vector<char> first(ir_out.b.size(), 1);
     for (size_t k = 0; k < paths.size(); ++k) {
       auto [bi, bo] = paths[k];
@@ -2163,7 +2052,6 @@ struct CLinear : COp {
         }
       }
     }
-    }
     for (auto& bb : bias) {
       const auto& Bo = ir_out.b[bb.first];
       k_bias<<<nblocks(N * Bo.mul, 256), 256, 0, E.stream>>>(N, Bo.mul, bb.second.p,
@@ -2176,7 +2064,6 @@ struct CLinear : COp {
     const int64_t N = E.gv.N;
     const fp* gy = E.val(out).grad.p;
     fp* gx = X.grad.p;
-    if (grouped(E, true)) return run_grouped(E, true, gy, gx, !ovw(0));
     std::vector<char> first(ir_in.b.size(), ovw(0) ? 1 : 0);  // overwrite: the first path into a block sets it
     for (size_t k = 0; k < paths.size(); ++k) {
       auto [bi, bo] = paths[k];
@@ -2198,58 +2085,6 @@ struct CLinear : COp {
                  gx + N * Bi.off + a * d * Bi.mul, Bi.mul);
         }
       }
-    }
-  }
-  // one grouped launch per wave (the k-th path into an output block runs in wave k) instead of one cuBLAS call
-  // per path and element range; only when every problem fits the kernel (K a multiple of 16, at least 32 outputs:
-  // narrow readout layers keep cuBLAS) and TF32 is off
-  bool grouped(CudaEngineImpl& E, bool bwd) const {
-    if (!glinear_on() || paths.empty()) return false;
-    if (std::is_same_v<fp, float> && E.tf32) return false;
-    const int64_t N = E.gv.N;
-    for (const auto& [bi, bo] : paths) {
-      const auto& Bi = ir_in.b[bi];
-      const auto& Bo = ir_out.b[bo];
-      const int64_t d = 2 * Bi.l + 1;
-      if (!GlinQueue::fits(std::max<int64_t>(N * d, 1), bwd ? Bo.mul : Bi.mul, bwd ? Bi.mul : Bo.mul)) return false;
-    }
-    return true;
-  }
-  // forward: y = x W per path; backward (bwd): gx = gy W^T per path. acc_all: accumulate into every block.
-  void run_grouped(CudaEngineImpl& E, bool bwd, const fp* src, fp* dst, bool acc_all) const {
-    const int64_t N = E.gv.N;
-    const size_t nb = bwd ? ir_in.b.size() : ir_out.b.size();
-    std::vector<int> cnt(nb, 0);
-    std::vector<std::vector<size_t>> waves;
-    for (size_t k = 0; k < paths.size(); ++k) {
-      const int w = cnt[size_t(bwd ? paths[k].first : paths[k].second)]++;
-      if (size_t(w) >= waves.size()) waves.resize(size_t(w) + 1);
-      waves[size_t(w)].push_back(k);
-    }
-    GlinQueue q(E.stream);
-    q.b.trans = bwd ? 1 : 0;
-    for (size_t wv = 0; wv < waves.size(); ++wv) {
-      const bool beta = acc_all || wv > 0;
-      for (size_t k : waves[wv]) {
-        auto [bi, bo] = paths[k];
-        const auto& Bi = ir_in.b[bi];
-        const auto& Bo = ir_out.b[bo];
-        const int64_t d = 2 * Bi.l + 1;
-        const int64_t K = bwd ? Bo.mul : Bi.mul, Nc = bwd ? Bi.mul : Bo.mul;
-        const int64_t soff = N * (bwd ? Bo.off : Bi.off), doff = N * (bwd ? Bi.off : Bo.off);
-        if (!per_elem) {
-          q.add(src + soff, K, W[k].p, Bo.mul, dst + doff, Nc, N * d, K, Nc, beta);
-        } else {
-          const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements (ghost ranges follow, #40)
-          for (size_t e = 0; e + 1 < ep.size(); ++e) {
-            const int64_t a = ep[e], b = ep[e + 1];
-            if (b == a) continue;
-            q.add(src + soff + a * d * K, K, W[k].p + int64_t(e % size_t(E.n_elements)) * Bi.mul * Bo.mul, Bo.mul,
-                  dst + doff + a * d * Nc, Nc, (b - a) * d, K, Nc, beta);
-          }
-        }
-      }
-      q.flush();
     }
   }
   bool may_overwrite(int q) const override {  // every input block is the source of some path
