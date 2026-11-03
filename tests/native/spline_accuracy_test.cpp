@@ -9,6 +9,35 @@
 namespace turbomace {
 const std::vector<int64_t>& Params::ints(const std::string& k) const { return I.at(k); }
 const std::vector<double>& Params::reals(const std::string& k) const { return F.at(k); }
+// The batched radial evaluation calls the BLAS wrappers of cpu/blas.cpp; a naive row-major GEMM stands in here.
+namespace blas {
+template <class T>
+static void naive(bool tA, bool tB, int64_t m, int64_t n, int64_t k, double alpha, const T* A, int64_t lda,
+                  const T* B, int64_t ldb, double beta, T* C, int64_t ldc) {
+  for (int64_t i = 0; i < m; ++i)
+    for (int64_t j = 0; j < n; ++j) {
+      T s = 0;
+      for (int64_t q = 0; q < k; ++q) s += (tA ? A[q * lda + i] : A[i * lda + q]) * (tB ? B[j * ldb + q] : B[q * ldb + j]);
+      C[i * ldc + j] = T(alpha) * s + (beta == 0 ? T(0) : T(beta) * C[i * ldc + j]);
+    }
+}
+void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, double alpha, const double* A, int64_t lda,
+          const double* B, int64_t ldb, double beta, double* C, int64_t ldc) {
+  naive(tA, tB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, double alpha, const float* A, int64_t lda,
+          const float* B, int64_t ldb, double beta, float* C, int64_t ldc) {
+  naive(tA, tB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+void gemm_rows(bool tB, int64_t m, int64_t n, int64_t k, double alpha, const double* A, int64_t lda,
+               const double* B, int64_t ldb, double beta, double* C, int64_t ldc) {
+  naive(false, tB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+void gemm_rows(bool tB, int64_t m, int64_t n, int64_t k, double alpha, const float* A, int64_t lda,
+               const float* B, int64_t ldb, double beta, float* C, int64_t ldc) {
+  naive(false, tB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+}  // namespace blas
 }
 
 using namespace turbomace;
