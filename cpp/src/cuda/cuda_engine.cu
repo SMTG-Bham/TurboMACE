@@ -300,6 +300,23 @@ struct CudaEngineImpl {
     for (auto& k : gkey) k = -1;
     for (auto& k : gwarm) k = -1;
   }
+  // TM_GRAPH_UPDATE=0: destroy and re-instantiate the executable graph whenever it goes stale, instead of
+  // keeping it for cudaGraphExecUpdate (#23, readout: a new neighbour-list version usually keeps the graph's
+  // topology, so only kernel parameters and addresses change and the update skips the instantiation)
+  static bool graph_update() {
+    static const bool on = [] {
+      const char* v = std::getenv("TM_GRAPH_UPDATE");
+      return !(v && std::string(v) == "0");
+    }();
+    return on;
+  }
+  // inside compute (new graph, plan or buffers): the captured graph must not be replayed, but its executable
+  // stays for an in-place update by the next capture (it is never launched before that update succeeds)
+  void stale_graph() {
+    if (!graph_update()) { drop_graph(); return; }
+    for (auto& k : gkey) k = -1;
+    for (auto& k : gwarm) k = -1;
+  }
   std::map<int, std::pair<const double*, int64_t>> inputs;  // node_input: device ptr, size
   // TM_PROFILE: ops may time parts of themselves (set by compute while profiling)
   std::function<void(const char*)> prof_begin;
@@ -4592,13 +4609,13 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       want += extra;
   }
   arena.ensure_exact(want);
-  if (arena.p != old) drop_graph();  // a captured graph holds the old addresses
+  if (arena.p != old) stale_graph();  // a captured graph holds the old addresses
   arena_used = total;
   for (const Buf& b : bufs) *b.dst = arena.p + b.off;
   if (tile_total) {
     fp* const told = tile_arena.p;
     tile_arena.ensure_exact(size_t(tile_total));
-    if (tile_arena.p != told) drop_graph();
+    if (tile_arena.p != told) stale_graph();
   }
 
   zero_before.assign(size_t(n_ops), {});
@@ -4698,7 +4715,7 @@ void CudaEngineImpl::reorder_ops(bool tiled) {
   bool changed = false;
   for (size_t i = 0; i < moved.size(); ++i) changed = changed || moved[i]->order != int(i);
   ops = std::move(moved);
-  if (changed) drop_graph();
+  if (changed) stale_graph();
 }
 
 // Tile only if the untiled plan does not fit: free device memory plus what the engine holds now for the
@@ -5775,7 +5792,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   const auto t_graph0 = std::chrono::steady_clock::now();
   const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
                        (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built;
-  if (rebuild || !E.prepared) E.drop_graph();
+  if (rebuild || !E.prepared) E.stale_graph();
   // large graphs are built on the device (#28); small ones, and any graph the device check rejects (for the
   // host path's exact error), on the host
   static const int64_t device_graph_edges = [] {
@@ -6039,7 +6056,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         E.w_node.ensure(size_t(9 * N));
       }
     }
-    if (E.tile_vec.p != v0) E.drop_graph();
+    if (E.tile_vec.p != v0) E.stale_graph();
   } else {
     g.vec.ensure(3 * Ne);
     g.r.ensure(Ne);
@@ -6049,7 +6066,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     fp* const g0 = E.tile_gy.p;
     E.tile_y.ensure_exact(size_t(std::max<int64_t>(E.tile_max_edges * nYc, 1)));
     if (need_forces || need_virial) E.tile_gy.ensure_exact(size_t(std::max<int64_t>(E.tile_max_edges * nYc, 1)));
-    if (E.tile_y.p != y0 || E.tile_gy.p != g0) E.drop_graph();
+    if (E.tile_y.p != y0 || E.tile_gy.p != g0) E.stale_graph();
   }
   E.final_node_energy.ensure(size_t(N));
   E.geometry_error.ensure(1);
@@ -6381,15 +6398,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.st_cells.ensure(9 * size_t(S));
     CK(cudaMemcpyAsync(E.st_cells.p, E.image_cells, 9 * S * 8, cudaMemcpyDeviceToDevice, E.stream));
   }
-  // TM_GRAPH_UPDATE=0: destroy and re-instantiate the executable graph on every new key instead of trying
-  // cudaGraphExecUpdate first (#23, readout: a new neighbour-list version keeps the graph's topology, so only
-  // kernel parameters change and the update skips the instantiation)
-  static const bool graph_update = [] {
-    const char* v = std::getenv("TM_GRAPH_UPDATE");
-    return !(v && std::string(v) == "0");
-  }();
   if (!replay) {
-    if (!graph_update) E.drop_graph();
+    if (!E.graph_update()) E.drop_graph();
     struct CapturedGraph {
       cudaGraph_t handle = nullptr;
       ~CapturedGraph() { if (handle) cudaGraphDestroy(handle); }
@@ -6400,16 +6410,18 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
              uintptr_t(E.st_vi.p), uintptr_t(E.st_ne.p));
     CK(cudaStreamEndCapture(E.stream, &gr.handle));
     bool updated = false;
+    int why = -1;
     if (E.gexec) {
       cudaGraphExecUpdateResultInfo info{};
       updated = cudaGraphExecUpdate(E.gexec, gr.handle, &info) == cudaSuccess;
+      why = int(info.result);
       if (!updated) {
         (void)cudaGetLastError();  // a topology change is not an error: instantiate afresh
         E.drop_graph();
       }
     }
     if (!updated) CK(cudaGraphInstantiate(&E.gexec, gr.handle, 0));
-    if (env_flag("TM_DEBUG")) fprintf(stderr, "cuda graph: %s\n", updated ? "updated in place" : "instantiated");
+    if (env_flag("TM_DEBUG")) fprintf(stderr, "cuda graph: %s (update result %d)\n", updated ? "updated in place" : "instantiated", why);
     std::copy(key, key + 8, E.gkey);
     std::copy(key, key + 8, E.gwarm);
   }
