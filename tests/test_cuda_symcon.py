@@ -27,10 +27,9 @@ def big():
 
 
 def _close(res, ref, rel):
-    for r, f in zip(res, ref):
-        for key in ("energy", "forces", "stress"):
-            scale = max(1.0, np.abs(f[key]).max())
-            assert np.abs(r[key] - f[key]).max() < rel * scale, (key, np.abs(r[key] - f[key]).max())
+    for key in ("energy", "forces", "stress"):
+        scale = max(1.0, np.abs(ref[key]).max())
+        assert np.abs(res[key] - ref[key]).max() < rel * scale, (key, np.abs(res[key] - ref[key]).max())
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])

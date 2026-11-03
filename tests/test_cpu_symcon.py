@@ -21,7 +21,7 @@ prog = export_model(make_model(**kw))
 out = {}
 for p in ("fp64", "fp32"):
     res = load(prog, precision=p).compute(sample_structures())
-    out[p] = [{k: r[k].tolist() for k in ("energy", "forces", "stress")} for r in res]
+    out[p] = {k: res[k].tolist() for k in ("energy", "forces", "stress")}
 print("@@" + json.dumps(out))
 """
 
@@ -58,7 +58,6 @@ def test_cpu_symcon_kernels_agree(case):
     out = {v: _run(CASES[case], env) for v, env in VARIANTS.items()}
     for v in VARIANTS:
         for p, rel in (("fp64", 1e-12), ("fp32", 2e-6)):
-            for a, b in zip(out[v][p], out["rows"][p]):
-                for key in ("energy", "forces", "stress"):
-                    x, y = np.asarray(a[key]), np.asarray(b[key])
-                    assert np.abs(x - y).max() <= rel * max(1.0, np.abs(y).max()), (v, p, key)
+            for key in ("energy", "forces", "stress"):
+                x, y = np.asarray(out[v][p][key]), np.asarray(out["rows"][p][key])
+                assert np.abs(x - y).max() <= rel * max(1.0, np.abs(y).max()), (v, p, key, np.abs(x - y).max())
