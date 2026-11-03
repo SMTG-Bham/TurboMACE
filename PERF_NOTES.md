@@ -889,6 +889,12 @@ than the two passes together: OMAT-0 1080 fp32 4.14 -> 4.52 ms, fp64 7.19 -> 7.3
 forces it, `0` disables it. Final numbers:
 FINAL_CUDA_TABLE
 
+**C3, conv node-loop chunk size (`TM_CONV_CHUNK`, in measurement).** The three CPU conv node loops used
+`schedule(dynamic, 16)`; at 1080 atoms and 16 threads that is about 4 chunks per thread, so the tail is long.
+`TM_CONV_CHUNK=<n>` sets the chunk (default 4 under test). Tests: tests/test_conv_fuse.py CPU 3 passed (build
+08:29). A/B (16, 4, 2, 1 nodes per chunk; OMAT-0 1080/320 atoms fp32/fp64, OFF23 medium 1536 fp32) running in
+build/res/ab7_chunk.txt: RESULT_C3
+
 **Correctness.** `tests/test_conv_fuse.py` (CPU fp64/fp32 fused vs not fused on residual, plain_first, agnostic,
 three_layers, agnesi_zbl, density; asymmetric fallback bit identical; CUDA forced on, with graph replay, with
 three channels per thread, asymmetric fallback). Full CPU suite; CUDA test_cuda, test_cuda_memory,
