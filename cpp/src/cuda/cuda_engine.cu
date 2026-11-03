@@ -2114,6 +2114,330 @@ struct CAct : COp {
   }
 };
 
+// ---------------------------------------------------------------------------- fused readout (#23, readout)
+// A readout chain linear(C -> H) -> act -> [linear(H -> H) -> act]{0,2} -> linear(H -> 1) whose output only
+// the energy op reads (NonLinear(Bias)ReadoutBlock; a single linear C -> 1 for LinearReadoutBlock) runs as one
+// forward and one backward kernel instead of 2-3 cuBLAS GEMMs plus 1-2 activation kernels each way
+// (fuse_readouts; TM_FUSE_READOUT=0 keeps the separate ops). T lanes share a row, each holding J = HP / T
+// hidden units (HP: the hidden width padded with zero weights to 8/16/32/64); hidden values travel between
+// lanes by shuffles. Weights are read through the read-only cache (a few KB, shared by every row).
+constexpr int kReadoutMaxMid = 2;
+struct ReadoutDev {
+  const fp *W1, *W1T, *b1;   // [C, HP], [HP, C], [HP]
+  const fp *Wm, *bm;         // [M, HP, HP], [M, HP]
+  const fp* w2;              // [HP]
+  fp b2;
+  int C, M;
+  int fn[kReadoutMaxMid + 1];
+  fp cst[kReadoutMaxMid + 1];
+};
+template <int T, int J>
+__device__ __forceinline__ void readout_hidden(const ReadoutDev& P, const fp* __restrict__ xr, int t, unsigned mask,
+                                               fp (&z)[kReadoutMaxMid + 1][J], fp (&a)[J]) {
+  constexpr int HP = T * J;
+#pragma unroll
+  for (int q = 0; q < J; ++q) z[0][q] = __ldg(P.b1 + t + T * q);
+  if (xr)
+    for (int i = 0; i < P.C; ++i) {
+      const fp xi = __ldg(xr + i);
+#pragma unroll
+      for (int q = 0; q < J; ++q) z[0][q] += xi * __ldg(P.W1 + int64_t(i) * HP + t + T * q);
+    }
+#pragma unroll
+  for (int q = 0; q < J; ++q) a[q] = P.cst[0] * d_act(P.fn[0], z[0][q]);
+#pragma unroll
+  for (int m = 0; m < kReadoutMaxMid; ++m) {
+    if (m >= P.M) break;
+    fp s[J];
+#pragma unroll
+    for (int q = 0; q < J; ++q) s[q] = __ldg(P.bm + m * HP + t + T * q);
+#pragma unroll
+    for (int qk = 0; qk < J; ++qk)
+      for (int k = 0; k < T; ++k) {
+        const fp ak = __shfl_sync(mask, a[qk], k, T);
+        const fp* w = P.Wm + (int64_t(m) * HP + k + T * qk) * HP + t;
+#pragma unroll
+        for (int q = 0; q < J; ++q) s[q] += ak * __ldg(w + T * q);
+      }
+#pragma unroll
+    for (int q = 0; q < J; ++q) {
+      z[m + 1][q] = s[q];
+      a[q] = P.cst[m + 1] * d_act(P.fn[m + 1], s[q]);
+    }
+  }
+}
+template <int T, int J>
+__global__ void k_readout_fwd(int64_t N, ReadoutDev P, const fp* __restrict__ x, fp* __restrict__ y) {
+  const int t = threadIdx.x % T;
+  const unsigned mask = 0xffffffffu;
+  const int64_t groups = int64_t(gridDim.x) * (blockDim.x / T);
+  for (int64_t r0 = int64_t(blockIdx.x) * (blockDim.x / T); r0 < N; r0 += groups) {  // every lane iterates alike
+    const int64_t r = r0 + threadIdx.x / T;
+    fp z[kReadoutMaxMid + 1][J], a[J];
+    readout_hidden<T, J>(P, r < N ? x + r * P.C : nullptr, t, mask, z, a);
+    fp s = 0;
+#pragma unroll
+    for (int q = 0; q < J; ++q) s += a[q] * __ldg(P.w2 + t + T * q);
+#pragma unroll
+    for (int o = T / 2; o > 0; o >>= 1) s += __shfl_xor_sync(mask, s, o, T);
+    if (t == 0 && r < N) y[r] = s + P.b2;
+  }
+}
+template <int T, int J>
+__global__ void k_readout_bwd(int64_t N, ReadoutDev P, const fp* __restrict__ x, const fp* __restrict__ gy,
+                              fp* __restrict__ gx, bool overwrite) {
+  constexpr int HP = T * J;
+  const int t = threadIdx.x % T;
+  const unsigned mask = 0xffffffffu;
+  const int64_t groups = int64_t(gridDim.x) * (blockDim.x / T);
+  for (int64_t r0 = int64_t(blockIdx.x) * (blockDim.x / T); r0 < N; r0 += groups) {
+    const int64_t r = r0 + threadIdx.x / T;
+    const bool live = r < N;
+    fp z[kReadoutMaxMid + 1][J], a[J];
+    readout_hidden<T, J>(P, live ? x + r * P.C : nullptr, t, mask, z, a);
+    const fp g = live ? gy[r] : fp(0);
+    fp gz[J];
+#pragma unroll
+    for (int q = 0; q < J; ++q) gz[q] = g * __ldg(P.w2 + t + T * q);  // dE/da of the last hidden layer
+#pragma unroll
+    for (int m = kReadoutMaxMid; m >= 0; --m) {
+      if (m > P.M) continue;
+#pragma unroll
+      for (int q = 0; q < J; ++q) gz[q] *= P.cst[m] * d_dact(P.fn[m], z[m][q]);  // dE/dz of layer m
+      if (m == 0) break;
+      fp s[J];  // dE/da of layer m - 1: sum_j Wm[k, j] gz_j for this lane's k
+#pragma unroll
+      for (int q = 0; q < J; ++q) s[q] = 0;
+#pragma unroll
+      for (int qj = 0; qj < J; ++qj)
+        for (int j = 0; j < T; ++j) {
+          const fp gj = __shfl_sync(mask, gz[qj], j, T);
+          const fp* w = P.Wm + int64_t(m - 1) * HP * HP + j + T * qj + int64_t(t) * HP;
+#pragma unroll
+          for (int q = 0; q < J; ++q) s[q] += gj * __ldg(w + int64_t(T) * q * HP);
+        }
+#pragma unroll
+      for (int q = 0; q < J; ++q) gz[q] = s[q];
+    }
+    fp gall[HP];  // dE/dz of the first hidden layer, every unit in every lane of the row
+#pragma unroll
+    for (int qj = 0; qj < J; ++qj)
+#pragma unroll
+      for (int j = 0; j < T; ++j) gall[j + T * qj] = __shfl_sync(mask, gz[qj], j, T);
+    if (live) {
+      fp* gr = gx + r * P.C;
+      for (int i = t; i < P.C; i += T) {
+        fp s = 0;
+#pragma unroll
+        for (int j = 0; j < HP; ++j) s += gall[j] * __ldg(P.W1T + int64_t(j) * P.C + i);
+        if (overwrite) gr[i] = s;
+        else gr[i] += s;
+      }
+    }
+  }
+}
+
+struct CReadout : COp {
+  int64_t in_off = 0;  // offset of the 0e input block in the input value's per-node layout
+  int C = 0, H = 0, HP = 8, M = 0, n_in_blocks = 1;
+  DBuf<fp> W1, W1T, b1, Wm, bm, w2;
+  ReadoutDev P{};
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = Irreps::from({1, 0, 1});
+  }
+  void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
+  bool may_overwrite(int q) const override { return q == 0 && n_in_blocks == 1; }
+  // layers: hidden weights [K_in, K_out] (row-major) with bias (empty: none) and activation; the last has K_out 1
+  struct Layer {
+    int k_in, k_out;
+    std::vector<double> w, b;
+    int fn = 0;
+    double cst = 1.0;
+  };
+  void build(const std::vector<Layer>& L) {
+    C = L[0].k_in;
+    M = int(L.size()) - 2;
+    H = L.size() > 1 ? L[0].k_out : 1;
+    HP = H <= 8 ? 8 : H <= 16 ? 16 : H <= 32 ? 32 : 64;
+    std::vector<double> w1(size_t(C) * HP, 0.0), w1t(size_t(C) * HP, 0.0), hb1(HP, 0.0), wm(size_t(std::max(M, 1)) * HP * HP, 0.0),
+        hbm(size_t(std::max(M, 1)) * HP, 0.0), hw2(HP, 0.0);
+    double hb2 = 0.0;
+    if (L.size() == 1) {  // linear C -> 1: hidden unit 0 is the output, identity activation
+      for (int i = 0; i < C; ++i) w1[size_t(i) * HP] = L[0].w[size_t(i)];
+      hw2[0] = 1.0;
+      if (!L[0].b.empty()) hb2 = L[0].b[0];
+      P.fn[0] = 0;
+      P.cst[0] = 1;
+    } else {
+      for (int i = 0; i < C; ++i)
+        for (int j = 0; j < H; ++j) w1[size_t(i) * HP + j] = L[0].w[size_t(i) * H + j];
+      for (int j = 0; j < H && !L[0].b.empty(); ++j) hb1[size_t(j)] = L[0].b[size_t(j)];
+      P.fn[0] = L[0].fn;
+      P.cst[0] = fp(L[0].cst);
+      for (int m = 0; m < M; ++m) {
+        const Layer& Lm = L[size_t(m) + 1];
+        for (int k = 0; k < H; ++k)
+          for (int j = 0; j < H; ++j) wm[(size_t(m) * HP + k) * HP + j] = Lm.w[size_t(k) * H + j];
+        for (int j = 0; j < H && !Lm.b.empty(); ++j) hbm[size_t(m) * HP + j] = Lm.b[size_t(j)];
+        P.fn[m + 1] = Lm.fn;
+        P.cst[m + 1] = fp(Lm.cst);
+      }
+      const Layer& Lo = L.back();
+      for (int j = 0; j < H; ++j) hw2[size_t(j)] = Lo.w[size_t(j)];
+      if (!Lo.b.empty()) hb2 = Lo.b[0];
+    }
+    for (int i = 0; i < C; ++i)
+      for (int j = 0; j < HP; ++j) w1t[size_t(j) * C + i] = w1[size_t(i) * HP + j];
+    W1.upload(w1);
+    W1T.upload(w1t);
+    b1.upload(hb1);
+    Wm.upload(wm);
+    bm.upload(hbm);
+    w2.upload(hw2);
+    P.W1 = W1.p, P.W1T = W1T.p, P.b1 = b1.p, P.Wm = Wm.p, P.bm = bm.p, P.w2 = w2.p;
+    P.b2 = fp(hb2);
+    P.C = C;
+    P.M = M;
+  }
+  template <class F>
+  void dispatch(F&& f) const {
+    if (HP == 8) f(std::integral_constant<int, 8>{}, std::integral_constant<int, 1>{});
+    else if (HP == 16) f(std::integral_constant<int, 16>{}, std::integral_constant<int, 1>{});
+    else if (HP == 32) f(std::integral_constant<int, 32>{}, std::integral_constant<int, 1>{});
+    else f(std::integral_constant<int, 32>{}, std::integral_constant<int, 2>{});
+  }
+  int grid(CudaEngineImpl& E, int rows_per_block) const {
+    const int64_t want = (E.gv.N + rows_per_block - 1) / rows_per_block;
+    return int(std::max<int64_t>(1, std::min<int64_t>(want, int64_t(E.n_sm) * 8)));
+  }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N;
+    if (!N) return;
+    const fp* x = E.val(in[0]).data.p + N * in_off;
+    fp* y = E.val(out).data.p;
+    dispatch([&](auto T, auto J) {
+      constexpr int threads = 256;
+      k_readout_fwd<T.value, J.value><<<grid(E, threads / T.value), threads, 0, E.stream>>>(N, P, x, y);
+    });
+  }
+  void backward(CudaEngineImpl& E) override {
+    DValue& X = E.val(in[0]);
+    const int64_t N = E.gv.N;
+    if (!X.needs_grad || !N) return;
+    const fp* x = X.data.p + N * in_off;
+    fp* gx = X.grad.p + N * in_off;
+    const fp* gy = E.val(out).grad.p;
+    const bool ow = ovw(0);
+    dispatch([&](auto T, auto J) {
+      constexpr int threads = 256;
+      k_readout_bwd<T.value, J.value><<<grid(E, threads / T.value), threads, 0, E.stream>>>(N, P, x, gy, gx, ow);
+    });
+  }
+};
+
+// Replace every readout chain (see CReadout) by one CReadout op. Runs before the ops are prepared; the chain's
+// hidden values lose their producer and are given width 0 so nothing is allocated for them.
+static bool fuse_readouts(CudaEngineImpl& E) {
+  static const bool enabled = [] {
+    const char* e = std::getenv("TM_FUSE_READOUT");
+    return !(e && std::string(e) == "0");
+  }();
+  if (!enabled) return false;
+  auto& ops = E.ops;
+  const size_t nv = E.values.size();
+  std::vector<std::vector<int>> cons(nv);
+  for (size_t i = 0; i < ops.size(); ++i)
+    for (int v : ops[i]->in) cons[size_t(v)].push_back(int(i));
+  auto sole = [&](int v) { return cons[size_t(v)].size() == 1 ? cons[size_t(v)][0] : -1; };
+  auto download = [](const DBuf<fp>& b, size_t n) {
+    std::vector<fp> h(n);
+    if (n) CK(cudaMemcpy(h.data(), b.p, n * sizeof(fp), cudaMemcpyDeviceToHost));
+    return std::vector<double>(h.begin(), h.end());
+  };
+  // a linear with one path between 0e blocks into a single 0e output block: its layer, or false
+  auto layer_of = [&](const COp* op, CReadout::Layer& L, int64_t* in_off, int* n_in) {
+    const auto* lin = dynamic_cast<const CLinear*>(op);
+    if (!lin || lin->per_elem || lin->paths.size() != 1 || lin->ir_out.b.size() != 1) return false;
+    const auto [bi, bo] = lin->paths[0];
+    const auto& Bi = lin->ir_in.b[size_t(bi)];
+    const auto& Bo = lin->ir_out.b[size_t(bo)];
+    if (Bi.l != 0 || Bo.l != 0) return false;
+    L.k_in = Bi.mul;
+    L.k_out = Bo.mul;
+    L.w = download(lin->W[0], size_t(Bi.mul) * Bo.mul);
+    L.b.clear();
+    for (const auto& bb : lin->bias)
+      if (bb.first == bo) L.b = download(bb.second, size_t(Bo.mul));
+    if (in_off) *in_off = Bi.off;
+    if (n_in) *n_in = int(lin->ir_in.b.size());
+    return true;
+  };
+  auto is_energy_only = [&](int v) {
+    if (cons[size_t(v)].empty()) return false;
+    for (int c : cons[size_t(v)])
+      if (ops[size_t(c)]->tag != "energy") return false;
+    return true;
+  };
+  std::vector<char> drop(ops.size(), 0);
+  bool changed = false;
+  for (size_t i = 0; i < ops.size(); ++i) {
+    if (drop[i] || ops[i]->tag != "linear") continue;
+    std::vector<CReadout::Layer> layers(1);
+    int64_t in_off = 0;
+    int n_in = 1;
+    if (!layer_of(ops[i].get(), layers[0], &in_off, &n_in)) continue;
+    std::vector<int> chain{int(i)}, hidden;
+    int cur = ops[i]->out;
+    bool ok = true;
+    while (ok && !is_energy_only(cur)) {
+      const int a = sole(cur);
+      const auto* act = a >= 0 ? dynamic_cast<const CAct*>(ops[size_t(a)].get()) : nullptr;
+      const int l = act ? sole(act->out) : -1;
+      CReadout::Layer next;
+      ok = act && l >= 0 && cur > E.E_id && act->out > E.E_id && ops[size_t(l)]->tag == "linear" &&
+           layer_of(ops[size_t(l)].get(), next, nullptr, nullptr) && next.k_in == layers.back().k_out;
+      if (!ok) break;
+      layers.back().fn = act->fn;
+      layers.back().cst = double(act->cst);
+      hidden.push_back(cur);
+      hidden.push_back(act->out);
+      chain.push_back(a);
+      chain.push_back(l);
+      layers.push_back(std::move(next));
+      cur = ops[size_t(l)]->out;
+    }
+    const int H = layers[0].k_out;
+    ok = ok && layers.back().k_out == 1 && int(layers.size()) <= kReadoutMaxMid + 2 &&
+         (layers.size() == 1 || H <= 64);
+    for (size_t k = 1; ok && k + 1 < layers.size(); ++k) ok = layers[k].k_out == H;
+    if (!ok) continue;
+    auto R = std::make_unique<CReadout>();
+    R->tag = "readout";
+    R->in = {ops[i]->in[0]};
+    R->out = cur;
+    R->order = ops[i]->order;
+    R->in_off = in_off;
+    R->n_in_blocks = n_in;
+    R->build(layers);
+    for (size_t k = 1; k < chain.size(); ++k) drop[size_t(chain[k])] = 1;
+    for (int v : hidden) {  // no longer produced or read
+      DValue& d = E.values[size_t(v)];
+      d.kind = Kind::NodeScalar;
+      d.cols = 0;
+      d.needs_grad = false;
+    }
+    ops[i] = std::move(R);
+    changed = true;
+  }
+  if (!changed) return false;
+  std::vector<std::unique_ptr<COp>> kept;
+  for (size_t i = 0; i < ops.size(); ++i)
+    if (!drop[i]) kept.push_back(std::move(ops[i]));
+  ops = std::move(kept);
+  return true;
+}
+
 struct CGate : COp {
   Irreps ir_in, ir_out;
   GateDev G{};
@@ -5925,6 +6249,10 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   E.full_view();
   if (!E.prepared) {
     E.spline_err = 0.0;
+    if (fuse_readouts(E)) {  // the op list changed: no cached plan or tile choice may survive
+      E.plan_key[0] = E.choose_key[0] = E.tile_key[0] = E.keep_key[0] = -1;
+      E.drop_graph();
+    }
     for (auto& op : E.ops) op->prepare(E);
     E.prepared = true;
   }
