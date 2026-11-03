@@ -46,8 +46,21 @@ def main():
     if a.fractions:
         m = max_atoms(a.package, a.precision, a.model)
         sizes += [(int(f * m), f, m) for f in a.fractions]
+    try:
+        own = max_atoms(a.package, a.precision, a.model)
+    except SystemExit:
+        own = None
     for s in sizes:
         n, frac, mx = (s, None, None) if isinstance(s, int) else s
+        if own and isinstance(s, int) and n > own * 1.02:  # beyond the package's own C1 maximum: record without running
+            ns = types.SimpleNamespace(package=a.package, precision=a.precision, model=a.model,
+                                       structure=a.structure, calls=a.calls)
+            rec = record(ns, dict(status="oom", reason=f"above the package's C1 maximum ({own} atoms)"), n, row=a.row)
+            rec["metric"]["own_max_atoms"] = own
+            with open(out, "a") as f:
+                f.write(json.dumps(rec) + "\n")
+            print(a.package, n, "oom (above C1 max)", flush=True)
+            continue
         d = run_probe(["--package", a.package, "--precision", a.precision, "--model", a.model,
                        "--structure", a.structure, "--calls", str(a.calls), "--atoms", str(n)],
                       a.timeout, a.rss_cap)

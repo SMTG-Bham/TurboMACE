@@ -88,6 +88,32 @@ class DeviceWatch:
         return (self.peak - self.base) / 2**20
 
 
+class DriverWatch(DeviceWatch):
+    """Same as DeviceWatch without torch (CUDA driver API on the primary context), for the Symmetrix process."""
+
+    def __init__(self):
+        import ctypes
+        self.lib = ctypes.CDLL("libcuda.so.1")
+        self.ct = ctypes
+        self.lib.cuInit(0)
+        dev = ctypes.c_int()
+        self.lib.cuDeviceGet(ctypes.byref(dev), 0)
+        self.ctx = ctypes.c_void_p()
+        self.lib.cuDevicePrimaryCtxRetain(ctypes.byref(self.ctx), dev)
+        self.lib.cuCtxSetCurrent(self.ctx)
+        self.base = self.used()
+        self.peak = self.base
+        self.stop = False
+        self.t = threading.Thread(target=self.run, daemon=True)
+        self.t.start()
+
+    def used(self):
+        free, tot = self.ct.c_size_t(), self.ct.c_size_t()
+        self.lib.cuCtxSetCurrent(self.ctx)
+        self.lib.cuMemGetInfo_v2(self.ct.byref(free), self.ct.byref(tot))
+        return tot.value - free.value
+
+
 def make_calc(a):
     m = MODELS[a.model]
     f32 = a.precision == "fp32"
@@ -151,7 +177,7 @@ def main():
         notorch = a.package.startswith('sx')  # symmetrix runs without torch in the process (own CUDA/Kokkos context)
         if not notorch:
             import torch
-        watch = DeviceWatch() if not notorch else None
+        watch = DeviceWatch() if not notorch else DriverWatch()
         at = perovskite(a.atoms, rattle=float(os.environ.get("PROBE_RATTLE", 0.02))) if a.structure == "srtio3" else water(a.atoms)
         out["atoms"] = len(at)
         t0 = time.perf_counter()
