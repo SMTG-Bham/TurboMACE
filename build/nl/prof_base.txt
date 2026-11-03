@@ -1,0 +1,768 @@
+nl.tmace cuda fp64 N=5000 E=262574 wall median 25.33 ms
+    0 geom                                   0.189
+    1 fwd embed                              0.010
+    2 fwd radial                             0.003
+    3 fwd linear                             2.072
+    4 fwd conv                               4.122
+    5 fwd edge_sum                           0.031
+    6 fwd node_div                           0.237
+    7 fwd add                                0.398
+    8 fwd gate                               0.264
+    9 fwd symcon                             0.415
+   10 fwd act                                0.007
+   11 fwd energy                             0.015
+   12 sys_energy                             0.012
+   13 bwd init                               0.027
+   14 bwd energy                             0.012
+   15 bwd linear                             1.581
+   16 bwd act                                0.011
+   17 bwd add                                0.741
+   18 bwd symcon                             0.659
+   19 bwd gate                               0.604
+   20 bwd node_div                           0.393
+   21 bwd edge_sum                           0.031
+   22 bwd conv                              11.351
+   23 conv recv pass                         6.316
+   24 conv send pass                         5.020
+   25 bwd radial                             0.003
+   26 bwd final                              0.212
+  sum 34.735 ms
+  AGG bwd conv                          11.351  32.7%
+  AGG conv recv pass                     6.316  18.2%
+  AGG conv send pass                     5.020  14.5%
+  AGG fwd conv                           4.122  11.9%
+  AGG fwd linear                         2.072   6.0%
+  AGG bwd linear                         1.581   4.6%
+  AGG bwd add                            0.741   2.1%
+  AGG bwd symcon                         0.659   1.9%
+  AGG bwd gate                           0.604   1.7%
+  AGG fwd symcon                         0.415   1.2%
+  AGG fwd add                            0.398   1.1%
+  AGG bwd node_div                       0.393   1.1%
+  AGG fwd gate                           0.264   0.8%
+  AGG fwd node_div                       0.237   0.7%
+  AGG bwd final                          0.212   0.6%
+  AGG geom                               0.189   0.5%
+  AGG fwd edge_sum                       0.031   0.1%
+  AGG bwd edge_sum                       0.031   0.1%
+  AGG bwd init                           0.027   0.1%
+  AGG fwd energy                         0.015   0.0%
+  AGG sys_energy                         0.012   0.0%
+  AGG bwd energy                         0.012   0.0%
+  AGG bwd act                            0.011   0.0%
+  AGG fwd embed                          0.010   0.0%
+  AGG fwd act                            0.007   0.0%
+  AGG fwd radial                         0.003   0.0%
+  AGG bwd radial                         0.003   0.0%
+nl.tmace cpu fp64 N=1080 E=56544 wall median 134.84 ms
+    0 fwd embed                              0.017
+    1 fwd radial                             0.000
+    2 fwd linear                             0.505
+    3 fwd linear                             0.163
+    4 fwd linear                             1.971
+    5 fwd conv                               4.883
+    6 fwd linear                             2.622
+    7 fwd edge_sum                           0.083
+    8 fwd node_div                           0.306
+    9 fwd add                                0.562
+   10 fwd gate                               1.738
+   11 fwd linear                             2.250
+   12 fwd symcon                             3.600
+   13 fwd linear                             0.599
+   14 fwd add                                0.102
+   15 fwd linear                             0.162
+   16 fwd linear                             0.552
+   17 fwd linear                             2.031
+   18 fwd conv                              16.304
+   19 fwd linear                             3.964
+   20 fwd edge_sum                           0.086
+   21 fwd node_div                           0.362
+   22 fwd add                                0.516
+   23 fwd gate                               1.730
+   24 fwd linear                             2.147
+   25 fwd symcon                             1.052
+   26 fwd linear                             0.235
+   27 fwd add                                0.015
+   28 fwd linear                             0.016
+   29 fwd linear                             0.018
+   30 fwd act                                0.017
+   31 fwd linear                             0.005
+   32 fwd energy                             0.004
+   33 bwd energy                             0.002
+   34 bwd linear                             0.008
+   35 bwd act                                0.019
+   36 bwd linear                             0.019
+   37 bwd linear                             0.030
+   38 bwd add                                0.032
+   39 bwd linear                             0.061
+   40 bwd symcon                             2.612
+   41 bwd linear                             1.103
+   42 bwd gate                               1.191
+   43 bwd add                                0.571
+   44 bwd node_div                           0.476
+   45 bwd edge_sum                           0.093
+   46 bwd linear                             2.735
+   47 bwd conv                              52.427
+   48 bwd linear                             0.560
+   49 bwd linear                             0.215
+   50 bwd linear                             0.071
+   51 bwd add                                0.070
+   52 bwd linear                             0.280
+   53 bwd symcon                             8.976
+   54 bwd linear                             1.052
+   55 bwd gate                               1.192
+   56 bwd add                                0.247
+   57 bwd node_div                           0.398
+   58 bwd edge_sum                           0.092
+   59 bwd linear                             1.119
+   60 bwd conv                               8.539
+   61 bwd radial                             0.000
+  sum 132.809 ms
+  AGG bwd conv                          60.966  45.9%
+  AGG fwd conv                          21.188  16.0%
+  AGG fwd linear                        17.239  13.0%
+  AGG bwd symcon                        11.588   8.7%
+  AGG bwd linear                         7.255   5.5%
+  AGG fwd symcon                         4.652   3.5%
+  AGG fwd gate                           3.468   2.6%
+  AGG bwd gate                           2.383   1.8%
+  AGG fwd add                            1.196   0.9%
+  AGG bwd add                            0.920   0.7%
+  AGG bwd node_div                       0.875   0.7%
+  AGG fwd node_div                       0.668   0.5%
+  AGG bwd edge_sum                       0.185   0.1%
+  AGG fwd edge_sum                       0.169   0.1%
+  AGG bwd act                            0.019   0.0%
+  AGG fwd embed                          0.017   0.0%
+  AGG fwd act                            0.017   0.0%
+  AGG fwd energy                         0.004   0.0%
+  AGG bwd energy                         0.002   0.0%
+  AGG fwd radial                         0.000   0.0%
+  AGG bwd radial                         0.000   0.0%
+nl.tmace cuda fp32 N=5000 E=262574 wall median 15.41 ms
+    0 geom                                   0.124
+    1 fwd embed                              0.010
+    2 fwd radial                             0.003
+    3 fwd linear                             1.764
+    4 fwd conv                               2.163
+    5 fwd edge_sum                           0.032
+    6 fwd node_div                           0.147
+    7 fwd add                                0.210
+    8 fwd gate                               0.202
+    9 fwd symcon                             0.251
+   10 fwd act                                0.006
+   11 fwd energy                             0.015
+   12 sys_energy                             0.012
+   13 bwd init                               0.018
+   14 bwd energy                             0.012
+   15 bwd linear                             1.702
+   16 bwd act                                0.010
+   17 bwd add                                0.392
+   18 bwd symcon                             0.340
+   19 bwd gate                               0.442
+   20 bwd node_div                           0.258
+   21 bwd edge_sum                           0.033
+   22 bwd conv                               5.171
+   23 conv recv pass                         2.762
+   24 conv send pass                         2.380
+   25 bwd radial                             0.003
+   26 bwd final                              0.204
+  sum 18.665 ms
+  AGG bwd conv                           5.171  27.7%
+  AGG conv recv pass                     2.762  14.8%
+  AGG conv send pass                     2.380  12.7%
+  AGG fwd conv                           2.163  11.6%
+  AGG fwd linear                         1.764   9.5%
+  AGG bwd linear                         1.702   9.1%
+  AGG bwd gate                           0.442   2.4%
+  AGG bwd add                            0.392   2.1%
+  AGG bwd symcon                         0.340   1.8%
+  AGG bwd node_div                       0.258   1.4%
+  AGG fwd symcon                         0.251   1.3%
+  AGG fwd add                            0.210   1.1%
+  AGG bwd final                          0.204   1.1%
+  AGG fwd gate                           0.202   1.1%
+  AGG fwd node_div                       0.147   0.8%
+  AGG geom                               0.124   0.7%
+  AGG bwd edge_sum                       0.033   0.2%
+  AGG fwd edge_sum                       0.032   0.2%
+  AGG bwd init                           0.018   0.1%
+  AGG fwd energy                         0.015   0.1%
+  AGG sys_energy                         0.012   0.1%
+  AGG bwd energy                         0.012   0.1%
+  AGG fwd embed                          0.010   0.1%
+  AGG bwd act                            0.010   0.1%
+  AGG fwd act                            0.006   0.0%
+  AGG fwd radial                         0.003   0.0%
+  AGG bwd radial                         0.003   0.0%
+nl.tmace cpu fp32 N=1080 E=56544 wall median 72.19 ms
+    0 fwd embed                              0.009
+    1 fwd radial                             0.000
+    2 fwd linear                             0.271
+    3 fwd linear                             0.095
+    4 fwd linear                             1.000
+    5 fwd conv                               2.562
+    6 fwd linear                             1.342
+    7 fwd edge_sum                           0.076
+    8 fwd node_div                           0.126
+    9 fwd add                                0.277
+   10 fwd gate                               0.785
+   11 fwd linear                             1.188
+   12 fwd symcon                             1.871
+   13 fwd linear                             0.301
+   14 fwd add                                0.050
+   15 fwd linear                             0.085
+   16 fwd linear                             0.296
+   17 fwd linear                             1.202
+   18 fwd conv                               9.020
+   19 fwd linear                             2.150
+   20 fwd edge_sum                           0.079
+   21 fwd node_div                           0.149
+   22 fwd add                                0.225
+   23 fwd gate                               0.784
+   24 fwd linear                             0.847
+   25 fwd symcon                             0.536
+   26 fwd linear                             0.086
+   27 fwd add                                0.010
+   28 fwd linear                             0.010
+   29 fwd linear                             0.011
+   30 fwd act                                0.009
+   31 fwd linear                             0.005
+   32 fwd energy                             0.003
+   33 bwd energy                             0.001
+   34 bwd linear                             0.008
+   35 bwd act                                0.011
+   36 bwd linear                             0.016
+   37 bwd linear                             0.019
+   38 bwd add                                0.018
+   39 bwd linear                             0.036
+   40 bwd symcon                             1.357
+   41 bwd linear                             0.546
+   42 bwd gate                               0.635
+   43 bwd add                                0.147
+   44 bwd node_div                           0.378
+   45 bwd edge_sum                           0.091
+   46 bwd linear                             1.386
+   47 bwd conv                              27.812
+   48 bwd linear                             0.374
+   49 bwd linear                             0.119
+   50 bwd linear                             0.041
+   51 bwd add                                0.160
+   52 bwd linear                             0.246
+   53 bwd symcon                             4.518
+   54 bwd linear                             0.748
+   55 bwd gate                               0.671
+   56 bwd add                                0.105
+   57 bwd node_div                           0.376
+   58 bwd edge_sum                           0.090
+   59 bwd linear                             0.651
+   60 bwd conv                               4.758
+   61 bwd radial                             0.000
+  sum 70.779 ms
+  AGG bwd conv                          32.570  46.0%
+  AGG fwd conv                          11.582  16.4%
+  AGG fwd linear                         8.890  12.6%
+  AGG bwd symcon                         5.874   8.3%
+  AGG bwd linear                         4.191   5.9%
+  AGG fwd symcon                         2.407   3.4%
+  AGG fwd gate                           1.569   2.2%
+  AGG bwd gate                           1.305   1.8%
+  AGG bwd node_div                       0.754   1.1%
+  AGG fwd add                            0.562   0.8%
+  AGG bwd add                            0.431   0.6%
+  AGG fwd node_div                       0.275   0.4%
+  AGG bwd edge_sum                       0.181   0.3%
+  AGG fwd edge_sum                       0.155   0.2%
+  AGG bwd act                            0.011   0.0%
+  AGG fwd embed                          0.009   0.0%
+  AGG fwd act                            0.009   0.0%
+  AGG fwd energy                         0.003   0.0%
+  AGG bwd energy                         0.001   0.0%
+  AGG fwd radial                         0.000   0.0%
+  AGG bwd radial                         0.000   0.0%
+nlm.tmace cuda fp64 N=5000 E=262574 wall median 23.34 ms
+    0 geom                                   0.182
+    1 fwd embed                              0.011
+    2 fwd radial                             0.003
+    3 fwd elem_linear                        0.044
+    4 fwd linear                             1.582
+    5 fwd conv                               4.050
+    6 fwd symcon                             0.399
+    7 fwd add                                0.226
+    8 fwd edge_sum                           0.014
+    9 fwd node_div                           0.118
+   10 fwd gate                               0.132
+   11 fwd act                                0.013
+   12 fwd energy                             0.014
+   13 sys_energy                             0.012
+   14 bwd init                               0.026
+   15 bwd energy                             0.011
+   16 bwd linear                             1.294
+   17 bwd act                                0.022
+   18 bwd add                                0.512
+   19 bwd symcon                             0.646
+   20 bwd gate                               0.300
+   21 bwd node_div                           0.202
+   22 bwd edge_sum                           0.015
+   23 bwd conv                              11.402
+   24 conv recv pass                         6.296
+   25 conv send pass                         5.079
+   26 bwd radial                             0.003
+   27 bwd final                              0.215
+  sum 32.824 ms
+  AGG bwd conv                          11.402  34.7%
+  AGG conv recv pass                     6.296  19.2%
+  AGG conv send pass                     5.079  15.5%
+  AGG fwd conv                           4.050  12.3%
+  AGG fwd linear                         1.582   4.8%
+  AGG bwd linear                         1.294   3.9%
+  AGG bwd symcon                         0.646   2.0%
+  AGG bwd add                            0.512   1.6%
+  AGG fwd symcon                         0.399   1.2%
+  AGG bwd gate                           0.300   0.9%
+  AGG fwd add                            0.226   0.7%
+  AGG bwd final                          0.215   0.7%
+  AGG bwd node_div                       0.202   0.6%
+  AGG geom                               0.182   0.6%
+  AGG fwd gate                           0.132   0.4%
+  AGG fwd node_div                       0.118   0.4%
+  AGG fwd elem_linear                    0.044   0.1%
+  AGG bwd init                           0.026   0.1%
+  AGG bwd act                            0.022   0.1%
+  AGG bwd edge_sum                       0.015   0.0%
+  AGG fwd energy                         0.014   0.0%
+  AGG fwd edge_sum                       0.014   0.0%
+  AGG fwd act                            0.013   0.0%
+  AGG sys_energy                         0.012   0.0%
+  AGG bwd energy                         0.011   0.0%
+  AGG fwd embed                          0.011   0.0%
+  AGG fwd radial                         0.003   0.0%
+  AGG bwd radial                         0.003   0.0%
+nlm.tmace cpu fp64 N=1080 E=56544 wall median 125.20 ms
+    0 fwd embed                              0.015
+    1 fwd radial                             0.000
+    2 fwd elem_linear                        0.607
+    3 fwd linear                             0.221
+    4 fwd conv                               5.120
+    5 fwd linear                             2.274
+    6 fwd symcon                             3.557
+    7 fwd linear                             0.602
+    8 fwd add                                0.105
+    9 fwd linear                             0.166
+   10 fwd linear                             0.563
+   11 fwd linear                             2.126
+   12 fwd conv                              16.563
+   13 fwd linear                             3.982
+   14 fwd edge_sum                           0.087
+   15 fwd node_div                           0.396
+   16 fwd add                                0.520
+   17 fwd gate                               1.640
+   18 fwd linear                             2.112
+   19 fwd symcon                             1.039
+   20 fwd linear                             0.186
+   21 fwd add                                0.015
+   22 fwd linear                             0.017
+   23 fwd linear                             0.018
+   24 fwd act                                0.016
+   25 fwd linear                             0.018
+   26 fwd act                                0.015
+   27 fwd linear                             0.005
+   28 fwd energy                             0.004
+   29 bwd energy                             0.002
+   30 bwd linear                             0.008
+   31 bwd act                                0.018
+   32 bwd linear                             0.009
+   33 bwd act                                0.018
+   34 bwd linear                             0.022
+   35 bwd linear                             0.030
+   36 bwd add                                0.033
+   37 bwd linear                             0.062
+   38 bwd symcon                             2.605
+   39 bwd linear                             1.054
+   40 bwd gate                               1.131
+   41 bwd add                                0.520
+   42 bwd node_div                           0.473
+   43 bwd edge_sum                           0.096
+   44 bwd linear                             2.710
+   45 bwd conv                              52.855
+   46 bwd linear                             0.538
+   47 bwd linear                             0.214
+   48 bwd linear                             0.072
+   49 bwd add                                0.114
+   50 bwd linear                             0.301
+   51 bwd symcon                             8.620
+   52 bwd linear                             1.062
+   53 bwd conv                               8.836
+   54 bwd radial                             0.000
+  sum 123.393 ms
+  AGG bwd conv                          61.691  50.0%
+  AGG fwd conv                          21.682  17.6%
+  AGG fwd linear                        12.292  10.0%
+  AGG bwd symcon                        11.225   9.1%
+  AGG bwd linear                         6.082   4.9%
+  AGG fwd symcon                         4.596   3.7%
+  AGG fwd gate                           1.640   1.3%
+  AGG bwd gate                           1.131   0.9%
+  AGG bwd add                            0.666   0.5%
+  AGG fwd add                            0.641   0.5%
+  AGG fwd elem_linear                    0.607   0.5%
+  AGG bwd node_div                       0.473   0.4%
+  AGG fwd node_div                       0.396   0.3%
+  AGG bwd edge_sum                       0.096   0.1%
+  AGG fwd edge_sum                       0.087   0.1%
+  AGG bwd act                            0.036   0.0%
+  AGG fwd act                            0.031   0.0%
+  AGG fwd embed                          0.015   0.0%
+  AGG fwd energy                         0.004   0.0%
+  AGG bwd energy                         0.002   0.0%
+  AGG fwd radial                         0.000   0.0%
+  AGG bwd radial                         0.000   0.0%
+nlm.tmace cuda fp32 N=5000 E=262574 wall median 13.24 ms
+    0 geom                                   0.118
+    1 fwd embed                              0.010
+    2 fwd radial                             0.003
+    3 fwd elem_linear                        0.041
+    4 fwd linear                             1.289
+    5 fwd conv                               2.038
+    6 fwd symcon                             0.232
+    7 fwd add                                0.119
+    8 fwd edge_sum                           0.014
+    9 fwd node_div                           0.072
+   10 fwd gate                               0.095
+   11 fwd act                                0.012
+   12 fwd energy                             0.014
+   13 sys_energy                             0.012
+   14 bwd init                               0.016
+   15 bwd energy                             0.012
+   16 bwd linear                             1.321
+   17 bwd act                                0.020
+   18 bwd add                                0.270
+   19 bwd symcon                             0.314
+   20 bwd gate                               0.211
+   21 bwd node_div                           0.125
+   22 bwd edge_sum                           0.015
+   23 bwd conv                               4.813
+   24 conv recv pass                         2.556
+   25 conv send pass                         2.232
+   26 bwd radial                             0.003
+   27 bwd final                              0.196
+  sum 16.174 ms
+  AGG bwd conv                           4.813  29.8%
+  AGG conv recv pass                     2.556  15.8%
+  AGG conv send pass                     2.232  13.8%
+  AGG fwd conv                           2.038  12.6%
+  AGG bwd linear                         1.321   8.2%
+  AGG fwd linear                         1.289   8.0%
+  AGG bwd symcon                         0.314   1.9%
+  AGG bwd add                            0.270   1.7%
+  AGG fwd symcon                         0.232   1.4%
+  AGG bwd gate                           0.211   1.3%
+  AGG bwd final                          0.196   1.2%
+  AGG bwd node_div                       0.125   0.8%
+  AGG fwd add                            0.119   0.7%
+  AGG geom                               0.118   0.7%
+  AGG fwd gate                           0.095   0.6%
+  AGG fwd node_div                       0.072   0.4%
+  AGG fwd elem_linear                    0.041   0.3%
+  AGG bwd act                            0.020   0.1%
+  AGG bwd init                           0.016   0.1%
+  AGG bwd edge_sum                       0.015   0.1%
+  AGG fwd edge_sum                       0.014   0.1%
+  AGG fwd energy                         0.014   0.1%
+  AGG fwd act                            0.012   0.1%
+  AGG sys_energy                         0.012   0.1%
+  AGG bwd energy                         0.012   0.1%
+  AGG fwd embed                          0.010   0.1%
+  AGG fwd radial                         0.003   0.0%
+  AGG bwd radial                         0.003   0.0%
+nlm.tmace cpu fp32 N=1080 E=56544 wall median 67.18 ms
+    0 fwd embed                              0.007
+    1 fwd radial                             0.000
+    2 fwd elem_linear                        0.339
+    3 fwd linear                             0.141
+    4 fwd conv                               2.673
+    5 fwd linear                             1.224
+    6 fwd symcon                             1.861
+    7 fwd linear                             0.319
+    8 fwd add                                0.048
+    9 fwd linear                             0.085
+   10 fwd linear                             0.292
+   11 fwd linear                             1.215
+   12 fwd conv                               9.252
+   13 fwd linear                             2.163
+   14 fwd edge_sum                           0.081
+   15 fwd node_div                           0.154
+   16 fwd add                                0.222
+   17 fwd gate                               0.787
+   18 fwd linear                             0.875
+   19 fwd symcon                             0.535
+   20 fwd linear                             0.069
+   21 fwd add                                0.010
+   22 fwd linear                             0.010
+   23 fwd linear                             0.012
+   24 fwd act                                0.009
+   25 fwd linear                             0.012
+   26 fwd act                                0.009
+   27 fwd linear                             0.006
+   28 fwd energy                             0.003
+   29 bwd energy                             0.001
+   30 bwd linear                             0.009
+   31 bwd act                                0.011
+   32 bwd linear                             0.009
+   33 bwd act                                0.011
+   34 bwd linear                             0.017
+   35 bwd linear                             0.019
+   36 bwd add                                0.018
+   37 bwd linear                             0.036
+   38 bwd symcon                             1.343
+   39 bwd linear                             0.548
+   40 bwd gate                               0.633
+   41 bwd add                                0.151
+   42 bwd node_div                           0.379
+   43 bwd edge_sum                           0.097
+   44 bwd linear                             1.385
+   45 bwd conv                              27.950
+   46 bwd linear                             0.369
+   47 bwd linear                             0.120
+   48 bwd linear                             0.042
+   49 bwd add                                0.145
+   50 bwd linear                             0.252
+   51 bwd symcon                             4.508
+   52 bwd linear                             0.649
+   53 bwd conv                               4.857
+   54 bwd radial                             0.000
+  sum 65.971 ms
+  AGG bwd conv                          32.806  49.7%
+  AGG fwd conv                          11.925  18.1%
+  AGG fwd linear                         6.424   9.7%
+  AGG bwd symcon                         5.850   8.9%
+  AGG bwd linear                         3.455   5.2%
+  AGG fwd symcon                         2.396   3.6%
+  AGG fwd gate                           0.787   1.2%
+  AGG bwd gate                           0.633   1.0%
+  AGG bwd node_div                       0.379   0.6%
+  AGG fwd elem_linear                    0.339   0.5%
+  AGG bwd add                            0.315   0.5%
+  AGG fwd add                            0.280   0.4%
+  AGG fwd node_div                       0.154   0.2%
+  AGG bwd edge_sum                       0.097   0.1%
+  AGG fwd edge_sum                       0.081   0.1%
+  AGG bwd act                            0.022   0.0%
+  AGG fwd act                            0.018   0.0%
+  AGG fwd embed                          0.007   0.0%
+  AGG fwd energy                         0.003   0.0%
+  AGG bwd energy                         0.001   0.0%
+  AGG fwd radial                         0.000   0.0%
+  AGG bwd radial                         0.000   0.0%
+res.tmace cuda fp64 N=5000 E=262574 wall median 20.16 ms
+    0 geom                                   0.182
+    1 fwd embed                              0.011
+    2 fwd radial                             0.003
+    3 fwd elem_linear                        0.079
+    4 fwd linear                             1.087
+    5 fwd conv                               3.810
+    6 fwd symcon                             0.401
+    7 fwd add                                0.050
+    8 fwd act                                0.007
+    9 fwd energy                             0.014
+   10 sys_energy                             0.012
+   11 bwd init                               0.027
+   12 bwd energy                             0.011
+   13 bwd linear                             0.906
+   14 bwd act                                0.011
+   15 bwd add                                0.067
+   16 bwd symcon                             0.643
+   17 bwd conv                              10.811
+   18 conv recv pass                         5.911
+   19 conv send pass                         4.873
+   20 bwd elem_linear                        0.037
+   21 bwd radial                             0.003
+   22 bwd final                              0.211
+  sum 29.166 ms
+  AGG bwd conv                          10.811  37.1%
+  AGG conv recv pass                     5.911  20.3%
+  AGG conv send pass                     4.873  16.7%
+  AGG fwd conv                           3.810  13.1%
+  AGG fwd linear                         1.087   3.7%
+  AGG bwd linear                         0.906   3.1%
+  AGG bwd symcon                         0.643   2.2%
+  AGG fwd symcon                         0.401   1.4%
+  AGG bwd final                          0.211   0.7%
+  AGG geom                               0.182   0.6%
+  AGG fwd elem_linear                    0.079   0.3%
+  AGG bwd add                            0.067   0.2%
+  AGG fwd add                            0.050   0.2%
+  AGG bwd elem_linear                    0.037   0.1%
+  AGG bwd init                           0.027   0.1%
+  AGG fwd energy                         0.014   0.0%
+  AGG sys_energy                         0.012   0.0%
+  AGG fwd embed                          0.011   0.0%
+  AGG bwd energy                         0.011   0.0%
+  AGG bwd act                            0.011   0.0%
+  AGG fwd act                            0.007   0.0%
+  AGG fwd radial                         0.003   0.0%
+  AGG bwd radial                         0.003   0.0%
+res.tmace cpu fp64 N=1080 E=56544 wall median 110.05 ms
+    0 fwd embed                              0.013
+    1 fwd radial                             0.000
+    2 fwd elem_linear                        0.585
+    3 fwd linear                             0.202
+    4 fwd conv                               4.752
+    5 fwd linear                             2.192
+    6 fwd symcon                             3.378
+    7 fwd linear                             0.575
+    8 fwd add                                0.089
+    9 fwd elem_linear                        0.272
+   10 fwd linear                             0.798
+   11 fwd conv                              15.679
+   12 fwd linear                             3.381
+   13 fwd symcon                             1.090
+   14 fwd linear                             0.211
+   15 fwd add                                0.015
+   16 fwd linear                             0.015
+   17 fwd linear                             0.017
+   18 fwd act                                0.015
+   19 fwd linear                             0.005
+   20 fwd energy                             0.004
+   21 bwd energy                             0.002
+   22 bwd linear                             0.008
+   23 bwd act                                0.017
+   24 bwd linear                             0.020
+   25 bwd linear                             0.033
+   26 bwd add                                0.031
+   27 bwd linear                             0.062
+   28 bwd symcon                             2.635
+   29 bwd linear                             2.463
+   30 bwd conv                              50.602
+   31 bwd linear                             0.313
+   32 bwd elem_linear                        0.195
+   33 bwd add                                0.166
+   34 bwd linear                             0.337
+   35 bwd symcon                             8.849
+   36 bwd linear                             1.057
+   37 bwd conv                               8.585
+   38 bwd radial                             0.000
+  sum 108.662 ms
+  AGG bwd conv                          59.187  54.5%
+  AGG fwd conv                          20.431  18.8%
+  AGG bwd symcon                        11.485  10.6%
+  AGG fwd linear                         7.396   6.8%
+  AGG fwd symcon                         4.468   4.1%
+  AGG bwd linear                         4.292   3.9%
+  AGG fwd elem_linear                    0.857   0.8%
+  AGG bwd add                            0.197   0.2%
+  AGG bwd elem_linear                    0.195   0.2%
+  AGG fwd add                            0.104   0.1%
+  AGG bwd act                            0.017   0.0%
+  AGG fwd act                            0.015   0.0%
+  AGG fwd embed                          0.013   0.0%
+  AGG fwd energy                         0.004   0.0%
+  AGG bwd energy                         0.002   0.0%
+  AGG fwd radial                         0.000   0.0%
+  AGG bwd radial                         0.000   0.0%
+res.tmace cuda fp32 N=5000 E=262574 wall median 12.02 ms
+    0 geom                                   0.125
+    1 fwd embed                              0.010
+    2 fwd radial                             0.003
+    3 fwd elem_linear                        0.084
+    4 fwd linear                             0.983
+    5 fwd conv                               2.066
+    6 fwd symcon                             0.250
+    7 fwd add                                0.031
+    8 fwd act                                0.007
+    9 fwd energy                             0.015
+   10 sys_energy                             0.013
+   11 bwd init                               0.018
+   12 bwd energy                             0.012
+   13 bwd linear                             0.994
+   14 bwd act                                0.010
+   15 bwd add                                0.047
+   16 bwd symcon                             0.341
+   17 bwd conv                               5.069
+   18 conv recv pass                         2.713
+   19 conv send pass                         2.327
+   20 bwd elem_linear                        0.043
+   21 bwd radial                             0.003
+   22 bwd final                              0.204
+  sum 15.367 ms
+  AGG bwd conv                           5.069  33.0%
+  AGG conv recv pass                     2.713  17.7%
+  AGG conv send pass                     2.327  15.1%
+  AGG fwd conv                           2.066  13.4%
+  AGG bwd linear                         0.994   6.5%
+  AGG fwd linear                         0.983   6.4%
+  AGG bwd symcon                         0.341   2.2%
+  AGG fwd symcon                         0.250   1.6%
+  AGG bwd final                          0.204   1.3%
+  AGG geom                               0.125   0.8%
+  AGG fwd elem_linear                    0.084   0.5%
+  AGG bwd add                            0.047   0.3%
+  AGG bwd elem_linear                    0.043   0.3%
+  AGG fwd add                            0.031   0.2%
+  AGG bwd init                           0.018   0.1%
+  AGG fwd energy                         0.015   0.1%
+  AGG sys_energy                         0.013   0.1%
+  AGG bwd energy                         0.012   0.1%
+  AGG fwd embed                          0.010   0.1%
+  AGG bwd act                            0.010   0.1%
+  AGG fwd act                            0.007   0.0%
+  AGG fwd radial                         0.003   0.0%
+  AGG bwd radial                         0.003   0.0%
+res.tmace cpu fp32 N=1080 E=56544 wall median 59.56 ms
+    0 fwd embed                              0.007
+    1 fwd radial                             0.000
+    2 fwd elem_linear                        0.306
+    3 fwd linear                             0.139
+    4 fwd conv                               2.480
+    5 fwd linear                             1.164
+    6 fwd symcon                             1.862
+    7 fwd linear                             0.294
+    8 fwd add                                0.045
+    9 fwd elem_linear                        0.142
+   10 fwd linear                             0.292
+   11 fwd conv                               8.594
+   12 fwd linear                             1.796
+   13 fwd symcon                             0.563
+   14 fwd linear                             0.070
+   15 fwd add                                0.009
+   16 fwd linear                             0.010
+   17 fwd linear                             0.012
+   18 fwd act                                0.009
+   19 fwd linear                             0.005
+   20 fwd energy                             0.003
+   21 bwd energy                             0.001
+   22 bwd linear                             0.008
+   23 bwd act                                0.011
+   24 bwd linear                             0.014
+   25 bwd linear                             0.019
+   26 bwd add                                0.017
+   27 bwd linear                             0.036
+   28 bwd symcon                             1.367
+   29 bwd linear                             1.242
+   30 bwd conv                              27.279
+   31 bwd linear                             0.227
+   32 bwd elem_linear                        0.114
+   33 bwd add                                0.159
+   34 bwd linear                             0.257
+   35 bwd symcon                             4.464
+   36 bwd linear                             0.694
+   37 bwd conv                               4.747
+   38 bwd radial                             0.000
+  sum 58.458 ms
+  AGG bwd conv                          32.025  54.8%
+  AGG fwd conv                          11.074  18.9%
+  AGG bwd symcon                         5.831  10.0%
+  AGG fwd linear                         3.782   6.5%
+  AGG bwd linear                         2.498   4.3%
+  AGG fwd symcon                         2.425   4.1%
+  AGG fwd elem_linear                    0.449   0.8%
+  AGG bwd add                            0.176   0.3%
+  AGG bwd elem_linear                    0.114   0.2%
+  AGG fwd add                            0.054   0.1%
+  AGG bwd act                            0.011   0.0%
+  AGG fwd act                            0.009   0.0%
+  AGG fwd embed                          0.007   0.0%
+  AGG fwd energy                         0.003   0.0%
+  AGG bwd energy                         0.001   0.0%
+  AGG fwd radial                         0.000   0.0%
+  AGG bwd radial                         0.000   0.0%

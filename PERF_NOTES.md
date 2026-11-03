@@ -1116,3 +1116,65 @@ agnesi/soft/nonlinear/zbl 20 passed.
 Not measured before the deadline (queued behind the shared timing lock, stopped at 10:56): OMAT-0 mix8 CUDA fp32 and
 CPU fp32 with all 8 elements (where P3 moves fp64 inside the CPU budget), MPA-0 timings, nlsoft8, soft8 CPU fp64, the
 per-op zbl profile. Scripts: `build/pr/queue9.sh` (not committed, `build/` is ignored).
+## Kernel optimisation: nonlinear (#23 follow-up, November 2026)
+
+Architecture: `RealAgnosticResidualNonLinearInteractionBlock` (test variants `nonlinear`, `nonlinear_mixed`).
+Benchmark models (`build/nl/gen.py` in the `opt-nonlinear` worktree, not committed to the main tree): hidden
+128x0e+128x1o, max_ell 3, r_max 5.5, correlation 3, 3 elements, 2 interactions; `nl` = NonLinear blocks in both
+layers, `nlm` = NonLinear first layer + Residual second (Soft transform, NonLinearBias readout), `res` = the
+same with Residual blocks (reference). SrTiO3 perovskite, 5000 atoms on CUDA (A100, GPU 1), 1080 atoms on the CPU
+(16 threads, cores 16-31), energy + forces + stress.
+
+**What the block adds.** Relative to the Residual block the NonLinear block evaluates
+`gate(linear_1(conv) / (beta rho + alpha) + linear_res(up))` with `rho = edge_sum(R)`: ops `edge_sum`,
+`node_div`, `add`, `gate`, and a `linear_res` from the hidden features to the gate's input irreps. The gate input
+is wide: 512x0e (128 scalars + 384 gates) + 128x1o + 128x2e + 128x3o = 2432 numbers per node, so `linear_1` and
+`linear_res` write ~4x more than the Residual block's `linear_1`, and the chain node_div -> add -> gate wrote and
+read three full 2432-wide node values in the forward pass and three gradients in the backward pass.
+
+Profile before (`TM_PROFILE=1`, per call, both layers summed; wall medians nl / res):
+| | CUDA fp64 | CUDA fp32 | CPU fp64 | CPU fp32 |
+|---|---|---|---|---|
+| wall nl / nlm / res (ms) | 25.3 / 23.3 / 20.2 | 15.4 / 13.2 / 12.0 | 134.8 / 125.2 / 110.1 | 72.2 / 67.2 / 59.6 |
+| node_div + add + gate fwd (ms) | 0.90 | 0.56 | | 2.35 |
+| node_div + add + gate bwd (ms) | 1.74 (add incl. other adds) | 1.09 | | 2.31 |
+| edge_sum fwd + bwd (ms) | 0.06 | 0.07 | | 0.33 |
+| after N1: nl_gate fwd / bwd (ms) | 0.29 / 0.43 | 0.22 / 0.30 | 1.32 / 2.72 | 0.48 / 1.08 |
+The rest of the extra time over `res` is in GEMMs (`linear_res` and the 4x wider `linear_1`, owned by the
+residual agent) and the slightly wider layer-0 conv output.
+
+**N1, `nl_gate` fusion: kept** (`TM_NL_FUSE=0` A/B, read at load). `model.fuse_nl_gate` (mirrored in the native
+reader `tmace_reader.cpp`) rewrites `gate(node_div(m1, rho) + res)` into one `nl_gate(m1, rho, res)` op that forms
+`x = m1 / (a rho + b) + res` per node inside the gate kernel (forward and backward; the backward recomputes x
+and reduces dE/drho per node in a fixed order, deterministic). When `res` comes from a linear whose only consumer is
+the add and which leaves gate input blocks without a path (layer 0: `linear_res` from 128x0e reaches only the
+512 scalars; layer 1 only 0e and 1o), that linear is narrowed to the blocks it writes (`res_blocks`), so the
+zero blocks are neither computed nor stored. CPU `NlGateOp` (also: the CPU `GateOp` now evaluates each gate
+activation once per node instead of once per gated component), CUDA `k_nl_gate`/`k_nl_gate_bwd` (one block per
+node, row-local for tiling). Only the NonLinear block's chain matches (checked: no fusion in the other 22 test
+variants, OMAT-0, OFF23 small/medium). Metal never fuses (`lower` skips it for the Metal engine).
+
+Complete call, median of round medians (4 rounds x 15 calls per process, 2 alternating outer rounds; "base" is
+the frozen opt-base build, off/on are `TM_NL_FUSE` in the worktree):
+| model | engine | base | off | on |
+|---|---|---|---|---|
+| nl | CPU fp32 | 61.97 | 60.51 | 57.83 |
+| nlm | CPU fp32 | 58.09 | 57.61 | 56.41 |
+| nl | CPU fp64 | 114.0 | 119.5 (noisy round) | 109.3 |
+| nlm | CPU fp64 | 107.0 | 106.2 | 102.7 |
+| nl | CUDA fp64 | 22.56 | 22.54 | 20.68 |
+| nl | CUDA fp32 | 12.31 | 12.31 | 11.26 |
+| nlm | CUDA fp64 | 21.25 | 21.26 | 20.23 |
+| nlm | CUDA fp32 | 11.21 | 11.21 | 10.64 |
+CUDA: 8% (nl) and 5% (nlm) faster; CPU: 4-7% (nl) and 2-3% (nlm). Other models do not fuse and run the same code: MACE-OMAT-0
+medium on SrTiO3, base vs worktree, CUDA fp32 5000 atoms 13.27 vs 13.27 ms, CPU fp32 1080 atoms 68.75 vs 68.74 ms. After fusion (CUDA fp32, nl) `nl_gate` takes
+0.22 ms forward and 0.30 ms backward for both layers, against 0.56 + 1.09 ms for the three ops before. That is
+within ~1.5x of the DRAM roofline for its traffic (forward ~100 MB, backward ~160 MB per layer in fp32 at 5000
+atoms), so a faster `nl_gate` kernel was not attempted. The CPU `nl_gate` (fp32 0.24 ms forward, 0.54 ms backward
+per layer at 1080 atoms, ~35 MB of traffic in the backward) is likewise close to the 16-core memory bandwidth.
+
+Not tried / proposals: the remaining extra cost of the block over `res` is GEMM work (`linear_res`, the 4x wider
+`linear_1` and `linear_2` on the 2048-wide gate output: CUDA fp32 fwd + bwd linear 3.4 ms of 13.7 ms). A gate
+applied in the A-operand load of `linear_2` (no stored gate output) belongs to the linear owner. Dropping
+`edge_sum` when `beta == 0` is exact but only untrained models have `beta == 0`. Metal: port `nl_gate` (one
+threadgroup per node, same layout as the CUDA kernels; Metal currently keeps the three ops).

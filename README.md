@@ -252,6 +252,7 @@ On Apple Silicon `pip install -e .` also builds the Metal backend; it needs only
 | `TM_PAIR_DEDUP=0` | CPU, CUDA and Metal: one spline table per unordered element pair even when two pairs have the same covalent-radius sum (Agnesi/Soft transforms; by default such pairs, e.g. O-Zr and O-Hf, share one bit-identical table; A/B) |
 | `TM_GRID_STEPS=0`, `TM_PAIR_SEGS=n` | CPU and CUDA per-pair grids: only power-of-two interval counts per segment (A/B); segments per pair grid (default 128; 32 is the shared grid's count) |
 | `TM_ZBL_SKIP=0` | CPU and CUDA: evaluate the ZBL repulsion of every edge in full instead of returning before the exponentials beyond the sum of covalent radii (A/B; bit-identical results) |
+| `TM_NL_FUSE=0` | CPU and CUDA: keep the NonLinear interaction block's `node_div`, `add` and `gate` as three ops instead of the fused `nl_gate` (A/B; read when a model is loaded) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy |
 | `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module: `base` (portable x86-64), `v3` (AVX2+FMA), `v4` (AVX-512). Default: the newest one the CPU supports; an unsupported or missing choice falls back to `base` |

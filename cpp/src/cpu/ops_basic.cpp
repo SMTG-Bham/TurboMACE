@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 
 #include "ops_common.hpp"
 
@@ -241,16 +242,19 @@ struct GateOp : Op {
     TM_PARALLEL_FOR
     for (int64_t n = 0; n < g.NA; ++n) {
       const real* s = x + n * S0;  // block 0 is scalar: [N, 1, ns+ng]
+      thread_local std::vector<real> ga;
+      ga.resize(size_t(S0 - ns));
       for (int u = 0; u < ns; ++u) y[n * ns + u] = cs * act_f(fs, s[u]);
+      for (int64_t u = 0; u < S0 - ns; ++u) ga[size_t(u)] = cg * act_f(fg, s[ns + u]);  // each gate once
       for (auto& gk : gated) {
         const auto& Bi = ir_in.b[gk[0]];
         const auto& Bo = ir_out.b[gk[1]];
         const int64_t d = 2 * Bi.l + 1, mul = Bi.mul;
         const real* xb = x + N * Bi.off + n * d * mul;
         real* yb = y + N * Bo.off + n * d * mul;
+        const real* gb = ga.data() + gk[2];
         for (int64_t m = 0; m < d; ++m)
-          for (int64_t u = 0; u < mul; ++u)
-            yb[m * mul + u] = xb[m * mul + u] * cg * act_f(fg, s[ns + gk[2] + u]);
+          for (int64_t u = 0; u < mul; ++u) yb[m * mul + u] = xb[m * mul + u] * gb[u];
       }
     }
   }
@@ -284,6 +288,160 @@ struct GateOp : Op {
           gs[ns + gk[2] + u] += acc * da;
         }
       }
+    }
+  }
+};
+
+// ---------------------------------------------------------------- nl_gate
+// The NonLinear interaction block's node_div -> add -> gate chain in one pass (#23, turbomace.model.fuse_nl_gate):
+// y = gate(x), x = m1 / (a rho + b) + res; in = [m1, rho, res]. res may hold only some of x's blocks
+// (res_blocks[j] = the x block res block j adds to); x is never stored, the backward recomputes it.
+struct NlGateOp : GateOp {
+  real a, b;
+  std::vector<int64_t> res_blocks;
+  std::vector<int> rmap;  // x block -> res block or -1
+  NlGateOp(const Params& p) : GateOp(p), a(real(p.f("a"))), b(real(p.f("b"))), res_blocks(p.ints("res_blocks")) {
+    rmap.assign(ir_in.b.size(), -1);
+    for (size_t j = 0; j < res_blocks.size(); ++j) {
+      if (res_blocks[j] < 0 || res_blocks[j] >= int64_t(ir_in.b.size()))
+        throw std::runtime_error("nl_gate: res block out of range");
+      rmap[size_t(res_blocks[j])] = int(j);
+    }
+    std::vector<char> cov(ir_in.b.size(), 0);
+    cov[0] = 1;
+    for (auto& gk : gated) cov[size_t(gk[0])] = 1;
+    if (ir_in.b[0].l != 0 || !std::all_of(cov.begin(), cov.end(), [](char c) { return c != 0; }))
+      throw std::runtime_error("nl_gate: every non-scalar input block must be gated");
+  }
+  std::string name() const override { return "nl_gate"; }
+  void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }
+  bool may_overwrite(int) const override { return in[0] != in[1] && in[0] != in[2] && in[1] != in[2]; }
+  void declare(Engine& eng) override {
+    GateOp::declare(eng);
+    const Irreps& im = eng.val(in[0]).ir;
+    const Irreps& ir = eng.val(in[2]).ir;
+    bool ok = im.b.size() == ir_in.b.size() && ir.b.size() == res_blocks.size();
+    for (size_t k = 0; ok && k < im.b.size(); ++k) ok = im.b[k].mul == ir_in.b[k].mul && im.b[k].l == ir_in.b[k].l;
+    for (size_t j = 0; ok && j < res_blocks.size(); ++j)
+      ok = ir.b[j].mul == ir_in.b[size_t(res_blocks[j])].mul && ir.b[j].l == ir_in.b[size_t(res_blocks[j])].l;
+    if (!ok) throw std::runtime_error("nl_gate: input irreps do not match the gate");
+  }
+  // rows of x block k for node n: m1 + N off + n w, res likewise (nullptr when res has no such block)
+  void forward(Engine& eng, const Graph& g) override {
+    const Value& M = eng.val(in[0]);
+    const Value& Rs = eng.val(in[2]);
+    const real* rho = eng.val(in[1]).data.data();
+    real* y = eng.val(out).data.data();
+    const int64_t N = g.N, S0 = ir_in.b[0].mul, ng = S0 - ns;
+    const int r0 = rmap[0];
+    TM_PARALLEL_FOR
+    for (int64_t n = 0; n < g.NA; ++n) {
+      const real inv = real(1) / (a * rho[n] + b);
+      thread_local std::vector<real> xs, ga;
+      xs.resize(size_t(S0));
+      ga.resize(size_t(ng));
+      const real* m0 = M.data.data() + n * S0;
+      if (r0 >= 0) {
+        const real* q0 = Rs.data.data() + N * Rs.ir.b[size_t(r0)].off + n * S0;
+        for (int64_t u = 0; u < S0; ++u) xs[size_t(u)] = m0[u] * inv + q0[u];
+      } else {
+        for (int64_t u = 0; u < S0; ++u) xs[size_t(u)] = m0[u] * inv;
+      }
+      for (int u = 0; u < ns; ++u) y[n * ns + u] = cs * act_f(fs, xs[size_t(u)]);
+      for (int64_t u = 0; u < ng; ++u) ga[size_t(u)] = cg * act_f(fg, xs[size_t(ns + u)]);
+      for (auto& gk : gated) {
+        const auto& Bi = ir_in.b[gk[0]];
+        const auto& Bo = ir_out.b[gk[1]];
+        const int64_t d = 2 * Bi.l + 1, mul = Bi.mul, w = d * mul;
+        const real* xb = M.data.data() + N * Bi.off + n * w;
+        real* yb = y + N * Bo.off + n * w;
+        const real* gb = ga.data() + gk[2];
+        const int rj = rmap[size_t(gk[0])];
+        if (rj >= 0) {
+          const real* qb = Rs.data.data() + N * Rs.ir.b[size_t(rj)].off + n * w;
+          for (int64_t m = 0; m < d; ++m)
+            for (int64_t u = 0; u < mul; ++u) yb[m * mul + u] = (xb[m * mul + u] * inv + qb[m * mul + u]) * gb[u];
+        } else {
+          for (int64_t m = 0; m < d; ++m)
+            for (int64_t u = 0; u < mul; ++u) yb[m * mul + u] = (xb[m * mul + u] * inv) * gb[u];
+        }
+      }
+    }
+  }
+  void backward(Engine& eng, const Graph& g) override {
+    Value& M = eng.val(in[0]);
+    Value& Rh = eng.val(in[1]);
+    Value& Rs = eng.val(in[2]);
+    if (!M.needs_grad && !Rh.needs_grad && !Rs.needs_grad) return;
+    const real* gy = eng.val(out).grad.data();
+    const real* rho = Rh.data.data();
+    const int64_t N = g.N, S0 = ir_in.b[0].mul;
+    const bool set_m = ovw(0), set_r = ovw(2), set_rho = ovw(1);
+    const bool gm = M.needs_grad, gr = Rs.needs_grad, grh = Rh.needs_grad;
+    auto put = [](real* p, real v, bool set) { *p = set ? v : *p + v; };
+    int64_t maxmul = 1;
+    for (auto& gk : gated) maxmul = std::max<int64_t>(maxmul, ir_in.b[gk[0]].mul);
+    TM_PARALLEL_FOR
+    for (int64_t n = 0; n < g.NA; ++n) {
+      const real inv = real(1) / (a * rho[n] + b);
+      thread_local std::vector<real> xs, gxs, ag, dg, acc, rs;
+      xs.resize(size_t(S0));
+      gxs.resize(size_t(S0));
+      ag.resize(size_t(S0 - ns));
+      dg.resize(size_t(S0 - ns));
+      acc.resize(size_t(maxmul));
+      rs.assign(size_t(maxmul), real(0));  // per channel: sum of dE/dx * m1 / (a rho + b) over the gated blocks
+      const real* m0 = M.data.data() + n * S0;
+      const int r0 = rmap[0];
+      const real* q0 = r0 >= 0 ? Rs.data.data() + N * Rs.ir.b[size_t(r0)].off + n * S0 : nullptr;
+      for (int64_t u = 0; u < S0; ++u) xs[size_t(u)] = q0 ? m0[u] * inv + q0[u] : m0[u] * inv;
+      for (int u = 0; u < ns; ++u) gxs[size_t(u)] = gy[n * ns + u] * cs * act_df(fs, xs[size_t(u)]);
+      for (int64_t u = 0; u < S0 - ns; ++u) {
+        ag[size_t(u)] = cg * act_f(fg, xs[size_t(ns + u)]);
+        dg[size_t(u)] = cg * act_df(fg, xs[size_t(ns + u)]);
+      }
+      for (auto& gk : gated) {
+        const auto& Bi = ir_in.b[gk[0]];
+        const auto& Bo = ir_out.b[gk[1]];
+        const int64_t d = 2 * Bi.l + 1, mul = Bi.mul, w = d * mul;
+        const real* xb = M.data.data() + N * Bi.off + n * w;
+        const real* gyb = gy + N * Bo.off + n * w;
+        real* gmb = gm ? M.grad.data() + N * Bi.off + n * w : nullptr;
+        const int rj = rmap[size_t(gk[0])];
+        const real* qb = rj >= 0 ? Rs.data.data() + N * Rs.ir.b[size_t(rj)].off + n * w : nullptr;
+        real* grb = rj >= 0 && gr ? Rs.grad.data() + N * Rs.ir.b[size_t(rj)].off + n * w : nullptr;
+        const real* agb = ag.data() + gk[2];
+        real* ac = acc.data();
+        real* rr = rs.data();
+        std::fill(ac, ac + mul, real(0));
+        for (int64_t m = 0; m < d; ++m) {  // contiguous over channels
+          const real* xr = xb + m * mul;
+          const real* gyr = gyb + m * mul;
+          const real* qr = qb ? qb + m * mul : nullptr;
+          for (int64_t u = 0; u < mul; ++u) {
+            const real xm = xr[u] * inv;
+            const real gx = gyr[u] * agb[u];
+            ac[u] += gyr[u] * (qr ? xm + qr[u] : xm);
+            rr[u] += gx * xm;
+          }
+          if (gmb)
+            for (int64_t u = 0; u < mul; ++u) put(gmb + m * mul + u, gyr[u] * agb[u] * inv, set_m);
+          if (grb)
+            for (int64_t u = 0; u < mul; ++u) put(grb + m * mul + u, gyr[u] * agb[u], set_r);
+        }
+        for (int64_t u = 0; u < mul; ++u) gxs[size_t(ns + gk[2] + u)] = ac[u] * dg[size_t(gk[2] + u)];
+      }
+      real racc = 0;
+      for (int64_t u = 0; u < maxmul; ++u) racc += rs[size_t(u)];
+      real* gm0 = gm ? M.grad.data() + n * S0 : nullptr;
+      real* gr0 = q0 && gr ? Rs.grad.data() + N * Rs.ir.b[size_t(r0)].off + n * S0 : nullptr;
+      for (int64_t u = 0; u < S0; ++u) {
+        const real gx = gxs[size_t(u)];
+        racc += gx * (m0[u] * inv);
+        if (gm0) put(gm0 + u, gx * inv, set_m);
+        if (gr0) put(gr0 + u, gx, set_r);
+      }
+      if (grh) put(Rh.grad.data() + n, -a * racc * inv, set_rho);
     }
   }
 };
@@ -619,6 +777,7 @@ std::unique_ptr<Op> make_basic_op(const std::string& kind, const Params& p) {
   if (kind == "add") return std::make_unique<AddOp>();
   if (kind == "act") return std::make_unique<ActOp>(p);
   if (kind == "gate") return std::make_unique<GateOp>(p);
+  if (kind == "nl_gate") return std::make_unique<NlGateOp>(p);
   if (kind == "edge_sum") return std::make_unique<EdgeSumOp>(p);
   if (kind == "node_div") return std::make_unique<NodeDivOp>(p);
   if (kind == "zbl") return std::make_unique<ZblOp>(p);

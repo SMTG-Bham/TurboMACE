@@ -1243,6 +1243,98 @@ __global__ void k_gate(int64_t N, GateDev G, const fp* x, const fp* gy, fp* y,
   }
 }
 
+// nl_gate (#23): the NonLinear block's node_div -> add -> gate in one pass, y = gate(x) with
+// x = m1 / (a rho + b) + res; res holds only some of x's blocks (r_off: its block offset per gated block, -1 none;
+// r0: for x's scalar block 0). One thread block per node, threads over channels as k_gate.
+struct NlGateDev {
+  int64_t r0;
+  const int64_t* r_off;
+  fp a, b;
+};
+__global__ void k_nl_gate(int64_t N, GateDev G, NlGateDev R, const fp* m1, const fp* rho, const fp* res, fp* y) {
+  const int64_t n = blockIdx.x;
+  const fp inv = 1.0 / (R.a * rho[n] + R.b);
+  const fp* s = m1 + n * G.S0;
+  const fp* s_r = R.r0 >= 0 ? res + N * R.r0 + n * G.S0 : nullptr;
+  for (int u = threadIdx.x; u < G.ns; u += blockDim.x) {
+    const fp x = s_r ? s[u] * inv + s_r[u] : s[u] * inv;
+    y[n * G.ns + u] = G.cs * d_act(G.fs, x);
+  }
+  for (int k = 0; k < G.n_g; ++k) {
+    const int64_t d = G.d[k], mul = G.mul[k];
+    const fp* xb = m1 + N * G.in_off[k] + n * d * mul;
+    const fp* qb = R.r_off[k] >= 0 ? res + N * R.r_off[k] + n * d * mul : nullptr;
+    fp* yb = y + N * G.out_off[k] + n * d * mul;
+    for (int64_t u = threadIdx.x; u < mul; u += blockDim.x) {
+      const int64_t q = G.ns + G.goff[k] + u;
+      const fp z = s_r ? s[q] * inv + s_r[q] : s[q] * inv;
+      const fp a = G.cg * d_act(G.fg, z);
+      if (qb)
+        for (int64_t m = 0; m < d; ++m) yb[m * mul + u] = (xb[m * mul + u] * inv + qb[m * mul + u]) * a;
+      else
+        for (int64_t m = 0; m < d; ++m) yb[m * mul + u] = (xb[m * mul + u] * inv) * a;
+    }
+  }
+}
+// backward: dE/dm1 = dE/dx / (a rho + b), dE/dres = dE/dx, dE/drho = -a / (a rho + b) sum dE/dx m1 / (a rho + b);
+// set_*: the first writer overwrites instead of accumulating (every element is written exactly once)
+__global__ void k_nl_gate_bwd(int64_t N, GateDev G, NlGateDev R, const fp* m1, const fp* rho, const fp* res,
+                              const fp* gy, fp* gm, fp* gr, fp* grho, bool set_m, bool set_r, bool set_rho) {
+  __shared__ fp wsum[32];
+  const int64_t n = blockIdx.x;
+  const fp inv = 1.0 / (R.a * rho[n] + R.b);
+  const fp* s = m1 + n * G.S0;
+  const fp* s_r = R.r0 >= 0 ? res + N * R.r0 + n * G.S0 : nullptr;
+  fp* gs = gm ? gm + n * G.S0 : nullptr;
+  fp* gs_r = s_r && gr ? gr + N * R.r0 + n * G.S0 : nullptr;
+  fp racc = 0;
+  for (int u = threadIdx.x; u < G.ns; u += blockDim.x) {
+    const fp xm = s[u] * inv;
+    const fp gx = gy[n * G.ns + u] * G.cs * d_dact(G.fs, s_r ? xm + s_r[u] : xm);
+    racc += gx * xm;
+    if (gs) gs[u] = (set_m ? fp(0) : gs[u]) + gx * inv;
+    if (gs_r) gs_r[u] = (set_r ? fp(0) : gs_r[u]) + gx;
+  }
+  for (int k = 0; k < G.n_g; ++k) {
+    const int64_t d = G.d[k], mul = G.mul[k];
+    const fp* xb = m1 + N * G.in_off[k] + n * d * mul;
+    const fp* qb = R.r_off[k] >= 0 ? res + N * R.r_off[k] + n * d * mul : nullptr;
+    const fp* gyb = gy + N * G.out_off[k] + n * d * mul;
+    fp* gmb = gm ? gm + N * G.in_off[k] + n * d * mul : nullptr;
+    fp* grb = qb && gr ? gr + N * R.r_off[k] + n * d * mul : nullptr;
+    for (int64_t u = threadIdx.x; u < mul; u += blockDim.x) {
+      const int64_t q = G.ns + G.goff[k] + u;
+      const fp zm = s[q] * inv;
+      const fp z = s_r ? zm + s_r[q] : zm;
+      const fp a = G.cg * d_act(G.fg, z);
+      fp acc = 0;
+      for (int64_t m = 0; m < d; ++m) {
+        const int64_t i = m * mul + u;
+        const fp xm = xb[i] * inv;
+        const fp gx = gyb[i] * a;
+        acc += gyb[i] * (qb ? xm + qb[i] : xm);
+        racc += gx * xm;
+        if (gmb) gmb[i] = (set_m ? fp(0) : gmb[i]) + gx * inv;
+        if (grb) grb[i] = (set_r ? fp(0) : grb[i]) + gx;
+      }
+      const fp gz = acc * G.cg * d_dact(G.fg, z);
+      racc += gz * zm;
+      if (gs) gs[q] = (set_m ? fp(0) : gs[q]) + gz * inv;
+      if (gs_r) gs_r[q] = (set_r ? fp(0) : gs_r[q]) + gz;
+    }
+  }
+  if (!grho) return;  // uniform
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1) racc += __shfl_down_sync(0xffffffffu, racc, o);
+  if ((threadIdx.x & 31) == 0) wsum[threadIdx.x >> 5] = racc;
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    fp t = 0;
+    for (int w = 0; w < int(blockDim.x >> 5); ++w) t += wsum[w];  // fixed order: deterministic
+    grho[n] = (set_rho ? fp(0) : grho[n]) + -R.a * t * inv;
+  }
+}
+
 // node_div over a whole feature value: nb blocks with (off, width) per node.
 // One thread block per node; threads stride over the node's features (coalesced).
 __global__ void k_node_div(int64_t N, int nb, const int64_t* boff, const int64_t* bw, fp a,
@@ -2337,6 +2429,59 @@ struct CGate : COp {
     if (E.gv.N && E.val(in[0]).needs_grad)
       k_gate<<<unsigned(E.gv.N), 128, 0, E.stream>>>(E.gv.N, G, E.val(in[0]).data.p,
                                                     E.val(out).grad.p, nullptr, E.val(in[0]).grad.p);
+  }
+};
+
+struct CNlGate : CGate {
+  NlGateDev R{};
+  std::vector<int64_t> res_blocks;
+  DBuf<int64_t> r_off;
+  std::vector<int> gated_in;  // x block of each gated entry
+  explicit CNlGate(const Params& p) : CGate(p), res_blocks(p.ints("res_blocks")) {
+    R.a = p.f("a");
+    R.b = p.f("b");
+    const auto& gg = p.ints("gated");
+    std::vector<char> cov(ir_in.b.size(), 0);
+    cov[0] = 1;
+    for (size_t k = 0; k + 2 < gg.size(); k += 3) {
+      gated_in.push_back(int(gg[k]));
+      cov[size_t(gg[k])] = 1;
+    }
+    for (int64_t rb : res_blocks)
+      if (rb < 0 || rb >= int64_t(ir_in.b.size())) throw std::runtime_error("nl_gate: res block out of range");
+    if (ir_in.b[0].l != 0 || !std::all_of(cov.begin(), cov.end(), [](char c) { return c != 0; }))
+      throw std::runtime_error("nl_gate: every non-scalar input block must be gated");
+  }
+  void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }
+  bool may_overwrite(int) const override { return in[0] != in[1] && in[0] != in[2] && in[1] != in[2]; }
+  void declare(CudaEngineImpl& E) override {
+    CGate::declare(E);
+    const Irreps& im = E.val(in[0]).ir;
+    const Irreps& ir = E.val(in[2]).ir;
+    bool ok = im.b.size() == ir_in.b.size() && ir.b.size() == res_blocks.size();
+    for (size_t k = 0; ok && k < im.b.size(); ++k) ok = im.b[k].mul == ir_in.b[k].mul && im.b[k].l == ir_in.b[k].l;
+    for (size_t j = 0; ok && j < res_blocks.size(); ++j)
+      ok = ir.b[j].mul == ir_in.b[size_t(res_blocks[j])].mul && ir.b[j].l == ir_in.b[size_t(res_blocks[j])].l;
+    if (!ok) throw std::runtime_error("nl_gate: input irreps do not match the gate");
+    std::vector<int64_t> roff_of(ir_in.b.size(), -1);  // x block -> res block offset
+    for (size_t j = 0; j < res_blocks.size(); ++j) roff_of[size_t(res_blocks[j])] = ir.b[j].off;
+    R.r0 = roff_of[0];
+    std::vector<int64_t> ro;
+    for (int bi : gated_in) ro.push_back(roff_of[size_t(bi)]);
+    r_off.upload(ro);
+    R.r_off = r_off.p;
+  }
+  void forward(CudaEngineImpl& E) override {
+    if (E.gv.N)
+      k_nl_gate<<<unsigned(E.gv.N), 128, 0, E.stream>>>(E.gv.N, G, R, E.val(in[0]).data.p, E.val(in[1]).data.p,
+                                                       E.val(in[2]).data.p, E.val(out).data.p);
+  }
+  void backward(CudaEngineImpl& E) override {
+    DValue &M = E.val(in[0]), &Rh = E.val(in[1]), &Rs = E.val(in[2]);
+    if (!E.gv.N || !(M.needs_grad || Rh.needs_grad || Rs.needs_grad)) return;
+    k_nl_gate_bwd<<<unsigned(E.gv.N), 128, 0, E.stream>>>(
+        E.gv.N, G, R, M.data.p, Rh.data.p, Rs.data.p, E.val(out).grad.p, M.needs_grad ? M.grad.p : nullptr,
+        Rs.needs_grad ? Rs.grad.p : nullptr, Rh.needs_grad ? Rh.grad.p : nullptr, ovw(0), ovw(2), ovw(1));
   }
 };
 
@@ -4055,6 +4200,7 @@ std::unique_ptr<COp> make_cuda_op(const std::string& kind, const Params& p) {
   if (kind == "add") return std::make_unique<CAdd>();
   if (kind == "act") return std::make_unique<CAct>(p);
   if (kind == "gate") return std::make_unique<CGate>(p);
+  if (kind == "nl_gate") return std::make_unique<CNlGate>(p);
   if (kind == "radial") return std::make_unique<CRadial>(p);
   if (kind == "edge_sum") return std::make_unique<CEdgeSum>(p);
   if (kind == "node_div") return std::make_unique<CNodeDiv>(p);
@@ -4414,7 +4560,7 @@ void TM_ENGINE::set_regrow_tiles(bool on) {
 bool TM_ENGINE::regrow_tiles() const { return impl->regrow_tiles; }
 // Ops a tiled layer can run row by row (besides its leading conv)
 static const std::set<std::string>& row_local_ops() {
-  static const std::set<std::string> s = {"linear", "elem_linear", "add", "act", "gate", "node_div",
+  static const std::set<std::string> s = {"linear", "elem_linear", "add", "act", "gate", "nl_gate", "node_div",
                                           "symcon", "edge_sum", "zbl", "energy"};
   return s;
 }
