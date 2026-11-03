@@ -872,7 +872,11 @@ Kept:
   medium 4558 -> 3320 ms. OMAT CPU phases now: colmax 24 ms, search 277 ms (380 before), fill 162 ms (515 before;
   183 ms with `TM_TABLE_SIMD=0`; the batched MLP is 1470 thread-ms of it); CUDA device layout + upload 125 ms for
   871 MB. The CUDA first call is now dominated by NVRTC/module setup (the exact path's first call is about 3.1 s).
-  Split between (a) and (b): see the PAR/LEVEL A/B below.
+  Split between (a) and (b), from the TM_PROFILE phase times of the earlier rounds (setup_ab3, same bench): the
+  search phase is changed only by (b), 380 -> 277 ms on OMAT; the fill only by (a) and (c), 515 -> 183 ms with
+  `TM_TABLE_SIMD=0` (so about 330 ms from (a): one thread zeroed 1.8 GB before) and 162 ms with all three.
+  Steady-state spline calls: the second call of each setup run is within noise of the base (OMAT CPU fp64 60.8 vs
+  60.0 ms, OFF23 medium 32.7 vs 33.5 ms, CUDA fp32 OMAT 10.6 vs 10.5 ms).
 
 Reverted:
 - Predicted interval search (`TM_TABLE_SEARCH`: jump to the power of two the h^4 error predicts, then step down).
