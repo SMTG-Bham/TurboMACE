@@ -880,3 +880,15 @@ this branch with `TM_PAIR_GRID=0 TM_ZBL_SKIP=0`, "on" = default):
 | OMAT SrTiO3 1080, CPU fp32 | 69.83 | 69.41 | 67.23 (-3.7%) |
 | OMAT SrTiO3 1080, CUDA fp64 | 8.61 | 8.68 | 8.69 (+0.8%) |
 | OMAT SrTiO3 1080, CUDA fp32 | 6.15 | 5.84 | 5.85 (-4.9%, noise: off equals base code) |
+
+**P2, ZBL early return beyond the covalent radii: kept** (`TM_ZBL_SKIP=0` A/B, CPU and CUDA, bit-identical, tested
+in `tests/test_pair_grid.py`): the polynomial envelope is exactly zero beyond radii[s] + radii[r], so the four
+exponentials are skipped there. On the CPU the per-pair screening length is precomputed and the node loops use a
+dynamic schedule (nodes are species-sorted, so short-range pairs cluster). zbl is 0.1-0.8% of a call, so the gain is
+inside the noise of a full call; the per-op TM_PROFILE comparison is queued in `build/pr/queue5.sh` (prof5.log).
+
+Tests (this branch, 04:29 build): full CPU suite 1506 passed / 95 skipped; CUDA suite 80 passed; `TM_JIT=0 TM_GRAPH=0`
+pair grid + q1 parity for agnesi/soft/nonlinear/zbl/corr4 17 passed (08:25); compute-sanitizer racecheck 0 hazards on
+corr4, att, agnesi_zbl, soft_transform and nonlinear_mixed with TM_JIT=1 and 0.
+Results still pending when this was written: build/pr/ab_other4.log (OFF23 medium CUDA fp64/CPU fp32, soft8 CUDA fp32),
+ab_8el4.log (agnesi8 CPU fp32/CUDA fp64, OMAT mix8 CUDA fp32), ab_more4.log, prof5.log.
