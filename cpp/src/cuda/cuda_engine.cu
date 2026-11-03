@@ -6381,8 +6381,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.st_cells.ensure(9 * size_t(S));
     CK(cudaMemcpyAsync(E.st_cells.p, E.image_cells, 9 * S * 8, cudaMemcpyDeviceToDevice, E.stream));
   }
+  // TM_GRAPH_UPDATE=0: destroy and re-instantiate the executable graph on every new key instead of trying
+  // cudaGraphExecUpdate first (#23, readout: a new neighbour-list version keeps the graph's topology, so only
+  // kernel parameters change and the update skips the instantiation)
+  static const bool graph_update = [] {
+    const char* v = std::getenv("TM_GRAPH_UPDATE");
+    return !(v && std::string(v) == "0");
+  }();
   if (!replay) {
-    E.drop_graph();
+    if (!graph_update) E.drop_graph();
     struct CapturedGraph {
       cudaGraph_t handle = nullptr;
       ~CapturedGraph() { if (handle) cudaGraphDestroy(handle); }
@@ -6392,7 +6399,16 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
              uintptr_t(E.st_fo.p),
              uintptr_t(E.st_vi.p), uintptr_t(E.st_ne.p));
     CK(cudaStreamEndCapture(E.stream, &gr.handle));
-    CK(cudaGraphInstantiate(&E.gexec, gr.handle, 0));
+    bool updated = false;
+    if (E.gexec) {
+      cudaGraphExecUpdateResultInfo info{};
+      updated = cudaGraphExecUpdate(E.gexec, gr.handle, &info) == cudaSuccess;
+      if (!updated) {
+        (void)cudaGetLastError();  // a topology change is not an error: instantiate afresh
+        E.drop_graph();
+      }
+    }
+    if (!updated) CK(cudaGraphInstantiate(&E.gexec, gr.handle, 0));
     std::copy(key, key + 8, E.gkey);
     std::copy(key, key + 8, E.gwarm);
   }
