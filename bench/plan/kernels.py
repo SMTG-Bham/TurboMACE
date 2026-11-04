@@ -799,7 +799,7 @@ def worker(case):
 
 def run_case(case, timeout):
     pkg = case["package"]
-    env = dict(os.environ, TM_PROFILE="1" if pkg == "tm" else "0", TM_GRAPH="0", **case.get("env", {}))
+    env = {**os.environ, "TM_PROFILE": "1" if pkg == "tm" else "0", "TM_GRAPH": "0", **case.get("env", {})}
     cmd = ["bash", str(HERE / "envs" / f"{ENV[pkg]}.sh"), "python", "-m", "bench.plan.kernels", "worker", json.dumps(case)]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, env=env)
     try:
@@ -939,7 +939,8 @@ def sweep(name, timeout, stop_min, only_pkgs=None, only_series=None, only_where=
                 if only_pkgs and pkg not in only_pkgs:
                     continue
                 key = (series, pkg, prec, extra.get("radial"), extra.get("spline_tol"))
-                case = dict(package=pkg, precision=prec, cfg=cfg, want=want, rows=sorted({r for r, _ in want}), **extra)
+                case = dict(package=pkg, precision=prec, cfg=cfg, want=want, rows=sorted({r for r, _ in want}))
+                case.update(extra)
                 if time_left_min() < stop_min or os.path.exists(HERE / "STOP"):
                     print("STOP: out of time", flush=True)
                     return

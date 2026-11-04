@@ -198,11 +198,11 @@ if rs:
     kline(axs[0], rs, "symcon", lambda p: p["atoms"], lambda p: ok(p) and p["C"] == 128 and p["lmax"] == 3 and p["corr"] == 3)
     axs[0].set_xscale("log"); axs[0].set_xlabel("nodes"); axs[0].set_ylabel("us per call (fwd+bwd, both layers)"); axs[0].set_title("C=128, l_max=3, corr 3")
     axs[0].legend(fontsize=7, frameon=False)
-    kline(axs[1], rs, "symcon", lambda p: p["corr"], lambda p: ok(p) and p["C"] == 64 and p["lmax"] == 3 and p["atoms"] > 5e4)
+    kline(axs[1], rs, "symcon", lambda p: p["corr"], lambda p: ok(p) and p["C"] == 64 and p["lmax"] == 3 and 5e4 < p["atoms"] < 2e5)
     axs[1].set_xlabel("correlation order"); axs[1].set_title("C=64, l_max=3, 1e5 nodes"); axs[1].set_xticks([2, 3, 4])
-    kline(axs[2], rs, "symcon", lambda p: p["lmax"], lambda p: ok(p) and p["C"] == 64 and p["corr"] == 3 and p["atoms"] > 5e4)
+    kline(axs[2], rs, "symcon", lambda p: p["lmax"], lambda p: ok(p) and p["C"] == 64 and p["corr"] == 3 and 5e4 < p["atoms"] < 2e5)
     axs[2].set_xlabel("l_max"); axs[2].set_title("C=64, corr 3, 1e5 nodes"); axs[2].set_xticks([1, 2, 3])
-    kline(axs[3], rs, "symcon", lambda p: p["C"], lambda p: ok(p) and p["lmax"] == 3 and p["corr"] == 3 and p["atoms"] > 5e4)
+    kline(axs[3], rs, "symcon", lambda p: p["C"], lambda p: ok(p) and p["lmax"] == 3 and p["corr"] == 3 and 5e4 < p["atoms"] < 2e5)
     axs[3].set_xscale("log", base=2); axs[3].set_xlabel("channels"); axs[3].set_title("l_max=3, corr 3, 1e5 nodes")
     fig.suptitle("K2 symmetric contraction fwd+bwd, A100-80")
     save(fig, "k2_symcon")
@@ -227,18 +227,17 @@ if rs:
                 ax.plot(*zip(*sorted(d.items())), "o-", ms=4, color=c, label=names[key])
         ax.set_xscale("log"); ax.set_yscale("log"); ax.set_xlabel("edges"); ax.set_ylabel("edges/s (radial + conv, fwd+bwd)")
         ax.set_title(prec + ", C=128, 8 Bessel functions"); ax.legend(fontsize=7, frameon=False)
-    # table build cost vs tolerance (fp64, 1.0e6 edges)
-    xs, mb, ld = [], [], []
-    for tol in (1e-5, 1e-7, 1e-10):
+    # table build cost vs tolerance (fp64, 8e5 edges): load + first call (spline tables are built at the first call)
+    xs, ld = [], []
+    for lab, mode, tol in (("exact", "exact", None), ("1e-5", "spline", 1e-5), ("1e-7", "spline", 1e-7), ("1e-10", "spline", 1e-10)):
         for r in rs:
             p = r["params"]
-            if r["package"] == "tm" and p.get("radial") == "spline" and p.get("spline_tol") == tol and r["precision"] == "fp64" and p.get("n") == 13 \
+            if r["package"] == "tm" and p.get("radial") == mode and p.get("spline_tol") == tol and r["precision"] == "fp64" and p.get("n") == 13 \
                     and p.get("nb", 8) == 8 and r["kernel"] == "radial":
-                xs.append(f"{tol:g}"); mb.append(r["extra"].get("table_mb") or 0); ld.append(r["extra"].get("load_s", 0) + r["extra"].get("first_call_s", 0))
+                xs.append(lab); ld.append(r["extra"].get("load_s", 0) + r["extra"].get("first_call_s", 0))
     if xs:
-        ax = axs[2]; ax.bar(xs, mb, color="#56B4E9"); ax.set_ylabel("table MB (device)"); ax.set_xlabel("spline tolerance")
-        ax2 = ax.twinx(); ax2.plot(xs, ld, "ko-"); ax2.set_ylabel("load + first call (s)"); ax2.spines["right"].set_visible(True)
-        ax.set_title("Table size and build cost, fp64")
+        axs[2].bar(xs, ld, color="#56B4E9"); axs[2].set_ylabel("load + first call (s)"); axs[2].set_xlabel("radial mode / spline tolerance")
+        axs[2].set_title("Table build cost (first call), fp64, C=128")
     fig.suptitle("K3 radial functions: exact MLP versus splines, A100-80")
     save(fig, "k3_radial")
 
@@ -293,21 +292,25 @@ if rs or allk6:
     fig.suptitle("K6 architecture-specific kernels, A100-80")
     save(fig, "k6_arch")
 
-# K7: pair terms
+# K7: pair terms. tm: ZBL op, and the transform's cost = radial op with the transform minus the radial op of the ZBL-only model (exact
+# MLP mode, where a transform would show; with splines it is folded into the tables). mt: the ZBL module and the transform module.
 rs = kload("K7")
 if rs:
     fig, axs = plt.subplots(1, 2, figsize=(11, 4.2))
+    def g(pkg, kern, ne, var=None, mode=None):
+        v = [r["metric"]["us"] for r in rs if r["package"] == pkg and r["kernel"] == kern and r["precision"] == "fp32"
+             and len(r["params"].get("zs") or [0, 0, 0]) == ne and r["params"]["n"] == 13 and (var is None or r["params"]["variant"] == var)
+             and (mode is None or r["params"].get("radial") == mode)]
+        return v[-1] if v else float("nan")
     for ax, ne in zip(axs, (3, 8)):
-        labs, seen = ["ZBL", "Agnesi", "Soft"], {}
-        for i, pkg in enumerate(("tm", "mt")):
-            vals = []
-            for kern, var in (("zbl", "agnesi"), ("agnesi", "agnesi"), ("soft", "soft")):
-                v = [r["metric"]["us"] for r in rs if r["package"] == pkg and r["kernel"] == kern and len(r["params"].get("zs") or [0, 0, 0]) == ne
-                     and r["params"]["n"] == 13 and r["params"].get("radial") in (None, "spline") and not (pkg == "tm" and kern != "zbl")]
-                vals.append(v[0] if v else float("nan"))
+        tm_z = g("tm", "zbl", ne, "agnesi", "spline"); mt_z = g("mt", "zbl", ne, "agnesi", "spline")
+        base = g("tm", "radial_op", ne, "zbl", "exact")
+        tm_t = [max(g("tm", v, ne, v, "exact") - base, 0.0) for v in ("agnesi", "soft")]
+        mt_t = [g("mt", v, ne, v, "spline") for v in ("agnesi", "soft")]
+        for i, (pkg, vals) in enumerate((("tm", [tm_z] + tm_t), ("mt", [mt_z] + mt_t))):
             ax.bar([j + (i - .5) * .4 for j in range(3)], vals, .4, color=COL[pkg], label=LAB[pkg])
-        ax.set_xticks(range(3)); ax.set_xticklabels(labs); ax.set_yscale("log"); ax.set_ylabel("us per call (fwd+bwd)")
-        ax.set_title(f"{ne} elements, ~8e5 edges, fp32 (tm: ZBL op only; transforms live in the radial op, see table)"); ax.title.set_fontsize(8)
+        ax.set_xticks(range(3)); ax.set_xticklabels(["ZBL", "Agnesi transform", "Soft transform"]); ax.set_yscale("log"); ax.set_ylabel("us per call (fwd+bwd)")
+        ax.set_title(f"{ne} elements, ~8e5 edges, fp32 (tm transform = exact-MLP radial op minus ZBL-only model; zero = below 1 us)", fontsize=7)
     axs[0].legend(fontsize=8, frameon=False)
     fig.suptitle("K7 pair terms (ZBL; Agnesi/Soft distance transforms), A100-80")
     save(fig, "k7_pair")
