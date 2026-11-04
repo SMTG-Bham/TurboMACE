@@ -45,6 +45,10 @@ def d1():
     md_rows("D1", [6], ["npt_langevin"], ["tm", "ts-tm", "ts-mt"])
 
 
+def d1fix():
+    md_rows("D1", [6, 12, 27], ["npt_bussi"], ["ts-tm"])
+
+
 def d2():
     md_rows("D2", [3, 6, 12, 27], ["nve", "nvt_langevin"], ["tm", "ts-tm", "ts-mt"])
     md_rows("D2", [6, 12], ["npt_bussi"], ["tm", "ts-tm"])

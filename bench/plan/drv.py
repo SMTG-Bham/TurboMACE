@@ -205,8 +205,7 @@ def md_ts(case, p):
     elif ens == "npt_langevin":
         kw["external_pressure"] = 0.0
     init_kw = {}
-    if ens == "npt_bussi":
-        init_kw.update(tau_p=p["tau_p"] * 1e-3, isothermal_compressibility=p["compressibility"])
+    # npt_bussi: torch-sim's default barostat time constant and compressibility (passing mine as physical units blew the cell up)
     integ = getattr(ts.Integrator, TS_INT[ens])
     # warm-up: 3 steps (compilation, caches)
     ts.integrate(state, model, integrator=integ, n_steps=3, temperature=T_KELVIN, timestep=p["dt"] * 1e-3,
