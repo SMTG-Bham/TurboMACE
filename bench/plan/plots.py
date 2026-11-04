@@ -141,3 +141,173 @@ if rs:
         pts = sorted(d.items()); ax.plot(*zip(*pts), "o-", ms=4, color=COL.get(p, "k"), label=LAB.get(p, p))
     ax.set_xscale("log"); ax.set_yscale("log"); ax.set_xlabel("atoms"); ax.set_ylabel("ms per build")
     ax.legend(fontsize=8, frameon=False); ax.set_title("Neighbour list, cutoff 6 A, 16 threads"); save(fig, "k8_neighbour_list")
+
+
+# 8. kernel micro-benchmarks K1-K7 (bench/plan/kernels.py), A100 GPU 0, one figure per row
+def kload(row):
+    out = [r for r in load(row) if r["status"] == "ok" and r.get("metric") and not r["kernel"].startswith("call_total")]
+    for r in out:
+        p = r["params"]
+        r["_p"] = p
+    return out
+
+
+def kpts(recs, kernel, prec, x, flt, pkg, field="us", col=None):
+    d = {}
+    for r in recs:
+        p = r["params"]
+        if r["kernel"] != kernel or r["precision"] != prec or r["package"] != pkg or not flt(p) or r["metric"].get(field) is None:
+            continue
+        if col and col(r) is False:
+            continue
+        d[x(p)] = r["metric"][field]
+    return sorted(d.items())
+
+
+def kline(ax, recs, kernel, x, flt, field="us", precs=("fp32", "fp64"), pkgs=("tm", "mt", "mt-cueq"), col=None, logy=True):
+    for pkg in pkgs:
+        for prec in precs:
+            pts = kpts(recs, kernel, prec, x, flt, pkg, field, col)
+            if pts:
+                ax.plot(*zip(*pts), "o-" if prec == "fp32" else "s--", ms=4, lw=1.4, color=COL[pkg], alpha=1 if prec == "fp32" else .6,
+                        label=f"{LAB[pkg]} {prec}")
+    ax.set_yscale("log" if logy else "linear")
+
+
+# K1: convolution fwd+bwd
+rs = kload("K1")
+if rs:
+    fig, axs = plt.subplots(1, 3, figsize=(14, 4))
+    kline(axs[0], rs, "conv", lambda p: p["edges"], lambda p: p["C"] == 128 and p["lmax"] == 3 and p["variant"] == "residual", "tflops")
+    axs[0].set_xscale("log"); axs[0].set_xlabel("edges"); axs[0].set_ylabel("TFLOP/s (nominal, fwd+bwd)")
+    axs[0].axhline(19.5, color="k", ls=":", lw=1); axs[0].text(1.2e4, 21, "fp32 peak 19.5", fontsize=7)
+    axs[0].axhline(9.7, color="k", ls=":", lw=1); axs[0].text(1.2e4, 10.5, "fp64 peak 9.7", fontsize=7)
+    axs[0].set_title("C=128, l_max=3"); axs[0].legend(fontsize=7, frameon=False)
+    kline(axs[1], rs, "conv", lambda p: p["lmax"], lambda p: p["C"] == 64 and p["n"] == 7 and p["variant"] == "residual")
+    axs[1].set_xlabel("l_max"); axs[1].set_ylabel("us per call (fwd+bwd, both layers)"); axs[1].set_title("C=64, ~1.3e5 edges")
+    kline(axs[2], rs, "conv", lambda p: p["C"], lambda p: p["lmax"] == 3 and p["n"] == 7 and p["variant"] == "residual")
+    axs[2].set_xscale("log", base=2); axs[2].set_xlabel("channels"); axs[2].set_title("l_max=3, ~1.3e5 edges")
+    fig.suptitle("K1 convolution (gather, tensor product, scatter) fwd+bwd, A100-80, MACE hidden C x 0e + C x 1o")
+    save(fig, "k1_conv")
+
+# K2: symmetric contraction
+rs = kload("K2")
+if rs:
+    fig, axs = plt.subplots(1, 4, figsize=(17, 4))
+    ok = lambda p: p.get("r_max") == 3.0
+    kline(axs[0], rs, "symcon", lambda p: p["atoms"], lambda p: ok(p) and p["C"] == 128 and p["lmax"] == 3 and p["corr"] == 3)
+    axs[0].set_xscale("log"); axs[0].set_xlabel("nodes"); axs[0].set_ylabel("us per call (fwd+bwd, both layers)"); axs[0].set_title("C=128, l_max=3, corr 3")
+    axs[0].legend(fontsize=7, frameon=False)
+    kline(axs[1], rs, "symcon", lambda p: p["corr"], lambda p: ok(p) and p["C"] == 64 and p["lmax"] == 3 and p["atoms"] > 5e4)
+    axs[1].set_xlabel("correlation order"); axs[1].set_title("C=64, l_max=3, 1e5 nodes"); axs[1].set_xticks([2, 3, 4])
+    kline(axs[2], rs, "symcon", lambda p: p["lmax"], lambda p: ok(p) and p["C"] == 64 and p["corr"] == 3 and p["atoms"] > 5e4)
+    axs[2].set_xlabel("l_max"); axs[2].set_title("C=64, corr 3, 1e5 nodes"); axs[2].set_xticks([1, 2, 3])
+    kline(axs[3], rs, "symcon", lambda p: p["C"], lambda p: ok(p) and p["lmax"] == 3 and p["corr"] == 3 and p["atoms"] > 5e4)
+    axs[3].set_xscale("log", base=2); axs[3].set_xlabel("channels"); axs[3].set_title("l_max=3, corr 3, 1e5 nodes")
+    fig.suptitle("K2 symmetric contraction fwd+bwd, A100-80")
+    save(fig, "k2_symcon")
+
+# K3: radial exact MLP versus splines
+rs = kload("K3")
+if rs:
+    fig, axs = plt.subplots(1, 3, figsize=(15, 4))
+    cols = {("tm", "exact", None): "#0072B2", ("tm", "spline", 1e-5): "#56B4E9", ("tm", "spline", 1e-7): "#009E73",
+            ("tm", "spline", 1e-10): "#D55E00", ("mt", None, None): "#999999"}
+    names = {("tm", "exact", None): "TurboMACE exact MLP", ("tm", "spline", 1e-5): "TurboMACE spline 1e-5",
+             ("tm", "spline", 1e-7): "TurboMACE spline 1e-7", ("tm", "spline", 1e-10): "TurboMACE spline 1e-10", ("mt", None, None): "mace-torch MLP"}
+    for ax, prec in zip(axs[:2], ("fp64", "fp32")):
+        for key, c in cols.items():
+            d = {}
+            for r in rs:
+                p = r["params"]
+                k = (r["package"], p.get("radial"), p.get("spline_tol")) if r["package"] == "tm" else ("mt", None, None)
+                if k == key and r["kernel"] == "radial+conv" and r["precision"] == prec and p.get("nb", 8) == 8:
+                    d[p["edges"]] = r["metric"]["edges_per_s"]
+            if d:
+                ax.plot(*zip(*sorted(d.items())), "o-", ms=4, color=c, label=names[key])
+        ax.set_xscale("log"); ax.set_yscale("log"); ax.set_xlabel("edges"); ax.set_ylabel("edges/s (radial + conv, fwd+bwd)")
+        ax.set_title(prec + ", C=128, 8 Bessel functions"); ax.legend(fontsize=7, frameon=False)
+    # table build cost vs tolerance (fp64, 1.0e6 edges)
+    xs, mb, ld = [], [], []
+    for tol in (1e-5, 1e-7, 1e-10):
+        for r in rs:
+            p = r["params"]
+            if r["package"] == "tm" and p.get("radial") == "spline" and p.get("spline_tol") == tol and r["precision"] == "fp64" and p.get("n") == 13 \
+                    and p.get("nb", 8) == 8 and r["kernel"] == "radial":
+                xs.append(f"{tol:g}"); mb.append(r["extra"].get("table_mb") or 0); ld.append(r["extra"].get("load_s", 0) + r["extra"].get("first_call_s", 0))
+    if xs:
+        ax = axs[2]; ax.bar(xs, mb, color="#56B4E9"); ax.set_ylabel("table MB (device)"); ax.set_xlabel("spline tolerance")
+        ax2 = ax.twinx(); ax2.plot(xs, ld, "ko-"); ax2.set_ylabel("load + first call (s)"); ax2.spines["right"].set_visible(True)
+        ax.set_title("Table size and build cost, fp64")
+    fig.suptitle("K3 radial functions: exact MLP versus splines, A100-80")
+    save(fig, "k3_radial")
+
+# K4: linear / element-linear against the number of elements
+rs = kload("K4")
+if rs:
+    fig, axs = plt.subplots(1, 2, figsize=(10, 4))
+    for ax, kern in zip(axs, ("linear", "elem_linear")):
+        kline(ax, rs, kern, lambda p: len(p["zs"]) if p.get("zs") else 3, lambda p: p["C"] == 128 and p["lmax"] == 3 and p["n"] == 7 and p["variant"] == "residual")
+        ax.set_xscale("log"); ax.set_xlabel("elements in the model"); ax.set_ylabel("us per call (fwd+bwd)"); ax.set_title(kern + ", C=128, 135x... 1715 atoms")
+    axs[0].legend(fontsize=7, frameon=False)
+    fig.suptitle("K4 linear and element-linear (channel mixing), A100-80")
+    save(fig, "k4_linear")
+
+# K5: density
+rs = kload("K5")
+if rs:
+    fig, axs = plt.subplots(1, 2, figsize=(10, 4))
+    for ax, kern in zip(axs, ("edge_sum", "node_div")):
+        kline(ax, rs, kern, lambda p: p["edges"], lambda p: True, pkgs=("tm", "mt"))
+        ax.set_xscale("log"); ax.set_xlabel("edges"); ax.set_ylabel("us per call (fwd+bwd)"); ax.set_title(kern)
+    axs[0].legend(fontsize=7, frameon=False)
+    fig.suptitle("K5 density normalisation, C=128 l_max=3, A100-80")
+    save(fig, "k5_density")
+
+# K6: nonlinear / attention / readout / embedding bars at ~1.3e5 edges, graph-replay gain
+rs = kload("K6")
+allk6 = load("K6")
+if rs or allk6:
+    fig, axs = plt.subplots(1, 2, figsize=(13, 4.2))
+    ks = ["gate", "edge_mlp", "readout", "embedding"]
+    w = 0.2
+    for i, pkg in enumerate(("tm", "mt")):
+        vals = []
+        for k in ks:
+            v = [r["metric"]["us"] for r in rs if r["package"] == pkg and r["kernel"] == k and r["precision"] == "fp32" and r["params"]["n"] == 7]
+            if not v:
+                v = [r["metric"]["us"] for r in rs if r["package"] == pkg and r["kernel"] == k and r["precision"] == "fp32" and r["params"]["n"] == 3]
+            vals.append(v[0] if v else float("nan"))
+        axs[0].bar([j + (i - .5) * 2 * w for j in range(len(ks))], vals, 2 * w, color=COL[pkg], label=LAB[pkg])
+    axs[0].set_xticks(range(len(ks))); axs[0].set_xticklabels(["nonlinear gate\n(n=7)", "attention edge MLP\n(n=7)", "multihead readout\n(n=3)", "embedding\n(n=3)"], fontsize=8)
+    axs[0].set_yscale("log"); axs[0].set_ylabel("us per call (fwd+bwd; embedding fwd)"); axs[0].legend(fontsize=8, frameon=False)
+    axs[0].set_title("fp32, C=128 (tm gate = fused node_div+add+gate; tm readout not isolable)")
+    g = defaultdict(dict)
+    for r in allk6:
+        if r["kernel"].startswith("call_total_graph") and r["status"] == "ok" and r["precision"] == "fp32":
+            g[r["kernel"][-1]][r["atoms"]] = r["metric"]["ms_per_call"]
+    for k, c, nm in (("0", "#56B4E9", "no graph replay"), ("1", "#0072B2", "CUDA graph replay")):
+        if g[k]:
+            axs[1].plot(*zip(*sorted(g[k].items())), "o-", color=c, label=nm)
+    axs[1].set_xlabel("atoms"); axs[1].set_ylabel("ms per call (energy+forces)"); axs[1].set_title("Graph replay, TurboMACE fp32 C=128"); axs[1].legend(fontsize=8, frameon=False)
+    fig.suptitle("K6 architecture-specific kernels, A100-80")
+    save(fig, "k6_arch")
+
+# K7: pair terms
+rs = kload("K7")
+if rs:
+    fig, axs = plt.subplots(1, 2, figsize=(11, 4.2))
+    for ax, ne in zip(axs, (3, 8)):
+        labs, seen = ["ZBL", "Agnesi", "Soft"], {}
+        for i, pkg in enumerate(("tm", "mt")):
+            vals = []
+            for kern, var in (("zbl", "agnesi"), ("agnesi", "agnesi"), ("soft", "soft")):
+                v = [r["metric"]["us"] for r in rs if r["package"] == pkg and r["kernel"] == kern and len(r["params"].get("zs") or [0, 0, 0]) == ne
+                     and r["params"]["n"] == 13 and r["params"].get("radial") in (None, "spline") and not (pkg == "tm" and kern != "zbl")]
+                vals.append(v[0] if v else float("nan"))
+            ax.bar([j + (i - .5) * .4 for j in range(3)], vals, .4, color=COL[pkg], label=LAB[pkg])
+        ax.set_xticks(range(3)); ax.set_xticklabels(labs); ax.set_yscale("log"); ax.set_ylabel("us per call (fwd+bwd)")
+        ax.set_title(f"{ne} elements, ~8e5 edges, fp32 (tm: ZBL op only; transforms live in the radial op, see table)"); ax.title.set_fontsize(8)
+    axs[0].legend(fontsize=8, frameon=False)
+    fig.suptitle("K7 pair terms (ZBL; Agnesi/Soft distance transforms), A100-80")
+    save(fig, "k7_pair")
