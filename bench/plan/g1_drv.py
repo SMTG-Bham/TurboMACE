@@ -41,8 +41,7 @@ PK = ["tm", "ts-tm", "ts-mt", "ase-tm", "ase-mt"]
 
 def d1():
     md_rows("D1", [6, 12, 27], ["nve", "nvt_langevin", "nvt_bussi", "npt_bussi"], PK)
-    md_rows("D1", [3], ["nve", "nvt_langevin"], PK)
-    md_rows("D1", [6, 12], ["nve"], ["tm", "ts-tm", "ts-mt"], "fp64")
+    md_rows("D1", [6, 12], ["nve"], ["tm", "ts-mt"], "fp64")
     md_rows("D1", [6], ["npt_langevin"], ["tm", "ts-tm", "ts-mt"])
 
 
@@ -65,11 +64,11 @@ def d3a():
 
 def d3b():
     relax_group("D3", 1000, ["tm", "ts-tm", "ts-mt"], ["lbfgs", "fire", "fire2", "bfgs"], [True, False], 0.05, 1)
-    relax_group("D3", 1000, ["tm", "ts-tm", "ts-mt"], ["lbfgs", "fire"], [True, False], 0.01, 1)
+    relax_group("D3", 1000, ["tm", "ts-tm", "ts-mt"], ["lbfgs"], [True], 0.01, 1)
 
 
 def d3c():
-    relax_group("D3", 10000, ["tm", "ts-tm"], ["lbfgs", "fire"], [True, False], 0.05, 1, timeout=5400)
+    relax_group("D3", 10000, ["tm", "ts-tm"], ["lbfgs"], [True, False], 0.05, 1, timeout=5400)
     relax_group("D3", 10000, ["ts-mt"], ["lbfgs"], [False], 0.05, 1, timeout=7200)
 
 
@@ -82,7 +81,7 @@ def d4():
 
 
 def u2():
-    sizes = [2, 3, 4, 6, 8, 10, 16]
+    sizes = [2, 4, 8, 16]
     variants = {"tm": {}, "tm-d3": {"dispersion": {"model": "d3", "method": "pbe", "atm": False}},
                 "tm-d3-atm": {"dispersion": {"model": "d3", "method": "pbe", "atm": True}},
                 "tm-d4": {"dispersion": {"model": "d4", "method": "pbe", "atm": False}},

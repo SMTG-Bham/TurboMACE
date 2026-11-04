@@ -27,12 +27,15 @@ def go(c):
 
 for spec in (3, 6):
     for prec in ("fp64", "fp32"):
-        for tol in (1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10):
-            go(case("tm", prec, spec, {"spline_tol": tol}))
+        if spec == 6:
+            for tol in (1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10):
+                go(case("tm", prec, spec, {"spline_tol": tol}))
+            go(case("tm", prec, spec, {"graph": 0}))
+            go(case("tm", prec, spec, {"graph": 1}))
+            go(case("tm", prec, spec, {"tile": 256}))
+        else:
+            go(case("tm", prec, spec, {"spline_tol": 1e-7}))
         go(case("tm", prec, spec, {"radial": "exact"}))
-        go(case("tm", prec, spec, {"graph": 0}))
-        go(case("tm", prec, spec, {"graph": 1}))
-        go(case("tm", prec, spec, {"tile": 128 if spec == 3 else 256}))
         go(case("mt", prec, spec))
         go(case("mt-cueq", prec, spec))
         for pkg in ("sx-cap", "sx-thr"):
