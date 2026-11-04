@@ -6,4 +6,4 @@ $R --pkgs tm --scope graph --prec fp32 --sizes 50,63,74,100,126 --stop-on-fail
 $R --pkgs tm --scope e2e --prec fp32 --sizes 50,63,74,100,126 --stop-on-fail
 $R --pkgs tm --scope graph --prec fp64 --sizes 50,63,100 --stop-on-fail
 $R --pkgs tm --scope e2e --prec fp64 --sizes 50,63,100 --stop-on-fail
-bash bench/plan/run_g1.sh sx python -m bench.plan.common run --row P1 --timeout 3600 --pkgs sx-cap,sx-thr --prec fp32 --sizes 50,58 --stop-on-fail
+bash bench/plan/run_g1.sh tm python -m bench.plan.common run --row P1 --timeout 3600 --pkgs sx-cap,sx-thr --prec fp32 --sizes 50,58 --stop-on-fail
