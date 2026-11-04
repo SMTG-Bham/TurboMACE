@@ -21,3 +21,4 @@ CLAUDE.local.md
 *.traj
 bench/plan/cache/
 logs/
+bench/plan/cache/
