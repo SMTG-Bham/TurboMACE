@@ -8,12 +8,12 @@ os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 R = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE"
 MODELS = {  # key: (mace-torch model, tmace file, sx json or None)
     "omat0": (f"{R}/models/mace-omat-0-medium.model", f"{R}/omat.tmace", f"{R}/sxl/omat.json"),
-    "mpa0": (f"{R}/models/mace-mpa-0-medium.model", f"{R}/tiling/build/dens/mpa0.tmace", None),
+    "mpa0": (f"{R}/models/mace-mpa-0-medium.model", f"{R}/models/mpa0.tmace", None),
     "off23s": (f"{R}/models/MACE-OFF23_small.model", f"{R}/models/off_small.tmace", None),
     "off23m": (f"{R}/models/MACE-OFF23_medium.model", f"{R}/models/off_medium.tmace", None),
 }
 REPEATS = {5: (1, 1, 1), 40: (2, 2, 2), 135: (3, 3, 3), 200: (5, 4, 2), 320: (4, 4, 4), 625: (5, 5, 5),
-           1000: (5, 5, 8), 2000: (10, 8, 5), 4000: (10, 10, 8), 8000: (16, 10, 10), 10000: (20, 10, 10)}
+           1000: (5, 5, 8), 2000: (10, 8, 5), 4000: (10, 10, 8), 8000: (16, 10, 10), 10000: (20, 10, 10), 98415: (27, 27, 27), 1080: (6, 6, 6)}
 REFDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ref")
 CAP_GB = float(os.environ.get("BENCH_RSS_CAP_GB", "150"))
 
@@ -39,6 +39,32 @@ def structure(kind, atoms):
                     if len(parts) >= n: break
                     w = m.copy(); w.rotate(rng.uniform(0, 360), rng.normal(size=3)); w.translate((3.1 * i, 3.1 * j, 3.1 * k)); parts.append(w)
         at = sum(parts[1:], parts[0]); at.set_cell([3.1 * side] * 3); at.set_pbc(True)
+    elif kind == "slab":  # SrTiO3 slab, 2 cells thick, vacuum along z (periodic box)
+        nx = int(round((atoms / 10) ** 0.5)); assert 10 * nx * nx == atoms, atoms
+        a = 3.905
+        cell = Atoms("SrTiO3", scaled_positions=[(0, 0, 0), (.5, .5, .5), (.5, .5, 0), (.5, 0, .5), (0, .5, .5)],
+                     cell=[a, a, a], pbc=True)
+        at = cell.repeat((nx, nx, 2)); at.center(vacuum=8.0, axis=2); at.pbc = True
+    elif kind == "triclinic":  # bulk SrTiO3 with a sheared cell (angles about 81-84 deg)
+        a = 3.905
+        cell = Atoms("SrTiO3", scaled_positions=[(0, 0, 0), (.5, .5, .5), (.5, .5, 0), (.5, 0, .5), (0, .5, .5)],
+                     cell=[a, a, a], pbc=True)
+        at = cell.repeat(REPEATS[atoms])
+        M = np.array([[1, 0, 0], [0.15, 1, 0], [0.1, 0.1, 1.0]])
+        at.set_cell(np.asarray(at.cell) @ M.T, scale_atoms=True)
+    elif kind == "droplet":  # n water molecules closest to the centre of a lattice, in a vacuum box (molecule in a box)
+        from ase.build import molecule
+        n = atoms // 3; assert 3 * n == atoms
+        m = molecule("H2O"); m.center()
+        rng = np.random.default_rng(3)
+        side = int(np.ceil(n ** (1 / 3))) + 2
+        c0 = 3.1 * (side - 1) / 2
+        pts = sorted(((i, j, k) for i in range(side) for j in range(side) for k in range(side)),
+                     key=lambda p: (3.1 * p[0] - c0) ** 2 + (3.1 * p[1] - c0) ** 2 + (3.1 * p[2] - c0) ** 2)[:n]
+        parts = []
+        for (i, j, k) in pts:
+            w = m.copy(); w.rotate(rng.uniform(0, 360), rng.normal(size=3)); w.translate((3.1 * i, 3.1 * j, 3.1 * k)); parts.append(w)
+        at = sum(parts[1:], parts[0]); at.set_cell([1, 1, 1]); at.center(vacuum=12.0); at.pbc = True
     else:
         raise ValueError(kind)
     at.rattle(0.05, seed=1)
@@ -67,7 +93,7 @@ def main():
            "structure": a.struct, "atoms": a.atoms, "batch": 1, "outputs": "efs", "scope": a.scope,
            "threads": a.threads, "status": "ok", "reason": "", "tag": a.tag, "metric": {}, "samples": 0, "fidelity": {},
            "provenance": {"host": platform.node(), "affinity_count": aff, "omp_num_threads": nthr,
-                          "env": {k: v for k, v in os.environ.items() if k.startswith("TM_") or k.startswith("OMP_")},
+                          "env": {k: v for k, v in os.environ.items() if k.startswith("TM_") or k.startswith("OMP_") or k.startswith("SYMMETRIX_")},
                           "date": time.strftime("%Y-%m-%d %H:%M:%S")}}
     done = {"v": False}
 
@@ -252,7 +278,7 @@ def tm_graph_efs(r, atoms):
 
 def extract_sx(mt_path, atoms, setup):
     import glob, shutil, tempfile, torch
-    cache = f"{R}/bench-plan-c/bench/plan/sxcache"; os.makedirs(cache, exist_ok=True)
+    cache = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sxcache"); os.makedirs(cache, exist_ok=True)
     out = f"{cache}/{os.path.basename(mt_path)}.json"
     if os.path.exists(out): return out
     t = time.perf_counter()
