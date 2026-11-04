@@ -11,7 +11,25 @@ def case(row, pkg, spec, variant, prec="fp32", scope="md", batch=1):
                 variant=variant, module="bench.plan.drv")
 
 
+def done(c):
+    import json
+    from bench.plan.common import OUT_DIR
+    f = OUT_DIR / f"{c['row']}-{c['package']}.jsonl"
+    if not f.exists():
+        return None
+    for l in open(f):
+        r = json.loads(l)
+        if (r.get("precision"), r.get("atoms"), r.get("variant"), r.get("scope")) == (c["precision"], c["atoms"], c["variant"], c["scope"]) \
+                and r["status"] in ("ok", "oom", "unsupported"):
+            return r
+    return None
+
+
 def go(c, timeout=3600):
+    r0 = done(c)
+    if r0:
+        print("skip (done)", c["row"], c["package"], c["atoms"], c["variant"], flush=True)
+        return r0
     if c["atoms"] and c["atoms"] <= 3000 and not ref_path(c).exists():
         r = run_case({**c, "package": "ref", "precision": "fp64", "scope": "graph", "variant": {}, "module": "bench.plan.common"}, 900)
         print("ref", c["atoms"], r["status"], flush=True)
