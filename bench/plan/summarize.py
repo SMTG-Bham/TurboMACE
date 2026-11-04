@@ -46,7 +46,9 @@ def ktable(row):
                 if r["status"] == "ok":
                     m = r["metric"]
                     t = f"{m['us']:.4g}"
-                    if m.get("tflops"):
+                    if m.get("tflops") and kern == "symcon":
+                        t += f" ({m['tflops']:.2f} eff. TF)"
+                    elif m.get("tflops"):
                         t += f" ({m['tflops']:.2f} TF" + (f", {m['pct_roofline']:.0f}%" if m.get("pct_roofline") else (f", {m['pct_peak']:.0f}% peak" if m.get("pct_peak") else "")) + ")"
                     cells.append(t)
                 else:

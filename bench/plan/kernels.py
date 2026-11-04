@@ -248,6 +248,7 @@ def parse_profile(text):
 
 def tm_samples(calls, names):
     """Per-call sum of the named ops (missing -> None if none present in any call)."""
+    names = list(names) + ["tile " + n for n in names]  # receiver-tiled plans name their ops "tile fwd ..."
     out = []
     for c in calls:
         if any(n in c for n in names):
@@ -320,7 +321,7 @@ def worker_tm(case, emit):
     if m:
         table_mb = float(m.group(1))
     notices = list(getattr(tm, "notices", []) or [])
-    prov_extra = dict(load_s=load_s, first_call_s=first_call_s, table_mb=table_mb, notices=notices[:3],
+    prov_extra = dict(tiled=any(k_.startswith("tile ") for c in calls for k_ in c), load_s=load_s, first_call_s=first_call_s, table_mb=table_mb, notices=notices[:3],
                       wall_ms=statistics.median(walls), peak_mem_mb=gpu_mem_mb(), edges=E, atoms=N,
                       ops_sum_ms=statistics.median([c["TOTAL"] for c in calls]) if calls else None)
     # flops / bytes from the program and the mace model
@@ -926,9 +927,13 @@ def sweep_items(name):
         raise ValueError(name)
 
 
-def sweep(name, timeout, stop_min, only_pkgs=None):
+def sweep(name, timeout, stop_min, only_pkgs=None, only_series=None, only_where=None):
     dead = set()
     for series, cfg, want, precs, pkgs, extra in sweep_items(name):
+        if only_series and series not in only_series:
+            continue
+        if only_where and not all(cfg.get(k) == v for k, v in only_where.items()):
+            continue
         for prec in precs:
             for pkg in pkgs:
                 if only_pkgs and pkg not in only_pkgs:
@@ -973,6 +978,9 @@ def main():
     sw.add_argument("--timeout", type=int, default=1500)
     sw.add_argument("--stop-min", type=float, default=90)
     sw.add_argument("--pkgs", default="")
+    sw.add_argument("--series", default="")
+    sw.add_argument("--where", default="{}", help="json of cfg values a case must match, e.g. '{\"lmax\": 4}'")
+    sw.add_argument("--prec", default="")
     r = sub.add_parser("case", help="run one case (driver side): --case '<json>'")
     r.add_argument("case")
     r.add_argument("--timeout", type=int, default=1500)
@@ -980,7 +988,7 @@ def main():
     if a.cmd == "worker":
         worker(json.loads(a.case))
     elif a.cmd == "sweep":
-        sweep(a.name, a.timeout, a.stop_min, set(a.pkgs.split(",")) - {""})
+        sweep(a.name, a.timeout, a.stop_min, set(a.pkgs.split(",")) - {""}, set(a.series.split(",")) - {""}, json.loads(a.where))
     else:
         case = json.loads(a.case)
         t0 = time.time()
