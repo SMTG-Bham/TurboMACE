@@ -177,7 +177,7 @@ def u1():
 
 
 def d1():
-    recs = latest(load("D1"), lambda r: (r["driver"], r["ensemble"], r["precision"], r["atoms"]))
+    recs = latest([r for r in load("D1") if "driver" in r], lambda r: (r["driver"], r["ensemble"], r["precision"], r["atoms"]))
     if not recs: return
     print("\n### D1 MD throughput (IceLake, 16 threads, 1000 atoms SrTiO3, OMAT-0, dt 1 fs, skin 0.5 A)\n")
     print("| ensemble | prec | driver | ms/step | atom-steps/s | ns/day | rebuilds (2N steps) | note |"); print("|" + "---|" * 8)

@@ -11,8 +11,8 @@ os.makedirs(OUT, exist_ok=True)
 # Okabe-Ito (colour-blind safe), fixed per package so colour follows the entity
 COL = {"tm": "#0072B2", "tm-tiled": "#56B4E9", "sx-cap": "#D55E00", "sx-thr": "#E69F00",
        "mt": "#999999", "mt-cueq": "#009E73", "vesin": "#CC79A7", "matscipy": "#999999",
-       "ase": "#000000", "torch-sim": "#009E73", "tm-old": "#0072B2"}
-       "ase": "#000000", "torch-sim": "#009E73", "ts-tm": "#56B4E9", "ts-mt": "#009E73", "ase-tm": "#0072B2", "ase-mt": "#000000"}
+       "ase": "#000000", "torch-sim": "#009E73", "ts-tm": "#56B4E9", "ts-mt": "#009E73", "ase-tm": "#0072B2", "ase-mt": "#000000",
+       "tm-old": "#0072B2"}
 LAB = {"tm": "TurboMACE", "tm-tiled": "TurboMACE (tiled)", "sx-cap": "Symmetrix\ncapacity", "sx-thr": "Symmetrix\nthroughput",
        "mt": "mace-torch", "mt-cueq": "mace-torch + cuEquivariance", "vesin": "vesin", "matscipy": "matscipy",
        "ase": "ASE", "torch-sim": "torch-sim", "ts-tm": "torch-sim + TurboMACE", "ts-mt": "torch-sim + mace-torch",
@@ -405,7 +405,7 @@ if recs:
 # 12. D1 CPU MD throughput
 recs = {}
 for r in load("D1"):
-    if r["status"] == "ok": recs[(r["driver"], r["ensemble"], r["precision"])] = r
+    if r["status"] == "ok" and "driver" in r: recs[(r["driver"], r["ensemble"], r["precision"])] = r
 if recs:
     drv = ["tm_md", "ase_tm", "ase_sx"]; cl = {"tm_md": COL["tm"], "ase_tm": COL["tm-tiled"], "ase_sx": COL["sx-thr"]}
     nm = {"tm_md": "turbomace.md", "ase_tm": "ASE + TurboMACE", "ase_sx": "ASE + Symmetrix"}
@@ -442,7 +442,7 @@ if rs:
     save(fig, "d5_interface_overhead")
 
 # D1 MD throughput
-rs = [r for r in load("D1") if r["status"] == "ok" and r["precision"] == "fp32" and spd(r)]
+rs = [r for r in load("D1") if r["status"] == "ok" and "driver" not in r and r["precision"] == "fp32" and spd(r)]
 if rs:
     ens = [e for e in ("nve", "nvt_langevin", "nvt_bussi", "npt_bussi") if any(vv(r)["ensemble"] == e for r in rs)]
     fig, axs = plt.subplots(1, len(ens), figsize=(3.6 * len(ens), 4), sharey=True, squeeze=False)
