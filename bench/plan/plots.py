@@ -9,10 +9,10 @@ D = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "baselines", 
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(D, "plots")
 os.makedirs(OUT, exist_ok=True)
 # Okabe-Ito (colour-blind safe), fixed per package so colour follows the entity
-COL = {"tm": "#0072B2", "tm-tiled": "#56B4E9", "sx-cap": "#D55E00", "sx-thr": "#E69F00",
-       "mt": "#999999", "mt-cueq": "#009E73", "vesin": "#CC79A7", "matscipy": "#999999",
-       "ase": "#000000", "torch-sim": "#009E73", "ts-tm": "#56B4E9", "ts-mt": "#009E73", "ase-tm": "#0072B2", "ase-mt": "#000000",
-       "tm-old": "#0072B2"}
+COL = {"tm": "#23883F", "tm-tiled": "#7FBF8E", "sx-cap": "#D55E00", "sx-thr": "#E69F00",
+       "mt": "#999999", "mt-cueq": "#0072B2", "vesin": "#CC79A7", "matscipy": "#999999",
+       "ase": "#000000", "torch-sim": "#CC79A7", "ts-tm": "#7FBF8E", "ts-mt": "#56B4E9", "ase-tm": "#23883F", "ase-mt": "#000000",
+       "tm-old": "#23883F"}
 LAB = {"tm": "TurboMACE", "tm-tiled": "TurboMACE (tiled)", "sx-cap": "Symmetrix\ncapacity", "sx-thr": "Symmetrix\nthroughput",
        "mt": "mace-torch", "mt-cueq": "mace-torch + cuEquivariance", "vesin": "vesin", "matscipy": "matscipy",
        "ase": "ASE", "torch-sim": "torch-sim", "ts-tm": "torch-sim + TurboMACE", "ts-mt": "torch-sim + mace-torch",

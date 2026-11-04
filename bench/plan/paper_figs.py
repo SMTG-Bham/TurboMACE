@@ -11,8 +11,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 D = os.path.join(HERE, "..", "baselines", "plan-2026-11")
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "paper_figs")
 os.makedirs(OUT, exist_ok=True)
-# Okabe-Ito; package order: Symmetrix, mace + cuEquivariance, TurboMACE
-BASE = {"sx": "#D55E00", "cueq": "#009E73", "tm": "#0072B2"}
+# Okabe-Ito for Symmetrix and cuEquivariance, logo green for TurboMACE; package order: Symmetrix, mace + cuEquivariance, TurboMACE
+BASE = {"sx": "#D55E00", "cueq": "#0072B2", "tm": "#23883F"}  # TurboMACE: the logo green (landing figure)
+MARK = {"sx": "s", "cueq": "^", "tm": "o"}  # shapes keep series apart without colour
 NAME = {"sx": "Symmetrix-XL", "cueq": r"MACE + cuEquivariance", "tm": "TurboMACE"}
 ORDER = ["sx", "cueq", "tm"]
 
@@ -62,7 +63,7 @@ for pkg in ORDER:
         x = [a for a, _ in s]; y = [v for a, (v, _) in s]
         ax.plot(x, y, ls, color=col, lw=1.6, zorder=3 if prec == "fp32" else 2)
         for a, (v, bad) in s:  # open marker: failed the fidelity gate
-            ax.plot(a, v, "o", ms=3.5, mfc="white" if bad else col, mec=col, zorder=4)
+            ax.plot(a, v, MARK[pkg], ms=3.8, mfc="white" if bad else col, mec=col, zorder=4)
 ax.set_xscale("log"); ax.set_yscale("log"); ax.set_xlabel("atoms"); ax.set_ylabel("atom-steps / s")
 h = [Line2D([], [], color=DARK[p], lw=2, label=NAME[p]) for p in ORDER]
 h += [Line2D([], [], color="0.3", lw=1.6, ls="-", label="fp32 (dark)"), Line2D([], [], color="0.3", lw=1.6, ls="--", label="fp64 (light)"),
