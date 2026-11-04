@@ -589,7 +589,7 @@ def relax_case(case):
     m["ms_per_call"] = 1e3 * m["wall_s"] / max(len(structs), 1)  # per structure
     m["evals_per_structure"] = m["atom_evals"] / natoms
     RELAX_CACHE.mkdir(parents=True, exist_ok=True)
-    write(RELAX_CACHE / f"{tag_of(case)}.xyz", [a if a is not None else structs[i] for i, a in enumerate(atoms)])
+    write(RELAX_CACHE / f"{tag_of(case)}.xyz", [(a if a is not None else structs[i]).copy() for i, a in enumerate(atoms)])
     m["tag"] = tag_of(case)
     return m
 
