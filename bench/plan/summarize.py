@@ -6,7 +6,7 @@ D = Path(__file__).resolve().parents[1] / "baselines" / "plan-2026-11"
 rows = sys.argv[1:] or ["P1", "P3", "P4", "P2", "P5", "P6"]
 for row in rows:
     recs = [json.loads(l) for f in sorted(glob.glob(str(D / f"{row}-*.jsonl"))) for l in open(f)]
-    if not recs:
+    if not recs or row in ("D1", "D2", "D3", "D4", "D5", "U2", "F1"):
         continue
     print(f"\n### {row}\n")
     cols = sorted({(r["package"], r["precision"], r["scope"]) for r in recs})
@@ -29,3 +29,6 @@ for row in rows:
             else:
                 cells.append(f"{r['status']}: {r['reason'][:50]}")
         print("| " + " | ".join(map(str, k)) + " | " + " | ".join(cells) + " |")
+if any(r in ("D1", "D2", "D3", "D4", "D5", "U2", "F1") for r in rows):
+    from bench.plan.summarize_g1 import run
+    run([r for r in rows if r in ("D1", "D2", "D3", "D4", "D5", "U2", "F1")])
