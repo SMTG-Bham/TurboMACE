@@ -25,7 +25,7 @@ def load(row, pkg=None):
     out = []
     for f in sorted(glob.glob(f"{D}/{row}-*.jsonl")):
         name = os.path.basename(f)[len(row) + 1:-6]
-        if "invalid" in name or "misclass" in name: continue
+        if "invalid" in name or "misclass" in name or name == "check": continue
         if pkg and name != pkg: continue
         for l in open(f):
             if l.strip():
