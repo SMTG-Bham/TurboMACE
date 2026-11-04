@@ -51,7 +51,7 @@ def line_plot(ax, recs, pk=lambda r: r["package"], x=lambda r: r["atoms"]):
 
 
 def save(fig, name):
-    fig.tight_layout(); fig.savefig(f"{OUT}/{name}.png"); plt.close(fig); print("wrote", name)
+    fig.tight_layout(rect=getattr(fig, "_rect", (0, 0, 1, 1))); fig.savefig(f"{OUT}/{name}.png"); plt.close(fig); print("wrote", name)
 
 
 # 1. GPU P1: speed vs size
@@ -179,7 +179,8 @@ if recs:
             ys = [next((r["metric"]["ms_per_call"] / base for r in reversed(rr) if r["tag"] == t), float("nan")) for t in sw]
             ax.barh([j + (i - .5) * .38 for j in range(len(sw))], ys, .36, color=COL["tm"], alpha=1 if i == 0 else .5, label=pr)
         ax.axvline(1, color="k", lw=.8); ax.set_yticks(range(len(sw))); ax.set_yticklabels([t.replace("=0", " off").replace("TM_", "") for t in sw], fontsize=7)
-        ax.set_xlabel("time / default"); ax.set_title(f"{m}, 16 threads"); ax.legend(fontsize=8, frameon=False)
+        ax.set_xlabel("time / default (bars start at 0.9)"); ax.set_xlim(0.9, 1.25); ax.set_title(f"{m}, 16 threads")
+    axs[0][0].legend(fontsize=8, frameon=False, loc="lower right"); fig.tight_layout()
     save(fig, "f3_ablation")
 
 # 9. K9 ISA levels: ms/call relative to v3 per case
@@ -193,7 +194,7 @@ if recs:
         ys = [d.get(c + (f"isa={isa}",), float("nan")) / d.get(c + ("isa=v3",), float("nan")) for c in cases]
         ax.bar([j + (i - 1.5) * w for j in range(len(cases))], ys, w - .02, label=isa, color=["#999999", "#0072B2", "#56B4E9", "#E69F00"][i])
     ax.axhline(1, color="k", lw=.8); ax.set_xticks(range(len(cases))); ax.set_xticklabels([f"{m}\n{n}\n{p}" for m, n, p in cases], fontsize=7)
-    ax.set_ylabel("ms/call relative to v3"); ax.set_title("TurboMACE CPU ISA levels, 16 threads"); ax.legend(fontsize=8, frameon=False, ncol=4)
+    ax.set_ylabel("ms/call relative to v3"); ax.set_title("TurboMACE CPU ISA levels, 16 threads"); ax.set_ylim(0, 1.55); ax.legend(fontsize=8, frameon=False, ncol=4, loc="upper center")
     save(fig, "k9_isa")
 
 # 10. P6 CPU structure kinds (atom-steps/s, ~1000 atoms, fp32 and fp64)
@@ -210,20 +211,21 @@ if latest:
                    [spd(latest[(p, prec, k)]) if (p, prec, k) in latest else 0 for k in kinds], w - .02, color=COL[p], label=LAB[p].replace("\n", " "))
         ax.set_xticks(range(len(kinds))); ax.set_xticklabels(kinds); ax.set_yscale("log"); ax.set_title(f"~1000 atoms, 16 threads, {prec}")
         ax.set_ylabel("atom-steps/s"); ax.grid(axis="x", visible=False)
-    axs[0].legend(fontsize=8, frameon=False); save(fig, "p6_cpu_structures")
+    h, l = axs[0].get_legend_handles_labels(); fig.legend(h, l, fontsize=8, frameon=False, ncol=len(pk), loc="lower center")
+    fig._rect = (0, 0.07, 1, 1); save(fig, "p6_cpu_structures")
 
 # 11. U1 setup: seconds to first call (fresh process), stacked import / export-or-load / first call
 recs = [r for r in load("U1") if r["device"] == "IceLake" and r["status"] == "ok" and "run2" in r.get("tag", "")]
 if recs:
-    fig, ax = plt.subplots(figsize=(9, 4)); labels = []; parts = {"import": [], "export/load": [], "first call": []}
+    fig, ax = plt.subplots(figsize=(10, 4.2)); labels = []; parts = {"import": [], "export/load": [], "first call": []}
     for r in recs:
-        st = r["provenance"].get("setup", {}); labels.append(f"{r['package']}\n{r['precision']}\n{r['tag'].replace('run2', '').strip().replace('_', ' ')}")
+        st = r["provenance"].get("setup", {}); labels.append(f"{r['package']}\n{r['precision']}\n{r['tag'].replace('run2', '').replace('cold_jit_cache_fresh_dir', 'cold JIT').replace('warm_jit_cache_same_dir', 'warm JIT').replace('source=', '').strip()}")
         parts["import"].append(st.get("import_s", 0)); parts["export/load"].append(st.get("export_s", 0) + st.get("extract_s", 0) + st.get("load_s", 0))
         parts["first call"].append(st.get("first_call_s", 0))
     b = [0] * len(recs)
     for (k, v), c in zip(parts.items(), ("#999999", "#0072B2", "#E69F00")):
         ax.bar(range(len(recs)), v, bottom=b, color=c, label=k); b = [x + y for x, y in zip(b, v)]
-    ax.set_xticks(range(len(recs))); ax.set_xticklabels(labels, fontsize=6); ax.set_yscale("log"); ax.set_ylabel("seconds"); ax.legend(fontsize=8, frameon=False)
+    ax.set_xticks(range(len(recs))); ax.set_xticklabels(labels, fontsize=7); ax.set_ylabel("seconds"); ax.legend(fontsize=8, frameon=False)
     ax.set_title("Setup cost on OMAT-0 (fresh process; Symmetrix cold = empty JIT cache)"); save(fig, "u1_setup")
 
 # 12. D1 CPU MD throughput
