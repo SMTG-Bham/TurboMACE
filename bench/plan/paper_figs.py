@@ -4,6 +4,7 @@ import glob, json, os, sys
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import matplotlib.patches
 from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 
@@ -94,3 +95,44 @@ ax.set_yscale("log"); ax.set_ylabel("largest system (atoms)"); ax.set_ylim(3e3, 
 ax.legend(handles=[Line2D([], [], color="0.3", lw=6, label="fp32 (dark)"), Line2D([], [], color="0.75", lw=6, label="fp64 (light)")],
           fontsize=7, frameon=False, loc="upper left")
 save(fig, "fig4_capacity")
+
+# ---- Fig. 5: batching (grouped bars in the style of torch-sim's README) --------------------------------
+PINK = "#CC79A7"
+BAR = [("sx-cap", "Symmetrix-XL (serial)", BASE["sx"], None), ("mt-cueq", "MACE + cuEquivariance", BASE["cueq"], None),
+       ("tm", "TurboMACE", BASE["tm"], None), ("ts-mt", "torch-sim + MACE", PINK, None),
+       ("ts-tm", "torch-sim + TurboMACE", BASE["tm"], "///")]
+SIZES = [5, 40, 135]; BATCH = [1, 8, 64, 512]
+
+
+def p2(name):
+    d = {}
+    for r in load("P2", name):
+        if (r["device"].startswith("A100") and r["precision"] == "fp32" and r["outputs"] == "efs" and r["atoms"] in SIZES
+                and r["batch"] in BATCH and r["status"] in ("ok", "oom")):
+            if r["status"] == "ok" and r["scope"] not in ("graph", "ase", "md", "torchsim"): continue
+            d[(r["atoms"], r["batch"])] = r["metric"].get("atom_steps_per_s") if r["status"] == "ok" else 0
+    return d
+
+
+data = {k: p2(k) for k, *_ in BAR}
+fig, axs = plt.subplots(1, 3, figsize=(7.2, 2.9), sharey=True)
+w = 0.16
+for ax, n in zip(axs, SIZES):
+    for i, (k, lab, col, hatch) in enumerate(BAR):
+        for j, b in enumerate(BATCH):
+            v = data[k].get((n, b))
+            x = j + (i - 2) * w
+            if v is None: continue
+            if v == 0:
+                ax.text(x, 1.3e1, "×", ha="center", va="center", fontsize=8, color=col); continue
+            ax.bar(x, v, w * .92, color=col, hatch=hatch, edgecolor="white" if not hatch else "white", lw=.4)
+    ax.set_yscale("log"); ax.set_ylim(10, 1e6); ax.set_xticks(range(len(BATCH))); ax.set_xticklabels(BATCH)
+    ax.set_xlabel("batch size"); ax.set_title(f"{n} atoms per structure", fontsize=8); ax.grid(axis="x", visible=False)
+axs[0].set_ylabel("atom-steps / s")
+fig.legend(handles=[matplotlib.patches.Patch(facecolor=c, hatch=h, edgecolor="white", label=l) for _, l, c, h in BAR] +
+           [Line2D([], [], color="0.3", marker="x", ls="", ms=5, label="out of memory")],
+           ncol=3, fontsize=7, frameon=False, loc="lower center", bbox_to_anchor=(0.5, -0.02))
+fig.tight_layout(rect=(0, 0.17, 1, 1))
+for ext in ("pdf", "png"):
+    fig.savefig(f"{OUT}/fig5_batching.{ext}")
+plt.close(fig); print("wrote fig5_batching")
