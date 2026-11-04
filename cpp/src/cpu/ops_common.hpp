@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -104,6 +105,8 @@ struct RadialFn {
   // true when R(s->t, r) == R(t->s, r) for every species pair by construction (no element-pair inputs).
   // The conv fused sender pass (TM_CONV_FUSE) relies on it; decided from the model, never from sampled edges.
   virtual bool direction_symmetric() const { return false; }
+  // edges with r >= cutoff() have zero weights and zero dE/dr (Verlet-skin edges): consumers may skip them
+  virtual double cutoff() const { return std::numeric_limits<double>::infinity(); }
 };
 RadialFn* get_radial(Engine& eng, int value_id);
 

@@ -1172,6 +1172,7 @@ struct RadialOp : Op, RadialFn {
 
   // pair-dependent groups use ordered (sender, receiver) inputs; the distance transforms are symmetric
   bool direction_symmetric() const override { return !pair_dependent; }
+  double cutoff() const override { return cut_rmax; }
 
   // ------------------------------------------------------------ materialised exact weights (#23 follow-up)
   // Exact mode on the CPU: forward() evaluates the radial MLP of every edge with exact_rows (blocks of kRexRows

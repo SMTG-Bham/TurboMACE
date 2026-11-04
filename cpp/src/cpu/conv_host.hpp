@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <cstdlib>
 #include <string>
 
@@ -22,17 +23,27 @@
 namespace turbomace {
 TM_PREC_BEGIN
 
+inline bool env_flag_zero(const char* n) {
+  const char* v = std::getenv(n);
+  return v && v[0] == '0';
+}
+
 // Per-edge convolution weights: a radial function evaluated on the fly, or a
 // materialised edge value (feature-dependent weights, e.g. the Att block).
 struct WeightSource {
   const RadialFn* R = nullptr;
   Value* V = nullptr;
   int64_t col0, ncol;
+  double rcut = std::numeric_limits<double>::infinity();  // edges with r >= rcut have zero weights (skin): skipped
   WeightSource(Engine& eng, int id, int64_t c0, int64_t nc) : col0(c0), ncol(nc) {
     Value& v = eng.val(id);
-    if (v.provider) R = static_cast<const RadialFn*>(v.provider);
-    else V = &v;
+    if (v.provider) {
+      R = static_cast<const RadialFn*>(v.provider);
+      static const bool skip = !env_flag_zero("TM_CONV_SKIP");
+      if (skip) rcut = R->cutoff();
+    } else V = &v;
   }
+  inline bool active(const Graph& g, int64_t e) const { return g.r[e] < rcut; }
   inline void get(const Graph& g, int64_t e, real* w, real* dw) const {
     if (R) {
       R->eval(g, e, col0, ncol, w, dw);
@@ -402,6 +413,7 @@ struct ConvOp : Op {
       hw.resize(size_t(max_d1 * Cn));
       Tb.resize(size_t(n_pairs_total));
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+        if (!R.active(g, e)) continue;
         R.get(g, e, w.p, nullptr);
         const real* Y = Yv.data.data() + e * nY;
         const int64_t s = g.sender[e];
@@ -492,6 +504,7 @@ struct ConvOp : Op {
         tmp.resize(size_t(Cn));
       }
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+        if (!R.active(g, e)) continue;
         R.get(g, e, w.p, dw.p);
         gw.zero(size_t(wncol));
         const real* Y = Yv.data.data() + e * nY;
@@ -579,6 +592,7 @@ struct ConvOp : Op {
       for (int64_t q0 = g.send_ptr[s]; q0 < g.send_ptr[s + 1]; ++q0) {
         const int64_t e = g.send_edges[q0];
         const int64_t n = g.receiver[e];
+        if (!R.active(g, e)) continue;
         R.get(g, e, w.p, nullptr);
         const real* Y = Yv.data.data() + e * nY;
         for (size_t ii = 0; ii < ins.size(); ++ii) {
