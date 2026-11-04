@@ -37,7 +37,7 @@ def ktable(row):
         for k in [k for k in keys if k[0] == kern]:
             cells, at, ed = [], "", ""
             for c in cols:
-                r = next((r for r in recs if key(r) == k and col(r) == c), None)
+                r = next((r for r in reversed(recs) if key(r) == k and col(r) == c), None)  # a later record (re-run) wins
                 if r is None:
                     cells.append("")
                     continue
