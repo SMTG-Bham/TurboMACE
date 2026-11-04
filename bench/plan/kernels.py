@@ -334,6 +334,8 @@ def worker_tm(case, emit):
               open(CACHE / f"flops-{cfg_key(cfg)}.json", "w"))  # per node; the mt workers (no safetensors) read it
     C = cfg["C"]
     kernels = []
+    base = dict(package="tm", model=f"syn:{cfg['variant']}", device="A100-80", precision=prec, structure="srtio3",
+                atoms=N, batch=1, outputs="ef", scope="graph", threads=None)
 
     def kern(row, kernel, fwd_names, bwd_names, flops=None, nbytes=None, **extra):
         f = tm_samples(calls, fwd_names) if fwd_names else []
@@ -359,14 +361,12 @@ def worker_tm(case, emit):
         kern("K5", "node_div", ["fwd node_div"], ["bwd node_div"])
         kern("K5", "edge_sum", ["fwd edge_sum"], ["bwd edge_sum"])
     if cfg["variant"] == "nonlinear":
-        kern("K6", "gate", ["fwd gate"], ["bwd gate"])
-        kern("K5", "node_div", ["fwd node_div"], ["bwd node_div"])
-        kern("K5", "edge_sum", ["fwd edge_sum"], ["bwd edge_sum"])
+        kern("K6", "gate", ["fwd nl_gate"], ["bwd nl_gate"])  # fused node_div + add + gate
     if cfg["variant"] == "att":
         kern("K6", "edge_mlp", ["fwd edge_mlp"], ["bwd edge_mlp"])
     if cfg["variant"] in ("zbl", "agnesi", "soft"):
         kern("K7", "zbl", ["fwd zbl"], ["bwd zbl"])
-        kern("K7", "radial(%s)" % cfg["variant"], ["fwd radial"], ["bwd radial"], radial=case.get("radial") or "spline")
+        kern("K7", cfg["variant"] if cfg["variant"] != "zbl" else "radial_op", ["fwd radial"], ["bwd radial"], radial=case.get("radial") or "spline", note="radial op (basis + transform + MLP or tables), not the transform alone")
     if cfg["variant"] == "embedding":
         from turbomace.embedding import joint_embedding, graph_embedding
         from turbomace.program import Program
@@ -385,10 +385,10 @@ def worker_tm(case, emit):
                                  ms_per_call=statistics.median(ts) * 1e-3), "samples": len(ts), "fidelity": None, **extra_prov(prov_extra)})
     if cfg["variant"] == "readout":
         pass
-    base = dict(package="tm", model=f"syn:{cfg['variant']}", device="A100-80", precision=prec, structure="srtio3",
-                atoms=N, batch=1, outputs="ef", scope="graph", threads=None)
     for k in kernels:
         if case.get("rows") and k["row"] not in case["rows"]:
+            continue
+        if case.get("want") and [k["row"], k["kernel"]] not in [list(w) for w in case["want"]]:
             continue
         if case.get("only") and k["kernel"] not in case["only"]:
             continue
@@ -407,9 +407,9 @@ def worker_tm(case, emit):
                    atom_steps_per_s=N / (met["us"] * 1e-6), peak_mem_mb=prov_extra["peak_mem_mb"])
         emit({**base, "row": k["row"], "kernel": k["kernel"], "params": params(cfg, case, N, E), "status": "ok",
               "reason": "", "metric": met, "samples": len(tot), "fidelity": None, **extra_prov(prov_extra),
-              **{x: k[x] for x in ("radial", "spline_tol") if x in k}})
+              **{x: k[x] for x in ("radial", "spline_tol", "note") if x in k}})
     # whole-call record (context for the share of the op in a call)
-    emit({**base, "row": case.get("row", "K1"), "kernel": "call_total" + case.get("tag", ""), "params": params(cfg, case, N, E), "status": "ok",
+    emit({**base, "row": case.get("row") or case["want"][0][0], "kernel": "call_total" + case.get("tag", ""), "params": params(cfg, case, N, E), "status": "ok",
           "reason": "all ops of the model, forces on", "metric": dict(us=statistics.median(walls) * 1e3, us_min=min(walls) * 1e3,
           us_max=max(walls) * 1e3, ms_per_call=statistics.median(walls), atom_steps_per_s=N / (statistics.median(walls) * 1e-3)),
           "samples": len(walls), "fidelity": None, **extra_prov(prov_extra), "ops_us": {k_: statistics.median([c[k_] for c in calls if k_ in c]) * 1e3 for k_ in sorted({k_ for c in calls for k_ in c})} if calls else {}})
@@ -615,6 +615,8 @@ def worker_mt(case, emit):
         if (row, kernel) not in [tuple(w) for w in case["want"]]:
             return
         try:
+            if not fns:
+                raise Unsupported("module not present in this model")
             res = [time_fb(r, l, bwd) for r, l in fns]
             done[(row, kernel)] = res
             finish(row, kernel, res, flops, nbytes, extra, bwd)
@@ -917,7 +919,7 @@ def sweep_items(name):
                     for n in (3, 7, 13, 30):
                         if mode == "exact" and n == 30:
                             continue
-                        ww = w + ([("K7", var)] if var != "zbl" else [])
+                        ww = w + ([("K7", var)] if var != "zbl" else [("K7", "radial_op")])
                         yield (f"{var}-{ne}el-{mode}", dict(variant=var, C=128, lmax=3, corr=3, n=n, zs=list(zs)), ww, ("fp32",),
                                ("tm", "mt") if mode == "spline" else ("tm",), dict(radial=mode))
     else:
