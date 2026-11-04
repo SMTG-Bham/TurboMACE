@@ -488,11 +488,31 @@ def relax_ts(case, structs, v):
     conv = ts.generate_force_convergence_fn(v["fmax"], include_cell_forces=v["cell"])
     pol = v.get("policy", "default")
 
-    def optimise(batch, auto):
-        return ts.optimize(batch, model, optimizer=opt, max_steps=STEPS, init_kwargs=init, convergence_fn=conv,
+    def optimise(batch, auto, steps=STEPS):
+        return ts.optimize(batch, model, optimizer=opt, max_steps=steps, init_kwargs=init, convergence_fn=conv,
                            autobatcher=auto)
 
-    optimise(structs[:min(len(structs), 8)], False)  # warm-up
+    optimise(structs[:min(len(structs), 8)], False, 1)  # warm-up
+    batcher = None
+    t0 = time.perf_counter()
+    if pol not in ("serial",) and not pol.startswith("static"):
+        # torch-sim sizes its batches by probing the model with growing states (minutes at 35 GB); the probe is done once
+        # per (package, precision) and its result and duration cached, so later cases reuse the same batch size
+        cache = CACHE / f"ts_scaler_{pkg}_{case['precision']}.json"
+        if cache.exists():
+            c = json.loads(cache.read_text())
+            batcher = ts.InFlightAutoBatcher(model, memory_scales_with=model._memory_scales_with, max_memory_scaler=c["scaler"])
+            cnt["setup_s"] = c["seconds"]
+            cnt["scaler"] = c["scaler"]
+        else:
+            batcher = ts.InFlightAutoBatcher(model, memory_scales_with=model._memory_scales_with)
+            optimise(structs, batcher, 1)
+            cnt["setup_s"] = time.perf_counter() - t0
+            cnt["scaler"] = float(batcher.max_memory_scaler)
+            CACHE.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({"scaler": cnt["scaler"], "seconds": cnt["setup_s"]}))
+    else:
+        cnt["setup_s"] = 0.0
     sync()
 
     def run():
@@ -506,7 +526,7 @@ def relax_ts(case, structs, v):
             for i in range(0, len(structs), size):
                 atoms += optimise(structs[i:i + size], False).to_atoms()
         else:
-            atoms = optimise(structs, True).to_atoms()
+            atoms = optimise(structs, batcher).to_atoms()
         sync()
         return atoms
     return cnt, run
@@ -578,7 +598,7 @@ def relax_case(case):
         atoms = [r.atoms if not r.failed else None for r in final]
         m.update(ev)
     elif pkg.startswith("ts-"):
-        ev = dict(atom_evals=aux["atoms"], model_calls=aux["calls"])
+        ev = dict(atom_evals=aux["atoms"], model_calls=aux["calls"], autobatcher_setup_s=aux["setup_s"], autobatcher_scaler=aux.get("scaler"))
         atoms = final
         m.update(ev)
     else:
