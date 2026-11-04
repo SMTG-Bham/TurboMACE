@@ -55,7 +55,7 @@ MODELS = {
     "off23m": dict(mt=TM / "models/MACE-OFF23_medium.model", tm=TM / "models/off_medium.tmace", sx=CACHE / "sxjson/off23m.json", elements=(1, 6, 8)),
 }
 ENV = {"tm": "tm", "mt": "tm", "ref": "tm", "mt-cueq": "cueq", "sx-cap": "sx", "sx-thr": "sx",
-       "ase-tm": "tm", "ts-tm": "tm", "ts-mt": "tm"}
+       "ase-tm": "tm", "ase-mt": "tm", "ts-tm": "tm", "ts-mt": "tm"}
 KEYS = ("row", "package", "model", "device", "precision", "structure", "spec", "atoms", "batch", "outputs", "scope",
         "threads", "variant")
 
