@@ -54,7 +54,10 @@ MODELS = {
     "off23s": dict(mt=TM / "models/MACE-OFF23_small.model", tm=TM / "models/off_small.tmace", sx=CACHE / "sxjson/off23s.json", elements=(1, 6, 8)),
     "off23m": dict(mt=TM / "models/MACE-OFF23_medium.model", tm=TM / "models/off_medium.tmace", sx=CACHE / "sxjson/off23m.json", elements=(1, 6, 8)),
 }
-ENV = {"tm": "tm", "mt": "tm", "ref": "tm", "mt-cueq": "cueq", "sx-cap": "sx", "sx-thr": "sx"}
+ENV = {"tm": "tm", "mt": "tm", "ref": "tm", "mt-cueq": "cueq", "sx-cap": "sx", "sx-thr": "sx",
+       "ase-tm": "tm", "ts-tm": "tm", "ts-mt": "tm"}
+KEYS = ("row", "package", "model", "device", "precision", "structure", "spec", "atoms", "batch", "outputs", "scope",
+        "threads", "variant")
 
 
 class Unsupported(Exception):
@@ -234,6 +237,39 @@ def stress_voigt_to_3x3(v):
     return np.array([[v[0], v[5], v[4]], [v[5], v[1], v[3]], [v[4], v[3], v[2]]])
 
 
+def load_tm(case, m=None):
+    """TurboMACE CUDA model for the case; ``variant`` may set ``spline_tol``, ``radial`` and ``tile``
+    (``"off"``: untiled, an int: that many rows per tile, default: the engine's automatic choice)."""
+    import torch
+    import turbomace
+
+    m = m or resolve(case["model"])
+    if m["tm"] is None:
+        raise Unsupported("no .tmace file for this model")
+    v = case.get("variant") or {}
+    if v.get("graph") is not None:
+        os.environ["TM_GRAPH"] = str(int(v["graph"]))
+    kw = {}
+    if v.get("spline_tol") is not None:
+        kw["spline_tol"] = v["spline_tol"]
+    if v.get("radial"):
+        kw["radial"] = v["radial"]
+    if m["tm"] == "program":
+        from turbomace.export.mace_export import export_model
+        src = export_model(torch.load(str(m["mt"]), map_location="cpu", weights_only=False))
+    else:
+        src = str(m["tm"])
+    tm = turbomace.load(src, device=os.environ.get("G1_DEV", "cuda"), precision=case["precision"], **kw)
+    t = v.get("tile")
+    if t == "off":
+        tm.engine.auto_tile = False
+        tm.engine.tile_rows = 0
+    elif t:
+        tm.engine.auto_tile = True
+        tm.engine.tile_rows = int(t)
+    return tm
+
+
 def build_tm(case):
     import numpy as np
     import torch
@@ -242,13 +278,7 @@ def build_tm(case):
     m = resolve(case["model"])
     if m["tm"] is None:
         raise Unsupported("no .tmace file for this model")
-    prec = case["precision"]
-    if m["tm"] == "program":
-        from turbomace.export.mace_export import export_model
-        tm = turbomace.load(export_model(torch.load(str(m["mt"]), map_location="cpu", weights_only=False)),
-                            device="cuda", precision=prec)
-    else:
-        tm = turbomace.load(str(m["tm"]), device="cuda", precision=prec)
+    tm = load_tm(case, m)
     ats = structure_batch(case)
     want_f, want_s = outputs_flags(case)
     if case["scope"] == "e2e":
@@ -300,6 +330,9 @@ def _mace_calc(case, cueq):
 
     m = resolve(case["model"])
     dt = "float32" if case["precision"] == "fp32" else "float64"
+    if (case.get("variant") or {}).get("tf32"):
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
     return MACECalculator(model_paths=str(m["mt"]), device="cuda", default_dtype=dt, enable_cueq=cueq)
 
 
@@ -398,12 +431,98 @@ def build_sx(case, profile):
     return call, "wall", result
 
 
+def build_ase_tm(case):
+    """TurboMACECalculator through ASE (scope ase): energy, forces, stress of an unchanged Atoms, calculator reset
+    every call (as the mace-torch ASE path), so the cost includes the calculator layer, the neighbour list
+    and the host transfer of the results."""
+    import numpy as np
+    from turbomace.ase import TurboMACECalculator
+
+    tm = load_tm(case)
+    calc = TurboMACECalculator(tm)
+    at = structure_batch(case)[0]
+    at.calc = calc
+    want_f, want_s = outputs_flags(case)
+
+    def call():
+        calc.reset()
+        at.get_potential_energy()
+        if want_f:
+            at.get_forces()
+        if want_s:
+            at.get_stress()
+
+    def result():
+        calc.reset()
+        return float(at.get_potential_energy()), np.array(at.get_forces()), stress_voigt_to_3x3(at.get_stress())
+    return call, "wall", result
+
+
+def _ts_runner(case, model, dtype):
+    """torch-sim ``ModelInterface`` forward on a SimState of the batch; positions are replaced by one of 8
+    jittered copies (1e-3 A, inside any Verlet skin) each call, so a model that reuses its neighbour list
+    does so as it would in dynamics."""
+    import numpy as np
+    import torch
+    import torch_sim as ts
+
+    ats = structure_batch(case)
+    state = ts.initialize_state(ats, device=torch.device("cuda"), dtype=dtype)
+    base = state.positions.clone()
+    g = torch.Generator(device="cuda").manual_seed(0)
+    ring = [base + 1e-3 * torch.randn(base.shape, generator=g, device="cuda", dtype=base.dtype) for _ in range(8)]
+    k = [0]
+    n0 = len(ats[0])
+
+    def call():
+        state.positions = ring[k[0] % 8]
+        k[0] += 1
+        model(state)
+
+    def result():
+        state.positions = base
+        r = model(state)
+        s = r["stress"].detach().cpu().double().numpy().reshape(-1, 3, 3)[0] if "stress" in r else None
+        return (float(r["energy"].detach().cpu().double().numpy().reshape(-1)[0]),
+                r["forces"].detach().cpu().double().numpy()[:n0], s)
+    return call, "cuda", result
+
+
+def build_ts_tm(case):
+    import torch
+    from turbomace.torchsim import TorchSimModel
+
+    want_f, want_s = outputs_flags(case)
+    model = TorchSimModel(load_tm(case), compute_forces=want_f, compute_stress=want_s)
+    call, kind, result = _ts_runner(case, model, torch.float64)
+    return call, kind, result
+
+
+def build_ts_mt(case):
+    import torch
+    from torch_sim.models.mace import MaceModel
+
+    m = resolve(case["model"])
+    want_f, want_s = outputs_flags(case)
+    f32 = case["precision"] == "fp32"
+    dt = torch.float32 if f32 else torch.float64
+    model = MaceModel(model=str(m["mt"]), device=torch.device("cuda"), dtype=dt, compute_forces=want_f,
+                      compute_stress=want_s)
+    return _ts_runner(case, model, dt)
+
+
 def build(case):
     pkg = case["package"]
     if pkg == "tm":
         return build_tm(case)
     if pkg == "mt":
         return build_mt(case)
+    if pkg == "ase-tm":
+        return build_ase_tm(case)
+    if pkg == "ts-tm":
+        return build_ts_tm(case)
+    if pkg == "ts-mt":
+        return build_ts_mt(case)
     if pkg == "mt-cueq":
         return build_mt(case, cueq=True)
     if pkg == "ref":
@@ -437,8 +556,7 @@ def worker(case):
     import numpy as np
     import torch
 
-    rec = {k: case[k] for k in ("row", "package", "model", "device", "precision", "structure", "atoms", "batch",
-                                "outputs", "scope", "threads") if k in case}
+    rec = {k: case[k] for k in KEYS if k in case}
     rec.update(status="ok", reason="", metric=None, samples=0, fidelity=None)
     print("affinity cpus:", len(os.sched_getaffinity(0)), flush=True)
     try:
@@ -470,9 +588,9 @@ def worker(case):
 def run_case(case, timeout=900):
     """Run one case in a fresh subprocess; returns the record (never raises)."""
     pkg = case["package"]
-    cmd = ["bash", str(HERE / "envs" / f"{ENV[pkg]}.sh"), "python", "-m", "bench.plan.common", "worker", json.dumps(case)]
-    base = {k: case[k] for k in ("row", "package", "model", "device", "precision", "structure", "atoms", "batch",
-                                 "outputs", "scope", "threads") if k in case}
+    cmd = ["bash", str(HERE / "envs" / f"{ENV[pkg]}.sh"), "python", "-m", case.get("module", "bench.plan.common"), "worker",
+           json.dumps(case)]
+    base = {k: case[k] for k in KEYS if k in case}
     t0 = time.time()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
@@ -531,6 +649,12 @@ def driver(a):
                                     scope=scope, threads=None)
                         if pkg in ("tm", "mt", "mt-cueq") and scope == "ase":
                             case["scope"] = "ase" if pkg != "tm" else "e2e"
+                        if pkg == "ase-tm":
+                            case["scope"] = "ase"
+                        if pkg.startswith("ts-"):
+                            case["scope"] = "torchsim"
+                        if a.variant:
+                            case["variant"] = json.loads(a.variant)
                         if prec == "fp32" or True:
                             if n <= FID_MAX_ATOMS and batch == 1 and not ref_path(case).exists():
                                 r = run_case({**case, "package": "ref", "precision": "fp64", "scope": "graph"}, 900)
@@ -561,6 +685,7 @@ def main():
     r.add_argument("--batches", default="1")
     r.add_argument("--scope", default="graph", help="graph or e2e/ase (sx is always ase)")
     r.add_argument("--timeout", type=int, default=900)
+    r.add_argument("--variant", default=None, help="JSON dict: spline_tol, radial, tile, tf32 (recorded in the record)")
     r.add_argument("--stop-on-fail", action="store_true", help="skip larger sizes of a package after oom/failed")
     r.add_argument("--skip-sx-fp64", action="store_true")
     a = ap.parse_args()

@@ -62,7 +62,7 @@ for row in rows:
         ktable(row)
         continue
     recs = [json.loads(l) for f in sorted(glob.glob(str(D / f"{row}-*.jsonl"))) for l in open(f)]
-    if not recs:
+    if not recs or row in ("D1", "D2", "D3", "D4", "D5", "U2", "F1"):
         continue
     print(f"\n### {row}\n")
 
@@ -191,3 +191,6 @@ if __name__ == "__main__":
     rows = sys.argv[1:] or ["P1", "P3", "P4", "P2", "P5", "P6", "S1", "F3", "K9", "U1", "D1"]
     for row in rows:
         {"S1": s1, "F3": f3, "K9": k9, "U1": u1, "D1": d1}.get(row, lambda: generic(row))()
+if any(r in ("D1", "D2", "D3", "D4", "D5", "U2", "F1") for r in rows):
+    from bench.plan.summarize_g1 import run
+    run([r for r in rows if r in ("D1", "D2", "D3", "D4", "D5", "U2", "F1")])
