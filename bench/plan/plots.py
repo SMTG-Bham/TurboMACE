@@ -100,11 +100,19 @@ if rs:
         ax.set_title(f"{n} atoms per structure"); ax.set_xlabel("batch size")
     save(fig, "p2_batch")
 
-# 5. CPU P1 (ASE scope, 16 threads)
+# 5. CPU P1 (ASE scope, 16 threads); the dashed TurboMACE line is main after the skin-edge fix
+# (bench/cpu_vs_sx, CPU-SPEEDUP.md table, ms per call -> atom-steps/s)
+CPU_VS_SX = {"fp64": {40: (9.25, 11.8, 11.4), 135: (20.7, 25.4, 22.1), 1000: (116.8, 118.2, 101.2),
+                      4000: (459.7, 461.9, 386.8), 10000: (1153.7, 1144.1, 957.9)},
+             "fp32": {40: (6.81, 7.4, 6.95), 135: (12.5, 14.9, 12.5), 1000: (60.5, 66.9, 56.4),
+                      4000: (226.0, 255.2, 211.5), 10000: (562.7, 632.0, 522.6)}}
 fig, axs = plt.subplots(1, 2, figsize=(10, 4), sharey=True)
 for ax, prec in zip(axs, ("fp64", "fp32")):
     rs = [r for r in load("P1") if r["device"] == "IceLake" and r["precision"] == prec and r["scope"] == "ase"]
     line_plot(ax, rs); ax.set_xlabel("atoms"); ax.set_title(f"Ice Lake, 16 threads, ASE scope, {prec}")
+    n = sorted(CPU_VS_SX[prec])
+    ax.plot(n, [k * 1000 / CPU_VS_SX[prec][k][2] for k in n], "o--", ms=4, color=COL["tm"], label="TurboMACE (skin-edge fix)")
+    ax.legend(fontsize=8, frameon=False)
 save(fig, "p1_cpu")
 
 # 6. CPU strong scaling S1 (fp64, 4000 atoms)
@@ -133,19 +141,3 @@ if rs:
         pts = sorted(d.items()); ax.plot(*zip(*pts), "o-", ms=4, color=COL.get(p, "k"), label=LAB.get(p, p))
     ax.set_xscale("log"); ax.set_yscale("log"); ax.set_xlabel("atoms"); ax.set_ylabel("ms per build")
     ax.legend(fontsize=8, frameon=False); ax.set_title("Neighbour list, cutoff 6 A, 16 threads"); save(fig, "k8_neighbour_list")
-
-# 8. CPU TurboMACE vs Symmetrix after the skin-edge fix (ASE scope, 16 threads). Ice Lake, ms per call, from
-# bench/cpu_vs_sx (CPU-SPEEDUP.md table: Symmetrix capacity profile, TM before and after the skip).
-CPU_VS_SX = {"fp64": {40: (9.25, 11.8, 11.4), 135: (20.7, 25.4, 22.1), 1000: (116.8, 118.2, 101.2),
-                      4000: (459.7, 461.9, 386.8), 10000: (1153.7, 1144.1, 957.9)},
-             "fp32": {40: (6.81, 7.4, 6.95), 135: (12.5, 14.9, 12.5), 1000: (60.5, 66.9, 56.4),
-                      4000: (226.0, 255.2, 211.5), 10000: (562.7, 632.0, 522.6)}}
-fig, ax = plt.subplots(figsize=(6.5, 4))
-for prec, ls in (("fp64", "-"), ("fp32", "--")):
-    n = sorted(CPU_VS_SX[prec])
-    ax.plot(n, [CPU_VS_SX[prec][k][0] / CPU_VS_SX[prec][k][1] for k in n], "o" + ls, color="#999999", label=f"{prec} before fix")
-    ax.plot(n, [CPU_VS_SX[prec][k][0] / CPU_VS_SX[prec][k][2] for k in n], "o" + ls, color=COL["tm"], label=f"{prec} after fix")
-ax.axhline(1, color="k", lw=.8); ax.axhline(2, color="k", lw=.8, ls=":")
-ax.text(40, 2.03, "target 2x", fontsize=8); ax.set_xscale("log"); ax.set_xlabel("atoms")
-ax.set_ylabel("speed of TurboMACE / Symmetrix"); ax.set_ylim(0, 2.3); ax.legend(fontsize=8, frameon=False)
-ax.set_title("CPU vs Symmetrix, ASE scope, 16 threads"); save(fig, "cpu_vs_sx")
