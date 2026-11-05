@@ -1,12 +1,12 @@
 """A Nose-Hoover chain acting on one group of momenta per system (private helper of :mod:`turbomace.md.mtk`).
 
-Written from G. J. Martyna, M. L. Klein and M. Tuckerman, J. Chem. Phys. 97, 2635 (1992) (the chain equations,
-their eqs. 2.13-2.16 and conserved quantity eq. 2.17), with the reversible integrator of G. J. Martyna,
-M. E. Tuckerman, D. J. Tobias and M. L. Klein, Mol. Phys. 87, 1117 (1996), Sec. 4 (the half-step propagator
-``exp(iL_NHC dt/2)`` built from Trotter factorisations, with ``n_c`` multiple time steps and the Suzuki-Yoshida
-weights of their eq. 30), as summarised by M. E. Tuckerman, J. Alejandre, R. Lopez-Rendon, A. L. Jochim and
-G. J. Martyna, J. Phys. A 39, 5629 (2006), eqs. 46-47 (and Shinohara, arXiv:2603.24061, eqs. 12-15 and 74 for
-the barostat chain).
+Written from G. J. Martyna, M. L. Klein and M. Tuckerman, J. Chem. Phys. 97, 2635 (1992) (the chain equations
+and their conserved quantity), with the reversible integrator of G. J. Martyna, M. E. Tuckerman, D. J. Tobias
+and M. L. Klein, Mol. Phys. 87, 1117 (1996) (the half-step propagator ``exp(iL_NHC dt/2)`` as a Trotter
+factorisation with ``n_c`` multiple time steps and Suzuki-Yoshida weights), as used for the barostat chain by
+M. E. Tuckerman, J. Alejandre, R. Lopez-Rendon, A. L. Jochim and G. J. Martyna, J. Phys. A 39, 5629 (2006) and
+K. Shinohara, arXiv:2603.24061 (2026), eqs. 12-15 (forces and masses), 74 (the barostat chain operator) and
+46-47 (the Suzuki-Yoshida factorisation).
 
 The chain thermostats ``ndof`` quadratic degrees of freedom whose kinetic energy is ``ke2 / 2`` (``ke2 = sum p^2/m``):
 
@@ -15,7 +15,7 @@ The chain thermostats ``ndof`` quadratic degrees of freedom whose kinetic energy
     d p_xi_j / dt = (p_xi_{j-1}^2 / Q_{j-1} - kT) - p_xi_j p_xi_{j+1} / Q_{j+1}     (last: no friction term)
     d p / dt = -(p_xi_1 / Q_1) p
 
-with ``Q_1 = ndof kT tau^2`` and ``Q_j = kT tau^2`` (Martyna, Klein and Tuckerman 1992, Sec. II.B). Its energy
+with ``Q_1 = ndof kT tau^2`` and ``Q_j = kT tau^2`` (Shinohara 2026, eq. 13). Its energy
 ``sum p_xi_j^2 / (2 Q_j) + ndof kT xi_1 + kT sum_{j>1} xi_j`` is the chain's part of the conserved quantity.
 
 Everything is batched over systems: ``xi`` and ``pxi`` are ``(S, M)`` tensors, ``ndof``, ``kt`` and ``ke2`` ``(S,)``.
@@ -28,7 +28,7 @@ import torch
 
 _W3 = 1.0 / (2.0 - 2.0 ** (1.0 / 3.0))
 _W5 = 1.0 / (4.0 - 4.0 ** (1.0 / 3.0))
-#: Suzuki-Yoshida weights (Martyna et al. 1996, eq. 30; Tuckerman et al. 2006, eq. 47).
+#: Suzuki-Yoshida weights (Martyna et al. 1996; Shinohara 2026, eq. 47).
 SUZUKI_YOSHIDA = {1: (1.0,), 3: (_W3, 1.0 - 2.0 * _W3, _W3), 5: (_W5, _W5, 1.0 - 4.0 * _W5, _W5, _W5)}
 
 
@@ -44,7 +44,7 @@ def half_step(xi, pxi, q, ke2, ndof, kt, h, steps=1, order=3):
     thermostatted momenta are scaled.
 
     ``ke2`` is ``sum p^2/m`` of the thermostatted momenta at the start. The step is the symmetric factorisation of
-    Martyna et al. (1996), Sec. 4: ``steps`` sub-steps, each split by the Suzuki-Yoshida weights of ``order``.
+    Martyna et al. (1996): ``steps`` sub-steps, each split by the Suzuki-Yoshida weights of ``order``.
     """
     m = pxi.shape[1]
     scale = torch.ones_like(ke2)

@@ -3,13 +3,13 @@
 Written from the papers:
 
 * G. J. Martyna, D. J. Tobias and M. L. Klein, J. Chem. Phys. 101, 4177 (1994) (MTK): the isotropic equations of
-  motion (their eqs. 2.9-2.10, cell velocity ``v_eps = p_eps/W`` with ``V = V0 exp(3 eps)``) and the fully
-  flexible ones (eqs. 2.17-2.18, cell velocity matrix ``v_g = p_g/W_g``), with the ``1/N_f`` kinetic terms that
+  motion (cell velocity ``v_eps = p_eps/W`` with ``V = V0 exp(3 eps)``) and the fully flexible ones (cell
+  velocity matrix ``v_g = p_g/W_g``), with the ``1/N_f`` kinetic terms that
   make them sample the isothermal-isobaric ensemble, and the barostat masses ``W = (N_f + d) kT tau^2`` and
   ``W_g = (N_f + d) kT tau^2 / d``.
 * M. E. Tuckerman, J. Alejandre, R. Lopez-Rendon, A. L. Jochim and G. J. Martyna, J. Phys. A 39, 5629 (2006):
-  the measure-preserving, time-reversible integrator (their eqs. 2.25-2.28 for the isotropic case and
-  Sec. 3 for the flexible cell): a symmetric Trotter factorisation
+  the measure-preserving, time-reversible integrator (isotropic and flexible cell; restated with equation numbers
+  in Shinohara 2026, eqs. 66 and 69): a symmetric Trotter factorisation
   ``NHC_baro(dt/2) NHC_part(dt/2) L_eps2(dt/2) L_2(dt/2) L_eps1(dt) L_1(dt) L_2(dt/2) L_eps2(dt/2) NHC_part(dt/2)
   NHC_baro(dt/2)``. The barostat momentum is thermostatted by its own Nose-Hoover chain
   (:mod:`turbomace.md._chain`), the particles by the ensemble's thermostat.
@@ -37,6 +37,7 @@ import torch
 from ase import units
 
 from . import _chain
+from . import integrators as integ
 from .component import Barostat, Stage, finite, positive
 
 __all__ = ["IsotropicMTK", "MTK", "MaskedMTK"]
@@ -138,7 +139,7 @@ class _MTKBase(Barostat):
             m = self._expm_cell(st, cs["p"], wb, vg)
             st.pos.copy_(_row_apply(st.pos, m, st.system))
             tr = vg.diagonal(dim1=1, dim2=2).sum(1)
-            st.set_cell(st.cell @ m, st.volume * torch.exp(tr * st.dt))
+            st.set_cell(self._orient(st, cs, st.cell @ m), st.volume * torch.exp(tr * st.dt))
         else:
             self._scale_velocities(st, self._cell_velocity(st, cs["p"], wb), half)
             cs["p"].add_(self._force(st, p0), alpha=half)
@@ -147,9 +148,13 @@ class _MTKBase(Barostat):
     def _expm_cell(self, st, p, wb, vg):
         return _sym_expm(vg * st.dt)
 
+    def _orient(self, st, cs, cell):
+        """The new cell (variants whose steps do not commute rotate the whole system back here)."""
+        return cell
+
     def energy(self, st):
         """``sum p^2/(2W) + P V`` plus the barostat chain's energy (eV per system): the barostat's part of the
-        conserved quantity (MTK eq. 2.11; Tuckerman et al. 2006; Shinohara eq. 17)."""
+        conserved quantity (Martyna et al. 1994; Tuckerman et al. 2006; Shinohara 2026, eq. 17)."""
         cs = st.cstate
         wb, nb, q = self._masses(st)
         return (0.5 * self._ke2(cs["p"], wb) + self.pressure * units.GPa * st.volume
@@ -175,8 +180,7 @@ _DOC_PARAMS = """
 
 
 class IsotropicMTK(_MTKBase):
-    __doc__ = """Isotropic MTK barostat (Martyna, Tobias and Klein 1994, eqs. 2.9-2.10; integrator of Tuckerman et
-    al. 2006, eqs. 2.25-2.28): the cell keeps its shape and its volume follows
+    __doc__ = """Isotropic MTK barostat (Martyna, Tobias and Klein 1994; integrator of Tuckerman et al. 2006): the cell keeps its shape and its volume follows
 
     ``dV/dt = 3 V p_eps/W``, ``dp_eps/dt = (1 + 3/N_f) 2K - tr W - 3 V P0 - (p_xi1/Q'_1) p_eps``,
 
@@ -216,14 +220,15 @@ class IsotropicMTK(_MTKBase):
 
 
 class MTK(_MTKBase):
-    __doc__ = """Fully flexible MTK barostat (Martyna, Tobias and Klein 1994, eqs. 2.17-2.18; integrator of
-    Tuckerman et al. 2006, Sec. 3): every cell length and angle fluctuates,
+    __doc__ = """Fully flexible MTK barostat (Martyna, Tobias and Klein 1994; integrator of Tuckerman et al. 2006;
+    the equations as Shinohara 2026, eqs. 14a-d with every axis active): every cell length and angle fluctuates,
 
     ``dh/dt = (p_g/W_g) h``, ``dp_g/dt = V (P_int - P0 I) + (2K/N_f) I - (p_xi1/Q'_1) p_g``,
 
     with ``dx/dt = v + (p_g/W_g) x`` and ``dv/dt = F/m - (p_g + tr(p_g)/N_f I) v / W_g``. The cell momentum is kept
-    symmetric (the force is symmetrised), so the cell does not rotate; its chain thermostats the 6 independent
-    components. Positions, cell and velocities move by matrix exponentials of the symmetric ``v_g``.
+    symmetric (the force is symmetrised) and its chain thermostats the 6 independent components; the slow rotation
+    that products of non-commuting symmetric steps still accumulate is removed after each step by rotating the
+    whole system back to the input cell's orientation (polar decomposition, as ``CRescale(anisotropic=True)``). Positions, cell and velocities move by matrix exponentials of the symmetric ``v_g``.
 """ + _DOC_PARAMS.format(mass="``W_g = (N_f + 3) kT tau^2 / 3``")
 
     params = ("pressure", "tau", "chain_tau", "chain_length", "chain_steps")
@@ -247,6 +252,16 @@ class MTK(_MTKBase):
 
     def _cell_velocity(self, st, p, wb):
         return p / wb[:, None, None]
+
+    def _orient(self, st, cs, cell):
+        # products of exponentials of non-commuting symmetric v_g turn the box slowly; rotate the whole system
+        # (cell, positions, velocities, the cell momentum p_g -> Q^T p_g Q) back to the input cell's orientation.
+        # A rigid rotation changes neither the energy nor the conserved quantity.
+        q = integ.unrotate(cell, st.cell_ref)
+        for x in (st.pos, st.vel):
+            x.copy_(_row_apply(x, q, st.system))
+        cs["p"].copy_(q.transpose(1, 2) @ cs["p"] @ q)
+        return cell @ q
 
 
 class MaskedMTK(_MTKBase):
