@@ -135,13 +135,13 @@ def sample_structures(zs=(1, 6, 8), seed=0):
     return out
 
 
-def mace_oracle(model, atoms_list, head=None, features=None):
-    """Energies/forces/stresses and the graph from mace-torch itself."""
+def mace_batch(model, atoms_list, head=None, features=None):
+    """Construct the reference graph through the public MACE data API."""
     from mace import data as mdata
     from mace.tools import torch_geometric, utils
 
     z_table = utils.AtomicNumberTable([int(z) for z in model.atomic_numbers])
-    heads = list(getattr(model, "heads", ["Default"]))
+    heads = list(getattr(model, "heads", None) or ["Default"])
     head = head or heads[0]
     cfgs = []
     for at in atoms_list:
@@ -152,7 +152,12 @@ def mace_oracle(model, atoms_list, head=None, features=None):
                 cfg.properties[k] = v[len(cfgs)]
         cfgs.append(mdata.AtomicData.from_config(cfg, z_table=z_table,
                                                  cutoff=float(model.r_max), heads=heads))
-    batch = torch_geometric.batch.Batch.from_data_list(cfgs)
+    return torch_geometric.batch.Batch.from_data_list(cfgs)
+
+
+def mace_oracle(model, atoms_list, head=None, features=None):
+    """Energies/forces/stresses and the graph from mace-torch itself."""
+    batch = mace_batch(model, atoms_list, head=head, features=features)
     out = model(batch.to_dict(), compute_force=True, compute_stress=True, training=False)
     species = batch["node_attrs"].argmax(-1).numpy()
     return {

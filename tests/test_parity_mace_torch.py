@@ -101,19 +101,11 @@ def T(key, model=""):
 def mace_reference(model, atoms_list, device="cpu", head=None):
     """Energies, forces, stresses and per-atom energies of a batch from mace-torch in float64."""
     import torch
-    from mace import data as mdata
-    from mace.tools import torch_geometric, utils
+    from helpers import mace_batch
 
     torch.set_default_dtype(torch.float64)
     model = model.double().to(device).eval()
-    z_table = utils.AtomicNumberTable([int(z) for z in model.atomic_numbers])
-    heads = list(getattr(model, "heads", None) or ["Default"])
-    data = []
-    for at in atoms_list:
-        cfg = mdata.config_from_atoms(at)
-        cfg.head = head or heads[0]
-        data.append(mdata.AtomicData.from_config(cfg, z_table=z_table, cutoff=float(model.r_max), heads=heads))
-    batch = torch_geometric.batch.Batch.from_data_list(data).to(device)
+    batch = mace_batch(model, atoms_list, head=head).to(device)
     out = model(batch.to_dict(), compute_force=True, compute_stress=True, training=False)
     n = np.array([len(a) for a in atoms_list])
     return {

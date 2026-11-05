@@ -3,6 +3,8 @@
 import numpy as np
 import pytest
 
+from dispersion_helpers import periodic_water as _periodic_water
+
 from turbomace import Dispersion, load
 from turbomace import _core
 from turbomace.dispersion import _DispersionState
@@ -273,12 +275,6 @@ def test_interleaved_batch_equals_independent_systems(kind):
         charged = combined.compute_graph(interleaved, cells=cells, pbc=pbcs, total_charges=[-1, 1])
         np.testing.assert_allclose(charged["energy"], [r["energy"] for r in charged_refs], atol=1e-9)
         np.testing.assert_allclose(charged["forces"], np.concatenate([r["forces"] for r in charged_refs])[order], atol=1e-9)
-
-
-def _periodic_water():
-    from ase import Atoms
-    return Atoms("OH2", positions=[[0, 0, 0], [0.96, 0, 0], [-0.24, 0.93, 0]],
-                 cell=[12, 12, 12], pbc=True)
 
 
 def _independent_corrected_result(base, config, atoms):
