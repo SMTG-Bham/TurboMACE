@@ -71,7 +71,9 @@ class RelaxResult:
         Stopped early: non-finite energy or forces, or the cell volume left
         ``VOLUME_RANGE`` of its start (or a single structure ran out of device memory).
     steps : int
-        Optimiser steps taken.
+        Optimiser steps taken; each is followed by one evaluation, so the trial points of a line search count.
+        A structure stopped by the step limit in the middle of a line search is moved back to the lowest point of
+        that line and evaluated there once more; that move is not counted (``Optimizer.retreat``).
     domain : turbomace.dd.DomainSystem or None
         With ``domains``: this rank's part of the run (its atoms in ``domain.atoms``).
     """
@@ -136,6 +138,7 @@ class _Batch:
         self.steps = torch.tensor([it.steps_done for it in items], dtype=torch.int64, device=dev)
         z = lambda dt: torch.zeros(S, dtype=dt, device=dev)  # noqa: E731
         self.done, self.converged, self.failed = z(torch.bool), z(torch.bool), z(torch.bool)
+        self.retreated = z(torch.bool)  # moved back by Optimizer.retreat at the step limit: stops at the next step
         self.energy = torch.full((S,), float("nan"), dtype=torch.float64, device=dev)
         self.forces = torch.zeros_like(self.s)
         self.stress = torch.zeros((S, 3, 3), dtype=torch.float64, device=dev)
@@ -193,7 +196,8 @@ def _merge(old: Optional[_Batch], keep: List[int], new: Optional[_Batch], opt, d
     b.counts = [old.counts[k] for k in keep]
     for name in ("numbers", "species", "s", "forces"):
         setattr(b, name, getattr(old, name)[atom_idx])
-    for name in ("ref_cell", "pbc", "cf", "x_cell", "steps", "done", "converged", "failed", "energy", "stress"):
+    for name in ("ref_cell", "pbc", "cf", "x_cell", "steps", "done", "converged", "failed", "retreated", "energy",
+                 "stress"):
         setattr(b, name, getattr(old, name)[sys_idx])
     st = {}
     for k, tag in opt.tags.items():
@@ -211,7 +215,7 @@ def _merge(old: Optional[_Batch], keep: List[int], new: Optional[_Batch], opt, d
         b.items += new.items
         b.counts += new.counts
         for name in ("numbers", "species", "s", "forces", "ref_cell", "pbc", "cf", "x_cell", "steps",
-                     "done", "converged", "failed", "energy", "stress"):
+                     "done", "converged", "failed", "retreated", "energy", "stress"):
             setattr(b, name, torch.cat([getattr(b, name), getattr(new, name)]))
     max_rows = max(b.counts) + (3 if cell else 0)
     if any(tag == "dense" for tag in opt.tags.values()):  # pad/crop both parts to the new size
@@ -320,8 +324,9 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
     model : TurboMACE or str or path-like
         A loaded model or a ``.tmace`` path (loaded on the CPU).
     optimizer : turbomace.relax.Optimizer, optional
-        ``FIRE(...)``, ``FIRE2(...)`` (``abc=True``: ABC-FIRE), ``LBFGS(...)`` (default ``LBFGS()``) or
-        ``BFGS(...)`` from :mod:`turbomace.relax`, configured with its own parameters (for example
+        ``FIRE(...)``, ``FIRE2(...)`` (``abc=True``: ABC-FIRE), ``LBFGS(...)`` (default ``LBFGS()``),
+        ``BFGS(...)``, ``LBFGSLineSearch(...)``, ``BFGSLineSearch(...)`` or ``MDMin(...)`` from
+        :mod:`turbomace.relax`, configured with its own parameters (for example
         ``LBFGS(maxstep=0.1, memory=10)``). The object is not changed (each run uses a copy).
     cell : turbomace.relax.CellFilter, optional
         ``ExpCell(pressure=0.0, ...)`` (default: relax the cell too, all three directions periodic; ``pressure`` in
@@ -334,7 +339,10 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
         Convergence threshold in eV/Angstrom on the largest atomic force and, for a variable cell,
         on the largest row of the cell force (default 0.01).
     steps : int, optional
-        Maximum optimiser steps per structure (default 1500).
+        Maximum optimiser steps per structure (default 1500). A step is one evaluation, so the trial points of a
+        line search (``LBFGSLineSearch``, ``BFGSLineSearch``) count as steps. A structure that reaches the limit
+        in the middle of a line search is moved back to the lowest point of that line it has evaluated and
+        evaluated there once more (not counted), so it never ends at a rejected trial.
     skin : float, optional
         Verlet skin in Angstrom (default 0.5).
     max_atoms : int, optional
@@ -788,6 +796,18 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps):
     newly = live & (conv | bad | (b.steps >= max_steps))
     b.converged = b.converged | (newly & conv & ~bad)
     b.failed = b.failed | (newly & bad)
+    # a system stopped by the step limit at a point its optimiser did not accept goes back to a better point it
+    # has evaluated (Optimizer.retreat) and stops after one more evaluation, which is not counted as a step
+    kw = {}
+    if opt.needs_energy:  # the objective whose gradient f_rows is: E, or the enthalpy E + pV of a variable cell
+        kw["energy"] = b.cellf.objective(energy, vol if relax_cell else None)
+    limit = newly & ~conv & ~bad & ~b.retreated
+    back = opt.retreat(b.opt_state, lay, x_rows, limit, **kw)
+    dx_back = None
+    if back is not None:
+        dx_back, back = back
+        b.retreated = b.retreated | back
+        newly = newly & ~back
     b.done = b.done | newly
     b.energy = torch.where(live, energy, b.energy)
     b.forces = torch.where(live[b.system].unsqueeze(-1), forces, b.forces)
@@ -795,8 +815,13 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps):
         b.stress = torch.where(live.view(-1, 1, 1), stress, b.stress)
     live = ~b.done
     f_rows = torch.where(torch.isfinite(f_rows), f_rows, torch.zeros_like(f_rows))
-    dx = opt.step(b.opt_state, lay, x_rows, f_rows, live)
+    if dx_back is not None:
+        live = live & ~back
+    dx = opt.step(b.opt_state, lay, x_rows, f_rows, live, **kw)
     b.steps = b.steps + live.to(torch.int64)
+    if dx_back is not None:
+        dx = dx + dx_back
+        live = live | back
     n = b.n_atoms
     if relax_cell and not b.cellf.relax_positions:
         dx[:n] = 0.0  # fractional coordinates fixed (their force rows are zero already)
