@@ -418,6 +418,20 @@ class LBFGS(Optimizer):
         return dr
 
 
+def _bfgs_update(h, s, y, sy, ok):
+    """Dense inverse-Hessian update (Nocedal and Wright, eq. 6.17) for accepted pairs.
+
+    ``h`` is ``(S, D, D)``, ``s`` and ``y`` are ``(S, D)``; callers choose curvature acceptance and any
+    initial scaling. The expanded rank-two form avoids allocating an identity or multiplying dense matrices.
+    """
+    rho = torch.where(ok, 1.0 / torch.where(ok, sy, torch.ones_like(sy)), 0.0)
+    hy = torch.einsum("sij,sj->si", h, y)
+    yhy = (y * hy).sum(-1)
+    upd = (-rho[:, None, None] * (hy[:, :, None] * s[:, None, :] + s[:, :, None] * hy[:, None, :])
+           + (rho * rho * yhy + rho)[:, None, None] * s[:, :, None] * s[:, None, :])
+    return h + upd * ok[:, None, None]
+
+
 class BFGS(Optimizer):
     """BFGS (Nocedal and Wright, eq. 6.17) with a dense inverse Hessian per system: ``maxstep`` longest row step
     (Angstrom), ``alpha`` the initial inverse-Hessian scale ``1/alpha``."""
@@ -462,13 +476,7 @@ class BFGS(Optimizer):
         y = self._dense(lay, g - st["prev_g"])
         sy = (s * y).sum(-1)
         ok = live & st["has_prev"] & (sy > CURVATURE_EPS)
-        rho = torch.where(ok, 1.0 / torch.where(ok, sy, torch.ones_like(sy)), 0.0)
-        h = st["h"]
-        hy = torch.einsum("sij,sj->si", h, y)
-        yhy = (y * hy).sum(-1)
-        upd = (-rho[:, None, None] * (hy[:, :, None] * s[:, None, :] + s[:, :, None] * hy[:, None, :])
-               + (rho * rho * yhy + rho)[:, None, None] * s[:, :, None] * s[:, None, :])
-        h = h + upd * ok[:, None, None]
+        h = _bfgs_update(st["h"], s, y, sy, ok)
         st["h"] = h
         d = torch.einsum("sij,sj->si", h, self._dense(lay, f)).view(lay.n_sys, lay.max_rows, 3)
         dr = d[lay.row_sys, lay.row_local]

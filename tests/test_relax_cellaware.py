@@ -223,8 +223,9 @@ def test_batched_equals_one_at_a_time_and_fixed_cell_is_bfgs():
     for b, a in zip(batch, alone):
         assert b.converged and b.steps == a.steps
         assert np.allclose(b.atoms.positions, a.atoms.positions, atol=1e-10)
-    fixed = relax(structures, LJModel(), optimizer=opt, cell=NoCell(), fmax=1e-4, steps=3000)
-    plain = relax(structures, LJModel(), optimizer=BFGS(), cell=NoCell(), fmax=1e-4, steps=3000)
+    # Bitwise equality needs the same batch shapes: automatic refilling depends on measured wall time.
+    fixed = relax(structures, LJModel(), optimizer=opt, cell=NoCell(), fmax=1e-4, steps=3000, refill="eager")
+    plain = relax(structures, LJModel(), optimizer=BFGS(), cell=NoCell(), fmax=1e-4, steps=3000, refill="eager")
     for f, p in zip(fixed, plain):
         assert f.steps == p.steps and np.array_equal(f.atoms.positions, p.atoms.positions)
 
