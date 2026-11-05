@@ -123,7 +123,9 @@ orthogonally in the mass metric (eqs. 2.10-2.12; for Langevin dynamics this is t
 projection, as in the geodesic BAOAB scheme of Leimkuhler and Matthews, Proc. R. Soc. A 472, 20160138 (2016)). The
 SHAKE and velocity sweeps run colour by colour (no atom twice in a colour), which is the sequential sweep in
 parallel; they check convergence every four sweeps (one host synchronisation each). Atoms fixed by `FixAtoms` take
-part in bonds with zero inverse mass; other combinations on the same atom are applied one after another. This is
+part in bonds with zero inverse mass. When several constraint classes are present (a bond with one end in a
+fixed plane, say), their projections are applied in turn until nothing changes (alternating projections, von
+Neumann), which converges to the projection onto all of them; one class takes a single pass. This is
 generic in `turbomace.md.stepper.MDStepper`: thermostats need not know about constraints.
 
 The temperature, Bussi's and Berendsen's kinetic-energy targets and the Bussi chi-square variate use `3n` minus the

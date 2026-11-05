@@ -123,7 +123,11 @@ has the detail behind most items; this list is the order to work through them in
       `turbomace.md`, on one GPU and with `domains` (cell, grid and domains follow); average pressure, volume
       fluctuations and the E20 pressure across rebuilds checked (docs/workflow/md.md).
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
-      boundaries in `turbomace.dd`.
+      boundaries in `turbomace.dd`. Single-device batched RATTLE (`FixBondLengths`) and the other constraints
+      (`FixAtoms`, `FixCom`, lines, planes, restraints, `FixSymmetry` for relax) are in `turbomace.constraints`
+      (#45); still missing: constraints with `domains` (per-atom ones could follow their atoms by id; bonds need
+      both atoms on a rank or a cross-rank solver), with a barostat (molecular scaling of rigid molecules), and
+      `FixSymmetry` in MD.
 - [x] `turbomace.dd` load balancing by work (#43): cut planes per axis weighted by edges or measured time
       (`DomainSystem.rebalance`, `imbalance`, `md(balance=)`). Still a tensor-product grid: work that varies
       along two axes at once (a sphere in water) balances only per slab; a staggered grid or recursive

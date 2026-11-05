@@ -352,7 +352,8 @@ def test_relax_bonds_and_plane_match_ase():
               constraints=[FixBondLengths(pairs), FixedPlane([5], (0, 0, 1))])
     assert r.converged
     assert abs(r.energy - ref.get_potential_energy()) / len(at) < 1e-8
-    assert np.abs(r.atoms.positions - ref.positions).max() < 1e-3
+    # the minimum is degenerate under x/y translations and rotations about z: compare the shapes
+    assert np.abs(r.atoms.get_all_distances() - ref.get_all_distances()).max() < 1e-3
     lengths0 = np.array([at.get_distance(i, j) for i, j in pairs])
     lengths = np.array([r.atoms.get_distance(i, j) for i, j in pairs])
     assert np.abs(lengths - lengths0).max() < 1e-8
@@ -449,3 +450,25 @@ def test_relax_fix_symmetry_matches_ase():
     AseLBFGS(FrechetCellFilter(ref), logfile=None).run(fmax=1e-5, steps=2000)
     r = relax(at, LJModel(), cell=ExpCell(), fmax=1e-5, constraints=[FixSymmetry(symprec=1e-3)])
     assert abs(r.energy - ref.get_potential_energy()) / len(at) < 1e-8
+
+
+def test_md_bonds_with_fixed_atoms_and_planes_on_shared_atoms():
+    """Constraint classes acting on the same atoms (a bond with one end fixed, another with one end in a plane): the
+    projections alternate until all hold together."""
+    at, pairs = molecules("dimer", n_side=2, seed=6)
+    MaxwellBoltzmannDistribution(at, temperature_K=100, rng=np.random.default_rng(3))
+    i0, j0 = pairs[0]
+    i1, _ = pairs[1]
+    n = np.array([0.0, 0.0, 1.0])
+    r = md(at, LJModel(), ensemble=NVT(Langevin(friction=0.05)), temperature=100, timestep=4.0, steps=150,
+           constraints=[FixBondLengths(pairs), FixAtoms([i0]), FixedPlane([i1], n)], trajectory_interval=1)
+    lengths = np.array([at.get_distance(i, j, mic=True) for i, j in pairs])
+    for frame in r.trajectory:
+        assert np.allclose(frame[i0], at.positions[i0], rtol=0, atol=0)
+        assert abs((frame[i1] - at.positions[i1]) @ n) < 1e-9
+        p = np.asarray(pairs)
+        d = frame[p[:, 0]] - frame[p[:, 1]]
+        f = d @ np.linalg.inv(at.cell.array)
+        d = (f - np.round(f)) @ at.cell.array
+        assert np.abs(np.linalg.norm(d, axis=1) - lengths).max() < 1e-8
+    assert np.abs(r.trajectory[-1][pairs[0][1]] - at.positions[j0]).max() > 1e-2  # the free end moved
