@@ -167,16 +167,17 @@ def test_md_npt_reuse_matches_fresh_lists(program, qual, barostat):
     (skin 0) follows the same trajectory and pressure series."""
     import torch
 
-    from turbomace.md import md
+    from turbomace.md import NPT, Bussi, CRescale, md
 
     if not torch.cuda.is_available():
         pytest.skip("needs CUDA")
     steps = int(os.environ.get("TM_QUAL_NPT_STEPS", "150"))
+    ensemble = NPT(Bussi(), CRescale(pressure=1.0, compressibility=0.02, tau=100.0,
+                                     anisotropic=barostat == "anisotropic"))
     model = load(program, device="cuda", radial="spline", spline_tol=1e-7)
     results, rebuilds = {}, {}
     for skin in (0.5, 0.0):
-        r, stats = md(_system(seed=2), model, ensemble="npt_bussi", barostat=barostat, temperature=300.0,
-                      pressure=1.0, compressibility=0.02, tau_p=100.0, timestep=0.5, steps=steps, seed=4,
+        r, stats = md(_system(seed=2), model, ensemble=ensemble, temperature=300.0, timestep=0.5, steps=steps, seed=4,
                       noise="hash", skin=skin, log_interval=1, return_stats=True)
         assert not r.failed
         rebuilds[skin] = stats.rebuilds

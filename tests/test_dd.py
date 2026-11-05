@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from turbomace import _core
+from turbomace.md import NVE, NVT, Langevin
 
 pytestmark = pytest.mark.cuda
 
@@ -55,7 +56,7 @@ def _worker(rank, size, port, model_path, out_dir):
     N = len(at)
     F = torch.zeros((N, 3), dtype=torch.float64, device=dev)
     F[da.ids] = out["forces"]
-    md(dom, 30, timestep=2.0, ensemble="nve", log_interval=30)
+    md(dom, 30, timestep=2.0, ensemble=NVE(), log_interval=30)
     cell = torch.as_tensor(at.cell.array, dtype=torch.float64, device=dev)
     X = torch.zeros((N, 3), dtype=torch.float64, device=dev)
     V = torch.zeros_like(X)
@@ -93,7 +94,7 @@ def test_domain_grid_matches_one_gpu(tmp_path):
     assert abs(float(got["energy"]) - float(ref["energy"])) <= 1e-11 * abs(float(ref["energy"]))
     for k in ("forces", "stress"):
         assert np.abs(got[k] - ref[k]).max() <= 1e-11 * (np.abs(ref[k]).max() + 1e-12), k
-    traj = md(at, one, ensemble="nve", steps=30, timestep=2.0, fix_com=False, skin=SKIN, log_interval=30)
+    traj = md(at, one, ensemble=NVE(), steps=30, timestep=2.0, fix_com=False, skin=SKIN, log_interval=30)
     assert int(got["rebuilds"]) >= 1  # atoms migrated between domains on the way
     assert np.abs(got["x"] - traj.atoms.positions).max() < 1e-8
     assert np.abs(got["v"] - traj.atoms.get_velocities()).max() < 1e-8
@@ -126,7 +127,7 @@ def _restart_worker(rank, size, port, model_path, out_dir, phase):
     at = _structure()
     grid = Grid(at.cell.array, size, tm.r_max + SKIN)
     ck = os.path.join(out_dir, "ck")
-    kw = dict(timestep=2.0, ensemble="nvt_langevin", temperature=900.0, friction=0.02, seed=5, log_interval=0)
+    kw = dict(timestep=2.0, ensemble=NVT(Langevin(friction=0.02)), temperature=900.0, seed=5, log_interval=0)
     comm = Comm()
     if phase == 0:  # 10 steps, checkpoint, 10 more
         da = DistributedAtoms.from_replicated(at, grid, rank, dev)
@@ -321,7 +322,7 @@ def _balance_worker(rank, size, port, model_path, out_dir):
     n_back = torch.tensor([float(len(back))], dtype=torch.float64, device=dev)
     comm.allreduce(n_back)
     # MD with rebalancing at every rebuild (threshold 1): the trajectory of one GPU
-    md(dom, 30, timestep=2.0, ensemble="nve", log_interval=30, balance=1.0)
+    md(dom, 30, timestep=2.0, ensemble=NVE(), log_interval=30, balance=1.0)
     X, V = _gather(da, N, comm, dev)
     if rank == 0:
         np.savez(os.path.join(out_dir, "bal.npz"), e_even=even["energy"], e_bal=bal["energy"],
@@ -364,7 +365,7 @@ def test_load_balance_moves_cuts_and_keeps_results(tmp_path):
     assert np.array_equal(got["owned"], np.ones(len(at)))
     assert int(got["n_back"]) == len(at)
     assert int(got["rebuilds"]) >= 1 and int(got["rebalances"]) >= 1
-    traj = md(at, load(path, device="cuda:0", precision="fp64"), ensemble="nve", steps=30, timestep=2.0,
+    traj = md(at, load(path, device="cuda:0", precision="fp64"), ensemble=NVE(), steps=30, timestep=2.0,
               fix_com=False, skin=SKIN, log_interval=30)
     assert np.abs(got["x"] - traj.atoms.positions).max() < 1e-8
     assert np.abs(got["v"] - traj.atoms.get_velocities()).max() < 1e-8

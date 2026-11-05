@@ -18,18 +18,27 @@ from turbomace import _core
 pytestmark = pytest.mark.cuda
 
 SKIN = 0.4
-MD_CASES = {
-    "nve": dict(ensemble="nve"),
-    "langevin": dict(ensemble="nvt_langevin", temperature=900.0, friction=0.02, momenta=False),
-    "bussi": dict(ensemble="nvt_bussi", temperature=600.0, tau=40.0),
-    "npt_bussi": dict(ensemble="npt_bussi", temperature=600.0, tau=40.0, pressure=2.0, compressibility=0.05,
-                      tau_p=50.0),
-    "npt_langevin": dict(ensemble="npt_langevin", temperature=600.0, friction=0.02, pressure=-1.0,
-                         compressibility=0.05, tau_p=50.0),
-    "npt_aniso": dict(ensemble="npt_bussi", barostat="anisotropic", temperature=600.0, tau=40.0, pressure=2.0,
-                      compressibility=0.05, tau_p=50.0),
-    "nve_balanced": dict(ensemble="nve", balance=1.0),  # domains only (rebalance at every rebuild)
-}
+
+
+def _md_cases():
+    from turbomace.md import NPT, NVE, NVT, Berendsen, Bussi, CRescale, Langevin
+
+    return {
+        "nve": dict(ensemble=NVE()),
+        "langevin": dict(ensemble=NVT(Langevin(friction=0.02)), temperature=900.0, momenta=False),
+        "bussi": dict(ensemble=NVT(Bussi(tau=40.0)), temperature=600.0),
+        "berendsen": dict(ensemble=NVT(Berendsen(tau=40.0)), temperature=600.0),
+        "npt_bussi": dict(ensemble=NPT(Bussi(tau=40.0), CRescale(pressure=2.0, compressibility=0.05, tau=50.0)),
+                          temperature=600.0),
+        "npt_langevin": dict(ensemble=NPT(Langevin(friction=0.02),
+                                          CRescale(pressure=-1.0, compressibility=0.05, tau=50.0)), temperature=600.0),
+        "npt_aniso": dict(ensemble=NPT(Bussi(tau=40.0), CRescale(pressure=2.0, compressibility=0.05, tau=50.0,
+                                                                  anisotropic=True)), temperature=600.0),
+        "nve_balanced": dict(ensemble=NVE(), balance=1.0),  # domains only (rebalance at every rebuild)
+    }
+
+
+MD_CASES = ("nve", "langevin", "bussi", "berendsen", "npt_bussi", "npt_langevin", "npt_aniso", "nve_balanced")
 DOMAINS_ONLY = ("balance",)
 # steps per optimiser: L-BFGS amplifies rounding on this rough synthetic landscape (one GPU alone: a 1e-12 A
 # perturbation grows to 3e-7 A in 40 steps and to 28 eV in 80), FIRE does not
@@ -37,7 +46,7 @@ RELAX_CASES = {"fire": 80, "fire2": 80, "lbfgs": 20, "fire_cell": 60, "lbfgs_cel
                "bfgs_cell": 20}
 LOG_FIELDS = ("step", "energy", "kinetic", "temperature", "pressure", "volume")
 MD_KW = dict(timestep=2.0, steps=30, skin=SKIN, log_interval=10, seed=3, trajectory_interval=15)
-RELAX_KW = dict(fmax=0.05, relax_cell=False, skin=SKIN)  # the synthetic model's minimum is far: a fixed number
+RELAX_KW = dict(fmax=0.05, skin=SKIN)  # the synthetic model's minimum is far: a fixed number
 # of steps compares the paths step by step
 
 
@@ -59,13 +68,16 @@ def _relax_structure(small=False):
 
 
 def _relax_args(case, n):
+    from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, ExpCell, NoCell
+
     opt = case.split("_")[0]
-    kw = dict(RELAX_KW, steps=n, optimizer=opt, relax_cell=case.endswith("_cell"))
+    optimizer = {"fire": FIRE(), "fire2": FIRE2(), "lbfgs": LBFGS(), "bfgs": BFGS()}[opt]
+    kw = dict(RELAX_KW, steps=n, optimizer=optimizer, cell=ExpCell() if case.endswith("_cell") else NoCell())
     return _relax_structure(small=opt == "bfgs"), kw
 
 
 def _md_args(case):
-    kw = dict(MD_CASES[case])
+    kw = dict(_md_cases()[case])
     momenta = kw.pop("momenta", True)
     return _md_structure(momenta), kw
 
@@ -102,6 +114,8 @@ def _worker(rank, size, port, model_path, out_dir):
     md(at, tm, domains="auto", **kw, **kw2)
     kw2["steps"] = 30
     r = md(at, tm, domains="auto", **kw, **dict(kw2, gather=True))
+    from turbomace.md import checkpoint_ensemble
+    save["resumed_ensemble_ok"] = checkpoint_ensemble(ck) == kw["ensemble"]
     save["resumed_x"] = r.atoms.positions
     save["resumed_v"] = r.atoms.get_velocities()
     save["resumed_first_log"] = r.log["step"][0]
@@ -155,6 +169,7 @@ def test_md_and_relax_over_domains_match_one_gpu(tmp_path):
     at, kw = _md_args("bussi")
     ref = md(at, tm, noise="hash", **kw, **MD_KW)
     assert int(got["resumed_first_log"]) == 20  # logs of the resumed part only
+    assert bool(got["resumed_ensemble_ok"])  # the checkpoint holds ensemble.to_dict()
     assert np.abs(got["resumed_x"] - ref.atoms.positions).max() < 1e-8
     assert np.abs(got["resumed_v"] - ref.atoms.get_velocities()).max() < 1e-8
     from turbomace.dd.traj import read_frames
@@ -186,7 +201,9 @@ def test_hash_noise_is_independent_of_batching():
 
     tm = TurboMACE(export_model(make_model()), device="cuda", precision="fp64")
     a, b = sample_structures()[0] * (2, 2, 2), sample_structures()[0] * (3, 2, 2)
-    kw = dict(ensemble="nvt_langevin", temperature=500.0, steps=20, timestep=1.0, seed=5, noise="hash")
+    from turbomace.md import NVT, Langevin
+
+    kw = dict(ensemble=NVT(Langevin()), temperature=500.0, steps=20, timestep=1.0, seed=5, noise="hash")
     alone = md([a], tm, **kw)[0]
     both = md([a, b], tm, **kw)[0]
     assert np.abs(alone.atoms.positions - both.atoms.positions).max() < 1e-10

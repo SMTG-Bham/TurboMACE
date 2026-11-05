@@ -19,10 +19,23 @@ from ase.optimize.fire2 import FIRE2 as ASE_FIRE2
 
 from relax_helpers import LJCalculator, LJModel, RC
 from turbomace.neighbors import batched_neighbor_list, skin_bound, skin_reference
-from turbomace.relax import OPTIMIZERS, relax
+from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, ExpCell, NoCell, relax
 from turbomace.relax.cell import cell_gradient, det33, expm, frechet_basis, inv33
 
 torch.set_default_dtype(torch.float64)
+
+OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs")  # test ids; make() builds the objects
+
+
+def make(name, **kw):
+    """The optimiser object of a test id."""
+    if name == "abc_fire":
+        return FIRE2(abc=True, **kw)
+    return {"fire": FIRE, "fire2": FIRE2, "lbfgs": LBFGS, "bfgs": BFGS}[name](**kw)
+
+
+def cell_of(relax_cell):
+    return ExpCell() if relax_cell else NoCell()
 
 
 def argon(n=4, seed=0):
@@ -162,7 +175,7 @@ def test_variable_cell_reaches_ase_minimum(opt, variable_cell_reference):
     # (the gap shrinks ~10x per decade of fmax), so compare at 1e-5.
     initial, minima = variable_cell_reference
     structures = [atoms.copy() for atoms in initial]
-    res = relax(structures, LJModel(), optimizer=opt, fmax=1e-5, steps=20000)
+    res = relax(structures, LJModel(), optimizer=make(opt), fmax=1e-5, steps=20000)
     for ref, r in zip(minima, res):
         assert r.converged and not r.failed
         assert abs(r.energy - ref.get_potential_energy()) / len(ref) < 1e-8
@@ -177,7 +190,7 @@ def test_variable_cell_reaches_ase_minimum(opt, variable_cell_reference):
 def test_step_counts_follow_ase(opt, ase_cls, kw):
     """Same algorithm, same parameters: the step counts are comparable to ASE's."""
     a = argon(1)[0]
-    r = relax([a], LJModel(), optimizer=opt, fmax=1e-3, steps=5000)[0]
+    r = relax([a], LJModel(), optimizer=make(opt), fmax=1e-3, steps=5000)[0]
     _, n_ase = ase_minimum(a, ase_cls, fmax=1e-3, **kw)
     assert r.converged and 0.3 * n_ase <= r.steps <= 3 * n_ase + 5, (r.steps, n_ase)
 
@@ -190,7 +203,7 @@ def test_fixed_cell_reaches_ase_minimum(opt, fixed_cell_reference):
     flags = []
     orig = model.compute_torch
     model.compute_torch = lambda *a, **k: (flags.append(k.get("virial")), orig(*a, **k))[1]
-    res = relax(structures, model, optimizer=opt, fmax=1e-4, steps=5000, relax_cell=False)
+    res = relax(structures, model, optimizer=make(opt), fmax=1e-4, steps=5000, cell=NoCell())
     assert not any(flags)  # positions only: no virial work
     for a, ref, r in zip(structures, minima, res):
         assert r.converged
@@ -212,7 +225,7 @@ def one_batch_reference():
 
     @lru_cache(maxsize=3)
     def reference(opt):
-        return relax([atoms.copy() for atoms in initial], LJModel(), optimizer=opt,
+        return relax([atoms.copy() for atoms in initial], LJModel(), optimizer=make(opt),
                      fmax=1e-3, steps=3000, max_atoms=10_000)
 
     return initial, reference
@@ -231,7 +244,7 @@ def mixed_size_reference():
 
     @lru_cache(maxsize=3)
     def reference(opt):
-        return [relax([atoms.copy()], LJModel(), optimizer=opt, fmax=1e-3, steps=3000)[0]
+        return [relax([atoms.copy()], LJModel(), optimizer=make(opt), fmax=1e-3, steps=3000)[0]
                 for atoms in initial]
 
     return initial, reference
@@ -244,7 +257,7 @@ def test_refill_matches_one_batch(opt, refill, one_batch_reference):
     initial, reference = one_batch_reference
     structures = [atoms.copy() for atoms in initial]
     ref = reference(opt)
-    res, st = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=12,
+    res, st = relax(structures, LJModel(), optimizer=make(opt), fmax=1e-3, steps=3000, max_atoms=12,
                     refill=refill, return_stats=True)
     assert len(st.batch_atoms) >= 3  # the first fill and at least two refills
     for a, b in zip(ref, res):
@@ -262,7 +275,7 @@ def test_refill_with_mixed_sizes(opt, refill, mixed_size_reference):
     initial, reference = mixed_size_reference
     structures = [atoms.copy() for atoms in initial]
     alone = reference(opt)
-    res, st = relax(structures, LJModel(), optimizer=opt, fmax=1e-3, steps=3000, max_atoms=120,
+    res, st = relax(structures, LJModel(), optimizer=make(opt), fmax=1e-3, steps=3000, max_atoms=120,
                     refill=refill, batching="batched", return_stats=True)
     assert len(st.batch_atoms) >= 2 and max(st.batch_atoms) <= 120
     for s, a, b in zip(structures, alone, res):
@@ -404,7 +417,7 @@ def test_one_sync_per_step():
 
 @pytest.mark.parametrize("opt", OPTIMIZERS)
 def test_step_limit_reports_unconverged(opt):
-    r = relax(argon(1), LJModel(), optimizer=opt, fmax=1e-6, steps=3)[0]
+    r = relax(argon(1), LJModel(), optimizer=make(opt), fmax=1e-6, steps=3)[0]
     assert not r.converged and not r.failed and r.steps == 3
 
 
@@ -419,13 +432,19 @@ def test_non_finite_energy_fails_only_that_structure():
 
 @pytest.mark.parametrize("opt", OPTIMIZERS)
 def test_volume_guard_stops_runaway_cell(opt):
-    r = relax(argon(1), LJModel(), optimizer=opt, pressure=-0.05, fmax=1e-4, steps=5000)[0]
+    r = relax(argon(1), LJModel(), optimizer=make(opt), cell=ExpCell(pressure=-0.05), fmax=1e-4, steps=5000)[0]
     assert r.failed and not r.converged and 0 < r.steps < 5000
 
 
 def test_invalid_arguments():
-    with pytest.raises(ValueError, match="unknown optimizer"):
-        relax(argon(1), LJModel(), optimizer="sgd")
+    with pytest.raises(ValueError, match="optimizer"):
+        relax(argon(1), LJModel(), optimizer="lbfgs")
+    with pytest.raises(ValueError, match="cell"):
+        relax(argon(1), LJModel(), cell=True)
+    with pytest.raises(TypeError):
+        relax(argon(1), LJModel(), relax_cell=False)
+    with pytest.raises(TypeError):
+        relax(argon(1), LJModel(), optimizer_kwargs={"maxstep": 0.1})
     with pytest.raises(ValueError, match="refill"):
         relax(argon(1), LJModel(), refill=2.0)
     with pytest.raises(ValueError, match="batching"):
@@ -461,7 +480,7 @@ def test_engine_results_match_fresh_calculators(synthetic, relax_cell):
     if relax_cell:
         structures = [a for a in structures if a.pbc.all()]
     fmax = 0.02
-    res = relax(structures, tm, fmax=fmax, steps=1000, relax_cell=relax_cell)
+    res = relax(structures, tm, fmax=fmax, steps=1000, cell=cell_of(relax_cell))
     calc = TurboMACECalculator(tm)
     for r in res:
         b = r.atoms.copy()
@@ -520,7 +539,7 @@ def test_foundation_model_matches_ase_with_mace_torch(foundation, relax_cell, op
     tm, mace_calc = foundation
     structures = _foundation_structures()
     fmax = 1e-3
-    res = relax(structures, tm, optimizer=opt, fmax=fmax, steps=3000, relax_cell=relax_cell)
+    res = relax(structures, tm, optimizer=make(opt), fmax=fmax, steps=3000, cell=cell_of(relax_cell))
     for a, r in zip(structures, res):
         assert r.converged, (a.get_chemical_formula(), r.steps)
         ref = a.copy()

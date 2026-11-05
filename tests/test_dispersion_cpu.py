@@ -444,7 +444,7 @@ def test_cpu_torchsim_includes_dispersion(program, kind):
 
 @pytest.mark.parametrize("kind", ["d3", "d4"])
 def test_cpu_relax_and_md_run_with_dispersion(program, kind):
-    from turbomace.md import md
+    from turbomace.md import NVE, md
     from turbomace.relax import relax
 
     config = Dispersion(model=kind, method="pbe", cutoff=CUTOFFS)
@@ -452,5 +452,5 @@ def test_cpu_relax_and_md_run_with_dispersion(program, kind):
     atoms = _periodic_water()
     relaxed = relax([atoms], model, steps=5)
     assert len(relaxed) == 1
-    trajectory = md([atoms], model, ensemble="nve", steps=3, timestep=0.5)
+    trajectory = md([atoms], model, ensemble=NVE(), steps=3, timestep=0.5)
     assert trajectory is not None
