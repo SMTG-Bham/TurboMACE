@@ -34,6 +34,9 @@
 #include <atomic>
 #include <string>
 
+#include "../arena_plan.hpp"
+#include "../conv_schedule.hpp"
+#include "../halo_schedule.hpp"
 #include "../cpu/conv_host.hpp"
 #include "../cpu/radial_host.hpp"
 #include "../cpu/symcon_host.hpp"
@@ -3260,94 +3263,21 @@ struct CConv : COp {
     threads = pow2_at_least(c.C);
     if (threads > 1024) throw std::runtime_error("conv: more than 1024 channels");
   }
-  // Group the sparse CG entries of every path by (M, m1): T[M,m1] = sum_m2 cg * Y[m2]. Forward groups
-  // the entries by M; the sender pass regroups the same entries by m1.
+  // Upload the host convolution's pair schedule in the CUDA device layout.
   void build_T_tables() {
-    std::vector<int32_t> v_tptr{0}, v_pm2, v_gk{0}, v_gM, v_gt{0}, v_tm1, v_sk{0}, v_sm1, v_sg{0},
-        v_so_t, v_so_M;
-    std::vector<fp> v_pcg;
-    for (const auto& I : host.ins) {
-      std::map<std::pair<int, int>, std::vector<std::pair<int, fp>>> ent;  // (M,m1) -> (m2,cg)
-      for (size_t q = 0; q < I.cg.size(); ++q) ent[{I.M[q], I.m1[q]}].push_back({I.m2[q], I.cg[q]});
-      const int32_t t0 = int32_t(v_tptr.size()) - 1;
-      std::vector<std::pair<int, int>> keys;  // entry t0 + i -> (M, m1), sorted by (M, m1)
-      for (auto& [key, lst] : ent) {
-        keys.push_back(key);
-        for (auto& [m2, cg] : lst) {
-          v_pm2.push_back(int32_t(I.sh_off + m2));
-          v_pcg.push_back(cg);
-        }
-        v_tptr.push_back(int32_t(v_pm2.size()));
-      }
-      for (size_t i = 0; i < keys.size(); ++i) {  // forward groups: consecutive entries with equal M
-        if (i == 0 || keys[i].first != keys[i - 1].first) {
-          if (i) v_gt.push_back(int32_t(t0 + i));
-          v_gM.push_back(keys[i].first);
-        }
-        v_tm1.push_back(int32_t(host.ir_in.b[I.in_block].off / host.C + keys[i].second));
-      }
-      if (!keys.empty()) v_gt.push_back(int32_t(t0 + keys.size()));
-      v_gk.push_back(int32_t(v_gM.size()));
-      std::map<int, std::vector<std::pair<int, int>>> by_m1;  // m1 -> (t, M)
-      for (size_t i = 0; i < keys.size(); ++i) by_m1[keys[i].second].push_back({int(t0 + i), keys[i].first});
-      for (auto& [m1, lst] : by_m1) {
-        v_sm1.push_back(m1);
-        for (auto& [t, M] : lst) {
-          v_so_t.push_back(t);
-          v_so_M.push_back(M);
-        }
-        v_sg.push_back(int32_t(v_so_t.size()));
-      }
-      v_sk.push_back(int32_t(v_sm1.size()));
-    }
-    c.nT = int(v_tptr.size()) - 1;
-    n_groups_fwd = int(v_gM.size());
-    tptr.upload(v_tptr); pm2.upload(v_pm2); pcg.upload(v_pcg);
-    gk_ptr.upload(v_gk); gM.upload(v_gM); gt_ptr.upload(v_gt); tm1.upload(v_tm1);
-    sk_ptr.upload(v_sk); sm1.upload(v_sm1); sg_ptr.upload(v_sg); sord_t.upload(v_so_t);
-    sord_M.upload(v_so_M);
-    // forward: group the (path, M) groups by their target output component; warps own components
-    {
-      const int64_t Cc = host.C;
-      c.nco = int(host.ir_out.dim / Cc);
-      c.nci = int(host.ir_in.dim / Cc);
-      c.slabs = int((Cc + 31) / 32);
-      std::vector<std::vector<std::array<int32_t, 3>>> by_comp(size_t(c.nco));  // cid -> (k, t0, t1)
-      for (size_t k = 0; k < host.ins.size(); ++k) {
-        const int32_t cbase = int32_t(host.ir_out.b[host.ins[k].out_block].off / Cc);
-        for (int g = v_gk[k]; g < v_gk[k + 1]; ++g)
-          by_comp[size_t(cbase + v_gM[g])].push_back({int32_t(k), v_gt[g], v_gt[g + 1]});
-      }
-      std::vector<int32_t> cp{0}, gk_, g0, g1;
-      for (auto& lst : by_comp) {
-        for (auto& e3 : lst) {
-          gk_.push_back(e3[0]);
-          g0.push_back(e3[1]);
-          g1.push_back(e3[2]);
-        }
-        cp.push_back(int32_t(gk_.size()));
-      }
-      std::vector<int64_t> ico, oco;
-      std::vector<int32_t> icd, icm, ocd, ocm;
-      for (auto& B : host.ir_in.b)
-        for (int m = 0; m < 2 * B.l + 1; ++m) {
-          ico.push_back(B.off);
-          icd.push_back(2 * B.l + 1);
-          icm.push_back(m);
-        }
-      for (auto& B : host.ir_out.b)
-        for (int m = 0; m < 2 * B.l + 1; ++m) {
-          oco.push_back(B.off);
-          ocd.push_back(2 * B.l + 1);
-          ocm.push_back(m);
-        }
-      comp_ptr.upload(cp); grp_k.upload(gk_); grp_t0.upload(g0); grp_t1.upload(g1);
-      ic_off.upload(ico); ic_d.upload(icd); ic_m.upload(icm);
-      oc_off.upload(oco); oc_d.upload(ocd); oc_m.upload(ocm);
-      c.comp_ptr = comp_ptr.p; c.grp_k = grp_k.p; c.grp_t0 = grp_t0.p; c.grp_t1 = grp_t1.p;
-      c.ic_off = ic_off.p; c.ic_d = ic_d.p; c.ic_m = ic_m.p;
-      c.oc_off = oc_off.p; c.oc_d = oc_d.p; c.oc_m = oc_m.p;
-    }
+    const auto p = detail::pack_conv_schedule<fp>(host);
+    c.nT = p.nT; c.nco = p.nco; c.nci = p.nci; c.slabs = p.slabs;
+    n_groups_fwd = int(p.gM.size());
+    tptr.upload(p.tptr); pm2.upload(p.pm2); pcg.upload(p.pcg);
+    gk_ptr.upload(p.gk); gM.upload(p.gM); gt_ptr.upload(p.gt); tm1.upload(p.tm1);
+    sk_ptr.upload(p.sk); sm1.upload(p.sm1); sg_ptr.upload(p.sg); sord_t.upload(p.sord_t);
+    sord_M.upload(p.sord_M);
+    comp_ptr.upload(p.comp_ptr); grp_k.upload(p.grp_k); grp_t0.upload(p.grp_t0); grp_t1.upload(p.grp_t1);
+    ic_off.upload(p.ic_off); ic_d.upload(p.ic_d); ic_m.upload(p.ic_m);
+    oc_off.upload(p.oc_off); oc_d.upload(p.oc_d); oc_m.upload(p.oc_m);
+    c.comp_ptr = comp_ptr.p; c.grp_k = grp_k.p; c.grp_t0 = grp_t0.p; c.grp_t1 = grp_t1.p;
+    c.ic_off = ic_off.p; c.ic_d = ic_d.p; c.ic_m = ic_m.p;
+    c.oc_off = oc_off.p; c.oc_d = oc_d.p; c.oc_m = oc_m.p;
     c.tptr = tptr.p; c.pm2 = pm2.p; c.pcg = pcg.p;
     c.gk_ptr = gk_ptr.p; c.gM = gM.p; c.gt_ptr = gt_ptr.p; c.tm1 = tm1.p;
     c.sk_ptr = sk_ptr.p; c.sm1 = sm1.p; c.sg_ptr = sg_ptr.p; c.sord_t = sord_t.p; c.sord_M = sord_M.p;
@@ -5613,27 +5543,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     if (grads && v.needs_grad && g[size_t(k)].hi >= 0)
       bufs.push_back({&grad_glob[size_t(k)], align(n), 0, g[size_t(k)].lo, g[size_t(k)].hi});
   }
-  // first fit by decreasing size: lowest offset that does not overlap a placed buffer live at the same time
-  std::vector<size_t> order(bufs.size());
-  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return bufs[a].size > bufs[b].size; });
-  std::vector<size_t> placed;
-  int64_t total = 0;
-  for (size_t i : order) {
-    Buf& b = bufs[i];
-    std::vector<std::pair<int64_t, int64_t>> busy;
-    for (size_t j : placed)
-      if (bufs[j].lo <= b.hi && b.lo <= bufs[j].hi) busy.push_back({bufs[j].off, bufs[j].off + bufs[j].size});
-    std::sort(busy.begin(), busy.end());
-    int64_t off = 0;
-    for (const auto& [a, e] : busy) {
-      if (off + b.size <= a) break;
-      off = std::max(off, e);
-    }
-    b.off = off;
-    total = std::max(total, off + b.size);
-    placed.push_back(i);
-  }
+  const int64_t total = detail::place_lifetimes(bufs);
   // Tile arena (#34): every tiled segment lays out its buffers from offset 0 (segments never run at the same
   // time), and inside a segment by lifetime over one tile's schedule: the forward ops, then the replayed ops
   // and the backward ops in reverse. Local values have a forward and a backward (replay) data buffer and a
@@ -5708,27 +5618,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       if (std::find(ts.gprox.begin(), ts.gprox.end(), v) != ts.gprox.end() && has_grad)
         tb_list.push_back({v, 4, sz, 0, F + 1, T});
     }
-    std::vector<size_t> ord(tb_list.size());
-    for (size_t i = 0; i < ord.size(); ++i) ord[i] = i;
-    std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return tb_list[a].size > tb_list[b].size; });
-    std::vector<size_t> done;
-    int64_t top = 0;
-    for (size_t i : ord) {
-      TBuf& b = tb_list[i];
-      std::vector<std::pair<int64_t, int64_t>> busy;
-      for (size_t j : done)
-        if (tb_list[j].lo <= b.hi && b.lo <= tb_list[j].hi)
-          busy.push_back({tb_list[j].off, tb_list[j].off + tb_list[j].size});
-      std::sort(busy.begin(), busy.end());
-      int64_t off = 0;
-      for (const auto& [a, e] : busy) {
-        if (off + b.size <= a) break;
-        off = std::max(off, e);
-      }
-      b.off = off;
-      top = std::max(top, off + b.size);
-      done.push_back(i);
-    }
+    const int64_t top = detail::place_lifetimes(tb_list);
     for (const TBuf& b : tb_list) {
       if (b.kind == 0 || b.kind == 3) ts.d_off[size_t(b.v)] = b.off;
       else if (b.kind == 1) ts.d_off_b[size_t(b.v)] = b.off;
@@ -6683,26 +6573,9 @@ static __global__ void k_map_local(int64_t n, const int32_t* __restrict__ inv, i
   if (i < n) idx[i] = inv[idx[i]];
 }
 
-static std::vector<int> sender_reads(const COp& op) {  // node values an op reads at its edges' senders
-  if (op.tag == "conv") return {op.in[0]};
-  if (op.tag == "edge_mlp") return {op.in[1]};
-  return {};
-}
 std::vector<int> CudaEngineImpl::halo_values(int op, bool any) const {
-  std::vector<int> out;
-  if (!any && !halo.on) return out;
-  const std::vector<int> mine = sender_reads(*ops[size_t(op)]);
-  if (mine.empty()) return out;
-  bool layer = false;  // a conv before: the values are made from neighbours' features
-  for (int j = 0; j < op; ++j) layer = layer || ops[size_t(j)]->tag == "conv";
-  if (!layer) return out;
-  for (int v : mine) {
-    bool first = true;  // exchanged once, before its first reader at senders (gradients back after its backward)
-    for (int j = 0; j < op && first; ++j)
-      for (int u : sender_reads(*ops[size_t(j)])) first = first && u != v;
-    if (first && std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
-  }
-  return out;
+  if (!any && !halo.on) return {};
+  return detail::halo_values(ops, size_t(op), [](const COp& value) -> const std::string& { return value.tag; });
 }
 
 void CudaEngineImpl::halo_exchange(int v, bool reverse) {
