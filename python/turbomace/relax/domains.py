@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
-from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, expm
+from .cell import VOLUME_RANGE
 from .linesearch import BFGSLineSearch, LBFGSLineSearch
 from .optimizers import BFGS, FIRE, FIRE2, LBFGS, CellAwareBFGS, Layout, MDMin
 
@@ -115,8 +115,9 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
     opt = optimizer.fresh()
     stats = RelaxStats(max_atoms=n_total, batch_atoms=[n_total])
     live = torch.ones(1, dtype=torch.bool, device=dev)
-    # the cell rows are scaled by the number of atoms or the filter's cell_factor (as on one GPU)
-    cf = float(cellf.row_scale(torch.tensor([float(n_total)], dtype=torch.float64))[0])
+    # The filter owns the cell-row scaling, including FrechetCell's optional cell_factor.
+    cf = torch.tensor([float(n_total)], dtype=f64, device=dev)
+    cell_row_scale = cellf.row_scale(cf).view(-1, 1, 1)
 
     dom.build()
     if balance is not None:
@@ -134,7 +135,7 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
     def deformation():
         if not relax_cell:
             return torch.eye(3, dtype=f64, device=dev)
-        return expm((x_cell / cf)[None])[0]
+        return cellf.deformation(x_cell[None], cf)[0]
 
     def place(f_def):
         """Cell and Cartesian positions from s and the deformation (images kept by the domains)."""
@@ -148,7 +149,6 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
     n_steps, converged, failed, retreated = 0, False, False, False
     stress = None
     while True:
-        f_def = deformation()
         out = dom.compute(forces=True, stress=relax_cell)
         forces = out["forces"]
         fa = torch.linalg.vector_norm(forces, dim=-1).max().reshape(1) if len(at) else torch.zeros(1, dtype=f64,
@@ -159,9 +159,9 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
             vol = abs(float(np.linalg.det(dom.grid.cell)))
             w = out["stress"] * vol  # dE/dstrain over all ranks
             stress = out["stress"]
-            log_f = x_cell / cf
-            cell_f = cellf.project(-cell_gradient(log_f[None], f_def[None], w[None],
-                                                 torch.tensor([vol], dtype=f64, device=dev), pressure)[0] / cf)
+            cell_f, f_def = cellf._cell_forces(x_cell[None], cf, w[None],
+                                              torch.tensor([vol], dtype=f64, device=dev))
+            cell_f, f_def = cell_f[0], f_def[0]
             fc = float(torch.linalg.vector_norm(cell_f, dim=-1).max())
             f_atoms = forces @ f_def
         else:
@@ -199,7 +199,7 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
             cell_sys = cell_dense = cell_scale = None
             if relax_cell:
                 cell_sys, cell_dense = Layout.cell_index([n_total], dev)
-                cell_scale = cellf.stiffness_scale(ref_cell[None], torch.tensor([cf], dtype=f64, device=dev))
+                cell_scale = cellf.stiffness_scale(ref_cell[None], cf)
             lay = Layout(torch.zeros(R, dtype=torch.int64, device=dev), 1, torch.arange(R, device=dev), R,
                          cell_sys, cell_dense, cell_scale)
             dx_all, go = move(lay, x_rows, f_rows)
@@ -229,12 +229,10 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
             stats.steps += 1
         s = s + dx_atoms
         if relax_cell:
-            x_new = x_cell + cellf.project(dx_cell)
-            lim = MAX_LOG_STRAIN * cf
-            x_new = torch.maximum(torch.minimum(x_new, torch.full_like(x_new, lim)), torch.full_like(x_new, -lim))
-            x_new = cellf.project(x_new)
-            ratio = math.exp(float(torch.diagonal(x_new / cf).sum()))
-            if not (VOLUME_RANGE[0] <= ratio <= VOLUME_RANGE[1]):  # runaway cell: stop, as the single-GPU path
+            x_new = cellf._project_step(x_cell[None], dx_cell[None], cell_row_scale)[0]
+            # Keep the distributed guard's host exp and inclusive boundaries, including NaN rejection.
+            ratio = math.exp(float(torch.diagonal(x_new / cell_row_scale[0]).sum()))
+            if not (VOLUME_RANGE[0] <= ratio <= VOLUME_RANGE[1]):
                 s = s - dx_atoms
                 failed = True
                 break
