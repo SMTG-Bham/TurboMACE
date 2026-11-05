@@ -1,4 +1,4 @@
-"""A Nose-Hoover chain acting on one group of momenta per system (private helper of :mod:`turbomace.md.mtk`).
+"""A Nose-Hoover chain acting on one group of momenta per system (shared by :class:`turbomace.md.NoseHooverChain` and :mod:`turbomace.md.mtk`).
 
 Written from G. J. Martyna, M. L. Klein and M. Tuckerman, J. Chem. Phys. 97, 2635 (1992) (the chain equations
 and their conserved quantity), with the reversible integrator of G. J. Martyna, M. E. Tuckerman, D. J. Tobias
@@ -19,7 +19,7 @@ with ``Q_1 = ndof kT tau^2`` and ``Q_j = kT tau^2`` (Shinohara 2026, eq. 13). It
 ``sum p_xi_j^2 / (2 Q_j) + ndof kT xi_1 + kT sum_{j>1} xi_j`` is the chain's part of the conserved quantity.
 
 Everything is batched over systems: ``xi`` and ``pxi`` are ``(S, M)`` tensors, ``ndof``, ``kt`` and ``ke2`` ``(S,)``.
-Kept in one small module so it can be reconciled with the public Nose-Hoover chain thermostat.
+This one propagator serves the public :class:`turbomace.md.NoseHooverChain` thermostat and the MTK barostats' chains.
 """
 
 from __future__ import annotations
@@ -28,8 +28,16 @@ import torch
 
 _W3 = 1.0 / (2.0 - 2.0 ** (1.0 / 3.0))
 _W5 = 1.0 / (4.0 - 4.0 ** (1.0 / 3.0))
-#: Suzuki-Yoshida weights (Martyna et al. 1996; Shinohara 2026, eq. 47).
-SUZUKI_YOSHIDA = {1: (1.0,), 3: (_W3, 1.0 - 2.0 * _W3, _W3), 5: (_W5, _W5, 1.0 - 4.0 * _W5, _W5, _W5)}
+_Y1, _Y2, _Y3 = 0.784513610477560, 0.235573213359357, -1.17767998417887
+#: Suzuki-Yoshida weights w_a of the higher-order factorisation of the chain propagator, MTTK 1996 eq. 29
+#: (Shinohara 2026, eq. 47):
+#: n = 3: w_1 = w_3 = 1/(2 - 2^(1/3)), w_2 = 1 - 2 w_1 (MTTK below eq. 29; Yoshida 1990 eq. 4.6);
+#: n = 5: w_1 = w_2 = w_4 = w_5 = 1/(4 - 4^(1/3)), w_3 = 1 - 4 w_1 (MTTK below eq. 29, after Suzuki);
+#: n = 7: Yoshida 1990 Table 1, solution A (his w_3, w_2, w_1 = 0.7845.., 0.2355.., -1.1776..), with the central
+#:        weight w_0 = 1 - 2(w_1 + w_2 + w_3) of his eq. 5.18 and the symmetric order of his eq. 5.1.
+#: Each set sums to one and is symmetric.
+SUZUKI_YOSHIDA = {1: (1.0,), 3: (_W3, 1.0 - 2.0 * _W3, _W3), 5: (_W5, _W5, 1.0 - 4.0 * _W5, _W5, _W5),
+                  7: (_Y1, _Y2, _Y3, 1.0 - 2.0 * (_Y1 + _Y2 + _Y3), _Y3, _Y2, _Y1)}
 
 
 def masses(ndof, kt, tau, length):

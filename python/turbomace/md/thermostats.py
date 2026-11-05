@@ -24,6 +24,8 @@ import numbers
 import torch
 from ase import units
 
+from . import _chain
+
 from . import integrators as integ
 from .component import Stage, Thermostat, positive
 
@@ -130,24 +132,9 @@ def _count(name, value, allowed=None):
     return int(value)
 
 
-# Suzuki-Yoshida weights w_a of the higher-order factorisation of the chain propagator, MTTK 1996 eq. 29:
-# n = 3: w_1 = w_3 = 1/(2 - 2^(1/3)), w_2 = 1 - 2 w_1 (MTTK below eq. 29; Yoshida 1990 eq. 4.6);
-# n = 5: w_1 = w_2 = w_4 = w_5 = 1/(4 - 4^(1/3)), w_3 = 1 - 4 w_1 (MTTK below eq. 29, after Suzuki);
-# n = 7: Yoshida 1990 Table 1, solution A (his w_3, w_2, w_1 = 0.7845.., 0.2355.., -1.1776..), with the central
-#        weight w_0 = 1 - 2(w_1 + w_2 + w_3) of his eq. 5.18 and the symmetric order of his eq. 5.1.
-# Each set sums to one and is symmetric; sum w^3 = 0 for the 3- and 5-weight (4th-order) sets.
 def _yoshida_weights(n):
-    if n == 1:
-        return (1.0,)
-    if n == 3:
-        w = 1.0 / (2.0 - 2.0 ** (1.0 / 3.0))
-        return (w, 1.0 - 2.0 * w, w)
-    if n == 5:
-        w = 1.0 / (4.0 - 4.0 ** (1.0 / 3.0))
-        return (w, w, 1.0 - 4.0 * w, w, w)
-    w1, w2, w3 = 0.784513610477560, 0.235573213359357, -1.17767998417887
-    w4 = 1.0 - 2.0 * (w1 + w2 + w3)
-    return (w1, w2, w3, w4, w3, w2, w1)
+    """Suzuki-Yoshida weights (:data:`turbomace.md._chain.SUZUKI_YOSHIDA`)."""
+    return _chain.SUZUKI_YOSHIDA[n]
 
 
 class NoseHooverChain(Thermostat):
@@ -222,46 +209,15 @@ class NoseHooverChain(Thermostat):
 
     def _masses(self, st):
         """Chain masses ``Q`` ``(S, M)`` in eV (ASE time)^2 (``N_f`` at least 1, so ``Q_1 > 0``)."""
-        def make():
-            t2 = (self.tau * units.fs) ** 2
-            q = (st.kt * t2)[:, None].repeat(1, self.chain_length)
-            q[:, 0] *= st.dof.clamp_min(1)
-            return q
-        return st.cached(("nhc_q", self.tau, self.chain_length), make)
+        return st.cached(("nhc_q", self.tau, self.chain_length),
+                         lambda: _chain.masses(st.dof.clamp_min(1), st.kt, self.tau * units.fs, self.chain_length))
 
     def apply(self, st, stage):
+        # the chain propagator is shared with the MTK barostats' chain (turbomace.md._chain)
         q = self._masses(st)
-        p = st.cstate["p_xi"].clone()
-        xi = st.cstate["xi"]
-        kt, nkt, M = st.kt, st.dof * st.kt, self.chain_length
-        two_k = 2.0 * st.kinetic()
-        scale = torch.ones_like(two_k)
-
-        def force(j):
-            return two_k - nkt if j == 0 else p[:, j - 1] ** 2 / q[:, j - 1] - kt
-
-        def update(j, d):  # p_j <- (p_j e + d/2 G_j) e, e = exp(-d/4 p_{j+1}/Q_{j+1}) (no scaling for j = M)
-            if j == M - 1:
-                p[:, j] += 0.5 * d * force(j)
-            else:
-                e = torch.exp(-0.25 * d * p[:, j + 1] / q[:, j + 1])
-                p[:, j] = (p[:, j] * e + 0.5 * d * force(j)) * e
-
-        half = 0.5 * st.dt
-        for _ in range(self.n_respa):
-            for w in _yoshida_weights(self.n_yoshida):
-                d = w * half / self.n_respa
-                for j in range(M - 1, -1, -1):
-                    update(j, d)
-                xi.add_(d * p / q)
-                s = torch.exp(-d * p[:, 0] / q[:, 0])
-                scale *= s
-                two_k *= s * s
-                for j in range(M):
-                    update(j, d)
-        st.cstate["p_xi"].copy_(p)
+        scale = _chain.half_step(st.cstate["xi"], st.cstate["p_xi"], q, 2.0 * st.kinetic(), st.dof, st.kt,
+                                 0.5 * st.dt, steps=self.n_respa, order=self.n_yoshida)
         st.vel.mul_(scale[st.system][:, None])
 
     def energy(self, st):
-        p, xi, q = st.cstate["p_xi"], st.cstate["xi"], self._masses(st)
-        return (0.5 * p * p / q).sum(1) + st.dof * st.kt * xi[:, 0] + st.kt * xi[:, 1:].sum(1)
+        return _chain.energy(st.cstate["xi"], st.cstate["p_xi"], self._masses(st), st.dof, st.kt)
