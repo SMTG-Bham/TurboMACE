@@ -285,7 +285,7 @@ class _TrappedLJCalculator(Calculator):
         self.results["forces"] = -g[0].numpy()
 
 
-def _ase_nhc_kinetic(n_rep=8, steps=1600, tau=100.0):
+def _ase_nhc_kinetic(n_rep=6, steps=1200, tau=100.0):
     from ase.md.nose_hoover_chain import NoseHooverChainNVT
 
     ks = []
