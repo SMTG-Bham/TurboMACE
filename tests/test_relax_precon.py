@@ -247,18 +247,18 @@ def test_variable_cell_minimum_matches_ase(ours):
 # ---------------------------------------------------------------- conditioning
 
 def test_fewer_steps_on_a_long_cell():
-    """On a 24 x 1 x 1 cell with a long-wavelength displacement the preconditioned optimisers need far fewer
-    evaluations than the plain ones (Packwood et al. Fig. 4), and reach the same minimum."""
-    a = long_cell(24)
+    """On a 48 x 1 x 1 cell with a long-wavelength displacement the preconditioned optimisers need far fewer
+    evaluations than the plain ones (Packwood et al. Fig. 4), and reach the minimum."""
+    a = long_cell(48)
     steps, energy = {}, {}
     for opt in (LBFGS(), PreconLBFGS(), FIRE(), PreconFIRE()):
-        r = relax(a, LJModel(), optimizer=opt, cell=NoCell(), fmax=1e-3, steps=3000)
+        r = relax(a, LJModel(), optimizer=opt, cell=NoCell(), fmax=1e-4, steps=3000)
         assert r.converged
         steps[type(opt).__name__], energy[type(opt).__name__] = r.steps, r.energy
-    assert steps["PreconLBFGS"] <= 0.6 * steps["LBFGS"], steps
+    assert steps["PreconLBFGS"] <= 0.5 * steps["LBFGS"], steps
     assert steps["PreconFIRE"] <= 0.6 * steps["FIRE"], steps
-    # at this fmax the plain optimisers stop on the soft long-wavelength mode, above the minimum
-    assert abs(energy["PreconLBFGS"] - energy["PreconFIRE"]) < 1e-4, energy
+    # the plain optimisers can stop on the soft long-wavelength mode, above the minimum
+    assert abs(energy["PreconLBFGS"] - energy["PreconFIRE"]) < 1e-5, energy
     assert min(energy["LBFGS"], energy["FIRE"]) > max(energy["PreconLBFGS"], energy["PreconFIRE"]) - 1e-6, energy
 
 

@@ -96,10 +96,19 @@ power is `F . v`, and the mixing uses the `P` norms, `v <- (1 - a) v + a (|v|_P 
 defines the metric and this change of coordinates but no FIRE variant; this one is our derivation. `dt` and
 `dtmax` are dimensionless (`P^-1 F` is a length); the step norm per structure is capped at `maxstep` Å.
 
-The step counts include the `mu` probe. On a 24 x 1 x 1 cubic cell of Lennard-Jones argon with a long-wavelength
-displacement (`tests/test_relax_precon.py`), both need at most 60% of the steps of `LBFGS` and `FIRE`, which stop
-on the soft mode above the minimum at the same `fmax`. On cells of a few dozen atoms the plain optimisers are as
-fast.
+The step counts include the `mu` probe. On `n` x 1 x 1 cubic cells of Lennard-Jones argon with a long-wavelength
+displacement of 0.4 Å and a 0.02 Å rattle (`long_cell` in `tests/test_relax_precon.py`, fixed cell, `fmax` 1e-4
+eV/Å), the preconditioned step counts stay nearly constant while the plain ones grow with the cell, as in the
+paper's Fig. 4:
+
+| `n` (atoms) | `LBFGS` | `PreconLBFGS` | `FIRE` | `PreconFIRE` |
+| --- | --- | --- | --- | --- |
+| 12 (48) | 17 | 7 | 69 | 56 |
+| 24 (96) | 29 | 8 | 85 | 56 |
+| 48 (192) | 36 | 10 | 115 | 59 |
+
+At 192 atoms `FIRE` stops 1.7e-4 eV above the minimum, on the soft long-wavelength mode. On compact cells of a few
+dozen atoms the plain optimisers are about as fast.
 
 Each structure's metric is rebuilt only when one of its own atoms moved far enough; the others keep the geometry of
 their last build through refills. So the results do not depend on the batch or the refill policy. The rebuild test
