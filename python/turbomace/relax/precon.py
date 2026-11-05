@@ -50,7 +50,7 @@ Not supported over many GPUs (``relax(..., domains=...)``): the metric graph and
 from __future__ import annotations
 
 import copy
-import math
+import dataclasses
 
 import numpy as np
 import torch
@@ -150,7 +150,7 @@ class Exp(Preconditioner):
     params = ("A", "r_cut", "r_nn", "mu", "mu_c", "c_stab", "probe", "rebuild", "mu_min", "solver", "tol",
               "max_iter")
     tags = {"p_mu": "sys", "p_muc": "sys", "p_rnn": "sys", "p_rcut": "sys", "p_phase": "sys", "p_g0": "row",
-            "p_v": "row"}
+            "p_v": "row", "p_ref": "row", "p_rcell": "sys", "p_built": "sys"}
 
     def __init__(self, A=3.0, r_cut=None, r_nn=None, mu=None, mu_c=None, c_stab=0.1, probe=1e-2, rebuild=0.5,
                  mu_min=1e-4, solver="auto", tol=1e-8, max_iter=1000):
@@ -176,7 +176,9 @@ class Exp(Preconditioner):
                 "p_rnn": like.new_full((n_sys,), self.r_nn if self.r_nn is not None else nan),
                 "p_rcut": like.new_full((n_sys,), nan),
                 "p_phase": torch.zeros(n_sys, dtype=torch.int64, device=like.device),
-                "p_g0": like.new_zeros((n_rows, 3)), "p_v": like.new_zeros((n_rows, 3))}
+                "p_g0": like.new_zeros((n_rows, 3)), "p_v": like.new_zeros((n_rows, 3)),
+                "p_ref": like.new_zeros((n_rows, 3)), "p_rcell": like.new_zeros((n_sys, 3, 3)),
+                "p_built": torch.zeros(n_sys, dtype=torch.bool, device=like.device)}
 
     # ---- the metric graph
 
@@ -209,7 +211,8 @@ class Exp(Preconditioner):
         return out
 
     def _build(self, st, ctx):
-        """(Re)build the graph and coefficients of every system; computes ``r_nn`` and ``r_cut`` where unknown."""
+        """Build the graph and coefficients of every system at the geometry of ``ctx``; computes ``r_nn`` and
+        ``r_cut`` where unknown."""
         rnn = st["p_rnn"]
         unknown = torch.isnan(rnn).cpu().numpy()
         if unknown.any():
@@ -232,18 +235,29 @@ class Exp(Preconditioner):
         c = torch.exp(-self.A * (d / rnn[esys] - 1.0))
         n = ctx.positions.shape[0]
         deg = ctx.positions.new_zeros(n).index_add_(0, rcv, c)
-        st["_graph"] = {"snd": snd, "rcv": rcv, "c": c, "deg": deg, "ref": ctx.positions.clone(), "fac": None,
-                        "n": n}
+        st["_graph"] = {"snd": snd, "rcv": rcv, "c": c, "deg": deg, "fac": None, "n": n}
 
     def _ensure(self, st, ctx):
-        """Build the graph if missing (first step, after a refill) or when an atom moved too far (one host read)."""
+        """Build the graph if missing (first step, after a refill) or when a system needs it (one host read).
+
+        A system is rebuilt at its current geometry when it has none yet or one of its atoms moved more than
+        ``rebuild * r_nn`` since its last build; every other system keeps the geometry of its last build
+        (``p_ref``, ``p_rcell``, kept through refills), so its metric does not depend on the rest of the batch.
+        """
+        n = ctx.n_atoms
+        need = ~st["p_built"]
+        moved = torch.linalg.vector_norm(ctx.positions - st["p_ref"][:n], dim=-1)
+        far = moved > (self.rebuild * st["p_rnn"]).index_select(0, ctx.system)
+        need = need | torch.zeros_like(need).index_fill_(0, ctx.system[far], True)
         g = st.get("_graph")
-        if g is not None and g["n"] == ctx.positions.shape[0]:
-            moved = torch.linalg.vector_norm(ctx.positions - g["ref"], dim=-1)
-            limit = (self.rebuild * st["p_rnn"])[ctx.system]
-            if not bool((moved > limit).any()):
-                return g
-        self._build(st, ctx)
+        if g is not None and g["n"] == n and not bool(need.any()):
+            return g
+        atoms = need.index_select(0, ctx.system).unsqueeze(-1)
+        pos = torch.where(atoms, ctx.positions, st["p_ref"][:n])
+        cell = torch.where(need.view(-1, 1, 1), ctx.cell, st["p_rcell"])
+        st["p_ref"] = torch.cat([pos, st["p_ref"][n:]])
+        st["p_rcell"], st["p_built"] = cell, torch.ones_like(need)
+        self._build(st, dataclasses.replace(ctx, positions=pos, cell=cell))
         return st["_graph"]
 
     # ---- the operator: atom rows L + c_stab (times mu), cell rows mu_c
@@ -267,22 +281,36 @@ class Exp(Preconditioner):
         solver = self.solver
         if solver == "auto":
             solver = "direct" if q.device.type == "cpu" else "cg"
-        y = self._direct(g, q[:n]) if solver == "direct" else self._cg(g, q[:n], ctx)
+        y = self._direct(g, q[:n], ctx.system) if solver == "direct" else self._cg(g, q[:n], ctx)
         out = y / st["p_mu"][ctx.system].unsqueeze(-1)
         if q.shape[0] > n:
             out = torch.cat([out, q[n:] / lay.rows(st["p_muc"])[n:]])
         return out
 
-    def _direct(self, g, q):
+    def _direct(self, g, q, system):
+        """Sparse LU of each system's block (factorised once per build), so a system's solution does not depend
+        on the rest of the batch."""
         if g["fac"] is None:
             import scipy.sparse as sp
             from scipy.sparse.linalg import splu
-            n = g["n"]
-            rcv, snd = g["rcv"].cpu().numpy(), g["snd"].cpu().numpy()
-            a = sp.coo_matrix((-g["c"].cpu().numpy(), (rcv, snd)), shape=(n, n)).tocsc()
-            a = a + sp.diags(g["deg"].cpu().numpy() + self.c_stab, format="csc")
-            g["fac"] = splu(a.tocsc())
-        return torch.from_numpy(g["fac"].solve(np.ascontiguousarray(q.cpu().numpy()))).to(q)
+            sysi = system.cpu().numpy()
+            bounds = np.concatenate([[0], np.cumsum(np.bincount(sysi))])  # atoms are grouped by system
+            rcv, snd, c = g["rcv"].cpu().numpy(), g["snd"].cpu().numpy(), g["c"].cpu().numpy()
+            diag = g["deg"].cpu().numpy() + self.c_stab
+            order = np.argsort(rcv, kind="stable")
+            rcv, snd, c = rcv[order], snd[order], c[order]
+            fac = []
+            for lo, hi in zip(bounds[:-1], bounds[1:]):
+                e0, e1 = np.searchsorted(rcv, [lo, hi])
+                n = hi - lo
+                a = sp.coo_matrix((-c[e0:e1], (rcv[e0:e1] - lo, snd[e0:e1] - lo)), shape=(n, n)).tocsc()
+                fac.append((lo, hi, splu((a + sp.diags(diag[lo:hi], format="csc")).tocsc())))
+            g["fac"] = fac
+        qh = q.cpu().numpy()
+        out = np.empty_like(qh)
+        for lo, hi, lu in g["fac"]:
+            out[lo:hi] = lu.solve(np.ascontiguousarray(qh[lo:hi]))
+        return torch.from_numpy(out).to(q)
 
     def _cg(self, g, q, ctx):
         """Jacobi-preconditioned CG on ``(L + c_stab) y = q``, per system (3 right-hand sides each)."""
