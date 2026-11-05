@@ -1,0 +1,2453 @@
+{
+  "module_maps": {
+    "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20": {
+      "turbomace._graph_version": "turbomace/_graph_version.py",
+      "turbomace._warn": "turbomace/_warn.py",
+      "turbomace.dispersion": "turbomace/dispersion.py",
+      "turbomace._core": "turbomace/_core.cpython-312-x86_64-linux-gnu.so",
+      "turbomace._core_v3": "turbomace/_core_v3.cpython-312-x86_64-linux-gnu.so",
+      "turbomace._isa": "turbomace/_isa.py",
+      "turbomace.program": "turbomace/program.py",
+      "turbomace.model": "turbomace/model.py",
+      "turbomace.multi": "turbomace/multi.py",
+      "turbomace": "turbomace/__init__.py",
+      "turbomace.neighbors": "turbomace/neighbors.py",
+      "turbomace.export": "turbomace/export/__init__.py",
+      "turbomace.export.mace_export": "turbomace/export/mace_export.py",
+      "turbomace.embedding": "turbomace/embedding.py"
+    },
+    "2fd127fd6cf37418e91121c6b35c9801d2bd41d2716a1738e45906ee0daa0f8a": {
+      "turbomace._graph_version": "turbomace/_graph_version.py",
+      "turbomace._warn": "turbomace/_warn.py",
+      "turbomace.dispersion": "turbomace/dispersion.py",
+      "turbomace._core": "turbomace/_core.cpython-312-x86_64-linux-gnu.so",
+      "turbomace._core_v3": "turbomace/_core_v3.cpython-312-x86_64-linux-gnu.so",
+      "turbomace._isa": "turbomace/_isa.py",
+      "turbomace.program": "turbomace/program.py",
+      "turbomace.model": "turbomace/model.py",
+      "turbomace.multi": "turbomace/multi.py",
+      "turbomace": "turbomace/__init__.py",
+      "turbomace.neighbors": "turbomace/neighbors.py",
+      "turbomace.export": "turbomace/export/__init__.py",
+      "turbomace.export.mace_export": "turbomace/export/mace_export.py",
+      "turbomace.embedding": "turbomace/embedding.py",
+      "turbomace.ase": "turbomace/ase.py"
+    },
+    "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2": {
+      "turbomace._graph_version": "turbomace/_graph_version.py",
+      "turbomace._warn": "turbomace/_warn.py",
+      "turbomace.dispersion": "turbomace/dispersion.py",
+      "turbomace._core": "turbomace/_core.cpython-312-x86_64-linux-gnu.so",
+      "turbomace._core_v3": "turbomace/_core_v3.cpython-312-x86_64-linux-gnu.so",
+      "turbomace._isa": "turbomace/_isa.py",
+      "turbomace._memory": "turbomace/_memory.py",
+      "turbomace.program": "turbomace/program.py",
+      "turbomace.model": "turbomace/model.py",
+      "turbomace.multi": "turbomace/multi.py",
+      "turbomace": "turbomace/__init__.py",
+      "turbomace.neighbors": "turbomace/neighbors.py",
+      "turbomace.export": "turbomace/export/__init__.py",
+      "turbomace.export.mace_export": "turbomace/export/mace_export.py",
+      "turbomace.embedding": "turbomace/embedding.py"
+    },
+    "e04abc2ccc8ea8cc894b9ecdc3130d25a00c7ae82116146076afa84408413a66": {
+      "turbomace._graph_version": "turbomace/_graph_version.py",
+      "turbomace._warn": "turbomace/_warn.py",
+      "turbomace.dispersion": "turbomace/dispersion.py",
+      "turbomace._core": "turbomace/_core.cpython-312-x86_64-linux-gnu.so",
+      "turbomace._core_v3": "turbomace/_core_v3.cpython-312-x86_64-linux-gnu.so",
+      "turbomace._isa": "turbomace/_isa.py",
+      "turbomace._memory": "turbomace/_memory.py",
+      "turbomace.program": "turbomace/program.py",
+      "turbomace.model": "turbomace/model.py",
+      "turbomace.multi": "turbomace/multi.py",
+      "turbomace": "turbomace/__init__.py",
+      "turbomace.neighbors": "turbomace/neighbors.py",
+      "turbomace.export": "turbomace/export/__init__.py",
+      "turbomace.export.mace_export": "turbomace/export/mace_export.py",
+      "turbomace.embedding": "turbomace/embedding.py",
+      "turbomace.ase": "turbomace/ase.py"
+    }
+  },
+  "workers": [
+    {
+      "run_id": "original-cpu-final",
+      "case": "three-layers-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-64-batch4",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-triclinic",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-64-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "native-neighbors-512",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-1000-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-216-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-64-forces",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-8-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "vesin-neighbors-512",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "ase-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "2fd127fd6cf37418e91121c6b35c9801d2bd41d2716a1738e45906ee0daa0f8a",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-molecule",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-512-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "zbl-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-64-4threads",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-8-batch8",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "e2e-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "graph-8-exact",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "wide-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "att-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-final",
+      "case": "density-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "e2e-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-216-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-8-exact",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "vesin-neighbors-512",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "att-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "ase-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "2fd127fd6cf37418e91121c6b35c9801d2bd41d2716a1738e45906ee0daa0f8a",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-8-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-8-batch8",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "native-neighbors-512",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-triclinic",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-1000-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "three-layers-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-molecule",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "zbl-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-512-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-64-forces",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-64-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "density-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-64-4threads",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-64-batch4",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "wide-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-r1",
+      "case": "graph-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "three-layers-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-1000-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-64-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-8-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-512-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "ase-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "e04abc2ccc8ea8cc894b9ecdc3130d25a00c7ae82116146076afa84408413a66",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "e2e-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "native-neighbors-512",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "zbl-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-molecule",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-216-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "wide-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-64-batch4",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "vesin-neighbors-512",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "density-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-64-forces",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "att-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-8-batch8",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-64-4threads",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-triclinic",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-final",
+      "case": "graph-8-exact",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-1000-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-64-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "ase-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "e04abc2ccc8ea8cc894b9ecdc3130d25a00c7ae82116146076afa84408413a66",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "density-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-64-4threads",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-molecule",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-8-batch8",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-8-exact",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-64-batch4",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "zbl-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-216-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "wide-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "three-layers-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-8-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-64-forces",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "vesin-neighbors-512",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "native-neighbors-512",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "att-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "e2e-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-triclinic",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-512-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-r1",
+      "case": "graph-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "b4a59b427611eecaa3681313babb211b2babab2a5d7c4c69fecdbe7d9a186fba",
+        "turbomace._core_v3": "fe8b6f2fc83e7be49c1845831dc4861c02a2acaea5780e2c55912a2430f2387b"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-a",
+      "case": "graph-64-4threads",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-a",
+      "case": "graph-1000-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-a",
+      "case": "graph-216-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-a",
+      "case": "graph-512-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-a",
+      "case": "graph-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-a",
+      "case": "graph-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-a",
+      "case": "graph-64-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-b",
+      "case": "graph-512-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-b",
+      "case": "graph-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-b",
+      "case": "graph-64-4threads",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-b",
+      "case": "graph-64-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-b",
+      "case": "graph-1000-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-b",
+      "case": "graph-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-b",
+      "case": "graph-216-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-c",
+      "case": "graph-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-c",
+      "case": "graph-512-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-c",
+      "case": "graph-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-c",
+      "case": "graph-64-4threads",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-c",
+      "case": "graph-216-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-c",
+      "case": "graph-1000-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-controlled-c",
+      "case": "graph-64-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-d",
+      "case": "graph-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-d",
+      "case": "graph-64-4threads",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-d",
+      "case": "graph-64-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-d",
+      "case": "graph-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-d",
+      "case": "graph-216-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-d",
+      "case": "graph-1000-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-controlled-d",
+      "case": "graph-512-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-confirmation-a",
+      "case": "graph-512-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-confirmation-a",
+      "case": "graph-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-confirmation-a",
+      "case": "graph-1000-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-confirmation-b",
+      "case": "graph-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-confirmation-b",
+      "case": "graph-512-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-confirmation-b",
+      "case": "graph-1000-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-confirmation-c",
+      "case": "graph-512-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-confirmation-c",
+      "case": "graph-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "candidate-cpu-confirmation-c",
+      "case": "graph-1000-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+        "turbomace._core_v3": "ff479787ff8a264de83e8710d211e2f2695bbbf44a35f382726d7cf6d6746604"
+      }
+    },
+    {
+      "run_id": "original-cpu-confirmation-d",
+      "case": "graph-1000-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-confirmation-d",
+      "case": "graph-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cpu-confirmation-d",
+      "case": "graph-512-spline",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "turbomace._core_v3": "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-512-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-ase-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "2fd127fd6cf37418e91121c6b35c9801d2bd41d2716a1738e45906ee0daa0f8a",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-216-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-216-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-1000-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-64-batch8-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-64-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-64-batch8",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-1000-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-att-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-density-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-64-forces",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-512-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-64-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-final",
+      "case": "cuda-e2e-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-64-forces",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-e2e-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-1000-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-att-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-ase-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "2fd127fd6cf37418e91121c6b35c9801d2bd41d2716a1738e45906ee0daa0f8a",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-density-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-64-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-216-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-64-batch8",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-1000-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-512-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-64-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-64-batch8-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-216-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-512-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-r1-cuda13",
+      "case": "cuda-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-density-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-512-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-64-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-1000-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-64-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-64-forces",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-216-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-512-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-att-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-64-batch8-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-e2e-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-64-batch8",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-216-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-1000-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-final",
+      "case": "cuda-ase-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "e04abc2ccc8ea8cc894b9ecdc3130d25a00c7ae82116146076afa84408413a66",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-216-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-64-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-64-energy",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-1000-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-e2e-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-512-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-64-batch8",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-216-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-ase-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "e04abc2ccc8ea8cc894b9ecdc3130d25a00c7ae82116146076afa84408413a66",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-512-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-64-forces",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-1000-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-64-batch8-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-att-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-density-64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-64-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-r1-cuda13",
+      "case": "cuda-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "7604351e480a26b627788ec45f9a055db033bc87429267fbefb12f83df904010",
+        "turbomace._core_v3": "5b5064327a501013d8af5c065a3f649addd03c6465a40e0c9469ebdce1712308"
+      }
+    },
+    {
+      "run_id": "original-cuda-controlled-a",
+      "case": "cuda-512-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-controlled-a",
+      "case": "cuda-64-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-controlled-a",
+      "case": "cuda-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-controlled-b",
+      "case": "cuda-64-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-controlled-b",
+      "case": "cuda-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-controlled-b",
+      "case": "cuda-512-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-controlled-c",
+      "case": "cuda-64-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-controlled-c",
+      "case": "cuda-512-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-controlled-c",
+      "case": "cuda-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "original-cuda-controlled-d",
+      "case": "cuda-64-rebuild",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-controlled-d",
+      "case": "cuda-512-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-controlled-d",
+      "case": "cuda-64-fp64",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "original-cuda-confirmation-a",
+      "case": "cuda-512-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-confirmation-b",
+      "case": "cuda-512-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "candidate-cuda-confirmation-c",
+      "case": "cuda-512-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+      "module_map": "bd7cab8fc6c5cd9eea0bf6471a8e080040b4417e4c81793f0c34de1585c7d4e2",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "fbc8ac18bdacd084a8ff3b2ee65ba061695310af4df009a921238b52b9b733db",
+        "turbomace._core_v3": "f667ac7d14c7cc2edae3b7f956eb3e7cf1c57538032fee0d27ad02b0728eaa5c"
+      }
+    },
+    {
+      "run_id": "original-cuda-confirmation-d",
+      "case": "cuda-512-fp32",
+      "package_root": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+      "module_map": "5eb2c8236972f891eb020377173a38a4a3fc30752581094fb9640a58fa632f20",
+      "verified": true,
+      "native_sha256": {
+        "turbomace._core": "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "turbomace._core_v3": "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      }
+    }
+  ],
+  "worker_count": 216,
+  "all_verified": true,
+  "note": "Every measured worker is listed. Module origins were enforced during import, and native hashes recorded at process exit after measurements. First-pass candidate bundles were archived before refresh; original recorded paths are preserved."
+}

@@ -1,0 +1,63 @@
+{
+  "protocol": "original A, candidate B, candidate C, original D; all samples retained",
+  "affinity": [
+    0,
+    2,
+    4,
+    6
+  ],
+  "threshold_fraction": 0.03,
+  "devices": {
+    "cpu": [
+      {
+        "case_id": "graph-64-forces-344e44cbaca9",
+        "name": "graph-64-forces",
+        "original_median_seconds": 0.0024895159166666665,
+        "candidate_median_seconds": 0.0024905746000000004,
+        "change_fraction": 0.000425256704022825,
+        "reviewed_status": "pass",
+        "individual_pair_change_fractions": [
+          0.0037203733449684417,
+          -0.003566632062826036
+        ],
+        "original_run_medians_seconds": [
+          0.0024334027333333336,
+          0.0025487537
+        ],
+        "candidate_run_medians_seconds": [
+          0.0024424559000000004,
+          0.0025396632333333337
+        ],
+        "original_pooled_mad_seconds": 5.663289999999969e-05,
+        "candidate_pooled_mad_seconds": 4.8250200000000184e-05,
+        "samples_per_side": 14,
+        "iterations_per_sample": 30
+      },
+      {
+        "case_id": "graph-molecule-24fc26a71b36",
+        "name": "graph-molecule",
+        "original_median_seconds": 4.8193483333333335e-05,
+        "candidate_median_seconds": 4.759975e-05,
+        "change_fraction": -0.012319784590516969,
+        "reviewed_status": "pass",
+        "individual_pair_change_fractions": [
+          -0.021787407883741894,
+          -0.00012154776408013213
+        ],
+        "original_run_medians_seconds": [
+          4.846683333333334e-05,
+          4.771786666666667e-05
+        ],
+        "candidate_run_medians_seconds": [
+          4.741086666666667e-05,
+          4.771206666666667e-05
+        ],
+        "original_pooled_mad_seconds": 3.3951666666666574e-07,
+        "candidate_pooled_mad_seconds": 2.0118333333333063e-07,
+        "samples_per_side": 14,
+        "iterations_per_sample": 30
+      }
+    ]
+  },
+  "reviewed_status": "pass"
+}

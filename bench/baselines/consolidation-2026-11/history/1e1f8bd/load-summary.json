@@ -1,0 +1,84 @@
+{
+  "read_seconds": {
+    "original": {
+      "median": 0.1089174640001147,
+      "min": 0.10660147499947925,
+      "max": 0.10912768600246636
+    },
+    "candidate": {
+      "median": 0.10742603700055042,
+      "min": 0.10630689699974027,
+      "max": 0.1103082590016129
+    },
+    "median_ratio": 0.9863068148597115
+  },
+  "construct_seconds": {
+    "original": {
+      "median": 0.17218096100259572,
+      "min": 0.16937563399915234,
+      "max": 0.17366479200063623
+    },
+    "candidate": {
+      "median": 0.17291299999851617,
+      "min": 0.17226017999928445,
+      "max": 0.17961656099942047
+    },
+    "median_ratio": 1.004251567604559
+  },
+  "total_seconds": {
+    "original": {
+      "median": 0.28055505299926153,
+      "min": 0.2785033200016187,
+      "max": 0.28150264299620176
+    },
+    "candidate": {
+      "median": 0.2804135810001753,
+      "min": 0.2791137879976304,
+      "max": 0.28992482000103337
+    },
+    "median_ratio": 0.9994957424663223
+  },
+  "rss_after_construct_kib": {
+    "original": {
+      "median": 691824,
+      "min": 691740,
+      "max": 691948
+    },
+    "candidate": {
+      "median": 692180,
+      "min": 692012,
+      "max": 692196
+    },
+    "median_ratio": 1.0005145817433336
+  },
+  "peak_kib": {
+    "original": {
+      "median": 736956,
+      "min": 736844,
+      "max": 737140
+    },
+    "candidate": {
+      "median": 737028,
+      "min": 736888,
+      "max": 737216
+    },
+    "median_ratio": 1.0000976991842119
+  },
+  "additional_peak_kib": {
+    "original": {
+      "median": 62740,
+      "min": 62632,
+      "max": 62856
+    },
+    "candidate": {
+      "median": 62784,
+      "min": 61500,
+      "max": 63072
+    },
+    "median_ratio": 1.0007013069811923
+  },
+  "imports": {
+    "processes": 10,
+    "verified": true
+  }
+}

@@ -1,0 +1,698 @@
+{
+  "original-cpu-controlled-d": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/original-package-cpu",
+      "--config",
+      "build/consolidation/controlled-cpu.json",
+      "--output",
+      "bench/results/consolidation/original-cpu-controlled-d.json",
+      "--run-id",
+      "original-cpu-controlled-d"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+    "run_id": "original-cpu-controlled-d",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/original-cpu-controlled-d.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "53ce0dbaeb00051a880d355dba8d61c7f48b6dc18c550af7ed3b4e3213c3f4f5",
+      "package-manifest.json": "6cb2c20491dab58deb9165379ee10528d034f0a6b8774b524463673af7dc4917"
+    }
+  },
+  "candidate-cpu-confirmation-c": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/candidate-package-cpu",
+      "--config",
+      "build/consolidation/confirmation-cpu.json",
+      "--output",
+      "bench/results/consolidation/candidate-cpu-confirmation-c.json",
+      "--run-id",
+      "candidate-cpu-confirmation-c"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+    "run_id": "candidate-cpu-confirmation-c",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/candidate-cpu-confirmation-c.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "5378d4cbd429e0b6ce37e1016020e14f612144d50ca34f12ae3602aa2744af5f",
+      "package-manifest.json": "dd615fef5a446db9a72390fcc75a84dd7c36e80a4ad5666d6653f8a99a8f3ddc"
+    }
+  },
+  "candidate-cuda-confirmation-b": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/candidate-package-cuda",
+      "--config",
+      "build/consolidation/confirmation-cuda.json",
+      "--output",
+      "bench/results/consolidation/candidate-cuda-confirmation-b.json",
+      "--run-id",
+      "candidate-cuda-confirmation-b"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+    "run_id": "candidate-cuda-confirmation-b",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/candidate-cuda-confirmation-b.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "f20b43cc65790b2e6ca23059c3ff7f6614c19a668d35b3277e82b156cc58199f",
+      "package-manifest.json": "f4f68da5c68078ad8e8b48fb701e33a5f3f3bc0dee2defccd0860f31aed4b516"
+    }
+  },
+  "candidate-cpu-final": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/candidate-package-cpu",
+      "--config",
+      "bench/configs/cpu.json",
+      "--output",
+      "bench/results/consolidation/candidate-cpu-final.json",
+      "--run-id",
+      "candidate-cpu-final"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+    "run_id": "candidate-cpu-final",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/candidate-cpu-final.json",
+    "cpu_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "a9df87c39c5fcc229a6b762eeed7a30d7124c88b36fb97516351b35053a53616",
+      "package-manifest.json": "dd615fef5a446db9a72390fcc75a84dd7c36e80a4ad5666d6653f8a99a8f3ddc"
+    }
+  },
+  "candidate-cuda-controlled-b": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/candidate-package-cuda",
+      "--config",
+      "build/consolidation/controlled-cuda.json",
+      "--output",
+      "bench/results/consolidation/candidate-cuda-controlled-b.json",
+      "--run-id",
+      "candidate-cuda-controlled-b"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+    "run_id": "candidate-cuda-controlled-b",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/candidate-cuda-controlled-b.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "5e40240e47114394594a58b4aebc9d0e5ca631ee193bac0117e480edfe5895b8",
+      "package-manifest.json": "f4f68da5c68078ad8e8b48fb701e33a5f3f3bc0dee2defccd0860f31aed4b516"
+    }
+  },
+  "original-cuda-final": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/original-package-cuda",
+      "--config",
+      "bench/configs/cuda.json",
+      "--output",
+      "bench/results/consolidation/original-cuda-final.json",
+      "--run-id",
+      "original-cuda-final"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+    "run_id": "original-cuda-final",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/original-cuda-final.json",
+    "cpu_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "d2fbdf75b02d145706e744faedf0f54a1d3aa69622d58549deb1f329381f414f",
+      "package-manifest.json": "5a0cf8a3b468991c47443663e73aae7abe88fe5298b7baf95642ebef9c25cc71"
+    }
+  },
+  "original-cpu-confirmation-d": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/original-package-cpu",
+      "--config",
+      "build/consolidation/confirmation-cpu.json",
+      "--output",
+      "bench/results/consolidation/original-cpu-confirmation-d.json",
+      "--run-id",
+      "original-cpu-confirmation-d"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+    "run_id": "original-cpu-confirmation-d",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/original-cpu-confirmation-d.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "5378d4cbd429e0b6ce37e1016020e14f612144d50ca34f12ae3602aa2744af5f",
+      "package-manifest.json": "6cb2c20491dab58deb9165379ee10528d034f0a6b8774b524463673af7dc4917"
+    }
+  },
+  "original-cpu-confirmation-a": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/original-package-cpu",
+      "--config",
+      "build/consolidation/confirmation-cpu.json",
+      "--output",
+      "bench/results/consolidation/original-cpu-confirmation-a.json",
+      "--run-id",
+      "original-cpu-confirmation-a"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+    "run_id": "original-cpu-confirmation-a",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/original-cpu-confirmation-a.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "5378d4cbd429e0b6ce37e1016020e14f612144d50ca34f12ae3602aa2744af5f",
+      "package-manifest.json": "6cb2c20491dab58deb9165379ee10528d034f0a6b8774b524463673af7dc4917"
+    }
+  },
+  "original-cuda-controlled-a": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/original-package-cuda",
+      "--config",
+      "build/consolidation/controlled-cuda.json",
+      "--output",
+      "bench/results/consolidation/original-cuda-controlled-a.json",
+      "--run-id",
+      "original-cuda-controlled-a"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+    "run_id": "original-cuda-controlled-a",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/original-cuda-controlled-a.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "5e40240e47114394594a58b4aebc9d0e5ca631ee193bac0117e480edfe5895b8",
+      "package-manifest.json": "5a0cf8a3b468991c47443663e73aae7abe88fe5298b7baf95642ebef9c25cc71"
+    }
+  },
+  "candidate-cuda-final": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/candidate-package-cuda",
+      "--config",
+      "bench/configs/cuda.json",
+      "--output",
+      "bench/results/consolidation/candidate-cuda-final.json",
+      "--run-id",
+      "candidate-cuda-final"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+    "run_id": "candidate-cuda-final",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/candidate-cuda-final.json",
+    "cpu_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "d2fbdf75b02d145706e744faedf0f54a1d3aa69622d58549deb1f329381f414f",
+      "package-manifest.json": "f4f68da5c68078ad8e8b48fb701e33a5f3f3bc0dee2defccd0860f31aed4b516"
+    }
+  },
+  "original-cuda-controlled-d": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/original-package-cuda",
+      "--config",
+      "build/consolidation/controlled-cuda.json",
+      "--output",
+      "bench/results/consolidation/original-cuda-controlled-d.json",
+      "--run-id",
+      "original-cuda-controlled-d"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+    "run_id": "original-cuda-controlled-d",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/original-cuda-controlled-d.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "5e40240e47114394594a58b4aebc9d0e5ca631ee193bac0117e480edfe5895b8",
+      "package-manifest.json": "5a0cf8a3b468991c47443663e73aae7abe88fe5298b7baf95642ebef9c25cc71"
+    }
+  },
+  "candidate-cpu-controlled-b": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/candidate-package-cpu",
+      "--config",
+      "build/consolidation/controlled-cpu.json",
+      "--output",
+      "bench/results/consolidation/candidate-cpu-controlled-b.json",
+      "--run-id",
+      "candidate-cpu-controlled-b"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+    "run_id": "candidate-cpu-controlled-b",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/candidate-cpu-controlled-b.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "53ce0dbaeb00051a880d355dba8d61c7f48b6dc18c550af7ed3b4e3213c3f4f5",
+      "package-manifest.json": "dd615fef5a446db9a72390fcc75a84dd7c36e80a4ad5666d6653f8a99a8f3ddc"
+    }
+  },
+  "original-cuda-confirmation-a": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/original-package-cuda",
+      "--config",
+      "build/consolidation/confirmation-cuda.json",
+      "--output",
+      "bench/results/consolidation/original-cuda-confirmation-a.json",
+      "--run-id",
+      "original-cuda-confirmation-a"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+    "run_id": "original-cuda-confirmation-a",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/original-cuda-confirmation-a.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "f20b43cc65790b2e6ca23059c3ff7f6614c19a668d35b3277e82b156cc58199f",
+      "package-manifest.json": "5a0cf8a3b468991c47443663e73aae7abe88fe5298b7baf95642ebef9c25cc71"
+    }
+  },
+  "candidate-cpu-confirmation-b": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/candidate-package-cpu",
+      "--config",
+      "build/consolidation/confirmation-cpu.json",
+      "--output",
+      "bench/results/consolidation/candidate-cpu-confirmation-b.json",
+      "--run-id",
+      "candidate-cpu-confirmation-b"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+    "run_id": "candidate-cpu-confirmation-b",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/candidate-cpu-confirmation-b.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "5378d4cbd429e0b6ce37e1016020e14f612144d50ca34f12ae3602aa2744af5f",
+      "package-manifest.json": "dd615fef5a446db9a72390fcc75a84dd7c36e80a4ad5666d6653f8a99a8f3ddc"
+    }
+  },
+  "candidate-cuda-controlled-c": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/candidate-package-cuda",
+      "--config",
+      "build/consolidation/controlled-cuda.json",
+      "--output",
+      "bench/results/consolidation/candidate-cuda-controlled-c.json",
+      "--run-id",
+      "candidate-cuda-controlled-c"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+    "run_id": "candidate-cuda-controlled-c",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/candidate-cuda-controlled-c.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "5e40240e47114394594a58b4aebc9d0e5ca631ee193bac0117e480edfe5895b8",
+      "package-manifest.json": "f4f68da5c68078ad8e8b48fb701e33a5f3f3bc0dee2defccd0860f31aed4b516"
+    }
+  },
+  "candidate-cuda-confirmation-c": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/candidate-package-cuda",
+      "--config",
+      "build/consolidation/confirmation-cuda.json",
+      "--output",
+      "bench/results/consolidation/candidate-cuda-confirmation-c.json",
+      "--run-id",
+      "candidate-cuda-confirmation-c"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+    "run_id": "candidate-cuda-confirmation-c",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/candidate-cuda-confirmation-c.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "f20b43cc65790b2e6ca23059c3ff7f6614c19a668d35b3277e82b156cc58199f",
+      "package-manifest.json": "f4f68da5c68078ad8e8b48fb701e33a5f3f3bc0dee2defccd0860f31aed4b516"
+    }
+  },
+  "original-cpu-controlled-a": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/original-package-cpu",
+      "--config",
+      "build/consolidation/controlled-cpu.json",
+      "--output",
+      "bench/results/consolidation/original-cpu-controlled-a.json",
+      "--run-id",
+      "original-cpu-controlled-a"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+    "run_id": "original-cpu-controlled-a",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/original-cpu-controlled-a.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "53ce0dbaeb00051a880d355dba8d61c7f48b6dc18c550af7ed3b4e3213c3f4f5",
+      "package-manifest.json": "6cb2c20491dab58deb9165379ee10528d034f0a6b8774b524463673af7dc4917"
+    }
+  },
+  "original-cpu-final": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/original-package-cpu",
+      "--config",
+      "bench/configs/cpu.json",
+      "--output",
+      "bench/results/consolidation/original-cpu-final.json",
+      "--run-id",
+      "original-cpu-final"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+    "run_id": "original-cpu-final",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/original-cpu-final.json",
+    "cpu_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "a9df87c39c5fcc229a6b762eeed7a30d7124c88b36fb97516351b35053a53616",
+      "package-manifest.json": "6cb2c20491dab58deb9165379ee10528d034f0a6b8774b524463673af7dc4917"
+    }
+  },
+  "original-cuda-confirmation-d": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/original-package-cuda",
+      "--config",
+      "build/consolidation/confirmation-cuda.json",
+      "--output",
+      "bench/results/consolidation/original-cuda-confirmation-d.json",
+      "--run-id",
+      "original-cuda-confirmation-d"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+    "run_id": "original-cuda-confirmation-d",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/original-cuda-confirmation-d.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "f20b43cc65790b2e6ca23059c3ff7f6614c19a668d35b3277e82b156cc58199f",
+      "package-manifest.json": "5a0cf8a3b468991c47443663e73aae7abe88fe5298b7baf95642ebef9c25cc71"
+    }
+  },
+  "candidate-cpu-controlled-c": {
+    "argv": [
+      "build/consolidation/run_isolated.py",
+      "--package",
+      "build/consolidation/candidate-package-cpu",
+      "--config",
+      "build/consolidation/controlled-cpu.json",
+      "--output",
+      "bench/results/consolidation/candidate-cpu-controlled-c.json",
+      "--run-id",
+      "candidate-cpu-controlled-c"
+    ],
+    "python": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+    "run_id": "candidate-cpu-controlled-c",
+    "package": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+    "output": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/candidate-cpu-controlled-c.json",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6
+    ],
+    "snapshots": {
+      "sitecustomize.py": "b01013e14c543432862d172666d11c6bfd21a6a08fd079b2404c03b488bd382c",
+      "run_isolated.py": "11a23979529ade2bb36d1b56184b33da638e42afe42c1419edfc1a4f39f90f59",
+      "original-suite.py": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+      "config.json": "53ce0dbaeb00051a880d355dba8d61c7f48b6dc18c550af7ed3b4e3213c3f4f5",
+      "package-manifest.json": "dd615fef5a446db9a72390fcc75a84dd7c36e80a4ad5666d6653f8a99a8f3ddc"
+    }
+  }
+}

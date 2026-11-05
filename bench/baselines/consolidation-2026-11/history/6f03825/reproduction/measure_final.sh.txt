@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd /home/louie/skunkworks/TurboMACE
+ARTIFACTS=build/consolidation
+RESULTS=bench/results/consolidation
+for device in cpu cuda; do
+    PYTHON=.conda/dev/bin/python
+    if [[ "$device" == cuda ]]; then PYTHON=.conda/cuda13/bin/python; fi
+    for version in original candidate; do
+        "$PYTHON" "$ARTIFACTS/run_isolated.py" \
+            --package "$ARTIFACTS/$version-package-$device" \
+            --config "bench/configs/$device.json" \
+            --output "$RESULTS/$version-$device-final.json" \
+            --run-id "$version-$device-final"
+    done
+    .conda/dev/bin/python "$ARTIFACTS/compare_reviewed.py" \
+        "$RESULTS/original-$device-final.json" "$RESULTS/candidate-$device-final.json" \
+        --original-cmake 14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43 \
+        --candidate-cmake bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df \
+        --original-run-id "original-$device-final" --candidate-run-id "candidate-$device-final" \
+        --output "$RESULTS/reviewed-$device-final.json"
+done

@@ -1,0 +1,257 @@
+{
+  "protocol": "original A, candidate B, candidate C, original D; all samples retained",
+  "affinity": [
+    0,
+    2,
+    4,
+    6
+  ],
+  "threshold_fraction": 0.03,
+  "devices": {
+    "cpu": [
+      {
+        "case_id": "graph-1000-spline-696c9f637912",
+        "name": "graph-1000-spline",
+        "original_median_seconds": 0.039708652483333336,
+        "candidate_median_seconds": 0.04093649851666667,
+        "change_fraction": 0.03092137246028903,
+        "reviewed_status": "regression",
+        "individual_pair_change_fractions": [
+          0.06314958277980431,
+          -0.004746336515371374
+        ],
+        "original_run_medians_seconds": [
+          0.039474183733333335,
+          0.03994812266666667
+        ],
+        "candidate_run_medians_seconds": [
+          0.041966961966666674,
+          0.039758515433333336
+        ],
+        "original_pooled_mad_seconds": 0.00023696946666666718,
+        "candidate_pooled_mad_seconds": 0.001078325283333334,
+        "samples_per_side": 14,
+        "iterations_per_sample": 30
+      },
+      {
+        "case_id": "graph-216-spline-f560c42ea572",
+        "name": "graph-216-spline",
+        "original_median_seconds": 0.0085303991,
+        "candidate_median_seconds": 0.008528281916666667,
+        "change_fraction": -0.0002481927643144255,
+        "reviewed_status": "pass",
+        "individual_pair_change_fractions": [
+          -0.015721206481448258,
+          0.012841150221155395
+        ],
+        "original_run_medians_seconds": [
+          0.008564223966666668,
+          0.008501927900000001
+        ],
+        "candidate_run_medians_seconds": [
+          0.008429584033333333,
+          0.008611102433333333
+        ],
+        "original_pooled_mad_seconds": 3.495473333333353e-05,
+        "candidate_pooled_mad_seconds": 8.64893166666672e-05,
+        "samples_per_side": 14,
+        "iterations_per_sample": 30
+      },
+      {
+        "case_id": "graph-512-spline-0fa74267a0b4",
+        "name": "graph-512-spline",
+        "original_median_seconds": 0.0198134606,
+        "candidate_median_seconds": 0.020730037433333334,
+        "change_fraction": 0.04626031019201848,
+        "reviewed_status": "regression",
+        "individual_pair_change_fractions": [
+          0.0331887525809722,
+          0.05756742575743723
+        ],
+        "original_run_medians_seconds": [
+          0.019839585666666666,
+          0.019802775933333336
+        ],
+        "candidate_run_medians_seconds": [
+          0.02049803676666667,
+          0.020942770766666667
+        ],
+        "original_pooled_mad_seconds": 2.279851666666874e-05,
+        "candidate_pooled_mad_seconds": 0.000227795900000001,
+        "samples_per_side": 14,
+        "iterations_per_sample": 30
+      },
+      {
+        "case_id": "graph-64-4threads-d196d2b4ba31",
+        "name": "graph-64-4threads",
+        "original_median_seconds": 0.0007997316333333334,
+        "candidate_median_seconds": 0.0007992865499999999,
+        "change_fraction": -0.0005565408629371049,
+        "reviewed_status": "pass",
+        "individual_pair_change_fractions": [
+          -0.007830630984238196,
+          0.010644907165307416
+        ],
+        "original_run_medians_seconds": [
+          0.0008016893333333333,
+          0.0007979308666666667
+        ],
+        "candidate_run_medians_seconds": [
+          0.0007954116000000001,
+          0.0008064247666666667
+        ],
+        "original_pooled_mad_seconds": 1.85670000000008e-06,
+        "candidate_pooled_mad_seconds": 4.561500000000048e-06,
+        "samples_per_side": 14,
+        "iterations_per_sample": 30
+      },
+      {
+        "case_id": "graph-64-energy-b7d2579719f4",
+        "name": "graph-64-energy",
+        "original_median_seconds": 0.0007461365166666668,
+        "candidate_median_seconds": 0.0007717464833333334,
+        "change_fraction": 0.03432343290350959,
+        "reviewed_status": "regression",
+        "individual_pair_change_fractions": [
+          0.058369572545206694,
+          0.010348742813633516
+        ],
+        "original_run_medians_seconds": [
+          0.0007461147666666668,
+          0.0007461582666666667
+        ],
+        "candidate_run_medians_seconds": [
+          0.0007896651666666667,
+          0.0007538800666666667
+        ],
+        "original_pooled_mad_seconds": 1.5527333333333363e-06,
+        "candidate_pooled_mad_seconds": 1.789255000000001e-05,
+        "samples_per_side": 14,
+        "iterations_per_sample": 30
+      },
+      {
+        "case_id": "graph-64-rebuild-b6ad9e173393",
+        "name": "graph-64-rebuild",
+        "original_median_seconds": 0.0025346036166666664,
+        "candidate_median_seconds": 0.0025392537666666668,
+        "change_fraction": 0.00183466557430223,
+        "reviewed_status": "pass",
+        "individual_pair_change_fractions": [
+          0.028068304641102104,
+          -0.027554548764575526
+        ],
+        "original_run_medians_seconds": [
+          0.0024826639000000003,
+          0.0025861707000000003
+        ],
+        "candidate_run_medians_seconds": [
+          0.002552348066666667,
+          0.002514909933333334
+        ],
+        "original_pooled_mad_seconds": 5.1753400000000005e-05,
+        "candidate_pooled_mad_seconds": 2.2071916666666427e-05,
+        "samples_per_side": 14,
+        "iterations_per_sample": 30
+      },
+      {
+        "case_id": "graph-64-spline-50aa516429b7",
+        "name": "graph-64-spline",
+        "original_median_seconds": 0.0025796372333333336,
+        "candidate_median_seconds": 0.002569084216666667,
+        "change_fraction": -0.004090891746445391,
+        "reviewed_status": "pass",
+        "individual_pair_change_fractions": [
+          -0.016946696030120445,
+          0.00693312781167621
+        ],
+        "original_run_medians_seconds": [
+          0.0026175092333333336,
+          0.002540181066666667
+        ],
+        "candidate_run_medians_seconds": [
+          0.0025731511,
+          0.002557792466666667
+        ],
+        "original_pooled_mad_seconds": 3.799366666666659e-05,
+        "candidate_pooled_mad_seconds": 9.191233333333097e-06,
+        "samples_per_side": 14,
+        "iterations_per_sample": 30
+      }
+    ],
+    "cuda": [
+      {
+        "case_id": "cuda-512-fp32-4d4cbb8a67fc",
+        "name": "cuda-512-fp32",
+        "original_median_seconds": 0.000546828685,
+        "candidate_median_seconds": 0.0005643274,
+        "change_fraction": 0.03200036040538001,
+        "reviewed_status": "regression",
+        "individual_pair_change_fractions": [
+          0.023914425928150074,
+          0.03649993453767619
+        ],
+        "original_run_medians_seconds": [
+          0.00054693389,
+          0.00054489358
+        ],
+        "candidate_run_medians_seconds": [
+          0.0005600135,
+          0.00056478216
+        ],
+        "original_pooled_mad_seconds": 6.058520000000011e-06,
+        "candidate_pooled_mad_seconds": 9.051090000000012e-06,
+        "samples_per_side": 18,
+        "iterations_per_sample": 100
+      },
+      {
+        "case_id": "cuda-64-fp64-7a1094062076",
+        "name": "cuda-64-fp64",
+        "original_median_seconds": 0.0008342544050000001,
+        "candidate_median_seconds": 0.000843928845,
+        "change_fraction": 0.011596510539251925,
+        "reviewed_status": "pass",
+        "individual_pair_change_fractions": [
+          0.00369157940571041,
+          0.0010830404799804239
+        ],
+        "original_run_medians_seconds": [
+          0.00082673286,
+          0.0008490910700000001
+        ],
+        "candidate_run_medians_seconds": [
+          0.0008297848100000001,
+          0.00085001067
+        ],
+        "original_pooled_mad_seconds": 1.4232080000000041e-05,
+        "candidate_pooled_mad_seconds": 1.2876874999999963e-05,
+        "samples_per_side": 18,
+        "iterations_per_sample": 100
+      },
+      {
+        "case_id": "cuda-64-rebuild-02263ce85518",
+        "name": "cuda-64-rebuild",
+        "original_median_seconds": 0.0009500804800000001,
+        "candidate_median_seconds": 0.0009722125300000001,
+        "change_fraction": 0.023294921289194415,
+        "reviewed_status": "pass",
+        "individual_pair_change_fractions": [
+          0.02195476051621159,
+          0.02604074515844612
+        ],
+        "original_run_medians_seconds": [
+          0.0009503574400000001,
+          0.00094868253
+        ],
+        "candidate_run_medians_seconds": [
+          0.0009712223100000001,
+          0.00097338693
+        ],
+        "original_pooled_mad_seconds": 2.4919800000000147e-06,
+        "candidate_pooled_mad_seconds": 7.35471999999994e-06,
+        "samples_per_side": 18,
+        "iterations_per_sample": 100
+      }
+    ]
+  },
+  "reviewed_status": "fail"
+}

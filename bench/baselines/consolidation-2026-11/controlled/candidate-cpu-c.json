@@ -1,0 +1,1593 @@
+{
+  "config_sha256": "9288647e26f3f4ea09d913bec5f4c7074f2aacb68706c10fbccd6af2a28720e6",
+  "expected_case_ids": [
+    "graph-64-spline-50aa516429b7",
+    "graph-216-spline-f560c42ea572",
+    "graph-512-spline-0fa74267a0b4",
+    "graph-64-energy-b7d2579719f4",
+    "graph-64-rebuild-b6ad9e173393",
+    "graph-64-4threads-d196d2b4ba31",
+    "graph-1000-spline-696c9f637912"
+  ],
+  "finished_utc": "2026-11-05T22:31:02Z",
+  "metadata": {
+    "commit": "7ee3dae1f56e832777a1d4ffff3ced1149eebe48",
+    "config_environment": {
+      "CUDA_VISIBLE_DEVICES": null,
+      "MKL_NUM_THREADS": "1",
+      "NUMEXPR_NUM_THREADS": null,
+      "OMP_NUM_THREADS": "1",
+      "OMP_PLACES": null,
+      "OMP_PROC_BIND": null,
+      "OPENBLAS_NUM_THREADS": "1",
+      "TM_DEBUG": null,
+      "TM_FASTMATH": null,
+      "TM_FUSE": null,
+      "TM_GPU_FORCES": null,
+      "TM_GRAPH": null,
+      "TM_ISA": null,
+      "TM_JIT": null,
+      "TM_PLAN": null,
+      "TM_PROFILE": null,
+      "TM_RECV_J": null,
+      "TURBOMACE_CUDA": null,
+      "TURBOMACE_NATIVE": null,
+      "TURBOMACE_OPENMP": null,
+      "VECLIB_MAXIMUM_THREADS": null
+    },
+    "dirty": true,
+    "runner_sha256": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+    "status": "?? bench/.consolidation-original-suite.py\n?? docs/workflow/consolidation.md"
+  },
+  "name": "consolidation-release-controlled-cpu",
+  "results": [
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.4884565933721596e-08,
+          "stress": 3.4942315664185375e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 64,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 30,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-64-spline",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "graph-64-spline-50aa516429b7",
+      "edges_at_cutoff": 1412,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 589234176,
+        "process_peak_rss_bytes": 605523968,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "4f0b654558686ec108ea2df5299ecfdaf139b35c6e0eb5218b186f5f77780e19",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "adda8f4dc6e28725bdf6c7ce45273e4755cb152454d5e1f449f388b83554c479",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libgomp.so.1.0.0": "34324e0835be6e103844d7c416bec42834cf803d3ba8d9519df15ced19914dfe",
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblasp-r0.3.34.so": "f1424288e9ac125331102c0150b66fbd244560987779552e0e97d5cfd9de572b"
+              },
+              "build_packages": {
+                "nanobind": "2.15.0",
+                "scikit-build-core": "0.11.6"
+              },
+              "cache": {
+                "BLAS_openblas_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblas.so",
+                "BLA_VENDOR": "OpenBLAS",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/usr/bin/gcc-ar-15",
+                "CMAKE_CXX_COMPILER_ARG1": " -pthread -B /home/louie/skunkworks/TurboMACE/.conda/dev/compiler_compat",
+                "CMAKE_CXX_COMPILER_RANLIB": "/usr/bin/gcc-ranlib-15",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp",
+                "OpenMP_gomp_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/gcc/x86_64-conda-linux-gnu/15.3.0/libgomp.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (conda-forge gcc 15.3.0-7) 15.3.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6
+          ],
+          "cpu_count": 28,
+          "cpu_extension_sha256": "ea4a6d2afecffbf37a63bb0a29a7727e003df17c121f66ca0ca433907698e145",
+          "cpu_isa": "v3",
+          "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "d58c3eb58265873b4963a62518b55b2edfd80304fd02f3ba185fc5dd3d6d379e",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.2.6",
+            "safetensors": "0.8.0",
+            "torch": "2.8.0+cpu",
+            "torch-sim-atomistic": "0.5.0",
+            "turbomace": "0.1.0",
+            "vesin": "0.4.2"
+          },
+          "platform": "Linux-7.3.0-10-generic-x86_64-with-glibc2.44",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 9.992129547194534e-08,
+      "status": "success",
+      "stderr_tail": "ype system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 24770.103444983408,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.017736779,
+        "iterations_per_sample": 30,
+        "mad_seconds": 3.0837333333338067e-06,
+        "median_seconds": 0.0025837599000000004,
+        "min_seconds": 0.0025679347000000003,
+        "p95_seconds": 0.00258727504,
+        "sample_elapsed_ns": [
+          77038041,
+          77420285,
+          77614257,
+          77512797,
+          77548675,
+          77619963,
+          77454638
+        ],
+        "samples_seconds": [
+          0.0025679347000000003,
+          0.0025806761666666666,
+          0.0025871419,
+          0.0025837599000000004,
+          0.0025849558333333337,
+          0.0025873321,
+          0.002581821266666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5065660709988151,
+        "systems_per_second": 387.03286632786575,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.462280585186144e-11,
+          "forces": 6.106876160316688e-08,
+          "stress": 2.8134549529511277e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 216,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 30,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-216-spline",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 3,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "graph-216-spline-f560c42ea572",
+      "edges_at_cutoff": 4694,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 589676544,
+        "process_peak_rss_bytes": 665264128,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "c94d8b55b52deb8a6e78b343974047c13672dbd9bfd28529e81dd52dcec639aa",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "adda8f4dc6e28725bdf6c7ce45273e4755cb152454d5e1f449f388b83554c479",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libgomp.so.1.0.0": "34324e0835be6e103844d7c416bec42834cf803d3ba8d9519df15ced19914dfe",
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblasp-r0.3.34.so": "f1424288e9ac125331102c0150b66fbd244560987779552e0e97d5cfd9de572b"
+              },
+              "build_packages": {
+                "nanobind": "2.15.0",
+                "scikit-build-core": "0.11.6"
+              },
+              "cache": {
+                "BLAS_openblas_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblas.so",
+                "BLA_VENDOR": "OpenBLAS",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/usr/bin/gcc-ar-15",
+                "CMAKE_CXX_COMPILER_ARG1": " -pthread -B /home/louie/skunkworks/TurboMACE/.conda/dev/compiler_compat",
+                "CMAKE_CXX_COMPILER_RANLIB": "/usr/bin/gcc-ranlib-15",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp",
+                "OpenMP_gomp_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/gcc/x86_64-conda-linux-gnu/15.3.0/libgomp.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (conda-forge gcc 15.3.0-7) 15.3.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6
+          ],
+          "cpu_count": 28,
+          "cpu_extension_sha256": "ea4a6d2afecffbf37a63bb0a29a7727e003df17c121f66ca0ca433907698e145",
+          "cpu_isa": "v3",
+          "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "d58c3eb58265873b4963a62518b55b2edfd80304fd02f3ba185fc5dd3d6d379e",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.2.6",
+            "safetensors": "0.8.0",
+            "torch": "2.8.0+cpu",
+            "torch-sim-atomistic": "0.5.0",
+            "turbomace": "0.1.0",
+            "vesin": "0.4.2"
+          },
+          "platform": "Linux-7.3.0-10-generic-x86_64-with-glibc2.44",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 9.992129547194534e-08,
+      "status": "success",
+      "stderr_tail": "ype system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 24887.7376756864,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.024311865000000002,
+        "iterations_per_sample": 30,
+        "mad_seconds": 5.3445666666658564e-06,
+        "median_seconds": 0.008678972866666667,
+        "min_seconds": 0.008656933966666667,
+        "p95_seconds": 0.008695538023333333,
+        "sample_elapsed_ns": [
+          260435171,
+          260151223,
+          260208849,
+          260369186,
+          261050842,
+          260381185,
+          259708019
+        ],
+        "samples_seconds": [
+          0.008681172366666667,
+          0.008671707433333335,
+          0.008673628300000001,
+          0.008678972866666667,
+          0.008701694733333333,
+          0.008679372833333334,
+          0.008656933966666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5074385719999555,
+        "systems_per_second": 115.2210077578074,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.0632939801146222e-11,
+          "forces": 7.394588986964212e-08,
+          "stress": 4.469896024497655e-11
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 512,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 30,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-512-spline",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "graph-512-spline-0fa74267a0b4",
+      "edges_at_cutoff": 11166,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 590155776,
+        "process_peak_rss_bytes": 860274688,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "03cbe07295ac691fdb08682ce3b2d5ca044fc09a11c368e523195507259da67c",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "adda8f4dc6e28725bdf6c7ce45273e4755cb152454d5e1f449f388b83554c479",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libgomp.so.1.0.0": "34324e0835be6e103844d7c416bec42834cf803d3ba8d9519df15ced19914dfe",
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblasp-r0.3.34.so": "f1424288e9ac125331102c0150b66fbd244560987779552e0e97d5cfd9de572b"
+              },
+              "build_packages": {
+                "nanobind": "2.15.0",
+                "scikit-build-core": "0.11.6"
+              },
+              "cache": {
+                "BLAS_openblas_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblas.so",
+                "BLA_VENDOR": "OpenBLAS",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/usr/bin/gcc-ar-15",
+                "CMAKE_CXX_COMPILER_ARG1": " -pthread -B /home/louie/skunkworks/TurboMACE/.conda/dev/compiler_compat",
+                "CMAKE_CXX_COMPILER_RANLIB": "/usr/bin/gcc-ranlib-15",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp",
+                "OpenMP_gomp_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/gcc/x86_64-conda-linux-gnu/15.3.0/libgomp.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (conda-forge gcc 15.3.0-7) 15.3.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6
+          ],
+          "cpu_count": 28,
+          "cpu_extension_sha256": "ea4a6d2afecffbf37a63bb0a29a7727e003df17c121f66ca0ca433907698e145",
+          "cpu_isa": "v3",
+          "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "d58c3eb58265873b4963a62518b55b2edfd80304fd02f3ba185fc5dd3d6d379e",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.2.6",
+            "safetensors": "0.8.0",
+            "torch": "2.8.0+cpu",
+            "torch-sim-atomistic": "0.5.0",
+            "turbomace": "0.1.0",
+            "vesin": "0.4.2"
+          },
+          "platform": "Linux-7.3.0-10-generic-x86_64-with-glibc2.44",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 9.992129547194534e-08,
+      "status": "success",
+      "stderr_tail": "ype system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 25398.579696210694,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.0363893,
+        "iterations_per_sample": 30,
+        "mad_seconds": 3.2625799999998206e-05,
+        "median_seconds": 0.020158607533333334,
+        "min_seconds": 0.020125981733333336,
+        "p95_seconds": 0.020296926833333336,
+        "sample_elapsed_ns": [
+          603779452,
+          604160409,
+          604758226,
+          604758107,
+          607918890,
+          608897991,
+          608912011
+        ],
+        "samples_seconds": [
+          0.020125981733333336,
+          0.0201386803,
+          0.020158607533333334,
+          0.020158603566666666,
+          0.020263963,
+          0.020296599700000004,
+          0.020297067033333335
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5235987570013094,
+        "systems_per_second": 49.60660096916151,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 64,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 30,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-64-energy",
+        "neighbor_backend": "native",
+        "outputs": "e",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "graph-64-energy-b7d2579719f4",
+      "edges_at_cutoff": 1412,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 590118912,
+        "process_peak_rss_bytes": 609153024,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "4f0b654558686ec108ea2df5299ecfdaf139b35c6e0eb5218b186f5f77780e19",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "adda8f4dc6e28725bdf6c7ce45273e4755cb152454d5e1f449f388b83554c479",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libgomp.so.1.0.0": "34324e0835be6e103844d7c416bec42834cf803d3ba8d9519df15ced19914dfe",
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblasp-r0.3.34.so": "f1424288e9ac125331102c0150b66fbd244560987779552e0e97d5cfd9de572b"
+              },
+              "build_packages": {
+                "nanobind": "2.15.0",
+                "scikit-build-core": "0.11.6"
+              },
+              "cache": {
+                "BLAS_openblas_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblas.so",
+                "BLA_VENDOR": "OpenBLAS",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/usr/bin/gcc-ar-15",
+                "CMAKE_CXX_COMPILER_ARG1": " -pthread -B /home/louie/skunkworks/TurboMACE/.conda/dev/compiler_compat",
+                "CMAKE_CXX_COMPILER_RANLIB": "/usr/bin/gcc-ranlib-15",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp",
+                "OpenMP_gomp_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/gcc/x86_64-conda-linux-gnu/15.3.0/libgomp.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (conda-forge gcc 15.3.0-7) 15.3.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6
+          ],
+          "cpu_count": 28,
+          "cpu_extension_sha256": "ea4a6d2afecffbf37a63bb0a29a7727e003df17c121f66ca0ca433907698e145",
+          "cpu_isa": "v3",
+          "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "d58c3eb58265873b4963a62518b55b2edfd80304fd02f3ba185fc5dd3d6d379e",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.2.6",
+            "safetensors": "0.8.0",
+            "torch": "2.8.0+cpu",
+            "torch-sim-atomistic": "0.5.0",
+            "turbomace": "0.1.0",
+            "vesin": "0.4.2"
+          },
+          "platform": "Linux-7.3.0-10-generic-x86_64-with-glibc2.44",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 9.992129547194534e-08,
+      "status": "success",
+      "stderr_tail": "ype system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 85196.23177066878,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.01581141,
+        "iterations_per_sample": 30,
+        "mad_seconds": 7.542666666666671e-07,
+        "median_seconds": 0.0007512069333333334,
+        "min_seconds": 0.0007494825666666667,
+        "p95_seconds": 0.00075234042,
+        "sample_elapsed_ns": [
+          22570869,
+          22558836,
+          22568681,
+          22536208,
+          22536083,
+          22484477,
+          22524621
+        ],
+        "samples_seconds": [
+          0.0007523623,
+          0.0007519612000000001,
+          0.0007522893666666667,
+          0.0007512069333333334,
+          0.0007512027666666668,
+          0.0007494825666666667,
+          0.0007508207
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5119329740009562,
+        "systems_per_second": 1331.1911214166996,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.4884565933721596e-08,
+          "stress": 3.4942315664185375e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 64,
+      "case": {
+        "batch": 1,
+        "cache": false,
+        "device": "cpu",
+        "iterations": 30,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-64-rebuild",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "graph-64-rebuild-b6ad9e173393",
+      "edges_at_cutoff": 1412,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 589991936,
+        "process_peak_rss_bytes": 610451456,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "4f0b654558686ec108ea2df5299ecfdaf139b35c6e0eb5218b186f5f77780e19",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "adda8f4dc6e28725bdf6c7ce45273e4755cb152454d5e1f449f388b83554c479",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libgomp.so.1.0.0": "34324e0835be6e103844d7c416bec42834cf803d3ba8d9519df15ced19914dfe",
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblasp-r0.3.34.so": "f1424288e9ac125331102c0150b66fbd244560987779552e0e97d5cfd9de572b"
+              },
+              "build_packages": {
+                "nanobind": "2.15.0",
+                "scikit-build-core": "0.11.6"
+              },
+              "cache": {
+                "BLAS_openblas_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblas.so",
+                "BLA_VENDOR": "OpenBLAS",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/usr/bin/gcc-ar-15",
+                "CMAKE_CXX_COMPILER_ARG1": " -pthread -B /home/louie/skunkworks/TurboMACE/.conda/dev/compiler_compat",
+                "CMAKE_CXX_COMPILER_RANLIB": "/usr/bin/gcc-ranlib-15",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp",
+                "OpenMP_gomp_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/gcc/x86_64-conda-linux-gnu/15.3.0/libgomp.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (conda-forge gcc 15.3.0-7) 15.3.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6
+          ],
+          "cpu_count": 28,
+          "cpu_extension_sha256": "ea4a6d2afecffbf37a63bb0a29a7727e003df17c121f66ca0ca433907698e145",
+          "cpu_isa": "v3",
+          "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "d58c3eb58265873b4963a62518b55b2edfd80304fd02f3ba185fc5dd3d6d379e",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.2.6",
+            "safetensors": "0.8.0",
+            "torch": "2.8.0+cpu",
+            "torch-sim-atomistic": "0.5.0",
+            "turbomace": "0.1.0",
+            "vesin": "0.4.2"
+          },
+          "platform": "Linux-7.3.0-10-generic-x86_64-with-glibc2.44",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 9.992129547194534e-08,
+      "status": "success",
+      "stderr_tail": "ype system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 25213.03173364701,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.017668911000000002,
+        "iterations_per_sample": 30,
+        "mad_seconds": 4.379366666666749e-06,
+        "median_seconds": 0.0025383698666666668,
+        "min_seconds": 0.002516863166666667,
+        "p95_seconds": 0.00255469945,
+        "sample_elapsed_ns": [
+          75505895,
+          76151096,
+          76516191,
+          76694466,
+          76061817,
+          76019715,
+          76217303
+        ],
+        "samples_seconds": [
+          0.002516863166666667,
+          0.0025383698666666668,
+          0.0025505397000000003,
+          0.0025564822,
+          0.0025353939000000002,
+          0.0025339905,
+          0.0025405767666666665
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata rebuilt per call",
+        "setup_seconds": 1.51154942300127,
+        "systems_per_second": 393.95362083823454,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.488456601698832e-08,
+          "stress": 3.4942315794289636e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 64,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 30,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-64-4threads",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 4,
+        "warmup": 3
+      },
+      "case_id": "graph-64-4threads-d196d2b4ba31",
+      "edges_at_cutoff": 1412,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 595140608,
+        "process_peak_rss_bytes": 616984576,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "4f0b654558686ec108ea2df5299ecfdaf139b35c6e0eb5218b186f5f77780e19",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "adda8f4dc6e28725bdf6c7ce45273e4755cb152454d5e1f449f388b83554c479",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libgomp.so.1.0.0": "34324e0835be6e103844d7c416bec42834cf803d3ba8d9519df15ced19914dfe",
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblasp-r0.3.34.so": "f1424288e9ac125331102c0150b66fbd244560987779552e0e97d5cfd9de572b"
+              },
+              "build_packages": {
+                "nanobind": "2.15.0",
+                "scikit-build-core": "0.11.6"
+              },
+              "cache": {
+                "BLAS_openblas_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblas.so",
+                "BLA_VENDOR": "OpenBLAS",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/usr/bin/gcc-ar-15",
+                "CMAKE_CXX_COMPILER_ARG1": " -pthread -B /home/louie/skunkworks/TurboMACE/.conda/dev/compiler_compat",
+                "CMAKE_CXX_COMPILER_RANLIB": "/usr/bin/gcc-ranlib-15",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp",
+                "OpenMP_gomp_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/gcc/x86_64-conda-linux-gnu/15.3.0/libgomp.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (conda-forge gcc 15.3.0-7) 15.3.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6
+          ],
+          "cpu_count": 28,
+          "cpu_extension_sha256": "ea4a6d2afecffbf37a63bb0a29a7727e003df17c121f66ca0ca433907698e145",
+          "cpu_isa": "v3",
+          "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+          "cuda_build": false,
+          "engine_threads": 4,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "MKL_NUM_THREADS": "4",
+            "NUMEXPR_NUM_THREADS": "4",
+            "OMP_NUM_THREADS": "4",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "4",
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "4"
+          },
+          "extension_sha256": "d58c3eb58265873b4963a62518b55b2edfd80304fd02f3ba185fc5dd3d6d379e",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.2.6",
+            "safetensors": "0.8.0",
+            "torch": "2.8.0+cpu",
+            "torch-sim-atomistic": "0.5.0",
+            "turbomace": "0.1.0",
+            "vesin": "0.4.2"
+          },
+          "platform": "Linux-7.3.0-10-generic-x86_64-with-glibc2.44",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 4
+        }
+      },
+      "spline_error": 9.992129547194534e-08,
+      "status": "success",
+      "stderr_tail": "ype system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 80979.5727762366,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.006115039,
+        "iterations_per_sample": 30,
+        "mad_seconds": 2.2804666666666933e-06,
+        "median_seconds": 0.0007903227666666668,
+        "min_seconds": 0.0007880423000000001,
+        "p95_seconds": 0.0008116753033333334,
+        "sample_elapsed_ns": [
+          24449707,
+          24118214,
+          23670870,
+          23672803,
+          23888640,
+          23709683,
+          23641269
+        ],
+        "samples_seconds": [
+          0.0008149902333333334,
+          0.0008039404666666667,
+          0.000789029,
+          0.0007890934333333335,
+          0.0007962880000000001,
+          0.0007903227666666668,
+          0.0007880423000000001
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.4948736670012295,
+        "systems_per_second": 1265.3058246286969,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.890782641567057e-11,
+          "forces": 8.53091464900202e-08,
+          "stress": 6.669766128286625e-11
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 1000,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 30,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-1000-spline",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 5,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "graph-1000-spline-696c9f637912",
+      "edges_at_cutoff": 21780,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 589770752,
+        "process_peak_rss_bytes": 1218822144,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "b52e67346aeb59ba1070760baf2d6c9b33b7dbd18a454d01604bf7482f280b1e",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "adda8f4dc6e28725bdf6c7ce45273e4755cb152454d5e1f449f388b83554c479",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libgomp.so.1.0.0": "34324e0835be6e103844d7c416bec42834cf803d3ba8d9519df15ced19914dfe",
+                "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblasp-r0.3.34.so": "f1424288e9ac125331102c0150b66fbd244560987779552e0e97d5cfd9de572b"
+              },
+              "build_packages": {
+                "nanobind": "2.15.0",
+                "scikit-build-core": "0.11.6"
+              },
+              "cache": {
+                "BLAS_openblas_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblas.so",
+                "BLA_VENDOR": "OpenBLAS",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/usr/bin/gcc-ar-15",
+                "CMAKE_CXX_COMPILER_ARG1": " -pthread -B /home/louie/skunkworks/TurboMACE/.conda/dev/compiler_compat",
+                "CMAKE_CXX_COMPILER_RANLIB": "/usr/bin/gcc-ranlib-15",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp",
+                "OpenMP_gomp_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/gcc/x86_64-conda-linux-gnu/15.3.0/libgomp.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (conda-forge gcc 15.3.0-7) 15.3.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6
+          ],
+          "cpu_count": 28,
+          "cpu_extension_sha256": "ea4a6d2afecffbf37a63bb0a29a7727e003df17c121f66ca0ca433907698e145",
+          "cpu_isa": "v3",
+          "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "d58c3eb58265873b4963a62518b55b2edfd80304fd02f3ba185fc5dd3d6d379e",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.2.6",
+            "safetensors": "0.8.0",
+            "torch": "2.8.0+cpu",
+            "torch-sim-atomistic": "0.5.0",
+            "turbomace": "0.1.0",
+            "vesin": "0.4.2"
+          },
+          "platform": "Linux-7.3.0-10-generic-x86_64-with-glibc2.44",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 9.992129547194534e-08,
+      "status": "success",
+      "stderr_tail": "ype system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n/home/louie/skunkworks/TurboMACE/.conda/dev/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  warnings.warn(\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 24891.57072073137,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.05679124000000001,
+        "iterations_per_sample": 30,
+        "mad_seconds": 0.00015759926666666924,
+        "median_seconds": 0.04017424256666667,
+        "min_seconds": 0.04000627416666667,
+        "p95_seconds": 0.04115549965,
+        "sample_elapsed_ns": [
+          1205227277,
+          1201994803,
+          1201264457,
+          1212159671,
+          1209955255,
+          1244310126,
+          1200188225
+        ],
+        "samples_seconds": [
+          0.04017424256666667,
+          0.040066493433333336,
+          0.04004214856666667,
+          0.04040532236666667,
+          0.04033184183333334,
+          0.0414770042,
+          0.04000627416666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5195319060003385,
+        "systems_per_second": 24.89157072073137,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    }
+  ],
+  "schema_version": 1,
+  "started_utc": "2026-11-05T22:30:27Z",
+  "status": "pass"
+}

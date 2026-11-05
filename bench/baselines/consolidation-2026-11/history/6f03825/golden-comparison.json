@@ -1,0 +1,33 @@
+{
+  "cases": 28,
+  "arrays": 1035,
+  "changed_arrays": [],
+  "identical_failure_list": true,
+  "failures": [
+    "bussi_hash",
+    "bussi_split_hash",
+    "langevin_hash",
+    "langevin_split_torch",
+    "langevin_torch",
+    "npt_bussi_aniso_hash",
+    "npt_bussi_aniso_torch",
+    "npt_bussi_iso_hash",
+    "npt_langevin_aniso_hash",
+    "npt_langevin_aniso_torch",
+    "npt_langevin_iso_hash",
+    "npt_langevin_iso_torch",
+    "abc_fire_cell",
+    "abc_fire_fixed",
+    "bfgs_cell",
+    "bfgs_fixed",
+    "fire2_cell",
+    "fire_cell",
+    "fire_cell_kwargs",
+    "lbfgs_cell",
+    "lbfgs_cell_pressure"
+  ],
+  "max_abs_vs_stored": [
+    1.1823431123048067e-11,
+    1.1823431123048067e-11
+  ]
+}
