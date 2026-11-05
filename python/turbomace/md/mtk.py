@@ -167,8 +167,11 @@ _DOC_PARAMS = """
     pressure : float
         Target hydrostatic pressure in GPa (default 0).
     tau : float
-        Barostat time constant in fs (default 1000): the barostat mass is {mass}, so ``tau`` is of the order of the
-        period of the volume oscillation.
+        Barostat time constant in fs (default 1000) in the barostat mass {mass} (Martyna et al. 1994). It is not
+        the period of the volume oscillation: that is about ``2 pi tau sqrt((N_f + 3) kT beta_T / (9 V))``
+        (``beta_T`` the isothermal compressibility), much shorter than ``tau`` in a solid (about ``0.2 tau`` for
+        SrTiO3 at 300 K with 135 atoms, ``0.4 tau`` for 32 argon atoms at 25 K). Keep that period above about
+        twenty time steps or the integration becomes unstable.
     chain_tau : float or None
         Time constant in fs of the Nose-Hoover chain on the barostat momentum (``Q_1 = n_b kT chain_tau^2``,
         ``Q_j = kT chain_tau^2``); ``None`` (default) uses ``tau``.
