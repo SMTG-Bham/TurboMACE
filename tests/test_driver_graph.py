@@ -43,3 +43,25 @@ def test_engine_graph_prepares_once_and_releases_python_edges(monkeypatch):
     assert calls[0][4].dtype == torch.int32
     assert calls[0][-2:] == (1, 5)
     assert not {"sender", "receiver", "shifts_idx", "esys"} & nl.keys()
+
+
+def test_prepare_failure_keeps_edges_for_retry(monkeypatch):
+    monkeypatch.setattr(graph, "_image_shift_engine", lambda model, images: True)
+    calls = []
+
+    def prepare(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise torch.cuda.OutOfMemoryError("allocation failed")
+
+    model = SimpleNamespace(prepare_graph=prepare)
+    nl = _list()
+    original = {name: nl[name] for name in ("sender", "receiver", "shifts_idx", "esys")}
+    cell = torch.eye(3, dtype=torch.float64)[None]
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        graph.graph_inputs(model, nl, None, None, cell, 1)
+    assert all(nl[name] is value for name, value in original.items())
+    edges, kwargs = graph.graph_inputs(model, nl, None, None, cell, 1)
+    assert edges == (None, None, None) and kwargs["cells"] is cell
+    assert len(calls) == 2 and calls[0][-1] == calls[1][-1] == 5
+    assert not original.keys() & nl.keys()

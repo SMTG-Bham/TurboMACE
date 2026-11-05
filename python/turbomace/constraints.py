@@ -42,6 +42,8 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 import torch
 
+from ._validation import as_float
+
 __all__ = ["BatchConstraints", "Constraint", "ExternalForce", "FixAtoms", "FixBondLengths", "FixCartesian",
            "FixCom", "FixSymmetry", "FixedLine", "FixedPlane", "Hookean", "constraints_from_ase", "find_symmetry",
            "per_structure"]
@@ -98,10 +100,7 @@ def _vector(name, value, unit=True):
 
 
 def _number(name, value, positive=False, nonneg=False):
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{name} must be a number, got {value!r}") from None
+    v = as_float(name, value)
     if isinstance(value, bool) or not math.isfinite(v):
         raise ValueError(f"{name} must be finite, got {value!r}")
     if positive and not v > 0:

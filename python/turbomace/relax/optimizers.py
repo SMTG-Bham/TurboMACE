@@ -61,6 +61,8 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
+from .._validation import as_float
+
 # names of make_optimizer (internal)
 OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs", "mdmin", "lbfgs_ls", "bfgs_ls", "cellaware_bfgs")
 CURVATURE_EPS = 1e-12
@@ -68,10 +70,7 @@ _REGISTRY: dict = {}
 
 
 def _positive(name, value, integer=False, minimum=None):
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{name} must be a number, got {value!r}") from None
+    v = as_float(name, value)
     if isinstance(value, bool) or not math.isfinite(v):
         raise ValueError(f"{name} must be a finite number, got {value!r}")
     if integer:

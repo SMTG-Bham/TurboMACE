@@ -44,12 +44,6 @@ def kinetic_energy(vel, mass, system, n_systems):
     return 0.5 * system_sum(mass * (vel * vel).sum(1), system, n_systems)
 
 
-def remove_com_velocity(vel, mass, system, n_systems, total_mass):
-    """Subtract each system's centre-of-mass velocity in place."""
-    p = system_sum(mass[:, None] * vel, system, n_systems)
-    vel.sub_((p / total_mass[:, None])[system])
-
-
 def half_kick(vel, forces, inv_mass, h):
     """``v += h f / m`` in place (``h`` is half a time step)."""
     vel.addcmul_(forces, inv_mass[:, None], value=h)
@@ -191,11 +185,6 @@ def crescale_deps(k, tr_w, volume, kt, p0, beta, tau_p, dt, xi):
 # Rotations of the box are removed by symmetrising P_int and the noise, which is the same as symmetrising mu (their
 # Sec. 2.6, eqs. 2.46-2.47). A symmetric mu acts identically on row vectors, the convention here: cell -> cell mu,
 # positions -> x mu, velocities -> v mu^-1.
-
-
-def kinetic_tensor(vel, mass, system, n_systems):
-    """``sum m v v^T / 2`` of every system, ``(S, 3, 3)``."""
-    return 0.5 * system_sum(mass[:, None, None] * vel[:, :, None] * vel[:, None, :], system, n_systems)
 
 
 def crescale_mu_aniso(k_tensor, w, volume, kt, p0, beta, tau_p, dt, r):
