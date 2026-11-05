@@ -141,7 +141,11 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       const auto array = nb::cast<F64>(it->second);
       return tmace::TensorView{array.data(), nullptr, array.size(), shape(array), false};
     };
-    auto owner = lowering_binding::own(tmace::lower(json, lookup, fuse));
+    auto lowered = tmace::lower_borrowed(json, lookup, fuse);
+    std::vector<nb::object> borrowed_owners;
+    borrowed_owners.reserve(tensors.size());
+    for (auto& [key, array] : tensors) borrowed_owners.push_back(std::move(array));
+    auto owner = lowering_binding::own(std::move(lowered), std::move(borrowed_owners));
     const auto& p = lowering_binding::get(owner);
     return nb::make_tuple(owner, nb::make_tuple(p.n_values, p.n_elements, p.sh_lmax, p.r_max),
                           lowering_binding::ids(p));

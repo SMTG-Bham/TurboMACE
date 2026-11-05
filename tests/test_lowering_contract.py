@@ -9,6 +9,7 @@ import copy
 import gc
 import json
 from pathlib import Path
+import weakref
 
 import numpy as np
 import pytest
@@ -203,6 +204,54 @@ def test_exported_capsule_views_survive_engine_construction():
     del calls, capsule
     gc.collect()
     np.testing.assert_array_equal(table, [0.0])
+
+
+@pytest.mark.parametrize("export_views", [False, True])
+@pytest.mark.parametrize("module", [_core, _isa.cpu], ids=["baseline", "selected_isa"])
+def test_borrowed_capsule_keeps_sources_until_materialization_then_releases_them(module, export_views):
+    program = _minimal_program()
+    source = np.array([7.0])
+    program.tensors["e0"] = source
+    source_ref = weakref.ref(source)
+    description = json.dumps(dict(meta=program.meta, ops=[op.to_json() for op in program.ops]))
+    capsule, head, _ = _core._lower_program(description, program.tensors, False)
+    del source, program
+    gc.collect()
+    assert source_ref() is not None  # the capsule owns the arrays after Program and the binding cache die
+    if export_views:
+        calls = _core._lowered_calls(capsule)
+        table = calls[0][4]["table"]
+        np.testing.assert_array_equal(table, [7.0])
+    engine = module.Engine(*head)
+    engine._add_lowered(capsule)
+    gc.collect()
+    assert source_ref() is None  # all weights are now owned by Params or the engine
+    if export_views:
+        del calls, capsule
+        gc.collect()
+        np.testing.assert_array_equal(table, [7.0])
+
+
+def test_normalized_borrowed_weights_survive_source_program_deletion():
+    program = all_ops_program()
+    description = json.dumps(dict(meta=program.meta, ops=[op.to_json() for op in program.ops]))
+    capsule, head, ids = _core._lower_program(description, program.tensors, False)
+    del program
+    gc.collect()
+    recorder = Recorder(*head)
+    recorder.ops = _core._lowered_calls(capsule)
+    del capsule
+    gc.collect()
+    assert snapshot(recorder, ids) == GOLDEN["false"]
+
+
+def test_empty_tensor_shape_survives_materialization():
+    program = _minimal_program()
+    program.tensors["e0"] = np.empty((0, 2), dtype=np.float32)
+    recorder, _ = lower(program, engine_cls=Recorder)
+    for op, name in zip(recorder.ops, ("table", "e0")):
+        array = op[4][name]
+        assert array.shape == (0, 2) and array.dtype == np.float64
 
 
 def test_referenced_tensor_conversion_error_is_a_python_exception():

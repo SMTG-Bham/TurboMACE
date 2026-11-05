@@ -325,6 +325,7 @@ int64_t act_code(const J& a) {
 
 struct Builder {
   Params p;
+  std::map<std::string, OpCall::Weight> weights;
   void I(const std::string& k, std::vector<int64_t> v, std::vector<int64_t> shape = {}) {
     if (shape.empty()) shape = {int64_t(v.size())};
     p.I[k] = std::move(v);
@@ -353,8 +354,12 @@ struct Builder {
       for (const auto& x : b.arr) v.push_back(x.i());
     I(k, v);
   }
-  void Ft(const std::string& k, const TensorView& t) { F(k, to_f(t), t.shape); }
-  void It(const std::string& k, const TensorView& t) { I(k, to_i(t), t.shape); }
+  void weight(const std::string& k, const TensorView& t, bool integer) {
+    weights[k] = {t, integer};
+    p.shape[k] = t.shape.empty() ? std::vector<int64_t>{int64_t(t.size)} : t.shape;
+  }
+  void Ft(const std::string& k, const TensorView& t) { weight(k, t, false); }
+  void It(const std::string& k, const TensorView& t) { weight(k, t, true); }
 };
 
 bool default_fusion() {
@@ -378,6 +383,18 @@ TensorLookup tensor_lookup(const std::map<std::string, TensorView>& tensors) {
 Lowered lower_parsed(const J& program, const TensorLookup& tensor, bool fuse);
 
 }  // namespace
+
+void materialize(OpCall& op) {
+  for (const auto& [name, weight] : op.weights) {
+    if (weight.integer) op.params.I[name] = to_i(weight.view);
+    else op.params.F[name] = to_f(weight.view);
+  }
+  op.weights.clear();
+}
+
+void materialize(Lowered& lowered) {
+  for (auto& op : lowered.ops) materialize(op);
+}
 
 // gate(node_div(m1, rho) + res) -> nl_gate(m1, rho, res), narrowing the residual linear and renumbering
 // values without the removed intermediates (reserved ids 0-2 kept). Policy belongs to the caller.
@@ -540,7 +557,9 @@ Lowered read(const std::string& path) {
   std::map<std::string, TensorView> views;
   for (const auto& [name, t] : T)
     views.emplace(name, TensorView{t.f.data(), t.i.data(), t.is_int ? t.i.size() : t.f.size(), t.shape, t.is_int});
-  return lower_parsed(prog, tensor_lookup(views), default_fusion());
+  auto lowered = lower_parsed(prog, tensor_lookup(views), default_fusion());
+  materialize(lowered);
+  return lowered;
 }
 
 Lowered lower(const std::string& program_json, const std::map<std::string, TensorView>& T, bool fuse) {
@@ -548,6 +567,12 @@ Lowered lower(const std::string& program_json, const std::map<std::string, Tenso
 }
 
 Lowered lower(const std::string& program_json, const TensorLookup& lookup, bool fuse) {
+  auto lowered = lower_borrowed(program_json, lookup, fuse);
+  materialize(lowered);
+  return lowered;
+}
+
+Lowered lower_borrowed(const std::string& program_json, const TensorLookup& lookup, bool fuse) {
   return lower_parsed(parse(program_json), lookup, fuse);
 }
 
@@ -750,6 +775,7 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
     for (const auto& x : op.at("inputs").arr) c.in.push_back(ids.at(x.s()));
     c.out = ids.at(op.at("output").s());
     c.params = std::move(B.p);
+    c.weights = std::move(B.weights);
     L.ops.push_back(std::move(c));
   }
   if (fuse) fuse_nl_gate(L);

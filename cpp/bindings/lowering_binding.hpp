@@ -16,11 +16,12 @@ inline constexpr const char* capsule_name = "turbomace.tmace.Lowered";
 
 struct Owner {
   tmace::Lowered program;
+  std::vector<nb::object> borrowed_owners;
   enum class State { Ready, ViewsExported, Consumed } state = State::Ready;
 };
 
-inline nb::capsule own(tmace::Lowered&& program) {
-  return nb::capsule(new Owner{std::move(program)}, capsule_name,
+inline nb::capsule own(tmace::Lowered&& program, std::vector<nb::object> borrowed_owners = {}) {
+  return nb::capsule(new Owner{std::move(program), std::move(borrowed_owners)}, capsule_name,
                      [](void* p) noexcept { delete static_cast<Owner*>(p); });
 }
 
@@ -41,14 +42,15 @@ void add_ops(Engine& engine, const nb::capsule& owner) {
   auto& program = get(owner);
   auto& storage = owner_of(owner);
   const bool consume = storage.state == Owner::State::Ready;
-  // Direct construction transfers each op's data into its engine before dropping Params: the remaining
-  // lowered weights and constructed engine weights never overlap by more than the current op. If array
-  // views were exposed to a recorder, their capsule owner must retain every vector until those views die.
+  // Copy only the current op's borrowed weights into Params, then release those copies after the engine
+  // consumes them. Recorder views instead retain their owned vectors until the capsule itself dies.
   if (consume) storage.state = Owner::State::Consumed;
   for (auto& op : program.ops) {
+    tmace::materialize(op);
     engine.add_op(op.kind, op.in, op.out, op.params);
     if (consume) op.params = Params{};
   }
+  storage.borrowed_owners.clear();
 }
 
 inline nb::dict ids(const tmace::Lowered& program) {
@@ -66,6 +68,8 @@ nb::ndarray<nb::numpy, T> array(std::vector<T>& values, const std::vector<int64_
 
 inline nb::list calls(const nb::capsule& owner) {
   auto& program = get(owner);
+  tmace::materialize(program);
+  owner_of(owner).borrowed_owners.clear();
   owner_of(owner).state = Owner::State::ViewsExported;
   nb::list result;
   for (auto& op : program.ops) {

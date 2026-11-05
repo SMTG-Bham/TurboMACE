@@ -115,8 +115,8 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
     if fuse is None:
         metal = getattr(_core, "MetalEngine", None)
         fuse = _nl_fuse_enabled() and not (metal is not None and engine_cls is metal)
-    # The binding borrows and caches contiguous arrays only for roles the canonical builder actually uses.
-    # The resulting Params own their data, so engine construction does not depend on those borrowed arrays.
+    # The capsule keeps normalized arrays alive and copies only the current op's weights into Params.
+    # Metadata and fusion still use the same canonical builder as the native file reader.
     description = json.dumps({"meta": program.meta, "ops": [op.to_json() for op in program.ops]})
     lowered, head, ids = _native_lowering(_core._lower_program, description, program.tensors, bool(fuse))
     eng = (engine_cls or _isa.cpu.Engine)(*head)
