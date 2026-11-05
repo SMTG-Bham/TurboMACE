@@ -27,10 +27,10 @@ from typing import Callable, List, Optional, Sequence
 import numpy as np
 import torch
 
-from .._graph_version import next_graph_version
-from ..neighbors import batched_neighbor_list, image_shifts, skin_bound, skin_reference
-from ..relax.driver import (_auto_max_atoms, _dispersion_charges, _dispersion_inputs, _element_groups,
-                            _engine_images, _image_shift_engine, _is_oom, _release_for_rebuild, _structure_list,
+from .._driver_graph import build_graph, graph_inputs
+from .._memory import _auto_max_atoms, _is_oom
+from ..neighbors import skin_bound
+from ..relax.driver import (_dispersion_charges, _dispersion_inputs, _element_groups, _structure_list,
                             _validate_batch_limits)
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
@@ -473,31 +473,12 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     def evaluate(b, rebuild, virial):
         if rebuild or b.nl is None:
             b.nl = None  # the old list is not needed while the new one is built (about 20 bytes per edge)
-            _release_for_rebuild(tm, b.n_atoms)
-            snd, rcv, esys, shifts_idx = batched_neighbor_list(b.pos, b.cell, b.pbc, r_list, b.system, b.S,
-                                                               compact=True)
-            version = next_graph_version()
-            if _image_shift_engine(tm, shifts_idx):
-                # the engine keeps the graph and image indices (#32); the list's arrays are freed here
-                tm.prepare_graph(b.species, b.system32, snd, rcv, _engine_images(shifts_idx), b.S, version)
-                b.nl = {"owned": True, "version": version, "ref": skin_reference(b.pos, b.cell, b.pbc, b.system)}
-            else:
-                b.nl = {"owned": False, "version": version, "sender": snd.to(dev), "receiver": rcv.to(dev),
-                        "shifts": image_shifts(shifts_idx.to(dev), b.cell, esys.to(dev)),
-                        "ref": skin_reference(b.pos, b.cell, b.pbc, b.system)}
-                if varies_cell:  # the cell changes every step: keep the integer images
-                    b.nl["shifts_idx"], b.nl["esys"] = shifts_idx.to(dev), esys.to(dev)
-            del snd, rcv, esys, shifts_idx
+            b.nl = build_graph(tm, b.pos, b.cell, b.pbc, b.system, b.S, r_list, fixed_cell=not varies_cell)
             stats.rebuilds += 1
         nl = b.nl
         kw = _dispersion_inputs(tm, charges, b.cell, b.pbc, b.items)
-        if nl["owned"]:
-            kw["cells"] = b.cell.contiguous()
-            edges = (None, None, None)
-        else:
-            if varies_cell and not rebuild:
-                nl["shifts"] = image_shifts(nl["shifts_idx"], b.cell, nl["esys"])
-            edges = (nl["sender"], nl["receiver"], nl["shifts"])
+        edges, graph_kw = graph_inputs(tm, nl, b.species, b.system32, b.cell, b.S)
+        kw.update(graph_kw)
         res = tm.compute_torch(b.pos, b.species, b.system32, *edges, b.S, nl["version"], forces=True, virial=virial,
                                **kw)
         b.energy, b.forces = res["energy"], res["forces"]

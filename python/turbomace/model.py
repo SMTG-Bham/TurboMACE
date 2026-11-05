@@ -29,6 +29,7 @@ from . import _core
 from . import _isa
 from ._warn import TurboMACEWarning
 from ._graph_version import next_graph_version
+from ._memory import _is_oom
 from .program import Program
 
 ACT_CODES = {"identity": 0, "silu": 1, "tanh": 2, "abs": 3, "sigmoid": 4}
@@ -720,7 +721,7 @@ class TurboMACE:
             self.engine.prepare_graph(N, E, S, species.data_ptr(), system.data_ptr(), sender.data_ptr(),
                                       receiver.data_ptr(), image_shifts.data_ptr(), int(version), stream)
         except RuntimeError as exc:
-            if "out of memory" in str(exc).lower():
+            if _is_oom(exc):
                 raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
             raise
         self._prepared = (int(version), N, E, S)
@@ -936,7 +937,7 @@ class TurboMACE:
             except RuntimeError as exc:
                 # Raise torch's own type so callers that back off on OOM (torch-sim's autobatchers,
                 # turbomace.relax) recognise it; the engine reallocates on the next call.
-                if "out of memory" in str(exc).lower() and not isinstance(exc, torch.cuda.OutOfMemoryError):
+                if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
                     raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
                 raise
             finally:
@@ -1136,7 +1137,7 @@ class TurboMACE:
         """
         import torch
 
-        from .relax.driver import _auto_max_atoms, _is_oom
+        from ._memory import _auto_max_atoms
 
         dev = torch.device(self.device)
         budget = int(max_atoms) if max_atoms else _auto_max_atoms(dev, "cuda", self)
