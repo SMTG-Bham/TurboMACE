@@ -164,8 +164,12 @@ class _Batch:
             max_rows = int(counts.max(initial=0)) + 3
         else:
             row_sys, max_rows = sysi, int(counts.max(initial=0))
+        cell_sys = cell_dense = cell_scale = None
+        if self.relax_cell:
+            cell_sys, cell_dense = Layout.cell_index(counts, dev)
+            cell_scale = self.cellf.stiffness_scale(self.ref_cell, self.cf)
         self.layout = Layout(torch.from_numpy(row_sys).to(dev), S, torch.from_numpy(local).to(dev),
-                             max_rows)
+                             max_rows, cell_sys, cell_dense, cell_scale)
         from ..constraints import BatchConstraints
 
         # the projections use unit weights (the optimiser's metric); cell: the reference cells (fixed cell: the cell)
@@ -339,7 +343,8 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
         A loaded model or a ``.tmace`` path (loaded on the CPU).
     optimizer : turbomace.relax.Optimizer, optional
         ``FIRE(...)``, ``FIRE2(...)`` (``abc=True``: ABC-FIRE), ``LBFGS(...)`` (default ``LBFGS()``),
-        ``BFGS(...)``, ``LBFGSLineSearch(...)``, ``BFGSLineSearch(...)`` or ``MDMin(...)`` from
+        ``BFGS(...)``, ``CellAwareBFGS(...)``, ``LBFGSLineSearch(...)``, ``BFGSLineSearch(...)``, ``MDMin(...)``,
+        ``PreconLBFGS(...)`` or ``PreconFIRE(...)`` from
         :mod:`turbomace.relax`, configured with its own parameters (for example
         ``LBFGS(maxstep=0.1, memory=10)``). The object is not changed (each run uses a copy).
     cell : turbomace.relax.CellFilter, optional

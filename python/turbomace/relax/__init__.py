@@ -11,7 +11,7 @@ from ..constraints import (Constraint, ExternalForce, FixAtoms, FixBondLengths, 
 from .driver import RelaxResult, RelaxStats, relax
 from .filters import CellFilter, ExpCell, FrechetCell, NoCell, StrainCell, UnitCell
 from .linesearch import BFGSLineSearch, LBFGSLineSearch, LineSearchOptimizer
-from .optimizers import BFGS, FIRE, FIRE2, LBFGS, MDMin, Optimizer, StepContext
+from .optimizers import BFGS, FIRE, FIRE2, LBFGS, CellAwareBFGS, MDMin, Optimizer, StepContext
 from .precon import Exp, PreconFIRE, PreconLBFGS, Preconditioner
 
 _SEARCH = ("BasinHopping", "MinimaHopping", "SearchResult", "search")
@@ -26,7 +26,7 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = ["BFGS", "BFGSLineSearch", "BasinHopping", "CellFilter", "Constraint", "Exp", "ExpCell", "ExternalForce", "FIRE",
+__all__ = ["BFGS", "BFGSLineSearch", "BasinHopping", "CellAwareBFGS", "CellFilter", "Constraint", "Exp", "ExpCell", "ExternalForce", "FIRE",
            "FIRE2", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixSymmetry", "FixedLine", "FixedPlane",
            "FrechetCell", "Hookean", "LBFGS", "LBFGSLineSearch", "LineSearchOptimizer", "MDMin", "MinimaHopping", "NoCell",
            "Optimizer", "PreconFIRE", "PreconLBFGS", "Preconditioner", "RelaxResult", "RelaxStats", "SearchResult",

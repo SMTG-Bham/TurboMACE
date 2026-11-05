@@ -24,10 +24,10 @@ import torch
 
 from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, expm
 from .linesearch import BFGSLineSearch, LBFGSLineSearch
-from .optimizers import BFGS, FIRE, FIRE2, LBFGS, Layout, MDMin
+from .optimizers import BFGS, FIRE, FIRE2, LBFGS, CellAwareBFGS, Layout, MDMin
 
 # classes whose sums run through DistLayout (dense state, as BFGS's: gathered rows)
-DOMAIN_OPTIMIZERS = (FIRE, FIRE2, LBFGS, BFGS, MDMin, LBFGSLineSearch, BFGSLineSearch)
+DOMAIN_OPTIMIZERS = (FIRE, FIRE2, LBFGS, BFGS, CellAwareBFGS, MDMin, LBFGSLineSearch, BFGSLineSearch)
 
 
 @dataclass
@@ -48,7 +48,8 @@ class DistLayout(Layout):
 
 
 def _layout(comm, n, dev):
-    return DistLayout(torch.zeros(n, dtype=torch.int64, device=dev), 1, torch.arange(n, device=dev), max(n, 1), comm)
+    return DistLayout(torch.zeros(n, dtype=torch.int64, device=dev), 1, torch.arange(n, device=dev), max(n, 1),
+                      comm=comm)
 
 
 def split_rows(tags, st, n):
@@ -195,7 +196,12 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
                 x_rows = torch.cat([x_rows, x_cell])
                 f_rows = torch.cat([f_rows, cell_f])
             R = x_rows.shape[0]
-            lay = Layout(torch.zeros(R, dtype=torch.int64, device=dev), 1, torch.arange(R, device=dev), R)
+            cell_sys = cell_dense = cell_scale = None
+            if relax_cell:
+                cell_sys, cell_dense = Layout.cell_index([n_total], dev)
+                cell_scale = cellf.stiffness_scale(ref_cell[None], torch.tensor([cf], dtype=f64, device=dev))
+            lay = Layout(torch.zeros(R, dtype=torch.int64, device=dev), 1, torch.arange(R, device=dev), R,
+                         cell_sys, cell_dense, cell_scale)
             dx_all, go = move(lay, x_rows, f_rows)
             if not go:
                 break
