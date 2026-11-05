@@ -69,47 +69,101 @@ def test_cell_block_is_the_isotropic_stiffness():
 
 
 def test_exp_cell_stiffness_scale_matches_the_lj_hessian():
-    """V0/n^2 times the stiffness is the curvature of the enthalpy in the optimiser's cell variable X = n L:
-    check it on a hydrostatic strain of the LJ crystal by finite differences (the bulk modulus from E(V))."""
-    a = bulk("Ar", "fcc", a=5.3, cubic=True)
-    n, c0 = len(a), a.cell.array
-    v0 = abs(np.linalg.det(c0))
+    """``stiffness_scale`` (V0/n^2 for ExpCell) times the stiffness is the curvature of the energy in the
+    optimiser's cell variable X. Two independent routes at the LJ minimum: the bulk modulus K = V E''(V) from a
+    fit of E(V), and the finite-difference curvature of E along X = t I, mapped to a cell by ExpCell.geometry
+    (the optimiser's own map), which for an isotropic stiffness is s * 9 K. A scale off by a factor of n (or any
+    factor beyond a few per cent) fails."""
+    def lj(atoms):
+        atoms.calc = LJCalculator()
+        return atoms.get_potential_energy()
 
-    def energy(e):
+    lattice = np.linspace(5.25, 5.45, 21)
+    vols = lattice ** 3
+    fit = np.polyfit(vols, [lj(bulk("Ar", "fcc", a=x, cubic=True)) for x in lattice], 4)
+    roots = [r.real for r in np.roots(np.polyder(fit)) if abs(r.imag) < 1e-9 and vols[0] < r.real < vols[-1]]
+    assert len(roots) == 1
+    v0 = roots[0]
+    k_ev = v0 * np.polyval(np.polyder(fit, 2), v0)
+    assert k_ev * GPA_PER_EV_A3 == pytest.approx(K_LJ, rel=0.02)  # the constant the tests use as the prior
+
+    a = bulk("Ar", "fcc", a=np.cbrt(v0), cubic=True)
+    n = len(a)
+    ref, s = torch.as_tensor(a.cell.array)[None], torch.as_tensor(a.positions)
+    cf, system, filt = torch.tensor([float(n)]), torch.zeros(n, dtype=torch.int64), ExpCell()
+
+    def energy(t):
+        pos, cell = filt.geometry(s, t * torch.eye(3)[None], ref, cf, system)
         b = a.copy()
-        b.set_cell(c0 * np.exp(e), scale_atoms=True)
-        b.calc = LJCalculator()
-        return b.get_potential_energy()
+        b.set_cell(cell[0].numpy())
+        b.positions = pos.numpy()
+        return lj(b)
 
-    h = 1e-3
-    curv_l = (energy(h) - 2 * energy(0.0) + energy(-h)) / h ** 2  # d2E/de2 along L = e I
-    curv_x = curv_l / n ** 2                                         # along X = n e I
-    scale = float(ExpCell().stiffness_scale(torch.as_tensor(c0)[None], torch.tensor([float(n)]))[0])
-    assert abs(scale - v0 / n ** 2) < 1e-12
-    # for L = e I the quadratic form of s C is s * 9 K e^2 (e^2 from the 3 diagonal entries): K at this cell
-    k_fd = curv_x / (9 * scale)
-    assert 0.3 < k_fd * GPA_PER_EV_A3 < 30  # the same order as K_LJ (the cell is not at its minimum)
+    h = 4e-3
+    curv_x = (energy(h) - 2 * energy(0.0) + energy(-h)) / h ** 2
+    scale = float(filt.stiffness_scale(ref, cf)[0])
+    assert scale == pytest.approx(v0 / n ** 2, rel=1e-9)
+    assert curv_x / (9 * scale) == pytest.approx(k_ev, rel=0.02)
 
 
-def test_prior_layout_places_the_cell_block():
-    """The prior's cell block lands on each system's cell rows in a batch with different atom counts."""
-    opt = CellAwareBFGS(bulk_modulus=10.0)
-    counts = [2, 4]
+def _two_system_layout(counts=(2, 4), scale=(1.5, 3.0)):
     S = len(counts)
     sysi = np.repeat(np.arange(S), counts)
     local = np.arange(sum(counts)) - np.repeat(np.cumsum(counts) - counts, counts)
     row_sys = torch.from_numpy(np.concatenate([sysi, np.repeat(np.arange(S), 3)]))
     row_local = torch.from_numpy(np.concatenate([local, np.tile(np.arange(3), S) + np.repeat(counts, 3)]))
-    cell_row = torch.arange(len(row_sys)) >= sum(counts)
-    scale = torch.tensor([1.5, 3.0])
-    lay = Layout(row_sys, S, row_local, max(counts) + 3, cell_row, scale)
-    h = opt._prior(lay, torch.zeros(1))
-    blk = opt.cell_block_inverse(scale)
-    for s, n in enumerate(counts):
+    cell_sys, cell_dense = Layout.cell_index(counts, "cpu")
+    return Layout(row_sys, S, row_local, max(counts) + 3, cell_sys, cell_dense, torch.tensor(scale))
+
+
+def test_prior_layout_places_the_cell_block():
+    """The prior's cell block lands on each system's cell rows in a batch with different atom counts, and only
+    on the systems taking their first step."""
+    opt = CellAwareBFGS(bulk_modulus=10.0)
+    counts = [2, 4]
+    lay = _two_system_layout(counts)
+    st = opt.new_state(sum(counts) + 6, 2, lay.max_rows, torch.zeros(1))
+    h = opt.seed_prior(st["h"], lay, torch.tensor([True, False]))
+    assert h is st["h"]
+    blk = opt.cell_block_inverse(lay.cell_scale)
+    eye = torch.eye(3 * lay.max_rows) / opt.alpha
+    for s, n in enumerate(counts[:1]):
         idx = torch.arange(3 * n, 3 * n + 9)
         assert torch.allclose(h[s][idx][:, idx], blk[s])
         assert torch.allclose(h[s, :3 * n, :3 * n], torch.eye(3 * n) / opt.alpha)
         assert torch.count_nonzero(h[s, :3 * n, 3 * n:3 * n + 9]) == 0
+        rest = torch.ones_like(eye, dtype=torch.bool)
+        rest[idx[:, None], idx[None, :]] = False
+        assert torch.equal(h[s][rest], eye[rest])
+    assert torch.equal(h[1], eye)  # not first: untouched
+
+
+def test_cell_aware_step_has_no_host_sync():
+    """A CellAwareBFGS step (first and later) runs no data-dependent-size or scalar-read op, the ops that block
+    on the host on CUDA (aten.nonzero, aten._local_scalar_dense / .item(), aten.is_nonzero)."""
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class Ops(TorchDispatchMode):
+        def __init__(self):
+            super().__init__()
+            self.names = set()
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            self.names.add(func.overloadpacket.__name__)
+            return func(*args, **(kwargs or {}))
+
+    opt = CellAwareBFGS()
+    lay = _two_system_layout()
+    R = lay.row_sys.shape[0]
+    st = opt.new_state(R, 2, lay.max_rows, torch.zeros(1))
+    live = torch.ones(2, dtype=torch.bool)
+    gen = torch.Generator().manual_seed(0)
+    with Ops() as ops:
+        for _ in range(3):
+            x, f = torch.randn(R, 3, generator=gen), torch.randn(R, 3, generator=gen)
+            opt.step(st, lay, x, f, live)
+    assert "addmm" in ops.names or "bmm" in ops.names or "mul" in ops.names  # the mode saw the step
+    assert not ops.names & {"nonzero", "_local_scalar_dense", "is_nonzero", "item", "masked_select"}, ops.names
 
 
 # ---------------------------------------------------------------- CellAwareBFGS against BFGS and ASE
