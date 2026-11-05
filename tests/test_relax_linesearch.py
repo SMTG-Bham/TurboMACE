@@ -1,0 +1,263 @@
+"""Line-search quasi-Newton optimisers and MDMin (#45) in turbomace.relax.
+
+ASE's ``LBFGSLineSearch``, ``BFGSLineSearch`` and ``MDMin`` are black-box oracles (public API only): the batched
+optimisers must reach the same minima on the Lennard-Jones stand-in model, at fixed cell (crystals and a cluster)
+and at variable cell (``ExpCell`` against ASE's ``FrechetCellFilter``, also under pressure). The line search itself
+is checked on an analytic function: every accepted step satisfies the strong Wolfe conditions.
+"""
+
+import numpy as np
+import pytest
+import torch
+from ase.filters import FrechetCellFilter
+from ase.optimize import BFGSLineSearch as ASE_BFGSLS
+from ase.optimize import LBFGSLineSearch as ASE_LBFGSLS
+from ase.optimize import MDMin as ASE_MDMin
+
+from relax_helpers import LJCalculator, LJModel
+from test_relax import argon, cluster
+from turbomace.relax import (LBFGS, BFGSLineSearch, ExpCell, LBFGSLineSearch, LineSearchOptimizer, MDMin, NoCell,
+                             Optimizer, relax)
+from turbomace.relax.linesearch import BRACKET, IDLE, ZOOM
+from turbomace.relax.optimizers import Layout
+
+torch.set_default_dtype(torch.float64)
+
+CASES = {"lbfgs_ls": (LBFGSLineSearch, ASE_LBFGSLS), "bfgs_ls": (BFGSLineSearch, ASE_BFGSLS),
+         "mdmin": (MDMin, ASE_MDMin)}
+
+
+def ase_minimum(atoms, opt_cls, cell, fmax, pressure=0.0):
+    b = atoms.copy()
+    b.calc = LJCalculator()
+    target = FrechetCellFilter(b, scalar_pressure=pressure) if cell else b
+    opt = opt_cls(target, logfile=None)
+    opt.run(fmax=fmax, steps=5000)
+    return b
+
+
+def expanded_cluster(scale=1.15):
+    """The 13-atom cluster stretched into the concave tail of the pair potential, where plain L-BFGS oscillates."""
+    c = cluster()
+    c.positions = (c.positions - c.positions.mean(0)) * scale + 15.0
+    return c
+
+
+# ---------------------------------------------------------------- construction
+
+@pytest.mark.parametrize("cls,kw", [(LBFGSLineSearch, dict(maxstep=0.1, memory=5, alpha=50.0, c1=1e-3, c2=0.8,
+                                                           max_trials=8)),
+                                    (BFGSLineSearch, dict(maxstep=0.3, alpha=30.0, c1=1e-4, c2=0.5, max_trials=5)),
+                                    (MDMin, dict(dt=0.1, maxstep=0.05))])
+def test_repr_and_dict_round_trip(cls, kw):
+    opt = cls(**kw)
+    assert eval(repr(opt)) == opt and repr(opt).startswith(cls.__name__ + "(")
+    d = opt.to_dict()
+    assert d["type"] == cls.__name__ and Optimizer.from_dict(d) == opt
+    assert cls() == eval(repr(cls()))
+    assert all(getattr(opt, k) == v for k, v in kw.items())
+
+
+@pytest.mark.parametrize("cls,kw", [(LBFGSLineSearch, dict(maxstep=0)), (LBFGSLineSearch, dict(memory=0)),
+                                    (LBFGSLineSearch, dict(memory=2.5)), (LBFGSLineSearch, dict(c1=0.0)),
+                                    (LBFGSLineSearch, dict(c2=1.0)), (LBFGSLineSearch, dict(c1=0.5, c2=0.4)),
+                                    (LBFGSLineSearch, dict(max_trials=1)), (BFGSLineSearch, dict(alpha=-1)),
+                                    (BFGSLineSearch, dict(c1=float("nan"))), (BFGSLineSearch, dict(maxstep="x")),
+                                    (MDMin, dict(dt=0)), (MDMin, dict(maxstep=float("inf"))), (MDMin, dict(dt=True))])
+def test_invalid_arguments_raise(cls, kw):
+    with pytest.raises(ValueError):
+        cls(**kw)
+
+
+def test_line_search_needs_the_energy():
+    opt = LBFGSLineSearch()
+    assert opt.needs_energy and not LBFGS.needs_energy and not MDMin.needs_energy
+    lay = Layout(torch.zeros(2, dtype=torch.int64), 1, torch.arange(2), 2)
+    st = opt.new_state(2, 1, 2, torch.zeros(1))
+    with pytest.raises(ValueError, match="energy"):
+        opt.step(st, lay, torch.zeros(2, 3), torch.ones(2, 3), torch.ones(1, dtype=torch.bool))
+
+
+# ---------------------------------------------------------------- the line search on an analytic function
+
+def _rosenbrock_rows(x):
+    """A sum of 2-D Rosenbrock functions over the (x, y) of each row, per system; its gradient."""
+    x = x.detach().requires_grad_(True)
+    a, b = x[:, 0], x[:, 1]
+    e_row = (1 - a) ** 2 + 10 * (b - a * a) ** 2 + 0.5 * x[:, 2] ** 2
+    return e_row, torch.autograd.grad(e_row.sum(), x)[0]
+
+
+@pytest.mark.parametrize("cls", [LBFGSLineSearch, BFGSLineSearch])
+def test_accepted_steps_satisfy_the_strong_wolfe_conditions(cls):
+    """Drive ``step`` directly on two systems of different sizes: every accepted point (a new line starts there)
+    satisfies sufficient decrease and the curvature condition for its line, both systems reach the minimum, and
+    the line search used both the bracketing and the zoom phase."""
+    opt = cls(maxstep=0.5).fresh()
+    row_sys = torch.tensor([0, 0, 0, 1, 1])
+    lay = Layout(row_sys, 2, torch.tensor([0, 1, 2, 0, 1]), 3)
+    x = torch.tensor([[-1.2, 1.0, 0.3], [0.0, 0.5, -0.2], [2.0, 2.0, 0.0], [-0.5, 1.5, 0.1], [1.5, 1.0, 0.0]])
+    st = opt.new_state(5, 2, 3, x)
+    live = torch.ones(2, dtype=torch.bool)
+    phases, accepted = set(), 0
+    for _ in range(400):
+        e_row, g = _rosenbrock_rows(x)
+        e = lay.ssum(e_row)
+        conv = lay.smax(torch.linalg.vector_norm(g, dim=-1)) < 1e-8
+        live = live & ~conv
+        if not live.any():
+            break
+        before = {k: st[k].clone() for k in ("phase", "phi0", "dphi0", "a", "p", "amax", "it")}
+        dx = opt.step(st, lay, x, -g, live, energy=e)
+        new_line = live & (st["phase"] == BRACKET) & (st["it"] == 1) & (before["phase"] != IDLE)
+        for s in torch.nonzero(new_line).flatten().tolist():  # the point just evaluated was accepted
+            a, phi0, dphi0 = before["a"][s], before["phi0"][s], before["dphi0"][s]
+            dphi = (g[row_sys == s] * before["p"][row_sys == s]).sum()
+            assert e[s] <= phi0 + opt.c1 * a * dphi0 + 1e-14
+            # the a_max cap (or the trial budget) may accept a point with sufficient decrease and a still-descending
+            # slope
+            capped = a >= before["amax"][s] * (1 - 1e-12) or before["it"][s] >= opt.max_trials
+            assert abs(dphi) <= -opt.c2 * dphi0 + 1e-14 or (dphi < 0 and capped)
+            accepted += 1
+        phases |= set(st["phase"][live].tolist())
+        x = x + dx
+    assert not live.any(), "did not converge"
+    assert torch.allclose(x[:, :2], torch.ones(5, 2), atol=1e-6)
+    assert ZOOM in phases and accepted > 5
+
+
+def test_line_search_restarts_after_failure():
+    """A trial budget of 2 with a strict curvature condition makes some line searches fail: they fall back to the
+    best point and steepest descent, and the minimisation still converges."""
+    opt = LBFGSLineSearch(maxstep=0.5, c2=0.05, max_trials=2).fresh()
+    lay = Layout(torch.zeros(3, dtype=torch.int64), 1, torch.arange(3), 3)
+    x = torch.tensor([[-1.2, 1.0, 0.3], [0.0, 0.5, -0.2], [2.0, 2.0, 0.0]])
+    st = opt.new_state(3, 1, 3, x)
+    live = torch.ones(1, dtype=torch.bool)
+    restarts = 0
+    for _ in range(3000):
+        e_row, g = _rosenbrock_rows(x)
+        if torch.linalg.vector_norm(g, dim=-1).max() < 1e-7:
+            break
+        x = x + opt.step(st, lay, x, -g, live, energy=lay.ssum(e_row))
+        restarts += int(st["reset"][0])
+    assert torch.linalg.vector_norm(g, dim=-1).max() < 1e-7 and restarts > 0
+    assert torch.allclose(x[:, :2], torch.ones(3, 2), atol=1e-5)
+
+
+# ---------------------------------------------------------------- minima against ASE (black box)
+
+@pytest.fixture(scope="module")
+def fixed_structures():
+    return argon(2) + [cluster()]
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_fixed_cell_reaches_ase_minimum(case, fixed_structures):
+    cls, ase_cls = CASES[case]
+    res = relax([a.copy() for a in fixed_structures], LJModel(), optimizer=cls(), cell=NoCell(), fmax=1e-4,
+                steps=5000)
+    for a, r in zip(fixed_structures, res):
+        ref = ase_minimum(a, ase_cls, cell=False, fmax=1e-4)
+        assert r.converged and not r.failed
+        assert np.array_equal(np.array(r.atoms.cell), np.array(a.cell))
+        assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-6
+        assert np.linalg.norm(r.atoms.get_forces(), axis=1).max() < 1e-4
+
+
+@pytest.mark.parametrize("pressure", [0.0, 2e-4])
+@pytest.mark.parametrize("case", list(CASES))
+def test_variable_cell_reaches_ase_minimum(case, pressure):
+    """``ExpCell(pressure)``: the line search minimises the enthalpy E + pV, as ASE's filter does."""
+    cls, ase_cls = CASES[case]
+    structures = argon(2, seed=5)
+    res = relax([a.copy() for a in structures], LJModel(), optimizer=cls(), cell=ExpCell(pressure=pressure),
+                fmax=1e-5, steps=8000)
+    for a, r in zip(structures, res):
+        ref = ase_minimum(a, ase_cls, cell=True, fmax=1e-5, pressure=pressure)
+        assert r.converged and not r.failed, (r.steps, r.converged)
+        assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-8
+        assert np.allclose(r.atoms.cell.cellpar()[:3], ref.cell.cellpar()[:3], atol=5e-4)
+    if pressure:  # the pressure changes the minimum: it is not the zero-pressure cell
+        zero = relax([structures[0].copy()], LJModel(), optimizer=cls(), cell=ExpCell(), fmax=1e-5, steps=8000)[0]
+        assert res[0].atoms.get_volume() < zero.atoms.get_volume() - 0.05
+
+
+# ---------------------------------------------------------------- cost and batching
+
+def _calls(opt, structures):
+    model = LJModel()
+    res = relax([a.copy() for a in structures], model, optimizer=opt, cell=NoCell(), fmax=1e-3, steps=3000)
+    assert all(r.converged for r in res)
+    return model.calls, res
+
+
+def test_line_search_needs_fewer_force_calls_where_lbfgs_oscillates():
+    """In the concave tail of the pair potential the curvature has the wrong sign: plain L-BFGS (no line search,
+    fixed step cap) oscillates for hundreds of steps, the line-search optimisers converge in tens of evaluations
+    to the same minimum."""
+    c = [expanded_cluster(1.15)]
+    n_plain, plain = _calls(LBFGS(), c)
+    for opt in (LBFGSLineSearch(), BFGSLineSearch()):
+        n_ls, ls = _calls(opt, c)
+        assert 4 * n_ls < n_plain, (type(opt).__name__, n_ls, n_plain)
+        assert abs(ls[0].energy - plain[0].energy) < 1e-4  # same basin (fmax 1e-3)
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_batch_invariance(case):
+    """Each structure's trajectory is the same alone, in one batch with others (systems in different line-search
+    phases side by side) and across refills under a small atom budget."""
+    cls = CASES[case][0]
+    structures = argon(4, seed=21) + [expanded_cluster(1.1)]
+    cells = ExpCell(), NoCell()
+    for cell in cells:
+        group = structures[:4] if cell.variable_cell else structures
+        alone = [relax([a.copy()], LJModel(), optimizer=cls(), cell=cell, fmax=1e-3, steps=2000)[0] for a in group]
+        batched = relax([a.copy() for a in group], LJModel(), optimizer=cls(), cell=cell, fmax=1e-3, steps=2000,
+                        max_atoms=10_000)
+        refilled, st = relax([a.copy() for a in group], LJModel(), optimizer=cls(), cell=cell, fmax=1e-3,
+                             steps=2000, max_atoms=13, refill="eager", return_stats=True)
+        assert st.refills >= 2
+        for a, b, c in zip(alone, batched, refilled):
+            assert a.converged and a.steps == b.steps == c.steps
+            assert abs(a.energy - b.energy) < 1e-10 and abs(a.energy - c.energy) < 1e-10
+            assert np.allclose(a.atoms.positions, b.atoms.positions, atol=1e-9)
+            assert np.allclose(a.atoms.positions, c.atoms.positions, atol=1e-9)
+            assert np.allclose(a.atoms.cell.array, c.atoms.cell.array, atol=1e-10)
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_step_limit_and_non_finite_energy(case):
+    cls = CASES[case][0]
+    r = relax(argon(1), LJModel(), optimizer=cls(), fmax=1e-7, steps=3)[0]
+    assert not r.converged and not r.failed and r.steps == 3
+    structures = argon(3)
+    structures[1].numbers[0] = 36  # the model makes this structure's energy NaN
+    res = relax(structures, LJModel(nan_element=36), optimizer=cls(), fmax=1e-3, max_atoms=10_000)
+    assert res[1].failed and np.isnan(res[1].energy)
+    assert res[0].converged and res[2].converged
+
+
+def test_line_search_base_is_extensible():
+    """A new line-search optimiser only supplies its inverse Hessian: steepest descent with H = I / alpha."""
+
+    class Steepest(LineSearchOptimizer):
+        hess_tags = {}
+        params = ("maxstep", "alpha", "c1", "c2", "max_trials")
+
+        def hess_state(self, n_rows, n_sys, max_rows, like):
+            return {}
+
+        def hess_apply(self, st, lay, g):
+            return self.h0 * g
+
+        def hess_update(self, st, lay, s, y, ok):
+            pass
+
+        def hess_reset(self, st, mask):
+            pass
+
+    r = relax([cluster()], LJModel(), optimizer=Steepest(), cell=NoCell(), fmax=1e-3, steps=3000)[0]
+    ref = relax([cluster()], LJModel(), optimizer=LBFGSLineSearch(), cell=NoCell(), fmax=1e-3)[0]
+    assert r.converged and abs(r.energy - ref.energy) < 1e-4 and r.steps > ref.steps
