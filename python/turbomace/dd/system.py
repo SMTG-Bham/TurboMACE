@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .grid import _bounds
+
 __all__ = ["DistributedAtoms"]
 
 
@@ -226,17 +228,6 @@ def _write_part(final: str, arrays: dict, step: int):
         f.write(str(int(step)))
     shutil.rmtree(final, ignore_errors=True)
     os.replace(tmp, final)
-
-def _bounds(dims, rank: int, cuts=None):
-    """Fractional corners of domain ``rank`` of a grid with ``dims`` (and cut planes ``cuts``; default even)."""
-    Px, Py, Pz = dims
-    c = np.array([rank // (Py * Pz), (rank // Pz) % Py, rank % Pz], dtype=np.int64)
-    if cuts is None:
-        d = np.array(dims, dtype=np.float64)
-        return c / d, (c + 1) / d
-    return (np.array([cuts[a][c[a]] for a in range(3)], dtype=np.float64),
-            np.array([cuts[a][c[a] + 1] for a in range(3)], dtype=np.float64))
-
 
 def _overlap_periodic(a0: float, a1: float, b0: float, b1: float) -> bool:
     """Whether [a0, a1) overlaps [b0, b1) modulo 1 (fractional coordinates)."""

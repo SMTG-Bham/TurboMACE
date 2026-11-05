@@ -101,12 +101,12 @@ class MinimaHopping(GlobalSearch):
     def _velocities(self, atoms, temperature, rng):
         """Maxwell-Boltzmann velocities at ``temperature`` without centre-of-mass motion, scaled to the kinetic
         energy ``dof k_B T / 2`` exactly (Angstrom per ASE time unit)."""
+        from ..md.integrators import maxwell_boltzmann
+
         m = np.asarray(atoms.get_masses(), dtype=np.float64)
         n = len(m)
         kt = units.kB * temperature
-        v = rng.standard_normal((n, 3)) * np.sqrt(kt / m)[:, None]
-        if n > 1:
-            v -= (m[:, None] * v).sum(0) / m.sum()
+        v = maxwell_boltzmann(m, kt, rng, fix_com=n > 1)
         dof = 3 * n - 3 if n > 1 else 3 * n
         k = 0.5 * float((m[:, None] * v * v).sum())
         if k > 0:

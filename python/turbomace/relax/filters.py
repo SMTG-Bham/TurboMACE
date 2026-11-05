@@ -131,10 +131,17 @@ class NoCell(CellFilter):
 
 
 class _VariableCell(CellFilter):
-    """Argument checks and the periodicity requirement shared by the variable-cell filters."""
+    """Argument checks, geometry and periodicity shared by the variable-cell filters."""
 
     variable_cell = True
     n_rows = 3
+
+    def geometry(self, s, x_cell, ref_cell, cf, system):
+        """Cartesian positions and cells from the reference-frame positions ``s`` and ``x_cell``."""
+        f_def = self.deformation(x_cell, cf)
+        cell = ref_cell @ f_def.transpose(-1, -2)
+        pos = torch.einsum("nj,nij->ni", s, f_def[system])
+        return pos, cell
 
     def _options(self, pressure, mask, hydrostatic_strain, constant_volume, cell_factor=None):
         try:
@@ -213,13 +220,6 @@ class ExpCell(_VariableCell):
     def deformation(self, x_cell, cf):
         """The deformation gradients ``F`` ``(S, 3, 3)``."""
         return expm(x_cell / self.row_scale(cf).view(-1, 1, 1))
-
-    def geometry(self, s, x_cell, ref_cell, cf, system):
-        """Cartesian positions and cells from the reference-frame positions ``s`` and ``x_cell``."""
-        f_def = self.deformation(x_cell, cf)
-        cell = ref_cell @ f_def.transpose(-1, -2)
-        pos = torch.einsum("nj,nij->ni", s, f_def[system])
-        return pos, cell
 
     def gradients(self, x_cell, cf, cell, forces, dE_dstrain, system):
         """``(cell forces (S, 3, 3), atom forces in the reference frame, volume)``."""
@@ -321,12 +321,6 @@ class _LinearCell(_VariableCell):
     def deformation(self, x_cell, cf):
         c = self.row_scale(cf).view(-1, 1, 1)
         return torch.eye(3, dtype=x_cell.dtype, device=x_cell.device) + x_cell / c
-
-    def geometry(self, s, x_cell, ref_cell, cf, system):
-        f_def = self.deformation(x_cell, cf)
-        cell = ref_cell @ f_def.transpose(-1, -2)
-        pos = torch.einsum("nj,nij->ni", s, f_def[system])
-        return pos, cell
 
     def gradients(self, x_cell, cf, cell, forces, dE_dstrain, system):
         c = self.row_scale(cf).view(-1, 1, 1)

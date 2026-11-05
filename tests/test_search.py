@@ -78,6 +78,23 @@ def test_exported_from_relax():
     assert tr.BasinHopping is ts.BasinHopping and tr.MinimaHopping is ts.MinimaHopping and tr.search is ts.search
 
 
+@pytest.mark.parametrize("masses", [[4.0], [1.0, 4.0, 16.0]])
+def test_minima_escape_velocities_keep_exact_energy_and_rng_sequence(masses):
+    from ase import Atoms
+
+    atoms = Atoms("H" * len(masses), masses=masses)
+    rng = np.random.default_rng(71)
+    velocities = MinimaHopping()._velocities(atoms, 700.0, rng)
+    mass = np.asarray(masses)[:, None]
+    dof = 3 * len(masses) - (3 if len(masses) > 1 else 0)
+    assert 0.5 * (mass * velocities**2).sum() == pytest.approx(0.5 * dof * units.kB * 700.0)
+    if len(masses) > 1:
+        np.testing.assert_allclose((mass * velocities).sum(axis=0), 0.0, atol=1e-15)
+    reference_rng = np.random.default_rng(71)
+    reference_rng.standard_normal((len(masses), 3))
+    assert rng.random() == reference_rng.random()
+
+
 def same_log(a, b):
     return a.shape == b.shape and all(np.array_equal(a[f], b[f], equal_nan=a.dtype[f].kind == "f")
                                       for f in a.dtype.names)
