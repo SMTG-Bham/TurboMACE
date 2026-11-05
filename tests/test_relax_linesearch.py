@@ -348,7 +348,7 @@ def test_rows_split_over_ranks_take_the_same_steps(cls):
     def rank_main(rank, rows):
         try:
             comm = _ThreadComm(rank, shared)
-            lay = DistLayout(torch.zeros(len(rows), dtype=torch.int64), 1, torch.arange(len(rows)), len(rows), comm)
+            lay = DistLayout(torch.zeros(len(rows), dtype=torch.int64), 1, torch.arange(len(rows)), len(rows), comm=comm)
 
             def total(e):
                 comm.allreduce(e)
@@ -418,7 +418,7 @@ def test_rows_migrating_between_ranks_with_cell_rows(cls):
             comm = _ThreadComm(rank, shared)
 
             def lay_of(n):
-                return DistLayout(torch.zeros(n, dtype=torch.int64), 1, torch.arange(n), n, comm)
+                return DistLayout(torch.zeros(n, dtype=torch.int64), 1, torch.arange(n), n, comm=comm)
 
             def total(e):
                 comm.allreduce(e)
