@@ -12,6 +12,8 @@ Written from the papers (see :mod:`turbomace.md.integrators` for the formulas):
   2635 (1992), in the form restated by G. J. Martyna, M. E. Tuckerman, D. J. Tobias and M. L. Klein, Mol. Phys.
   87, 1117 (1996) (MTTK) eqs. 1-2 and Sec. 2.5, integrated with MTTK's reversible Trotter / Suzuki-Yoshida scheme,
   eqs. 24-29 and 35; Yoshida weights from H. Yoshida, Phys. Lett. A 150, 262 (1990), eqs. 4.6 and 5.18, Table 1.
+* :class:`GJF`: the Gronbech-Jensen-Farago Verlet-type Langevin integrator, N. Gronbech-Jensen and O. Farago,
+  Mol. Phys. 111, 983 (2013) (arXiv:1212.1244), eqs. 19-20 with ``b`` and ``a`` of their eqs. 16 and 21.
 * :class:`Andersen`: stochastic collisions with a heat bath, H. C. Andersen, J. Chem. Phys. 72, 2384 (1980), the
   constant-temperature method.
 
@@ -27,11 +29,10 @@ import torch
 from ase import units
 
 from . import _chain
-
 from . import integrators as integ
 from .component import Stage, Thermostat, positive
 
-__all__ = ["Andersen", "Berendsen", "Bussi", "Langevin", "NoseHooverChain", "Thermostat"]
+__all__ = ["Andersen", "Berendsen", "Bussi", "GJF", "Langevin", "NoseHooverChain", "Thermostat"]
 
 
 class Langevin(Thermostat):
@@ -271,3 +272,70 @@ class Andersen(Thermostat):
             u = torch.rand((n,), dtype=st.vel.dtype, device=st.vel.device, generator=st.gen)
             z = torch.randn((n, 3), dtype=st.vel.dtype, device=st.vel.device, generator=st.gen)
         integ.andersen_collide(st.vel, u < p, z, sigma, st.mass, st.sum, st.system, bool(st.fix_com))
+
+
+class GJF(Thermostat):
+    """Langevin dynamics with the Gronbech-Jensen-Farago (G-JF) integrator (Mol. Phys. 111, 983 (2013)).
+
+    One step of their eqs. 19-20,
+
+    ``r(n+1) = r(n) + b dt v(n) + b dt^2/(2m) f(n) + b dt/(2m) beta(n+1)``,
+    ``v(n+1) = a v(n) + dt/(2m) (a f(n) + f(n+1)) + (b/m) beta(n+1)``,
+
+    with ``b = 1/(1 + gamma dt/2)``, ``a = (1 - gamma dt/2) b`` (eqs. 16 and 21 with ``alpha = m gamma``) and one
+    Gaussian ``beta`` per degree of freedom and step of variance ``2 m gamma kT dt``. In the velocity-Verlet
+    skeleton: after the first half kick (``w = v(n) + dt f(n)/(2m)``) the drift velocity becomes
+    ``u = b (w + beta/(2m))``, the drift moves the atoms by ``dt u``, and after the second half kick the velocity is
+    corrected by ``u - w`` (since ``a w + b beta/m = 2u - w``); with ``fix_com`` each system's centre-of-mass
+    velocity is removed from ``u``.
+
+    Its configurational sampling is exact for harmonic forces at any stable time step (their Sec. III.B) and depends
+    little on the time step otherwise; the kinetic temperature of the on-site velocities ``v(n)`` is not (for a
+    harmonic mode of frequency ``Omega`` it reads ``1 - (Omega dt)^2/4`` of the target), so at large time steps
+    judge the temperature by configurational measures.
+
+    The step is algebraically the BAOAB step of :class:`Langevin` with ``c1 = a`` instead of ``exp(-gamma dt)``:
+    ``(1 + a)/2 = b`` and ``1 - a^2 = 2 gamma dt b^2``, so the drift ``dt b (w + beta/(2m))`` equals BAOAB's two half
+    drifts around its O step and ``2u - w`` equals the velocity after the O step, for the same normal ``xi``. So
+    ``GJF(friction=g)`` samples exactly as ``Langevin(friction=-ln(a)/dt)`` (with ``noise="hash"`` the trajectories
+    agree to rounding) and does not sample configurations better than BAOAB. It is here as the particle integrator of
+    the :class:`turbomace.md.LangevinPiston` barostat (Gronbech-Jensen and Farago, J. Chem. Phys. 141, 194108
+    (2014)), whose position update (their eq. 32) scales the whole drift ``dt u`` of one step, which BAOAB splits
+    around its O step.
+
+    Parameters
+    ----------
+    friction : float
+        Friction coefficient gamma in 1/fs (default 0.01); ``gamma dt`` must be below 2.
+    """
+
+    stages = (Stage.AFTER_KICK, Stage.POST_STEP)
+    params = ("friction",)
+    state_tags = {"dv": "step"}  # u - w, written after the first half kick, added after the second
+
+    def __init__(self, friction: float = 0.01):
+        self.friction = positive("friction", friction)
+
+    def init_state(self, st):
+        return {"dv": torch.zeros_like(st.vel)}
+
+    def apply(self, st, stage):
+        if stage is Stage.POST_STEP:
+            st.vel.add_(st.cstate["dv"])
+            return
+        gdt = self.friction * st.timestep
+        if gdt >= 2:
+            raise ValueError(f"GJF: friction * timestep = {gdt:g} must be below 2 (a = (1 - gamma dt/2) b < 0 "
+                             "makes the velocities oscillate)")
+        b = 1.0 / (1.0 + 0.5 * gdt)
+        # beta/m: per atom standard deviation sqrt(2 gamma dt kT/m), velocity units
+        sigma = st.cached(("gjf_sigma", gdt), lambda: torch.sqrt(2 * gdt * st.kt[st.system] * st.inv_mass)[:, None])
+        if st.hash_noise:
+            xi = integ.hashed_normals(st.keys, st.nstep, integ.langevin_stream(st.seed))
+        else:
+            xi = torch.randn(st.vel.shape, dtype=st.vel.dtype, device=st.vel.device, generator=st.gen)
+        w = st.vel.clone()
+        st.vel.addcmul_(xi, sigma, value=0.5).mul_(b)  # u = b (w + beta/(2m))
+        if st.fix_com:
+            st.remove_com_velocity()
+        st.cstate["dv"] = st.vel - w

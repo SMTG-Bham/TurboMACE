@@ -270,9 +270,9 @@ class _DomainState(MDState):
         self.volume = volume
 
     def atom_state(self):
-        """The components' per-atom state (it moves with the atoms)."""
+        """The components' per-atom state, including the in-step scratch (it moves with the atoms)."""
         return {(k, name): st[name] for k, (c, st) in enumerate(zip(self.comps, self.comp_state))
-                for name, tag in c.state_tags.items() if tag == "atom"}
+                for name, tag in c.state_tags.items() if tag in ("atom", "step")}
 
     def set_atom_state(self, moved):
         for (k, name), v in moved.items():
@@ -434,8 +434,8 @@ def md_domains(structures, model, ensemble, temperature=300.0, timestep=1.0, ste
     while step < steps and not failed:
         st.nstep = step + 1
         try:
-            stepper.before_forces(st)
-        except CellRejected:  # a component (an MTK or Melchionna barostat) moved the cell beyond what the domains allow
+            stepper.before_forces(st)  # an MTK, Melchionna or Langevin piston barostat moves the cell here
+        except CellRejected:  # a component moved the cell beyond what the domains allow
             failed = True
             break
         try:

@@ -80,8 +80,12 @@ class Component:
     * ``varies_cell``: whether the component changes the cell (the neighbour list then keeps integer images);
     * ``inner``: act before the other components at ``POST_STEP`` (default ``False``: in ensemble order,
       thermostat then barostat);
-    * ``state_tags``: per-run state, ``{name: "sys" | "atom"}`` (first dimension systems or atoms), created by
-      :meth:`init_state` and found in ``state.comp_state[k]`` (``k`` the component's index in the ensemble).
+    * ``state_tags``: per-run state, ``{name: "sys" | "atom" | "step"}`` (first dimension systems or atoms), created
+      by :meth:`init_state` and found in ``state.comp_state[k]`` (``k`` the component's index in the ensemble).
+      ``"step"`` is per-atom scratch that lives only inside one step (written at one stage, read at a later stage
+      of the same step, such as the velocity correction of :class:`turbomace.md.GJF`): it moves with atoms that
+      migrate between domains during the step, but checkpoints and requeued batches do not keep it (requeues and
+      checkpoints happen between steps; :meth:`init_state` makes it again).
 
     and may override :meth:`energy` when the method has an extended-system energy (a Nose-Hoover chain's bath
     energy, for example), which the drivers add to the logged ``conserved`` quantity.

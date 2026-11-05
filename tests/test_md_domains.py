@@ -2,8 +2,9 @@
 
 Eight ranks (2x2x2 domains) share the available GPUs through gloo, as in tests/test_dd.py. With counter-based
 noise (``noise="hash"``) MD on one GPU and over the domains follows the same trajectory to rounding for NVE,
-Langevin (with fresh Maxwell-Boltzmann velocities), Bussi, NpT with either thermostat (stochastic cell rescaling)
-and with load balancing; FIRE, FIRE 2.0, L-BFGS and BFGS relaxations, at fixed and variable cell, take the same
+Langevin (with fresh Maxwell-Boltzmann velocities), Bussi, NpT with either thermostat (stochastic cell rescaling),
+NpT with the G-JF thermostat and Langevin piston (#45; its in-step per-atom scratch migrates with the atoms) and with
+load balancing; FIRE, FIRE 2.0, L-BFGS and BFGS relaxations, at fixed and variable cell, take the same
 steps to the same positions. A run checkpointed and resumed through md(...) equals an unbroken one, and per-rank
 trajectory files hold the gathered frames. Logs and results come back in the single-GPU form.
 """
@@ -21,8 +22,9 @@ SKIN = 0.4
 
 
 def _md_cases():
-    from turbomace.md import (MTK, NPT, NVE, NVT, Andersen, Berendsen, BerendsenBarostat, Bussi, CRescale, IsotropicMTK,
-                              Langevin, MaskedMTK, Melchionna, MelchionnaThermostat, NoseHooverChain)
+    from turbomace.md import (GJF, MTK, NPT, NVE, NVT, Andersen, Berendsen, BerendsenBarostat, Bussi, CRescale,
+                              IsotropicMTK, Langevin, LangevinPiston, MaskedMTK, Melchionna, MelchionnaThermostat,
+                              NoseHooverChain)
 
     return {
         "nve": dict(ensemble=NVE()),
@@ -45,6 +47,11 @@ def _md_cases():
         "npt_melchionna": dict(ensemble=NPT(MelchionnaThermostat(tau=40.0),
                                             Melchionna(pressure=2.0, compressibility=0.05, tau=50.0)),
                                temperature=600.0),
+        "npt_gjf": dict(ensemble=NPT(GJF(friction=0.02), LangevinPiston(pressure=2.0, compressibility=0.05, tau=100.0,
+                                                                          friction=0.02)), temperature=600.0),
+        "npt_gjf_aniso": dict(ensemble=NPT(GJF(friction=0.02), LangevinPiston(pressure=2.0, compressibility=0.05,
+                                                                                tau=100.0, friction=0.02,
+                                                                                anisotropic=True)), temperature=600.0),
         "nve_balanced": dict(ensemble=NVE(), balance=1.0),  # domains only (rebalance at every rebuild)
         # MTK (#45): the cell moves between the half drifts (MID), sums of the kinetic tensor over the ranks
         "npt_mtk_iso": dict(ensemble=NPT(Bussi(tau=40.0), IsotropicMTK(pressure=2.0, tau=100.0)), temperature=600.0),
@@ -57,8 +64,8 @@ def _md_cases():
 
 
 MD_CASES = ("nve", "langevin", "bussi", "berendsen", "nhc", "npt_bussi", "npt_langevin", "npt_aniso", "andersen",
-            "npt_berendsen", "npt_berendsen_aniso", "npt_melchionna", "nve_balanced", "npt_mtk_iso", "npt_mtk_full",
-            "npt_mtk_masked")
+            "npt_berendsen", "npt_berendsen_aniso", "npt_melchionna", "npt_gjf", "npt_gjf_aniso", "nve_balanced",
+            "npt_mtk_iso", "npt_mtk_full", "npt_mtk_masked")
 DOMAINS_ONLY = ("balance",)
 # steps per optimiser: L-BFGS amplifies rounding on this rough synthetic landscape (one GPU alone: a 1e-12 A
 # perturbation grows to 3e-7 A in 40 steps and to 28 eV in 80), FIRE does not

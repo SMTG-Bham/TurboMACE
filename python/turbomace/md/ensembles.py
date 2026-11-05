@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import List
 
+import warnings
 import numpy as np
 
 from .barostats import Barostat
@@ -105,6 +106,11 @@ class NPT(Ensemble):
         if not isinstance(barostat, Barostat):
             raise ValueError(f"barostat must be a turbomace.md Barostat (e.g. CRescale()), got {barostat!r}")
         self.barostat = barostat
+        if type(barostat).__name__ == "LangevinPiston" and type(self.thermostat).__name__ != "GJF":
+            from .._warn import TurboMACEWarning
+            warnings.warn("LangevinPiston is derived for the G-JF thermostat; with "
+                          f"{self.thermostat!r} it samples the isothermal-isobaric ensemble only as the time "
+                          "step goes to zero", TurboMACEWarning, stacklevel=2)
 
     def check_structure(self, index, pbc):
         if not np.asarray(pbc, dtype=bool).all():
