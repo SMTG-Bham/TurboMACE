@@ -244,7 +244,9 @@ def test_round_trip_and_repr(obj):
     lambda: StrainCell(mask=[0] * 6), lambda: UnitCell(hydrostatic_strain=True, constant_volume=True),
     lambda: UnitCell(constant_volume="yes"), lambda: UnitCell(cell_factor=0), lambda: StrainCell(cell_factor=-1.0),
     lambda: FrechetCell(cell_factor=float("nan")), lambda: FrechetCell(cell_factor=True),
-    lambda: UnitCell(mask=[[1, 1, 0], [0, 1, 0], [0, 0, 1]]), lambda: CellFilter.from_dict({"type": "Nope"})])
+    lambda: UnitCell(mask=[[1, 1, 0], [0, 1, 0], [0, 0, 1]]), lambda: CellFilter.from_dict({"type": "Nope"}),
+    lambda: UnitCell(mask=[0, 0, 0, 1, 1, 1], constant_volume=True),
+    lambda: StrainCell(mask=[0, 0, 0, 0, 0, 1], constant_volume=True)])
 def test_invalid_arguments(make):
     with pytest.raises(ValueError):
         make()

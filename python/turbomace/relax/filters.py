@@ -20,7 +20,10 @@ All variable-cell filters share the cell geometry: each system keeps its startin
 the atoms' positions ``s`` in that reference frame; the current cell is ``C0 F^T`` and the positions ``s F^T``.
 With the engine's ``W = dE/dstrain`` (eV) and the volume ``V``, the derivative of the enthalpy ``H = E + p V``
 with respect to the deformation gradient is ``dH/dF = (W + p V I) F^-T`` (the first Piola-Kirchhoff stress times
-the reference volume; Tadmor et al. 1999, Sec. II), and ``dH/ds = -f F`` for the Cartesian forces ``f``.
+the reference volume, the stress conjugate to ``F`` in Tadmor, Smith, Bernstein and Kaxiras 1999), and
+``dH/ds = -f F`` for the Cartesian forces ``f``. Derivation: a change ``dF`` is the strain ``d eps = dF F^-1`` of
+the current cell, so ``dE = <W, dF F^-1> = <W F^-T, dF>``; Jacobi's formula ``d det F = det F <F^-T, dF>`` gives
+``dV = V <F^-T, dF>``.
 
 **Adding a filter.** Subclass :class:`CellFilter`, declare the constructor's arguments in ``params`` and implement
 ``geometry``, ``gradients`` and ``advance`` on batched ``(S, 3, 3)`` tensors (see :class:`ExpCell`); set
@@ -265,6 +268,12 @@ class _LinearCell(_VariableCell):
     def __init__(self, pressure: float = 0.0, mask=None, hydrostatic_strain: bool = False,
                  constant_volume: bool = False, cell_factor=None):
         self._options(pressure, mask, hydrostatic_strain, constant_volume, cell_factor)
+        if constant_volume and self.mask is not None and not np.diagonal(self.mask).any():
+            # The volume normal F^-T is diagonal at F = I, so it vanishes on a shear-only subspace: there det F = 1
+            # is not a smooth constraint (a symmetric shear g has det(I + g) = 1 - g^2, so only g = 0 keeps it).
+            raise ValueError(f"{type(self).__name__}: constant_volume needs a mask that relaxes at least one "
+                             "diagonal component (xx, yy or zz); with a shear-only mask use ExpCell, where the "
+                             "volume is exp(tr L) and shears keep it")
 
     def _linear(self, g):
         """Symmetry, mask and hydrostatic projections (linear, independent of ``F``)."""
@@ -339,10 +348,12 @@ class _LinearCell(_VariableCell):
 class UnitCell(_LinearCell):
     """Variable cell through the deformation gradient ``F`` itself (a linear cell variable).
 
-    Following Tadmor, Smith, Bernstein and Kaxiras, Phys. Rev. B 59, 235 (1999), Sec. II, the cell is
-    ``C0 F^T`` and the atoms ``s F^T`` (``s`` in the starting frame); the force conjugate to ``F`` is minus the
+    Following Tadmor, Smith, Bernstein and Kaxiras, Phys. Rev. B 59, 235 (1999) (the deformation gradient as the
+    variable of a homogeneously deformed crystal, with the first Piola-Kirchhoff stress as its conjugate), the cell
+    is ``C0 F^T`` and the atoms ``s F^T`` (``s`` in the starting frame); the force conjugate to ``F`` is minus the
     first Piola-Kirchhoff stress times the reference volume, ``-dH/dF = -(W + p V I) F^-T`` for the enthalpy
-    ``H = E + p V`` (``W = dE/dstrain`` the engine's virial; ``V0 P = V sigma F^-T``). This is the exact gradient
+    ``H = E + p V`` (``W = dE/dstrain`` the engine's virial; ``V0 P = V sigma F^-T``, the Piola transform; the
+    module docstring derives it from ``d eps = dF F^-1`` and Jacobi's formula). This is the exact gradient
     (not the small-strain approximation ``-(W + p V I)``). The optimiser's cell rows are ``X = c (F - I)`` with
     forces ``-dH/dF / c`` (``c`` the number of atoms, or ``cell_factor``). ``F`` has nine components; its rotation
     part has zero force, as the energy is rotation invariant. Needs structures periodic in all three directions.
@@ -357,7 +368,8 @@ class UnitCell(_LinearCell):
     hydrostatic_strain : bool
         ``F - I`` stays a multiple of the identity: uniform scaling, shape kept.
     constant_volume : bool
-        ``det F = 1`` (exactly, to rounding): the volume is kept, the shape relaxes.
+        ``det F = 1`` (exactly, to rounding): the volume is kept, the shape relaxes. Needs a ``mask`` that relaxes
+        at least one diagonal component (``ValueError`` otherwise; use :class:`ExpCell` for shear-only masks).
     cell_factor : float, optional
         Scale ``c`` of the cell rows (dimensionless, positive); default the system's number of atoms.
     """
@@ -382,7 +394,8 @@ class StrainCell(_LinearCell):
     hydrostatic_strain : bool
         Uniform scaling only.
     constant_volume : bool
-        ``det(I + eps) = 1`` to rounding.
+        ``det(I + eps) = 1`` to rounding. Needs a ``mask`` that relaxes at least one diagonal component
+        (``ValueError`` otherwise; use :class:`ExpCell` for shear-only masks).
     cell_factor : float, optional
         Scale ``c`` of the cell rows (dimensionless, positive); default the system's number of atoms.
     """
