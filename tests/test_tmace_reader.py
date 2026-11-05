@@ -7,23 +7,10 @@ import os
 import numpy as np
 import pytest
 
+from lowering_cases import Recorder as _Recorder
 from turbomace import _core
 from turbomace.model import lower
 from turbomace.program import Program
-
-
-class _Recorder:
-    """Stands in for an engine class: records what lower() passes."""
-
-    def __init__(self, n_values, n_elements, sh_lmax, r_max):
-        self.head = dict(n_values=n_values, n_elements=n_elements, sh_lmax=sh_lmax, r_max=r_max)
-        self.ops = []
-
-    def set_options(self, *a):
-        pass
-
-    def add_op(self, kind, ins, out, ints, reals):
-        self.ops.append((kind, list(ins), out, ints, reals))
 
 
 def _compare(path):

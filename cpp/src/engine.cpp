@@ -6,8 +6,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
-#include <numeric>
 
+#include "arena_plan.hpp"
+#include "halo_schedule.hpp"
+#include "graph_metadata.hpp"
 #include "turbomace/env.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "turbomace/parallel.hpp"
@@ -184,31 +186,9 @@ int64_t Engine::halo_width() const {
   return w;
 }
 
-namespace {
-// node values an op reads at its edges' senders (they must be exact on ghost rows)
-template <class OpT>
-std::vector<int> sender_reads(const OpT& op, const std::string& kind) {
-  if (kind == "conv") return {op.in[0]};
-  if (kind == "edge_mlp") return {op.in[1]};
-  return {};
-}
-}  // namespace
-
 std::vector<int> Engine::halo_values(size_t op, bool any) const {
-  std::vector<int> out;
-  if (!any && !halo.on) return out;
-  const std::vector<int> mine = sender_reads(*ops[op], ops[op]->name());
-  if (mine.empty()) return out;
-  bool layer = false;  // a conv before: the values are made from neighbours' features
-  for (size_t j = 0; j < op; ++j) layer = layer || ops[j]->name() == "conv";
-  if (!layer) return out;
-  for (int v : mine) {
-    bool first = true;  // exchanged once, before its first reader at senders (gradients back after its backward)
-    for (size_t j = 0; j < op && first; ++j)
-      for (int u : sender_reads(*ops[j], ops[j]->name())) first = first && u != v;
-    if (first && std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
-  }
-  return out;
+  if (!any && !halo.on) return {};
+  return detail::halo_values(ops, op, [](const Op& value) { return value.name(); });
 }
 
 void Engine::halo_map() {
@@ -446,7 +426,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     }
   de[size_t(r_id)] = T_END;  // E elements: kept
   struct B {
-    int64_t n, s, e, off = -1;
+    int64_t size, lo, hi, off = -1;
     int v;
     bool grad;
   };
@@ -458,29 +438,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     if (bwd && values[v].needs_grad) bufs.push_back({n, gs[v], ge[v], -1, int(v), true});
   }
   constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
-  auto up = [&](int64_t n) { return (n + kAlign - 1) / kAlign * kAlign; };
-  std::vector<size_t> order(bufs.size());
-  std::iota(order.begin(), order.end(), size_t(0));
-  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return bufs[a].n > bufs[b].n; });
-  std::vector<size_t> placed;
-  int64_t used = 0;
-  for (size_t idx : order) {
-    B& b = bufs[idx];
-    std::vector<std::pair<int64_t, int64_t>> busy;  // [off, end) of placed buffers live at the same time
-    for (size_t q : placed) {
-      const B& o = bufs[q];
-      if (o.s <= b.e && b.s <= o.e) busy.push_back({o.off, o.off + up(o.n)});
-    }
-    std::sort(busy.begin(), busy.end());
-    int64_t off = 0;
-    for (auto& [a, z] : busy) {
-      if (a >= off + up(b.n)) break;
-      off = std::max(off, z);
-    }
-    b.off = off;
-    used = std::max(used, off + up(b.n));
-    placed.push_back(idx);
-  }
+  const int64_t used = detail::place_lifetimes(bufs, kAlign);
   if (int64_t(arena.size()) < used) {
     std::vector<real>().swap(arena);
     arena.resize(size_t(used));
@@ -492,8 +450,8 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   plan_.zero_at.assign(size_t(T_END + 1), {});
   for (const B& b : bufs) {
     Value& v = values[size_t(b.v)];
-    (b.grad ? v.grad : v.data).bind(arena.data() + b.off, size_t(b.n));
-    if (b.grad && b.v != E_id && !no_zero[size_t(b.v)]) plan_.zero_at[size_t(b.s)].push_back(b.v);
+    (b.grad ? v.grad : v.data).bind(arena.data() + b.off, size_t(b.size));
+    if (b.grad && b.v != E_id && !no_zero[size_t(b.v)]) plan_.zero_at[size_t(b.lo)].push_back(b.v);
   }
   plan_.N = N;
   plan_.E = E;
@@ -503,7 +461,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   plan_.on = true;
   if (env_flag("TM_DEBUG")) {
     int64_t total = 0;
-    for (const B& b : bufs) total += b.n;
+    for (const B& b : bufs) total += b.size;
     fprintf(stderr, "[turbomace] plan: %zu buffers, %.1f MB unplanned -> arena %.1f MB\n", bufs.size(),
             double(total) * sizeof(real) / 1e6, double(used) * sizeof(real) / 1e6);
   }
@@ -612,21 +570,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     std::vector<int32_t>().swap(ish32);
   }
   if (halo.on) halo_map();
-  // present elements: requested set, extended by anything in this graph
-  {
-    std::vector<int32_t> need = present;
-    for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r) {  // range r: element r % n_elements
-      const int e = int(r % size_t(n_elements));
-      if (g.elem_ptr[r + 1] > g.elem_ptr[r] && !std::binary_search(present.begin(), present.end(), e) &&
-          std::find(need.begin(), need.end(), e) == need.end())
-        need.push_back(e);
-    }
-    if (need.size() != present.size()) {
-      std::sort(need.begin(), need.end());
-      present = need;
-      prepared = false;
-    }
-  }
+  if (detail::extend_present_elements(present, g.elem_ptr, n_elements)) prepared = false;
   if (!prepared) {
     last_spline_error = 0.0;
     for (auto& op : ops) op->prepare(*this, g);

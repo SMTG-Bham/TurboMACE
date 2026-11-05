@@ -5,21 +5,10 @@ the blocks it writes. Results must match the unfused ops on both engines, tiled 
 import numpy as np
 import pytest
 
+from lowering_cases import Recorder as _Recorder
 from turbomace import _core
 
 NL = ["nonlinear", "nonlinear_mixed"]
-
-
-class _Recorder:
-    def __init__(self, n_values, n_elements, sh_lmax, r_max):
-        self.n_values = n_values
-        self.ops = []
-
-    def set_options(self, *a):
-        pass
-
-    def add_op(self, kind, ins, out, ints, reals):
-        self.ops.append((kind, list(ins), out, ints, reals))
 
 
 def _program(name):

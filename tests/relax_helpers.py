@@ -9,11 +9,63 @@ from types import SimpleNamespace
 
 import numpy as np
 import torch
+from ase import Atoms
+from ase.build import bulk
 from ase.calculators.calculator import Calculator, all_changes
+from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 
 from turbomace.neighbors import batched_neighbor_list
 
 SIGMA, EPS, RC = 3.4, 0.0104, 7.0  # argon-like, Angstrom and eV
+
+
+def thermal_argon(cells=(2, 2, 2), temperature=80.0, seed=0, a=5.26):
+    """FCC argon with ASE's COM-free velocities, retaining its kinetic-energy rescaling policy."""
+    at = bulk("Ar", "fcc", a=a, cubic=True) * cells
+    MaxwellBoltzmannDistribution(at, temperature_K=temperature, rng=np.random.default_rng(seed))
+    Stationary(at)
+    return at
+
+
+def strained_argon(n=4, seed=0):
+    """Rattled, strained fcc argon cells of 4 and 8 atoms."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        a = bulk("Ar", "fcc", a=5.3 + 0.1 * rng.normal(), cubic=True) * (1, 1, 1 + i % 2)
+        a.rattle(0.05, seed=seed + i)
+        a.set_cell(a.cell @ (np.eye(3) + 0.02 * rng.normal(size=(3, 3))), scale_atoms=True)
+        out.append(a)
+    return out
+
+
+def argon_cluster():
+    """A rattled 13-atom argon icosahedron-ish cluster, non-periodic."""
+    pos = bulk("Ar", "fcc", a=5.3, cubic=True).repeat((2, 2, 2)).positions
+    pos = pos[np.argsort(np.linalg.norm(pos - pos.mean(0), axis=1))[:13]]
+    a = Atoms("Ar13", positions=pos, cell=np.eye(3) * 30, pbc=False)
+    a.rattle(0.05, seed=1)
+    return a
+
+
+def pair_graph_outputs(pair_energy, positions, system, sender, receiver, shifts, n_systems, forces, virial):
+    """Autograd graph reduction for a supplied pair potential; the potential and analytic oracles stay separate."""
+    snd, rcv = sender.long(), receiver.long()
+    pos = positions.detach().clone().requires_grad_(True)
+    vec = pos[rcv] - pos[snd] + shifts
+    vec.retain_grad()
+    e_edge = 0.5 * pair_energy(torch.linalg.vector_norm(vec, dim=-1))
+    energy = positions.new_zeros(n_systems).index_add(0, system.long()[snd], e_edge)
+    energy.sum().backward()
+    out = {"energy": energy.detach()}
+    if forces:
+        out["forces"] = -pos.grad.detach()
+    if virial:
+        g = vec.grad.detach()
+        w = positions.new_zeros((n_systems, 3, 3)).index_add(
+            0, system.long()[snd], vec.detach()[:, :, None] * g[:, None, :])
+        out["dE_dstrain"] = 0.5 * (w + w.transpose(1, 2))
+    return out
 
 
 def pair_energy(r):
@@ -51,25 +103,11 @@ class LJModel:
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems,
                       version=-1, forces=True, virial=True):
         self.calls += 1
-        snd, rcv = sender.long(), receiver.long()
-        pos = positions.detach().clone().requires_grad_(True)
-        vec = pos[rcv] - pos[snd] + shifts
-        vec.retain_grad()
-        e_edge = 0.5 * pair_energy(torch.linalg.vector_norm(vec, dim=-1))
-        energy = positions.new_zeros(n_systems).index_add(0, system.long()[snd], e_edge)
-        energy.sum().backward()
-        out = {"energy": energy.detach()}
+        out = pair_graph_outputs(pair_energy, positions, system, sender, receiver, shifts, n_systems, forces, virial)
         if self.nan_element is not None:
             marked = torch.zeros(n_systems, dtype=torch.bool).index_fill_(
                 0, system.long()[species == self.nan_element], True)
             out["energy"] = torch.where(marked, float("nan"), out["energy"])
-        if forces:
-            out["forces"] = -pos.grad.detach()
-        if virial:
-            g = vec.grad.detach()
-            w = positions.new_zeros((n_systems, 3, 3)).index_add(
-                0, system.long()[snd], vec.detach()[:, :, None] * g[:, None, :])
-            out["dE_dstrain"] = 0.5 * (w + w.transpose(1, 2))
         return out
 
 

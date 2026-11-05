@@ -13,6 +13,8 @@ import torch
 from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
 
+from relax_helpers import pair_graph_outputs
+
 
 RC = 4.0
 GLOBAL_MINIMA = {7: -16.505384, 13: -44.326801}
@@ -42,22 +44,7 @@ class UnitLJModel:
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems,
                       version=-1, forces=True, virial=True):
         self.calls += 1
-        snd, rcv = sender.long(), receiver.long()
-        pos = positions.detach().clone().requires_grad_(True)
-        vec = pos[rcv] - pos[snd] + shifts
-        vec.retain_grad()
-        e_edge = 0.5 * pair_energy(torch.linalg.vector_norm(vec, dim=-1))
-        energy = positions.new_zeros(n_systems).index_add(0, system.long()[snd], e_edge)
-        energy.sum().backward()
-        out = {"energy": energy.detach()}
-        if forces:
-            out["forces"] = -pos.grad.detach()
-        if virial:
-            g = vec.grad.detach()
-            w = positions.new_zeros((n_systems, 3, 3)).index_add(
-                0, system.long()[snd], vec.detach()[:, :, None] * g[:, None, :])
-            out["dE_dstrain"] = 0.5 * (w + w.transpose(1, 2))
-        return out
+        return pair_graph_outputs(pair_energy, positions, system, sender, receiver, shifts, n_systems, forces, virial)
 
 
 class UnitLJCalculator(Calculator):

@@ -12,21 +12,13 @@ import pytest
 import torch
 from ase import units
 from ase.build import bulk
-from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 
-from relax_helpers import LJModel
+from relax_helpers import LJModel, thermal_argon as argon
 from turbomace.md import (NPT, NVE, NVT, Berendsen, Bussi, CRescale, Ensemble, Langevin, Stage, Thermostat,
                           ensemble_from_dict, md)
 from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, CellFilter, ExpCell, NoCell, Optimizer, relax
 
 torch.set_default_dtype(torch.float64)
-
-
-def argon(cells=(2, 2, 2), temperature=80.0, seed=0):
-    at = bulk("Ar", "fcc", a=5.26, cubic=True) * cells
-    MaxwellBoltzmannDistribution(at, temperature_K=temperature, rng=np.random.default_rng(seed))
-    Stationary(at)
-    return at
 
 
 # ---------------------------------------------------------------- md classes

@@ -1,6 +1,9 @@
 """Paper figures 3 (speed vs size) and 4 (capacity) from the plan-2026-11 records.
 Usage: python -m bench.plan.paper_figs [outdir]   (default bench/paper_figs; PDF + PNG)"""
-import glob, json, os, sys
+import os
+import sys
+
+from bench.plan.records import read_jsonl
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -31,7 +34,7 @@ plt.rcParams.update({"font.size": 9, "axes.spines.top": False, "axes.spines.righ
 
 def load(row, name):
     p = f"{D}/{row}-{name}.jsonl"
-    return [json.loads(l) for l in open(p) if l.strip()] if os.path.exists(p) else []
+    return list(read_jsonl(p)) if os.path.exists(p) else []
 
 
 def save(fig, name):

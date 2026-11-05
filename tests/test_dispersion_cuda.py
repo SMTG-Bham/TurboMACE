@@ -1,11 +1,12 @@
 """Native dispersion qualification against pinned oracles and resident execution."""
 
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+
+from dispersion_helpers import BOHR, HARTREE, FIXTURES, fixture_config as _fixture_config, fixture_geometry as _geometry
 
 from turbomace import Dispersion, _core
 
@@ -13,10 +14,6 @@ from turbomace import Dispersion, _core
 pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
     not (getattr(_core, "has_dispersion", False) and torch.cuda.is_available()),
     reason="needs native CUDA dispersion build and device")]
-
-BOHR = 0.5291772105638411
-HARTREE = 27.211386024367243
-FIXTURES = Path(__file__).parent / "fixtures" / "dispersion"
 
 
 def _fixture(model, group, name, parameter_set):
@@ -28,18 +25,6 @@ def _fixture(model, group, name, parameter_set):
             assert not row.get("known_issue")
             return row
     raise AssertionError(f"missing oracle case {model}/{group}/{name}/{parameter_set}")
-
-
-def _fixture_config(model, row, skin=0.5):
-    return Dispersion(model=model, parameters=row["parameters"],
-                      cutoff={k: v * BOHR for k, v in row["cutoffs_bohr"].items()},
-                      skin=skin, charge=row["charge"] if model == "d4" else None)
-
-
-def _geometry(row):
-    positions = np.array(row["positions_bohr"], dtype=np.float64) * BOHR
-    cell = np.zeros((3, 3)) if row["cell_bohr"] is None else np.array(row["cell_bohr"]) * BOHR
-    return positions, np.ascontiguousarray(cell), row["pbc"]
 
 
 def _stats(context):

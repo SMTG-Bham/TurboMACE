@@ -131,10 +131,17 @@ class NoCell(CellFilter):
 
 
 class _VariableCell(CellFilter):
-    """Argument checks and the periodicity requirement shared by the variable-cell filters."""
+    """Argument checks, geometry and periodicity shared by the variable-cell filters."""
 
     variable_cell = True
     n_rows = 3
+
+    def geometry(self, s, x_cell, ref_cell, cf, system):
+        """Cartesian positions and cells from the reference-frame positions ``s`` and ``x_cell``."""
+        f_def = self.deformation(x_cell, cf)
+        cell = ref_cell @ f_def.transpose(-1, -2)
+        pos = torch.einsum("nj,nij->ni", s, f_def[system])
+        return pos, cell
 
     def _options(self, pressure, mask, hydrostatic_strain, constant_volume, cell_factor=None):
         try:
@@ -214,29 +221,31 @@ class ExpCell(_VariableCell):
         """The deformation gradients ``F`` ``(S, 3, 3)``."""
         return expm(x_cell / self.row_scale(cf).view(-1, 1, 1))
 
-    def geometry(self, s, x_cell, ref_cell, cf, system):
-        """Cartesian positions and cells from the reference-frame positions ``s`` and ``x_cell``."""
-        f_def = self.deformation(x_cell, cf)
-        cell = ref_cell @ f_def.transpose(-1, -2)
-        pos = torch.einsum("nj,nij->ni", s, f_def[system])
-        return pos, cell
-
-    def gradients(self, x_cell, cf, cell, forces, dE_dstrain, system):
-        """``(cell forces (S, 3, 3), atom forces in the reference frame, volume)``."""
+    def _cell_forces(self, x_cell, cf, dE_dstrain, volume):
+        """Cell forces and deformation, also used by the distributed driver's single-system matmul path."""
         c = self.row_scale(cf).view(-1, 1, 1)
         log_f = x_cell / c
         f_def = expm(log_f)
+        cell_f = self.project(-cell_gradient(log_f, f_def, dE_dstrain, volume, self.pressure) / c)
+        return cell_f, f_def
+
+    def gradients(self, x_cell, cf, cell, forces, dE_dstrain, system):
+        """``(cell forces (S, 3, 3), atom forces in the reference frame, volume)``."""
         vol = det33(cell).abs()
-        cell_f = self.project(-cell_gradient(log_f, f_def, dE_dstrain, vol, self.pressure) / c)
+        cell_f, f_def = self._cell_forces(x_cell, cf, dE_dstrain, vol)
         return cell_f, torch.einsum("ni,nij->nj", forces, f_def[system]), vol
+
+    def _project_step(self, x_cell, dx, c):
+        """Apply strain constraints and the component clamp, with broadcast cell-row scale ``c``."""
+        x_new = x_cell + self.project(dx)
+        lim = MAX_LOG_STRAIN * c
+        return self.project(torch.maximum(torch.minimum(x_new, lim), -lim))
 
     def advance(self, x_cell, dx, cf, live):
         """``(new x_cell, runaway)``: the step, clamped to ``|L_ij| <= MAX_LOG_STRAIN``; ``runaway`` marks live
         systems whose volume would leave ``VOLUME_RANGE`` of its start (they keep ``x_cell``)."""
         c = self.row_scale(cf).view(-1, 1, 1)
-        x_new = x_cell + self.project(dx)
-        lim = MAX_LOG_STRAIN * c
-        x_new = self.project(torch.maximum(torch.minimum(x_new, lim), -lim))
+        x_new = self._project_step(x_cell, dx, c)
         # det(expm(L)) = exp(tr L): the volume relative to the start
         ratio = torch.exp(torch.diagonal(x_new / c, dim1=-2, dim2=-1).sum(-1))
         runaway = live & ((ratio < VOLUME_RANGE[0]) | (ratio > VOLUME_RANGE[1]))
@@ -321,12 +330,6 @@ class _LinearCell(_VariableCell):
     def deformation(self, x_cell, cf):
         c = self.row_scale(cf).view(-1, 1, 1)
         return torch.eye(3, dtype=x_cell.dtype, device=x_cell.device) + x_cell / c
-
-    def geometry(self, s, x_cell, ref_cell, cf, system):
-        f_def = self.deformation(x_cell, cf)
-        cell = ref_cell @ f_def.transpose(-1, -2)
-        pos = torch.einsum("nj,nij->ni", s, f_def[system])
-        return pos, cell
 
     def gradients(self, x_cell, cf, cell, forces, dE_dstrain, system):
         c = self.row_scale(cf).view(-1, 1, 1)

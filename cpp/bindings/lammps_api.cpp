@@ -19,6 +19,7 @@
 
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
+#include "../src/cuda/cuda_buffer.hpp"
 #endif
 #include "lammps_cpu.hpp"
 #include "turbomace/tmace_reader.hpp"
@@ -32,19 +33,9 @@ void ck(cudaError_t e, const char* what) {
   if (e != cudaSuccess) throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(e));
 }
 
-struct Buf {  // device buffer, grow only
-  void* p = nullptr;
-  size_t n = 0;
+struct Buf : turbomace::cuda_detail::DeviceBuffer<char> {
   void ensure(size_t bytes) {
-    if (bytes <= n) return;
-    if (p) cudaFree(p);
-    p = nullptr;
-    n = 0;
-    ck(cudaMalloc(&p, std::max<size_t>(bytes, 16)), "cudaMalloc");
-    n = std::max<size_t>(bytes, 16);
-  }
-  ~Buf() {
-    if (p) cudaFree(p);
+    if (bytes > n) ensure_exact(std::max<size_t>(bytes, 16));
   }
   uintptr_t u() const { return reinterpret_cast<uintptr_t>(p); }
 };

@@ -4,13 +4,12 @@ The switches (TM_REX, TM_REX_MB, TM_TABLE_BATCH, TM_TABLE_LEVEL, TM_TABLE_PAR, T
 subprocess and the results are compared here: the batched paths reorder floating-point sums only.
 """
 import json
-import os
-import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+from process_helpers import python_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,11 +35,8 @@ print("RESULT" + json.dumps(out))
 
 
 def run(variant, radial, precision, env):
-    e = dict(os.environ)
-    e.update(env)
     code = CHILD % {"tests": str(ROOT / "tests"), "variant": variant, "radial": radial, "precision": precision}
-    p = subprocess.run([sys.executable, "-c", code], env=e, capture_output=True, text=True, timeout=600)
-    assert p.returncode == 0, p.stderr[-2000:]
+    p = run_python(code, env=python_env(env))
     line = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT")][0]
     return json.loads(line[6:])
 

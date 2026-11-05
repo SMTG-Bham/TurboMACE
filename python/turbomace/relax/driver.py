@@ -42,16 +42,15 @@ from typing import List, Optional, Sequence
 import numpy as np
 import torch
 
-from .._graph_version import next_graph_version
-from ..neighbors import batched_neighbor_list, image_shifts, skin_bound, skin_reference
+from .._driver_graph import build_graph, graph_inputs
+from .._memory import _auto_max_atoms, _is_oom
+from ..neighbors import skin_bound
 from .filters import ExpCell, as_cell_filter
 from .optimizers import BFGS, LBFGS, Layout, Optimizer, StepContext
 
 LOOKAHEAD = 64           # queued structures examined past one that does not fit
 BFGS_BUDGET = 2 << 30    # bytes of padded inverse Hessians per batch
-_BYTES_PER_ATOM = {"fp32": 2.4e6, "fp64": 4.8e6}  # CUDA working set per atom for auto max_atoms
 _STEP_OVERHEAD = {"cuda": 3e-3, "cpu": 1e-3}  # prior for the fixed part of a step (s), until fitted
-_DEFAULT_CPU_MAX_ATOMS = 4096
 
 
 @dataclass
@@ -259,10 +258,6 @@ def _merge(old: Optional[_Batch], keep: List[int], new: Optional[_Batch], opt, d
     return b
 
 
-def _is_oom(exc: BaseException) -> bool:
-    return isinstance(exc, torch.cuda.OutOfMemoryError) or "out of memory" in str(exc).lower()
-
-
 def _dispersion_inputs(tm, charges, cell, pbc, items):
     """Extra ``compute_torch`` arguments for a dispersion-corrected model: cells, periodicity and the
     systems' total charges (``charges``: ``Dispersion.charges_from_atoms`` over all structures, indexed
@@ -271,32 +266,6 @@ def _dispersion_inputs(tm, charges, cell, pbc, items):
         return {}
     q = None if charges is None else charges[[it.index for it in items]]
     return dict(cells=cell, pbc=pbc, total_charges=q)
-
-
-def _image_shift_engine(tm, shifts_idx) -> bool:
-    """Whether the engine should own the graph and its image indices (``prepare_graph``): a CUDA TurboMACE
-    model with the compact (int32) list, or a CPU one (whose list has float64 indices; :func:`_engine_images`
-    converts them). Metal and duck-typed models keep receiving float64 shift vectors."""
-    from ..model import TurboMACE
-
-    if not isinstance(tm, TurboMACE) or tm.is_metal:
-        return False
-    return bool(not tm.is_cuda or shifts_idx.dtype == torch.int32)
-
-
-def _engine_images(shifts_idx):
-    """Integer image indices as the contiguous int32 tensor ``prepare_graph`` takes (a no-op on CUDA's
-    compact list)."""
-    return shifts_idx if shifts_idx.dtype == torch.int32 else shifts_idx.to(torch.int32).contiguous()
-
-
-def _release_for_rebuild(tm, n_atoms: int) -> None:
-    """Free a large engine's workspace before a neighbour-list rebuild, which must fit next to it (#32; the CPU
-    engine's per-call buffers likewise, #23)."""
-    from ..model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
-
-    if isinstance(tm, TurboMACE) and not tm.is_metal and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS:
-        tm.engine.release_workspace()
 
 
 def _dispersion_charges(tm, structures):
@@ -554,14 +523,6 @@ def _tables_fit(tm, dev, elements):
     return True
 
 
-def _auto_max_atoms(dev, kind, tm):
-    if kind == "cpu":
-        return _DEFAULT_CPU_MAX_ATOMS
-    free, _ = torch.cuda.mem_get_info(dev)
-    per_atom = _BYTES_PER_ATOM["fp32" if getattr(tm, "precision", "fp64") == "fp32" else "fp64"]
-    return int(max(256, min(1 << 17, 0.8 * free / per_atom)))
-
-
 def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atoms, max_systems, refill, structures,
          results, stats):
     opt = optimizer.fresh()
@@ -716,26 +677,13 @@ def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atom
                     continue
         if rebuild:
             b.nl = None  # the old list is not needed while the new one is built (about 20 bytes per edge)
-            _release_for_rebuild(tm, b.n_atoms)
-            snd, rcv, esys, shifts_idx = batched_neighbor_list(pos, cell, b.pbc, r_list, b.system,
-                                                               len(b.counts), compact=True)
-            b.nl = {"sender": snd.to(dev), "receiver": rcv.to(dev), "esys": esys.to(dev),
-                    "shifts_idx": shifts_idx.to(dev), "version": next_graph_version(),
-                    "ref": skin_reference(pos, cell, b.pbc, b.system)}
+            b.nl = build_graph(tm, pos, cell, b.pbc, b.system, len(b.counts), r_list)
             stats.rebuilds += 1
         nl = b.nl
         kw = _dispersion_inputs(tm, charges, cell, b.pbc, b.items)
         try:
-            if "sender" in nl and _image_shift_engine(tm, nl["shifts_idx"]):
-                # the engine keeps the graph and image indices (#32): the list's arrays are freed here
-                tm.prepare_graph(b.species, b.system32, nl.pop("sender"), nl.pop("receiver"),
-                                 _engine_images(nl.pop("shifts_idx")), len(b.counts), nl["version"])
-                nl.pop("esys", None)
-            if "sender" not in nl:  # engine-owned graph: the cell forms the shifts (#31)
-                edges = (None, None, None)
-                kw["cells"] = cell.contiguous()
-            else:
-                edges = (nl["sender"], nl["receiver"], image_shifts(nl["shifts_idx"], cell, nl["esys"]))
+            edges, graph_kw = graph_inputs(tm, nl, b.species, b.system32, cell, len(b.counts))
+            kw.update(graph_kw)
             res = tm.compute_torch(pos.contiguous(), b.species, b.system32, *edges, len(b.counts), nl["version"],
                                    forces=True, virial=relax_cell, **kw)
         except RuntimeError as exc:

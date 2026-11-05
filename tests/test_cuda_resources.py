@@ -8,20 +8,12 @@ import sys
 
 import pytest
 
+from process_helpers import run_native_test
+
 
 def test_nvrtc_and_module_cleanup_on_exception(tmp_path):
-    compiler = shutil.which("c++")
-    if compiler is None:
-        pytest.skip("needs a C++ compiler")
-    root = Path(__file__).resolve().parents[1]
-    executable = tmp_path / "cuda_resources_test"
-    result = subprocess.run(
-        [compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{root / 'tests/native'}",
-         f"-I{root / 'cpp/src/cuda'}", str(root / "tests/native/cuda_resources_test.cpp"),
-         "-o", str(executable)], capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
-    result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_native_test(tmp_path, "cuda_resources_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
+                    includes=("tests/native", "cpp/src/cuda"))
 
 
 @pytest.mark.cuda

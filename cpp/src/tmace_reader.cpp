@@ -1,5 +1,4 @@
-// Native .tmace reader (#40); see turbomace/tmace_reader.hpp. Mirrors turbomace.program.Program.load and
-// turbomace.model.lower: change them together.
+// Native .tmace reader and shared in-memory lowering; see turbomace/tmace_reader.hpp.
 #include "turbomace/tmace_reader.hpp"
 
 #include <algorithm>
@@ -10,6 +9,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 
 namespace turbomace::tmace {
@@ -272,13 +272,15 @@ struct Tensor {
   bool is_int = false;
 };
 
-std::vector<double> to_f(const Tensor& t) {
-  if (!t.is_int) return t.f;
-  return std::vector<double>(t.i.begin(), t.i.end());
+std::vector<double> to_f(const TensorView& t) {
+  if (!t.size) return {};
+  if (!t.is_int) return std::vector<double>(t.f, t.f + t.size);
+  return std::vector<double>(t.i, t.i + t.size);
 }
-std::vector<int64_t> to_i(const Tensor& t) {
-  if (t.is_int) return t.i;
-  std::vector<int64_t> o(t.f.size());
+std::vector<int64_t> to_i(const TensorView& t) {
+  if (!t.size) return {};
+  if (t.is_int) return std::vector<int64_t>(t.i, t.i + t.size);
+  std::vector<int64_t> o(t.size);
   for (size_t k = 0; k < o.size(); ++k) o[k] = int64_t(t.f[k]);
   return o;
 }
@@ -323,6 +325,7 @@ int64_t act_code(const J& a) {
 
 struct Builder {
   Params p;
+  std::map<std::string, OpCall::Weight> weights;
   void I(const std::string& k, std::vector<int64_t> v, std::vector<int64_t> shape = {}) {
     if (shape.empty()) shape = {int64_t(v.size())};
     p.I[k] = std::move(v);
@@ -338,7 +341,6 @@ struct Builder {
   void Fj(const std::string& k, const J& v) {  // _f64(json)
     Arr a = from_json(v);
     F(k, a.f, a.shape.empty() ? std::vector<int64_t>{} : a.shape);
-    if (a.shape.empty()) p.shape[k] = {};  // a 0-d array
   }
   void Ij(const std::string& k, const J& v, bool flat = false) {  // _i64(json) [.reshape(-1)]
     Arr a = from_json(v);
@@ -352,19 +354,50 @@ struct Builder {
       for (const auto& x : b.arr) v.push_back(x.i());
     I(k, v);
   }
-  void Ft(const std::string& k, const Tensor& t) { F(k, to_f(t), t.shape); }
-  void It(const std::string& k, const Tensor& t) { I(k, to_i(t), t.shape); }
+  void weight(const std::string& k, const OpCall::Weight& value) {
+    weights[k] = value;
+    const auto& t = value.view;
+    p.shape[k] = t.shape.empty() ? std::vector<int64_t>{int64_t(t.size)} : t.shape;
+  }
 };
 
-// turbomace.model.fuse_nl_gate: gate(node_div(m1, rho) + res) -> nl_gate(m1, rho, res), the res linear narrowed to
-// the blocks it writes, value ids renumbered without the removed values (reserved ids 0-2 kept). TM_NL_FUSE=0 off.
-void fuse_nl_gate(Lowered& L) {
+bool default_fusion() {
   if (const char* e = std::getenv("TM_NL_FUSE")) {
     std::string v(e);
     while (!v.empty() && std::isspace((unsigned char)v.back())) v.pop_back();
     while (!v.empty() && std::isspace((unsigned char)v.front())) v.erase(v.begin());
-    if (v == "0") return;
+    if (v == "0") return false;
   }
+  return true;
+}
+
+TensorLookup tensor_lookup(const std::map<std::string, TensorView>& tensors) {
+  return [&tensors](const std::string& name, bool) {
+    const auto it = tensors.find(name);
+    if (it == tensors.end()) throw std::runtime_error("tmace: missing tensor " + name);
+    return it->second;
+  };
+}
+
+Lowered lower_parsed(const J& program, const TensorLookup& tensor, bool fuse);
+
+}  // namespace
+
+void materialize(OpCall& op) {
+  for (const auto& [name, weight] : op.weights) {
+    if (weight.integer) op.params.I[name] = to_i(weight.view);
+    else op.params.F[name] = to_f(weight.view);
+  }
+  op.weights.clear();
+}
+
+void materialize(Lowered& lowered) {
+  for (auto& op : lowered.ops) materialize(op);
+}
+
+// gate(node_div(m1, rho) + res) -> nl_gate(m1, rho, res), narrowing the residual linear and renumbering
+// values without the removed intermediates (reserved ids 0-2 kept). Policy belongs to the caller.
+void fuse_nl_gate(Lowered& L) {
   auto& ops = L.ops;
   std::map<int, size_t> producer;
   std::map<int, int> uses;
@@ -381,6 +414,7 @@ void fuse_nl_gate(Lowered& L) {
     const int s = c.in[0];
     const long ja = prod(s);
     if (ja < 0 || ops[size_t(ja)].kind != "add" || !used_once(s) || dead[size_t(ja)]) continue;
+    if (ops[size_t(ja)].in.size() != 2) throw std::runtime_error("tmace: add needs two inputs");
     const int p = ops[size_t(ja)].in[0], q = ops[size_t(ja)].in[1];
     if (p == q) continue;
     long jd = -1;
@@ -394,9 +428,11 @@ void fuse_nl_gate(Lowered& L) {
       }
     }
     if (jd < 0) continue;
+    if (ops[size_t(jd)].in.size() != 2) throw std::runtime_error("tmace: node_div needs two inputs");
     const int m1 = ops[size_t(jd)].in[0], rho = ops[size_t(jd)].in[1];
     if (res == m1 || res == rho || m1 == rho) continue;
     const auto& xin = c.params.I.at("irreps_in");
+    if (xin.size() % 3) throw std::runtime_error("tmace: gate irreps must contain triples");
     const int64_t nb = int64_t(xin.size() / 3);
     std::vector<int64_t> res_blocks;
     for (int64_t b = 0; b < nb; ++b) res_blocks.push_back(b);
@@ -405,6 +441,7 @@ void fuse_nl_gate(Lowered& L) {
         !ops[size_t(jr)].params.I.count("bias_blocks")) {
       Params& rp = ops[size_t(jr)].params;
       auto& paths = rp.I.at("paths");
+      if (paths.size() % 2) throw std::runtime_error("tmace: linear paths must contain pairs");
       std::vector<int64_t> hit;
       for (size_t k = 1; k < paths.size(); k += 2) hit.push_back(paths[k]);
       std::sort(hit.begin(), hit.end());
@@ -412,7 +449,11 @@ void fuse_nl_gate(Lowered& L) {
       if (!hit.empty() && int64_t(hit.size()) < nb) {
         const auto& io = rp.I.at("irreps_out");
         std::vector<int64_t> nio;
-        for (int64_t bo : hit) nio.insert(nio.end(), io.begin() + 3 * bo, io.begin() + 3 * bo + 3);
+        for (int64_t bo : hit) {
+          if (bo < 0 || size_t(bo) >= io.size() / 3)
+            throw std::runtime_error("tmace: residual block index out of range");
+          nio.insert(nio.end(), io.begin() + 3 * bo, io.begin() + 3 * bo + 3);
+        }
         for (size_t k = 1; k < paths.size(); k += 2)
           paths[k] = int64_t(std::lower_bound(hit.begin(), hit.end(), paths[k]) - hit.begin());
         rp.shape["irreps_out"] = {int64_t(nio.size())};
@@ -436,25 +477,27 @@ void fuse_nl_gate(Lowered& L) {
   std::vector<OpCall> kept;
   for (size_t j = 0; j < ops.size(); ++j)
     if (!dead[j]) kept.push_back(std::move(ops[j]));
-  std::vector<char> used(size_t(L.n_values), 0);
-  used[0] = used[1] = used[2] = 1;  // turbomace.model.RESERVED
+  std::set<int> used = {0, 1, 2};  // turbomace.model.RESERVED; public fusion also accepts sparse ids
   for (const auto& c : kept) {
-    for (int v : c.in) used[size_t(v)] = 1;
-    used[size_t(c.out)] = 1;
+    used.insert(c.in.begin(), c.in.end());
+    used.insert(c.out);
   }
-  std::vector<int> nid(used.size(), -1);
+  std::map<int, int> nid;
   int n = 0;
-  for (size_t v = 0; v < used.size(); ++v)
-    if (used[v]) nid[v] = n++;
+  for (int v : used) nid[v] = n++;
   for (auto& c : kept) {
-    for (int& v : c.in) v = nid[size_t(v)];
-    c.out = nid[size_t(c.out)];
+    for (int& v : c.in) v = nid.at(v);
+    c.out = nid.at(c.out);
   }
+  std::vector<std::pair<std::string, int>> ids;
+  for (const auto& [name, old] : L.value_ids) {
+    const auto id = nid.find(old);
+    if (id != nid.end()) ids.emplace_back(name, id->second);
+  }
+  L.value_ids = std::move(ids);
   L.n_values = n;
   ops = std::move(kept);
 }
-
-}  // namespace
 
 Lowered read(const std::string& path) {
   std::ifstream in(path, std::ios::binary);
@@ -510,11 +553,34 @@ Lowered read(const std::string& path) {
     else throw std::runtime_error("tmace: tensor " + name + " has unsupported dtype " + dt);
     T.emplace(name, std::move(t));
   }
-  auto tensor = [&](const J& params, const std::string& role) -> const Tensor& {
-    const std::string& name = params.at(role).s();
-    const auto it = T.find(name);
-    if (it == T.end()) throw std::runtime_error("tmace: missing tensor " + name);
-    return it->second;
+  std::map<std::string, TensorView> views;
+  for (const auto& [name, t] : T)
+    views.emplace(name, TensorView{t.f.data(), t.i.data(), t.is_int ? t.i.size() : t.f.size(), t.shape, t.is_int});
+  auto lowered = lower_parsed(prog, tensor_lookup(views), default_fusion());
+  materialize(lowered);
+  return lowered;
+}
+
+Lowered lower(const std::string& program_json, const std::map<std::string, TensorView>& T, bool fuse) {
+  return lower(program_json, tensor_lookup(T), fuse);
+}
+
+Lowered lower(const std::string& program_json, const TensorLookup& lookup, bool fuse) {
+  auto lowered = lower_borrowed(program_json, lookup, fuse);
+  materialize(lowered);
+  return lowered;
+}
+
+Lowered lower_borrowed(const std::string& program_json, const TensorLookup& lookup, bool fuse) {
+  return lower_parsed(parse(program_json), lookup, fuse);
+}
+
+namespace {
+
+Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
+  auto tensor = [&](const J& params, const std::string& role, bool integer = false) {
+    const auto& name = params.at(role).s();
+    return OpCall::Weight{lookup(name, integer), integer, name};
   };
 
   Lowered L;
@@ -532,6 +598,8 @@ Lowered read(const std::string& path) {
     if (!ids.count(op.at("output").s())) ids.emplace(op.at("output").s(), int(ids.size()));
   }
   L.n_values = int(ids.size());
+  L.value_ids.resize(ids.size());
+  for (const auto& [name, id] : ids) L.value_ids[size_t(id)] = {name, id};
 
   for (const auto& op : ops.arr) {
     const std::string k = op.at("op").s();
@@ -540,20 +608,20 @@ Lowered read(const std::string& path) {
     Builder B;
     if (k == "embed") {
       B.flat_irreps("irreps_out", a.at("irreps_out"));
-      B.Ft("table", tensor(prm, "table"));
+      B.weight("table", tensor(prm, "table"));
     } else if (k == "linear" || k == "elem_linear") {
       B.flat_irreps("irreps_in", a.at("irreps_in"));
       B.flat_irreps("irreps_out", a.at("irreps_out"));
       B.Ij("paths", a.at("paths"), true);
       for (size_t j = 0; j < a.at("paths").arr.size(); ++j) {
-        const Tensor& w = tensor(prm, "w" + std::to_string(j));
-        B.Ft("w" + std::to_string(j), w);
-        if (k == "elem_linear") B.i1("n_el", w.shape.at(0));
+        const auto w = tensor(prm, "w" + std::to_string(j));
+        B.weight("w" + std::to_string(j), w);
+        if (k == "elem_linear") B.i1("n_el", w.view.shape.at(0));
       }
       if (a.has("bias_blocks") && !a.at("bias_blocks").arr.empty()) {
         B.Ij("bias_blocks", a.at("bias_blocks"));
         for (const auto& bo : a.at("bias_blocks").arr)
-          B.Ft("b" + std::to_string(bo.i()), tensor(prm, "b" + std::to_string(bo.i())));
+          B.weight("b" + std::to_string(bo.i()), tensor(prm, "b" + std::to_string(bo.i())));
       }
     } else if (k == "radial" || k == "edge_mlp") {
       const J &b = a.at("basis"), &c = a.at("cutoff"), &t = a.at("transform");
@@ -602,9 +670,9 @@ Lowered read(const std::string& path) {
         }
         B.I("mlp_acts", ma);
         B.F("mlp_csts", mc);
-        B.Ft("w_r", tensor(prm, "w_r"));
+        B.weight("w_r", tensor(prm, "w_r"));
         for (size_t j = 1; j < a.at("acts").arr.size(); ++j)
-          B.Ft("w" + std::to_string(j), tensor(prm, "w" + std::to_string(j)));
+          B.weight("w" + std::to_string(j), tensor(prm, "w" + std::to_string(j)));
       }
       if (a.has("groups")) {
         size_t g = 0;
@@ -624,16 +692,16 @@ Lowered read(const std::string& path) {
             flags.push_back(int64_t(ln));
             eps.push_back(ln ? grp.at("ln_eps")[j].d() : 0.0);
             const std::string js = std::to_string(j);
-            B.Ft(gp + "w" + js, tensor(prm, gp + "w" + js));
-            if (bias) B.Ft(gp + "b" + js, tensor(prm, gp + "b" + js));
+            B.weight(gp + "w" + js, tensor(prm, gp + "w" + js));
+            if (bias) B.weight(gp + "b" + js, tensor(prm, gp + "b" + js));
             if (ln) {
-              B.Ft(gp + "lng" + js, tensor(prm, gp + "lng" + js));
-              B.Ft(gp + "lnb" + js, tensor(prm, gp + "lnb" + js));
+              B.weight(gp + "lng" + js, tensor(prm, gp + "lng" + js));
+              B.weight(gp + "lnb" + js, tensor(prm, gp + "lnb" + js));
             }
           }
           if (pair) {
-            B.Ft(gp + "src", tensor(prm, gp + "src"));
-            B.Ft(gp + "tgt", tensor(prm, gp + "tgt"));
+            B.weight(gp + "src", tensor(prm, gp + "src"));
+            B.weight(gp + "tgt", tensor(prm, gp + "tgt"));
           }
           ++g;
         }
@@ -657,8 +725,8 @@ Lowered read(const std::string& path) {
       size_t j = 0;
       for (const auto& x : a.at("instructions").arr) {
         ins.insert(ins.end(), {x.at("in_block").i(), x.at("out_block").i(), x.at("sh_off").i(), x.at("w_off").i()});
-        B.It("cg_idx" + std::to_string(j), tensor(prm, "cg_idx" + std::to_string(j)));
-        B.Ft("cg_val" + std::to_string(j), tensor(prm, "cg_val" + std::to_string(j)));
+        B.weight("cg_idx" + std::to_string(j), tensor(prm, "cg_idx" + std::to_string(j), true));
+        B.weight("cg_val" + std::to_string(j), tensor(prm, "cg_val" + std::to_string(j)));
         ++j;
       }
       B.I("instructions", ins);
@@ -686,10 +754,10 @@ Lowered read(const std::string& path) {
       B.i1("agnostic", a.at("agnostic").i());
       for (size_t j = 0; j < a.at("blocks").arr.size(); ++j) {
         const std::string js = std::to_string(j);
-        B.It("mono" + js, tensor(prm, "mono" + js));
-        B.It("uidx" + js, tensor(prm, "uidx" + js));
-        B.Ft("uval" + js, tensor(prm, "uval" + js));
-        B.Ft("w" + js, tensor(prm, "w" + js));
+        B.weight("mono" + js, tensor(prm, "mono" + js, true));
+        B.weight("uidx" + js, tensor(prm, "uidx" + js, true));
+        B.weight("uval" + js, tensor(prm, "uval" + js));
+        B.weight("w" + js, tensor(prm, "w" + js));
       }
     } else if (k == "node_input") {
       B.flat_irreps("irreps_out", a.at("irreps_out"));
@@ -698,7 +766,7 @@ Lowered read(const std::string& path) {
       B.i1("n_scaled", a.has("n_scaled") ? a.at("n_scaled").i() : int64_t(op.at("inputs").arr.size()));
       B.f1("scale", a.at("scale").d());
       B.f1("shift", a.at("shift").d());
-      B.Ft("e0", tensor(prm, "e0"));
+      B.weight("e0", tensor(prm, "e0"));
     } else {
       throw std::runtime_error("tmace: cannot lower op " + k);
     }
@@ -707,10 +775,13 @@ Lowered read(const std::string& path) {
     for (const auto& x : op.at("inputs").arr) c.in.push_back(ids.at(x.s()));
     c.out = ids.at(op.at("output").s());
     c.params = std::move(B.p);
+    c.weights = std::move(B.weights);
     L.ops.push_back(std::move(c));
   }
-  fuse_nl_gate(L);
+  if (fuse) fuse_nl_gate(L);
   return L;
 }
+
+}  // namespace
 
 }  // namespace turbomace::tmace

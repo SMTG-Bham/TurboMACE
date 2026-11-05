@@ -1,0 +1,86 @@
+"""Prepare an isolated final-native package with the exact original Python lowering functions.
+
+This only creates ignored diagnostic artifacts. Run after the quiet benchmark window; it never edits
+the final bundle, working-tree sources, runner, shared import guard, or benchmark implementation.
+"""
+import ast
+import hashlib
+import json
+from pathlib import Path
+import shutil
+
+HERE = Path(__file__).resolve().parent
+ARTIFACTS = HERE.parent
+ORIGINAL_COMMIT = "ece629b3713adbe29ee2b95816539a484f2adc5a"
+ORIGINAL_MODEL_SHA256 = "a1715db0d4b91851fd93ad927949908a690c3d509ea3224d7d52e64bc3cb32ce"
+FUNCTIONS = {"_flat", "_i64", "_f64", "lower", "_nl_fuse_enabled", "fuse_nl_gate"}
+CONSTANTS = {"ACT_CODES", "RESERVED"}
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def main():
+    source = ARTIFACTS / "original-source/python/turbomace/model.py"
+    assert digest(source) == ORIGINAL_MODEL_SHA256
+    original = source.read_text()
+    selected = []
+    for node in ast.parse(original).body:
+        name = node.name if isinstance(node, ast.FunctionDef) else None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+        if name in FUNCTIONS | CONSTANTS:
+            text = ast.get_source_segment(original, node)
+            selected.append((name, node.lineno, node.end_lineno, text))
+    assert {name for name, *_ in selected} == FUNCTIONS | CONSTANTS
+    base = ARTIFACTS / "candidate-package-cpu"
+    base_manifest_path = base.with_name(base.name + "-manifest.json")
+    base_manifest = json.loads(base_manifest_path.read_text())
+    for relative, expected in base_manifest["files"].items():
+        assert digest(base / relative) == expected, relative
+    package = HERE / "candidate-package-cpu-old-lower"
+    # Independent copies, including model.py: writing the override cannot mutate any final-bundle inode.
+    shutil.copytree(base, package, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    model = package / "turbomace/model.py"
+    original_final_model_hash = digest(model)
+    suffix = ("\n\n# DIAGNOSTIC ONLY: exact ece629b Python lowering and fusion, final native kernels.\n" +
+              "\n\n\n".join(text for _, _, _, text in selected) + "\n")
+    model.write_text(model.read_text() + suffix)
+    compile(model.read_text(), str(model), "exec")  # syntax only; do not import or construct a model
+    manifest = {
+        "source_commit": base_manifest["source_commit"], "package": str(package),
+        "source_note": "DIAGNOSTIC: final package/native binary, only model.py adds original lowering/fusion definitions",
+        "files": {str(path.relative_to(package)): digest(path)
+                  for path in sorted(package.rglob("*")) if path.is_file()},
+    }
+    package.with_name(package.name + "-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    controlled = ARTIFACTS / "controlled-cpu.json"
+    config = json.loads(controlled.read_text())
+    config["name"] = "consolidation-old-lower-causal-cpu512"
+    config["cases"] = [case for case in config["cases"] if case["name"] == "graph-512-spline"]
+    assert len(config["cases"]) == 1
+    (HERE / "cpu512.json").write_text(json.dumps(config, indent=2) + "\n")
+    evidence = {
+        "purpose": "Distinguish lowering/construction allocation effects from final native dispatcher/layout effects",
+        "original_commit": ORIGINAL_COMMIT, "original_model_source": str(source),
+        "original_model_sha256": digest(source), "candidate_manifest_sha256": digest(base_manifest_path),
+        "candidate_manifest_snapshot": base_manifest,
+        "candidate_model_sha256": original_final_model_hash, "diagnostic_model_sha256": digest(model),
+        "source_config_sha256": digest(controlled), "diagnostic_config_sha256": digest(HERE / "cpu512.json"),
+        "overrides": {name: {"first_line": first, "last_line": last,
+                             "sha256": hashlib.sha256(text.encode()).hexdigest()}
+                      for name, first, last, text in selected},
+        "unchanged_files": [relative for relative, value in manifest["files"].items()
+                            if value == base_manifest["files"].get(relative)],
+        "changed_files": [relative for relative, value in manifest["files"].items()
+                          if value != base_manifest["files"].get(relative)],
+    }
+    assert evidence["changed_files"] == ["turbomace/model.py"]
+    (HERE / "diagnostic.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    print(json.dumps({"package": str(package), "changed_files": evidence["changed_files"]}))
+
+
+if __name__ == "__main__":
+    main()

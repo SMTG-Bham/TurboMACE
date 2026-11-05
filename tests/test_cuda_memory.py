@@ -69,23 +69,17 @@ def test_planned_buffers_are_bit_identical(tmp_path, names):
     """The lifetime-planned node arena (#22) and layer checkpointing (#24) change only where buffers live
     and what is recomputed: every output must equal TM_PLAN=0 (each value in its own buffers, no replay)
     bit for bit, the arena must be smaller, and checkpointing must not enlarge it."""
-    import os
-    import subprocess
-    import sys
-    from pathlib import Path
+    from process_helpers import ROOT, python_env, run_python
 
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA build and device")
-    root = Path(__file__).resolve().parents[1]
     script = PLAN_SCRIPT.replace("NAMES", repr(names))
     results = {}
     for plan in ("1", "0"):
         path = tmp_path / f"plan{plan}.npz"
-        env = dict(os.environ, TM_PLAN=plan, PYTHONPATH=str(root / "tests") + os.pathsep + os.environ.get("PYTHONPATH", ""))
-        run = subprocess.run([sys.executable, "-c", script, str(path)], cwd=root, env=env,
-                             capture_output=True, text=True, timeout=900)
-        assert run.returncode == 0, run.stdout + run.stderr
+        env = python_env({"TM_PLAN": plan})
+        run_python(script, path, cwd=ROOT, env=env, timeout=900)
         results[plan] = dict(np.load(path))
     planned, own = results["1"], results["0"]
     assert planned.keys() == own.keys()

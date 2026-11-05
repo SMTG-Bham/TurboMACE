@@ -174,6 +174,21 @@ def n_samples(t):
     return int(min(50, max(15, 8.0 / max(t, 1e-6))))
 
 
+def cuda_event_samples(fn, n):
+    """Time exactly n enqueued calls; warm-up and sample selection belong to the caller."""
+    import torch
+
+    out = []
+    for _ in range(n):
+        a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        a.record()
+        fn()
+        b.record()
+        b.synchronize()
+        out.append(a.elapsed_time(b))
+    return out
+
+
 def time_cuda(fn):
     """fn() enqueues the call. CUDA-event timed (ms per call), warm-up first, >= 15 samples."""
     import torch
@@ -185,15 +200,7 @@ def time_cuda(fn):
     fn()
     torch.cuda.synchronize()
     n = n_samples(time.perf_counter() - t0)
-    out = []
-    for _ in range(n):
-        a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-        a.record()
-        fn()
-        b.record()
-        b.synchronize()
-        out.append(a.elapsed_time(b))
-    return out
+    return cuda_event_samples(fn, n)
 
 
 def time_wall(fn):
@@ -336,6 +343,26 @@ def _mace_calc(case, cueq):
     return MACECalculator(model_paths=str(m["mt"]), device="cuda", default_dtype=dt, enable_cueq=cueq)
 
 
+def ase_runner(at, calc, want_f, want_s):
+    """Reset on every measured call; always collect E/F/S for fidelity separately."""
+    import numpy as np
+
+    at.calc = calc
+
+    def call():
+        calc.reset()
+        at.get_potential_energy()
+        if want_f:
+            at.get_forces()
+        if want_s:
+            at.get_stress()
+
+    def result():
+        calc.reset()
+        return float(at.get_potential_energy()), np.array(at.get_forces()), stress_voigt_to_3x3(at.get_stress())
+    return call, "wall", result
+
+
 def build_mt(case, cueq=False, force_dtype=None):
     import numpy as np
     import torch
@@ -348,21 +375,7 @@ def build_mt(case, cueq=False, force_dtype=None):
     ats = structure_batch(case)
     want_f, want_s = outputs_flags(case)
     if case["scope"] == "ase":
-        at = ats[0]
-        at.calc = calc
-
-        def call():
-            calc.reset()
-            at.get_potential_energy()
-            if want_f:
-                at.get_forces()
-            if want_s:
-                at.get_stress()
-
-        def result():
-            calc.reset()
-            return float(at.get_potential_energy()), np.array(at.get_forces()), stress_voigt_to_3x3(at.get_stress())
-        return call, "wall", result
+        return ase_runner(ats[0], calc, want_f, want_s)
 
     keyspec = mace_data.KeySpecification(info_keys=calc.info_keys, arrays_keys=dict(calc.arrays_keys))
     graphs = []
@@ -435,27 +448,10 @@ def build_ase_tm(case):
     """TurboMACECalculator through ASE (scope ase): energy, forces, stress of an unchanged Atoms, calculator reset
     every call (as the mace-torch ASE path), so the cost includes the calculator layer, the neighbour list
     and the host transfer of the results."""
-    import numpy as np
     from turbomace.ase import TurboMACECalculator
 
-    tm = load_tm(case)
-    calc = TurboMACECalculator(tm)
-    at = structure_batch(case)[0]
-    at.calc = calc
-    want_f, want_s = outputs_flags(case)
-
-    def call():
-        calc.reset()
-        at.get_potential_energy()
-        if want_f:
-            at.get_forces()
-        if want_s:
-            at.get_stress()
-
-    def result():
-        calc.reset()
-        return float(at.get_potential_energy()), np.array(at.get_forces()), stress_voigt_to_3x3(at.get_stress())
-    return call, "wall", result
+    calc = TurboMACECalculator(load_tm(case))
+    return ase_runner(structure_batch(case)[0], calc, *outputs_flags(case))
 
 
 def _ts_runner(case, model, dtype):
@@ -585,6 +581,19 @@ def worker(case):
 
 
 # ------------------------------------------------------------------ driver
+def run_worker_process(command, timeout, env=None):
+    """Capture one worker process group, killing and draining the whole group on timeout."""
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True, env=env)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        raise
+    return proc.returncode, out, err
+
+
 def run_case(case, timeout=900):
     """Run one case in a fresh subprocess; returns the record (never raises)."""
     pkg = case["package"]
@@ -592,12 +601,9 @@ def run_case(case, timeout=900):
            json.dumps(case)]
     base = {k: case[k] for k in KEYS if k in case}
     t0 = time.time()
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        out, err = proc.communicate(timeout=timeout)
+        returncode, out, err = run_worker_process(cmd, timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
         return {**base, "status": "failed", "reason": f"timeout after {timeout}s", "metric": None, "samples": 0,
                 "fidelity": None, "provenance": {"node": socket.gethostname()}}
     for line in reversed(out.splitlines()):
@@ -606,7 +612,7 @@ def run_case(case, timeout=900):
     tail = " | ".join((err or "").strip().splitlines()[-3:])
     oom = "out of memory" in (err or "").lower() or "bad_alloc" in (err or "").lower()
     return {**base, "status": "oom" if oom else "failed",
-            "reason": f"worker exit {proc.returncode} after {time.time()-t0:.0f}s: {tail[:400]}", "metric": None,
+            "reason": f"worker exit {returncode} after {time.time()-t0:.0f}s: {tail[:400]}", "metric": None,
             "samples": 0, "fidelity": None, "provenance": {"node": socket.gethostname()}}
 
 

@@ -9,13 +9,11 @@ the backward sums dE/drho in a different order, so forces and stress agree with 
 The switch is read once per process, hence one subprocess per setting.
 """
 
-import os
-import subprocess
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
+
+from process_helpers import ROOT, python_env, run_python
 
 SCRIPT = r'''
 import sys
@@ -40,15 +38,11 @@ np.savez(sys.argv[1], **out)
 
 
 def _run(tmp_path, device):
-    root = Path(__file__).resolve().parents[1]
     results = {}
     for flag in ("2", "1", "0"):
         path = tmp_path / f"nd{flag}.npz"
-        env = dict(os.environ, PYTHONPATH=str(root / "tests") + os.pathsep + os.environ.get("PYTHONPATH", ""),
-                   TM_NODE_DIV=flag)
-        run = subprocess.run([sys.executable, "-c", SCRIPT, str(path), device], cwd=root, env=env,
-                             capture_output=True, text=True, timeout=1800)
-        assert run.returncode == 0, run.stdout + run.stderr
+        env = python_env({"TM_NODE_DIV": flag})
+        run_python(SCRIPT, path, device, cwd=ROOT, env=env, timeout=1800)
         results[flag] = dict(np.load(path))
     new, old = results["2"], results["0"]
     assert new.keys() == old.keys() == results["1"].keys() and new

@@ -5,13 +5,13 @@ CPU tests run everywhere. The CUDA tests need a GPU node. Kernel switches (``TM_
 """
 
 import os
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+from process_helpers import python_env, run_python
 
 import turbomace._core as core
 from helpers import (assert_spline_tables_used, load_spline_for_accuracy,
@@ -148,13 +148,9 @@ def _run_child(precision, **env_overrides):
     tests = str(Path(__file__).resolve().parents[1])
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "r.npz")
-        env = os.environ.copy()
-        env.pop("TM_PROFILE", None)
-        env.update(env_overrides)
-        res = subprocess.run([sys.executable, "-W", "ignore", "-c",
-                              _CHILD.format(tests=tests, precision=precision, out=out)],
-                             env=env, capture_output=True, text=True, timeout=300)
-        assert res.returncode == 0, res.stderr[-2000:]
+        env = python_env(env_overrides, remove=("TM_PROFILE",))
+        run_python(_CHILD.format(tests=tests, precision=precision, out=out),
+                   env=env, options=("-W", "ignore"), timeout=300)
         return dict(np.load(out))
 
 

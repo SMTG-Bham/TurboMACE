@@ -14,8 +14,7 @@ from ase.optimize import BFGSLineSearch as ASE_BFGSLS
 from ase.optimize import LBFGSLineSearch as ASE_LBFGSLS
 from ase.optimize import MDMin as ASE_MDMin
 
-from relax_helpers import LJCalculator, LJModel
-from test_relax import argon, cluster
+from relax_helpers import LJCalculator, LJModel, argon_cluster as cluster, strained_argon as argon
 from turbomace.relax import (LBFGS, BFGSLineSearch, ExpCell, LBFGSLineSearch, LineSearchOptimizer, MDMin, NoCell,
                              Optimizer, relax)
 from turbomace.relax.linesearch import BRACKET, IDLE, ZOOM

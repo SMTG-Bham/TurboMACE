@@ -35,21 +35,9 @@ import os
 import sys
 import time
 
+from bench.md_common import ase_dynamics, torchsim_md_options, turbomace_ensemble
+
 TOOLS = ("turbomace", "torchsim", "ase")
-TS_INTEGRATORS = {"nve": "nve", "nvt_langevin": "nvt_langevin", "nvt_bussi": "nvt_vrescale"}
-
-
-def turbomace_ensemble(name, friction=0.01, tau=100.0):
-    """The turbomace.md ensemble object of a benchmark label (``nve``, ``nvt_langevin``, ``nvt_bussi``)."""
-    from turbomace.md import NVE, NVT, Bussi, Langevin
-
-    if name == "nve":
-        return NVE()
-    if name == "nvt_langevin":
-        return NVT(Langevin(friction=friction))
-    if name == "nvt_bussi":
-        return NVT(Bussi(tau=tau))
-    raise ValueError(f"unknown ensemble label {name!r}")
 
 
 def build_parser():
@@ -129,14 +117,9 @@ def run_torchsim(structures, tm, ensemble, args):
     import torch_sim as ts
     from turbomace.torchsim import TorchSimModel
 
-    kw = {}
-    if ensemble == "nvt_langevin":
-        kw["gamma"] = args.friction * 1e3  # 1/ps
-    elif ensemble == "nvt_bussi":
-        kw["tau"] = args.tau * 1e-3  # ps
+    kw = torchsim_md_options(ensemble, args.timestep, args.friction, args.tau)
     t = time.perf_counter()
-    state = ts.integrate(structures, TorchSimModel(tm), integrator=getattr(ts.Integrator, TS_INTEGRATORS[ensemble]),
-                         n_steps=args.steps, temperature=args.temperature, timestep=args.timestep * 1e-3,
+    state = ts.integrate(structures, TorchSimModel(tm), n_steps=args.steps, temperature=args.temperature,
                          autobatcher=args.device == "gpu", **kw)
     _sync(tm)
     wall = time.perf_counter() - t
@@ -149,15 +132,10 @@ def run_torchsim(structures, tm, ensemble, args):
 
 def run_ase(structures, tm, ensemble, args):
     import numpy as np
-    from ase import units
-    from ase.md.bussi import Bussi
-    from ase.md.langevin import Langevin
     from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
-    from ase.md.verlet import VelocityVerlet
     from turbomace.ase import TurboMACECalculator
 
     calc = TurboMACECalculator(tm)
-    dt = args.timestep * units.fs
     energies = []
     t = time.perf_counter()
     for i, a in enumerate(structures):
@@ -165,14 +143,9 @@ def run_ase(structures, tm, ensemble, args):
         b.calc = calc
         MaxwellBoltzmannDistribution(b, temperature_K=args.temperature, rng=np.random.default_rng([args.seed, i]))
         Stationary(b, preserve_temperature=False)  # a 1-atom cell has no thermal motion left to rescale
-        if ensemble == "nve":
-            dyn = VelocityVerlet(b, timestep=dt)
-        elif ensemble == "nvt_langevin":
-            dyn = Langevin(b, timestep=dt, temperature_K=args.temperature, friction=args.friction / units.fs,
-                           rng=np.random.default_rng([args.seed, i, 1]))
-        else:
-            dyn = Bussi(b, timestep=dt, temperature_K=args.temperature, taut=args.tau * units.fs,
-                        rng=np.random.default_rng([args.seed, i, 1]))
+        dyn = ase_dynamics(b, ensemble, timestep=args.timestep, temperature=args.temperature,
+                           friction=args.friction, tau=args.tau,
+                           rng=None if ensemble == "nve" else np.random.default_rng([args.seed, i, 1]))
         dyn.run(args.steps)
         energies.append(b.get_potential_energy())
     wall = time.perf_counter() - t

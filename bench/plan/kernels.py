@@ -30,7 +30,6 @@ import hashlib
 import json
 import os
 import re
-import signal
 import socket
 import statistics
 import subprocess
@@ -39,10 +38,11 @@ import tempfile
 import time
 from pathlib import Path
 
+from bench.plan.common import append, gpu_mem_mb, n_samples, provenance as common_provenance, run_worker_process
+
 os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-OUT_DIR = ROOT / "bench" / "baselines" / "plan-2026-11"
 CACHE = HERE / "cache"
 TILING = Path("/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling")
 PEAK = {"fp32": 19.5e12, "fp64": 9.7e12}
@@ -199,8 +199,6 @@ def symcon_nnz(model):
 
 
 # ----------------------------------------------------------------------------- timing helpers
-def n_samples(t):
-    return int(min(50, max(15, 8.0 / max(t, 1e-6))))
 
 
 def summ(x):
@@ -212,12 +210,6 @@ def free_gpu():
     import torch
     gc.collect()
     torch.cuda.empty_cache()
-
-
-def gpu_mem_mb():
-    import torch
-    free, total = torch.cuda.mem_get_info()
-    return (total - free) / 2**20
 
 
 def is_oom(msg):
@@ -754,24 +746,7 @@ def worker_mt(case, emit):
 
 # ----------------------------------------------------------------------------- driver
 def provenance(pkg):
-    import platform
-    import torch
-    import importlib.metadata as md
-    p = {"node": socket.gethostname(), "python": platform.python_version(), "torch": torch.__version__,
-         "cuda": torch.version.cuda, "affinity_cpus": len(os.sched_getaffinity(0)),
-         "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"), "git_rev": subprocess.run(
-             f"git -C {ROOT} rev-parse --short HEAD", shell=True, capture_output=True, text=True).stdout.strip(),
-         "date": time.strftime("%Y-%m-%d %H:%M:%S")}
-    if torch.cuda.is_available():
-        p["gpu"] = torch.cuda.get_device_name(0)
-        p["driver"] = subprocess.run("nvidia-smi --query-gpu=driver_version,clocks.sm,clocks.mem --format=csv,noheader | head -1",
-                                     shell=True, capture_output=True, text=True).stdout.strip()
-    for name in ("mace-torch", "cuequivariance", "cuequivariance-torch", "e3nn"):
-        try:
-            p[name] = md.version(name)
-        except Exception:
-            pass
-    return p
+    return {**common_provenance(pkg), "date": time.strftime("%Y-%m-%d %H:%M:%S")}
 
 
 def worker(case):
@@ -801,12 +776,9 @@ def run_case(case, timeout):
     pkg = case["package"]
     env = {**os.environ, "TM_PROFILE": "1" if pkg == "tm" else "0", "TM_GRAPH": "0", **case.get("env", {})}
     cmd = ["bash", str(HERE / "envs" / f"{ENV[pkg]}.sh"), "python", "-m", "bench.plan.kernels", "worker", json.dumps(case)]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, env=env)
     try:
-        out, err = proc.communicate(timeout=timeout)
+        returncode, out, err = run_worker_process(cmd, timeout, env)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
         return [dict(package=pkg, row=r, kernel=k, status="failed", reason=f"timeout after {timeout}s", metric=None, samples=0,
                      params=params(case["cfg"], case, None, None), precision=case["precision"], model=f"syn:{case['cfg']['variant']}",
                      device="A100-80", structure="srtio3", atoms=0, batch=1, outputs="ef", scope="graph", threads=None,
@@ -815,18 +787,12 @@ def run_case(case, timeout):
     if not recs:
         tail = " | ".join((err or "").strip().splitlines()[-3:])
         st = "oom" if is_oom(err or "") else "failed"
-        recs = [dict(package=pkg, row=r, kernel=k, status=st, reason=f"worker exit {proc.returncode}: {tail[:400]}", metric=None,
+        recs = [dict(package=pkg, row=r, kernel=k, status=st, reason=f"worker exit {returncode}: {tail[:400]}", metric=None,
                      samples=0, params=params(case["cfg"], case, None, None), precision=case["precision"],
                      model=f"syn:{case['cfg']['variant']}", device="A100-80", structure="srtio3", atoms=0, batch=1,
                      outputs="ef", scope="graph", threads=None, fidelity=None, provenance={"node": socket.gethostname()})
                 for r, k in case["want"]]
     return recs
-
-
-def append(rec):
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    with open(OUT_DIR / f"{rec['row']}-{rec['package']}.jsonl", "a") as fh:
-        fh.write(json.dumps(rec) + "\n")
 
 
 # ----------------------------------------------------------------------------- sweeps

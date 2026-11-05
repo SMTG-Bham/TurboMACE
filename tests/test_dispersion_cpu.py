@@ -1,19 +1,18 @@
 """Host (CPU, OpenMP float64) D3/D4 dispersion: pinned oracles, CUDA parity and CPU-model integration."""
 
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
+
+from dispersion_helpers import periodic_water as _periodic_water
+from dispersion_helpers import BOHR, HARTREE, FIXTURES, fixture_config as _config, fixture_geometry as _geometry
 
 from turbomace import Dispersion, _core, load
 
 pytestmark = pytest.mark.skipif(not getattr(_core, "has_host_dispersion", False),
                                 reason="needs the host dispersion component (TURBOMACE_DISPERSION=ON)")
 
-BOHR = 0.5291772105638411
-HARTREE = 27.211386024367243
-FIXTURES = Path(__file__).parent / "fixtures" / "dispersion"
 CUTOFFS = {"cn": 6, "disp2": 8, "disp3": 6}
 
 
@@ -27,18 +26,6 @@ def _rows():
                     continue
                 rows.append(pytest.param(model, row, id=f"{model}-{path.stem}-{row['name']}-{row['parameter_set']}"))
     return rows
-
-
-def _config(model, row, skin=0.5):
-    return Dispersion(model=model, parameters=row["parameters"],
-                      cutoff={k: v * BOHR for k, v in row["cutoffs_bohr"].items()},
-                      skin=skin, charge=row["charge"] if model == "d4" else None)
-
-
-def _geometry(row):
-    positions = np.array(row["positions_bohr"], dtype=np.float64) * BOHR
-    cell = np.zeros((3, 3)) if row["cell_bohr"] is None else np.array(row["cell_bohr"]) * BOHR
-    return positions, np.ascontiguousarray(cell), list(row["pbc"])
 
 
 def _host_ptr(context, positions, cell, pbc, n, charges=False, initial=0.0, accumulate=False):
@@ -225,9 +212,7 @@ np.savez(sys.argv[4], **{k: np.asarray(out[k]) for k in ("energy", "forces", "vi
 def test_host_threads_smaller_team_than_max_threads(model, periodic, tmp_path):
     """OpenMP teams smaller than omp_get_max_threads() (OMP_THREAD_LIMIT, OMP_DYNAMIC, nested
     regions) leave per-thread scatter buffers unused; the reductions must skip them."""
-    import os
-    import subprocess
-    import sys
+    from process_helpers import python_env, run_python
     numbers, positions, cell = _crystal(17, n=27, box=8.0)
     geometry = tmp_path / "geometry.npz"
     np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
@@ -235,9 +220,7 @@ def test_host_threads_smaller_team_than_max_threads(model, periodic, tmp_path):
     for name, env in (("serial", {"OMP_NUM_THREADS": "1"}),
                       ("limited", {"OMP_NUM_THREADS": "8", "OMP_THREAD_LIMIT": "2"})):
         out = tmp_path / f"{name}.npz"
-        proc = subprocess.run([sys.executable, "-c", _TEAM_SCRIPT, str(geometry), model, str(int(periodic)), str(out)],
-                              env={**os.environ, **env}, capture_output=True, text=True, timeout=300)
-        assert proc.returncode == 0, f"{name}: exit {proc.returncode}\n{proc.stderr[-2000:]}"
+        run_python(_TEAM_SCRIPT, geometry, model, int(periodic), out, env=python_env(env), timeout=300)
         results[name] = np.load(out)
     for key in ("energy", "forces", "virial", "node_energy"):
         np.testing.assert_allclose(results["limited"][key], results["serial"][key], rtol=1e-12, atol=1e-12,
@@ -299,10 +282,6 @@ def test_host_matches_cuda_dispersion(model, atm, periodic, ewald):
 
 
 # --------------------------------------------------------------------------- CPU models
-
-def _periodic_water():
-    from ase import Atoms
-    return Atoms("OH2", positions=[[0, 0, 0], [0.96, 0, 0], [-0.24, 0.93, 0]], cell=[12, 12, 12], pbc=True)
 
 
 @pytest.fixture(scope="module")

@@ -23,7 +23,7 @@ import time
 
 import numpy as np
 
-from bench.plan.common import (CACHE, KEYS, Unsupported, fidelity, load_tm, make_structure, metric, provenance,
+from bench.plan.common import (CACHE, KEYS, Unsupported, cuda_event_samples, fidelity, gpu_mem_mb, load_tm, make_structure, metric, provenance,
                                ref_path, resolve, stress_voigt_to_3x3)
 
 DEV = os.environ.get("G1_DEV", "cuda")
@@ -74,8 +74,7 @@ def gpu_peak_mb():
     import torch
     if not torch.cuda.is_available():
         return None
-    free, total = torch.cuda.mem_get_info()
-    return (total - free) / 2**20
+    return gpu_mem_mb()
 
 
 def is_oom(msg):
@@ -309,15 +308,7 @@ def cuda_ms(fn, n=15):
     for _ in range(3):
         fn()
     torch.cuda.synchronize()
-    out = []
-    for _ in range(n):
-        a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-        a.record()
-        fn()
-        b.record()
-        b.synchronize()
-        out.append(a.elapsed_time(b))
-    return statistics.median(out)
+    return statistics.median(cuda_event_samples(fn, n))
 
 
 def md_breakdown(case, p, m, aux):

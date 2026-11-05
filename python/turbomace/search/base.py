@@ -26,6 +26,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 
 import numpy as np
 
+from .._validation import as_float
 from ..relax.driver import _as_optimizer, _structure_list, _validate_batch_limits
 from ..relax.filters import CellFilter, as_cell_filter
 from ..relax.optimizers import Optimizer
@@ -46,10 +47,7 @@ def number(name, value, positive=True, integer=False, minimum=None, maximum=None
     """``value`` as a float (int with ``integer``), or ``ValueError`` unless it is finite and in range."""
     if isinstance(value, bool):
         raise ValueError(f"{name} must be a number, got {value!r}")
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{name} must be a number, got {value!r}") from None
+    v = as_float(name, value)
     if not math.isfinite(v):
         raise ValueError(f"{name} must be finite, got {value!r}")
     if integer:

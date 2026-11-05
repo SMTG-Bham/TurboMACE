@@ -1143,8 +1143,8 @@ Profile before (`TM_PROFILE=1`, per call, both layers summed; wall medians nl / 
 The rest of the extra time over `res` is in GEMMs (`linear_res` and the 4x wider `linear_1`, owned by the
 residual agent) and the slightly wider layer-0 conv output.
 
-**N1, `nl_gate` fusion: kept** (`TM_NL_FUSE=0` A/B, read at load). `model.fuse_nl_gate` (mirrored in the native
-reader `tmace_reader.cpp`) rewrites `gate(node_div(m1, rho) + res)` into one `nl_gate(m1, rho, res)` op that forms
+**N1, `nl_gate` fusion: kept** (`TM_NL_FUSE=0` A/B, read at load). The native `tmace::fuse_nl_gate` in
+`tmace_reader.cpp` (also used by `model.fuse_nl_gate`) rewrites `gate(node_div(m1, rho) + res)` into one `nl_gate(m1, rho, res)` op that forms
 `x = m1 / (a rho + b) + res` per node inside the gate kernel (forward and backward; the backward recomputes x
 and reduces dE/drho per node in a fixed order, deterministic). When `res` comes from a linear whose only consumer is
 the add and which leaves gate input blocks without a path (layer 0: `linear_res` from 128x0e reaches only the

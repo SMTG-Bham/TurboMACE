@@ -10,14 +10,13 @@ from functools import lru_cache
 import numpy as np
 import pytest
 import torch
-from ase import Atoms
 from ase.build import bulk
 from ase.filters import FrechetCellFilter
 from ase.optimize import BFGS as ASE_BFGS
 from ase.optimize import FIRE as ASE_FIRE
 from ase.optimize.fire2 import FIRE2 as ASE_FIRE2
 
-from relax_helpers import LJCalculator, LJModel, RC
+from relax_helpers import LJCalculator, LJModel, RC, argon_cluster as cluster, strained_argon as argon
 from turbomace.neighbors import batched_neighbor_list, skin_bound, skin_reference
 from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, ExpCell, NoCell, relax
 from turbomace.relax.cell import cell_gradient, det33, expm, frechet_basis, inv33
@@ -36,27 +35,6 @@ def make(name, **kw):
 
 def cell_of(relax_cell):
     return ExpCell() if relax_cell else NoCell()
-
-
-def argon(n=4, seed=0):
-    """Rattled, strained fcc argon cells of 4 and 8 atoms."""
-    rng = np.random.default_rng(seed)
-    out = []
-    for i in range(n):
-        a = bulk("Ar", "fcc", a=5.3 + 0.1 * rng.normal(), cubic=True) * (1, 1, 1 + i % 2)
-        a.rattle(0.05, seed=seed + i)
-        a.set_cell(a.cell @ (np.eye(3) + 0.02 * rng.normal(size=(3, 3))), scale_atoms=True)
-        out.append(a)
-    return out
-
-
-def cluster():
-    """A rattled 13-atom argon icosahedron-ish cluster, non-periodic."""
-    pos = bulk("Ar", "fcc", a=5.3, cubic=True).repeat((2, 2, 2)).positions
-    pos = pos[np.argsort(np.linalg.norm(pos - pos.mean(0), axis=1))[:13]]
-    a = Atoms("Ar13", positions=pos, cell=np.eye(3) * 30, pbc=False)
-    a.rattle(0.05, seed=1)
-    return a
 
 
 def ase_minimum(atoms, opt_cls=ASE_BFGS, cell=True, fmax=1e-4, **kw):

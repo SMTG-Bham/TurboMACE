@@ -13,17 +13,10 @@ from ase.build import bulk
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from ase.md.verlet import VelocityVerlet
 
-from relax_helpers import LJCalculator, LJModel
+from relax_helpers import LJCalculator, LJModel, thermal_argon as argon
 from turbomace.md import LOG_DTYPE, NVE, NVT, Bussi, Langevin, md
 
 torch.set_default_dtype(torch.float64)
-
-
-def argon(cells=(2, 2, 2), temperature=80.0, seed=0):
-    at = bulk("Ar", "fcc", a=5.26, cubic=True) * cells
-    MaxwellBoltzmannDistribution(at, temperature_K=temperature, rng=np.random.default_rng(seed))
-    Stationary(at)
-    return at
 
 
 def cluster(seed=0):

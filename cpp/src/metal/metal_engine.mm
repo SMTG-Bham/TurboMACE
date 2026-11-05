@@ -32,6 +32,7 @@
 #include "../cpu/conv_host.hpp"
 #include "../cpu/radial_host.hpp"
 #include "../cpu/symcon_host.hpp"
+#include "../conv_schedule.hpp"
 #include "kernels.hpp"
 #include "specialise.hpp"
 #include "sph_msl.hpp"
@@ -843,86 +844,17 @@ struct MConv : MOp {
     if (threads > 1024) fail("conv: more than 1024 channels");
   }
 
-  // Group the sparse CG entries of every path by (M, m1): T[M,m1] = sum_m2 cg * Y[m2]. The forward groups the
-  // entries by M; the sender pass regroups the same entries by m1 (same tables as the CUDA backend).
+  // Pack the host convolution's pair schedule into the Metal integer/float tables.
   void build_T_tables() {
-    std::vector<int32_t> v_tptr{0}, v_pm2, v_gk{0}, v_gM, v_gt{0}, v_tm1, v_sk{0}, v_sm1, v_sg{0}, v_so_t, v_so_M;
-    std::vector<float> v_pcg;
-    for (const auto& I_ : host.ins) {
-      std::map<std::pair<int, int>, std::vector<std::pair<int, double>>> ent;  // (M,m1) -> (m2,cg)
-      for (size_t q = 0; q < I_.cg.size(); ++q) ent[{I_.M[q], I_.m1[q]}].push_back({I_.m2[q], I_.cg[q]});
-      const int32_t t0 = int32_t(v_tptr.size()) - 1;
-      std::vector<std::pair<int, int>> keys;  // entry t0 + i -> (M, m1), sorted by (M, m1)
-      for (auto& [key, lst] : ent) {
-        keys.push_back(key);
-        for (auto& [m2, cg] : lst) {
-          v_pm2.push_back(int32_t(I_.sh_off + m2));
-          v_pcg.push_back(float(cg));
-        }
-        v_tptr.push_back(int32_t(v_pm2.size()));
-      }
-      for (size_t i = 0; i < keys.size(); ++i) {  // forward groups: consecutive entries with equal M
-        if (i == 0 || keys[i].first != keys[i - 1].first) {
-          if (i) v_gt.push_back(int32_t(t0 + int32_t(i)));
-          v_gM.push_back(keys[i].first);
-        }
-        v_tm1.push_back(int32_t(host.ir_in.b[size_t(I_.in_block)].off / host.C + keys[i].second));
-      }
-      if (!keys.empty()) v_gt.push_back(int32_t(t0 + int32_t(keys.size())));
-      v_gk.push_back(int32_t(v_gM.size()));
-      std::map<int, std::vector<std::pair<int, int>>> by_m1;  // m1 -> (t, M)
-      for (size_t i = 0; i < keys.size(); ++i) by_m1[keys[i].second].push_back({int(t0 + int32_t(i)), keys[i].first});
-      for (auto& [m1, lst] : by_m1) {
-        v_sm1.push_back(m1);
-        for (auto& [t, M] : lst) {
-          v_so_t.push_back(t);
-          v_so_M.push_back(M);
-        }
-        v_sg.push_back(int32_t(v_so_t.size()));
-      }
-      v_sk.push_back(int32_t(v_sm1.size()));
-    }
-    c.nT = int(v_tptr.size()) - 1;
-    c.o_tptr = addi(v_tptr); c.o_pm2 = addi(v_pm2); c.f_pcg = addf(v_pcg);
-    c.o_tm1 = addi(v_tm1);
-    c.o_sk_ptr = addi(v_sk); c.o_sm1 = addi(v_sm1); c.o_sg_ptr = addi(v_sg); c.o_sord_t = addi(v_so_t);
-    c.o_sord_M = addi(v_so_M);
-    // forward: group the (path, M) groups by their target output component; simdgroups own components
-    const int64_t Cc = host.C;
-    c.nco = int(host.ir_out.dim / Cc);
-    c.nci = int(host.ir_in.dim / Cc);
-    c.slabs = int((Cc + 31) / 32);
-    std::vector<std::vector<std::array<int32_t, 3>>> by_comp(size_t(c.nco));  // cid -> (k, t0, t1)
-    for (size_t k = 0; k < host.ins.size(); ++k) {
-      const int32_t cbase = int32_t(host.ir_out.b[size_t(host.ins[k].out_block)].off / Cc);
-      for (int g = v_gk[k]; g < v_gk[k + 1]; ++g)
-        by_comp[size_t(cbase + v_gM[size_t(g)])].push_back({int32_t(k), v_gt[size_t(g)], v_gt[size_t(g) + 1]});
-    }
-    std::vector<int32_t> cp{0}, gk_, g0, g1;
-    for (auto& lst : by_comp) {
-      for (auto& e3 : lst) {
-        gk_.push_back(e3[0]);
-        g0.push_back(e3[1]);
-        g1.push_back(e3[2]);
-      }
-      cp.push_back(int32_t(gk_.size()));
-    }
-    std::vector<int32_t> ico, icd, icm, oco, ocd, ocm;
-    for (auto& B : host.ir_in.b)
-      for (int m = 0; m < 2 * B.l + 1; ++m) {
-        ico.push_back(int32_t(B.off));
-        icd.push_back(2 * B.l + 1);
-        icm.push_back(m);
-      }
-    for (auto& B : host.ir_out.b)
-      for (int m = 0; m < 2 * B.l + 1; ++m) {
-        oco.push_back(int32_t(B.off));
-        ocd.push_back(2 * B.l + 1);
-        ocm.push_back(m);
-      }
-    c.o_comp_ptr = addi(cp); c.o_grp_k = addi(gk_); c.o_grp_t0 = addi(g0); c.o_grp_t1 = addi(g1);
-    c.o_ic_off = addi(ico); c.o_ic_d = addi(icd); c.o_ic_m = addi(icm);
-    c.o_oc_off = addi(oco); c.o_oc_d = addi(ocd); c.o_oc_m = addi(ocm);
+    const auto p = detail::pack_conv_schedule<float>(host);
+    c.nT = p.nT; c.nco = p.nco; c.nci = p.nci; c.slabs = p.slabs;
+    c.o_tptr = addi(p.tptr); c.o_pm2 = addi(p.pm2); c.f_pcg = addf(p.pcg);
+    c.o_tm1 = addi(p.tm1);
+    c.o_sk_ptr = addi(p.sk); c.o_sm1 = addi(p.sm1); c.o_sg_ptr = addi(p.sg); c.o_sord_t = addi(p.sord_t);
+    c.o_sord_M = addi(p.sord_M);
+    c.o_comp_ptr = addi(p.comp_ptr); c.o_grp_k = addi(p.grp_k); c.o_grp_t0 = addi(p.grp_t0); c.o_grp_t1 = addi(p.grp_t1);
+    c.o_ic_off = addi(p.ic_off); c.o_ic_d = addi(p.ic_d); c.o_ic_m = addi(p.ic_m);
+    c.o_oc_off = addi(p.oc_off); c.o_oc_d = addi(p.oc_d); c.o_oc_m = addi(p.oc_m);
   }
 
   void declare(Eng& E) override {

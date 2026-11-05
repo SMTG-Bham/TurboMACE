@@ -474,6 +474,8 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: float
     from .system import _hash_normal
 
     from ..md.ensembles import NVE, NVT, as_ensemble
+    from ..md.domains import _DomainState
+    from ..md.stepper import MDStepper
     from ..md.thermostats import Langevin
 
     ensemble = NVE() if ensemble is None else as_ensemble(ensemble)
@@ -481,7 +483,6 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: float
     if not (langevin or isinstance(ensemble, NVE)):
         raise ValueError("turbomace.dd.md runs NVE() or NVT(Langevin(...)); turbomace.md.md(..., domains=...) runs "
                          "every ensemble")
-    friction = ensemble.thermostat.friction if langevin else 0.0
     at, comm = dom.atoms, dom.comm
     dt = float(timestep) * units.fs
     kt = units.kB * float(temperature)
@@ -510,19 +511,20 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: float
     trace("first compute")
     f = dom.compute(forces=True, stress=False)
     forces, epot = f["forces"], f["energy"]
+    count = torch.tensor([len(at)], dtype=torch.int64, device=at.device)
+    comm.allreduce(count)
+    n_total = int(count.item())
+    # Keep this API's legacy policy: only generated initial velocities lose COM motion, and logged
+    # temperatures use 3N degrees of freedom. The shared stepper owns Verlet/BAOAB integration.
+    state = _DomainState(dom, ensemble.components, n_total, 3 * n_total, kt, 0, seed, False, dt,
+                         float(timestep), torch.as_tensor(dom.grid.cell, dtype=torch.float64, device=at.device))
+    state.forces = forces
+    stepper = MDStepper(ensemble)
     log, rebuilds, rebalances = [], 0, 0
     dom.reset_timing()
-    c1 = math.exp(-float(friction) / units.fs * dt) if langevin else 1.0
     for step in range(int(first_step) + 1, int(first_step) + int(steps) + 1):
-        inv_m = (1.0 / at.masses)[:, None]
-        at.velocities = at.velocities + 0.5 * dt * forces * inv_m
-        if langevin:  # B A O A B: half drift, friction and noise, half drift
-            at.positions = at.positions + 0.5 * dt * at.velocities
-            noise = _hash_normal(at.ids * 1_000_003 + step, 2 * int(seed) + 2)
-            at.velocities = c1 * at.velocities + math.sqrt(1 - c1 * c1) * torch.sqrt(kt * inv_m) * noise
-            at.positions = at.positions + 0.5 * dt * at.velocities
-        else:
-            at.positions = at.positions + dt * at.velocities
+        state.nstep = step
+        stepper.before_forces(state)
         moved = ((at.positions - ref) ** 2).sum(1).max().sqrt().reshape(1) if len(at) else \
             torch.zeros(1, dtype=torch.float64, device=at.device)
         comm.allreduce(moved, "max")
@@ -535,6 +537,7 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: float
             if balance is not None and dom.imbalance()["time"] > float(balance):
                 dom.rebalance("time")  # new cuts, atoms to their new owners, rebuilt
                 rebalances += 1
+            state.clear_cache()
             dom.reset_timing()
             ref = at.positions.clone()
             rebuilds += 1
@@ -546,7 +549,8 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: float
         forces, epot = f["forces"], f["energy"]
         if not math.isfinite(epot):  # the energy is summed over all ranks, so every rank stops here together
             _blowup(step, "energy", checkpoint_dir)
-        at.velocities = at.velocities + 0.5 * dt * forces * (1.0 / at.masses)[:, None]
+        state.forces = forces
+        stepper.after_forces(state)
         if writer is not None and step % trajectory_interval == 0:
             writer.write(step, at)
         if checkpoint_dir is not None and checkpoint_interval and \

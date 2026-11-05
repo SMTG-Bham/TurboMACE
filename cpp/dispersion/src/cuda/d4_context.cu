@@ -20,6 +20,7 @@
 #include "neighbor.cuh"
 #include "pipeline.cuh"
 #include "resources.cuh"
+#include "context_lifecycle.cuh"
 #include "vanderfast/d4_context.hpp"
 #include "vanderfast/error.hpp"
 
@@ -125,7 +126,7 @@ struct D4Context::Impl {
     }
     DeviceGuard guard(device);
     stream = cuda::Stream::create();
-    stream_bridge.initialize();
+    bridge.initialize();
     pool = cuda::MemoryPool::create(device);
     model = cuda::D4DeviceModel(*reference, unique, parameters, pool.get(), stream.get(), &counters);
     neighbors = cuda::NeighborCache(pool.get(), stream.get(), &counters);
@@ -784,7 +785,7 @@ struct D4Context::Impl {
   cuda::AllocationCounters counters;
   ContextStats stats;
   cuda::Stream stream;
-  cuda::StreamBridge stream_bridge;
+  cuda::StreamBridge bridge;
   cuda::MemoryPool pool;
   cuda::D4DeviceModel model;
   cuda::NeighborCache neighbors;
@@ -828,56 +829,13 @@ D4Context::D4Context(D4Context&&) noexcept = default;
 D4Context& D4Context::operator=(D4Context&&) noexcept = default;
 
 D4Result D4Context::evaluate(const Geometry& geometry, unsigned properties) {
-  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
-  if (!lock.owns_lock()) {
-    fail(ErrorCode::ContextBusy, "this context is already evaluating on another thread");
-  }
-  if (impl_->poisoned) {
-    fail(ErrorCode::ContextPoisoned, "an earlier CUDA error invalidated this context");
-  }
-  try {
-    return impl_->run(geometry, properties, nullptr);
-  } catch (const Error& error) {
-    impl_->neighbors.invalidate();
-    if (error.code() == ErrorCode::CudaRuntime) impl_->poisoned = true;
-    throw;
-  }
+  return cuda::evaluate_host(*impl_, geometry, properties);
 }
 
 void D4Context::evaluate_device(const Geometry& geometry, std::uintptr_t positions,
                                 unsigned properties, const DeviceResult& output,
                                 std::uintptr_t caller_stream) {
-  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
-  if (!lock.owns_lock()) {
-    fail(ErrorCode::ContextBusy, "this context is already evaluating on another thread");
-  }
-  if (impl_->poisoned) {
-    fail(ErrorCode::ContextPoisoned, "an earlier CUDA error invalidated this context");
-  }
-  if (geometry.positions != nullptr) {
-    fail(ErrorCode::InvalidArgument, "device geometry must not contain host positions");
-  }
-  if (output.energy == 0 || (geometry.n_atoms != 0 && positions == 0)) {
-    fail(ErrorCode::InvalidArgument, "device evaluation requires energy and positions buffers");
-  }
-  DeviceGuard guard(impl_->device);
-  const auto caller = reinterpret_cast<cudaStream_t>(caller_stream);
-  const auto internal = impl_->stream.get();
-  impl_->stream_bridge.begin(caller, internal);
-  try {
-    impl_->run(geometry, properties, nullptr, reinterpret_cast<const double*>(positions), &output);
-    impl_->stream_bridge.finish(caller, internal);
-  } catch (const Error& error) {
-    // Drain queued work before the caller releases storage while unwinding.
-    const cudaError_t status = cudaStreamSynchronize(internal);
-    impl_->neighbors.invalidate();
-    if (error.code() == ErrorCode::CudaRuntime || status != cudaSuccess) impl_->poisoned = true;
-    throw;
-  } catch (...) {
-    if (cudaStreamSynchronize(internal) != cudaSuccess) impl_->poisoned = true;
-    impl_->neighbors.invalidate();
-    throw;
-  }
+  cuda::evaluate_resident(*impl_, geometry, positions, properties, output, caller_stream);
 }
 
 D4Debug D4Context::debug(const Geometry& geometry, bool derivatives) {

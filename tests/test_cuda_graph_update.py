@@ -4,13 +4,13 @@ without graphs (TM_GRAPH=0) and with re-instantiation (TM_GRAPH_UPDATE=0). Envir
 per process, so each configuration runs in a fresh subprocess."""
 
 import os
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+from process_helpers import python_env, run_python
 
 import turbomace._core as core
 
@@ -55,13 +55,9 @@ def _run(precision, env_overrides):
     tests = str(Path(__file__).resolve().parent)
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "r.npy")
-        env = os.environ.copy()
-        env.pop("TM_PROFILE", None)
-        env.update(env_overrides)
+        env = python_env(env_overrides, remove=("TM_PROFILE",))
         src = _CHILD.format(tests=tests, precision=precision, out=out)
-        res = subprocess.run([sys.executable, "-W", "ignore", "-c", src], env=env, capture_output=True, text=True,
-                             timeout=600)
-        assert res.returncode == 0, res.stderr[-3000:]
+        res = run_python(src, env=env, options=("-W", "ignore"))
         return np.load(out), res.stderr
 
 
