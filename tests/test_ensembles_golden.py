@@ -2,7 +2,8 @@
 string API they replaced bit for bit.
 
 The fixtures were recorded with the code before the classes (``tests/fixtures/ensembles_golden/record.py``, which
-lists the old arguments of every case); the inputs are in ``golden_cases``.
+lists the old arguments of every case); the inputs are in ``golden_cases``. The FIRE variants, changed in #45, are
+compared with ``relax_45.npz`` (``record_45.py``) instead.
 """
 
 import os
@@ -75,18 +76,19 @@ def test_md_matches_the_string_api_bit_for_bit(name):
 
 
 # FIRE, FIRE 2.0 and ABC-FIRE were brought in line with Algorithms 1 and 2 of Guenole et al. (2020) in #45 (N(P>0)
-# counts the current step; FIRE 2.0's initial delay and dt_min rule), so they no longer follow the recorded string
-# API; their minima and step counts are checked against ASE in test_relax.py and the rules in
-# test_relax_cellaware.py.
-_CHANGED_IN_45 = ("fire_", "fire2_", "abc_fire_")
+# counts the current step; FIRE 2.0's initial delay, first iteration and dt_min rule), so they no longer follow the
+# recorded string API: their cases are replayed against relax_45.npz, recorded with the classes of #45
+# (fixtures/ensembles_golden/record_45.py). Their minima and step counts are also checked against ASE in
+# test_relax.py and the rules in test_relax_cellaware.py.
+CHANGED_IN_45 = ("fire_", "fire2_", "abc_fire_")
 
 
-@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.skip(reason="FIRE variants changed in #45"))
-                                  if n.startswith(_CHANGED_IN_45) else n for n in sorted(RELAX_CASES)])
-def test_relax_matches_the_string_api_bit_for_bit(name):
+@pytest.mark.parametrize("name", sorted(RELAX_CASES))
+def test_relax_matches_the_recorded_trajectories_bit_for_bit(name):
     from turbomace.relax import NoCell, relax
 
-    ref = np.load(os.path.join(HERE, "relax.npz"))
+    fixture = "relax_45.npz" if name.startswith(CHANGED_IN_45) else "relax.npz"
+    ref = np.load(os.path.join(HERE, fixture))
     kw = _relax_new()[name]
     res = relax(relax_structures(not isinstance(kw.get("cell"), NoCell)), LJModel(), **RELAX_CASES[name], **kw)
     _compare(relax_record(name, res), ref, name)
