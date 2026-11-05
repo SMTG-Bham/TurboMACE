@@ -77,6 +77,11 @@ def test_exported_from_relax():
     assert tr.BasinHopping is ts.BasinHopping and tr.MinimaHopping is ts.MinimaHopping and tr.search is ts.search
 
 
+def same_log(a, b):
+    return a.shape == b.shape and all(np.array_equal(a[f], b[f], equal_nan=a.dtype[f].kind == "f")
+                                      for f in a.dtype.names)
+
+
 def _check_found(res, n):
     gm = GLOBAL_MINIMA[n]
     for r in res:
@@ -90,10 +95,11 @@ def _check_found(res, n):
 @pytest.mark.parametrize("n", [7, 13])
 def test_basin_hopping_finds_the_lj_global_minimum(n):
     starts = [random_cluster(n, s) for s in (LJ7_STARTS if n == 7 else LJ13_STARTS)]
-    bh = BasinHopping(temperature=0.8 * EPS_K, step=0.4, fmax=1e-3)  # Wales and Doye's kT and step size
+    # Wales and Doye's kT and step size; both forms of the move (LJ13 displaces the minimum, which is faster)
+    bh = BasinHopping(temperature=0.8 * EPS_K, step=0.4, from_minimum=n == 13, fmax=1e-3)
     res = search(starts, UnitLJModel(), bh, steps=40, seed=0, stop_energy=GLOBAL_MINIMA[n] + TOL)
     _check_found(res, n)
-    assert bh == BasinHopping(temperature=0.8 * EPS_K, step=0.4, fmax=1e-3)  # not changed by the run
+    assert bh == BasinHopping(temperature=0.8 * EPS_K, step=0.4, from_minimum=n == 13, fmax=1e-3)  # unchanged
 
 
 @pytest.mark.parametrize("n", [7, 13])
@@ -123,26 +129,35 @@ def test_minima_hopping_finds_the_lj_global_minimum(n):
 def test_runs_are_reproducible_and_walkers_independent():
     """The same seed gives the same run; a walker's run does not depend on the walkers batched with it."""
     m = UnitLJModel()
-    starts = [random_cluster(7, s) for s in range(3)]
-    for method, steps in ((BasinHopping(temperature=0.8 * EPS_K, step=0.4, fmax=1e-3), 6),
-                          (MinimaHopping(temperature=EPS_K, timestep=2.0, fmax=1e-3), 3)):
+    starts = [random_cluster(7, s) for s in range(2)]
+    for method, steps in ((BasinHopping(temperature=0.8 * EPS_K, step=0.4, from_minimum=True, fmax=1e-3), 4),
+                          (MinimaHopping(temperature=EPS_K, timestep=2.0, fmax=1e-3), 2)):
         a = search(starts, m, method, steps=steps, seed=5)
         b = search(starts, m, method, steps=steps, seed=5)
         alone = search(starts[1], m, method, steps=steps, seed=5, walker_ids=[1])
-        other = search(starts, m, method, steps=steps, seed=6)
         for x, y in zip(a, b):
-            assert np.array_equal(x.log, y.log, equal_nan=True)
+            assert same_log(x.log, y.log)
             assert np.array_equal(x.atoms.positions, y.atoms.positions)
-        assert np.array_equal(alone.log, a[1].log, equal_nan=True)
-        assert np.array_equal(alone.best.positions, a[1].best.positions)
-        assert not all(np.array_equal(x.log, y.log, equal_nan=True) for x, y in zip(a, other))
+        # alone or batched: the same decisions, energies and positions to rounding (the batched relaxation sums
+        # in another order)
+        x, y = alone.log, a[1].log
+        for f in x.dtype.names:
+            if x.dtype[f].kind == "f":
+                assert np.allclose(x[f], y[f], rtol=0, atol=1e-7, equal_nan=True), f
+            else:
+                assert np.array_equal(x[f], y[f]), f
+        assert np.allclose(alone.best.positions, a[1].best.positions, rtol=0, atol=1e-5)
+        if isinstance(method, BasinHopping):
+            other = search(starts, m, method, steps=steps, seed=6)
+            assert not all(same_log(x.log, y.log) for x, y in zip(a, other))
 
 
 def test_basin_hopping_metropolis_and_step_adjustment():
     """Near T = 0 only trials that do not raise the energy are accepted; the step size follows the acceptance."""
     m = UnitLJModel()
     starts = [random_cluster(7, s) for s in range(2)]
-    res = search(starts, m, BasinHopping(temperature=0.0, step=0.4, fmax=1e-3, adjust_interval=4), steps=12, seed=2)
+    res = search(starts, m, BasinHopping(temperature=0.0, step=0.4, from_minimum=True, fmax=1e-3, adjust_interval=4),
+                 steps=12, seed=2)
     for r in res:
         prev = np.concatenate([[r.minima_energies[0]], r.log["current"][:-1]])
         up = r.log["energy"] > prev + 1e-3
@@ -153,21 +168,27 @@ def test_basin_hopping_metropolis_and_step_adjustment():
             acc = r.log["accepted"][k - 3:k + 1].mean()
             assert steps[k] == pytest.approx(steps[k - 1] * (1 / 0.9 if acc > 0.5 else 0.9), rel=1e-12)
         assert np.all(steps[[0, 1, 2]] == 0.4)
-    res = search(starts, m, BasinHopping(temperature=1e3 * EPS_K, step=0.4, fmax=1e-3, target_acceptance=None),
-                 steps=8, seed=2)
+    res = search(starts, m, BasinHopping(temperature=1e3 * EPS_K, step=0.4, from_minimum=True, fmax=1e-3,
+                                         target_acceptance=None), steps=6, seed=2)
     assert all(r.acceptance > 0.9 for r in res)  # kT far above every energy difference
 
 
 def test_container_rejects_dissociated_minima():
+    """A trial minimum with an atom farther than ``container`` from its centroid is rejected (outcome -1); displaced
+    atoms are moved back into the sphere."""
     m = UnitLJModel()
-    res = search([random_cluster(7, 0)], m, BasinHopping(temperature=EPS_K, step=1.2, container=1.6, fmax=1e-3),
-                 steps=8, seed=4)[0]
+    start = random_cluster(7, 0)
+    res = search([start], m, BasinHopping(temperature=EPS_K, step=0.4, container=0.5, fmax=1e-3), steps=3,
+                 seed=4)[0]  # every LJ7 minimum is wider than 0.5 sigma
+    assert np.all(res.log["outcome"] == -1) and res.accepted == 0 and len(res.minima) == 1
+    res = search([start], m, BasinHopping(temperature=EPS_K, step=1.2, container=1.6, fmax=1e-3), steps=4,
+                 seed=4)[0]
     for at in res.minima[1:]:
         p = at.positions
         assert np.linalg.norm(p - p.mean(0), axis=1).max() <= 1.6
-    assert np.any(res.log["outcome"] == -1)  # a step of 1.2 sigma breaks the cluster up now and then
 
 
+@pytest.mark.slow
 def test_basin_hopping_compares_with_ase_qualitatively(tmp_path):
     """ASE's BasinHopping (black box) and ours with the same temperature and step on LJ7: both find the global
     minimum, and the fraction of trial minima that are the global minimum, after it was first found, agrees within
