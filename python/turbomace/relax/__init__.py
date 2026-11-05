@@ -6,12 +6,14 @@ in :mod:`turbomace.relax.filters` and the cell variable and its gradients in :mo
 and minima hopping (:mod:`turbomace.search`) are re-exported here (``from turbomace.relax import BasinHopping, search``).
 """
 
-from ..constraints import (Constraint, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom, FixSymmetry,
+from ..constraints import (Constraint, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom, FixInternals, FixSymmetry,
                            FixedLine, FixedPlane, Hookean)
 from .driver import RelaxResult, RelaxStats, relax
 from .filters import CellFilter, ExpCell, FrechetCell, NoCell, StrainCell, UnitCell
-from .linesearch import BFGSLineSearch, LBFGSLineSearch, LineSearchOptimizer
-from .optimizers import BFGS, FIRE, FIRE2, LBFGS, CellAwareBFGS, MDMin, Optimizer, StepContext
+from .gpmin import GPMin
+from .hessian import RFO, TrustRegionQuasiNewton
+from .linesearch import BFGSLineSearch, ConjugateGradient, LBFGSLineSearch, LineSearchOptimizer
+from .optimizers import BFGS, FIRE, FIRE2, LBFGS, CellAwareBFGS, GradientDescent, MDMin, Optimizer, StepContext
 from .precon import Exp, PreconFIRE, PreconLBFGS, Preconditioner
 
 _SEARCH = ("BasinHopping", "MinimaHopping", "SearchResult", "search")
@@ -26,8 +28,9 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = ["BFGS", "BFGSLineSearch", "BasinHopping", "CellAwareBFGS", "CellFilter", "Constraint", "Exp", "ExpCell", "ExternalForce", "FIRE",
-           "FIRE2", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixSymmetry", "FixedLine", "FixedPlane",
+__all__ = ["BFGS", "BFGSLineSearch", "BasinHopping", "CellAwareBFGS", "CellFilter", "ConjugateGradient", "Constraint", "Exp",
+           "ExpCell", "ExternalForce", "FIRE", "GPMin", "GradientDescent", "RFO", "TrustRegionQuasiNewton",
+           "FIRE2", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixInternals", "FixSymmetry", "FixedLine", "FixedPlane",
            "FrechetCell", "Hookean", "LBFGS", "LBFGSLineSearch", "LineSearchOptimizer", "MDMin", "MinimaHopping", "NoCell",
            "Optimizer", "PreconFIRE", "PreconLBFGS", "Preconditioner", "RelaxResult", "RelaxStats", "SearchResult",
            "StepContext", "StrainCell", "UnitCell", "relax", "search"]

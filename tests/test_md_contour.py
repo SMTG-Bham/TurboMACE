@@ -1,0 +1,109 @@
+"""Energy contour exploration (#45, item 8): Waters and Rondinelli, arXiv:2103.08054, Algorithm 1.
+
+* Harmonic springs, whose contours are hyperspheres ``|x - x0| = sqrt(2 U/k)`` of curvature ``1/r``: the walk stays on
+  the sphere, each step is the arc chord of the angle limit (``s = sqrt(2 - 2 cos phi) r``) or ``maxstep``, and the
+  structure travels far along the contour.
+* Lennard-Jones argon: the potential energy stays at the target (the starting energy, or a given one reached by the
+  potentiostat) while the atoms move.
+* Validation, ``repr`` and dict round trips, batching invariance (``noise="hash"``).
+"""
+
+import math
+
+import numpy as np
+import pytest
+import torch
+
+from relax_helpers import LJModel
+from test_md_gjf import HarmonicModel, argon
+from turbomace.md import Contour, ContourExploration, Ensemble, ensemble_from_dict, md
+
+torch.set_default_dtype(torch.float64)
+
+
+def test_round_trip_and_validation():
+    ens = Contour(ContourExploration(energy_target=-1.5, maxstep=0.3, angle_limit=15.0, parallel_drift=0.2,
+                                     potentiostat_step_scale=1.2))
+    assert ensemble_from_dict(ens.to_dict()) == ens and Ensemble.from_dict(ens.to_dict()) == ens
+    assert eval(repr(ens)) == ens
+    assert ContourExploration().alpha == pytest.approx(1.1 + 0.6 * 0.1)
+    for kw in (dict(maxstep=0), dict(angle_limit=0), dict(angle_limit=180), dict(parallel_drift=1.0),
+               dict(parallel_drift=-0.1), dict(potentiostat_step_scale=0), dict(energy_target=float("nan"))):
+        with pytest.raises(ValueError):
+            ContourExploration(**kw)
+    with pytest.raises(ValueError):
+        Contour("x")
+
+
+def _displaced(seed, amp=0.4):
+    at = argon(cells=(1, 1, 1), temperature=50.0, seed=seed, a=8.0)
+    ref = at.copy()
+    at.positions += np.random.default_rng(seed).normal(0, amp, at.positions.shape)
+    return at, ref
+
+
+@pytest.mark.parametrize("angle", [10.0, 30.0])
+def test_harmonic_contour_is_a_hypersphere(angle):
+    k = 0.7
+    at, ref = _displaced(1)
+    model = HarmonicModel([ref], k)
+    d0 = at.positions - ref.positions
+    r0 = float(np.sqrt((d0 * d0).sum()))
+    chord = math.sqrt(2 - 2 * math.cos(math.radians(angle))) * r0
+    res = md([at], model, ensemble=Contour(ContourExploration(angle_limit=angle, maxstep=1.5 * chord,
+                                                              parallel_drift=0.0)),
+             steps=40, trajectory_interval=1, log_interval=1, fix_com=False, skin=0.0)[0]
+    frames = np.array(res.trajectory)
+    rad = np.sqrt(((frames - ref.positions) ** 2).sum((1, 2)))[3:]
+    assert np.abs(rad / r0 - 1).max() < 0.01, np.abs(rad / r0 - 1).max()
+    assert np.allclose(res.log["energy"][3:], 0.5 * k * r0 ** 2, rtol=0.02)
+    steps = np.sqrt(((frames[1:] - frames[:-1]) ** 2).sum((1, 2)))[2:]  # after the curvature is known
+    print(f"angle {angle}: radius drift {np.abs(rad / r0 - 1).max():.2e}, step/chord {steps.mean() / chord:.4f}")
+    assert np.abs(steps / chord - 1).max() < 0.05
+    # it travels around the sphere, not back and forth
+    far = np.sqrt(((frames - at.positions) ** 2).sum((1, 2))).max()
+    assert far > 1.5 * r0
+
+
+def test_maxstep_bounds_the_step():
+    at, ref = _displaced(2)
+    res = md([at], HarmonicModel([ref], 0.5), ensemble=Contour(ContourExploration(maxstep=0.05, parallel_drift=0.0)),
+             steps=20, trajectory_interval=1, fix_com=False, skin=0.0)[0]
+    frames = np.array(res.trajectory)
+    steps = np.sqrt(((frames[1:] - frames[:-1]) ** 2).sum((1, 2)))
+    assert steps.max() < 0.05 * 1.01
+
+
+def test_lennard_jones_energy_stays_on_the_contour():
+    at = argon(cells=(2, 2, 2), temperature=40.0, seed=3)
+    at.rattle(0.1, seed=3)
+    res = md([at], LJModel(), ensemble=Contour(ContourExploration(maxstep=0.3, parallel_drift=0.15)), steps=300,
+             log_interval=1, trajectory_interval=50, seed=4)[0]
+    e = res.log["energy"]
+    print(f"LJ contour: energy spread {np.ptp(e):.2e} eV, travelled {np.abs(res.atoms.positions - at.positions).max():.3f} A")
+    assert np.abs(e[5:] - e[0]).max() < 5e-3  # 32 atoms: 1.5e-4 eV/atom
+    assert np.abs(res.atoms.positions - at.positions).max() > 0.3
+    # without the centre-of-mass drift (fix_com)
+    com = (res.atoms.positions - at.positions).mean(0)
+    assert np.abs(com).max() < 1e-8
+
+
+def test_potentiostat_reaches_a_new_target():
+    at = argon(cells=(2, 2, 2), temperature=40.0, seed=5)
+    at.rattle(0.05, seed=5)
+    e0 = md([at], LJModel(), ensemble=Contour(ContourExploration(parallel_drift=0.0)), steps=1, log_interval=1)[0]
+    target = float(e0.log["energy"][0]) + 0.05
+    res = md([at], LJModel(), ensemble=Contour(ContourExploration(energy_target=target, maxstep=0.3)), steps=200,
+             log_interval=1)[0]
+    late = res.log["energy"][res.log["step"] >= 100]
+    assert np.abs(late - target).max() < 5e-3 and abs(late.mean() - target) < 2e-3, np.abs(late - target).max()
+
+
+def test_batching_invariance():
+    kw = dict(ensemble=Contour(ContourExploration(maxstep=0.2, parallel_drift=0.2)), steps=30, seed=7, noise="hash")
+    a, b = argon(seed=1), argon(seed=2, cells=(3, 2, 2))
+    a.rattle(0.05, seed=1)
+    b.rattle(0.05, seed=2)
+    alone = md([a], LJModel(), **kw)[0]
+    both = md([b, a], LJModel(), structure_ids=[1, 0], **kw)[1]
+    assert np.abs(alone.atoms.positions - both.atoms.positions).max() < 1e-10
