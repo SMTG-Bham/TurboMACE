@@ -323,7 +323,7 @@ def test_langevin_piston_matches_torch_sim_npt_langevin():
     ts = pytest.importorskip("torch_sim")
     from torch_sim.integrators import npt_langevin_isotropic_init, npt_langevin_isotropic_step
 
-    temp, p_gpa, dt_fs, steps, n = 60.0, 0.2, 10.0, 1000, 6
+    temp, p_gpa, dt_fs, steps, n = 60.0, 0.2, 10.0, 1200, 6
     ens = NPT(GJF(friction=0.01), LangevinPiston(pressure=p_gpa, compressibility=0.3, tau=500.0, friction=0.005))
     ours, _ = _npt_volumes(ens, dt_fs, steps, n=n, temperature=temp)
 
@@ -332,7 +332,7 @@ def test_langevin_piston_matches_torch_sim_npt_langevin():
                                  torch.device("cpu"), torch.float64)
     kt, dt = units.kB * temp, dt_fs * units.fs
     torch.manual_seed(0)
-    state = npt_langevin_isotropic_init(state, model, kT=kt, dt=dt, alpha=0.01 / units.fs)
+    state = npt_langevin_isotropic_init(state, model, kT=kt, dt=dt, alpha=0.01 / units.fs, b_tau=500 * units.fs)
     vols = []
     for i in range(steps):
         state = npt_langevin_isotropic_step(state, model, dt=dt, kT=kt, external_pressure=p_gpa * units.GPa)
@@ -340,7 +340,7 @@ def test_langevin_piston_matches_torch_sim_npt_langevin():
             vols.append(torch.linalg.det(state.row_vector_cell).abs().numpy() / 32)
     theirs = np.array(vols)
     print(f"volume per atom: turbomace {ours.mean():.4f}, torch-sim {theirs.mean():.4f}")
-    assert abs(theirs.mean() / ours.mean() - 1) < 0.006, (theirs.mean(), ours.mean())
+    assert abs(theirs.mean() / ours.mean() - 1) < 0.004, (theirs.mean(), ours.mean())
 
 
 class _TorchSimLJ:
