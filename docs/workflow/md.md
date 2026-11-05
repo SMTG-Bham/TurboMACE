@@ -152,10 +152,10 @@ r = md(atoms, model, ensemble=NVT(Langevin()), temperature=300, timestep=2.0, st
 The step is the same code as above (`turbomace.md.stepper.MDStepper`, NpT included: the grid's cell follows the
 barostat, the domains keep their fractional bounds, and neighbour lists are rebuilt by the strain-aware skin rule),
 with the per-structure sums (kinetic energy, centre-of-mass momentum, the Bussi chi-square variate, the kinetic
-tensor) reduced over the ranks. Initial velocities come from the structure's
+tensor, the momentum of the Andersen collisions) reduced over the ranks. Initial velocities come from the structure's
 single-GPU stream and the thermostat noise is counter-based (`noise="hash"`, the default here), so a trajectory
 does not depend on the number of GPUs: `md(atoms, model, noise="hash")` on one GPU gives the same trajectory to
-rounding (`tests/test_md_domains.py`: NVE, Langevin, Bussi, Berendsen and NpT, eight ranks against one GPU, positions within
+rounding (`tests/test_md_domains.py`: NVE, Langevin, Bussi, Berendsen, Andersen and NpT with `CRescale` or `BerendsenBarostat`, eight ranks against one GPU, positions within
 1e-8 Å after 30 steps with rebuilds and migration). Results come back in the same form (`MDResult`, `log`,
 `trajectory`), gathered on every rank; `result.domain` is this rank's `DomainSystem`. For systems too large to
 replicate, pass a `turbomace.dd.DistributedAtoms` instead of an `ase.Atoms`, `gather=False` (`result.atoms` is
