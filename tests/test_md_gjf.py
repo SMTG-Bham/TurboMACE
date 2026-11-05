@@ -315,7 +315,19 @@ def test_anisotropic_langevin_piston_volume_fluctuations_give_the_compressibilit
     kappa_fluct *= units.GPa  # 1/GPa
     kappa_fd = -(vols[p1].mean() - vols[p0].mean()) / ((p1 - p0) * 0.5 * (vols[p1].mean() + vols[p0].mean()))
     print(f"anisotropic piston: fluctuation compressibility {kappa_fluct:.4f}/GPa, from mean volumes {kappa_fd:.4f}")
-    assert abs(kappa_fluct / kappa_fd - 1) < 0.25, (kappa_fluct, kappa_fd)
+    assert abs(kappa_fluct / kappa_fd - 1) < 0.10, (kappa_fluct, kappa_fd)
+    # the two measures (dV and dL_x dL_y dL_z) differ in <V> only slightly
+    iso = NPT(GJF(friction=0.01), LangevinPiston(pressure=p0, compressibility=0.3, tau=500.0, friction=0.005))
+    v_iso, _ = _npt_volumes(iso, 20.0, 800, n=8, temperature=temp)
+    assert abs(vols[p0].mean() / v_iso.mean() - 1) < 0.01, (vols[p0].mean(), v_iso.mean())
+
+
+def test_langevin_piston_with_another_thermostat_warns():
+    from turbomace._warn import TurboMACEWarning
+    with pytest.warns(TurboMACEWarning, match="G-JF"):
+        NPT(Langevin(friction=0.01), LangevinPiston(pressure=0.1, compressibility=0.3, tau=500.0))
+    with pytest.warns(TurboMACEWarning, match="G-JF"):
+        NPT(Bussi(tau=100.0), LangevinPiston(pressure=0.1, compressibility=0.3, tau=500.0))
 
 
 def test_langevin_piston_matches_torch_sim_npt_langevin():
