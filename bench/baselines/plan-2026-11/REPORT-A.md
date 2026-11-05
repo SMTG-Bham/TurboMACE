@@ -1,5 +1,7 @@
 # Benchmark plan, agent A report (A100-80, GPU 0, 8 cores slice 0:7, node bear-pg0102u29a)
 
+> Paths below are as run. In the November 2026 cleanup the one-off drivers, summarisers and `ref/` arrays moved to [`archive/bench-plan-2026-11/`](../../../archive/bench-plan-2026-11/) and `logs/` to [`archive/logs/`](../../../archive/logs/); `common.py`, `drv.py`, `kernels.py` and `records.py` stay in `bench/plan/`, and `envs/*.sh` is now `scripts/cluster/envs/`.
+
 Harness: `bench/plan/` (`common.py` driver+worker, `envs/*.sh` per-package Python envs, `run_node.sh` pins GPU 0 and cores,
 `p1.sh p234.sh p56.sh p6b.sh p1e.sh` the exact sweeps run, `summarize.py` makes the tables below, `extract_sx.sh`).
 Usage: `srun --jobid=<id> --overlap -n 1 -c 8 bash bench/plan/run_node.sh --row P1 --pkgs tm,mt --sizes 2,3,4 --prec fp32 [--scope graph|e2e|ase] [--outputs efs] [--batches 1,8] [--model omat0|syn:<variant>[:C]] [--structure srtio3|cho|water]`.

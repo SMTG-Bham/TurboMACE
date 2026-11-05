@@ -1,5 +1,7 @@
 # Kernel micro-benchmarks K1-K7 (A100-80, GPU 0), run 2
 
+> Paths below are as run. In the November 2026 cleanup the one-off drivers, summarisers and `ref/` arrays moved to [`archive/bench-plan-2026-11/`](../../../archive/bench-plan-2026-11/) and `logs/` to [`archive/logs/`](../../../archive/logs/); `common.py`, `drv.py`, `kernels.py` and `records.py` stay in `bench/plan/`, and `envs/*.sh` is now `scripts/cluster/envs/`.
+
 Branch `bench-run2-k`. Driver `bench/plan/kernels.py` (`k_sweep.sh`, `k_all.sh`, `k_rerun*.sh`), tables `python -m bench.plan.summarize K1 ... K7`, plots `bench/baselines/plan-2026-11/plots/k1_conv.png ... k7_pair.png` (`python -m bench.plan.plots`). Records: `bench/baselines/plan-2026-11/K<n>-{tm,mt,mt-cueq}.jsonl` (schema of `bench/plan/common.py` plus `kernel`, `params`, `extra`; `metric.us` is fwd+bwd, `us_fwd`, `us_bwd`, `tflops`, `pct_peak`, `pct_roofline`). Node bear-pg0102u29a, GPU 0 only, host cores c[0:16], fresh process per (package, case), >= 15 CUDA-event samples (up to 50), `provenance` per record. CPU (IceLake) rows were **not run**: job 60765486 was occupied by another agent's CPU campaign.
 
 ## Method

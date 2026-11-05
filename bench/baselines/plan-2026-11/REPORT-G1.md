@@ -1,5 +1,7 @@
 # Benchmark plan, agent G1: GPU driver, setup and fidelity rows (A100-80GB, GPU 1, host cores c[16:32], node bear-pg0102u09a)
 
+> Paths below are as run. In the November 2026 cleanup the one-off drivers, summarisers and `ref/` arrays moved to [`archive/bench-plan-2026-11/`](../../../archive/bench-plan-2026-11/) and `logs/` to [`archive/logs/`](../../../archive/logs/); `common.py`, `drv.py`, `kernels.py` and `records.py` stay in `bench/plan/`, and `envs/*.sh` is now `scripts/cluster/envs/`.
+
 Rows run: D1, D2, D3, D4, D5, U2, F1 and the P2 extension (batch 128-1024, plus torch-sim). Rows NOT run (time): the P1 extension toward 1e6-1e7 atoms (`g1_p1.sh`, written, never started), D3 at 10,000 structures (`d3c`), and every `ase-mt` case of D1 and D3 (see Failures).
 Records: `bench/baselines/plan-2026-11/<row>-<package>.jsonl` (common schema plus `spec` and `variant`; `variant` holds ensemble, optimiser, spline tolerance, ...), checks in `D3-check.jsonl`, `D4-check.jsonl`, every table in `G1-tables.md` (`python -m bench.plan.summarize D1 D2 ...`), plots in `plots/` (`d1_md_throughput`, `d2_md_breakdown`, `d3_relaxation`, `d4_batching`, `d5_interface_overhead`, `u2_dispersion`, `f1_pareto`, `p2_batch`). Drivers: `bench/plan/common.py` (adapters `ase-tm`, `ts-tm`, `ts-mt`, variants), `drv.py` (MD, relax, dispersion workers), `g1_drv.py`, `g1_f1.py`, `g1_p2.sh`, `g1_master.sh`; logs `logs/`.
 

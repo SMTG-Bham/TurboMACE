@@ -1,0 +1,127 @@
+# Changelog
+
+Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLAUDE.md`.
+Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
+notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
+
+## Unreleased
+
+### Repository layout
+
+Old experiment output and reports moved to a new, frozen `archive/` (see
+`archive/README.md`). Every move is a `git mv`, so `git log --follow` keeps the history.
+
+| From | To |
+|---|---|
+| `build/{corr,dens,emb,nl,review}/` (tracked A/B drivers and logs) | `archive/ab-experiments/` |
+| `logs/`, `log.lammps` | `archive/logs/` |
+| `bench/plan/` one-off drivers, summarisers, duplicate env scripts and `ref/*.npz` (122 files) | `archive/bench-plan-2026-11/` |
+| `bench/plan/envs/{cueq,sx,tm}.sh` | `scripts/cluster/envs/` |
+| `bench/cpu_vs_sx/`, `CPU-SPEEDUP.md` | `archive/cpu-vs-sx/` |
+| `REPORT-B.md` | `bench/baselines/plan-2026-11/REPORT-B.md` |
+| `PERF_NOTES.md` | `archive/PERF_NOTES-2026-10.md` |
+| `bench/baselines/consolidation-2026-11/history/` (incl. `first-pass/`) | `archive/consolidation-2026-11-history/` |
+
+- `bench/plan/` keeps only the maintained harness: `common.py`, `drv.py`, `kernels.py`,
+  `records.py` (imported by the tests); it now runs the environment scripts from
+  `scripts/cluster/envs/`.
+- The 13 MB Symmetrix model cache (`bench/plan/sxcache/`) is no longer tracked; it is
+  regenerable and ignored.
+- `.gitignore`: duplicate line removed; `log.lammps`, `*.out`, `*.stats`, `slurm-*` added;
+  `archive/` is exempt from the ignore patterns.
+- Finished items moved from `TODO.md` to this file; the backlog sections of `CLAUDE.md`
+  ("Qualification backlog", "Research experiments", "STILL NEEDS WRITING") moved to `TODO.md`.
+
+## November
+
+### Batched MD and relaxation (#41, #43, #44)
+- NpT MD (#41): isotropic and anisotropic (full-cell) stochastic cell rescaling in
+  `turbomace.md`, on one GPU and with `domains` (cell, grid and domains follow). Average
+  pressure, volume fluctuations and the E20 pressure across rebuilds checked
+  (`docs/workflow/md.md`).
+- `turbomace.dd` load balancing by work (#43): cut planes per axis weighted by edges or
+  measured time (`DomainSystem.rebalance`, `imbalance`, `md(balance=)`).
+- Multi-GPU through `turbomace.md` / `turbomace.relax` (#44): `domains=` runs one structure
+  over a `torch.distributed` job with `turbomace.dd` (NVE, Langevin, Bussi; FIRE, FIRE 2.0,
+  ABC-FIRE, L-BFGS at fixed cell), with counter-based noise (`noise="hash"`) so runs agree
+  with one GPU to rounding. Follow-ups: NpT, variable-cell relax, BFGS (gathered, within the
+  dense budget), checkpoints with automatic resume, per-rank trajectories and load balancing
+  through `md(...)`.
+
+### LAMMPS (#40)
+- `pair_style turbomace` as a LAMMPS plugin (`lammps/`): CUDA engine, per-layer ghost
+  exchange (images on the GPU, other ranks by MPI), native `.tmace` reader in
+  `libturbomace_lammps.so` (no Python), KOKKOS device-resident `turbomace/kk`
+  (`docs/workflow/lammps.md`).
+- CPU engines (`device cpu`, CPU engine halo) and GPU-aware MPI exchange (`gpu_aware`,
+  `turbomace/kk` with `gpu/aware on`; OpenMPI needs `pml ucx`).
+
+### Kernel optimisation (#23)
+- Corr: depth-first union-walk symmetric contraction on CUDA (4.5x faster for correlation 4,
+  neutral for correlation 3) and CPU (channel chunks, 5-13% faster); NVRTC fallback for large
+  monomial sets tested. Slower and reverted: `TM_SYMCON_NB`, `TM_SYMCON_NODES=2`.
+- Residual: CPU conv sender pass fused into the receiver pass through reverse edges
+  (`TM_CONV_FUSE`, 3-4% faster complete call); CUDA variant opt-in only (`TM_CONV_FUSE=1`,
+  not faster on any model). CPU conv node-loop chunk 16 -> 4 (`TM_CONV_CHUNK`, 5-7%).
+  Together OMAT-0 1080 atoms CPU fp32 80.0 -> 72.1 ms, fp64 130.2 -> 115.4 ms. Tried and
+  reverted: CPU software prefetch (`TM_CONV_PF`), edge-blocked conv forward (`TM_FWD_EB`),
+  CUDA grouped small-GEMM kernel (`TM_GLINEAR`).
+- CPU parity with CUDA: engine-owned graph (`prepare_graph`, int32 image shifts with cells)
+  used by md/relax on CPU, `release_workspace`/`memory_report`, lifetime-planned value arena
+  (3x less value memory), first-writer gradient overwrite (~1%), CPU fp32 against mace-torch
+  on all 24 variants (spline and exact). Tried and not kept: non-leaf-only and node-blocked
+  symcon.
+- Readout: fused CUDA readout kernel tried and reverted (readouts < 2% of the CUDA call);
+  CUDA graph replay above 256 atoms gives nothing (limit kept); `cudaGraphExecUpdate` kept on
+  neighbour-list rebuilds under graph replay (`TM_GRAPH_UPDATE`, 0.13-0.19 ms per rebuild).
+- NonLinear block: `nl_gate` fuses node_div -> add -> gate and narrows `linear_res` to the
+  blocks it writes (CPU and CUDA, `TM_NL_FUSE=0` A/B; CUDA 5-8%, CPU 2-7% faster).
+- Exact radial mode on CUDA: `radial="exact"` and the over-budget fallback with a notice,
+  fp64 and fp32; NVRTC conv kernels for materialised weights (Att block and exact radial,
+  1.2-1.7x); chunked forward scratch, per-edge weights in the tile planner and an up-front
+  out-of-memory error when they cannot fit.
+- Attention: AttResidual block benchmarked; lean edge MLP and the first block as an
+  element-pair spline.
+- D3(BJ)/D4 dispersion with ATM and EEQ on CPU models: host OpenMP float64 contexts in every
+  CPU ISA module, checked against the pinned simple-dftd3/dftd4 fixtures and the CUDA
+  contexts.
+
+## October
+
+### Many structures and batched drivers
+- `TurboMACE.compute` for many structures on CUDA: GPU neighbour list from 128 atoms per
+  call, chunks under the automatic atom budget with out-of-memory back-off, any iterable of
+  `ase.Atoms`.
+- Batched relaxation (`turbomace.relax`): FIRE, FIRE 2.0, ABC-FIRE, L-BFGS, BFGS; fixed and
+  variable cell; in-flight refill with a cost model (`refill="auto"` within 1.1% of the best
+  fixed policy); batching never slower than serial (A100 and CPU), so `serial_atoms` is
+  opt-in; element groups when spline tables exceed the budget; A100 benchmarks against
+  torch-sim, mace-torch and ASE.
+- Batched MD (`turbomace.md`): A100 benchmark against torch-sim and ASE (jobs 59752850,
+  59798317): 2-10x faster than torch-sim with the same engine, about 30x faster than
+  torch-sim with mace-torch. Bussi's 318.6 K over the second 0.5 ps of the strained-set
+  benchmark is cells still releasing energy (`bench/diagnose_md_thermostat.py`); after 4 ps,
+  or with `tau` 20 fs, it is 300-301 K.
+
+### Audits and qualification (27-30 October)
+- 30 October audit: atomic numbers and element preselection validated; program weights kept
+  when adding tensors; invalid MD/relax batch controls rejected; exact CUDA allocations
+  guarded against byte-count overflow. CPU fp32 benchmarks and CPU ISA/arena-setting
+  provenance covered by regressions.
+- E16 for FP64 CPU/CUDA: double spline coefficients retained and sampled error measured after
+  storage.
+- E17: undefined geometry rejected on every entry point (CPU engines, Metal host and
+  zero-copy). On CUDA `compute_graph` checks automatically; `compute_torch` stays
+  asynchronous by default, with `check_geometry=True` or an explicit engine check for
+  recoverable errors.
+- CUDA runtime failures invalidate the engine and require reload (out of memory resets it
+  and leaves it usable); capture and resource cleanup are exception-safe and
+  allocation-failure injection is tested.
+- fp32 total energies with large atomic offsets: CPU/CUDA and Metal host outputs preserve
+  double offsets.
+- Scale test above 10k atoms on CPU and Metal (27k atoms in `tests/test_scale.py`, 64k
+  checked by hand).
+
+### Documentation
+- Metal and the comparison benchmarks documented in `README.md`, `docs/` and
+  `bench/README.md`.

@@ -181,7 +181,7 @@ the recorded accuracy reference before interpreting a trained-model run.
 `python -m bench.memory_breakdown model.tmace --sizes 6 12 20 --precision fp32 fp64 --output mem.json`
 loads a fresh CUDA model per size, evaluates a rattled SrTiO3 supercell and prints the engine's device
 memory per atom by category (`CudaEngine.memory_report()`: node values, edge values, edge geometry, graph,
-op workspaces, staging) plus the largest individual values. Results are in `PERF_NOTES.md`.
+op workspaces, staging) plus the largest individual values. Results are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Comparing changes
 
@@ -323,7 +323,7 @@ per size), `turbomace.relax` (refill policies × batching modes) against torch-s
 mace-torch and ASE + mace-torch, in seconds per structure. `--mixed` puts all sizes into one shuffled queue;
 `--batching auto@N` sets `serial_atoms=N`. Rows report the fitted step time (`step_ms_fixed`, `step_us_per_atom`)
 and the median refill cost. `scripts/cluster/relax_sweep.slurm` (A100, `STAGES=` selects stages) and
-`relax_sweep_cpu.slurm` run the sweeps used in `PERF_NOTES.md`.
+`relax_sweep_cpu.slurm` run the sweeps used in `archive/PERF_NOTES-2026-10.md`.
 
 ```bash
 python -m bench.sweep_relax --model build/models/mace-omat-0-medium.model --device gpu --precision fp32 \

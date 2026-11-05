@@ -10,7 +10,7 @@ cells, energy + forces + stress.
 
 then one very large list in a single ``compute()`` call (it used to run out of memory), and the host and GPU
 paths for single structures and small batches, which set the 128-atom threshold in ``compute``. Findings
-and the A100 numbers: ``PERF_NOTES.md`` ("TurboMACE.compute on many structures").
+and the A100 numbers: ``archive/PERF_NOTES-2026-10.md`` ("TurboMACE.compute on many structures").
 
     python -m bench.diagnose_compute --model build/models/mace-omat-0-medium.model --precision fp32
 """

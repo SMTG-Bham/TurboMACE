@@ -43,6 +43,7 @@ from bench.plan.common import append, gpu_mem_mb, n_samples, provenance as commo
 os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+ENVS = ROOT / "scripts" / "cluster" / "envs"
 CACHE = HERE / "cache"
 TILING = Path("/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling")
 PEAK = {"fp32": 19.5e12, "fp64": 9.7e12}
@@ -775,7 +776,7 @@ def worker(case):
 def run_case(case, timeout):
     pkg = case["package"]
     env = {**os.environ, "TM_PROFILE": "1" if pkg == "tm" else "0", "TM_GRAPH": "0", **case.get("env", {})}
-    cmd = ["bash", str(HERE / "envs" / f"{ENV[pkg]}.sh"), "python", "-m", "bench.plan.kernels", "worker", json.dumps(case)]
+    cmd = ["bash", str(ENVS / f"{ENV[pkg]}.sh"), "python", "-m", "bench.plan.kernels", "worker", json.dumps(case)]
     try:
         returncode, out, err = run_worker_process(cmd, timeout, env)
     except subprocess.TimeoutExpired:

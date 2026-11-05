@@ -27,7 +27,7 @@ Values below are original → candidate. Throughput is atoms per completed call 
 | graph-64-forces | 2.4895 → 2.4906 | +0.04% | 25,708 → 25,697 | 563.2 → 562.9 | +0.37% / -0.36% |
 | graph-molecule | 0.0482 → 0.0476 | -1.23% | 82,999 → 84,034 | 562.8 → 562.6 | -2.18% / -0.01% |
 
-† CPU216 is borderline and inconsistent between the two pairs; the 3% threshold was not relaxed. The earlier persistent CPU1000/512 and GPU512 signals are now +1.32%, +1.53% and −0.07% after the simpler construction route. Both the earlier signals and the changes made in response remain in `history/`.
+† CPU216 is borderline and inconsistent between the two pairs; the 3% threshold was not relaxed. The earlier persistent CPU1000/512 and GPU512 signals are now +1.32%, +1.53% and −0.07% after the simpler construction route. Both the earlier signals and the changes made in response remain in [`archive/consolidation-2026-11-history/`](../../../archive/consolidation-2026-11-history/).
 
 | CUDA case | Torch allocator peak MiB, original → candidate |
 |---|---:|
@@ -52,6 +52,6 @@ The original was rebuilt from `git archive ece629b` into isolated wheels with ma
 
 The exact original `bench/suite.py` bytes ran temporarily under `bench/` to retain its root and child-spawn protocol. A guard removes only the TurboMACE editable finder, rejects TurboMACE modules outside the selected frozen bundle, and records module origins/native hashes after measurements. The runner, guard, configurations and package manifests were snapshotted before each final run. `reproduction/*.txt` are immutable source snapshots for replay, not a second maintained benchmark implementation; copy them to `build/consolidation/` as recorded by the commands.
 
-Primary reports are the top-level original/candidate JSONs. `controlled/` and `followup/` retain every repeated sample and strict/reviewed comparison. `load/` contains the final five paired load measurements and fixture recipe. `history/6f03825/` retains the earlier full investigation, regressions, load fixes, profiles and causal construction-path diagnostic; `history/1e1f8bd/` retains its load measurements and the original-only run stopped before candidate timing for the final readonly fix.
+Primary reports are the top-level original/candidate JSONs. `controlled/` and `followup/` retain every repeated sample and strict/reviewed comparison. `load/` contains the final five paired load measurements and fixture recipe. [`archive/consolidation-2026-11-history/6f03825/`](../../../archive/consolidation-2026-11-history/6f03825/) retains the earlier full investigation, regressions, load fixes, profiles and causal construction-path diagnostic; [`1e1f8bd/`](../../../archive/consolidation-2026-11-history/1e1f8bd/) retains its load measurements and the original-only run stopped before candidate timing for the final readonly fix.
 
 This is one host with observable timing variation. CPU216 remains inconclusive; the strict comparator remains incompatible on the documented CMake hash. No result is silently converted into a passing gate. Large binaries, profiler traces and trajectory NPZ files remain local ignored artifacts; their relevant hashes and summaries are retained.

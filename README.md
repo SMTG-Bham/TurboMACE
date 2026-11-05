@@ -43,7 +43,7 @@ model = tm.load("model.tmace", device="cuda",
 See the [dispersion guide](docs/workflow/dispersion.md) for parameters, charge and
 periodicity conventions, resident tensor inputs and current synchronization limits.
 
-See `CONTRIBUTING.md` for the speed-first and clean-room rules, and `PERF_NOTES.md` for profiling notes and what was tried.
+See `CONTRIBUTING.md` for the speed-first and clean-room rules, and `archive/PERF_NOTES-2026-10.md` for the profiling notes and what was tried up to November 2026.
 
 `node_energy=True` returns atomic energies in input atom order, including for
 ragged batches. ASE exposes these through `atoms.get_potential_energies()`.
@@ -203,13 +203,13 @@ CPU, MACE-OMAT-0 medium, SrTiO3 supercells, one Ice Lake node (Xeon 8360Y, OpenM
 | 16 | 320 | 60.5 | 45.4 (1.33×) | 45.1 | 26.9 (1.68×) |
 | 16 | 1080 | 141.4 | 111.2 (1.27×) | 84.5 | 66.7 (1.27×) |
 
-The per-pair spline grids (#23, `TM_PAIR_GRID`) are a memory and load-time win; the speed gain is at most about 3% (CPU fp32 OMAT-0 1080 atoms 73.3 -> 70.8 ms) and absent on CUDA and on CPU fp64 (independent re-measurement, `PERF_NOTES.md`). TurboMACE's fp32 engine is 1.9× faster than its own fp64 one. mace-torch (fp64, same node) takes 1026 ms (1 thread, 40 atoms), 8811 ms (1 thread, 320 atoms), 310 ms (16 threads, 40 atoms) and 2040 ms (16 threads, 320 atoms). One node and one model: treat the ratios as indicative.
+The per-pair spline grids (#23, `TM_PAIR_GRID`) are a memory and load-time win; the speed gain is at most about 3% (CPU fp32 OMAT-0 1080 atoms 73.3 -> 70.8 ms) and absent on CUDA and on CPU fp64 (independent re-measurement, `archive/PERF_NOTES-2026-10.md`). TurboMACE's fp32 engine is 1.9× faster than its own fp64 one. mace-torch (fp64, same node) takes 1026 ms (1 thread, 40 atoms), 8811 ms (1 thread, 320 atoms), 310 ms (16 threads, 40 atoms) and 2040 ms (16 threads, 320 atoms). One node and one model: treat the ratios as indicative.
 
 Setup (first call: load, spline tables, one energy + forces + stress call; 16 Ice Lake cores, A100): MACE-OMAT-0 medium on 320-atom SrTiO3 takes about 0.53 s on the CPU in fp64 (7.4 s before the November 2026 table-build work) and 3.8 s on CUDA in fp32 (13.4 s; most of the rest is NVRTC specialisation); MACE-OFF23 small/medium on water about 0.10 s / 0.16 s on the CPU. `radial="exact"` skips the tables: its first CPU call is about 0.13 s, at about 1.6x the per-call cost of the tables.
 
-These come from a single GPU model and one test system; treat them as indicative. The bare engine call is another 5-10% faster than the torch-sim path (see `PERF_NOTES.md`). `bench/` has the benchmark scripts.
+These come from a single GPU model and one test system; treat them as indicative. The bare engine call is another 5-10% faster than the torch-sim path (see `archive/PERF_NOTES-2026-10.md`). `bench/` has the benchmark scripts.
 
-How it gets there on CUDA: each convolution layer and the symmetric contraction are specialised at load time with NVRTC (paths, Clebsch-Gordan entries and component indices become compile-time constants, so accumulators live in registers). Models whose contraction is very large fall back to the generic kernels automatically; the Att block's materialised weights have their own specialised kernels. Attention models (#23): the first attention block's radial MLP depends only on r and the two species, so it is exported as an element-pair spline radial; later blocks run a lean per-edge MLP whose output GEMM writes the convolution weights directly. On a production-sized synthetic attention model (128x0e+128x1o, 1080-atom SrTiO3, A100) a step takes 15.9 ms in fp64 and 12.6 ms in fp32, 1.9x faster than before, with 2.7x less device memory; on 16 Ice Lake cores (625 atoms) 2.5x faster (see `PERF_NOTES.md`).
+How it gets there on CUDA: each convolution layer and the symmetric contraction are specialised at load time with NVRTC (paths, Clebsch-Gordan entries and component indices become compile-time constants, so accumulators live in registers). Models whose contraction is very large fall back to the generic kernels automatically; the Att block's materialised weights have their own specialised kernels. Attention models (#23): the first attention block's radial MLP depends only on r and the two species, so it is exported as an element-pair spline radial; later blocks run a lean per-edge MLP whose output GEMM writes the convolution weights directly. On a production-sized synthetic attention model (128x0e+128x1o, 1080-atom SrTiO3, A100) a step takes 15.9 ms in fp64 and 12.6 ms in fp32, 1.9x faster than before, with 2.7x less device memory; on 16 Ice Lake cores (625 atoms) 2.5x faster (see `archive/PERF_NOTES-2026-10.md`).
 
 ### Batched relaxation and MD (`turbomace.relax`, `turbomace.md`)
 
