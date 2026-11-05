@@ -1,0 +1,24 @@
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-cap model=omat0 atoms=135 prec=fp64
+Kokkos::OpenMP::initialize WARNING: OMP_PROC_BIND environment variable not set
+  In general, for best performance with OpenMP 4.0 or better set OMP_PROC_BIND=spread and OMP_PLACES=threads
+  For best performance with OpenMP 3.1 set OMP_PROC_BIND=true
+  For unit testing set OMP_PROC_BIND=false
+
+MPI detected: For OpenMP binding to work as intended, MPI ranks must be bound to exclusive CPU sets.
+
+setup {'import_s': 0.09180580172687769, 'load_s': 16.510925992392004}
+first call 0.8676951550878584 rss MB 1280.01953125
+median 22.45 ms  6014 atom-steps/s  cpu_util=16.0
+{"row": "TEST", "package": "sx-cap", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 0.8676951550878584, "atom_steps_per_s": 6014.236066400244, "ms_per_call": 22.446741117164493, "ms_min": 22.41432387381792, "ms_max": 22.478356026113033, "ms_all": [22.462, 22.478, 22.414, 22.432], "peak_rss_mb": 1280.01953125}, "samples": 4, "fidelity": {"E": 1.2470875305923443e-07, "F": 5.0980506702380524e-05, "S": 3.3288251295726656e-07, "ok": false, "ref": "mt-fp64", "E_unit": "eV/atom", "F_unit": "eV/A", "S_unit": "eV/A^3"}, "provenance": {"host": "bear-pg0102u29a.bear.cluster", "affinity_count": 16, "omp_num_threads": 16, "env": {"OMP_NUM_THREADS": "16"}, "date": "2026-11-03 17:02:54", "setup": {"import_s": 0.09180580172687769, "load_s": 16.510925992392004, "first_call_s": 0.8676951550878584, "total_to_first_call_s": 17.611867195926607}, "note": "", "cpu_util_threads": 16.006609874204386}}
+affinity=16 OMP_NUM_THREADS=16 pkg=sx-thr model=omat0 atoms=135 prec=fp64
+Kokkos::OpenMP::initialize WARNING: OMP_PROC_BIND environment variable not set
+  In general, for best performance with OpenMP 4.0 or better set OMP_PROC_BIND=spread and OMP_PLACES=threads
+  For best performance with OpenMP 3.1 set OMP_PROC_BIND=true
+  For unit testing set OMP_PROC_BIND=false
+
+MPI detected: For OpenMP binding to work as intended, MPI ranks must be bound to exclusive CPU sets.
+
+setup {'import_s': 0.09671266889199615, 'load_s': 16.234874334186316}
+first call 0.887531662825495 rss MB 1279.8984375
+median 23.42 ms  5764 atom-steps/s  cpu_util=16.0
+{"row": "TEST", "package": "sx-thr", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 135, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "", "metric": {"first_call_s": 0.887531662825495, "atom_steps_per_s": 5763.7137691058515, "ms_per_call": 23.422398371621966, "ms_min": 23.36398884654045, "ms_max": 23.7309280782938, "ms_all": [23.399, 23.731, 23.364, 23.446], "peak_rss_mb": 1279.8984375}, "samples": 4, "fidelity": {"E": 1.2470875305923443e-07, "F": 5.0980506701492345e-05, "S": 3.3288251296420546e-07, "ok": false, "ref": "mt-fp64", "E_unit": "eV/atom", "F_unit": "eV/A", "S_unit": "eV/A^3"}, "provenance": {"host": "bear-pg0102u29a.bear.cluster", "affinity_count": 16, "omp_num_threads": 16, "env": {"OMP_NUM_THREADS": "16"}, "date": "2026-11-03 17:03:16", "setup": {"import_s": 0.09671266889199615, "load_s": 16.234874334186316, "first_call_s": 0.887531662825495, "total_to_first_call_s": 17.36437234096229}, "note": "", "cpu_util_threads": 15.977345651042482}}

@@ -1,0 +1,17 @@
+units metal
+atom_style atomic
+boundary p p p
+atom_modify map yes
+newton on
+read_data /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/lammps_md/data.sto
+replicate 74 74 74
+pair_style symmetrix/mace/float32/kk no_domain_decomposition streamed_edges direct profile capacity allow_fixed_workspace yes jit_device_artifact /rds/homes/o/ogs353/.cache/symmetrix-jit/artifacts/30914a23062a2000ded7c52c3f39bf0a53cd7992fe1637fd3216ac20775f5978/factorized_cuda_module_gen11_src77f4c4fa72771ca10f3ff9b79e56235ec344efce4570ac8eb5861f0d8d9d1d5a.cubin jit_device_blocks_per_compute_unit 8
+pair_coeff * * /rds/projects/s/scanlodo-sse-workflows/TurboMACE/sxl/omat.json O Ti Sr
+neighbor 0.5 bin
+velocity all create 300.0 1 mom yes rot no
+timestep 0.001
+fix nve all nve
+thermo 1
+thermo_style custom step pe ke etotal press
+thermo_modify format float %.10g
+run 1

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import os
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
@@ -494,7 +495,18 @@ class Exporter:
             if cname not in RESIDUAL_BLOCKS + PLAIN_BLOCKS + NONLINEAR_BLOCKS + ATT_BLOCKS:
                 raise UnsupportedModelError(f"interaction block {cname} not supported")
             if cname in ATT_BLOCKS:  # feature-dependent radial weights: own edge_mlp op
-                layer_cols.append(None)
+                down_tab = self.att_species_down(i, inter, table)
+                if down_tab is None:
+                    layer_cols.append(None)
+                    continue
+                # first layer on the bare species embedding: the MLP input [basis(r), down[s], down[t]] depends
+                # only on (r, Z_s, Z_t), so it is an element-pair radial function (splined like NonLinear's)
+                tw = self.fcn_spec(inter.conv_tp_weights)
+                ncol = tw[-1]["w"].shape[1]
+                groups.append({"layers": tw, "post": "none", "col": col, "ncol": ncol,
+                               "pair": (down_tab, down_tab)})
+                layer_cols.append({"w": col})
+                col += ncol
                 continue
             pair = None
             if cname in NONLINEAR_BLOCKS:  # radial input = [basis, src_emb(Z_s), tgt_emb(Z_t)]
@@ -557,7 +569,8 @@ class Exporter:
             node_irreps = _irreps(inter.node_feats_irreps)
             assert node_irreps == h_irreps, (node_irreps, h_irreps)
             if cname in ATT_BLOCKS:
-                msg, target, sc = self.emit_att_block(i, inter, h, node_irreps, radial, sh_lmax)
+                msg, target, sc = self.emit_att_block(i, inter, h, node_irreps, radial, sh_lmax,
+                                                      pair_col=(layer_cols[i] or {}).get("w"))
                 h, h_irreps = self.emit_product(i, prod, msg, target, sc)
                 feats.append((h, h_irreps))
                 continue
@@ -669,19 +682,42 @@ class Exporter:
         msg = self.emit_linear(gated, f"msg{i}", inter.linear_2, gate_out, target)
         return msg, target, sc
 
-    def emit_att_block(self, i, inter, h, node_irreps, radial, sh_lmax):
+    def att_species_down(self, i, inter, table):
+        """linear_down of the first attention block per element, or None.
+
+        When block ``i`` reads the bare species embedding (the first layer, no joint embedding),
+        ``down[node]`` is a row of this ``[n_el, n_down]`` table, so the block's radial MLP is a function of
+        (r, Z_s, Z_t) and can be splined as an element-pair radial (#23 att). ``TM_ATT_PAIR=0`` at export
+        time keeps the per-edge ``edge_mlp`` op instead (A/B).
+        """
+        if i != 0 or hasattr(self.model, "joint_embedding") or os.environ.get("TM_ATT_PAIR", "1") == "0":
+            return None
+        with torch.no_grad():
+            down = inter.linear_down(torch.as_tensor(table, dtype=torch.float64))
+        return _np(down).copy()
+
+    def emit_att_block(self, i, inter, h, node_irreps, radial, sh_lmax, pair_col=None):
         """RealAgnosticAttResidualInteractionBlock.
 
         Radial weights = MLP([basis(r), down[sender], down[receiver]]) with
         down = linear_down(h). The first MLP layer is split into
         W_r basis(r) + (down W_s)[sender] + (down W_t)[receiver], so the node
         projections are ordinary linears and only the rest runs per edge.
+        With ``pair_col`` (first layer, see ``att_species_down``) the weights are
+        columns of the shared radial op "R" instead.
         """
         P = self.prog
         hid_out = _irreps(inter.skip_linear.irreps_out)
         sc = self.emit_linear(h, f"sc{i}", inter.skip_linear, node_irreps, hid_out)
         up_out = _irreps(inter.linear_up.irreps_out)
         up = self.emit_linear(h, f"up{i}", inter.linear_up, node_irreps, up_out)
+        if pair_col is not None:
+            conv = self.emit_conv(up, f"conv{i}", inter.conv_tp, "R", pair_col, sh_lmax)
+            mid = _irreps(inter.conv_tp.irreps_out)
+            target = _irreps(inter.linear.irreps_out)
+            msg = self.emit_linear(conv, f"msg{i}", inter.linear, mid, target,
+                                   scale=1.0 / float(inter.avg_num_neighbors))
+            return msg, target, sc
         down_irreps = _irreps(inter.linear_down.irreps_out)
         down = self.emit_linear(h, f"down{i}", inter.linear_down, node_irreps, down_irreps)
         layers = self.fcn_spec(inter.conv_tp_weights)

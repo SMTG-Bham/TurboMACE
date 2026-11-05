@@ -1,0 +1,46 @@
+affinity 16
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp64:10 ACE/opt-base ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp64:10 base med 22.5659 min 22.5280 rounds 22.575 22.561 22.571 22.553
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp64:10 pt-nonlinear ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp64:10 off med 22.5234 min 22.4901 rounds 22.543 22.520 22.527 22.515
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp64:10 on med 20.6792 min 20.6367 rounds 20.680 20.681 20.679 20.674
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp32:10 ACE/opt-base ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp32:10 base med 12.3116 min 12.2726 rounds 12.312 12.312 12.320 12.308
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp32:10 pt-nonlinear ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp32:10 off med 12.3054 min 12.2819 rounds 12.310 12.305 12.305 12.303
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp32:10 on med 11.2558 min 11.2271 rounds 11.257 11.255 11.245 11.259
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp64:10 ACE/opt-base ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp64:10 base med 21.2531 min 21.2234 rounds 21.267 21.255 21.251 21.247
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp64:10 pt-nonlinear ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp64:10 off med 21.2690 min 21.1517 rounds 21.276 21.261 21.270 21.268
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp64:10 on med 20.2337 min 20.2004 rounds 20.249 20.230 20.237 20.228
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp32:10 ACE/opt-base ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp32:10 base med 11.2154 min 11.1964 rounds 12.200 11.217 11.212 11.214
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp32:10 pt-nonlinear ['AFF 16']
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp32:10 off med 11.2133 min 11.1954 rounds 11.226 11.212 11.211 11.215
+outer 0 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp32:10 on med 10.6440 min 10.6168 rounds 10.644 10.649 10.642 10.643
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp64:10 ACE/opt-base ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp64:10 base med 22.5367 min 22.5044 rounds 22.621 22.535 22.531 22.538
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp64:10 pt-nonlinear ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp64:10 off med 22.5480 min 22.5126 rounds 23.669 22.543 22.548 22.547
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp64:10 on med 20.6781 min 20.6408 rounds 20.678 20.675 20.680 20.679
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp32:10 ACE/opt-base ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp32:10 base med 12.2947 min 12.2726 rounds 13.325 12.293 12.293 12.296
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp32:10 pt-nonlinear ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp32:10 off med 12.3141 min 12.2737 rounds 12.322 12.311 12.316 12.313
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nl.tmace:cuda:fp32:10 on med 11.2594 min 11.2271 rounds 11.267 11.252 11.253 11.266
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp64:10 ACE/opt-base ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp64:10 base med 21.2439 min 21.2122 rounds 21.776 21.241 21.242 21.246
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp64:10 pt-nonlinear ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp64:10 off med 21.2567 min 21.0811 rounds 21.264 21.262 21.251 21.250
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp64:10 on med 20.2286 min 20.1984 rounds 20.231 20.229 20.223 20.228
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp32:10 ACE/opt-base ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp32:10 base med 11.2097 min 11.1739 rounds 12.216 11.208 11.212 11.207
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp32:10 pt-nonlinear ['AFF 16']
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp32:10 off med 11.2128 min 11.1944 rounds 12.191 11.215 11.210 11.211
+outer 1 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-nonlinear/build/nl/nlm.tmace:cuda:fp32:10 on med 10.6460 min 10.6209 rounds 10.653 10.643 10.640 10.649
+SUMMARY median of round medians (min round)
+nl.tmace:cuda:fp64:10            base   22.557 (  22.531) | off   22.543 (  22.515) | on   20.679 (  20.674)
+nl.tmace:cuda:fp32:10            base   12.310 (  12.293) | off   12.311 (  12.303) | on   11.256 (  11.245)
+nlm.tmace:cuda:fp64:10           base   21.249 (  21.241) | off   21.263 (  21.250) | on   20.230 (  20.223)
+nlm.tmace:cuda:fp32:10           base   11.213 (  11.207) | off   11.213 (  11.210) | on   10.643 (  10.640)

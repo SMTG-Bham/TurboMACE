@@ -14,7 +14,8 @@ Optional inputs (skipped when absent):
 
 - ``TM_MACE_OFF_DIR``: directory with ``MACE-OFF23_small.model`` / ``MACE-OFF23_medium.model``;
 - ``TM_OMAT_MODEL``: the mace-torch MACE-OMAT-0 medium checkpoint;
-- ``TM_LAMMPS_PLUGIN`` and ``TM_LAMMPS_RUN``: as for ``tests/test_lammps.py``.
+- ``TM_LAMMPS_PLUGIN`` and ``TM_LAMMPS_RUN`` (and ``TM_LAMMPS_KK_PLUGIN``, ``TM_LAMMPS_KK_RUN`` for
+  ``turbomace/kk``): as for ``tests/test_lammps.py``.
 """
 
 from __future__ import annotations
@@ -55,6 +56,15 @@ TOL = {
     # tight tables: the remaining spline error is near the fp64 floor (engine-path and decomposition tests)
     "cpu/fp64/spline1e-10": dict(E=5e-13, F=1e-9, S=1e-10, NE=5e-13),
     "cuda/fp64/spline1e-10": dict(E=5e-13, F=1e-9, S=1e-10, NE=5e-13),
+    # att: since #23 the first attention block's radial MLP (a function of r and the two species) is splined like
+    # any other radial; the randomised model's cancellations amplify the spline error (measured 1e-7: E 5.3e-9,
+    # F 3.1e-7, S 3.6e-7, NE 7.0e-9; 1e-10: S 3.1e-10, NE 3.7e-13, relative to outputs of order 1e5)
+    "cpu/fp64/spline1e-7|att": dict(E=2e-8, F=1e-6, S=1.2e-6, NE=2.5e-8),
+    "cuda/fp64/spline1e-7|att": dict(E=2e-8, F=1e-6, S=1.2e-6, NE=2.5e-8),
+    # the first attention block is an element-pair spline radial since #23 (TM_ATT_PAIR; TM_ATT_PAIR=0 meets the
+    # old 5e-13 / 1.5e-12): measured E 5.9e-13, NE 1.75e-12
+    "cpu/fp64/spline1e-10|att": dict(E=1e-12, F=1e-9, S=1e-9, NE=3e-12),
+    "cuda/fp64/spline1e-10|att": dict(E=1e-12, F=1e-9, S=1e-9, NE=3e-12),
     # float32 features and float spline coefficients
     "cpu/fp32/exact": dict(E=1e-6, F=5e-6, S=1e-6, NE=3e-6),
     "cpu/fp32/spline1e-7": dict(E=1e-6, F=5e-6, S=1e-6, NE=3e-6),
@@ -67,6 +77,9 @@ TOL = {
     "cuda/fp32/tf32|att": dict(E=1e-1, F=3e-2, S=1e-2, NE=1e-1),
     # another path of the same engine against its default path
     "path/fp64": 5e-15,
+    # att: since #23 its conv runs the NVRTC kernels for materialised weights, so TM_JIT=0 changes the summation
+    # order of the attention conv too; its cancellations amplify that (7.8e-15 measured on node energies)
+    "path/fp64|att": 3e-14,
     "path/fp32": 2e-6,
     "path/fp32|att": 2e-5,
     # agnesi_zbl's fp32 forces carry about 1.4e-6 rounding error per path, and a path rounds independently of the
@@ -630,13 +643,12 @@ def test_domain_grid(dd_case, tmp_path, ranks, precision, tile_rows):
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("ranks", [1, 2])
-def test_lammps(tmp_path, precision, ranks):
-    """pair_style turbomace (one and two MPI ranks, oversubscribed on the visible GPU) against mace-torch."""
-    from test_lammps import BAR, PLUGIN, RUN, _lammps, _structure, _thermo
+@pytest.mark.parametrize("variant", ["plain", "kk", "cpu"])
+def test_lammps(tmp_path, precision, ranks, variant):
+    """pair_style turbomace (CUDA, and the CPU engine) and turbomace/kk, one and two MPI ranks, against mace-torch."""
+    from test_lammps import BAR, _lammps, _structure, _thermo, _variant
 
-    if not (PLUGIN and os.path.exists(PLUGIN) and RUN):
-        pytest.skip("set TM_LAMMPS_PLUGIN and TM_LAMMPS_RUN to run LAMMPS")
-    _need_cuda()
+    PLUGIN, RUN, extra = _variant(variant)
     from ase.io import write
     from helpers import make_model
     from turbomace.export.mace_export import export_model
@@ -653,7 +665,7 @@ boundary p p p
 atom_modify map array
 read_data data.lmp
 plugin load {PLUGIN}
-pair_style turbomace {path} precision {precision}
+pair_style turbomace {path} precision {precision} {extra}
 pair_coeff * * H C O
 compute vir all pressure NULL virial
 thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6]
@@ -661,16 +673,18 @@ thermo_modify format float %.15g
 dump d all custom 1 f.dump id fx fy fz
 dump_modify d sort id format float %.15g
 run 0
-""")
+""", RUN)
     vals = [float(v) for v in _thermo(out, "Step")]
     fl = np.loadtxt(tmp_path / "f.dump", skiprows=9)
     fl = fl[np.argsort(fl[:, 0]), 1:4]
     p = np.array(vals[2:8]) / BAR  # pressure tensor = -stress
     S = -np.array([[p[0], p[3], p[4]], [p[3], p[1], p[5]], [p[4], p[5], p[2]]])
     got = {"energy": np.array([vals[1]]), "forces": fl, "stress": S[None]}
-    key = "cuda/fp64/spline1e-7" if precision == "fp64" else "cuda/fp32/spline1e-7"
+    dev = "cpu" if variant == "cpu" else "cuda"
+    key = f"{dev}/fp64/spline1e-7" if precision == "fp64" else f"{dev}/fp32/spline1e-7"
     tol = T(key)
-    check_mace(f"LAMMPS pair_style turbomace, {ranks} rank(s)", precision, "residual", ref, got, tol)
+    style = {"kk": "turbomace/kk", "cpu": "turbomace (CPU)"}.get(variant, "turbomace")
+    check_mace(f"LAMMPS pair_style {style}, {ranks} rank(s)", precision, "residual", ref, got, tol)
 
 
 # -------------------------------------------------------------------------------------------- real models

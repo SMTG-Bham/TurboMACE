@@ -73,7 +73,7 @@ def main(argv=None):
     import torch
 
     from bench.compare_common import environment, load_mace_model, table, write_json
-    from bench.compare_md import TS_INTEGRATORS
+    from bench.compare_md import TS_INTEGRATORS, turbomace_ensemble
     from bench.compare_relax import model_factory
     from bench.sweep_relax import structures_of
 
@@ -90,8 +90,8 @@ def main(argv=None):
     log_intervals = [int(x) for x in args.log_interval.split(",")]
     skins = [float(x) for x in args.skin.split(",")]
     sizes = [int(s) for s in args.sizes.split(",")] + ([int(s) for s in LARGE.split(",")] if args.large else [])
-    md_kw = dict(ensemble=args.ensemble, temperature=args.temperature, timestep=args.timestep,
-                 friction=args.friction, tau=args.tau, seed=args.seed)
+    md_kw = dict(ensemble=turbomace_ensemble(args.ensemble, args.friction, args.tau), temperature=args.temperature,
+                 timestep=args.timestep, seed=args.seed)
     rows = []
 
     def sync():

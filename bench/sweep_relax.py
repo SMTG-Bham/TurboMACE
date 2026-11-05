@@ -90,7 +90,7 @@ def main(argv=None):
     import torch
 
     from bench.compare_common import environment, load_mace_model, table, write_json
-    from bench.compare_relax import TS_OPTIMIZERS, model_factory
+    from bench.compare_relax import TS_OPTIMIZERS, model_factory, turbomace_relax_args
 
     tools = args.tools.split(",")
     cell = args.cell == "variable"
@@ -151,14 +151,14 @@ def main(argv=None):
         if "turbomace" in tools:
             from turbomace.relax import relax
 
-            relax(structs[:2], tm, optimizer=args.optimizer, fmax=args.fmax, steps=5, relax_cell=cell)  # warm-up
+            relax(structs[:2], tm, **turbomace_relax_args(args.optimizer, cell), fmax=args.fmax, steps=5)  # warm-up
             for batching in args.batching.split(","):
                 mode, _, serial_atoms = batching.partition("@")
                 for refill in refills:
                     sync()
                     t = time.perf_counter()
-                    res, st = relax(structs, tm, optimizer=args.optimizer, fmax=args.fmax, steps=args.steps,
-                                    relax_cell=cell, refill=refill, batching=mode, return_stats=True,
+                    res, st = relax(structs, tm, **turbomace_relax_args(args.optimizer, cell), fmax=args.fmax,
+                                    steps=args.steps, refill=refill, batching=mode, return_stats=True,
                                     max_atoms=args.max_atoms,
                                     serial_atoms=int(serial_atoms) if serial_atoms else None)
                     sync()

@@ -1,0 +1,230 @@
+"""One capacity probe in its own process: build a SrTiO3 (or water) system of about N atoms, evaluate energy +
+forces + stress for a package, print one ``PROBE_JSON {...}`` line. Run by ``bench.plan.capacity``.
+
+    python -m bench.plan.probe --package tm --precision fp32 --atoms 100000 --calls 2
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import resource
+import sys
+import threading
+import time
+
+import numpy as np
+
+ROOT = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE"
+MODELS = {
+    "omat0": dict(mace=f"{ROOT}/models/mace-omat-0-medium.model", tmace=f"{ROOT}/omat.tmace",
+                  sx=f"{ROOT}/sxl/omat.json"),
+    "off23m": dict(mace=f"{ROOT}/models/MACE-OFF23_medium.model", tmace=f"{ROOT}/models/off_medium.tmace",
+                   sx=f"{ROOT}/sxl/off23m.json"),
+}
+
+
+def perovskite(n_atoms: int, seed: int = 0, rattle: float = 0.02):
+    """Rattled SrTiO3 supercell of 5*nx*ny*nz >= n_atoms atoms, as cubic as possible."""
+    from ase import Atoms
+    cells = max(1, -(-n_atoms // 5))
+    nx = max(1, int(round(cells ** (1 / 3))))
+    ny = nx
+    nz = max(1, -(-cells // (nx * ny)))
+    a = 3.905
+    unit = Atoms("SrTiO3", scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]],
+                 cell=np.eye(3) * a, pbc=True)
+    at = unit * (nx, ny, nz)
+    at.rattle(rattle, seed=seed)
+    return at
+
+
+def water(n_atoms: int, seed: int = 0):
+    """Rattled water box (3 atoms per molecule on a cubic lattice, 1 g/cc)."""
+    from ase import Atoms
+    mol = n_atoms // 3
+    k = int(np.ceil(mol ** (1 / 3)))
+    L = (18.015 / 6.022e23 * 1e24) ** (1 / 3)  # A per molecule
+    base = np.array([[0, 0, 0], [0.9572, 0, 0], [-0.24, 0.927, 0]])
+    pos, nums = [], []
+    for i in range(mol):
+        ix, iy, iz = i % k, (i // k) % k, i // (k * k)
+        pos += list(base + np.array([ix, iy, iz]) * L)
+        nums += [8, 1, 1]
+    at = Atoms(nums, positions=pos, cell=np.eye(3) * (k * L), pbc=True)
+    at.rattle(0.05, seed=seed)
+    return at
+
+
+class DeviceWatch:
+    """Peak device memory in use (whole device, incl. cudaMalloc outside torch) above the start baseline."""
+
+    def __init__(self):
+        import torch
+        self.torch = torch
+        torch.cuda.init()
+        torch.zeros(1, device="cuda")
+        self.base = self.used()
+        self.peak = self.base
+        self.stop = False
+        self.t = threading.Thread(target=self.run, daemon=True)
+        self.t.start()
+
+    def used(self):
+        free, tot = self.torch.cuda.mem_get_info()
+        return tot - free
+
+    def run(self):
+        while not self.stop:
+            try:
+                self.peak = max(self.peak, self.used())
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.02)
+
+    def finish(self):
+        self.stop = True
+        self.peak = max(self.peak, self.used())
+        return (self.peak - self.base) / 2**20
+
+
+class DriverWatch(DeviceWatch):
+    """Same as DeviceWatch without torch (CUDA driver API on the primary context), for the Symmetrix process."""
+
+    def __init__(self):
+        import ctypes
+        self.lib = ctypes.CDLL("libcuda.so.1")
+        self.ct = ctypes
+        self.lib.cuInit(0)
+        dev = ctypes.c_int()
+        self.lib.cuDeviceGet(ctypes.byref(dev), 0)
+        self.ctx = ctypes.c_void_p()
+        self.lib.cuDevicePrimaryCtxRetain(ctypes.byref(self.ctx), dev)
+        self.lib.cuCtxSetCurrent(self.ctx)
+        self.base = self.used()
+        self.peak = self.base
+        self.stop = False
+        self.t = threading.Thread(target=self.run, daemon=True)
+        self.t.start()
+
+    def used(self):
+        free, tot = self.ct.c_size_t(), self.ct.c_size_t()
+        self.lib.cuCtxSetCurrent(self.ctx)
+        self.lib.cuMemGetInfo_v2(self.ct.byref(free), self.ct.byref(tot))
+        return tot.value - free.value
+
+
+def make_calc(a):
+    m = MODELS[a.model]
+    f32 = a.precision == "fp32"
+    if a.package in ("tm", "tm-tiled"):
+        import turbomace
+        tm = turbomace.load(m["tmace"], device="cuda", precision=a.precision, spline_tol=a.spline_tol)
+        if a.package == "tm":
+            tm.engine.auto_tile = False
+            tm.engine.tile_rows = 0
+        return tm, "e2e"
+    if a.package in ("mt", "mt-cueq"):
+        from mace.calculators import MACECalculator
+        kw = dict(enable_cueq=True) if a.package == "mt-cueq" else {}
+        return MACECalculator(model_paths=m["mace"], device="cuda",
+                              default_dtype="float32" if f32 else "float64", **kw), "ase"
+    if a.package in ("sx-cap", "sx-thr"):
+        from symmetrix import Symmetrix
+        kw = json.loads(a.sx_kw) if a.sx_kw else {}
+        c = Symmetrix(m["sx"], dtype="float32" if f32 else "float64", use_kokkos=True, streamed_edges="direct",
+                      execution_profile="capacity" if a.package == "sx-cap" else "speed", **kw)
+        return c, "ase"
+    raise SystemExit(f"unknown package {a.package}")
+
+
+def evaluate(calc, at, package):
+    if package.startswith("tm"):
+        return calc.compute(at, forces=True, stress=True, max_atoms=len(at))
+    at.calc = calc
+    return dict(energy=at.get_potential_energy(), forces=at.get_forces(),
+                stress=at.get_stress() if (at.pbc.all() and not os.environ.get('PROBE_NOSTRESS')) else None)
+
+
+def versions():
+    import importlib.metadata as md
+    v = {}
+    for k in ("torch", "mace-torch", "cuequivariance", "cuequivariance-torch", "cuequivariance-ops-torch-cu12",
+              "symmetrix-xl", "symmetrix", "e3nn", "ase", "turbomace"):
+        try:
+            v[k] = md.version(k)
+        except Exception:  # noqa: BLE001
+            pass
+    return v
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--package", required=True)
+    ap.add_argument("--model", default="omat0")
+    ap.add_argument("--structure", default="srtio3")
+    ap.add_argument("--precision", default="fp32")
+    ap.add_argument("--atoms", type=int, required=True)
+    ap.add_argument("--calls", type=int, default=2)
+    ap.add_argument("--spline-tol", type=float, default=1e-7)
+    ap.add_argument("--sx-kw", default="", help="JSON of extra Symmetrix() keyword arguments")
+    ap.add_argument("--dump", default="", help="save E/F/S of the first call to this npz (fidelity)")
+    a = ap.parse_args()
+    out = dict(package=a.package, atoms_requested=a.atoms, precision=a.precision, model=a.model,
+               affinity_cores=len(os.sched_getaffinity(0)), versions=versions())
+    t_start = time.perf_counter()
+    try:
+        notorch = a.package.startswith('sx')  # symmetrix runs without torch in the process (own CUDA/Kokkos context)
+        if not notorch:
+            import torch
+        watch = DeviceWatch() if not notorch else DriverWatch()
+        at = perovskite(a.atoms, rattle=float(os.environ.get("PROBE_RATTLE", 0.02))) if a.structure == "srtio3" else water(a.atoms)
+        out["atoms"] = len(at)
+        t0 = time.perf_counter()
+        calc, scope = make_calc(a)
+        out["scope"], out["load_s"] = scope, time.perf_counter() - t0
+        times = []
+        rng = np.random.default_rng(0)
+        for i in range(a.calls):
+            if i:
+                at.positions += 0.002 * rng.normal(size=at.positions.shape)
+            t0 = time.perf_counter()
+            r = evaluate(calc, at, a.package)
+            if not notorch:
+                torch.cuda.synchronize()
+            times.append(time.perf_counter() - t0)
+            if i == 0 and a.dump:
+                np.savez(a.dump, E=r["energy"], F=r["forces"], S=r["stress"])
+            if i == 0:
+                out["first_call_s"] = times[0]
+                if a.package.startswith("tm"):
+                    try:
+                        out["memory_report"] = {k: int(v) for k, v in dict(calc.engine.memory_report()).items()
+                                                if isinstance(v, (int, float))}
+                    except Exception as e:  # noqa: BLE001
+                        out["memory_report_error"] = repr(e)
+        out["call_s"] = times
+        if a.package.startswith("sx"):
+            try:
+                out["sx_plan"] = str(getattr(calc, "execution_plan", ""))[:1500]
+                out["sx_jit"] = [str(getattr(calc, k, None)) for k in ("jit_status", "jit_reason")]
+            except Exception:  # noqa: BLE001
+                pass
+        if watch:
+            out["peak_mem_mb"] = watch.finish()
+            out["bytes_per_atom"] = out["peak_mem_mb"] * 2**20 / len(at)
+        out["status"] = "ok"
+    except BaseException as e:  # noqa: BLE001
+        msg = repr(e)
+        low = msg.lower()
+        oom = any(k in low for k in ("out of memory", "outofmemory", "cudamalloc", "memoryerror", "bad_alloc", "failed to allocate", "memory space"))
+        out["status"] = "oom" if oom else "failed"
+        out["reason"] = msg[:400] + (" ... " + msg[-350:] if len(msg) > 750 else msg[400:])
+    out["wall_s"] = time.perf_counter() - t_start
+    out["host_rss_gb"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
+    print("PROBE_JSON " + json.dumps(out), flush=True)
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()

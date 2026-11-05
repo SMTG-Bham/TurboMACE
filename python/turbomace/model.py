@@ -17,6 +17,7 @@ RESERVED : dict of str to int
 from __future__ import annotations
 
 import operator
+import os
 import re
 import warnings
 from dataclasses import dataclass
@@ -57,8 +58,10 @@ def default_spline_budget(device: str = "cpu") -> int:
     """Default spline-table memory budget (bytes) for a device (#21).
 
     CUDA: 1/16 of the GPU's memory, between 512 MiB and 4 GiB (4 GiB on an 80 GB A100, 1 GiB on a 16 GB card);
-    MACE-OMAT-0 medium needs 871 MB (fp32) and 1742 MB (fp64) for three elements. CPU: 2 GiB (host memory is
-    rarely the limit, and over budget the CPU falls back to the exact MLP, about 20x slower). Metal: 512 MiB."""
+    MACE-OMAT-0 medium needs 232 MiB (fp32) and 464 MiB (fp64) for three elements with per-pair grids
+    (TM_PAIR_GRID=0, the shared grid: 871 / 1742 MiB) and 1979 MiB in fp64 for eight
+    ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, pairs with equal radii sums sharing tables). CPU: 2 GiB (host memory is
+    rarely the limit, and over budget the CPU falls back to the exact MLP, about 1.6x slower). Metal: 512 MiB."""
     if device.startswith("cuda"):
         try:
             import torch
@@ -74,7 +77,7 @@ def default_spline_budget(device: str = "cpu") -> int:
 
 
 def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: float = 1e-7,
-          spline_mem_budget: int = 512 << 20):
+          spline_mem_budget: int = 512 << 20, fuse: Optional[bool] = None):
     """Build a C++ engine from a program.
 
     Parameters
@@ -93,7 +96,11 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
     spline_mem_budget : int, optional
         Maximum size in bytes of the spline tables (default 512 MiB here; :class:`TurboMACE` passes the
         per-device :func:`default_spline_budget`). If the tables would be
-        larger the CPU engine falls back to the exact MLP, and the CUDA engine raises an error.
+        larger the CPU and CUDA engines fall back to the exact MLP with a warning.
+    fuse : bool, optional
+        Fuse the ``node_div -> add -> gate`` chain of the NonLinear interaction block into one
+        ``nl_gate`` op (:func:`fuse_nl_gate`). The default fuses unless ``TM_NL_FUSE=0`` or the
+        engine is the Metal engine (which has no ``nl_gate``).
 
     Returns
     -------
@@ -114,9 +121,8 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
                 ids[name] = len(ids)
     meta = program.meta
     n_el = len(meta["atomic_numbers"])
-    eng = (engine_cls or _isa.cpu.Engine)(len(ids), n_el, meta["sh_lmax"], meta["r_max"])
-    eng.set_options(spline, spline_tol, spline_mem_budget)
     T = program.tensors
+    calls = []
     for op in program.ops:
         a, prm = op.attrs, op.params
         ints: Dict[str, np.ndarray] = {}
@@ -241,8 +247,111 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
             reals["e0"] = _f64(T[prm["e0"]])
         else:
             raise ValueError(f"cannot lower op {k}")
-        eng.add_op(k, [ids[i] for i in op.inputs], ids[op.output], ints, reals)
+        calls.append((k, [ids[i] for i in op.inputs], ids[op.output], ints, reals))
+    if fuse is None:
+        metal = getattr(_core, "MetalEngine", None)
+        fuse = _nl_fuse_enabled() and not (metal is not None and engine_cls is metal)
+    if fuse:
+        calls, ids = fuse_nl_gate(calls, ids)
+    eng = (engine_cls or _isa.cpu.Engine)(len(ids), n_el, meta["sh_lmax"], meta["r_max"])
+    eng.set_options(spline, spline_tol, spline_mem_budget)
+    for k, ins, out, ints, reals in calls:
+        eng.add_op(k, ins, out, ints, reals)
     return eng, ids
+
+
+def _nl_fuse_enabled() -> bool:
+    import os
+
+    return os.environ.get("TM_NL_FUSE", "1").strip() != "0"
+
+
+def fuse_nl_gate(calls, ids):
+    """Fuse the NonLinear interaction block's ``node_div -> add -> gate`` chain into one op (#23).
+
+    ``gate(node_div(m1, rho) + res)`` becomes ``nl_gate(m1, rho, res)``: the engines form
+    ``x = m1 / (a rho + b) + res`` per node inside the gate kernel, so the two intermediate node values
+    (as wide as the gate input) are neither written nor read, in the forward or the backward pass. When
+    ``res`` comes from a linear that is its only consumer and leaves some output blocks without a path
+    (the block's ``linear_res`` maps the hidden features to the gate's wider irreps: layer 0 reaches only
+    the scalars), that linear is narrowed to the blocks it writes and ``res_blocks`` maps each of its
+    blocks to the gate input block it adds to. The same rewrite is in the native reader
+    (``tmace_reader.cpp``); change them together.
+
+    Parameters
+    ----------
+    calls : list of tuple
+        ``(kind, inputs, output, ints, reals)`` per op, as passed to ``add_op``.
+    ids : dict of str to int
+        Value name to id.
+
+    Returns
+    -------
+    calls, ids
+        The rewritten calls and the value ids, renumbered without the removed values (reserved ids
+        unchanged).
+    """
+    calls = [list(c) for c in calls]
+    producer = {c[2]: j for j, c in enumerate(calls)}
+    uses: Dict[int, int] = {}
+    for c in calls:
+        for v in c[1]:
+            uses[v] = uses.get(v, 0) + 1
+    dead = set()
+    for j, c in enumerate(calls):
+        if c[0] != "gate" or len(c[1]) != 1:
+            continue
+        s = c[1][0]
+        ja = producer.get(s)
+        if ja is None or calls[ja][0] != "add" or uses.get(s) != 1 or ja in dead:
+            continue
+        p, q = calls[ja][1]
+        if p == q:
+            continue
+        jd = None
+        for d_, res in ((p, q), (q, p)):
+            k_ = producer.get(d_)
+            if k_ is not None and calls[k_][0] == "node_div" and uses.get(d_) == 1 and k_ not in dead:
+                jd = k_
+                break
+        if jd is None:
+            continue
+        m1, rho = calls[jd][1]
+        if res in (m1, rho) or m1 == rho:
+            continue
+        xin = calls[j][3]["irreps_in"].reshape(-1, 3)
+        res_blocks = list(range(len(xin)))
+        jr = producer.get(res)
+        if jr is not None and calls[jr][0] in ("linear", "elem_linear") and uses.get(res) == 1 and \
+                "bias_blocks" not in calls[jr][3]:
+            ri, rr = calls[jr][3], calls[jr][4]
+            paths = ri["paths"].reshape(-1, 2)
+            hit = sorted(set(int(bo) for bo in paths[:, 1]))
+            if 0 < len(hit) < len(xin):
+                remap = {bo: k_ for k_, bo in enumerate(hit)}
+                ri = dict(ri)
+                ri["irreps_out"] = ri["irreps_out"].reshape(-1, 3)[hit].reshape(-1)
+                ri["paths"] = np.array([[bi, remap[int(bo)]] for bi, bo in paths], dtype=np.int64).reshape(-1)
+                calls[jr][3] = ri
+                res_blocks = hit
+        ints = dict(c[3])
+        ints["res_blocks"] = _i64(res_blocks)
+        reals = dict(c[4])
+        reals["a"], reals["b"] = calls[jd][4]["a"], calls[jd][4]["b"]
+        calls[j] = ["nl_gate", [m1, rho, res], c[2], ints, reals]
+        dead.update((ja, jd))
+    if not dead:
+        return [tuple(c) for c in calls], ids
+    calls = [c for j, c in enumerate(calls) if j not in dead]
+    used = set(RESERVED.values())
+    for c in calls:
+        used.update(c[1])
+        used.add(c[2])
+    order = sorted(used)
+    new_id = {v: k for k, v in enumerate(order)}
+    calls = [(c[0], [new_id[v] for v in c[1]], new_id[c[2]], c[3], c[4]) for c in calls]
+    ids = {name: new_id[v] for name, v in ids.items() if v in new_id}
+    return calls, ids
 
 
 @dataclass
@@ -298,14 +407,14 @@ class TurboMACE:
         ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
     radial : str, optional
         ``"spline"`` (default) evaluates the radial functions from splines; ``"exact"`` evaluates
-        the radial MLP directly. CUDA and Metal only support ``"spline"``.
+        the radial MLP directly (CPU and CUDA). Metal only supports ``"spline"``.
     spline_tol : float, optional
         Spline accuracy relative to the column maximum (default ``1e-7``). Ignored for
         ``radial="exact"``.
     spline_mem_budget : int, optional
         Largest size in bytes of the spline tables. Default (``None``): :func:`default_spline_budget`
         for the device (CUDA: 1/16 of GPU memory between 512 MiB and 4 GiB; CPU: 2 GiB; Metal: 512 MiB).
-        Above it the CPU falls back to the exact MLP and CUDA/Metal raise an error.
+        Above it the CPU and CUDA fall back to the exact MLP (with a warning) and Metal raises an error.
     elements : sequence of int, optional
         Atomic numbers of the elements to prepare the engine for in advance. Elements that
         appear in a graph are always added automatically, so this only avoids re-preparing the
@@ -346,7 +455,7 @@ class TurboMACE:
     ------
     ValueError
         If ``device``, ``radial`` or ``precision`` is invalid, or ``radial="exact"`` is requested
-        on CUDA.
+        on Metal.
     RuntimeError
         If a CUDA device is requested but the package was built without CUDA support.
     """
@@ -369,10 +478,13 @@ class TurboMACE:
             from .dispersion import Dispersion
             if not isinstance(dispersion, Dispersion):
                 raise TypeError("dispersion must be a turbomace.Dispersion configuration or None")
-            if not self.is_cuda:
-                raise ValueError("dispersion requires a CUDA model; pass device='cuda'")
-            if not getattr(_core, "has_dispersion", False):
+            if self.device == "metal":
+                raise ValueError("dispersion is not available on the Metal backend yet; use device='cpu' "
+                                 "or device='cuda'")
+            if self.is_cuda and not getattr(_core, "has_dispersion", False):
                 raise RuntimeError("turbomace was built without CUDA dispersion support")
+            if not self.is_cuda and not getattr(_core, "has_host_dispersion", False):
+                raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
         self.dispersion = dispersion
         if self.is_cuda:
             idx = int(self.device.split(":")[1]) if ":" in self.device else 0
@@ -402,8 +514,6 @@ class TurboMACE:
         if self.is_cuda:
             import functools
 
-            if radial != "spline":
-                raise ValueError("the CUDA backend evaluates radial functions from spline tables")
             cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[precision]
             engine_cls = functools.partial(getattr(_core, cls), device=idx)
         elif self.is_metal:
@@ -420,11 +530,19 @@ class TurboMACE:
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
         self._hx_id = self.value_ids.get("hx")
+        # joint embedding with per-system features only: the engine gathers one row per system to the atoms, and
+        # the last rows are reused while the features do not change (#23; TM_EMB_SYSTEM=0: per-atom rows, A/B)
+        from .embedding import per_system
+
+        self._hx_per_system = (self._hx_id is not None and not self.is_metal and per_system(program)
+                               and os.environ.get("TM_EMB_SYSTEM", "1") not in ("0", ""))
+        self._hx_cache = None  # (key, rows: numpy array (CPU) or device tensor (CUDA))
         self._prepared = None  # (version, N, E, S) of the graph the CUDA engine owns (prepare_graph)
         self._dispersion_state = None
         if dispersion is not None:
             from .dispersion import _DispersionState
-            self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers, idx)
+            self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers,
+                                                      idx if self.is_cuda else "cpu")
         if elements is not None:
             self.engine.set_present_elements(self.species_of(elements).tolist())
 
@@ -507,11 +625,13 @@ class TurboMACE:
         """Evaluate the joint embedding (if any) and hand it to the engine."""
         if self._hx_id is None:
             return None
+        feats = {k: (v.cpu().numpy() if hasattr(v, "cpu") else np.asarray(v))
+                 for k, v in (features or {}).items()}
+        if self._hx_per_system:
+            return self._set_system_features(int(n_systems), feats)
         from .embedding import joint_embedding
 
         sys_np = system.cpu().numpy() if hasattr(system, "cpu") else np.asarray(system)
-        feats = {k: (v.cpu().numpy() if hasattr(v, "cpu") else np.asarray(v))
-                 for k, v in (features or {}).items()}
         hx = joint_embedding(self.program, sys_np, n_systems, feats)
         if self.is_cuda:
             import torch
@@ -522,8 +642,33 @@ class TurboMACE:
         self.engine.set_input(self._hx_id, _f64(hx))
         return None
 
+    def _set_system_features(self, n_systems, feats):
+        """Per-system embedding rows (``graph_embedding``), cached by feature values; the engine gathers them."""
+        from .embedding import graph_embedding
+
+        key = None  # object arrays' bytes are pointers, not values: no cache
+        if all(v.dtype.kind in "biuf" for v in feats.values()):
+            key = (n_systems,) + tuple(sorted((k, v.dtype.str, v.shape, v.tobytes()) for k, v in feats.items()))
+        c = self._hx_cache
+        if key is not None and c is not None and c[0] == key:
+            rows = c[1]
+            if self.is_cuda:  # the engine holds a raw pointer: the cached tensor keeps it alive
+                self.engine.set_input_ptr(self._hx_id, rows.data_ptr(), rows.numel(), True)
+            return rows  # CPU: the engine still holds these rows
+        hx = graph_embedding(self.program, n_systems, feats)
+        if self.is_cuda:
+            import torch
+
+            rows = torch.as_tensor(hx, dtype=torch.float64, device=self.device).contiguous()
+            self.engine.set_input_ptr(self._hx_id, rows.data_ptr(), rows.numel(), True)
+        else:
+            rows = hx
+            self.engine.set_input(self._hx_id, _f64(hx), True)
+        self._hx_cache = (key, rows)
+        return rows
+
     def prepare_graph(self, species, system, sender, receiver, image_shifts, n_systems: int, version: int):
-        """CUDA: build the internal graph of a neighbour list and keep its image indices, without evaluating.
+        """CUDA and CPU: build the internal graph of a neighbour list and keep its image indices, without evaluating.
 
         Later :meth:`compute_torch` calls with the same ``version`` (and atom and system counts) may pass
         ``sender=receiver=shifts=None`` and the current ``cells``: the engine reads none of the caller's edge
@@ -533,7 +678,7 @@ class TurboMACE:
         Parameters
         ----------
         species, system : torch.Tensor
-            int32 ``(N,)`` on the model's CUDA device.
+            int32 ``(N,)`` on the model's device (CPU tensors for a CPU model).
         sender, receiver : torch.Tensor
             int32 ``(E,)``.
         image_shifts : torch.Tensor
@@ -545,8 +690,22 @@ class TurboMACE:
         """
         import torch
 
-        if not self.is_cuda:
-            raise ValueError("prepare_graph needs a CUDA model")
+        if self.is_metal:
+            raise ValueError("prepare_graph needs a CUDA or CPU model")
+        if not self.is_cuda:  # the CPU engine keeps the graph and the image indices on the host
+            N, E, S = int(species.shape[0]), int(sender.shape[0]), int(n_systems)
+            arrays = []
+            for name, t, shape in (("species", species, (N,)), ("system", system, (N,)), ("sender", sender, (E,)),
+                                   ("receiver", receiver, (E,)), ("image_shifts", image_shifts, (E, 3))):
+                if not (isinstance(t, torch.Tensor) and t.device.type == "cpu" and t.dtype == torch.int32
+                        and t.is_contiguous() and t.shape == shape):
+                    raise ValueError(f"{name} must be a contiguous int32 CPU tensor of shape {shape}")
+                arrays.append(t.numpy())
+            if int(version) < 0:
+                raise ValueError("prepare_graph needs a non-negative graph version")
+            self.engine.prepare_graph(*arrays, S, int(version))
+            self._prepared = (int(version), N, E, S)
+            return
         dev = torch.device("cuda", int(self.device.split(":")[1]) if ":" in self.device else 0)
         N, E, S = int(species.shape[0]), int(sender.shape[0]), int(n_systems)
         for name, t, shape in (("species", species, (N,)), ("system", system, (N,)), ("sender", sender, (E,)),
@@ -613,7 +772,7 @@ class TurboMACE:
         receiver : torch.Tensor
             Edge receiver atoms, int32, shape ``(E,)``.
         shifts : torch.Tensor
-            Cartesian edge shift vectors, float64, shape ``(E, 3)``, in Angstrom. On a CUDA model also
+            Cartesian edge shift vectors, float64, shape ``(E, 3)``, in Angstrom. On a CUDA or CPU model also
             int32 integer image indices ``(E, 3)``: the shift is then ``shifts @ cells[system]`` of the
             receiver's system, formed inside the engine (12 instead of 24 bytes per edge, and no
             per-step shift update when the cell changes); ``cells`` is then required.
@@ -638,9 +797,9 @@ class TurboMACE:
             preserves asynchronous execution and requires valid geometry from the caller.
             CPU and Metal always validate geometry, independently of this option.
         cells, pbc : array_like, optional
-            Required with integer ``shifts``: ``cells`` as a contiguous float64 tensor ``(S, 3, 3)`` on the
-            model's CUDA device. Required with dispersion: row-vector cells in Angstrom, shape ``(S, 3, 3)``,
-            and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
+            Required with integer ``shifts`` or an engine-owned graph: ``cells`` as a contiguous float64
+            tensor ``(S, 3, 3)`` on the model's device (CUDA or CPU). Required with dispersion:
+            row-vector cells in Angstrom, shape ``(S, 3, 3)``, and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
             device-to-host transfer. D4 requires all or no periodic directions per system.
         atomic_numbers : array_like, optional
             Atomic numbers in input atom order. If omitted, reconstructed from the model's
@@ -703,11 +862,12 @@ class TurboMACE:
         real = torch.float32 if on_mps else torch.float64  # Apple GPUs have no float64
         # a graph the engine owns (prepare_graph, #32): no edge arrays, the cells form the shifts
         owned = (sender is None and receiver is None and shifts is None)
-        if owned and not (self.is_cuda and self._prepared is not None and self._prepared[0] == int(version)
+        if owned and not (not self.is_metal and self._prepared is not None and self._prepared[0] == int(version)
                           and self._prepared[1] == int(positions.shape[0]) and self._prepared[3] == S):
             raise ValueError("sender, receiver and shifts may be None only for the version, atom count and "
-                             "system count of the last prepare_graph call on a CUDA model")
-        image_shifts = owned or (self.is_cuda and isinstance(shifts, torch.Tensor) and shifts.dtype == torch.int32)
+                             "system count of the last prepare_graph call on a CUDA or CPU model")
+        image_shifts = owned or (not self.is_metal and isinstance(shifts, torch.Tensor)
+                                 and shifts.dtype == torch.int32)
         tensors = (("positions", positions, real), ("species", species, torch.int32),
                    ("system", system, torch.int32))
         if not owned:
@@ -729,7 +889,7 @@ class TurboMACE:
         if not owned and sender.ndim != 1:
             raise ValueError("sender must have shape (E,)")
         N, E = positions.shape[0], (self._prepared[2] if owned else sender.shape[0])
-        if not owned and self.is_cuda:
+        if not owned and not self.is_metal:
             self._prepared = None  # these edge arrays replace the graph the engine owned
         if max(N, E) > np.iinfo(np.int32).max:
             raise ValueError("atom and edge counts must fit int32 indices")
@@ -784,12 +944,21 @@ class TurboMACE:
             if check_geometry:
                 self.engine.check_geometry()
         else:
-            self.engine.compute(positions.numpy(), species.numpy(), system.numpy(),
-                                sender.numpy(), receiver.numpy(), shifts.numpy(), S, int(version),
-                                forces, virial, energy.numpy(),
-                                None if F is None else F.numpy(),
-                                None if W is None else W.numpy(),
-                                None if NE is None else NE.numpy())
+            np_ = lambda t: None if t is None else t.numpy()  # noqa: E731
+            if self.is_metal:
+                self.engine.compute(positions.numpy(), species.numpy(), system.numpy(),
+                                    sender.numpy(), receiver.numpy(), shifts.numpy(), S, int(version),
+                                    forces, virial, energy.numpy(), np_(F), np_(W), np_(NE))
+            else:  # CPU: Cartesian shifts, int32 image indices with cells, or the engine-owned graph (#23)
+                self.engine.compute(positions.numpy(), species.numpy(), system.numpy(), np_(sender),
+                                    np_(receiver), np_(shifts), S, int(version), forces, virial,
+                                    energy.numpy(), np_(F), np_(W), np_(NE),
+                                    cells=cells.numpy() if image_shifts else None)
+            if self.dispersion is not None:
+                self._add_host_dispersion(positions.numpy(), species, system, S, int(version), cells, pbc,
+                                          atomic_numbers, total_charges, energy.numpy(),
+                                          None if F is None else F.numpy(), None if W is None else W.numpy(),
+                                          None if NE is None else NE.numpy())
         self._flush_notices()
         out = {"energy": energy}
         if forces:
@@ -872,6 +1041,9 @@ class TurboMACE:
             np.ascontiguousarray(g.sender, dtype=np.int32),
             np.ascontiguousarray(g.receiver, dtype=np.int32), _f64(g.shifts).reshape(-1, 3),
             S, g.version, forces, virial, out["energy"], F, W, NE)
+        if self.dispersion is not None:
+            self._add_host_dispersion(_f64(g.positions), g.species, g.system, S, int(g.version), cells, pbc,
+                                      atomic_numbers, total_charges, out["energy"], F, W, NE)
         self._flush_notices()
         if forces:
             out["forces"] = F
@@ -880,6 +1052,17 @@ class TurboMACE:
         if node_energy:
             out["node_energy"] = NE
         return out
+
+    def _add_host_dispersion(self, positions, species, system, S, version, cells, pbc, atomic_numbers,
+                             total_charges, energy, F, W, NE):
+        """CPU models: add the host dispersion of every system to the engine's NumPy outputs in place."""
+        if self.device == "metal":
+            raise ValueError("dispersion is not available on the Metal backend yet")
+        state = self._dispersion_state
+        contexts, host_cells, host_pbc = state.prepare(species, system, S, version, cells, pbc,
+                                                       atomic_numbers, total_charges)
+        state.add_host(contexts, host_cells, host_pbc, np.ascontiguousarray(positions, dtype=np.float64),
+                       energy, F, W, NE)
 
     def compute(self, atoms_list, forces: bool = True, stress: bool = True,
                 node_energy: bool = False, max_atoms: Optional[int] = None):
@@ -1136,7 +1319,7 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         Geometry and outputs stay float64 except for resident MPS tensors, which are float32.
     dispersion : Dispersion, optional
         Add native CUDA D3(BJ) or D4 energy, forces and strain derivatives. For example,
-        ``Dispersion(model="d3", method="pbe", atm=False)``. Requires ``device="cuda"``.
+        ``Dispersion(model="d3", method="pbe", atm=False)``. CPU and CUDA models (not Metal).
 
     Returns
     -------

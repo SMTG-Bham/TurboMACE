@@ -1,10 +1,35 @@
 """Batched molecular dynamics on the TurboMACE engine, without torch-sim.
 
-``md(structures, model, ensemble=...)`` runs velocity Verlet (NVE), Langevin BAOAB or Bussi
-stochastic velocity rescaling (NVT) for many structures at once, one engine call per step; see
-:func:`turbomace.md.driver.md` and ``docs/workflow/md.md``.
+``md(structures, model, ensemble=NVT(Langevin(friction=0.01)))`` runs many structures at once, one engine call per
+step. Ensembles (:class:`NVE`, :class:`NVT`, :class:`NPT`) are built from thermostats (:class:`Langevin`,
+:class:`Bussi`, :class:`Berendsen`, :class:`Andersen`, :class:`GJF`, :class:`NoseHooverChain`,
+:class:`MelchionnaThermostat`) and barostats (:class:`CRescale`, :class:`BerendsenBarostat`, :class:`LangevinPiston`,
+:class:`Melchionna`; the Martyna-Tobias-Klein :class:`IsotropicMTK`, :class:`MTK` and :class:`MaskedMTK`); see
+:func:`turbomace.md.driver.md`,
+:mod:`turbomace.md.component` (how to add a method) and ``docs/workflow/md.md``.
 """
 
-from .driver import ENSEMBLES, LOG_DTYPE, MDFrame, MDResult, MDStats, md
+from ..constraints import (Constraint, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom, FixedLine,
+                           FixedPlane, Hookean)
+from .barostats import Barostat, BerendsenBarostat, CRescale, LangevinPiston
+from .component import Stage
+from .driver import LOG_DTYPE, MDFrame, MDResult, MDStats, md
+from .ensembles import NPT, NVE, NVT, Ensemble, ensemble_from_dict
+from .melchionna import Melchionna, MelchionnaThermostat
+from .mtk import MTK, IsotropicMTK, MaskedMTK
+from .thermostats import GJF, Andersen, Berendsen, Bussi, Langevin, NoseHooverChain, Thermostat
 
-__all__ = ["ENSEMBLES", "LOG_DTYPE", "MDFrame", "MDResult", "MDStats", "md"]
+
+def checkpoint_ensemble(checkpoint_dir):
+    """The ensemble saved with the latest checkpoint of ``md(..., domains=..., checkpoint_dir=...)``, or ``None``."""
+    from .domains import read_checkpoint_ensemble
+
+    saved = read_checkpoint_ensemble(checkpoint_dir)
+    return None if saved is None else ensemble_from_dict(saved["ensemble"])
+
+
+__all__ = ["Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "CRescale", "Constraint", "Ensemble",
+           "ExternalForce", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixedLine", "FixedPlane", "GJF",
+           "Hookean", "IsotropicMTK", "LOG_DTYPE", "Langevin", "LangevinPiston", "MDFrame", "MDResult", "MDStats", "MTK",
+           "MaskedMTK", "Melchionna", "MelchionnaThermostat", "NPT", "NVE", "NVT", "NoseHooverChain", "Stage", "Thermostat",
+           "checkpoint_ensemble", "ensemble_from_dict", "md"]

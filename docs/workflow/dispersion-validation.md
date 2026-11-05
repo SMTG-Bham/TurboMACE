@@ -37,8 +37,9 @@ including leak checking, reported **zero errors and zero bytes leaked**.
 
 A CPU-only wheel was built and imported in isolation. It contains the Python
 configuration and parameter tables, source notices and all six third-party
-licence texts. CPU fp64/fp32 MACE calculations work; dispersion requests fail
-explicitly without CUDA support. The source archive includes all 111 migrated
+licence texts. CPU fp64/fp32 MACE calculations work; at the time dispersion
+requests failed explicitly without CUDA support (since issue #23 CPU models use
+the host implementation, see below). The source archive includes all 111 migrated
 source/data/test files checked by the packaging audit. Both data generators
 reproduce all six binaries, parameter JSON files and manifests byte for byte
 from hash-checked pinned sources with networking disabled.
@@ -179,3 +180,22 @@ Torch peak allocation remained 3.64 MiB, peak process RSS remained 1.38 GiB,
 and native buffer capacities and cache counts were unchanged. Output differences
 between composition paths stayed below 5.6e-17. Local evidence is in
 `build/dispersion/cleanup-{before,after,comparison}.json` and `cleanup-tests.xml`.
+
+## Host (CPU) implementation, issue #23 (2 November 2026)
+
+CPU models evaluate the same D3(BJ), D4/EEQ and ATM terms on the host in
+float64 with OpenMP (`cpp/dispersion/src/host/host_context.cpp`, adapter
+`cpp/dispersion/host_bridge.cpp`), built without nvcc from the shared host
+setup in `cpp/dispersion/src/core`. `tests/test_dispersion_cpu.py` checks it
+against every non-`known_issue` simple-dftd3 1.6.0 and dftd4 4.2.0 fixture
+(about 500 cases: energy, gradient, virial and EEQ charges at rtol 2e-10,
+atol 2e-9 eV), against the CUDA contexts on periodic and molecular systems
+(D3, D3+ATM, D4+ATM, both Ewald conventions; rtol 1e-10), finite differences
+of forces and strain derivatives, skin reuse against forced rebuilds under
+strain, the binned neighbour builder against the brute-force one, index
+scatter/accumulation, geometry rejection and the CPU-model front ends
+(`compute_graph`, `compute_torch` and the autograd op, interleaved batches,
+ASE with charge-only invalidation, torch-sim, relax and MD). On the A100 node
+(2 November) `tests/test_dispersion_{api,cuda,drivers,cpu}.py` passed 647
+tests (10 skipped).
+

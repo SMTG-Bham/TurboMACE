@@ -14,7 +14,7 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from ase.md.verlet import VelocityVerlet
 
 from relax_helpers import LJCalculator, LJModel
-from turbomace.md import ENSEMBLES, LOG_DTYPE, md
+from turbomace.md import LOG_DTYPE, NVE, NVT, Bussi, Langevin, md
 
 torch.set_default_dtype(torch.float64)
 
@@ -50,7 +50,7 @@ def test_nve_matches_ase_velocity_verlet(make):
     """Step for step the same trajectory as ASE's VelocityVerlet (periodic and isolated)."""
     at = make()
     ref = ase_nve(at, 2.0, 200)
-    r = md([at], LJModel(), ensemble="nve", timestep=2.0, steps=200)[0]
+    r = md([at], LJModel(), ensemble=NVE(), timestep=2.0, steps=200)[0]
     assert not r.failed and r.steps == 200
     assert np.abs(r.atoms.positions - ref.positions).max() < 1e-10
     assert np.abs(r.atoms.get_velocities() - ref.get_velocities()).max() < 1e-10
@@ -62,7 +62,7 @@ def test_nve_conserves_energy_and_error_scales_with_dt_squared():
     at = argon((3, 3, 3), temperature=60)
     fluct = {}
     for dt in (2.0, 4.0):
-        r = md([at], LJModel(), ensemble="nve", timestep=dt, steps=int(2000 / dt), log_interval=1)[0]
+        r = md([at], LJModel(), ensemble=NVE(), timestep=dt, steps=int(2000 / dt), log_interval=1)[0]
         total = (r.log["energy"] + r.log["kinetic"]) / len(at)
         assert abs(total[-1] - total[0]) < 2e-5
         fluct[dt] = total.std()
@@ -74,7 +74,7 @@ def test_pressure_and_stress_match_ase():
     is the potential stress."""
     at = argon((2, 2, 2))
     ref = ase_nve(at, 2.0, 50)
-    r = md([at], LJModel(), ensemble="nve", timestep=2.0, steps=50, log_interval=50)[0]
+    r = md([at], LJModel(), ensemble=NVE(), timestep=2.0, steps=50, log_interval=50)[0]
     p_ref = -np.trace(ref.get_stress(voigt=False, include_ideal_gas=True)) / 3 / units.GPa
     assert abs(r.log["pressure"][-1] - p_ref) < 1e-8
     assert np.allclose(r.atoms.get_stress(), ref.get_stress(), atol=1e-12)
@@ -85,7 +85,7 @@ def test_pressure_and_stress_match_ase():
 
 def test_batched_equals_one_at_a_time_and_keeps_order():
     structures = [argon((2, 2, 2), seed=1), cluster(2), argon((3, 2, 2), seed=3), argon((2, 2, 2), seed=4)]
-    for ens in ENSEMBLES[:1]:
+    for ens in (NVE(),):
         one = md(structures, LJModel(), ensemble=ens, timestep=2.0, steps=100, max_systems=1)
         many, st = md(structures, LJModel(), ensemble=ens, timestep=2.0, steps=100, return_stats=True)
         assert st.batches == 1 and st.batch_atoms == [sum(len(a) for a in structures)]
@@ -97,8 +97,8 @@ def test_batched_equals_one_at_a_time_and_keeps_order():
 
 def test_atom_budget_splits_into_batches():
     structures = [argon((2, 2, 2), seed=s) for s in range(5)]  # 32 atoms each
-    ref = md(structures, LJModel(), ensemble="nve", steps=20)
-    out, st = md(structures, LJModel(), ensemble="nve", steps=20, max_atoms=70, return_stats=True)
+    ref = md(structures, LJModel(), ensemble=NVE(), steps=20)
+    out, st = md(structures, LJModel(), ensemble=NVE(), steps=20, max_atoms=70, return_stats=True)
     assert st.batch_atoms == [64, 64, 32]
     for x, y in zip(out, ref):
         assert np.abs(x.atoms.positions - y.atoms.positions).max() < 1e-12
@@ -107,46 +107,46 @@ def test_atom_budget_splits_into_batches():
 def test_reused_neighbour_list_gives_the_rebuilt_trajectory():
     """Skin reuse never misses a pair: the same trajectory as rebuilding every step."""
     at = argon((2, 2, 2), temperature=150)
-    a, sa = md([at], LJModel(), ensemble="nve", timestep=4.0, steps=300, skin=0.3, return_stats=True)
-    b, sb = md([at], LJModel(), ensemble="nve", timestep=4.0, steps=300, skin=0.0, return_stats=True)
+    a, sa = md([at], LJModel(), ensemble=NVE(), timestep=4.0, steps=300, skin=0.3, return_stats=True)
+    b, sb = md([at], LJModel(), ensemble=NVE(), timestep=4.0, steps=300, skin=0.0, return_stats=True)
     assert sa.rebuilds < sb.rebuilds == 301
     assert np.abs(a[0].atoms.positions - b[0].atoms.positions).max() < 1e-9
 
 
 def test_one_host_sync_per_step():
-    _, st = md([argon(), argon(seed=1)], LJModel(), ensemble="nvt_langevin", steps=50, log_interval=10,
+    _, st = md([argon(), argon(seed=1)], LJModel(), ensemble=NVT(Langevin()), steps=50, log_interval=10,
                return_stats=True)
     assert st.steps == 50 and st.host_syncs == 50 + 1  # one per step, one to return the results
 
 
 # ---------------------------------------------------------------- thermostats
 
-def _kinetic_samples(ensemble, **kw):
+def _kinetic_samples(ensemble):
     T, n_rep = 60.0, 16
     structures = [argon((2, 2, 2), temperature=T, seed=s) for s in range(n_rep)]
     res = md(structures, LJModel(), ensemble=ensemble, temperature=T, timestep=4.0, steps=2000,
-             log_interval=10, seed=7, **kw)
+             log_interval=10, seed=7)
     k = np.concatenate([r.log["kinetic"][r.log["step"] >= 500] for r in res])
     return k, units.kB * T, 3 * len(structures[0]) - 3
 
 
-@pytest.mark.parametrize("ensemble,kw", [("nvt_langevin", {"friction": 0.02}), ("nvt_bussi", {"tau": 100.0})])
-def test_thermostats_sample_the_canonical_kinetic_energy(ensemble, kw):
+@pytest.mark.parametrize("thermostat", [Langevin(friction=0.02), Bussi(tau=100.0)])
+def test_thermostats_sample_the_canonical_kinetic_energy(thermostat):
     """Kinetic energy is Gamma(dof/2, kT): mean dof kT/2, variance dof (kT)^2/2."""
-    k, kt, dof = _kinetic_samples(ensemble, **kw)
+    k, kt, dof = _kinetic_samples(NVT(thermostat))
     assert abs(k.mean() / (0.5 * dof * kt) - 1) < 0.03
     assert abs(k.var() / (0.5 * dof * kt * kt) - 1) < 0.25
 
 
 def test_per_structure_temperatures_and_seeded_initial_velocities():
     plain = bulk("Ar", "fcc", a=5.26, cubic=True) * (2, 2, 2)  # no velocities: Maxwell-Boltzmann
-    res = md([plain, plain.copy()], LJModel(), ensemble="nvt_bussi", temperature=[30.0, 120.0], steps=600,
-             timestep=4.0, tau=50.0, seed=3, log_interval=10)
+    res = md([plain, plain.copy()], LJModel(), ensemble=NVT(Bussi(tau=50.0)), temperature=[30.0, 120.0],
+             steps=600, timestep=4.0, seed=3, log_interval=10)
     t = [r.log["temperature"][r.log["step"] >= 200].mean() for r in res]
     assert 20 < t[0] < 40 and 90 < t[1] < 150
-    again = md([plain], LJModel(), ensemble="nve", temperature=30.0, steps=0, seed=3)[0]
+    again = md([plain], LJModel(), ensemble=NVE(), temperature=30.0, steps=0, seed=3)[0]
     v = again.atoms.get_velocities()
-    assert np.allclose(v, md([plain], LJModel(), ensemble="nve", temperature=30.0, steps=0, seed=3)[0]
+    assert np.allclose(v, md([plain], LJModel(), ensemble=NVE(), temperature=30.0, steps=0, seed=3)[0]
                        .atoms.get_velocities())
     assert np.abs((plain.get_masses()[:, None] * v).sum(0)).max() < 1e-12  # centre of mass at rest
 
@@ -155,7 +155,7 @@ def test_per_structure_temperatures_and_seeded_initial_velocities():
 
 def test_logs_trajectory_and_callback():
     seen = []
-    r = md([argon()], LJModel(), ensemble="nve", steps=25, log_interval=10, trajectory_interval=5,
+    r = md([argon()], LJModel(), ensemble=NVE(), steps=25, log_interval=10, trajectory_interval=5,
            callback=lambda f: seen.append((f.step, f.indices, f.temperature.copy())))[0]
     assert r.log.dtype == LOG_DTYPE and r.log["step"].tolist() == [0, 10, 20, 25]
     assert r.trajectory.shape == (5, 32, 3) and r.trajectory_steps.tolist() == [5, 10, 15, 20, 25]
@@ -168,8 +168,8 @@ def test_non_finite_structures_fail_alone():
     good = [argon(seed=1), argon(seed=2)]
     bad = argon(seed=3)
     bad.numbers[0] = 36  # the model returns NaN for systems containing Kr
-    ref = md(good, LJModel(), ensemble="nve", steps=30)
-    out = md([good[0], bad, good[1]], LJModel(nan_element=36), ensemble="nve", steps=30)
+    ref = md(good, LJModel(), ensemble=NVE(), steps=30)
+    out = md([good[0], bad, good[1]], LJModel(nan_element=36), ensemble=NVE(), steps=30)
     assert out[1].failed and np.isnan(out[1].energy)
     assert np.allclose(out[1].atoms.positions, bad.positions)
     for x, y in zip([out[0], out[2]], ref):
@@ -181,8 +181,8 @@ def test_single_structure_gives_a_single_result():
     from turbomace.md import MDResult
 
     at = argon()
-    one, st = md(at, LJModel(), ensemble="nve", steps=10, return_stats=True)
-    listed = md([at], LJModel(), ensemble="nve", steps=10)
+    one, st = md(at, LJModel(), ensemble=NVE(), steps=10, return_stats=True)
+    listed = md([at], LJModel(), ensemble=NVE(), steps=10)
     assert isinstance(one, MDResult) and st.steps == 10
     assert np.array_equal(one.atoms.positions, listed[0].atoms.positions) and one.energy == listed[0].energy
 
@@ -193,15 +193,23 @@ def test_non_finite_input_is_rejected():
     v[0, 0] = np.nan
     at.set_velocities(v)
     with pytest.raises(ValueError, match="structure 1: non-finite"):
-        md([argon(seed=1), at], LJModel(), ensemble="nve", steps=1)
+        md([argon(seed=1), at], LJModel(), ensemble=NVE(), steps=1)
 
 
-@pytest.mark.parametrize("kw", [dict(ensemble="npt"), dict(timestep=0), dict(friction=-1), dict(tau=float("inf")),
-                                dict(steps=-1), dict(temperature=-5), dict(temperature=[300, 300, 300]),
-                                dict(skin=-0.1), dict(log_interval=0), dict(trajectory_interval=-1)])
+@pytest.mark.parametrize("kw", [dict(ensemble="npt"), dict(ensemble="nvt_langevin"), dict(ensemble=Langevin()),
+                                dict(timestep=0), dict(steps=-1), dict(temperature=-5),
+                                dict(temperature=[300, 300, 300]), dict(skin=-0.1), dict(log_interval=0),
+                                dict(trajectory_interval=-1)])
 def test_argument_checks(kw):
     with pytest.raises(ValueError):
         md([argon(), argon(seed=1)], LJModel(), **kw)
+
+
+@pytest.mark.parametrize("name", ["friction", "tau", "pressure", "compressibility", "tau_p", "barostat"])
+def test_removed_keywords(name):
+    """The thermostat and barostat keywords moved into their classes (#48)."""
+    with pytest.raises(TypeError):
+        md([argon()], LJModel(), steps=1, **{name: 1.0})
 
 
 # ---------------------------------------------------------------- real engines
@@ -226,7 +234,7 @@ def test_engine_matches_ase_with_turbomace_calculator(synthetic):
     for a in structures:
         MaxwellBoltzmannDistribution(a, temperature_K=300, rng=np.random.default_rng(0))
         Stationary(a)
-    res = md(structures, tm, ensemble="nve", timestep=0.5, steps=20)
+    res = md(structures, tm, ensemble=NVE(), timestep=0.5, steps=20)
     for a, r in zip(structures, res):
         ref = a.copy()
         ref.calc = TurboMACECalculator(tm)
@@ -242,8 +250,8 @@ def test_cuda_matches_cpu_and_syncs_once_per_step(synthetic):
     from turbomace import load
 
     structures = [a for a in sample_structures() if a.pbc.all()]
-    cpu = md(structures, load(synthetic), ensemble="nve", timestep=0.5, steps=20, temperature=300)
-    gpu, st = md(structures, load(synthetic, device="cuda"), ensemble="nve", timestep=0.5, steps=20,
+    cpu = md(structures, load(synthetic), ensemble=NVE(), timestep=0.5, steps=20, temperature=300)
+    gpu, st = md(structures, load(synthetic, device="cuda"), ensemble=NVE(), timestep=0.5, steps=20,
                  temperature=300, return_stats=True)
     assert st.host_syncs == st.steps + 1
     for x, y in zip(cpu, gpu):
@@ -265,6 +273,6 @@ def test_foundation_model_conserves_energy():
     model = torch.load(path, map_location="cpu", weights_only=False).double().eval()
     tm = load(export_model(model), device="cuda" if torch.cuda.is_available() else "cpu")
     si = bulk("Si", "diamond", a=5.43, cubic=True) * (2, 2, 2)
-    r = md([si], tm, ensemble="nve", temperature=600, timestep=1.0, steps=1000, log_interval=10, seed=1)[0]
+    r = md([si], tm, ensemble=NVE(), temperature=600, timestep=1.0, steps=1000, log_interval=10, seed=1)[0]
     total = (r.log["energy"] + r.log["kinetic"]) / len(si)
     assert not r.failed and abs(total[-1] - total[0]) < 1e-4 and total.std() < 1e-4

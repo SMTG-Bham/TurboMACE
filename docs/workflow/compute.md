@@ -11,10 +11,10 @@ model = tm.load("model.tmace")                                   # CPU, fp64, sp
 gpu = tm.load("model.tmace", device="cuda")                      # first CUDA device
 gpu1 = tm.load("model.tmace", device="cuda:1", precision="fp32")
 metal = tm.load("model.tmace", device="metal", precision="fp32") # macOS Metal build
-exact = tm.load("model.tmace", radial="exact")                   # CPU only
+exact = tm.load("model.tmace", radial="exact")                   # CPU and CUDA
 ```
 
-`load` also accepts a `turbomace.Program` instead of a path. The arguments are described in {doc}`configuration`. Invalid values raise `ValueError` rather than being ignored: an unknown `device`, `radial` or `precision`, `radial="exact"` on CUDA/Metal, or `precision="fp64"` on Metal. Loading a backend missing from the build raises `RuntimeError`.
+`load` also accepts a `turbomace.Program` instead of a path. The arguments are described in {doc}`configuration`. Invalid values raise `ValueError` rather than being ignored: an unknown `device`, `radial` or `precision`, `radial="exact"` on Metal, or `precision="fp64"` on Metal. Loading a backend missing from the build raises `RuntimeError`.
 
 `elements=` and `model.species_of(numbers)` validate integer atomic numbers in
 `[0, 118]` and reject elements absent from `model.atomic_numbers` before passing
@@ -56,9 +56,9 @@ fp32 agrees with mace-torch to about 2e-5 eV/atom and 2e-4 eV/Å on the tested v
 
 ### Spline or exact radial
 
-By default the radial network is evaluated from spline tables prepared on the first call. `spline_tol` (default `1e-7`) sets a sampled radial error target relative to the column maximum; smaller values generally mean larger tables. FP64 CPU/CUDA models store double coefficients; FP32 and Metal models store float coefficients. `radial="exact"` evaluates the radial MLP itself: it is the validation mode, it is CPU only, and it is slower. `model.spline_error` measures sampled value and derivative errors after coefficient rounding, using double arithmetic for the diagnostic. It excludes backend evaluation roundoff and is not an energy/force error bound. Unmet targets produce accuracy notices; see {doc}`validation`.
+By default the radial network is evaluated from spline tables prepared on the first call. `spline_tol` (default `1e-7`) sets a sampled radial error target relative to the column maximum; smaller values generally mean larger tables. FP64 CPU/CUDA models store double coefficients; FP32 and Metal models store float coefficients. `radial="exact"` evaluates the radial MLP itself: it is the validation mode, it runs on the CPU and on CUDA (not Metal), and it is slower (about 1.6 times on the CPU, where the MLP of every edge is evaluated once per call in batched GEMMs and its weights and dW/dr are kept for the convolution; on CUDA the MLP runs per edge on the GPU and the convolution reads its materialised weights and dW/dr, about 2 times slower than the tables on MACE-OMAT-0 medium). `model.spline_error` measures sampled value and derivative errors after coefficient rounding, using double arithmetic for the diagnostic. It excludes backend evaluation roundoff and is not an energy/force error bound. Unmet targets produce accuracy notices; see {doc}`validation`.
 
-The spline tables are built, on the first call, only for the elements that are in the structure (for a model with element-pair-dependent radials such as OMAT, one table per pair of those elements). `elements=[...]` (a list of atomic numbers) prepares for more elements in advance: it does not make the tables smaller or the steps faster, it only avoids rebuilding them when a new element shows up later. A longer list than the structure needs adds tables, and past the memory budget the CPU falls back to the exact radial MLP (about 20 times slower for MACE-OMAT-0 medium with eight elements, in a test on SrTiO3); see {doc}`../faq`.
+The spline tables are built, on the first call, only for the elements that are in the structure (for a model with element-pair-dependent radials such as OMAT, one table per pair of those elements). `elements=[...]` (a list of atomic numbers) prepares for more elements in advance: it does not make the tables smaller or the steps faster, it only avoids rebuilding them when a new element shows up later. A longer list than the structure needs adds tables, and past the memory budget the CPU and CUDA fall back to the exact radial MLP (on the CPU about 1.6 times slower for MACE-OMAT-0 medium on SrTiO3; on CUDA about 2 times slower, and its per-edge radial weights, 15 KB per edge in fp32 for MACE-OMAT-0 medium, cap the system size because tiling cannot reduce them); see {doc}`../faq`.
 
 ## Computing for ASE atoms
 
@@ -168,7 +168,16 @@ call, and switches to receiver tiling on its own when a call would not otherwise
   `cells=`, so the caller can free its neighbour list. `compute_torch` also accepts int32 image indices as
   `shifts` together with `cells` (the engine forms the shift vectors). `compute()`, `turbomace.relax` and
   `turbomace.md` use both on CUDA, and `model.engine.release_workspace()` before building a neighbour list
-  for 1M atoms or more.
+  for 1M atoms or more. The CPU engine has the same API (#23): `prepare_graph` with int32 CPU tensors keeps
+  the internal graph and the image indices (one byte per edge for -1/0/1, else int8 or int32), and
+  `compute_torch(..., None, None, None, ..., cells=)` forms each shift as `n . cell` in float64, so NpT runs
+  need no per-step shift update in Python; `relax` and `md` take this path on CPU models too (Metal keeps
+  Cartesian shifts). The CPU binding `model.engine.compute` converts any integer `shifts` array given with
+  `cells=` (int64, non-contiguous) to int32 image indices, and raises for integer shifts without `cells`
+  or float shifts with `cells`, so image indices are never taken as Cartesian shifts. `model.engine.release_workspace()` frees the CPU engine's per-call buffers (values,
+  gradients, op workspaces; the graph is kept) and `model.engine.memory_report()` gives host bytes by
+  category (`values_allocated`, `arena`, `node_values`/`edge_values` as unplanned sizes, `graph`,
+  `graph_shifts`, `edge_geometry`, `op_workspaces`, `halo`, per value).
 
 On one A100 80 GB, MACE-OMAT-0 medium in fp32 evaluates about 375k atoms of SrTiO3 untiled and 12.3M
 atoms tiled (energy, forces and stress; two consecutive calls with a neighbour-list rebuild between them).
@@ -184,11 +193,12 @@ own thread with the single-device code, and results come back in input order:
 
 ```python
 from turbomace import MultiGPU
+from turbomace.md import NVT, Langevin
 
 multi = MultiGPU.load("model.tmace", precision="fp32")  # every visible GPU, or devices=["cuda:0", "cuda:1"]
 res = multi.compute(atoms_list)                          # same format as TurboMACE.compute
 relaxed = multi.relax(atoms_list, fmax=0.01)             # turbomace.relax arguments
-traj = multi.md(atoms_list, ensemble="nvt_langevin", steps=1000)
+traj = multi.md(atoms_list, ensemble=NVT(Langevin(friction=0.01)), steps=1000)  # turbomace.md classes
 ```
 
 Results agree with one GPU to rounding (a different batch can take the host neighbour list or another
@@ -238,6 +248,7 @@ come from each atom's id, the step and the seed, so a trajectory does not depend
 from turbomace import load
 from turbomace.domain import init_from_slurm
 from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md
+from turbomace.md import NVT, Langevin
 
 rank, size, device = init_from_slurm()             # srun: one task per GPU
 model = load("model.tmace", device=device, precision="fp32")
@@ -245,7 +256,7 @@ grid = Grid(unit.cell.array * reps, size, model.r_max + 0.5)   # cutoff + skin
 atoms = DistributedAtoms.from_unit_cell(unit, (reps,) * 3, grid, rank, device, rattle=0.02)
 system = DomainSystem(model, atoms, Comm(), skin=0.5)
 out = system.compute()                             # energy, forces on this rank's atoms, stress
-log = md(system, steps=1000, timestep=2.0, ensemble="nvt_langevin", temperature=300.0)
+log = md(system, steps=1000, timestep=2.0, ensemble=NVT(Langevin(friction=0.01)), temperature=300.0)
 ```
 
 A single large structure from a file (too big for one process or `ase.io`) is converted once into spatial
@@ -272,12 +283,12 @@ an unbroken run:
 ```python
 from turbomace.dd import restart
 
-log = md(system, steps=100000, timestep=2.0, ensemble="nvt_langevin", temperature=300.0,
+log = md(system, steps=100000, timestep=2.0, ensemble=NVT(Langevin()), temperature=300.0,
          checkpoint_dir="run/ck", checkpoint_interval=5000)
 # next job (same cell, any number of ranks):
 atoms, step = restart("run/ck", Grid(cell, size, model.r_max + 0.5), rank, device)
 system = DomainSystem(model, atoms, Comm(), skin=0.5)
-log = md(system, steps=100000, first_step=step, timestep=2.0, ensemble="nvt_langevin", temperature=300.0,
+log = md(system, steps=100000, first_step=step, timestep=2.0, ensemble=NVT(Langevin()), temperature=300.0,
          checkpoint_dir="run/ck", checkpoint_interval=5000)
 ```
 
@@ -286,6 +297,26 @@ ids and unwrapped positions (fp32 by default; `trajectory_velocities=True` adds 
 one file per rank for the whole run. `turbomace.dd.traj.read_frames(dir)` gathers each frame ordered by id
 (for systems that fit in memory), `iter_rank_frames(path)` reads one rank's file. A restarted run cuts frames
 written after its checkpoint before appending.
+
+Load balance: every rank waits for the slowest at each per-layer exchange, so the most loaded domain sets the
+step time. The grid starts with even cut planes, which suits uniform systems; for proteins in water,
+interfaces or systems with voids, `system.rebalance()` moves the cut planes along each axis so every slab of
+ranks has the same work (the grid stays a tensor product, so each domain keeps the same 26 neighbours, and
+every domain stays at least one cutoff plus skin thick), sends the atoms to their new owners and rebuilds.
+`rebalance("edges")` weighs atoms by their neighbour count; `rebalance("time")` (the default once calls have
+been timed) also scales each rank's atoms by its measured compute time per edge. `system.imbalance()` returns
+the max/mean over the ranks of the compute time per call (waits in the exchange excluded) and of the edges;
+`system.stats` holds them (`time_imbalance`, `edges_imbalance`, also `owned_imbalance`, `ghosts_imbalance`).
+In MD, `md(..., balance=1.1)` checks the time imbalance at every neighbour-list rebuild and rebalances above
+the threshold. Checkpoints record the cut planes; a restart on any grid reads the overlapping parts. On two
+A100s (NCCL, MACE-OMAT-0 medium fp32, 192k atoms of SrTiO3 filling 60% of the cell along the split axis) the
+even grid takes 389 ms per call at a time imbalance of 1.67, the balanced grid 234 ms at 1.00.
+
+```python
+system = DomainSystem(model, atoms, Comm(), skin=0.5)
+system.rebalance()                                  # before the run: cut planes by work
+log = md(system, steps=100000, timestep=2.0, balance=1.1)   # and again when the imbalance passes 1.1
+```
 
 `scripts/cluster/dd_md.slurm` runs this across nodes (checkpoints, resumes, and writes a trajectory when
 `TM_TRAJ_EVERY` is set). Results match one GPU to rounding (2 ranks with

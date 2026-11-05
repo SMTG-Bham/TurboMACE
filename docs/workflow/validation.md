@@ -55,7 +55,7 @@ GPU; it does not replace CUDA runtime qualification.
 | CPU engine, fp64 | Exact mode within 1e-10 eV/atom; spline mode about 1e-8 eV/atom. Tested on macOS (Accelerate) and Linux (OpenBLAS and gcc). |
 | CUDA engine, fp64 | Matches the CPU engine to 1e-11 (scaled with output magnitude) and mace-torch within the spline tolerances on an A100 |
 | CUDA engine, fp32 | Within about 2e-5 eV/atom and 2e-4 eV/Å of mace-torch on the tested variants |
-| CPU engine, fp32 | Nine model variants against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å and 2e-5 on stress, agreement with the fp64 engine, exact radial mode and determinism; synthetic models only so far |
+| CPU engine, fp32 | All 24 model variants (every head) against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å and 2e-5 on stress (scaled by the reference magnitude, as CUDA fp32), with splined and with exact radial functions; agreement with the fp64 engine and determinism; synthetic models only so far |
 | ASE calculator, torch-sim model, torch op, native neighbour list | Tested; the torch-sim model is also tested on GPU |
 | CUDA kernels under `compute-sanitizer` | `scripts/cluster/racecheck.slurm`: racecheck reports 0 hazards on the NVRTC-specialised kernels (fp64 and fp32 `corr4`, `residual`, the attention variants, eager and with CUDA-graph replay) and on the generic kernels; synccheck and memcheck report 0 errors on fp64 `corr4`. Small test systems only (A100, CUDA 12.6). The GPU neighbour list kernels were run under memcheck, racecheck, synccheck and initcheck on the equality, batching, coincident-atom and alchemiops tests: 0 errors and 0 hazards. |
 | Metal engine (fp32) | Eleven model variants against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å and 2e-5 on stress, agreement with the CPU fp32 engine, determinism, the zero-copy `mps` tensor path, torch-sim on `mps`, the torch op; synthetic models only so far |
@@ -98,6 +98,7 @@ What the first run showed, before the FP64 coefficient-storage fix (synthetic se
 - At the default `spline_tol=1e-7` the spline stress differs from mace-torch by up to 6e-5 eV/Å³ on a randomised model with very large outputs. The parity gate uses `spline_tol=1e-10`; the default-tolerance errors are only recorded.
 - The CUDA fp64 engine differs from the CPU engine by about 2e-11 relative with the AVX modules (`TM_ISA=v3`, `v4`) and up to 1e-9 relative on models whose outputs reach 1e29; the baseline module meets 1e-11. The CUDA-versus-CPU gate in `tests/test_cuda.py` is therefore relative, at 1e-9.
 - Over 150 NPT steps the list was built 6 times with `skin=0.5` and 301 times with `skin=0`, and the two trajectories were identical.
+- E20 for `turbomace.md`'s own NpT (stochastic cell rescaling, isotropic and anisotropic; `test_md_npt_reuse_matches_fresh_lists`): with the same counter-based noise, 150 steps with the list reused (6 and 7 builds) and rebuilt every step (151 builds) agree to 1e-13 Å in positions and cell and 2e-15 eV/Å³ in the pressure series. The long-run comparison on a real model is in {doc}`md` (NpT).
 - Forces at a 1e9 Å offset move by about 2e-7 eV/Å.
 
 The real-checkpoint parity and bond-scan tests run when `TM_QUAL_CHECKPOINT` names
@@ -107,8 +108,9 @@ Increase `TM_QUAL_NPT_STEPS` (default 150), `TM_QUAL_ENSEMBLE_REPLICAS` (default
 and `TM_QUAL_ENSEMBLE_STEPS` (default 200) for longer qualification. The ensemble
 comparison uses independent paired trajectories to estimate uncertainty in means
 and quantiles; it tests agreement with MACE, not canonical sampling or convergence
-of every physical observable. Material-specific long-run pressure bias, phonons
-and broader checkpoint coverage remain separate qualification tasks.
+of every physical observable. Phonons and broader checkpoint coverage remain separate
+qualification tasks; the long-run pressure across rebuilds (E20) is checked for MACE-OMAT-0
+on SrTiO3 in {doc}`md`.
 
 ## Determinism
 
@@ -118,7 +120,7 @@ Reductions in the engine are deterministic, and CUDA results repeat from run to 
 
 These conditions raise instead of returning a number. They are tested and should not be relaxed silently.
 
-- CUDA `compute_torch` with int32 `shifts` (image indices) without `cells` as a float64 `(S, 3, 3)` tensor on the model's device, or with `sender=receiver=shifts=None` for any version, atom count or system count other than the last `prepare_graph` call.
+- CUDA or CPU `compute_torch` with int32 `shifts` (image indices) without `cells` as a float64 `(S, 3, 3)` tensor on the model's device, or with `sender=receiver=shifts=None` for any version, atom count or system count other than the last `prepare_graph` call (CPU: also nonfinite cells, and a call with edge arrays replaces the prepared graph). Metal has no `prepare_graph`.
 
 | Condition | Result |
 | --- | --- |
@@ -127,7 +129,7 @@ These conditions raise instead of returning a number. They are tested and should
 | Non-finite positions or shifts, zero edge length, or an edge distance/inverse not representable by the backend (CPU/Metal evaluations and checked CUDA paths) | `RuntimeError`, the engine stays usable |
 | Invalid tensor dtype (`compute_torch`) | `TypeError` |
 | Wrong device, layout, shape or system count | `ValueError` |
-| Invalid `device`, `radial` or `precision`; `radial="exact"` on CUDA or Metal; fp64 on Metal; `device="mps"` (the name is `"metal"`) | `ValueError` |
+| Invalid `device`, `radial` or `precision`; `radial="exact"` on Metal; fp64 on Metal; `device="mps"` (the name is `"metal"`) | `ValueError` |
 | A model feature missing from `atoms.info` with no default | `ValueError` |
 | Feature values that are non-finite, wrongly shaped or out of range | `ValueError` |
 | Out-of-range graph indices (species, system, sender, receiver) | `RuntimeError` from the engine, before cached metadata changes |

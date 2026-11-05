@@ -71,11 +71,11 @@ def test_gpu_compute_includes_dispersion(program, kind, max_atoms):
 @pytest.mark.parametrize("kind", ["d3", "d4"])
 @pytest.mark.parametrize("relax_cell", [False, True])
 def test_relax_uses_dispersion(program, kind, relax_cell):
-    from turbomace.relax import relax
+    from turbomace.relax import ExpCell, NoCell, relax
 
     tm, base = models(program, kind)
     batch = structures(kind)[:3]
-    results = relax(batch, tm, fmax=1e-3, steps=15, relax_cell=relax_cell)
+    results = relax(batch, tm, fmax=1e-3, steps=15, cell=ExpCell() if relax_cell else NoCell())
     for r, at in zip(results, batch):
         assert not r.failed
         assert r.atoms.info.get("charge") == at.info.get("charge")
@@ -92,14 +92,14 @@ def test_md_nve_matches_ase_with_dispersion(program, kind):
     from ase import units
     from ase.md.verlet import VelocityVerlet
     from turbomace.ase import TurboMACECalculator
-    from turbomace.md import md
+    from turbomace.md import NVE, md
 
     tm, base = models(program, kind)
     batch = structures(kind)[:3]
     for s, at in enumerate(batch):
         MaxwellBoltzmannDistribution(at, temperature_K=300, rng=np.random.default_rng(s))
         Stationary(at)
-    results = md(batch, tm, ensemble="nve", timestep=0.5, steps=10)
+    results = md(batch, tm, ensemble=NVE(), timestep=0.5, steps=10)
     for r, at in zip(results, batch):
         ref = at.copy()
         ref.calc = TurboMACECalculator(tm)

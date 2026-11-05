@@ -61,6 +61,7 @@ void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const
   values.at(op->out).needs_grad = values.at(op->out).needs_grad || ng;
   ops.push_back(std::move(op));
   prepared = false;
+  plan_.N = -1;  // replan
 }
 
 void Engine::set_present_elements(const std::vector<int32_t>& els) {
@@ -122,6 +123,7 @@ void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int
     g.species[j] = species[node_perm[j]];
     g.system[j] = system[node_perm[j]];
   }
+  g.NA = N;
   // edges: stable counting sort by (internal) receiver
   g.row_ptr.assign(N + 1, 0);
   for (int64_t e = 0; e < E; ++e) g.row_ptr[node_inv[receiver[e]] + 1]++;
@@ -154,31 +156,471 @@ void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int
 }
 #endif  // !TM_CPU_F32
 
+void Engine::set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows,
+                      const std::vector<int64_t>& recv_off, const int32_t* recv_rows, int64_t max_cols,
+                      HaloFn callback) {
+  if (send_off.empty() || recv_off.size() != send_off.size())
+    throw std::invalid_argument("set_halo: send_off and recv_off need one prefix offset per peer plus one");
+  for (size_t p = 0; p + 1 < send_off.size(); ++p)
+    if (send_off[p + 1] < send_off[p] || recv_off[p + 1] < recv_off[p] || send_off[0] != 0 || recv_off[0] != 0)
+      throw std::invalid_argument("set_halo: offsets must start at 0 and not decrease");
+  if (max_cols < 0) throw std::invalid_argument("set_halo: max_cols must be nonnegative");
+  Halo h;
+  h.send_off = send_off;
+  h.recv_off = recv_off;
+  h.send_user.assign(send_rows, send_rows + send_off.back());
+  h.recv_user.assign(recv_rows, recv_rows + recv_off.back());
+  h.max_cols = max_cols;
+  h.cb = std::move(callback);
+  h.on = true;
+  halo = std::move(h);
+  graph_version = -1;  // the ghost rows decide the node order (skip_ghosts): rebuild on the next compute
+}
+
+int64_t Engine::halo_width() const {
+  int64_t w = 0;
+  for (size_t i = 0; i < ops.size(); ++i)
+    for (int v : halo_values(i, true)) w = std::max(w, values[size_t(v)].width());
+  return w;
+}
+
+namespace {
+// node values an op reads at its edges' senders (they must be exact on ghost rows)
+template <class OpT>
+std::vector<int> sender_reads(const OpT& op, const std::string& kind) {
+  if (kind == "conv") return {op.in[0]};
+  if (kind == "edge_mlp") return {op.in[1]};
+  return {};
+}
+}  // namespace
+
+std::vector<int> Engine::halo_values(size_t op, bool any) const {
+  std::vector<int> out;
+  if (!any && !halo.on) return out;
+  const std::vector<int> mine = sender_reads(*ops[op], ops[op]->name());
+  if (mine.empty()) return out;
+  bool layer = false;  // a conv before: the values are made from neighbours' features
+  for (size_t j = 0; j < op; ++j) layer = layer || ops[j]->name() == "conv";
+  if (!layer) return out;
+  for (int v : mine) {
+    bool first = true;  // exchanged once, before its first reader at senders (gradients back after its backward)
+    for (size_t j = 0; j < op && first; ++j)
+      for (int u : sender_reads(*ops[j], ops[j]->name())) first = first && u != v;
+    if (first && std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
+  }
+  return out;
+}
+
+void Engine::halo_map() {
+  if (halo.mapped_version == graph_version && halo.mapped_N == g.N && graph_version >= 0) return;
+  const int64_t N = g.N;
+  auto map = [&](const std::vector<int32_t>& user, std::vector<int64_t>& out) {
+    out.resize(user.size());
+    for (size_t k = 0; k < user.size(); ++k) {
+      if (user[k] < 0 || user[k] >= N) throw std::out_of_range("halo row " + std::to_string(user[k]) + " out of range");
+      out[k] = node_inv[size_t(user[k])];
+    }
+  };
+  map(halo.send_user, halo.send_idx);
+  map(halo.recv_user, halo.recv_idx);
+  halo.ghost.assign(size_t(N), 0);
+  for (int64_t r : halo.recv_idx) halo.ghost[size_t(r)] = 1;
+  halo.mapped_version = graph_version;
+  halo.mapped_N = N;
+}
+
+void Engine::halo_exchange(int v, bool reverse) {
+  Value& d = values[size_t(v)];
+  std::vector<int64_t> off, dim, cum;  // per irreps block: offset (x N), row width, first column
+  int64_t width = 0;
+  if (d.kind == Kind::NodeFeat) {
+    for (size_t k = 0; k < d.ir.b.size(); ++k) {
+      off.push_back(d.ir.b[k].off);
+      dim.push_back(d.ir.block_dim(int(k)));
+      cum.push_back(width);
+      width += dim.back();
+    }
+  } else {
+    off = {0};
+    dim = {d.cols};
+    cum = {0};
+    width = d.cols;
+  }
+  const int64_t N = g.N, ns = halo.send_off.back(), nr = halo.recv_off.back();
+  const int64_t chunk = halo.max_cols > 0 ? std::min(width, halo.max_cols) : width;
+  const size_t cap = size_t(std::max<int64_t>({ns, nr, 1}) * std::max<int64_t>(chunk, 1));
+  if (halo.sendbuf.size() < cap) halo.sendbuf.resize(cap);
+  if (halo.recvbuf.size() < cap) halo.recvbuf.resize(cap);
+  real* src = reverse ? d.grad.data() : d.data.data();
+  // element (row, column q) of the value in its block-major layout
+  auto at = [&](int64_t row, int64_t q) -> int64_t {
+    size_t b = 0;
+    while (b + 1 < off.size() && q >= cum[b + 1]) ++b;
+    return N * off[b] + row * dim[b] + (q - cum[b]);
+  };
+  for (int64_t q0 = 0; q0 < width; q0 += chunk) {
+    const int64_t cw = std::min(chunk, width - q0);
+    real* sb = halo.sendbuf.data();
+    real* rb = halo.recvbuf.data();
+    if (!reverse) {  // owned rows to the ranks that hold them as ghosts; ghost rows from their owners
+      TM_PARALLEL_FOR
+      for (int64_t k = 0; k < ns; ++k)
+        for (int64_t q = 0; q < cw; ++q) sb[k * cw + q] = src[at(halo.send_idx[size_t(k)], q0 + q)];
+      halo.cb(0, cw, sb, rb);
+      TM_PARALLEL_FOR
+      for (int64_t k = 0; k < nr; ++k)
+        for (int64_t q = 0; q < cw; ++q) src[at(halo.recv_idx[size_t(k)], q0 + q)] = rb[k * cw + q];
+    } else {  // ghost rows' gradients back to their owners, added in peer order (a row can be a ghost on several)
+      for (int64_t k = 0; k < nr; ++k)
+        for (int64_t q = 0; q < cw; ++q) {
+          real& gq = src[at(halo.recv_idx[size_t(k)], q0 + q)];
+          sb[k * cw + q] = gq;
+        }
+      for (int64_t k = 0; k < nr; ++k)  // zeroed after packing: a ghost row may be listed for several peers
+        for (int64_t q = 0; q < cw; ++q) src[at(halo.recv_idx[size_t(k)], q0 + q)] = real(0);
+      halo.cb(1, cw, sb, rb);
+      for (int64_t k = 0; k < ns; ++k)  // sequential: an owned row can appear for several peers
+        for (int64_t q = 0; q < cw; ++q) src[at(halo.send_idx[size_t(k)], q0 + q)] += rb[k * cw + q];
+    }
+  }
+}
+
+// With a halo, the ghosts (its receive rows) sort after the owned rows, by (ghost, species): the row-local ops
+// after the first interaction layer then process only the owned rows (#40, as the CUDA engine's tiles do).
+bool Engine::skip_ghosts() const {
+  static const bool on = [] {
+    const char* v = std::getenv("TM_SKIP_GHOSTS");
+    return !(v && std::string(v) == "0");
+  }();
+  return on && halo.on && !halo.recv_user.empty();
+}
+
 void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
                          const int32_t* system, const int32_t* sender,
                          const int32_t* receiver) {
-  build_graph_host(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system,
-                   sender, receiver);
+  owned_rows = -1;
+  bool split = skip_ghosts();
+  for (int64_t i = 0; split && i < N; ++i) split = species[i] >= 0 && species[i] < n_elements;  // else: exact error
+  for (int32_t r : halo.recv_user) split = split && r >= 0 && r < N;
+  if (!split) {
+    build_graph_host(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver);
+    return;
+  }
+  std::vector<int32_t> key(species, species + N);
+  for (int32_t r : halo.recv_user)
+    if (key[size_t(r)] < n_elements) key[size_t(r)] += n_elements;
+  build_graph_host(g, node_perm, node_inv, edge_perm, 2 * n_elements, N, E, S, key.data(), system, sender, receiver);
+  for (auto& v : g.species) v %= n_elements;
+  g.n_el = n_elements;
+  owned_rows = g.elem_ptr[size_t(n_elements)];
 }
 
-void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
-                     const int32_t* species, const int32_t* system, const int32_t* sender,
-                     const int32_t* receiver, const double* shifts, int64_t nl_version,
-                     bool need_forces, bool need_virial, double* energy, double* forces,
+void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* species, const int32_t* system,
+                           const int32_t* sender, const int32_t* receiver, const int32_t* image_shifts,
+                           int64_t nl_version) {
+  if (nl_version < 0) throw std::invalid_argument("prepare_graph needs a non-negative graph version");
+  if (E > 0 && !image_shifts) throw std::invalid_argument("prepare_graph needs the image shifts");
+  build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
+  split_built = skip_ghosts();
+  graph_version = nl_version;
+  halo.mapped_version = -2;
+  int32_t lo = 0, hi = 0;
+  for (int64_t k = 0; k < 3 * E; ++k) {
+    lo = std::min(lo, image_shifts[k]);
+    hi = std::max(hi, image_shifts[k]);
+  }
+  std::vector<uint8_t>().swap(ishp);
+  std::vector<int8_t>().swap(ish8);
+  std::vector<int32_t>().swap(ish32);
+  if (lo >= -1 && hi <= 1) {
+    ishp.resize(size_t(E));
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e) {
+      const int32_t* n = image_shifts + 3 * edge_perm[size_t(e)];
+      ishp[size_t(e)] = uint8_t((n[0] + 1) * 9 + (n[1] + 1) * 3 + (n[2] + 1));
+    }
+  } else if (lo >= -128 && hi <= 127) {
+    ish8.resize(size_t(3 * E));
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e)
+      for (int k = 0; k < 3; ++k) ish8[size_t(3 * e + k)] = int8_t(image_shifts[3 * edge_perm[size_t(e)] + k]);
+  } else {
+    ish32.resize(size_t(3 * E));
+    TM_PARALLEL_FOR
+    for (int64_t e = 0; e < E; ++e)
+      for (int k = 0; k < 3; ++k) ish32[size_t(3 * e + k)] = image_shifts[3 * edge_perm[size_t(e)] + k];
+  }
+  owned = true;
+}
+
+// Lifetime-planned arena (#23, F8). Every value's data and gradient gets an interval of times in which it must
+// keep its contents; buffers whose intervals intersect get disjoint arena ranges (first fit, largest first).
+void Engine::plan(int64_t N, int64_t E, bool backward) {
+  static const bool enabled = [] {
+    const char* v = std::getenv("TM_PLAN");
+    return !(v && std::string(v) == "0");
+  }();
+  auto rows = [&](const Value& v) -> int64_t {
+    if (v.provider) return 0;
+    return v.kind == Kind::Edge ? E * v.cols : N * v.width();
+  };
+  if (!enabled) {  // every buffer in its own vector, gradients zeroed together before the backward pass
+    plan_.on = false;
+    for (auto& op : ops) op->overwrite.clear();
+    for (auto& v : values) {
+      const size_t n = size_t(rows(v));
+      if (v.data.size() != n) v.data.resize(n);
+    }
+    return;
+  }
+  if (plan_.on && plan_.N == N && plan_.E == E && plan_.backward == backward && plan_.halo == halo.on &&
+      int64_t(arena.size()) >= plan_.used)
+    return;
+  const int K = int(ops.size());
+  const int64_t T_END = 2 * int64_t(K);  // dE/dvec, forces, virial
+  auto tb = [&](int i) { return 2 * int64_t(K) - 1 - i; };
+  const size_t nv = values.size();
+  std::vector<int> prod(nv, -2);  // producing op, -1: before the ops (harmonics, distances), -2: none
+  prod[size_t(Y_id)] = prod[size_t(r_id)] = -1;
+  for (int i = 0; i < K; ++i)
+    if (ops[size_t(i)]->out >= 0 && prod[size_t(ops[size_t(i)]->out)] == -2) prod[size_t(ops[size_t(i)]->out)] = i;
+  std::vector<char> runs_bwd(size_t(K), 0);
+  for (int i = 0; i < K; ++i)
+    for (int k : ops[size_t(i)]->in) runs_bwd[size_t(i)] = runs_bwd[size_t(i)] || values[size_t(k)].needs_grad;
+  const bool bwd = backward && values[size_t(E_id)].needs_grad;
+  std::vector<int64_t> ds(nv), de(nv), gs(nv, -1), ge(nv, -1);
+  for (size_t v = 0; v < nv; ++v) {
+    ds[v] = prod[v] == -2 ? -1 : prod[v];
+    de[v] = prod[v] == -2 ? T_END : ds[v];
+  }
+  for (int i = 0; i < K; ++i) {
+    for (int k : ops[size_t(i)]->in) de[size_t(k)] = std::max(de[size_t(k)], int64_t(i));
+    if (bwd && runs_bwd[size_t(i)]) {
+      std::vector<int> r;
+      ops[size_t(i)]->bwd_reads(r);
+      for (int k : r) de[size_t(k)] = std::max(de[size_t(k)], tb(i));
+    }
+  }
+  if (bwd) {
+    for (size_t v = 0; v < nv; ++v) {
+      if (!values[v].needs_grad) continue;
+      ge[v] = prod[v] == -2 || prod[v] == -1 ? T_END : tb(prod[v]);  // read by the producer's backward
+      gs[v] = ge[v];
+    }
+    for (int i = 0; i < K; ++i) {
+      if (!runs_bwd[size_t(i)]) continue;
+      for (int k : ops[size_t(i)]->in)
+        if (values[size_t(k)].needs_grad) gs[size_t(k)] = std::min(gs[size_t(k)], tb(i));  // first writer
+    }
+    gs[size_t(E_id)] = std::min(gs[size_t(E_id)], int64_t(K));  // seeded at the start of the backward pass
+    // dE/dr is written by every op that evaluates a radial function (conv, edge_sum, edge_mlp, ...), which do
+    // not list r as an input: live for the whole backward pass (E elements)
+    gs[size_t(r_id)] = std::min(gs[size_t(r_id)], int64_t(K));
+  }
+  // first writers that overwrite (#23, O7): the gradient is then not zeroed. Not with a halo (ghost rows are
+  // skipped by row-local ops and gradients are exchanged), nor for dE/dr, dE/dY (several writers per element)
+  // or the seeded energy.
+  static const bool overwrite_on = [] {
+    const char* v = std::getenv("TM_OVERWRITE");
+    return !(v && std::string(v) == "0");
+  }();
+  std::vector<char> no_zero(nv, 0);
+  for (auto& op : ops) op->overwrite.assign(op->in.size(), 0);
+  if (bwd && overwrite_on && !halo.on)
+    for (size_t v = 0; v < nv; ++v) {
+      if (!values[v].needs_grad || int(v) == r_id || int(v) == Y_id || int(v) == E_id) continue;
+      int first = -1;
+      for (int i = 0; i < K; ++i)
+        if (runs_bwd[size_t(i)])
+          for (int k : ops[size_t(i)]->in)
+            if (k == int(v)) first = i;
+      if (first < 0) continue;
+      Op& op = *ops[size_t(first)];
+      int slot = -1, uses = 0;
+      for (size_t q = 0; q < op.in.size(); ++q)
+        if (op.in[q] == int(v)) slot = int(q), ++uses;
+      if (uses == 1 && op.may_overwrite(slot)) {
+        op.overwrite[size_t(slot)] = 1;
+        no_zero[v] = 1;
+      }
+    }
+  de[size_t(r_id)] = T_END;  // E elements: kept
+  struct B {
+    int64_t n, s, e, off = -1;
+    int v;
+    bool grad;
+  };
+  std::vector<B> bufs;
+  for (size_t v = 0; v < nv; ++v) {
+    const int64_t n = rows(values[v]);
+    if (n <= 0) continue;
+    bufs.push_back({n, ds[v], de[v], -1, int(v), false});
+    if (bwd && values[v].needs_grad) bufs.push_back({n, gs[v], ge[v], -1, int(v), true});
+  }
+  constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
+  auto up = [&](int64_t n) { return (n + kAlign - 1) / kAlign * kAlign; };
+  std::vector<size_t> order(bufs.size());
+  std::iota(order.begin(), order.end(), size_t(0));
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return bufs[a].n > bufs[b].n; });
+  std::vector<size_t> placed;
+  int64_t used = 0;
+  for (size_t idx : order) {
+    B& b = bufs[idx];
+    std::vector<std::pair<int64_t, int64_t>> busy;  // [off, end) of placed buffers live at the same time
+    for (size_t q : placed) {
+      const B& o = bufs[q];
+      if (o.s <= b.e && b.s <= o.e) busy.push_back({o.off, o.off + up(o.n)});
+    }
+    std::sort(busy.begin(), busy.end());
+    int64_t off = 0;
+    for (auto& [a, z] : busy) {
+      if (a >= off + up(b.n)) break;
+      off = std::max(off, z);
+    }
+    b.off = off;
+    used = std::max(used, off + up(b.n));
+    placed.push_back(idx);
+  }
+  if (int64_t(arena.size()) < used) {
+    std::vector<real>().swap(arena);
+    arena.resize(size_t(used));
+  }
+  for (auto& v : values) {
+    v.data.release();
+    v.grad.release();
+  }
+  plan_.zero_at.assign(size_t(T_END + 1), {});
+  for (const B& b : bufs) {
+    Value& v = values[size_t(b.v)];
+    (b.grad ? v.grad : v.data).bind(arena.data() + b.off, size_t(b.n));
+    if (b.grad && b.v != E_id && !no_zero[size_t(b.v)]) plan_.zero_at[size_t(b.s)].push_back(b.v);
+  }
+  plan_.N = N;
+  plan_.E = E;
+  plan_.backward = backward;
+  plan_.halo = halo.on;
+  plan_.used = used;
+  plan_.on = true;
+  if (env_flag("TM_DEBUG")) {
+    int64_t total = 0;
+    for (const B& b : bufs) total += b.n;
+    fprintf(stderr, "[turbomace] plan: %zu buffers, %.1f MB unplanned -> arena %.1f MB\n", bufs.size(),
+            double(total) * sizeof(real) / 1e6, double(used) * sizeof(real) / 1e6);
+  }
+}
+
+void Engine::release_workspace() {
+  for (auto& v : values) {
+    v.data.release();
+    v.grad.release();
+  }
+  std::vector<real>().swap(arena);
+  plan_ = Plan{};
+  for (auto& op : ops) op->release_workspace();
+  std::vector<double>().swap(g_vec);
+  std::vector<real>().swap(halo.sendbuf);
+  std::vector<real>().swap(halo.recvbuf);
+}
+
+std::map<std::string, int64_t> Engine::memory_report() const {
+  std::map<std::string, int64_t> m;
+  auto bytes = [](const auto& v) { return int64_t(v.capacity() * sizeof(v[0])); };
+  std::vector<std::string> producer(values.size());
+  if (producer.size() > 1) producer[0] = "sph", producer[1] = "r";
+  for (const auto& op : ops)
+    if (op->out >= 0 && size_t(op->out) < producer.size()) producer[size_t(op->out)] = op->name();
+  // node_values / edge_values: the sizes of the values' data and gradients (what they would take unplanned);
+  // values_allocated: what is allocated for them, i.e. the planned arena (#23, F8; buffers overlap by lifetime)
+  // plus any value in its own vector
+  m["node_values"] = 0;
+  m["edge_values"] = 0;
+  int64_t owned_b = 0;
+  for (size_t i = 0; i < values.size(); ++i) {
+    const Value& v = values[i];
+    const int64_t b = int64_t((v.data.size() + v.grad.size()) * sizeof(real));
+    owned_b += int64_t(v.data.owned_bytes() + v.grad.owned_bytes());
+    m[v.kind == Kind::Edge ? "edge_values" : "node_values"] += b;
+    if (b) m["value " + std::to_string(i) + " " + producer[i]] = b;
+  }
+  m["arena"] = bytes(arena);
+  m["arena_used"] = plan_.used * int64_t(sizeof(real));
+  m["values_allocated"] = bytes(arena) + owned_b;
+  m["n_nodes"] = g.N;
+  m["n_edges"] = g.E;
+  m["graph"] = bytes(g.species) + bytes(g.system) + bytes(g.elem_ptr) + bytes(g.sender) + bytes(g.receiver) +
+               bytes(g.row_ptr) + bytes(g.send_ptr) + bytes(g.send_edges) + bytes(node_perm) + bytes(node_inv) +
+               bytes(edge_perm);
+  m["graph_shifts"] = bytes(ishp) + bytes(ish8) + bytes(ish32);
+  m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(g.unit) + bytes(g_vec);
+  m["outputs"] = bytes(final_node_energy);
+  int64_t ws = 0;
+  for (const auto& op : ops) ws += int64_t(op->workspace_bytes());
+  m["op_workspaces"] = ws;
+  int64_t inp = 0;
+  for (const auto& kv : inputs) inp += bytes(kv.second);
+  m["inputs"] = inp;
+  m["halo"] = bytes(halo.sendbuf) + bytes(halo.recvbuf) + bytes(halo.send_idx) + bytes(halo.recv_idx) +
+              bytes(halo.ghost) + bytes(halo.send_user) + bytes(halo.recv_user);
+  return m;
+}
+
+void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions, const int32_t* species,
+                     const int32_t* system, const int32_t* sender, const int32_t* receiver, const double* shifts,
+                     int64_t nl_version, bool need_forces, bool need_virial, double* energy, double* forces,
                      double* virial, double* node_energy) {
+  compute_impl(N, E, S, positions, species, system, sender, receiver, shifts, nullptr, nl_version, need_forces,
+               need_virial, energy, forces, virial, node_energy);
+}
+
+void Engine::compute_images(int64_t N, int64_t E, int64_t S, const double* positions, const int32_t* species,
+                            const int32_t* system, const int32_t* sender, const int32_t* receiver,
+                            const int32_t* image_shifts, int64_t nl_version, bool need_forces, bool need_virial,
+                            double* energy, double* forces, double* virial, double* node_energy) {
+  if (E > 0 && !image_shifts) throw std::invalid_argument("compute_images needs the image shifts");
+  compute_impl(N, E, S, positions, species, system, sender, receiver, nullptr, image_shifts, nl_version,
+               need_forces, need_virial, energy, forces, virial, node_energy);
+}
+
+void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positions, const int32_t* species,
+                          const int32_t* system, const int32_t* sender, const int32_t* receiver,
+                          const double* shifts, const int32_t* images, int64_t nl_version, bool need_forces,
+                          bool need_virial, double* energy, double* forces, double* virial, double* node_energy) {
   const bool rebuild = nl_version < 0 || nl_version != graph_version || N != g.N || E != g.E ||
                        S != g.S;
-  if (rebuild) {
-    build_graph(N, E, S, species, system, sender, receiver);
-    graph_version = nl_version;
+  const bool want_split = skip_ghosts();
+  // an engine-owned graph (prepare_graph): no edge arrays from the caller, the cells form the shifts
+  const bool use_owned = !sender && !receiver && !shifts && !images;
+  if (use_owned) {
+    if (!owned || rebuild)
+      throw std::invalid_argument("sender, receiver and shifts may be omitted only for the version, atom, edge and "
+                                  "system counts of the last prepare_graph call");
+    if (want_split != split_built)
+      throw std::invalid_argument("the halo changed since prepare_graph: prepare the graph again");
+  } else if (!sender || !receiver || (!shifts && !images)) {
+    throw std::invalid_argument("compute needs sender, receiver and shifts (or none of them, after prepare_graph)");
   }
+  if ((use_owned || images) && E > 0 && !image_cells)
+    throw std::invalid_argument("integer image shifts need cells (set_image_cells)");
+  if (!use_owned && (rebuild || want_split != split_built)) {
+    build_graph(N, E, S, species, system, sender, receiver);
+    split_built = want_split;
+    graph_version = nl_version;
+    halo.mapped_version = -2;
+    owned = false;  // these edge arrays replace the graph prepare_graph built
+    std::vector<uint8_t>().swap(ishp);
+    std::vector<int8_t>().swap(ish8);
+    std::vector<int32_t>().swap(ish32);
+  }
+  if (halo.on) halo_map();
   // present elements: requested set, extended by anything in this graph
   {
     std::vector<int32_t> need = present;
-    for (int e = 0; e < n_elements; ++e)
-      if (g.elem_ptr[e + 1] > g.elem_ptr[e] &&
-          !std::binary_search(present.begin(), present.end(), e))
+    for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r) {  // range r: element r % n_elements
+      const int e = int(r % size_t(n_elements));
+      if (g.elem_ptr[r + 1] > g.elem_ptr[r] && !std::binary_search(present.begin(), present.end(), e) &&
+          std::find(need.begin(), need.end(), e) == need.end())
         need.push_back(e);
+    }
     if (need.size() != present.size()) {
       std::sort(need.begin(), need.end());
       present = need;
@@ -201,17 +643,43 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
           throw std::runtime_error("geometry: nonfinite position for atom " + std::to_string(i));
     int64_t bad_edge = E;
     const bool need_inverse_feature = (need_forces || need_virial) && values[E_id].needs_grad;
+    const double* cells = image_cells;
+    if (!shifts && E > 0)
+      for (int64_t k = 0; k < 9 * S; ++k)
+        if (!std::isfinite(cells[k])) throw std::runtime_error("geometry: nonfinite cell of system " +
+                                                               std::to_string(k / 9));
+    // the shift of internal edge e (user edge ue): Cartesian from the caller, or image indices . cell
+    auto shift_of = [&](int64_t e, int64_t ue, double* sh) {
+      if (shifts) {
+        for (int k = 0; k < 3; ++k) sh[k] = shifts[3 * ue + k];
+        return;
+      }
+      int32_t n[3];
+      if (images) {
+        for (int k = 0; k < 3; ++k) n[k] = images[3 * ue + k];
+      } else if (!ishp.empty()) {
+        const int p = ishp[size_t(e)];
+        n[0] = p / 9 - 1, n[1] = (p / 3) % 3 - 1, n[2] = p % 3 - 1;
+      } else if (!ish8.empty()) {
+        for (int k = 0; k < 3; ++k) n[k] = ish8[size_t(3 * e + k)];
+      } else {
+        for (int k = 0; k < 3; ++k) n[k] = ish32[size_t(3 * e + k)];
+      }
+      const double* c = cells + 9 * int64_t(g.system[size_t(g.receiver[size_t(e)])]);
+      for (int k = 0; k < 3; ++k) sh[k] = double(n[0]) * c[k] + double(n[1]) * c[3 + k] + double(n[2]) * c[6 + k];
+    };
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(static) reduction(min : bad_edge)
 #endif
     for (int64_t e = 0; e < E; ++e) {
       const int64_t ue = edge_perm[e];
       const int64_t s = node_perm[g.sender[e]], r = node_perm[g.receiver[e]];
-      double v[3];
+      double v[3], sh[3];
+      shift_of(e, ue, sh);
       bool finite = true;
       for (int k = 0; k < 3; ++k) {
-        v[k] = pos[3 * r + k] - pos[3 * s + k] + shifts[3 * ue + k];
-        finite = finite && std::isfinite(shifts[3 * ue + k]) && std::isfinite(v[k]);
+        v[k] = pos[3 * r + k] - pos[3 * s + k] + sh[k];
+        finite = finite && std::isfinite(sh[k]) && std::isfinite(v[k]);
       }
       const double r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
       if (!finite || !std::isfinite(r2) || r2 == 0) {
@@ -233,11 +701,12 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
     if (bad_edge != E) {
       const int64_t ue = edge_perm[bad_edge];
       const int64_t s = node_perm[g.sender[bad_edge]], r = node_perm[g.receiver[bad_edge]];
-      double v[3];
+      double v[3], sh[3];
+      shift_of(bad_edge, ue, sh);
       for (int k = 0; k < 3; ++k) {
-        if (!std::isfinite(shifts[3 * ue + k]))
+        if (!std::isfinite(sh[k]))
           throw std::runtime_error("geometry: nonfinite shift for edge " + std::to_string(ue));
-        v[k] = pos[3 * r + k] - pos[3 * s + k] + shifts[3 * ue + k];
+        v[k] = pos[3 * r + k] - pos[3 * s + k] + sh[k];
         if (!std::isfinite(v[k]))
           throw std::runtime_error("geometry: nonfinite displacement for edge " + std::to_string(ue));
       }
@@ -252,10 +721,7 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
       throw std::runtime_error("geometry: nonfinite squared distance for edge " + std::to_string(ue));
     }
   }
-  for (auto& v : values) {
-    if (v.kind == Kind::Edge) v.data.resize(size_t(E * v.cols));
-    else v.data.resize(size_t(N * v.width()));
-  }
+  plan(N, E, need_forces || need_virial);
   {
     Value& Y = values[Y_id];
     const int64_t nY = Y.cols;
@@ -269,7 +735,16 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
   // ------------------------------------------------------------ forward
   static const bool prof = env_flag("TM_PROFILE");
   auto now = [] { return std::chrono::steady_clock::now(); };
-  for (auto& op : ops) {
+  // rows per op: all up to the first interaction layer (its senders' inputs include ghosts), then the owned rows
+  size_t first_conv = ops.size();
+  for (size_t i = 0; i < ops.size() && first_conv == ops.size(); ++i)
+    if (ops[i]->name() == "conv") first_conv = i;
+  const bool skip = owned_rows >= 0 && skip_ghosts();
+  auto rows_for = [&](size_t i) { return skip && i >= first_conv ? owned_rows : N; };
+  for (size_t i = 0; i < ops.size(); ++i) {
+    auto& op = ops[i];
+    g.NA = rows_for(i);
+    for (int hv : halo_values(i)) halo_exchange(hv, false);  // this layer's inputs at ghosts from their owners
     auto t0 = now();
     op->forward(*this, g);
     if (prof)
@@ -277,6 +752,7 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
               std::chrono::duration<double, std::milli>(now() - t0).count());
   }
 
+  g.NA = N;
   std::fill(energy, energy + S, 0.0);
   for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += final_node_energy[j];
   if (node_energy)
@@ -284,32 +760,48 @@ void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions,
   if (!need_forces && !need_virial) return;
 
   // ------------------------------------------------------------ backward
-  for (auto& v : values) {
-    if (!v.needs_grad) continue;
-    v.grad.resize(v.data.size());
+  auto zero_grad = [](Value& v) {
     real* gp = v.grad.data();
     const int64_t n = int64_t(v.grad.size()), blk = int64_t(1) << 16;
     const int64_t nblk = (n + blk - 1) / blk;
     TM_PARALLEL_FOR  // gradient buffers are tens of MB: zero them with all threads
     for (int64_t c = 0; c < nblk; ++c) std::fill(gp + c * blk, gp + std::min(n, (c + 1) * blk), real(0));
-  }
+  };
+  if (!plan_.on)
+    for (auto& v : values) {
+      if (!v.needs_grad) continue;
+      if (v.grad.size() != v.data.size()) v.grad.resize(v.data.size());
+      zero_grad(v);
+    }
   if (!values[E_id].needs_grad) {  // energy independent of positions
     if (forces) std::fill(forces, forces + 3 * N, 0.0);
     if (virial) std::fill(virial, virial + 9 * S, 0.0);
     return;
   }
   std::fill(values[E_id].grad.begin(), values[E_id].grad.end(), real(1));
-  for (auto it = ops.rbegin(); it != ops.rend(); ++it) {
+  if (halo.on)  // ghosts carry no energy
+    for (int64_t j = 0; j < N; ++j)
+      if (halo.ghost[size_t(j)]) values[E_id].grad[size_t(j)] = real(0);
+  const int64_t K2 = 2 * int64_t(ops.size());
+  for (size_t i = ops.size(); i-- > 0;) {
+    auto& op = ops[i];
+    g.NA = rows_for(i);
+    if (plan_.on)  // gradients whose lifetime starts here (their first writer is this op's backward)
+      for (int v : plan_.zero_at[size_t(K2 - 1 - int64_t(i))]) zero_grad(values[size_t(v)]);
     bool any = false;
-    for (int i : (*it)->in) any = any || values[i].needs_grad;
+    for (int k : op->in) any = any || values[k].needs_grad;
     if (any) {
       auto t0 = now();
-      (*it)->backward(*this, g);
+      op->backward(*this, g);
       if (prof)
-        fprintf(stderr, "bwd %-12s %8.3f ms\n", (*it)->name().c_str(),
+        fprintf(stderr, "bwd %-12s %8.3f ms\n", op->name().c_str(),
                 std::chrono::duration<double, std::milli>(now() - t0).count());
     }
+    for (int hv : halo_values(i)) halo_exchange(hv, true);  // ghost rows' gradients to their owners
   }
+  g.NA = N;
+  if (plan_.on)  // gradients no op writes (read only at the end)
+    for (int v : plan_.zero_at[size_t(K2)]) zero_grad(values[size_t(v)]);
 
   // dE/dvec per edge from dE/dY and dE/dr
   g_vec.resize(3 * E);

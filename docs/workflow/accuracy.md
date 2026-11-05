@@ -60,6 +60,7 @@ Measured on an A100-SXM4-80GB (CUDA 12.6, torch 2.7.1, mace-torch 0.3.16) on 2 N
 | CUDA, splines `1e-7` (default) | fp64 | 1.5e-10 | 2.1e-7 | 2.2e-8 | 1.1e-9 | 5e-10 / 6e-7 / 1e-7 / 5e-9 | As CPU (same tables). |
 | CPU, splines `1e-10` | fp64 | 1.1e-13 | 1.3e-10 | 1.8e-11 | 1.3e-13 | 5e-13 / 1e-9 / 1e-10 / 5e-13 | The interpolation error falls with the tolerance: about 1e-10 relative in the forces. |
 | CUDA, splines `1e-10` | fp64 | 1.1e-13 | 1.3e-10 | 1.9e-11 | 1.2e-13 | 5e-13 / 1e-9 / 1e-10 / 5e-13 | As CPU. |
+| the same (`1e-7` and `1e-10`), `att` model | fp64 | 5.3e-9 / 6.1e-14 | 3.1e-7 / 1.5e-10 | 3.6e-7 / 3.1e-10 | 7.0e-9 / 3.7e-13 | 2e-8 / 1e-6 / 1.2e-6 / 2.5e-8; 5e-13 / 1e-9 / 1e-9 / 1.5e-12 | Relative errors. Since #23 the first attention block's radial MLP (a function of r and the two species there) is an element-pair spline like any radial; the model's cancellations amplify the spline error. `radial="exact"` stays at rounding level; `TM_ATT_PAIR=0` at export keeps the per-edge MLP. |
 | CPU exact / CPU and CUDA splines `1e-7` | fp32 | 3.2e-7 | 1.8e-6 | 3.3e-7 | 8.4e-7 | 1e-6 / 5e-6 / 1e-6 / 3e-6 | float32 features (ε = 6e-8) through about 10 layers of GEMMs, tensor products and sums: 1e-7 to 1e-6 relative. The spline error (1e-7) is below that. Energies are assembled in double. |
 | the same, `att` model | fp32 | 3.1e-6 | 1.8e-6 | 3.2e-6 | 5.8e-6 | 1e-5 / 5e-6 / 1e-5 / 2e-5 | Relative errors. Randomised attention weights give outputs of about 1e5 eV with cancellation, which amplifies float rounding. |
 | CUDA, `engine.tf32 = True` | fp32 | 1.1e-4 | 6.5e-4 | 2.5e-5 | 5.2e-4 | 5e-4 / 2e-3 / 1e-4 / 2e-3 | TF32 tensor-core GEMMs round their inputs to a 10-bit mantissa (ε = 4.9e-4); the error is about 1e-3 relative. |
@@ -72,7 +73,8 @@ Notes:
   2.6e-14 relative at every `spline_tol`.
 - `agnesi_zbl` has ZBL forces of order 1e3 eV/Å at short range (the triclinic cell). Its absolute spline force error
   at `1e-7` is 1.2e-4 eV/Å, which is 1e-7 relative.
-- CUDA has no exact radial mode, so the exact-versus-spline comparison is CPU only.
+- The exact-versus-spline comparison above is CPU only; the CUDA exact radial mode (#23) is checked against the CPU
+  exact engine and mace-torch in `tests/test_cuda_exact_radial.py`.
 
 ## CUDA engine execution paths (synthetic models, large batch)
 
@@ -82,8 +84,8 @@ Against mace-torch every path below gives the same error as the default path to 
 - fp32: as the fp32 rows above.
 
 The table compares each path with the engine's default (untiled, stored edges, host graph build, JIT kernels,
-planned arena) path. Tolerances: fp64 5e-15 relative, fp32 2e-6 relative (`att` 2e-5, `agnesi_zbl` 5e-6), or
-equal bits where the arithmetic is the same. Models: `residual`, `three_layers`, `agnesi_zbl` and `att` for tiling; the subsets named
+planned arena) path. Tolerances: fp64 5e-15 relative (`att` 3e-14), fp32 2e-6 relative (`att` 2e-5, `agnesi_zbl` 5e-6), or equal bits where the
+arithmetic is the same. Models: `residual`, `three_layers`, `agnesi_zbl` and `att` for tiling; the subsets named
 in the test for the others.
 
 | Path | fp64 vs default | fp32 vs default | Where the difference comes from |
@@ -97,7 +99,7 @@ in the test for the others.
 | `TM_DEVICE_GRAPH_EDGES=1` (graph built on the GPU) | identical | identical | CUB stable sorts give the host build's order. |
 | `TM_GRAPH=0` / `TM_GRAPH=1` (CUDA graph replay off/on) | identical | identical | The same kernels, launched differently. |
 | `TM_PLAN=0` (each value in its own buffer) | identical | identical | Only buffer placement changes. |
-| `TM_JIT=0` (generic kernels instead of NVRTC-specialised) | F 8.3e-16, NE 4.6e-16 | F 1.3e-7, NE 3.2e-7 | The generic kernels sum the tensor-product paths in another order. |
+| `TM_JIT=0` (generic kernels instead of NVRTC-specialised) | F 8.3e-16, NE 4.6e-16 (`att`: F 3.4e-15, NE 7.8e-15) | F 1.3e-7, NE 3.2e-7 | The generic kernels sum the tensor-product paths in another order. Since #23 the attention conv (materialised weights) is specialised too, so `att` now differs at this level as well. |
 
 An fp32 path and the default path each carry their own float32 rounding error, so the gap between them can reach
 the sum of the two errors. How close it gets depends on the GPU. cuBLAS chooses GEMM kernels by matrix shape and
@@ -156,7 +158,7 @@ three elements.
 
 ## Not covered
 
-- **Exact radial evaluation on CUDA and Metal.** It does not exist; CUDA and Metal require splines.
+- **Exact radial evaluation on Metal.** It does not exist; Metal requires splines (CUDA has it since #23).
 - **Metal.** No device on the cluster.
 - **NCCL with two GPUs.** The decomposition tests use one GPU (NCCL with one rank, gloo with 2 or 8 ranks).
   `tests/test_domain.py` and `tests/test_dd.py` cover two devices against a single-GPU evaluation.

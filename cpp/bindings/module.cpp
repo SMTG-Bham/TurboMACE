@@ -4,10 +4,9 @@
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_neighbors.hpp"
-#include "turbomace/lammps_api.h"
-const tm_lammps_api* turbomace_lammps_api();  // lammps_api.cpp
 #endif
-#ifdef TURBOMACE_DISPERSION
+#include "turbomace/tmace_reader.hpp"
+#ifdef TURBOMACE_HOST_DISPERSION
 #include "dispersion_binding.hpp"
 #endif
 
@@ -38,6 +37,50 @@ static nb::ndarray<nb::numpy, int32_t> own_array(std::vector<int32_t>&& v,
 #define TM_NB_MODULE(name, var) NB_MODULE(name, var)
 TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.doc() = "TurboMACE engine (CPU backend)";
+  // The native .tmace reader (#40, used by the LAMMPS library): its lowering, for tests against
+  // turbomace.model.lower. Returns (meta, ops), ops = [(kind, inputs, output, ints, reals)] with
+  // {name: (values, shape)}.
+  m.def("_read_tmace", [](const std::string& path) {
+    const tmace::Lowered L = tmace::read(path);
+    nb::dict meta;
+    meta["n_values"] = L.n_values;
+    meta["n_elements"] = L.n_elements;
+    meta["sh_lmax"] = L.sh_lmax;
+    meta["r_max"] = L.r_max;
+    nb::list zs;
+    for (int z : L.atomic_numbers) zs.append(z);
+    meta["atomic_numbers"] = zs;
+    meta["node_inputs"] = L.node_inputs;
+    nb::list ops;
+    for (const auto& op : L.ops) {
+      nb::list in;
+      for (int v : op.in) in.append(v);
+      nb::dict ints, reals;
+      auto shape = [&](const std::string& k) {
+        nb::list sh;
+        for (int64_t d : op.params.shape.at(k)) sh.append(d);
+        return sh;
+      };
+      for (const auto& [k, v] : op.params.I) {
+        nb::list vals;
+        for (int64_t x : v) vals.append(x);
+        ints[k.c_str()] = nb::make_tuple(vals, shape(k));
+      }
+      for (const auto& [k, v] : op.params.F) {
+        nb::list vals;
+        for (double x : v) vals.append(x);
+        reals[k.c_str()] = nb::make_tuple(vals, shape(k));
+      }
+      ops.append(nb::make_tuple(op.kind, in, op.out, ints, reals));
+    }
+    return nb::make_tuple(meta, ops);
+  });
+#ifdef TURBOMACE_HOST_DISPERSION
+  m.attr("has_host_dispersion") = true;
+  bind_host_dispersion(m);
+#else
+  m.attr("has_host_dispersion") = false;
+#endif
 #ifdef TURBOMACE_DISPERSION
   m.attr("has_dispersion") = true;
   bind_dispersion(m);
@@ -155,7 +198,8 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def("prepare_graph", &CudaEngine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("graph_owned", &CudaEngine::graph_owned)
       .def("release_workspace", &CudaEngine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
-      .def("set_input_ptr", &CudaEngine::set_input_ptr)
+      .def("set_input_ptr", &CudaEngine::set_input_ptr, nb::arg("value_id"), nb::arg("ptr"), nb::arg("n"),
+           nb::arg("per_system") = false)
       .def("check_geometry", &CudaEngine::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "compute_ptr",
@@ -220,7 +264,8 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def("prepare_graph", &CudaEngineF32::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("graph_owned", &CudaEngineF32::graph_owned)
       .def("release_workspace", &CudaEngineF32::release_workspace, nb::call_guard<nb::gil_scoped_release>())
-      .def("set_input_ptr", &CudaEngineF32::set_input_ptr)
+      .def("set_input_ptr", &CudaEngineF32::set_input_ptr, nb::arg("value_id"), nb::arg("ptr"), nb::arg("n"),
+           nb::arg("per_system") = false)
       .def("check_geometry", &CudaEngineF32::check_geometry, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "compute_ptr",
@@ -236,14 +281,5 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   bind_dispersion_compute(cuda64);
   bind_dispersion_compute(cuda32);
 #endif
-  // the C table the LAMMPS pair style uses (#40; turbomace/lammps_api.h)
-  m.def("lammps_api", [] {
-    return nb::capsule(static_cast<const void*>(turbomace_lammps_api()), "turbomace.lammps_api");
-  });
-  m.def("engine_handle", [](nb::handle h) -> std::pair<uintptr_t, int> {
-    if (nb::isinstance<CudaEngine>(h)) return {reinterpret_cast<uintptr_t>(nb::inst_ptr<CudaEngine>(h)), 0};
-    if (nb::isinstance<CudaEngineF32>(h)) return {reinterpret_cast<uintptr_t>(nb::inst_ptr<CudaEngineF32>(h)), 1};
-    throw nb::type_error("engine_handle needs a CudaEngine or CudaEngineF32");
-  });
 #endif
 }

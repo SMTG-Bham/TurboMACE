@@ -41,6 +41,48 @@ probe. The strict performance gate remains incomparable because build provenance
 changed. See the [validation report](docs/workflow/dispersion-validation.md)
 for timings, throughput, memory, profiling evidence and comparison limits.
 
+### Host (CPU) D3/D4 dispersion (#23, A100 node bear-pg0102u10a, Ice Lake host, 2 November 2026)
+
+CPU models evaluate D3/D4/EEQ/ATM with the host contexts (`cpp/dispersion/src/host`). The node was shared
+with other jobs (load 10+, steps overlapping on the same CPUs), so 8-thread wall times varied by 5x between
+repeats; the numbers below are process CPU time at one thread (`python -m bench.dispersion_cpu --cpu-time`,
+`OMP_NUM_THREADS=1`), stable to 1-2% between alternating runs. SrTiO3 from `bench.memory_breakdown.perovskite`,
+default PBE parameters and cutoffs, energy + forces + virial, warm calls with the cached 0.5 A skin list
+(`*_rebuild` includes a neighbour rebuild), default ISA module (v4):
+
+| atoms | MACE-OMAT-0 CPU `compute` | D3 | D3 rebuild | D4 no ATM | D4 no ATM rebuild | D4 + ATM |
+|---|---|---|---|---|---|---|
+| 40 | 61 ms | 17 ms | 39 ms | 18 ms | 39 ms | 2.9 s |
+| 135 | 196 ms | 56 ms | 103 ms | 102 ms | 148 ms | 9.8 s |
+| 320 | 470 ms | 132 ms | 252 ms | 302 ms | 420 ms | 23.2 s |
+
+The CUDA contexts on the A100 take 0.2-0.7 ms (D3), 1.3-8.7 ms (D4 no ATM, 135-1080 atoms) and 5.8-16.5 ms
+(D4 + ATM, 40-135 atoms). Pair-only D3 and D4 add 25-65% to a single-thread MACE-OMAT step; ATM with its
+default 40 bohr cutoff costs about 50 MACE steps (about 0.1 us per accepted triangle; ~1.5e6 candidate
+triangles per atom in SrTiO3).
+
+Kept (alternating A/B, CPU time, 1 thread, 320 atoms unless stated):
+- Host dispersion compiled into each ISA module (`_core_v3/_v4`, chosen by `_isa`): base -> v4 D3 178 -> 132 ms,
+  rebuild 495 -> 269 ms, D4 no ATM 371 -> 302 ms (the baseline module calls libm `fma` for the exact
+  displacement/`r^2` arithmetic shared with the device code). ATM gains only ~5% (40 atoms: 3207 -> 3037 ms).
+- EEQ lattice sums as the optimised CUDA tiles: translations sorted by length with the exact `erf == 1`
+  screen, reciprocal sums through per-atom structure factors and precomputed `e_G`: D4 no ATM
+  990-1161 -> 302-325 ms, rebuild 1124-1459 -> 436-560 ms. At 1080 atoms (8 threads, before this change)
+  the EEQ assembly took 0.6 s and its reverse 1.0 s against 33 ms for the dense LU.
+
+Tried and reverted:
+- ATM inner loop with SoA upper-site arrays, per-site accumulators flushed once per anchor and fixed-length
+  (zero-padded) C6 dot products: 5% slower (40 atoms, base module: 3207 -> 3387 ms). The per-triangle
+  arithmetic (sqrt, cube root ~17 ns, three divisions, three C6 contractions) dominates, not the scatter.
+
+Determinism: the ATM and EEQ-reverse loops scatter into per-thread buffers reduced in thread order; they use
+`schedule(static, 1)` (a dynamic schedule made repeated evaluations differ in the last bits). Ideas not yet
+tried are in `TODO.md` (SIMD triangle loop with a vector cube root, per-atom-pair C6 cache, host MINRES).
+The buffers are sized by `omp_get_max_threads()`; the reductions skip the empty buffers of threads that a
+smaller team (OMP_THREAD_LIMIT, OMP_DYNAMIC on a loaded node, nested regions) never ran (the EEQ reverse
+segfaulted there before; `test_host_threads_smaller_team_than_max_threads`). The dense EEQ matrix is capped at
+half the physical memory (`TM_EEQ_MAX_BYTES`): 50k atoms would need 20 GB and hours of unblocked LU.
+
 ### CUDA (A100-40GB, SrTiO3, MACE-OMAT-0 medium, energy + forces + stress)
 Atom-steps/s, with the multiplier over `symmetrix bench` serial at the same precision (symmetrix-xl 0.1.1, used as a black box); "TM engine" is the bare engine call, "torch-sim" the Verlet-skin MD path, "batched x8" eight systems per call:
 
@@ -537,7 +579,7 @@ The generic conv kernels spent ~3000 instructions per edge on index loads, 64-bi
 component indices were runtime tables (layer 2 of OMAT-medium has only Q=86 CG entries and 10 paths). Each conv layer now gets NVRTC-generated kernels
 (recv backward, forward, sender backward) with those constants baked in: h/gout/Y live in registers and every accumulator is a register. Forward and
 sender kernels need no reductions: one warp per (node, 32-channel slab), no shared memory, no barriers. Receiver keeps block-wide shuffle reductions.
-Used only for spline weights (Att block's materialised weights keep the generic kernels); falls back to the generic kernels if NVRTC fails; TM_JIT=0 disables.
+Used for spline weights and, since #23, materialised weights too (Att block, exact radial MLP: a `_wm` variant of each kernel reads Wm[e*K+col], see "Materialised-weight conv kernels" below); falls back to the generic kernels if NVRTC fails; TM_JIT=0 disables.
 Costs: link-time dependency on libnvrtc/libcuda (CUDA::nvrtc, CUDA::cuda_driver), ~1-3 s extra at first call per model.
 
 Steady-state device time per call (SrTiO3, MACE-OMAT-0 medium, A100-40GB, E+F+stress):
@@ -548,8 +590,8 @@ End-to-end harness (bench_vs_symmetrix.py; system-steps/s, torch-sim path with V
 serial fp64 171 / 80.5 (1.38x / 1.47x vs symmetrix fp64 123.6 / 54.7); serial fp32 183 / 118 (1.07x / 1.19x vs symmetrix fp32 171.7 / 99.4);
 batched x8 fp64 306 / 95.4 (2.47x / 1.74x); batched x8 fp32 479 / 162 (2.79x / 1.63x).
 CPU launch is still below device time (e.g. 3.4 ms vs 4.4 ms fp64 at 320 atoms), so CUDA graphs (auto below 256 atoms) would save only 2-4% here.
-Not covered by the JIT: symcon (still generic, ~1.7 ms fp32 at 1080), the edge-MLP/Att path, node ops. Next candidates: JIT symcon, fuse bwd_send into bwd_recv,
-JIT the Att block, ship NVRTC as an optional dependency (dlopen) so wheels without libnvrtc still import.
+Not covered by the JIT: symcon (still generic, ~1.7 ms fp32 at 1080), the edge-MLP itself (GEMMs), node ops. Next candidates: JIT symcon, fuse bwd_send into bwd_recv,
+(done in #23: the Att block's conv) ship NVRTC as an optional dependency (dlopen) so wheels without libnvrtc still import.
 
 
 ## Update: JIT symcon + multi-block virial (commits 6b1a3a0, ac813ae)
@@ -636,7 +678,7 @@ Instruction-set modules: the same sources are built as `_core` (baseline x86-64)
 
 v4 is at most ~4% faster than v3 on Ice Lake (v3 is ahead in the fp32 one-thread case); drop `_core_v4` if the wheel size matters. fp32 is 1.9x faster than fp64 at every size and thread count; the fp32 engine differs from fp64 by ~1e-7 eV/atom in energy and ~4e-6 eV/A in forces on OMAT-medium.
 
-Next ideas (each estimated at a few percent): block several edges per node so the accumulator rows are loaded and stored once per block (the forward and sender loops are load/store bound, ~1 cycle per vector op); a cheaper spline evaluation (fewer bytes per column); symcon (~8%) with non-leaf monomials only; a threaded native neighbour list; tune `schedule(dynamic, 16)` for small node counts.
+Next ideas (each estimated at a few percent): block several edges per node so the accumulator rows are loaded and stored once per block (the forward and sender loops are load/store bound, ~1 cycle per vector op); a cheaper spline evaluation (fewer bytes per column); a threaded native neighbour list; tune `schedule(dynamic, 16)` for small node counts.
 
 
 ## Neighbour list and the ASE path (2026-10-28, issue #12)
@@ -670,3 +712,876 @@ Next ideas (each estimated at a few percent): block several edges per node so th
 End to end (1080 atoms SrTiO3, MACE-OMAT-0 medium, fp32): torch-sim step rebuilding every call 10.67 ms (default list), 10.29 ms (alchemiops), 8.27 ms (ours); list reused 5.51 ms. ASE evaluation with a fresh list: 13.38 ms native, 19.03 ms vesin, 9.51 ms cuda.
 
 The first version (thread per atom) was only 1.04-1.2x alchemiops because ~1000 threads left the GPU idle; warp per atom fixed it. GPU time is about 0.4 ms per call (pair kernels 115 us, sort 49 us); the rest of the 0.75 ms is small torch launches and one sync. Compute-sanitizer (memcheck, racecheck, synccheck, initcheck): 0 errors.
+
+## Materialised-weight conv kernels and the exact radial MLP on CUDA (#23, 2 November 2026)
+
+A100 (bear-pg0102u10a, shared with other jobs on the second GPU), SrTiO3 1080 atoms (`bench/memory_breakdown.perovskite(6)`),
+energy + forces + stress through `TurboMACE.compute`, median of 15 calls after 5 warm-up calls, three alternating runs
+(`build/par_bench.py` in the worktree; not part of the suite).
+
+- **Exact radial MLP on CUDA** (`radial="exact"`, and the over-budget fallback): `CRadial::forward` evaluates the radial
+  MLP per edge in forward mode in r (a `[2E, w]` activation, values in the first E rows and d/dr in the last E, so one
+  cuBLAS GEMM per layer carries both; bias, LayerNorm and activation in one warp-per-edge kernel; post tanh(x^2) and the
+  output cutoff in the last kernel) and materialises `Wm`/`dWm` `[E, n_out]`. The conv reads them through `WSrc`
+  (`dWm` adds dE/dr in the receiver pass, so no chain rule back through the MLP), `edge_sum` likewise. The plan keeps
+  edge geometry graph-sized (`radial_exact` in the geometry check). Memory: 2 x E x n_out values per radial op (Wm,
+  dWm) plus two activations, which are now evaluated in chunks of edges through one scratch shared by all radial ops
+  (see "Exact radial memory" below; first version: two `[2E, max_width]` activations per op).
+  OMAT-0 medium: fp64 spline 10.2 ms, exact 30.4 ms with the generic conv kernels, 19.9 ms with the `_wm` NVRTC kernels
+  (2.0x the tables); fp32 7.2 / 23.0 / 13.5 ms (1.9x). The CPU's exact mode is about 20x its spline mode.
+- **NVRTC conv kernels for materialised weights** (O1): `gen_recv_src`/`gen_fwd_kernel`/`gen_send_kernel` emit a `_wm`
+  variant (no spline location; `w = Wm[e * ws + col]`; receiver pass adds `gWm` for edge_mlp weights or `gw * dWm`
+  into dE/dr for the exact MLP). Built in its own module when a conv first needs it. `TM_JIT_WM=0` keeps the generic
+  kernels for these convs (A/B). Synthetic attention models (`RealAgnosticAttResidualInteractionBlock` in both layers,
+  max_ell 3, r_max 5, elements O/Ti/Sr), TM_JIT_WM=0 -> 1:
+
+  | model | fp64 ms | fp32 ms |
+  |---|---|---|
+  | att 64x0e+64x1o | 24.1 -> 19.4 (1.24x) | 19.4 -> 15.5 (1.25x) |
+  | att 128x0e+128x1o | 36.1 -> 29.0 (1.25x) | 29.5 -> 22.8 (1.30x) |
+  | att 128x0e+128x1o, apply_cutoff=False | 36.2 -> 29.0 (1.25x) | 29.6 -> 23.0 (1.29x) |
+  | OMAT-0 medium, radial="exact" | 30.5 -> 19.9 (1.53x) | 23.1 -> 13.5 (1.71x) |
+
+  Smaller than the 1.9-2.3x of the spline JIT: the rest of an attention step (the edge MLP's GEMMs over E x K, its
+  backward, the materialised E x K weights and gradients) is not touched. The spline path is unchanged (one unused
+  kernel argument): see the before/after rows in the commit message.
+
+
+  Before/after of the whole change (engine-parity build vs par-cuda build, same node, alternating, three runs each,
+  median of the run medians; MACE-OFF23 on a 1536-atom water box `build/make_water.py`, the rest on SrTiO3 1080 atoms):
+
+  | model | fp64 before -> after (ms) | fp32 before -> after (ms) |
+  |---|---|---|
+  | MACE-OMAT-0 medium (spline) | 10.25 -> 10.23 | 7.21 -> 7.25 |
+  | MACE-OFF23 small (spline) | 5.52 -> 5.48 | 4.76 -> 4.77 |
+  | MACE-OFF23 medium (spline) | 11.05 -> 10.68 | 7.46 -> 7.41 |
+  | synthetic residual 128x0e+128x1o | 7.62 -> 7.62 | 5.62 -> 5.58 |
+  | synthetic attention 128x0e+128x1o | 37.01 -> 28.96 | 29.06 -> 22.83 |
+
+  The spline path is within noise (-3% to +0.6%); attention models gain 1.27x.
+
+## Exact radial memory on CUDA (#23 review, 2 November 2026)
+
+The first CUDA exact radial MLP kept two `[2E, max_width]` forward activations per radial op on top of Wm/dWm, none of
+it in the tile planner: MACE-OMAT-0 medium on 1080 atoms of SrTiO3 (79,920 edges) had 5.74 GB of op workspaces in fp64
+(71.8 KB per edge), so the over-budget fallback failed with out-of-memory inside `CRadial::forward` above about 10k atoms
+per 80 GB. Now:
+
+- The activations are evaluated in chunks of edges (offset views of sender/receiver/r and Wm/dWm, no kernel change)
+  through one engine-level `rex_scratch` shared by all radial ops, capped at 1 GiB (`TM_REX_CHUNK` forces a chunk).
+- Wm/dWm (graph-sized whatever the tiles) are in the tile planner (`rex_need`/`rex_held`), and compute throws
+  `OutOfMemory` up front, naming spline_tol/spline_mem_budget, when they cannot fit.
+- The CUDA fallback notice gives the per-edge memory of the radial function and says tiling cannot reduce it.
+
+A100, OMAT-0 medium, SrTiO3 1080 atoms, energy + forces + stress, median of 15 calls after 3 warm-up calls, three
+alternating runs each (`build/rexbench/` in the worktree):
+
+| | fp32 ms | fp32 op workspaces + scratch | fp32 device used | fp64 ms | fp64 op workspaces + scratch | fp64 device used |
+|---|---|---|---|---|---|---|
+| before (per-op `[2E, mw]` x 2) | 14.13, 14.07, 14.11 | 2.87 GB | 3.62 GB | 20.00, 19.98, 19.96 | 5.74 GB | 6.59 GB |
+| chunks, 1 GiB scratch (kept) | 13.64, 14.28, 14.30 | 1.18 + 1.07 GB | 3.00 GB | 20.42, 20.47, 20.45 | 2.37 + 1.07 GB | 4.28 GB |
+| chunks, 256 MiB scratch | 15.04, 15.09, 15.07 | 1.18 + 0.28 GB | 2.20 GB | 21.85, 22.04, 22.32 | 2.37 + 0.28 GB | 3.49 GB |
+
+The 1 GiB cap costs 1% (fp32) and 2% (fp64) at this size for a 2.4x smaller per-edge cost (fp64 71.8 -> 29.6 KB per
+edge, fp32 35.9 -> 14.8 KB). Larger chunks were measured at 20,000/40,000/80,000 edges (fp64 21.0/20.2/20.0 ms): only
+the scratch size matters. Per-edge cost now limits OMAT-0 medium on SrTiO3 (about 74 edges per atom) to roughly 60,000
+atoms in fp32 and 30,000 in fp64 per 80 GB GPU. Only the exact radial path changes; spline models get `rex_need = 0`
+(MACE-OFF23 cannot run on SrTiO3, so the A/B is OMAT only).
+
+## CPU engine parity with CUDA (#23, 2026-11-02, A100 node bear-pg0102u10a, Ice Lake 8360Y, `_core_v4`)
+Setup: MACE-OMAT-0 medium, SrTiO3 (`bench.memory_breakdown.perovskite`), graph cached, energy + forces + stress,
+16 OpenMP threads pinned (`OMP_PROC_BIND=close OMP_PLACES=cores`, `taskset -c 16-31`: cores 0-15 of the shared job
+were busy with other agents' tests), variants alternated in rounds, one process per run (`build/ab/abr.sh`,
+`bench_cpu_ab.py`, git-ignored). The node was shared, so single runs swing by 10-30%; compare medians and minima.
+
+**F8, lifetime-planned arena** (`Engine::plan`, `TM_PLAN=0` A/B, bit-identical on all 24 variants):
+values (data + gradients) 172 -> 57 MB at 1080 atoms fp32, 344 -> 114 MB fp64, 797 -> 265 MB at 5000 atoms fp32
+(3.0x); peak RSS 1797 -> 1683 MB (1080, fp32), 2885 -> 2680 MB (fp64), 2466 -> 1936 MB (5000, fp32).
+
+Whole call, OMAT, 1080 atoms, 16 threads, median of 5 alternating runs (min of the per-run minima):
+| variant | fp32 ms | fp64 ms |
+|---|---|---|
+| before #23 (A) | 79.0 (68.0) | 139.4 (122.3) |
+| all on (arena, first-writer overwrite, leaves-inline symcon O6, since reverted) | 79.7 (68.1) | 131.6 (123.2) |
+| `TM_PLAN=0` (no arena, no overwrite) | 80.1 (68.2) | 145.6 (126.2) |
+| `TM_OVERWRITE=0` | 81.1 (69.1) | 132.8 (124.8) |
+| `TM_SYMCON=0` (every monomial stored) | 79.1 (67.6) | 136.1 (122.6) |
+
+**O6, symmetric contraction walk: tried, not kept.** Two variants, both bit-identical to the old walk on all 24
+variants: (1) store only the monomials with children (leaves formed from their parent and used at once), pairs in
+CSR per monomial, compile-time C = 128/64/32; (2) the same with blocks of 4 consecutive same-element nodes sharing
+each coefficient-row load. `TM_PROFILE` symcon fwd + bwd ms per call (OMAT, two alternating runs each):
+| | old (all monomials stored) | (1) leaves inline | (2) + 4-node blocks |
+|---|---|---|---|
+| fp32, 16 threads, 1080 atoms | 7.4 / 7.4 | 8.3 / 8.5 | 12.4 / 11.5 |
+| fp64, 16 threads, 1080 atoms | 16.2 / 16.1 | 16.0 / 15.6 | 21.3 / 20.6 |
+| fp32, 1 thread, 320 atoms | 25.7 / 24.6 | 28.0 / 28.9 | 29.8 / 30.1 |
+| fp64, 1 thread, 320 atoms | 50.3 / 48.6 | 55.4 / 53.9 | 57.4 / 53.7 |
+The stored monomial rows of one node already stay in L1/L2 on the CPU, so skipping the leaf stores saves little,
+and the extra loop structure (per-monomial pair ranges, leaf temporaries) costs more; the per-element coefficient
+table is reused from cache by consecutive species-sorted nodes, so node blocking only adds scratch traffic.
+
+**O7, first-writer gradient overwrite: kept** (`Op::may_overwrite`, set by the planner for a gradient's first
+writer: linear/elem_linear with every input block a path source (BLAS beta 0 on a block's first path), conv's
+sender pass (dE/dH), symcon, act, add, node_div, energy; that gradient is then not zeroed; never with a halo;
+`TM_OVERWRITE=0` A/B). Small but consistent: 1080 atoms 81.1 -> 79.7 ms fp32, 132.8 -> 131.6 ms fp64 (table
+above); 5000 atoms, median of 3 (min): fp32 339.5 (298.0) -> 334.9 (285.1) ms, fp64 608.2 (536.4) -> 603.3 (535.6) ms.
+
+Before/after #23 (final: arena + overwrite) on MACE-OFF23, periodic water box of 512 molecules (1536 atoms), 16
+threads, median of 3 alternating runs (min): small fp32 27.4 (27.1) -> 26.3 (25.9) ms, small fp64 50.8 (49.6) ->
+48.5 (48.3) ms, medium fp32 84.6 (84.1) -> 84.1 (83.3) ms, medium fp64 151.0 (150.0) -> 152.5 (152.2) ms (+1%,
+inside the 3% gate). Peak RSS 603 -> 567, 782 -> 620, 761 -> 649, 1085 -> 827 MB; value memory 2.5x lower
+(e.g. medium fp64 386 -> 159 MB).
+
+## Kernel optimisation: residual (#23 follow-up, November 2026)
+
+Standard MACE (RealAgnosticResidualInteractionBlock after a RealAgnosticInteractionBlock, Bessel basis, linear
+readouts): MACE-OMAT-0 medium, MACE-MP-0 medium, MACE-OFF23 small/medium. A100 node bear-pg0102u30a, Ice Lake
+8360Y; timings through `opt_bench.sh` (GPU 1, cores 16-31, 16 OpenMP threads), complete call (energy + forces +
+stress), each case in a fresh process per round, rounds alternating with the frozen `opt-base` build, 15 (CPU) or
+30 (CUDA, event-timed) steady-state calls per round. CPU timings taken before the `opt_bench.sh` pinning fix (one
+core) were redone.
+
+**Profile.** CPU (OMAT-0 medium, SrTiO3 1080 atoms, 79920 edges, `TM_PROFILE=1`): the conv is ~78% of the call
+(backward 58%: receiver pass with dE/dY, dE/dr and dE/dweights, then the sender pass for dE/dH; forward 20%),
+symcon 10%, linear 6%, elem_linear 2%, ZBL 3%; the same split on MACE-OFF23 medium (water, 1536 atoms). CUDA
+(same system, fp32, 4.1 ms per call; shares of the profiled op sum): conv backward 41% (receiver pass 22%, sender
+pass 18%), conv forward 17%, linear + elem_linear 26% (about 70 small cuBLAS calls), symcon 4%, the final
+force/virial reduction 3%; fp64 and the larger MACE-OFF23 / MP-0 cases have the same order.
+
+**C1, fused conv sender pass on the CPU (`TM_CONV_FUSE`, kept).** When every edge e = s->n has a reverse edge
+n->s with exactly the negated vector (full neighbour list; checked per graph, the map `rev` is rebuilt only when
+it no longer validates) and the radial weights do not depend on the direction (radial functions; checked on one
+edge per ordered species pair, so ordered element-pair tables fall back), the receiver pass of node n also forms
+dE/dH[n] through the reverse edges of its incoming edges, reusing the weights it has just evaluated. The separate
+sender pass and its second spline evaluation per edge go. Only the summation order changes (fp64 agrees to 1e-11
+relative, fp32 to 2e-5; an asymmetric list runs the old sender pass, bit identical). Medians of 3 rounds:
+| ms per call (16 threads) | opt-base | fused | not fused (`TM_CONV_FUSE=0`) |
+|---|---|---|---|
+| OMAT-0 medium SrTiO3 1080 fp32 | 80.2 / 79.8 / 80.8 | 78.3 / 78.0 / 72.2 | 82.1 / 81.2 / 82.2 |
+| OMAT-0 medium SrTiO3 1080 fp64 | 125.6 / 134.5 / 127.3 | 121.0 / 123.0 / 121.3 | 129.5 / 125.9 / 126.3 |
+| MACE-OFF23 medium water 1536 fp32 | 84.5 / 84.4 / 85.8 | 82.8 / 82.8 / 83.2 | |
+| MACE-MP-0 medium SrTiO3 1080 fp64 | 171.5 (min 146.8) | 157.4 (min 144.0) | |
+(the OMAT fp32 rows are bimodal run to run: per-call minima 69-72 ms in every column.) Final HEAD vs opt-base: see "Complete call" below.
+
+**C2, edge-blocked CPU conv forward (`TM_FWD_EB`, reverted).** The forward loop over a node's incoming edges ran
+over blocks of 2-4 edges, accumulating each output row once per block with explicit SIMD multiply-adds over
+pointer arrays. It looked faster when measured on one core (the pinning bug: OMAT fp32 896 -> 867 ms), but with 16
+threads it is slower: OMAT-0 fp32 EB=2 80.8 vs EB=1 78.3 / 78.0 ms (fused), 83.9-85.1 vs 81.2-82.2 ms (not
+fused); MACE-OFF23 medium fp32 84.6-84.7 vs 82.8-83.2 ms. With 16 threads the per-node accumulator rows stay in L1
+anyway and the gather of several edges' rows adds pressure; the code was removed.
+
+**G1, grouped small-GEMM kernel on CUDA (`TM_GLINEAR`, reverted).** One hand-written kernel per linear/elem_linear
+for all its irreps paths (64x64 to 128x64 tiles, fp32 and fp64) instead of a cuBLAS call per path. Micro-benchmark
+(4 paths of a 128-channel l<=3 linear): cuBLAS 72 / 70 us (fp32 / fp64) at 1080 atoms vs 69-81 / 116-145 us; 301 /
+400 us vs 448-538 / 716-958 us at 8640 atoms. In the engine, OMAT-0 1080 fp32 4.14 -> 4.38 ms. The launch overhead
+it removes is already hidden by CUDA graphs / stream queueing at these sizes; cuBLAS tiles are much better.
+
+**G2, fused conv sender pass on CUDA (`TM_CONV_FUSE=1`, kept as opt-in only).** The NVRTC receiver kernel also
+accumulates dE/dH[n] through the reverse edges (same weights, harmonics of the reverse edge), and the sender
+kernel is skipped; the symmetry of the list is checked on the device once per graph epoch (`symf`) and an
+asymmetric graph runs the sender kernel (bit identical). Untiled plans only. With two channels per receiver
+thread (C = 128: OMAT-0, MP-0, OFF23 medium) the extra accumulators and registers make the receiver pass slower
+than the two passes together: OMAT-0 1080 fp32 4.14 -> 4.52 ms, fp64 7.19 -> 7.30-7.88 ms, 8640 atoms fp32 21.8
+-> 27.3 ms. With three channels per thread (C = 96, MACE-OFF23 small) a first run looked faster (8.97 -> 8.64 ms
+fp32, 12288 atoms of water), so it was briefly the default there; the final alternating runs against opt-base
+(build/res/ab8_cuda.txt, ab3_cuda.txt; rounds are bimodal by about 0.35 ms between processes) do not support it:
+fp32 opt-base 8.28 / 8.28 / 9.01 ms, fused 8.63 / 9.33 / 8.63, not fused 8.97 / 8.97 / 9.00; fp64 (5184 atoms)
+opt-base 7.16-7.20, fused 7.67 / 8.27 / 8.30. It is now off by default (the fused receiver code is not compiled; the generated sender kernel still carries an unused `skip` parameter and a one-line early-out check, and the receiver launch passes 19 arguments, so the kernel source is NOT identical to opt-base; no timing effect was measurable: OMAT-0 fp32 4.167 vs 4.160 ms, fp64 7.192 vs 7.184 ms);
+`TM_CONV_FUSE=1` turns it on. Final CUDA defaults vs opt-base (same code paths; medians of 3 rounds of 30
+event-timed calls): OMAT-0 1080 fp32 4.148 / 4.156 ms, fp64 7.194 / 7.184; OFF23 medium water 5184 fp32 10.771 /
+10.767; MP-0 medium SrTiO3 5000 fp32 11.893 / 11.866: unchanged.
+
+**C3, conv node-loop chunk size (`TM_CONV_CHUNK`, kept, default 4).** The three CPU conv node loops used
+`schedule(dynamic, 16)`; at 1080 atoms and 16 threads that is about 4 chunks per thread, so the threads finish
+unevenly. `TM_CONV_CHUNK=<n>` sets the chunk; the default is now 4. A/B (build/res/ab9_pf.txt, 3 rounds, all with
+the C4 prefetch on, so chunk 16 vs 4 isolates the chunk): OMAT-0 1080 fp32 83.8 -> 78.1 ms, fp64 128.1 -> 120.6 ms,
+MACE-OFF23 medium water 1536 fp32 89.6 -> 87.5 ms; chunk 2 (fp32 OMAT) 77.0 ms, within noise of 4. More nodes per
+thread (larger systems) make the chunk matter less; 4 nodes still amortise the scheduling cost (a node is ~74
+edges of several microseconds each).
+
+**C4, software prefetch of the next edge's operands (`TM_CONV_PF`, reverted).** In the three conv edge loops,
+prefetch hints for edge e+1's spline table row (4 x ncol coefficients) and the gathered node rows (H[s] in the
+forward and receiver pass, dE/dout rows in the sender / fused pass), issued while edge e computes. With both
+(TM_CONV_PF=3) it is clearly slower: OMAT-0 1080 fp32 78.1 vs 72.1 ms without, fp64 120.6 vs 115.4 ms, MACE-OFF23
+medium 87.5 vs 80.6 ms, MP-0 fp64 162.0 vs 153.5 ms (the hardware prefetchers already stream each contiguous
+row once its first lines miss; ~300 extra hint instructions per edge and the earlier evictions cost more).
+The split variants (spline row only, node rows only) were built but could not be measured before the deadline
+(the shared timing lock was queued for over an hour); the code was removed. If retried: prefetch only the spline
+row, and two or more edges ahead.
+
+**Complete call vs opt-base (CPU, 16 threads, fused sender pass + chunk 4, no prefetch; ab9).** OMAT-0 medium
+SrTiO3 1080 atoms fp32 80.0 -> 72.1 ms (-10%), fp64 130.2 -> 115.4 ms (-11%); MACE-OFF23 medium water 1536 fp32
+84.8 -> 80.6 ms (-5%); MP-0 medium SrTiO3 1080 fp64 171.5 (earlier run) -> 153.5 ms.
+
+**Correctness.** `tests/test_conv_fuse.py` (CPU fp64/fp32 fused vs not fused on residual, plain_first, agnostic,
+three_layers, agnesi_zbl, density; asymmetric fallback bit identical; CUDA forced on, with graph replay, with
+three channels per thread, asymmetric fallback). Full CPU suite; CUDA test_cuda, test_cuda_memory,
+test_cuda_tiling, test_q1_parity, also with `TM_JIT=0 TM_GRAPH=0` and with `TM_CONV_FUSE=1`; compute-sanitizer
+racecheck (fp32 corr4, fp64 corr4, fp64 att, fp64 residual, `TM_JIT=0` fp64 corr4) and memcheck with the fused
+kernel forced on: no hazards. Final code (CPU chunk 4, CUDA fusion opt-in): full CPU suite 1497 passed; CUDA test_conv_fuse,
+test_cuda, test_cuda_memory, test_cuda_tiling 41 passed, the same with `TM_JIT=0 TM_GRAPH=0` (test_cuda,
+test_conv_fuse) 15 passed, test_q1_parity CUDA 30 passed; racecheck with `TM_CONV_FUSE=1` on att (JIT and
+`TM_JIT=0`), residual and corr4 (each test covers fp64 against the CPU and fp32 against mace-torch): no hazards.
+
+**Not done / for others.** The CUDA conv backward receiver pass (22%) is the largest single item; the fused
+variant shows that registers, not memory traffic, limit it at C = 128, so a per-edge dE/dH buffer (written by the
+receiver pass, summed per sender) remains the better route for two channels per thread. CPU spline evaluation
+(~20% of the conv) is shared with the radial owner's table layout; ZBL (3% of the CPU call on OMAT) belongs to
+pairrep; symcon (10%) to corr.
+
+**Review fixes (#23, 3 November).** (1) CPU fused conv pass: the symmetry of the weights is now decided from the radial structure (`RadialFn::direction_symmetric()`, false for pair-dependent groups), not from sampled edges (skin edges gave zero weights both ways and passed wrongly; forces off by up to 12.9 eV/A); test `test_cpu_fused_sender_skin_pair_dependent` fails on the old code. (2) A failed reverse map (asymmetric list, e.g. LAMMPS ghost domains) is now cached via the first edge without a unique reverse (`bad_e`), re-checked in O(degree) per call, instead of an O(E*degree) rebuild per call (reviewer: +1.6% on an asymmetric list). (3) Executable bit of the LAMMPS scripts restored. (4) The "kernel source unchanged" claim above corrected. The reviewer's re-measurement confirms both kept CPU optimisations (OMAT fp32 -9.3%, fp64 -12.5%, OFF23 medium -5.8%; CUDA unchanged), so nothing is reverted.
+## Kernel optimisation: density (#23 follow-up, November 2026)
+
+Density-normalised MACE (MPA-0 style: `RealAgnosticDensityInteractionBlock` first, then
+`RealAgnosticDensityResidualInteractionBlock`). The block adds two ops per layer to the residual program:
+`edge_sum` (rho[n] = sum over the node's edges of the radial table's density column, tanh(MLP(r)^2)) and
+`node_div` (the message after the `msg` linear divided by a rho + b, per node); the first, non-residual block also
+has a per-element skip `elem_linear` on the full message. A100 node (job 60537418, GPU 1 and cores 16-31 held
+by the bench lock), SrTiO3 `bench.memory_breakdown.perovskite`, energy + forces + stress through the engine-owned
+graph (`prepare_graph` + `compute_torch` on CUDA, `compute` on CPU), CUDA 1080 atoms (event timed), CPU 625 atoms
+with 16 pinned threads. Real model: MACE-MPA-0 medium (`mace_mp(model="medium-mpa-0")`, exported here; Agnesi
+transform and ZBL, 89 elements, 128x0e+128x1o, max_ell 3, message 16 x 128 = 2048 values per node).
+
+**MPA-0 accuracy** (new `tests/test_mace_mpa.py`, slow, `TM_MPA0_MODEL`; 135 atoms): CPU and CUDA fp64 1.3e-10
+eV/atom and 1.4e-7 eV/A against mace-torch; CPU fp32 2.8e-7 eV/atom and 3.0e-6 eV/A, CUDA fp32 4.2e-8 and 2.4e-6.
+
+**Profile before** (`TM_PROFILE`, ms per call, median of 10 calls):
+
+| | CUDA fp64 | CUDA fp32 | CPU fp64 | CPU fp32 |
+|---|---|---|---|---|
+| whole call (profiled) | 7.87 | 4.76 | 101 | 55.3 |
+| conv fwd + bwd | 5.48 | 2.51 | 67.4 | 37.0 |
+| linear + elem_linear | 1.03 | 1.12 | 16.1 | 6.7 |
+| symcon | 0.30 | 0.19 | 9.9 | 5.0 |
+| node_div fwd / bwd | 0.053 / 0.096 | 0.038 / 0.067 | 0.375 / 0.441 | 0.141 / 0.324 |
+| edge_sum fwd / bwd | 0.029 / 0.031 | 0.029 / 0.031 | 0.146 / 0.166 | 0.133 / 0.158 |
+| zbl fwd / bwd | 0.024 / 0.026 | 0.024 / 0.026 | 0.689 / 0.733 | 0.695 / 0.738 |
+
+The density ops are 2.7% (fp64) and 3.5% (fp32) of the CUDA call and about 1.1-1.4% on the CPU. Against a
+residual model of the same size (synthetic 128x0e+128x1o, max_ell 3, r_max 6, O/Ti/Sr), the density model costs
+CUDA fp64 7.55 vs 7.06 ms: +0.21 ms node_div/edge_sum and +0.22 ms the first plain block's skip `elem_linear`
+(0.30 ms fwd + bwd vs 0.08 for the residual model's, 12 per-element GEMMs over the 2048-wide message; owned by the
+linear agent, see the proposals). On CUDA node_div was already close to the A100's bandwidth in fp64 (forward 35 MB
+per layer in 26 us, 1.35 TB/s; backward 53 MB in 48 us), less so in fp32 (0.8-0.9 TB/s).
+
+**Kept, `TM_NODE_DIV` (0: previous kernels, 1: CUDA vector kernels only, unset/2: the default):**
+- CUDA: `k_node_div_v` / `k_node_div_bwd_v`: the irreps-block table as a kernel argument (no int64 loads per block),
+  16-byte vectors (float4 / double2) when every block offset and width is a multiple of the vector width and the
+  buffers are aligned (the arena aligns to 64 elements); otherwise the old kernels.
+- CUDA: rho's `edge_sum` fused into `node_div` when rho has no other reader and the plan is untiled: the backward
+  (dE/dr[e] += dE/drho[n] d(col)/dr, the same value and arithmetic as `k_edge_sum`'s backward, so bit-identical to
+  `TM_NODE_DIV=1`) always, the forward also without checkpointing (warp 0 of the node's block sums its edges with
+  `k_edge_sum`'s lane stride and shuffle tree, writes rho and broadcasts 1/(a rho + b)); `edge_sum` then launches
+  nothing (`bwd_done` flag per call; the decision is re-made each call, so tiling or checkpointing switch it off).
+- CPU: one parallel region over the nodes doing every irreps block (was one per block plus a serial dE/drho pass and
+  a g.N scratch vector per call), and the dE/drho dot product with 8 interleaved partial sums (was a sequential,
+  latency-bound sum; the order changes, so forces agree with `TM_NODE_DIV=0` to rounding, energies bit for bit).
+- CPU: `edge_sum` keeps d(column)/dr per edge from its forward (the table row is located once; `R->eval` returns
+  value and derivative together) and the backward is a streaming pass over the edges (only when the backward sees
+  the same rows; `TM_NODE_DIV=0` evaluates the table again). Bit-identical. MPA-0 625 atoms, 16 threads (median of
+  2 alternating runs x 15 calls): edge_sum fwd + bwd 0.308 -> 0.200 ms fp64, 0.296 -> 0.180 ms fp32 (forward
+  +0.035 ms for the extra store, backward 0.16 -> 0.02 ms).
+
+Per-op (`TM_PROFILE`, MPA-0, median of 2 alternating runs x 15 calls, ms per call):
+
+| | base | TM_NODE_DIV=0 | default |
+|---|---|---|---|
+| CUDA fp64 node_div fwd / bwd / edge_sum bwd | 0.053 / 0.096 / 0.031 | 0.053 / 0.096 / 0.031 | 0.046 / 0.086 / 0.006 (empty) |
+| CUDA fp32 | 0.039 / 0.067 / 0.031 | 0.039 / 0.067 / 0.031 | 0.030 / 0.050 / 0.006 (empty) |
+| CPU fp64 node_div fwd / bwd | 0.297 / 0.354 | 0.323 / 0.370 | 0.263 / 0.294 |
+| CPU fp32 | 0.129 / 0.322 | 0.127 / 0.335 | 0.101 / 0.144 |
+
+Whole call (MPA-0, median of 3 alternating rounds of 20 calls each after 5 warm-up calls; per-round medians in
+brackets; base = the frozen `opt-base` build):
+
+| | base | TM_NODE_DIV=0 | =1 | default (bwd fusion only) |
+|---|---|---|---|---|
+| CUDA fp64 | 7.256 [7.28 7.26 7.25] | 7.258 | 7.218 [7.24 7.21 7.22] | 7.214 [6.96 7.24 7.21] |
+| CUDA fp32 | 4.193 [4.19 4.19 4.19] | 4.188 | 4.160 [4.17 4.16 4.16] | 4.134 [4.15 4.13 4.13] |
+| CPU fp64 (625 atoms) | 98.84 [98.84 93.07 99.08] | 98.05 | - | 97.19 [97.62 96.66 97.19] |
+| CPU fp32 | 54.06 [53.95 54.06 54.09] | 54.18 | - | 54.00 [54.00 53.79 54.30] |
+
+CUDA: -0.6% fp64, -1.4% fp32 on the whole call, consistent in every round; CPU fp64 -0.9%, fp32 within noise
+(op level 0.2 ms faster). Synthetic models on the CPU (625 atoms, 16 threads, 5 alternating rounds of 20 calls,
+3 November 09:00, base vs default): density (128x0e+128x1o, max_ell 3) fp32 51.28 vs 51.40 ms, fp64 89.45 vs 89.37
+(no change beyond noise); NonLinear block (`node_div` without the density `edge_sum` cache path) fp32 57.22 vs 56.33
+ms (-1.6%), fp64 99.60 vs 97.58 (-2.0%, base noisier). CUDA synthetic (3 rounds): density fp64 6.98 -> 6.94, fp32
+4.04 -> 3.98 ms; no_apply_cutoff fp32 3.80 -> 3.74; NonLinear fp64 7.68 -> 7.63, fp32 4.56 -> 4.50. Only density and NonLinear blocks have `node_div`/`edge_sum`, so OMAT-0, MACE-OFF23 and
+every other architecture run unchanged code.
+
+**Not done, proposals for ops other agents own** (MPA-0 CUDA fp64 at 1080 atoms unless noted):
+- First plain density block's skip `elem_linear` (residual/linear owner): 12 per-element GEMMs over the 2048-wide
+  message, 0.30 ms fwd + bwd against 0.08 ms for the residual model's skip of the same size, i.e. +0.22 ms, about
+  3% of the call and as much as all the density ops together. A grouped (batched) GEMM over the elements, or
+  one GEMM over a species-sorted concatenation with per-element weight offsets, would remove most of the launch
+  and small-M overhead.
+- Fold `node_div`'s scale 1/(a rho + b) into its consumer: a per-node row scale applied when the symmetric
+  contraction (corr owner) loads A, and its dE/drho dot product into the symmetric contraction's backward,
+  removing one read + write of the 2048-wide message per layer (node_div fwd + bwd now 0.13 ms fp64, 0.08 fp32).
+- `edge_sum`'s forward inside the conv's receiver pass (residual owner): the conv already locates every edge's
+  spline row; adding the density column to the per-receiver sum would drop `edge_sum` entirely (now fused into
+  `node_div` on CUDA, so the remaining cost is the second table lookup, about 0.02 ms per layer).
+- ZBL (pairrep owner) is 1.4 ms fwd + bwd on the CPU (fp64 and fp32 alike, 1.4% of fp64 and 2.6% of fp32 at 625
+  atoms), 20x its CUDA time relative to the call: worth a look at its CPU loop (vectorisation, float path in fp32).
+
+**Metal ideas (not built here):** port `k_node_div_v` (float4 loads, the irreps block table as a constant
+argument) and the fused `edge_sum` backward/forward into `node_div` to the MSL kernels; on Metal the separate
+`edge_sum` dispatches cost a launch each, so the fusion should matter more there than on CUDA.
+## Kernel optimisation: pairrep (#23 follow-up, November 2026)
+
+Scope: element-pair-dependent radials (Agnesi and Soft distance transforms, NonLinear blocks with pair inputs; MACE-OMAT-0
+and MPA-0 use Agnesi + ZBL) and the ZBL pair repulsion. A100 node bear-pg0102u30a, 16 pinned OpenMP threads (affinity
+checked in every timed process), GPU 1 reserved for timings. "Before" is `opt-base` (kernel-opt). Synthetic models
+(`build/pr/mkmodels.py`, not committed): 8 elements (H C N O F P S Cl), 128x0e+128x1o, l_max 3, r_max 5.5, 2 layers,
+correlation 3, radial MLP [64,64,64], `pair_repulsion=True`: `agnesi8` (Agnesi), `soft8` (Soft), `nlsoft8` (Soft +
+`RealAgnosticResidualNonLinearInteractionBlock`, ordered pair tables). Structures: SrTiO3 n^3 supercells, `mix8`
+((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, 8 elements), `org8` (random fcc packing of the 8 elements, nearest neighbour 2.4 A).
+
+**Profile (TM_PROFILE=1, per call, energy + forces + stress).** The pair-specific ops are small; the pair tables
+matter through the conv's spline lookups. OMAT-0 medium SrTiO3 1080 atoms (79920 edges): CUDA fp64 11.0 ms (conv
+fwd/bwd/recv/send 86%, zbl fwd+bwd 0.05 ms = 0.4%, radial 0.006 ms); CUDA fp32 6.1 ms (conv 70%, linear 13%, zbl 0.8%);
+CPU fp32 76 ms (bwd conv 56%, fwd conv 20%, symcon 11%, zbl 0.2 ms = 0.3%). `agnesi8` org8: CUDA fp32 864 atoms
+5.8 ms (conv 75%, zbl 0.4%), CPU fp32 256 atoms 21 ms (conv 74%, zbl 0.1%).
+
+**P1, per-pair spline grids: kept** (`TM_PAIR_GRID=0` A/B; CPU and CUDA; Metal keeps the shared grid). Before, all
+pair tables shared one grid of 32 segments whose interval count per segment was the maximum over all pairs: the
+Agnesi/Soft transforms move the steep short-range part of each pair to that pair's own r0, so every table carried
+every pair's fine region. Now each table has its own grid of 128 segments (`TM_PAIR_SEGS`), each segment the
+smallest of {power of two, 5/8, 3/4, 7/8 of it} (`TM_GRID_STEPS=0`: powers of two only) that meets `spline_tol` at the
+same sampled points. `RadialOp::pseg_*` hold the layout; CUDA's `DSpline::locate` reads one 16-byte record
+{inv_h, start, n} per (ordered element pair, segment) (`pseg_rec`), which also removes the dependent `pair_table`
+load. Table memory and load + first call (CPU fp64, `TM_DEBUG=1`, MiB, shared -> per-pair):
+
+| model / structure | tables | rows per table (mean) | memory | load + first call |
+|---|---|---|---|---|
+| OMAT-0 medium / SrTiO3 | 6 | 5304 -> 1413 | 1742 -> 464 | 8.9 -> 3.5 s |
+| OMAT-0 medium / mix8, 7 elements (2x2x2 cell) | 28 | 5304 -> 1334 | 8131 -> 2045 | 33.7 -> 8.1 s |
+| agnesi8 / org8 | 36 | 936 -> 594 | 1843 -> 1169 | 17.7 -> 4.3 s |
+| soft8 / org8 | 36 | 2616 -> 838 | 5150 -> 1649 | 39.0 -> 6.2 s |
+| nlsoft8 / org8 | 64 | 2808 -> 918 | 9839 -> 3217 | 110 -> 17.8 s |
+| MACE-MPA-0 medium / SrTiO3 | 6 | 2248 -> 1143 | 738 -> 376 | 13.3 -> 14.2 s* |
+| MACE-MPA-0 medium / mix8 | 36 | 2248 -> 1070 | 4431 -> 2109 | 77 -> 81 s* |
+
+(*) MPA-0 (`mace_mp(model="medium-mpa-0")`, Agnesi + ZBL, exported to `build/pr/models/mpa0.tmace`) load times were taken on the shared development cores (opt_run.sh) while other agents ran and are dominated by the 89-element model load, not the tables; the memory figures are exact. MPA-0 with 8 elements fits the CPU budget in fp32 (1054 MiB; before 2215 MiB fell back to the exact MLP); in fp64 it needs P3 below. fp32 halves each. The OMAT mix8 row has only 7 distinct elements (the 2x2x2 cell); with all 8 (4x4x4 cell) per-pair grids need 2621 MiB in fp64 (36 tables), still over the CPU budget until P3, and fit the CUDA budget in both precisions. Segment count (OMAT SrTiO3 / soft8, MiB):
+32 segments 617 / 1752, 64: 520 / 1661, 128: 464 / 1649, 256: 478 / 1847 (128 kept). The sampled error stays at
+the 1e-7 target; energies move by the interpolation error (OMAT SrTiO3 1080 atoms CPU fp32 2.4e-5 eV total).
+
+**Correction after an independent re-measurement (alternating rounds, pooled medians, n=30-90): the speed claims in the table below do not hold.** CPU fp64 OMAT 320: base 51.5, new 51.1, off 52.1 ms (-0.9%; the 57.0 base below was an outlier, off = 49.4 there already). CPU fp32 OMAT 1080: 73.3 / 70.8 / 73.1 (-3.4%, small real gain). CPU fp32 agnesi8 256: 20.51 -> 20.15 (-1.8%). CUDA: OMAT fp64 9.33/8.80/8.76, OMAT fp32 6.19/6.19/6.28, agnesi8 fp32 5.61/5.69/5.66: no gain. OFF23 medium unchanged (CPU +0.7%, CUDA +0.3%). P1 is kept for memory (tables 1.7-3.8x smaller) and load time (40 s -> 5.7 s on mix8, no exact-MLP fallback), not for speed; the ZBL early return is not visible in a full call.
+
+Timings below (superseded where they conflict with the above), median of 3 alternating rounds, each a process median of 3x10-15 calls (ms; base = opt-base, "off" =
+this branch with `TM_PAIR_GRID=0 TM_ZBL_SKIP=0`, "on" = default):
+
+| case | base | off | on |
+|---|---|---|---|
+| OMAT SrTiO3 320, CPU fp64 | 57.03 | 49.44 | 48.43 (-15.1%) |
+| OMAT SrTiO3 1080, CPU fp32 | 69.83 | 69.41 | 67.23 (-3.7%) |
+| OMAT SrTiO3 1080, CUDA fp64 | 8.61 | 8.68 | 8.69 (+0.8%) |
+| OMAT SrTiO3 1080, CUDA fp32 | 6.15 | 5.84 | 5.85 (-4.9%, noise: off equals base code) |
+| soft8 org8 864, CUDA fp32 (09:50 build, off adds `TM_PAIR_DEDUP=0`) | 5.88 | 5.67 | 5.59 (-1.4% vs off; load 53 -> 12 s) |
+| agnesi8 org8 256, CPU fp32 | 22.04 | 21.94 | 21.46 (-2.2% vs off; load 16.4 -> 4.4 s) |
+| agnesi8 org8 864, CUDA fp64 | 8.74 | 8.33 | 8.41 (+1.0% vs off, inside the 8.33-8.74 spread) |
+| OFF23 medium org8 864, CUDA fp64 (no pair tables) | 6.19 | 5.82 | 5.82 (on = off) |
+| OFF23 medium org8 256, CPU fp32 (no pair tables) | 24.12 | 17.69 | 17.48 (on = off) |
+
+The OFF23 rows use no pair table and no ZBL, so on = off as expected; their base column differs by run-to-run noise
+between processes (base rounds 5.79-6.30 ms on CUDA, 18.2-24.5 ms on CPU), the same spread that makes the OMAT CUDA
+base column 5% slower than off although the code is the same. Read the on/off columns for the effect of the switches.
+
+**P2, ZBL early return beyond the covalent radii: kept** (`TM_ZBL_SKIP=0` A/B, CPU and CUDA, bit-identical, tested
+in `tests/test_pair_grid.py`): the polynomial envelope is exactly zero beyond radii[s] + radii[r], so the four
+exponentials are skipped there. On the CPU the per-pair screening length is precomputed and the node loops use a
+dynamic schedule (nodes are species-sorted, so short-range pairs cluster). zbl is 0.1-0.8% of a call, so the gain is
+inside the noise of a full call; the per-op TM_PROFILE comparison could not run before the job deadline (the timing lock was shared by nine agents).
+
+**P3, shared tables for pairs with equal covalent-radius sums: kept** (`TM_PAIR_DEDUP=0` A/B; host-side in
+`RadialOp::prepare_tables`, so CPU, CUDA and (untested here) Metal all use it). Without pair inputs the radial MLP sees an
+element pair only through the Agnesi/Soft transform, which depends on radii[s] + radii[t]; pairs with the same sum get
+bit-identical tables, now built once. ASE's covalent radii are rounded to 0.01 A, so coincidences are common: Zr and
+Hf (1.75 A) collapse 9 of 36 tables, and among H C N O F P S Cl four pairs coincide in floating point
+(H-Cl = C-F, C-O = N-N, C-Cl = N-P, N-Cl = O-P). Table memory (CPU fp64,
+per-pair grids, MiB, DEDUP=0 -> 1): OMAT-0 medium mix8 with all 8 elements (4x4x4 cell) 36 -> 27 tables, 2621 -> 1979
+(now inside the 2 GiB CPU budget); MPA-0 medium mix8 36 -> 27, 2109 -> 1593 (inside the budget); agnesi8 / soft8 org8
+36 -> 32, 1169 -> 1038 / 1649 -> 1470; OMAT and MPA-0 SrTiO3 unchanged (6, no equal sums); nlsoft8 unchanged (pair
+inputs: never shared). Results bit-identical (`tests/test_pair_grid.py::test_pairs_with_equal_radii_share_a_table`,
+O/Zr/Hf, Agnesi and Soft, CPU and CUDA, fp64 and fp32). Timings: see the A/B table below (OMAT mix8 rows).
+
+Tests: 04:29 build (P1, P2): full CPU suite 1506 passed / 95 skipped; CUDA suite 80 passed; compute-sanitizer racecheck
+0 hazards on corr4, att, agnesi_zbl, soft_transform and nonlinear_mixed with TM_JIT=1 and 0. 08:50 build (P3, host-only):
+full CPU suite 1510 passed / 95 skipped; `tests/test_pair_grid.py` 32 passed (CPU + CUDA); `test_cuda.py`,
+`test_cuda_memory.py`, `test_cuda_tiling.py` 38 passed; `TM_JIT=0 TM_GRAPH=0` pair grid + q1 parity for
+agnesi/soft/nonlinear/zbl 20 passed.
+
+
+Not measured before the deadline (queued behind the shared timing lock, stopped at 10:56): OMAT-0 mix8 CUDA fp32 and
+CPU fp32 with all 8 elements (where P3 moves fp64 inside the CPU budget), MPA-0 timings, nlsoft8, soft8 CPU fp64, the
+per-op zbl profile. Scripts: `build/pr/queue9.sh` (not committed, `build/` is ignored).
+## Kernel optimisation: nonlinear (#23 follow-up, November 2026)
+
+Architecture: `RealAgnosticResidualNonLinearInteractionBlock` (test variants `nonlinear`, `nonlinear_mixed`).
+Benchmark models (`build/nl/gen.py` in the `opt-nonlinear` worktree, not committed to the main tree): hidden
+128x0e+128x1o, max_ell 3, r_max 5.5, correlation 3, 3 elements, 2 interactions; `nl` = NonLinear blocks in both
+layers, `nlm` = NonLinear first layer + Residual second (Soft transform, NonLinearBias readout), `res` = the
+same with Residual blocks (reference). SrTiO3 perovskite, 5000 atoms on CUDA (A100, GPU 1), 1080 atoms on the CPU
+(16 threads, cores 16-31), energy + forces + stress.
+
+**What the block adds.** Relative to the Residual block the NonLinear block evaluates
+`gate(linear_1(conv) / (beta rho + alpha) + linear_res(up))` with `rho = edge_sum(R)`: ops `edge_sum`,
+`node_div`, `add`, `gate`, and a `linear_res` from the hidden features to the gate's input irreps. The gate input
+is wide: 512x0e (128 scalars + 384 gates) + 128x1o + 128x2e + 128x3o = 2432 numbers per node, so `linear_1` and
+`linear_res` write ~4x more than the Residual block's `linear_1`, and the chain node_div -> add -> gate wrote and
+read three full 2432-wide node values in the forward pass and three gradients in the backward pass.
+
+Profile before (`TM_PROFILE=1`, per call, both layers summed; wall medians nl / res):
+| | CUDA fp64 | CUDA fp32 | CPU fp64 | CPU fp32 |
+|---|---|---|---|---|
+| wall nl / nlm / res (ms) | 25.3 / 23.3 / 20.2 | 15.4 / 13.2 / 12.0 | 134.8 / 125.2 / 110.1 | 72.2 / 67.2 / 59.6 |
+| node_div + add + gate fwd (ms) | 0.90 | 0.56 | | 2.35 |
+| node_div + add + gate bwd (ms) | 1.74 (add incl. other adds) | 1.09 | | 2.31 |
+| edge_sum fwd + bwd (ms) | 0.06 | 0.07 | | 0.33 |
+| after N1: nl_gate fwd / bwd (ms) | 0.29 / 0.43 | 0.22 / 0.30 | 1.32 / 2.72 | 0.48 / 1.08 |
+The rest of the extra time over `res` is in GEMMs (`linear_res` and the 4x wider `linear_1`, owned by the
+residual agent) and the slightly wider layer-0 conv output.
+
+**N1, `nl_gate` fusion: kept** (`TM_NL_FUSE=0` A/B, read at load). `model.fuse_nl_gate` (mirrored in the native
+reader `tmace_reader.cpp`) rewrites `gate(node_div(m1, rho) + res)` into one `nl_gate(m1, rho, res)` op that forms
+`x = m1 / (a rho + b) + res` per node inside the gate kernel (forward and backward; the backward recomputes x
+and reduces dE/drho per node in a fixed order, deterministic). When `res` comes from a linear whose only consumer is
+the add and which leaves gate input blocks without a path (layer 0: `linear_res` from 128x0e reaches only the
+512 scalars; layer 1 only 0e and 1o), that linear is narrowed to the blocks it writes (`res_blocks`), so the
+zero blocks are neither computed nor stored. CPU `NlGateOp` (also: the CPU `GateOp` now evaluates each gate
+activation once per node instead of once per gated component), CUDA `k_nl_gate`/`k_nl_gate_bwd` (one block per
+node, row-local for tiling). Only the NonLinear block's chain matches (checked: no fusion in the other 22 test
+variants, OMAT-0, OFF23 small/medium). Metal never fuses (`lower` skips it for the Metal engine).
+
+Complete call, median of round medians (4 rounds x 15 calls per process, 2 alternating outer rounds; "base" is
+the frozen opt-base build, off/on are `TM_NL_FUSE` in the worktree):
+| model | engine | base | off | on |
+|---|---|---|---|---|
+| nl | CPU fp32 | 61.97 | 60.51 | 57.83 |
+| nlm | CPU fp32 | 58.09 | 57.61 | 56.41 |
+| nl | CPU fp64 | 114.0 | 119.5 (noisy round) | 109.3 |
+| nlm | CPU fp64 | 107.0 | 106.2 | 102.7 |
+| nl | CUDA fp64 | 22.56 | 22.54 | 20.68 |
+| nl | CUDA fp32 | 12.31 | 12.31 | 11.26 |
+| nlm | CUDA fp64 | 21.25 | 21.26 | 20.23 |
+| nlm | CUDA fp32 | 11.21 | 11.21 | 10.64 |
+CUDA: 8% (nl) and 5% (nlm) faster; CPU: 4-7% (nl) and 2-3% (nlm). Other models do not fuse and run the same code: MACE-OMAT-0
+medium on SrTiO3, base vs worktree, CUDA fp32 5000 atoms 13.27 vs 13.27 ms, CPU fp32 1080 atoms 68.75 vs 68.74 ms. After fusion (CUDA fp32, nl) `nl_gate` takes
+0.22 ms forward and 0.30 ms backward for both layers, against 0.56 + 1.09 ms for the three ops before. That is
+within ~1.5x of the DRAM roofline for its traffic (forward ~100 MB, backward ~160 MB per layer in fp32 at 5000
+atoms), so a faster `nl_gate` kernel was not attempted. The CPU `nl_gate` (fp32 0.24 ms forward, 0.54 ms backward
+per layer at 1080 atoms, ~35 MB of traffic in the backward) is likewise close to the 16-core memory bandwidth.
+
+Not tried / proposals: the remaining extra cost of the block over `res` is GEMM work (`linear_res`, the 4x wider
+`linear_1` and `linear_2` on the 2048-wide gate output: CUDA fp32 fwd + bwd linear 3.4 ms of 13.7 ms). A gate
+applied in the A-operand load of `linear_2` (no stored gate output) belongs to the linear owner. Dropping
+`edge_sum` when `beta == 0` is exact but only untrained models have `beta == 0`. Metal: port `nl_gate` (one
+threadgroup per node, same layout as the CUDA kernels; Metal currently keeps the three ops).
+## Kernel optimisation: att (#23 follow-up, November 2026)
+
+Attention MACE (`RealAgnosticAttResidualInteractionBlock` in both layers). A100-80GB (BlueBEAR job 60537418,
+bear-pg0102u30a; timings on the reserved GPU 1 and cores 16-31, 16 OpenMP threads, exclusive lock), energy + forces
++ stress through `TurboMACE.compute`, median of 15-20 steady-state calls per process after warm-up, variants and the
+frozen `opt-base` build alternated in three rounds, median of the round medians (scripts in `build/att/`, not part of
+the suite). Model: production-sized synthetic attention model, hidden 128x0e+128x1o, max_ell 3, correlation 3,
+r_max 5, 8 Bessel functions, radial_MLP [64, 64, 64] (mace widens the attention MLP to 256 hidden units), elements
+O/Ti/Sr, randomised weights; SrTiO3 `perovskite(6)` (1080 atoms, 54,000 edges) on CUDA and `perovskite(5)` (625
+atoms, 31,250 edges) on the CPU. Edge MLP widths: layer 1 8 -> 256 -> 256 -> 256 -> K = 512, layer 2 K = 1280.
+
+**Profile before** (TM_PROFILE, CUDA fp64 / fp32 ms per call): edge_mlp backward 13.2 / 11.0, edge_mlp forward
+7.9 / 6.1, conv backward 3.1 / 1.5 (receiver 2.1 / 1.2, sender 0.9 / 0.4), conv forward 0.7 / 0.3, everything else
+about 2 ms: the edge MLP was 71-78% of the step. CUPTI (fp32): `k_mlp_gout` alone 5.7 ms (one thread per edge looping
+over K = 1280 columns: uncoalesced), the cuBLAS GEMMs about 9 ms, `k_mlp_out`/`k_act`/device copies of [E, K] about
+1.5 ms. Memory (fp64, 128,000 edges): op workspaces 85 KB per edge (Z and Hs of every layer including the [E, K]
+output layer, its copy, G and Gp sized [E, K] in the backward) plus 30 KB per edge of edge values (R and dE/dR).
+
+**1. Lean edge MLP (kept, `TM_ATT_MLP=0` for the original).** When the output layer is linear (always in mace) the
+output GEMM writes R directly, and the output mask m_e (0 past r_max; cut(r) without `apply_cutoff`) scales the last
+hidden activation's rows instead of the [E, K] output (R = (m h) W = m (h W)). The backward starts from
+P = dE/dR W_out^T ([E, 256]); one warp-per-edge kernel forms G = m P act'(z) and, without `apply_cutoff`, adds
+dcut <P, act(z)> = dcut <dE/dR, h W> to dE/dr. The bias-free add of the node terms is fused into the first
+activation kernel; hidden activations share one buffer, which then holds dE/dz in the backward. So no [E, K]
+pre-activation, copy or gradient buffers remain and `k_mlp_gout`/`k_mlp_out`/the copies are gone. With
+`apply_cutoff=True` the arithmetic is the same (the A/B test checks 1e-12); otherwise it differs at rounding level.
+
+| att128, before -> lean (ms) | base | `TM_ATT_MLP=0` | lean |
+|---|---|---|---|
+| CUDA fp64 | 29.70 | 28.52 | 19.58 (1.52x) |
+| CUDA fp32 | 23.29 | 23.22 | 16.82 (1.38x) |
+| CUDA fp64, `apply_cutoff=False` | 29.48 | 29.04 | 19.64 (1.50x) |
+| CPU fp64 (625 atoms) | 460.9 | 454.8 | 265.8 (1.73x) |
+| CPU fp32 (625 atoms) | 230.6 | 219.2 | 131.1 (1.76x) |
+
+Memory: CUDA op workspaces fp64 85.0 -> 21.6 KB per edge (first lean version 25.9; sharing Hb with dE/dz), device
+used at 1080 atoms 6.98 -> 3.55 GB (fp64), 3.95 -> 2.21 GB (fp32); CPU workspaces 1673 -> 653 MB, peak RSS 3.09 ->
+1.78 GB (fp64, 625 atoms). The CPU gains more than the memory traffic alone suggests: the original backward allocated
+and value-initialised two [E, K] vectors per call.
+
+**2. First attention block as an element-pair spline radial (kept, exporter; `TM_ATT_PAIR=0` keeps edge_mlp).** The
+first block reads the bare species embedding, so `down[node]` is a row of a [n_el, 256] table and the block's MLP
+input [basis(r), down[s], down[t]] is a function of (r, Z_s, Z_t) only: exactly the NonLinear block's pair radial.
+The exporter emits it as a radial group with `src = tgt = linear_down(embedding rows)` (columns of the shared radial
+op), so layer 1 runs the spline-weight NVRTC conv and no edge MLP at all. Only when the block reads the bare
+embedding (layer 0, no joint embedding). Accuracy is now that of the spline tables: fp64 at the default
+spline_tol=1e-7 relative errors E 5.3e-9, F 3.1e-7, S 3.6e-7 on the randomised test model (whose cancellations
+amplify the spline error; `docs/workflow/accuracy.md`), `radial="exact"` unchanged at rounding level.
+
+| att128 (lean engine) | per-edge MLP in both layers | layer 1 splined |
+|---|---|---|
+| CUDA fp64 | 19.99 | 15.91 |
+| CUDA fp32 | 16.57 | 12.58 |
+| CPU fp64 (625 atoms) | 263.5 | 175.7 |
+| CPU fp32 (625 atoms) | 131.5 | 90.0 |
+
+Memory (CUDA fp64, 1080 atoms): op workspaces 1169 -> 584 MB, edge values 1615 -> 1159 MB, device used 3.55 ->
+2.58 GB; CPU fp64 RSS 1.75 -> 1.40 GB. Spline table memory: 9 ordered pairs x 512 columns, built for the present
+elements only; with many elements the budget fallback (exact radial MLP, with its notice) applies as for NonLinear.
+
+Before -> after (both kept, the model as exported now): CUDA fp64 29.7 -> 15.9 ms (1.87x), fp32 23.3 -> 12.6 ms
+(1.85x); CPU fp64 461 -> 176 ms (2.6x), fp32 231 -> 90 ms (2.6x).
+
+**Profile after (restart, 3 November 08:25; dev GPU 0, shared, so per-op shares only; att128p, 1080 atoms CUDA,
+625 atoms CPU).** CUDA fp32 13.2 ms: edge_mlp backward 3.5 + forward 3.5 (layer 2 only now, 61%), conv backward 1.4
+(receiver 1.0, sender 0.4), conv forward 0.4, linear 0.9 (fwd + bwd), symcon 0.2. CUDA fp64 16.1 ms: edge_mlp 4.0 +
+4.0 (50%), conv backward 2.9 (receiver 1.9, sender 1.0), conv forward 0.8, linear 0.85. CPU fp32 (16 threads, but
+the dev cores are shared, so the absolute time is not representative): linear fwd 275 + bwd 238 ms (52%), edge_mlp
+bwd 138 + fwd 114 (26%), conv 71, add 72, symcon 41. The remaining edge-MLP time is its cuBLAS/BLAS GEMMs over
+[E, 256] x [256, 256] and [E, 256] x [256, 1280]; on the CPU the linears (owned by residual) are now the largest
+item. **Re-run on the reserved GPU (3 November 08:45-08:58, three alternating rounds, 20 calls each; `build/att/ab8g.log`).**
+
+| CUDA, 1080 atoms (ms; device used) | base, old export | base, new export | new | new, `TM_ATT_OVW=0` |
+|---|---|---|---|---|
+| att128 fp64 | 29.74 (6.98 GB) | 22.40 (4.98 GB) | 15.66 (2.58 GB) | 16.89 |
+| att128 fp32 | 23.51 (3.95 GB) | 17.53 (2.88 GB) | 13.10 (1.67 GB) | 13.20 |
+| att128_mixed fp64 (new export) | | 22.36 | 15.08 | |
+| OMAT-0 medium SrTiO3 fp32 | 7.33 | | 7.26 | |
+| OFF23-medium water fp32 | 7.58 | | 7.68 | |
+
+Before -> after on CUDA: fp64 1.90x, fp32 1.79x, device memory 2.7x / 2.4x less. "base, new export" isolates the
+engine changes (lean MLP + overwrite: 1.43x fp64, 1.34x fp32) from the exporter's first-block spline radial.
+OMAT-0 and OFF23 do not run any attention op and are unchanged within noise (run-to-run spread about 0.2 ms).
+
+**CPU re-run on the reserved cores (10:00-10:08, 16 threads, affinity checked, three rounds; `build/att/ab8c.log`;
+625 atoms).** These replace the CPU numbers above, which were taken before the opt_bench binding fix.
+
+| CPU, 625 atoms (ms; peak RSS) | base, old export | base, new export | new | new, `TM_ATT_OVW=0` |
+|---|---|---|---|---|
+| att128 fp32 | 225.8 (1.66 GB) | 151.7 (1.31 GB) | 90.5 (0.82 GB) | 91.5 |
+| att128 fp64 | | 298.1 (2.46 GB) | 175.3 (1.40 GB) | |
+| OMAT-0 medium SrTiO3 fp32 (1080 atoms) | 85.3 | | 85.4 | |
+
+CPU before -> after: fp32 2.5x (op workspaces 837 -> 163 MB, edge values 452 -> 324 MB); the engine changes alone
+1.68x fp32 and 1.70x fp64. OMAT-0 is unchanged.
+
+**3. dE/dR written, not zeroed and added (kept, `TM_ATT_OVW=0` for A/B).** The Att conv's receiver pass is the
+only reader of R and its paths cover every column, so it stores dE/dR instead of `+=` into a zeroed buffer:
+fp64 16.89 -> 15.66 ms (7%, one 553 MB memset and a read-modify-write less), fp32 13.20 -> 13.10 (within noise);
+CPU fp32 91.5 -> 90.5 ms (1%).
+Bit-identical (tests/test_att.py).
+
+**Not tried / left over.** (a) The remaining CUDA edge-MLP time is its four cuBLAS GEMMs per direction (layer 2:
+[E, 256] x [256, 256] twice and [E, 256] x [256, 1280], about 50 GFLOP per direction at 1080 atoms), already at
+about 60% of the A100's fp64 tensor-core peak and near the fp32 SIMT peak; `engine.tf32` (opt-in) also applies to
+them. (b) Aliasing dE/dR with R (sender pass first, then the receiver pass overwrites the weights it has read) would
+save one [E, K] buffer (10 KB/edge fp64, 553 MB at 1080 atoms); not done (TODO). (c) CPU: the edge MLP's
+activations call scalar `std::exp` through a per-element switch (`act_f`); a vectorisable SiLU (polynomial exp) was
+1.3x faster on the activation loop alone in a micro-benchmark on the shared dev cores, too small and too noisy to
+justify a change in the time left. (e) Not measured (the benchmark lock queue ran out of time): `engine.tf32` on
+the attention model and memory at 5000 atoms (`build/att/spec8m.json` is ready to run). (d) Chunking the last GEMM into the conv (R never materialised) would remove
+both [E, K] edge values; a larger change to the materialised-weight conv path.
+
+**Proposals for ops owned by others.** residual: on the CPU the dense `linear` ops are the largest item of the
+attention step after these changes (profile above, 52% on the shared cores); they are the same linears every
+residual model runs, so any gain there carries over. radial: none (the first block's pair radial reuses the
+existing spline-table path; its tables are 9 ordered pairs x 512 columns here).
+
+**Metal ideas (not built here).** Port the lean edge MLP to `MEdgeMlp`: MPS GEMM straight into R, mask on the
+last hidden layer's rows, the backward from P = dE/dR W_out^T with one fused kernel for G and the dcut term, hidden
+activations in one buffer reused for dE/dz. The exporter change (first block as a pair radial) already applies to
+Metal through the existing spline path. The dE/dR overwrite maps to the receiver kernel storing instead of adding
+when the conv is R's only reader.
+## Kernel optimisation: corr (#23 follow-up, November 2026)
+
+Symmetric contraction across correlation orders (corr4, corr2_lmax2, per-layer correlation, L=2 hidden, correlation 3 with 128-256 channels). Branch `opt-corr`. Timings: full call (energy + forces + stress), `build/corr/ab.py` alternating variants in rounds inside one locked `opt_bench.sh` call (GPU 1 / cores 16-31, 16 OpenMP threads, affinity checked = 16), median of the per-round medians, 15-20 calls after warm-up; base = `opt-base` (kernel-opt). Synthetic models from `build/corr/mkmodels.py` (elements O/Ti/Sr, r_max 5, max_ell 3), SrTiO3 rattled supercells (cells^3 x 5 atoms: 5 -> 625, 6 -> 1080, 8 -> 2560 atoms). Logs in `build/corr/*.log`.
+
+**Profile (before).** CUDA corr4 (128x0e+128x1o, 2560 atoms): the symmetric contraction dominated (fp64 52 ms call), because the per-block NVRTC kernels keep every stored monomial value and gradient live per thread (up to 160 -> local memory spills) and a 16-component correlation-4 model was beyond the NVRTC limits (generic kernels, a notice). CUDA corr3 (OMAT-0, c3_128): symcon is a small share; conv dominates. CPU: symcon is 10-20% of an OMAT-0 call, more for corr4.
+
+**1. Depth-first walk of the union monomial forest (CUDA, KEPT, `TM_SYMCON_DFS=0` for A/B).** The union of every output block's monomials is one forest (parent = prefix, preorder). One thread per (node, channel) walks it; a monomial's value and gradient live only during its subtree, so state is the walk depth (<= correlation). NVRTC code is generated in parts (`TM_SYMCON_JIT_PART`, default 2000 lines, compiled in parallel threads; later parts reopen ancestors and accumulate); beyond `TM_SYMCON_JIT_MAX` (20000) generic walk kernels run (a notice). Measured (ms, base -> walk):
+
+| model | atoms | fp64 | fp32 |
+|---|---|---|---|
+| c4_128 (corr 4) | 2560 | 52.4 -> 11.5 (-78%) | 31.4 -> 6.7 (-79%) |
+| c4_32l3 (corr 4, L<=3 hidden 32ch) | 2560 | | 25.5 -> 6.4 (-75%) |
+| OMAT-0 medium (corr 3) | 1080 | 6.47 -> 6.40 (-1%) | 4.12 -> 4.12 (0%) |
+| c3_128 | 2560 | | 5.61 -> 5.63 (+0.4%, noise) |
+
+`TM_SYMCON_DFS=0` reproduces base timings and energies bit for bit (52.38/31.35 ms). Correctness: q1 parity (JIT and `TM_JIT=0`), `tests/test_cuda_symcon.py` (fp64 1e-10, fp32 2e-5 vs CPU).
+
+**2. Several rows per thread sharing coefficient loads (CUDA, `TM_SYMCON_NB`, REVERTED).** NB=2/4 nodes per thread: c4_128 fp64 11.57 -> 12.02/14.16 ms, fp32 6.73 -> 9.10/9.87, c4_32l3 fp32 6.35 -> 10.88/10.76. Register pressure outweighs the shared coefficient loads. Commits ff1505f/e97a2ea reverted.
+
+**3. CPU depth-first walk in channel chunks (KEPT, default 32 channels, `TM_SYMCON_CHUNK`).** Same walk on the CPU, W channels per node at a time (values and gradients for the walk depth stay in L1). 16 threads (ms, base -> walk): c4_128 fp32 625 atoms 58.5 -> 50.7 (-13%); OMAT-0 1080 fp32 74.9 -> 71.5 (-4.5%), fp64 121.2 -> 114.4 (-5.6%); c3_128 fp32 625 atoms 34.0 -> 31.7 (-6.9%). Width 16 and 8 were slower than 32 at one core (OMAT-0, corr4). When 32 does not divide C the widest of 16/8/4 is used (MACE-OFF small, 96 channels: 32 does divide; 24 channels: 8).
+
+**More models (restart 3, `build/corr/ab_r4_*.log`, 3 alternating rounds, median ms, base -> branch).** CPU, 16 threads, 625 atoms: hl2_128 (L=2 hidden) fp32 63.5 -> 59.4 (-6.4%), c2_128 (corr 2, max_ell 2) fp32 17.5 -> 17.4 (-0.7%), plc_128 (corr [3, 2]) fp32 34.1 -> 32.0 (-6.3%), MACE-OFF23 medium fp32 36.2 -> 33.3 (-8.1%), c4_128 fp64 130.7 -> 82.4 (-37%). CUDA, 2560 atoms: hl2_128 fp32 8.51 -> 8.43 (-1.0%), c2_128 fp32 3.72 -> 3.74 (+0.6%), plc_128 fp32 5.58 -> 5.55 (-0.5%), c3_256 fp32 10.93 -> 10.87 (-0.5%), MACE-OFF23 small fp32 2.57 -> 2.61 (+1.3%, all three rounds), MACE-OFF23 medium fp64 10.16 -> 9.58 (-5.7%). The CUDA walk is neutral for correlation 2-3 (the symmetric contraction is a few percent of those calls) and a large gain for correlation 4.
+
+**4. Chunked per-block CPU kernels (no walk) (NOT KEPT as a default).** c4_128 fp32 +9.7%, OMAT-0 fp32 -0.2%, fp64 +0.3%, c3_128 +0.2% against base: no gain. Now only with `TM_SYMCON_DFS=0 TM_SYMCON_CHUNK=n>0`; `TM_SYMCON_DFS=0` alone gives the previous whole-row kernels (bit-identical to base).
+
+**5. Two same-element rows per CPU walk sharing each coefficient load (`TM_SYMCON_NODES=2`, REVERTED).** Bit-identical to one row (each row's arithmetic in the same order); 3 alternating rounds, 16 threads, fp32: c4_128 625 atoms 42.9 -> 44.9 ms (+4.6%), OMAT-0 1080 atoms 71.5 -> 71.6 (+0.2%) (`build/corr/ab_r7_nodes.log`). As with O6's 4-node blocks and CUDA's `TM_SYMCON_NB`, the doubled live vectors cost more than the halved coefficient loads (the per-element table slice of a 32-channel chunk stays in L1/L2 across consecutive species-sorted rows anyway). Commit 3b54f8e reverted.
+
+**Profile after (branch, `TM_PROFILE=1`, `build/corr/prof_r7*.log`).** CUDA c4_128 fp32, 2560 atoms: symcon fwd + bwd 0.67 + 0.87 ms of 8.5 ms op sum (18%; before 7.2 + 19.4 of 33.0, 80%); the conv (receiver + sender + forward) is now 50%. CPU OMAT-0 fp32, 1080 atoms: symcon 1.8 + 2.5 ms of 70.9 (6%), conv 77%. CPU c4_128 fp32, 625 atoms: symcon 6.0 + 7.7 ms of 42.5 (32%), conv 55%. MACE-OFF23 small CUDA fp32 (96 channels, L=0 output only), 2560 atoms, two alternating runs each: symcon fwd + bwd 0.085 + 0.081 ms with the walk, 0.048 + 0.073 ms with `TM_SYMCON_DFS=0` (the +0.045 ms is the +1.3% of the full call above). Not finished: choosing the stored-monomial NVRTC kernels on CUDA when the model has only an L=0 output and they fit their limits (a one-line selection in `CSymcon::build_jit`, needs an A/B on OFF small/medium, OMAT-0 and MP-0).
+
+**NVRTC fallback (CLAUDE.md NEEDS TESTING 6) exercised:** `tests/test_cuda_symcon.py` runs a 16-component correlation-4 model (2652 walk nodes, 2091 coefficient entries; formerly over the NVRTC limits) through NVRTC (now silent), many parts, the forced generic walk fallback (tiled and untiled, overwrite and accumulate), and the old per-block generic fallback; all match the CPU engine.
+
+Not finished: the O6 leaves-inline / node-blocked ideas were not repeated. Metal ideas (for a Mac session): Metal already walks depth-first per block; a single union walk across output blocks (one dispatch, shared prefix monomials between L=0 and L=1 outputs) as on CUDA should cut the walk work by the shared prefixes; splitting very large generated walks into parts as on CUDA would let corr4 models with many components stay specialised.
+## Kernel optimisation: readout (#23 follow-up, November 2026)
+
+Scope: readout blocks (NonLinearReadoutBlock, NonLinearBiasReadoutBlock, LinearReadoutBlock), multihead head
+selection (done at export: only the chosen head's columns are kept), scale/shift (already folded into the energy op).
+
+Profile (MACE-OMAT-0 medium, SrTiO3, energy + forces + stress):
+- CPU fp32, 1080 atoms, 16 threads: 82 ms per call; the readout ops (two readouts: linear, linear+act+linear,
+  forward and backward) are 0.04 ms forward + 0.05 ms backward, about 0.1% of the call. Nothing to gain on CPU.
+- CUDA fp32, 1080 atoms (TM_PROFILE): separate readout ops ~46 us forward + ~42 us backward (2-3 cuBLAS GEMMs and
+  1-2 activation kernels per readout and pass), about 1.4% of a 6.2 ms call.
+
+Tried and reverted (commits 01c630e..f90d1e7 on opt-readout, reverted in 122f951): fused CUDA readout op `CReadout`
+(`fuse_readouts` in cuda_engine.cu, `TM_FUSE_READOUT=0` disabled it), one
+forward and one backward kernel per readout chain linear(C->H) -> act -> [linear(H->H) -> act]{0,2} -> linear(H->1)
+whose output only the energy op reads; two kernel families: T lanes per row (`TM_READOUT_WARP=0`) and warp per row
+with a warp reduce-scatter (default, HP <= 32). Its tests became tests/test_cuda_readout.py (kept after the revert: CUDA fp64/fp32 against the CPU engine
+for NonLinear/NonLinearBias readouts, MLP widths 8/24/40/64, every head of a multihead model, one/three
+layers, no scale/shift, the embedding readout, receiver tiles and graph replay).
+TM_PROFILE at 1080: fused 33 us forward + 54 us backward vs ~46 + ~42 us separate: the backward recomputes the
+hidden layer and is slower than the GEMM pair it replaces.
+
+A/B (opt_bench, 5 alternating rounds x median of 20 calls, compute_graph E+F+S, ms; base = opt-base):
+
+| OMAT CUDA fp32 | fused (warp) | TM_FUSE_READOUT=0 | opt-base | TM_READOUT_WARP=0 |
+|---|---|---|---|---|
+| 40 atoms (CUDA graph) | 1.811 | 1.811 | 1.808 | 1.830 |
+| 1080 atoms | 6.211 | 6.232 | 6.177 | 6.261 |
+| 5000 atoms | 16.789 | 16.713 | 16.858 | 16.846 |
+
+All differences are within run-to-run noise (ranges overlap). Result: no measurable gain on the complete call;
+readouts are below 2% of the CUDA call and under CUDA graphs (small systems) launch counts do not matter.
+
+CUDA graph coverage (is the automatic `N < 256` limit for graph replay still right?). A/B on the current head, steady state
+(same graph version every call), 3 alternating rounds x median of 20 E+F+S calls, ms, auto (no graphs at these sizes) vs
+`TM_GRAPH=1`:
+
+| case | auto | TM_GRAPH=1 |
+|---|---|---|
+| OMAT fp32 320 atoms | 2.921 | 2.920 |
+| OMAT fp32 625 atoms | 4.266 | 4.243 |
+| OMAT fp32 1080 atoms | 6.207 | 6.202 |
+| OFF23 small fp32, 64 waters (192 atoms: graphs on in both, a noise check) | 1.408 | 1.420 |
+| OMAT fp64 320 atoms | 3.727 | 3.752 |
+
+Replay gains nothing from 320 atoms up (the launches are hidden behind the GPU work), so the limit stays.
+
+Kept: in-place update of the captured CUDA graph (`TM_GRAPH_UPDATE=0` disables). Under graph replay (N < 256) every
+neighbour-list rebuild used to destroy the executable graph (`drop_graph` on the new graph, plan or buffers) and
+instantiate the next capture afresh. Now those in-compute invalidations only reset the key (`stale_graph`), keeping the
+executable, and the next capture is applied with `cudaGraphExecUpdate` (instantiation only when the update is refused);
+the executable is never launched before the update succeeds. Option changes, halos and errors still destroy it. The
+pipeline's topology does not change with the edge count, so in tests 5 of 6 rebuilds update in place
+(tests/test_cuda_graph_update.py: results equal to `TM_GRAPH=0` and to re-instantiation). Tests on the final head:
+CPU suite 1494 passed; CUDA test_cuda, test_cuda_resources, test_cuda_memory, test_cuda_tiling, test_torchsim,
+test_cuda_exact_radial, test_cuda_readout, test_cuda_graph_update, test_md/test_relax (cuda) and the q1 readout cases pass.
+A/B (build/rd/graphmd.py: a new graph version every 10 calls as in MD with a skin list, 300 calls, 4 alternating
+rounds, medians in ms; "capture" is the second call of each version, which captures and instantiates or updates):
+
+| case | capture: update | capture: re-instantiate | mean per call: update | mean: re-instantiate |
+|---|---|---|---|---|
+| OMAT fp32 40 atoms | 1.728 | 1.922 | 1.462 | 1.499 |
+| OMAT fp32 135 atoms | 1.969 | 2.121 | 1.751 | 1.763 |
+| OMAT fp64 40 atoms | 1.943 | 2.104 | 1.682 | 1.692 |
+| OFF23 small fp32 72 atoms | 1.121 | 1.247 | 0.909 | 0.934 |
+
+The capture call is 0.13-0.19 ms faster in every case; per call with a rebuild every 10 steps that is 0.6-2.7%
+(steady replay is unchanged; the steady medians of separate processes differ by up to 4% either way, so the mean column
+alone is within process-to-process noise, the capture column is not). No effect without graph replay (N >= 256).
+
+Review re-measurement (build/review/rv2_drive.py, log build/review/rv2_a.log; fresh process per variant, re-rattled
+structure and new neighbour list every 10 calls so edge counts change, 300 calls, 4 alternating rounds, CUDA timing slot
+GPU 1; "base" is opt-base, i.e. kernel-opt before this branch; medians over rounds in ms):
+
+| case | capture: update / re-instantiate / base | first call of a version | steady replay | mean per call |
+|---|---|---|---|---|
+| OMAT fp32 40 atoms | 1.887 / 2.075 / 2.108 | 1.951 / 2.024 / 2.052 | 1.426 / 1.431 / 1.427 | 1.568 / 1.609 / 1.583 |
+| OMAT fp32 135 atoms | 2.131 / 2.342 / 2.366 | 2.312 / 2.419 / 2.465 | 1.712 / 1.713 / 1.714 | 1.855 / 1.886 / 1.894 |
+| OFF23 small fp32 81 atoms | 1.284 / 1.330 / 1.436 | 1.390 / 1.347 / 1.497 | 0.937 / 0.916 / 0.956 | 1.037 / 1.024 / 1.076 |
+
+The capture call with the update is faster than re-instantiation in 10 of 12 rounds (all 8 OMAT rounds, 0.05-0.37 ms)
+and faster than opt-base in 12 of 12; steady replay is unchanged (no regression). The mean per call moves by -2.6% to
++1.2% against re-instantiation, i.e. within noise, as before. Kept on that basis: a consistent per-rebuild saving of
+about 0.1-0.2 ms (5-10% of that call) with no cost on any other call; the gain in a whole MD run is small (well under
+3% at a rebuild every 10 steps, less with longer skin intervals) and limited to graph replay sizes (N < 256). Tests after the re-measurement: CPU suite 1494 passed / 95 skipped;
+test_cuda_graph_update, test_cuda_readout, test_cuda, test_cuda_memory, test_cuda_tiling 52 passed.
+
+CPU: readouts are about 0.1% of the call (OMAT fp32 1080 atoms, 16 threads: 0.04 ms forward + 0.05 ms backward of
+82 ms), so their small GEMMs were not worth re-threading. Proposals for other owners and Metal ideas: the remaining
+launch cost on CUDA at 320-1080 atoms is the ~70 small cuBLAS GEMMs of linear/elem_linear (residual owner: linear alone is
+0.39 ms forward in 9 launches + 0.39 ms backward in 8 at 1080 atoms, fp32); on Metal, where there is no graph replay and
+small systems are dispatch bound (about 80 dispatches at 64 atoms), a fused readout kernel (one dispatch per readout
+and pass instead of 3-5) is more likely to pay than it did on CUDA.
+## Kernel optimisation: embedding (#23 follow-up, November 2026)
+
+Joint-embedding models (OMOL style `embedding_specs`: charge/spin; variants `embedding`, `embedding_density`).
+Model for timings: the `embedding` variant scaled to 128x0e+128x1o, lmax 3, r_max 5, 2 interactions, H/C/N/O on
+a rattled diamond lattice (E/N ~ 89), energy + forces + stress; A100 (GPU 1) and 16 pinned Ice Lake cores,
+alternating rounds of subprocesses against the frozen `opt-base` build (`build/emb/ab.py`, not committed).
+
+**Profile (before).** The embedding adds no engine op of note (`node_input` is one gather kernel); its cost was
+all in the front end. `_set_features` evaluated the embedding MLP per atom in numpy (the per-system features
+broadcast to N rows, two small GEMMs, a SiLU over N x 128, then an `[N, 128]` float64 upload), and on CUDA it
+read the system array back to the host first (a device sync). Per call: CPU 0.45 ms of 78 ms (fp64) / 45 ms
+(fp32) at 512 atoms (under 1%); CUDA 2.5-2.6 ms of 12.6 ms (fp32) / 22.6 ms (fp64) `compute_torch` at 3136 atoms
+(11-20%); 0.22 ms of 1.9 ms at 64 atoms. Worse, the CUDA engine never replayed a CUDA graph while a node input
+was set (`!E.inputs.empty()` in `compute`), so small embedding models paid the full launch cost of ~200 kernels.
+
+**Kept 1: per-system rows gathered by the engine, cached (`TM_EMB_SYSTEM=0` to disable).** When every feature is
+per system, `embedding.graph_embedding` evaluates one row per system; `TurboMACE._set_system_features` keeps
+the rows (numpy on CPU, a device tensor on CUDA) keyed by the feature values' bytes and only re-evaluates and
+uploads when they change. The engines take them with `set_input(..., per_system=True)` /
+`set_input_ptr(..., per_system=True)` and `node_input` gathers row `system[j]` of each internal node
+(`k_node_input_sys`; the CPU op reads `g.system`). The host no longer reads the system array (no sync);
+invalid system indices are rejected by the engines' graph checks. `joint_embedding` (per-atom rows, Metal and
+per-atom features) now also embeds per system and gathers. Results are bit-identical to the per-atom rows
+(`tests/test_embedding_engine.py`).
+
+**Kept 2: CUDA graph replay with node inputs (`TM_INPUT_GRAPH=0` to disable).** In the graph path `compute`
+copies each node input into an engine-owned staging buffer (`st_in`, like the positions), points the op at it
+for the call and restores the caller's pointer afterwards; the captured graph is replayed only while every
+staged input has the same buffer, size and layout as at capture (`st_in_cap`), otherwise it is captured again.
+Models without node inputs take the same path as before (an empty map compare).
+
+**Numbers (median ms per call, 3 alternating rounds x 20 calls; `new-noemb` = TM_EMB_SYSTEM=0,
+`new-nograph` = TM_INPUT_GRAPH=0):**
+
+| case | opt-base | new | new-noemb | new-nograph |
+|---|---|---|---|---|
+| CUDA fp64, 64 atoms, `compute_torch` | 1.923 | 1.534 (-20%) | 1.731 | 1.677 |
+| CUDA fp64, 64 atoms, ASE step | 2.860 | 2.461 (-14%) | 2.666 | 2.609 |
+| CUDA fp32, 64 atoms, `compute_torch` | 1.549 | 1.165 (-25%) | 1.359 | 1.306 |
+| CUDA fp32, 64 atoms, ASE step | 2.503 | 2.094 (-16%) | 2.315 | 2.239 |
+| CUDA fp32, 3136 atoms, `compute_torch` | 12.741 | 10.323 (-19%) | | |
+| CUDA fp64, 3136 atoms, `compute_torch` | 21.837 | 19.452 (-11%) | | |
+| CPU fp32, 512 atoms, `compute_graph` | 42.39 | 41.04 (-3%) | | |
+| CPU fp64, 512 atoms, `compute_graph` | 79.01 | 77.35 (-2%) | | |
+| CPU fp32, 512 atoms, ASE step | 53.47 | 52.09 (-3%) | | |
+| `embedding_density`, CUDA fp32, 64 atoms, `compute_torch` | 1.643 | 1.244 (-24%) | | |
+| `embedding_density`, CUDA fp32, 64 atoms, ASE step | 2.606 | 2.179 (-16%) | | |
+
+The large-system rows (second run, 3 rounds x 15 calls, `build/emb/multi.sh`, 16 threads checked) and the
+64-atom rows above are taken with the same driver. On CPU the embedding front end was only ~0.45 ms, and the
+`opt-base` and worktree builds differ by a few percent even on models without an embedding (OMAT-0 1080 fp32
+CPU 80.8 vs 76.6 ms with no code difference on that path), so the CPU gains are within the tree-to-tree spread;
+the CPU fp64 ASE step (93.4 -> 80.3 ms, all three rounds) is larger than the removed work explains and is not
+claimed.
+
+**No slowdown on models without an embedding** (median ms, base vs new): OMAT-0 medium SrTiO3 CUDA fp32 135 atoms
+`compute_torch` 1.508 / 1.509, ASE 2.506 / 2.499; 1080 atoms 4.174 / 4.167; MACE-OFF23 small water CUDA fp32 192
+atoms 0.857 / 0.856, ASE 1.789 / 1.802; CPU fp32 648 atoms 13.79 / 13.82.
+
+**Not done (small):** the ASE calculator reads the features from `atoms.info` four times per step (two
+`check_state`, `calculate`'s state copy and `_compute_built`), ~0.065 ms per step together (cProfile,
+`build/emb/aseprof.py`, ~2.5% of a 64-atom CUDA step); `calculate` could read them once and pass them on.
+The engine side of the embedding (`node_input` 0.01 ms, the `add` 0.03 ms on CUDA at 3136 atoms) has nothing left.
+
+**Tests:** full CPU suite (1497 passed, 95 skipped), CUDA `test_cuda.py`, `test_cuda_memory.py`,
+`test_cuda_tiling.py`, `test_embedding*.py`, `test_ase.py` (41 passed), the embedding CUDA tests also with
+`TM_JIT=0 TM_GRAPH=0`. No conv kernel changed (no racecheck needed).
+
+### Embedding: review re-measurement on CUDA and merge with opt-readout (#23, 3 November)
+
+Independent A/B (build/review/rv.py, A100, 3 alternating rounds x 20 calls, median; synthetic embedding model, compute_torch):
+
+| case | base | new | TM_EMB_SYSTEM=0 | TM_INPUT_GRAPH=0 |
+|---|---|---|---|---|
+| fp32 64 atoms | 1.543 ms | 1.172 (-24%) | 1.367 (-11%) | 1.313 (-15%) |
+| fp64 64 atoms | 1.931 | 1.538 (-20%) | 1.735 (-10%) | 1.684 (-13%) |
+| fp32 ASE 64 atoms | 2.527 | 2.132 (-16%) | 2.342 | 2.269 |
+| fp32 3136 atoms | 47.0 (noisy, one round 12.9) | 10.3 | 10.6 | 10.3 |
+| fp64 3136 atoms | 57.4 | 19.3 (-66%) | 20.6 | 21.0 |
+
+The 3136-atom base is far above the new numbers because the base expands the per-atom feature rows on the host every call; the
+per-system gather removes that. Within the new tree, per-system rows (new vs TM_EMB_SYSTEM=0) save 0-7% at 3136 atoms, so the earlier
+-19%/-11% claim is mostly the base-vs-worktree gap. Both switches help at 64 atoms; both kept.
+OMAT-0 medium on SrTiO3 (control): fp32 135 atoms 1.544 -> 1.411 ms, fp64 135 1.897 -> 1.895, fp32 1080 atoms 4.180 -> 4.196 (+0.4%): no slowdown.
+Merge with opt-readout (scratch worktree): two conflicts. cuda_engine.cu: keep both blocks, drop readout's `inputs` declaration (embedding's
+`std::map<int, Input> inputs`); the capture block auto-merges, st_in_cap is set after the update-or-instantiate branch. PERF_NOTES.md: keep both sections.
+Merged tree builds (CUDA and CPU) and test_embedding_engine, test_cuda_memory, test_cuda_tiling, graph/readout CUDA tests: 235 passed.
+## Kernel optimisation: radial (#23 follow-up, November 2026)
+
+Scope: exact radial MLP (`radial="exact"`, CPU and CUDA), radial bases, spline table build (first-call setup).
+
+Combination with per-pair grids (merge of opt-pairrep and opt-radial, #23): the batched exact evaluation (`exact_rows`), the level-synchronous
+parallel search (tasks per (grid, segment, pair), `TM_TABLE_LEVEL`) and the parallel block fill (`TM_TABLE_PAR`, `TM_TABLE_SIMD`) run over
+the per-pair grid structure (per-pair segment counts, the `TM_GRID_STEPS` 5/8-3/4-7/8 refinement as a parallel post-pass, `TM_PAIR_DEDUP`
+shared tables). Tables equal kernel-opt's within fp64 round-off (OMAT-0, SrTiO3 and the 8-element mix, CPU and CUDA: energy <= 2.3e-13,
+forces <= 6.4e-13, stress <= 7e-15); table memory unchanged (464 MiB / 1979 MiB fp64); CPU fp64 load + first call on OMAT-0 135 atoms
+(16 cores): 0.61 s merged, 0.60-0.67 s radial alone, 2.3 s kernel-opt before.
+Timings through `opt_bench.sh` (A100 GPU 1, 16 cores, affinity 16 checked in every process), alternating rounds,
+median of per-run medians, MACE-OMAT-0 medium on SrTiO3 unless stated; base = opt-base (kernel-opt).
+
+Kept:
+- CPU exact radial materialised (`TM_REX`, default on): the weights and dW/dr of every edge are computed once per
+  call with batched forward-mode GEMMs per layer, and the consumers read them (as CUDA does). 320 atoms (4^3 cells),
+  E+F+S: fp64 1581 -> 96.6 ms, fp32 1530 -> 55.8 ms (16x / 27x; per-edge path `TM_REX=0` 1639 / 1643 ms). The
+  exact path is now about 1.6x the tables (fp32 34.4 ms, fp64 59.4 ms) instead of 25x. Memory: 2 x K values per edge
+  and radial op; above `TM_REX_MB` (default a quarter of physical memory) the per-edge path is used.
+- CUDA exact radial: the last layer's GEMM writes straight into Wm/dWm with the cutoff folded in, an elementwise
+  activation kernel, one basis input shared by the groups without pair inputs (`TM_REX_DIRECT=0` = old path). 1080
+  atoms (6^3 cells): fp64 20.65 -> 14.71 ms, fp32 14.39 -> 11.01 ms (old path 20.79 / 14.43 ms); spline path
+  unchanged (7.26 -> 7.24 ms).
+- Spline table build: MLP evaluated in batched GEMMs (`TM_TABLE_BATCH=0` = per distance), column maxima over pairs in
+  parallel, the fill split in (pair, segment, 128-interval block) tasks, interval search one task per segment.
+  First call (load + table build + one E+F+S call), fp64 CPU: OMAT 4^3 7988 -> 996 ms (8.0x), MACE-OFF23 small
+  water 64 molecules 633 -> 112 ms, OFF23 medium 1362 -> 208 ms, MACE-MP-0 medium 1630 -> 340 ms; CUDA fp32 OMAT
+  13042 -> 4905 ms, OFF23 medium 4601 -> 3539 ms (the CUDA remainder is NVRTC/module setup, not the tables).
+  OMAT phase times now: colmax 25 ms, search 380 ms, fill 515 ms (6 pairs, 5304 intervals, 1794 columns).
+  Steady-state spline calls unchanged (fp64 59.2 vs 59.4 ms, fp32 34.3 vs 34.4 ms, within noise). The CPU
+  spline call path: the exact branch was moved out of line after an A/B showed fp32 spline +6% with it inline.
+- Table build, second pass (3 November, after the restart): (a) `TM_TABLE_PAR`: the host table is no longer
+  zeroed on one thread before the fill (a no-init allocator; the fill tasks write and first-touch every entry), and
+  the CUDA upload interleaves the device layout in parallel straight into a device-typed buffer (before: a serial
+  interleave into a zeroed double vector, then a converting copy); (b) `TM_TABLE_LEVEL`: the interval search runs
+  level-synchronously, one task per (active segment, element pair) at each power of two, instead of one task per
+  segment walking all its powers and pairs (the segments needing 1024-4096 intervals finished last on a few
+  threads); (c) `TM_TABLE_SIMD`: the stored-table error of the fill is measured in one `omp simd` pass per sample
+  point (same quotients and maximum; per-column `scaled_error` with `TM_TABLE_SIMD=0`). All three give the same
+  tables (bit-identical results, `test_table_search_and_alloc_switches_bit_identical`).
+  First call (load + tables + one E+F+S call), 3 alternating rounds, median: OMAT 4^3 CPU fp64 base 7409 ->
+  534 ms (996 ms before this pass; `TM_TABLE_SIMD=0` 561 ms), OFF23 small water 667 -> 101 ms, OFF23 medium 1391
+  -> 158 ms, MACE-MP-0 medium 1753 -> 262 ms, CUDA fp32 OMAT 13376 -> 3782 ms (4905 before this pass), OFF23
+  medium 4558 -> 3320 ms. OMAT CPU phases now: colmax 24 ms, search 277 ms (380 before), fill 162 ms (515 before;
+  183 ms with `TM_TABLE_SIMD=0`; the batched MLP is 1470 thread-ms of it); CUDA device layout + upload 125 ms for
+  871 MB. The CUDA first call is now dominated by NVRTC/module setup (the exact path's first call is about 3.1 s).
+  Split between (a) and (b), from the TM_PROFILE phase times of the earlier rounds (setup_ab3, same bench): the
+  search phase is changed only by (b), 380 -> 277 ms on OMAT; the fill only by (a) and (c), 515 -> 183 ms with
+  `TM_TABLE_SIMD=0` (so about 330 ms from (a): one thread zeroed 1.8 GB before) and 162 ms with all three.
+  Steady-state spline calls: the second call of each setup run is within noise of the base (OMAT CPU fp64 60.8 vs
+  60.0 ms, OFF23 medium 32.7 vs 33.5 ms, CUDA fp32 OMAT 10.6 vs 10.5 ms).
+  Not run (the shared bench queue did not reach them before the job's end): a separate A/B of `TM_TABLE_PAR=0`
+  and `TM_TABLE_LEVEL=0` on first-call time, and a 15-call steady-state spline A/B with `TM_TABLE_PAR=0` (the
+  parallel first touch spreads the table over the NUMA nodes of the filling threads; on the one-socket bench
+  cores this cannot show; worth checking on a full two-socket node).
+
+Reverted:
+- Predicted interval search (`TM_TABLE_SEARCH`: jump to the power of two the h^4 error predicts, then step down).
+  Same tables, but no gain: OMAT 996.0 vs 995.2 ms (every power), OFF23 small 112.0 vs 111.6, OFF23 medium 208.1 vs
+  201.2, MACE-MP-0 medium 340.1 vs 326.4 ms; search phase 379 vs 385 ms on OMAT. Most segments need few
+  intervals, so the doubling steps are cheap; reverted.
+
+Not finished / ideas: the search phase (277 ms on OMAT) evaluates up to 65 sampled intervals x 5 rows per power;
+reusing the knots of n for 2n (the left knot and the midpoint of the old interval are shared) would cut about 40%
+of its MLP rows, but needs the previous level's rows per (segment, pair) kept (up to 1.8 GB on OMAT) or a
+segment-serial walk again. On CUDA the table MLP could run on the GPU with the exact-path kernels (knots as edges)
+and write the interleaved coefficients on the device: the host fill MLP is about 1.5 thread-s on OMAT. Fill is
+bound by the batched MLP GEMMs: fp32 table evaluation would halve it but changes the tables. CUDA exact radial:
+near its roofline as materialised (last-layer GEMM E x 64 x n_out for values and d/dr, then Wm/dWm written,
+2 GB per call in fp64 on OMAT 6^3); the next step is fusing the last layer into the conv's _wm kernels so Wm never
+reaches memory (owned by att / residual, proposal). Metal (not built here): the table
+build is shared host code, so Metal gets the setup gain for free; the materialised exact path does not apply
+(Metal has no exact radial).

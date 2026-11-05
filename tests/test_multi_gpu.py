@@ -67,8 +67,8 @@ def test_multigpu_relax_and_nve_match_one_device():
     _need_two_gpus()
     from helpers import make_model
     from turbomace import load
-    from turbomace.md import md
-    from turbomace.relax import relax
+    from turbomace.md import NVE, md
+    from turbomace.relax import NoCell, relax
     from turbomace.export.mace_export import export_model
     from turbomace.multi import MultiGPU
 
@@ -77,15 +77,15 @@ def test_multigpu_relax_and_nve_match_one_device():
     one = load(prog, device="cuda:0")
     multi = MultiGPU.load(prog, devices=["cuda:0", "cuda:1"])
 
-    ref = relax(atoms, one, steps=20, relax_cell=False)
-    got = multi.relax(atoms, steps=20, relax_cell=False)
+    ref = relax(atoms, one, steps=20, cell=NoCell())
+    got = multi.relax(atoms, steps=20, cell=NoCell())
     assert len(got) == len(ref)
     for a, b in zip(ref, got):
         assert np.allclose(a.atoms.positions, b.atoms.positions, rtol=0, atol=1e-8)
         assert a.energy == pytest.approx(b.energy, rel=1e-10, abs=1e-10)
 
     temps = [300.0 + 10 * k for k in range(len(atoms))]
-    ref = md(atoms, one, ensemble="nve", temperature=temps, steps=5, seed=3)
-    got = multi.md(atoms, ensemble="nve", temperature=temps, steps=5, seed=3)
+    ref = md(atoms, one, ensemble=NVE(), temperature=temps, steps=5, seed=3)
+    got = multi.md(atoms, ensemble=NVE(), temperature=temps, steps=5, seed=3)
     for a, b in zip(ref, got):  # same initial velocities per structure (structure_ids), NVE: no noise
         assert np.allclose(a.atoms.positions, b.atoms.positions, rtol=0, atol=1e-8)

@@ -39,6 +39,19 @@ TOOLS = ("turbomace", "torchsim", "ase")
 TS_INTEGRATORS = {"nve": "nve", "nvt_langevin": "nvt_langevin", "nvt_bussi": "nvt_vrescale"}
 
 
+def turbomace_ensemble(name, friction=0.01, tau=100.0):
+    """The turbomace.md ensemble object of a benchmark label (``nve``, ``nvt_langevin``, ``nvt_bussi``)."""
+    from turbomace.md import NVE, NVT, Bussi, Langevin
+
+    if name == "nve":
+        return NVE()
+    if name == "nvt_langevin":
+        return NVT(Langevin(friction=friction))
+    if name == "nvt_bussi":
+        return NVT(Bussi(tau=tau))
+    raise ValueError(f"unknown ensemble label {name!r}")
+
+
 def build_parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--model", default="synthetic:small",
@@ -84,8 +97,9 @@ def run_turbomace(structures, tm, ensemble, budget, args):
     from turbomace.md import md
 
     t = time.perf_counter()
-    res, st = md(structures, tm, ensemble=ensemble, temperature=args.temperature, timestep=args.timestep,
-                 steps=args.steps, friction=args.friction, tau=args.tau, seed=args.seed, max_atoms=budget,
+    res, st = md(structures, tm, ensemble=turbomace_ensemble(ensemble, args.friction, args.tau),
+                 temperature=args.temperature, timestep=args.timestep, steps=args.steps, seed=args.seed,
+                 max_atoms=budget,
                  log_interval=args.log_interval, return_stats=True)
     _sync(tm)
     wall = time.perf_counter() - t
@@ -184,7 +198,8 @@ def ase_agreement(structures, tm, args, n_steps=100):
         MaxwellBoltzmannDistribution(b, temperature_K=args.temperature, rng=np.random.default_rng([args.seed, i]))
         Stationary(b, preserve_temperature=False)  # a 1-atom cell has no thermal motion left to rescale
         starts.append(b)
-    ours = md(starts, tm, ensemble="nve", timestep=args.timestep, steps=n_steps, log_interval=n_steps)
+    ours = md(starts, tm, ensemble=turbomace_ensemble("nve"), timestep=args.timestep, steps=n_steps,
+              log_interval=n_steps)
     dpos = de = 0.0
     for b, r in zip(starts, ours):
         ref = b.copy()
@@ -251,7 +266,7 @@ def main(argv=None):
 
     from turbomace.md import md
 
-    md(structures, tm, ensemble="nve", steps=3)  # warm-up: spline tables for every element, kernels
+    md(structures, tm, ensemble=turbomace_ensemble("nve"), steps=3)  # warm-up: spline tables for every element, kernels
     for ensemble in args.ensembles.split(","):
         base = {"ensemble": ensemble}
         if "turbomace" in tools:

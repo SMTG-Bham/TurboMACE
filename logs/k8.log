@@ -1,0 +1,287 @@
+=== 19:24:36 K8 tm n=1000 cubic skin=0.0
+affinity 16 {'pkg': 'tm', 'atoms': 1000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.jsonl', '
+edges 79756 first 0.0055404179729521275
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "status
+=== 19:24:37 K8 vesin n=1000 cubic skin=0.0
+affinity 16 {'pkg': 'vesin', 'atoms': 1000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-vesin.jso
+edges 79756 first 0.008917999919503927
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "sta
+=== 19:24:39 K8 matscipy n=1000 cubic skin=0.0
+affinity 16 {'pkg': 'matscipy', 'atoms': 1000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-matsci
+edges 79756 first 0.03760489774867892
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "
+=== 19:24:40 K8 torch-sim n=1000 cubic skin=0.0
+affinity 16 {'pkg': 'torch-sim', 'atoms': 1000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-torch
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+edges 79756 first 1.5829477552324533
+{"row": "K8", "package": "torch-sim", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, 
+=== 19:24:56 K8 ase n=1000 cubic skin=0.0
+affinity 16 {'pkg': 'ase', 'atoms': 1000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.jsonl',
+edges 79756 first 0.3639067970216274
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "statu
+=== 19:25:00 K8 tm n=1000 cubic skin=0.5
+affinity 16 {'pkg': 'tm', 'atoms': 1000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.jsonl', '
+edges 107180 first 0.00686066597700119
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "status
+=== 19:25:01 K8 vesin n=1000 cubic skin=0.5
+affinity 16 {'pkg': 'vesin', 'atoms': 1000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-vesin.jso
+edges 107180 first 0.00770189892500639
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "sta
+=== 19:25:03 K8 matscipy n=1000 cubic skin=0.5
+affinity 16 {'pkg': 'matscipy', 'atoms': 1000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-matsci
+edges 107180 first 0.03850694093853235
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "
+=== 19:25:04 K8 torch-sim n=1000 cubic skin=0.5
+affinity 16 {'pkg': 'torch-sim', 'atoms': 1000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-torch
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+edges 107180 first 1.2595961708575487
+{"row": "K8", "package": "torch-sim", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, 
+=== 19:25:11 K8 ase n=1000 cubic skin=0.5
+affinity 16 {'pkg': 'ase', 'atoms': 1000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.jsonl',
+edges 107180 first 0.3666774299927056
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "statu
+=== 19:25:15 K8 tm n=1000 triclinic skin=0.0
+affinity 16 {'pkg': 'tm', 'atoms': 1000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.jsonl
+edges 78370 first 0.005272930022329092
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "st
+=== 19:25:16 K8 vesin n=1000 triclinic skin=0.0
+affinity 16 {'pkg': 'vesin', 'atoms': 1000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-vesin
+edges 78370 first 0.00735693471506238
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, 
+=== 19:25:18 K8 matscipy n=1000 triclinic skin=0.0
+affinity 16 {'pkg': 'matscipy', 'atoms': 1000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ma
+edges 78370 first 0.03732712101191282
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 1
+=== 19:25:19 K8 torch-sim n=1000 triclinic skin=0.0
+affinity 16 {'pkg': 'torch-sim', 'atoms': 1000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-t
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+edges 78370 first 1.3631146787665784
+{"row": "K8", "package": "torch-sim", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 
+=== 19:25:26 K8 ase n=1000 triclinic skin=0.0
+affinity 16 {'pkg': 'ase', 'atoms': 1000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.jso
+edges 78370 first 0.35937445936724544
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "s
+=== 19:25:31 K8 tm n=1000 triclinic skin=0.5
+affinity 16 {'pkg': 'tm', 'atoms': 1000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.jsonl
+edges 104850 first 0.0075044408440589905
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "st
+=== 19:25:31 K8 vesin n=1000 triclinic skin=0.5
+affinity 16 {'pkg': 'vesin', 'atoms': 1000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-vesin
+edges 104850 first 0.007867165841162205
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, 
+=== 19:25:34 K8 matscipy n=1000 triclinic skin=0.5
+affinity 16 {'pkg': 'matscipy', 'atoms': 1000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ma
+edges 104850 first 0.038050091825425625
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 1
+=== 19:25:35 K8 torch-sim n=1000 triclinic skin=0.5
+affinity 16 {'pkg': 'torch-sim', 'atoms': 1000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-t
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+edges 104850 first 1.2100756340660155
+{"row": "K8", "package": "torch-sim", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 
+=== 19:25:41 K8 ase n=1000 triclinic skin=0.5
+affinity 16 {'pkg': 'ase', 'atoms': 1000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.jso
+edges 104850 first 0.3550411178730428
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 1080, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "s
+=== 19:25:46 K8 tm n=10000 cubic skin=0.0
+affinity 16 {'pkg': 'tm', 'atoms': 10000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.jsonl', 
+edges 811274 first 0.03938235808163881
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "statu
+=== 19:25:47 K8 vesin n=10000 cubic skin=0.0
+affinity 16 {'pkg': 'vesin', 'atoms': 10000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-vesin.js
+edges 811274 first 0.03201379207894206
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "st
+=== 19:25:50 K8 matscipy n=10000 cubic skin=0.0
+affinity 16 {'pkg': 'matscipy', 'atoms': 10000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-matsc
+edges 811274 first 0.22219790192320943
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, 
+=== 19:25:53 K8 torch-sim n=10000 cubic skin=0.0
+affinity 16 {'pkg': 'torch-sim', 'atoms': 10000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-torc
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+edges 811274 first 5.72769338497892
+{"row": "K8", "package": "torch-sim", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16,
+=== 19:26:57 K8 ase n=10000 cubic skin=0.0
+affinity 16 {'pkg': 'ase', 'atoms': 10000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.jsonl'
+edges 811274 first 2.03928494034335
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "stat
+=== 19:27:20 K8 tm n=10000 cubic skin=0.5
+affinity 16 {'pkg': 'tm', 'atoms': 10000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.jsonl', 
+edges 1090436 first 0.04818167397752404
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "statu
+=== 19:27:21 K8 vesin n=10000 cubic skin=0.5
+affinity 16 {'pkg': 'vesin', 'atoms': 10000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-vesin.js
+edges 1090436 first 0.04157199803739786
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "st
+=== 19:27:24 K8 matscipy n=10000 cubic skin=0.5
+affinity 16 {'pkg': 'matscipy', 'atoms': 10000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-matsc
+edges 1090436 first 0.3185870461165905
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, 
+=== 19:27:28 K8 torch-sim n=10000 cubic skin=0.5
+affinity 16 {'pkg': 'torch-sim', 'atoms': 10000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-torc
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+edges 1090436 first 6.498477443121374
+{"row": "K8", "package": "torch-sim", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16,
+=== 19:28:34 K8 ase n=10000 cubic skin=0.5
+affinity 16 {'pkg': 'ase', 'atoms': 10000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.jsonl'
+edges 1090436 first 2.758974303957075
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "stat
+=== 19:29:07 K8 tm n=10000 triclinic skin=0.0
+affinity 16 {'pkg': 'tm', 'atoms': 10000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.json
+edges 797200 first 0.0403284290805459
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "s
+=== 19:29:08 K8 vesin n=10000 triclinic skin=0.0
+affinity 16 {'pkg': 'vesin', 'atoms': 10000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-vesi
+edges 797200 first 0.03337492095306516
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16,
+=== 19:29:11 K8 matscipy n=10000 triclinic skin=0.0
+affinity 16 {'pkg': 'matscipy', 'atoms': 10000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-m
+edges 797200 first 0.22223961586132646
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 
+=== 19:29:14 K8 torch-sim n=10000 triclinic skin=0.0
+affinity 16 {'pkg': 'torch-sim', 'atoms': 10000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+edges 797200 first 6.927960966248065
+{"row": "K8", "package": "torch-sim", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads":
+=== 19:30:22 K8 ase n=10000 triclinic skin=0.0
+affinity 16 {'pkg': 'ase', 'atoms': 10000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.js
+edges 797200 first 2.092353901360184
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "
+=== 19:30:46 K8 tm n=10000 triclinic skin=0.5
+affinity 16 {'pkg': 'tm', 'atoms': 10000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.json
+edges 1067020 first 0.0486508272588253
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "s
+=== 19:30:47 K8 vesin n=10000 triclinic skin=0.5
+affinity 16 {'pkg': 'vesin', 'atoms': 10000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-vesi
+edges 1067020 first 0.04213944589719176
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16,
+=== 19:30:50 K8 matscipy n=10000 triclinic skin=0.5
+affinity 16 {'pkg': 'matscipy', 'atoms': 10000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-m
+edges 1067020 first 0.31861687218770385
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 
+=== 19:30:55 K8 torch-sim n=10000 triclinic skin=0.5
+affinity 16 {'pkg': 'torch-sim', 'atoms': 10000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+edges 1067020 first 6.805199037306011
+{"row": "K8", "package": "torch-sim", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads":
+=== 19:32:04 K8 ase n=10000 triclinic skin=0.5
+affinity 16 {'pkg': 'ase', 'atoms': 10000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.js
+edges 1067020 first 2.578782849945128
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 10985, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "
+=== 19:32:37 K8 tm n=100000 cubic skin=0.0
+affinity 16 {'pkg': 'tm', 'atoms': 100000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.jsonl',
+edges 7268798 first 0.2526546698063612
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "statu
+=== 19:32:41 K8 vesin n=100000 cubic skin=0.0
+affinity 16 {'pkg': 'vesin', 'atoms': 100000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-vesin.j
+edges 7268798 first 0.17587290378287435
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "st
+=== 19:32:46 K8 matscipy n=100000 cubic skin=0.0
+affinity 16 {'pkg': 'matscipy', 'atoms': 100000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-mats
+edges 7268798 first 1.813600157853216
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, 
+=== 19:33:06 K8 torch-sim n=100000 cubic skin=0.0
+affinity 16 {'pkg': 'torch-sim', 'atoms': 100000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tor
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+edges 7268798 first 354.2677248949185
+=== 19:48:06 K8 ase n=100000 cubic skin=0.0
+affinity 16 {'pkg': 'ase', 'atoms': 100000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.jsonl
+edges 7268798 first 17.38161680707708
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "stat
+=== 19:50:08 K8 tm n=100000 cubic skin=0.5
+affinity 16 {'pkg': 'tm', 'atoms': 100000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.jsonl',
+edges 9767272 first 0.328599127009511
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "statu
+=== 19:50:13 K8 vesin n=100000 cubic skin=0.5
+affinity 16 {'pkg': 'vesin', 'atoms': 100000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-vesin.j
+edges 9767272 first 0.22868123603984714
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "st
+=== 19:50:18 K8 matscipy n=100000 cubic skin=0.5
+affinity 16 {'pkg': 'matscipy', 'atoms': 100000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-mats
+edges 9767272 first 2.180432017892599
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, 
+=== 19:50:42 K8 torch-sim n=100000 cubic skin=0.5
+affinity 16 {'pkg': 'torch-sim', 'atoms': 100000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tor
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+edges 9767272 first 354.21433106809855
+=== 20:05:42 K8 ase n=100000 cubic skin=0.5
+affinity 16 {'pkg': 'ase', 'atoms': 100000, 'cell': 'cubic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.jsonl
+edges 9767272 first 22.535256001167
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "stat
+=== 20:07:58 K8 tm n=100000 triclinic skin=0.0
+affinity 16 {'pkg': 'tm', 'atoms': 100000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.jso
+edges 7140272 first 0.2637020698748529
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "s
+=== 20:08:02 K8 vesin n=100000 triclinic skin=0.0
+affinity 16 {'pkg': 'vesin', 'atoms': 100000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ves
+edges 7140272 first 0.16894686920568347
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16,
+=== 20:08:08 K8 matscipy n=100000 triclinic skin=0.0
+affinity 16 {'pkg': 'matscipy', 'atoms': 100000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-
+edges 7140272 first 2.076712532900274
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 
+=== 20:08:30 K8 torch-sim n=100000 triclinic skin=0.0
+affinity 16 {'pkg': 'torch-sim', 'atoms': 100000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+edges 7140272 first 354.745960871689
+=== 20:23:31 K8 ase n=100000 triclinic skin=0.0
+affinity 16 {'pkg': 'ase', 'atoms': 100000, 'cell': 'triclinic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.j
+edges 7140272 first 17.561804343014956
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "
+=== 20:25:36 K8 tm n=100000 triclinic skin=0.5
+affinity 16 {'pkg': 'tm', 'atoms': 100000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.jso
+edges 9560720 first 0.32724523916840553
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "s
+=== 20:25:41 K8 vesin n=100000 triclinic skin=0.5
+affinity 16 {'pkg': 'vesin', 'atoms': 100000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ves
+edges 9560720 first 0.24370988318696618
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16,
+=== 20:25:47 K8 matscipy n=100000 triclinic skin=0.5
+affinity 16 {'pkg': 'matscipy', 'atoms': 100000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-
+edges 9560720 first 2.4366814768873155
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 
+=== 20:26:13 K8 torch-sim n=100000 triclinic skin=0.5
+affinity 16 {'pkg': 'torch-sim', 'atoms': 100000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+edges 9560720 first 354.4563766103238
+=== 20:41:13 K8 ase n=100000 triclinic skin=0.5
+affinity 16 {'pkg': 'ase', 'atoms': 100000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.j
+edges 9560720 first 21.055349682923406
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 98415, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "
+=== 20:43:20 K8 tm n=1000000 cubic skin=0.0
+affinity 16 {'pkg': 'tm', 'atoms': 1000000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.jsonl'
+edges 72050768 first 2.55623896420002
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 975560, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "stat
+=== 20:43:57 K8 vesin n=1000000 cubic skin=0.0
+affinity 16 {'pkg': 'vesin', 'atoms': 1000000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-vesin.
+edges 72050768 first 1.798110465053469
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 975560, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "s
+=== 20:44:41 K8 matscipy n=1000000 cubic skin=0.0
+affinity 16 {'pkg': 'matscipy', 'atoms': 1000000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-mat
+edges 72050768 first 13.991423959843814
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 975560, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16,
+=== 20:46:46 K8 torch-sim n=1000000 cubic skin=0.0
+affinity 16 {'pkg': 'torch-sim', 'atoms': 1000000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-to
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+=== 21:01:46 K8 ase n=1000000 cubic skin=0.0
+affinity 16 {'pkg': 'ase', 'atoms': 1000000, 'cell': 'cubic', 'skin': 0.0, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.json
+edges 72050768 first 179.79045506194234
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-cubic", "atoms": 975560, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "sta
+=== 21:13:50 K8 tm n=1000000 triclinic skin=0.5
+affinity 16 {'pkg': 'tm', 'atoms': 1000000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-tm.js
+edges 94765014 first 3.0268377093598247
+{"row": "K8", "package": "tm", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 975560, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, "
+=== 21:14:31 K8 vesin n=1000000 triclinic skin=0.5
+affinity 16 {'pkg': 'vesin', 'atoms': 1000000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ve
+edges 94765014 first 1.521918494720012
+{"row": "K8", "package": "vesin", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 975560, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16
+=== 21:14:55 K8 matscipy n=1000000 triclinic skin=0.5
+affinity 16 {'pkg': 'matscipy', 'atoms': 1000000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8
+edges 94765014 first 17.913073886185884
+{"row": "K8", "package": "matscipy", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 975560, "batch": 1, "outputs": "nl", "scope": "nl", "threads":
+=== 21:17:02 K8 torch-sim n=1000000 triclinic skin=0.5
+affinity 16 {'pkg': 'torch-sim', 'atoms': 1000000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K
+Warp CUDA error 100: no CUDA-capable device is detected (in function init_cuda_driver, /builds/omniverse/warp/warp/native/cuda_util.cpp:333)
+=== 21:32:03 K8 ase n=1000000 triclinic skin=0.5
+affinity 16 {'pkg': 'ase', 'atoms': 1000000, 'cell': 'triclinic', 'skin': 0.5, 'threads': 16, 'out': '/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-c/bench/baselines/plan-2026-11/K8-ase.
+edges 94765014 first 212.87244594935328
+{"row": "K8", "package": "ase", "model": "none", "device": "IceLake", "precision": "fp64", "structure": "srtio3-triclinic", "atoms": 975560, "batch": 1, "outputs": "nl", "scope": "nl", "threads": 16, 
+K8 DONE

@@ -23,11 +23,18 @@ def test_invalid_serial_threshold(value):
 @pytest.mark.parametrize("name,value", [
     ("fmax", float("inf")), ("fmax", float("nan")),
     ("steps", 1.5), ("steps", float("inf")), ("steps", float("nan")),
-    ("pressure", float("inf")), ("pressure", float("nan")),
 ])
 def test_invalid_relaxation_controls(name, value):
     with pytest.raises(ValueError, match=name):
         relax([], None, **{name: value})
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("nan"), "high"])
+def test_invalid_cell_pressure(value):
+    from turbomace.relax import ExpCell
+
+    with pytest.raises(ValueError, match="pressure"):
+        ExpCell(pressure=value)
 
 
 @pytest.mark.parametrize("name", ["steps", "log_interval", "trajectory_interval"])

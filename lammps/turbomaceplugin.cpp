@@ -1,8 +1,12 @@
-/* LAMMPS plugin registration for pair_style turbomace (#40): `plugin load turbomaceplugin.so`. */
+/* LAMMPS plugin registration for pair_style turbomace (#40): `plugin load turbomaceplugin.so`. A build with
+   KOKKOS (TURBOMACE_KOKKOS=ON) also registers turbomace/kk and turbomace/kk/device. */
 #include "lammpsplugin.h"
 #include "version.h"
 
 #include "pair_turbomace.h"
+#ifdef TM_LAMMPS_KOKKOS
+#include "pair_turbomace_kokkos.h"
+#endif
 
 using namespace LAMMPS_NS;
 
@@ -10,6 +14,12 @@ static Pair *turbomace_creator(LAMMPS *lmp)
 {
   return new PairTurboMACE(lmp);
 }
+#ifdef TM_LAMMPS_KOKKOS
+static Pair *turbomace_kk_creator(LAMMPS *lmp)
+{
+  return new PairTurboMACEKokkos<LMPDeviceType>(lmp);
+}
+#endif
 
 extern "C" void lammpsplugin_init(void *lmp, void *handle, void *regfunc)
 {
@@ -18,9 +28,17 @@ extern "C" void lammpsplugin_init(void *lmp, void *handle, void *regfunc)
   plugin.version = LAMMPS_VERSION;
   plugin.style = "pair";
   plugin.name = "turbomace";
-  plugin.info = "TurboMACE MACE potentials on CUDA, per-layer ghost exchange through LAMMPS communication";
+  plugin.info = "TurboMACE MACE potentials on CUDA (native .tmace reader, per-layer ghost exchange)";
   plugin.author = "TurboMACE developers";
   plugin.creator.v1 = (lammpsplugin_factory1 *) &turbomace_creator;
   plugin.handle = handle;
   (*register_plugin)(&plugin, lmp);
+#ifdef TM_LAMMPS_KOKKOS
+  for (const char *name : {"turbomace/kk", "turbomace/kk/device"}) {
+    plugin.name = name;
+    plugin.info = "TurboMACE MACE potentials, KOKKOS device-resident variant";
+    plugin.creator.v1 = (lammpsplugin_factory1 *) &turbomace_kk_creator;
+    (*register_plugin)(&plugin, lmp);
+  }
+#endif
 }

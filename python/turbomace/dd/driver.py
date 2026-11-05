@@ -9,6 +9,8 @@ their owners through the same 26 segments (``CudaEngine.set_halo``); forces on g
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
 from .grid import Grid
@@ -41,10 +43,13 @@ class DomainSystem:
         self.skin = float(skin)
         self.halo_buffer_mb = float(halo_buffer_mb)
         self.send_rank, self.recv_rank, image = self.grid.neighbours(comm.rank)
-        self.shift = image.astype(np.float64) @ self.grid.cell  # subtracted from atoms sent per direction
+        self._image = image.astype(np.float64)
+        self.shift = self._image @ self.grid.cell  # subtracted from atoms sent per direction
         self._bufs = None
         self.version = None
         self.stats = {}
+        self._busy = 0.0  # seconds this rank computed (excluding waits in the exchange) since reset_timing
+        self._calls = 0
 
     # ---------------------------------------------------------------- halo
     def _exchange_rows(self, send_rows, values, recv_counts, width, dtype):
@@ -109,6 +114,7 @@ class DomainSystem:
         tm.engine.set_owned_rows(n_own, N)  # ghosts after the owned atoms: tiled layers skip them (#40)
         tm.prepare_graph(self.species, self.system32, snd, rcv, sh, 1, self.version)
         n_edges = int(snd.numel())
+        self.atom_edges = torch.bincount(rcv[:n_edges].to(torch.int64), minlength=N)[:n_own]  # work per owned atom
         del snd, rcv, sh
         if cells:
             tm.set_cell_list(cells)
@@ -118,6 +124,14 @@ class DomainSystem:
         self.pos, self.cell_t, self.n_own, self.n_gh = pos, cell_t, n_own, n_gh
         self._set_halo()
         self.stats = dict(owned=n_own, ghosts=n_gh, edges=n_edges)
+        # spread over the ranks (max / mean; 1 is perfect balance)
+        tot = torch.tensor([n_own, n_gh, n_edges], dtype=torch.float64, device=dev)
+        mx = tot.clone()
+        self.comm.allreduce(tot)
+        self.comm.allreduce(mx, "max")
+        P = self.comm.size
+        for k, name in enumerate(("owned", "ghosts", "edges")):
+            self.stats[f"{name}_imbalance"] = float(mx[k] * P / tot[k]) if float(tot[k]) > 0 else 1.0
 
     def _release_needed(self, dev) -> bool:
         """Whether the engine's workspace must be freed for the neighbour search and graph build: always on the
@@ -158,11 +172,13 @@ class DomainSystem:
 
         def exchange(kind: int, w: int):
             torch.cuda.synchronize(dev)
+            t0 = time.perf_counter()
             if kind == 0:  # owned rows to the neighbours, ghost rows from them
                 comm.exchange(segments(sendbuf, so, w), self.send_rank, segments(recvbuf, ro, w), self.recv_rank)
             else:  # ghost rows' gradients back to their owners
                 comm.exchange(segments(sendbuf, ro, w), self.recv_rank, segments(recvbuf, so, w), self.send_rank)
             torch.cuda.synchronize(dev)
+            self._wait += time.perf_counter() - t0
 
         self._exchange = exchange  # installed in the engine for each compute call only (compute)
 
@@ -180,6 +196,67 @@ class DomainSystem:
         for r, b in zip(recvs, bufs):
             r.copy_(b)
 
+    # ---------------------------------------------------------------- load balance (#43)
+    def reset_timing(self):
+        self._busy, self._calls = 0.0, 0
+
+    def imbalance(self) -> dict:
+        """Load imbalance over the ranks (max / mean, 1 is perfect) of the measured compute time per call since
+        the last :meth:`reset_timing` (waits in the exchange excluded) and of the edges of the last build. Also
+        stored in ``stats`` (``time_imbalance``, ``busy_ms``: this rank's mean time per call)."""
+        import torch
+
+        busy = self._busy / max(self._calls, 1)
+        t = torch.tensor([busy], dtype=torch.float64, device=self.atoms.device)
+        mx = t.clone()
+        self.comm.allreduce(t)
+        self.comm.allreduce(mx, "max")
+        ti = float(mx[0] * self.comm.size / t[0]) if self._calls and float(t[0]) > 0 else 1.0
+        self.stats.update(time_imbalance=ti, busy_ms=busy * 1e3)
+        return dict(time=ti, edges=self.stats.get("edges_imbalance", 1.0))
+
+    def set_cell(self, cell):
+        """Follow a deformed cell (NpT, variable-cell relaxation): the grid, the image shifts of sent atoms and the
+        cell the engine uses. The caller moves the atoms; ghost positions follow at the next
+        :meth:`update_ghosts` (same lists while the skin rule allows) or :meth:`build`."""
+        import torch
+
+        self.grid.set_cell(cell)
+        self.shift = self._image @ self.grid.cell
+        if self.version is not None:
+            self.cell_t = torch.as_tensor(self.grid.cell, dtype=torch.float64, device=self.atoms.device)[None].contiguous()
+
+    def rebalance(self, by: str = "auto", extra=None):
+        """Move the grid's cut planes so every slab of ranks along each axis has the same work, send the atoms to
+        their new owners and rebuild.
+
+        ``by="edges"`` weighs each atom by its edges (neighbours within cutoff plus skin); ``"time"`` also
+        scales each rank's atoms by its measured compute time per edge (it accounts for per-atom work and
+        uneven devices); ``"auto"`` uses time when calls were timed since the last :meth:`reset_timing`.
+        Every rank calls it together. The domains stay at least one halo thick. ``extra``: per-atom tensors that
+        move with their atoms (returned in the new order; the return value is then ``(cuts, extra)``)."""
+        import torch
+
+        at = self.atoms
+        if self.version is None or len(self.atom_edges) != len(at):
+            self.build()
+        w = self.atom_edges.to(torch.float64)
+        if by == "auto":
+            by = "time" if self._calls else "edges"
+        if by == "time":
+            if not self._calls:
+                raise ValueError("rebalance(by='time') needs timed compute calls")
+            per_edge = (self._busy / self._calls) / max(float(w.sum()), 1.0)
+            w = w * per_edge
+        elif by != "edges":
+            raise ValueError("by must be 'auto', 'edges' or 'time'")
+        cuts = self.grid.balance(torch.remainder(at.frac(), 1.0), w, self.comm)
+        self.grid.set_cuts(cuts)
+        moved = _redistribute(self, extra)
+        self.build()
+        self.reset_timing()
+        return cuts if extra is None else (cuts, moved)
+
     # ---------------------------------------------------------------- evaluation
     def compute(self, forces: bool = True, stress: bool = True):
         """Energy (all ranks), forces on this rank's owned atoms (rows of ``atoms.ids``) and stress."""
@@ -193,11 +270,17 @@ class DomainSystem:
         tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
                            self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(sendbuf.numel()),
                            self._exchange)
+        dev = self.pos.device
+        torch.cuda.synchronize(dev)
+        self._wait, t0 = 0.0, time.perf_counter()
         try:
             res = tm.compute_torch(self.pos, self.species, self.system32, None, None, None, 1, self.version,
                                    forces=forces, virial=stress, node_energy=True, cells=self.cell_t)
+            torch.cuda.synchronize(dev)
         finally:
             tm.engine.clear_halo()
+        self._busy += time.perf_counter() - t0 - self._wait  # this rank's own work, not the waits for others
+        self._calls += 1
         energy = res["node_energy"][:self.n_own].sum().reshape(1)
         self.comm.allreduce(energy)
         out = {"energy": float(energy.item())}
@@ -232,9 +315,10 @@ def _kinetic(at, comm):
     return float(ke.item()), int(n.item())
 
 
-def _migrate(dom):
+def _migrate(dom, extra=None):
     """Send owned atoms that left this rank's domain to their new owners (neighbours: atoms move less than
-    half the skin between rebuilds) and append the ones that arrive."""
+    half the skin between rebuilds) and append the ones that arrive. ``extra``: per-atom tensors (first
+    dimension the owned atoms, e.g. optimiser state) that move with their atoms; returns them in the new order."""
     import torch
 
     at, comm = dom.atoms, dom.comm
@@ -255,16 +339,51 @@ def _migrate(dom):
     comm.exchange([counts[d:d + 1] for d in range(nd)], dom.send_rank, [incoming[d:d + 1] for d in range(nd)],
                   dom.recv_rank)
     inc = incoming.tolist()
-    fields = ["ids", "positions", "velocities", "numbers", "masses", "image"]
+    fields = [f for f in ["ids", "positions", "velocities", "numbers", "masses", "image"] if getattr(at, f) is not None]
+    tensors = {name: getattr(at, name) for name in fields}
+    for k, v in (extra or {}).items():
+        tensors[("extra", k)] = v
     got = {}
-    for name in fields:
-        v = getattr(at, name)
+    for name, v in tensors.items():
         sends = [v[r] for r in rows]
         recvs = [torch.empty((n,) + tuple(v.shape[1:]), dtype=v.dtype, device=v.device) for n in inc]
         comm.exchange(sends, dom.send_rank, recvs, dom.recv_rank)
         got[name] = torch.cat([v[~leave]] + recvs)
     for name in fields:
         setattr(at, name, got[name])
+    return {k: got[("extra", k)] for k in (extra or {})}
+
+
+def _redistribute(dom, extra=None):
+    """Send every owned atom to its owner under the grid's current cuts (any rank; after the cuts moved), with the
+    per-atom tensors ``extra`` (returned in the new order)."""
+    import torch
+
+    at, comm = dom.atoms, dom.comm
+    at.wrap()
+    owner = dom.grid.owner(torch.remainder(at.frac(), 1.0))
+    P = comm.size
+    order = torch.argsort(owner, stable=True)
+    counts = torch.bincount(owner, minlength=P)
+    incoming = torch.empty_like(counts)
+    ranks = list(range(P))
+    comm.exchange([counts[r:r + 1] for r in ranks], ranks, [incoming[r:r + 1] for r in ranks], ranks)
+    split = counts.tolist()
+    inc = incoming.tolist()
+    tensors = {name: getattr(at, name) for name in ["ids", "positions", "velocities", "numbers", "masses", "image"]
+               if getattr(at, name) is not None}
+    for k, v in (extra or {}).items():
+        tensors[("extra", k)] = v
+    got = {}
+    for name, v in tensors.items():
+        sends = list(torch.split(v[order], split))
+        recvs = [torch.empty((n,) + tuple(v.shape[1:]), dtype=v.dtype, device=v.device) for n in inc]
+        comm.exchange(sends, ranks, recvs, ranks)
+        got[name] = torch.cat(recvs)
+    for name, v in got.items():
+        if not isinstance(name, tuple):
+            setattr(at, name, v)
+    return {k: got[("extra", k)] for k in (extra or {})}
 
 
 def _blowup(step: int, what: str, checkpoint_dir):
@@ -273,10 +392,12 @@ def _blowup(step: int, what: str, checkpoint_dir):
                              f"masses and structure){where}")
 
 
-def checkpoint(dom, directory: str, step: int, keep: int = 1):
+def checkpoint(dom, directory: str, step: int, keep: int = 1, files=None):
     """Save every rank's atoms to ``directory/step<step>/`` and, once all ranks have written, point
     ``directory/latest`` at it (rank 0; older step directories beyond ``keep`` are removed). A job killed while
-    writing leaves ``latest`` at the previous complete checkpoint."""
+    writing leaves ``latest`` at the previous complete checkpoint. ``files``: ``{name: JSON-serialisable value}``
+    that rank 0 writes into the step directory too (``md`` saves its ensemble this way)."""
+    import json
     import os
     import shutil
 
@@ -287,6 +408,10 @@ def checkpoint(dom, directory: str, step: int, keep: int = 1):
     done = torch.ones(1, dtype=torch.float64, device=dom.atoms.device)
     dom.comm.allreduce(done)  # every rank has written its file
     if dom.comm.rank == 0:
+        for name, value in (files or {}).items():
+            with open(os.path.join(sub, name + ".tmp"), "w") as f:
+                json.dump(value, f)
+            os.replace(os.path.join(sub, name + ".tmp"), os.path.join(sub, name))
         with open(os.path.join(directory, "latest.tmp"), "w") as f:
             f.write(os.path.basename(sub) + "\n")
         os.replace(os.path.join(directory, "latest.tmp"), os.path.join(directory, "latest"))
@@ -310,13 +435,14 @@ def restart(directory: str, grid, rank: int, device):
     return DistributedAtoms.load(directory, grid, rank, device)
 
 
-def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperature: float = 300.0,
-       friction: float = 0.01, seed: int = 0, log_interval: int = 10, callback=None, first_step: int = 0,
+def md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: float = 300.0, seed: int = 0,
+       log_interval: int = 10, callback=None, first_step: int = 0,
        checkpoint_dir=None, checkpoint_interval: int = 0, trajectory=None, trajectory_interval: int = 0,
-       trajectory_velocities: bool = False, trajectory_precision: str = "fp32"):
+       trajectory_velocities: bool = False, trajectory_precision: str = "fp32", balance=None):
     """Molecular dynamics of a :class:`DomainSystem` (all ranks call it together).
 
-    Velocity Verlet (``"nve"``) or BAOAB Langevin (``"nvt_langevin"``, ``friction`` in 1/fs). Units are ASE's
+    ``ensemble``: ``turbomace.md.NVE()`` (velocity Verlet, the default) or ``turbomace.md.NVT(Langevin(friction))``
+    (BAOAB, ``friction`` in 1/fs); :func:`turbomace.md.md` with ``domains=`` runs every ensemble. Units are ASE's
     (velocities in Angstrom per ASE time unit, ``timestep`` in fs). Atoms without velocities get
     Maxwell-Boltzmann ones at ``temperature``. Velocities and Langevin noise are drawn from each atom's id, the
     step and ``seed``, so a trajectory does not depend on the number of ranks. Neighbour lists are rebuilt
@@ -334,7 +460,12 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
     Trajectory: with ``trajectory`` (a directory) and ``trajectory_interval``, every rank appends its atoms'
     ids and unwrapped positions (and velocities with ``trajectory_velocities``) to its own file every
     ``trajectory_interval`` steps and at step 0 of a fresh run (:mod:`turbomace.dd.traj`; a restart cuts
-    frames after ``first_step`` first)."""
+    frames after ``first_step`` first).
+
+    Load balance (#43): with ``balance`` (a threshold such as ``1.1``), at each neighbour-list rebuild the
+    measured compute-time imbalance since the previous rebuild (max / mean over the ranks) is checked, and above
+    the threshold the cut planes move (:meth:`DomainSystem.rebalance`). ``dom.stats`` then holds
+    ``rebalances`` and the last ``time_imbalance``."""
     import math
 
     import torch
@@ -342,8 +473,15 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
 
     from .system import _hash_normal
 
-    if ensemble not in ("nve", "nvt_langevin"):
-        raise ValueError("ensemble must be 'nve' or 'nvt_langevin'")
+    from ..md.ensembles import NVE, NVT, as_ensemble
+    from ..md.thermostats import Langevin
+
+    ensemble = NVE() if ensemble is None else as_ensemble(ensemble)
+    langevin = isinstance(ensemble, NVT) and type(ensemble.thermostat) is Langevin
+    if not (langevin or isinstance(ensemble, NVE)):
+        raise ValueError("turbomace.dd.md runs NVE() or NVT(Langevin(...)); turbomace.md.md(..., domains=...) runs "
+                         "every ensemble")
+    friction = ensemble.thermostat.friction if langevin else 0.0
     at, comm = dom.atoms, dom.comm
     dt = float(timestep) * units.fs
     kt = units.kB * float(temperature)
@@ -372,12 +510,13 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
     trace("first compute")
     f = dom.compute(forces=True, stress=False)
     forces, epot = f["forces"], f["energy"]
-    log, rebuilds = [], 0
-    c1 = math.exp(-float(friction) / units.fs * dt) if ensemble == "nvt_langevin" else 1.0
+    log, rebuilds, rebalances = [], 0, 0
+    dom.reset_timing()
+    c1 = math.exp(-float(friction) / units.fs * dt) if langevin else 1.0
     for step in range(int(first_step) + 1, int(first_step) + int(steps) + 1):
         inv_m = (1.0 / at.masses)[:, None]
         at.velocities = at.velocities + 0.5 * dt * forces * inv_m
-        if ensemble == "nvt_langevin":  # B A O A B: half drift, friction and noise, half drift
+        if langevin:  # B A O A B: half drift, friction and noise, half drift
             at.positions = at.positions + 0.5 * dt * at.velocities
             noise = _hash_normal(at.ids * 1_000_003 + step, 2 * int(seed) + 2)
             at.velocities = c1 * at.velocities + math.sqrt(1 - c1 * c1) * torch.sqrt(kt * inv_m) * noise
@@ -393,6 +532,10 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
         if float(moved.item()) > 0.5 * dom.skin:
             _migrate(dom)
             dom.build()
+            if balance is not None and dom.imbalance()["time"] > float(balance):
+                dom.rebalance("time")  # new cuts, atoms to their new owners, rebuilt
+                rebalances += 1
+            dom.reset_timing()
             ref = at.positions.clone()
             rebuilds += 1
         else:
@@ -418,4 +561,5 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
     if writer is not None:
         writer.close()
     dom.stats["rebuilds"] = rebuilds
+    dom.stats["rebalances"] = rebalances
     return log
