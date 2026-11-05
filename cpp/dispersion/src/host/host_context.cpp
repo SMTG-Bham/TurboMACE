@@ -922,6 +922,20 @@ void lu_solve(const double* lu, std::int64_t np, const std::vector<std::int64_t>
   }
 }
 
+// Host evaluation has no device poisoning or stream state: failures from run()
+// invalidate the neighbor cache, and the context remains reusable.
+template <class Impl>
+auto evaluate_host_context(Impl& impl, const Geometry& geometry, unsigned properties) {
+  std::unique_lock<std::mutex> lock(impl.mutex, std::try_to_lock);
+  if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is already evaluating on another thread");
+  try {
+    return impl.run(geometry, properties);
+  } catch (...) {
+    impl.neighbors.invalidate();
+    throw;
+  }
+}
+
 }  // namespace
 
 // ================================================================== D3
@@ -1149,14 +1163,7 @@ D3HostContext::D3HostContext(const std::int32_t* numbers, std::size_t n_atoms, c
 D3HostContext::~D3HostContext() = default;
 
 HostResult D3HostContext::evaluate(const Geometry& geometry, unsigned properties) {
-  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
-  if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is already evaluating on another thread");
-  try {
-    return impl_->run(geometry, properties);
-  } catch (...) {
-    impl_->neighbors.invalidate();
-    throw;
-  }
+  return evaluate_host_context(*impl_, geometry, properties);
 }
 
 void D3HostContext::invalidate_neighbors() noexcept { impl_->neighbors.invalidate(); }
@@ -1865,14 +1872,7 @@ D4HostContext::D4HostContext(const std::int32_t* numbers, std::size_t n_atoms, c
 D4HostContext::~D4HostContext() = default;
 
 D4Result D4HostContext::evaluate(const Geometry& geometry, unsigned properties) {
-  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
-  if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is already evaluating on another thread");
-  try {
-    return impl_->run(geometry, properties);
-  } catch (...) {
-    impl_->neighbors.invalidate();
-    throw;
-  }
+  return evaluate_host_context(*impl_, geometry, properties);
 }
 
 void D4HostContext::set_charge(double total_charge) {
