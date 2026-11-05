@@ -37,6 +37,7 @@
 #include "../arena_plan.hpp"
 #include "../conv_schedule.hpp"
 #include "../halo_schedule.hpp"
+#include "../graph_metadata.hpp"
 #include "../cpu/conv_host.hpp"
 #include "../cpu/radial_host.hpp"
 #include "../cpu/symcon_host.hpp"
@@ -45,6 +46,9 @@
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "cuda_buffer.hpp"
 #include "cuda_resources.hpp"
+#include "cuda_compile.hpp"
+#include "cuda_math.cuh"
+#include "cuda_math_source.hpp"
 #include "turbomace/env.hpp"
 
 #ifndef TM_REAL
@@ -103,75 +107,16 @@ inline cublasStatus_t tm_gemm(cublasHandle_t h, cublasOperation_t a, cublasOpera
 template <class T>
 using DBuf = cuda_detail::DeviceBuffer<T>;
 
-// Radial spline evaluation on device (table built on host by RadialOp). Interval location is done in
-// float64; the cubic is evaluated in the feature type.
-struct DSpline {
-  const fp* table = nullptr;
-  const int32_t* pair_table = nullptr;
-  int64_t n_int = 0, n_out = 0;
-  int n_el = 0;
-  double r_cut = 0, seg_len = 0, inv_seg_len = 0;
-  int64_t seg_start[RadialOp::kSeg + 1];
-  int32_t seg_n[RadialOp::kSeg];
-  double seg_inv_h[RadialOp::kSeg];
-  // per-pair grids (RadialOp::per_pair, TM_PAIR_GRID): device copy of RadialOp::pseg_rec, else null.
-  // Must stay the last members, in the same order as the NVRTC copy of this struct.
-  const double2* pseg = nullptr;  // [n_el * n_el][nsp] {inv_h, (start, n) as two int32}
-  double pseg_len = 0, inv_pseg_len = 0;
-  int nsp = 0;
+inline std::string nvrtc_architecture(int device) {
+  int major = 0, minor = 0;
+  cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device);
+  cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device);
+  return "--gpu-architecture=sm_" + std::to_string(major * 10 + minor);
+}
 
-  // locate the table row of (edge species pair, r); returns false beyond r_cut
-  __device__ __forceinline__ bool locate(int s, int t, double r, const fp*& row, fp& tt,
-                                         fp& ih) const {
-    if (r >= r_cut) return false;
-    if (pseg) {  // one 16-byte record per (ordered pair, segment): no dependent pair_table load
-      int sg = int(r * inv_pseg_len);
-      if (sg >= nsp) sg = nsp - 1;
-      const double2 rec = __ldg(pseg + (s * n_el + t) * nsp + sg);
-      const double inv_h = rec.x;
-      const int2 sn = *reinterpret_cast<const int2*>(&rec.y);
-      const double x = (r - sg * pseg_len) * inv_h;
-      int64_t i = int64_t(x);
-      if (i >= sn.y) i = sn.y - 1;
-      tt = fp(x - double(i));
-      ih = fp(inv_h);
-      row = table + (int64_t(sn.x) + i) * 4 * n_out;
-      return true;
-    }
-    const int tab = pair_table[s * n_el + t];
-    int sg = int(r * inv_seg_len);
-    if (sg >= RadialOp::kSeg) sg = RadialOp::kSeg - 1;
-    const double x = (r - sg * seg_len) * seg_inv_h[sg];
-    int64_t i = int64_t(x);
-    if (i >= seg_n[sg]) i = seg_n[sg] - 1;
-    tt = fp(x - double(i));
-    ih = fp(seg_inv_h[sg]);
-    row = table + (size_t(tab) * n_int + seg_start[sg] + i) * 4 * n_out;
-    return true;
-  }
-  // a row stores the four cubic coefficients of each column together ([n_out][4], #34): one 16-byte load
-  // per column in fp32, two in fp64
-  __device__ __forceinline__ void coef(const fp* row, int64_t c, fp& a, fp& b, fp& cc, fp& d) const {
-    if constexpr (std::is_same_v<fp, float>) {
-      const float4 v = reinterpret_cast<const float4*>(row)[c];
-      a = v.x; b = v.y; cc = v.z; d = v.w;
-    } else {
-      const double2 v0 = reinterpret_cast<const double2*>(row)[2 * c], v1 = reinterpret_cast<const double2*>(row)[2 * c + 1];
-      a = v0.x; b = v0.y; cc = v1.x; d = v1.y;
-    }
-  }
-  __device__ __forceinline__ fp val(const fp* row, fp t, int64_t c) const {
-    fp a, b, cc, d;
-    coef(row, c, a, b, cc, d);
-    return a + t * (b + t * (cc + t * d));
-  }
-  __device__ __forceinline__ fp der(const fp* row, fp t, fp ih, int64_t c) const {
-    fp a, b, cc, d;
-    coef(row, c, a, b, cc, d);
-    (void)a;
-    return (b + t * (2 * cc + 3 * t * d)) * ih;
-  }
-};
+using DSpline = cuda_detail::DeviceSpline<fp, RadialOp::kSeg>;
+using WSrc = cuda_detail::DeviceWeights<fp>;
+using cuda_detail::csr_row;
 
 }  // namespace
 
@@ -679,18 +624,6 @@ struct CudaEngineImpl {
 namespace {
 
 // ============================================================================ kernels
-// row of edge e among the rows [0, n) of a CSR row_ptr: the last row starting at or before e, which skips
-// empty rows (tiled plans keep no receiver array, #33)
-__device__ __forceinline__ int64_t csr_row(const int64_t* __restrict__ row_ptr, int64_t n, int64_t e) {
-  int64_t lo = 0, hi = n - 1;
-  while (lo < hi) {
-    const int64_t mid = (lo + hi + 1) >> 1;
-    if (row_ptr[mid] <= e) lo = mid;
-    else hi = mid - 1;
-  }
-  return lo;
-}
-
 // image shift of edge ue: float64 vectors, or (ishifts != nullptr) integer image indices times the cell of
 // the receiver's system (#31)
 __device__ __forceinline__ double edge_shift(const double* __restrict__ shifts, const int32_t* __restrict__ ishifts,
@@ -798,24 +731,36 @@ __global__ void k_geom_tile(int64_t e0, int64_t n, const double* __restrict__ po
   for (int k = 0; k < 3; ++k) vec[3 * i + k] = v[k];
   r[i] = sqrt(r2);
 }
+// unit vector of edge e exactly as k_geom forms it (v * (1 / len))
+__device__ __forceinline__ void edge_unit(const double* __restrict__ vec, const double* __restrict__ r, int64_t e,
+                                          double u[3]) {
+  const double inv = 1.0 / r[e];
+  for (int k = 0; k < 3; ++k) u[k] = vec[3 * e + k] * inv;
+}
+
+// Shared angular contraction; callers retain their radial term and add/set policy.
+__device__ __forceinline__ void add_angular_dvec(int L, int nY, const double u[3], double inv_r,
+                                                const fp* gY, double out[3]) {
+  double Yb[kMaxY], G[3 * kMaxY];
+  sph::eval_grad<double>(L, u[0], u[1], u[2], inv_r, Yb, G);
+  for (int k = 0; k < nY; ++k) {
+    const double w = gY[k];
+    out[0] += w * G[3 * k];
+    out[1] += w * G[3 * k + 1];
+    out[2] += w * G[3 * k + 2];
+  }
+}
+
 // dE/dvec of the tile's edges (row e - e0) from its dE/dY and dE/dr: the per-edge arithmetic of k_dvec
 __global__ void k_tile_dvec(int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
                             const fp* __restrict__ gY, const fp* __restrict__ gr, double* dvec, int L, int nY) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= n) return;
-  double Yb[kMaxY], G[3 * kMaxY];
   double out[3] = {0, 0, 0};
   if (r[i] > 0) {
     double u[3];
-    const double inv = 1.0 / r[i];
-    for (int k = 0; k < 3; ++k) u[k] = vec[3 * i + k] * inv;
-    sph::eval_grad<double>(L, u[0], u[1], u[2], 1.0 / r[i], Yb, G);
-    for (int k = 0; k < nY; ++k) {
-      const double w = gY[i * nY + k];
-      out[0] += w * G[3 * k];
-      out[1] += w * G[3 * k + 1];
-      out[2] += w * G[3 * k + 2];
-    }
+    edge_unit(vec, r, i, u);
+    add_angular_dvec(L, nY, u, 1.0 / r[i], gY + i * nY, out);
     for (int k = 0; k < 3; ++k) out[k] += gr[i] * u[k];
   }
   for (int k = 0; k < 3; ++k) dvec[3 * i + k] = out[k];
@@ -946,13 +891,6 @@ __global__ void k_gather64(int64_t n, const int64_t* __restrict__ idx, const int
   if (i < n) o[i] = src[idx[i]];
 }
 
-// unit vector of edge e exactly as k_geom forms it (v * (1 / len))
-__device__ __forceinline__ void edge_unit(const double* __restrict__ vec, const double* __restrict__ r, int64_t e,
-                                          double u[3]) {
-  const double inv = 1.0 / r[e];
-  for (int k = 0; k < 3; ++k) u[k] = vec[3 * e + k] * inv;
-}
-
 // harmonics of edges [e0, e0 + n) into Y[(e - e0) * nY], for one receiver tile (#26)
 __global__ void k_sph_edges(int64_t e0, int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
                             fp* Y, int L, int nY) {
@@ -972,16 +910,10 @@ __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec
   if (i >= n) return;
   const int64_t e = e0 + i;
   if (!(r[e] > 0)) return;
-  double Yb[kMaxY], G[3 * kMaxY], u[3];
+  double u[3];
   double out[3] = {0, 0, 0};
   edge_unit(vec, r, e, u);
-  sph::eval_grad<double>(L, u[0], u[1], u[2], 1.0 / r[e], Yb, G);
-  for (int k = 0; k < nY; ++k) {
-    const double w = gY[i * nY + k];
-    out[0] += w * G[3 * k];
-    out[1] += w * G[3 * k + 1];
-    out[2] += w * G[3 * k + 2];
-  }
+  add_angular_dvec(L, nY, u, 1.0 / r[e], gY + i * nY, out);
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] += out[k];
 }
 
@@ -991,18 +923,11 @@ __global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* 
                        int L, int nY) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e >= E) return;
-  double Yb[kMaxY], G[3 * kMaxY];
   double out[3] = {0, 0, 0};
   if (r[e] > 0) {
     double u[3];
     edge_unit(vec, r, e, u);
-    if (gY) sph::eval_grad<double>(L, u[0], u[1], u[2], 1.0 / r[e], Yb, G);
-    for (int k = 0; gY && k < nY; ++k) {
-      const double w = gY[e * nY + k];
-      out[0] += w * G[3 * k];
-      out[1] += w * G[3 * k + 1];
-      out[2] += w * G[3 * k + 2];
-    }
+    if (gY) add_angular_dvec(L, nY, u, 1.0 / r[e], gY + e * nY, out);
     for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
   }
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] = gY ? out[k] : gvec[3 * e + k] + out[k];
@@ -2017,13 +1942,7 @@ __device__ __forceinline__ void conv_stage_T(const ConvDev& c, const fp* __restr
 // Weights come from the spline table, or (Wm != nullptr) from a materialised
 // [E, wstride] edge value: feature-dependent radial weights of the Att block (gradient gWm), or the exact
 // radial MLP (#23; dWm = dW/dr, so the receiver pass adds dE/dr directly).
-struct WSrc {
-  const fp* Wm = nullptr;
-  fp* gWm = nullptr;
-  const fp* dWm = nullptr;
-  int64_t wstride = 0;
-  int64_t ovw = 0;  // gWm is not zeroed: write instead of add (every (edge, column) is written once)
-};
+
 
 // Forward convolution. A block is (node n, 32-channel slab); lane = channel, warp = owner of a subset of
 // the output components (cid % 4 == warp), so accumulators never conflict and live in a small shared array.
@@ -3359,66 +3278,10 @@ struct CConv : COp {
     o << "#define NY " << NY << "\n#define NYP " << (nyp ? nyp : NY) << "\n#define KSEG " << RadialOp::kSeg << "\n";
     o << "#define RB " << kRecvBatch << "\n#define CPT " << recv_cpt() << "\n";
     o << R"SRC(
-struct DSpline {
-  const fp* table; const int* pair_table; long long n_int, n_out; int n_el;
-  double r_cut, seg_len, inv_seg_len; long long seg_start[KSEG + 1]; int seg_n[KSEG]; double seg_inv_h[KSEG];
-  const double2* pseg;  // per-pair grids or null: [n_el * n_el][nsp] {inv_h, (start, n)}
-  double pseg_len, inv_pseg_len; int nsp;
-  __device__ __forceinline__ bool locate(int s, int t, double r, const fp*& row, fp& tt, fp& ih) const {
-    if (r >= r_cut) return false;
-    if (pseg) {
-      int sg = int(r * inv_pseg_len);
-      if (sg >= nsp) sg = nsp - 1;
-      const double2 rec = __ldg(pseg + (s * n_el + t) * nsp + sg);
-      const double inv_h = rec.x;
-      const int2 sn = *reinterpret_cast<const int2*>(&rec.y);
-      const double x = (r - sg * pseg_len) * inv_h;
-      long long i = (long long)x;
-      if (i >= sn.y) i = sn.y - 1;
-      tt = fp(x - double(i));
-      ih = fp(inv_h);
-      row = table + ((long long)sn.x + i) * 4 * n_out;
-      return true;
-    }
-    const int tab = pair_table[s * n_el + t];
-    int sg = int(r * inv_seg_len);
-    if (sg >= KSEG) sg = KSEG - 1;
-    const double x = (r - sg * seg_len) * seg_inv_h[sg];
-    long long i = (long long)x;
-    if (i >= seg_n[sg]) i = seg_n[sg] - 1;
-    tt = fp(x - double(i));
-    ih = fp(seg_inv_h[sg]);
-    row = table + ((unsigned long long)tab * n_int + seg_start[sg] + i) * 4 * n_out;
-    return true;
-  }
-  __device__ __forceinline__ void coef(const fp* row, long long c, fp& a, fp& b, fp& cc, fp& d) const {
-#if FP32
-    const float4 v = reinterpret_cast<const float4*>(row)[c];
-    a = v.x; b = v.y; cc = v.z; d = v.w;
-#else
-    const double2 v0 = reinterpret_cast<const double2*>(row)[2 * c], v1 = reinterpret_cast<const double2*>(row)[2 * c + 1];
-    a = v0.x; b = v0.y; cc = v1.x; d = v1.y;
-#endif
-  }
-  __device__ __forceinline__ fp val(const fp* row, fp t, long long c) const {
-    fp a, b, cc, d; coef(row, c, a, b, cc, d);
-    return a + t * (b + t * (cc + t * d));
-  }
-  __device__ __forceinline__ fp der(const fp* row, fp t, fp ih, long long c) const {
-    fp a, b, cc, d; coef(row, c, a, b, cc, d); (void)a;
-    return (b + t * (2 * cc + 3 * t * d)) * ih;
-  }
-};
-struct WSrc { const fp* Wm; fp* gWm; const fp* dWm; long long ws; long long ovw; };
-__device__ __forceinline__ long long csr_row(const long long* __restrict__ row_ptr, long long n, long long e) {
-  long long lo = 0, hi = n - 1;
-  while (lo < hi) {
-    const long long mid = (lo + hi + 1) >> 1;
-    if (row_ptr[mid] <= e) lo = mid;
-    else hi = mid - 1;
-  }
-  return lo;
-}
+#include "cuda_math.cuh"
+using DSpline = turbomace::cuda_detail::DeviceSpline<fp, KSEG>;
+using WSrc = turbomace::cuda_detail::DeviceWeights<fp>;
+using turbomace::cuda_detail::csr_row;
 )SRC";
     }
     o << "extern \"C\" __global__ void conv_recv" << (fused ? "_fused" : "") << "_jit" << K << R"SRC((long long N, long long NH, int C, int J, DSpline sp,
@@ -3495,7 +3358,7 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
       }
       o << "      {\n        const long long col = " << I.w_off << "LL + uc;\n";
       if (wm)
-        o << "        const fp w = wm.Wm[e * wm.ws + col], dw = wm.dWm ? wm.dWm[e * wm.ws + col] : (fp)0;\n";
+        o << "        const fp w = wm.Wm[e * wm.wstride + col], dw = wm.dWm ? wm.dWm[e * wm.wstride + col] : (fp)0;\n";
       else
         o << "        const fp w = sp.val(row, t, col), dw = sp.der(row, t, ih, col);\n";
       o << "        const fp* hb = H + NH * " << in_off << "LL + s * " << d1 << "LL * C + uc;\n";
@@ -3510,7 +3373,7 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
         o << " gw += y" << m2 << " * tq; gyl[" << m2 << "] += w * tq; }\n";
       }
       if (wm)
-        o << "        if (wm.gWm) { fp* q = wm.gWm + e * wm.ws + col; if (wm.ovw) *q = gw; else *q += gw; }\n";
+        o << "        if (wm.gWm) { fp* q = wm.gWm + e * wm.wstride + col; if (wm.ovw) *q = gw; else *q += gw; }\n";
       o << "        grp += gw * dw;\n";
       if (fused) {  // reverse edge n -> s: the same weight, Y(-x) = (-1)^l Y(x), dE/dout of s
         int lsh = 0;
@@ -3653,7 +3516,7 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
       o << "    {\n      const fp* hb = H + NH * " << in_off << "LL + s * " << d1 << "LL * C + u;\n";
       for (int cc = 0; cc < cpt; ++cc) {
         if (wm)
-          o << "      const fp w_" << cc << " = wm.Wm[e * wm.ws + " << I.w_off << "LL + u + " << 32 * cc << "];\n";
+          o << "      const fp w_" << cc << " = wm.Wm[e * wm.wstride + " << I.w_off << "LL + u + " << 32 * cc << "];\n";
         else
           o << "      const fp w_" << cc << " = sp.val(row, t, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
         for (int m : m1s) o << "      const fp h" << m << "_" << cc << " = hb[" << m << "LL * C + " << 32 * cc << "];\n";
@@ -3718,7 +3581,7 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
       o << "    {\n      const fp* gb = GO + N * " << out_off << "LL + (n - n0) * " << d2 << "LL * C + u;\n";
       for (int cc = 0; cc < cpt; ++cc) {
         if (wm)
-          o << "      const fp w_" << cc << " = wm.Wm[e * wm.ws + " << I.w_off << "LL + u + " << 32 * cc << "];\n";
+          o << "      const fp w_" << cc << " = wm.Wm[e * wm.wstride + " << I.w_off << "LL + u + " << 32 * cc << "];\n";
         else
           o << "      const fp w_" << cc << " = sp.val(row, t, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
         for (int m : Ms) o << "      const fp g" << m << "_" << cc << " = gb[" << m << "LL * C + " << 32 * cc << "];\n";
@@ -3749,34 +3612,17 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
     CUfunction& f_fwd = wm ? jit_fwd_wm : jit_fwd;
     CUfunction& f_send = wm ? jit_send_wm : jit_send;
     const std::string sfx = wm ? "_wm" : "";
-    int maj = 0, mnr = 0;
-    cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, E.device);
-    cudaDeviceGetAttribute(&mnr, cudaDevAttrComputeCapabilityMinor, E.device);
-    const std::string arch = "--gpu-architecture=sm_" + std::to_string(maj * 10 + mnr);
-    const char* opts[] = {arch.c_str(), "--std=c++17", "-default-device"};
-    cuda_detail::NvrtcProgram prog;
+    const std::string arch = nvrtc_architecture(E.device);
     const char* conv_notice =
         "a convolution layer could not use the NVRTC-specialised kernels (see the NVRTC message on "
         "standard error, if any; check that libnvrtc is available): using the generic CUDA kernels, "
         "which are several times slower";
-    if (nvrtcCreateProgram(&prog.handle, src.c_str(), "conv_recv.cu", 0, nullptr, nullptr) != NVRTC_SUCCESS) {
+    std::vector<char> cubin;
+    const cuda_detail::NvrtcHeader header{"cuda_math.cuh", cuda_detail::cuda_math_source};
+    if (!cuda_detail::compile_nvrtc(src, "conv_recv.cu", arch, cubin, "receiver kernel", &header)) {
       E.notify(conv_notice);
       return;
     }
-    const nvrtcResult rc = nvrtcCompileProgram(prog, 3, opts);
-    if (rc != NVRTC_SUCCESS) {
-      size_t ls = 0;
-      nvrtcGetProgramLogSize(prog, &ls);
-      std::string log(ls, '\0');
-      nvrtcGetProgramLog(prog, log.data());
-      fprintf(stderr, "turbomace: NVRTC receiver kernel failed (using the generic kernel):\n%s\n", log.c_str());
-      E.notify(conv_notice);
-      return;
-    }
-    size_t n = 0;
-    nvrtcGetCUBINSize(prog, &n);
-    std::vector<char> cubin(n);
-    nvrtcGetCUBIN(prog, cubin.data());
     cudaFree(nullptr);  // make sure the primary context is current for the driver API
     if (mod.load(cubin.data()) != CUDA_SUCCESS ||
         cuModuleGetFunction(&f_recv, mod, ("conv_recv_jit" + sfx).c_str()) != CUDA_SUCCESS ||
@@ -4033,25 +3879,8 @@ __device__ __forceinline__ long long csr_row(const long long* __restrict__ row_p
 
 // Compile `src` with NVRTC for the engine's device and load the cubin; returns false (after logging) on failure.
 bool nvrtc_load(const std::string& src, const char* name, int device, cuda_detail::DriverModule& mod) {
-  int maj = 0, mnr = 0;
-  cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, device);
-  cudaDeviceGetAttribute(&mnr, cudaDevAttrComputeCapabilityMinor, device);
-  const std::string arch = "--gpu-architecture=sm_" + std::to_string(maj * 10 + mnr);
-  const char* opts[] = {arch.c_str(), "--std=c++17", "-default-device"};
-  cuda_detail::NvrtcProgram prog;
-  if (nvrtcCreateProgram(&prog.handle, src.c_str(), name, 0, nullptr, nullptr) != NVRTC_SUCCESS) return false;
-  if (nvrtcCompileProgram(prog, 3, opts) != NVRTC_SUCCESS) {
-    size_t ls = 0;
-    nvrtcGetProgramLogSize(prog, &ls);
-    std::string log(ls, '\0');
-    nvrtcGetProgramLog(prog, log.data());
-    fprintf(stderr, "turbomace: NVRTC %s failed (using the generic kernel):\n%s\n", name, log.c_str());
-    return false;
-  }
-  size_t n = 0;
-  nvrtcGetCUBINSize(prog, &n);
-  std::vector<char> cubin(n);
-  nvrtcGetCUBIN(prog, cubin.data());
+  std::vector<char> cubin;
+  if (!cuda_detail::compile_nvrtc(src, name, nvrtc_architecture(device), cubin, name)) return false;
   cudaFree(nullptr);  // make sure the primary context is current for the driver API
   return mod.load(cubin.data()) == CUDA_SUCCESS;
 }
@@ -4434,27 +4263,9 @@ struct CSymcon : COp {
     }
     std::vector<std::vector<char>> cubins(srcs.size());
     std::vector<char> ok(srcs.size(), 0);
-    int maj = 0, mnr = 0;
-    cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, E.device);
-    cudaDeviceGetAttribute(&mnr, cudaDevAttrComputeCapabilityMinor, E.device);
-    const std::string arch = "--gpu-architecture=sm_" + std::to_string(maj * 10 + mnr);
+    const std::string arch = nvrtc_architecture(E.device);
     auto compile = [&](size_t j) {
-      const char* opts[] = {arch.c_str(), "--std=c++17", "-default-device"};
-      cuda_detail::NvrtcProgram prog;
-      if (nvrtcCreateProgram(&prog.handle, srcs[j].c_str(), "symcon.cu", 0, nullptr, nullptr) != NVRTC_SUCCESS) return;
-      if (nvrtcCompileProgram(prog, 3, opts) != NVRTC_SUCCESS) {
-        size_t ls = 0;
-        nvrtcGetProgramLogSize(prog, &ls);
-        std::string log(ls, '\0');
-        nvrtcGetProgramLog(prog, log.data());
-        fprintf(stderr, "turbomace: NVRTC symcon.cu failed (using the generic kernel):\n%s\n", log.c_str());
-        return;
-      }
-      size_t n = 0;
-      nvrtcGetCUBINSize(prog, &n);
-      cubins[j].resize(n);
-      nvrtcGetCUBIN(prog, cubins[j].data());
-      ok[j] = 1;
+      ok[j] = cuda_detail::compile_nvrtc(srcs[j], "symcon.cu", arch, cubins[j], "symcon.cu") ? 1 : 0;
     };
     const size_t nthr = std::min<size_t>(srcs.size(), std::max(1u, std::min(8u, std::thread::hardware_concurrency())));
     if (nthr <= 1) {
@@ -6896,18 +6707,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     g.S = S;
     E.version = nl_version;
     ++E.graph_epoch;
-    std::vector<int32_t> need = E.present;
-    for (size_t r = 0; r + 1 < g.elem_ptr_h.size(); ++r) {  // range r: element r % n_elements (#40)
-      const int el = int(r % size_t(E.n_elements));
-      if (g.elem_ptr_h[r + 1] > g.elem_ptr_h[r] && !std::binary_search(E.present.begin(), E.present.end(), el) &&
-          std::find(need.begin(), need.end(), el) == need.end())
-        need.push_back(el);
-    }
-    if (need.size() != E.present.size()) {
-      std::sort(need.begin(), need.end());
-      E.present = need;
-      E.prepared = false;
-    }
+
   }
   if (rebuild && !built) {
     std::vector<int32_t> sp(N), sy(N), sn(Ne), rc(Ne);
@@ -6968,20 +6768,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     g.sys_edges.upload(se_list);
     E.version = nl_version;
     ++E.graph_epoch;
-    // elements present in this graph extend the prepared set
-    std::vector<int32_t> need = E.present;
-    for (size_t r = 0; r + 1 < E.hg.elem_ptr.size(); ++r) {  // range r: element r % n_elements (#40)
-      const int el = int(r % size_t(E.n_elements));
-      if (E.hg.elem_ptr[r + 1] > E.hg.elem_ptr[r] && !std::binary_search(E.present.begin(), E.present.end(), el) &&
-          std::find(need.begin(), need.end(), el) == need.end())
-        need.push_back(el);
-    }
-    if (need.size() != E.present.size()) {
-      std::sort(need.begin(), need.end());
-      E.present = need;
-      E.prepared = false;
-    }
+
   }
+  if (rebuild && detail::extend_present_elements(E.present, g.elem_ptr_h, E.n_elements)) E.prepared = false;
   if (rebuild) g.internal_shifts = false;  // rebuilt from caller arrays: the caller's shifts are read
   if (E.graph_only) {  // prepare_graph (#32): keep the image shifts in internal order, then stop
     if (rebuild && shifts && Ne) {

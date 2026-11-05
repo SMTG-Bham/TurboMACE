@@ -9,6 +9,7 @@
 
 #include "arena_plan.hpp"
 #include "halo_schedule.hpp"
+#include "graph_metadata.hpp"
 #include "turbomace/env.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "turbomace/parallel.hpp"
@@ -569,21 +570,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     std::vector<int32_t>().swap(ish32);
   }
   if (halo.on) halo_map();
-  // present elements: requested set, extended by anything in this graph
-  {
-    std::vector<int32_t> need = present;
-    for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r) {  // range r: element r % n_elements
-      const int e = int(r % size_t(n_elements));
-      if (g.elem_ptr[r + 1] > g.elem_ptr[r] && !std::binary_search(present.begin(), present.end(), e) &&
-          std::find(need.begin(), need.end(), e) == need.end())
-        need.push_back(e);
-    }
-    if (need.size() != present.size()) {
-      std::sort(need.begin(), need.end());
-      present = need;
-      prepared = false;
-    }
-  }
+  if (detail::extend_present_elements(present, g.elem_ptr, n_elements)) prepared = false;
   if (!prepared) {
     last_spline_error = 0.0;
     for (auto& op : ops) op->prepare(*this, g);
