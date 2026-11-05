@@ -7,6 +7,7 @@ walker's run does not depend on the other walkers; the trial-minimum statistics 
 """
 
 import io
+import re
 
 import numpy as np
 import pytest
@@ -126,6 +127,27 @@ def test_minima_hopping_finds_the_lj_global_minimum(n):
                 assert not row["accepted"] and e[k + 1] == e[k]
 
 
+def test_minima_hopping_md_chunking_does_not_change_the_run():
+    """The molecular-dynamics phase runs in chunks of md_chunk steps (skipping the repeated step 0 and carrying the
+    energy window across calls); the chunk size must not change the trial minima."""
+    starts = [random_cluster(7, s) for s in range(2)]
+    runs = [search(starts, UnitLJModel(), MinimaHopping(temperature=EPS_K, timestep=2.0, fmax=1e-3, md_chunk=c),
+                   steps=4, seed=1) for c in (1000, 13, 1)]
+    for other in runs[1:]:
+        for x, y in zip(runs[0], other):
+            assert np.array_equal(x.log["outcome"], y.log["outcome"])
+            assert np.allclose(x.log["energy"], y.log["energy"], rtol=0, atol=1e-6)
+
+
+def test_basin_hopping_displacing_the_unrelaxed_configuration_finds_lj13():
+    """The default move (from_minimum=False, displace the configuration reached by the last relaxation step)."""
+    starts = [random_cluster(13, s) for s in LJ13_STARTS]
+    bh = BasinHopping(temperature=0.8 * EPS_K, step=0.4, fmax=1e-3)
+    assert not bh.from_minimum
+    res = search(starts, UnitLJModel(), bh, steps=150, seed=0, stop_energy=GLOBAL_MINIMA[13] + TOL)
+    _check_found(res, 13)
+
+
 def test_runs_are_reproducible_and_walkers_independent():
     """The same seed gives the same run; a walker's run does not depend on the walkers batched with it."""
     m = UnitLJModel()
@@ -192,7 +214,7 @@ def test_container_rejects_dissociated_minima():
 def test_basin_hopping_compares_with_ase_qualitatively(tmp_path):
     """ASE's BasinHopping (black box) and ours with the same temperature and step on LJ7: both find the global
     minimum, and the fraction of trial minima that are the global minimum, after it was first found, agrees within
-    0.3 near T = 0 and at a high temperature (ASE logs every trial minimum's energy)."""
+    0.15 (3 ASE runs against 3 of ours) near T = 0 and at a high temperature (ASE logs every trial minimum's energy)."""
     from ase.optimize import FIRE as AseFIRE
     from ase.optimize.basin import BasinHopping as AseBH
 
@@ -205,7 +227,7 @@ def test_basin_hopping_compares_with_ase_qualitatively(tmp_path):
 
     for kt in (1e-6, 5.0):  # eV
         ase_frac = []
-        for seed in (0,):
+        for seed in (0, 1, 2):
             at = random_cluster(7, seed)
             at.calc = UnitLJCalculator()
             log = io.StringIO()
@@ -213,13 +235,16 @@ def test_basin_hopping_compares_with_ase_qualitatively(tmp_path):
             AseBH(at, temperature=kt, dr=0.4, optimizer=AseFIRE, fmax=0.05, logfile=log, optimizer_logfile=None,
                   trajectory=str(tmp_path / "lowest.traj"),
                   local_minima_trajectory=str(tmp_path / "minima.traj")).run(20)
-            energies = [float(line.split()[4].rstrip(",")) for line in log.getvalue().splitlines()][2:]
+            rows = [re.search(r"step (-?\d+), energy\s+(\S+),", ln) for ln in log.getvalue().splitlines()]
+            # drop the starting configuration (step -1) and its relaxation (step 0)
+            energies = [float(m.group(2)) for m in rows if m and int(m.group(1)) >= 1]
+            assert len(energies) == 19
             ase_frac.append(gm_fraction(energies))
         res = search([random_cluster(7, s) for s in range(3)], UnitLJModel(),
                      BasinHopping(temperature=kt * EPS_K, step=0.4, target_acceptance=None, fmax=0.05), steps=20,
                      seed=3)
         ours = np.mean([gm_fraction(r.log["energy"]) for r in res])
-        assert abs(ours - np.mean(ase_frac)) < 0.3, (kt, ours, ase_frac)
+        assert abs(ours - np.mean(ase_frac)) < 0.15, (kt, ours, ase_frac)
 
 
 def test_periodic_walkers_with_a_variable_cell():
