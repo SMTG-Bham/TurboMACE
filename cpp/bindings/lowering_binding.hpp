@@ -53,7 +53,7 @@ void add_ops(Engine& engine, const nb::capsule& owner) {
 
 inline nb::dict ids(const tmace::Lowered& program) {
   nb::dict result;
-  for (const auto& [name, id] : program.value_ids) result[nb::str(name.c_str())] = id;
+  for (const auto& [name, id] : program.value_ids) result[nb::str(name.data(), name.size())] = id;
   return result;
 }
 
@@ -71,9 +71,9 @@ inline nb::list calls(const nb::capsule& owner) {
   for (auto& op : program.ops) {
     nb::dict ints, reals;
     for (auto& [name, values] : op.params.I)
-      ints[nb::str(name.c_str())] = array(values, op.params.shape.at(name), owner);
+      ints[nb::str(name.data(), name.size())] = array(values, op.params.shape.at(name), owner);
     for (auto& [name, values] : op.params.F)
-      reals[nb::str(name.c_str())] = array(values, op.params.shape.at(name), owner);
+      reals[nb::str(name.data(), name.size())] = array(values, op.params.shape.at(name), owner);
     result.append(nb::make_tuple(op.kind, op.in, op.out, ints, reals));
   }
   return result;

@@ -127,7 +127,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       const auto key = std::make_pair(name, integer);
       auto it = tensors.find(key);
       if (it == tensors.end()) {
-        const nb::str tensor_name(name.c_str());
+        const nb::str tensor_name(name.data(), name.size());
         if (!sources.contains(tensor_name)) throw std::runtime_error("tmace: missing tensor " + name);
         // Resolve the accessor before argument packing: a missing lazy dict accessor can throw from
         // nanobind's noexcept argument caster instead of reaching its Python exception translator.

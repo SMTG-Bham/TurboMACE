@@ -114,12 +114,7 @@ def test_lowering_needs_no_torch_safetensors_or_file_io(monkeypatch):
 @pytest.mark.parametrize("module", [_core, _isa.cpu], ids=["baseline", "selected_isa"])
 @pytest.mark.parametrize("precision", ["Engine", "EngineF32"])
 def test_lowered_capsule_crosses_cpu_binding_domains(module, precision):
-    from turbomace.program import Program
-
-    # Valid minimal program for native construction, including a shared scalar tensor shape convention.
-    program = Program(dict(atomic_numbers=[1], sh_lmax=0, r_max=2.0), [], {"e0": np.array([0.0])})
-    program.add_op("embed", [], "x", dict(irreps_out=[[1, 0, 1]]), dict(table="e0"))
-    program.add_op("energy", ["x"], "energy", dict(scale=1.0, shift=0.0), dict(e0="e0"))
+    program = _minimal_program()
     engine, ids = lower(program, engine_cls=getattr(module, precision), spline=False)
     assert isinstance(engine, getattr(module, precision))
     assert list(ids) == ["Y", "r", "E", "x", "energy"]
@@ -244,3 +239,17 @@ def test_tensor_callback_runtime_error_keeps_its_identity_and_cause():
     with pytest.raises(RuntimeError) as exc:
         lower(program, engine_cls=Recorder)
     assert exc.value is failure and exc.value.__cause__ is cause
+
+
+def test_unicode_and_nul_names_round_trip_without_truncation():
+    program = _minimal_program()
+    tensor_name, value_name = "tensôr\0tail🌎", "feat\0one"
+    program.tensors[tensor_name] = program.tensors.pop("e0")
+    program.ops[0].params["table"] = tensor_name
+    program.ops[1].params["e0"] = tensor_name
+    program.ops[0].output = value_name
+    program.ops[1].inputs = [value_name]
+    recorder, ids = lower(program, engine_cls=Recorder)
+    assert list(ids) == ["Y", "r", "E", value_name, "energy"]
+    assert ids[value_name] == 3 and recorder.ops[1][1] == [3]
+    np.testing.assert_array_equal(recorder.ops[0][4]["table"], [0.0])
