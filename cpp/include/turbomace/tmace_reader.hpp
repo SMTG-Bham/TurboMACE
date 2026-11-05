@@ -32,7 +32,7 @@ struct OpCall {
   Params params;
   // The borrowed entry point defers tensor copies until engine construction reaches this op. Attribute
   // Params are always owned, including every field inspected or rewritten by fusion.
-  struct Weight { TensorView view; bool integer; };
+  struct Weight { TensorView view; bool integer; std::string source; };
   std::map<std::string, Weight> weights;
 };
 
@@ -55,8 +55,8 @@ Lowered lower(const std::string& program_json, const std::map<std::string, Tenso
 using TensorLookup = std::function<TensorView(const std::string&, bool)>;
 Lowered lower(const std::string& program_json, const TensorLookup& tensor, bool fuse);
 
-// The Python capsule retains its normalized arrays and materializes weights one op at a time. Callers
-// must keep all returned tensor views alive until materialize() has copied them into owned Params.
+// The Python capsule retains normalized arrays by source name/type and passes those same objects to
+// add_op. Other callers must keep tensor views alive until materialize() copies them into owned Params.
 Lowered lower_borrowed(const std::string& program_json, const TensorLookup& tensor, bool fuse);
 void materialize(OpCall& op);
 void materialize(Lowered& lowered);

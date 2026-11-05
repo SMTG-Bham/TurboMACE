@@ -115,17 +115,15 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
     if fuse is None:
         metal = getattr(_core, "MetalEngine", None)
         fuse = _nl_fuse_enabled() and not (metal is not None and engine_cls is metal)
-    # The capsule keeps normalized arrays alive and copies only the current op's weights into Params.
-    # Metadata and fusion still use the same canonical builder as the native file reader.
+    # Metadata and fusion share the native file reader's builder. Weight arrays retain the original
+    # add_op protocol: normalize once, then let each engine binding copy only that op's parameters.
     description = json.dumps({"meta": program.meta, "ops": [op.to_json() for op in program.ops]})
     lowered, head, ids = _native_lowering(_core._lower_program, description, program.tensors, bool(fuse))
+    calls = _core._lowered_calls(lowered)
     eng = (engine_cls or _isa.cpu.Engine)(*head)
     eng.set_options(spline, spline_tol, spline_mem_budget)
-    if "_add_lowered" in type(eng).__dict__:
-        eng._add_lowered(lowered)
-    else:  # callable factories, recorders and subclasses overriding add_op retain the public protocol
-        for kind, inputs, output, ints, reals in _core._lowered_calls(lowered):
-            eng.add_op(kind, inputs, output, ints, reals)
+    for kind, inputs, output, ints, reals in calls:
+        eng.add_op(kind, inputs, output, ints, reals)
     return eng, ids
 
 

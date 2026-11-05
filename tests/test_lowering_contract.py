@@ -114,7 +114,7 @@ def test_lowering_needs_no_torch_safetensors_or_file_io(monkeypatch):
 
 @pytest.mark.parametrize("module", [_core, _isa.cpu], ids=["baseline", "selected_isa"])
 @pytest.mark.parametrize("precision", ["Engine", "EngineF32"])
-def test_lowered_capsule_crosses_cpu_binding_domains(module, precision):
+def test_lower_builds_cpu_engine_across_binding_domains(module, precision):
     program = _minimal_program()
     engine, ids = lower(program, engine_cls=getattr(module, precision), spline=False)
     assert isinstance(engine, getattr(module, precision))
@@ -180,56 +180,78 @@ def _minimal_program():
     return program
 
 
-def test_direct_capsule_consumption_rejects_reuse_and_view_export():
-    program = _minimal_program()
-    description = json.dumps(dict(meta=program.meta, ops=[op.to_json() for op in program.ops]))
-    capsule, head, _ = _core._lower_program(description, program.tensors, False)
-    engine = _isa.cpu.Engine(*head)
-    engine._add_lowered(capsule)
-    with pytest.raises(ValueError, match="already consumed"):
-        engine._add_lowered(capsule)
-    with pytest.raises(ValueError, match="already consumed"):
-        _core._lowered_calls(capsule)
-
-
-def test_exported_capsule_views_survive_engine_construction():
+def test_metadata_and_weight_arrays_survive_public_engine_construction():
     program = _minimal_program()
     description = json.dumps(dict(meta=program.meta, ops=[op.to_json() for op in program.ops]))
     capsule, head, _ = _core._lower_program(description, program.tensors, False)
     calls = _core._lowered_calls(capsule)
     table = calls[0][4]["table"]
+    irreps = calls[0][3]["irreps_out"]
     for module in (_core, _isa.cpu):
         engine = module.Engine(*head)
-        engine._add_lowered(capsule)
-    del calls, capsule
+        for call in calls:
+            engine.add_op(*call)
+    del call, calls, capsule, program
     gc.collect()
     np.testing.assert_array_equal(table, [0.0])
+    np.testing.assert_array_equal(irreps, [1, 0, 1])
 
 
-@pytest.mark.parametrize("export_views", [False, True])
-@pytest.mark.parametrize("module", [_core, _isa.cpu], ids=["baseline", "selected_isa"])
-def test_borrowed_capsule_keeps_sources_until_materialization_then_releases_them(module, export_views):
+@pytest.mark.parametrize("engine_cls", [_core.Engine, _isa.cpu.Engine, Recorder],
+                         ids=["baseline", "selected_isa", "recorder"])
+def test_engine_owns_weights_and_recorder_retains_arrays_after_source_deletion(engine_cls):
     program = _minimal_program()
     source = np.array([7.0])
     program.tensors["e0"] = source
     source_ref = weakref.ref(source)
-    description = json.dumps(dict(meta=program.meta, ops=[op.to_json() for op in program.ops]))
-    capsule, head, _ = _core._lower_program(description, program.tensors, False)
+    engine, _ = lower(program, engine_cls=engine_cls)
     del source, program
     gc.collect()
-    assert source_ref() is not None  # the capsule owns the arrays after Program and the binding cache die
-    if export_views:
-        calls = _core._lowered_calls(capsule)
-        table = calls[0][4]["table"]
-        np.testing.assert_array_equal(table, [7.0])
-    engine = module.Engine(*head)
-    engine._add_lowered(capsule)
+    if engine_cls is Recorder:
+        assert engine.ops[0][4]["table"] is source_ref()
+        np.testing.assert_array_equal(source_ref(), [7.0])
+    else:
+        assert source_ref() is None  # native add_op copied the data without retaining source arrays
+    del engine
     gc.collect()
-    assert source_ref() is None  # all weights are now owned by Params or the engine
-    if export_views:
-        del calls, capsule
-        gc.collect()
-        np.testing.assert_array_equal(table, [7.0])
+    assert source_ref() is None
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_recorder_preserves_normalized_array_identity_alias_shape_and_writeability(writable):
+    program = _minimal_program()
+    source = np.array([7.0])
+    source.setflags(write=writable)
+    table = source.reshape(1, 1)
+    program.tensors.update(table=table, e0=source)
+    program.ops[0].params["table"] = "table"
+    recorder, _ = lower(program, engine_cls=Recorder)
+    assert recorder.ops[0][4]["table"] is table
+    assert recorder.ops[1][4]["e0"] is source
+    assert table.shape == (1, 1) and source.shape == (1,)
+    assert table.flags.writeable == source.flags.writeable == writable
+
+
+@pytest.mark.parametrize("module", [_core, _isa.cpu], ids=["baseline", "selected_isa"])
+@pytest.mark.parametrize("precision", ["Engine", "EngineF32"])
+def test_native_engine_retains_readonly_parameter_contract(module, precision):
+    program = _minimal_program()
+    source = np.array([7.0])
+    source.setflags(write=False)
+    program.tensors["e0"] = source
+    # The original native add_op requires writable ndarray inputs; recorders accept readonly arrays.
+    with pytest.raises(TypeError, match="add_op"):
+        lower(program, engine_cls=getattr(module, precision), spline=False)
+    program.tensors["e0"] = source.copy()
+    engine, _ = lower(program, engine_cls=getattr(module, precision), spline=False)
+    energy = np.zeros(1)
+    zero = np.zeros(1, dtype=np.int32)
+    edges = np.empty(0, dtype=np.int32)
+    engine.compute(np.zeros((1, 3)), zero, zero, edges, edges, np.empty((0, 3)), 1, -1,
+                   False, False, energy, None, None, None)
+    np.testing.assert_array_equal(energy, [14.0])  # embedding plus the same element's energy offset
+    np.testing.assert_array_equal(source, [7.0])
+    assert not source.flags.writeable
 
 
 def test_normalized_borrowed_weights_survive_source_program_deletion():
@@ -245,7 +267,7 @@ def test_normalized_borrowed_weights_survive_source_program_deletion():
     assert snapshot(recorder, ids) == GOLDEN["false"]
 
 
-def test_empty_tensor_shape_survives_materialization():
+def test_empty_tensor_shape_survives_normalization():
     program = _minimal_program()
     program.tensors["e0"] = np.empty((0, 2), dtype=np.float32)
     recorder, _ = lower(program, engine_cls=Recorder)

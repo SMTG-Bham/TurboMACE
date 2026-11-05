@@ -354,12 +354,11 @@ struct Builder {
       for (const auto& x : b.arr) v.push_back(x.i());
     I(k, v);
   }
-  void weight(const std::string& k, const TensorView& t, bool integer) {
-    weights[k] = {t, integer};
+  void weight(const std::string& k, const OpCall::Weight& value) {
+    weights[k] = value;
+    const auto& t = value.view;
     p.shape[k] = t.shape.empty() ? std::vector<int64_t>{int64_t(t.size)} : t.shape;
   }
-  void Ft(const std::string& k, const TensorView& t) { weight(k, t, false); }
-  void It(const std::string& k, const TensorView& t) { weight(k, t, true); }
 };
 
 bool default_fusion() {
@@ -580,7 +579,8 @@ namespace {
 
 Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
   auto tensor = [&](const J& params, const std::string& role, bool integer = false) {
-    return lookup(params.at(role).s(), integer);
+    const auto& name = params.at(role).s();
+    return OpCall::Weight{lookup(name, integer), integer, name};
   };
 
   Lowered L;
@@ -608,20 +608,20 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
     Builder B;
     if (k == "embed") {
       B.flat_irreps("irreps_out", a.at("irreps_out"));
-      B.Ft("table", tensor(prm, "table"));
+      B.weight("table", tensor(prm, "table"));
     } else if (k == "linear" || k == "elem_linear") {
       B.flat_irreps("irreps_in", a.at("irreps_in"));
       B.flat_irreps("irreps_out", a.at("irreps_out"));
       B.Ij("paths", a.at("paths"), true);
       for (size_t j = 0; j < a.at("paths").arr.size(); ++j) {
-        const TensorView& w = tensor(prm, "w" + std::to_string(j));
-        B.Ft("w" + std::to_string(j), w);
-        if (k == "elem_linear") B.i1("n_el", w.shape.at(0));
+        const auto w = tensor(prm, "w" + std::to_string(j));
+        B.weight("w" + std::to_string(j), w);
+        if (k == "elem_linear") B.i1("n_el", w.view.shape.at(0));
       }
       if (a.has("bias_blocks") && !a.at("bias_blocks").arr.empty()) {
         B.Ij("bias_blocks", a.at("bias_blocks"));
         for (const auto& bo : a.at("bias_blocks").arr)
-          B.Ft("b" + std::to_string(bo.i()), tensor(prm, "b" + std::to_string(bo.i())));
+          B.weight("b" + std::to_string(bo.i()), tensor(prm, "b" + std::to_string(bo.i())));
       }
     } else if (k == "radial" || k == "edge_mlp") {
       const J &b = a.at("basis"), &c = a.at("cutoff"), &t = a.at("transform");
@@ -670,9 +670,9 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
         }
         B.I("mlp_acts", ma);
         B.F("mlp_csts", mc);
-        B.Ft("w_r", tensor(prm, "w_r"));
+        B.weight("w_r", tensor(prm, "w_r"));
         for (size_t j = 1; j < a.at("acts").arr.size(); ++j)
-          B.Ft("w" + std::to_string(j), tensor(prm, "w" + std::to_string(j)));
+          B.weight("w" + std::to_string(j), tensor(prm, "w" + std::to_string(j)));
       }
       if (a.has("groups")) {
         size_t g = 0;
@@ -692,16 +692,16 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
             flags.push_back(int64_t(ln));
             eps.push_back(ln ? grp.at("ln_eps")[j].d() : 0.0);
             const std::string js = std::to_string(j);
-            B.Ft(gp + "w" + js, tensor(prm, gp + "w" + js));
-            if (bias) B.Ft(gp + "b" + js, tensor(prm, gp + "b" + js));
+            B.weight(gp + "w" + js, tensor(prm, gp + "w" + js));
+            if (bias) B.weight(gp + "b" + js, tensor(prm, gp + "b" + js));
             if (ln) {
-              B.Ft(gp + "lng" + js, tensor(prm, gp + "lng" + js));
-              B.Ft(gp + "lnb" + js, tensor(prm, gp + "lnb" + js));
+              B.weight(gp + "lng" + js, tensor(prm, gp + "lng" + js));
+              B.weight(gp + "lnb" + js, tensor(prm, gp + "lnb" + js));
             }
           }
           if (pair) {
-            B.Ft(gp + "src", tensor(prm, gp + "src"));
-            B.Ft(gp + "tgt", tensor(prm, gp + "tgt"));
+            B.weight(gp + "src", tensor(prm, gp + "src"));
+            B.weight(gp + "tgt", tensor(prm, gp + "tgt"));
           }
           ++g;
         }
@@ -725,8 +725,8 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
       size_t j = 0;
       for (const auto& x : a.at("instructions").arr) {
         ins.insert(ins.end(), {x.at("in_block").i(), x.at("out_block").i(), x.at("sh_off").i(), x.at("w_off").i()});
-        B.It("cg_idx" + std::to_string(j), tensor(prm, "cg_idx" + std::to_string(j), true));
-        B.Ft("cg_val" + std::to_string(j), tensor(prm, "cg_val" + std::to_string(j)));
+        B.weight("cg_idx" + std::to_string(j), tensor(prm, "cg_idx" + std::to_string(j), true));
+        B.weight("cg_val" + std::to_string(j), tensor(prm, "cg_val" + std::to_string(j)));
         ++j;
       }
       B.I("instructions", ins);
@@ -754,10 +754,10 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
       B.i1("agnostic", a.at("agnostic").i());
       for (size_t j = 0; j < a.at("blocks").arr.size(); ++j) {
         const std::string js = std::to_string(j);
-        B.It("mono" + js, tensor(prm, "mono" + js, true));
-        B.It("uidx" + js, tensor(prm, "uidx" + js, true));
-        B.Ft("uval" + js, tensor(prm, "uval" + js));
-        B.Ft("w" + js, tensor(prm, "w" + js));
+        B.weight("mono" + js, tensor(prm, "mono" + js, true));
+        B.weight("uidx" + js, tensor(prm, "uidx" + js, true));
+        B.weight("uval" + js, tensor(prm, "uval" + js));
+        B.weight("w" + js, tensor(prm, "w" + js));
       }
     } else if (k == "node_input") {
       B.flat_irreps("irreps_out", a.at("irreps_out"));
@@ -766,7 +766,7 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
       B.i1("n_scaled", a.has("n_scaled") ? a.at("n_scaled").i() : int64_t(op.at("inputs").arr.size()));
       B.f1("scale", a.at("scale").d());
       B.f1("shift", a.at("shift").d());
-      B.Ft("e0", tensor(prm, "e0"));
+      B.weight("e0", tensor(prm, "e0"));
     } else {
       throw std::runtime_error("tmace: cannot lower op " + k);
     }

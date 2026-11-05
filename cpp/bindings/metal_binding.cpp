@@ -26,7 +26,6 @@ void bind_metal_engine(nb::module_& m) {
               std::map<std::string, I64> ints, std::map<std::string, F64> reals) {
              e.add_op(kind, std::move(in), out, to_params(ints, reals));
            })
-      .def("_add_lowered", &lowering_binding::add_ops<MetalEngine>)
       .def("set_options",
            [](MetalEngine& e, bool spline, double tol, int64_t budget, double rmin) {
              e.set_options(make_options(spline, tol, budget, rmin));

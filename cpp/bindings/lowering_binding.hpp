@@ -1,5 +1,5 @@
 #pragma once
-// A capsule crosses the independent nanobind domains of baseline/v3/v4 CPU modules without copying Params.
+// Lowered metadata owns its arrays; weights reuse their normalized NumPy source objects.
 #include <cstring>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -13,15 +13,15 @@ namespace lowering_binding {
 namespace nb = nanobind;
 
 inline constexpr const char* capsule_name = "turbomace.tmace.Lowered";
+using NormalizedTensors = std::map<std::pair<std::string, bool>, nb::object>;
 
 struct Owner {
   tmace::Lowered program;
-  std::vector<nb::object> borrowed_owners;
-  enum class State { Ready, ViewsExported, Consumed } state = State::Ready;
+  NormalizedTensors tensors;
 };
 
-inline nb::capsule own(tmace::Lowered&& program, std::vector<nb::object> borrowed_owners = {}) {
-  return nb::capsule(new Owner{std::move(program), std::move(borrowed_owners)}, capsule_name,
+inline nb::capsule own(tmace::Lowered&& program, NormalizedTensors tensors = {}) {
+  return nb::capsule(new Owner{std::move(program), std::move(tensors)}, capsule_name,
                      [](void* p) noexcept { delete static_cast<Owner*>(p); });
 }
 
@@ -32,25 +32,7 @@ inline Owner& owner_of(const nb::capsule& owner) {
 }
 
 inline tmace::Lowered& get(const nb::capsule& owner) {
-  auto& value = owner_of(owner);
-  if (value.state == Owner::State::Consumed) throw nb::value_error("lowered program already consumed");
-  return value.program;
-}
-
-template <class Engine>
-void add_ops(Engine& engine, const nb::capsule& owner) {
-  auto& program = get(owner);
-  auto& storage = owner_of(owner);
-  const bool consume = storage.state == Owner::State::Ready;
-  // Copy only the current op's borrowed weights into Params, then release those copies after the engine
-  // consumes them. Recorder views instead retain their owned vectors until the capsule itself dies.
-  if (consume) storage.state = Owner::State::Consumed;
-  for (auto& op : program.ops) {
-    tmace::materialize(op);
-    engine.add_op(op.kind, op.in, op.out, op.params);
-    if (consume) op.params = Params{};
-  }
-  storage.borrowed_owners.clear();
+  return owner_of(owner).program;
 }
 
 inline nb::dict ids(const tmace::Lowered& program) {
@@ -68,9 +50,7 @@ nb::ndarray<nb::numpy, T> array(std::vector<T>& values, const std::vector<int64_
 
 inline nb::list calls(const nb::capsule& owner) {
   auto& program = get(owner);
-  tmace::materialize(program);
-  owner_of(owner).borrowed_owners.clear();
-  owner_of(owner).state = Owner::State::ViewsExported;
+  const auto& tensors = owner_of(owner).tensors;
   nb::list result;
   for (auto& op : program.ops) {
     nb::dict ints, reals;
@@ -78,6 +58,10 @@ inline nb::list calls(const nb::capsule& owner) {
       ints[nb::str(name.data(), name.size())] = array(values, op.params.shape.at(name), owner);
     for (auto& [name, values] : op.params.F)
       reals[nb::str(name.data(), name.size())] = array(values, op.params.shape.at(name), owner);
+    for (const auto& [name, weight] : op.weights) {
+      auto& values = weight.integer ? ints : reals;
+      values[nb::str(name.data(), name.size())] = tensors.at({weight.source, weight.integer});
+    }
     result.append(nb::make_tuple(op.kind, op.in, op.out, ints, reals));
   }
   return result;

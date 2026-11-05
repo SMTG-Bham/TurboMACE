@@ -1,4 +1,5 @@
 #include "engine_binding.hpp"
+#include "lowering_binding.hpp"
 
 #include "turbomace/neighbors.hpp"
 #ifdef TURBOMACE_CUDA
@@ -41,7 +42,6 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
               std::map<std::string, I64> ints, std::map<std::string, F64> reals) {
              e.add_op(kind, std::move(in), out, to_params(ints, reals));
            })
-      .def("_add_lowered", &lowering_binding::add_ops<Engine>)
       .def("set_options",
            [](Engine& e, bool spline, double tol, int64_t budget, double rmin) {
              e.set_options(make_options(spline, tol, budget, rmin));
@@ -117,7 +117,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     const auto np = nb::module_::import_("numpy");
     const auto contiguous = np.attr("ascontiguousarray");
     const auto f64 = np.attr("float64"), i64 = np.attr("int64");
-    std::map<std::pair<std::string, bool>, nb::object> tensors;
+    lowering_binding::NormalizedTensors tensors;
     auto shape = [](const auto& array) {
       std::vector<int64_t> dims;
       for (size_t d = 0; d < array.ndim(); ++d) dims.push_back(int64_t(array.shape(d)));
@@ -135,17 +135,14 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
         it = tensors.emplace(key, contiguous(source, integer ? i64 : f64)).first;
       }
       if (integer) {
-        const auto array = nb::cast<I64>(it->second);
+        const auto array = nb::cast<nb::ndarray<const int64_t, nb::c_contig, nb::device::cpu>>(it->second);
         return tmace::TensorView{nullptr, array.data(), array.size(), shape(array), true};
       }
-      const auto array = nb::cast<F64>(it->second);
+      const auto array = nb::cast<nb::ndarray<const double, nb::c_contig, nb::device::cpu>>(it->second);
       return tmace::TensorView{array.data(), nullptr, array.size(), shape(array), false};
     };
     auto lowered = tmace::lower_borrowed(json, lookup, fuse);
-    std::vector<nb::object> borrowed_owners;
-    borrowed_owners.reserve(tensors.size());
-    for (auto& [key, array] : tensors) borrowed_owners.push_back(std::move(array));
-    auto owner = lowering_binding::own(std::move(lowered), std::move(borrowed_owners));
+    auto owner = lowering_binding::own(std::move(lowered), std::move(tensors));
     const auto& p = lowering_binding::get(owner);
     return nb::make_tuple(owner, nb::make_tuple(p.n_values, p.n_elements, p.sh_lmax, p.r_max),
                           lowering_binding::ids(p));
