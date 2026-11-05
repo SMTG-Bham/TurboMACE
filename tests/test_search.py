@@ -13,7 +13,7 @@ import pytest
 from ase import units
 
 from search_helpers import GLOBAL_MINIMA, UnitLJCalculator, UnitLJModel, random_cluster
-from turbomace.relax import FIRE, LBFGS, ExpCell
+from turbomace.relax import FIRE, LBFGS, ExpCell, NoCell  # noqa: F401 (NoCell: eval of the reprs)
 from turbomace.search import BasinHopping, GlobalSearch, MinimaHopping, search
 
 EPS_K = 1.0 / units.kB  # epsilon = 1 eV as a temperature
