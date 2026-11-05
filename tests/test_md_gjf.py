@@ -154,9 +154,10 @@ def test_gjf_step_is_the_papers_equations():
 def test_gjf_harmonic_sampling_at_a_large_time_step():
     """Harmonic springs at Omega dt = 1: the potential energy is exactly kT/2 per degree of freedom, the on-site
     kinetic energy is (1 - (Omega dt)^2/4) kT/2 = 0.75 kT/2 (Gronbech-Jensen and Farago 2013, Sec. III.B)."""
-    temp, k, dt_fs = 300.0, 2.0, 10.0
+    temp, dt_fs = 300.0, 10.0
     structures = [argon(cells=(2, 2, 2), temperature=temp, seed=s, a=8.0) for s in range(8)]
     mass = structures[0].get_masses()[0]
+    k = mass / (dt_fs * units.fs) ** 2  # Omega dt = 1
     omega_dt = math.sqrt(k / mass) * dt_fs * units.fs
     model = HarmonicModel(structures, k)
     res = md(structures, model, ensemble=NVT(GJF(friction=0.05)), temperature=temp, timestep=dt_fs, steps=3000,
@@ -165,7 +166,8 @@ def test_gjf_harmonic_sampling_at_a_large_time_step():
     rows = np.concatenate([r.log[r.log["step"] >= 500] for r in res])
     dof = 3 * len(structures[0])
     u, kin = rows["energy"].mean() / (dof * half_kt), rows["kinetic"].mean() / (dof * half_kt)
-    assert abs(omega_dt - 1.0) < 0.02
+    print(f"harmonic: Omega dt {omega_dt:.3f}, U {u:.4f}, K {kin:.4f}")
+    assert abs(omega_dt - 1.0) < 1e-12
     assert abs(u - 1) < 0.015, u
     assert abs(kin - (1 - omega_dt ** 2 / 4)) < 0.015, kin
 
@@ -204,6 +206,7 @@ def test_gjf_configurational_temperature_does_not_depend_on_the_time_step():
         tconf = np.mean([_configurational_temperature(r.trajectory[keep], r.atoms.cell.array) for r in res])
         tkin = np.mean([r.log["temperature"][r.log["step"] >= steps // 4].mean() for r in res])
         out[dt] = tconf, tkin
+    print("configurational, kinetic temperature by time step:", out)
     assert abs(out[5.0][0] / temp - 1) < 0.03, out
     assert abs(out[20.0][0] / temp - 1) < 0.03, out
     assert abs(out[20.0][0] / out[5.0][0] - 1) < 0.03, out
