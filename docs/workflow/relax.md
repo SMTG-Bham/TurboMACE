@@ -82,6 +82,85 @@ The matrix exponential uses a fixed-order series, so no step synchronises with t
 - its energy or forces become non-finite;
 - (on CUDA) it does not fit in device memory on its own.
 
+## Global search: basin hopping and minima hopping
+
+`turbomace.search` (also importable from `turbomace.relax`) searches for global minima with many independent
+walkers at once, one walker per input structure. Every trial relaxes the trial structures of all live walkers in one
+batched `relax` call (and, for minima hopping, runs their escape MD in batched `turbomace.md.md` calls), so the
+engine work is batched as in a plain relaxation; the acceptance decisions are a few numbers per walker on the host.
+
+```python
+from turbomace.search import BasinHopping, MinimaHopping, search
+from turbomace.relax import FIRE, NoCell
+
+walkers = [cluster.copy() for _ in range(32)]            # or 32 different starts
+res = search(walkers, model, BasinHopping(temperature=300, step=0.5), steps=200, seed=0)
+res = search(walkers, model, MinimaHopping(temperature=1000, ediff=0.5, timestep=1.0), steps=100, seed=0)
+best = min(res, key=lambda r: r.energy)
+print(best.energy, len(best.minima), best.acceptance)
+```
+
+`search(structures, model, method, steps=100, seed=0, walker_ids=None, stop_energy=None, skin=0.5, max_atoms=None,
+max_systems=None, callback=None)` returns one `SearchResult` per walker: `atoms` (the current minimum at the end),
+`best` and `energy` (the lowest minimum visited, eV), `minima` and `minima_energies` (the distinct minima visited,
+accepted or not, in the order found), `log` (one row per trial: `step`, the trial minimum's `energy`, `current`,
+`best`, `accepted`, `outcome` 0 new / 1 revisited / 2 the current minimum / -1 failed relaxation, and `step_size`
+(Å), `temperature` (K), `ediff` (eV)), `trials`, `accepted`, `acceptance`. Walker `w` draws from
+`numpy.random.default_rng([seed, walker_ids[w]])`, so a run is reproducible and a walker's run does not depend on
+the other walkers or the batching. `stop_energy` (eV, one value or one per walker) stops a walker once it reaches
+it. `domains=` raises `NotImplementedError`: a search batches many small walkers on one device; one walker over
+many GPUs is not implemented.
+
+Both methods take the local relaxation's `optimizer` (default `LBFGS()`), `cell` (default `NoCell()`; `ExpCell(...)`
+for periodic structures), `fmax` (eV/Å, default 0.01) and `relax_steps` (default 1000), and decide when two minima
+are the same: energies within `energy_tol` (eV, default 1e-3) and, unless `distance_tol=None`, sorted interatomic
+distances (minimum image when periodic) within `distance_tol` (Å, default 0.05) each. The fingerprint costs
+O(n²) host memory per minimum: pass `distance_tol=None` beyond a few thousand atoms.
+
+| `BasinHopping` argument | Default | Meaning |
+| --- | --- | --- |
+| `temperature` | `100` | Metropolis temperature (K): a minimum `dE` above the current one is accepted with probability `exp(-dE/kT)` |
+| `step` | `0.5` | Initial step (Å): every coordinate moves by `U(-1, 1) * step` |
+| `from_minimum` | `False` | Displace the unrelaxed configuration the current minimum came from (eq. 2 as written) or, with `True`, the minimum itself (Monte Carlo minimisation, Li and Scheraga 1987) |
+| `container` | `None` | Radius (Å) of a sphere about the centroid: displaced atoms outside it are moved onto it and minima with an atom outside it are rejected (clusters) |
+| `target_acceptance` | `0.5` | Adjust each walker's step towards this acceptance ratio (`None`: fixed step) |
+| `adjust_interval`, `adjust_factor` | `10`, `0.9` | Every `adjust_interval` trials the step is divided by `adjust_factor` if the acceptance was above the target, else multiplied by it |
+
+| `MinimaHopping` argument | Default | Meaning |
+| --- | --- | --- |
+| `temperature` | `1000` | Initial escape kinetic energy as a temperature (K): Maxwell-Boltzmann velocities scaled to exactly `(3n - 3) kT/2` |
+| `ediff` | `0.5` | Initial acceptance threshold (eV): a minimum is accepted if it is less than `ediff` above the current one |
+| `mdmin` | `2` | The escape MD (NVE) stops at the `mdmin`-th minimum of the potential energy along the trajectory |
+| `timestep` | `1.0` | MD time step (fs) |
+| `md_chunk`, `md_max_steps` | `100`, `2000` | MD steps per batched `md` call; longest escape (a walker that has not reached `mdmin` minima is relaxed from its last frame) |
+| `alpha1`, `alpha2` | `1/1.05`, `1.05` | `ediff` factors after an acceptance and a rejection |
+| `beta1`, `beta2`, `beta3` | `1.02`, `1.02`, `1/1.02` | kinetic-energy factors after falling back into the current minimum (no acceptance step then), reaching a minimum accepted before, or a new one |
+
+Every class checks its arguments (`ValueError`), has a `repr` that is its constructor call and round-trips through
+`to_dict()` / `GlobalSearch.from_dict`; the run does not change the object. Both are written from the papers:
+
+- **Basin hopping**: Wales and Doye, J. Phys. Chem. A 101, 5111 (1997) (arXiv:cond-mat/9803344). A canonical
+  Monte Carlo walk on the transformed energy `E~(X) = min{E(X)}` (eq. 2): all coordinates displaced by a uniform
+  random number in [-1, 1] times the step, the step adjusted to an acceptance ratio of 0.5, a container against
+  dissociation (Sec. II). The paper's container acts inside the optimisation; here it acts on the displaced
+  configuration and rejects dissociated minima.
+- **Minima hopping**: Goedecker, J. Chem. Phys. 120, 9911 (2004) (arXiv:cond-mat/0402136, Sec. 4 and its
+  flowchart). An MD escape with kinetic energy `E_kinetic` stopped at the `mdmin`-th potential-energy minimum,
+  relaxation, then: back in the current minimum, `E_kinetic *= beta1` and a new escape; a minimum of the history
+  (the accepted minima), `E_kinetic *= beta2`; a new one, `E_kinetic *= beta3`; accept if `E(M) - E(current) < E_diff`
+  (`E_diff *= alpha1`), else reject (`E_diff *= alpha2`). The paper used `beta1 = beta2 = 1/beta3 = 1.02` and
+  `alpha1 = 1/alpha2` printed as 1.05; the flowchart requires `alpha1 < 1 < alpha2`, hence the defaults.
+
+`tests/test_search.py` checks, on Lennard-Jones clusters in reduced units, that both methods find the global minima
+of LJ7 (-16.505384 ε) and LJ13 (-44.326801 ε) from starts that relax into other minima, the minima-hopping feedback
+rules trial by trial, the Metropolis rule and step adjustment, reproducibility and walker independence, and
+compares the trial-minimum statistics of basin hopping with ASE's `BasinHopping` (black box): with
+`from_minimum=False` the fraction of trials that return to the global minimum agrees with ASE's (about 0.3 near
+T = 0 for a step of 0.4 σ); with `from_minimum=True` it is about 0.8.
+
+A new method subclasses `turbomace.search.GlobalSearch` (`params`, per-walker `state_tags` and `init_state`,
+`propose` for the batched trial minima of the live walkers, `decide` for the acceptance); `search` does not change.
+
 ## Batching and refill
 
 Structures wait in a queue. A batch is filled up to `max_atoms`, looking past a structure that does not fit at up to 64 smaller ones.

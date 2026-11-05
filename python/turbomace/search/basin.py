@@ -40,9 +40,11 @@ class BasinHopping(GlobalSearch):
         Initial step size in Angstrom (default 0.5): every Cartesian coordinate moves by ``U(-1, 1) * step``
         (Wales and Doye: 0.36-0.40 sigma).
     from_minimum : bool
-        Displace the current local minimum (``True``, default; the Monte Carlo-minimisation form of Li and
-        Scheraga, also how Wales and Doye's moves are usually read) or the unrelaxed configuration that relaxed
-        into it (``False``: the Markov chain on ``X`` of eq. 2 taken literally).
+        Displace the unrelaxed configuration ``X`` the current minimum was relaxed from (``False``, default: the
+        Monte Carlo walk on ``X`` of eq. 2 as written), or the current local minimum itself (``True``: the Monte
+        Carlo-minimisation form, Li and Scheraga, Proc. Natl. Acad. Sci. USA 84, 6611 (1987)). On LJ7 with
+        ``step = 0.4 sigma`` near ``T = 0``, about 30% of the trials from the global minimum return to it with
+        ``False`` and about 80% with ``True``.
     container : float or None
         Radius in Angstrom of a sphere about the centroid of the displaced configuration (default ``None``: no
         container): atoms displaced outside it are moved radially onto it, and a minimum with an atom farther
@@ -65,7 +67,7 @@ class BasinHopping(GlobalSearch):
               "adjust_factor") + GlobalSearch.common
     state_tags = {"step": "walker", "window_trials": "walker", "window_accepted": "walker"}
 
-    def __init__(self, temperature=100.0, step=0.5, from_minimum=True, container=None, target_acceptance=0.5,
+    def __init__(self, temperature=100.0, step=0.5, from_minimum=False, container=None, target_acceptance=0.5,
                  adjust_interval=10, adjust_factor=0.9, optimizer=LBFGS(), cell=NoCell(), fmax=0.01,
                  relax_steps=1000, energy_tol=1e-3, distance_tol=0.05):
         self.temperature = number("temperature", temperature, positive=False, minimum=0)

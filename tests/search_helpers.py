@@ -13,7 +13,6 @@ import torch
 from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
 
-from turbomace.neighbors import batched_neighbor_list
 
 RC = 4.0
 GLOBAL_MINIMA = {7: -16.505384, 13: -44.326801}
@@ -62,24 +61,21 @@ class UnitLJModel:
 
 
 class UnitLJCalculator(Calculator):
-    """The same potential for ASE (energy, forces)."""
+    """The same potential for ASE (energy, forces), all pairs (non-periodic clusters only)."""
 
     implemented_properties = ["energy", "forces"]
 
-    def __init__(self):
-        super().__init__()
-        self.model = UnitLJModel()
-
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
-        pos = torch.from_numpy(np.array(atoms.positions, dtype=np.float64))
-        cell = torch.from_numpy(np.array(atoms.cell.array, dtype=np.float64))[None]
-        pbc = torch.from_numpy(np.array(atoms.pbc, dtype=bool))[None]
-        sysi = torch.zeros(len(atoms), dtype=torch.int64)
-        snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, RC, sysi, 1)
-        res = self.model.compute_torch(pos, None, sysi.to(torch.int32), snd, rcv, sh @ cell[0], 1, virial=False)
-        self.results["energy"] = float(res["energy"][0])
-        self.results["forces"] = res["forces"].numpy()
+        x = np.array(atoms.positions, dtype=np.float64)
+        d = x[:, None, :] - x[None, :, :]
+        r2 = (d * d).sum(-1)
+        np.fill_diagonal(r2, np.inf)
+        inside = r2 < RC * RC
+        s6 = np.where(inside, r2 ** -3, 0.0)
+        self.results["energy"] = float(0.5 * (4 * (s6 * s6 - s6)).sum())
+        g = np.where(inside, (48 * s6 * s6 - 24 * s6) / r2, 0.0)  # -dE/dr / r per pair
+        self.results["forces"] = (g[:, :, None] * d).sum(1)
 
 
 def random_cluster(n, seed, radius=None, dmin=0.9):
