@@ -2,13 +2,12 @@
 element-pair radial (TM_ATT_PAIR=0 keeps the per-edge edge_mlp op) and the lean edge MLP (TM_ATT_MLP=0 keeps the
 original path). Parity of the default export with mace-torch is tests/qualification/test_q1_parity.py."""
 
-import os
 from pathlib import Path
-import subprocess
-import sys
 
 import numpy as np
 import pytest
+
+from process_helpers import python_env, run_python
 
 from helpers import mace_oracle, make_model, sample_structures
 from model_cases import VARIANTS, check, engine_on_oracle_graph
@@ -72,15 +71,14 @@ np.savez({out!r}, energy=r["energy"], forces=r["forces"], stress=r["stress"])
 def _run(tmp_path, name, device, precision, lean, extra=None):
     tag = "_".join(f"{k}{v}" for k, v in (extra or {}).items())
     out = tmp_path / f"{name}_{device}_{precision}_{int(lean)}{tag}.npz"
-    env = os.environ.copy()
+    env = python_env()
     env["TM_ATT_MLP"] = "1" if lean else "0"
     env["TM_ATT_PAIR"] = "0"  # both edge_mlp layers, so both paths run twice
     env.update(extra or {})
     env.pop("TM_PROFILE", None)
     tests = str(Path(__file__).resolve().parent)
     src = _SCRIPT.format(tests=tests, name=name, device=device, precision=precision, out=str(out))
-    res = subprocess.run([sys.executable, "-c", src], env=env, capture_output=True, text=True, timeout=600)
-    assert res.returncode == 0, res.stderr[-3000:]
+    run_python(src, env=env)
     return dict(np.load(out))
 
 

@@ -4,13 +4,11 @@ The plan changes only where buffers live: every output must equal TM_PLAN=0 (eac
 bit for bit, in both precisions, with gradients and energy-only, and the arena must be smaller than the values.
 """
 
-import os
-import subprocess
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
+
+from process_helpers import ROOT, python_env, run_python
 
 from model_cases import VARIANTS
 
@@ -55,16 +53,13 @@ np.savez(sys.argv[1], **out)
 @pytest.mark.parametrize("switch,on", [("TM_PLAN", "1"), ("TM_OVERWRITE", "1")])
 @pytest.mark.parametrize("names", [list(VARIANTS)[i::4] for i in range(4)], ids=lambda n: n[0])
 def test_planned_arena_is_bit_identical(tmp_path, names, switch, on):
-    root = Path(__file__).resolve().parents[1]
     script = PLAN_SCRIPT.replace("NAMES", repr(names))
     results = {}
     for plan in (on, "0"):
         path = tmp_path / f"plan{plan}.npz"
-        env = dict(os.environ, PYTHONPATH=str(root / "tests") + os.pathsep + os.environ.get("PYTHONPATH", ""))
+        env = python_env()
         env[switch] = plan
-        run = subprocess.run([sys.executable, "-c", script, str(path)], cwd=root, env=env,
-                             capture_output=True, text=True, timeout=1800)
-        assert run.returncode == 0, run.stdout + run.stderr
+        run_python(script, path, cwd=ROOT, env=env, timeout=1800)
         results[plan] = dict(np.load(path))
     planned, own = results[on], results["0"]
     assert planned.keys() == own.keys()

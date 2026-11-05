@@ -1,33 +1,20 @@
 """Stored spline accuracy, precision and interval-cap diagnostics."""
 
-from pathlib import Path
-import shutil
-import subprocess
 import warnings
 
 import numpy as np
 import pytest
 
+from process_helpers import run_native_test
 from turbomace import Graph, TurboMACEWarning, _core, load
 from turbomace.program import Op, Program
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_native_stored_error_and_knot_continuity(tmp_path, precision):
-    compiler = shutil.which("c++")
-    if compiler is None:
-        pytest.skip("a C++ compiler is required for the native spline test")
-    root = Path(__file__).resolve().parents[1]
-    executable = tmp_path / "spline_accuracy_test"
-    command = [compiler, "-std=c++20", "-O2", f"-I{root / 'cpp' / 'include'}",
-               f"-I{root / 'cpp' / 'src' / 'cpu'}",
-               str(root / "tests" / "native" / "spline_accuracy_test.cpp"), "-o", str(executable)]
-    if precision == "fp32":
-        command.insert(1, "-DTM_CPU_F32")
-    compiled = subprocess.run(command, capture_output=True, text=True, timeout=60)
-    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
-    checked = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30)
-    assert checked.returncode == 0, checked.stdout + checked.stderr
+    flags = ("-O2", "-DTM_CPU_F32") if precision == "fp32" else ("-O2",)
+    run_native_test(tmp_path, "spline_accuracy_test.cpp", flags=flags,
+                    includes=("cpp/include", "cpp/src/cpu"), timeout=30)
 
 
 def radial_program(coefficients=(-0.7,)):

@@ -6,13 +6,11 @@ edges and the separate sender pass is skipped (TM_CONV_FUSE=0 disables it). It c
 order: results must agree with the reference switch to rounding, and an asymmetric graph (one edge removed) must fall back to the separate sender pass.
 """
 
-import os
-import subprocess
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
+
+from process_helpers import ROOT, python_env, run_python
 
 from model_cases import VARIANTS
 
@@ -43,15 +41,12 @@ np.savez(sys.argv[1], **out)
 
 
 def _run(tmp_path, names, device, precision, env_extra, drop=False):
-    root = Path(__file__).resolve().parents[1]
     script = SCRIPT.replace("NAMES", repr(names))
     tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
     path = tmp_path / f"{device}_{precision}_{tag}_{int(drop)}.npz"
-    env = dict(os.environ, PYTHONPATH=str(root / "tests") + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    env = python_env()
     env.update(env_extra)
-    run = subprocess.run([sys.executable, "-c", script, str(path), device, precision, str(int(drop))], cwd=root,
-                         env=env, capture_output=True, text=True, timeout=1800)
-    assert run.returncode == 0, run.stdout + run.stderr
+    run_python(script, path, device, precision, int(drop), cwd=ROOT, env=env, timeout=1800)
     return dict(np.load(path))
 
 
@@ -142,17 +137,15 @@ def test_cpu_fused_sender_skin_pair_dependent(tmp_path, precision):
     fused pass. With skin edges (r >= r_max) checked first, a sampled weight comparison saw zero weights in both
     directions and passed wrongly (forces off by up to 13 eV/A). Also checks fusion with a skin list on a
     direction-symmetric radial."""
-    root = Path(__file__).resolve().parents[1]
     names = ["nonlinear", "residual"]
     res = {}
     for tag, extra in (("ref", {"TM_CONV_FUSE": "0"}), ("def", {})):
         path = tmp_path / f"skin_{precision}_{tag}.npz"
-        env = dict(os.environ, PYTHONPATH=str(root / "tests") + os.pathsep + os.environ.get("PYTHONPATH", ""))
+        env = python_env()
         env.pop("TM_CONV_FUSE", None)
         env.update(extra)
-        run = subprocess.run([sys.executable, "-c", SKIN_SCRIPT.replace("NAMES", repr(names)), str(path), precision],
-                             cwd=root, env=env, capture_output=True, text=True, timeout=1800)
-        assert run.returncode == 0, run.stdout + run.stderr
+        run_python(SKIN_SCRIPT.replace("NAMES", repr(names)), path, precision,
+                   cwd=ROOT, env=env, timeout=1800)
         res[tag] = dict(np.load(path))
     _close(res["def"], res["ref"], precision)
     tol = 1e-9 if precision == "fp64" else 2e-4
