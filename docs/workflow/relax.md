@@ -84,7 +84,7 @@ keeps `L` a multiple of the identity (the shape is kept), `constant_volume` keep
 Voigt flags `xx, yy, zz, yz, xz, xy` or a symmetric 3x3) relaxes only the chosen strain components. Further filters
 (unit-cell, strain, Fréchet) subclass `turbomace.relax.CellFilter`; a filter with a cell variable also gives
 `stiffness_scale(ref_cell, n_atoms)`, the factor between a stiffness tensor (eV/Å³) and the Hessian in its cell
-variable, which `CellAwareBFGS` reads from the optimiser `Layout` (`cell_row`, `cell_scale`; `None` at a fixed cell).
+variable, which `CellAwareBFGS` reads from the optimiser `Layout` (`cell_sys`, `cell_dense`, `cell_scale`, built from host data with the layout so the prior needs no host sync; `None` at a fixed cell).
 
 The cell is relaxed through its log-strain `L`. The deformation is `F = expm(L)`, the cell is `C0 Fᵀ` and the positions are `s Fᵀ`, where `C0` is the starting cell and `s` the positions in the starting frame. The cell gradient follows from the engine's virial and the Fréchet derivative of the matrix exponential. This is the same parametrisation as ASE's `FrechetCellFilter`, and the cell forces are divided by the number of atoms as there.
 

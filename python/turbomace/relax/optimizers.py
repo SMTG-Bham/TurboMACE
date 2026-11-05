@@ -46,6 +46,7 @@ import copy
 import math
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 
 OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs", "cellaware_bfgs")  # names of make_optimizer (internal)
@@ -83,19 +84,31 @@ def _fraction(name, value, closed_top=True):
 class Layout:
     """Row bookkeeping shared by the optimisers (rebuilt by the driver on every refill).
 
-    ``cell_row`` and ``cell_scale`` describe the cell variable for optimisers with a physical prior on it
-    (:class:`CellAwareBFGS`); both are ``None`` at a fixed cell. ``cell_row`` marks the rows that carry the cell
-    variable ``X`` (3 per system, rows of ``X`` in order, after the system's atom rows). ``cell_scale`` (per
-    system, Angstrom^3) is the filter's :meth:`~turbomace.relax.CellFilter.stiffness_scale`: the Hessian of the
-    enthalpy in ``X`` at the start is ``cell_scale * C`` for a small-strain stiffness tensor ``C`` (eV/Angstrom^3).
+    ``cell_sys``, ``cell_dense`` and ``cell_scale`` describe the cell variable for optimisers with a physical
+    prior on it (:class:`CellAwareBFGS`); all are ``None`` at a fixed cell. ``cell_sys`` ``[Sc]`` lists the systems
+    with a cell variable ``X`` and ``cell_dense`` ``[Sc, 9]`` the positions of ``vec(X)`` in each one's padded
+    per-system vector of length ``3 * max_rows`` (the 3 rows of ``X``, in order, after the atom rows). Both are
+    built from host data when the layout is built, so an optimiser can use them without a host sync.
+    ``cell_scale`` (per system, Angstrom^3) is the filter's :meth:`~turbomace.relax.CellFilter.stiffness_scale`:
+    the Hessian of the enthalpy in ``X`` at the start is ``cell_scale * C`` for a small-strain stiffness tensor
+    ``C`` (eV/Angstrom^3).
     """
 
     row_sys: torch.Tensor   # [R] int64
     n_sys: int
     row_local: torch.Tensor  # [R] int64 index of the row within its system
     max_rows: int            # largest number of rows of one system
-    cell_row: torch.Tensor = None    # [R] bool, or None (fixed cell)
+    cell_sys: torch.Tensor = None    # [Sc] int64, or None (fixed cell)
+    cell_dense: torch.Tensor = None  # [Sc, 9] int64, or None
     cell_scale: torch.Tensor = None  # [S] float64 Angstrom^3, or None
+
+    @staticmethod
+    def cell_index(atom_counts, device):
+        """``(cell_sys, cell_dense)`` for systems with ``atom_counts`` atom rows each followed by 3 cell rows
+        (host data in, no sync)."""
+        counts = torch.as_tensor(np.asarray(atom_counts, dtype=np.int64).reshape(-1))
+        dense = 3 * counts[:, None] + torch.arange(9)
+        return torch.arange(len(counts)).to(device), dense.to(device)
 
     def ssum(self, rowvals: torch.Tensor) -> torch.Tensor:
         """Per-system sum of a per-row value ``[R]``."""
@@ -449,9 +462,9 @@ class CellAwareBFGS(BFGS):
     ``B^-1 = (1 / s) (I_9 / (2 mu) - lam / (2 mu (3 lam + 2 mu)) v v^T)`` (Sherman-Morrison); it is positive
     definite for ``K > 0`` and ``-1 < nu < 1/2``.
 
-    The prior is set on each system's first step (also after a refill) from the reference cell, and the BFGS
-    updates of eq. 6.17 then proceed as in :class:`BFGS`. At a fixed cell (``NoCell``) there are no cell rows
-    and the optimiser is :class:`BFGS`.
+    The prior is set on each system's first step (also after a refill) from the reference cell, writing only the
+    9x9 cell block in place (no host sync and no extra dense matrix), and the BFGS updates of eq. 6.17 then proceed
+    as in :class:`BFGS`. At a fixed cell (``NoCell``) there are no cell rows and the optimiser is :class:`BFGS`.
 
     Parameters
     ----------
@@ -492,24 +505,21 @@ class CellAwareBFGS(BFGS):
         blk = eye / (2 * mu) - (lam / (2 * mu * (3 * lam + 2 * mu))) * v[:, None] * v[None, :]
         return blk / scale.view(-1, 1, 1)
 
-    def _prior(self, lay, like):
-        """The initial inverse Hessian ``[S, D, D]`` of every system of ``lay``."""
-        h = self._eye(lay.n_sys, lay.max_rows, like)
-        if lay.cell_row is None or lay.cell_scale is None:
+    def seed_prior(self, h, lay, first):
+        """Write the cell block ``B^-1`` into the inverse Hessians ``h`` ``[S, D, D]`` of the systems marked
+        ``first`` (in place). Only the ``[Sc, 9, 9]`` cell blocks are read and written, from index tensors built on
+        the host with the layout, so nothing synchronises with the host."""
+        if lay.cell_sys is None or lay.cell_dense is None or lay.cell_scale is None:
             return h
-        rows = torch.nonzero(lay.cell_row).squeeze(1)  # 3 per system, in system and X-row order
-        if rows.numel() == 0:
-            return h
-        sys = lay.row_sys[rows].view(-1, 3)[:, 0]                         # [Sc]
-        idx = (3 * lay.row_local[rows].view(-1, 3, 1)
-               + torch.arange(3, device=like.device)).reshape(-1, 9)       # [Sc, 9] dense indices of vec(X)
-        blk = self.cell_block_inverse(lay.cell_scale[sys])
-        h[sys[:, None, None], idx[:, :, None], idx[:, None, :]] = blk
+        sys, idx = lay.cell_sys, lay.cell_dense
+        at = (sys[:, None, None], idx[:, :, None], idx[:, None, :])
+        blk = self.cell_block_inverse(lay.cell_scale[sys]).to(h.dtype)
+        h[at] = torch.where(first[sys][:, None, None], blk, h[at])
         return h
 
     def step(self, st, lay, x, f, live):
-        first = live & ~st["has_prev"]
-        st["h"] = torch.where(first[:, None, None], self._prior(lay, st["h"]), st["h"])
+        # until a system's first step, h is BFGS's alpha^-1 I (updates need has_prev): seed its cell block there
+        self.seed_prior(st["h"], lay, live & ~st["has_prev"])
         return super().step(st, lay, x, f, live)
 
 

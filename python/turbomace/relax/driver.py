@@ -158,12 +158,12 @@ class _Batch:
             max_rows = int(counts.max(initial=0)) + 3
         else:
             row_sys, max_rows = sysi, int(counts.max(initial=0))
-        cell_row = cell_scale = None
+        cell_sys = cell_dense = cell_scale = None
         if self.relax_cell:
-            cell_row = torch.from_numpy(np.arange(len(row_sys)) >= self.n_atoms).to(dev)
+            cell_sys, cell_dense = Layout.cell_index(counts, dev)
             cell_scale = self.cellf.stiffness_scale(self.ref_cell, self.cf)
         self.layout = Layout(torch.from_numpy(row_sys).to(dev), S, torch.from_numpy(local).to(dev),
-                             max_rows, cell_row, cell_scale)
+                             max_rows, cell_sys, cell_dense, cell_scale)
 
 
 def _split_join(t, n_atoms, n_sys, cell, dim, atom_idx=None, sys_idx=None):

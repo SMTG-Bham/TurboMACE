@@ -168,12 +168,12 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
                 x_rows = torch.cat([x_rows, x_cell])
                 f_rows = torch.cat([f_rows, cell_f])
             R = x_rows.shape[0]
-            cell_row = cell_scale = None
+            cell_sys = cell_dense = cell_scale = None
             if relax_cell:
-                cell_row = torch.arange(R, device=dev) >= n_total
+                cell_sys, cell_dense = Layout.cell_index([n_total], dev)
                 cell_scale = cellf.stiffness_scale(ref_cell[None], torch.tensor([cf], dtype=f64, device=dev))
             lay = Layout(torch.zeros(R, dtype=torch.int64, device=dev), 1, torch.arange(R, device=dev), R,
-                         cell_row, cell_scale)
+                         cell_sys, cell_dense, cell_scale)
             dx_all = opt.step(st, lay, x_rows, f_rows, live)
             if not rank0:
                 dx_all = torch.zeros_like(dx_all)
