@@ -27,8 +27,8 @@ from typing import Callable, Dict, List, Optional, Sequence
 import numpy as np
 
 from ..relax.driver import _as_optimizer, _structure_list, _validate_batch_limits
-from ..relax.filters import CellFilter, NoCell, as_cell_filter
-from ..relax.optimizers import LBFGS, Optimizer
+from ..relax.filters import CellFilter, as_cell_filter
+from ..relax.optimizers import Optimizer
 
 __all__ = ["GlobalSearch", "LOG_DTYPE", "SearchResult", "Walkers", "search"]
 

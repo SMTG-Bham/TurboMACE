@@ -13,7 +13,7 @@ import pytest
 from ase import units
 
 from search_helpers import GLOBAL_MINIMA, UnitLJCalculator, UnitLJModel, random_cluster
-from turbomace.relax import FIRE, LBFGS, ExpCell, NoCell
+from turbomace.relax import FIRE, LBFGS, ExpCell
 from turbomace.search import BasinHopping, GlobalSearch, MinimaHopping, search
 
 EPS_K = 1.0 / units.kB  # epsilon = 1 eV as a temperature
@@ -220,3 +220,23 @@ def test_basin_hopping_compares_with_ase_qualitatively(tmp_path):
                      seed=3)
         ours = np.mean([gm_fraction(r.log["energy"]) for r in res])
         assert abs(ours - np.mean(ase_frac)) < 0.3, (kt, ours, ase_frac)
+
+
+def test_periodic_walkers_with_a_variable_cell():
+    """Periodic structures relax their cell too (ExpCell) and minima are compared by minimum-image distances."""
+    from ase.build import bulk
+
+    from relax_helpers import LJModel
+
+    starts = []
+    for s in range(2):
+        at = bulk("Ar", "fcc", a=5.6, cubic=True)
+        at.rattle(0.2, seed=s)
+        starts.append(at)
+    for method in (BasinHopping(temperature=50.0, step=0.3, cell=ExpCell(), fmax=1e-3),
+                   MinimaHopping(temperature=100.0, cell=ExpCell(), fmax=1e-3, md_chunk=50, md_max_steps=200)):
+        res = search(starts, LJModel(), method, steps=2, seed=0)
+        for r, at in zip(res, starts):
+            assert r.trials == 2 and not r.failed and np.isfinite(r.energy)
+            assert abs(r.atoms.get_volume() / at.get_volume() - 1) > 1e-3  # the cell relaxed
+            assert r.minima_energies[0] < -0.02 * len(at)  # bound argon
