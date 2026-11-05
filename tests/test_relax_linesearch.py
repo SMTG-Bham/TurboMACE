@@ -176,7 +176,9 @@ def test_variable_cell_reaches_ase_minimum(case, pressure):
     for a, r in zip(structures, res):
         ref = ase_minimum(a, ase_cls, cell=True, fmax=1e-5, pressure=pressure)
         assert r.converged and not r.failed, (r.steps, r.converged)
-        assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-8
+        # the minimised quantity is the enthalpy; E itself moves by p dV across the soft minimum
+        h, h_ref = r.energy + pressure * r.atoms.get_volume(), ref.get_potential_energy() + pressure * ref.get_volume()
+        assert abs(h - h_ref) / len(a) < 1e-8
         assert np.allclose(r.atoms.cell.cellpar()[:3], ref.cell.cellpar()[:3], atol=5e-4)
     if pressure:  # the pressure changes the minimum: it is not the zero-pressure cell
         zero = relax([structures[0].copy()], LJModel(), optimizer=cls(), cell=ExpCell(), fmax=1e-5, steps=8000)[0]
