@@ -87,10 +87,12 @@ def test_invalid_arguments_are_rejected(make):
 
 @pytest.mark.parametrize("fix_com", [True, False])
 def test_andersen_collision_probability(fix_com):
-    """After one step exactly the colliding atoms differ from velocity Verlet; their fraction is 1 - exp(-nu dt)."""
-    nu, dt = 0.05, 4.0
+    """After one step exactly the colliding atoms differ from velocity Verlet; their fraction is 1 - exp(-nu dt).
+    nu dt = 0.5 and 2048 atoms: p = 0.393 against the first-order nu dt = 0.5, 9.7 binomial sigmas apart, so the
+    4-sigma window holds only the exact probability."""
+    nu, dt = 0.125, 4.0
     p = -math.expm1(-nu * dt)
-    structures = [argon((3, 3, 3), seed=s) for s in range(4)]  # 4 x 108 atoms
+    structures = [argon((4, 4, 4), seed=s) for s in range(8)]  # 8 x 256 atoms
     ref = md(structures, LJModel(), ensemble=NVE(), timestep=dt, steps=1, fix_com=fix_com)
     out = md(structures, LJModel(), ensemble=NVT(Andersen(nu)), temperature=60.0, timestep=dt, steps=1,
              fix_com=fix_com, seed=4)
@@ -101,8 +103,9 @@ def test_andersen_collision_probability(fix_com):
         changed += int((diff > 1e-12).sum())
         if fix_com:
             assert np.abs(o.atoms.get_momenta().sum(0)).max() < 1e-12
-    n = 4 * 108
-    assert abs(changed - n * p) < 4 * math.sqrt(n * p * (1 - p)), (changed, n * p)
+    n, sigma = 8 * 256, math.sqrt(8 * 256 * p * (1 - p))
+    assert abs(n * nu * dt - n * p) > 8 * sigma  # the window below excludes the first-order probability
+    assert abs(changed - n * p) < 4 * sigma, (changed, n * p)
 
 
 @pytest.mark.parametrize("noise", ["torch", "hash"])
