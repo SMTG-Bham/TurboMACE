@@ -179,5 +179,5 @@ def _mask_matrix(mask):
 def as_cell_filter(cell) -> CellFilter:
     if isinstance(cell, CellFilter):
         return cell
-    raise ValueError(f"cell must be a cell filter (NoCell() or ExpCell(pressure=...)) from turbomace.relax, got {cell!r}"
-                     " (relax_cell=True/False was replaced by cell=ExpCell()/NoCell() in #48)")
+    raise ValueError(f"cell must be a cell filter (NoCell() or ExpCell(pressure=...)) from turbomace.relax, got "
+                     f"{cell!r} (relax_cell=True/False was replaced by cell=ExpCell()/NoCell() in #48)")

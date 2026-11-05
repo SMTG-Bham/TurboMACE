@@ -1,12 +1,11 @@
 """Molecular dynamics of one structure over the ranks of a ``torch.distributed`` job (#44).
 
 ``turbomace.md.md(structure, model, ..., domains="auto")`` lands here: the structure is split over a grid of
-domains (:mod:`turbomace.dd`, one GPU per rank) and integrated with the same steps as the single-GPU path
-(velocity Verlet, BAOAB Langevin, Bussi stochastic velocity rescaling; :mod:`turbomace.md.integrators`),
-with the per-system sums (kinetic energy, centre-of-mass momentum, the Bussi chi-square variate) reduced over
-the ranks: the step is :class:`turbomace.md.stepper.MDStepper`, the same as on one device, on a
-:class:`_DomainState`. Initial velocities follow the single-GPU stream of the structure (``default_rng([seed, id])``) and the
-thermostat noise is counter-based (``noise="hash"``), so a run does not depend on the number of GPUs and agrees
+domains (:mod:`turbomace.dd`, one GPU per rank) and integrated with the same step as the single-GPU path
+(:class:`turbomace.md.stepper.MDStepper` with the ensemble's thermostat and barostat) on a :class:`_DomainState`,
+whose per-system sums (kinetic energy, centre-of-mass momentum, the Bussi chi-square variate, the kinetic tensor)
+are reduced over the ranks and whose cell moves with the domains. Initial velocities follow the single-GPU stream
+of the structure (``default_rng([seed, id])``) and the thermostat noise is counter-based (``noise="hash"``), so a run does not depend on the number of GPUs and agrees
 with the single-GPU ``md(..., noise="hash")`` to rounding. Results come back as an :class:`MDResult`, gathered on
 every rank when they fit.
 """

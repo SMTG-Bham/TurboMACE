@@ -25,6 +25,7 @@ from turbomace import load
 from turbomace.domain import init_from_slurm
 import os
 from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md, restart
+from turbomace.md import NVT, Langevin
 
 model_path, reps, steps = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 rank, size, device = init_from_slurm()
@@ -45,7 +46,8 @@ if rank == 0:
     print(f"starting at step {done}, {steps} to go", flush=True)
 system = DomainSystem(tm, atoms, Comm(), skin=skin)
 t = time.perf_counter()
-log = md(system, steps, first_step=done, timestep=2.0, ensemble="nvt_langevin", temperature=300.0, log_interval=10,
+log = md(system, steps, first_step=done, timestep=2.0, ensemble=NVT(Langevin(friction=0.01)), temperature=300.0,
+         log_interval=10,
          checkpoint_dir=ckpt, checkpoint_interval=every, trajectory=os.environ.get("TM_TRAJ", "dd_traj"),
          trajectory_interval=int(os.environ.get("TM_TRAJ_EVERY", "0")),
          callback=(lambda s, e, k, T: print(f"step {s} E {e:.6f} eV T {T:.1f} K", flush=True)) if rank == 0 else None)

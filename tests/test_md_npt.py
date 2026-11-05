@@ -97,7 +97,8 @@ def test_npt_mean_pressure_on_a_real_model(barostat):
     for seed in range(4):
         ens = NPT(Bussi(), CRescale(pressure=2.0, compressibility=0.006, tau=300.0,
                                     anisotropic=barostat == "anisotropic"))
-        r = md(at, tm, ensemble=ens, temperature=300, timestep=2.0, steps=6000, log_interval=5, seed=40 + seed, noise="hash")
+        r = md(at, tm, ensemble=ens, temperature=300, timestep=2.0, steps=6000, log_interval=5, seed=40 + seed,
+               noise="hash")
         means.append(r.log["pressure"][len(r.log) // 5:].mean())
     m = np.array(means)
     err = m.std(ddof=1) / np.sqrt(len(m))

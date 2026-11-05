@@ -319,9 +319,10 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
     ------
     ValueError
         For an ensemble that is not an :class:`turbomace.md.Ensemble` (the old strings included), an NpT ensemble
-        with a structure that is not fully periodic, a non-positive or non-finite ``timestep``, negative ``steps``, a negative temperature, a ``temperature`` sequence of the wrong length,
-        a negative or non-finite ``skin``, a ``log_interval`` below 1, invalid batch limits, or a
-        structure with non-finite positions, velocities or cell. Batch limits must be positive
+        with a structure that is not fully periodic, a non-positive or non-finite ``timestep``, negative
+        ``steps``, a negative temperature, a ``temperature`` sequence of the wrong length, a negative or
+        non-finite ``skin``, a ``log_interval`` below 1, invalid batch limits, or a structure with non-finite
+        positions, velocities or cell (invalid thermostat or barostat parameters fail in their constructors). Batch limits must be positive
         integers or ``None``.
     """
     from ase import units

@@ -435,7 +435,8 @@ def restart(directory: str, grid, rank: int, device):
     return DistributedAtoms.load(directory, grid, rank, device)
 
 
-def md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: float = 300.0, seed: int = 0, log_interval: int = 10, callback=None, first_step: int = 0,
+def md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: float = 300.0, seed: int = 0,
+       log_interval: int = 10, callback=None, first_step: int = 0,
        checkpoint_dir=None, checkpoint_interval: int = 0, trajectory=None, trajectory_interval: int = 0,
        trajectory_velocities: bool = False, trajectory_precision: str = "fp32", balance=None):
     """Molecular dynamics of a :class:`DomainSystem` (all ranks call it together).

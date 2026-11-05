@@ -81,18 +81,21 @@ def main(argv=None):
     big = [a * (2, 2, 2) for a in structures]
     print(f"{len(structures)} structures ({sum(len(a) for a in structures)} atoms), {args.precision}, "
           f"target {args.temperature} K")
-    md(structures, tm, ensemble="nve", steps=2)  # warm-up: spline tables for every element
+    from turbomace.md import NVE, NVT, Bussi, Langevin
+
+    md(structures, tm, ensemble=NVE(), steps=2)  # warm-up: spline tables for every element
+    b100, b20, lang = NVT(Bussi(tau=100.0)), NVT(Bussi(tau=20.0)), NVT(Langevin(friction=0.01))
     runs = [  # label, structures, ensemble, timestep (fs), steps, extra
-        ("bussi tau100 dt1 1ps", structures, "nvt_bussi", 1.0, 1000, {"tau": 100.0}),
-        ("langevin g0.01 dt1 1ps", structures, "nvt_langevin", 1.0, 1000, {"friction": 0.01}),
-        ("bussi tau100 dt1 1ps seed 1", structures, "nvt_bussi", 1.0, 1000, {"tau": 100.0, "seed": 1}),
-        ("bussi tau100 dt1 4ps", structures, "nvt_bussi", 1.0, 4000, {"tau": 100.0}),
-        ("langevin g0.01 dt1 4ps", structures, "nvt_langevin", 1.0, 4000, {"friction": 0.01}),
-        ("bussi tau100 dt0.5 1ps", structures, "nvt_bussi", 0.5, 2000, {"tau": 100.0}),
-        ("bussi tau20 dt1 1ps", structures, "nvt_bussi", 1.0, 1000, {"tau": 20.0}),
-        ("bussi tau100 dt1 1ps no fix_com (3n)", structures, "nvt_bussi", 1.0, 1000, {"tau": 100.0, "fix_com": False}),
-        ("bussi 2x2x2 tau100 dt1 1ps", big, "nvt_bussi", 1.0, 1000, {"tau": 100.0}),
-        ("langevin 2x2x2 g0.01 dt1 1ps", big, "nvt_langevin", 1.0, 1000, {"friction": 0.01}),
+        ("bussi tau100 dt1 1ps", structures, b100, 1.0, 1000, {}),
+        ("langevin g0.01 dt1 1ps", structures, lang, 1.0, 1000, {}),
+        ("bussi tau100 dt1 1ps seed 1", structures, b100, 1.0, 1000, {"seed": 1}),
+        ("bussi tau100 dt1 4ps", structures, b100, 1.0, 4000, {}),
+        ("langevin g0.01 dt1 4ps", structures, lang, 1.0, 4000, {}),
+        ("bussi tau100 dt0.5 1ps", structures, b100, 0.5, 2000, {}),
+        ("bussi tau20 dt1 1ps", structures, b20, 1.0, 1000, {}),
+        ("bussi tau100 dt1 1ps no fix_com (3n)", structures, b100, 1.0, 1000, {"fix_com": False}),
+        ("bussi 2x2x2 tau100 dt1 1ps", big, b100, 1.0, 1000, {}),
+        ("langevin 2x2x2 g0.01 dt1 1ps", big, lang, 1.0, 1000, {}),
     ]
     for label, structs, ens, dt, steps, extra in runs:
         kw = {"seed": args.seed, **extra}

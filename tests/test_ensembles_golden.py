@@ -38,8 +38,8 @@ def _md_new():
                                      noise="hash"),
         "npt_langevin_aniso_torch": dict(ensemble=NPT(Langevin(0.02),
                                                       CRescale(pressure=-0.02, anisotropic=True, **baro))),
-        "npt_langevin_aniso_hash": dict(ensemble=NPT(Langevin(0.02), CRescale(pressure=-0.02, anisotropic=True, **baro)),
-                                        noise="hash"),
+        "npt_langevin_aniso_hash": dict(ensemble=NPT(Langevin(0.02),
+                                                     CRescale(pressure=-0.02, anisotropic=True, **baro)), noise="hash"),
         "langevin_split_torch": dict(ensemble=NVT(Langevin(friction=0.02)), max_atoms=70),
         "bussi_split_hash": dict(ensemble=NVT(Bussi(tau=50.0)), noise="hash", max_systems=1),
     }

@@ -120,13 +120,26 @@ def md_metric(case, p, chunk_s, extra=None):
     return m
 
 
+def tm_ensemble(p):
+    """The turbomace.md ensemble object of a plan label (nve, nvt_langevin, nvt_bussi, npt_langevin, npt_bussi)."""
+    from turbomace.md import NPT, NVE, NVT, Bussi, CRescale, Langevin
+
+    label = p["ens"]
+    if label == "nve":
+        return NVE()
+    thermostat = Langevin(friction=p["friction"]) if label.endswith("langevin") else Bussi(tau=p["tau"])
+    if label.startswith("nvt"):
+        return NVT(thermostat)
+    return NPT(thermostat, CRescale(pressure=0.0, compressibility=p["compressibility"], tau=p["tau_p"]))
+
+
 def md_tm(case, p):
     import torch
     from turbomace.md import md
 
     tm = load_tm(case)
     at = md_start(case)
-    ens = p["ens"]
+    ens = tm_ensemble(p)
     if case["atoms"] <= 3000:
         from turbomace.ase import TurboMACECalculator
         calc = TurboMACECalculator(tm)
@@ -136,8 +149,7 @@ def md_tm(case, p):
         def result():
             return float(b.get_potential_energy()), np.array(b.get_forces()), stress_voigt_to_3x3(b.get_stress())
         case["_fid"] = fidelity(case, result)
-    md([at], tm, ensemble=ens, temperature=T_KELVIN, timestep=p["dt"], steps=3, pressure=0.0,
-       compressibility=p["compressibility"])  # warm-up: tables, graph, kernels
+    md([at], tm, ensemble=ens, temperature=T_KELVIN, timestep=p["dt"], steps=3)  # warm-up: tables, graph, kernels
     sync()
     stamps = []
 
@@ -147,9 +159,8 @@ def md_tm(case, p):
     steps = p["K"] * (CHUNKS + WARM)
     t0 = time.perf_counter()
     stamps.append(t0)
-    res, st = md([at], tm, ensemble=ens, temperature=T_KELVIN, timestep=p["dt"], steps=steps, friction=p["friction"],
-                 tau=p["tau"], log_interval=p["K"], callback=cb, return_stats=True, pressure=0.0,
-                 compressibility=p["compressibility"], tau_p=p["tau_p"])
+    res, st = md([at], tm, ensemble=ens, temperature=T_KELVIN, timestep=p["dt"], steps=steps, log_interval=p["K"],
+                 callback=cb, return_stats=True)
     sync()
     if res[0].failed:
         raise RuntimeError("md failed (non-finite or out of memory)")
@@ -439,10 +450,12 @@ def count_forward(model):
 
 
 def relax_tm(case, structs, v):
-    from turbomace.relax import relax
+    from turbomace.relax import ExpCell, NoCell, relax
+    from turbomace.relax.optimizers import make_optimizer
     tm = load_tm(case)
     pol = v.get("policy", "default")
-    kw = dict(optimizer=v["optimizer"], fmax=v["fmax"], steps=STEPS, relax_cell=v["cell"])
+    kw = dict(optimizer=make_optimizer(v["optimizer"]), fmax=v["fmax"], steps=STEPS,
+              cell=ExpCell() if v["cell"] else NoCell())
     if pol == "serial":
         kw["batching"] = "serial"
     elif pol in ("eager", "auto"):

@@ -31,9 +31,9 @@ def main():
         MaxwellBoltzmannDistribution(atoms, temperature_K=300, rng=np.random.default_rng(0))
         if a.driver == "tm_md":
             import turbomace
-            from turbomace.md import md
+            from turbomace.md import NVE, NVT, Langevin, md
             model = turbomace.load(tm_path, device="cpu", precision=a.prec)
-            ens = {"nve": "nve", "langevin": "nvt_langevin"}[a.ens]
+            ens = {"nve": NVE(), "langevin": NVT(Langevin(friction=0.01))}[a.ens]
             kw = dict(ensemble=ens, temperature=300.0, timestep=a.dt, skin=a.skin, log_interval=max(1, N), return_stats=True)
             t = time.perf_counter(); md(atoms, model, steps=3, **kw); rec["metric"]["warm_s"] = time.perf_counter() - t
             t = time.perf_counter(); _, st1 = md(atoms, model, steps=N, **kw); t1 = time.perf_counter() - t
