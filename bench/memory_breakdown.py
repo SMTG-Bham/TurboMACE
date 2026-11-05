@@ -13,18 +13,10 @@ import json
 
 import numpy as np
 
+from bench.structures import perovskite
+
 CATEGORIES = ("edge_values", "node_values", "graph", "edge_geometry", "op_workspaces", "outputs",
               "graph_replay_staging", "tile_arena", "tile_lists", "tile_edges", "node_forces")
-
-
-def perovskite(n: int, seed: int = 0):
-    from ase import Atoms
-    a = 3.905
-    unit = Atoms("SrTiO3", scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]],
-                 cell=np.eye(3) * a, pbc=True)
-    at = unit * (n, n, n)
-    at.rattle(0.02, seed=seed)
-    return at
 
 
 def measure(model_path: str, n: int, precision: str, spline_budget: int, checkpoint: bool = False,

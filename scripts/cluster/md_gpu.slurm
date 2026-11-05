@@ -33,12 +33,7 @@ nvidia-smi -L
 echo "=== models"
 MODELS=${TM_MODEL_DIR:-$PWD/build/models}
 mkdir -p "$MODELS" build/jobs bench/results
-fetch() {  # fetch <mace_mp name> <file>: save the raw mace-torch model once
-    [ -f "$2" ] || python -c "
-import sys, torch
-from mace.calculators import mace_mp
-torch.save(mace_mp(model=sys.argv[1], return_raw_model=True), sys.argv[2])" "$1" "$2" || echo "could not fetch $1"
-}
+source "$ROOT/scripts/cluster/fetch_model.sh"
 fetch medium "$MODELS/mace-mp-0-medium.model"
 fetch medium-omat-0 "$MODELS/mace-omat-0-medium.model"
 export TM_QUAL_CHECKPOINT=${TM_QUAL_CHECKPOINT:-$MODELS/mace-mp-0-medium.model}
