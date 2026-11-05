@@ -128,6 +128,7 @@ def _worker(rank, size, port, model_path, out_dir):
     r = md(at, tm, domains="auto", **kw, **dict(kw3, steps=30))
     save["resumed_nhc_x"] = r.atoms.positions
     save["resumed_nhc_conserved"] = r.log["conserved"]
+    save["resumed_nhc_steps"] = r.log["step"]
     for case, n in RELAX_CASES.items():
         a, kw = _relax_args(case, n)
         r = relax(a, tm, domains="auto", **kw)
@@ -184,6 +185,7 @@ def test_md_and_relax_over_domains_match_one_gpu(tmp_path):
     at, kw = _md_args("nhc")
     ref = md(at, tm, noise="hash", **kw, **MD_KW)
     assert np.abs(got["resumed_nhc_x"] - ref.atoms.positions).max() < 1e-8
+    assert list(got["resumed_nhc_steps"]) == [20, 30]  # resumed from the step-15 checkpoint, logs every 10
     np.testing.assert_allclose(got["resumed_nhc_conserved"], ref.log["conserved"][ref.log["step"] >= 20],
                                rtol=0, atol=1e-8)
     from turbomace.dd.traj import read_frames

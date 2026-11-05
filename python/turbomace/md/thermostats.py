@@ -9,8 +9,9 @@ Written from the papers (see :mod:`turbomace.md.integrators` for the formulas):
 * :class:`Berendsen`: weak coupling to a heat bath, H. J. C. Berendsen, J. P. M. Postma, W. F. van Gunsteren,
   A. DiNola and J. R. Haak, J. Chem. Phys. 81, 3684 (1984), eq. 11.
 * :class:`NoseHooverChain`: Nose-Hoover chains, G. J. Martyna, M. L. Klein and M. Tuckerman, J. Chem. Phys. 97,
-  2635 (1992), integrated with the reversible Trotter / Suzuki-Yoshida scheme of G. J. Martyna, M. E. Tuckerman,
-  D. J. Tobias and M. L. Klein, Mol. Phys. 87, 1117 (1996).
+  2635 (1992), in the form restated by G. J. Martyna, M. E. Tuckerman, D. J. Tobias and M. L. Klein, Mol. Phys.
+  87, 1117 (1996) (MTTK) eqs. 1-2 and Sec. 2.5, integrated with MTTK's reversible Trotter / Suzuki-Yoshida scheme,
+  eqs. 24-29 and 35; Yoshida weights from H. Yoshida, Phys. Lett. A 150, 262 (1990), eqs. 4.6 and 5.18, Table 1.
 
 Units: times in fs, friction in 1/fs.
 """
@@ -129,8 +130,11 @@ def _count(name, value, allowed=None):
     return int(value)
 
 
-# Suzuki-Yoshida weights of the higher-order factorisation of the chain propagator (Martyna, Tuckerman, Tobias and
-# Klein 1996; H. Yoshida, Phys. Lett. A 150, 262 (1990), whose solution A gives the 7-weight, 6th-order set).
+# Suzuki-Yoshida weights w_a of the higher-order factorisation of the chain propagator, MTTK 1996 eq. 29:
+# n = 3: w_1 = w_3 = 1/(2 - 2^(1/3)), w_2 = 1 - 2 w_1 (MTTK below eq. 29; Yoshida 1990 eq. 4.6);
+# n = 5: w_1 = w_2 = w_4 = w_5 = 1/(4 - 4^(1/3)), w_3 = 1 - 4 w_1 (MTTK below eq. 29, after Suzuki);
+# n = 7: Yoshida 1990 Table 1, solution A (his w_3, w_2, w_1 = 0.7845.., 0.2355.., -1.1776..), with the central
+#        weight w_0 = 1 - 2(w_1 + w_2 + w_3) of his eq. 5.18 and the symmetric order of his eq. 5.1.
 # Each set sums to one and is symmetric; sum w^3 = 0 for the 3- and 5-weight (4th-order) sets.
 def _yoshida_weights(n):
     if n == 1:
@@ -151,31 +155,35 @@ class NoseHooverChain(Thermostat):
     and Klein 1996).
 
     Every system is coupled to its own chain of ``M = chain_length`` thermostat variables ``xi_j`` with momenta
-    ``p_j`` and masses ``Q_1 = N_f kT tau^2``, ``Q_j = kT tau^2`` (``j > 1``; the choice of MKT 1992, with
-    ``tau = 1/omega`` the bath's time scale), ``N_f`` the system's degrees of freedom. The equations of motion of
-    MKT 1992 are::
+    ``p_j`` and masses ``Q_1 = N_f kT tau^2``, ``Q_j = kT tau^2`` (``j > 1``; MTTK 1996 Sec. 2.5,
+    ``Q_1 = N_f kT/omega^2``, ``Q_j = kT/omega^2``, after MKT 1992, with ``tau = 1/omega`` the bath's time scale),
+    ``N_f`` the system's degrees of freedom. The equations of motion of MKT 1992 (as restated in MTTK 1996, eq. 1)
+    are::
 
         dv/dt = F/m - (p_1/Q_1) v
         dxi_j/dt = p_j / Q_j
         dp_1/dt = 2K - N_f kT - (p_2/Q_2) p_1
         dp_j/dt = p_{j-1}^2/Q_{j-1} - kT - (p_{j+1}/Q_{j+1}) p_j        (p_{M+1} = 0)
 
-    and they conserve (MKT 1992)::
+    and they conserve (MTTK 1996 eq. 2)::
 
         H' = E_pot + K + sum_j p_j^2/(2 Q_j) + N_f kT xi_1 + kT sum_{j>1} xi_j,
 
     logged as ``conserved``; its drift measures the integration error. For ergodic dynamics they sample the
     canonical ensemble.
 
-    The step is the symmetric Trotter factorisation of MTTK 1996 (their NVT scheme, without the barostat):
-    a half step of the chain propagator ``exp(iL_NHC dt/2)``, the velocity-Verlet step, and another half step of
-    the chain. Each chain half step is split into ``n_respa`` multiple-time-step cycles and, within each, into the
-    ``n_yoshida`` Suzuki-Yoshida weights ``w_a`` (MTTK 1996); a substep of length
+    The step is the symmetric Trotter factorisation of MTTK 1996 eq. 26 (their NVT scheme, Liouville operator
+    eq. 24, without the barostat): a half step of the chain propagator ``exp(iL_NHC dt/2)``, the velocity-Verlet
+    step (eqs. 21-23), and another half step of the chain (eqs. 33-34). Each chain half step is split into
+    ``n_respa`` multiple-time-step cycles (eq. 27) and, within each, into the ``n_yoshida`` Suzuki-Yoshida weights
+    ``w_a`` (eq. 29); a substep of length
     ``delta = w_a dt / (2 n_respa)`` updates ``p_M`` by ``delta/2 G_M``, then ``p_{M-1} .. p_1`` with the
     ``exp(-delta/4 p_{j+1}/Q_{j+1})`` scalings around a ``delta/2 G_j`` kick, then all ``xi_j`` by
     ``delta p_j/Q_j``, scales the velocities by ``exp(-delta p_1/Q_1)``, and repeats the chain updates in the
-    reverse order (MTTK 1996; ``G_1 = 2K - N_f kT``, ``G_j = p_{j-1}^2/Q_{j-1} - kT``). The scheme is
-    time reversible and has no tunable damping beyond ``tau``.
+    reverse order (MTTK 1996 eq. 28 and its direct translation, eq. 35, including the factorised
+    ``exp``-``kick``-``exp`` update of eq. 32; ``G_1 = 2K - N_f kT``, ``G_j = p_{j-1}^2/Q_{j-1} - kT``, eq. 25 times
+    ``Q_j``). As in eq. 35 the velocity scalings are accumulated and applied once, with the kinetic energy scaled
+    alongside. The scheme is time reversible and has no tunable damping beyond ``tau``.
 
     The chain variables are per-system state (``xi``, ``p_xi``, ``(S, M)``, starting at zero), carried across
     requeued batches and the checkpoints of ``md(..., domains=...)``; the kinetic energy is the only reduction over
