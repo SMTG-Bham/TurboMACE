@@ -71,9 +71,21 @@ class MDStepper:
         comps = ensemble.components
         self.ensemble = ensemble
         self.at = {stage: [(k, c) for k, c in enumerate(comps) if stage in c.stages] for stage in Stage}
+        post = self.at[Stage.POST_STEP]  # inner components first (stable: ensemble order otherwise)
+        self.at[Stage.POST_STEP] = [kc for kc in post if kc[1].inner] + [kc for kc in post if not kc[1].inner]
         self.split_drift = bool(self.at[Stage.MID])
         self.needs_virial = ensemble.needs_virial
         self.varies_cell = ensemble.varies_cell
+
+    def extra_energy(self, st):
+        """Sum of the components' :meth:`~turbomace.md.component.Component.energy` terms ``(S,)``, or ``None``."""
+        total = None
+        for k, c in enumerate(self.ensemble.components):
+            st.cstate = st.comp_state[k]
+            e = c.energy(st)
+            if e is not None:
+                total = e if total is None else total + e
+        return total
 
     def _stage(self, st, stage):
         for k, c in self.at[stage]:

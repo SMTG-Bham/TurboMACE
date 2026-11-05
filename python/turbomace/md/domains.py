@@ -388,10 +388,12 @@ def md_domains(structures, model, ensemble, temperature=300.0, timestep=1.0, ste
             pres = (2 * k - out["tr_w"]) / (3 * vol) / units.GPa
         else:
             pres = float("nan")
-        log.append((step, out["energy"], k, temp, pres, vol))
+        extra = stepper.extra_energy(st)
+        conserved = out["energy"] + k + (0.0 if extra is None else float(extra[0]))
+        log.append((step, out["energy"], k, temp, pres, vol, conserved))
         if callback is not None:
             callback(MDFrame(step, [sid], np.array([out["energy"]]), np.array([k]), np.array([temp]),
-                             np.array([pres]), np.array([vol])))
+                             np.array([pres]), np.array([vol]), np.array([conserved])))
 
     def save(step):
         sys_state = [{name: st.comp_state[k][name].cpu().tolist() for name, tag in c.state_tags.items()
@@ -426,7 +428,11 @@ def md_domains(structures, model, ensemble, temperature=300.0, timestep=1.0, ste
             writer.write(0, at)
     while step < steps and not failed:
         st.nstep = step + 1
-        stepper.before_forces(st)
+        try:
+            stepper.before_forces(st)
+        except CellRejected:  # a barostat that moves the cell between the half drifts (MTK) went too far
+            failed = True
+            break
         try:
             due = rule.due()
         except FloatingPointError:

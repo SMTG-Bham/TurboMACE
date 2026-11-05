@@ -38,7 +38,8 @@ from .stepper import MDState, MDStepper
 from .thermostats import Langevin
 
 LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np.float64),
-                      ("temperature", np.float64), ("pressure", np.float64), ("volume", np.float64)])
+                      ("temperature", np.float64), ("pressure", np.float64), ("volume", np.float64),
+                      ("conserved", np.float64)])
 
 
 @dataclass
@@ -61,8 +62,9 @@ class MDResult:
     log : numpy.ndarray
         Structured array with fields ``step``, ``energy`` (potential, eV), ``kinetic`` (eV),
         ``temperature`` (K) and ``pressure`` (GPa, with the kinetic term; NaN unless the
-        structure is periodic in all three directions) and ``volume`` (Angstrom^3, NaN unless periodic),
-        every ``log_interval`` steps and at the last step (and step 0 of a fresh start).
+        structure is periodic in all three directions), ``volume`` (Angstrom^3, NaN unless periodic) and
+        ``conserved`` (eV: potential plus kinetic energy plus the ensemble components' extended-system terms,
+        :meth:`turbomace.md.component.Component.energy`; conserved by NVE and deterministic extended systems), every ``log_interval`` steps and at the last step (and step 0 of a fresh start).
     trajectory : numpy.ndarray or None
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
     trajectory_steps : numpy.ndarray or None
@@ -112,6 +114,7 @@ class MDFrame:
     temperature: np.ndarray
     pressure: np.ndarray
     volume: Optional[np.ndarray] = None
+    conserved: Optional[np.ndarray] = None
 
 
 @dataclass
@@ -476,13 +479,18 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             pressure = (2 * k - tr) / (3 * b.volume) / cfg["GPa"]
         else:
             pressure = torch.full_like(k, float("nan"))
-        row = torch.stack([b.energy, k, temp, pressure, b.volume], 1)
+        conserved = b.energy + k
+        extra = stepper.extra_energy(b)
+        if extra is not None:
+            conserved = conserved + extra
+        row = torch.stack([b.energy, k, temp, pressure, b.volume, conserved], 1)
         if cfg["callback"] is not None:
             host = row.cpu().numpy()
             stats.host_syncs += 1
             b.logs.append((b.step, torch.from_numpy(host)))
             cfg["callback"](MDFrame(b.step, [it.index for it in b.items], host[:, 0].copy(),
-                                    host[:, 1].copy(), host[:, 2].copy(), host[:, 3].copy(), host[:, 4].copy()))
+                                    host[:, 1].copy(), host[:, 2].copy(), host[:, 3].copy(), host[:, 4].copy(),
+                                    host[:, 5].copy()))
         else:
             b.logs.append((b.step, row.to("cpu", non_blocking=True)))
 
