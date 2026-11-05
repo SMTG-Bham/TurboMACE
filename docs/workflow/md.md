@@ -104,7 +104,10 @@ implements `apply(state, stage)`; neither the single-GPU nor the multi-GPU drive
 per-atom tensors of this process (`pos`, `vel`, `forces`, `mass`, `system`, noise keys), per-system ones (`kt`,
 `dof`, `cell`, `volume`, the virial `W` when `needs_virial`) and `state.sum`, which sums over the atoms of each
 system on every rank. Per-run state is declared in `state_tags` (`"sys"` or `"atom"` rows, as the relax
-optimisers' tags) and created by `init_state`, so requeued batches and migrating atoms carry it. `Berendsen` in
+optimisers' tags) and created by `init_state`, so requeued batches and migrating atoms carry it. A component of
+an extended system returns its energy from `energy(state)` (eV per system; it is added to the log's `conserved`
+column), and one that must act inside the thermostat at `POST_STEP` (so that a deterministic step is a palindrome,
+as the MTK barostats) sets `inner = True`. `Berendsen` in
 `turbomace/md/thermostats.py` is the smallest example:
 
 ```python
