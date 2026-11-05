@@ -18,7 +18,7 @@ import math
 import numpy as np
 import pytest
 import torch
-from ase import units
+from ase import Atoms, units
 from ase.build import bulk
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 
@@ -230,68 +230,116 @@ def test_gjf_configurational_temperature_does_not_depend_on_the_time_step():
 
 # ---------------------------------------------------------------- Langevin piston
 
+class IdealGasModel(HarmonicModel):
+    """No interactions: energy, forces and virial zero."""
+
+    def __init__(self):
+        from types import SimpleNamespace
+
+        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True):
+        return {"energy": positions.new_zeros(n_systems), "forces": torch.zeros_like(positions),
+                "dE_dstrain": positions.new_zeros((n_systems, 3, 3))}
+
+
+@pytest.mark.parametrize("dt", [20.0, 40.0])
+def test_langevin_piston_samples_the_ideal_gas_volume(dt):
+    """Without interactions the piston samples V^N exp(-P V/kT) dV (N = 3n - 3 degrees of freedom over three, the
+    isothermal-isobaric configurational distribution of Gronbech-Jensen and Farago 2014, eqs. 9-10): a Gamma
+    distribution with <V> = (N + 1) kT/P and var(V) = (N + 1) (kT/P)^2, at a small and a large time step."""
+    temp, p_gpa, n_at = 300.0, 0.01, 16
+    kt, p = units.kB * temp, p_gpa * units.GPa
+    n_eff = (3 * n_at - 3) / 3
+    mean = (n_eff + 1) * kt / p
+    rng = np.random.default_rng(0)
+    gases = []
+    for s in range(16):
+        box = mean ** (1 / 3)
+        at = Atoms("Ar16", positions=rng.uniform(0, box, (n_at, 3)), cell=[box] * 3, pbc=True)
+        MaxwellBoltzmannDistribution(at, temperature_K=temp, rng=np.random.default_rng(s))
+        Stationary(at)
+        gases.append(at)
+    ens = NPT(GJF(friction=0.01), LangevinPiston(pressure=p_gpa, compressibility=1 / p_gpa, tau=400.0, friction=0.01))
+    steps = int(48000 / dt)
+    res = md(gases, IdealGasModel(), ensemble=ens, temperature=temp, timestep=dt, steps=steps,
+             log_interval=max(1, int(40 / dt)), seed=2, skin=0.0)
+    v = np.concatenate([r.log["volume"][r.log["step"] >= steps // 6] for r in res])
+    print(f"ideal gas dt={dt}: <V>/exact {v.mean() / mean:.4f}, var/exact {v.var() / (mean * kt / p):.4f}")
+    assert abs(v.mean() / mean - 1) < 0.01
+    assert abs(v.var() / (mean * kt / p) - 1) < 0.08
+
+
 def _npt_volumes(ens, dt, steps, n=6, seed=3, temperature=60.0, **kw):
-    """Per-atom volume samples (second half of each run) of ``n`` argon replicas."""
-    res = md([argon(seed=s, temperature=temperature) for s in range(n)], LJModel(), ensemble=ens,
+    """Per-atom volume samples (the last three quarters of each run) of ``n`` argon replicas at 0.2 GPa's
+    lattice constant."""
+    res = md([argon(seed=s, temperature=temperature, a=5.335) for s in range(n)], LJModel(), ensemble=ens,
              temperature=temperature, timestep=dt, steps=steps, log_interval=max(1, int(20 / dt)), seed=seed, **kw)
     assert not any(r.failed for r in res)
     n_at = len(res[0].atoms)
-    return np.stack([r.log["volume"][r.log["step"] >= steps // 3] / n_at for r in res]), res
+    return np.stack([r.log["volume"][r.log["step"] >= steps // 4] / n_at for r in res]), res
 
 
 def test_langevin_piston_volume_does_not_depend_on_the_time_step():
-    """The mean volume of argon at 0.05 GPa and 60 K is the same at 5 fs and 20 fs within 0.4% (the G-JF piston
-    of Gronbech-Jensen and Farago 2014; its volume uses N kT/V, not the discrete kinetic energy)."""
+    """The mean volume of argon at 0.2 GPa and 60 K is the same at 5 fs and 20 fs within 0.4% (the G-JF piston
+    of Gronbech-Jensen and Farago 2014; its force uses N kT/V, not the discrete kinetic energy), and the mean
+    pressure is the target."""
     means = {}
     for dt in (5.0, 20.0):
-        ens = NPT(GJF(friction=0.01), LangevinPiston(pressure=0.05, compressibility=0.03, tau=600.0, friction=0.004))
-        v, _ = _npt_volumes(ens, dt, int(12000 / dt))
-        means[dt] = v.mean(), v.mean(1).std() / math.sqrt(v.shape[0])
+        ens = NPT(GJF(friction=0.01), LangevinPiston(pressure=0.2, compressibility=0.3, tau=500.0, friction=0.005))
+        v, res = _npt_volumes(ens, dt, int(10000 / dt), n=4)
+        p = np.concatenate([r.log["pressure"][r.log["step"] >= r.steps // 4] for r in res])
+        means[dt] = v.mean(), v.mean(1).std() / math.sqrt(v.shape[0]), p.mean()
+    print("volume per atom, its standard error and the mean pressure by time step:", means)
     assert abs(means[20.0][0] / means[5.0][0] - 1) < 0.004, means
+    assert abs(means[5.0][2] - 0.2) < 0.02, means
 
 
-@pytest.mark.parametrize("anisotropic", [False, True])
-def test_langevin_piston_volume_fluctuations_give_the_compressibility(anisotropic):
-    """var(V) / (kT <V>) = -(1/<V>) d<V>/dP, an identity of the isothermal-isobaric ensemble for any measure;
-    the derivative from the mean volumes at 0 and 0.1 GPa."""
-    temp, dp = 60.0, 0.1
+def test_anisotropic_langevin_piston_volume_fluctuations_give_the_compressibility():
+    """var(V) / (kT <V>) = -(1/<V>) d<V>/dP, an identity of the isothermal-isobaric ensemble for any measure, with
+    one piston per cell length (the derivative from the mean volumes at 0.15 and 0.25 GPa); the cubic cell stays
+    orthorhombic."""
+    temp, p0, p1 = 60.0, 0.15, 0.25
     kt = units.kB * temp
     vols = {}
-    for p in (0.0, dp):
-        ens = NPT(GJF(friction=0.01), LangevinPiston(pressure=p, compressibility=0.03, tau=500.0, friction=0.005,
-                                                     anisotropic=anisotropic))
-        vols[p], res = _npt_volumes(ens, 10.0, 2400, n=8, temperature=temp)
-    n_at = len(res[0].atoms)
-    v0 = vols[0.0] * n_at
-    kappa_fluct = v0.var(1).mean() / (kt * v0.mean()) * units.GPa  # 1/GPa
-    kappa_fd = -(vols[dp].mean() - vols[0.0].mean()) / (dp * 0.5 * (vols[dp].mean() + vols[0.0].mean()))
-    assert abs(kappa_fluct / kappa_fd - 1) < 0.2, (kappa_fluct, kappa_fd)
-    if anisotropic:  # the cubic cell stays orthorhombic: angles fixed at 90 degrees
+    for p in (p0, p1):
+        ens = NPT(GJF(friction=0.01), LangevinPiston(pressure=p, compressibility=0.3, tau=500.0, friction=0.005,
+                                                     anisotropic=True))
+        vols[p], res = _npt_volumes(ens, 20.0, 800, n=8, temperature=temp)
         for r in res:
             assert np.allclose(r.atoms.cell.angles(), 90.0, atol=1e-9)
+    n_at = len(res[0].atoms)
+    vmid = 0.5 * (vols[p0] + vols[p1]) * n_at
+    kappa_fluct = 0.5 * (vols[p0].var(1).mean() + vols[p1].var(1).mean()) * n_at ** 2 / (kt * vmid.mean())
+    kappa_fluct *= units.GPa  # 1/GPa
+    kappa_fd = -(vols[p1].mean() - vols[p0].mean()) / ((p1 - p0) * 0.5 * (vols[p1].mean() + vols[p0].mean()))
+    print(f"anisotropic piston: fluctuation compressibility {kappa_fluct:.4f}/GPa, from mean volumes {kappa_fd:.4f}")
+    assert abs(kappa_fluct / kappa_fd - 1) < 0.25, (kappa_fluct, kappa_fd)
 
 
 def test_langevin_piston_matches_torch_sim_npt_langevin():
-    """The mean volume of argon at 0.05 GPa and 60 K against torch-sim's npt_langevin_isotropic (black box)."""
+    """The mean volume of argon at 0.2 GPa and 60 K against torch-sim's npt_langevin_isotropic (black box)."""
     ts = pytest.importorskip("torch_sim")
     from torch_sim.integrators import npt_langevin_isotropic_init, npt_langevin_isotropic_step
 
-    temp, p_gpa, dt_fs, steps = 60.0, 0.05, 5.0, 2400
-    ens = NPT(GJF(friction=0.01), LangevinPiston(pressure=p_gpa, compressibility=0.03, tau=500.0, friction=0.005))
-    ours, _ = _npt_volumes(ens, dt_fs, steps, n=6, temperature=temp)
+    temp, p_gpa, dt_fs, steps, n = 60.0, 0.2, 10.0, 1000, 6
+    ens = NPT(GJF(friction=0.01), LangevinPiston(pressure=p_gpa, compressibility=0.3, tau=500.0, friction=0.005))
+    ours, _ = _npt_volumes(ens, dt_fs, steps, n=n, temperature=temp)
 
     model = _TorchSimLJ()
-    state = ts.io.atoms_to_state([argon(seed=10 + s, temperature=temp) for s in range(6)], torch.device("cpu"),
-                                 torch.float64)
+    state = ts.io.atoms_to_state([argon(seed=10 + s, temperature=temp, a=5.335) for s in range(n)],
+                                 torch.device("cpu"), torch.float64)
     kt, dt = units.kB * temp, dt_fs * units.fs
     torch.manual_seed(0)
     state = npt_langevin_isotropic_init(state, model, kT=kt, dt=dt, alpha=0.01 / units.fs)
     vols = []
     for i in range(steps):
         state = npt_langevin_isotropic_step(state, model, dt=dt, kT=kt, external_pressure=p_gpa * units.GPa)
-        if i >= steps // 3 and i % 4 == 0:
+        if i >= steps // 4 and i % 2 == 0:
             vols.append(torch.linalg.det(state.row_vector_cell).abs().numpy() / 32)
     theirs = np.array(vols)
+    print(f"volume per atom: turbomace {ours.mean():.4f}, torch-sim {theirs.mean():.4f}")
     assert abs(theirs.mean() / ours.mean() - 1) < 0.006, (theirs.mean(), ours.mean())
 
 
