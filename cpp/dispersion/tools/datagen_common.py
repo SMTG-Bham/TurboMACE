@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import struct
@@ -346,6 +347,58 @@ def parse_constants(reader: SourceReader, source: str = "mctc-lib") -> Constants
     autoaa = bohr * 1e10
     aatoau = 1.0 / autoaa
     return Constants(aatoau=aatoau, autoaa=autoaa, pi=pi, codata=codata)
+
+
+SQRT_Z_EXPR = "sqrt(0.5_wp*(r4_over_r2*[(sqrt(real(idum,wp)),idum=1,max_elem)]))"
+
+
+def parse_r4r2(reader: SourceReader, source: str, relpath: str) -> list[float]:
+    """Return ``sqrt_z_r4_over_r2`` evaluated in upstream operation order."""
+    statements = fortran_statements(reader.text(source, relpath))
+    max_elem = int_parameter(statements, "max_elem")
+    match = find_one(
+        statements,
+        r"real\(wp\), parameter :: r4_over_r2\(max_elem\) = \[(.*)\]",
+    )
+    r4_over_r2 = parse_real_list(match.group(1))
+    if len(r4_over_r2) != max_elem:
+        msg = "r4_over_r2 length mismatch"
+        raise GenerationError(msg)
+    expr = find_one(
+        statements,
+        r"real\(wp\), parameter :: sqrt_z_r4_over_r2\(max_elem\) = (.*)",
+    )
+    if squash(expr.group(1)) != SQRT_Z_EXPR:
+        msg = f"sqrt_z_r4_over_r2 expression changed: {expr.group(1)!r}"
+        raise GenerationError(msg)
+    return [
+        math.sqrt(0.5 * (value * math.sqrt(float(z))))
+        for z, value in enumerate(r4_over_r2, start=1)
+    ]
+
+
+def parse_covalent_radii(
+    reader: SourceReader, source: str, relpath: str, constants: Constants
+) -> list[float]:
+    """Return ``covalent_rad_d3 = (4/3) * aatoau * covalent_rad_2009`` in upstream order."""
+    statements = fortran_statements(reader.text(source, relpath))
+    max_elem = int_parameter(statements, "max_elem")
+    match = find_one(
+        statements,
+        r"real\(wp\), parameter :: covalent_rad_2009\(max_elem\) = aatoau \* \[(.*)\]",
+    )
+    radii = parse_real_list(match.group(1))
+    if len(radii) != max_elem:
+        msg = f"{relpath}: covalent_rad_2009 length mismatch"
+        raise GenerationError(msg)
+    scaled = find_one(statements, r"real\(wp\), parameter :: covalent_rad_d3\(max_elem\) = (.*)")
+    if squash(scaled.group(1)) != "4.0_wp/3.0_wp*covalent_rad_2009":
+        msg = f"{relpath}: covalent_rad_d3 expression changed: {scaled.group(1)!r}"
+        raise GenerationError(msg)
+    if "rad=covalent_rad_d3(num)" not in {squash(s) for s in statements}:
+        msg = f"{relpath}: get_covalent_rad no longer returns covalent_rad_d3"
+        raise GenerationError(msg)
+    return [(4.0 / 3.0) * (constants.aatoau * value) for value in radii]
 
 
 # --------------------------------------------------------------------------
