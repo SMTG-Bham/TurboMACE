@@ -92,7 +92,8 @@ def _vector(name, value, unit=True):
         n = float(np.linalg.norm(v))
         if n == 0:
             raise ValueError(f"{name} must not be the zero vector")
-        v = v / n
+        if abs(n - 1.0) > 1e-14:  # a unit vector is kept as it is, so the repr round-trips exactly
+            v = v / n
     return tuple(float(x) for x in v)
 
 
@@ -213,6 +214,8 @@ class _Packed:
 
     ``ctx`` is the batch (``system`` per atom, ``S``, ``cell`` (S, 3, 3), ``mass`` and the metric ``w`` per atom of
     :class:`BatchConstraints`)."""
+
+    projects = True  # False for restraints, which only add forces
 
     def add_forces(self, ctx, pos, forces, energy):
         pass
@@ -509,6 +512,8 @@ class Hookean(Constraint):
 
 
 class _PackedHookean(_Packed):
+    projects = False
+
     def __init__(self, pair, image, k, rt, psys, patom, point, pk, prt, ptsys):
         self.pair, self.image, self.k, self.rt, self.psys = pair, image, k, rt, psys
         self.patom, self.point, self.pk, self.prt, self.ptsys = patom, point, pk, prt, ptsys
@@ -565,6 +570,8 @@ class ExternalForce(Constraint):
 
 
 class _PackedExternal(_Packed):
+    projects = False
+
     def __init__(self, pair, image, f, sys):
         self.pair, self.image, self.f, self.sys = pair, image, f, sys
 
@@ -945,6 +952,7 @@ class BatchConstraints:
             free[torch.as_tensor(data["idx"] + off, dtype=torch.int64, device=device)] = 0.0
         self.w_bonds = w * free
         self.packed = [cls.pack(entries, self) for cls, entries in sorted(groups.items(), key=lambda kv: kv[0].order)]
+        self.proj = [p for p in self.packed if p.projects]
         self.has_cell = FixSymmetry in groups
 
     @staticmethod
@@ -963,27 +971,56 @@ class BatchConstraints:
         ctx.w, ctx.w_bonds, ctx.mass, ctx.device = self.w, self.w_bonds, self.mass, self.device
         return ctx
 
+    # Several constraint classes in one batch (e.g. a bond whose atom also lies in a fixed plane): the projections
+    # are applied in turn until nothing changes (alternating projections, which converge to the projection onto the
+    # intersection; J. von Neumann, Functional Operators II, Princeton 1950, Thm. 13.7). One class: a single pass.
+    ALTERNATE_TOL = 1e-12  # relative to the field's largest entry (positions: to at least 1 Angstrom)
+    ALTERNATE_MAX = 1000
+
+    def _alternate(self, apply, x, floor=1e-300):
+        apply()
+        if len(self.proj) < 2:
+            return
+        for _ in range(self.ALTERNATE_MAX):
+            prev = x.clone()
+            apply()
+            change = float((x - prev).abs().max()) if x.numel() else 0.0
+            if change <= self.ALTERNATE_TOL * max(float(x.abs().max()) if x.numel() else 0.0, floor):
+                return
+        warnings.warn("constraints: the alternating projections of several constraints did not converge "
+                      f"({self.ALTERNATE_MAX} rounds); are they compatible?", RuntimeWarning, stacklevel=3)
+
     def forces(self, batch, pos, forces, energy):
         """Add the restraint forces and energies, then project the forces (in place): ``f <- P(w f) / w``."""
         ctx = self._ctx(batch)
         for p in self.packed:
             p.add_forces(ctx, pos, forces, energy)
+        if not self.proj:
+            return
         a = forces * self.w[:, None]
-        for p in self.packed:
-            p.project(ctx, a, pos)
+        self._alternate(lambda: [p.project(ctx, a, pos) for p in self.proj], a)
         forces.copy_(a / self.w[:, None])
 
     def project(self, batch, u, pos):
         """Project a displacement-like field ``u`` (velocities, steps) in place."""
         ctx = self._ctx(batch)
-        for p in self.packed:
-            p.project(ctx, u, pos)
+        self._alternate(lambda: [p.project(ctx, u, pos) for p in self.proj], u)
 
     def adjust_positions(self, batch, x_old, x_new):
         """Move ``x_new`` back onto the constraints (in place), from ``x_old``."""
         ctx = self._ctx(batch)
-        for p in self.packed:
-            p.adjust_positions(ctx, x_old, x_new)
+        if not self.proj:
+            return
+        delta = x_new - x_old  # alternate on the displacement (its scale sets the tolerance)
+
+        def apply():
+            x_new.copy_(x_old + delta)
+            for p in self.proj:
+                p.adjust_positions(ctx, x_old, x_new)
+            delta.copy_(x_new - x_old)
+
+        self._alternate(apply, delta, floor=1.0)
+        x_new.copy_(x_old + delta)
 
     def cell(self, batch, g):
         """Symmetrise a per-system cell gradient or step ``(S, 3, 3)`` (identity without :class:`FixSymmetry`)."""

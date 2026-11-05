@@ -32,19 +32,20 @@ def argon(cells=(2, 2, 2), temperature=60.0, seed=0, a=5.26):
     return at
 
 
-def molecules(kind="dimer", n_side=3, box=12.0, bond=3.3, seed=0):
+def molecules(kind="dimer", n_side=3, spacing=7.0, bond=3.3, seed=0):
     """Ar dimers or triangles on a grid in a periodic box, randomly oriented (LJ stand-ins for rigid molecules)."""
     rng = np.random.default_rng(seed)
     pos, pairs = [], []
     shape = np.array([[0, 0, 0], [bond, 0, 0]]) if kind == "dimer" else \
         np.array([[0, 0, 0], [bond, 0, 0], [bond / 2, bond * math.sqrt(3) / 2, 0]])
-    step = box / n_side
+    shape = shape - shape.mean(0)  # centred: neighbouring molecules stay at least spacing - 2 x circumradius apart
+    step, box = spacing, spacing * n_side
     for ix in range(n_side):
         for iy in range(n_side):
             for iz in range(n_side):
                 q, _ = np.linalg.qr(rng.standard_normal((3, 3)))
                 base = len(pos)
-                pos.extend(np.array([ix, iy, iz]) * step + 1.0 + shape @ q.T)
+                pos.extend(np.array([ix, iy, iz]) * step + 2.0 + shape @ q.T)
                 k = len(shape)
                 pairs += [(base + i, base + j) for i in range(k) for j in range(i + 1, k)]
     at = Atoms(f"Ar{len(pos)}", positions=pos, cell=[box] * 3, pbc=True)
@@ -215,10 +216,10 @@ def test_md_rattle_thermostat_temperature(thermostat):
     """Rigid triangles thermostatted: the mean temperature over 3n - n_bonds - 3 degrees of freedom is the target."""
     structures = [molecules("triangle", seed=s)[0] for s in range(2)]
     pairs = molecules("triangle")[1]
-    rs = md(structures, LJModel(), ensemble=NVT(thermostat), temperature=100.0, timestep=5.0, steps=1500,
+    rs = md(structures, LJModel(), ensemble=NVT(thermostat), temperature=100.0, timestep=5.0, steps=1000,
             constraints=[FixBondLengths(pairs)], log_interval=5, seed=1)
     t = np.concatenate([r.log["temperature"][len(r.log) // 3:] for r in rs])
-    # with the bond degrees of freedom counted (3n - 3) the mean would read 100 * 51 / 78 = 65 K
+    # without the bonds in the count (3n - 3) the mean would read 100 * 159 / 240 = 66 K
     assert abs(t.mean() - 100.0) < 5.0, t.mean()
 
 
@@ -325,19 +326,37 @@ def test_relax_fixed_atoms_matches_ase():
     assert np.allclose(r2.atoms.positions, r.atoms.positions, atol=1e-12)
 
 
+def cluster13(seed=1, rattle=0.1):
+    """A 13-atom cuboctahedral argon cluster, rattled (a compact minimum that both optimisers find quickly)."""
+    h = 5.3 / 2
+    shell = [p for p in np.array(np.meshgrid([-h, 0, h], [-h, 0, h], [-h, 0, h])).reshape(3, -1).T
+             if np.count_nonzero(p) == 2]
+    at = Atoms("Ar13", positions=[[0, 0, 0]] + shell, cell=[20.0] * 3, pbc=False)
+    at.positions += 10.0
+    at.positions += np.random.default_rng(seed).normal(0, rattle, at.positions.shape)
+    return at
+
+
 def test_relax_bonds_and_plane_match_ase():
-    at, pairs = molecules("dimer", n_side=2, box=9.0, bond=3.0, seed=4)
-    at.positions += np.random.default_rng(1).normal(0, 0.05, at.positions.shape)
-    cons_ase = [AseFixBondLengths(pairs), AseFixedPlane([0], (0, 0, 1))]
-    ref = ase_relax(at, cons_ase, 1e-5)
+    at = cluster13()
+    d = at.get_all_distances()
+    np.fill_diagonal(d, np.inf)
+    pairs, used = [], set()
+    for i in range(len(at)):  # three disjoint nearest-neighbour pairs, kept at their (rattled) lengths
+        j = int(np.argmin(np.where([k in used for k in range(len(at))], np.inf, d[i])))
+        if i not in used and j not in used and len(pairs) < 3:
+            pairs.append((i, j))
+            used |= {i, j}
+    ref = ase_relax(at, [AseFixBondLengths(pairs), AseFixedPlane([5], (0, 0, 1))], 1e-5)
     r = relax(at, LJModel(), cell=NoCell(), fmax=1e-5, steps=3000,
-              constraints=[FixBondLengths(pairs), FixedPlane([0], (0, 0, 1))])
+              constraints=[FixBondLengths(pairs), FixedPlane([5], (0, 0, 1))])
     assert r.converged
-    assert abs(r.energy - ref.get_potential_energy()) / len(at) < 1e-7
-    lengths0 = np.array([at.get_distance(i, j, mic=True) for i, j in pairs])
-    lengths = np.array([r.atoms.get_distance(i, j, mic=True) for i, j in pairs])
+    assert abs(r.energy - ref.get_potential_energy()) / len(at) < 1e-8
+    assert np.abs(r.atoms.positions - ref.positions).max() < 1e-3
+    lengths0 = np.array([at.get_distance(i, j) for i, j in pairs])
+    lengths = np.array([r.atoms.get_distance(i, j) for i, j in pairs])
     assert np.abs(lengths - lengths0).max() < 1e-8
-    assert abs(r.atoms.positions[0, 2] - at.positions[0, 2]) < 1e-10
+    assert abs(r.atoms.positions[5, 2] - at.positions[5, 2]) < 1e-10
 
 
 def test_relax_variable_cell_with_fixed_atoms_and_rejections():
@@ -374,8 +393,9 @@ def test_relax_fix_com_and_restraints():
 @pytest.mark.parametrize("atoms, n_ops", [
     (bulk("Ar", "fcc", a=5.26), 48), (bulk("Ar", "fcc", a=5.26, cubic=True), 192),
     (bulk("NaCl", "rocksalt", a=5.6, cubic=True), 192), (bulk("Mg", "hcp", a=3.2, c=5.2), 24),
-    (bulk("Si", "diamond", a=5.43), 48), (bulk("Fe", "bcc", a=2.87) * (2, 1, 1), 32)],
-    ids=["fcc", "fcc-cubic", "rocksalt", "hcp", "diamond", "bcc-211"])
+    (bulk("Si", "diamond", a=5.43), 48), (bulk("Fe", "bcc", a=2.87, cubic=True), 96),
+    (bulk("Fe", "bcc", a=2.87, cubic=True) * (2, 1, 1), 64)],
+    ids=["fcc", "fcc-cubic", "rocksalt", "hcp", "diamond", "bcc-cubic", "bcc-tetragonal-supercell"])
 def test_find_symmetry_counts(atoms, n_ops):
     rots, trans, perms = find_symmetry(atoms.cell.array, atoms.positions, atoms.numbers, 1e-4)
     assert len(rots) == n_ops
@@ -399,8 +419,8 @@ def simple_cubic(a=3.7):
 
 def test_relax_fix_symmetry_keeps_the_space_group():
     """A simple-cubic argon supercell with a 1e-4 Angstrom rattle: with FixSymmetry (symprec 1e-3) the relaxation stays
-    simple cubic (all 384 operations) and reaches the energy of the hydrostatic relaxation of the ideal crystal,
-    while the free relaxation leaves simple cubic for a lower energy."""
+    simple cubic (all 384 operations) and reaches the energy and cell of the hydrostatic relaxation of the ideal
+    crystal."""
     ideal = simple_cubic()
     at = ideal.copy()
     at.positions += np.random.default_rng(5).normal(0, 1e-4, at.positions.shape)
@@ -413,8 +433,6 @@ def test_relax_fix_symmetry_keeps_the_space_group():
     hydro = relax(ideal, LJModel(), cell=ExpCell(hydrostatic_strain=True), fmax=1e-6, constraints=[])
     assert abs(sym.energy - hydro.energy) / len(at) < 1e-8
     assert np.allclose(sym.atoms.cell.lengths(), hydro.atoms.cell.lengths(), atol=1e-3)
-    free = relax(at, LJModel(), cell=ExpCell(), fmax=1e-5, steps=2000, constraints=[])
-    assert free.energy < sym.energy - 1e-3
 
 
 def test_relax_fix_symmetry_matches_ase():

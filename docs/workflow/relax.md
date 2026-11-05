@@ -109,10 +109,10 @@ cell). The others, and any constraint with `domains`, raise `NotImplementedError
 Tests (`tests/test_constraints.py`, ASE's `LBFGS` with the same Lennard-Jones potential as the oracle): `FixAtoms`
 on a rattled crystal reaches ASE's minimum (energy within 1e-8 eV/atom, positions within 1e-3 Å) with the fixed atoms
 exactly in place; rigid dimers with `FixBondLengths` and a `FixedPlane` reach ASE's minimum within 1e-7 eV/atom with
-the bond lengths kept to 1e-8 Å; `find_symmetry` gives 48 (fcc, diamond), 192 (cubic fcc and rock salt), 24 (hcp)
-and 32 operations (a bcc 2x1x1 supercell); a simple-cubic supercell rattled by 1e-4 Å keeps all 384 operations with
-`FixSymmetry` and reaches the energy of the hydrostatic relaxation of the ideal crystal, while the free relaxation
-leaves simple cubic for a lower energy. The comparison with ASE's `FixSymmetry` needs spglib and is skipped without
+the bond lengths kept to 1e-8 Å; `find_symmetry` gives 48 (fcc, diamond), 192 (cubic fcc and rock salt), 24 (hcp),
+96 (cubic bcc) and 64 operations (its tetragonal 2x1x1 supercell), each mapping the crystal onto itself; a
+simple-cubic 2x2x2 supercell rattled by 1e-4 Å keeps all 384 operations with `FixSymmetry` (variable cell) and
+reaches the energy and cell of the hydrostatic relaxation of the ideal crystal. The comparison with ASE's `FixSymmetry` needs spglib and is skipped without
 it (spglib is not installed on the cluster environment used here).
 
 ## Batching and refill
