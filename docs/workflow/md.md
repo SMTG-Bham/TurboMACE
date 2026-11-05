@@ -247,6 +247,11 @@ call (`checkpoint_dir`, `checkpoint_interval`: a chain of jobs repeats one comma
 domain boundaries by measured work. `domains` needs a fully periodic structure, a positive `skin` and one
 structure per call: batches of structures go to `turbomace.MultiGPU`.
 
+## Global search
+
+Minima hopping (Goedecker 2004) uses batched NVE `md` runs as its escape moves; it and basin hopping are
+documented with the relaxer, in {doc}`relax` ("Global search").
+
 ## Neighbour lists
 
 The driver uses TurboMACE's own lists, as the relaxer does: the GPU cell list ({func}`turbomace.neighbors.cuda_neighbor_list`) on CUDA, the native list once per structure on the CPU. Lists are built at `r_max + skin` and reused while no pair can have entered the cutoff; a reused list gives the same trajectory as rebuilding every step.
