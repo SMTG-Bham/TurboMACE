@@ -82,10 +82,7 @@ def mps_graph(o):
 
 def engine_on_mps(tm, o, version=-1, **kw):
     res = tm.compute_torch(**mps_graph(o), version=version, **kw)
-    vol = np.abs(np.linalg.det(o["cell"]))
-    out = {k: v.cpu().double().numpy() for k, v in res.items()}
-    out["stress"] = out["dE_dstrain"] / vol[:, None, None]
-    return out
+    return engine_on_mps_result(res, o)
 
 
 @mps

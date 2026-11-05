@@ -11,6 +11,7 @@ from typing import Callable, List, Sequence, Tuple
 import numpy as np
 
 from ._graph_version import next_graph_version
+from ._memory import _is_oom
 
 
 
@@ -57,7 +58,7 @@ def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction:
     try:
         return _cuda_nl_search(pos, cell_np, pbc_np, cutoff, sysidx, self_interaction, cells, receiver_limit)
     except RuntimeError as exc:
-        if "out of memory" in str(exc).lower() and not isinstance(exc, torch.cuda.OutOfMemoryError):
+        if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
             raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE neighbour list ({exc})") from exc
         raise
 
