@@ -59,6 +59,9 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
     from ..md.domains import SkinRule, gather_rows, setup, unwrapped, want_gather
     from .driver import BFGS_BUDGET, RelaxResult, RelaxStats
 
+    if getattr(optimizer, "uses_context", False):
+        raise NotImplementedError(f"{type(optimizer).__name__} does not run with domains= yet: its preconditioner "
+                                  "graph, solve and line search are not distributed; use FIRE, FIRE2, LBFGS or BFGS")
     if type(optimizer) not in DOMAIN_OPTIMIZERS:
         raise ValueError(f"domains= runs {', '.join(c.__name__ for c in DOMAIN_OPTIMIZERS)}, not {optimizer!r}")
     cellf = cell

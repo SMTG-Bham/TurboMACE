@@ -7,7 +7,8 @@ gradients in :mod:`turbomace.relax.cell`.
 
 from .driver import RelaxResult, RelaxStats, relax
 from .filters import CellFilter, ExpCell, NoCell
-from .optimizers import BFGS, FIRE, FIRE2, LBFGS, Optimizer
+from .optimizers import BFGS, FIRE, FIRE2, LBFGS, Optimizer, StepContext
+from .precon import Exp, PreconFIRE, PreconLBFGS, Preconditioner
 
-__all__ = ["BFGS", "CellFilter", "ExpCell", "FIRE", "FIRE2", "LBFGS", "NoCell", "Optimizer", "RelaxResult",
-           "RelaxStats", "relax"]
+__all__ = ["BFGS", "CellFilter", "Exp", "ExpCell", "FIRE", "FIRE2", "LBFGS", "NoCell", "Optimizer", "PreconFIRE",
+           "PreconLBFGS", "Preconditioner", "RelaxResult", "RelaxStats", "StepContext", "relax"]
