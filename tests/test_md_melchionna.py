@@ -95,7 +95,8 @@ def test_conserved_quantity_is_second_order():
         spread[dt] = np.ptp(h[:, 0])
     ratio = spread[8.0] / spread[4.0]
     assert 3.0 < ratio < 5.5, (spread, ratio)
-    assert spread[4.0] < 2e-4 * 32 * units.kB * 40.0 * 1e3, spread  # well below the thermal scale
+    # measured 2.0e-4 eV at dt = 4 fs; N kT = 0.11 eV, so the bound is 0.5% of the thermal energy
+    assert spread[4.0] < 5e-3 * 32 * units.kB * 40.0, spread
 
 
 def test_pre_step_runs_components_in_reverse_order():
@@ -120,6 +121,28 @@ def test_triangular_cell_stays_triangular_and_batching_does_not_matter():
     assert np.abs(c - a.cell.array).max() > 0.05  # the cell moved, shape included
     np.testing.assert_allclose(both[1].atoms.cell.array, c, rtol=0, atol=1e-10)
     np.testing.assert_allclose(both[1].atoms.positions, alone.atoms.positions, rtol=0, atol=1e-9)
+
+
+def test_translated_start_runs_the_same_dynamics_with_the_same_rebuilds():
+    """The dilation acts about the origin, so fractional coordinates are fixed by it: a rigidly translated start
+    gives the same cell, fractional coordinates shifted by the same constant, and the same neighbour-list
+    rebuilds (about the centre of mass the translation counted as displacement: 168 rebuilds instead of 20)."""
+    ens = NPT(MelchionnaThermostat(tau=100.0), Melchionna(pressure=0.5, compressibility=0.3, tau=200.0))
+    kw = dict(ensemble=ens, temperature=40.0, timestep=5.0, steps=200, log_interval=200, return_stats=True)
+    shift = np.array([200.0, 200.0, 200.0])
+    runs = []
+    for d in (np.zeros(3), shift):
+        a = argon(seed=0)
+        a.positions += d
+        res, stats = md([a], LJModel(), **kw)
+        runs.append((res[0], stats.rebuilds))
+    (r0, n0), (r1, n1) = runs
+    assert n1 == n0, (n0, n1)
+    np.testing.assert_allclose(r1.atoms.cell.array, r0.atoms.cell.array, rtol=0, atol=1e-9)
+    assert abs(r1.atoms.get_volume() / argon().get_volume() - 1) > 0.01  # the cell moved
+    df = r1.atoms.cell.scaled_positions(r1.atoms.positions) - r0.atoms.cell.scaled_positions(r0.atoms.positions)
+    df -= df[0]
+    np.testing.assert_allclose(df - np.round(df), 0, atol=1e-8)
 
 
 def _rotation(seed):
@@ -170,10 +193,14 @@ TAU_T, TAU_P, BETA = 100.0, 300.0, 0.3  # fs, fs, 1/GPa
 DT, N, EQ = 5.0, 800, 160  # fs, steps, equilibration steps
 
 
-def test_mean_pressure_temperature_and_volume_against_ase():
-    """Two seeded replicas, 4 ps each: mean pressure and temperature at the targets, and the mean volume of ASE's
-    MelchionnaNPT (black-box oracle: public API only) on the same potential, state point and coupling times.
-    (Measured: 0.101 GPa, 40.4 K, 1265.9 A^3 against ASE's 1266.2 A^3.)"""
+def test_statistics_against_ase():
+    """Two seeded replicas, 4 ps each, against ASE's MelchionnaNPT (black-box oracle: public API only) on the same
+    potential, state point, coupling times and starts. Means: pressure and temperature at the targets, volume and
+    kinetic energy as ASE's (the kinetic energy fixes the thermostat's degrees of freedom: 3N vs 3N - 3 moves it by
+    3%). Fluctuations: the standard deviations of V and K as ASE's, and the volume trajectory follows ASE's (its
+    correlation with ASE's V(t) is set by the barostat mass and the coupling: twice the mass makes it 0.5).
+    (Measured: 0.101 GPa, 40.4 K; V 1265.9 vs 1266.2 A^3, std(V) 82.2 vs 82.7 A^3, mean K and std(K) within 0.3%
+    and 3% of ASE's, correlation of V(t) 0.99.)"""
     from ase.md.melchionna import MelchionnaNPT
 
     seeds = (0, 1)
@@ -181,22 +208,32 @@ def test_mean_pressure_temperature_and_volume_against_ase():
     res = md([_start(s) for s in seeds], LJModel(), ensemble=ens, temperature=T, timestep=DT, steps=N,
              log_interval=5)
     keep = res[0].log["step"] > EQ
+    n_dof = 3 * len(_start(0)) - 3  # momentum fixed: what the logged temperature divides by
     p = np.concatenate([r.log["pressure"][keep] for r in res])
     t = np.concatenate([r.log["temperature"][keep] for r in res])
-    v = np.mean([r.log["volume"][keep].mean() for r in res])
-    assert abs(p.mean() - P) < 0.03, p.mean()
-    assert abs(t.mean() / T - 1) < 0.1, t.mean()
-    ase_v = []
+    v = np.stack([r.log["volume"][keep] for r in res])
+    k = 0.5 * n_dof * units.kB * t
+    ase_v, ase_k = [], []
     for s in seeds:
         at = _start(s)
         at.calc = LJCalculator()
         dyn = MelchionnaNPT(at, timestep=DT * units.fs, temperature_K=T, externalstress=P * units.GPa,
                             ttime=TAU_T * units.fs, pfactor=(TAU_P * units.fs) ** 2 / (BETA / units.GPa))
-        vols = []
         for i in range(N // 5):
             dyn.run(5)
             if 5 * (i + 1) > EQ:
-                vols.append(at.get_volume())
-        ase_v.append(np.mean(vols))
+                ase_v.append(at.get_volume())
+                ase_k.append(at.get_kinetic_energy())
+    ase_v, ase_k = np.array(ase_v).reshape(v.shape), np.array(ase_k)
+    corr = min(np.corrcoef(v[i], ase_v[i])[0, 1] for i in range(len(seeds)))
+    print(f"P {p.mean():.4f} T {t.mean():.3f} V {v.mean():.2f}/{ase_v.mean():.2f} std(V) {v.std():.2f}/"
+          f"{ase_v.std():.2f} K {k.mean():.5f}/{ase_k.mean():.5f} std(K) {k.std():.5f}/{ase_k.std():.5f} "
+          f"corr {corr:.4f}")
+    assert abs(p.mean() - P) < 0.03, p.mean()
+    assert abs(t.mean() / T - 1) < 0.05, t.mean()
     # the volume moves by beta dP = 3% per 0.1 GPa: 1% resolves the state point
-    assert abs(v / np.mean(ase_v) - 1) < 0.01, (v, ase_v)
+    assert abs(v.mean() / ase_v.mean() - 1) < 0.01, (v.mean(), ase_v.mean())
+    assert abs(k.mean() / ase_k.mean() - 1) < 0.01, (k.mean(), ase_k.mean())
+    assert abs(v.std() / ase_v.std() - 1) < 0.1, (v.std(), ase_v.std())
+    assert abs(k.std() / ase_k.std() - 1) < 0.1, (k.std(), ase_k.std())
+    assert corr > 0.9, corr

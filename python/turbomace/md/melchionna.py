@@ -21,6 +21,15 @@ is conserved (``dK/dt + dE/dt = -V eta:P - 2 zeta K``; the barostat and thermost
 projection on a subspace of ``eta`` keeps the cancellation because ``eta`` lies in it). :meth:`Melchionna.energy`
 and :meth:`MelchionnaThermostat.energy` return the extra terms per system, for monitoring ``H'``.
 
+This module dilates about the origin instead, ``dr/dt = p/m + eta r`` (Hoover's original form). The two flows differ
+only by a uniform translation of every atom: the difference ``d = r - r_MCH`` obeys ``dd/dt = eta d + eta R0``,
+the same for all atoms, and forces, the virial, the momenta and ``H'`` do not depend on a uniform translation of a
+periodic system. Dilating about the origin keeps each atom's fractional coordinates fixed under the cell change,
+so the strain-aware neighbour-list skin rule (:func:`turbomace.neighbors.skin_bound`, measured against the affine
+map about the origin) sees no spurious displacement and the domains see no migration from the dilation; dilating
+about ``R0`` would move every atom by ``R0 (exp(eta dt) - 1)``, which grows with the box and multiplies the
+neighbour-list rebuilds. The trajectory is the MCH one up to that uniform translation.
+
 Rotations of the cell are excluded as MCH do, by keeping ``h`` triangular: here ``eta`` is upper triangular in row
 convention (``cell_dot = cell eta^T``) in a frame fixed by the input cell (its third vector along ``z``, the second
 in the ``yz`` plane, as ASE's upper-triangular boxes). An input cell in any orientation keeps that orientation: its
@@ -32,7 +41,7 @@ flow above into pieces that are each integrated exactly, fitted to the stages of
     PRE_STEP   barostat:   eta += dt/4 F_eta;  p <- p exp(-eta dt/2);  eta += dt/4 F_eta
                thermostat: zeta += dt/4 F_zeta; p <- p exp(-zeta dt/2); xi += zeta dt/2; zeta += dt/4 F_zeta
     kick       p += dt/2 F
-    drift      r += dt/2 p/m;  MID: r <- R0 + (r - R0) exp(eta dt), h <- h exp(eta dt);  r += dt/2 p/m
+    drift      r += dt/2 p/m;  MID: r <- r exp(eta dt), h <- h exp(eta dt);  r += dt/2 p/m
     forces, virial
     kick       p += dt/2 F
     POST_STEP  thermostat, then barostat (the mirror of PRE_STEP)
@@ -147,8 +156,8 @@ class Melchionna(Barostat):
 
     Hoover-type deterministic barostat: an upper-triangular strain rate ``eta`` per system (in the frame of the
     input cell, see :mod:`turbomace.md.melchionna`) driven by the difference between the pressure tensor and the
-    hydrostatic target, ``deta/dt = V (P - P0 1)/W``; the cell and the positions (relative to the centre of
-    mass) follow ``eta``, and the momenta feel the friction ``-eta p``. All six components of the triangular cell
+    hydrostatic target, ``deta/dt = V (P - P0 1)/W``; the cell and the positions (about the origin: the MCH
+    dynamics up to a uniform translation) follow ``eta``, and the momenta feel the friction ``-eta p``. All six components of the triangular cell
     fluctuate unless ``mask`` fixes some. The cell keeps the input orientation. Pair it with
     :class:`MelchionnaThermostat` for the Melchionna NpT equations (deterministic, with the conserved quantity
     ``E_pot + K + thermostat.energy + barostat.energy``); a stochastic thermostat also works. Needs structures
@@ -217,10 +226,10 @@ class Melchionna(Barostat):
     def apply(self, st, stage):
         s, dt = st.cstate, st.dt
         if stage is Stage.MID:
-            e = torch.linalg.matrix_exp(self._lab(st) * dt)  # (S,3,3), row convention: x <- x e
-            com = st.centre_of_mass()
-            rel = st.pos - com[st.system]
-            st.pos.copy_(com[st.system] + torch.einsum("ni,nij->nj", rel, e[st.system]))
+            # (S,3,3), row convention: x <- x e. About the origin, not the centre of mass (module docstring): the
+            # same dynamics up to a uniform translation, and fractional coordinates stay fixed for the skin rule.
+            e = torch.linalg.matrix_exp(self._lab(st) * dt)
+            st.pos.copy_(torch.einsum("ni,nij->nj", st.pos, e[st.system]))
             cell = st.cell @ e
             st.set_cell(cell, st.volume * torch.linalg.det(e))
             return
