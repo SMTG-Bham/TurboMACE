@@ -8,6 +8,9 @@ Written from the papers (see :mod:`turbomace.md.integrators` for the formulas):
   (2007), eq. A7.
 * :class:`Berendsen`: weak coupling to a heat bath, H. J. C. Berendsen, J. P. M. Postma, W. F. van Gunsteren,
   A. DiNola and J. R. Haak, J. Chem. Phys. 81, 3684 (1984), eq. 11.
+* :class:`NoseHooverChain`: Nose-Hoover chains, G. J. Martyna, M. L. Klein and M. Tuckerman, J. Chem. Phys. 97,
+  2635 (1992), integrated with the reversible Trotter / Suzuki-Yoshida scheme of G. J. Martyna, M. E. Tuckerman,
+  D. J. Tobias and M. L. Klein, Mol. Phys. 87, 1117 (1996).
 
 Units: times in fs, friction in 1/fs.
 """
@@ -15,13 +18,15 @@ Units: times in fs, friction in 1/fs.
 from __future__ import annotations
 
 import math
+import numbers
 
 import torch
+from ase import units
 
 from . import integrators as integ
 from .component import Stage, Thermostat, positive
 
-__all__ = ["Berendsen", "Bussi", "Langevin", "Thermostat"]
+__all__ = ["Berendsen", "Bussi", "Langevin", "NoseHooverChain", "Thermostat"]
 
 
 class Langevin(Thermostat):
@@ -113,3 +118,142 @@ class Berendsen(Thermostat):
         ratio = target / torch.where(ok, k, torch.ones_like(k))
         lam = torch.sqrt((1 + (st.timestep / self.tau) * (ratio - 1)).clamp_min(0))
         st.vel.mul_(torch.where(ok, lam, torch.ones_like(lam))[st.system][:, None])
+
+
+def _count(name, value, allowed=None):
+    """``value`` as an int, or ``ValueError`` unless it is a positive integer (in ``allowed`` when given)."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    if allowed is not None and value not in allowed:
+        raise ValueError(f"{name} must be one of {', '.join(map(str, allowed))}, got {value!r}")
+    return int(value)
+
+
+# Suzuki-Yoshida weights of the higher-order factorisation of the chain propagator (Martyna, Tuckerman, Tobias and
+# Klein 1996; H. Yoshida, Phys. Lett. A 150, 262 (1990), whose solution A gives the 7-weight, 6th-order set).
+# Each set sums to one and is symmetric; sum w^3 = 0 for the 3- and 5-weight (4th-order) sets.
+def _yoshida_weights(n):
+    if n == 1:
+        return (1.0,)
+    if n == 3:
+        w = 1.0 / (2.0 - 2.0 ** (1.0 / 3.0))
+        return (w, 1.0 - 2.0 * w, w)
+    if n == 5:
+        w = 1.0 / (4.0 - 4.0 ** (1.0 / 3.0))
+        return (w, w, 1.0 - 4.0 * w, w, w)
+    w1, w2, w3 = 0.784513610477560, 0.235573213359357, -1.17767998417887
+    w4 = 1.0 - 2.0 * (w1 + w2 + w3)
+    return (w1, w2, w3, w4, w3, w2, w1)
+
+
+class NoseHooverChain(Thermostat):
+    """Nose-Hoover chain thermostat (Martyna, Klein and Tuckerman 1992; integrator of Martyna, Tuckerman, Tobias
+    and Klein 1996).
+
+    Every system is coupled to its own chain of ``M = chain_length`` thermostat variables ``xi_j`` with momenta
+    ``p_j`` and masses ``Q_1 = N_f kT tau^2``, ``Q_j = kT tau^2`` (``j > 1``; the choice of MKT 1992, with
+    ``tau = 1/omega`` the bath's time scale), ``N_f`` the system's degrees of freedom. The equations of motion of
+    MKT 1992 are::
+
+        dv/dt = F/m - (p_1/Q_1) v
+        dxi_j/dt = p_j / Q_j
+        dp_1/dt = 2K - N_f kT - (p_2/Q_2) p_1
+        dp_j/dt = p_{j-1}^2/Q_{j-1} - kT - (p_{j+1}/Q_{j+1}) p_j        (p_{M+1} = 0)
+
+    and they conserve (MKT 1992)::
+
+        H' = E_pot + K + sum_j p_j^2/(2 Q_j) + N_f kT xi_1 + kT sum_{j>1} xi_j,
+
+    logged as ``conserved``; its drift measures the integration error. For ergodic dynamics they sample the
+    canonical ensemble.
+
+    The step is the symmetric Trotter factorisation of MTTK 1996 (their NVT scheme, without the barostat):
+    a half step of the chain propagator ``exp(iL_NHC dt/2)``, the velocity-Verlet step, and another half step of
+    the chain. Each chain half step is split into ``n_respa`` multiple-time-step cycles and, within each, into the
+    ``n_yoshida`` Suzuki-Yoshida weights ``w_a`` (MTTK 1996); a substep of length
+    ``delta = w_a dt / (2 n_respa)`` updates ``p_M`` by ``delta/2 G_M``, then ``p_{M-1} .. p_1`` with the
+    ``exp(-delta/4 p_{j+1}/Q_{j+1})`` scalings around a ``delta/2 G_j`` kick, then all ``xi_j`` by
+    ``delta p_j/Q_j``, scales the velocities by ``exp(-delta p_1/Q_1)``, and repeats the chain updates in the
+    reverse order (MTTK 1996; ``G_1 = 2K - N_f kT``, ``G_j = p_{j-1}^2/Q_{j-1} - kT``). The scheme is
+    time reversible and has no tunable damping beyond ``tau``.
+
+    The chain variables are per-system state (``xi``, ``p_xi``, ``(S, M)``, starting at zero), carried across
+    requeued batches and the checkpoints of ``md(..., domains=...)``; the kinetic energy is the only reduction over
+    atoms (and ranks). With ``fix_com`` the centre-of-mass momentum stays zero (the velocities are only scaled)
+    and ``N_f = 3n - 3``.
+
+    Parameters
+    ----------
+    tau : float
+        Thermostat time constant in fs (default 100): the period scale of the chain's oscillations; about
+        20-100 time steps is typical.
+    chain_length : int
+        Number of thermostats in each chain, ``M`` (default 3; 1 is the plain Nose-Hoover thermostat, which is
+        not ergodic for stiff or small systems).
+    n_respa : int
+        Multiple-time-step cycles of the chain per half step, ``n_c`` (default 1).
+    n_yoshida : int
+        Suzuki-Yoshida order ``n_ys``: 1, 3, 5 or 7 (default 3).
+    """
+
+    stages = (Stage.PRE_STEP, Stage.POST_STEP)
+    params = ("tau", "chain_length", "n_respa", "n_yoshida")
+    state_tags = {"xi": "sys", "p_xi": "sys"}
+
+    def __init__(self, tau: float = 100.0, chain_length: int = 3, n_respa: int = 1, n_yoshida: int = 3):
+        self.tau = positive("tau", tau)
+        self.chain_length = _count("chain_length", chain_length)
+        self.n_respa = _count("n_respa", n_respa)
+        self.n_yoshida = _count("n_yoshida", n_yoshida, (1, 3, 5, 7))
+
+    def init_state(self, st):
+        if not bool((st.kt > 0).all()):
+            raise ValueError("NoseHooverChain needs a positive temperature for every structure")
+        z = torch.zeros((st.S, self.chain_length), dtype=torch.float64, device=st.kt.device)
+        return {"xi": z, "p_xi": z.clone()}
+
+    def _masses(self, st):
+        """Chain masses ``Q`` ``(S, M)`` in eV (ASE time)^2 (``N_f`` at least 1, so ``Q_1 > 0``)."""
+        def make():
+            t2 = (self.tau * units.fs) ** 2
+            q = (st.kt * t2)[:, None].repeat(1, self.chain_length)
+            q[:, 0] *= st.dof.clamp_min(1)
+            return q
+        return st.cached(("nhc_q", self.tau, self.chain_length), make)
+
+    def apply(self, st, stage):
+        q = self._masses(st)
+        p = st.cstate["p_xi"].clone()
+        xi = st.cstate["xi"]
+        kt, nkt, M = st.kt, st.dof * st.kt, self.chain_length
+        two_k = 2.0 * st.kinetic()
+        scale = torch.ones_like(two_k)
+
+        def force(j):
+            return two_k - nkt if j == 0 else p[:, j - 1] ** 2 / q[:, j - 1] - kt
+
+        def update(j, d):  # p_j <- (p_j e + d/2 G_j) e, e = exp(-d/4 p_{j+1}/Q_{j+1}) (no scaling for j = M)
+            if j == M - 1:
+                p[:, j] += 0.5 * d * force(j)
+            else:
+                e = torch.exp(-0.25 * d * p[:, j + 1] / q[:, j + 1])
+                p[:, j] = (p[:, j] * e + 0.5 * d * force(j)) * e
+
+        half = 0.5 * st.dt
+        for _ in range(self.n_respa):
+            for w in _yoshida_weights(self.n_yoshida):
+                d = w * half / self.n_respa
+                for j in range(M - 1, -1, -1):
+                    update(j, d)
+                xi.add_(d * p / q)
+                s = torch.exp(-d * p[:, 0] / q[:, 0])
+                scale *= s
+                two_k *= s * s
+                for j in range(M):
+                    update(j, d)
+        st.cstate["p_xi"].copy_(p)
+        st.vel.mul_(scale[st.system][:, None])
+
+    def energy(self, st):
+        p, xi, q = st.cstate["p_xi"], st.cstate["xi"], self._masses(st)
+        return (0.5 * p * p / q).sum(1) + st.dof * st.kt * xi[:, 0] + st.kt * xi[:, 1:].sum(1)

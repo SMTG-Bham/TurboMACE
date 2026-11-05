@@ -93,6 +93,16 @@ class MDStepper:
         else:
             st.pos.add_(st.vel, alpha=st.dt)
 
+    def extended_energy(self, st):
+        """Sum of the components' :meth:`~turbomace.md.component.Component.energy` per system, or ``None``."""
+        total = None
+        for k, c in enumerate(self.ensemble.components):
+            st.cstate = st.comp_state[k]
+            e = c.energy(st)
+            if e is not None:
+                total = e if total is None else total + e
+        return total
+
     def after_forces(self, st):
         """Half kick with the new forces, then the post-step components."""
         integ.half_kick(st.vel, st.forces, st.inv_mass, 0.5 * st.dt)

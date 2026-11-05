@@ -74,6 +74,9 @@ class Component:
     * ``state_tags``: per-run state, ``{name: "sys" | "atom"}`` (first dimension systems or atoms), created by
       :meth:`init_state` and found in ``state.comp_state[k]`` (``k`` the component's index in the ensemble).
 
+    and may override :meth:`energy` when the method has an extended-system energy (a Nose-Hoover chain's bath
+    energy, for example), which the drivers add to the logged ``conserved`` quantity.
+
     Subclasses are registered by class name, so :func:`turbomace.md.ensemble_from_dict` restores them (from a
     checkpoint, for example) once their module is imported.
     """
@@ -96,6 +99,14 @@ class Component:
     def apply(self, state, stage: Stage) -> None:
         """Act on ``state`` (in place) at ``stage``."""
         raise NotImplementedError
+
+    def energy(self, state):
+        """Energy of the component's extended variables (eV, a tensor ``(S,)``, one per system), or ``None``.
+
+        Called at log steps with ``state.cstate`` set, after the step is complete. The drivers log
+        ``conserved = potential + kinetic + sum of the components' energies``, which a deterministic extended
+        system (Nose-Hoover chains) conserves; components without extended variables return ``None``."""
+        return None
 
     def to_dict(self) -> dict:
         return {"type": type(self).__name__, **{p: getattr(self, p) for p in self.params}}
