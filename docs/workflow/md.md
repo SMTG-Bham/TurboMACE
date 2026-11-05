@@ -107,7 +107,9 @@ implements `apply(state, stage)`; neither the single-GPU nor the multi-GPU drive
 per-atom tensors of this process (`pos`, `vel`, `forces`, `mass`, `system`, noise keys), per-system ones (`kt`,
 `dof`, `cell`, `volume`, the virial `W` when `needs_virial`) and `state.sum`, which sums over the atoms of each
 system on every rank. Per-run state is declared in `state_tags` (`"sys"` or `"atom"` rows, as the relax
-optimisers' tags) and created by `init_state`, so requeued batches and migrating atoms carry it. `Berendsen` in
+optimisers' tags) and created by `init_state`, so requeued batches and migrating atoms carry it; `"step"` rows
+are per-atom scratch that lives only between two stages of one step (`GJF` keeps its velocity correction there):
+they migrate with atoms during the step but are neither checkpointed nor carried across requeues. `Berendsen` in
 `turbomace/md/thermostats.py` is the smallest example:
 
 ```python
