@@ -6,8 +6,11 @@ from turbomace.program import Program
 
 
 class Recorder:
+    """Engine protocol stand-in shared by the reader, fuser, and frozen lowering contracts."""
+
     def __init__(self, n_values, n_elements, sh_lmax, r_max):
-        self.head = [n_values, n_elements, sh_lmax, r_max]
+        self.head = dict(n_values=n_values, n_elements=n_elements, sh_lmax=sh_lmax, r_max=r_max)
+        self.n_values = n_values
         self.options = None
         self.ops = []
 
@@ -79,7 +82,7 @@ def snapshot(recorder, ids):
         return {key: dict(shape=list(value.shape), dtype=str(value.dtype), values=value.reshape(-1).tolist())
                 for key, value in values.items()}
 
-    return dict(head=recorder.head, ids=[list(item) for item in ids.items()],
+    return dict(head=list(recorder.head.values()), ids=[list(item) for item in ids.items()],
                 ops=[[kind, inputs, output, arrays(ints), arrays(reals)]
                      for kind, inputs, output, ints, reals in recorder.ops])
 

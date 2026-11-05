@@ -193,8 +193,7 @@ def test_md_and_relax_use_owned_graph_on_cpu(variant_cases, monkeypatch):
     monkeypatch.setattr(TurboMACE, "prepare_graph", spy)
     dyn, rel = run()
     assert len(calls) >= 2
-    monkeypatch.setattr("turbomace.relax.driver._image_shift_engine", lambda tm, s: False)
-    monkeypatch.setattr("turbomace.md.driver._image_shift_engine", lambda tm, s: False)
+    monkeypatch.setattr("turbomace._driver_graph._image_shift_engine", lambda tm, s: False)
     calls.clear()
     dyn_ref, rel_ref = run()
     assert not calls
