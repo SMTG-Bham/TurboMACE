@@ -112,9 +112,10 @@ class MelchionnaThermostat(Thermostat):
 
 
 def _mask(mask):
-    """The allowed components of the upper-triangular ``eta`` as a 3x3 tuple of 0/1 (validated)."""
+    """``mask`` as a symmetric 3x3 tuple of 0/1 (validated); its upper triangle selects the components of
+    ``eta``."""
     if mask is None:
-        return ((1, 1, 1), (0, 1, 1), (0, 0, 1))
+        return ((1, 1, 1), (1, 1, 1), (1, 1, 1))
     try:
         m = np.asarray(mask, dtype=float)
     except (TypeError, ValueError):
@@ -125,7 +126,6 @@ def _mask(mask):
         raise ValueError(f"mask must be 3 or 3x3 zeros and ones, got {mask!r}")
     if not np.array_equal(m, m.T):
         raise ValueError(f"a 3x3 mask must be symmetric (it selects strain components), got {mask!r}")
-    m = np.triu(m)
     if not m.any():
         raise ValueError("mask fixes every cell component: use NVT")
     return tuple(tuple(int(x) for x in row) for row in m)
@@ -196,7 +196,8 @@ class Melchionna(Barostat):
 
     def _allowed(self, st):
         return st.cached(("melchionna_mask", self.mask),
-                         lambda: torch.tensor(_mask(self.mask), dtype=torch.float64, device=st.vel.device))
+                         lambda: torch.tensor(np.triu(_mask(self.mask)), dtype=torch.float64,
+                                                      device=st.vel.device))
 
     def _force(self, st):
         """``V (P - P0 1)/W`` in the triangular frame, projected on the allowed components."""
@@ -217,7 +218,7 @@ class Melchionna(Barostat):
         s, dt = st.cstate, st.dt
         if stage is Stage.MID:
             e = torch.linalg.matrix_exp(self._lab(st) * dt)  # (S,3,3), row convention: x <- x e
-            com = st.sum(st.mass[:, None] * st.pos) / st.total_mass[:, None]
+            com = st.centre_of_mass()
             rel = st.pos - com[st.system]
             st.pos.copy_(com[st.system] + torch.einsum("ni,nij->nj", rel, e[st.system]))
             cell = st.cell @ e

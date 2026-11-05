@@ -44,6 +44,10 @@ class MDState:
         """``sum m v v^T / 2`` of every system, ``(S, 3, 3)``."""
         return 0.5 * self.sum(self.mass[:, None, None] * self.vel[:, :, None] * self.vel[:, None, :])
 
+    def centre_of_mass(self):
+        """Centre of mass of every system ``(S, 3)`` from the unwrapped positions (summed over every process)."""
+        return self.sum(self.mass[:, None] * self.pos) / self.total_mass[:, None]
+
     def remove_com_velocity(self):
         """Subtract each system's centre-of-mass velocity."""
         p = self.sum(self.mass[:, None] * self.vel)

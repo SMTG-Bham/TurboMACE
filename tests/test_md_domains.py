@@ -21,7 +21,7 @@ SKIN = 0.4
 
 
 def _md_cases():
-    from turbomace.md import NPT, NVE, NVT, Berendsen, Bussi, CRescale, Langevin
+    from turbomace.md import NPT, NVE, NVT, Berendsen, Bussi, CRescale, Langevin, Melchionna, MelchionnaThermostat
 
     return {
         "nve": dict(ensemble=NVE()),
@@ -34,11 +34,15 @@ def _md_cases():
                                           CRescale(pressure=-1.0, compressibility=0.05, tau=50.0)), temperature=600.0),
         "npt_aniso": dict(ensemble=NPT(Bussi(tau=40.0), CRescale(pressure=2.0, compressibility=0.05, tau=50.0,
                                                                   anisotropic=True)), temperature=600.0),
+        "npt_melchionna": dict(ensemble=NPT(MelchionnaThermostat(tau=40.0),
+                                            Melchionna(pressure=2.0, compressibility=0.05, tau=50.0)),
+                               temperature=600.0),
         "nve_balanced": dict(ensemble=NVE(), balance=1.0),  # domains only (rebalance at every rebuild)
     }
 
 
-MD_CASES = ("nve", "langevin", "bussi", "berendsen", "npt_bussi", "npt_langevin", "npt_aniso", "nve_balanced")
+MD_CASES = ("nve", "langevin", "bussi", "berendsen", "npt_bussi", "npt_langevin", "npt_aniso", "npt_melchionna",
+            "nve_balanced")
 DOMAINS_ONLY = ("balance",)
 # steps per optimiser: L-BFGS amplifies rounding on this rough synthetic landscape (one GPU alone: a 1e-12 A
 # perturbation grows to 3e-7 A in 40 steps and to 28 eV in 80), FIRE does not

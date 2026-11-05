@@ -257,6 +257,11 @@ class _DomainState(MDState):
         self.comm.allreduce(out)
         return out
 
+    def centre_of_mass(self):
+        # the domains keep positions wrapped with image counters: unwrapped = wrapped + image @ cell
+        a = self.dom.atoms
+        return self.sum(self.mass[:, None] * unwrapped(a)) / self.total_mass[:, None]
+
     def set_cell(self, cell, volume):
         try:
             self.dom.set_cell(cell[0].cpu().numpy())
