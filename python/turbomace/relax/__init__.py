@@ -1,10 +1,13 @@
 """Batched structure relaxation (fixed or variable cell) on the TurboMACE engine.
 
-See :func:`relax`. The optimisers are in :mod:`turbomace.relax.optimizers`, the cell variable and
-its gradients in :mod:`turbomace.relax.cell`.
+``relax(structures, model, optimizer=LBFGS(), cell=ExpCell())``; see :func:`relax`. The optimisers are in
+:mod:`turbomace.relax.optimizers`, the cell filters in :mod:`turbomace.relax.filters` and the cell variable and its
+gradients in :mod:`turbomace.relax.cell`.
 """
 
 from .driver import RelaxResult, RelaxStats, relax
-from .optimizers import OPTIMIZERS
+from .filters import CellFilter, ExpCell, NoCell
+from .optimizers import BFGS, FIRE, FIRE2, LBFGS, Optimizer
 
-__all__ = ["OPTIMIZERS", "RelaxResult", "RelaxStats", "relax"]
+__all__ = ["BFGS", "CellFilter", "ExpCell", "FIRE", "FIRE2", "LBFGS", "NoCell", "Optimizer", "RelaxResult",
+           "RelaxStats", "relax"]

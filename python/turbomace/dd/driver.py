@@ -392,10 +392,12 @@ def _blowup(step: int, what: str, checkpoint_dir):
                              f"masses and structure){where}")
 
 
-def checkpoint(dom, directory: str, step: int, keep: int = 1):
+def checkpoint(dom, directory: str, step: int, keep: int = 1, files=None):
     """Save every rank's atoms to ``directory/step<step>/`` and, once all ranks have written, point
     ``directory/latest`` at it (rank 0; older step directories beyond ``keep`` are removed). A job killed while
-    writing leaves ``latest`` at the previous complete checkpoint."""
+    writing leaves ``latest`` at the previous complete checkpoint. ``files``: ``{name: JSON-serialisable value}``
+    that rank 0 writes into the step directory too (``md`` saves its ensemble this way)."""
+    import json
     import os
     import shutil
 
@@ -406,6 +408,10 @@ def checkpoint(dom, directory: str, step: int, keep: int = 1):
     done = torch.ones(1, dtype=torch.float64, device=dom.atoms.device)
     dom.comm.allreduce(done)  # every rank has written its file
     if dom.comm.rank == 0:
+        for name, value in (files or {}).items():
+            with open(os.path.join(sub, name + ".tmp"), "w") as f:
+                json.dump(value, f)
+            os.replace(os.path.join(sub, name + ".tmp"), os.path.join(sub, name))
         with open(os.path.join(directory, "latest.tmp"), "w") as f:
             f.write(os.path.basename(sub) + "\n")
         os.replace(os.path.join(directory, "latest.tmp"), os.path.join(directory, "latest"))
@@ -429,13 +435,13 @@ def restart(directory: str, grid, rank: int, device):
     return DistributedAtoms.load(directory, grid, rank, device)
 
 
-def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperature: float = 300.0,
-       friction: float = 0.01, seed: int = 0, log_interval: int = 10, callback=None, first_step: int = 0,
+def md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: float = 300.0, seed: int = 0, log_interval: int = 10, callback=None, first_step: int = 0,
        checkpoint_dir=None, checkpoint_interval: int = 0, trajectory=None, trajectory_interval: int = 0,
        trajectory_velocities: bool = False, trajectory_precision: str = "fp32", balance=None):
     """Molecular dynamics of a :class:`DomainSystem` (all ranks call it together).
 
-    Velocity Verlet (``"nve"``) or BAOAB Langevin (``"nvt_langevin"``, ``friction`` in 1/fs). Units are ASE's
+    ``ensemble``: ``turbomace.md.NVE()`` (velocity Verlet, the default) or ``turbomace.md.NVT(Langevin(friction))``
+    (BAOAB, ``friction`` in 1/fs); :func:`turbomace.md.md` with ``domains=`` runs every ensemble. Units are ASE's
     (velocities in Angstrom per ASE time unit, ``timestep`` in fs). Atoms without velocities get
     Maxwell-Boltzmann ones at ``temperature``. Velocities and Langevin noise are drawn from each atom's id, the
     step and ``seed``, so a trajectory does not depend on the number of ranks. Neighbour lists are rebuilt
@@ -466,8 +472,15 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
 
     from .system import _hash_normal
 
-    if ensemble not in ("nve", "nvt_langevin"):
-        raise ValueError("ensemble must be 'nve' or 'nvt_langevin'")
+    from ..md.ensembles import NVE, NVT, as_ensemble
+    from ..md.thermostats import Langevin
+
+    ensemble = NVE() if ensemble is None else as_ensemble(ensemble)
+    langevin = isinstance(ensemble, NVT) and type(ensemble.thermostat) is Langevin
+    if not (langevin or isinstance(ensemble, NVE)):
+        raise ValueError("turbomace.dd.md runs NVE() or NVT(Langevin(...)); turbomace.md.md(..., domains=...) runs "
+                         "every ensemble")
+    friction = ensemble.thermostat.friction if langevin else 0.0
     at, comm = dom.atoms, dom.comm
     dt = float(timestep) * units.fs
     kt = units.kB * float(temperature)
@@ -498,11 +511,11 @@ def md(dom, steps: int, timestep: float = 1.0, ensemble: str = "nve", temperatur
     forces, epot = f["forces"], f["energy"]
     log, rebuilds, rebalances = [], 0, 0
     dom.reset_timing()
-    c1 = math.exp(-float(friction) / units.fs * dt) if ensemble == "nvt_langevin" else 1.0
+    c1 = math.exp(-float(friction) / units.fs * dt) if langevin else 1.0
     for step in range(int(first_step) + 1, int(first_step) + int(steps) + 1):
         inv_m = (1.0 / at.masses)[:, None]
         at.velocities = at.velocities + 0.5 * dt * forces * inv_m
-        if ensemble == "nvt_langevin":  # B A O A B: half drift, friction and noise, half drift
+        if langevin:  # B A O A B: half drift, friction and noise, half drift
             at.positions = at.positions + 0.5 * dt * at.velocities
             noise = _hash_normal(at.ids * 1_000_003 + step, 2 * int(seed) + 2)
             at.velocities = c1 * at.velocities + math.sqrt(1 - c1 * c1) * torch.sqrt(kt * inv_m) * noise

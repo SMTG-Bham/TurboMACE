@@ -21,10 +21,12 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, det33, expm
-from .optimizers import Layout, make_optimizer
+from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, expm
+from .filters import ExpCell, NoCell
+from .optimizers import BFGS, FIRE, FIRE2, LBFGS, Layout
 
-DOMAIN_OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs")
+DOMAIN_OPTIMIZERS = (FIRE, FIRE2, LBFGS, BFGS)  # classes whose sums run through DistLayout (BFGS: gathered rows)
+DOMAIN_CELLS = (NoCell, ExpCell)
 
 
 @dataclass
@@ -48,25 +50,25 @@ def _layout(comm, n, dev):
     return DistLayout(torch.zeros(n, dtype=torch.int64, device=dev), 1, torch.arange(n, device=dev), max(n, 1), comm)
 
 
-def relax_domains(structures, model, optimizer="lbfgs", fmax=0.01, steps=1500, relax_cell=True, pressure=0.0,
-                  skin=0.5, optimizer_kwargs=None, return_stats=False, domains="auto", gather="auto",
-                  halo_buffer_mb=256.0, balance=None):
-    """:func:`turbomace.relax.relax` with ``domains``; see there."""
+def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, skin=0.5, return_stats=False,
+                  domains="auto", gather="auto", halo_buffer_mb=256.0, balance=None):
+    """:func:`turbomace.relax.relax` with ``domains``; see there (``optimizer`` and ``cell`` are objects)."""
     from ase.calculators.singlepoint import SinglePointCalculator
 
     from ..dd.driver import _migrate
     from ..md.domains import SkinRule, gather_rows, setup, unwrapped, want_gather
     from .driver import BFGS_BUDGET, RelaxResult, RelaxStats
 
-    name = optimizer.lower()
-    if name not in DOMAIN_OPTIMIZERS:
-        raise ValueError(f"unknown optimizer {optimizer!r}; choose one of {', '.join(DOMAIN_OPTIMIZERS)}")
+    if type(optimizer) not in DOMAIN_OPTIMIZERS:
+        raise ValueError(f"domains= runs {', '.join(c.__name__ for c in DOMAIN_OPTIMIZERS)}, not {optimizer!r}")
+    cellf = cell
+    if type(cellf) not in DOMAIN_CELLS:
+        raise ValueError(f"domains= runs the cell filters {', '.join(c.__name__ for c in DOMAIN_CELLS)}, not {cellf!r}")
+    relax_cell, pressure = cellf.variable_cell, cellf.pressure
     if not math.isfinite(fmax) or fmax <= 0:
         raise ValueError("fmax must be positive and finite")
     if not math.isfinite(steps) or steps <= 0 or int(steps) != steps:
         raise ValueError("steps must be a positive integer")
-    if not math.isfinite(pressure):
-        raise ValueError("pressure must be finite")
     if not math.isfinite(skin) or skin <= 0:
         raise ValueError("domains= needs a positive skin (the domains' halo is cutoff + skin)")
     t_start = time.perf_counter()
@@ -77,11 +79,11 @@ def relax_domains(structures, model, optimizer="lbfgs", fmax=0.01, steps=1500, r
     f64 = torch.float64
     rank0 = comm.rank == 0
     n_cell = 3 if relax_cell else 0
-    dense = name == "bfgs"
+    dense = isinstance(optimizer, BFGS)
     if dense and 8 * (3 * (n_total + n_cell)) ** 2 > BFGS_BUDGET:
         raise ValueError(f"BFGS over {n_total} atoms needs a {3 * (n_total + n_cell)}-row dense inverse Hessian "
                          f"(over {BFGS_BUDGET >> 30} GiB): use L-BFGS or FIRE")
-    opt = make_optimizer(name, **dict(optimizer_kwargs or {}))
+    opt = optimizer.fresh()
     stats = RelaxStats(max_atoms=n_total, batch_atoms=[n_total])
     live = torch.ones(1, dtype=torch.bool, device=dev)
     cf = float(n_total)  # the cell rows are scaled by the number of atoms (single-GPU path)
@@ -146,8 +148,8 @@ def relax_domains(structures, model, optimizer="lbfgs", fmax=0.01, steps=1500, r
             w = out["stress"] * vol  # dE/dstrain over all ranks
             stress = out["stress"]
             log_f = x_cell / cf
-            cell_f = -cell_gradient(log_f[None], f_def[None], w[None], torch.tensor([vol], dtype=f64, device=dev),
-                                    pressure)[0] / cf
+            cell_f = cellf.project(-cell_gradient(log_f[None], f_def[None], w[None],
+                                                 torch.tensor([vol], dtype=f64, device=dev), pressure)[0] / cf)
             fc = float(torch.linalg.vector_norm(cell_f, dim=-1).max())
             f_atoms = forces @ f_def
         else:
@@ -186,9 +188,10 @@ def relax_domains(structures, model, optimizer="lbfgs", fmax=0.01, steps=1500, r
         stats.steps += 1
         s = s + dx_atoms
         if relax_cell:
-            x_new = x_cell + dx_cell
+            x_new = x_cell + cellf.project(dx_cell)
             lim = MAX_LOG_STRAIN * cf
             x_new = torch.maximum(torch.minimum(x_new, torch.full_like(x_new, lim)), torch.full_like(x_new, -lim))
+            x_new = cellf.project(x_new)
             ratio = math.exp(float(torch.diagonal(x_new / cf).sum()))
             if not (VOLUME_RANGE[0] <= ratio <= VOLUME_RANGE[1]):  # runaway cell: stop, as the single-GPU path
                 s = s - dx_atoms

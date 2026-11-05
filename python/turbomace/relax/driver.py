@@ -44,8 +44,8 @@ import torch
 
 from .._graph_version import next_graph_version
 from ..neighbors import batched_neighbor_list, image_shifts, skin_bound, skin_reference
-from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, det33, expm
-from .optimizers import OPTIMIZERS, Layout, make_optimizer
+from .filters import ExpCell, as_cell_filter
+from .optimizers import BFGS, LBFGS, Layout, Optimizer
 
 LOOKAHEAD = 64           # queued structures examined past one that does not fit
 BFGS_BUDGET = 2 << 30    # bytes of padded inverse Hessians per batch
@@ -119,7 +119,8 @@ class _Batch:
     """Packed state of the structures on the device. Atoms are grouped by system, in system order;
     optimiser rows are the atom rows followed by three cell rows per system (variable cell)."""
 
-    def __init__(self, items, dev, relax_cell, species_of, opt, max_rows):
+    def __init__(self, items, dev, cellf, species_of, opt, max_rows):
+        relax_cell = cellf.variable_cell
         self.items = list(items)
         self.counts = [it.n for it in items]
         S = len(items)
@@ -139,7 +140,7 @@ class _Batch:
         self.forces = torch.zeros_like(self.s)
         self.stress = torch.zeros((S, 3, 3), dtype=torch.float64, device=dev)
         self.opt_state = opt.new_state(self.s.shape[0] + (3 * S if relax_cell else 0), S, max_rows, self.s)
-        self.relax_cell = relax_cell
+        self.relax_cell, self.cellf = relax_cell, cellf
         self.nl = None
         self.finish(dev)
 
@@ -299,11 +300,15 @@ def _validate_batch_limits(**limits):
             raise ValueError(f"{name} must be a positive integer or None")
 
 
-def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0.01,
-          steps: int = 1500, relax_cell: bool = True, pressure: float = 0.0, skin: float = 0.5,
+DEFAULT_OPTIMIZER = LBFGS()
+DEFAULT_CELL = ExpCell()
+
+
+def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER, cell=DEFAULT_CELL,
+          fmax: float = 0.01, steps: int = 1500, skin: float = 0.5,
           max_atoms: Optional[int] = None, max_systems: Optional[int] = None,
           batching: str = "auto", serial_atoms: Optional[int] = None, refill="auto",
-          optimizer_kwargs: Optional[dict] = None, return_stats: bool = False, domains=None, gather="auto",
+          return_stats: bool = False, domains=None, gather="auto",
           halo_buffer_mb: float = 256.0, balance=None):
     """Relax a list of structures in batches on the model's device.
 
@@ -314,19 +319,20 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
         ``ase.Atoms`` gives a single result.
     model : TurboMACE or str or path-like
         A loaded model or a ``.tmace`` path (loaded on the CPU).
-    optimizer : str, optional
-        ``"fire"``, ``"fire2"``, ``"abc_fire"``, ``"lbfgs"`` (default) or ``"bfgs"``.
+    optimizer : turbomace.relax.Optimizer, optional
+        ``FIRE(...)``, ``FIRE2(...)`` (``abc=True``: ABC-FIRE), ``LBFGS(...)`` (default ``LBFGS()``) or
+        ``BFGS(...)`` from :mod:`turbomace.relax`, configured with its own parameters (for example
+        ``LBFGS(maxstep=0.1, memory=10)``). The object is not changed (each run uses a copy).
+    cell : turbomace.relax.CellFilter, optional
+        ``ExpCell(pressure=0.0, ...)`` (default: relax the cell too, all three directions periodic; ``pressure`` in
+        eV/Angstrom^3, the enthalpy ``E + pV`` is minimised and the reported energy is ``E``; ``mask``,
+        ``hydrostatic_strain`` and ``constant_volume`` constrain it) or ``NoCell()`` (positions only at a fixed
+        cell; molecules and slabs). See :mod:`turbomace.relax.filters`.
     fmax : float, optional
         Convergence threshold in eV/Angstrom on the largest atomic force and, for a variable cell,
         on the largest row of the cell force (default 0.01).
     steps : int, optional
         Maximum optimiser steps per structure (default 1500).
-    relax_cell : bool, optional
-        Relax the cell too (default ``True``; needs all three directions periodic). ``False``
-        relaxes positions only at a fixed cell and works for molecules and slabs.
-    pressure : float, optional
-        External pressure in eV/Angstrom^3 for a variable cell (the enthalpy ``E + pV`` is
-        minimised; the reported energy is ``E``).
     skin : float, optional
         Verlet skin in Angstrom (default 0.5).
     max_atoms : int, optional
@@ -345,8 +351,6 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
     refill : str or float, optional
         Refill policy: ``"auto"`` (default), ``"eager"`` or a live-atom fraction (see the module
         docstring).
-    optimizer_kwargs : dict, optional
-        Overrides of the optimiser's parameters (for example ``maxstep``, ``memory``, ``dt``).
     return_stats : bool, optional
         Also return a :class:`RelaxStats`.
     domains : None, "auto", tuple or turbomace.dd.Grid, optional
@@ -371,24 +375,24 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
     Raises
     ------
     ValueError
-        For an unknown optimiser, batching mode or refill policy, a non-positive or non-finite
-        ``fmax``, non-positive or non-integer ``steps``, non-finite ``pressure``, invalid batch
-        limits, a negative or non-finite ``skin``, or ``relax_cell=True`` with a structure that is
-        not periodic in all three directions. Batch limits must be positive integers or ``None``.
+        For an optimiser or cell that is not an :class:`Optimizer` or :class:`CellFilter` (the old strings
+        included), an unknown batching mode or refill policy, a non-positive or non-finite ``fmax``,
+        non-positive or non-integer ``steps``, invalid batch limits, a negative or non-finite ``skin``, or
+        ``ExpCell`` with a structure that is not periodic in all three directions. Batch limits must be
+        positive integers or ``None``.
     """
     from ..model import as_model
 
+    optimizer = _as_optimizer(optimizer)
+    cell = as_cell_filter(cell)
     if domains is not None:
         from .domains import relax_domains
 
         if max_atoms is not None or max_systems is not None or serial_atoms is not None:
             raise ValueError("max_atoms / max_systems / serial_atoms are batch limits; domains= runs one structure")
-        return relax_domains(structures, model, optimizer=optimizer, fmax=fmax, steps=steps, relax_cell=relax_cell,
-                             pressure=pressure, skin=skin, optimizer_kwargs=optimizer_kwargs,
+        return relax_domains(structures, model, optimizer=optimizer, cell=cell, fmax=fmax, steps=steps, skin=skin,
                              return_stats=return_stats, domains=domains, gather=gather, halo_buffer_mb=halo_buffer_mb,
                              balance=True if balance else None)
-    if optimizer.lower() not in OPTIMIZERS:
-        raise ValueError(f"unknown optimizer {optimizer!r}; choose one of {', '.join(OPTIMIZERS)}")
     if batching not in ("auto", "batched", "serial"):
         raise ValueError("batching must be 'auto', 'batched' or 'serial'")
     if not (refill in ("auto", "eager") or (isinstance(refill, (int, float))
@@ -398,8 +402,6 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
         raise ValueError("fmax must be positive and finite")
     if not math.isfinite(steps) or steps <= 0 or int(steps) != steps:
         raise ValueError("steps must be a positive integer")
-    if not math.isfinite(pressure):
-        raise ValueError("pressure must be finite")
     _validate_batch_limits(max_atoms=max_atoms, max_systems=max_systems, serial_atoms=serial_atoms)
     if not math.isfinite(skin) or skin < 0:
         raise ValueError("skin must be finite and non-negative")
@@ -409,8 +411,7 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
     items = []
     for i, at in enumerate(structures):
         pbc = np.asarray(at.pbc, dtype=bool).reshape(3)
-        if relax_cell and not pbc.all():
-            raise ValueError(f"structure {i}: relax_cell=True needs periodic boundaries in all directions")
+        cell.check_structure(i, pbc)
         items.append(_Item(i, np.asarray(at.numbers, dtype=np.int64),
                            np.ascontiguousarray(at.positions, dtype=np.float64),
                            np.ascontiguousarray(at.cell.array, dtype=np.float64), pbc))
@@ -419,7 +420,6 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
     stats = RelaxStats()
     t0 = time.perf_counter()
     results: list = [None] * len(items)
-    opt_kwargs = dict(optimizer_kwargs or {})
     for elements, part in _element_groups(tm, dev, items):
         tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
         if batching == "serial":
@@ -431,11 +431,18 @@ def relax(structures: Sequence, model, optimizer: str = "lbfgs", fmax: float = 0
                       ([it for it in part if it.n >= serial_atoms], 1)]
         for group, cap in groups:
             if group:
-                _run(group, tm, dev, kind, optimizer, opt_kwargs, fmax, steps, relax_cell, pressure, skin,
-                     max_atoms, cap, refill, structures, results, stats)
+                _run(group, tm, dev, kind, optimizer, fmax, steps, cell, skin, max_atoms, cap, refill, structures,
+                     results, stats)
     stats.wall = time.perf_counter() - t0
     out = results[0] if single else results
     return (out, stats) if return_stats else out
+
+
+def _as_optimizer(optimizer) -> Optimizer:
+    if isinstance(optimizer, Optimizer):
+        return optimizer
+    raise ValueError(f"optimizer must be an optimizer object such as LBFGS(), FIRE(), FIRE2() or BFGS() from "
+                     f"turbomace.relax, got {optimizer!r} (the names and optimizer_kwargs were replaced in #48)")
 
 
 def _element_groups(tm, dev, items):
@@ -505,14 +512,15 @@ def _auto_max_atoms(dev, kind, tm):
     return int(max(256, min(1 << 17, 0.8 * free / per_atom)))
 
 
-def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell, pressure, skin,
-         max_atoms, max_systems, refill, structures, results, stats):
-    opt = make_optimizer(opt_name, **opt_kwargs)
+def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atoms, max_systems, refill, structures,
+         results, stats):
+    opt = optimizer.fresh()
+    relax_cell = cellf.variable_cell
     queue = deque(items)
     budget = int(max_atoms) if max_atoms else _auto_max_atoms(dev, kind, tm)
     stats.max_atoms = budget
     charges = _dispersion_charges(tm, structures)
-    bfgs = opt_name.lower() == "bfgs"
+    bfgs = any(tag == "dense" for tag in opt.tags.values())
     r_list = tm.r_max + skin
     batch: Optional[_Batch] = None
     model = _StepModel(_STEP_OVERHEAD[kind])  # step time a + b n
@@ -589,7 +597,7 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
                 keep, kept_counts = [], []
             new_items = admit(kept_counts)
             max_rows = max(kept_counts + [it.n for it in new_items], default=0) + (3 if relax_cell else 0)
-            new = (_Batch(new_items, dev, relax_cell, tm.species_of, opt, max_rows)
+            new = (_Batch(new_items, dev, cellf, tm.species_of, opt, max_rows)
                    if new_items else None)
             first_fill = batch is None
             if batch is not None and not keep:
@@ -705,7 +713,7 @@ def _run(items, tm, dev, kind, opt_name, opt_kwargs, fmax, max_steps, relax_cell
             continue
         stats.steps += 1
         rebuilt_last = rebuild
-        _advance(b, res, pos, cell, opt, lay, fmax, max_steps, relax_cell, pressure)
+        _advance(b, res, pos, cell, opt, lay, fmax, max_steps)
     return results
 
 
@@ -749,25 +757,20 @@ def _geometry(b: _Batch):
     """Current Cartesian positions ``(N, 3)`` and cells ``(S, 3, 3)``."""
     if not b.relax_cell:
         return b.s, b.ref_cell
-    f_def = expm(b.x_cell / b.cf.view(-1, 1, 1))
-    cell = b.ref_cell @ f_def.transpose(-1, -2)
-    pos = torch.einsum("nj,nij->ni", b.s, f_def[b.system])
-    return pos, cell
+    return b.cellf.geometry(b.s, b.x_cell, b.ref_cell, b.cf, b.system)
 
 
-def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, relax_cell, pressure):
+def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps):
     """Convergence bookkeeping and one optimiser step for every live structure."""
     S = len(b.counts)
     energy, forces = res["energy"], res["forces"]
     fa = forces.new_zeros(S).scatter_reduce(0, b.system, torch.linalg.vector_norm(forces, dim=-1),
                                             "amax", include_self=True)
+    relax_cell = b.relax_cell
     if relax_cell:
-        log_f = b.x_cell / b.cf.view(-1, 1, 1)
-        f_def = expm(log_f)
-        vol = det33(cell).abs()
-        cell_f = -cell_gradient(log_f, f_def, res["dE_dstrain"], vol, pressure) / b.cf.view(-1, 1, 1)
+        cell_f, f_atoms, vol = b.cellf.gradients(b.x_cell, b.cf, cell, forces, res["dE_dstrain"], b.system)
         fc = torch.linalg.vector_norm(cell_f, dim=-1).amax(-1)
-        f_rows = torch.cat([torch.einsum("ni,nij->nj", forces, f_def[b.system]), cell_f.reshape(-1, 3)])
+        f_rows = torch.cat([f_atoms, cell_f.reshape(-1, 3)])
         x_rows = torch.cat([b.s, b.x_cell.reshape(-1, 3)])
         stress = res["dE_dstrain"] / vol.view(-1, 1, 1)
     else:
@@ -792,13 +795,7 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, relax_cell, p
     n = b.n_atoms
     b.s = b.s + dx[:n]
     if relax_cell:
-        x_new = b.x_cell + dx[n:].view(-1, 3, 3)
-        lim = MAX_LOG_STRAIN * b.cf.view(-1, 1, 1)
-        x_new = torch.maximum(torch.minimum(x_new, lim), -lim)
-        # det(expm(L)) = exp(tr L): the volume relative to the start
-        ratio = torch.exp(torch.diagonal(x_new / b.cf.view(-1, 1, 1), dim1=-2, dim2=-1).sum(-1))
-        runaway = live & ((ratio < VOLUME_RANGE[0]) | (ratio > VOLUME_RANGE[1]))
-        b.x_cell = torch.where(runaway.view(-1, 1, 1), b.x_cell, x_new)
+        b.x_cell, runaway = b.cellf.advance(b.x_cell, dx[n:].view(-1, 3, 3), b.cf, live)
         b.s = torch.where(runaway[b.system].unsqueeze(-1), b.s - dx[:n], b.s)
         b.failed = b.failed | runaway
         b.done = b.done | runaway

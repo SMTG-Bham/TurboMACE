@@ -4,7 +4,8 @@
 domains (:mod:`turbomace.dd`, one GPU per rank) and integrated with the same steps as the single-GPU path
 (velocity Verlet, BAOAB Langevin, Bussi stochastic velocity rescaling; :mod:`turbomace.md.integrators`),
 with the per-system sums (kinetic energy, centre-of-mass momentum, the Bussi chi-square variate) reduced over
-the ranks. Initial velocities follow the single-GPU stream of the structure (``default_rng([seed, id])``) and the
+the ranks: the step is :class:`turbomace.md.stepper.MDStepper`, the same as on one device, on a
+:class:`_DomainState`. Initial velocities follow the single-GPU stream of the structure (``default_rng([seed, id])``) and the
 thermostat noise is counter-based (``noise="hash"``), so a run does not depend on the number of GPUs and agrees
 with the single-GPU ``md(..., noise="hash")`` to rounding. Results come back as an :class:`MDResult`, gathered on
 every rank when they fit.
@@ -19,8 +20,10 @@ import numpy as np
 import torch
 
 from . import integrators as integ
+from .stepper import MDState, MDStepper
 
 GATHER_AUTO_ATOMS = 20_000_000
+ENSEMBLE_FILE = "ensemble.json"  # the ensemble and its per-system state, in each checkpoint step directory
 
 
 def _require_dist():
@@ -207,29 +210,108 @@ def want_gather(gather, n_total):
     return gather
 
 
-def md_domains(structures, model, ensemble="nvt_langevin", temperature=300.0, timestep=1.0, steps=1000,
-               friction=0.01, tau=100.0, seed=0, fix_com=True, skin=0.5, log_interval=10, trajectory_interval=0,
-               callback=None, return_stats=False, structure_ids=None, noise="hash", domains="auto", gather="auto",
-               halo_buffer_mb=256.0, max_atoms=None, max_systems=None, pressure=0.0, compressibility=0.45,
-               tau_p=1000.0, checkpoint_dir=None, checkpoint_interval=0, trajectory_dir=None, balance=None,
-               barostat="isotropic"):
+class CellRejected(ValueError):
+    """The barostat moved the cell beyond what the domains allow (a slab thinner than the halo)."""
+
+
+class _DomainState(MDState):
+    """The :class:`turbomace.md.stepper.MDState` of one structure spread over the ranks: this rank's atoms (read from
+    the domains, which replace them at migrations), sums reduced over the ranks, the cell moved with the domains."""
+
+    S = 1
+
+    def __init__(self, dom, comps, n_total, dof, kt, sid, seed, fix_com, dt, timestep, cell_ref):
+        f64 = torch.float64
+        self.dom, self.comm = dom, dom.comm
+        dev = dom.atoms.device
+        self.n_total, self.ndof = int(n_total), int(dof)
+        self.kt = torch.tensor([kt], dtype=f64, device=dev)
+        self.dof = torch.tensor([float(dof)], dtype=f64, device=dev)
+        self.sys_keys = torch.tensor([sid], dtype=torch.int64, device=dev)
+        self.sid, self.seed, self.fix_com, self.dt, self.timestep = int(sid), int(seed), fix_com, dt, timestep
+        self.hash_noise, self.gen, self.chi_mask = True, None, None
+        self.cell_ref = cell_ref[None]
+        self.volume = torch.tensor([abs(float(np.linalg.det(dom.grid.cell)))], dtype=f64, device=dev)
+        self.forces, self.W, self.nstep = None, None, 0
+        self.total_mass = self.sum(self.mass)
+        self.comps = comps
+        self.comp_state = [c.init_state(self) for c in comps]
+
+    # per-atom views of this rank's atoms (new tensors after a migration: clear_cache())
+    pos = property(lambda self: self.dom.atoms.positions)
+    vel = property(lambda self: self.dom.atoms.velocities)
+    mass = property(lambda self: self.dom.atoms.masses)
+    inv_mass = property(lambda self: self.cached("inv_mass", lambda: 1.0 / self.mass))
+    system = property(lambda self: self.cached("system", lambda: torch.zeros(len(self.dom.atoms), dtype=torch.int64,
+                                                                             device=self.mass.device)))
+    keys = property(lambda self: self.cached("keys", lambda: integ.atom_keys(self.sid, self.dom.atoms.ids)))
+    flat = property(lambda self: self.cached("flat", lambda: self.dom.atoms.ids.to(torch.int64)))
+    n_per_atom = property(lambda self: self.cached("n_per_atom", lambda: torch.full_like(self.flat, self.n_total)))
+    dof_per_atom = property(lambda self: self.cached("dof_per_atom", lambda: torch.full_like(self.flat, self.ndof)))
+
+    @property
+    def cell(self):
+        return torch.as_tensor(self.dom.grid.cell, dtype=torch.float64, device=self.mass.device)[None]
+
+    def sum(self, values):
+        out = super().sum(values)
+        self.comm.allreduce(out)
+        return out
+
+    def set_cell(self, cell, volume):
+        try:
+            self.dom.set_cell(cell[0].cpu().numpy())
+        except ValueError as exc:
+            raise CellRejected(str(exc)) from exc
+        self.volume = volume
+
+    def atom_state(self):
+        """The components' per-atom state (it moves with the atoms)."""
+        return {(k, name): st[name] for k, (c, st) in enumerate(zip(self.comps, self.comp_state))
+                for name, tag in c.state_tags.items() if tag == "atom"}
+
+    def set_atom_state(self, moved):
+        for (k, name), v in moved.items():
+            self.comp_state[k][name] = v
+        self.clear_cache()
+
+
+def read_checkpoint_ensemble(directory):
+    """The ``ensemble.json`` of the latest checkpoint in ``directory`` (a dict) or ``None``."""
+    import json
+    import os
+
+    latest = os.path.join(directory, "latest")
+    if not os.path.exists(latest):
+        return None
+    with open(latest) as f:
+        path = os.path.join(directory, f.read().strip(), ENSEMBLE_FILE)
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return json.load(f)
+
+
+def md_domains(structures, model, ensemble, temperature=300.0, timestep=1.0, steps=1000, seed=0, fix_com=True,
+               skin=0.5, log_interval=10, trajectory_interval=0, callback=None, return_stats=False,
+               structure_ids=None, noise="hash", domains="auto", gather="auto", halo_buffer_mb=256.0, max_atoms=None,
+               max_systems=None, checkpoint_dir=None, checkpoint_interval=0, trajectory_dir=None, balance=None):
     """:func:`turbomace.md.md` with ``domains``; see there."""
+    import warnings
+
     from ase import units
 
+    from .._warn import TurboMACEWarning
     from ..dd.driver import _migrate, checkpoint
-    from .driver import ENSEMBLES, LOG_DTYPE, MDFrame, MDResult, MDStats, _thermostat
+    from .driver import LOG_DTYPE, MDFrame, MDResult, MDStats
+    from .ensembles import NVE, as_ensemble
 
-    if ensemble not in ENSEMBLES:
-        raise ValueError(f"unknown ensemble {ensemble!r}; choose one of {', '.join(ENSEMBLES)}")
-    if noise != "hash" and ensemble != "nve":
+    ensemble = as_ensemble(ensemble)
+    if noise != "hash" and not isinstance(ensemble, NVE):
         raise ValueError("domains= draws counter-based thermostat noise (noise='hash'); a per-batch torch "
                          "generator cannot be split over ranks")
-    for name, value in (("timestep", timestep), ("friction", friction), ("tau", tau), ("tau_p", tau_p),
-                        ("compressibility", compressibility)):
-        if not (math.isfinite(value) and value > 0):
-            raise ValueError(f"{name} must be positive and finite")
-    if not math.isfinite(pressure):
-        raise ValueError("pressure must be finite")
+    if not (math.isfinite(timestep) and timestep > 0):
+        raise ValueError("timestep must be positive and finite")
     if not math.isfinite(steps) or int(steps) != steps or steps < 0:
         raise ValueError("steps must be a nonnegative integer")
     if not math.isfinite(skin) or skin <= 0:
@@ -243,6 +325,8 @@ def md_domains(structures, model, ensemble="nvt_langevin", temperature=300.0, ti
         raise ValueError("max_atoms / max_systems are batch limits; domains= runs one structure")
     if balance is not None and not (math.isfinite(balance) and balance >= 1):
         raise ValueError("balance must be a threshold >= 1 (max / mean of the ranks' compute time)")
+    if checkpoint_dir is not None and any(tag == "atom" for c in ensemble.components for tag in c.state_tags.values()):
+        raise ValueError("checkpoints do not store per-atom thermostat or barostat state yet")
     if np.ndim(temperature) != 0:
         if np.size(temperature) != 1:
             raise ValueError("domains= runs one structure: give one temperature")
@@ -252,23 +336,20 @@ def md_domains(structures, model, ensemble="nvt_langevin", temperature=300.0, ti
         raise ValueError("temperature must be finite and non-negative")
     sid = 0 if structure_ids is None else int(list(structure_ids)[0])
     kt = float(units.kB * temperature)
-    thermostat, npt = _thermostat(ensemble), ensemble.startswith("npt")
     t_start = time.perf_counter()
     tm, dev, comm, dom, at_in, n_total, single, step0 = setup(structures, model, domains, float(skin), seed, fix_com,
                                                               lambda: kt, sid, halo_buffer_mb, True,
                                                               resume_dir=checkpoint_dir)
+    if at_in is not None:
+        ensemble.check_structure(0, at_in.pbc)
     gathering = want_gather(gather, n_total)
     if trajectory_interval and not gathering and trajectory_dir is None:
         raise ValueError("trajectory frames are gathered on every rank; with gather=False pass trajectory_dir "
                          "(one trajectory file per rank)")
     at = dom.atoms
     f64 = torch.float64
-    dt, half = float(timestep) * units.fs, 0.5 * float(timestep) * units.fs
-    c1, c_b = math.exp(-friction * timestep), math.exp(-timestep / tau)
-    p0, beta, tau_pa = float(pressure) * units.GPa, float(compressibility) / units.GPa, float(tau_p) * units.fs
     dof = max(3 * n_total - 3, 0) if fix_com else 3 * n_total
-    keys_of = lambda: integ.atom_keys(sid, at.ids)  # noqa: E731  (atoms move between ranks: recompute)
-    sys_key = torch.tensor([sid], dtype=torch.int64, device=dev)
+    stepper = MDStepper(ensemble)
     stats = MDStats(batches=1, max_atoms=n_total, batch_atoms=[n_total])
     log, frames, frame_steps = [], [], []
     writer = None
@@ -297,6 +378,7 @@ def md_domains(structures, model, ensemble="nvt_langevin", temperature=300.0, ti
         bad = torch.tensor([0.0 if math.isfinite(out["energy"]) else 1.0], dtype=f64, device=dev)
         bad = bad + (~torch.isfinite(f)).any().to(f64).reshape(1)
         comm.allreduce(bad)
+        st.forces, st.W = f, (out["w"][None] if "w" in out else None)
         return out, bool(bad.item() > 0)
 
     def record(step, out):
@@ -312,11 +394,29 @@ def md_domains(structures, model, ensemble="nvt_langevin", temperature=300.0, ti
             callback(MDFrame(step, [sid], np.array([out["energy"]]), np.array([k]), np.array([temp]),
                              np.array([pres]), np.array([vol])))
 
+    def save(step):
+        sys_state = [{name: st.comp_state[k][name].cpu().tolist() for name, tag in c.state_tags.items()
+                      if tag == "sys"} for k, c in enumerate(ensemble.components)]
+        checkpoint(dom, checkpoint_dir, step,
+                   files={ENSEMBLE_FILE: {"ensemble": ensemble.to_dict(), "state": sys_state}})
+
     cell_ref = torch.as_tensor(at_in.cell.array if at_in is not None else dom.grid.cell, dtype=f64, device=dev)
     dom.build()
     if balance is not None:
         dom.rebalance("edges")
         dom.reset_timing()
+    st = _DomainState(dom, ensemble.components, n_total, dof, kt, sid, seed, fix_com, float(timestep) * units.fs,
+                      float(timestep), cell_ref)
+    if step0 and checkpoint_dir is not None:  # resumed: the saved ensemble and its per-system state
+        saved = read_checkpoint_ensemble(checkpoint_dir)
+        if saved is not None:
+            if saved["ensemble"] != ensemble.to_dict():
+                warnings.warn(f"resuming {checkpoint_dir} (saved with {saved['ensemble']}) with {ensemble!r}",
+                              TurboMACEWarning, stacklevel=3)
+            else:
+                for k, rows in enumerate(saved["state"]):
+                    for name, v in rows.items():
+                        st.comp_state[k][name] = torch.as_tensor(v, dtype=st.comp_state[k][name].dtype, device=dev)
     rule = SkinRule(dom, tm.r_max + dom.skin)
     stats.rebuilds += 1
     out, failed = evaluate(True)
@@ -326,27 +426,23 @@ def md_domains(structures, model, ensemble="nvt_langevin", temperature=300.0, ti
         if writer is not None:
             writer.write(0, at)
     while step < steps and not failed:
-        inv_m = (1.0 / at.masses)[:, None]
-        at.velocities.add_(out["forces"] * inv_m, alpha=half)
-        if thermostat == "langevin":
-            at.positions.add_(at.velocities, alpha=half)
-            sigma = torch.sqrt((1 - c1 * c1) * kt * inv_m)
-            integ.langevin_o_hash(at.velocities, c1, sigma, keys_of(), step + 1, seed)
-            if fix_com:
-                _remove_com(at, comm)
-            at.positions.add_(at.velocities, alpha=half)
-        else:
-            at.positions.add_(at.velocities, alpha=dt)
+        st.nstep = step + 1
+        stepper.before_forces(st)
         try:
             due = rule.due()
         except FloatingPointError:
             failed = True
             break
         if due:
-            _migrate(dom)
+            extra = st.atom_state()
+            moved = _migrate(dom, extra)
             dom.build()
             if balance is not None and dom.imbalance()["time"] > float(balance):
-                dom.rebalance("time")
+                if extra:
+                    moved.update(dom.rebalance("time", extra=moved)[1])
+                else:
+                    dom.rebalance("time")
+            st.set_atom_state(moved)
             dom.reset_timing()
             rule.take()
             stats.rebuilds += 1
@@ -354,52 +450,14 @@ def md_domains(structures, model, ensemble="nvt_langevin", temperature=300.0, ti
             dom.update_ghosts()
         nxt = step + 1
         log_now = nxt % log_interval == 0 or nxt == steps
-        out, failed = evaluate(log_now or npt)
+        out, failed = evaluate(log_now or stepper.needs_virial)
         if failed:
             break
-        at.velocities.add_(out["forces"] * (1.0 / at.masses)[:, None], alpha=half)
-        if thermostat == "bussi":
-            n_t = torch.full((len(at),), n_total, dtype=torch.int64, device=dev)
-            dof_t = torch.full((len(at),), dof, dtype=torch.int64, device=dev)
-            chi_atom, r1 = integ.bussi_hash_terms(keys_of(), at.ids.to(torch.int64), n_t, dof_t, nxt, seed, sys_key)
-            chi = gsum(chi_atom.sum())
-            k = torch.tensor([kinetic()], dtype=f64, device=dev)
-            alpha = integ.bussi_alpha(k, torch.tensor([float(dof)], dtype=f64, device=dev),
-                                      torch.tensor([kt], dtype=f64, device=dev), c_b, chi, r1)
-            at.velocities.mul_(alpha[0])
-        if npt and barostat == "anisotropic":  # full-cell rescaling (as the single-GPU path)
-            vol = volume()
-            kten = 0.5 * (at.masses[:, None, None] * at.velocities[:, :, None] * at.velocities[:, None, :]).sum(0)
-            comm.allreduce(kten)
-            mu = integ.crescale_mu_aniso(kten[None], out["w"][None], torch.tensor([vol], dtype=f64, device=dev),
-                                         torch.tensor([kt], dtype=f64, device=dev), p0, beta, tau_pa, dt,
-                                         integ.barostat_normals_aniso(sys_key, nxt, seed))[0]
-            cell = torch.as_tensor(dom.grid.cell, dtype=f64, device=dev) @ mu
-            q = integ.unrotate(cell[None], cell_ref[None])[0]  # keep the box's orientation (as the single-GPU path)
-            m = mu @ q
-            at.positions.copy_(at.positions @ m)
-            at.velocities.copy_(at.velocities @ torch.linalg.inv(mu) @ q)
-            out["forces"] = out["forces"] @ q
-            try:
-                dom.set_cell((cell @ q).cpu().numpy())
-            except ValueError:
-                failed = True
-                break
-        elif npt:  # stochastic cell rescaling after the velocity Verlet step (as the single-GPU path)
-            vol = volume()
-            k = torch.tensor([kinetic()], dtype=f64, device=dev)
-            tr_w = torch.tensor([out["tr_w"]], dtype=f64, device=dev)
-            xi = integ.hashed_normals(sys_key, nxt, integ.barostat_stream(seed))[:, 0]
-            deps = integ.crescale_deps(k, tr_w, torch.tensor([vol], dtype=f64, device=dev), kt, p0, beta, tau_pa,
-                                       dt, xi)
-            mu = float(torch.exp(deps / 3)[0])
-            at.positions.mul_(mu)
-            at.velocities.div_(mu)
-            try:
-                dom.set_cell(dom.grid.cell * mu)
-            except ValueError:
-                failed = True
-                break
+        try:
+            stepper.after_forces(st)
+        except CellRejected:  # the barostat moved the cell beyond what the domains allow
+            failed = True
+            break
         step = nxt
         stats.steps += 1
         stats.atom_steps += n_total
@@ -412,10 +470,10 @@ def md_domains(structures, model, ensemble="nvt_langevin", temperature=300.0, ti
                 frames.append(gather_rows(at, n_total, comm, unwrapped(at)).cpu().numpy())
                 frame_steps.append(step)
         if checkpoint_dir is not None and checkpoint_interval and step % checkpoint_interval == 0:
-            checkpoint(dom, checkpoint_dir, step)
+            save(step)
     if checkpoint_dir is not None and not failed and step > step0 and \
             not (checkpoint_interval and step % checkpoint_interval == 0):
-        checkpoint(dom, checkpoint_dir, step)
+        save(step)
     if writer is not None:
         writer.close()
     stats.wall = time.perf_counter() - t_start

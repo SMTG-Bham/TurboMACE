@@ -21,16 +21,49 @@ References
   keeps the inverse Hessian positive definite.
 
 Default parameters follow the papers and the documented defaults of ASE's optimisers.
+
+Optimisers are configured objects (``relax(..., optimizer=LBFGS(maxstep=0.2))``) with validated constructors, a
+``repr`` and ``to_dict``/``Optimizer.from_dict``. The driver runs a copy of the object, so one instance can drive
+several runs at once. A new optimiser subclasses :class:`Optimizer` (``params``, ``tags``, ``new_state``, ``step``).
 """
 
 from __future__ import annotations
 
+import copy
+import math
 from dataclasses import dataclass
 
 import torch
 
-OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs")
+OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs")  # names of make_optimizer (internal)
 CURVATURE_EPS = 1e-12
+_REGISTRY: dict = {}
+
+
+def _positive(name, value, integer=False, minimum=None):
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number, got {value!r}") from None
+    if isinstance(value, bool) or not math.isfinite(v):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    if integer:
+        if int(v) != v:
+            raise ValueError(f"{name} must be an integer, got {value!r}")
+        v = int(v)
+    if minimum is None:
+        if not v > 0:
+            raise ValueError(f"{name} must be positive, got {value!r}")
+    elif v < minimum:
+        raise ValueError(f"{name} must be at least {minimum}, got {value!r}")
+    return v
+
+
+def _fraction(name, value, closed_top=True):
+    v = _positive(name, value)
+    if not (v < 1 or (closed_top and v == 1)):
+        raise ValueError(f"{name} must be in (0, 1{']' if closed_top else ')'}, got {value!r}")
+    return v
 
 
 @dataclass
@@ -71,17 +104,49 @@ def cap_rows(lay: Layout, dr: torch.Tensor, maxstep: float) -> torch.Tensor:
 
 
 class Optimizer:
-    """State layout: ``tags`` maps each state tensor to how it is repacked.
+    """Base of the optimisers.
 
+    State layout: ``tags`` maps each state tensor to how it is repacked.
     ``"row"``: first dimension is rows; ``"sys"``: first dimension is systems; ``"hist_row"`` /
     ``"hist_sys"``: second dimension is rows / systems (history slots first); ``"dense"``: a per
     system ``[D, D]`` matrix over the system's padded rows.
+
+    ``params``: the constructor's argument names, which are also attributes (``repr``, ``to_dict``).
     """
 
     tags: dict = {}
+    params: tuple = ("maxstep",)
+
+    def __init_subclass__(cls, **kw):
+        super().__init_subclass__(**kw)
+        _REGISTRY[cls.__name__] = cls
 
     def __init__(self, maxstep: float = 0.2):
-        self.maxstep = float(maxstep)
+        self.maxstep = _positive("maxstep", maxstep)
+
+    def to_dict(self) -> dict:
+        return {"type": type(self).__name__, **{p: getattr(self, p) for p in self.params}}
+
+    @staticmethod
+    def from_dict(d: dict) -> "Optimizer":
+        d = dict(d)
+        cls = _REGISTRY.get(d.pop("type", None))
+        if cls is None:
+            raise ValueError(f"unknown optimizer in {d!r}")
+        return cls(**d)
+
+    def fresh(self) -> "Optimizer":
+        """A copy without run state (what a run uses)."""
+        return copy.deepcopy(self)
+
+    def __repr__(self):
+        return f"{type(self).__name__}({', '.join(f'{p}={getattr(self, p)!r}' for p in self.params)})"
+
+    def __eq__(self, other):
+        return type(self) is type(other) and self.to_dict() == other.to_dict()
+
+    def __hash__(self):
+        return hash(repr(self))
 
     def new_state(self, n_rows: int, n_sys: int, max_rows: int, like: torch.Tensor) -> dict:
         raise NotImplementedError
@@ -96,13 +161,21 @@ class Optimizer:
 
 
 class FIRE(Optimizer):
+    """FIRE (Bitzek et al. 2006): ``dt`` initial time step, ``maxstep`` largest step norm per system (Angstrom),
+    ``dtmax`` largest time step, ``n_min`` downhill steps before the time step grows, ``finc``/``fdec`` time-step
+    growth/shrink factors, ``astart`` initial mixing, ``fa`` mixing decay."""
+
     tags = {"v": "row", "dt": "sys", "a": "sys", "n": "sys", "fresh": "sys"}
+    params = ("dt", "maxstep", "dtmax", "n_min", "finc", "fdec", "astart", "fa")
 
     def __init__(self, dt=0.1, maxstep=0.2, dtmax=1.0, n_min=5, finc=1.1, fdec=0.5, astart=0.1,
                  fa=0.99):
         super().__init__(maxstep)
-        self.dt0, self.dtmax, self.n_min = dt, dtmax, n_min
-        self.finc, self.fdec, self.astart, self.fa = finc, fdec, astart, fa
+        self.dt, self.dtmax = _positive("dt", dt), _positive("dtmax", dtmax)
+        self.n_min = _positive("n_min", n_min, integer=True, minimum=0)
+        self.finc = _positive("finc", finc, minimum=1.0)
+        self.fdec, self.astart, self.fa = _fraction("fdec", fdec), _fraction("astart", astart), _fraction("fa", fa)
+        self.dt0 = self.dt
 
     def new_state(self, n_rows, n_sys, max_rows, like):
         return {"v": like.new_zeros((n_rows, 3)), "dt": like.new_full((n_sys,), self.dt0),
@@ -134,13 +207,23 @@ class FIRE(Optimizer):
 
 
 class FIRE2(Optimizer):
+    """FIRE 2.0 (Guenole et al. 2020), or ABC-FIRE (Echeverri Restrepo and Andric 2023) with ``abc=True``:
+    the parameters of :class:`FIRE` plus ``dtmin``, the smallest time step."""
+
     tags = {"v": "row", "dt": "sys", "a": "sys", "n": "sys", "fresh": "sys", "last": "row"}
+    params = ("dt", "maxstep", "dtmax", "dtmin", "n_min", "finc", "fdec", "astart", "fa", "abc")
 
     def __init__(self, dt=0.1, maxstep=0.2, dtmax=1.0, dtmin=2e-3, n_min=20, finc=1.1, fdec=0.5,
                  astart=0.25, fa=0.99, abc=False):
         super().__init__(maxstep)
-        self.dt0, self.dtmax, self.dtmin, self.n_min = dt, dtmax, dtmin, n_min
-        self.finc, self.fdec, self.astart, self.fa, self.abc = finc, fdec, astart, fa, abc
+        self.dt, self.dtmax, self.dtmin = _positive("dt", dt), _positive("dtmax", dtmax), _positive("dtmin", dtmin)
+        self.n_min = _positive("n_min", n_min, integer=True, minimum=0)
+        self.finc = _positive("finc", finc, minimum=1.0)
+        self.fdec, self.astart, self.fa = _fraction("fdec", fdec), _fraction("astart", astart), _fraction("fa", fa)
+        if not isinstance(abc, bool):
+            raise ValueError(f"abc must be True or False, got {abc!r}")
+        self.abc = abc
+        self.dt0 = self.dt
 
     def new_state(self, n_rows, n_sys, max_rows, like):
         return {"v": like.new_zeros((n_rows, 3)), "last": like.new_zeros((n_rows, 3)),
@@ -184,12 +267,18 @@ class FIRE2(Optimizer):
 
 
 class LBFGS(Optimizer):
+    """L-BFGS (Nocedal and Wright, Algorithm 7.4): ``maxstep`` longest row step (Angstrom), ``memory`` stored
+    pairs, ``alpha`` the initial inverse-Hessian scale ``1/alpha`` (eV/Angstrom^2) before the first pair."""
+
     tags = {"s": "hist_row", "y": "hist_row", "rho": "hist_sys", "gamma": "hist_sys",
             "valid": "hist_sys", "prev_x": "row", "prev_g": "row", "has_prev": "sys"}
+    params = ("maxstep", "memory", "alpha")
 
     def __init__(self, maxstep=0.2, memory=20, alpha=70.0):
         super().__init__(maxstep)
-        self.m, self.h0 = int(memory), 1.0 / alpha
+        self.memory = _positive("memory", memory, integer=True, minimum=1)
+        self.alpha = _positive("alpha", alpha)
+        self.m, self.h0 = self.memory, 1.0 / self.alpha
         self.head = 0
 
     def new_state(self, n_rows, n_sys, max_rows, like):
@@ -234,11 +323,16 @@ class LBFGS(Optimizer):
 
 
 class BFGS(Optimizer):
+    """BFGS (Nocedal and Wright, eq. 6.17) with a dense inverse Hessian per system: ``maxstep`` longest row step
+    (Angstrom), ``alpha`` the initial inverse-Hessian scale ``1/alpha``."""
+
     tags = {"h": "dense", "prev_x": "row", "prev_g": "row", "has_prev": "sys"}
+    params = ("maxstep", "alpha")
 
     def __init__(self, maxstep=0.2, alpha=70.0):
         super().__init__(maxstep)
-        self.h0 = 1.0 / alpha
+        self.alpha = _positive("alpha", alpha)
+        self.h0 = 1.0 / self.alpha
 
     def _eye(self, n_sys, max_rows, like):
         d = 3 * max_rows
@@ -291,7 +385,8 @@ class BFGS(Optimizer):
 
 
 def make_optimizer(name: str, **kwargs) -> Optimizer:
-    """Create an optimiser by name (one of :data:`OPTIMIZERS`); ``kwargs`` override defaults."""
+    """Create an optimiser by name (one of :data:`OPTIMIZERS`; internal, e.g. for benchmark tables);
+    ``kwargs`` override defaults."""
     name = name.lower()
     if name == "fire":
         return FIRE(**kwargs)
