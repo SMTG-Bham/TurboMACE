@@ -79,7 +79,8 @@ Voigt flags `xx, yy, zz, yz, xz, xy` or a symmetric 3x3) relaxes only the chosen
 All variable-cell filters keep each structure's starting cell `C0` and its positions `s` in that frame; the cell is
 `C0 Fᵀ` and the positions `s Fᵀ` for a deformation gradient `F`, and they minimise the enthalpy `E + pV`. With the
 engine's virial `W = dE/dstrain`, `dH/dF = (W + pV I) F⁻ᵀ` (the first Piola–Kirchhoff stress times the reference
-volume). The optimiser's cell rows are the filter's variable times `c` (the number of atoms, or `cell_factor`), with
+volume, Tadmor et al. 1999: a change `dF` is the strain `dε = dF F⁻¹`, so `dE = <W F⁻ᵀ, dF>`, and Jacobi's formula
+gives `dV = V <F⁻ᵀ, dF>`). The optimiser's cell rows are the filter's variable times `c` (the number of atoms, or `cell_factor`), with
 forces `-dH/d(variable) / c`. `pressure` is the scalar (hydrostatic) external pressure in eV/Å³: ASE's
 `scalar_pressure` (1 GPa = 0.0062415 eV/Å³; note that `turbomace.md`'s `CRescale(pressure=)` is in GPa).
 
@@ -96,8 +97,8 @@ forces `-dH/d(variable) / c`. `pressure` is the scalar (hydrostatic) external pr
 | `pressure` | eV/Å³ | `H = E + pV`; reported energy `E` | same |
 | `mask` (6 Voigt flags or symmetric 3x3) | | masked components of `L` stay 0 | masked components of `F - I` stay 0 |
 | `hydrostatic_strain` | | `L = λ I` | `F - I = λ I` |
-| `constant_volume` | | `tr L = 0` (linear, exact) | `det F = 1`: the gradient and step projected on the tangent plane, then four Newton iterations along the projected normal restore `det F = 1` to rounding |
-| `cell_factor` | dimensionless | `FrechetCell` only (ASE's `exp_cell_factor`) | scale `c` of the cell rows (ASE's `cell_factor`) |
+| `constant_volume` | | `tr L = 0` (linear, exact) | `det F = 1`: the gradient and step projected on the tangent plane, then four Newton iterations along the projected normal restore `det F = 1` to rounding; the `mask` must relax a diagonal component (a shear-only mask raises `ValueError`: there `det(I + ε) = 1 - γ²`, so the constraint is singular at `F = I`; `ExpCell` handles it) |
+| `cell_factor` | dimensionless | `FrechetCell` only (ASE's `exp_cell_factor`) | scale `c` of the cell rows (as ASE's `UnitCellFilter(cell_factor=)`; ASE's `StrainFilter` has no such option and does not scale its rows by the atom count) |
 
 - **`FrechetCell` is `ExpCell`.** ASE's `FrechetCellFilter` takes the matrix logarithm of the current deformation
   gradient as its variable and differentiates through the exact Fréchet derivative of `expm`; `ExpCell` keeps the
