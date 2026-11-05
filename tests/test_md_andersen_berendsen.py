@@ -3,11 +3,11 @@
 Andersen: H. C. Andersen, J. Chem. Phys. 72, 2384 (1980). Checks: the collision probability per atom and step,
 the canonical kinetic-energy distribution (Gamma with dof/2 shape) with and without ``fix_com`` and with either
 noise source, zero total momentum under ``fix_com``, independence of batching with ``noise="hash"``, and ASE's
-``Andersen`` as a black-box oracle of the mean temperature.
+``Andersen`` as a black-box oracle of the heating rate (which the collision frequency sets).
 
 Berendsen barostat: H. J. C. Berendsen et al., J. Chem. Phys. 81, 3684 (1984). Checks: one step against the
 scaling factor of each mode, convergence of the mean pressure to the target, and ASE's ``NPTBerendsen`` as a
-black-box oracle of the mean pressure and volume.
+black-box oracle of the volume relaxation V(t) (which beta, tau and the scaling law set).
 
 The model is the Lennard-Jones stand-in of tests/relax_helpers.py (argon-like); all runs are seeded.
 """
@@ -143,27 +143,41 @@ def test_andersen_hash_noise_is_independent_of_batching():
     assert np.abs(alone.atoms.get_velocities() - both.atoms.get_velocities()).max() < 1e-12
 
 
-def test_andersen_mean_temperature_matches_ase():
-    """ASE's Andersen (black box, andersen_prob = 1 - exp(-nu dt), fixcm=False) and ours give the same mean
-    temperature, both at the target."""
+def test_andersen_heating_rate_matches_ase():
+    """The rate, not only the end point: a crystal at 5 K is heated by collisions with a 40 K bath. Each collision
+    moves the total energy E by 3 kT/2 - K_i on average, so dE/dt = nu (3 N kT/2 - K), and with K ~ E/2 in a
+    near-harmonic solid E relaxes as 1 - exp(-nu t / 2). The mean energy gained over the second half of the run
+    (nu t/2 from 0.48 to 0.96) is compared with ASE's Andersen (black box, andersen_prob = 1 - exp(-nu dt),
+    fixcm=False) and, loosely (anharmonicity puts both about 0.05 below it), with that law. Ours gives 0.45 of
+    the harmonic scale; with nu x 2 or nu / 2 it gives 0.60 or 0.30, more than twice the 0.07 tolerance against
+    ASE. The canonical distribution itself is checked above."""
     from ase.md.andersen import Andersen as AseAndersen
 
-    temp, nu, dt, steps = 50.0, 0.03, 4.0, 700
-    ours = md([argon(seed=s) for s in range(4)], LJModel(), ensemble=NVT(Andersen(nu)), temperature=temp,
-              timestep=dt, steps=steps, log_interval=5, fix_com=False, seed=11)
-    t_ours = np.concatenate([r.log["temperature"][r.log["step"] >= 200] for r in ours]).mean()
-    at = argon(seed=9)
-    at.calc = LJCalculator()
-    dyn = AseAndersen(at, dt * units.fs, temperature_K=temp, andersen_prob=-math.expm1(-nu * dt), fixcm=False,
-                      rng=np.random.default_rng(3))
-    kin = []
-    for _ in range(steps // 5):
-        dyn.run(5)
-        kin.append(at.get_kinetic_energy())
-    t_ase = 2 * np.mean(kin[30:]) / (3 * len(at) * units.kB)
-    assert abs(t_ours / temp - 1) < 0.03, t_ours
-    assert abs(t_ase / temp - 1) < 0.05, t_ase
-    assert abs(t_ours / t_ase - 1) < 0.06, (t_ours, t_ase)
+    t0, t1, nu, dt, steps, li = 5.0, 40.0, 0.008, 4.0, 60, 6
+    cells, n_at = (3, 3, 3), 108
+    scale = 1.5 * n_at * units.kB * (2 * t1 - t0)  # harmonic E(inf) - E(0)
+    res = md([argon(cells, temperature=t0, seed=s) for s in range(8)], LJModel(), ensemble=NVT(Andersen(nu)),
+             temperature=t1, timestep=dt, steps=steps, log_interval=li, fix_com=False, seed=1)
+    e = np.array([r.log["energy"] + r.log["kinetic"] for r in res])
+    ours = ((e - e[:, :1]) / scale).mean(0)
+    t = res[0].log["step"] * dt
+    ase = []
+    for k in range(3):
+        at = argon(cells, temperature=t0, seed=100 + k)
+        at.calc = LJCalculator()
+        dyn = AseAndersen(at, dt * units.fs, temperature_K=t1, andersen_prob=-math.expm1(-nu * dt), fixcm=False,
+                          rng=np.random.default_rng(k))
+        ek = [at.get_total_energy()]
+        for _ in range(steps // li):
+            dyn.run(li)
+            ek.append(at.get_total_energy())
+        ase.append((np.array(ek) - ek[0]) / scale)
+    ase = np.mean(ase, 0)
+    model = -np.expm1(-nu * t / 2)
+    late = t >= t[-1] / 2
+    m_ours, m_ase, m_model = ours[late].mean(), ase[late].mean(), model[late].mean()
+    assert abs(m_ours - m_ase) < 0.07, (m_ours, m_ase)
+    assert abs(m_ours - m_model) < 0.1 and abs(m_ase - m_model) < 0.1, (m_ours, m_ase, m_model)
 
 
 # ---------------------------------------------------------------- Berendsen barostat
@@ -227,27 +241,32 @@ def test_berendsen_barostat_converges_to_the_target_pressure(mode):
         assert np.abs(r.atoms.cell.angles() - 90).max() < 1.0
 
 
-def test_berendsen_barostat_matches_ase():
-    """ASE's NPTBerendsen (black box, same target, taup and compressibility, Berendsen thermostat) and ours reach the
-    same mean volume and pressure."""
+def test_berendsen_barostat_relaxation_matches_ase():
+    """The relaxation, not only the end point: from the same compressed start (P about 0.4 GPa, same velocities)
+    the volume trajectory V(t) under ASE's NPTBerendsen (black box, same target, taup, compressibility and
+    Berendsen thermostat; both are deterministic) follows ours to 5% of the volume change. A coupling off by 3
+    (beta dt/tau without the 1/3, or tau/3) moves the trajectory by about 35% of the change, which the test
+    checks it can see by running ours with tau/3 and 3 tau."""
     from ase.md.nptberendsen import NPTBerendsen
 
-    p0, temp, beta, taup, taut, dt, steps = 0.05, 40.0, 0.3, 200.0, 100.0, 4.0, 1000
-    ours = md([argon(seed=s, a=5.3) for s in range(2)], LJModel(),
-              ensemble=NPT(Berendsen(tau=taut), BerendsenBarostat(p0, beta, taup)), temperature=temp, timestep=dt,
-              steps=steps, log_interval=5, seed=2)
-    p_ours = np.concatenate([r.log["pressure"][r.log["step"] >= steps // 2] for r in ours]).mean()
-    v_ours = np.concatenate([r.log["volume"][r.log["step"] >= steps // 2] for r in ours]).mean()
-    at = argon(seed=5, a=5.3)
+    p0, temp, beta, taup, taut, dt, steps, li = 0.05, 40.0, 0.3, 300.0, 100.0, 4.0, 300, 5
+
+    def ours(tau_p):
+        r = md([argon(seed=5, a=5.15)], LJModel(), timestep=dt, steps=steps, log_interval=li, temperature=temp,
+               ensemble=NPT(Berendsen(tau=taut), BerendsenBarostat(p0, beta, tau_p)))[0]
+        return r.log["volume"]
+
+    v = ours(taup)
+    at = argon(seed=5, a=5.15)
     at.calc = LJCalculator()
     dyn = NPTBerendsen(at, dt * units.fs, temperature_K=temp, pressure_au=p0 * units.GPa, taut=taut * units.fs,
                        taup=taup * units.fs, compressibility_au=beta / units.GPa)
-    ps, vs = [], []
-    for k in range(steps // 5):
-        dyn.run(5)
-        if 5 * (k + 1) >= steps // 2:
-            ps.append(-np.trace(at.get_stress(voigt=False, include_ideal_gas=True)) / 3 / units.GPa)
-            vs.append(at.get_volume())
-    p_ase, v_ase = np.mean(ps), np.mean(vs)
-    assert abs(p_ours - p0) < 0.02 and abs(p_ase - p0) < 0.02, (p_ours, p_ase)
-    assert abs(v_ours / v_ase - 1) < 0.005, (v_ours, v_ase)
+    va = [at.get_volume()]
+    for _ in range(steps // li):
+        dyn.run(li)
+        va.append(at.get_volume())
+    span = abs(v[-1] - v[0])
+    assert span > 0.1 * v[0]  # the volume relaxes by more than 10%
+    assert np.abs(v - np.array(va)).max() < 0.05 * span, (v, va)
+    for wrong in (taup / 3, 3 * taup):
+        assert np.abs(ours(wrong) - np.array(va)).max() > 0.2 * span
