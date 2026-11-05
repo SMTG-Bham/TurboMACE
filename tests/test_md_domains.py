@@ -21,13 +21,14 @@ SKIN = 0.4
 
 
 def _md_cases():
-    from turbomace.md import NPT, NVE, NVT, Berendsen, Bussi, CRescale, Langevin
+    from turbomace.md import NPT, NVE, NVT, Berendsen, Bussi, CRescale, Langevin, NoseHooverChain
 
     return {
         "nve": dict(ensemble=NVE()),
         "langevin": dict(ensemble=NVT(Langevin(friction=0.02)), temperature=900.0, momenta=False),
         "bussi": dict(ensemble=NVT(Bussi(tau=40.0)), temperature=600.0),
         "berendsen": dict(ensemble=NVT(Berendsen(tau=40.0)), temperature=600.0),
+        "nhc": dict(ensemble=NVT(NoseHooverChain(tau=20.0, chain_length=3, n_respa=2)), temperature=900.0),
         "npt_bussi": dict(ensemble=NPT(Bussi(tau=40.0), CRescale(pressure=2.0, compressibility=0.05, tau=50.0)),
                           temperature=600.0),
         "npt_langevin": dict(ensemble=NPT(Langevin(friction=0.02),
@@ -38,13 +39,13 @@ def _md_cases():
     }
 
 
-MD_CASES = ("nve", "langevin", "bussi", "berendsen", "npt_bussi", "npt_langevin", "npt_aniso", "nve_balanced")
+MD_CASES = ("nve", "langevin", "bussi", "berendsen", "nhc", "npt_bussi", "npt_langevin", "npt_aniso", "nve_balanced")
 DOMAINS_ONLY = ("balance",)
 # steps per optimiser: L-BFGS amplifies rounding on this rough synthetic landscape (one GPU alone: a 1e-12 A
 # perturbation grows to 3e-7 A in 40 steps and to 28 eV in 80), FIRE does not
 RELAX_CASES = {"fire": 80, "fire2": 80, "lbfgs": 20, "fire_cell": 60, "lbfgs_cell": 20, "bfgs": 20,
                "bfgs_cell": 20}
-LOG_FIELDS = ("step", "energy", "kinetic", "temperature", "pressure", "volume")
+LOG_FIELDS = ("step", "energy", "kinetic", "temperature", "pressure", "volume", "conserved")
 MD_KW = dict(timestep=2.0, steps=30, skin=SKIN, log_interval=10, seed=3, trajectory_interval=15)
 RELAX_KW = dict(fmax=0.05, skin=SKIN)  # the synthetic model's minimum is far: a fixed number
 # of steps compares the paths step by step
@@ -119,6 +120,14 @@ def _worker(rank, size, port, model_path, out_dir):
     save["resumed_x"] = r.atoms.positions
     save["resumed_v"] = r.atoms.get_velocities()
     save["resumed_first_log"] = r.log["step"][0]
+    # the Nose-Hoover chain's per-system state (xi, p_xi) goes through the checkpoint
+    at, kw = _md_args("nhc")
+    ck = os.path.join(out_dir, "ck_nhc")
+    kw3 = dict(MD_KW, steps=15, checkpoint_dir=ck, checkpoint_interval=10, trajectory_interval=0)
+    md(at, tm, domains="auto", **kw, **kw3)
+    r = md(at, tm, domains="auto", **kw, **dict(kw3, steps=30))
+    save["resumed_nhc_x"] = r.atoms.positions
+    save["resumed_nhc_conserved"] = r.log["conserved"]
     for case, n in RELAX_CASES.items():
         a, kw = _relax_args(case, n)
         r = relax(a, tm, domains="auto", **kw)
@@ -172,6 +181,11 @@ def test_md_and_relax_over_domains_match_one_gpu(tmp_path):
     assert bool(got["resumed_ensemble_ok"])  # the checkpoint holds ensemble.to_dict()
     assert np.abs(got["resumed_x"] - ref.atoms.positions).max() < 1e-8
     assert np.abs(got["resumed_v"] - ref.atoms.get_velocities()).max() < 1e-8
+    at, kw = _md_args("nhc")
+    ref = md(at, tm, noise="hash", **kw, **MD_KW)
+    assert np.abs(got["resumed_nhc_x"] - ref.atoms.positions).max() < 1e-8
+    np.testing.assert_allclose(got["resumed_nhc_conserved"], ref.log["conserved"][ref.log["step"] >= 20],
+                               rtol=0, atol=1e-8)
     from turbomace.dd.traj import read_frames
     frames = list(read_frames(str(tmp_path / "traj")))
     assert [f[0] for f in frames] == [0, 15, 30]

@@ -1,6 +1,6 @@
 # Molecular dynamics
 
-`turbomace.md.md` runs molecular dynamics for many structures at once on the model's device: NVE, NVT with a Langevin, Bussi or Berendsen thermostat, or NpT with a thermostat and stochastic cell rescaling. Like {doc}`relax`, it drives the engine directly, without torch-sim or ASE, and needs torch.
+`turbomace.md.md` runs molecular dynamics for many structures at once on the model's device: NVE, NVT with a Langevin, Bussi, Berendsen or Nose-Hoover chain thermostat, or NpT with a thermostat and stochastic cell rescaling. Like {doc}`relax`, it drives the engine directly, without torch-sim or ASE, and needs torch.
 
 The dynamics is an ensemble object built from a thermostat and a barostat, each configured with its own arguments:
 
@@ -45,7 +45,7 @@ Each result holds the final `ase.Atoms` with velocities and a `SinglePointCalcul
 
 Units are ASE's for the structures and results (Å, eV, amu; velocities in Å per ASE time unit, as `Atoms.get_velocities`). Structures that carry momenta keep their velocities (minus the centre-of-mass motion with `fix_com`); the others get Maxwell-Boltzmann velocities at their temperature, drawn from `seed` and their index (or `structure_ids`), so they do not depend on batching.
 
-The `log` is a structured array with the fields `step`, `energy` (potential, eV), `kinetic` (eV), `temperature` (K) and `pressure` (GPa, including the kinetic term; NaN unless the structure is periodic in all three directions). The virial is computed only on log steps.
+The `log` is a structured array with the fields `step`, `energy` (potential, eV), `kinetic` (eV), `temperature` (K), `pressure` (GPa, including the kinetic term; NaN unless the structure is periodic in all three directions), `volume` (Å³, NaN unless periodic) and `conserved` (eV): the potential plus kinetic energy plus the energy of the thermostat's and barostat's extended variables (`Component.energy`). NVE and the Nose-Hoover chain conserve it up to the integration error, so its drift measures the time step's accuracy; for the stochastic methods, which have no extended variables, it is just `energy + kinetic`. The virial is computed only on log steps.
 
 Batch limits (`max_atoms`, `max_systems`) must be positive integers or `None`.
 `steps` and `trajectory_interval` must be nonnegative integers, and `log_interval`
@@ -67,6 +67,7 @@ earlier API (`ensemble="nvt_langevin"`) raise `ValueError`; the keywords `fricti
 | `Langevin(friction=0.01)` | friction (1/fs) | BAOAB Langevin dynamics |
 | `Bussi(tau=100)` | time constant (fs) | stochastic velocity rescaling |
 | `Berendsen(tau=100)` | coupling time (fs) | weak-coupling velocity scaling (not canonical: for equilibration) |
+| `NoseHooverChain(tau=100, chain_length=3, n_respa=1, n_yoshida=3)` | time constant (fs); thermostats per chain; multiple-time-step cycles of the chain per half step; Suzuki-Yoshida order (1, 3, 5 or 7) | deterministic, time-reversible Nose-Hoover chains with a conserved quantity (logged as `conserved`) |
 | `CRescale(pressure=0, compressibility=0.45, tau=1000, anisotropic=False)` | pressure (GPa), the barostat's estimate of the isothermal compressibility (1/GPa; water 0.45, solids about 0.005-0.03), time constant (fs) | stochastic cell rescaling, isotropic (the cell keeps its shape) or anisotropic (all cell lengths and angles fluctuate under the hydrostatic target). Any positive compressibility samples the right ensemble; with `tau` it sets how fast the volume relaxes |
 
 Every class has a `repr` that is its constructor call and round-trips through `to_dict()` and
@@ -76,6 +77,8 @@ Every class has a `repr` that is its constructor call and round-trips through `t
 - **Langevin**: the BAOAB splitting of Leimkuhler and Matthews, Appl. Math. Res. Express 2013, 34 (2013), with the exact Ornstein-Uhlenbeck step `v ← c₁ v + √((1 − c₁²) kT/m) ξ`, `c₁ = exp(−γ Δt)`.
 - **Bussi**: velocity Verlet followed by stochastic velocity rescaling, Bussi, Donadio and Parrinello, J. Chem. Phys. 126, 014101 (2007), eq. A7. The chi-square variate is a sum of squared normals, so it is exact for any number of degrees of freedom.
 - **Berendsen**: velocity Verlet followed by the weak-coupling rescaling `λ = √(1 + (Δt/τ)(T₀/T − 1))`, Berendsen, Postma, van Gunsteren, DiNola and Haak, J. Chem. Phys. 81, 3684 (1984), eq. 11. The temperature relaxes to `T₀` with time constant `τ`, but the kinetic-energy fluctuations are suppressed, so it does not sample the canonical ensemble.
+
+- **NoseHooverChain**: Nose-Hoover chains, Martyna, Klein and Tuckerman, J. Chem. Phys. 97, 2635 (1992), integrated with the reversible Trotter factorisation of Martyna, Tuckerman, Tobias and Klein, Mol. Phys. 87, 1117 (1996). Every structure has its own chain of `M = chain_length` thermostats with masses `Q₁ = N_f kT τ²`, `Qⱼ = kT τ²` (`j > 1`); the step is half a step of the chain, velocity Verlet, half a step of the chain (`PRE_STEP` and `POST_STEP`). Each chain half step is split into `n_respa` cycles and the `n_yoshida` Suzuki-Yoshida weights (Yoshida, Phys. Lett. A 150, 262 (1990), for the 7-weight set); a substep updates the chain momenta from the end of the chain to the first, moves the `ξⱼ`, scales the velocities by `exp(−δ p₁/Q₁)`, and updates the momenta back. The conserved quantity `H' = E + K + Σ pⱼ²/(2Qⱼ) + N_f kT ξ₁ + kT Σ_{j>1} ξⱼ` is logged as `conserved`. The chain variables (`xi`, `p_xi`, one row per structure) live on the device as component state, so they follow requeued batches and the `domains` checkpoints; the only reduction over atoms is the kinetic energy. `tests/test_md_nhc.py` checks the conserved quantity (bounded, error ∝ Δt²), time reversibility, batching invariance, the canonical (Gamma) kinetic-energy distribution and the kinetic-energy moments against ASE's `NoseHooverChainNVT` on Lennard-Jones argon. A temperature of 0 K is rejected (the masses would vanish).
 
 - **NpT** (`CRescale`): stochastic cell rescaling after the thermostat, isotropic: Bernetti and Bussi, J. Chem. Phys. 153, 114107 (2020), eq. 5, integrated with their Euler scheme: after each velocity Verlet step `ε = ln V` moves by `−(β_T/τ_P)(P₀ − P_int)Δt + √(2 kT β_T Δt/(V τ_P)) ξ` with `P_int = (2K − tr W)/(3V)` (W the engine's virial), positions and the cell scale by `exp(Δε/3)` and velocities by `exp(−Δε/3)`; forces are not recomputed after the volume change. The virial is computed every step. Fully periodic structures only. With `anisotropic=True` the cell matrix follows the fully anisotropic version, Del Tatto, Raiteri, Bernetti and Bussi, Appl. Sci. 12, 1139 (2022), eqs. 2.16 and 2.27-2.29: each step rescales the cell by `μ = I − (β_T/(3τ_P))[(P₀ − kT/V) I − P_int] Δt + √(2 β_T kT Δt/(3 V τ_P)) R` (P_int the pressure tensor from the kinetic tensor and the virial, R a matrix of standard normals), positions by μ and velocities by μ⁻¹. Rotations are removed by symmetrising μ (their Sec. 2.6), and the small rotation that products of symmetric steps still accumulate is undone after each step by rotating the whole system back to the input cell's orientation (polar decomposition).
 
@@ -151,7 +154,7 @@ with the per-structure sums (kinetic energy, centre-of-mass momentum, the Bussi 
 tensor) reduced over the ranks. Initial velocities come from the structure's
 single-GPU stream and the thermostat noise is counter-based (`noise="hash"`, the default here), so a trajectory
 does not depend on the number of GPUs: `md(atoms, model, noise="hash")` on one GPU gives the same trajectory to
-rounding (`tests/test_md_domains.py`: NVE, Langevin, Bussi, Berendsen and NpT, eight ranks against one GPU, positions within
+rounding (`tests/test_md_domains.py`: NVE, Langevin, Bussi, Berendsen, Nose-Hoover chain and NpT, eight ranks against one GPU, positions within
 1e-8 Å after 30 steps with rebuilds and migration). Results come back in the same form (`MDResult`, `log`,
 `trajectory`), gathered on every rank; `result.domain` is this rank's `DomainSystem`. For systems too large to
 replicate, pass a `turbomace.dd.DistributedAtoms` instead of an `ase.Atoms`, `gather=False` (`result.atoms` is
