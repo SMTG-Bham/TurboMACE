@@ -44,6 +44,10 @@ class MDState:
         """``sum m v v^T / 2`` of every system, ``(S, 3, 3)``."""
         return 0.5 * self.sum(self.mass[:, None, None] * self.vel[:, :, None] * self.vel[:, None, :])
 
+    def centre_of_mass(self):
+        """Centre of mass of every system ``(S, 3)`` from the unwrapped positions (summed over every process)."""
+        return self.sum(self.mass[:, None] * self.pos) / self.total_mass[:, None]
+
     def remove_com_velocity(self):
         """Subtract each system's centre-of-mass velocity."""
         p = self.sum(self.mass[:, None] * self.vel)
@@ -71,8 +75,13 @@ class MDStepper:
         comps = ensemble.components
         self.ensemble = ensemble
         self.at = {stage: [(k, c) for k, c in enumerate(comps) if stage in c.stages] for stage in Stage}
-        post = self.at[Stage.POST_STEP]  # inner components first (stable: ensemble order otherwise)
-        self.at[Stage.POST_STEP] = [kc for kc in post if kc[1].inner] + [kc for kc in post if not kc[1].inner]
+        # POST_STEP: inner components first (stable: ensemble order otherwise); PRE_STEP in the reverse order, so
+        # components acting at both compose into a symmetric, time-reversible splitting of the step
+        def rank(kc):
+            return (0 if kc[1].inner else 1, kc[0])
+
+        self.at[Stage.POST_STEP] = sorted(self.at[Stage.POST_STEP], key=rank)
+        self.at[Stage.PRE_STEP] = sorted(self.at[Stage.PRE_STEP], key=rank, reverse=True)
         self.split_drift = bool(self.at[Stage.MID])
         self.needs_virial = ensemble.needs_virial
         self.varies_cell = ensemble.varies_cell

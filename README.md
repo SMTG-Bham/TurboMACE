@@ -22,6 +22,7 @@ from turbomace.relax import relax                 # batched relaxation, no torch
 from turbomace.relax import LBFGS, ExpCell, NoCell
 from turbomace.md import md, NVE, NVT, NPT, Langevin, Bussi, CRescale   # batched NVE / NVT / NpT dynamics
 # also Berendsen, Andersen (thermostats) and BerendsenBarostat (equilibration)
+from turbomace.md import Melchionna, MelchionnaThermostat           # Melchionna NpT (deterministic, shape-varying cell)
 structures = [atoms_a, atoms_b, atoms_c]          # any number of ase.Atoms, run together on the device
 relaxed = relax(structures, model, optimizer=LBFGS(), cell=ExpCell(), fmax=0.01)   # relaxed[0].atoms, .energy
 runs = md(structures, model, ensemble=NVT(Langevin(friction=0.01)), temperature=300, timestep=1.0, steps=10_000)

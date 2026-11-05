@@ -22,7 +22,7 @@ SKIN = 0.4
 
 def _md_cases():
     from turbomace.md import (MTK, NPT, NVE, NVT, Andersen, Berendsen, BerendsenBarostat, Bussi, CRescale, IsotropicMTK,
-                              Langevin, MaskedMTK, NoseHooverChain)
+                              Langevin, MaskedMTK, Melchionna, MelchionnaThermostat, NoseHooverChain)
 
     return {
         "nve": dict(ensemble=NVE()),
@@ -42,6 +42,9 @@ def _md_cases():
                               temperature=600.0),
         "npt_berendsen_aniso": dict(ensemble=NPT(Bussi(tau=40.0), BerendsenBarostat(
             pressure=2.0, compressibility=0.05, tau=50.0, mode="anisotropic")), temperature=600.0),
+        "npt_melchionna": dict(ensemble=NPT(MelchionnaThermostat(tau=40.0),
+                                            Melchionna(pressure=2.0, compressibility=0.05, tau=50.0)),
+                               temperature=600.0),
         "nve_balanced": dict(ensemble=NVE(), balance=1.0),  # domains only (rebalance at every rebuild)
         # MTK (#45): the cell moves between the half drifts (MID), sums of the kinetic tensor over the ranks
         "npt_mtk_iso": dict(ensemble=NPT(Bussi(tau=40.0), IsotropicMTK(pressure=2.0, tau=100.0)), temperature=600.0),
@@ -54,7 +57,8 @@ def _md_cases():
 
 
 MD_CASES = ("nve", "langevin", "bussi", "berendsen", "nhc", "npt_bussi", "npt_langevin", "npt_aniso", "andersen",
-            "npt_berendsen", "npt_berendsen_aniso", "nve_balanced", "npt_mtk_iso", "npt_mtk_full", "npt_mtk_masked")
+            "npt_berendsen", "npt_berendsen_aniso", "npt_melchionna", "nve_balanced", "npt_mtk_iso", "npt_mtk_full",
+            "npt_mtk_masked")
 DOMAINS_ONLY = ("balance",)
 # steps per optimiser: L-BFGS amplifies rounding on this rough synthetic landscape (one GPU alone: a 1e-12 A
 # perturbation grows to 3e-7 A in 40 steps and to 28 eV in 80), FIRE does not

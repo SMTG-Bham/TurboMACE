@@ -257,6 +257,11 @@ class _DomainState(MDState):
         self.comm.allreduce(out)
         return out
 
+    def centre_of_mass(self):
+        # the domains keep positions wrapped with image counters: unwrapped = wrapped + image @ cell
+        a = self.dom.atoms
+        return self.sum(self.mass[:, None] * unwrapped(a)) / self.total_mass[:, None]
+
     def set_cell(self, cell, volume):
         try:
             self.dom.set_cell(cell[0].cpu().numpy())
@@ -430,7 +435,7 @@ def md_domains(structures, model, ensemble, temperature=300.0, timestep=1.0, ste
         st.nstep = step + 1
         try:
             stepper.before_forces(st)
-        except CellRejected:  # a barostat that moves the cell between the half drifts (MTK) went too far
+        except CellRejected:  # a component (an MTK or Melchionna barostat) moved the cell beyond what the domains allow
             failed = True
             break
         try:
