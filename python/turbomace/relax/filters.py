@@ -42,6 +42,13 @@ class CellFilter:
     def check_structure(self, index: int, pbc) -> None:
         """Raise ``ValueError`` if structure ``index`` (periodicity ``pbc``) cannot be relaxed with this filter."""
 
+    def stiffness_scale(self, ref_cell: torch.Tensor, cf: torch.Tensor):
+        """Per system ``s`` (Angstrom^3) such that the Hessian of the enthalpy in the optimiser's cell variable
+        ``X`` at the start is ``s C`` for a small-strain stiffness tensor ``C`` (eV/Angstrom^3), from the reference
+        cells ``(S, 3, 3)`` and atom counts ``(S,)``; ``None`` if the filter has no cell variable. Used by
+        optimisers with a physical prior on the cell (:class:`~turbomace.relax.CellAwareBFGS`)."""
+        return None
+
     def to_dict(self) -> dict:
         return {"type": type(self).__name__, **{p: _plain(getattr(self, p)) for p in self.params}}
 
@@ -115,6 +122,11 @@ class ExpCell(CellFilter):
         if not np.asarray(pbc, dtype=bool).all():
             raise ValueError(f"structure {index}: ExpCell (a variable cell) needs periodic boundaries in all "
                              "directions; use cell=NoCell() for molecules and slabs")
+
+    def stiffness_scale(self, ref_cell, cf):
+        """``V0 / n^2``: ``X = n L`` and, at ``L = 0``, the strain is ``sym(L)`` to first order, so
+        ``H = H0 + (V0 / 2) sym(L) : C : sym(L) = H0 + (V0 / (2 n^2)) sym(X) : C : sym(X)``."""
+        return det33(ref_cell).abs() / (cf * cf)
 
     def project(self, g: torch.Tensor) -> torch.Tensor:
         """The part of ``g`` ``(S, 3, 3)`` (a log-strain gradient or step) that the constraints allow."""

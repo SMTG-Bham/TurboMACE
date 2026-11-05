@@ -23,9 +23,10 @@ import torch
 
 from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, expm
 from .filters import ExpCell, NoCell
-from .optimizers import BFGS, FIRE, FIRE2, LBFGS, Layout
+from .optimizers import BFGS, FIRE, FIRE2, LBFGS, CellAwareBFGS, Layout
 
-DOMAIN_OPTIMIZERS = (FIRE, FIRE2, LBFGS, BFGS)  # classes whose sums run through DistLayout (BFGS: gathered rows)
+# classes whose sums run through DistLayout (BFGS and CellAwareBFGS: gathered rows)
+DOMAIN_OPTIMIZERS = (FIRE, FIRE2, LBFGS, BFGS, CellAwareBFGS)
 DOMAIN_CELLS = (NoCell, ExpCell)
 
 
@@ -47,7 +48,8 @@ class DistLayout(Layout):
 
 
 def _layout(comm, n, dev):
-    return DistLayout(torch.zeros(n, dtype=torch.int64, device=dev), 1, torch.arange(n, device=dev), max(n, 1), comm)
+    return DistLayout(torch.zeros(n, dtype=torch.int64, device=dev), 1, torch.arange(n, device=dev), max(n, 1),
+                      comm=comm)
 
 
 def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, skin=0.5, return_stats=False,
@@ -166,7 +168,12 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
                 x_rows = torch.cat([x_rows, x_cell])
                 f_rows = torch.cat([f_rows, cell_f])
             R = x_rows.shape[0]
-            lay = Layout(torch.zeros(R, dtype=torch.int64, device=dev), 1, torch.arange(R, device=dev), R)
+            cell_row = cell_scale = None
+            if relax_cell:
+                cell_row = torch.arange(R, device=dev) >= n_total
+                cell_scale = cellf.stiffness_scale(ref_cell[None], torch.tensor([cf], dtype=f64, device=dev))
+            lay = Layout(torch.zeros(R, dtype=torch.int64, device=dev), 1, torch.arange(R, device=dev), R,
+                         cell_row, cell_scale)
             dx_all = opt.step(st, lay, x_rows, f_rows, live)
             if not rank0:
                 dx_all = torch.zeros_like(dx_all)

@@ -74,7 +74,15 @@ def test_md_matches_the_string_api_bit_for_bit(name):
     _compare(md_record(name, res), ref, name)
 
 
-@pytest.mark.parametrize("name", sorted(RELAX_CASES))
+# FIRE, FIRE 2.0 and ABC-FIRE were brought in line with Algorithms 1 and 2 of Guenole et al. (2020) in #45 (N(P>0)
+# counts the current step; FIRE 2.0's initial delay and dt_min rule), so they no longer follow the recorded string
+# API; their minima and step counts are checked against ASE in test_relax.py and the rules in
+# test_relax_cellaware.py.
+_CHANGED_IN_45 = ("fire_", "fire2_", "abc_fire_")
+
+
+@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.skip(reason="FIRE variants changed in #45"))
+                                  if n.startswith(_CHANGED_IN_45) else n for n in sorted(RELAX_CASES)])
 def test_relax_matches_the_string_api_bit_for_bit(name):
     from turbomace.relax import NoCell, relax
 
