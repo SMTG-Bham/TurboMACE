@@ -139,6 +139,10 @@ class MultiGPU:
                 if len(vals) != n:
                     raise ValueError(f"{name} needs one value per structure ({n}), got {len(vals)}")
                 split_kw[name] = vals
+        from .constraints import is_per_structure
+
+        if is_per_structure(kwargs.get("constraints"), n):  # one constraint list per structure: split with them
+            split_kw["constraints"] = list(kwargs["constraints"])
         return_stats = bool(kwargs.get("return_stats", False))
 
         def fn(model, sub, idx):

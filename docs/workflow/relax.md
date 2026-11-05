@@ -33,6 +33,7 @@ Each result holds the final `ase.Atoms`, with a `SinglePointCalculator` that sto
 | `return_stats` | `False` | Also return counters: steps, rebuilds, refills, host syncs, wall time |
 | `domains` | `None` | Relax one structure over many GPUs (see below): `"auto"`, `(px, py, pz)` or a `turbomace.dd.Grid` |
 | `gather` | `"auto"` | With `domains`: gather the final structure on every rank (`"auto"`: up to 20 million atoms) |
+| `constraints` | `"auto"` | Constraints and restraints (see below): `"auto"` converts each structure's `atoms.constraints`, `None`/`[]` uses none, a list applies to every structure, a list of lists gives one per structure |
 
 Batch limits (`max_atoms`, `max_systems`, `serial_atoms`) must be positive integers
 or `None`. `fmax` must be positive and finite and `steps` a positive integer. Invalid
@@ -81,6 +82,38 @@ The matrix exponential uses a fixed-order series, so no step synchronises with t
 - its volume leaves 1/3 to 3 times its starting volume;
 - its energy or forces become non-finite;
 - (on CUDA) it does not fit in device memory on its own.
+
+## Constraints
+
+`relax(..., constraints=[...])` takes the classes of {doc}`md` (`FixAtoms`, `FixCartesian`, `FixedLine`,
+`FixedPlane`, `FixCom`, `FixBondLengths`, `Hookean`, `ExternalForce`; the table there) and `FixSymmetry`, with the
+same `"auto"` default (each structure's ASE constraints) and per-structure lists. After every evaluation the restraint
+forces are added and the forces projected onto the constraints with unit weights (the optimiser's metric), so the
+convergence test reads the constrained forces (a fixed atom's force is zero) and the optimiser's step lies in the
+allowed space; the step is then moved back onto the constraints (SHAKE for bond lengths, projections for the linear
+ones). The results' forces are the projected ones.
+
+`FixSymmetry(symprec=0.01, adjust_positions=True, adjust_cell=True)` keeps the space group of the starting structure.
+The operations are found without spglib (`turbomace.constraints.find_symmetry`): the lattice rotations are the
+triples of lattice vectors with the cell vectors' lengths and mutual angles, and a rotation with a translation is kept
+when every atom lands on an atom of its species within `symprec` Å (minimum image). Forces, displacements and, with
+`ExpCell`, the log-strain gradient and step are averaged over the group, `f'ᵢ = (1/|G|) Σ_g Q_gᵀ f_g(i)` and
+`X' = (1/|G|) Σ_g Q_gᵀ X Q_g` (the group-average projector onto the invariant subspace), so a symmetric start stays
+symmetric, also where breaking the symmetry would lower the energy; an only nearly symmetric start keeps its
+asymmetric part. It needs fully periodic structures and is not available in MD.
+
+With a variable cell (`ExpCell`) only `FixAtoms`, `FixCom` and `FixSymmetry` are implemented; they act in the
+reference frame of the cell (a fixed atom keeps its position in the starting frame, so it moves affinely with the
+cell). The others, and any constraint with `domains`, raise `NotImplementedError`.
+
+Tests (`tests/test_constraints.py`, ASE's `LBFGS` with the same Lennard-Jones potential as the oracle): `FixAtoms`
+on a rattled crystal reaches ASE's minimum (energy within 1e-8 eV/atom, positions within 1e-3 Å) with the fixed atoms
+exactly in place; rigid dimers with `FixBondLengths` and a `FixedPlane` reach ASE's minimum within 1e-7 eV/atom with
+the bond lengths kept to 1e-8 Å; `find_symmetry` gives 48 (fcc, diamond), 192 (cubic fcc and rock salt), 24 (hcp)
+and 32 operations (a bcc 2x1x1 supercell); a simple-cubic supercell rattled by 1e-4 Å keeps all 384 operations with
+`FixSymmetry` and reaches the energy of the hydrostatic relaxation of the ideal crystal, while the free relaxation
+leaves simple cubic for a lower energy. The comparison with ASE's `FixSymmetry` needs spglib and is skipped without
+it (spglib is not installed on the cluster environment used here).
 
 ## Batching and refill
 
