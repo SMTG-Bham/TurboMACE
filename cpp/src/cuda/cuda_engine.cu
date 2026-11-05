@@ -4766,7 +4766,7 @@ struct CEdgeMlp : COp {
     E.gemm(false, false, Ne, K, width[L - 2], 1.0, Hb.p, width[L - 2], W[L - 1].p, K, 0.0, E.val(out).data.p, K);
   }
   void backward_lean(CudaEngineImpl& E) {
-    const int64_t Ne = E.gv.E, N = E.gv.N;
+    const int64_t Ne = E.gv.E;
     const size_t L = W.size();
     fp* gr = E.val(E.r_id).grad.p;
     int64_t maxh = 0;
@@ -4789,6 +4789,12 @@ struct CEdgeMlp : COp {
         k_mlp_dact<<<nblocks(Ne * width[j - 1], 256), 256, 0, E.stream>>>(Ne * width[j - 1], act[j - 1],
                                                                           cst[j - 1], Z[j - 1].p, g);
     }
+    backward_tail(E, g);
+  }
+  // From dE/dz1: the basis derivative and deterministic endpoint gradient gathers.
+  void backward_tail(CudaEngineImpl& E, const fp* g) {
+    const int64_t Ne = E.gv.E, N = E.gv.N;
+    fp* gr = E.val(E.r_id).grad.p;
     gF.ensure(Ne * nb);
     E.gemm(false, true, Ne, nb, width[0], 1.0, g, width[0], W[0].p, width[0], 0.0, gF.p, nb);
     k_mlp_gr<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, int(nb), gF.p, dF.p, gr);
@@ -4828,7 +4834,7 @@ struct CEdgeMlp : COp {
                                                           cut.p, Hs[L - 1].p, E.val(out).data.p);
   }
   void backward(CudaEngineImpl& E) override {
-    const int64_t Ne = E.gv.E, N = E.gv.N;
+    const int64_t Ne = E.gv.E;
     if (Ne == 0) return;
     if (lean()) return backward_lean(E);
     const size_t L = W.size();
@@ -4848,15 +4854,7 @@ struct CEdgeMlp : COp {
              Gp.p, width[j - 1]);
       std::swap(G, Gp);
     }
-    gF.ensure(Ne * nb);
-    E.gemm(false, true, Ne, nb, width[0], 1.0, G.p, width[0], W[0].p, width[0], 0.0, gF.p, nb);
-    k_mlp_gr<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, int(nb), gF.p, dF.p, gr);
-    DValue& Av = E.val(in[1]);
-    DValue& Bv = E.val(in[2]);
-    if (N && (Av.needs_grad || Bv.needs_grad))
-      k_mlp_gnodes<<<nblocks(N * width[0], 256), 256, 0, E.stream>>>(
-          N, width[0], E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.row_ptr.p, G.p,
-          Av.needs_grad ? Av.grad.p : nullptr, Bv.needs_grad ? Bv.grad.p : nullptr);
+    backward_tail(E, G.p);
   }
 };
 

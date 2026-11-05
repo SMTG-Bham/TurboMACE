@@ -539,24 +539,6 @@ struct RadialOp : Op, RadialFn {
   }
 
   // ------------------------------------------------------------ spline tables
-  // Hermite coefficients of one interval [r0, r0+hh] from exact knot data.
-  void interval_coefs(int s, int t, double r0, double hh, double* T, std::vector<double>& y0,
-                      std::vector<double>& d0, std::vector<double>& y1, std::vector<double>& d1) const {
-    auto knot = [&](double r, std::vector<double>& y, std::vector<double>& d) {
-      exact(std::min<double>(std::max<double>(r, 1e-4), cut_rmax * (1 - 1e-12)), s, t, y.data(),
-            d.data());
-    };
-    knot(r0, y0, d0);
-    knot(r0 + hh, y1, d1);
-    for (int64_t c = 0; c < n_out; ++c) {
-      const double a = y0[c], m0 = hh * d0[c], b = y1[c], m1 = hh * d1[c];
-      T[c] = a;
-      T[n_out + c] = m0;
-      T[2 * n_out + c] = 3 * (b - a) - 2 * m0 - m1;
-      T[3 * n_out + c] = 2 * (a - b) + m0 + m1;
-    }
-  }
-
   void prepare(Engine& eng, const Graph&) override {
     prepare_tables(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>,
                    pair_grid_enabled());

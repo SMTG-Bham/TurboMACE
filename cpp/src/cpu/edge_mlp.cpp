@@ -155,7 +155,7 @@ struct EdgeMlpOp : Op {
     blas::gemm_rows(false, E, K, wl, 1.0, Hb.data(), wl, W[L - 1].data(), K, 0.0, eng.val(out).data.data(), K);
   }
   void backward_lean(Engine& eng, const Graph& g) {
-    const int64_t E = g.E, N = g.N;
+    const int64_t E = g.E;
     const size_t L = W.size();
     real* gr = eng.val(eng.r_id).grad.data();
     int64_t maxh = 0;
@@ -205,18 +205,17 @@ struct EdgeMlpOp : Op {
         for (int64_t i = 0; i < n; ++i) gg[i] *= cj * act_df(fn, z[i]);
       }
     }
-    backward_tail(eng, g, G0);
-    (void)N;
+    backward_tail(eng, g, G0, gF);
   }
   // from G = dE/dz1 [E, H0]: dE/dr through the basis, dE/dA (senders), dE/dB (receivers)
-  void backward_tail(Engine& eng, const Graph& g, const real* Gz) {
+  void backward_tail(Engine& eng, const Graph& g, const real* Gz, std::vector<real>& grad_basis) {
     const int64_t E = g.E, N = g.N;
     real* gr = eng.val(eng.r_id).grad.data();
     const int64_t H0 = width[0];
-    if (int64_t(gF.size()) < E * nb) gF.resize(size_t(E * nb));
-    blas::gemm_rows(true, E, nb, H0, 1.0, Gz, H0, W[0].data(), H0, 0.0, gF.data(), nb);
+    if (int64_t(grad_basis.size()) < E * nb) grad_basis.resize(size_t(E * nb));
+    blas::gemm_rows(true, E, nb, H0, 1.0, Gz, H0, W[0].data(), H0, 0.0, grad_basis.data(), nb);
     TM_PARALLEL_FOR
-    for (int64_t e = 0; e < E; ++e) gr[e] += dot8(gF.data() + e * nb, dF.data() + e * nb, nb);
+    for (int64_t e = 0; e < E; ++e) gr[e] += dot8(grad_basis.data() + e * nb, dF.data() + e * nb, nb);
     Value& Av = eng.val(in[1]);
     Value& Bv = eng.val(in[2]);
     if (Av.needs_grad) {
@@ -287,7 +286,7 @@ struct EdgeMlpOp : Op {
 
   void backward(Engine& eng, const Graph& g) override {
     if (lean()) return backward_lean(eng, g);
-    const int64_t E = g.E, N = g.N;
+    const int64_t E = g.E;
     const real* GR = eng.val(out).grad.data();
     real* gr = eng.val(eng.r_id).grad.data();
     const size_t L = W.size();
@@ -314,34 +313,8 @@ struct EdgeMlpOp : Op {
                  Gp.data(), width[j - 1]);
       G.swap(Gp);
     }
-    // G = dE/dz1 [E, H0]
-    const int64_t H0 = width[0];
-    std::vector<real> gF(size_t(E * nb));
-    blas::gemm_rows(true, E, nb, H0, 1.0, G.data(), H0, W[0].data(), H0, 0.0, gF.data(), nb);
-    TM_PARALLEL_FOR
-    for (int64_t e = 0; e < E; ++e) gr[e] += dot8(gF.data() + e * nb, dF.data() + e * nb, nb);
-    Value& Av = eng.val(in[1]);
-    Value& Bv = eng.val(in[2]);
-    if (Av.needs_grad) {
-      TM_PARALLEL_FOR
-      for (int64_t n = 0; n < N; ++n) {
-        real* ga = Av.grad.data() + n * H0;
-        for (int64_t q = g.send_ptr[n]; q < g.send_ptr[n + 1]; ++q) {
-          const real* gz = G.data() + g.send_edges[q] * H0;
-          for (int64_t k = 0; k < H0; ++k) ga[k] += gz[k];
-        }
-      }
-    }
-    if (Bv.needs_grad) {
-      TM_PARALLEL_FOR
-      for (int64_t n = 0; n < N; ++n) {
-        real* gb = Bv.grad.data() + n * H0;
-        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-          const real* gz = G.data() + e * H0;
-          for (int64_t k = 0; k < H0; ++k) gb[k] += gz[k];
-        }
-      }
-    }
+    std::vector<real> grad_basis;
+    backward_tail(eng, g, G.data(), grad_basis);
   }
 };
 
