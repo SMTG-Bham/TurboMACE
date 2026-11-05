@@ -5,9 +5,9 @@ domains (:mod:`turbomace.dd`, one GPU per rank) and integrated with the same ste
 (:class:`turbomace.md.stepper.MDStepper` with the ensemble's thermostat and barostat) on a :class:`_DomainState`,
 whose per-system sums (kinetic energy, centre-of-mass momentum, the Bussi chi-square variate, the kinetic tensor)
 are reduced over the ranks and whose cell moves with the domains. Initial velocities follow the single-GPU stream
-of the structure (``default_rng([seed, id])``) and the thermostat noise is counter-based (``noise="hash"``), so a run does not depend on the number of GPUs and agrees
-with the single-GPU ``md(..., noise="hash")`` to rounding. Results come back as an :class:`MDResult`, gathered on
-every rank when they fit.
+of the structure (``default_rng([seed, id])``) and the thermostat noise is counter-based (``noise="hash"``), so
+a run does not depend on the number of GPUs and agrees with the single-GPU ``md(..., noise="hash")`` to rounding.
+Results come back as an :class:`MDResult`, gathered on every rank when they fit.
 """
 
 from __future__ import annotations
