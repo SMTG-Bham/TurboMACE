@@ -472,3 +472,23 @@ def test_md_bonds_with_fixed_atoms_and_planes_on_shared_atoms():
         d = (f - np.round(f)) @ at.cell.array
         assert np.abs(np.linalg.norm(d, axis=1) - lengths).max() < 1e-8
     assert np.abs(r.trajectory[-1][pairs[0][1]] - at.positions[j0]).max() > 1e-2  # the free end moved
+
+
+def test_removed_dof_counts_overlapping_constraints_once():
+    from turbomace import constraints as cm
+    from ase.build import molecule
+    at = molecule("H2O")
+    at.positions[:] += 0.1 * np.arange(9).reshape(3, 3) ** 0.5
+
+    def dof(*cons):
+        return cm.removed_dof([(c, c.bind(at)) for c in cons])
+
+    assert dof(FixAtoms([0, 1])) == 6
+    assert dof(FixAtoms([0, 1]), FixBondLengths([(0, 1)])) == 6
+    assert dof(FixBondLengths([(0, 1)])) == 1
+    assert dof(FixBondLengths([(0, 1), (1, 2)]), FixAtoms([2])) == 5
+    assert dof(FixedPlane([0], (1, 0, 0)), FixedLine([0], (0, 0, 1))) == 2
+    assert dof(FixedPlane([0], (0, 0, 1)), FixedPlane([0], (0, 0, 1))) == 1
+    assert dof(FixCartesian([0], (True, False, False)), FixedPlane([0], (1, 0, 0))) == 1
+    assert dof(FixedLine([0], (0, 0, 1)), FixBondLengths([(0, 1)])) == 3
+    assert dof(FixedPlane([1], (0, 0, 1)), FixBondLengths([(0, 1)]), FixAtoms([0])) == 5

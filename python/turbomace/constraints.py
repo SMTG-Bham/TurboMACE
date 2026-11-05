@@ -175,6 +175,16 @@ class Constraint:
         """Degrees of freedom this constraint removes from a structure."""
         return 0
 
+    def atom_rows(self, data):
+        """Rows of the linearised constraint that involve a single atom, as ``(idx, rows)`` with ``rows`` of shape
+        ``(len(idx), k, 3)`` (each ``(k, 3)`` block spans the directions removed from that atom), or ``None``."""
+        return None
+
+    def bond_rows(self, data):
+        """Rows coupling two atoms, as ``(pairs, vec)``: the row of ``pairs[j] = (a, b)`` is ``vec[j]`` on atom a and
+        ``-vec[j]`` on atom b. ``None`` if the constraint has none. Used to count overlapping constraints once."""
+        return None
+
     @classmethod
     def pack(cls, entries, ctx) -> "_Packed":
         raise NotImplementedError
@@ -273,6 +283,9 @@ class FixAtoms(Constraint):
     def removed_dof(self, data):
         return 3 * len(self.indices)
 
+    def atom_rows(self, data):
+        return data["idx"], np.broadcast_to(np.eye(3), (len(data["idx"]), 3, 3))
+
     @classmethod
     def pack(cls, entries, ctx):
         return _PackedFixAtoms(_cat([d["idx"] + off for _, d, off, _ in entries], torch.int64, ctx.device))
@@ -319,6 +332,10 @@ class FixCartesian(Constraint):
     def removed_dof(self, data):
         return int(sum(self.mask)) * len(self.indices)
 
+    def atom_rows(self, data):
+        rows = np.eye(3)[list(self.mask)]
+        return data["idx"], np.broadcast_to(rows, (len(data["idx"]),) + rows.shape)
+
     @classmethod
     def pack(cls, entries, ctx):
         return _PackedComponents(_cat([d["idx"] + off for _, d, off, _ in entries], torch.int64, ctx.device),
@@ -354,6 +371,12 @@ class FixedLine(Constraint):
 
     def removed_dof(self, data):
         return 2 * len(self.indices)
+
+    def atom_rows(self, data):
+        d = np.asarray(self.direction, dtype=np.float64)
+        d = d / np.linalg.norm(d)
+        # the removed directions are the two orthogonal to the line: I - d d^T has rank 2
+        return data["idx"], np.broadcast_to(np.eye(3) - np.outer(d, d), (len(data["idx"]), 3, 3))
 
     @classmethod
     def pack(cls, entries, ctx):
@@ -391,6 +414,11 @@ class FixedPlane(Constraint):
 
     def removed_dof(self, data):
         return len(self.indices)
+
+    def atom_rows(self, data):
+        n = np.asarray(self.direction, dtype=np.float64)
+        n = n / np.linalg.norm(n)
+        return data["idx"], np.broadcast_to(n[None, :], (len(data["idx"]), 1, 3))
 
     @classmethod
     def pack(cls, entries, ctx):
@@ -651,10 +679,14 @@ class FixBondLengths(Constraint):
                 raise ValueError("FixBondLengths: a pair of atoms sits at the same position")
         else:
             d = np.asarray(self.bondlengths)
-        return {"pairs": p, "image": image, "d2": d * d}
+        vec = atoms.positions[p[:, 0]] - atoms.positions[p[:, 1]] + image @ np.asarray(atoms.cell.array, np.float64)
+        return {"pairs": p, "image": image, "d2": d * d, "vec": vec}
 
     def removed_dof(self, data):
         return len(self.pairs)
+
+    def bond_rows(self, data):
+        return data["pairs"], data["vec"]
 
     @classmethod
     def pack(cls, entries, ctx):
@@ -1146,7 +1178,84 @@ def bind_all(per_struct, structures, driver, variable_cell=False):
 
 
 def removed_dof(bound) -> int:
-    return sum(c.removed_dof(d) for c, d in bound)
+    """Degrees of freedom removed by all constraints of one structure, counting overlapping constraints once.
+
+    The sum of the per-constraint counts is exact unless constraints act on the same atoms (``FixAtoms`` on atoms
+    that also sit in ``FixBondLengths`` pairs, ``FixedPlane`` plus ``FixedLine``, ...). Constraints that expose
+    ``atom_rows`` / ``bond_rows`` are therefore counted as the rank of their linearised rows, per cluster of atoms
+    linked by bonds; the others (``FixCom`` ...) add their own count.
+    """
+    total = 0
+    atom_blocks, bond_blocks = [], []
+    for c, d in bound:
+        ar, br = c.atom_rows(d), c.bond_rows(d)
+        if ar is None and br is None:
+            total += c.removed_dof(d)
+            continue
+        if ar is not None:
+            atom_blocks.append(ar)
+        if br is not None:
+            bond_blocks.append(br)
+    per_atom = {}                      # atom -> stacked rows, only for atoms in bonds (the rest is counted at once)
+    bonded = set()
+    for pairs, _ in bond_blocks:
+        bonded.update(int(i) for i in np.asarray(pairs).reshape(-1))
+    free_idx, free_rows = [], []
+    for idx, rows in atom_blocks:
+        idx = np.asarray(idx)
+        inb = np.fromiter((int(i) in bonded for i in idx), bool, len(idx)) if bonded else np.zeros(len(idx), bool)
+        for i, r in zip(idx[inb], rows[inb]):
+            per_atom.setdefault(int(i), []).append(np.asarray(r, dtype=np.float64))
+        if (~inb).any():
+            free_idx.append(idx[~inb])
+            free_rows.append(np.asarray(rows)[~inb])
+    if free_idx:                       # atoms outside bonds: rank of the stacked rows of each atom
+        order = np.concatenate(free_idx)
+        allrows = np.concatenate([r.reshape(len(r), -1, 3) for r in free_rows]) if len({r.shape[1] for r in free_rows}) == 1 else None
+        uniq, inv = np.unique(order, return_inverse=True)
+        if len(uniq) == len(order) and allrows is not None:
+            total += int(np.linalg.matrix_rank(allrows).sum())
+        else:
+            acc = {}
+            for idx, rows in zip(free_idx, free_rows):
+                for i, r in zip(idx, rows):
+                    acc.setdefault(int(i), []).append(np.asarray(r, dtype=np.float64))
+            total += sum(int(np.linalg.matrix_rank(np.concatenate(v))) for v in acc.values())
+    if bond_blocks:                    # clusters of bonded atoms: union-find, then the rank of each cluster
+        parent = {}
+
+        def find(x):
+            while parent.setdefault(x, x) != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        bonds = []
+        for pairs, vec in bond_blocks:
+            for (a, b), v in zip(np.asarray(pairs), np.asarray(vec)):
+                a, b = int(a), int(b)
+                parent[find(a)] = find(b)
+                bonds.append((a, b, np.asarray(v, dtype=np.float64)))
+        clusters = {}
+        for a, b, v in bonds:
+            clusters.setdefault(find(a), []).append((a, b, v))
+        for members in clusters.values():
+            atoms_c = sorted({x for a, b, _ in members for x in (a, b)})
+            col = {a: j for j, a in enumerate(atoms_c)}
+            rows = []
+            for a, b, v in members:
+                r = np.zeros(3 * len(atoms_c))
+                r[3 * col[a]:3 * col[a] + 3] = v
+                r[3 * col[b]:3 * col[b] + 3] = -v
+                rows.append(r)
+            for a in atoms_c:
+                for blk in per_atom.get(a, ()):
+                    for br in blk:
+                        r = np.zeros(3 * len(atoms_c))
+                        r[3 * col[a]:3 * col[a] + 3] = br
+                        rows.append(r)
+            total += int(np.linalg.matrix_rank(np.asarray(rows)))
+    return total
 
 
 def anchors(bound) -> bool:
