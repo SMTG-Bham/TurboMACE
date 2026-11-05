@@ -19,12 +19,23 @@ References
   Algorithm 7.4 (two-loop recursion) with the scaling of eq. 7.20.
 * BFGS: same book, inverse-Hessian update eq. 6.17; a pair with ``s.y <= eps`` is skipped, which
   keeps the inverse Hessian positive definite.
+* MDMin: the quick-min minimiser, molecular dynamics whose velocity is projected on the force and zeroed when it
+  points uphill: H. Jonsson, G. Mills and K. W. Jacobsen, "Nudged elastic band method for finding minimum energy
+  paths of transitions", in *Classical and Quantum Dynamics in Condensed Phase Simulations*, World Scientific
+  1998, p. 385 (section 2.3).
+* L-BFGS and BFGS with a strong-Wolfe line search: :mod:`turbomace.relax.linesearch`.
 
 Default parameters follow the papers and the documented defaults of ASE's optimisers.
 
 Optimisers are configured objects (``relax(..., optimizer=LBFGS(maxstep=0.2))``) with validated constructors, a
 ``repr`` and ``to_dict``/``Optimizer.from_dict``. The driver runs a copy of the object, so one instance can drive
 several runs at once. A new optimiser subclasses :class:`Optimizer` (``params``, ``tags``, ``new_state``, ``step``).
+
+An optimiser whose class sets ``needs_energy = True`` also receives the objective of every system (the energy, or
+the enthalpy ``E + pV`` of a variable cell, whose gradient the forces are) as ``step(..., energy=)``. The driver
+evaluates whatever point the returned displacement leads to and passes it to the next ``step``, so an optimiser
+that needs more than one evaluation per iteration (a line search) returns the displacement to its next trial
+point and keeps its own phase per system; ``RelaxResult.steps`` counts evaluations.
 """
 
 from __future__ import annotations
@@ -35,7 +46,7 @@ from dataclasses import dataclass
 
 import torch
 
-OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs")  # names of make_optimizer (internal)
+OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs", "mdmin", "lbfgs_ls", "bfgs_ls")  # names of make_optimizer (internal)
 CURVATURE_EPS = 1e-12
 _REGISTRY: dict = {}
 
@@ -116,6 +127,7 @@ class Optimizer:
 
     tags: dict = {}
     params: tuple = ("maxstep",)
+    needs_energy = False  # True: step() also takes energy= (per-system objective at x)
 
     def __init_subclass__(cls, **kw):
         super().__init_subclass__(**kw)
@@ -153,7 +165,9 @@ class Optimizer:
 
     def step(self, st: dict, lay: Layout, x: torch.Tensor, f: torch.Tensor,
              live: torch.Tensor) -> torch.Tensor:
-        """Return the displacement of every row (zero for systems that are not live)."""
+        """Return the displacement of every row (zero for systems that are not live). ``x`` and ``f`` are the rows
+        and their forces at the point just evaluated; with ``needs_energy`` the call also gets ``energy=`` (per
+        system, eV)."""
         raise NotImplementedError
 
     def resize_dense(self, st: dict, max_rows: int) -> None:
@@ -384,6 +398,42 @@ class BFGS(Optimizer):
         return dr
 
 
+class MDMin(Optimizer):
+    """Quick-min (Jonsson, Mills and Jacobsen 1998, section 2.3): unit-mass molecular dynamics in which, before
+    every step, the velocity of each system is replaced by its projection on the force, ``v <- (v.f) f / |f|^2``,
+    or by zero when ``v.f <= 0`` (the system moves uphill). Then ``v <- v + dt f`` and ``x <- x + dt v``
+    (semi-implicit Euler), with the longest row of a step capped at ``maxstep`` Angstrom (the velocity is scaled
+    with the step).
+
+    Parameters
+    ----------
+    dt : float
+        Time step, in the units of :class:`FIRE`'s ``dt`` (unit masses; default 0.2).
+    maxstep : float
+        Longest row displacement per step (Angstrom, default 0.2).
+    """
+
+    tags = {"v": "row"}
+    params = ("dt", "maxstep")
+
+    def __init__(self, dt=0.2, maxstep=0.2):
+        super().__init__(maxstep)
+        self.dt = _positive("dt", dt)
+
+    def new_state(self, n_rows, n_sys, max_rows, like):
+        return {"v": like.new_zeros((n_rows, 3))}
+
+    def step(self, st, lay, x, f, live):
+        v = st["v"]
+        vf, ff = lay.sdot(v, f), lay.sdot(f, f)
+        proj = lay.rows(torch.where(vf > 0, vf / ff.clamp_min(1e-300), torch.zeros_like(vf))) * f
+        v_new = proj + self.dt * f
+        dr = cap_rows(lay, self.dt * v_new, self.maxstep)
+        lv = lay.rows(live)
+        st["v"] = torch.where(lv, dr / self.dt, v)
+        return dr * lv
+
+
 def make_optimizer(name: str, **kwargs) -> Optimizer:
     """Create an optimiser by name (one of :data:`OPTIMIZERS`; internal, e.g. for benchmark tables);
     ``kwargs`` override defaults."""
@@ -398,4 +448,10 @@ def make_optimizer(name: str, **kwargs) -> Optimizer:
         return LBFGS(**kwargs)
     if name == "bfgs":
         return BFGS(**kwargs)
+    if name == "mdmin":
+        return MDMin(**kwargs)
+    if name in ("lbfgs_ls", "bfgs_ls"):
+        from .linesearch import BFGSLineSearch, LBFGSLineSearch
+
+        return (LBFGSLineSearch if name == "lbfgs_ls" else BFGSLineSearch)(**kwargs)
     raise ValueError(f"unknown optimizer {name!r}; choose one of {', '.join(OPTIMIZERS)}")

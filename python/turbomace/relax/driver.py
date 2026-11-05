@@ -320,8 +320,9 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
     model : TurboMACE or str or path-like
         A loaded model or a ``.tmace`` path (loaded on the CPU).
     optimizer : turbomace.relax.Optimizer, optional
-        ``FIRE(...)``, ``FIRE2(...)`` (``abc=True``: ABC-FIRE), ``LBFGS(...)`` (default ``LBFGS()``) or
-        ``BFGS(...)`` from :mod:`turbomace.relax`, configured with its own parameters (for example
+        ``FIRE(...)``, ``FIRE2(...)`` (``abc=True``: ABC-FIRE), ``LBFGS(...)`` (default ``LBFGS()``),
+        ``BFGS(...)``, ``LBFGSLineSearch(...)``, ``BFGSLineSearch(...)`` or ``MDMin(...)`` from
+        :mod:`turbomace.relax`, configured with its own parameters (for example
         ``LBFGS(maxstep=0.1, memory=10)``). The object is not changed (each run uses a copy).
     cell : turbomace.relax.CellFilter, optional
         ``ExpCell(pressure=0.0, ...)`` (default: relax the cell too, all three directions periodic; ``pressure`` in
@@ -332,7 +333,8 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
         Convergence threshold in eV/Angstrom on the largest atomic force and, for a variable cell,
         on the largest row of the cell force (default 0.01).
     steps : int, optional
-        Maximum optimiser steps per structure (default 1500).
+        Maximum optimiser steps per structure (default 1500). A step is one evaluation, so the trial points of a
+        line search (``LBFGSLineSearch``, ``BFGSLineSearch``) count as steps.
     skin : float, optional
         Verlet skin in Angstrom (default 0.5).
     max_atoms : int, optional
@@ -790,7 +792,10 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps):
         b.stress = torch.where(live.view(-1, 1, 1), stress, b.stress)
     live = ~b.done
     f_rows = torch.where(torch.isfinite(f_rows), f_rows, torch.zeros_like(f_rows))
-    dx = opt.step(b.opt_state, lay, x_rows, f_rows, live)
+    kw = {}
+    if opt.needs_energy:  # the objective whose gradient f_rows is: E, or the enthalpy E + pV of a variable cell
+        kw["energy"] = b.cellf.objective(energy, vol if relax_cell else None)
+    dx = opt.step(b.opt_state, lay, x_rows, f_rows, live, **kw)
     b.steps = b.steps + live.to(torch.int64)
     n = b.n_atoms
     b.s = b.s + dx[:n]

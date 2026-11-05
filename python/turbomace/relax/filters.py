@@ -39,6 +39,13 @@ class CellFilter:
         super().__init_subclass__(**kw)
         _REGISTRY[cls.__name__] = cls
 
+    def objective(self, energy, volume):
+        """The function the relaxation minimises, per system: ``E``, or the enthalpy ``E + p V`` of a variable cell
+        (``volume`` is ``None`` for a fixed cell). Optimisers with ``needs_energy`` receive it."""
+        if not self.variable_cell or volume is None:
+            return energy
+        return energy + self.pressure * volume
+
     def check_structure(self, index: int, pbc) -> None:
         """Raise ``ValueError`` if structure ``index`` (periodicity ``pbc``) cannot be relaxed with this filter."""
 
