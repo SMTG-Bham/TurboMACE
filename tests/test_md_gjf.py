@@ -151,6 +151,22 @@ def test_gjf_step_is_the_papers_equations():
     assert np.abs(r.atoms.get_velocities() - v1).max() < 1e-12
 
 
+def test_gjf_is_baoab_with_the_pade_friction_factor():
+    """G-JF with friction gamma is BAOAB (Leimkuhler and Matthews) with c1 = a = (1 - gamma dt/2)/(1 + gamma dt/2):
+    (1 + a)/2 = b and 1 - a^2 = 2 gamma dt b^2, so with the same normals (noise="hash") the trajectories agree to
+    rounding; configurational sampling is therefore no better than BAOAB's at the matching friction."""
+    gamma, dt = 0.03, 12.0
+    a = (1 - 0.5 * gamma * dt) / (1 + 0.5 * gamma * dt)
+    kw = dict(temperature=70.0, timestep=dt, steps=60, seed=9, noise="hash")
+    starts = [argon(seed=5), argon(seed=6)]
+    gjf = md(starts, LJModel(), ensemble=NVT(GJF(friction=gamma)), **kw)
+    baoab = md(starts, LJModel(), ensemble=NVT(Langevin(friction=-math.log(a) / dt)), **kw)
+    for g, b in zip(gjf, baoab):
+        assert np.abs(g.atoms.positions - b.atoms.positions).max() < 1e-9
+        assert np.abs(g.atoms.get_velocities() - b.atoms.get_velocities()).max() < 1e-9
+    assert np.abs(gjf[0].atoms.positions - starts[0].positions).max() > 0.1
+
+
 def test_gjf_harmonic_sampling_at_a_large_time_step():
     """Harmonic springs at Omega dt = 1: the potential energy is exactly kT/2 per degree of freedom, the on-site
     kinetic energy is (1 - (Omega dt)^2/4) kT/2 = 0.75 kT/2 (Gronbech-Jensen and Farago 2013, Sec. III.B)."""

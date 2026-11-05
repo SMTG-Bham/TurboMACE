@@ -135,8 +135,16 @@ class GJF(Thermostat):
     Its configurational sampling is exact for harmonic forces at any stable time step (their Sec. III.B) and depends
     little on the time step otherwise; the kinetic temperature of the on-site velocities ``v(n)`` is not (for a
     harmonic mode of frequency ``Omega`` it reads ``1 - (Omega dt)^2/4`` of the target), so at large time steps
-    judge the temperature by configurational measures. It is also the particle integrator of the
-    :class:`turbomace.md.LangevinPiston` barostat (Gronbech-Jensen and Farago, J. Chem. Phys. 141, 194108 (2014)).
+    judge the temperature by configurational measures.
+
+    The step is algebraically the BAOAB step of :class:`Langevin` with ``c1 = a`` instead of ``exp(-gamma dt)``:
+    ``(1 + a)/2 = b`` and ``1 - a^2 = 2 gamma dt b^2``, so the drift ``dt b (w + beta/(2m))`` equals BAOAB's two half
+    drifts around its O step and ``2u - w`` equals the velocity after the O step, for the same normal ``xi``. So
+    ``GJF(friction=g)`` samples exactly as ``Langevin(friction=-ln(a)/dt)`` (with ``noise="hash"`` the trajectories
+    agree to rounding) and does not sample configurations better than BAOAB. It is here as the particle integrator of
+    the :class:`turbomace.md.LangevinPiston` barostat (Gronbech-Jensen and Farago, J. Chem. Phys. 141, 194108
+    (2014)), whose position update (their eq. 32) scales the whole drift ``dt u`` of one step, which BAOAB splits
+    around its O step.
 
     Parameters
     ----------
