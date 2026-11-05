@@ -72,6 +72,8 @@ def test_md_matches_the_string_api_bit_for_bit(name):
     ref = np.load(os.path.join(HERE, "md.npz"))
     res = md(md_structures(), LJModel(), **MD_CASES[name], **_md_new()[name])
     _compare(md_record(name, res), ref, name)
+    for r in res:  # no extended variables: the logged conserved quantity is E + K (#45)
+        assert np.array_equal(r.log["conserved"], r.log["energy"] + r.log["kinetic"], equal_nan=True)
 
 
 @pytest.mark.parametrize("name", sorted(RELAX_CASES))
