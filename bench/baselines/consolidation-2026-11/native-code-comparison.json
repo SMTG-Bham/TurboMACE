@@ -1,0 +1,100 @@
+{
+  "baseline_commit": "ece629b3713adbe29ee2b95816539a484f2adc5a",
+  "candidate_commit": "7ee3dae1f56e832777a1d4ffff3ced1149eebe48",
+  "isa": "x86-64-v3",
+  "cpu_affinity": [
+    20
+  ],
+  "method": "Lightweight final revalidation using Python stdlib pathlib/hashlib/json, pinned to CPU20. Whole original and final object bytes and SHA256 digests compared; frozen benchmark package hash checked against its manifest; raw build-module hash recorded separately. No disassembly, builds, tests, benchmark, engine execution or new ELF parsing.",
+  "prior_comparison": "/home/louie/skunkworks/TurboMACE/build/consolidation/native-code-comparison.json",
+  "prior_comparison_sha256": "301c3b8b29db6e297e5b0a3c877135f7d87fc2f8dc7c890d223e2dbc178f5d4a",
+  "final_package_manifest": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu-manifest.json",
+  "final_package_manifest_sha256": "9a7afc8ea36719f5531540aa8df5f66f2c9c5e3fd713661c6bed5405d7181e4c",
+  "final_binary": {
+    "package_path": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu/turbomace/_core_v3.cpython-312-x86_64-linux-gnu.so",
+    "build_path": "/home/louie/skunkworks/TurboMACE/build/dev-OFF-OFF-1c60ae8df7a1/_core_v3.cpython-312-x86_64-linux-gnu.so",
+    "package_sha256": "ea4a6d2afecffbf37a63bb0a29a7727e003df17c121f66ca0ca433907698e145",
+    "build_sha256": "dca373f926521c5523fd61d544d0b055739a9ab9ca8fdfc3e06d9c73988b2bea",
+    "manifest_sha256": "ea4a6d2afecffbf37a63bb0a29a7727e003df17c121f66ca0ca433907698e145",
+    "package_matches_manifest": true,
+    "build_and_packaged_module_byte_identical": false,
+    "note": "The candidate bundle was assembled with cmake --install --prefix <isolated bundle> --strip. The inspected CPU cmake_install.cmake invokes /usr/bin/strip on _core_v3, so raw build and installed package bytes need not match. The packaged hash matches its frozen benchmark manifest; no raw/installed byte identity is claimed.",
+    "installation_script": "/home/louie/skunkworks/TurboMACE/build/dev-OFF-OFF-1c60ae8df7a1/cmake_install.cmake",
+    "verified_postprocessing": "/usr/bin/strip when CMAKE_INSTALL_DO_STRIP is enabled"
+  },
+  "operator_objects": [
+    {
+      "name": "ops_basic.cpp.o",
+      "original_path": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-build-cpu/CMakeFiles/_core_v3.dir/cpp/src/cpu/ops_basic.cpp.o",
+      "candidate_path": "/home/louie/skunkworks/TurboMACE/build/dev-OFF-OFF-1c60ae8df7a1/CMakeFiles/_core_v3.dir/cpp/src/cpu/ops_basic.cpp.o",
+      "original_sha256": "ba6aa87a8c1d7aedd18e8f69a03053f04ed69b0276870996a57b5d4eb4599e1e",
+      "candidate_sha256": "ba6aa87a8c1d7aedd18e8f69a03053f04ed69b0276870996a57b5d4eb4599e1e",
+      "original_bytes": 198696,
+      "candidate_bytes": 198696,
+      "entire_object_identical": true,
+      "executable_sections_compared": 146,
+      "matches_prior_comparison": true
+    },
+    {
+      "name": "conv.cpp.o",
+      "original_path": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-build-cpu/CMakeFiles/_core_v3.dir/cpp/src/cpu/conv.cpp.o",
+      "candidate_path": "/home/louie/skunkworks/TurboMACE/build/dev-OFF-OFF-1c60ae8df7a1/CMakeFiles/_core_v3.dir/cpp/src/cpu/conv.cpp.o",
+      "original_sha256": "b904fd0cce2c2a555845b484fed88d5f7cb3bfc057a3b031d8edf28a4bd789a6",
+      "candidate_sha256": "b904fd0cce2c2a555845b484fed88d5f7cb3bfc057a3b031d8edf28a4bd789a6",
+      "original_bytes": 287104,
+      "candidate_bytes": 287104,
+      "entire_object_identical": true,
+      "executable_sections_compared": 75,
+      "matches_prior_comparison": true
+    },
+    {
+      "name": "symcon.cpp.o",
+      "original_path": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-build-cpu/CMakeFiles/_core_v3.dir/cpp/src/cpu/symcon.cpp.o",
+      "candidate_path": "/home/louie/skunkworks/TurboMACE/build/dev-OFF-OFF-1c60ae8df7a1/CMakeFiles/_core_v3.dir/cpp/src/cpu/symcon.cpp.o",
+      "original_sha256": "8930b76cd0b831c46f293099a64d1df334a0bb241432c3e46f6dce17ad0db93b",
+      "candidate_sha256": "8930b76cd0b831c46f293099a64d1df334a0bb241432c3e46f6dce17ad0db93b",
+      "original_bytes": 339344,
+      "candidate_bytes": 339344,
+      "entire_object_identical": true,
+      "executable_sections_compared": 52,
+      "matches_prior_comparison": true
+    },
+    {
+      "name": "radial.cpp.o",
+      "original_path": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-build-cpu/CMakeFiles/_core_v3.dir/cpp/src/cpu/radial.cpp.o",
+      "candidate_path": "/home/louie/skunkworks/TurboMACE/build/dev-OFF-OFF-1c60ae8df7a1/CMakeFiles/_core_v3.dir/cpp/src/cpu/radial.cpp.o",
+      "original_sha256": "6a0dc41d70f40f0f3b20a6d668221a0f2b8d56b2b812200950158acbc56eedc2",
+      "candidate_sha256": "6a0dc41d70f40f0f3b20a6d668221a0f2b8d56b2b812200950158acbc56eedc2",
+      "original_bytes": 229632,
+      "candidate_bytes": 229632,
+      "entire_object_identical": true,
+      "executable_sections_compared": 61,
+      "matches_prior_comparison": true
+    }
+  ],
+  "all_operator_objects_identical": true,
+  "operator_executable_sections": 334,
+  "section_count_basis": "Counts inherited from prior ELF comparison only where whole object hashes still match.",
+  "engine_objects": [
+    {
+      "build": "original",
+      "path": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-build-cpu/CMakeFiles/_core_v3.dir/cpp/src/engine.cpp.o",
+      "sha256": "332c8d89ea993003ed4e083cc38153ed09a12d38f651cdcfb1477a3dbb0e39d4",
+      "bytes": 233376,
+      "matches_prior_comparison": true
+    },
+    {
+      "build": "candidate",
+      "path": "/home/louie/skunkworks/TurboMACE/build/dev-OFF-OFF-1c60ae8df7a1/CMakeFiles/_core_v3.dir/cpp/src/engine.cpp.o",
+      "sha256": "96eea1cbef16a5f90e828a0200f1487389174ed03959e6646547726063bc5494",
+      "bytes": 235560,
+      "matches_prior_comparison": true
+    }
+  ],
+  "prior_engine_section_comparison_remains_applicable": true,
+  "limits": [
+    "Object-file identity does not establish identical final linked addresses, cache behavior or heap allocation layout.",
+    "The main dispatcher differs; this comparison does not measure its runtime contribution.",
+    "The measured end-to-end slowdown remains real evidence to explain; unchanged numerical code is not proof of runtime noise."
+  ]
+}

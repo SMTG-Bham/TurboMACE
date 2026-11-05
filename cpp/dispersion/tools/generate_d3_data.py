@@ -61,6 +61,8 @@ from datagen_common import (
     manifest_sources,
     pack_f64,
     parse_constants,
+    parse_covalent_radii,
+    parse_r4r2,
     parse_int_list,
     parse_real_list,
     run_cli,
@@ -87,7 +89,6 @@ Z_MAX = 103
 MAX_REF = 7
 N_PAIRS = Z_MAX * (Z_MAX + 1) // 2
 
-SQRT_Z_EXPR = "sqrt(0.5_wp*(r4_over_r2*[(sqrt(real(idum,wp)),idum=1,max_elem)]))"
 
 # Lines whose presence pins a numerical convention that vanderfast reproduces.
 # They are compared after removing all whitespace.
@@ -210,31 +211,6 @@ def parse_reference(reader: SourceReader) -> tuple[list[int], list[float], list[
     return nref, reference_cn, c6
 
 
-def parse_r4r2(reader: SourceReader) -> list[float]:
-    """Return ``sqrt_z_r4_over_r2`` evaluated in upstream operation order."""
-    statements = fortran_statements(reader.text("simple-dftd3", "src/dftd3/data/r4r2.f90"))
-    max_elem = int_parameter(statements, "max_elem")
-    match = find_one(
-        statements,
-        r"real\(wp\), parameter :: r4_over_r2\(max_elem\) = \[(.*)\]",
-    )
-    r4_over_r2 = parse_real_list(match.group(1))
-    if len(r4_over_r2) != max_elem:
-        msg = "r4_over_r2 length mismatch"
-        raise GenerationError(msg)
-    expr = find_one(
-        statements,
-        r"real\(wp\), parameter :: sqrt_z_r4_over_r2\(max_elem\) = (.*)",
-    )
-    if squash(expr.group(1)) != SQRT_Z_EXPR:
-        msg = f"sqrt_z_r4_over_r2 expression changed: {expr.group(1)!r}"
-        raise GenerationError(msg)
-    return [
-        math.sqrt(0.5 * (value * math.sqrt(float(z))))
-        for z, value in enumerate(r4_over_r2, start=1)
-    ]
-
-
 def parse_vdwrad(reader: SourceReader, constants: Constants) -> list[float]:
     """Return the pairwise van der Waals radii in bohr."""
     statements = fortran_statements(reader.text("simple-dftd3", "src/dftd3/data/vdwrad.f90"))
@@ -257,31 +233,6 @@ def parse_vdwrad(reader: SourceReader, constants: Constants) -> list[float]:
         msg = "vdwrad.f90 pair indexing changed"
         raise GenerationError(msg)
     return [constants.aatoau * value for value in values]
-
-
-def parse_covrad(reader: SourceReader, constants: Constants) -> list[float]:
-    """Return mctc-lib's ``covalent_rad_d3`` (already D3-scaled, bohr)."""
-    statements = fortran_statements(reader.text("mctc-lib", "src/mctc/data/covrad.f90"))
-    max_elem = int_parameter(statements, "max_elem")
-    match = find_one(
-        statements,
-        r"real\(wp\), parameter :: covalent_rad_2009\(max_elem\) = aatoau \* \[(.*)\]",
-    )
-    radii = parse_real_list(match.group(1))
-    if len(radii) != max_elem:
-        msg = "covalent_rad_2009 length mismatch"
-        raise GenerationError(msg)
-    scaled = find_one(
-        statements,
-        r"real\(wp\), parameter :: covalent_rad_d3\(max_elem\) = (.*)",
-    )
-    if squash(scaled.group(1)) != "4.0_wp/3.0_wp*covalent_rad_2009":
-        msg = f"covalent_rad_d3 expression changed: {scaled.group(1)!r}"
-        raise GenerationError(msg)
-    if "rad=covalent_rad_d3(num)" not in {squash(s) for s in statements}:
-        msg = "get_covalent_rad no longer returns covalent_rad_d3"
-        raise GenerationError(msg)
-    return [(4.0 / 3.0) * (constants.aatoau * value) for value in radii]
 
 
 def check_conventions(reader: SourceReader) -> dict[str, str]:
@@ -791,8 +742,8 @@ def generate(reader: SourceReader, pins: dict[str, SourcePin]) -> Generated:
         nref=nref,
         reference_cn_padded=reference_cn,
         c6_padded=c6,
-        r4r2_all=parse_r4r2(reader),
-        rcov_d3_all=parse_covrad(reader, constants),
+        r4r2_all=parse_r4r2(reader, "simple-dftd3", "src/dftd3/data/r4r2.f90"),
+        rcov_d3_all=parse_covalent_radii(reader, "mctc-lib", "src/mctc/data/covrad.f90", constants),
         vdwrad=parse_vdwrad(reader, constants),
     )
     conventions = check_conventions(reader)

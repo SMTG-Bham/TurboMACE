@@ -19,10 +19,9 @@ import numpy as np
 import pytest
 import torch
 from ase import Atoms, units
-from ase.build import bulk
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 
-from relax_helpers import RC, LJModel, pair_energy
+from relax_helpers import RC, LJModel, pair_energy, thermal_argon
 from turbomace.md import (GJF, NPT, NVE, NVT, Bussi, CRescale, Ensemble, Langevin, LangevinPiston,
                           ensemble_from_dict, md)
 from turbomace.md import integrators as integ
@@ -32,10 +31,7 @@ torch.set_default_dtype(torch.float64)
 
 
 def argon(cells=(2, 2, 2), temperature=60.0, seed=0, a=5.3):
-    at = bulk("Ar", "fcc", a=a, cubic=True) * cells
-    MaxwellBoltzmannDistribution(at, temperature_K=temperature, rng=np.random.default_rng(seed))
-    Stationary(at)
-    return at
+    return thermal_argon(cells, temperature, seed, a)
 
 
 class HarmonicModel:

@@ -58,21 +58,10 @@ def model_elements(model):
 
 
 def make_structures(n_atoms: int, count: int, atomic_numbers, seed: int = 1, rattle: float = 0.05):
-    """``count`` rattled diamond-cubic cells of about ``n_atoms`` atoms with up to three elements."""
-    import numpy as np
-    from ase.build import bulk
+    """Rattled diamond cells shared with the regression suite."""
+    from turbomace._testing import bulk_structures
 
-    repeat = max(1, round((n_atoms / 8) ** (1 / 3)))
-    elements = [z for z in (1, 6, 8) if z in atomic_numbers] or list(atomic_numbers[:3])
-    out = []
-    for i in range(count):
-        at = bulk("C", "diamond", a=5.43, cubic=True).repeat((repeat,) * 3)
-        at.rattle(rattle, seed=seed + i)
-        rng = np.random.default_rng(seed + i)
-        at.set_atomic_numbers(rng.choice(elements, size=len(at)))
-        out.append(at)
-    return out
-
+    return bulk_structures(n_atoms, count, atomic_numbers, seed=seed, rattle=rattle)
 
 # ------------------------------------------------------------------ devices and tool specs
 def gpu_kind():

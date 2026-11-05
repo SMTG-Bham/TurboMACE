@@ -1,0 +1,14 @@
+{
+  "original_build": "original-build-cpu",
+  "candidate_build": "dev-OFF-OFF-1c60ae8df7a1",
+  "original_commands": 11,
+  "candidate_commands": 11,
+  "normalization": "source root, build root and shared repo dependency root only",
+  "differences": [
+    {
+      "target": "libnanobind-static.a",
+      "original": ": && $ROOT/.conda/dev/bin/cmake -E rm -f libnanobind-static.a && /usr/bin/ar qc libnanobind-static.a  CMakeFiles/nanobind-static.dir$ROOT/.conda/dev/lib/python3.12/site-packages/nanobind/src/nb_internals.cpp.o CMakeFiles/nanobind-static.dir$ROOT/.conda/dev/lib/python3.12/site-packages/nanobind/src/nb_func.cpp.o CMakeFiles/nanobind-static.dir$ROOT/.conda/dev/lib/python3.12/site-packages/nanobind/src/nb_type.cpp.o CMakeFiles/nanobind-static.dir$ROOT/.conda/dev/lib/python3.12/site-packages/nanobind/src/nb_enum.cpp.o CMakeFiles/nanobind-static.dir$ROOT/.conda/dev/lib/python3.12/site-packages/nanobind/src/nb_ndarray.cpp.o CMakeFiles/nanobind-static.dir$ROOT/.conda/dev/lib/python3.12/site-packages/nanobind/src/nb_static_property.cpp.o CMakeFiles/nanobind-static.dir$ROOT/.conda/dev/lib/python3.12/site-packages/nanobind/src/common.cpp.o CMakeFiles/nanobind-static.dir$ROOT/.conda/dev/lib/python3.12/site-packages/nanobind/src/error.cpp.o CMakeFiles/nanobind-static.dir$ROOT/.conda/dev/lib/python3.12/site-packages/nanobind/src/trampoline.cpp.o CMakeFiles/nanobind-static.dir$ROOT/.conda/dev/lib/python3.12/site-packages/nanobind/src/implicit.cpp.o && /usr/bin/ranlib libnanobind-static.a && :",
+      "candidate": ": && $ROOT/.conda/dev/bin/cmake -E rm -f libnanobind-static.a && /usr/bin/ar qc libnanobind-static.a  CMakeFiles/nanobind-static.dir/.conda/dev/lib/python3.12/site-packages/nanobind/src/nb_internals.cpp.o CMakeFiles/nanobind-static.dir/.conda/dev/lib/python3.12/site-packages/nanobind/src/nb_func.cpp.o CMakeFiles/nanobind-static.dir/.conda/dev/lib/python3.12/site-packages/nanobind/src/nb_type.cpp.o CMakeFiles/nanobind-static.dir/.conda/dev/lib/python3.12/site-packages/nanobind/src/nb_enum.cpp.o CMakeFiles/nanobind-static.dir/.conda/dev/lib/python3.12/site-packages/nanobind/src/nb_ndarray.cpp.o CMakeFiles/nanobind-static.dir/.conda/dev/lib/python3.12/site-packages/nanobind/src/nb_static_property.cpp.o CMakeFiles/nanobind-static.dir/.conda/dev/lib/python3.12/site-packages/nanobind/src/common.cpp.o CMakeFiles/nanobind-static.dir/.conda/dev/lib/python3.12/site-packages/nanobind/src/error.cpp.o CMakeFiles/nanobind-static.dir/.conda/dev/lib/python3.12/site-packages/nanobind/src/trampoline.cpp.o CMakeFiles/nanobind-static.dir/.conda/dev/lib/python3.12/site-packages/nanobind/src/implicit.cpp.o && /usr/bin/ranlib libnanobind-static.a && :"
+    }
+  ]
+}

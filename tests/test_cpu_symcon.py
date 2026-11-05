@@ -4,13 +4,11 @@ agree.
 The switches are read once per process, so each variant runs in its own process."""
 
 import json
-import os
-import subprocess
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
+
+from process_helpers import python_env, run_python
 
 SCRIPT = r"""
 import json, sys
@@ -45,17 +43,10 @@ VARIANTS = {
 
 
 def _run(kw, env_add, isa=None):
-    tests = Path(__file__).resolve().parent
-    env = os.environ.copy()
-    for k in ("TM_SYMCON_DFS", "TM_SYMCON_CHUNK", "TM_PROFILE"):
-        env.pop(k, None)
-    env.update(env_add)
+    env = python_env(env_add, remove=("TM_SYMCON_DFS", "TM_SYMCON_CHUNK", "TM_PROFILE"))
     if isa:
         env["TM_ISA"] = isa
-    env["PYTHONPATH"] = str(tests) + os.pathsep + env.get("PYTHONPATH", "")
-    r = subprocess.run([sys.executable, "-c", SCRIPT, json.dumps(kw)], env=env, capture_output=True, text=True,
-                       timeout=600)
-    assert r.returncode == 0, r.stderr[-3000:]
+    r = run_python(SCRIPT, json.dumps(kw), env=env)
     return json.loads([ln for ln in r.stdout.splitlines() if ln.startswith("@@")][-1][2:])
 
 

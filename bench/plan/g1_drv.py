@@ -1,6 +1,7 @@
 """Run driver rows through bench.plan.drv: python -m bench.plan.g1_drv <group> ...  (groups: d1 d2 d3a d3b d3c d4 u2)"""
 import sys
 from bench.plan.common import append, atoms_of, ref_path, run_case
+from bench.plan.records import read_jsonl
 
 MODEL = "omat0"
 
@@ -12,13 +13,11 @@ def case(row, pkg, spec, variant, prec="fp32", scope="md", batch=1):
 
 
 def done(c):
-    import json
     from bench.plan.common import OUT_DIR
     f = OUT_DIR / f"{c['row']}-{c['package']}.jsonl"
     if not f.exists():
         return None
-    for l in open(f):
-        r = json.loads(l)
+    for r in read_jsonl(f, skip_blank=False):
         if (r.get("precision"), r.get("atoms"), r.get("variant"), r.get("scope")) == (c["precision"], c["atoms"], c["variant"], c["scope"]) \
                 and r["status"] in ("ok", "oom", "unsupported"):
             return r

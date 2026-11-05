@@ -1,0 +1,2153 @@
+{
+  "source_original": "ece629b3713adbe29ee2b95816539a484f2adc5a",
+  "source_candidate": "7ee3dae1f56e832777a1d4ffff3ced1149eebe48",
+  "cpu_affinity": [
+    0,
+    2,
+    4,
+    6
+  ],
+  "measurement_note": "Profiled timings are diagnostic only and are excluded from performance comparisons. Inputs, cold call, warmups, timed iteration counts and validation calls match the original suite worker.",
+  "cpu_method": "perf record denied by perf_event_paranoid=4; native TM_PROFILE timers. Only the TM_PROFILE rejection was removed in a separate ignored profiling copy; permanent benchmark source and gate unchanged.",
+  "cuda_method": "Nsight Systems CUDA/NVTX tracing, CPU sampling and context switches disabled. Original suite worker bytes unchanged.",
+  "cpu": [
+    {
+      "case": "graph-64-spline",
+      "operation_counts_equal": true,
+      "original": {
+        "worker_timing": {
+          "atoms_per_second": 26029.253627420516,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 0.01766711,
+          "iterations_per_sample": 3,
+          "mad_seconds": 4.063333333333488e-06,
+          "median_seconds": 0.002458772,
+          "min_seconds": 0.0024535733333333333,
+          "p95_seconds": 0.0024755198,
+          "sample_elapsed_ns": [
+            7401715,
+            7365809,
+            7369558,
+            7360720,
+            7437207,
+            7388506,
+            7376316
+          ],
+          "samples_seconds": [
+            0.0024672383333333337,
+            0.0024552696666666667,
+            0.0024565193333333335,
+            0.0024535733333333333,
+            0.002479069,
+            0.0024628353333333336,
+            0.002458772
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 1.545448437002051,
+          "systems_per_second": 406.70708792844556,
+          "warmup_calls": 3
+        },
+        "worker_memory": {
+          "process_peak_rss_before_validation_bytes": 590598144,
+          "process_peak_rss_bytes": 606883840,
+          "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+        },
+        "accuracy_passed": true,
+        "command": {
+          "command": [
+            "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+            "/home/louie/skunkworks/TurboMACE/bench/.consolidation-original-suite.py",
+            "_worker",
+            "/home/louie/skunkworks/TurboMACE/build/consolidation/profile-cases/graph-64-spline.json",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/original-cpu-graph-64-spline-native.json"
+          ],
+          "returncode": 0,
+          "profiler": "native",
+          "runner_sha256": "a7cbd085d9072ae1acc92c760620a709fb6bb51f1a0640d19f2d72a38da717ca",
+          "runner_change": "TM_PROFILE rejection removed for this diagnostic copy only",
+          "note": "Full original worker call/sample protocol; timings include profiler overhead and are not used by the performance gate."
+        },
+        "calls": 27,
+        "log_sha256": "32db31e352fe51181d9bf64ee2b4d6392467afec664bf945d18685160061cbd0",
+        "operations": {
+          "fwd embed": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.001
+          },
+          "fwd radial": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "fwd elem_linear": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.002
+          },
+          "fwd linear": {
+            "occurrences_per_call": 9,
+            "timed_call_median_ms": 0.045
+          },
+          "fwd conv": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.5780000000000001
+          },
+          "fwd symcon": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.122
+          },
+          "fwd add": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.001
+          },
+          "fwd act": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.002
+          },
+          "fwd energy": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "bwd energy": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "bwd linear": {
+            "occurrences_per_call": 8,
+            "timed_call_median_ms": 0.045
+          },
+          "bwd act": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.002
+          },
+          "bwd add": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.002
+          },
+          "bwd symcon": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.18100000000000002
+          },
+          "bwd conv": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 1.377
+          },
+          "bwd elem_linear": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.001
+          },
+          "bwd radial": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          }
+        }
+      },
+      "candidate": {
+        "worker_timing": {
+          "atoms_per_second": 25919.791475277583,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 0.017711867000000003,
+          "iterations_per_sample": 3,
+          "mad_seconds": 5.311999999999505e-06,
+          "median_seconds": 0.0024691556666666665,
+          "min_seconds": 0.002463843666666667,
+          "p95_seconds": 0.0024811102,
+          "sample_elapsed_ns": [
+            7449639,
+            7404479,
+            7404155,
+            7407467,
+            7423846,
+            7391531,
+            7428611
+          ],
+          "samples_seconds": [
+            0.002483213,
+            0.002468159666666667,
+            0.002468051666666667,
+            0.0024691556666666665,
+            0.0024746153333333335,
+            0.002463843666666667,
+            0.002476203666666667
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 1.5096562950020598,
+          "systems_per_second": 404.99674180121224,
+          "warmup_calls": 3
+        },
+        "worker_memory": {
+          "process_peak_rss_before_validation_bytes": 590049280,
+          "process_peak_rss_bytes": 605974528,
+          "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+        },
+        "accuracy_passed": true,
+        "command": {
+          "command": [
+            "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+            "/home/louie/skunkworks/TurboMACE/bench/.consolidation-original-suite.py",
+            "_worker",
+            "/home/louie/skunkworks/TurboMACE/build/consolidation/profile-cases/graph-64-spline.json",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/candidate-cpu-graph-64-spline-native.json"
+          ],
+          "returncode": 0,
+          "profiler": "native",
+          "runner_sha256": "a7cbd085d9072ae1acc92c760620a709fb6bb51f1a0640d19f2d72a38da717ca",
+          "runner_change": "TM_PROFILE rejection removed for this diagnostic copy only",
+          "note": "Full original worker call/sample protocol; timings include profiler overhead and are not used by the performance gate."
+        },
+        "calls": 27,
+        "log_sha256": "139e2cd9b85f9fe243e5728eda501513b394fac54da401d79c428953a145edb4",
+        "operations": {
+          "fwd embed": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "fwd radial": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "fwd elem_linear": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.002
+          },
+          "fwd linear": {
+            "occurrences_per_call": 9,
+            "timed_call_median_ms": 0.045
+          },
+          "fwd conv": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.567
+          },
+          "fwd symcon": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.12
+          },
+          "fwd add": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.001
+          },
+          "fwd act": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.002
+          },
+          "fwd energy": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "bwd energy": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "bwd linear": {
+            "occurrences_per_call": 8,
+            "timed_call_median_ms": 0.045
+          },
+          "bwd act": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.002
+          },
+          "bwd add": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.002
+          },
+          "bwd symcon": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.181
+          },
+          "bwd conv": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 1.4060000000000001
+          },
+          "bwd elem_linear": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.001
+          },
+          "bwd radial": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          }
+        }
+      }
+    },
+    {
+      "case": "att-64",
+      "operation_counts_equal": true,
+      "original": {
+        "worker_timing": {
+          "atoms_per_second": 2955.9396412520773,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 0.7413927020000001,
+          "iterations_per_sample": 3,
+          "mad_seconds": 0.00012439100000000147,
+          "median_seconds": 0.021651321666666667,
+          "min_seconds": 0.02131219166666667,
+          "p95_seconds": 0.021819033333333335,
+          "sample_elapsed_ns": [
+            63936575,
+            64167695,
+            64953965,
+            65327138,
+            65230489,
+            65512798,
+            64625953
+          ],
+          "samples_seconds": [
+            0.02131219166666667,
+            0.02138923166666667,
+            0.021651321666666667,
+            0.02177571266666667,
+            0.021743496333333334,
+            0.021837599333333336,
+            0.021541984333333333
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 1.538552725000045,
+          "systems_per_second": 46.18655689456371,
+          "warmup_calls": 3
+        },
+        "worker_memory": {
+          "process_peak_rss_before_validation_bytes": 592453632,
+          "process_peak_rss_bytes": 612868096,
+          "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+        },
+        "accuracy_passed": true,
+        "command": {
+          "command": [
+            "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+            "/home/louie/skunkworks/TurboMACE/bench/.consolidation-original-suite.py",
+            "_worker",
+            "/home/louie/skunkworks/TurboMACE/build/consolidation/profile-cases/att-64.json",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/original-cpu-att-64-native.json"
+          ],
+          "returncode": 0,
+          "profiler": "native",
+          "runner_sha256": "a7cbd085d9072ae1acc92c760620a709fb6bb51f1a0640d19f2d72a38da717ca",
+          "runner_change": "TM_PROFILE rejection removed for this diagnostic copy only",
+          "note": "Full original worker call/sample protocol; timings include profiler overhead and are not used by the performance gate."
+        },
+        "calls": 27,
+        "log_sha256": "0c21d0c67471fdb937d76358254d770cc267c1ebab4002acb68a0c6c31726020",
+        "operations": {
+          "fwd embed": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.001
+          },
+          "fwd radial": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "fwd linear": {
+            "occurrences_per_call": 14,
+            "timed_call_median_ms": 0.135
+          },
+          "fwd conv": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.585
+          },
+          "fwd symcon": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.12
+          },
+          "fwd add": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.003
+          },
+          "fwd edge_mlp": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 9.296
+          },
+          "fwd act": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.002
+          },
+          "fwd energy": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.001
+          },
+          "bwd energy": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "bwd linear": {
+            "occurrences_per_call": 12,
+            "timed_call_median_ms": 0.13999999999999999
+          },
+          "bwd act": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.002
+          },
+          "bwd add": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.002
+          },
+          "bwd symcon": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.184
+          },
+          "bwd conv": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 1.451
+          },
+          "bwd edge_mlp": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 9.506
+          },
+          "bwd radial": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          }
+        }
+      },
+      "candidate": {
+        "worker_timing": {
+          "atoms_per_second": 2996.19291556115,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 0.7380181370000001,
+          "iterations_per_sample": 3,
+          "mad_seconds": 4.851466666666582e-05,
+          "median_seconds": 0.021360440333333338,
+          "min_seconds": 0.021283993,
+          "p95_seconds": 0.021444548866666666,
+          "sample_elapsed_ns": [
+            64226865,
+            63950662,
+            64316022,
+            64341200,
+            63851979,
+            64029049,
+            64081321
+          ],
+          "samples_seconds": [
+            0.021408955000000004,
+            0.021316887333333336,
+            0.021438674,
+            0.021447066666666667,
+            0.021283993,
+            0.021343016333333336,
+            0.021360440333333338
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 1.5257291510024515,
+          "systems_per_second": 46.81551430564297,
+          "warmup_calls": 3
+        },
+        "worker_memory": {
+          "process_peak_rss_before_validation_bytes": 592240640,
+          "process_peak_rss_bytes": 612696064,
+          "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+        },
+        "accuracy_passed": true,
+        "command": {
+          "command": [
+            "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+            "/home/louie/skunkworks/TurboMACE/bench/.consolidation-original-suite.py",
+            "_worker",
+            "/home/louie/skunkworks/TurboMACE/build/consolidation/profile-cases/att-64.json",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/candidate-cpu-att-64-native.json"
+          ],
+          "returncode": 0,
+          "profiler": "native",
+          "runner_sha256": "a7cbd085d9072ae1acc92c760620a709fb6bb51f1a0640d19f2d72a38da717ca",
+          "runner_change": "TM_PROFILE rejection removed for this diagnostic copy only",
+          "note": "Full original worker call/sample protocol; timings include profiler overhead and are not used by the performance gate."
+        },
+        "calls": 27,
+        "log_sha256": "03fb8cd6177961cc205a5da26773c0fed48a70a61a09ddccb01d616e0cc66ab3",
+        "operations": {
+          "fwd embed": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.001
+          },
+          "fwd radial": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "fwd linear": {
+            "occurrences_per_call": 14,
+            "timed_call_median_ms": 0.125
+          },
+          "fwd conv": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.545
+          },
+          "fwd symcon": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.11299999999999999
+          },
+          "fwd add": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.003
+          },
+          "fwd edge_mlp": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 9.248
+          },
+          "fwd act": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.002
+          },
+          "fwd energy": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "bwd energy": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "bwd linear": {
+            "occurrences_per_call": 12,
+            "timed_call_median_ms": 0.133
+          },
+          "bwd act": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.002
+          },
+          "bwd add": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.002
+          },
+          "bwd symcon": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.187
+          },
+          "bwd conv": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 1.451
+          },
+          "bwd edge_mlp": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 9.401
+          },
+          "bwd radial": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          }
+        }
+      }
+    },
+    {
+      "case": "graph-512-spline",
+      "operation_counts_equal": true,
+      "original": {
+        "worker_timing": {
+          "atoms_per_second": 24897.41809884093,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 0.036473958,
+          "iterations_per_sample": 3,
+          "mad_seconds": 9.860700000000056e-05,
+          "median_seconds": 0.020564381333333336,
+          "min_seconds": 0.020417088333333337,
+          "p95_seconds": 0.02072361636666667,
+          "sample_elapsed_ns": [
+            62258321,
+            61693144,
+            61251265,
+            61966748,
+            61836279,
+            61397323,
+            61310318
+          ],
+          "samples_seconds": [
+            0.02075277366666667,
+            0.020564381333333336,
+            0.020417088333333337,
+            0.02065558266666667,
+            0.020612093,
+            0.020465774333333336,
+            0.02043677266666667
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 1.531061605001014,
+          "systems_per_second": 48.627769724298695,
+          "warmup_calls": 3
+        },
+        "worker_memory": {
+          "process_peak_rss_before_validation_bytes": 590761984,
+          "process_peak_rss_bytes": 868446208,
+          "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+        },
+        "accuracy_passed": true,
+        "command": {
+          "command": [
+            "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+            "/home/louie/skunkworks/TurboMACE/bench/.consolidation-original-suite.py",
+            "_worker",
+            "/home/louie/skunkworks/TurboMACE/build/consolidation/profile-cases/graph-512-spline.json",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/original-cpu-graph-512-spline-native.json"
+          ],
+          "returncode": 0,
+          "profiler": "native",
+          "runner_sha256": "a7cbd085d9072ae1acc92c760620a709fb6bb51f1a0640d19f2d72a38da717ca",
+          "runner_change": "TM_PROFILE rejection removed for this diagnostic copy only",
+          "note": "Full original worker call/sample protocol; timings include profiler overhead and are not used by the performance gate."
+        },
+        "calls": 27,
+        "log_sha256": "d587a7922b4ebe643eaf097ec03bc1069b163b07562980ac6d7cde2e57bf0fcf",
+        "operations": {
+          "fwd embed": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.003
+          },
+          "fwd radial": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "fwd elem_linear": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.018
+          },
+          "fwd linear": {
+            "occurrences_per_call": 9,
+            "timed_call_median_ms": 0.389
+          },
+          "fwd conv": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 4.571
+          },
+          "fwd symcon": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.9910000000000001
+          },
+          "fwd add": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.011
+          },
+          "fwd act": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.011
+          },
+          "fwd energy": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.001
+          },
+          "bwd energy": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "bwd linear": {
+            "occurrences_per_call": 8,
+            "timed_call_median_ms": 0.38999999999999996
+          },
+          "bwd act": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.013
+          },
+          "bwd add": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.01
+          },
+          "bwd symcon": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 1.525
+          },
+          "bwd conv": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 12.088000000000001
+          },
+          "bwd elem_linear": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.007
+          },
+          "bwd radial": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          }
+        }
+      },
+      "candidate": {
+        "worker_timing": {
+          "atoms_per_second": 25173.18404935937,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 0.036768841000000003,
+          "iterations_per_sample": 3,
+          "mad_seconds": 4.008866666666694e-05,
+          "median_seconds": 0.020339103666666667,
+          "min_seconds": 0.020207423333333335,
+          "p95_seconds": 0.02051199656666667,
+          "sample_elapsed_ns": [
+            60622270,
+            61017311,
+            61137577,
+            60923877,
+            60929410,
+            61242745,
+            61661666
+          ],
+          "samples_seconds": [
+            0.020207423333333335,
+            0.020339103666666667,
+            0.020379192333333334,
+            0.020307959,
+            0.020309803333333334,
+            0.020414248333333333,
+            0.02055388866666667
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 1.516660156998114,
+          "systems_per_second": 49.16637509640502,
+          "warmup_calls": 3
+        },
+        "worker_memory": {
+          "process_peak_rss_before_validation_bytes": 590409728,
+          "process_peak_rss_bytes": 867565568,
+          "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+        },
+        "accuracy_passed": true,
+        "command": {
+          "command": [
+            "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/python",
+            "/home/louie/skunkworks/TurboMACE/bench/.consolidation-original-suite.py",
+            "_worker",
+            "/home/louie/skunkworks/TurboMACE/build/consolidation/profile-cases/graph-512-spline.json",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/candidate-cpu-graph-512-spline-native.json"
+          ],
+          "returncode": 0,
+          "profiler": "native",
+          "runner_sha256": "a7cbd085d9072ae1acc92c760620a709fb6bb51f1a0640d19f2d72a38da717ca",
+          "runner_change": "TM_PROFILE rejection removed for this diagnostic copy only",
+          "note": "Full original worker call/sample protocol; timings include profiler overhead and are not used by the performance gate."
+        },
+        "calls": 27,
+        "log_sha256": "f54b472d293efe1f398554b03f59ee2d9be894a6c0cd0c93a9f23c69f741a12c",
+        "operations": {
+          "fwd embed": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.002
+          },
+          "fwd radial": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "fwd elem_linear": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.016
+          },
+          "fwd linear": {
+            "occurrences_per_call": 9,
+            "timed_call_median_ms": 0.36
+          },
+          "fwd conv": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 4.6739999999999995
+          },
+          "fwd symcon": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.858
+          },
+          "fwd add": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.01
+          },
+          "fwd act": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.011
+          },
+          "fwd energy": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.001
+          },
+          "bwd energy": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          },
+          "bwd linear": {
+            "occurrences_per_call": 8,
+            "timed_call_median_ms": 0.37
+          },
+          "bwd act": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.012
+          },
+          "bwd add": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 0.009000000000000001
+          },
+          "bwd symcon": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 1.381
+          },
+          "bwd conv": {
+            "occurrences_per_call": 2,
+            "timed_call_median_ms": 12.068999999999999
+          },
+          "bwd elem_linear": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.006
+          },
+          "bwd radial": {
+            "occurrences_per_call": 1,
+            "timed_call_median_ms": 0.0
+          }
+        }
+      }
+    }
+  ],
+  "cuda": [
+    {
+      "case": "cuda-64-fp64",
+      "kernel_names_and_counts_equal": true,
+      "top_kernels": [
+        {
+          "name": "conv_fwd_jit",
+          "original": {
+            "Time (%)": "21.8",
+            "Total Time (ns)": "189537",
+            "Instances": "2",
+            "Avg (ns)": "94768.5",
+            "Med (ns)": "94768.5",
+            "Min (ns)": "43520",
+            "Max (ns)": "146017",
+            "StdDev (ns)": "72476.3",
+            "Name": "conv_fwd_jit"
+          },
+          "candidate": {
+            "Time (%)": "21.4",
+            "Total Time (ns)": "185088",
+            "Instances": "2",
+            "Avg (ns)": "92544.0",
+            "Med (ns)": "92544.0",
+            "Min (ns)": "38880",
+            "Max (ns)": "146208",
+            "StdDev (ns)": "75892.4",
+            "Name": "conv_fwd_jit"
+          }
+        },
+        {
+          "name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x32_16x5_nn_align1>(T1::Params)",
+          "original": {
+            "Time (%)": "18.0",
+            "Total Time (ns)": "156353",
+            "Instances": "27",
+            "Avg (ns)": "5790.9",
+            "Med (ns)": "5792.0",
+            "Min (ns)": "5632",
+            "Max (ns)": "6048",
+            "StdDev (ns)": "114.1",
+            "Name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x32_16x5_nn_align1>(T1::Params)"
+          },
+          "candidate": {
+            "Time (%)": "18.1",
+            "Total Time (ns)": "155907",
+            "Instances": "27",
+            "Avg (ns)": "5774.3",
+            "Med (ns)": "5760.0",
+            "Min (ns)": "5632",
+            "Max (ns)": "5953",
+            "StdDev (ns)": "107.5",
+            "Name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x32_16x5_nn_align1>(T1::Params)"
+          }
+        },
+        {
+          "name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x32_16x5_tn_align1>(T1::Params)",
+          "original": {
+            "Time (%)": "16.4",
+            "Total Time (ns)": "142528",
+            "Instances": "25",
+            "Avg (ns)": "5701.1",
+            "Med (ns)": "5632.0",
+            "Min (ns)": "5600",
+            "Max (ns)": "5856",
+            "StdDev (ns)": "95.0",
+            "Name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x32_16x5_tn_align1>(T1::Params)"
+          },
+          "candidate": {
+            "Time (%)": "16.5",
+            "Total Time (ns)": "142433",
+            "Instances": "25",
+            "Avg (ns)": "5697.3",
+            "Med (ns)": "5632.0",
+            "Min (ns)": "5600",
+            "Max (ns)": "5857",
+            "StdDev (ns)": "94.0",
+            "Name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x32_16x5_tn_align1>(T1::Params)"
+          }
+        },
+        {
+          "name": "conv_send_jit",
+          "original": {
+            "Time (%)": "15.9",
+            "Total Time (ns)": "138369",
+            "Instances": "1",
+            "Avg (ns)": "138369.0",
+            "Med (ns)": "138369.0",
+            "Min (ns)": "138369",
+            "Max (ns)": "138369",
+            "StdDev (ns)": "0.0",
+            "Name": "conv_send_jit"
+          },
+          "candidate": {
+            "Time (%)": "16.0",
+            "Total Time (ns)": "137696",
+            "Instances": "1",
+            "Avg (ns)": "137696.0",
+            "Med (ns)": "137696.0",
+            "Min (ns)": "137696",
+            "Max (ns)": "137696",
+            "StdDev (ns)": "0.0",
+            "Name": "conv_send_jit"
+          }
+        },
+        {
+          "name": "conv_recv_jit",
+          "original": {
+            "Time (%)": "8.8",
+            "Total Time (ns)": "76385",
+            "Instances": "2",
+            "Avg (ns)": "38192.5",
+            "Med (ns)": "38192.5",
+            "Min (ns)": "20288",
+            "Max (ns)": "56097",
+            "StdDev (ns)": "25320.8",
+            "Name": "conv_recv_jit"
+          },
+          "candidate": {
+            "Time (%)": "8.8",
+            "Total Time (ns)": "76257",
+            "Instances": "2",
+            "Avg (ns)": "38128.5",
+            "Med (ns)": "38128.5",
+            "Min (ns)": "20256",
+            "Max (ns)": "56001",
+            "StdDev (ns)": "25275.5",
+            "Name": "conv_recv_jit"
+          }
+        },
+        {
+          "name": "symcon_bwd_jit",
+          "original": {
+            "Time (%)": "6.7",
+            "Total Time (ns)": "58464",
+            "Instances": "2",
+            "Avg (ns)": "29232.0",
+            "Med (ns)": "29232.0",
+            "Min (ns)": "15008",
+            "Max (ns)": "43456",
+            "StdDev (ns)": "20115.8",
+            "Name": "symcon_bwd_jit"
+          },
+          "candidate": {
+            "Time (%)": "6.8",
+            "Total Time (ns)": "58432",
+            "Instances": "2",
+            "Avg (ns)": "29216.0",
+            "Med (ns)": "29216.0",
+            "Min (ns)": "15008",
+            "Max (ns)": "43424",
+            "StdDev (ns)": "20093.1",
+            "Name": "symcon_bwd_jit"
+          }
+        },
+        {
+          "name": "symcon_fwd_jit",
+          "original": {
+            "Time (%)": "4.4",
+            "Total Time (ns)": "38592",
+            "Instances": "2",
+            "Avg (ns)": "19296.0",
+            "Med (ns)": "19296.0",
+            "Min (ns)": "8640",
+            "Max (ns)": "29952",
+            "StdDev (ns)": "15069.9",
+            "Name": "symcon_fwd_jit"
+          },
+          "candidate": {
+            "Time (%)": "4.5",
+            "Total Time (ns)": "38464",
+            "Instances": "2",
+            "Avg (ns)": "19232.0",
+            "Med (ns)": "19232.0",
+            "Min (ns)": "8576",
+            "Max (ns)": "29888",
+            "StdDev (ns)": "15069.9",
+            "Name": "symcon_fwd_jit"
+          }
+        },
+        {
+          "name": "turbomace::d64::<unnamed>::k_dvec(long, const double *, const double *, const double *, const double *, double *, int, int)",
+          "original": {
+            "Time (%)": "1.4",
+            "Total Time (ns)": "11808",
+            "Instances": "1",
+            "Avg (ns)": "11808.0",
+            "Med (ns)": "11808.0",
+            "Min (ns)": "11808",
+            "Max (ns)": "11808",
+            "StdDev (ns)": "0.0",
+            "Name": "turbomace::d64::<unnamed>::k_dvec(long, const double *, const double *, const double *, const double *, double *, int, int)"
+          },
+          "candidate": {
+            "Time (%)": "1.4",
+            "Total Time (ns)": "11904",
+            "Instances": "1",
+            "Avg (ns)": "11904.0",
+            "Med (ns)": "11904.0",
+            "Min (ns)": "11904",
+            "Max (ns)": "11904",
+            "StdDev (ns)": "0.0",
+            "Name": "turbomace::d64::<unnamed>::k_dvec(long, const double *, const double *, const double *, const double *, double *, int, int)"
+          }
+        },
+        {
+          "name": "turbomace::d64::<unnamed>::k_sys_virial_part(const long *, const int *, const double *, const double *, int, double *)",
+          "original": {
+            "Time (%)": "1.0",
+            "Total Time (ns)": "8545",
+            "Instances": "1",
+            "Avg (ns)": "8545.0",
+            "Med (ns)": "8545.0",
+            "Min (ns)": "8545",
+            "Max (ns)": "8545",
+            "StdDev (ns)": "0.0",
+            "Name": "turbomace::d64::<unnamed>::k_sys_virial_part(const long *, const int *, const double *, const double *, int, double *)"
+          },
+          "candidate": {
+            "Time (%)": "1.0",
+            "Total Time (ns)": "8256",
+            "Instances": "1",
+            "Avg (ns)": "8256.0",
+            "Med (ns)": "8256.0",
+            "Min (ns)": "8256",
+            "Max (ns)": "8256",
+            "StdDev (ns)": "0.0",
+            "Name": "turbomace::d64::<unnamed>::k_sys_virial_part(const long *, const int *, const double *, const double *, int, double *)"
+          }
+        },
+        {
+          "name": "turbomace::d64::<unnamed>::k_zero_multi(turbomace::d64::<unnamed>::ZeroArgs)",
+          "original": {
+            "Time (%)": "0.9",
+            "Total Time (ns)": "7936",
+            "Instances": "7",
+            "Avg (ns)": "1133.7",
+            "Med (ns)": "1120.0",
+            "Min (ns)": "1088",
+            "Max (ns)": "1184",
+            "StdDev (ns)": "48.4",
+            "Name": "turbomace::d64::<unnamed>::k_zero_multi(turbomace::d64::<unnamed>::ZeroArgs)"
+          },
+          "candidate": {
+            "Time (%)": "0.9",
+            "Total Time (ns)": "7936",
+            "Instances": "7",
+            "Avg (ns)": "1133.7",
+            "Med (ns)": "1152.0",
+            "Min (ns)": "1056",
+            "Max (ns)": "1184",
+            "StdDev (ns)": "55.0",
+            "Name": "turbomace::d64::<unnamed>::k_zero_multi(turbomace::d64::<unnamed>::ZeroArgs)"
+          }
+        },
+        {
+          "name": "turbomace::d64::<unnamed>::k_geom(long, long, const double *, const double *, const int *, const double *, const int *, const unsigned char *, const signed char *, const int *, const long *, const int *, const int *, const int *, double *, double *, double *, int, int, int *)",
+          "original": {
+            "Time (%)": "0.9",
+            "Total Time (ns)": "7904",
+            "Instances": "1",
+            "Avg (ns)": "7904.0",
+            "Med (ns)": "7904.0",
+            "Min (ns)": "7904",
+            "Max (ns)": "7904",
+            "StdDev (ns)": "0.0",
+            "Name": "turbomace::d64::<unnamed>::k_geom(long, long, const double *, const double *, const int *, const double *, const int *, const unsigned char *, const signed char *, const int *, const long *, const int *, const int *, const int *, double *, double *, double *, int, int, int *)"
+          },
+          "candidate": {
+            "Time (%)": "0.9",
+            "Total Time (ns)": "8064",
+            "Instances": "1",
+            "Avg (ns)": "8064.0",
+            "Med (ns)": "8064.0",
+            "Min (ns)": "8064",
+            "Max (ns)": "8064",
+            "StdDev (ns)": "0.0",
+            "Name": "turbomace::d64::<unnamed>::k_geom(long, long, const double *, const double *, const int *, const double *, const int *, const unsigned char *, const signed char *, const int *, const long *, const int *, const int *, const int *, double *, double *, double *, int, int, int *)"
+          }
+        },
+        {
+          "name": "turbomace::d64::<unnamed>::k_axpy(long, double, const double *, double *)",
+          "original": {
+            "Time (%)": "0.8",
+            "Total Time (ns)": "7200",
+            "Instances": "7",
+            "Avg (ns)": "1028.6",
+            "Med (ns)": "1024.0",
+            "Min (ns)": "992",
+            "Max (ns)": "1056",
+            "StdDev (ns)": "28.8",
+            "Name": "turbomace::d64::<unnamed>::k_axpy(long, double, const double *, double *)"
+          },
+          "candidate": {
+            "Time (%)": "0.8",
+            "Total Time (ns)": "7232",
+            "Instances": "7",
+            "Avg (ns)": "1033.1",
+            "Med (ns)": "1024.0",
+            "Min (ns)": "992",
+            "Max (ns)": "1088",
+            "StdDev (ns)": "35.6",
+            "Name": "turbomace::d64::<unnamed>::k_axpy(long, double, const double *, double *)"
+          }
+        }
+      ],
+      "original": {
+        "worker_timing": {
+          "atoms_per_second": 71613.16715497895,
+          "clock": "perf_counter_ns; CUDA synchronized before/after each sample",
+          "first_call_seconds": 0.105762243,
+          "iterations_per_sample": 10,
+          "mad_seconds": 3.206289999999989e-05,
+          "median_seconds": 0.0008936904000000001,
+          "min_seconds": 0.0008448386000000001,
+          "p95_seconds": 0.00091926114,
+          "sample_elapsed_ns": [
+            8459669,
+            9091177,
+            8473508,
+            9095229,
+            8936904,
+            9257533,
+            8450760,
+            8448386,
+            9092151
+          ],
+          "samples_seconds": [
+            0.0008459669000000002,
+            0.0009091177000000001,
+            0.0008473508000000001,
+            0.0009095228999999999,
+            0.0008936904000000001,
+            0.0009257533,
+            0.0008450759999999999,
+            0.0008448386000000001,
+            0.0009092150999999999
+          ],
+          "scope_description": "resident CUDA tensors; output allocation included; graph construction and host transfers excluded; graph metadata cached",
+          "setup_seconds": 1.721057731003384,
+          "systems_per_second": 1118.955736796546,
+          "warmup_calls": 5
+        },
+        "worker_memory": {
+          "cuda_device_used_after_timing_bytes": 2486173696,
+          "cuda_device_used_before_timing_bytes": 2486173696,
+          "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace.",
+          "process_peak_rss_before_validation_bytes": 1914757120,
+          "process_peak_rss_bytes": 1944403968,
+          "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it",
+          "torch_peak_allocated_bytes": 54272,
+          "torch_peak_reserved_bytes": 2097152
+        },
+        "accuracy_passed": true,
+        "command": {
+          "command": [
+            "/usr/local/cuda/bin/nsys",
+            "profile",
+            "--trace=cuda,nvtx",
+            "--sample=none",
+            "--cpuctxsw=none",
+            "--force-overwrite=true",
+            "--output",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/original-cuda-64-fp64-nsys",
+            "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+            "/home/louie/skunkworks/TurboMACE/bench/.consolidation-original-suite.py",
+            "_worker",
+            "/home/louie/skunkworks/TurboMACE/build/consolidation/profile-cases/cuda-64-fp64.json",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/original-cuda-64-fp64-nsys.json"
+          ],
+          "returncode": 0,
+          "profiler": "nsys",
+          "runner_sha256": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+          "runner_change": "none",
+          "note": "Full original worker call/sample protocol; timings include profiler overhead and are not used by the performance gate."
+        },
+        "trace_sha256": "dc1773f719e103eeed7e98c3168b33d51547a1fc50a79f57c375a5a1bccf5e05",
+        "stats_sha256": "3642f8c7b34cb6e8fb5492226cb7fde46812081d3b05070d8b2709e74e38fb45",
+        "kernel_counts_sha256": "debb1bf4dfb370654ea529f62095b44044f32a39aaaec6d5a31bbd39d0bc89be",
+        "profile_total_kernel_ns": 869541
+      },
+      "candidate": {
+        "worker_timing": {
+          "atoms_per_second": 75683.17367928427,
+          "clock": "perf_counter_ns; CUDA synchronized before/after each sample",
+          "first_call_seconds": 0.104698333,
+          "iterations_per_sample": 10,
+          "mad_seconds": 7.941000000000675e-07,
+          "median_seconds": 0.0008456305000000001,
+          "min_seconds": 0.0008446699,
+          "p95_seconds": 0.0009006839400000001,
+          "sample_elapsed_ns": [
+            8458567,
+            9065563,
+            8456305,
+            8451067,
+            8449106,
+            8918754,
+            8580209,
+            8448364,
+            8446699
+          ],
+          "samples_seconds": [
+            0.0008458567,
+            0.0009065563000000001,
+            0.0008456305000000001,
+            0.0008451067000000001,
+            0.0008449106000000001,
+            0.0008918754000000001,
+            0.0008580209,
+            0.0008448364,
+            0.0008446699
+          ],
+          "scope_description": "resident CUDA tensors; output allocation included; graph construction and host transfers excluded; graph metadata cached",
+          "setup_seconds": 1.7336579639995762,
+          "systems_per_second": 1182.5495887388167,
+          "warmup_calls": 5
+        },
+        "worker_memory": {
+          "cuda_device_used_after_timing_bytes": 2473590784,
+          "cuda_device_used_before_timing_bytes": 2478374912,
+          "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace.",
+          "process_peak_rss_before_validation_bytes": 1914695680,
+          "process_peak_rss_bytes": 1948155904,
+          "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it",
+          "torch_peak_allocated_bytes": 54272,
+          "torch_peak_reserved_bytes": 2097152
+        },
+        "accuracy_passed": true,
+        "command": {
+          "command": [
+            "/usr/local/cuda/bin/nsys",
+            "profile",
+            "--trace=cuda,nvtx",
+            "--sample=none",
+            "--cpuctxsw=none",
+            "--force-overwrite=true",
+            "--output",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/candidate-cuda-64-fp64-nsys",
+            "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+            "/home/louie/skunkworks/TurboMACE/bench/.consolidation-original-suite.py",
+            "_worker",
+            "/home/louie/skunkworks/TurboMACE/build/consolidation/profile-cases/cuda-64-fp64.json",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/candidate-cuda-64-fp64-nsys.json"
+          ],
+          "returncode": 0,
+          "profiler": "nsys",
+          "runner_sha256": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+          "runner_change": "none",
+          "note": "Full original worker call/sample protocol; timings include profiler overhead and are not used by the performance gate."
+        },
+        "trace_sha256": "180f5f87a35a8fef7fdc3ca9b17e0ad9a8686d63e492d41963a0764657d9a1a0",
+        "stats_sha256": "fe403a0999b800c2586c1a5d3ade0156d572967a463a77434ac54e20fb2a4237",
+        "kernel_counts_sha256": "debb1bf4dfb370654ea529f62095b44044f32a39aaaec6d5a31bbd39d0bc89be",
+        "profile_total_kernel_ns": 863109
+      }
+    },
+    {
+      "case": "cuda-att-64",
+      "kernel_names_and_counts_equal": true,
+      "top_kernels": [
+        {
+          "name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_64x32_16x4_nn_align1>(T1::Params)",
+          "original": {
+            "Time (%)": "31.0",
+            "Total Time (ns)": "965542",
+            "Instances": "4",
+            "Avg (ns)": "241385.5",
+            "Med (ns)": "293761.5",
+            "Min (ns)": "26017",
+            "Max (ns)": "352002",
+            "StdDev (ns)": "153696.3",
+            "Name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_64x32_16x4_nn_align1>(T1::Params)"
+          },
+          "candidate": {
+            "Time (%)": "31.0",
+            "Total Time (ns)": "965765",
+            "Instances": "4",
+            "Avg (ns)": "241441.3",
+            "Med (ns)": "293809.5",
+            "Min (ns)": "26048",
+            "Max (ns)": "352098",
+            "StdDev (ns)": "153719.8",
+            "Name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_64x32_16x4_nn_align1>(T1::Params)"
+          }
+        },
+        {
+          "name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_64x32_16x4_tn_align1>(T1::Params)",
+          "original": {
+            "Time (%)": "29.8",
+            "Total Time (ns)": "925669",
+            "Instances": "3",
+            "Avg (ns)": "308556.3",
+            "Med (ns)": "351938.0",
+            "Min (ns)": "221761",
+            "Max (ns)": "351970",
+            "StdDev (ns)": "75167.0",
+            "Name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_64x32_16x4_tn_align1>(T1::Params)"
+          },
+          "candidate": {
+            "Time (%)": "29.7",
+            "Total Time (ns)": "925862",
+            "Instances": "3",
+            "Avg (ns)": "308620.7",
+            "Med (ns)": "352002.0",
+            "Min (ns)": "221857",
+            "Max (ns)": "352003",
+            "StdDev (ns)": "75139.5",
+            "Name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_64x32_16x4_tn_align1>(T1::Params)"
+          }
+        },
+        {
+          "name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x32_16x5_tn_align1>(T1::Params)",
+          "original": {
+            "Time (%)": "10.5",
+            "Total Time (ns)": "327937",
+            "Instances": "27",
+            "Avg (ns)": "12145.8",
+            "Med (ns)": "5632.0",
+            "Min (ns)": "5600",
+            "Max (ns)": "60192",
+            "StdDev (ns)": "17421.2",
+            "Name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x32_16x5_tn_align1>(T1::Params)"
+          },
+          "candidate": {
+            "Time (%)": "10.5",
+            "Total Time (ns)": "328002",
+            "Instances": "27",
+            "Avg (ns)": "12148.2",
+            "Med (ns)": "5632.0",
+            "Min (ns)": "5600",
+            "Max (ns)": "60192",
+            "StdDev (ns)": "17420.2",
+            "Name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x32_16x5_tn_align1>(T1::Params)"
+          }
+        },
+        {
+          "name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x32_16x5_nn_align1>(T1::Params)",
+          "original": {
+            "Time (%)": "5.5",
+            "Total Time (ns)": "172032",
+            "Instances": "26",
+            "Avg (ns)": "6616.6",
+            "Med (ns)": "5776.0",
+            "Min (ns)": "5632",
+            "Max (ns)": "16800",
+            "StdDev (ns)": "2970.9",
+            "Name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x32_16x5_nn_align1>(T1::Params)"
+          },
+          "candidate": {
+            "Time (%)": "5.5",
+            "Total Time (ns)": "172034",
+            "Instances": "26",
+            "Avg (ns)": "6616.7",
+            "Med (ns)": "5776.0",
+            "Min (ns)": "5632",
+            "Max (ns)": "16768",
+            "StdDev (ns)": "2985.2",
+            "Name": "void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x32_16x5_nn_align1>(T1::Params)"
+          }
+        },
+        {
+          "name": "conv_fwd_jit_wm",
+          "original": {
+            "Time (%)": "3.9",
+            "Total Time (ns)": "120673",
+            "Instances": "1",
+            "Avg (ns)": "120673.0",
+            "Med (ns)": "120673.0",
+            "Min (ns)": "120673",
+            "Max (ns)": "120673",
+            "StdDev (ns)": "0.0",
+            "Name": "conv_fwd_jit_wm"
+          },
+          "candidate": {
+            "Time (%)": "3.9",
+            "Total Time (ns)": "120865",
+            "Instances": "1",
+            "Avg (ns)": "120865.0",
+            "Med (ns)": "120865.0",
+            "Min (ns)": "120865",
+            "Max (ns)": "120865",
+            "StdDev (ns)": "0.0",
+            "Name": "conv_fwd_jit_wm"
+          }
+        },
+        {
+          "name": "conv_send_jit_wm",
+          "original": {
+            "Time (%)": "3.6",
+            "Total Time (ns)": "111873",
+            "Instances": "1",
+            "Avg (ns)": "111873.0",
+            "Med (ns)": "111873.0",
+            "Min (ns)": "111873",
+            "Max (ns)": "111873",
+            "StdDev (ns)": "0.0",
+            "Name": "conv_send_jit_wm"
+          },
+          "candidate": {
+            "Time (%)": "3.6",
+            "Total Time (ns)": "111457",
+            "Instances": "1",
+            "Avg (ns)": "111457.0",
+            "Med (ns)": "111457.0",
+            "Min (ns)": "111457",
+            "Max (ns)": "111457",
+            "StdDev (ns)": "0.0",
+            "Name": "conv_send_jit_wm"
+          }
+        },
+        {
+          "name": "turbomace::d64::<unnamed>::k_mlp_act_fused(long, long, const int *, const int *, const double *, const double *, int, double, int, double, int, const double *, const double *, double *, double *)",
+          "original": {
+            "Time (%)": "2.9",
+            "Total Time (ns)": "89793",
+            "Instances": "3",
+            "Avg (ns)": "29931.0",
+            "Med (ns)": "30433.0",
+            "Min (ns)": "28352",
+            "Max (ns)": "31008",
+            "StdDev (ns)": "1397.3",
+            "Name": "turbomace::d64::<unnamed>::k_mlp_act_fused(long, long, const int *, const int *, const double *, const double *, int, double, int, double, int, const double *, const double *, double *, double *)"
+          },
+          "candidate": {
+            "Time (%)": "2.9",
+            "Total Time (ns)": "90017",
+            "Instances": "3",
+            "Avg (ns)": "30005.7",
+            "Med (ns)": "30496.0",
+            "Min (ns)": "28417",
+            "Max (ns)": "31104",
+            "StdDev (ns)": "1409.0",
+            "Name": "turbomace::d64::<unnamed>::k_mlp_act_fused(long, long, const int *, const int *, const double *, const double *, int, double, int, double, int, const double *, const double *, double *, double *)"
+          }
+        },
+        {
+          "name": "turbomace::d64::<unnamed>::k_mlp_dact(long, int, double, const double *, double *)",
+          "original": {
+            "Time (%)": "1.9",
+            "Total Time (ns)": "59104",
+            "Instances": "2",
+            "Avg (ns)": "29552.0",
+            "Med (ns)": "29552.0",
+            "Min (ns)": "29472",
+            "Max (ns)": "29632",
+            "StdDev (ns)": "113.1",
+            "Name": "turbomace::d64::<unnamed>::k_mlp_dact(long, int, double, const double *, double *)"
+          },
+          "candidate": {
+            "Time (%)": "1.9",
+            "Total Time (ns)": "59168",
+            "Instances": "2",
+            "Avg (ns)": "29584.0",
+            "Med (ns)": "29584.0",
+            "Min (ns)": "29504",
+            "Max (ns)": "29664",
+            "StdDev (ns)": "113.1",
+            "Name": "turbomace::d64::<unnamed>::k_mlp_dact(long, int, double, const double *, double *)"
+          }
+        },
+        {
+          "name": "symcon_bwd_jit",
+          "original": {
+            "Time (%)": "1.9",
+            "Total Time (ns)": "58432",
+            "Instances": "2",
+            "Avg (ns)": "29216.0",
+            "Med (ns)": "29216.0",
+            "Min (ns)": "15008",
+            "Max (ns)": "43424",
+            "StdDev (ns)": "20093.1",
+            "Name": "symcon_bwd_jit"
+          },
+          "candidate": {
+            "Time (%)": "1.9",
+            "Total Time (ns)": "58400",
+            "Instances": "2",
+            "Avg (ns)": "29200.0",
+            "Med (ns)": "29200.0",
+            "Min (ns)": "15008",
+            "Max (ns)": "43392",
+            "StdDev (ns)": "20070.5",
+            "Name": "symcon_bwd_jit"
+          }
+        },
+        {
+          "name": "conv_recv_jit_wm",
+          "original": {
+            "Time (%)": "1.4",
+            "Total Time (ns)": "43712",
+            "Instances": "1",
+            "Avg (ns)": "43712.0",
+            "Med (ns)": "43712.0",
+            "Min (ns)": "43712",
+            "Max (ns)": "43712",
+            "StdDev (ns)": "0.0",
+            "Name": "conv_recv_jit_wm"
+          },
+          "candidate": {
+            "Time (%)": "1.4",
+            "Total Time (ns)": "43488",
+            "Instances": "1",
+            "Avg (ns)": "43488.0",
+            "Med (ns)": "43488.0",
+            "Min (ns)": "43488",
+            "Max (ns)": "43488",
+            "StdDev (ns)": "0.0",
+            "Name": "conv_recv_jit_wm"
+          }
+        },
+        {
+          "name": "turbomace::d64::<unnamed>::k_mlp_gact_last(long, int, int, double, double, int, const double *, const double *, const double *, const double *, const double *, double *, double *)",
+          "original": {
+            "Time (%)": "1.3",
+            "Total Time (ns)": "40896",
+            "Instances": "1",
+            "Avg (ns)": "40896.0",
+            "Med (ns)": "40896.0",
+            "Min (ns)": "40896",
+            "Max (ns)": "40896",
+            "StdDev (ns)": "0.0",
+            "Name": "turbomace::d64::<unnamed>::k_mlp_gact_last(long, int, int, double, double, int, const double *, const double *, const double *, const double *, const double *, double *, double *)"
+          },
+          "candidate": {
+            "Time (%)": "1.3",
+            "Total Time (ns)": "40832",
+            "Instances": "1",
+            "Avg (ns)": "40832.0",
+            "Med (ns)": "40832.0",
+            "Min (ns)": "40832",
+            "Max (ns)": "40832",
+            "StdDev (ns)": "0.0",
+            "Name": "turbomace::d64::<unnamed>::k_mlp_gact_last(long, int, int, double, double, int, const double *, const double *, const double *, const double *, const double *, double *, double *)"
+          }
+        },
+        {
+          "name": "conv_fwd_jit",
+          "original": {
+            "Time (%)": "1.3",
+            "Total Time (ns)": "38945",
+            "Instances": "1",
+            "Avg (ns)": "38945.0",
+            "Med (ns)": "38945.0",
+            "Min (ns)": "38945",
+            "Max (ns)": "38945",
+            "StdDev (ns)": "0.0",
+            "Name": "conv_fwd_jit"
+          },
+          "candidate": {
+            "Time (%)": "1.2",
+            "Total Time (ns)": "38816",
+            "Instances": "1",
+            "Avg (ns)": "38816.0",
+            "Med (ns)": "38816.0",
+            "Min (ns)": "38816",
+            "Max (ns)": "38816",
+            "StdDev (ns)": "0.0",
+            "Name": "conv_fwd_jit"
+          }
+        }
+      ],
+      "original": {
+        "worker_timing": {
+          "atoms_per_second": 20310.884749121535,
+          "clock": "perf_counter_ns; CUDA synchronized before/after each sample",
+          "first_call_seconds": 0.9112607880000001,
+          "iterations_per_sample": 10,
+          "mad_seconds": 2.1846899999999718e-05,
+          "median_seconds": 0.0031510198000000004,
+          "min_seconds": 0.0030600670000000005,
+          "p95_seconds": 0.00317884876,
+          "sample_elapsed_ns": [
+            31828368,
+            31728667,
+            31432550,
+            31526360,
+            31510198,
+            31001345,
+            31656344,
+            30805038,
+            30600670
+          ],
+          "samples_seconds": [
+            0.0031828368000000004,
+            0.0031728667,
+            0.003143255,
+            0.0031526360000000003,
+            0.0031510198000000004,
+            0.0031001345000000002,
+            0.0031656344,
+            0.0030805038000000003,
+            0.0030600670000000005
+          ],
+          "scope_description": "resident CUDA tensors; output allocation included; graph construction and host transfers excluded; graph metadata cached",
+          "setup_seconds": 1.9895627080004488,
+          "systems_per_second": 317.357574205024,
+          "warmup_calls": 5
+        },
+        "worker_memory": {
+          "cuda_device_used_after_timing_bytes": 2498953216,
+          "cuda_device_used_before_timing_bytes": 2498953216,
+          "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace.",
+          "process_peak_rss_before_validation_bytes": 1916948480,
+          "process_peak_rss_bytes": 1974525952,
+          "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it",
+          "torch_peak_allocated_bytes": 54272,
+          "torch_peak_reserved_bytes": 2097152
+        },
+        "accuracy_passed": true,
+        "command": {
+          "command": [
+            "/usr/local/cuda/bin/nsys",
+            "profile",
+            "--trace=cuda,nvtx",
+            "--sample=none",
+            "--cpuctxsw=none",
+            "--force-overwrite=true",
+            "--output",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/original-cuda-att-64-nsys",
+            "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+            "/home/louie/skunkworks/TurboMACE/bench/.consolidation-original-suite.py",
+            "_worker",
+            "/home/louie/skunkworks/TurboMACE/build/consolidation/profile-cases/cuda-att-64.json",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/original-cuda-att-64-nsys.json"
+          ],
+          "returncode": 0,
+          "profiler": "nsys",
+          "runner_sha256": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+          "runner_change": "none",
+          "note": "Full original worker call/sample protocol; timings include profiler overhead and are not used by the performance gate."
+        },
+        "trace_sha256": "dbcf091194fe788803d7f26330a4fd38082172156c8161d650de0ddd05d2d7d7",
+        "stats_sha256": "811a5b967913db91894d77e05f69cdc7ddecd7295da9a5d9c1e0d12f0a6da97a",
+        "kernel_counts_sha256": "332c9f09497c8d3d745387314d60ab60a14ea86907c98e6bd6df8cfb5a5efd07",
+        "profile_total_kernel_ns": 3110128
+      },
+      "candidate": {
+        "worker_timing": {
+          "atoms_per_second": 20542.850604911517,
+          "clock": "perf_counter_ns; CUDA synchronized before/after each sample",
+          "first_call_seconds": 0.8132298370000001,
+          "iterations_per_sample": 10,
+          "mad_seconds": 4.7379699999999976e-05,
+          "median_seconds": 0.0031154391000000003,
+          "min_seconds": 0.003018226,
+          "p95_seconds": 0.00316212812,
+          "sample_elapsed_ns": [
+            31588215,
+            31610921,
+            31628188,
+            31605786,
+            31154391,
+            30539421,
+            30182260,
+            30195766,
+            30533218
+          ],
+          "samples_seconds": [
+            0.0031588215,
+            0.0031610921,
+            0.0031628188000000002,
+            0.0031605786000000005,
+            0.0031154391000000003,
+            0.0030539421,
+            0.003018226,
+            0.0030195766,
+            0.0030533218
+          ],
+          "scope_description": "resident CUDA tensors; output allocation included; graph construction and host transfers excluded; graph metadata cached",
+          "setup_seconds": 1.7374863469995034,
+          "systems_per_second": 320.98204070174245,
+          "warmup_calls": 5
+        },
+        "worker_memory": {
+          "cuda_device_used_after_timing_bytes": 2499805184,
+          "cuda_device_used_before_timing_bytes": 2504982528,
+          "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace.",
+          "process_peak_rss_before_validation_bytes": 1916702720,
+          "process_peak_rss_bytes": 1978347520,
+          "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it",
+          "torch_peak_allocated_bytes": 54272,
+          "torch_peak_reserved_bytes": 2097152
+        },
+        "accuracy_passed": true,
+        "command": {
+          "command": [
+            "/usr/local/cuda/bin/nsys",
+            "profile",
+            "--trace=cuda,nvtx",
+            "--sample=none",
+            "--cpuctxsw=none",
+            "--force-overwrite=true",
+            "--output",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/candidate-cuda-att-64-nsys",
+            "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+            "/home/louie/skunkworks/TurboMACE/bench/.consolidation-original-suite.py",
+            "_worker",
+            "/home/louie/skunkworks/TurboMACE/build/consolidation/profile-cases/cuda-att-64.json",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/candidate-cuda-att-64-nsys.json"
+          ],
+          "returncode": 0,
+          "profiler": "nsys",
+          "runner_sha256": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+          "runner_change": "none",
+          "note": "Full original worker call/sample protocol; timings include profiler overhead and are not used by the performance gate."
+        },
+        "trace_sha256": "9e7424c9c3503f4947a04bef95e3178cd9461535501e8ee7a8307405839671e7",
+        "stats_sha256": "d4a23df07898bf20d080d5c71fa499829a75ed645b3e66ef3f85a3b9ae37f7ca",
+        "kernel_counts_sha256": "332c9f09497c8d3d745387314d60ab60a14ea86907c98e6bd6df8cfb5a5efd07",
+        "profile_total_kernel_ns": 3113780
+      }
+    },
+    {
+      "case": "cuda-512-fp32",
+      "kernel_names_and_counts_equal": true,
+      "top_kernels": [
+        {
+          "name": "ampere_sgemm_32x32_sliced1x4_nn",
+          "original": {
+            "Time (%)": "16.5",
+            "Total Time (ns)": "8347149",
+            "Instances": "2646",
+            "Avg (ns)": "3154.6",
+            "Med (ns)": "3072.0",
+            "Min (ns)": "3008",
+            "Max (ns)": "10400",
+            "StdDev (ns)": "234.0",
+            "Name": "ampere_sgemm_32x32_sliced1x4_nn"
+          },
+          "candidate": {
+            "Time (%)": "17.1",
+            "Total Time (ns)": "8330936",
+            "Instances": "2646",
+            "Avg (ns)": "3148.5",
+            "Med (ns)": "3072.0",
+            "Min (ns)": "3008",
+            "Max (ns)": "3744",
+            "StdDev (ns)": "160.2",
+            "Name": "ampere_sgemm_32x32_sliced1x4_nn"
+          }
+        },
+        {
+          "name": "ampere_sgemm_32x32_sliced1x4_tn",
+          "original": {
+            "Time (%)": "15.4",
+            "Total Time (ns)": "7768079",
+            "Instances": "2254",
+            "Avg (ns)": "3446.4",
+            "Med (ns)": "3360.0",
+            "Min (ns)": "3200",
+            "Max (ns)": "7936",
+            "StdDev (ns)": "264.9",
+            "Name": "ampere_sgemm_32x32_sliced1x4_tn"
+          },
+          "candidate": {
+            "Time (%)": "15.9",
+            "Total Time (ns)": "7748139",
+            "Instances": "2254",
+            "Avg (ns)": "3437.5",
+            "Med (ns)": "3360.0",
+            "Min (ns)": "3200",
+            "Max (ns)": "4064",
+            "StdDev (ns)": "210.5",
+            "Name": "ampere_sgemm_32x32_sliced1x4_tn"
+          }
+        },
+        {
+          "name": "void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0, (bool)0>(cublasLt::cublasSplitKParams<T6>, const T4 *, const T10 *, T9 *, T5 *, const T6 *, const T6 *, const T11 *, const T4 *, T11 *, void *, long, T6 *, int *, T6 *, T6 *, const T6 *, const T6 *, const T6 *, const T6 *, const T6 *)",
+          "original": {
+            "Time (%)": "14.2",
+            "Total Time (ns)": "7190449",
+            "Instances": "4900",
+            "Avg (ns)": "1467.4",
+            "Med (ns)": "1408.0",
+            "Min (ns)": "1248",
+            "Max (ns)": "9600",
+            "StdDev (ns)": "331.9",
+            "Name": "void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0, (bool)0>(cublasLt::cublasSplitKParams<T6>, const T4 *, const T10 *, T9 *, T5 *, const T6 *, const T6 *, const T11 *, const T4 *, T11 *, void *, long, T6 *, int *, T6 *, T6 *, const T6 *, const T6 *, const T6 *, const T6 *, const T6 *)"
+          },
+          "candidate": {
+            "Time (%)": "14.7",
+            "Total Time (ns)": "7137648",
+            "Instances": "4900",
+            "Avg (ns)": "1456.7",
+            "Med (ns)": "1408.0",
+            "Min (ns)": "1248",
+            "Max (ns)": "2208",
+            "StdDev (ns)": "217.3",
+            "Name": "void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0, (bool)0>(cublasLt::cublasSplitKParams<T6>, const T4 *, const T10 *, T9 *, T5 *, const T6 *, const T6 *, const T11 *, const T4 *, T11 *, void *, long, T6 *, int *, T6 *, T6 *, const T6 *, const T6 *, const T6 *, const T6 *, const T6 *)"
+          }
+        },
+        {
+          "name": "conv_send_jit",
+          "original": {
+            "Time (%)": "10.8",
+            "Total Time (ns)": "5467618",
+            "Instances": "98",
+            "Avg (ns)": "55792.0",
+            "Med (ns)": "55328.0",
+            "Min (ns)": "54976",
+            "Max (ns)": "92704",
+            "StdDev (ns)": "3800.3",
+            "Name": "conv_send_jit"
+          },
+          "candidate": {
+            "Time (%)": "11.2",
+            "Total Time (ns)": "5460579",
+            "Instances": "98",
+            "Avg (ns)": "55720.2",
+            "Med (ns)": "55328.5",
+            "Min (ns)": "54913",
+            "Max (ns)": "92993",
+            "StdDev (ns)": "3808.4",
+            "Name": "conv_send_jit"
+          }
+        },
+        {
+          "name": "conv_fwd_jit",
+          "original": {
+            "Time (%)": "10.2",
+            "Total Time (ns)": "5155969",
+            "Instances": "196",
+            "Avg (ns)": "26306.0",
+            "Med (ns)": "24128.0",
+            "Min (ns)": "18208",
+            "Max (ns)": "342082",
+            "StdDev (ns)": "38687.9",
+            "Name": "conv_fwd_jit"
+          },
+          "candidate": {
+            "Time (%)": "8.7",
+            "Total Time (ns)": "4254873",
+            "Instances": "196",
+            "Avg (ns)": "21708.5",
+            "Med (ns)": "21760.0",
+            "Min (ns)": "18240",
+            "Max (ns)": "61408",
+            "StdDev (ns)": "4130.7",
+            "Name": "conv_fwd_jit"
+          }
+        },
+        {
+          "name": "conv_recv_jit",
+          "original": {
+            "Time (%)": "9.9",
+            "Total Time (ns)": "5001156",
+            "Instances": "196",
+            "Avg (ns)": "25516.1",
+            "Med (ns)": "22880.0",
+            "Min (ns)": "16608",
+            "Max (ns)": "276162",
+            "StdDev (ns)": "36011.0",
+            "Name": "conv_recv_jit"
+          },
+          "candidate": {
+            "Time (%)": "8.6",
+            "Total Time (ns)": "4203259",
+            "Instances": "196",
+            "Avg (ns)": "21445.2",
+            "Med (ns)": "20528.5",
+            "Min (ns)": "16640",
+            "Max (ns)": "247330",
+            "StdDev (ns)": "16540.5",
+            "Name": "conv_recv_jit"
+          }
+        },
+        {
+          "name": "symcon_bwd_jit",
+          "original": {
+            "Time (%)": "4.3",
+            "Total Time (ns)": "2192561",
+            "Instances": "196",
+            "Avg (ns)": "11186.5",
+            "Med (ns)": "10960.5",
+            "Min (ns)": "5184",
+            "Max (ns)": "38113",
+            "StdDev (ns)": "6312.5",
+            "Name": "symcon_bwd_jit"
+          },
+          "candidate": {
+            "Time (%)": "4.4",
+            "Total Time (ns)": "2156844",
+            "Instances": "196",
+            "Avg (ns)": "11004.3",
+            "Med (ns)": "12944.0",
+            "Min (ns)": "5152",
+            "Max (ns)": "28800",
+            "StdDev (ns)": "5850.4",
+            "Name": "symcon_bwd_jit"
+          }
+        },
+        {
+          "name": "turbomace::f32::<unnamed>::k_dvec(long, const double *, const double *, const float *, const float *, double *, int, int)",
+          "original": {
+            "Time (%)": "4.1",
+            "Total Time (ns)": "2093292",
+            "Instances": "98",
+            "Avg (ns)": "21360.1",
+            "Med (ns)": "21344.0",
+            "Min (ns)": "21248",
+            "Max (ns)": "22720",
+            "StdDev (ns)": "159.4",
+            "Name": "turbomace::f32::<unnamed>::k_dvec(long, const double *, const double *, const float *, const float *, double *, int, int)"
+          },
+          "candidate": {
+            "Time (%)": "4.3",
+            "Total Time (ns)": "2095564",
+            "Instances": "98",
+            "Avg (ns)": "21383.3",
+            "Med (ns)": "21376.0",
+            "Min (ns)": "21312",
+            "Max (ns)": "22400",
+            "StdDev (ns)": "111.8",
+            "Name": "turbomace::f32::<unnamed>::k_dvec(long, const double *, const double *, const float *, const float *, double *, int, int)"
+          }
+        },
+        {
+          "name": "turbomace::f32::<unnamed>::k_geom(long, long, const double *, const double *, const int *, const double *, const int *, const unsigned char *, const signed char *, const int *, const long *, const int *, const int *, const int *, double *, double *, float *, int, int, int *)",
+          "original": {
+            "Time (%)": "2.4",
+            "Total Time (ns)": "1204778",
+            "Instances": "98",
+            "Avg (ns)": "12293.7",
+            "Med (ns)": "12256.0",
+            "Min (ns)": "12096",
+            "Max (ns)": "13088",
+            "StdDev (ns)": "118.0",
+            "Name": "turbomace::f32::<unnamed>::k_geom(long, long, const double *, const double *, const int *, const double *, const int *, const unsigned char *, const signed char *, const int *, const long *, const int *, const int *, const int *, double *, double *, float *, int, int, int *)"
+          },
+          "candidate": {
+            "Time (%)": "2.5",
+            "Total Time (ns)": "1203719",
+            "Instances": "98",
+            "Avg (ns)": "12282.8",
+            "Med (ns)": "12288.0",
+            "Min (ns)": "12096",
+            "Max (ns)": "12672",
+            "StdDev (ns)": "99.3",
+            "Name": "turbomace::f32::<unnamed>::k_geom(long, long, const double *, const double *, const int *, const double *, const int *, const unsigned char *, const signed char *, const int *, const long *, const int *, const int *, const int *, double *, double *, float *, int, int, int *)"
+          }
+        },
+        {
+          "name": "turbomace::f32::<unnamed>::k_zero_multi(turbomace::f32::<unnamed>::ZeroArgs)",
+          "original": {
+            "Time (%)": "1.8",
+            "Total Time (ns)": "927236",
+            "Instances": "686",
+            "Avg (ns)": "1351.7",
+            "Med (ns)": "1152.0",
+            "Min (ns)": "1056",
+            "Max (ns)": "2752",
+            "StdDev (ns)": "559.1",
+            "Name": "turbomace::f32::<unnamed>::k_zero_multi(turbomace::f32::<unnamed>::ZeroArgs)"
+          },
+          "candidate": {
+            "Time (%)": "1.9",
+            "Total Time (ns)": "926566",
+            "Instances": "686",
+            "Avg (ns)": "1350.7",
+            "Med (ns)": "1152.0",
+            "Min (ns)": "1056",
+            "Max (ns)": "2816",
+            "StdDev (ns)": "561.7",
+            "Name": "turbomace::f32::<unnamed>::k_zero_multi(turbomace::f32::<unnamed>::ZeroArgs)"
+          }
+        },
+        {
+          "name": "turbomace::f32::<unnamed>::k_sys_virial_part(const long *, const int *, const double *, const double *, int, double *)",
+          "original": {
+            "Time (%)": "1.8",
+            "Total Time (ns)": "900963",
+            "Instances": "98",
+            "Avg (ns)": "9193.5",
+            "Med (ns)": "9120.0",
+            "Min (ns)": "9056",
+            "Max (ns)": "10784",
+            "StdDev (ns)": "301.7",
+            "Name": "turbomace::f32::<unnamed>::k_sys_virial_part(const long *, const int *, const double *, const double *, int, double *)"
+          },
+          "candidate": {
+            "Time (%)": "1.8",
+            "Total Time (ns)": "897702",
+            "Instances": "98",
+            "Avg (ns)": "9160.2",
+            "Med (ns)": "9120.0",
+            "Min (ns)": "9088",
+            "Max (ns)": "10528",
+            "StdDev (ns)": "234.1",
+            "Name": "turbomace::f32::<unnamed>::k_sys_virial_part(const long *, const int *, const double *, const double *, int, double *)"
+          }
+        },
+        {
+          "name": "symcon_fwd_jit",
+          "original": {
+            "Time (%)": "1.8",
+            "Total Time (ns)": "887014",
+            "Instances": "196",
+            "Avg (ns)": "4525.6",
+            "Med (ns)": "5408.0",
+            "Min (ns)": "3072",
+            "Max (ns)": "10208",
+            "StdDev (ns)": "1435.8",
+            "Name": "symcon_fwd_jit"
+          },
+          "candidate": {
+            "Time (%)": "1.8",
+            "Total Time (ns)": "887527",
+            "Instances": "196",
+            "Avg (ns)": "4528.2",
+            "Med (ns)": "5376.0",
+            "Min (ns)": "3072",
+            "Max (ns)": "10528",
+            "StdDev (ns)": "1503.2",
+            "Name": "symcon_fwd_jit"
+          }
+        }
+      ],
+      "original": {
+        "worker_timing": {
+          "atoms_per_second": 825047.6738973286,
+          "clock": "perf_counter_ns; CUDA synchronized before/after each sample",
+          "first_call_seconds": 0.120343657,
+          "iterations_per_sample": 10,
+          "mad_seconds": 6.938900000000043e-06,
+          "median_seconds": 0.0006205702,
+          "min_seconds": 0.0005819193000000001,
+          "p95_seconds": 0.00064332184,
+          "sample_elapsed_ns": [
+            6205702,
+            6238181,
+            5819193,
+            6136313,
+            6239868,
+            6129565,
+            6557104,
+            6247390,
+            5834422
+          ],
+          "samples_seconds": [
+            0.0006205702,
+            0.0006238181000000001,
+            0.0005819193000000001,
+            0.0006136313,
+            0.0006239868,
+            0.0006129565,
+            0.0006557104,
+            0.000624739,
+            0.0005834422000000001
+          ],
+          "scope_description": "resident CUDA tensors; output allocation included; graph construction and host transfers excluded; graph metadata cached",
+          "setup_seconds": 1.7353245379999862,
+          "systems_per_second": 1611.4212380807198,
+          "warmup_calls": 5
+        },
+        "worker_memory": {
+          "cuda_device_used_after_timing_bytes": 2469855232,
+          "cuda_device_used_before_timing_bytes": 2469855232,
+          "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace.",
+          "process_peak_rss_before_validation_bytes": 1942544384,
+          "process_peak_rss_bytes": 2346414080,
+          "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it",
+          "torch_peak_allocated_bytes": 401408,
+          "torch_peak_reserved_bytes": 2097152
+        },
+        "accuracy_passed": true,
+        "command": {
+          "command": [
+            "/usr/local/cuda/bin/nsys",
+            "profile",
+            "--trace=cuda,nvtx",
+            "--sample=none",
+            "--cpuctxsw=none",
+            "--force-overwrite=true",
+            "--output",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/original-cuda-512-fp32-nsys",
+            "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+            "/home/louie/skunkworks/TurboMACE/bench/.consolidation-original-suite.py",
+            "_worker",
+            "/home/louie/skunkworks/TurboMACE/build/consolidation/profile-cases/cuda-512-fp32.json",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/original-cuda-512-fp32-nsys.json"
+          ],
+          "returncode": 0,
+          "profiler": "nsys",
+          "runner_sha256": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+          "runner_change": "none",
+          "note": "Full original worker call/sample protocol; timings include profiler overhead and are not used by the performance gate."
+        },
+        "trace_sha256": "3c97d4fb7502f9142e0cbb04b90471829a20b68e254c77083ca6f7a299152704",
+        "stats_sha256": "8d2c1b2b10cdaf6cb77e6996988e16001c5627cbbeba151589faffe5eb1f5a0f",
+        "kernel_counts_sha256": "213458a1b8d1be35f29bd2fb70a8237755c2375eab4b35056e4bcd17d2e7647c",
+        "profile_total_kernel_ns": 50555966
+      },
+      "candidate": {
+        "worker_timing": {
+          "atoms_per_second": 877993.9895138023,
+          "clock": "perf_counter_ns; CUDA synchronized before/after each sample",
+          "first_call_seconds": 0.120431571,
+          "iterations_per_sample": 10,
+          "mad_seconds": 4.145000000000754e-07,
+          "median_seconds": 0.0005831475,
+          "min_seconds": 0.0005814669000000001,
+          "p95_seconds": 0.00062411564,
+          "sample_elapsed_ns": [
+            5835620,
+            5814669,
+            5834352,
+            5817210,
+            6511514,
+            5831475,
+            5820624,
+            5827886,
+            5834168
+          ],
+          "samples_seconds": [
+            0.000583562,
+            0.0005814669000000001,
+            0.0005834352000000001,
+            0.0005817210000000001,
+            0.0006511514,
+            0.0005831475,
+            0.0005820624,
+            0.0005827886,
+            0.0005834168000000001
+          ],
+          "scope_description": "resident CUDA tensors; output allocation included; graph construction and host transfers excluded; graph metadata cached",
+          "setup_seconds": 1.7271302610024577,
+          "systems_per_second": 1714.8320107691452,
+          "warmup_calls": 5
+        },
+        "worker_memory": {
+          "cuda_device_used_after_timing_bytes": 2469986304,
+          "cuda_device_used_before_timing_bytes": 2469986304,
+          "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace.",
+          "process_peak_rss_before_validation_bytes": 1941336064,
+          "process_peak_rss_bytes": 2345189376,
+          "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it",
+          "torch_peak_allocated_bytes": 401408,
+          "torch_peak_reserved_bytes": 2097152
+        },
+        "accuracy_passed": true,
+        "command": {
+          "command": [
+            "/usr/local/cuda/bin/nsys",
+            "profile",
+            "--trace=cuda,nvtx",
+            "--sample=none",
+            "--cpuctxsw=none",
+            "--force-overwrite=true",
+            "--output",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/candidate-cuda-512-fp32-nsys",
+            "/home/louie/skunkworks/TurboMACE/.conda/cuda13/bin/python",
+            "/home/louie/skunkworks/TurboMACE/bench/.consolidation-original-suite.py",
+            "_worker",
+            "/home/louie/skunkworks/TurboMACE/build/consolidation/profile-cases/cuda-512-fp32.json",
+            "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/profiles-release/candidate-cuda-512-fp32-nsys.json"
+          ],
+          "returncode": 0,
+          "profiler": "nsys",
+          "runner_sha256": "4abe633268a09475788f45ce0ae78d35ab8d8c6f27d369d1152c9658dd8fe36a",
+          "runner_change": "none",
+          "note": "Full original worker call/sample protocol; timings include profiler overhead and are not used by the performance gate."
+        },
+        "trace_sha256": "6293e17f01d00f74722b74c368bde3b10728664ead1199287da4754f2659b82b",
+        "stats_sha256": "751147fa7434529d09df50a40c7a779720f4f6a428c0b734ac2c175c6c13b2c0",
+        "kernel_counts_sha256": "213458a1b8d1be35f29bd2fb70a8237755c2375eab4b35056e4bcd17d2e7647c",
+        "profile_total_kernel_ns": 48719247
+      }
+    }
+  ]
+}

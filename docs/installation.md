@@ -77,7 +77,7 @@ On macOS the default build includes the Metal backend. It needs the Metal and Me
 
 ## CUDA runtime libraries
 
-The CUDA build links `libnvrtc` and the CUDA driver library (`libcuda`), so both must be available at import time, not just at build time. A build needs the full CUDA toolkit (`nvcc`, cuBLAS, NVRTC) and a host compiler the toolkit supports; PyTorch wheels ship runtime libraries only. Select the GPU architecture with `TURBOMACE_CUDA_ARCH` when using `build_tools/build.sh`:
+The CUDA build links `libnvrtc` and the CUDA driver library (`libcuda`), so both must be available at import time, not just at build time. A build needs the full CUDA toolkit (`nvcc`, cuBLAS, NVRTC) and a host compiler the toolkit supports; PyTorch wheels ship runtime libraries only. CUDA 12 and CUDA 13 toolkits both work. Use the same major version as your PyTorch wheel (for example CUDA 13.x with a `cu130` wheel): both provide libraries with the same names, and the process uses whichever copy loads first. Select the GPU architecture with `TURBOMACE_CUDA_ARCH` when using `build_tools/build.sh`:
 
 ```bash
 TURBOMACE_CUDA=ON TURBOMACE_CUDA_ARCH='80;90' bash build_tools/build.sh

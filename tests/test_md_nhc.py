@@ -16,10 +16,8 @@ import pytest
 import torch
 from ase import Atoms, units
 from ase.calculators.calculator import Calculator, all_changes
-from ase.build import bulk
-from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 
-from relax_helpers import EPS, SIGMA, LJModel
+from relax_helpers import EPS, SIGMA, LJModel, thermal_argon
 from turbomace.md import NVE, NVT, NoseHooverChain, Stage, Thermostat, ensemble_from_dict, md
 from turbomace.md import thermostats
 from turbomace.md.stepper import MDState, MDStepper
@@ -30,10 +28,7 @@ T = 60.0
 
 
 def argon(cells=(2, 2, 2), temperature=T, seed=0):
-    at = bulk("Ar", "fcc", a=5.26, cubic=True) * cells
-    MaxwellBoltzmannDistribution(at, temperature_K=temperature, rng=np.random.default_rng(seed))
-    Stationary(at)
-    return at
+    return thermal_argon(cells, temperature, seed)
 
 
 # ---------------------------------------------------------------- the class

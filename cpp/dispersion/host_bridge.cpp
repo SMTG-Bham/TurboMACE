@@ -12,34 +12,11 @@
 #include "turbomace/dispersion_host.hpp"
 #include "vanderfast/host_context.hpp"
 
+#include "bridge_common.hpp"
+
 namespace turbomace {
+using namespace dispersion_detail;
 namespace {
-
-// The constants and conversion order of bridge.cu (ASE CODATA 2014).
-constexpr double kBohr = 0.5291772105638411;
-constexpr double kHartree = 27.211386024367243;
-constexpr double kInvBohr = 1.0 / kBohr;
-constexpr double kForceScale = -kHartree / kBohr;
-
-template <typename Parameters>
-bool assign_common_parameter(Parameters& p, const std::string& key, double value) {
-  if (key == "s6") p.s6 = value;
-  else if (key == "s8") p.s8 = value;
-  else if (key == "a1") p.a1 = value;
-  else if (key == "a2") p.a2 = value;
-  else if (key == "s9") p.s9 = value;
-  else if (key == "alp") p.alp = value;
-  else if (key == "cutoff_cn") p.cutoffs.cn = value;
-  else if (key == "cutoff_disp2") p.cutoffs.disp2 = value;
-  else if (key == "cutoff_disp3") p.cutoffs.disp3 = value;
-  else return false;
-  return true;
-}
-
-unsigned requested_properties(bool forces, bool virial, bool nodes) {
-  return vanderfast::kEnergy | (forces ? vanderfast::kGradient : 0u) | (virial ? vanderfast::kVirial : 0u) |
-         (nodes ? vanderfast::kAtomEnergies : 0u);
-}
 
 inline void put(double* out, std::int64_t index, double value, bool accumulate) {
   if (accumulate) out[index] += value;
@@ -52,45 +29,12 @@ struct HostDispersionContext::Impl {
   Impl(std::vector<std::int32_t> numbers, const std::string& model, const std::map<std::string, double>& parameters,
        double skin_angstrom, double charge, const std::string& ewald, std::vector<std::int32_t> idx)
       : n(numbers.size()), is_d4(model == "d4") {
-    if (model != "d3" && model != "d4") throw std::invalid_argument("dispersion model must be 'd3' or 'd4'");
-    if (n > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
-      throw std::invalid_argument("dispersion atom count exceeds int32 capacity");
-    }
-    if (!std::isfinite(skin_angstrom) || skin_angstrom < 0.0) {
-      throw std::invalid_argument("dispersion skin must be finite and non-negative");
-    }
-    if (!std::isfinite(charge)) throw std::invalid_argument("dispersion charge must be finite");
-    if (!is_d4 && charge != 0.0) throw std::invalid_argument("D3 does not use a total charge");
-    if (ewald != "upstream" && ewald != "converged") {
-      throw std::invalid_argument("dispersion ewald must be 'upstream' or 'converged'");
-    }
-    if (idx.empty()) {
-      idx.resize(n);
-      std::iota(idx.begin(), idx.end(), std::int32_t{0});
-    }
-    if (idx.size() != n) throw std::invalid_argument("dispersion indices must match the atom count");
-    std::vector<std::int32_t> sorted(idx);
-    std::sort(sorted.begin(), sorted.end());
-    if (!sorted.empty()) {
-      if (sorted.front() < 0 || std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end()) {
-        throw std::invalid_argument("dispersion indices must be unique and non-negative");
-      }
-      largest_index = sorted.back();
-    }
+    validate_options(n, model, skin_angstrom, charge, ewald);
+    largest_index = normalize_indices(n, idx);
     indices = std::move(idx);
     vanderfast::D3Parameters d3_parameters;
     vanderfast::D4Parameters d4_parameters;
-    for (const auto& [key, value] : parameters) {
-      if (is_d4) {
-        if (assign_common_parameter(d4_parameters, key, value)) continue;
-        if (key == "ga") d4_parameters.ga = value;
-        else if (key == "gc") d4_parameters.gc = value;
-        else if (key == "wf") d4_parameters.wf = value;
-        else throw std::invalid_argument("unknown dispersion parameter '" + key + "'");
-      } else if (!assign_common_parameter(d3_parameters, key, value)) {
-        throw std::invalid_argument("unknown dispersion parameter '" + key + "'");
-      }
-    }
+    assign_parameters(is_d4, parameters, d3_parameters, d4_parameters);
     const double skin = skin_angstrom / kBohr;
     const std::int32_t empty_number = 1;
     const auto* number_data = numbers.empty() ? &empty_number : numbers.data();
@@ -113,15 +57,7 @@ struct HostDispersionContext::Impl {
   }
 
   vanderfast::Geometry geometry(const double* cell_A, const bool* pbc) const {
-    if (cell_A == nullptr || pbc == nullptr) throw std::invalid_argument("dispersion requires cell and PBC metadata");
-    vanderfast::Geometry result;
-    result.n_atoms = n;
-    for (int k = 0; k < 9; ++k) result.cell[k] = is_d4 ? cell_A[k] / kBohr : cell_A[k] * kInvBohr;
-    for (int k = 0; k < 3; ++k) result.pbc[k] = pbc[k];
-    if (is_d4 && (pbc[0] || pbc[1] || pbc[2]) && !(pbc[0] && pbc[1] && pbc[2])) {
-      throw std::invalid_argument("D4 requires either full three-dimensional periodicity or no periodicity");
-    }
-    return result;
+    return dispersion_detail::geometry(n, is_d4, cell_A, pbc);
   }
 
   std::unique_lock<std::mutex> acquire() const {
@@ -140,8 +76,8 @@ struct HostDispersionContext::Impl {
     return d3->evaluate(geometry, properties);
   }
 
-  double to_bohr(double value) const { return is_d4 ? value / kBohr : value * kInvBohr; }
-  double force(double gradient) const { return is_d4 ? -gradient * kHartree / kBohr : gradient * kForceScale; }
+  double to_bohr(double value) const { return dispersion_detail::to_bohr(is_d4, value); }
+  double force(double gradient) const { return dispersion_detail::force(is_d4, gradient); }
 
   const std::size_t n;
   const bool is_d4;
@@ -207,19 +143,7 @@ DispersionResult HostDispersionContext::evaluate(const double* positions_A, cons
   DispersionResult output;
   auto native = s.run(geometry, requested_properties(forces, virial, node_energy),
                       s.is_d4 ? &output.charges : nullptr);
-  output.energy = native.energy * kHartree;
-  if (forces) {
-    output.forces = std::move(native.gradient);
-    for (double& value : output.forces) value = s.force(value);
-  }
-  if (virial) {
-    output.virial.assign(native.virial.begin(), native.virial.end());
-    for (double& value : output.virial) value *= kHartree;
-  }
-  if (node_energy) {
-    output.node_energy = std::move(native.atom_energies);
-    for (double& value : output.node_energy) value *= kHartree;
-  }
+  convert_result(std::move(native), s.is_d4, requested_properties(forces, virial, node_energy), output);
   if (s.is_d4 && s.n != 0 && output.charges.empty()) output.charges.assign(s.n, 0.0);
   return output;
 }
@@ -234,11 +158,8 @@ std::map<std::string, std::int64_t> HostDispersionContext::stats() const {
 
 void HostDispersionContext::set_charge(double charge) {
   auto lock = impl_->acquire();
-  if (!std::isfinite(charge)) throw std::invalid_argument("dispersion charge must be finite");
-  if (!impl_->is_d4) {
-    if (charge != 0.0) throw std::invalid_argument("D3 does not use a total charge");
-    return;
-  }
+  validate_charge(impl_->is_d4, charge);
+  if (!impl_->is_d4) return;
   impl_->d4->set_charge(charge);
 }
 

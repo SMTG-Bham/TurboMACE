@@ -1,0 +1,7 @@
+#pragma once
+
+namespace turbomace::cuda_detail {
+inline constexpr char cuda_math_source[] = R"TM_CUDA_MATH(
+@TM_CUDA_MATH_SOURCE@
+)TM_CUDA_MATH";
+}  // namespace turbomace::cuda_detail

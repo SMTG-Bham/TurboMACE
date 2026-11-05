@@ -115,12 +115,17 @@ if(TM_WITH_CUDA)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
+  # The JIT receives the same source header that nvcc includes, embedded in the
+  # binary rather than read from the source tree at runtime.
+  set(TM_CUDA_MATH_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/cuda_math_source.hpp")
+  include(build_tools/embed_cuda_math.cmake)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS cpp/src/cuda/cuda_math.cuh)
   # separate static library: keeps nanobind's host-only flags away from nvcc
   file(GLOB TM_CUDA_SOURCES CONFIGURE_DEPENDS cpp/src/cuda/*.cu)
   add_library(turbomace_cuda STATIC ${TM_CUDA_SOURCES})
   set_target_properties(turbomace_cuda PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON
                         POSITION_INDEPENDENT_CODE ON CUDA_SEPARABLE_COMPILATION OFF)
-  target_include_directories(turbomace_cuda PRIVATE cpp/include)
+  target_include_directories(turbomace_cuda PRIVATE cpp/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_options(turbomace_cuda PRIVATE -O3 --expt-relaxed-constexpr -lineinfo)
   target_link_libraries(turbomace_cuda PUBLIC CUDA::cudart CUDA::cublas CUDA::nvrtc CUDA::cuda_driver)
   if(OpenMP_CXX_FOUND)

@@ -1,0 +1,555 @@
+{
+  "kind": "reviewed comparison; does not replace strict benchmark gate",
+  "original_report": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/original-cuda-release-controlled-d.json",
+  "candidate_report": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/candidate-cuda-release-controlled-c.json",
+  "strict_status": "incomparable",
+  "threshold_fraction": 0.03,
+  "reviewed_exception": {
+    "field": "runtime.build_provenance.settings.cmake_project_sha256",
+    "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+    "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df",
+    "reason": "CMake change embeds shared CUDA math header and adds generated include directory; numerical compiler/linker flags unchanged. CPU conditional branch inactive."
+  },
+  "import_audits": [
+    {
+      "run_id": "original-cuda-release-controlled-d",
+      "worker_count": 3,
+      "all_verified": true,
+      "package_roots": [
+        "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cuda"
+      ],
+      "native_sha256": [
+        "da350742b3f7c07d9e981a970421bdb721f62eef1fc8356c4301af085d7fbb28",
+        "e3faae63595199c31c251db8443aa87c2ccbc7a669afaa2724e0aad84f91d37b"
+      ]
+    },
+    {
+      "run_id": "candidate-cuda-release-controlled-c",
+      "worker_count": 3,
+      "all_verified": true,
+      "package_roots": [
+        "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cuda"
+      ],
+      "native_sha256": [
+        "1dedd3af646917b6190dec01dafde7b5aa5228f92a3f88bde1b2afcba412ae52",
+        "8d435c73fbbff4d3408a50cec793b56b7ea7ac7e283654a6ec74641ba1ae9ab6"
+      ]
+    }
+  ],
+  "comparisons": [
+    {
+      "case_id": "cuda-512-fp32-4d4cbb8a67fc",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cuda:0",
+        "iterations": 100,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "cuda-512-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 9,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 5
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.021707291420133723,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 915986.6524285605,
+        "clock": "perf_counter_ns; CUDA synchronized before/after each sample",
+        "first_call_seconds": 0.11681772000000001,
+        "iterations_per_sample": 100,
+        "mad_seconds": 6.992149999999987e-06,
+        "median_seconds": 0.00055896011,
+        "min_seconds": 0.00054079048,
+        "p95_seconds": 0.0005656430120000001,
+        "sample_elapsed_ns": [
+          56517914,
+          56171653,
+          56595226,
+          56422331,
+          55896011,
+          54755797,
+          54725377,
+          54079048,
+          54809307
+        ],
+        "samples_seconds": [
+          0.0005651791400000001,
+          0.00056171653,
+          0.00056595226,
+          0.00056422331,
+          0.00055896011,
+          0.00054755797,
+          0.0005472537700000001,
+          0.00054079048,
+          0.00054809307
+        ],
+        "scope_description": "resident CUDA tensors; output allocation included; graph construction and host transfers excluded; graph metadata cached",
+        "setup_seconds": 1.5850423000010778,
+        "systems_per_second": 1789.0364305245323,
+        "warmup_calls": 5
+      },
+      "candidate_timing": {
+        "atoms_per_second": 936311.4376659803,
+        "clock": "perf_counter_ns; CUDA synchronized before/after each sample",
+        "first_call_seconds": 0.11656690400000001,
+        "iterations_per_sample": 100,
+        "mad_seconds": 5.0045999999999554e-06,
+        "median_seconds": 0.0005468266,
+        "min_seconds": 0.0005418220000000001,
+        "p95_seconds": 0.000565946028,
+        "sample_elapsed_ns": [
+          56634558,
+          56534670,
+          55883538,
+          55218227,
+          54682660,
+          54458592,
+          54428505,
+          54652041,
+          54182200
+        ],
+        "samples_seconds": [
+          0.0005663455800000001,
+          0.0005653467,
+          0.00055883538,
+          0.00055218227,
+          0.0005468266,
+          0.00054458592,
+          0.0005442850500000001,
+          0.0005465204100000001,
+          0.0005418220000000001
+        ],
+        "scope_description": "resident CUDA tensors; output allocation included; graph construction and host transfers excluded; graph metadata cached",
+        "setup_seconds": 1.5700368109974079,
+        "systems_per_second": 1828.7332766913678,
+        "warmup_calls": 5
+      },
+      "original_memory": {
+        "cuda_device_used_after_timing_bytes": 2437545984,
+        "cuda_device_used_before_timing_bytes": 2437545984,
+        "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace.",
+        "process_peak_rss_before_validation_bytes": 1165582336,
+        "process_peak_rss_bytes": 1569513472,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it",
+        "torch_peak_allocated_bytes": 401408,
+        "torch_peak_reserved_bytes": 2097152
+      },
+      "candidate_memory": {
+        "cuda_device_used_after_timing_bytes": 2437087232,
+        "cuda_device_used_before_timing_bytes": 2437087232,
+        "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace.",
+        "process_peak_rss_before_validation_bytes": 1163878400,
+        "process_peak_rss_bytes": 1567911936,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it",
+        "torch_peak_allocated_bytes": 401408,
+        "torch_peak_reserved_bytes": 2097152
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.058841596155105e-10,
+          "forces": 1.9598576453394578e-07,
+          "stress": 1.4462867028129656e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.058841596155105e-10,
+          "forces": 1.9598576453394578e-07,
+          "stress": 1.4462867028129656e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "cuda-64-fp64-7a1094062076",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cuda:0",
+        "iterations": 100,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "cuda-64-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 9,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 5
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.00015302670301498011,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 77103.67653099379,
+        "clock": "perf_counter_ns; CUDA synchronized before/after each sample",
+        "first_call_seconds": 0.10283233200000001,
+        "iterations_per_sample": 100,
+        "mad_seconds": 5.838689999999934e-06,
+        "median_seconds": 0.00083005121,
+        "min_seconds": 0.00082344056,
+        "p95_seconds": 0.000853689798,
+        "sample_elapsed_ns": [
+          85877019,
+          84606921,
+          83003829,
+          82421252,
+          83051395,
+          82344056,
+          83020001,
+          82399734,
+          83005121
+        ],
+        "samples_seconds": [
+          0.00085877019,
+          0.00084606921,
+          0.00083003829,
+          0.00082421252,
+          0.00083051395,
+          0.00082344056,
+          0.0008302000100000001,
+          0.00082399734,
+          0.00083005121
+        ],
+        "scope_description": "resident CUDA tensors; output allocation included; graph construction and host transfers excluded; graph metadata cached",
+        "setup_seconds": 1.5699424630001886,
+        "systems_per_second": 1204.744945796778,
+        "warmup_calls": 5
+      },
+      "candidate_timing": {
+        "atoms_per_second": 77115.47725823005,
+        "clock": "perf_counter_ns; CUDA synchronized before/after each sample",
+        "first_call_seconds": 0.10373370600000001,
+        "iterations_per_sample": 100,
+        "mad_seconds": 6.005740000000087e-06,
+        "median_seconds": 0.0008299241900000001,
+        "min_seconds": 0.0008237488200000001,
+        "p95_seconds": 0.0008559998980000001,
+        "sample_elapsed_ns": [
+          85197121,
+          85868569,
+          85078298,
+          82573222,
+          82391845,
+          82992419,
+          82403099,
+          83078985,
+          82374882
+        ],
+        "samples_seconds": [
+          0.00085197121,
+          0.00085868569,
+          0.0008507829800000001,
+          0.00082573222,
+          0.00082391845,
+          0.0008299241900000001,
+          0.0008240309900000001,
+          0.00083078985,
+          0.0008237488200000001
+        ],
+        "scope_description": "resident CUDA tensors; output allocation included; graph construction and host transfers excluded; graph metadata cached",
+        "setup_seconds": 1.5805347179993987,
+        "systems_per_second": 1204.9293321598445,
+        "warmup_calls": 5
+      },
+      "original_memory": {
+        "cuda_device_used_after_timing_bytes": 2434990080,
+        "cuda_device_used_before_timing_bytes": 2435448832,
+        "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace.",
+        "process_peak_rss_before_validation_bytes": 1152258048,
+        "process_peak_rss_bytes": 1177985024,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it",
+        "torch_peak_allocated_bytes": 54272,
+        "torch_peak_reserved_bytes": 2097152
+      },
+      "candidate_memory": {
+        "cuda_device_used_after_timing_bytes": 2436300800,
+        "cuda_device_used_before_timing_bytes": 2436628480,
+        "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace.",
+        "process_peak_rss_before_validation_bytes": 1150529536,
+        "process_peak_rss_bytes": 1176256512,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it",
+        "torch_peak_allocated_bytes": 54272,
+        "torch_peak_reserved_bytes": 2097152
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.2969072744369896e-11,
+          "forces": 5.4884561576096225e-08,
+          "stress": 3.494231002633408e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.2969072744369896e-11,
+          "forces": 5.4884561576096225e-08,
+          "stress": 3.494231002633408e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "cuda-64-rebuild-02263ce85518",
+      "case": {
+        "batch": 1,
+        "cache": false,
+        "device": "cuda:0",
+        "iterations": 100,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "cuda-64-rebuild",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 9,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 5
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.0003759472967628241,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 67293.04151257261,
+        "clock": "perf_counter_ns; CUDA synchronized before/after each sample",
+        "first_call_seconds": 0.102862775,
+        "iterations_per_sample": 100,
+        "mad_seconds": 1.6105400000000986e-06,
+        "median_seconds": 0.00095106416,
+        "min_seconds": 0.0009457483600000001,
+        "p95_seconds": 0.000983742912,
+        "sample_elapsed_ns": [
+          98316549,
+          98412786,
+          96029466,
+          95267470,
+          94946962,
+          95098821,
+          94991014,
+          95106416,
+          94574836
+        ],
+        "samples_seconds": [
+          0.00098316549,
+          0.00098412786,
+          0.0009602946600000001,
+          0.0009526747000000001,
+          0.0009494696200000001,
+          0.00095098821,
+          0.0009499101400000001,
+          0.00095106416,
+          0.0009457483600000001
+        ],
+        "scope_description": "resident CUDA tensors; output allocation included; graph construction and host transfers excluded; graph metadata rebuilt per call",
+        "setup_seconds": 1.5918103539988806,
+        "systems_per_second": 1051.453773633947,
+        "warmup_calls": 5
+      },
+      "candidate_timing": {
+        "atoms_per_second": 67318.34966415138,
+        "clock": "perf_counter_ns; CUDA synchronized before/after each sample",
+        "first_call_seconds": 0.103602127,
+        "iterations_per_sample": 100,
+        "mad_seconds": 8.70080000000043e-07,
+        "median_seconds": 0.00095070661,
+        "min_seconds": 0.00094665497,
+        "p95_seconds": 0.000981018082,
+        "sample_elapsed_ns": [
+          98128871,
+          98061214,
+          95369225,
+          94665497,
+          95076559,
+          95053406,
+          95070661,
+          95039619,
+          94983653
+        ],
+        "samples_seconds": [
+          0.00098128871,
+          0.0009806121400000002,
+          0.00095369225,
+          0.00094665497,
+          0.00095076559,
+          0.00095053406,
+          0.00095070661,
+          0.00095039619,
+          0.00094983653
+        ],
+        "scope_description": "resident CUDA tensors; output allocation included; graph construction and host transfers excluded; graph metadata rebuilt per call",
+        "setup_seconds": 1.5731906490000256,
+        "systems_per_second": 1051.8492135023653,
+        "warmup_calls": 5
+      },
+      "original_memory": {
+        "cuda_device_used_after_timing_bytes": 2434990080,
+        "cuda_device_used_before_timing_bytes": 2435448832,
+        "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace.",
+        "process_peak_rss_before_validation_bytes": 1151827968,
+        "process_peak_rss_bytes": 1175805952,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it",
+        "torch_peak_allocated_bytes": 54272,
+        "torch_peak_reserved_bytes": 2097152
+      },
+      "candidate_memory": {
+        "cuda_device_used_after_timing_bytes": 2434990080,
+        "cuda_device_used_before_timing_bytes": 2435448832,
+        "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace.",
+        "process_peak_rss_before_validation_bytes": 1150787584,
+        "process_peak_rss_bytes": 1179447296,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it",
+        "torch_peak_allocated_bytes": 54272,
+        "torch_peak_reserved_bytes": 2097152
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.2969072744369896e-11,
+          "forces": 5.4884561576096225e-08,
+          "stress": 3.494231002633408e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.2969072744369896e-11,
+          "forces": 5.4884561576096225e-08,
+          "stress": 3.494231002633408e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    }
+  ],
+  "reviewed_status": "pass"
+}

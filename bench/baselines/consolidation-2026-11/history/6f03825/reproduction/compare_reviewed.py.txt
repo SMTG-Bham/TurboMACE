@@ -1,0 +1,101 @@
+"""Supplement strict comparison with an explicit reviewed CMake-source exception.
+
+Inputs and the permanent comparator are unchanged. The original/final source
+hashes must be supplied explicitly; any other provenance change fails closed.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import math
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def differences(left, right, prefix=""):
+    if isinstance(left, dict) and isinstance(right, dict):
+        result = []
+        for key in sorted(left.keys() | right.keys()):
+            path = f"{prefix}.{key}" if prefix else key
+            if key not in left or key not in right:
+                result.append({"field": path, "original_present": key in left, "candidate_present": key in right,
+                               "original": left.get(key), "candidate": right.get(key)})
+            else:
+                result.extend(differences(left[key], right[key], path))
+        return result
+    return [] if left == right else [{"field": prefix, "original": left, "candidate": right}]
+
+
+def audit_workers(report, run_id, directory):
+    records = [json.loads(path.read_text()) for path in directory.glob("*.json")]
+    workers = [row for row in records if row.get("run_id") == run_id and "benchmark_case" in row]
+    cases = [json.dumps(row["benchmark_case"], sort_keys=True) for row in workers]
+    expected = [json.dumps(row["case"], sort_keys=True) for row in report["results"]]
+    if sorted(cases) != sorted(expected) or not all(row["verified"] and row["binaries"] for row in workers):
+        raise ValueError(f"worker import audit incomplete or failed for {run_id}")
+    return {"run_id": run_id, "worker_count": len(workers), "all_verified": True,
+            "package_roots": sorted({row["package_root"] for row in workers}),
+            "native_sha256": sorted({data["sha256"] for row in workers for data in row["binaries"].values()})}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("original", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("--original-cmake", required=True)
+    parser.add_argument("--candidate-cmake", required=True)
+    parser.add_argument("--original-run-id", required=True)
+    parser.add_argument("--candidate-run-id", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    spec = importlib.util.spec_from_file_location("consolidation_suite", ROOT / "bench/suite.py")
+    suite = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(suite)
+    original, candidate = (json.loads(path.read_text()) for path in (args.original, args.candidate))
+    strict = suite.compare_reports(original, candidate)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.with_suffix(".strict.json").write_text(json.dumps(strict, indent=2) + "\n")
+    audit_dir = ROOT / "build/consolidation/import-audits"
+    imports = [audit_workers(report, run_id, audit_dir) for report, run_id in
+               ((original, args.original_run_id), (candidate, args.candidate_run_id))]
+    before = {row["case_id"]: row for row in original["results"]}
+    after = {row["case_id"]: row for row in candidate["results"]}
+    comparisons = []
+    expected_difference = {"field": "runtime.build_provenance.settings.cmake_project_sha256",
+                           "original": args.original_cmake, "candidate": args.candidate_cmake}
+    for row in strict["comparisons"]:
+        identity = row["case_id"]
+        left, right = before.get(identity), after.get(identity)
+        result = dict(row)
+        if left and right:
+            changes = differences(suite._comparable_provenance(left), suite._comparable_provenance(right))
+            result["provenance_differences"] = changes
+            if row.get("reason") == "model, fixture, dependencies, hardware or build/runtime settings changed" and changes == [expected_difference]:
+                old, new = left["timing"]["median_seconds"], right["timing"]["median_seconds"]
+                if not all(isinstance(value, (int, float)) and math.isfinite(value) and value > 0 for value in (old, new)):
+                    raise ValueError(f"invalid median: {identity}")
+                result = {"case_id": identity, "case": left["case"], "strict_status": "incomparable",
+                          "reviewed_status": "regression" if new > old * 1.03 else "pass",
+                          "change_fraction": new / old - 1, "provenance_differences": changes,
+                          "original_timing": left["timing"], "candidate_timing": right["timing"],
+                          "original_memory": left["memory"], "candidate_memory": right["memory"],
+                          "original_accuracy": left["accuracy"], "candidate_accuracy": right["accuracy"]}
+        comparisons.append(result)
+    output = {"kind": "reviewed comparison; does not replace strict benchmark gate",
+              "original_report": str(args.original.resolve()), "candidate_report": str(args.candidate.resolve()),
+              "strict_status": strict["status"], "threshold_fraction": 0.03,
+              "reviewed_exception": {**expected_difference,
+                                     "reason": "CMake change embeds shared CUDA math header and adds generated include directory; numerical compiler/linker flags unchanged. CPU conditional branch inactive."},
+              "import_audits": imports, "comparisons": comparisons}
+    output["reviewed_status"] = ("incomparable" if any("reviewed_status" not in row for row in comparisons)
+                                 else "fail" if any(row["reviewed_status"] == "regression" for row in comparisons) else "pass")
+    args.output.write_text(json.dumps(output, indent=2) + "\n")
+    print(json.dumps({"strict_status": output["strict_status"], "reviewed_status": output["reviewed_status"],
+                      "cases": len(comparisons), "regressions": [row.get("case", {}).get("name", row["case_id"])
+                                                               for row in comparisons if row.get("reviewed_status") == "regression"]}))
+
+
+if __name__ == "__main__":
+    main()

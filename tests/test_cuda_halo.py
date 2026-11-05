@@ -13,35 +13,12 @@ paths (tests/test_domain.py, tests/test_dd.py) use the default model only.
 import numpy as np
 import pytest
 
-from test_cpu_halo import _cell, _graphs
+from halo_helpers import _cell, _graphs
 
-pytestmark = pytest.mark.cuda
+pytestmark = [pytest.mark.cuda, pytest.mark.usefixtures("cuda_device")]
 
 VARIANTS_HALO = ["residual", "density", "agnesi_zbl", "three_layers", "one_layer", "nonlinear", "att", "corr4",
                  "per_layer_corr", "bias_readout_multihead", "hidden_l2"]
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _gpu():
-    import torch
-    import turbomace._core as core
-
-    if not (core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and device")
-
-
-_progs = {}
-
-
-def _program(name):
-    from helpers import make_model
-    from model_cases import VARIANTS
-    from turbomace.export.mace_export import export_model
-
-    if name not in _progs:
-        kw = VARIANTS[name]
-        _progs[name] = export_model(make_model(**kw), head=(kw.get("heads") or [None])[0])
-    return _progs[name]
 
 
 def _run(tm, g, version, halo=None):
@@ -91,10 +68,9 @@ def _run(tm, g, version, halo=None):
     return out, calls
 
 
-def _check(name, precision, tile_rows, radial="spline"):
+def _check(prog, precision, tile_rows, radial="spline"):
     from turbomace import load
 
-    prog = _program(name)
     ref_tm = load(prog, device="cuda", precision=precision, radial=radial)
     periodic, dom = _graphs(_cell(), ref_tm.r_max, ref_tm.species_of)
     periodic["n_own"] = periodic["N"]
@@ -126,13 +102,13 @@ def _check(name, precision, tile_rows, radial="spline"):
 @pytest.mark.parametrize("tile_rows", [0, 32])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("name", VARIANTS_HALO)
-def test_cuda_halo_matches_periodic(name, precision, tile_rows):
-    calls = _check(name, precision, tile_rows)
+def test_cuda_halo_matches_periodic(name, precision, tile_rows, variant_cases):
+    calls = _check(variant_cases(name)[0][0], precision, tile_rows)
     if name == "att":  # the sender term of edge_mlp travels with the conv input: two values per later layer
         assert sum(1 for k, _ in calls if k == 0) == 2
 
 
 @pytest.mark.parametrize("name", ["att", "density"])
-def test_cuda_halo_with_exact_radial(name):
+def test_cuda_halo_with_exact_radial(name, variant_cases):
     """The exact radial MLP (#23) under the halo: graph-sized geometry, ghost rows skipped by the tiled convs."""
-    _check(name, "fp64", 32, radial="exact")
+    _check(variant_cases(name)[0][0], "fp64", 32, radial="exact")

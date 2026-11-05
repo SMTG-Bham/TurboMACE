@@ -35,6 +35,8 @@ import enum
 import math
 from typing import Dict
 
+from .._validation import as_float
+
 _REGISTRY: Dict[str, type] = {}
 
 
@@ -49,20 +51,14 @@ class Stage(enum.Enum):
 
 def positive(name: str, value) -> float:
     """``value`` as a float, or ``ValueError`` unless it is positive and finite."""
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{name} must be a number, got {value!r}") from None
+    v = as_float(name, value)
     if not (math.isfinite(v) and v > 0):
         raise ValueError(f"{name} must be positive and finite, got {value!r}")
     return v
 
 
 def finite(name: str, value) -> float:
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{name} must be a number, got {value!r}") from None
+    v = as_float(name, value)
     if not math.isfinite(v):
         raise ValueError(f"{name} must be finite, got {value!r}")
     return v

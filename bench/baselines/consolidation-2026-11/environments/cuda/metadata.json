@@ -1,0 +1,8 @@
+{
+  "platform": "Linux-7.3.0-10-generic-x86_64-with-glibc2.44",
+  "machine": "x86_64",
+  "python": "3.12.16",
+  "prefix": "/home/louie/skunkworks/TurboMACE/.conda/cuda13",
+  "base_prefix": "/home/louie/skunkworks/TurboMACE/.conda/dev",
+  "note": "CUDA13 runtime is a venv over the CPU Conda environment, not a Conda environment. Reproduce base from ../environment-cpu/conda-explicit.txt, then recreate this venv and its pinned pip packages; native extensions are isolated bundles built with the recorded dev compiler/toolkit settings. Editable checkout excluded."
+}

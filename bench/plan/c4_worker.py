@@ -11,20 +11,20 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/opt-pairrep/build/pr")
-from ase import Atoms  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+from bench.structures import perovskite as base_perovskite  # noqa: E402
+from bench.plan.common import cuda_event_samples  # noqa: E402
 
 OMAT = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
 
 
 def perovskite(n, mix, seed=0):
-    a = 3.905
-    unit = Atoms("SrTiO3", scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]],
-                 cell=np.eye(3) * a, pbc=True)
-    at = unit * (n, n, n)
+    at = base_perovskite(n, seed=seed)
     if mix:
         rng = np.random.default_rng(seed)
         z = at.numbers.copy()
@@ -32,7 +32,6 @@ def perovskite(n, mix, seed=0):
         z[A] = rng.choice([38, 56, 20], A.sum())
         z[B] = rng.choice([22, 40, 72, 41], B.sum())
         at.numbers = z
-    at.rattle(0.02, seed=seed)
     return at
 
 
@@ -77,14 +76,7 @@ def main():
     rep = {k: int(v) for k, v in dict(tm.engine.memory_report()).items() if isinstance(v, (int, float))}
     for _ in range(3):
         tm.compute_graph(g, forces=True, virial=True)
-    ts = []
-    for _ in range(a.samples):
-        s, e = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-        s.record()
-        tm.compute_graph(g, forces=True, virial=True)
-        e.record()
-        e.synchronize()
-        ts.append(s.elapsed_time(e))
+    ts = cuda_event_samples(lambda: tm.compute_graph(g, forces=True, virial=True), a.samples)
     E = float(np.sum(out["energy"]))
     F = np.asarray(out["forces"], dtype=np.float64)
     S = np.asarray(out.get("virial", out.get("stress", 0.0)), dtype=np.float64)

@@ -129,6 +129,7 @@ Configuration <workflow/configuration>
 Performance <workflow/performance>
 Benchmark plan <workflow/benchmark-plan>
 Validation <workflow/validation>
+Consolidation audit and validation <workflow/consolidation>
 HPC <workflow/hpc>
 Examples <examples/index>
 API reference <reference/index>

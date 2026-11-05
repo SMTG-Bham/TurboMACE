@@ -1,0 +1,84 @@
+"""Create compact evidence from matched CPU operation and CUDA Nsight profiles."""
+from pathlib import Path
+import collections
+import csv
+import hashlib
+import json
+import re
+import statistics
+
+ROOT = Path(__file__).resolve().parents[2]
+BASE = ROOT / 'bench/results/consolidation/profiles'
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def kernels(path):
+    lines = path.read_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith('Time (%),Total Time (ns),Instances,'))
+    end = next((i for i in range(start + 1, len(lines)) if not lines[i].strip()), len(lines))
+    return {row['Name']: row for row in csv.DictReader(lines[start:end])}
+
+result = {'source_original': 'ece629b3713adbe29ee2b95816539a484f2adc5a',
+          'source_candidate': '6f038250d421d2b06360b39749cf48c849273033',
+          'cpu_affinity': [0, 2, 4, 6],
+          'measurement_note': 'Profiled timings are diagnostic only and are excluded from performance comparisons. Inputs, cold call, warmups, timed iteration counts and validation calls match the original suite worker.',
+          'cpu_method': 'perf record denied by perf_event_paranoid=4; native TM_PROFILE timers. Only the TM_PROFILE rejection was removed in a separate ignored profiling copy; permanent benchmark source and gate unchanged.',
+          'cuda_method': 'Nsight Systems CUDA/NVTX tracing, CPU sampling and context switches disabled. Original suite worker bytes unchanged.',
+          'cpu': [], 'cuda': []}
+for name in ('graph-64-spline', 'att-64', 'graph-512-spline'):
+    sides = {}
+    for version in ('original', 'candidate'):
+        prefix = BASE / f'{version}-cpu-{name}-native'
+        report = json.loads(prefix.with_suffix('.json').read_text())
+        command = json.loads(prefix.with_suffix('.command.json').read_text())
+        case = json.loads((ROOT / f'build/consolidation/profile-cases/{name}.json').read_text())
+        assert report['status'] == 'success' and report['accuracy']['passed']
+        groups = collections.defaultdict(list)
+        for line in prefix.with_suffix('.log').read_text().splitlines():
+            match = re.fullmatch(r'(fwd|bwd)\s+(\S+)\s+([\d.]+)\s+ms', line)
+            if match:
+                groups[' '.join(match.group(1, 2))].append(float(match[3]))
+        measured = case['samples'] * case['iterations']
+        calls = 1 + case['warmup'] + measured + 2
+        operations = {}
+        for operation, values in groups.items():
+            assert len(values) % calls == 0, (operation, len(values), calls)
+            occurrences = len(values) // calls
+            per_call = [sum(values[i:i + occurrences]) for i in range(0, len(values), occurrences)]
+            timed = per_call[1 + case['warmup']:1 + case['warmup'] + measured]
+            operations[operation] = {'occurrences_per_call': occurrences,
+                                     'timed_call_median_ms': statistics.median(timed)}
+        sides[version] = {'worker_timing': report['timing'], 'worker_memory': report['memory'],
+                          'accuracy_passed': True, 'command': command, 'calls': calls,
+                          'log_sha256': digest(prefix.with_suffix('.log')), 'operations': operations}
+    assert {key: value['occurrences_per_call'] for key, value in sides['original']['operations'].items()} == {key: value['occurrences_per_call'] for key, value in sides['candidate']['operations'].items()}
+    result['cpu'].append({'case': name, 'operation_counts_equal': True, **sides})
+for name in ('cuda-64-fp64', 'cuda-att-64', 'cuda-512-fp32'):
+    sides = {}
+    for version in ('original', 'candidate'):
+        prefix = BASE / f'{version}-{name}-nsys'
+        report = json.loads(prefix.with_suffix('.json').read_text())
+        assert report['status'] == 'success' and report['accuracy']['passed']
+        rows = kernels(prefix.with_suffix('.stats.csv'))
+        counts = {key: int(row['Instances']) for key, row in rows.items()}
+        sides[version] = {'worker_timing': report['timing'], 'worker_memory': report['memory'],
+                          'accuracy_passed': True, 'command': json.loads(prefix.with_suffix('.command.json').read_text()),
+                          'trace_sha256': digest(prefix.with_suffix('.nsys-rep')),
+                          'stats_sha256': digest(prefix.with_suffix('.stats.csv')),
+                          'kernel_counts': counts, 'kernel_counts_sha256': hashlib.sha256(json.dumps(counts,sort_keys=True).encode()).hexdigest(),
+                          'profile_total_kernel_ns': sum(int(row['Total Time (ns)']) for row in rows.values()),
+                          'kernels': rows}
+    original, candidate = sides['original'], sides['candidate']
+    counts_equal = original['kernel_counts'] == candidate['kernel_counts']
+    comparisons = []
+    for key in sorted(original['kernels'], key=lambda key: int(original['kernels'][key]['Total Time (ns)']), reverse=True)[:12]:
+        left, right = original['kernels'][key], candidate['kernels'].get(key)
+        comparisons.append({'name': key, 'original': left, 'candidate': right})
+    for side in sides.values():
+        del side['kernels']
+        del side['kernel_counts']
+    result['cuda'].append({'case': name, 'kernel_names_and_counts_equal': counts_equal,
+                           'top_kernels': comparisons, **sides})
+(ROOT / 'bench/results/consolidation/profile-summary.json').write_text(json.dumps(result, indent=2) + '\n')
+print('CPU profiles', len(result['cpu']), 'CUDA profiles', len(result['cuda']))

@@ -70,6 +70,8 @@ from datagen_common import (
     manifest_sources,
     pack_f64,
     parse_constants,
+    parse_covalent_radii,
+    parse_r4r2,
     parse_int_list,
     parse_real_list,
     run_cli,
@@ -152,7 +154,6 @@ EMITTED_PER_REF = (*REF_SCALAR_COLUMNS, "refsys", "alphaiw")
 EXPECTED_PHANTOMS = [(92, 3), (95, 5), (98, 6)]
 EXPECTED_UNINITIALISED_SECONDARY = [3, 4, 5, 12, 13, 14, 15, 16]
 
-SQRT_Z_EXPR = "sqrt(0.5_wp*(r4_over_r2*[(sqrt(real(idum,wp)),idum=1,max_elem)]))"
 TRAPZD_WEIGHTS_EXPR = (
     "real(wp),parameter::weights(23)=0.5_wp*[(freq(2)-freq(1)),"
     + ",".join(f"(freq({k})-freq({k - 1}))+(freq({k + 1})-freq({k}))" for k in range(2, 23))
@@ -583,45 +584,6 @@ def _element_array(
     return values
 
 
-def parse_covalent_radii(
-    reader: SourceReader, source: str, relpath: str, constants: Constants
-) -> list[float]:
-    """Return ``covalent_rad_d3 = (4/3) * aatoau * covalent_rad_2009`` in upstream order."""
-    statements = fortran_statements(reader.text(source, relpath))
-    max_elem = int_parameter(statements, "max_elem")
-    match = find_one(
-        statements,
-        r"real\(wp\), parameter :: covalent_rad_2009\(max_elem\) = aatoau \* \[(.*)\]",
-    )
-    radii = parse_real_list(match.group(1))
-    if len(radii) != max_elem:
-        msg = f"{relpath}: covalent_rad_2009 length mismatch"
-        raise GenerationError(msg)
-    scaled = find_one(statements, r"real\(wp\), parameter :: covalent_rad_d3\(max_elem\) = (.*)")
-    if squash(scaled.group(1)) != "4.0_wp/3.0_wp*covalent_rad_2009":
-        msg = f"{relpath}: covalent_rad_d3 expression changed: {scaled.group(1)!r}"
-        raise GenerationError(msg)
-    if "rad=covalent_rad_d3(num)" not in {squash(s) for s in statements}:
-        msg = f"{relpath}: get_covalent_rad no longer returns covalent_rad_d3"
-        raise GenerationError(msg)
-    return [(4.0 / 3.0) * (constants.aatoau * value) for value in radii]
-
-
-def parse_r4r2(reader: SourceReader) -> list[float]:
-    """Return dftd4's ``sqrt_z_r4_over_r2`` evaluated in upstream operation order."""
-    relpath = "src/dftd4/data/r4r2.f90"
-    r4_over_r2 = _element_array(reader, "dftd4", relpath, "r4_over_r2")
-    statements = fortran_statements(reader.text("dftd4", relpath))
-    expr = find_one(statements, r"real\(wp\), parameter :: sqrt_z_r4_over_r2\(max_elem\) = (.*)")
-    if squash(expr.group(1)) != SQRT_Z_EXPR:
-        msg = f"sqrt_z_r4_over_r2 expression changed: {expr.group(1)!r}"
-        raise GenerationError(msg)
-    return [
-        math.sqrt(0.5 * (value * math.sqrt(float(z))))
-        for z, value in enumerate(r4_over_r2, start=1)
-    ]
-
-
 @dataclass(frozen=True)
 class Elements:
     """Per-element arrays (index Z-1) as upstream evaluates them."""
@@ -655,7 +617,7 @@ def parse_elements(reader: SourceReader, constants: Constants) -> Elements:
         ),
         en=_element_array(reader, "dftd4", "src/dftd4/data/en.f90", "pauling_en"),
         rcov_d4=parse_covalent_radii(reader, "dftd4", "src/dftd4/data/covrad.f90", constants),
-        r4r2=parse_r4r2(reader),
+        r4r2=parse_r4r2(reader, "dftd4", "src/dftd4/data/r4r2.f90"),
         eeq_chi=_element_array(reader, "multicharge", eeq, "eeq_chi"),
         eeq_eta=_element_array(reader, "multicharge", eeq, "eeq_eta"),
         eeq_kcnchi=_element_array(reader, "multicharge", eeq, "eeq_kcnchi"),

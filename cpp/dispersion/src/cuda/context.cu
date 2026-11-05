@@ -16,6 +16,7 @@
 #include "kernels.cuh"
 #include "pipeline.cuh"
 #include "resources.cuh"
+#include "context_lifecycle.cuh"
 #include "vanderfast/context.hpp"
 #include "vanderfast/error.hpp"
 
@@ -400,52 +401,13 @@ D3Context::D3Context(D3Context&&) noexcept = default;
 D3Context& D3Context::operator=(D3Context&&) noexcept = default;
 
 HostResult D3Context::evaluate(const Geometry& geometry, unsigned properties) {
-  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
-  if (!lock.owns_lock()) {
-    fail(ErrorCode::ContextBusy, "this context is already evaluating on another thread");
-  }
-  if (impl_->poisoned) {
-    fail(ErrorCode::ContextPoisoned, "an earlier CUDA error invalidated this context");
-  }
-  try {
-    return impl_->run(geometry, properties, nullptr);
-  } catch (const Error& error) {
-    impl_->neighbors.invalidate();
-    if (error.code() == ErrorCode::CudaRuntime) impl_->poisoned = true;
-    throw;
-  }
+  return cuda::evaluate_host(*impl_, geometry, properties);
 }
 
 void D3Context::evaluate_device(const Geometry& geometry, std::uintptr_t positions,
                                 unsigned properties, const DeviceResult& output,
                                 std::uintptr_t caller_stream) {
-  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
-  if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is already evaluating on another thread");
-  if (impl_->poisoned) fail(ErrorCode::ContextPoisoned, "an earlier CUDA error invalidated this context");
-  if (geometry.positions != nullptr) {
-    fail(ErrorCode::InvalidArgument, "device geometry must not contain host positions");
-  }
-  if (output.energy == 0 || (geometry.n_atoms != 0 && positions == 0)) {
-    fail(ErrorCode::InvalidArgument, "device evaluation requires energy and positions buffers");
-  }
-  DeviceGuard guard(impl_->device);
-  const auto caller = reinterpret_cast<cudaStream_t>(caller_stream);
-  impl_->bridge.begin(caller, impl_->stream.get());
-  try {
-    impl_->run(geometry, properties, nullptr, reinterpret_cast<const double*>(positions), &output);
-    impl_->bridge.finish(caller, impl_->stream.get());
-  } catch (const Error& error) {
-    // On failure no completion event is guaranteed. Drain already queued work
-    // before the caller can release input/output storage while unwinding.
-    const cudaError_t status = cudaStreamSynchronize(impl_->stream.get());
-    impl_->neighbors.invalidate();
-    if (error.code() == ErrorCode::CudaRuntime || status != cudaSuccess) impl_->poisoned = true;
-    throw;
-  } catch (...) {
-    if (cudaStreamSynchronize(impl_->stream.get()) != cudaSuccess) impl_->poisoned = true;
-    impl_->neighbors.invalidate();
-    throw;
-  }
+  cuda::evaluate_resident(*impl_, geometry, positions, properties, output, caller_stream);
 }
 
 DebugResult D3Context::debug(const Geometry& geometry, bool derivatives) {

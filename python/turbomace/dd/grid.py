@@ -21,6 +21,17 @@ __all__ = ["Grid", "choose_grid", "balanced_cuts", "DIRECTIONS"]
 DIRECTIONS = np.array([d for d in itertools.product((-1, 0, 1), repeat=3) if any(d)], dtype=np.int64)
 
 
+def _bounds(dims, rank: int, cuts=None):
+    """Fractional corners of a rank's domain; ``cuts=None`` means evenly spaced planes."""
+    Px, Py, Pz = dims
+    c = np.array([rank // (Py * Pz), (rank // Pz) % Py, rank % Pz], dtype=np.int64)
+    if cuts is None:
+        d = np.array(dims, dtype=np.float64)
+        return c / d, (c + 1) / d
+    return (np.array([cuts[a][c[a]] for a in range(3)], dtype=np.float64),
+            np.array([cuts[a][c[a] + 1] for a in range(3)], dtype=np.float64))
+
+
 def choose_grid(P: int, lengths) -> tuple:
     """``(Px, Py, Pz)`` with ``Px*Py*Pz = P`` that makes the domains closest to cubes (least surface)."""
     lengths = np.asarray(lengths, dtype=np.float64)
@@ -161,12 +172,7 @@ class Grid:
 
     def bounds(self, rank: int):
         """``(lo, hi)`` fractional corners of the rank's domain."""
-        c = self.coords(rank)
-        if self.uniform:
-            d = np.array(self.dims, dtype=np.float64)
-            return c / d, (c + 1) / d
-        return (np.array([self.cuts[a][c[a]] for a in range(3)]),
-                np.array([self.cuts[a][c[a] + 1] for a in range(3)]))
+        return _bounds(self.dims, rank, None if self.uniform else self.cuts)
 
     def owner(self, frac: np.ndarray) -> np.ndarray:
         """Owning rank of wrapped fractional coordinates ``(N, 3)`` (numpy or torch)."""

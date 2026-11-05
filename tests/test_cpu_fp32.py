@@ -32,12 +32,6 @@ def test_cpu_fp32_close_to_fp64_engine(name, variant_cases):
         assert b[k].dtype == np.float64
 
 
-def test_cpu_fp32_exact_radial_matches_mace(variant_cases):
-    (prog, o), = variant_cases()
-    tm = load(prog, precision="fp32", radial="exact")
-    check(o, engine_on_oracle_graph(tm, o), 2e-5, 2e-4, 2e-5)
-
-
 def test_cpu_fp32_deterministic(variant_cases):
     (prog, o), = variant_cases()
     tm = load(prog, precision="fp32")

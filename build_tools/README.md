@@ -112,6 +112,30 @@ Set `CXX`/`CUDAHOSTCXX` before the first CUDA build to select a compatible compi
 Changing compilers requires a fresh build directory. The existing
 `scripts/cluster/` scripts remain available for BlueBEAR module installations.
 
+CUDA 13 works the same way (checked with nvcc 13.3, GCC 15.3 and `torch==2.9.1`
+from the `cu130` index on an RTX 4080 SUPER). Keep the toolkit's major version
+equal to the PyTorch wheel's: both provide `libcudart.so.13`, `libcublas.so.13`
+and `libnvrtc.so.13`, and the loader keeps whichever copy loads first, so
+importing `torch` first runs TurboMACE on the wheel's libraries and importing
+`turbomace` first runs PyTorch on the toolkit's. The CUDA tests give identical
+results either way. A virtual environment layered on the CPU Conda environment is
+not activated as Conda, so pass the Conda prefix and OpenBLAS headers yourself:
+
+```bash
+.conda/dev/bin/python -m venv --system-site-packages .conda/cuda13
+.conda/cuda13/bin/python -m pip install 'torch==2.9.1' \
+  --index-url https://download.pytorch.org/whl/cu130
+CONDA_PREFIX=$PWD/.conda/cuda13 PATH=$PWD/.conda/cuda13/bin:$PWD/.conda/dev/bin:$PATH \
+  CMAKE_PREFIX_PATH=$PWD/.conda/dev CXXFLAGS="-I$PWD/.conda/dev/include" \
+  CC=gcc-15 CXX=g++-15 CUDAHOSTCXX=g++-15 CUDACXX=/usr/local/cuda-13.3/bin/nvcc \
+  TURBOMACE_CUDA=ON TURBOMACE_CUDA_ARCH=89 bash build_tools/build.sh
+```
+
+The extension has no run path to PyTorch's bundled CUDA libraries. When the
+toolkit's libraries are not on the loader path (a CUDA 12 build in a `cu126`
+environment on a machine with CUDA 13 installed, say), `import turbomace` fails
+with a missing `libcublas.so.12` unless `torch` is imported first.
+
 Set `TURBOMACE_NATIVE=ON` only for machine-specific experiments and record it with
 the results. Avoid comparing portable and native builds as if their flags match.
 See [the benchmark guide](../bench/README.md) for cases, scopes and comparisons.

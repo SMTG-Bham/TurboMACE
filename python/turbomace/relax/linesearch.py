@@ -47,7 +47,7 @@ from __future__ import annotations
 
 import torch
 
-from .optimizers import BFGS, CURVATURE_EPS, Optimizer, _fraction, _positive
+from .optimizers import BFGS, CURVATURE_EPS, Optimizer, _bfgs_update, _fraction, _positive
 
 __all__ = ["BFGSLineSearch", "ConjugateGradient", "LBFGSLineSearch", "LineSearchOptimizer"]
 
@@ -348,16 +348,11 @@ class BFGSLineSearch(LineSearchOptimizer):
     def hess_update(self, st, lay, s, y, ok):
         s, y = self._dense(lay, s), self._dense(lay, y)
         sy, yy = (s * y).sum(-1), (y * y).sum(-1)
-        rho = torch.where(ok, 1.0 / torch.where(ok, sy, torch.ones_like(sy)), torch.zeros_like(sy))
         h = st["h"]
         # eq. 6.20: before the first update, H0 = (s.y / y.y) I
         scale = torch.where(ok & st["h_fresh"], sy / yy.clamp_min(1e-300) / self.h0, torch.ones_like(sy))
         h = h * scale[:, None, None]
-        hy = torch.einsum("sij,sj->si", h, y)
-        yhy = (y * hy).sum(-1)
-        upd = (-rho[:, None, None] * (hy[:, :, None] * s[:, None, :] + s[:, :, None] * hy[:, None, :])
-               + (rho * rho * yhy + rho)[:, None, None] * s[:, :, None] * s[:, None, :])
-        st["h"] = h + upd * ok[:, None, None]
+        st["h"] = _bfgs_update(h, s, y, sy, ok)
         st["h_fresh"] = st["h_fresh"] & ~ok
 
     def hess_reset(self, st, mask):

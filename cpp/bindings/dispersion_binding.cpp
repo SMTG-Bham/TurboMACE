@@ -17,6 +17,38 @@ std::array<bool, 3> check_geometry(DispersionF64 cell, const std::vector<bool>& 
   return {pbc[0], pbc[1], pbc[2]};
 }
 
+std::vector<int32_t> checked_indices(DispersionI32 numbers, nb::object indices) {
+  if (numbers.ndim() != 1) throw nb::value_error("numbers must be one dimensional");
+  std::vector<int32_t> idx;
+  if (!indices.is_none()) {
+    auto array = nb::cast<DispersionI32>(indices);
+    if (array.ndim() != 1 || array.shape(0) != numbers.shape(0))
+      throw nb::value_error("indices must have one entry per atom");
+    idx.assign(array.data(), array.data() + array.size());
+  }
+  return idx;
+}
+
+template <class Context>
+nb::dict evaluate_context(Context& ctx, DispersionF64 pos, DispersionF64 cell,
+                          std::vector<bool> periodic, bool forces, bool virial, bool node_energy) {
+  const auto pbc = check_geometry(cell, periodic);
+  const size_t n = ctx.size();
+  turbomace::require_shape(pos, {n, 3}, "positions", "[N, 3]");
+  turbomace::DispersionResult result;
+  {
+    nb::gil_scoped_release release;
+    result = ctx.evaluate(pos.data(), cell.data(), pbc.data(), forces, virial, node_energy);
+  }
+  nb::dict out;
+  out["energy"] = result.energy;
+  if (forces) out["forces"] = as_array(std::move(result.forces), {n, 3});
+  if (virial) out["virial"] = as_array(std::move(result.virial), {3, 3});
+  if (node_energy) out["node_energy"] = as_array(std::move(result.node_energy), {n});
+  if (!result.charges.empty()) out["charges"] = as_array(std::move(result.charges), {n});
+  return out;
+}
+
 }  // namespace
 
 #ifdef TURBOMACE_DISPERSION
@@ -28,14 +60,7 @@ void bind_dispersion(nb::module_& m) {
           [](DispersionContext* self, DispersionI32 numbers, const std::string& model,
              std::map<std::string, double> parameters, int device, double skin,
              double charge, const std::string& ewald, nb::object indices) {
-            if (numbers.ndim() != 1) throw nb::value_error("numbers must be one dimensional");
-            std::vector<int32_t> idx;
-            if (!indices.is_none()) {
-              auto array = nb::cast<DispersionI32>(indices);
-              if (array.ndim() != 1 || array.shape(0) != numbers.shape(0))
-                throw nb::value_error("indices must have one entry per atom");
-              idx.assign(array.data(), array.data() + array.size());
-            }
+            auto idx = checked_indices(numbers, indices);
             std::vector<int32_t> z(numbers.data(), numbers.data() + numbers.size());
             nb::gil_scoped_release release;
             new (self) DispersionContext(std::move(z), model, std::move(parameters), device,
@@ -64,24 +89,7 @@ void bind_dispersion(nb::module_& m) {
           nb::arg("stream"), nb::arg("accumulate") = false)
       .def(
           "evaluate",
-          [](DispersionContext& ctx, DispersionF64 pos, DispersionF64 cell,
-             std::vector<bool> periodic, bool forces, bool virial, bool node_energy) {
-            const auto pbc = check_geometry(cell, periodic);
-            const size_t n = ctx.size();
-            turbomace::require_shape(pos, {n, 3}, "positions", "[N, 3]");
-            turbomace::DispersionResult result;
-            {
-              nb::gil_scoped_release release;
-              result = ctx.evaluate(pos.data(), cell.data(), pbc.data(), forces, virial, node_energy);
-            }
-            nb::dict out;
-            out["energy"] = result.energy;
-            if (forces) out["forces"] = as_array(std::move(result.forces), {n, 3});
-            if (virial) out["virial"] = as_array(std::move(result.virial), {3, 3});
-            if (node_energy) out["node_energy"] = as_array(std::move(result.node_energy), {n});
-            if (!result.charges.empty()) out["charges"] = as_array(std::move(result.charges), {n});
-            return out;
-          },
+          &evaluate_context<DispersionContext>,
           nb::arg("positions"), nb::arg("cell"), nb::arg("pbc"), nb::arg("forces") = true,
           nb::arg("virial") = false, nb::arg("node_energy") = false);
 }
@@ -97,14 +105,7 @@ void bind_host_dispersion(nb::module_& m) {
           [](HostDispersionContext* self, DispersionI32 numbers, const std::string& model,
              std::map<std::string, double> parameters, double skin, double charge,
              const std::string& ewald, nb::object indices) {
-            if (numbers.ndim() != 1) throw nb::value_error("numbers must be one dimensional");
-            std::vector<int32_t> idx;
-            if (!indices.is_none()) {
-              auto array = nb::cast<DispersionI32>(indices);
-              if (array.ndim() != 1 || array.shape(0) != numbers.shape(0))
-                throw nb::value_error("indices must have one entry per atom");
-              idx.assign(array.data(), array.data() + array.size());
-            }
+            auto idx = checked_indices(numbers, indices);
             std::vector<int32_t> z(numbers.data(), numbers.data() + numbers.size());
             nb::gil_scoped_release release;
             new (self) HostDispersionContext(std::move(z), model, std::move(parameters), skin, charge,
@@ -135,24 +136,7 @@ void bind_host_dispersion(nb::module_& m) {
           nb::arg("stream") = 0, nb::arg("accumulate") = false)
       .def(
           "evaluate",
-          [](HostDispersionContext& ctx, DispersionF64 pos, DispersionF64 cell,
-             std::vector<bool> periodic, bool forces, bool virial, bool node_energy) {
-            const auto pbc = check_geometry(cell, periodic);
-            const size_t n = ctx.size();
-            turbomace::require_shape(pos, {n, 3}, "positions", "[N, 3]");
-            turbomace::DispersionResult result;
-            {
-              nb::gil_scoped_release release;
-              result = ctx.evaluate(pos.data(), cell.data(), pbc.data(), forces, virial, node_energy);
-            }
-            nb::dict out;
-            out["energy"] = result.energy;
-            if (forces) out["forces"] = as_array(std::move(result.forces), {n, 3});
-            if (virial) out["virial"] = as_array(std::move(result.virial), {3, 3});
-            if (node_energy) out["node_energy"] = as_array(std::move(result.node_energy), {n});
-            if (!result.charges.empty()) out["charges"] = as_array(std::move(result.charges), {n});
-            return out;
-          },
+          &evaluate_context<HostDispersionContext>,
           nb::arg("positions"), nb::arg("cell"), nb::arg("pbc"), nb::arg("forces") = true,
           nb::arg("virial") = false, nb::arg("node_energy") = false);
 }

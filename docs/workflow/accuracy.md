@@ -84,7 +84,7 @@ Against mace-torch every path below gives the same error as the default path to 
 - fp32: as the fp32 rows above.
 
 The table compares each path with the engine's default (untiled, stored edges, host graph build, JIT kernels,
-planned arena) path. Tolerances: fp64 5e-15 relative (`att` 3e-14), fp32 2e-6 relative (`att` 2e-5), or equal bits where the
+planned arena) path. Tolerances: fp64 5e-15 relative (`att` 3e-14), fp32 2e-6 relative (`att` 2e-5, `agnesi_zbl` 5e-6), or equal bits where the
 arithmetic is the same. Models: `residual`, `three_layers`, `agnesi_zbl` and `att` for tiling; the subsets named
 in the test for the others.
 
@@ -100,6 +100,16 @@ in the test for the others.
 | `TM_GRAPH=0` / `TM_GRAPH=1` (CUDA graph replay off/on) | identical | identical | The same kernels, launched differently. |
 | `TM_PLAN=0` (each value in its own buffer) | identical | identical | Only buffer placement changes. |
 | `TM_JIT=0` (generic kernels instead of NVRTC-specialised) | F 8.3e-16, NE 4.6e-16 (`att`: F 3.4e-15, NE 7.8e-15) | F 1.3e-7, NE 3.2e-7 | The generic kernels sum the tensor-product paths in another order. Since #23 the attention conv (materialised weights) is specialised too, so `att` now differs at this level as well. |
+
+An fp32 path and the default path each carry their own float32 rounding error, so the gap between them can reach
+the sum of the two errors. How close it gets depends on the GPU. cuBLAS chooses GEMM kernels by matrix shape and
+device: on an RTX 4080 SUPER the untiled graph runs split-K `sgemm` kernels and tiles of 16 rows or fewer run
+small-N `gemmSN` kernels, which sum in a different order. The split-K factor also depends on the SM count. On that
+GPU (CUDA 12.6 and 13.3 give identical bits), `agnesi_zbl` forces differ from fp64 by 1.4e-6 untiled and
+0.9-1.2e-6 tiled over `tile_rows` 3 to 96, so no tile size is less accurate than the untiled path. The two errors
+add up to a tiled-versus-default gap of 1.7-2.3e-6 for tiles of up to 16 rows and 0.6-1.1e-6 above that. Hence the
+5e-6 override, which equals the fp32 force tolerance against mace-torch. On the same GPU the other models stay
+below 3.1e-7 (`att` 7.4e-7).
 
 ## Domain decomposition and LAMMPS (synthetic `residual` model, against mace-torch on the whole system)
 
