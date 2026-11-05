@@ -71,6 +71,8 @@ class MDStepper:
         comps = ensemble.components
         self.ensemble = ensemble
         self.at = {stage: [(k, c) for k, c in enumerate(comps) if stage in c.stages] for stage in Stage}
+        post = self.at[Stage.POST_STEP]  # inner components first (stable: ensemble order otherwise)
+        self.at[Stage.POST_STEP] = [kc for kc in post if kc[1].inner] + [kc for kc in post if not kc[1].inner]
         self.split_drift = bool(self.at[Stage.MID])
         self.needs_virial = ensemble.needs_virial
         self.varies_cell = ensemble.varies_cell

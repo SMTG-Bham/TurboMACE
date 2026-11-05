@@ -10,7 +10,10 @@ stages it declares (:class:`Stage`), in the order thermostat, barostat:
    (the O step of BAOAB Langevin dynamics);
 5. force evaluation (with the virial ``W`` when a component asks for it, :attr:`Component.needs_virial`);
 6. half kick;
-7. ``POST_STEP``: after the second half kick (stochastic velocity rescaling, cell rescaling).
+7. ``POST_STEP``: after the second half kick (stochastic velocity rescaling, cell rescaling). Components with
+   :attr:`Component.inner` act here before the others (barostat, then thermostat), so that a deterministic
+   barostat's step is the mirror image of its ``PRE_STEP`` (the thermostat outermost, as in the Trotter
+   factorisations of Tuckerman et al., J. Phys. A 39, 5629 (2006)).
 
 A component never sees the batching or the domain decomposition: it acts on an :class:`turbomace.md.stepper.MDState`
 (per-atom tensors of this process, per-system tensors of the batch, and :meth:`~turbomace.md.stepper.MDState.sum`,
@@ -71,6 +74,8 @@ class Component:
       ``from_dict``);
     * ``needs_virial``: whether ``apply`` reads the virial ``state.W`` (evaluated every step then);
     * ``varies_cell``: whether the component changes the cell (the neighbour list then keeps integer images);
+    * ``inner``: act before the other components at ``POST_STEP`` (default ``False``: in ensemble order,
+      thermostat then barostat);
     * ``state_tags``: per-run state, ``{name: "sys" | "atom"}`` (first dimension systems or atoms), created by
       :meth:`init_state` and found in ``state.comp_state[k]`` (``k`` the component's index in the ensemble).
 
@@ -86,6 +91,7 @@ class Component:
     params: tuple = ()
     needs_virial = False
     varies_cell = False
+    inner = False
     state_tags: dict = {}
 
     def __init_subclass__(cls, **kw):

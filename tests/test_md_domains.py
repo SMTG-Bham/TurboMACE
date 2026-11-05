@@ -21,7 +21,8 @@ SKIN = 0.4
 
 
 def _md_cases():
-    from turbomace.md import NPT, NVE, NVT, Berendsen, Bussi, CRescale, Langevin, NoseHooverChain
+    from turbomace.md import (MTK, NPT, NVE, NVT, Berendsen, Bussi, CRescale, IsotropicMTK, Langevin, MaskedMTK,
+                              NoseHooverChain)
 
     return {
         "nve": dict(ensemble=NVE()),
@@ -36,10 +37,18 @@ def _md_cases():
         "npt_aniso": dict(ensemble=NPT(Bussi(tau=40.0), CRescale(pressure=2.0, compressibility=0.05, tau=50.0,
                                                                   anisotropic=True)), temperature=600.0),
         "nve_balanced": dict(ensemble=NVE(), balance=1.0),  # domains only (rebalance at every rebuild)
+        # MTK (#45): the cell moves between the half drifts (MID), sums of the kinetic tensor over the ranks
+        "npt_mtk_iso": dict(ensemble=NPT(Bussi(tau=40.0), IsotropicMTK(pressure=2.0, tau=100.0)), temperature=600.0),
+        "npt_mtk_full": dict(ensemble=NPT(Langevin(friction=0.02), MTK(pressure=-1.0, tau=100.0)),
+                             temperature=600.0),
+        "npt_mtk_masked": dict(ensemble=NPT(Bussi(tau=40.0), MaskedMTK(mask=(False, False, True), pressure=2.0,
+                                                                        tau=100.0)),
+                               temperature=600.0, orthogonal=True),
     }
 
 
-MD_CASES = ("nve", "langevin", "bussi", "berendsen", "nhc", "npt_bussi", "npt_langevin", "npt_aniso", "nve_balanced")
+MD_CASES = ("nve", "langevin", "bussi", "berendsen", "nhc", "npt_bussi", "npt_langevin", "npt_aniso", "nve_balanced",
+            "npt_mtk_iso", "npt_mtk_full", "npt_mtk_masked")
 DOMAINS_ONLY = ("balance",)
 # steps per optimiser: L-BFGS amplifies rounding on this rough synthetic landscape (one GPU alone: a 1e-12 A
 # perturbation grows to 3e-7 A in 40 steps and to 28 eV in 80), FIRE does not
@@ -51,12 +60,14 @@ RELAX_KW = dict(fmax=0.05, skin=SKIN)  # the synthetic model's minimum is far: a
 # of steps compares the paths step by step
 
 
-def _md_structure(momenta=True):
+def _md_structure(momenta=True, orthogonal=False):
     from test_dd import _structure
 
     at = _structure()
     if not momenta:
         at.set_momenta(None)
+    if orthogonal:  # MaskedMTK: the active axis must be orthogonal to the others
+        at.set_cell(np.diag(at.cell.lengths()), scale_atoms=True)
     return at
 
 
@@ -80,7 +91,7 @@ def _relax_args(case, n):
 def _md_args(case):
     kw = dict(_md_cases()[case])
     momenta = kw.pop("momenta", True)
-    return _md_structure(momenta), kw
+    return _md_structure(momenta, kw.pop("orthogonal", False)), kw
 
 
 def _worker(rank, size, port, model_path, out_dir):
