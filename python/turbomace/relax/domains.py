@@ -5,11 +5,12 @@
 starting frame (unwrapped) and, for a variable cell, three rows of the cell's log-strain ``L`` (deformation
 ``F = expm(L / n)``, cell ``C0 F^T``, positions ``s F^T``; :mod:`turbomace.relax.cell`).
 
-FIRE, FIRE 2.0, ABC-FIRE, L-BFGS, MDMin and L-BFGS with a line search run unchanged through :class:`DistLayout`, whose per-system sums and maxima are
-reduced over the ranks, so every rank takes the same decisions; each rank's rows are its atoms, the cell rows live
-on rank 0 (their step is broadcast), and atoms that move to another domain take their optimiser state with them.
-BFGS (also with a line search) keeps a dense inverse Hessian over all rows: its rows are gathered on every rank (by atom id, the single-GPU
-order) and the step of rank 0 is used, within the single-GPU path's dense-matrix budget.
+FIRE, FIRE 2.0, ABC-FIRE, L-BFGS, MDMin and L-BFGS with a line search run unchanged through :class:`DistLayout`,
+whose per-system sums and maxima are reduced over the ranks, so every rank takes the same decisions (a line search
+also gets the total energy); each rank's rows are its atoms, the cell rows live on rank 0 (their step is
+broadcast), and atoms that move to another domain take their optimiser state with them. BFGS (also with a line
+search) keeps a dense inverse Hessian over all rows: its rows are gathered on every rank (by atom id, the
+single-GPU order) and the step of rank 0 is used, within the single-GPU path's dense-matrix budget.
 """
 
 from __future__ import annotations

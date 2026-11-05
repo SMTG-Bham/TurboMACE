@@ -46,7 +46,8 @@ from dataclasses import dataclass
 
 import torch
 
-OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs", "mdmin", "lbfgs_ls", "bfgs_ls")  # names of make_optimizer (internal)
+# names of make_optimizer (internal)
+OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs", "mdmin", "lbfgs_ls", "bfgs_ls")
 CURVATURE_EPS = 1e-12
 _REGISTRY: dict = {}
 
