@@ -274,8 +274,12 @@ def test_fire2_initial_delay_and_dt_min():
     # iterations 1-3 (< N_delay = 4): no cut; iteration 4 (uphill): 0.05; iteration 6: 0.025 < 0.03: kept at 0.05
     assert dts[:3] == [0.1, 0.1, 0.1]
     assert dts[3] == pytest.approx(0.05) and dts[5] == pytest.approx(0.05) and dts[7] == pytest.approx(0.05)
+    # without the delay the first iteration (v = 0, so P = 0: the P <= 0 branch) already cuts 0.1 -> 0.05; the
+    # uphill second one would give 0.025 < dt_min, so dt stays 0.05
     off = [d for d, _ in _drive(FIRE2(n_min=4, dtmin=0.03, initial_delay=False), [1.0, -1.0])]
-    assert off[1] == pytest.approx(0.05)
+    assert off == pytest.approx([0.05, 0.05])
+    off = [d for d, _ in _drive(FIRE2(n_min=4, dtmin=1e-3, initial_delay=False), [1.0, -1.0])]
+    assert off == pytest.approx([0.05, 0.025])
 
 
 def test_fire2_defaults_are_table_1():

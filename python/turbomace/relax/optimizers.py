@@ -248,6 +248,8 @@ class FIRE2(Optimizer):
     2023) with ``abc=True``: the parameters of :class:`FIRE` (``n_min`` is the paper's ``N_delay``) plus ``dtmin``,
     the smallest time step (an uphill step cuts ``dt`` only if ``dt * fdec >= dtmin``), and ``initial_delay``
     (the paper's ``initialdelay``: no cut of ``dt`` or reset of the mixing in the first ``n_min`` iterations).
+    As in the paper, the first iteration starts from ``v = 0``, so ``P = 0`` and it takes the ``P <= 0`` branch:
+    with ``initial_delay=False`` it already cuts ``dt`` (if ``dt * fdec >= dtmin``).
     The defaults are the paper's Table 1 with ``dt`` 0.1: ``dtmax = 10 dt``, ``dtmin = 0.02 dt``."""
 
     tags = {"v": "row", "dt": "sys", "a": "sys", "n": "sys", "fresh": "sys", "last": "row", "i": "sys"}
@@ -279,7 +281,7 @@ class FIRE2(Optimizer):
         v = st["v"]
         p = lay.sdot(f, v)
         up = live & ~st["fresh"] & (p > 0)
-        down = live & ~st["fresh"] & ~(p > 0)
+        down = live & ~(p > 0)  # the first iteration too: v = 0, P = 0 (Algorithm 2, lines 2 and 16)
         n = torch.where(up, st["n"] + 1, torch.where(down, torch.zeros_like(st["n"]), st["n"]))
         it = st["i"] + live.to(torch.int64)  # the paper's iteration i (1-based; the first one is the fresh step)
         grow = up & (n > self.n_min)                                     # Algorithm 2, lines 12-15
