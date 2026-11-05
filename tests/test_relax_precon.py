@@ -279,3 +279,23 @@ def test_batch_and_refill_invariance(opt, variable):
             assert abs(x.energy - y.energy) < 1e-10
             assert np.abs(x.atoms.positions - y.atoms.positions).max() < 1e-7
             assert np.abs(x.atoms.cell.array - y.atoms.cell.array).max() < 1e-7
+
+
+@pytest.mark.parametrize("cell", [ExpCell(hydrostatic_strain=True), ExpCell(constant_volume=True),
+                                  ExpCell(mask=[1, 1, 0, 0, 0, 1], pressure=0.002)])
+def test_constrained_cells_match_lbfgs(cell):
+    """The cell probe keeps a part under every constraint, so mu_c is a real estimate and the minimum is the
+    plain optimiser's."""
+    a = strained_vacancy()
+    a.set_cell(a.cell.array @ (np.eye(3) + 0.01 * np.array([[1, 0.3, 0], [0.3, -1, 0], [0, 0, 0.5]])),
+               scale_atoms=True)
+    ref = relax(a, LJModel(), optimizer=LBFGS(), cell=cell, fmax=1e-5, steps=3000)
+    for opt in (PreconLBFGS(), PreconFIRE()):
+        r = relax(a, LJModel(), optimizer=opt, cell=cell, fmax=1e-5, steps=3000)
+        assert r.converged
+        # the enthalpy is the objective (E alone moves with the volume inside the force threshold); the cell is
+        # defined up to a rotation
+        h, h_ref = (x.energy + cell.pressure * x.atoms.get_volume() for x in (r, ref))
+        assert abs(h - h_ref) / len(a) < 1e-8
+        par, par_ref = r.atoms.cell.cellpar(), ref.atoms.cell.cellpar()
+        assert np.abs(par[:3] - par_ref[:3]).max() < 2e-3 and np.abs(par[3:] - par_ref[3:]).max() < 0.02

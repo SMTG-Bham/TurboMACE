@@ -23,7 +23,9 @@ Equation numbers below are those of the arXiv version (the same text as the jour
   ``mu_c`` times the identity, with ``mu_c`` estimated together with ``mu`` from a cell probe of ``10^-2`` strain
   (``10^-2 I`` in the deformation). Here the cell variable is the filter's (for :class:`ExpCell`, ``n_atoms`` times
   the log-strain), so the probe is ``10^-2`` strain expressed in that variable and ``mu_c`` has units of eV per
-  unit of it.
+  unit of it. The probe strain is the paper's identity plus half of it off the diagonal, so that part of it survives
+  the filter's constraints (a constant volume removes the identity), and both estimates use the displacement
+  actually taken.
 * Preconditioned L-BFGS (Section II.C, eq. 7): the two-loop recursion of Nocedal and Wright with the initial
   inverse Hessian ``P^-1`` (the boxed step). Step lengths by the backtracking Armijo line search of Appendix A
   (eqs. A1 and A3: ``c1 = 0.1``, initial step 1, the minimiser of the quadratic through ``f(x)``,
@@ -150,7 +152,7 @@ class Exp(Preconditioner):
     params = ("A", "r_cut", "r_nn", "mu", "mu_c", "c_stab", "probe", "rebuild", "mu_min", "solver", "tol",
               "max_iter")
     tags = {"p_mu": "sys", "p_muc": "sys", "p_rnn": "sys", "p_rcut": "sys", "p_phase": "sys", "p_g0": "row",
-            "p_v": "row", "p_ref": "row", "p_rcell": "sys", "p_built": "sys"}
+            "p_x0": "row", "p_ref": "row", "p_rcell": "sys", "p_built": "sys"}
 
     def __init__(self, A=3.0, r_cut=None, r_nn=None, mu=None, mu_c=None, c_stab=0.1, probe=1e-2, rebuild=0.5,
                  mu_min=1e-4, solver="auto", tol=1e-8, max_iter=1000):
@@ -176,7 +178,7 @@ class Exp(Preconditioner):
                 "p_rnn": like.new_full((n_sys,), self.r_nn if self.r_nn is not None else nan),
                 "p_rcut": like.new_full((n_sys,), nan),
                 "p_phase": torch.zeros(n_sys, dtype=torch.int64, device=like.device),
-                "p_g0": like.new_zeros((n_rows, 3)), "p_v": like.new_zeros((n_rows, 3)),
+                "p_g0": like.new_zeros((n_rows, 3)), "p_x0": like.new_zeros((n_rows, 3)),
                 "p_ref": like.new_zeros((n_rows, 3)), "p_rcell": like.new_zeros((n_sys, 3, 3)),
                 "p_built": torch.zeros(n_sys, dtype=torch.bool, device=like.device)}
 
@@ -361,9 +363,10 @@ class Exp(Preconditioner):
         phase = torch.where((phase == 0) & ~need_mu, torch.full_like(phase, 2), phase)
         start = live & (phase == 0)
         finish = live & (phase == 1)
-        # estimate from the probe evaluated now (eq. 10), per system
+        # estimate from the probe evaluated now (eq. 10), per system, with the displacement actually taken (a cell
+        # filter projects the cell rows onto its constraints)
         dg = g - st["p_g0"]
-        v = st["p_v"]
+        v = x - st["p_x0"]
         va, dga = v[:n], dg[:n]
         num = ctx.positions.new_zeros(lay.n_sys).index_add_(0, ctx.system, (va * dga).sum(-1))
         den = ctx.positions.new_zeros(lay.n_sys).index_add_(0, ctx.system, (va * self._lap(graph, va, 0.0)).sum(-1))
@@ -386,7 +389,7 @@ class Exp(Preconditioner):
         # the test displacement of eq. 11 for the systems starting a probe
         probe = self._probe(st, lay, ctx, x)
         rows_start = lay.rows(start)
-        st["p_v"] = torch.where(rows_start, probe, st["p_v"])
+        st["p_x0"] = torch.where(rows_start, x, st["p_x0"])
         st["p_g0"] = torch.where(rows_start, g, st["p_g0"])
         phase = torch.where(start, torch.ones_like(phase), torch.where(finish, torch.full_like(phase, 2), phase))
         st["p_phase"] = phase
@@ -407,11 +410,11 @@ class Exp(Preconditioner):
         out = x.new_zeros(x.shape)
         out[:n] = va
         if x.shape[0] > n:
-            # 1e-2 strain of the cell: the identity in the cell rows, scaled to the filter's variable (n_atoms L)
-            counts = ctx.system.new_zeros(lay.n_sys, dtype=pos.dtype).index_add_(
-                0, ctx.system, torch.ones_like(ctx.system, dtype=pos.dtype))
-            eye = torch.eye(3, dtype=x.dtype, device=x.device).expand(lay.n_sys, 3, 3)
-            out[n:] = (self.probe * counts.view(-1, 1, 1) * eye).reshape(-1, 3)
+            # a strain of size `probe` in the filter's variable (n_atoms L): the identity of the paper plus half of it
+            # off the diagonal, so that a part survives every constraint (hydrostatic, constant volume, masks)
+            counts = pos.new_zeros(lay.n_sys).index_add_(0, ctx.system, torch.ones_like(pos[:, 0]))
+            shape = torch.full((3, 3), 0.5, dtype=x.dtype, device=x.device).fill_diagonal_(1.0)
+            out[n:] = (self.probe * counts.view(-1, 1, 1) * shape).reshape(-1, 3)
         return out
 
 

@@ -75,7 +75,7 @@ results = relax(slabs, model, optimizer=PreconFIRE(precon=Exp(A=3.0, solver="cg"
 | `r_cut` | `2 r_nn` (`1.1 r_nn` for `A = 0`) | Cutoff of the metric graph (Å) |
 | `r_nn` | `max_i min_j r_ij` | Nearest-neighbour distance (Å), from the starting geometry |
 | `mu` | estimated | Energy scale of the atom block (eV/Å²). By default from eq. 10: one extra evaluation at the test displacement of eq. 11, `v = 0.01 r_nn sin(x / L)` per Cartesian component, with `L` the lattice-vector lengths (the extent plus `r_nn` along a non-periodic direction) |
-| `mu_c` | estimated | Energy scale of the cell rows (eV per unit of the filter's cell variable; for `ExpCell`, the number of atoms times the log-strain), from a 1% strain probe in the same evaluation |
+| `mu_c` | estimated | Energy scale of the cell rows (eV per unit of the filter's cell variable; for `ExpCell`, the number of atoms times the log-strain), from a 1% strain probe in the same evaluation (the identity, plus half of it off the diagonal so that constrained filters keep part of it) |
 | `c_stab` | `0.1` | Diagonal stabilisation (dimensionless) |
 | `probe` | `0.01` | Amplitude of the test displacement (units of `r_nn`) and of the cell probe strain |
 | `rebuild` | `0.5` | Rebuild a structure's graph when one of its atoms moved more than `rebuild * r_nn` since its last build |
