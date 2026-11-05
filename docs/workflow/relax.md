@@ -20,7 +20,7 @@ Each result holds the final `ase.Atoms`, with a `SinglePointCalculator` that sto
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `optimizer` | `LBFGS()` | `FIRE(...)`, `FIRE2(...)`, `FIRE2(abc=True)` (ABC-FIRE), `LBFGS(...)` or `BFGS(...)` (see below). The object is not changed by a run |
+| `optimizer` | `LBFGS()` | `FIRE(...)`, `FIRE2(...)`, `FIRE2(abc=True)` (ABC-FIRE), `LBFGS(...)`, `BFGS(...)` or `CellAwareBFGS(...)` (see below). The object is not changed by a run |
 | `cell` | `ExpCell()` | `NoCell()` relaxes positions at a fixed cell (molecules and slabs; no stress computation). `ExpCell(pressure, mask, hydrostatic_strain, constant_volume)` relaxes the cell too and needs all three directions periodic (see below) |
 | `fmax` | `0.01` | Convergence threshold (eV/Å): the largest atomic force and, for a variable cell, the largest row of the cell force |
 | `steps` | `1500` | Maximum optimiser steps per structure |
@@ -42,13 +42,23 @@ a string, `relax_cell`, `pressure` and `optimizer_kwargs` (the API before #48) a
 
 ## Optimisers
 
-All five optimisers run batched on the device, with float64 state. Each structure has its own step size, history and convergence flag. The defaults are the published ones and match ASE's documented defaults. The constructors check their arguments (positive, finite; fractions in (0, 1]; integer counts), every object has a `repr` that is its constructor call, and `to_dict()` / `Optimizer.from_dict` round-trip it. A run uses a copy, so one object can drive several runs (for example `MultiGPU.relax`'s threads).
+All six optimisers run batched on the device, with float64 state. Each structure has its own step size, history and convergence flag. The defaults are the published ones and match ASE's documented defaults. The constructors check their arguments (positive, finite; fractions in (0, 1]; integer counts), every object has a `repr` that is its constructor call, and `to_dict()` / `Optimizer.from_dict` round-trip it. A run uses a copy, so one object can drive several runs (for example `MultiGPU.relax`'s threads).
 
-- **FIRE** (`FIRE(dt=0.1, maxstep=0.2, dtmax=1.0, n_min=5, finc=1.1, fdec=0.5, astart=0.1, fa=0.99)`): Bitzek et al., Phys. Rev. Lett. 97, 170201 (2006). Explicit Euler, with the step capped at `maxstep` Å per structure.
-- **FIRE 2.0** (`FIRE2(dt=0.1, maxstep=0.2, dtmax=1.0, dtmin=2e-3, n_min=20, ...)`): Guénolé et al., Comput. Mater. Sci. 175, 109584 (2020). Semi-implicit Euler with an initial delay of 20 steps, and a half step back after an uphill step. The step back is bounded by the step actually taken.
-- **ABC-FIRE** (`FIRE2(abc=True)`): Echeverri Restrepo and Andric, Comput. Mater. Sci. 218, 111978 (2023). FIRE 2.0 with bias-corrected mixing and a velocity cap per component.
+- **FIRE** (`FIRE(dt=0.1, maxstep=0.2, dtmax=1.0, n_min=5, finc=1.1, fdec=0.5, astart=0.1, fa=0.99)`): Bitzek et al., Phys. Rev. Lett. 97, 170201 (2006), as Algorithm 1 of Guénolé et al. (2020): the velocity is mixed at the start of a downhill step, then a semi-implicit Euler step, with the step capped at `maxstep` Å per structure. The time step grows once the count of downhill steps, the current one included, exceeds `n_min` (Algorithm 1, lines 9-13; before #45 the current step was not counted, so growth started one step later).
+- **FIRE 2.0** (`FIRE2(dt=0.1, maxstep=0.2, dtmax=1.0, dtmin=2e-3, n_min=20, finc=1.1, fdec=0.5, astart=0.25, fa=0.99, abc=False, initial_delay=True)`): Guénolé et al., Comput. Mater. Sci. 175, 109584 (2020), Algorithm 2 with the semi-implicit Euler integrator (Algorithm 4: mixing after the velocity update). The defaults are the paper's Table 1 with `dt` 0.1 (`dtmax` 10 `dt`, `dtmin` 0.02 `dt`, `n_min` = `N_delay` 20, `astart` 0.25). An uphill step moves back half a step (bounded by the step actually taken) and cuts `dt` only if `dt * fdec >= dtmin` (lines 23-25); with `initial_delay` (the paper's `initialdelay`) neither `dt` nor the mixing is reset during the first `n_min` iterations (line 22). Both rules were added in #45 (before, `dt` was clamped at `dtmin` and reset from the first step). The paper's stop after 2000 consecutive uphill steps (`vdfmax`) is not implemented: `steps` bounds a run.
+- **ABC-FIRE** (`FIRE2(abc=True)`): Echeverri Restrepo and Andric, Comput. Mater. Sci. 218, 111978 (2023). FIRE 2.0 (with the same Table 1 rules) plus bias-corrected mixing and a velocity cap per component.
 - **L-BFGS** (`LBFGS(maxstep=0.2, memory=20, alpha=70)`): Nocedal and Wright, *Numerical Optimization*, Algorithm 7.4. `memory` stored pairs, scaled initial Hessian. The longest row of a step is capped at `maxstep` Å.
 - **BFGS** (`BFGS(maxstep=0.2, alpha=70)`): the inverse-Hessian update (Nocedal and Wright, eq. 6.17). Initial Hessian 70 eV/Å² as in ASE. A pair with non-positive curvature is skipped. It stores a dense matrix per structure, so batches of large cells are limited by a 2 GiB budget.
+- **CellAwareBFGS** (`CellAwareBFGS(maxstep=0.2, alpha=70, bulk_modulus=145, poisson_ratio=0.3)`): BFGS whose initial Hessian has a linear-elastic block for the cell rows, for variable-cell relaxation (see below). The idea and the defaults follow the public documentation of ASE's `CellAwareBFGS`; there is no paper. At a fixed cell it is `BFGS`.
+
+| Parameter | Default | Unit | Meaning |
+| --- | --- | --- | --- |
+| `maxstep` | 0.2 | Å | Longest row step (for the cell rows, of the cell variable) |
+| `alpha` | 70 | eV/Å² | Initial Hessian of the atom rows, as `BFGS` |
+| `bulk_modulus` | 145 | GPa | Bulk modulus `K` of the prior; the right order is enough (Lennard-Jones argon about 3, oxides 100-250) |
+| `poisson_ratio` | 0.3 | — | Poisson ratio `ν` of the prior, in (-1, 0.5) |
+
+The cell block is the small-strain Hessian of an isotropic solid: with the Lamé constants `λ = 3Kν/(1+ν)` and `μ = 3K(1−2ν)/(2(1+ν))` (Landau and Lifshitz, *Theory of Elasticity*, Secs. 4-5) the enthalpy of a strain `ε` is `(V0/2)(λ (tr ε)² + 2μ ε:ε)`. In the cell variable `X` of the filter that Hessian is `s (2μ I₉ + λ v vᵀ)` with `v = vec(I)` and `s` the filter's `stiffness_scale` (`V0/n²` for `ExpCell`, whose `X = n L`); the antisymmetric (rotation) part gets `2μ s`. Its inverse, by Sherman-Morrison, seeds the inverse Hessian on each structure's first step; the atom block is `I/alpha` and the blocks are uncoupled. On strained Lennard-Jones crystals with `ExpCell` and the right `K` it needs fewer steps than `BFGS` and reaches the same minimum as ASE (`tests/test_relax_cellaware.py`). With `domains=` it runs like `BFGS` (gathered rows).
 
 ## Many GPUs
 
@@ -72,7 +82,9 @@ log-strain `L`, minimising the enthalpy `E + pV` (`pressure` in eV/Å³; the rep
 volume is `V0 exp(tr L)`, the constraints are exact projections of the cell gradient and step: `hydrostatic_strain`
 keeps `L` a multiple of the identity (the shape is kept), `constant_volume` keeps `tr L = 0`, and `mask` (six
 Voigt flags `xx, yy, zz, yz, xz, xy` or a symmetric 3x3) relaxes only the chosen strain components. Further filters
-(unit-cell, strain, Fréchet) subclass `turbomace.relax.CellFilter`.
+(unit-cell, strain, Fréchet) subclass `turbomace.relax.CellFilter`; a filter with a cell variable also gives
+`stiffness_scale(ref_cell, n_atoms)`, the factor between a stiffness tensor (eV/Å³) and the Hessian in its cell
+variable, which `CellAwareBFGS` reads from the optimiser `Layout` (`cell_row`, `cell_scale`; `None` at a fixed cell).
 
 The cell is relaxed through its log-strain `L`. The deformation is `F = expm(L)`, the cell is `C0 Fᵀ` and the positions are `s Fᵀ`, where `C0` is the starting cell and `s` the positions in the starting frame. The cell gradient follows from the engine's virial and the Fréchet derivative of the matrix exponential. This is the same parametrisation as ASE's `FrechetCellFilter`, and the cell forces are divided by the number of atoms as there.
 
@@ -116,7 +128,7 @@ Lists are built at `r_max + skin` and reused under the same strain-aware rule as
 
 ## Accuracy and speed
 
-The tests in `tests/test_relax.py` check, for all five optimisers, that the relaxer reaches the same minima as ASE's optimisers with `FrechetCellFilter`. They use a smooth Lennard-Jones potential, so the minima are unique:
+The tests in `tests/test_relax.py` check, for FIRE, FIRE 2.0, ABC-FIRE, L-BFGS and BFGS, that the relaxer reaches the same minima as ASE's optimisers with `FrechetCellFilter`. They use a smooth Lennard-Jones potential, so the minima are unique:
 
 - **Variable cell:** at `fmax` 1e-5, energy within 1e-8 eV/atom and cell lengths within 5e-4 Å. Soft argon lets a converged cell sit anywhere within the force threshold: at `fmax` 1e-4 two correct runs still differ by up to about 2e-3 Å.
 - **Fixed cell:** energy within 1e-6 eV/atom at `fmax` 1e-4, also for a cluster.
