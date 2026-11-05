@@ -2,17 +2,18 @@
 
 ``md(structures, model, ensemble=NVT(Langevin(friction=0.01)))`` runs many structures at once, one engine call per
 step. Ensembles (:class:`NVE`, :class:`NVT`, :class:`NPT`) are built from thermostats (:class:`Langevin`,
-:class:`Bussi`, :class:`Berendsen`, :class:`NoseHooverChain`) and barostats (:class:`CRescale`; the Martyna-Tobias-Klein
-:class:`IsotropicMTK`, :class:`MTK` and :class:`MaskedMTK`); see :func:`turbomace.md.driver.md`,
+:class:`Bussi`, :class:`Berendsen`, :class:`Andersen`, :class:`NoseHooverChain`) and barostats (:class:`CRescale`,
+:class:`BerendsenBarostat`; the Martyna-Tobias-Klein :class:`IsotropicMTK`, :class:`MTK` and :class:`MaskedMTK`);
+see :func:`turbomace.md.driver.md`,
 :mod:`turbomace.md.component` (how to add a method) and ``docs/workflow/md.md``.
 """
 
-from .barostats import Barostat, CRescale
+from .barostats import Barostat, BerendsenBarostat, CRescale
 from .component import Stage
 from .driver import LOG_DTYPE, MDFrame, MDResult, MDStats, md
 from .ensembles import NPT, NVE, NVT, Ensemble, ensemble_from_dict
 from .mtk import MTK, IsotropicMTK, MaskedMTK
-from .thermostats import Berendsen, Bussi, Langevin, NoseHooverChain, Thermostat
+from .thermostats import Andersen, Berendsen, Bussi, Langevin, NoseHooverChain, Thermostat
 
 
 def checkpoint_ensemble(checkpoint_dir):
@@ -23,6 +24,7 @@ def checkpoint_ensemble(checkpoint_dir):
     return None if saved is None else ensemble_from_dict(saved["ensemble"])
 
 
-__all__ = ["Barostat", "Berendsen", "Bussi", "CRescale", "Ensemble", "IsotropicMTK", "LOG_DTYPE", "Langevin", "MDFrame",
-           "MDResult", "MDStats", "MTK", "MaskedMTK", "NPT", "NVE", "NVT", "NoseHooverChain", "Stage", "Thermostat",
+__all__ = ["Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "CRescale", "Ensemble", "IsotropicMTK",
+           "LOG_DTYPE", "Langevin", "MDFrame", "MDResult", "MDStats", "MTK", "MaskedMTK", "NPT", "NVE", "NVT",
+           "NoseHooverChain", "Stage", "Thermostat",
            "checkpoint_ensemble", "ensemble_from_dict", "md"]
