@@ -32,8 +32,14 @@ def test_lowering_matches_frozen_ir(fuse):
 
 
 @pytest.mark.parametrize("case", FUSION_CASES)
-def test_fusion_matches_frozen_cases_without_mutating_input(case):
+@pytest.mark.parametrize("readonly", [False, True])
+def test_fusion_matches_frozen_cases_without_mutating_input(case, readonly):
     calls, ids = fusion_case(case)
+    if readonly:
+        for call in calls:
+            for params in call[3:]:
+                for array in params.values():
+                    array.setflags(write=False)
     original = Recorder(0, 0, 0, 0)
     original.ops = copy.deepcopy(calls)
     before = snapshot(original, ids)
@@ -42,6 +48,8 @@ def test_fusion_matches_frozen_cases_without_mutating_input(case):
     assert snapshot(result, result_ids) == GOLDEN["fusion_" + case]
     original.ops = calls
     assert snapshot(original, ids) == before
+    if readonly:
+        assert all(not array.flags.writeable for call in calls for params in call[3:] for array in params.values())
 
 
 def test_explicit_fusion_overrides_environment_and_metal_default(monkeypatch):

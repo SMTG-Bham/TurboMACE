@@ -36,7 +36,8 @@ inline void require_shape(const Array& array, std::initializer_list<size_t> shap
     throw nb::value_error((std::string(name) + " must have shape " + expected).c_str());
 }
 
-inline Params to_params(std::map<std::string, I64>& ints, std::map<std::string, F64>& reals) {
+template <class IntArray, class FloatArray>
+inline Params to_params(std::map<std::string, IntArray>& ints, std::map<std::string, FloatArray>& reals) {
   Params p;
   for (auto& [k, a] : ints) {
     p.I[k].assign(a.data(), a.data() + a.size());

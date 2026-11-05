@@ -163,8 +163,10 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       op.kind = nb::cast<std::string>(c[0]);
       op.in = nb::cast<std::vector<int>>(c[1]);
       op.out = nb::cast<int>(c[2]);
-      auto ints = nb::cast<std::map<std::string, I64>>(c[3]);
-      auto reals = nb::cast<std::map<std::string, F64>>(c[4]);
+      using ReadI64 = nb::ndarray<const int64_t, nb::c_contig, nb::device::cpu>;
+      using ReadF64 = nb::ndarray<const double, nb::c_contig, nb::device::cpu>;
+      auto ints = nb::cast<std::map<std::string, ReadI64>>(c[3]);
+      auto reals = nb::cast<std::map<std::string, ReadF64>>(c[4]);
       op.params = to_params(ints, reals);
       if (op.out < 0) throw nb::value_error("negative output value id");
       for (int value : op.in) {
