@@ -19,7 +19,9 @@ search; the optimiser decides whether the trial is accepted (then it updates ``H
 the first trial along the next direction) or not (then it returns the displacement from the trial to the next trial
 step length on the same line). Systems are independent: in one batch one system may be bracketing while another
 zooms or starts a new direction, and nothing synchronises with the host. ``RelaxResult.steps`` therefore counts
-evaluations (force calls), which include the extra trials of the line searches.
+evaluations (force calls), which include the extra trials of the line searches. A system stopped by the step limit
+in the middle of a line search is moved back to the lowest point of that line it has evaluated
+(:meth:`LineSearchOptimizer.retreat`), so a rejected trial is never reported.
 
 The optimisers use only the layout's per-system sums and maxima, so they also run over the ranks of a domain
 decomposition (``relax(..., domains=)``): :class:`BFGSLineSearch` like :class:`~turbomace.relax.BFGS` with its rows
@@ -223,6 +225,22 @@ class LineSearchOptimizer(Optimizer):
         st["reset"] = (st["reset"] & ~start) | z_fail
         target = st["x0"] + lay.rows(a_next) * st["p"]
         return (target - x) * lay.rows(live)
+
+
+    def retreat(self, st, lay, x, stop, energy=None):
+        """A system stopped at the step limit in the middle of a line search goes back to the lowest point of the
+        line it has evaluated: the start of the line or the last trial with sufficient decrease (``a_prev`` while
+        bracketing, ``a_lo`` while zooming, which is never above the start), if that is lower than the trial just
+        evaluated. A rejected trial is thus never reported."""
+        if energy is None:
+            raise ValueError(f"{type(self).__name__} needs the energy of every system (needs_energy)")
+        w, ph = torch.where, st["phase"]
+        zoom = ph == ZOOM
+        a_best = w(zoom, st["a_lo"], st["a_prev"])
+        phi_best = w(zoom, st["phi_lo"], st["phi_prev"])
+        back = stop & (ph != IDLE) & (phi_best < energy.to(x.dtype))
+        target = st["x0"] + lay.rows(a_best) * st["p"]
+        return w(lay.rows(back), target - x, torch.zeros_like(x)), back
 
 
 class LBFGSLineSearch(LineSearchOptimizer):

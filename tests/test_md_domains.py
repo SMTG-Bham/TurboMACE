@@ -43,8 +43,9 @@ DOMAINS_ONLY = ("balance",)
 # steps per optimiser: L-BFGS amplifies rounding on this rough synthetic landscape (one GPU alone: a 1e-12 A
 # perturbation grows to 3e-7 A in 40 steps and to 28 eV in 80), FIRE does not
 RELAX_CASES = {"fire": 80, "fire2": 80, "lbfgs": 20, "fire_cell": 60, "lbfgs_cell": 20, "bfgs": 20,
-               "bfgs_cell": 20, "mdmin": 60, "lbfgsls": 12, "lbfgsls_cell": 12, "bfgsls": 12}  # #45: line searches
-# branch on energy comparisons, so they are kept short like L-BFGS
+               "bfgs_cell": 20, "mdmin": 60, "mdmin_cell": 40, "lbfgsls": 12, "lbfgsls_cell": 12, "bfgsls": 12,
+               "bfgsls_cell": 12}  # #45: line searches branch on energy comparisons, so they are kept short like
+# L-BFGS; they stop at the step limit, so the retreat to the best point of the line runs on both paths
 LOG_FIELDS = ("step", "energy", "kinetic", "temperature", "pressure", "volume")
 MD_KW = dict(timestep=2.0, steps=30, skin=SKIN, log_interval=10, seed=3, trajectory_interval=15)
 RELAX_KW = dict(fmax=0.05, skin=SKIN)  # the synthetic model's minimum is far: a fixed number

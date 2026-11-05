@@ -241,6 +241,39 @@ def test_step_limit_and_non_finite_energy(case):
     assert res[0].converged and res[2].converged
 
 
+@pytest.mark.parametrize("cls, make, cell", [
+    (BFGSLineSearch, lambda: [expanded_cluster(1.15)], NoCell()),
+    (LBFGSLineSearch, lambda: argon(2, seed=5), ExpCell(pressure=1e-3)),
+])
+def test_step_limit_reports_the_best_point_of_the_line(cls, make, cell):
+    """A structure stopped by ``steps`` in the middle of a line search is reported at the lowest point of that line
+    it has evaluated, never at a rejected trial: the reported objective does not rise with the step limit, the
+    reported energy is the calculator's (the point was evaluated again) and ``steps`` stays within the limit.
+    Without the retreat both cases report uphill points (by up to 6e-3 eV and 3e-5 eV)."""
+    best = None
+    retreated = False
+    for k in range(1, 26):
+        res = relax(make(), LJModel(), optimizer=cls(), cell=cell, fmax=1e-6, steps=k)
+        h = np.array([r.energy + cell.pressure * r.atoms.get_volume() for r in res])
+        for r in res:
+            assert not r.failed and r.steps <= k
+            assert abs(r.atoms.get_potential_energy() - r.energy) < 1e-12
+        if best is not None:
+            assert (h <= best + 1e-10).all(), (k, (h - best).max())
+            retreated |= bool((h < best - 1e-12).any())
+        best = h if best is None else np.minimum(best, h)
+    assert retreated
+
+
+def test_retreat_stays_on_iterates_for_other_optimisers():
+    """Optimisers that evaluate only their iterates keep the default: no retreat."""
+    x = torch.zeros((2, 3))
+    for opt in (LBFGS(), MDMin()):
+        st = opt.new_state(2, 1, 2, x)
+        assert opt.retreat(st, Layout(torch.zeros(2, dtype=torch.int64), 1, torch.arange(2), 2), x,
+                           torch.ones(1, dtype=torch.bool)) is None
+
+
 def test_line_search_base_is_extensible():
     """A new line-search optimiser only supplies its inverse Hessian: steepest descent with H = I / alpha."""
 
@@ -332,3 +365,96 @@ def test_rows_split_over_ranks_take_the_same_steps(cls):
         t.join()
     assert not errors, errors
     assert torch.allclose(torch.cat([out[0], out[1]]), one, atol=1e-10)
+
+
+@pytest.mark.parametrize("cls", [LBFGSLineSearch, MDMin])
+def test_rows_migrating_between_ranks_with_cell_rows(cls):
+    """The domain path's state handling under migration: rank 0 also holds the "cell" rows after its atom rows;
+    between steps (mid line search) atom rows move from one rank to the other with their optimiser state
+    (``relax.domains.split_rows`` / ``join_rows``, as at a domain rebuild), and at the end the step-limit retreat
+    runs on the split rows. The trajectory and the retreat are the one-rank ones to rounding."""
+    import threading
+
+    from turbomace.relax.domains import DistLayout, join_rows, split_rows
+
+    x0 = torch.tensor([[-1.2, 1.0, 0.3], [0.0, 0.5, -0.2], [2.0, 2.0, 0.0], [-0.5, 1.5, 0.1], [1.5, 1.0, 0.0],
+                       [0.3, -0.4, 0.2]])
+    cell_rows = [5]  # stays on rank 0, after its atom rows
+    n_steps, migrate_at = 31, (7, 15, 22)  # LBFGSLineSearch ends 31 steps mid line search, at a rejected trial
+
+    def total_one(e):
+        return e
+
+    def run(ids, lay_of, total, exchange):
+        """ids: this rank's atom rows then its cell rows; exchange(ids, st, x) -> (ids, x) after migration."""
+        opt = cls(maxstep=0.5).fresh()
+        x = x0[ids].clone()
+        st = opt.new_state(len(ids), 1, len(ids), x)
+        live = torch.ones(1, dtype=torch.bool)
+        for i in range(n_steps):
+            e_row, g = _rosenbrock_rows(x)
+            kw = {"energy": total(e_row.sum().reshape(1))} if opt.needs_energy else {}
+            x = x + opt.step(st, lay_of(len(ids)), x, -g, live, **kw)
+            if i in migrate_at:
+                ids, x = exchange(ids, opt, st, x)
+        e_row, g = _rosenbrock_rows(x)
+        kw = {"energy": total(e_row.sum().reshape(1))} if opt.needs_energy else {}
+        back = opt.retreat(st, lay_of(len(ids)), x, live, **kw)
+        if back is not None:
+            x = x + back[0]
+        return ids, x, None if back is None else bool(back[1])
+
+    def lay1(n):
+        return Layout(torch.zeros(n, dtype=torch.int64), 1, torch.arange(n), n)
+
+    ids1, one, back1 = run(list(range(6)), lay1, total_one, lambda ids, opt, st, x: (ids, x))
+    assert ids1 == list(range(6))
+    shared = ({}, threading.Barrier(2))
+    box = {}
+    out, errors = {}, []
+
+    def rank_main(rank, ids):
+        try:
+            comm = _ThreadComm(rank, shared)
+
+            def lay_of(n):
+                return DistLayout(torch.zeros(n, dtype=torch.int64), 1, torch.arange(n), n, comm)
+
+            def total(e):
+                comm.allreduce(e)
+                return e
+
+            def exchange(ids, opt, st, x):
+                # rank 0's first atom row moves to rank 1 and rank 1's first atom row to rank 0
+                n_atoms = len(ids) - (len(cell_rows) if rank == 0 else 0)
+                mine, keep = split_rows(opt.tags, st, n_atoms)
+                mine["__x"], keep["__x"] = x[:n_atoms], x[n_atoms:]
+                atom_ids = ids[:n_atoms]
+                box[rank] = (atom_ids[0], {k: v[:1] for k, v in mine.items()})
+                shared[1].wait()
+                got_id, got = box[1 - rank]
+                shared[1].wait()
+                mine = {k: torch.cat([v[1:], got[k]]) for k, v in mine.items()}
+                atom_ids = atom_ids[1:] + [got_id]
+                x_new = torch.cat([mine.pop("__x"), keep.pop("__x")])
+                join_rows(opt.tags, st, mine, keep)
+                return atom_ids + ids[n_atoms:], x_new
+
+            out[rank] = run(ids, lay_of, total, exchange)
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+            shared[1].abort()
+
+    threads = [threading.Thread(target=rank_main, args=(r, ids))
+               for r, ids in enumerate(([0, 1] + cell_rows, [2, 3, 4]))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors, errors
+    ids = out[0][0] + out[1][0]
+    x = torch.cat([out[0][1], out[1][1]])
+    assert sorted(ids) == list(range(6)) and out[0][0][-1] == cell_rows[0]
+    assert torch.allclose(x, one[ids], atol=1e-10)
+    assert out[0][2] == out[1][2] == back1
+    assert back1 is (True if cls is LBFGSLineSearch else None)

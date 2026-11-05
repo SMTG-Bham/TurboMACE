@@ -171,6 +171,18 @@ class Optimizer:
         system, eV)."""
         raise NotImplementedError
 
+    def retreat(self, st: dict, lay: Layout, x: torch.Tensor, stop: torch.Tensor, energy=None):
+        """Where to report a system that the driver stops at the step limit.
+
+        ``stop`` (per system) marks the systems stopped at the point ``x`` just evaluated, before :meth:`step` is
+        called for the others; with ``needs_energy`` the call also gets ``energy=``. A method whose evaluated
+        points are not all iterates (a line search evaluates trial points it may reject) returns ``(dx, back)``:
+        the displacement of every row back to a better point it has already evaluated, and the per-system mask of
+        the systems that move. The driver applies ``dx``, evaluates those systems once more and reports that
+        point; the move is not counted in ``RelaxResult.steps``. The default, ``None``, reports ``x``.
+        """
+        return None
+
     def resize_dense(self, st: dict, max_rows: int) -> None:
         """Pad or crop dense per-system state to ``max_rows`` rows (BFGS only)."""
 
