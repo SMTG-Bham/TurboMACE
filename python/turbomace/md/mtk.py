@@ -10,8 +10,10 @@ Written from the papers:
 * M. E. Tuckerman, J. Alejandre, R. Lopez-Rendon, A. L. Jochim and G. J. Martyna, J. Phys. A 39, 5629 (2006):
   the measure-preserving, time-reversible integrator (isotropic and flexible cell; restated with equation numbers
   in Shinohara 2026, eqs. 66 and 69): a symmetric Trotter factorisation
-  ``NHC_baro(dt/2) NHC_part(dt/2) L_eps2(dt/2) L_2(dt/2) L_eps1(dt) L_1(dt) L_2(dt/2) L_eps2(dt/2) NHC_part(dt/2)
-  NHC_baro(dt/2)``. The barostat momentum is thermostatted by its own Nose-Hoover chain
+  ``NHC_baro(dt/2) L_eps2(dt/2) L_2(dt/2) L_eps1(dt) L_1(dt) L_2(dt/2) L_eps2(dt/2) NHC_baro(dt/2)`` inside the
+  particle thermostat's half steps. Here the particle thermostat is the outermost factor (it is the ensemble's
+  component and acts after this one at ``POST_STEP``, see :attr:`Component.inner`) and the barostat chain is the
+  innermost: a different but equally valid palindromic ordering of the same factors, not the paper's nesting. The barostat momentum is thermostatted by its own Nose-Hoover chain
   (:mod:`turbomace.md._chain`), the particles by the ensemble's thermostat.
 * K. Shinohara, arXiv:2603.24061 (2026): the masked variant, where only ``n_c`` cell axes, orthogonal to the other
   axes, fluctuate (``p_g = sum_c p_c e_c e_c^T``, eq. 8; forces eq. 14d / 72; barostat chain eqs. 12c and 13c with
@@ -23,7 +25,9 @@ step is a palindrome of exact sub-flows):
 * ``PRE_STEP``: barostat chain ``dt/2``; ``p += (dt/2) G``; velocities ``v <- v exp(-A dt/2)`` with
   ``A = v_g + tr(v_g)/N_f I`` (the friction part of ``L_2``); the driver's half kick ``F/m`` follows.
 * ``MID`` (between the two half drifts): positions and cell ``x <- x exp(v_g dt)``, ``h <- h exp(v_g dt)``
-  (``L_eps1`` and the ``v_g r`` part of ``L_1``; the drift ``v`` is the driver's, split around it).
+  (``L_eps1`` and the ``v_g r`` part of ``L_1``). The drift ``v dt`` is the driver's, split into two halves around
+  this scaling (``v dt e^{v_g dt/2} cosh(v_g dt/2)``) rather than the exact ``sinh(x)/x`` factor of the paper's
+  ``L_1``: still second order, reversible and measure preserving.
 * ``POST_STEP`` (after the half kick with the new forces, before the thermostat: :attr:`Component.inner`): the
   mirror image of ``PRE_STEP``.
 
