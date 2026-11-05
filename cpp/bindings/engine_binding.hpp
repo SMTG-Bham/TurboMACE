@@ -14,6 +14,7 @@
 
 #include "turbomace/engine.hpp"
 #include "turbomace/parallel.hpp"
+#include "lowering_binding.hpp"
 #include "../src/cpu/ops_common.hpp"
 
 namespace nb = nanobind;
@@ -88,6 +89,7 @@ inline void bind_engine(nb::module_& m, const char* name) {
              std::map<std::string, I64> ints, std::map<std::string, F64> reals) {
             e.add_op(kind, std::move(in), out, to_params(ints, reals));
           })
+      .def("_add_lowered", &lowering_binding::add_ops<Engine>)
       .def("set_options",
            [](Engine& e, bool spline, double tol, int64_t budget, double rmin) {
              e.set_options(make_options(spline, tol, budget, rmin));

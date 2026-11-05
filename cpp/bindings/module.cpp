@@ -41,6 +41,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
               std::map<std::string, I64> ints, std::map<std::string, F64> reals) {
              e.add_op(kind, std::move(in), out, to_params(ints, reals));
            })
+      .def("_add_lowered", &lowering_binding::add_ops<Engine>)
       .def("set_options",
            [](Engine& e, bool spline, double tol, int64_t budget, double rmin) {
              e.set_options(make_options(spline, tol, budget, rmin));
@@ -112,6 +113,69 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
 #define TM_NB_MODULE(name, var) NB_MODULE(name, var)
 TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.doc() = "TurboMACE engine (CPU backend)";
+  m.def("_lower_program", [](const std::string& json, nb::dict sources, bool fuse) {
+    const auto np = nb::module_::import_("numpy");
+    const auto contiguous = np.attr("ascontiguousarray");
+    const auto f64 = np.attr("float64"), i64 = np.attr("int64");
+    std::map<std::pair<std::string, bool>, nb::object> tensors;
+    auto shape = [](const auto& array) {
+      std::vector<int64_t> dims;
+      for (size_t d = 0; d < array.ndim(); ++d) dims.push_back(int64_t(array.shape(d)));
+      return dims;
+    };
+    const tmace::TensorLookup lookup = [&](const std::string& name, bool integer) {
+      const auto key = std::make_pair(name, integer);
+      auto it = tensors.find(key);
+      if (it == tensors.end()) {
+        const nb::str tensor_name(name.c_str());
+        if (!sources.contains(tensor_name)) throw std::runtime_error("tmace: missing tensor " + name);
+        // Resolve the accessor before argument packing: a missing lazy dict accessor can throw from
+        // nanobind's noexcept argument caster instead of reaching its Python exception translator.
+        const nb::object source = sources[tensor_name];
+        it = tensors.emplace(key, contiguous(source, integer ? i64 : f64)).first;
+      }
+      if (integer) {
+        const auto array = nb::cast<I64>(it->second);
+        return tmace::TensorView{nullptr, array.data(), array.size(), shape(array), true};
+      }
+      const auto array = nb::cast<F64>(it->second);
+      return tmace::TensorView{array.data(), nullptr, array.size(), shape(array), false};
+    };
+    auto owner = lowering_binding::own(tmace::lower(json, lookup, fuse));
+    const auto& p = lowering_binding::get(owner);
+    return nb::make_tuple(owner, nb::make_tuple(p.n_values, p.n_elements, p.sh_lmax, p.r_max),
+                          lowering_binding::ids(p));
+  });
+  m.def("_lowered_calls", &lowering_binding::calls);
+  m.def("_fuse_nl_gate", [](nb::list calls, nb::dict ids) {
+    tmace::Lowered program;
+    program.n_values = 3;
+    for (auto [name, id] : ids) {
+      const int value = nb::cast<int>(id);
+      if (value < 0) throw nb::value_error("negative value id");
+      program.value_ids.emplace_back(nb::cast<std::string>(name), value);
+    }
+    for (auto call : calls) {
+      const auto c = nb::cast<nb::tuple>(call);
+      if (c.size() != 5) throw nb::value_error("an op call must contain five entries");
+      tmace::OpCall op;
+      op.kind = nb::cast<std::string>(c[0]);
+      op.in = nb::cast<std::vector<int>>(c[1]);
+      op.out = nb::cast<int>(c[2]);
+      auto ints = nb::cast<std::map<std::string, I64>>(c[3]);
+      auto reals = nb::cast<std::map<std::string, F64>>(c[4]);
+      op.params = to_params(ints, reals);
+      if (op.out < 0) throw nb::value_error("negative output value id");
+      for (int value : op.in) {
+        if (value < 0) throw nb::value_error("negative input value id");
+      }
+      program.ops.push_back(std::move(op));
+    }
+    tmace::fuse_nl_gate(program);
+    if (program.ops.size() == calls.size()) return nb::make_tuple(calls, ids);
+    auto owner = lowering_binding::own(std::move(program));
+    return nb::make_tuple(lowering_binding::calls(owner), lowering_binding::ids(lowering_binding::get(owner)));
+  });
   // The native .tmace reader (#40, used by the LAMMPS library): its lowering, for tests against
   // turbomace.model.lower. Returns (meta, ops), ops = [(kind, inputs, output, ints, reals)] with
   // {name: (values, shape)}.

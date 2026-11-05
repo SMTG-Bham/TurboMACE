@@ -1,0 +1,246 @@
+"""Frozen pre-consolidation IR plus the public Python lowering and fusion contracts.
+
+lowering_golden.json was recorded from the original independent Python implementation before replacing it.
+These expectations do not compare two entry points that now share the same native builder.
+"""
+
+import builtins
+import copy
+import gc
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from lowering_cases import FUSION_CASES, Recorder, all_ops_program, fusion_case, snapshot
+from turbomace import _core, _isa
+from turbomace.model import fuse_nl_gate, lower
+
+
+GOLDEN = json.loads((Path(__file__).parent / "data" / "lowering_golden.json").read_text())
+
+
+@pytest.mark.parametrize("fuse", [False, True])
+def test_lowering_matches_frozen_ir(fuse):
+    recorder, ids = lower(all_ops_program(), engine_cls=Recorder, fuse=fuse)
+    assert snapshot(recorder, ids) == GOLDEN[str(fuse).lower()]
+    gc.collect()  # recorder arrays retain their native owner after lower()'s local capsule is gone
+    assert snapshot(recorder, ids) == GOLDEN[str(fuse).lower()]
+    assert all(value.flags.c_contiguous for op in recorder.ops for values in op[3:] for value in values.values())
+
+
+@pytest.mark.parametrize("case", FUSION_CASES)
+def test_fusion_matches_frozen_cases_without_mutating_input(case):
+    calls, ids = fusion_case(case)
+    original = Recorder(0, 0, 0, 0)
+    original.ops = copy.deepcopy(calls)
+    before = snapshot(original, ids)
+    result = Recorder(0, 0, 0, 0)
+    result.ops, result_ids = fuse_nl_gate(calls, ids)
+    assert snapshot(result, result_ids) == GOLDEN["fusion_" + case]
+    original.ops = calls
+    assert snapshot(original, ids) == before
+
+
+def test_explicit_fusion_overrides_environment_and_metal_default(monkeypatch):
+    program = all_ops_program()
+    monkeypatch.setenv("TM_NL_FUSE", " 0 ")
+    off, _ = lower(program, engine_cls=Recorder)
+    explicit, _ = lower(program, engine_cls=Recorder, fuse=True)
+    assert "gate" in [call[0] for call in off.ops]
+    assert "nl_gate" in [call[0] for call in explicit.ops]
+    monkeypatch.delenv("TM_NL_FUSE")
+
+    class MetalRecorder(Recorder):
+        pass
+
+    monkeypatch.setattr(_core, "MetalEngine", MetalRecorder, raising=False)
+    metal, _ = lower(program, engine_cls=MetalRecorder)
+    forced, _ = lower(program, engine_cls=MetalRecorder, fuse=True)
+    assert "gate" in [call[0] for call in metal.ops]
+    assert "nl_gate" in [call[0] for call in forced.ops]
+
+
+def test_arbitrary_callable_engine_protocol_and_options():
+    instances = []
+
+    def factory(*head):
+        instance = Recorder(*head)
+        instances.append(instance)
+        return instance
+
+    engine, ids = lower(all_ops_program(), engine_cls=factory, spline=False, spline_tol=2e-6,
+                        spline_mem_budget=1234, fuse=False)
+    assert instances == [engine]
+    assert engine.options == (False, 2e-6, 1234)
+    assert snapshot(engine, ids) == GOLDEN["false"]
+
+
+@pytest.mark.parametrize("malformation,exception,message", [
+    ("op", ValueError, "cannot lower op"), ("attr", KeyError, "irreps_out"),
+    ("tensor", KeyError, "0_table"), ("activation", KeyError, "unknown_activation"),
+])
+def test_lowering_retains_public_argument_errors(malformation, exception, message):
+    program = all_ops_program()
+    if malformation == "op":
+        program.ops[-1].op = "unknown_op"
+    elif malformation == "attr":
+        del program.ops[0].attrs["irreps_out"]
+    elif malformation == "tensor":
+        del program.tensors["0_table"]
+    else:
+        next(op for op in program.ops if op.op == "act").attrs["fn"] = "unknown_activation"
+    with pytest.raises(exception, match=message):
+        lower(program, engine_cls=Recorder)
+
+
+def test_lowering_needs_no_torch_safetensors_or_file_io(monkeypatch):
+    program = all_ops_program()
+    original_import = builtins.__import__
+
+    def guarded_import(name, *args, **kwargs):
+        assert name.split(".")[0] not in {"torch", "safetensors"}
+        return original_import(name, *args, **kwargs)
+
+    def no_open(*args, **kwargs):
+        raise AssertionError("lowering must not use files")
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    monkeypatch.setattr(builtins, "open", no_open)
+    lower(program, engine_cls=Recorder)
+
+
+@pytest.mark.parametrize("module", [_core, _isa.cpu], ids=["baseline", "selected_isa"])
+@pytest.mark.parametrize("precision", ["Engine", "EngineF32"])
+def test_lowered_capsule_crosses_cpu_binding_domains(module, precision):
+    from turbomace.program import Program
+
+    # Valid minimal program for native construction, including a shared scalar tensor shape convention.
+    program = Program(dict(atomic_numbers=[1], sh_lmax=0, r_max=2.0), [], {"e0": np.array([0.0])})
+    program.add_op("embed", [], "x", dict(irreps_out=[[1, 0, 1]]), dict(table="e0"))
+    program.add_op("energy", ["x"], "energy", dict(scale=1.0, shift=0.0), dict(e0="e0"))
+    engine, ids = lower(program, engine_cls=getattr(module, precision), spline=False)
+    assert isinstance(engine, getattr(module, precision))
+    assert list(ids) == ["Y", "r", "E", "x", "energy"]
+
+
+def test_scalar_attributes_match_contiguous_numpy_convention():
+    program = all_ops_program()
+    program.ops[3].attrs["basis"]["w"] = 1.0
+    recorder, _ = lower(program, engine_cls=Recorder, fuse=False)
+    value = recorder.ops[3][4]["basis_w"]
+    assert value.shape == (1,) and value.dtype == np.float64 and value[0] == 1.0
+
+
+def test_unused_params_and_tensors_are_not_normalized():
+    program = all_ops_program()
+
+    class Unused:
+        def __array__(self, *args, **kwargs):
+            raise AssertionError("an unused tensor must not be converted")
+
+    program.tensors["unused"] = Unused()
+    program.ops[0].params.update(extra="unused", absent="missing")
+    recorder, ids = lower(program, engine_cls=Recorder, fuse=False)
+    assert snapshot(recorder, ids) == GOLDEN["false"]
+    program.ops[0].op = "unknown_op"
+    program.ops[0].params["table"] = "also_missing"
+    with pytest.raises(ValueError, match="cannot lower op unknown_op"):
+        lower(program, engine_cls=Recorder)
+
+
+def test_shared_unsigned_tensor_is_cast_for_each_role_without_wrapping_real_weights():
+    program = all_ops_program()
+    unsigned = np.array([[2**63, 2**64 - 1]], dtype=np.uint64)
+    program.tensors["shared"] = unsigned
+    program.ops[0].params["table"] = "shared"
+    conv = next(op for op in program.ops if op.op == "conv")
+    conv.params["cg_idx0"] = "shared"
+    recorder, _ = lower(program, engine_cls=Recorder, fuse=False)
+    table = recorder.ops[0][4]["table"]
+    indices = next(op for op in recorder.ops if op[0] == "conv")[3]["cg_idx0"]
+    np.testing.assert_array_equal(table, [[float(2**63), float(2**64 - 1)]])
+    np.testing.assert_array_equal(indices, [[-2**63, -1]])
+    np.testing.assert_array_equal(unsigned, [[2**63, 2**64 - 1]])
+
+
+def test_tensor_integer_precision_is_not_lost_through_float_normalization():
+    program = all_ops_program()
+    conv = next(op for op in program.ops if op.op == "conv")
+    exact = np.array([[2**53 + 1, 2**53 + 3, 0]], dtype=np.int64)
+    program.tensors[conv.params["cg_idx0"]] = exact
+    recorder, _ = lower(program, engine_cls=Recorder, fuse=False)
+    indices = next(op for op in recorder.ops if op[0] == "conv")[3]["cg_idx0"]
+    np.testing.assert_array_equal(indices, exact)
+
+
+def _minimal_program():
+    from turbomace.program import Program
+
+    program = Program(dict(atomic_numbers=[1], sh_lmax=0, r_max=2.0), [], {"e0": np.array([0.0])})
+    program.add_op("embed", [], "x", dict(irreps_out=[[1, 0, 1]]), dict(table="e0"))
+    program.add_op("energy", ["x"], "energy", dict(scale=1.0, shift=0.0), dict(e0="e0"))
+    return program
+
+
+def test_direct_capsule_consumption_rejects_reuse_and_view_export():
+    program = _minimal_program()
+    description = json.dumps(dict(meta=program.meta, ops=[op.to_json() for op in program.ops]))
+    capsule, head, _ = _core._lower_program(description, program.tensors, False)
+    engine = _isa.cpu.Engine(*head)
+    engine._add_lowered(capsule)
+    with pytest.raises(ValueError, match="already consumed"):
+        engine._add_lowered(capsule)
+    with pytest.raises(ValueError, match="already consumed"):
+        _core._lowered_calls(capsule)
+
+
+def test_exported_capsule_views_survive_engine_construction():
+    program = _minimal_program()
+    description = json.dumps(dict(meta=program.meta, ops=[op.to_json() for op in program.ops]))
+    capsule, head, _ = _core._lower_program(description, program.tensors, False)
+    calls = _core._lowered_calls(capsule)
+    table = calls[0][4]["table"]
+    for module in (_core, _isa.cpu):
+        engine = module.Engine(*head)
+        engine._add_lowered(capsule)
+    del calls, capsule
+    gc.collect()
+    np.testing.assert_array_equal(table, [0.0])
+
+
+def test_referenced_tensor_conversion_error_is_a_python_exception():
+    program = _minimal_program()
+    program.tensors["e0"] = ["not a number"]
+    with pytest.raises(ValueError, match="could not convert"):
+        lower(program, engine_cls=Recorder)
+
+
+def test_native_engine_subclass_keeps_add_op_override():
+    class TracingEngine(_isa.cpu.Engine):
+        def __init__(self, *args):
+            super().__init__(*args)
+            self.calls = []
+
+        def add_op(self, kind, *args):
+            self.calls.append(kind)
+            super().add_op(kind, *args)
+
+    engine, _ = lower(_minimal_program(), engine_cls=TracingEngine)
+    assert engine.calls == ["embed", "energy"]
+
+
+def test_tensor_callback_runtime_error_keeps_its_identity_and_cause():
+    cause = ValueError("underlying conversion")
+    failure = RuntimeError("custom tensor conversion failed")
+
+    class FailingTensor:
+        def __array__(self, *args, **kwargs):
+            raise failure from cause
+
+    program = _minimal_program()
+    program.tensors["e0"] = FailingTensor()
+    with pytest.raises(RuntimeError) as exc:
+        lower(program, engine_cls=Recorder)
+    assert exc.value is failure and exc.value.__cause__ is cause

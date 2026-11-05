@@ -16,6 +16,7 @@ RESERVED : dict of str to int
 
 from __future__ import annotations
 
+import json
 import operator
 import os
 import re
@@ -38,10 +39,6 @@ RESERVED = {"Y": 0, "r": 1, "E": 2}
 # list is faster (fixed cost about 0.9 ms per call; crossover 100-140 atoms, fp32 and fp64, A100, PERF_NOTES.md)
 _CUDA_NL_MIN_ATOMS = 128
 _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-list blocks before larger engine calls
-
-
-def _flat(irreps) -> np.ndarray:
-    return np.asarray([v for b in irreps for v in b], dtype=np.int64).reshape(-1)
 
 
 def _i64(x) -> np.ndarray:
@@ -115,150 +112,38 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
     ValueError
         If the program contains an op kind that cannot be lowered.
     """
-    ids: Dict[str, int] = dict(RESERVED)
-    for op in program.ops:
-        for name in list(op.inputs) + [op.output]:
-            if name not in ids:
-                ids[name] = len(ids)
-    meta = program.meta
-    n_el = len(meta["atomic_numbers"])
-    T = program.tensors
-    calls = []
-    for op in program.ops:
-        a, prm = op.attrs, op.params
-        ints: Dict[str, np.ndarray] = {}
-        reals: Dict[str, np.ndarray] = {}
-        k = op.op
-        if k == "embed":
-            ints["irreps_out"] = _flat(a["irreps_out"])
-            reals["table"] = _f64(T[prm["table"]])
-        elif k in ("linear", "elem_linear"):
-            ints["irreps_in"] = _flat(a["irreps_in"])
-            ints["irreps_out"] = _flat(a["irreps_out"])
-            ints["paths"] = _i64(a["paths"]).reshape(-1)
-            for j in range(len(a["paths"])):
-                w = T[prm[f"w{j}"]]
-                reals[f"w{j}"] = _f64(w)
-                if k == "elem_linear":
-                    ints["n_el"] = _i64([w.shape[0]])
-            if a.get("bias_blocks"):
-                ints["bias_blocks"] = _i64(a["bias_blocks"])
-                for bo in a["bias_blocks"]:
-                    reals[f"b{bo}"] = _f64(T[prm[f"b{bo}"]])
-        elif k in ("radial", "edge_mlp"):
-            b, c, t = a["basis"], a["cutoff"], a["transform"]
-            ints["basis"] = _i64([{"bessel": 0, "gaussian": 1, "chebyshev": 2}[b["type"]]])
-            if b["type"] == "bessel":
-                reals["basis_w"] = _f64(b["w"])
-                reals["prefactor"] = _f64([b["prefactor"]])
-            elif b["type"] == "gaussian":
-                reals["basis_w"] = _f64(b["w"])
-                reals["gcoeff"] = _f64([b["coeff"]])
-            else:
-                ints["n_basis"] = _i64([b["n"]])
-            reals["cutoff_rmax"] = _f64([c["r_max"]])
-            ints["cutoff_p"] = _i64([c["p"]])
-            ints["transform"] = _i64([{"none": 0, "agnesi": 1, "soft": 2}[t["type"]]])
-            if t["type"] == "agnesi":
-                reals["t_q"], reals["t_p"], reals["t_a"] = (_f64([t["q"]]), _f64([t["p"]]),
-                                                            _f64([t["a"]]))
-            elif t["type"] == "soft":
-                reals["t_alpha"] = _f64([t["alpha"]])
-            if t["type"] != "none":
-                reals["radii"] = _f64(t["radii"])
-            ints["apply_cutoff"] = _i64([int(a["apply_cutoff"])])
-            ints["n_out"] = _i64([a["n_out"]])
-            groups, acts, csts, flags, eps = [], [], [], [], []
-            if k == "edge_mlp":
-                reals["r_max"] = _f64([a["r_max"]])
-                ints["mlp_acts"] = _i64([-1 if x is None else ACT_CODES[x["fn"]] for x in a["acts"]])
-                reals["mlp_csts"] = _f64([1.0 if x is None else x["cst"] for x in a["acts"]])
-                reals["w_r"] = _f64(T[prm["w_r"]])
-                for j in range(1, len(a["acts"])):
-                    reals[f"w{j}"] = _f64(T[prm[f"w{j}"]])
-            for g, grp in enumerate(a.get("groups", [])):
-                pair = bool(grp.get("pair_inputs", False))
-                groups += [len(grp["acts"]), 1 if grp["post"] == "tanh_sq" else 0,
-                           grp["col"], grp["ncol"], int(pair)]
-                nl = len(grp["acts"])
-                biases = grp.get("bias", [False] * nl)
-                lneps = grp.get("ln_eps", [None] * nl)
-                for j, act in enumerate(grp["acts"]):
-                    acts.append(-1 if act is None else ACT_CODES[act["fn"]])
-                    csts.append(1.0 if act is None else act["cst"])
-                    flags += [int(biases[j]), int(lneps[j] is not None)]
-                    eps.append(0.0 if lneps[j] is None else lneps[j])
-                    reals[f"g{g}_w{j}"] = _f64(T[prm[f"g{g}_w{j}"]])
-                    if biases[j]:
-                        reals[f"g{g}_b{j}"] = _f64(T[prm[f"g{g}_b{j}"]])
-                    if lneps[j] is not None:
-                        reals[f"g{g}_lng{j}"] = _f64(T[prm[f"g{g}_lng{j}"]])
-                        reals[f"g{g}_lnb{j}"] = _f64(T[prm[f"g{g}_lnb{j}"]])
-                if pair:
-                    reals[f"g{g}_src"] = _f64(T[prm[f"g{g}_src"]])
-                    reals[f"g{g}_tgt"] = _f64(T[prm[f"g{g}_tgt"]])
-            ints["groups"], ints["acts"], reals["csts"] = _i64(groups), _i64(acts), _f64(csts)
-            ints["lflags"], reals["ln_eps"] = _i64(flags), _f64(eps)
-        elif k == "zbl":
-            reals["c"] = _f64(a["c"])
-            reals["radii"] = _f64(a["radii"])
-            reals["Z"] = _f64(a["Z"])
-            reals["a_exp"] = _f64([a["a_exp"]])
-            reals["a_prefactor"] = _f64([a["a_prefactor"]])
-            ints["p"] = _i64([a["p"]])
-        elif k == "conv":
-            ints["irreps_in"] = _flat(a["irreps_in"])
-            ints["irreps_out"] = _flat(a["irreps_out"])
-            ins = []
-            for j, i in enumerate(a["instructions"]):
-                ins += [i["in_block"], i["out_block"], i["sh_off"], i["w_off"]]
-                ints[f"cg_idx{j}"] = _i64(T[prm[f"cg_idx{j}"]])
-                reals[f"cg_val{j}"] = _f64(T[prm[f"cg_val{j}"]])
-            ints["instructions"] = _i64(ins)
-        elif k == "edge_sum":
-            ints["col"] = _i64([a["col"]])
-        elif k == "node_div":
-            reals["a"], reals["b"] = _f64([a["a"]]), _f64([a["b"]])
-        elif k == "add":
-            pass
-        elif k == "gate":
-            ints["irreps_in"] = _flat(a["irreps_in"])
-            ints["irreps_out"] = _flat(a["irreps_out"])
-            ints["n_scalars"] = _i64([a["n_scalars"]])
-            ints["acts"] = _i64([ACT_CODES[a["act_scalars"]["fn"]], ACT_CODES[a["act_gates"]["fn"]]])
-            reals["csts"] = _f64([a["act_scalars"]["cst"], a["act_gates"]["cst"]])
-            ints["gated"] = _i64(a["gated"]).reshape(-1)
-        elif k == "act":
-            ints["fn"] = _i64([ACT_CODES[a["fn"]]])
-            reals["cst"] = _f64([a["cst"]])
-        elif k == "symcon":
-            ints["irreps_in"] = _flat(a["irreps_in"])
-            ints["irreps_out"] = _flat(a["irreps_out"])
-            ints["agnostic"] = _i64([int(a["agnostic"])])
-            for j in range(len(a["blocks"])):
-                ints[f"mono{j}"] = _i64(T[prm[f"mono{j}"]])
-                ints[f"uidx{j}"] = _i64(T[prm[f"uidx{j}"]])
-                reals[f"uval{j}"] = _f64(T[prm[f"uval{j}"]])
-                reals[f"w{j}"] = _f64(T[prm[f"w{j}"]])
-        elif k == "node_input":
-            ints["irreps_out"] = _flat(a["irreps_out"])
-        elif k == "energy":
-            ints["n_scaled"] = _i64([a.get("n_scaled", len(op.inputs))])
-            reals["scale"], reals["shift"] = _f64([a["scale"]]), _f64([a["shift"]])
-            reals["e0"] = _f64(T[prm["e0"]])
-        else:
-            raise ValueError(f"cannot lower op {k}")
-        calls.append((k, [ids[i] for i in op.inputs], ids[op.output], ints, reals))
     if fuse is None:
         metal = getattr(_core, "MetalEngine", None)
         fuse = _nl_fuse_enabled() and not (metal is not None and engine_cls is metal)
-    if fuse:
-        calls, ids = fuse_nl_gate(calls, ids)
-    eng = (engine_cls or _isa.cpu.Engine)(len(ids), n_el, meta["sh_lmax"], meta["r_max"])
+    # The binding borrows and caches contiguous arrays only for roles the canonical builder actually uses.
+    # The resulting Params own their data, so engine construction does not depend on those borrowed arrays.
+    description = json.dumps({"meta": program.meta, "ops": [op.to_json() for op in program.ops]})
+    lowered, head, ids = _native_lowering(_core._lower_program, description, program.tensors, bool(fuse))
+    eng = (engine_cls or _isa.cpu.Engine)(*head)
     eng.set_options(spline, spline_tol, spline_mem_budget)
-    for k, ins, out, ints, reals in calls:
-        eng.add_op(k, ins, out, ints, reals)
+    if "_add_lowered" in type(eng).__dict__:
+        eng._add_lowered(lowered)
+    else:  # callable factories, recorders and subclasses overriding add_op retain the public protocol
+        for kind, inputs, output, ints, reals in _core._lowered_calls(lowered):
+            eng.add_op(kind, inputs, output, ints, reals)
     return eng, ids
+
+
+def _native_lowering(call, *args):
+    """Keep Python's public argument errors at the native lowering boundary."""
+    try:
+        return call(*args)
+    except RuntimeError as exc:
+        message = str(exc)
+        if not message.startswith("tmace:"):
+            raise
+        if message.startswith("tmace: missing key '") and message.endswith("'"):
+            raise KeyError(message[len("tmace: missing key '"):-1]) from None
+        for prefix in ("tmace: missing tensor ", "tmace: unknown activation ",
+                       "tmace: unknown radial basis ", "tmace: unknown radial transform "):
+            if message.startswith(prefix):
+                raise KeyError(message[len(prefix):]) from None
+        raise ValueError(message.removeprefix("tmace: ")) from None
 
 
 def _nl_fuse_enabled() -> bool:
@@ -276,8 +161,8 @@ def fuse_nl_gate(calls, ids):
     ``res`` comes from a linear that is its only consumer and leaves some output blocks without a path
     (the block's ``linear_res`` maps the hidden features to the gate's wider irreps: layer 0 reaches only
     the scalars), that linear is narrowed to the blocks it writes and ``res_blocks`` maps each of its
-    blocks to the gate input block it adds to. The same rewrite is in the native reader
-    (``tmace_reader.cpp``); change them together.
+    blocks to the gate input block it adds to. The native reader and Python both use
+    the canonical rewrite in ``tmace_reader.cpp``.
 
     Parameters
     ----------
@@ -292,67 +177,10 @@ def fuse_nl_gate(calls, ids):
         The rewritten calls and the value ids, renumbered without the removed values (reserved ids
         unchanged).
     """
-    calls = [list(c) for c in calls]
-    producer = {c[2]: j for j, c in enumerate(calls)}
-    uses: Dict[int, int] = {}
-    for c in calls:
-        for v in c[1]:
-            uses[v] = uses.get(v, 0) + 1
-    dead = set()
-    for j, c in enumerate(calls):
-        if c[0] != "gate" or len(c[1]) != 1:
-            continue
-        s = c[1][0]
-        ja = producer.get(s)
-        if ja is None or calls[ja][0] != "add" or uses.get(s) != 1 or ja in dead:
-            continue
-        p, q = calls[ja][1]
-        if p == q:
-            continue
-        jd = None
-        for d_, res in ((p, q), (q, p)):
-            k_ = producer.get(d_)
-            if k_ is not None and calls[k_][0] == "node_div" and uses.get(d_) == 1 and k_ not in dead:
-                jd = k_
-                break
-        if jd is None:
-            continue
-        m1, rho = calls[jd][1]
-        if res in (m1, rho) or m1 == rho:
-            continue
-        xin = calls[j][3]["irreps_in"].reshape(-1, 3)
-        res_blocks = list(range(len(xin)))
-        jr = producer.get(res)
-        if jr is not None and calls[jr][0] in ("linear", "elem_linear") and uses.get(res) == 1 and \
-                "bias_blocks" not in calls[jr][3]:
-            ri, rr = calls[jr][3], calls[jr][4]
-            paths = ri["paths"].reshape(-1, 2)
-            hit = sorted(set(int(bo) for bo in paths[:, 1]))
-            if 0 < len(hit) < len(xin):
-                remap = {bo: k_ for k_, bo in enumerate(hit)}
-                ri = dict(ri)
-                ri["irreps_out"] = ri["irreps_out"].reshape(-1, 3)[hit].reshape(-1)
-                ri["paths"] = np.array([[bi, remap[int(bo)]] for bi, bo in paths], dtype=np.int64).reshape(-1)
-                calls[jr][3] = ri
-                res_blocks = hit
-        ints = dict(c[3])
-        ints["res_blocks"] = _i64(res_blocks)
-        reals = dict(c[4])
-        reals["a"], reals["b"] = calls[jd][4]["a"], calls[jd][4]["b"]
-        calls[j] = ["nl_gate", [m1, rho, res], c[2], ints, reals]
-        dead.update((ja, jd))
-    if not dead:
-        return [tuple(c) for c in calls], ids
-    calls = [c for j, c in enumerate(calls) if j not in dead]
-    used = set(RESERVED.values())
-    for c in calls:
-        used.update(c[1])
-        used.add(c[2])
-    order = sorted(used)
-    new_id = {v: k for k, v in enumerate(order)}
-    calls = [(c[0], [new_id[v] for v in c[1]], new_id[c[2]], c[3], c[4]) for c in calls]
-    ids = {name: new_id[v] for name, v in ids.items() if v in new_id}
-    return calls, ids
+    packed = [(kind, list(inputs), output, {name: _i64(value) for name, value in ints.items()},
+               {name: _f64(value) for name, value in reals.items()})
+              for kind, inputs, output, ints, reals in calls]
+    return _native_lowering(_core._fuse_nl_gate, packed, ids)
 
 
 @dataclass
