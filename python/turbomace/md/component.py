@@ -71,8 +71,12 @@ class Component:
       ``from_dict``);
     * ``needs_virial``: whether ``apply`` reads the virial ``state.W`` (evaluated every step then);
     * ``varies_cell``: whether the component changes the cell (the neighbour list then keeps integer images);
-    * ``state_tags``: per-run state, ``{name: "sys" | "atom"}`` (first dimension systems or atoms), created by
-      :meth:`init_state` and found in ``state.comp_state[k]`` (``k`` the component's index in the ensemble).
+    * ``state_tags``: per-run state, ``{name: "sys" | "atom" | "step"}`` (first dimension systems or atoms), created
+      by :meth:`init_state` and found in ``state.comp_state[k]`` (``k`` the component's index in the ensemble).
+      ``"step"`` is per-atom scratch that lives only inside one step (written at one stage, read at a later stage
+      of the same step, such as the velocity correction of :class:`turbomace.md.GJF`): it moves with atoms that
+      migrate between domains during the step, but checkpoints and requeued batches do not keep it (requeues and
+      checkpoints happen between steps; :meth:`init_state` makes it again).
 
     Subclasses are registered by class name, so :func:`turbomace.md.ensemble_from_dict` restores them (from a
     checkpoint, for example) once their module is imported.

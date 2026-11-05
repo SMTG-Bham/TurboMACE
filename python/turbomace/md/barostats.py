@@ -6,11 +6,18 @@ Written from the papers (formulas in :mod:`turbomace.md.integrators`):
   (2020), eq. 5 with the Euler scheme of their Sec. II.4;
 * :class:`CRescale`, ``anisotropic=True``: V. Del Tatto, P. Raiteri, M. Bernetti and G. Bussi, Appl. Sci. 12, 1139
   (2022), eqs. 2.16-2.17 and 2.27-2.29 under a hydrostatic target, rotations removed.
+* :class:`LangevinPiston`, isotropic: the G-JF Langevin piston, N. Gronbech-Jensen and O. Farago, J. Chem. Phys. 141,
+  194108 (2014) (arXiv:1408.2151), eqs. 11, 13-16 and 32-34;
+* :class:`LangevinPiston`, ``anisotropic=True``: the same discretisation with one piston per cell length, the
+  Langevin piston on independent cell degrees of freedom of D. Quigley and M. I. J. Probert, J. Chem. Phys. 120,
+  11432 (2004) (arXiv:cond-mat/0403756), Sec. IV, restricted to the three lengths (angles fixed).
 
 Units: pressure in GPa, compressibility in 1/GPa, times in fs.
 """
 
 from __future__ import annotations
+
+import math
 
 import torch
 from ase import units
@@ -18,7 +25,7 @@ from ase import units
 from . import integrators as integ
 from .component import Barostat, Stage, finite, positive
 
-__all__ = ["Barostat", "CRescale"]
+__all__ = ["Barostat", "CRescale", "LangevinPiston"]
 
 
 class CRescale(Barostat):
@@ -87,3 +94,130 @@ class CRescale(Barostat):
             st.pos.mul_(mu[st.system][:, None])
             st.vel.div_(mu[st.system][:, None])
             st.set_cell(st.cell * mu[:, None, None], st.volume * mu ** 3)
+
+
+class LangevinPiston(Barostat):
+    """Langevin piston barostat with the G-JF discretisation (Gronbech-Jensen and Farago 2014).
+
+    The volume ``V`` (or, with ``anisotropic=True``, each cell length ``L_mu``) is a coordinate ``X`` of mass ``Q``
+    that follows Langevin dynamics with friction ``Q friction`` in the effective potential of the
+    isothermal-isobaric configurational distribution, ``U_eff = U + P V - N kT ln V`` (their eqs. 9-10). Its force
+    is (their eq. 11, with ``sum f.r = -tr W`` from the engine's virial ``W = dE/dstrain``)
+
+    ``f_V = (N kT - tr W/3)/V - P``, and ``f_mu = (N kT - (h W h^-1)_mu,mu - P V)/L_mu`` per cell length,
+
+    where ``N`` is the structure's number of degrees of freedom over three (``N - 1`` atoms with ``fix_com``): the
+    kinetic energy of the particles is replaced by its average, as the paper argues, so the piston does not see the
+    time-step error of discrete velocities. ``X`` takes the G-JF step of their eqs. 13-16 (one Gaussian of variance
+    ``2 Q friction kT dt`` per step); the particles take their eq. 32,
+    ``r(n+1) = lambda r(n) + (2 lambda/(1 + lambda)) dt u`` with ``lambda = L(n+1)/L(n)`` per cell direction and
+    ``u`` the drift velocity of the thermostat (``b (v + dt f/(2m) + beta/(2m))`` with :class:`turbomace.md.GJF`),
+    and their velocities do not depend on the cell change (eq. 33). For a general cell, ``lambda`` scales the cell
+    vectors: ``h -> diag(lambda) h`` (rows of ``h`` are the cell vectors), positions ``r -> r h^-1 diag(lambda) h``.
+
+    The scheme is the paper's with :class:`turbomace.md.GJF` as the thermostat (its configurational averages and
+    volume fluctuations depend little on the time step); with another thermostat the piston still samples the
+    right ensemble as ``dt -> 0``, and the particles drift with the velocity after the first half kick.
+
+    ``anisotropic=True`` gives each cell length its own piston (a Langevin piston on independent cell degrees of
+    freedom, as Quigley and Probert 2004, Sec. IV, but on the three lengths only, with the cell angles fixed), so an
+    orthorhombic cell stays orthorhombic and its axes relax independently. It samples
+    ``V^N exp(-(U + P V)/kT) dL_x dL_y dL_z``; the isotropic piston samples ``V^N exp(-(U + P V)/kT) dV``.
+
+    The mass is fixed per structure at the start from the input volume: ``Q = (tau/2 pi)^2 / (beta_T V)`` for the
+    volume (the period of small volume oscillations is about ``tau`` if ``beta_T`` is the true compressibility), and
+    ``Q_mu = (tau/2 pi)^2 V / (beta_T L_mu^2)`` per length. The friction damps the piston (critical damping near
+    ``friction = 4 pi/tau``); neither changes the sampled distribution. Needs structures periodic in all three
+    directions.
+
+    Parameters
+    ----------
+    pressure : float
+        Target (hydrostatic) pressure in GPa (default 0).
+    compressibility : float
+        The barostat's estimate of the isothermal compressibility in 1/GPa, used only for the piston mass
+        (default 0.45, water; about 0.005-0.03 for solids).
+    tau : float
+        Period of the piston oscillation in fs (default 1000).
+    friction : float
+        Piston friction coefficient in 1/fs (default 0.005); ``friction * timestep`` must be below 2.
+    anisotropic : bool
+        One piston per cell length instead of one for the volume (default ``False``).
+    """
+
+    stages = (Stage.AFTER_KICK, Stage.POST_STEP)
+    params = ("pressure", "compressibility", "tau", "friction", "anisotropic")
+    state_tags = {"mass": "sys", "vel": "sys"}  # piston mass Q and velocity dX/dt, (S, 1) or (S, 3) per system
+
+    def __init__(self, pressure: float = 0.0, compressibility: float = 0.45, tau: float = 1000.0,
+                 friction: float = 0.005, anisotropic: bool = False):
+        self.pressure = finite("pressure", pressure)
+        self.compressibility = positive("compressibility", compressibility)
+        self.tau = positive("tau", tau)
+        self.friction = positive("friction", friction)
+        if not isinstance(anisotropic, bool):
+            raise ValueError(f"anisotropic must be True or False, got {anisotropic!r}")
+        self.anisotropic = anisotropic
+
+    def _coords(self, cell, volume):
+        """The piston coordinates ``X``: ``(S, 1)`` volumes or ``(S, 3)`` cell lengths."""
+        return torch.linalg.vector_norm(cell, dim=2) if self.anisotropic else volume[:, None]
+
+    def init_state(self, st):
+        beta = self.compressibility / units.GPa  # A^3/eV
+        w2 = (2 * math.pi / (self.tau * units.fs)) ** 2
+        vol = st.volume.to(torch.float64)
+        if self.anisotropic:
+            lengths = self._coords(st.cell, vol)
+            mass = vol[:, None] / (beta * w2 * lengths ** 2)
+        else:
+            mass = 1.0 / (beta * w2 * vol[:, None])
+        return {"mass": mass, "vel": torch.zeros_like(mass)}
+
+    def _force(self, st):
+        """``-dU_eff/dX`` of every system at the current configuration (eV per unit of ``X``)."""
+        p0 = self.pressure * units.GPa
+        nkt = (st.dof / 3.0 * st.kt)[:, None]
+        if self.anisotropic:
+            cell = st.cell
+            g = cell @ st.W @ torch.linalg.inv(cell)  # h W h^-1: dU/dL_mu = (h W h^-1)_mu,mu / L_mu
+            return (nkt - g.diagonal(dim1=1, dim2=2) - p0 * st.volume[:, None]) / self._coords(cell, st.volume)
+        tr_w = st.W.diagonal(dim1=1, dim2=2).sum(1)[:, None]
+        return (nkt - tr_w / 3.0) / st.volume[:, None] - p0
+
+    def apply(self, st, stage):
+        cs, dt = st.cstate, st.dt
+        q = cs["mass"]
+        if stage is Stage.POST_STEP:  # second half kick of the piston with the force at the new cell
+            cs["vel"] = cs["vel"] + (0.5 * dt) * self._force(st) / q
+            return
+        gdt = self.friction * st.timestep
+        if gdt >= 2:
+            raise ValueError(f"LangevinPiston: friction * timestep = {gdt:g} must be below 2")
+        b = 1.0 / (1.0 + 0.5 * gdt)
+        k = q.shape[1]
+        if st.hash_noise:
+            xi = integ.hashed_normals(st.sys_keys, st.nstep, integ.barostat_stream(st.seed))[:, :k]
+        else:
+            xi = torch.randn(q.shape, dtype=torch.float64, device=st.vel.device, generator=st.gen)
+        noise = torch.sqrt(2 * gdt * st.kt[:, None] / q) * xi  # beta~/Q
+        x = self._coords(st.cell, st.volume)
+        yh = cs["vel"] + (0.5 * dt) * self._force(st) / q  # eqs. 13-14 split at the half step
+        ud = b * (yh + 0.5 * noise)
+        x_new = x + dt * ud
+        cs["vel"] = 2 * ud - yh  # a Y + a dt f/(2Q) + b beta~/Q; POST_STEP adds dt f(n+1)/(2Q)
+        lam = x_new / x
+        if not self.anisotropic:
+            lam = lam.pow(1.0 / 3.0)
+            c = 2 * lam / (1 + lam)
+            lam_a, c_a = lam[st.system], c[st.system]
+            st.pos.mul_(lam_a).add_(st.vel * (c_a - 1), alpha=dt)  # eq. 32; the drift adds dt u
+            st.set_cell(st.cell * lam[:, :, None], st.volume * lam[:, 0] ** 3)
+            return
+        cell = st.cell
+        inv = torch.linalg.inv(cell)
+        m = inv @ (lam[:, :, None] * cell)  # r -> r h^-1 diag(lambda) h
+        mc = inv @ ((2 * lam / (1 + lam) - 1)[:, :, None] * cell)  # h^-1 (C - I) h, C = diag(2 lam/(1 + lam))
+        st.pos.copy_(torch.einsum("ni,nij->nj", st.pos, m[st.system])
+                     + dt * torch.einsum("ni,nij->nj", st.vel, mc[st.system]))
+        st.set_cell(lam[:, :, None] * cell, st.volume * lam.prod(1))

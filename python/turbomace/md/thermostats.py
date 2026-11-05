@@ -8,6 +8,8 @@ Written from the papers (see :mod:`turbomace.md.integrators` for the formulas):
   (2007), eq. A7.
 * :class:`Berendsen`: weak coupling to a heat bath, H. J. C. Berendsen, J. P. M. Postma, W. F. van Gunsteren,
   A. DiNola and J. R. Haak, J. Chem. Phys. 81, 3684 (1984), eq. 11.
+* :class:`GJF`: the Gronbech-Jensen-Farago Verlet-type Langevin integrator, N. Gronbech-Jensen and O. Farago,
+  Mol. Phys. 111, 983 (2013) (arXiv:1212.1244), eqs. 19-20 with ``b`` and ``a`` of their eqs. 16 and 21.
 
 Units: times in fs, friction in 1/fs.
 """
@@ -21,7 +23,7 @@ import torch
 from . import integrators as integ
 from .component import Stage, Thermostat, positive
 
-__all__ = ["Berendsen", "Bussi", "Langevin", "Thermostat"]
+__all__ = ["Berendsen", "Bussi", "GJF", "Langevin", "Thermostat"]
 
 
 class Langevin(Thermostat):
@@ -113,3 +115,62 @@ class Berendsen(Thermostat):
         ratio = target / torch.where(ok, k, torch.ones_like(k))
         lam = torch.sqrt((1 + (st.timestep / self.tau) * (ratio - 1)).clamp_min(0))
         st.vel.mul_(torch.where(ok, lam, torch.ones_like(lam))[st.system][:, None])
+
+
+class GJF(Thermostat):
+    """Langevin dynamics with the Gronbech-Jensen-Farago (G-JF) integrator (Mol. Phys. 111, 983 (2013)).
+
+    One step of their eqs. 19-20,
+
+    ``r(n+1) = r(n) + b dt v(n) + b dt^2/(2m) f(n) + b dt/(2m) beta(n+1)``,
+    ``v(n+1) = a v(n) + dt/(2m) (a f(n) + f(n+1)) + (b/m) beta(n+1)``,
+
+    with ``b = 1/(1 + gamma dt/2)``, ``a = (1 - gamma dt/2) b`` (eqs. 16 and 21 with ``alpha = m gamma``) and one
+    Gaussian ``beta`` per degree of freedom and step of variance ``2 m gamma kT dt``. In the velocity-Verlet
+    skeleton: after the first half kick (``w = v(n) + dt f(n)/(2m)``) the drift velocity becomes
+    ``u = b (w + beta/(2m))``, the drift moves the atoms by ``dt u``, and after the second half kick the velocity is
+    corrected by ``u - w`` (since ``a w + b beta/m = 2u - w``); with ``fix_com`` each system's centre-of-mass
+    velocity is removed from ``u``.
+
+    Its configurational sampling is exact for harmonic forces at any stable time step (their Sec. III.B) and depends
+    little on the time step otherwise; the kinetic temperature of the on-site velocities ``v(n)`` is not (for a
+    harmonic mode of frequency ``Omega`` it reads ``1 - (Omega dt)^2/4`` of the target), so at large time steps
+    judge the temperature by configurational measures. It is also the particle integrator of the
+    :class:`turbomace.md.LangevinPiston` barostat (Gronbech-Jensen and Farago, J. Chem. Phys. 141, 194108 (2014)).
+
+    Parameters
+    ----------
+    friction : float
+        Friction coefficient gamma in 1/fs (default 0.01); ``gamma dt`` must be below 2.
+    """
+
+    stages = (Stage.AFTER_KICK, Stage.POST_STEP)
+    params = ("friction",)
+    state_tags = {"dv": "step"}  # u - w, written after the first half kick, added after the second
+
+    def __init__(self, friction: float = 0.01):
+        self.friction = positive("friction", friction)
+
+    def init_state(self, st):
+        return {"dv": torch.zeros_like(st.vel)}
+
+    def apply(self, st, stage):
+        if stage is Stage.POST_STEP:
+            st.vel.add_(st.cstate["dv"])
+            return
+        gdt = self.friction * st.timestep
+        if gdt >= 2:
+            raise ValueError(f"GJF: friction * timestep = {gdt:g} must be below 2 (a = (1 - gamma dt/2) b < 0 "
+                             "makes the velocities oscillate)")
+        b = 1.0 / (1.0 + 0.5 * gdt)
+        # beta/m: per atom standard deviation sqrt(2 gamma dt kT/m), velocity units
+        sigma = st.cached(("gjf_sigma", gdt), lambda: torch.sqrt(2 * gdt * st.kt[st.system] * st.inv_mass)[:, None])
+        if st.hash_noise:
+            xi = integ.hashed_normals(st.keys, st.nstep, integ.langevin_stream(st.seed))
+        else:
+            xi = torch.randn(st.vel.shape, dtype=st.vel.dtype, device=st.vel.device, generator=st.gen)
+        w = st.vel.clone()
+        st.vel.addcmul_(xi, sigma, value=0.5).mul_(b)  # u = b (w + beta/(2m))
+        if st.fix_com:
+            st.remove_com_velocity()
+        st.cstate["dv"] = st.vel - w

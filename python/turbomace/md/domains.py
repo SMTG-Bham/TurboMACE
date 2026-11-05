@@ -265,9 +265,9 @@ class _DomainState(MDState):
         self.volume = volume
 
     def atom_state(self):
-        """The components' per-atom state (it moves with the atoms)."""
+        """The components' per-atom state, including the in-step scratch (it moves with the atoms)."""
         return {(k, name): st[name] for k, (c, st) in enumerate(zip(self.comps, self.comp_state))
-                for name, tag in c.state_tags.items() if tag == "atom"}
+                for name, tag in c.state_tags.items() if tag in ("atom", "step")}
 
     def set_atom_state(self, moved):
         for (k, name), v in moved.items():

@@ -199,6 +199,8 @@ class _Batch(MDState):
                 if it.comp_state is None:
                     continue
                 for name, tag in c.state_tags.items():
+                    if tag == "step":  # scratch inside one step: made again by init_state
+                        continue
                     rows = self.offsets[j], self.offsets[j + 1]
                     dst = self.comp_state[k][name]
                     src = torch.as_tensor(it.comp_state[k][name], device=dev)
@@ -217,7 +219,7 @@ class _Batch(MDState):
         for c, st in zip(self.comps, self.comp_state):
             sl = slice(self.offsets[j], self.offsets[j + 1])
             out.append({name: (st[name][j] if tag == "sys" else st[name][sl]).cpu().numpy().copy()
-                        for name, tag in c.state_tags.items()})
+                        for name, tag in c.state_tags.items() if tag != "step"})
         return out
 
 
@@ -427,7 +429,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     r_list = tm.r_max + cfg["skin"]
     stepper = MDStepper(cfg["ensemble"])
     varies_cell, needs_virial = stepper.varies_cell, stepper.needs_virial
-    stateful = any(c.state_tags for c in cfg["ensemble"].components)
+    stateful = any(tag != "step" for c in cfg["ensemble"].components for tag in c.state_tags.values())
     steps = cfg["steps"]
     log_every, traj_every = cfg["log_interval"], cfg["traj_interval"]
     f64 = torch.float64
