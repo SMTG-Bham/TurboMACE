@@ -127,6 +127,7 @@ Installation <installation>
 User guide <workflow/index>
 Configuration <workflow/configuration>
 Performance <workflow/performance>
+Benchmark plan <workflow/benchmark-plan>
 Validation <workflow/validation>
 HPC <workflow/hpc>
 Examples <examples/index>
