@@ -20,10 +20,10 @@ Each result holds the final `ase.Atoms`, with a `SinglePointCalculator` that sto
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `optimizer` | `LBFGS()` | `FIRE(...)`, `FIRE2(...)`, `FIRE2(abc=True)` (ABC-FIRE), `LBFGS(...)` or `BFGS(...)` (see below). The object is not changed by a run |
+| `optimizer` | `LBFGS()` | `FIRE(...)`, `FIRE2(...)`, `FIRE2(abc=True)` (ABC-FIRE), `LBFGS(...)`, `BFGS(...)`, `LBFGSLineSearch(...)`, `BFGSLineSearch(...)` or `MDMin(...)` (see below). The object is not changed by a run |
 | `cell` | `ExpCell()` | `NoCell()` relaxes positions at a fixed cell (molecules and slabs; no stress computation). `ExpCell(pressure, mask, hydrostatic_strain, constant_volume)` relaxes the cell too and needs all three directions periodic (see below) |
 | `fmax` | `0.01` | Convergence threshold (eV/Å): the largest atomic force and, for a variable cell, the largest row of the cell force |
-| `steps` | `1500` | Maximum optimiser steps per structure |
+| `steps` | `1500` | Maximum optimiser steps per structure. A step is one evaluation, so the trial points of a line search count |
 | `skin` | `0.5` | Verlet skin (Å) of the neighbour list |
 | `max_atoms` | auto | Atom budget of a batch. On CUDA it is estimated from free device memory and halved after an out-of-memory error; on the CPU it is 4096 |
 | `max_systems` | unlimited | Cap on the structures in a batch |
@@ -42,13 +42,23 @@ a string, `relax_cell`, `pressure` and `optimizer_kwargs` (the API before #48) a
 
 ## Optimisers
 
-All five optimisers run batched on the device, with float64 state. Each structure has its own step size, history and convergence flag. The defaults are the published ones and match ASE's documented defaults. The constructors check their arguments (positive, finite; fractions in (0, 1]; integer counts), every object has a `repr` that is its constructor call, and `to_dict()` / `Optimizer.from_dict` round-trip it. A run uses a copy, so one object can drive several runs (for example `MultiGPU.relax`'s threads).
+All the optimisers run batched on the device, with float64 state. Each structure has its own step size, history and convergence flag. The defaults are the published ones and match ASE's documented defaults. The constructors check their arguments (positive, finite; fractions in (0, 1]; integer counts), every object has a `repr` that is its constructor call, and `to_dict()` / `Optimizer.from_dict` round-trip it. A run uses a copy, so one object can drive several runs (for example `MultiGPU.relax`'s threads).
 
 - **FIRE** (`FIRE(dt=0.1, maxstep=0.2, dtmax=1.0, n_min=5, finc=1.1, fdec=0.5, astart=0.1, fa=0.99)`): Bitzek et al., Phys. Rev. Lett. 97, 170201 (2006). Explicit Euler, with the step capped at `maxstep` Å per structure.
 - **FIRE 2.0** (`FIRE2(dt=0.1, maxstep=0.2, dtmax=1.0, dtmin=2e-3, n_min=20, ...)`): Guénolé et al., Comput. Mater. Sci. 175, 109584 (2020). Semi-implicit Euler with an initial delay of 20 steps, and a half step back after an uphill step. The step back is bounded by the step actually taken.
 - **ABC-FIRE** (`FIRE2(abc=True)`): Echeverri Restrepo and Andric, Comput. Mater. Sci. 218, 111978 (2023). FIRE 2.0 with bias-corrected mixing and a velocity cap per component.
 - **L-BFGS** (`LBFGS(maxstep=0.2, memory=20, alpha=70)`): Nocedal and Wright, *Numerical Optimization*, Algorithm 7.4. `memory` stored pairs, scaled initial Hessian. The longest row of a step is capped at `maxstep` Å.
 - **BFGS** (`BFGS(maxstep=0.2, alpha=70)`): the inverse-Hessian update (Nocedal and Wright, eq. 6.17). Initial Hessian 70 eV/Å² as in ASE. A pair with non-positive curvature is skipped. It stores a dense matrix per structure, so batches of large cells are limited by a 2 GiB budget.
+- **MDMin** (`MDMin(dt=0.2, maxstep=0.2)`): quick-min, Jónsson, Mills and Jacobsen, in *Classical and Quantum Dynamics in Condensed Phase Simulations* (World Scientific, 1998), p. 385. Unit-mass dynamics whose velocity is projected on the force before every step and zeroed when it points uphill; semi-implicit Euler, the longest row of a step capped at `maxstep` Å.
+- **L-BFGS and BFGS with a line search** (`LBFGSLineSearch(maxstep=0.2, memory=20, alpha=70, c1=1e-4, c2=0.9, max_trials=20)`, `BFGSLineSearch(maxstep=0.2, alpha=70, c1=1e-4, c2=0.9, max_trials=20)`): the directions of L-BFGS (Algorithm 7.4, scaling eq. 7.20) and BFGS (eq. 6.17, initial scaling eq. 6.20), and a step length that satisfies the strong Wolfe conditions (Nocedal and Wright, eqs. 3.7a-b, constants `c1` and `c2`), found by Algorithms 3.5 (bracketing) and 3.6 (zoom) with cubic interpolation (eq. 3.59) safeguarded by bisection. The first trial is the full quasi-Newton step, shortened so that no row moves more than `maxstep` Å from the start of the line. A line search that needs more than `max_trials` trials restarts from the best point with the initial Hessian. Use them when L-BFGS oscillates: on a 13-atom argon cluster stretched into the concave tail of the potential, `LBFGS()` needs about 230 force calls and `LBFGSLineSearch()` 18.
+
+| Optimiser | Parameters (units) | Reference |
+| --- | --- | --- |
+| `LBFGSLineSearch` | `maxstep` (Å), `memory`, `alpha` (eV/Å²), `c1`, `c2` (`0 < c1 < c2 < 1`), `max_trials` | Nocedal and Wright, *Numerical Optimization*, 2nd ed. (2006), Alg. 7.4, 3.5, 3.6 |
+| `BFGSLineSearch` | `maxstep` (Å), `alpha` (eV/Å²), `c1`, `c2`, `max_trials` | same book, eqs. 6.17, 6.20, Alg. 3.5, 3.6 |
+| `MDMin` | `dt` (as FIRE's, unit masses), `maxstep` (Å) | Jónsson, Mills and Jacobsen (1998), section 2.3 |
+
+A line search needs several evaluations per iteration. The driver does not change for it: every step evaluates each live structure once and passes the forces and, for an optimiser whose class sets `needs_energy`, the objective (the energy, or the enthalpy `E + pV` with `ExpCell`, `CellFilter.objective`) to `step`. Each structure keeps its own phase (new direction, bracketing, zoom) on the device and returns the displacement to its next trial point, so structures in different phases share a batch, nothing synchronises with the host, and a structure's trajectory does not depend on the batch. `RelaxResult.steps` counts these evaluations. A new line-search optimiser subclasses `turbomace.relax.LineSearchOptimizer` and supplies only its inverse Hessian (`hess_tags`, `hess_state`, `hess_apply`, `hess_update`, `hess_reset`).
 
 ## Many GPUs
 
@@ -57,8 +67,10 @@ job with `turbomace.dd` (one GPU per rank, the model on it; every rank calls it 
 fixed or variable cell. Each rank's atoms are the optimiser's rows (positions in the starting frame) and the three
 cell rows of a variable cell live on rank 0; the optimisers run unchanged with their per-structure sums and
 maxima reduced over the ranks, so every rank takes the same decisions, and atoms that move to another domain take
-their optimiser state (FIRE velocities, L-BFGS history) along. The grid's cell follows the relaxed cell. BFGS
-gathers its rows on every rank (atom-id order) and uses rank 0's step, within the same 2 GiB dense-matrix budget as
+their optimiser state (FIRE velocities, L-BFGS history) along. The grid's cell follows the relaxed cell. MDMin and
+`LBFGSLineSearch` run the same way (the energy is the total over the ranks, so every rank takes the same line-search
+decisions; not yet run on GPUs, #45). BFGS and `BFGSLineSearch`
+gather their rows on every rank (atom-id order) and use rank 0's step, within the same 2 GiB dense-matrix budget as
 on one GPU (about 5,000 atoms). `balance=True` balances the domains by neighbour counts first. The result is the
 single-GPU one to rounding (`tests/test_md_domains.py`: eight ranks against one GPU). L-BFGS is sensitive to
 rounding on rough energy surfaces: on the synthetic test model a 1e-12 Å change of the start already grows to
@@ -116,7 +128,7 @@ Lists are built at `r_max + skin` and reused under the same strain-aware rule as
 
 ## Accuracy and speed
 
-The tests in `tests/test_relax.py` check, for all five optimisers, that the relaxer reaches the same minima as ASE's optimisers with `FrechetCellFilter`. They use a smooth Lennard-Jones potential, so the minima are unique:
+The tests in `tests/test_relax.py` check, for FIRE, FIRE 2.0, ABC-FIRE, L-BFGS and BFGS, that the relaxer reaches the same minima as ASE's optimisers with `FrechetCellFilter`. They use a smooth Lennard-Jones potential, so the minima are unique:
 
 - **Variable cell:** at `fmax` 1e-5, energy within 1e-8 eV/atom and cell lengths within 5e-4 Å. Soft argon lets a converged cell sit anywhere within the force threshold: at `fmax` 1e-4 two correct runs still differ by up to about 2e-3 Å.
 - **Fixed cell:** energy within 1e-6 eV/atom at `fmax` 1e-4, also for a cluster.
@@ -126,5 +138,7 @@ They also check that:
 - the step counts follow ASE's for the same algorithm;
 - returned energies, forces and stresses equal a fresh calculator's;
 - the refill policies give identical results.
+
+`tests/test_relax_linesearch.py` checks `LBFGSLineSearch`, `BFGSLineSearch` and `MDMin` against ASE's optimisers of the same names (black box): the same minima at fixed cell (crystals and a cluster, 1e-6 eV/atom) and at variable cell with and without pressure (enthalpy within 1e-8 eV/atom, cell lengths within 5e-4 Å); that every accepted step satisfies the strong Wolfe conditions; fewer force calls than `LBFGS` where it oscillates; and that trajectories do not depend on batching or refills.
 
 `python -m bench.compare_relax` compares speed and final energies against torch-sim's `optimize` with `TorchSimModel` (see {doc}`performance`).
