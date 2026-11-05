@@ -1,7 +1,9 @@
 """The extension point of :func:`turbomace.md.md`: thermostats and barostats as components of an ensemble.
 
 The driver runs one velocity-Verlet skeleton per step and calls every component of the ensemble at the named
-stages it declares (:class:`Stage`), in the order thermostat, barostat:
+stages it declares (:class:`Stage`), in the order thermostat, barostat (at ``PRE_STEP`` the reverse order, barostat,
+thermostat, so that a pair of components acting at ``PRE_STEP`` and ``POST_STEP`` composes into a symmetric,
+time-reversible splitting):
 
 1. ``PRE_STEP``: before the first half kick;
 2. half kick ``v += (dt/2) f/m``;
@@ -11,6 +13,8 @@ stages it declares (:class:`Stage`), in the order thermostat, barostat:
 5. force evaluation (with the virial ``W`` when a component asks for it, :attr:`Component.needs_virial`);
 6. half kick;
 7. ``POST_STEP``: after the second half kick (stochastic velocity rescaling, cell rescaling).
+
+A component may move the cell (``state.set_cell``) at any stage; positions are moved by the component.
 
 A component never sees the batching or the domain decomposition: it acts on an :class:`turbomace.md.stepper.MDState`
 (per-atom tensors of this process, per-system tensors of the batch, and :meth:`~turbomace.md.stepper.MDState.sum`,

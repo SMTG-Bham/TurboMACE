@@ -426,7 +426,11 @@ def md_domains(structures, model, ensemble, temperature=300.0, timestep=1.0, ste
             writer.write(0, at)
     while step < steps and not failed:
         st.nstep = step + 1
-        stepper.before_forces(st)
+        try:
+            stepper.before_forces(st)
+        except CellRejected:  # a component moved the cell (e.g. in the drift) beyond what the domains allow
+            failed = True
+            break
         try:
             due = rule.due()
         except FloatingPointError:

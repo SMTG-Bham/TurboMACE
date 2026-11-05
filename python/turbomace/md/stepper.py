@@ -71,6 +71,9 @@ class MDStepper:
         comps = ensemble.components
         self.ensemble = ensemble
         self.at = {stage: [(k, c) for k, c in enumerate(comps) if stage in c.stages] for stage in Stage}
+        # PRE_STEP mirrors POST_STEP (barostat, then thermostat), so components acting at both compose into a
+        # symmetric, time-reversible splitting of the step
+        self.at[Stage.PRE_STEP].reverse()
         self.split_drift = bool(self.at[Stage.MID])
         self.needs_virial = ensemble.needs_virial
         self.varies_cell = ensemble.varies_cell
