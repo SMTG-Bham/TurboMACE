@@ -327,7 +327,9 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
         ``ExpCell(pressure=0.0, ...)`` (default: relax the cell too, all three directions periodic; ``pressure`` in
         eV/Angstrom^3, the enthalpy ``E + pV`` is minimised and the reported energy is ``E``; ``mask``,
         ``hydrostatic_strain`` and ``constant_volume`` constrain it) or ``NoCell()`` (positions only at a fixed
-        cell; molecules and slabs). See :mod:`turbomace.relax.filters`.
+        cell; molecules and slabs). ``FrechetCell`` (``ExpCell`` with a ``cell_factor``), ``UnitCell`` (the
+        deformation gradient as a linear variable) and ``StrainCell`` (symmetric strain, atoms at fixed
+        fractional coordinates) take the same options. See :mod:`turbomace.relax.filters`.
     fmax : float, optional
         Convergence threshold in eV/Angstrom on the largest atomic force and, for a variable cell,
         on the largest row of the cell force (default 0.01).
@@ -378,7 +380,8 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
         For an optimiser or cell that is not an :class:`Optimizer` or :class:`CellFilter` (the old strings
         included), an unknown batching mode or refill policy, a non-positive or non-finite ``fmax``,
         non-positive or non-integer ``steps``, invalid batch limits, a negative or non-finite ``skin``, or
-        ``ExpCell`` with a structure that is not periodic in all three directions. Batch limits must be
+        a variable-cell filter (``ExpCell``, ``FrechetCell``, ``UnitCell``, ``StrainCell``) with a structure that
+        is not periodic in all three directions. Batch limits must be
         positive integers or ``None``.
     """
     from ..model import as_model
@@ -770,6 +773,8 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps):
     if relax_cell:
         cell_f, f_atoms, vol = b.cellf.gradients(b.x_cell, b.cf, cell, forces, res["dE_dstrain"], b.system)
         fc = torch.linalg.vector_norm(cell_f, dim=-1).amax(-1)
+        if not b.cellf.relax_positions:  # the atoms follow the cell: only the cell forces converge
+            fa = torch.where(torch.isfinite(fa), torch.zeros_like(fa), fa)
         f_rows = torch.cat([f_atoms, cell_f.reshape(-1, 3)])
         x_rows = torch.cat([b.s, b.x_cell.reshape(-1, 3)])
         stress = res["dE_dstrain"] / vol.view(-1, 1, 1)
@@ -793,6 +798,8 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps):
     dx = opt.step(b.opt_state, lay, x_rows, f_rows, live)
     b.steps = b.steps + live.to(torch.int64)
     n = b.n_atoms
+    if relax_cell and not b.cellf.relax_positions:
+        dx[:n] = 0.0  # fractional coordinates fixed (their force rows are zero already)
     b.s = b.s + dx[:n]
     if relax_cell:
         b.x_cell, runaway = b.cellf.advance(b.x_cell, dx[n:].view(-1, 3, 3), b.cf, live)

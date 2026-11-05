@@ -22,11 +22,9 @@ import numpy as np
 import torch
 
 from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, expm
-from .filters import ExpCell, NoCell
 from .optimizers import BFGS, FIRE, FIRE2, LBFGS, Layout
 
 DOMAIN_OPTIMIZERS = (FIRE, FIRE2, LBFGS, BFGS)  # classes whose sums run through DistLayout (BFGS: gathered rows)
-DOMAIN_CELLS = (NoCell, ExpCell)
 
 
 @dataclass
@@ -62,8 +60,10 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
     if type(optimizer) not in DOMAIN_OPTIMIZERS:
         raise ValueError(f"domains= runs {', '.join(c.__name__ for c in DOMAIN_OPTIMIZERS)}, not {optimizer!r}")
     cellf = cell
-    if type(cellf) not in DOMAIN_CELLS:
-        raise ValueError(f"domains= runs the cell filters {', '.join(c.__name__ for c in DOMAIN_CELLS)}, not {cellf!r}")
+    if not cellf.supports_domains:
+        raise NotImplementedError(
+            f"domains= runs the cell filters NoCell, ExpCell and FrechetCell, not {cellf!r}: the linear cell "
+            "variables (UnitCell, StrainCell) are implemented for the single-device batched relax only")
     relax_cell, pressure = cellf.variable_cell, cellf.pressure
     if not math.isfinite(fmax) or fmax <= 0:
         raise ValueError("fmax must be positive and finite")
@@ -86,7 +86,8 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
     opt = optimizer.fresh()
     stats = RelaxStats(max_atoms=n_total, batch_atoms=[n_total])
     live = torch.ones(1, dtype=torch.bool, device=dev)
-    cf = float(n_total)  # the cell rows are scaled by the number of atoms (single-GPU path)
+    # the cell rows are scaled by the number of atoms or the filter's cell_factor (as on one GPU)
+    cf = float(cellf.row_scale(torch.tensor([float(n_total)], dtype=torch.float64))[0])
 
     dom.build()
     if balance is not None:
