@@ -9,15 +9,16 @@ step. Ensembles (:class:`NVE`, :class:`NVT`, :class:`NPT`) are built from thermo
 :mod:`turbomace.md.component` (how to add a method) and ``docs/workflow/md.md``.
 """
 
-from ..constraints import (Constraint, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom, FixedLine,
+from ..constraints import (Constraint, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom, FixInternals, FixedLine,
                            FixedPlane, Hookean)
 from .barostats import Barostat, BerendsenBarostat, CRescale, LangevinPiston
 from .component import Stage
+from .contour import Contour, ContourExploration
 from .driver import LOG_DTYPE, MDFrame, MDResult, MDStats, md
 from .ensembles import NPT, NVE, NVT, Ensemble, ensemble_from_dict
 from .melchionna import Melchionna, MelchionnaThermostat
 from .mtk import MTK, IsotropicMTK, MaskedMTK
-from .thermostats import GJF, Andersen, Berendsen, Bussi, Langevin, NoseHooverChain, Thermostat
+from .thermostats import GJF, Andersen, Berendsen, Bussi, Langevin, NoseHooverChain, Thermostat, VECLangevin
 
 
 def checkpoint_ensemble(checkpoint_dir):
@@ -28,8 +29,9 @@ def checkpoint_ensemble(checkpoint_dir):
     return None if saved is None else ensemble_from_dict(saved["ensemble"])
 
 
-__all__ = ["Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "CRescale", "Constraint", "Ensemble",
-           "ExternalForce", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixedLine", "FixedPlane", "GJF",
+__all__ = ["Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "CRescale", "Constraint", "Contour",
+           "ContourExploration", "Ensemble",
+           "ExternalForce", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixInternals", "FixedLine", "FixedPlane", "GJF",
            "Hookean", "IsotropicMTK", "LOG_DTYPE", "Langevin", "LangevinPiston", "MDFrame", "MDResult", "MDStats", "MTK",
-           "MaskedMTK", "Melchionna", "MelchionnaThermostat", "NPT", "NVE", "NVT", "NoseHooverChain", "Stage", "Thermostat",
+           "MaskedMTK", "Melchionna", "MelchionnaThermostat", "NPT", "NVE", "NVT", "NoseHooverChain", "Stage", "Thermostat", "VECLangevin",
            "checkpoint_ensemble", "ensemble_from_dict", "md"]

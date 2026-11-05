@@ -263,7 +263,7 @@ def test_ase_constraints_convert():
     from ase.constraints import FixCartesian as AseFixCartesian
     from ase.constraints import FixCom as AseFixCom
     from ase.constraints import FixedLine as AseFixedLine
-    from ase.constraints import FixInternals
+    from ase.constraints import FixScaled
     from ase.constraints import Hookean as AseHookean
 
     at = Atoms("Ar4", positions=np.eye(4, 3) * 2, cell=[8.0] * 3, pbc=True)
@@ -275,7 +275,7 @@ def test_ase_constraints_convert():
         FixAtoms([0]), FixCom(), FixedLine([1], (0, 0, 1)), FixedPlane([2], (0, 1, 0)),
         FixCartesian([3], (True, False, False)), FixBondLengths([(0, 1), (1, 2)]), FixBondLengths([(2, 3)]),
         Hookean(0, 1, 2.0, 1.0), Hookean(2, (1.0, 1.0, 1.0), 1.0, 0.5), ExternalForce(0, 3, 0.1)]
-    at.set_constraint(FixInternals(bonds=[(2.0, (0, 1))]))
+    at.set_constraint(FixScaled(0, mask=(True, False, False)))  # no equivalent (FixInternals now converts)
     with pytest.raises(ValueError, match="no unambiguous"):
         md(at, LJModel(), steps=1)
     md(at, LJModel(), steps=1, constraints=None)  # ignored on request

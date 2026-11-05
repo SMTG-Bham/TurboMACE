@@ -246,6 +246,14 @@ def unrotate(cell, ref_cell):
 _ANDERSEN_BASE = 1 << 20  # streams far from the other thermostats' 2 seed + 2 .. 2 seed + 5
 
 
+_VEC_BASE = 1 << 21  # the second normal of the Vanden-Eijnden-Ciccotti step (its first is langevin_stream)
+
+
+def vec_stream(seed: int) -> int:
+    """Noise stream of the second normal ``eta`` of :class:`turbomace.md.VECLangevin`."""
+    return _VEC_BASE + int(seed)
+
+
 def andersen_streams(seed: int):
     """(collision decisions, new velocities) noise streams of the Andersen thermostat."""
     return _ANDERSEN_BASE + 2 * int(seed), _ANDERSEN_BASE + 2 * int(seed) + 1

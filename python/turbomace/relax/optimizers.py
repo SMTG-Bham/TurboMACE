@@ -516,6 +516,48 @@ class MDMin(Optimizer):
         return dr * lv
 
 
+def cell_row_mask(lay: Layout) -> torch.Tensor:
+    """``[R]`` bool: the rows that are a system's cell variable (none at a fixed cell)."""
+    if lay.cell_sys is None or lay.cell_dense is None:
+        return torch.zeros_like(lay.row_local, dtype=torch.bool)
+    start = torch.full((lay.n_sys,), torch.iinfo(torch.int64).max, dtype=torch.int64, device=lay.row_local.device)
+    start[lay.cell_sys] = lay.cell_dense[:, 0] // 3
+    return lay.row_local >= start[lay.row_sys]
+
+
+class GradientDescent(Optimizer):
+    """Steepest descent with a fixed step, ``x <- x + lr f`` (the update of torch-sim's ``gradient_descent``, whose
+    documented learning rates are ``pos_lr`` 0.01 and ``cell_lr`` 0.1).
+
+    Parameters
+    ----------
+    lr : float
+        Step per unit force for the atom rows, Angstrom^2/eV (default 0.01).
+    cell_lr : float or None
+        The same for the cell rows of a variable cell (in the filter's cell variable; default 0.1, torch-sim's).
+        ``None`` uses ``lr``.
+    maxstep : float
+        Longest row displacement per step (Angstrom, default 0.2).
+    """
+
+    tags: dict = {}
+    params = ("lr", "cell_lr", "maxstep")
+
+    def __init__(self, lr=0.01, cell_lr=0.1, maxstep=0.2):
+        super().__init__(maxstep)
+        self.lr = _positive("lr", lr)
+        self.cell_lr = None if cell_lr is None else _positive("cell_lr", cell_lr)
+
+    def new_state(self, n_rows, n_sys, max_rows, like):
+        return {}
+
+    def step(self, st, lay, x, f, live):
+        rate = torch.full((f.shape[0], 1), self.lr, dtype=f.dtype, device=f.device)
+        if self.cell_lr is not None:
+            rate = torch.where(cell_row_mask(lay)[:, None], torch.full_like(rate, self.cell_lr), rate)
+        return cap_rows(lay, rate * f, self.maxstep) * lay.rows(live)
+
+
 GPA_PER_EV_A3 = 160.21766208  # 1 eV/Angstrom^3 in GPa
 
 
