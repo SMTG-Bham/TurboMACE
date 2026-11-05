@@ -269,7 +269,6 @@ def _program_hash(program):
 
 def _model(case):
     """Construct fixtures using the public mace-torch model API only."""
-    import numpy as np
     import torch
     from turbomace.export.mace_export import export_model
     from turbomace.program import Program
@@ -284,33 +283,9 @@ def _model(case):
         model = model.double().eval()
         source = {"file_sha256": _file_hash(spec["path"])}
     else:
-        from e3nn import o3
-        from mace import modules
-        from mace.modules import blocks
+        from turbomace._testing import make_model
 
-        torch.manual_seed(spec["seed"])
-        variant = VARIANTS[spec["variant"]]
-        block = variant.get("block", "RealAgnosticResidualInteractionBlock")
-        cls = getattr(blocks, block)
-        first = getattr(blocks, variant.get("first_block", block))
-        model = modules.ScaleShiftMACE(
-            r_max=4.5, num_bessel=6, num_polynomial_cutoff=5, max_ell=3,
-            interaction_cls=cls, interaction_cls_first=first,
-            num_interactions=variant.get("num_interactions", 2), num_elements=3,
-            hidden_irreps=o3.Irreps(variant.get("hidden", "16x0e+16x1o")),
-            MLP_irreps=o3.Irreps("8x0e"),
-            atomic_energies=np.random.default_rng(spec["seed"]).normal(size=3),
-            avg_num_neighbors=7.3, atomic_numbers=[1, 6, 8], correlation=3,
-            gate=torch.nn.functional.silu, pair_repulsion=variant.get("pair_repulsion", False),
-            distance_transform=variant.get("distance_transform", "None"),
-            apply_cutoff=True, use_reduced_cg=False, use_agnostic_product=False,
-            radial_MLP=[16, 16], radial_type="bessel",
-            atomic_inter_scale=1.3, atomic_inter_shift=-0.2)
-        # Exercise every weight path, including initially zero readouts.
-        with torch.no_grad():
-            for parameter in model.parameters():
-                parameter.add_(0.3 * torch.randn_like(parameter))
-        model = model.double().eval()
+        model = make_model(**VARIANTS[spec["variant"]], seed=spec["seed"])
         source = {"synthetic_factory_version": 1, "spec": spec}
     return export_model(model), model, source
 
@@ -318,17 +293,17 @@ def _model(case):
 def _structures(case, atomic_numbers):
     import numpy as np
     from ase import Atoms
-    from ase.build import bulk
 
     spec = case["structure"]
+    if spec["kind"] == "bulk":
+        from turbomace._testing import bulk_structures
+
+        return bulk_structures(8 * spec["repeat"] ** 3, case["batch"], atomic_numbers, seed=spec["seed"])
     atoms = []
     for system in range(case["batch"]):
         seed = spec["seed"] + system
         rng = np.random.default_rng(seed)
-        if spec["kind"] == "bulk":
-            at = bulk("C", "diamond", a=5.43, cubic=True).repeat((spec["repeat"],) * 3)
-            at.rattle(0.05, seed=seed)
-        elif spec["kind"] == "triclinic":
+        if spec["kind"] == "triclinic":
             at = Atoms("CC", positions=[[0, 0, 0], [1.1, 0.3, 0.2]],
                        cell=[[2.6, 0.1, 0.0], [0.3, 2.4, 0.1], [0.0, 0.2, 2.7]], pbc=True)
             at = at.repeat((spec["repeat"],) * 3)
