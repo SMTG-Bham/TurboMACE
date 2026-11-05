@@ -3,8 +3,8 @@
 Eight ranks (2x2x2 domains) share the available GPUs through gloo, as in tests/test_dd.py. With counter-based
 noise (``noise="hash"``) MD on one GPU and over the domains follows the same trajectory to rounding for NVE,
 Langevin (with fresh Maxwell-Boltzmann velocities), Bussi, NpT with either thermostat (stochastic cell rescaling)
-and with load balancing; FIRE, FIRE 2.0, L-BFGS and BFGS relaxations, at fixed and variable cell, take the same
-steps to the same positions. A run checkpointed and resumed through md(...) equals an unbroken one, and per-rank
+and with load balancing; FIRE, FIRE 2.0, L-BFGS and BFGS relaxations, at fixed and variable cell, and CellAwareBFGS
+at variable cell take the same steps to the same positions. A run checkpointed and resumed through md(...) equals an unbroken one, and per-rank
 trajectory files hold the gathered frames. Logs and results come back in the single-GPU form.
 """
 
@@ -43,7 +43,7 @@ DOMAINS_ONLY = ("balance",)
 # steps per optimiser: L-BFGS amplifies rounding on this rough synthetic landscape (one GPU alone: a 1e-12 A
 # perturbation grows to 3e-7 A in 40 steps and to 28 eV in 80), FIRE does not
 RELAX_CASES = {"fire": 80, "fire2": 80, "lbfgs": 20, "fire_cell": 60, "lbfgs_cell": 20, "bfgs": 20,
-               "bfgs_cell": 20}
+               "bfgs_cell": 20, "cabfgs_cell": 20}
 LOG_FIELDS = ("step", "energy", "kinetic", "temperature", "pressure", "volume")
 MD_KW = dict(timestep=2.0, steps=30, skin=SKIN, log_interval=10, seed=3, trajectory_interval=15)
 RELAX_KW = dict(fmax=0.05, skin=SKIN)  # the synthetic model's minimum is far: a fixed number
@@ -68,12 +68,12 @@ def _relax_structure(small=False):
 
 
 def _relax_args(case, n):
-    from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, ExpCell, NoCell
+    from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, CellAwareBFGS, ExpCell, NoCell
 
     opt = case.split("_")[0]
-    optimizer = {"fire": FIRE(), "fire2": FIRE2(), "lbfgs": LBFGS(), "bfgs": BFGS()}[opt]
+    optimizer = {"fire": FIRE(), "fire2": FIRE2(), "lbfgs": LBFGS(), "bfgs": BFGS(), "cabfgs": CellAwareBFGS()}[opt]
     kw = dict(RELAX_KW, steps=n, optimizer=optimizer, cell=ExpCell() if case.endswith("_cell") else NoCell())
-    return _relax_structure(small=opt == "bfgs"), kw
+    return _relax_structure(small=opt in ("bfgs", "cabfgs")), kw
 
 
 def _md_args(case):
