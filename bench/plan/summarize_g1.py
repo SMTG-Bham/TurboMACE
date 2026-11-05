@@ -1,15 +1,18 @@
 """Tables for the G1 rows (D1-D5, U2, F1): python -m bench.plan.summarize_g1 [row ...]  (also called by summarize.py)"""
-import glob, json, sys
+import json
+import sys
+
+from bench.plan.records import read_jsonl, row_files
 from pathlib import Path
 D = Path(__file__).resolve().parents[1] / "baselines" / "plan-2026-11"
 
 
 def load(row):
     out = []
-    for f in sorted(glob.glob(str(D / f"{row}-*.jsonl"))):
-        if f.endswith("-check.jsonl"):
+    for f in row_files(D, row):
+        if f.name.endswith("-check.jsonl"):
             continue
-        out += [json.loads(l) for l in open(f) if l.strip()]
+        out.extend(read_jsonl(f))
     return out
 
 
@@ -77,8 +80,8 @@ def run(rows):
             chk = {}
             f = D / f"{row}-check.jsonl"
             if f.exists():
-                for l in open(f):
-                    c = json.loads(l); chk[c["tag"]] = c
+                for c in read_jsonl(f, skip_blank=False):
+                    chk[c["tag"]] = c
             def fn(r):
                 m = r["metric"]; c = chk.get(m.get("tag"), {})
                 s = f"{m['wall_s']:.3g} s, {m['evals_per_structure']:.1f} calls/struct, {m['structures_per_s']:.3g} str/s"

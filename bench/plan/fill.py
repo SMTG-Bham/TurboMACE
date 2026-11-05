@@ -12,14 +12,14 @@ import json
 import types
 
 from bench.plan.capacity import record, run_probe
+from bench.plan.records import read_jsonl
 
 D = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/bench-plan-b/bench/baselines/plan-2026-11"
 
 
 def max_atoms(pkg, prec, model="omat0"):
     best = None
-    for ln in open(f"{D}/C1-{pkg}.jsonl"):
-        r = json.loads(ln)
+    for r in read_jsonl(f"{D}/C1-{pkg}.jsonl", skip_blank=False):
         if r["provenance"].get("summary") and r["precision"] == prec and r["model"] == model:
             best = r["metric"]["max_atoms"]
     if not best:

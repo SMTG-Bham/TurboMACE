@@ -1,5 +1,8 @@
 """Plots for the plan-2026-11 benchmark records. Usage: python -m bench.plan.plots [outdir]"""
-import glob, json, os, sys
+import os
+import sys
+
+from bench.plan.records import latest, read_jsonl, row_files
 from collections import defaultdict
 import matplotlib
 matplotlib.use("Agg")
@@ -23,20 +26,18 @@ plt.rcParams.update({"font.size": 10, "axes.spines.top": False, "axes.spines.rig
 
 def load(row, pkg=None):
     out = []
-    for f in sorted(glob.glob(f"{D}/{row}-*.jsonl")):
-        name = os.path.basename(f)[len(row) + 1:-6]
+    for f in row_files(D, row):
+        name = f.name[len(row) + 1:-6]
         if "invalid" in name or "misclass" in name or name == "check": continue
         if pkg and name != pkg: continue
-        for l in open(f):
-            if l.strip():
-                r = json.loads(l); r["_f"] = name; out.append(r)
+        for r in read_jsonl(f):
+            r["_f"] = name
+            out.append(r)
     return out
 
 
 def series(recs, key="atoms"):
-    d = {}
-    for r in recs: d[r[key]] = r  # later records win
-    return sorted(d.items())
+    return sorted((r[key], r) for r in latest(recs, lambda r: r[key]))
 
 
 def spd(r): return r["metric"].get("atom_steps_per_s")

@@ -1,7 +1,8 @@
 """Markdown tables from bench/baselines/plan-2026-11/*.jsonl: python -m bench.plan.summarize [row ...]
 Rows with a dedicated table: S1 (speed-up/efficiency), F3 (ablations), K9 (ISA), U1 (setup), D1 (MD), P1/P6 CPU (IceLake).
 Later records replace earlier ones with the same key (reruns are appended to the same files)."""
-import glob, json, sys
+import sys
+from bench.plan.records import latest, read_jsonl, row_files
 from pathlib import Path
 D = Path(__file__).resolve().parents[1] / "baselines" / "plan-2026-11"
 rows = sys.argv[1:] or ["P1", "P3", "P4", "P2", "P5", "P6"]
@@ -10,7 +11,7 @@ rows = sys.argv[1:] or ["P1", "P3", "P4", "P2", "P5", "P6"]
 def ktable(row):
     """Kernel rows K1-K7 (bench/plan/kernels.py): one table per kernel, one row per (config, size, precision), one column per
     package; cell = fwd+bwd us (TFLOP/s, % of the A100 roofline where a FLOP count exists) or the failure status."""
-    recs = [json.loads(l) for f in sorted(glob.glob(str(D / f"{row}-*.jsonl"))) for l in open(f)]
+    recs = [r for f in row_files(D, row) for r in read_jsonl(f, skip_blank=False)]
     recs = [r for r in recs if r.get("kernel") and not r["kernel"].startswith("call_total")]
     if not recs:
         return
@@ -61,20 +62,14 @@ for row in rows:
     if row in ("K1", "K2", "K3", "K4", "K5", "K6", "K7"):
         ktable(row)
         continue
-    recs = [json.loads(l) for f in sorted(glob.glob(str(D / f"{row}-*.jsonl"))) for l in open(f)]
+    recs = [r for f in row_files(D, row) for r in read_jsonl(f, skip_blank=False)]
     if not recs or row in ("D1", "D2", "D3", "D4", "D5", "U2", "F1"):
         continue
     print(f"\n### {row}\n")
 
 
 def load(row):
-    return [json.loads(l) for f in sorted(glob.glob(str(D / f"{row}-*.jsonl"))) for l in open(f) if l.strip()]
-
-
-def latest(recs, key):
-    d = {}
-    for r in recs: d[key(r)] = r
-    return list(d.values())
+    return [r for f in row_files(D, row) for r in read_jsonl(f)]
 
 
 def cell(r, unit="atom_steps_per_s"):
