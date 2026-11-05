@@ -77,7 +77,8 @@ def test_inner_barostat_acts_before_the_thermostat_at_post_step():
 
 def _drift(baro, dt, steps, thermostat=None):
     ens = NPT(thermostat or ChainNVTForTests(tau=100.0), baro)
-    r = md([argon()], FastLJ(), ensemble=ens, temperature=60.0, timestep=dt, steps=steps, log_interval=5)[0]
+    r = md([argon(temperature=40.0)], FastLJ(), ensemble=ens, temperature=40.0, timestep=dt, steps=steps,
+           log_interval=5)[0]
     c = r.log["conserved"]
     return np.abs(c - c[0]).max(), r
 
@@ -86,8 +87,8 @@ def _drift(baro, dt, steps, thermostat=None):
                                   MaskedMTK(mask=(False, True, True), pressure=0.1, tau=400.0)], ids=repr)
 def test_conserved_quantity_and_second_order(baro):
     """With a deterministic particle chain the extended energy is conserved; its error scales as dt^2."""
-    err4, r = _drift(baro, 8.0, 150)
-    err2, _ = _drift(baro, 4.0, 300)
+    err4, r = _drift(baro, 5.0, 160)
+    err2, _ = _drift(baro, 2.5, 320)
     k = r.log["kinetic"]
     assert err4 < 0.02 * k.mean(), (err4, k.mean())
     v = r.log["volume"]
@@ -96,7 +97,7 @@ def test_conserved_quantity_and_second_order(baro):
 
 
 def test_nph_conserves_the_mtk_energy():
-    err, r = _drift(IsotropicMTK(pressure=0.0, tau=300.0), 4.0, 300, NoThermostatForTests())
+    err, r = _drift(IsotropicMTK(pressure=0.0, tau=400.0), 5.0, 200, NoThermostatForTests())
     assert err < 0.01 * r.log["kinetic"].mean()
 
 

@@ -47,8 +47,8 @@ class NoThermostatForTests(Thermostat):
 
 
 class FastLJ:
-    """Shifted-force Lennard-Jones (argon) with analytic forces and virial and a short cutoff (first neighbour
-    shell): the duck-typed model interface of ``relax_helpers.LJModel``, a few times cheaper, for statistical
+    """Shifted-force Lennard-Jones (argon) with analytic forces and virial and a short cutoff (two neighbour
+    shells): the duck-typed model interface of ``relax_helpers.LJModel``, a few times cheaper, for statistical
     tests that need many steps."""
 
     is_cuda = False
@@ -56,7 +56,7 @@ class FastLJ:
     device = "cpu"
     precision = "fp64"
 
-    def __init__(self, rc=5.0, sigma=3.4, eps=0.0104):
+    def __init__(self, rc=6.0, sigma=3.4, eps=0.0104):
         from types import SimpleNamespace
 
         self.engine = SimpleNamespace(set_present_elements=lambda els: None)
