@@ -65,29 +65,29 @@ results = relax(structures, model, optimizer=PreconLBFGS(), cell=ExpCell(), fmax
 results = relax(slabs, model, optimizer=PreconFIRE(precon=Exp(A=3.0, solver="cg")), cell=NoCell())
 ```
 
-**The metric** (`Exp`, eqs. 9 and 16): `P_ij = -mu exp(-A (r_ij / r_nn - 1))` for atoms closer than `r_cut`, and
+**The metric** (`Exp`, eqs. 13 and 16): `P_ij = -mu exp(-A (r_ij / r_nn - 1))` for atoms closer than `r_cut`, and
 `P_ii = -sum_j P_ij + mu c_stab`. It acts on each Cartesian component separately; a variable cell's rows get
-`mu_c` times the identity (Section II.E). Each structure has its own `r_nn`, `r_cut`, `mu` and `mu_c`:
+`mu_c` times the identity (Section II.F, eq. 17). Each structure has its own `r_nn`, `r_cut`, `mu` and `mu_c`:
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `A` | `3.0` | Decay of the coefficients (dimensionless); `0` is the adjacency matrix with a hard cutoff |
 | `r_cut` | `2 r_nn` (`1.1 r_nn` for `A = 0`) | Cutoff of the metric graph (Å) |
 | `r_nn` | `max_i min_j r_ij` | Nearest-neighbour distance (Å), from the starting geometry |
-| `mu` | estimated | Energy scale of the atom block (eV/Å²). By default from eq. 10: one extra evaluation at the test displacement of eq. 11, `v = 0.01 r_nn sin(x / L)` per Cartesian component, with `L` the lattice-vector lengths (the extent plus `r_nn` along a non-periodic direction) |
+| `mu` | estimated | Energy scale of the atom block (eV/Å²). By default from eq. 14: one extra evaluation at the test displacement of eq. 15, `v = 0.01 r_nn sin(x / L)` per Cartesian component, with `L` the lattice-vector lengths (the extent plus `r_nn` along a non-periodic direction) |
 | `mu_c` | estimated | Energy scale of the cell rows (eV per unit of the filter's cell variable; for `ExpCell`, the number of atoms times the log-strain), from a 1% strain probe in the same evaluation (the identity, plus half of it off the diagonal so that constrained filters keep part of it) |
 | `c_stab` | `0.1` | Diagonal stabilisation (dimensionless) |
 | `probe` | `0.01` | Amplitude of the test displacement (units of `r_nn`) and of the cell probe strain |
 | `rebuild` | `0.5` | Rebuild a structure's graph when one of its atoms moved more than `rebuild * r_nn` since its last build |
 | `mu_min` | `1e-4` | Floor of `mu` (eV/Å²) and of `mu_c / r_nn²` (eV), used when the probe finds non-positive curvature |
 | `solver` | `"auto"` | `"direct"`: sparse LU of each structure's block on the host, factorised once per rebuild; `"cg"`: Jacobi-preconditioned conjugate gradients on the device, batched over structures; `"auto"`: direct on the CPU, CG elsewhere |
-| `tol`, `max_iter` | `1e-8`, `1000` | Relative residual and iteration cap of the CG solve, per structure |
+| `tol`, `max_iter` | `1e-8`, `1000` | Relative residual and iteration cap of the CG solve, per structure. A solve that reaches `max_iter` first uses its last iterate and warns (`TurboMACEWarning`) |
 
 **`PreconLBFGS(precon=Exp(), maxstep=0.2, memory=20, c1=0.1)`** is L-BFGS with `P^-1` as the initial inverse
-Hessian of the two-loop recursion (eq. 7) and the backtracking Armijo line search of Appendix A (eqs. A1 and A3:
+Hessian of the two-loop recursion (eq. 11) and the backtracking Armijo line search of Appendix A (eqs. A1 and A3:
 initial step 1, the minimiser of the interpolating quadratic, at least a tenth of the previous step). The initial
 step is shortened so that no row moves more than `maxstep` Å. If the step length falls below 1e-10 the history is
-reset and the search restarted; a direction that is not downhill also resets the history. The line search uses the
+reset and the search restarted (Appendix A resets on a failed search; the 1e-10 threshold is ours); a direction that is not downhill also resets the history. The line search uses the
 filter's objective: the energy at a fixed cell, `E + pV` with `ExpCell`.
 
 **`PreconFIRE(precon=Exp(), dt=0.1, maxstep=0.2, dtmax=1.0, n_min=5, finc=1.1, fdec=0.5, astart=0.1, fa=0.99)`** is
@@ -111,14 +111,17 @@ At 192 atoms `FIRE` stops 1.7e-4 eV above the minimum, on the soft long-waveleng
 dozen atoms the plain optimisers are about as fast.
 
 Each structure's metric is rebuilt only when one of its own atoms moved far enough; the others keep the geometry of
-their last build through refills. So the results do not depend on the batch or the refill policy. The rebuild test
-reads one value on the host each step, and the CG solve one every 25 iterations. The optimisers receive the geometry
+their last build through refills. So the results do not depend on the batch or the refill policy. Each step
+reads on the host the rebuild test (one value) and, for `PreconLBFGS`, whether the new direction is downhill (one
+value); a rebuild reads a few more. The direct solver copies each right-hand side to the host and back, and the CG
+solver reads one value every 25 iterations. So on a GPU a step costs the driver's sync plus at least one
+(`PreconFIRE`) or two (`PreconLBFGS`) more. The optimisers receive the geometry
 and the objective through `turbomace.relax.StepContext`: an optimiser that sets `uses_context = True` gets
 `step(..., ctx=StepContext(positions, cell, pbc, system, n_atoms, energy))`. They do not run with `domains=`
 (`NotImplementedError`) because the metric graph and its solve are not distributed.
 
 The tests check the metric against eq. 16 written out densely, the direct and CG solves against each other, `mu`
-against eq. 10 evaluated with ASE forces, and the minima (fixed cell, cluster, variable cell with
+against eq. 14 evaluated with ASE forces, and the minima (fixed cell, cluster, variable cell with
 `FrechetCellFilter`) against ASE's `PreconLBFGS` and `PreconFIRE`, used as black boxes. They also check that
 batches and refills give each structure the trajectory it gets alone.
 

@@ -1,7 +1,7 @@
 """Preconditioned optimisers (turbomace.relax.PreconLBFGS / PreconFIRE with Exp, Packwood et al. 2016).
 
-Checked on the smooth Lennard-Jones stand-in of ``relax_helpers``: the metric against its definition (eqs. 9 and
-16), the direct and CG solves against each other, the ``mu`` probe against eq. 10 evaluated independently, the
+Checked on the smooth Lennard-Jones stand-in of ``relax_helpers``: the metric against its definition (eqs. 13 and
+16), the direct and CG solves against each other, the ``mu`` probe against eq. 14 evaluated independently, the
 minima against ASE's PreconLBFGS / PreconFIRE (black box), the step counts against the plain optimisers on a long,
 ill-conditioned cell, and batch and refill invariance.
 """
@@ -167,8 +167,30 @@ def test_metric_matches_definition_and_solves(solver):
     assert torch.allclose(z, u, atol=1e-8)
 
 
-def test_mu_probe_matches_eq10():
-    """The first step is the test displacement of eq. 11; mu then follows eq. 10 (checked with ASE forces)."""
+def test_cg_cap_warns():
+    """A CG solve stopped by max_iter above tol warns (the preconditioner is then approximate); one that converges
+    does not."""
+    import warnings
+
+    from turbomace import TurboMACEWarning
+    atoms = [vacancy((3, 2, 2), rattle=0.1, seed=4)]
+    ctx, lay = ctx_of(atoms)
+    q = torch.randn(ctx.n_atoms, 3, generator=torch.Generator().manual_seed(1))
+    for max_iter, warns in ((3, True), (1000, False)):
+        pre = Exp(solver="cg", tol=1e-12, max_iter=max_iter, mu=1.0)
+        st = pre.new_state(ctx.n_atoms, 1, ctx.positions)
+        pre._build(st, ctx)
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            z = pre.solve(st, lay, ctx, q)
+        hit = [w for w in rec if issubclass(w.category, TurboMACEWarning) and "max_iter=3" in str(w.message)]
+        assert bool(hit) == warns, [str(w.message) for w in rec]
+        if not warns:
+            assert torch.allclose(pre.apply(st, lay, ctx, z), q, atol=1e-9)
+
+
+def test_mu_probe_matches_eq14():
+    """The first step is the test displacement of eq. 15; mu then follows eq. 14 (checked with ASE forces)."""
     a = vacancy((3, 2, 2), rattle=0.05)
     ctx, lay = ctx_of([a])
     opt = PreconLBFGS().fresh()

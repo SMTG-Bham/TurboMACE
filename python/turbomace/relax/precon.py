@@ -5,32 +5,33 @@ Reference
 ---------
 D. Packwood, J. Kermode, L. Mones, N. Bernstein, J. Woolley, N. Gould, C. Ortner and G. Csanyi, "A universal
 preconditioner for simulating condensed phase materials", J. Chem. Phys. 144, 164109 (2016), arXiv:1604.02570.
-Equation numbers below are those of the arXiv version (the same text as the journal's).
+Equation and section numbers below are those of arXiv:1604.02570v1 (the only arXiv version).
 
-* The metric (eq. 9, stabilised in eq. 16): for atoms ``i, j`` closer than ``r_cut``,
+* The metric (eq. 13, stabilised in eq. 16): for atoms ``i, j`` closer than ``r_cut``,
   ``P_ij = -mu c_ij`` with ``c_ij = exp(-A (r_ij / r_nn - 1))`` and ``P_ii = -sum_j P_ij + mu c_stab``. It acts on
   each Cartesian component alone (``P`` times the 3x3 identity). The graph is the full neighbour list, so a pair
   seen through several periodic images adds one term per image.
-* Defaults (Section II.D): ``r_nn = max_i min_j r_ij`` from the first configuration, ``A = 3``, ``r_cut = 2 r_nn``
-  (``1.1 r_nn`` for ``A = 0``), ``c_stab = 0.1``; ``mu`` from eq. 10, ``v^T (grad E(x0 + v) - grad E(x0)) =
-  mu v^T P_{mu=1} v``, with the test displacement of eq. 11, ``v = M (sin(x / L_x), sin(y / L_y), sin(z / L_z))``,
-  ``M = 10^-2 r_nn``. ``P_{mu=1}`` is the unstabilised metric of eq. 9 (the stabilisation is introduced later in
+* Defaults (Section II.E): ``r_nn = max_i min_j r_ij`` from the first configuration, ``A = 3``, ``r_cut = 2 r_nn``
+  (``1.1 r_nn`` for ``A = 0``), ``c_stab = 0.1``; ``mu`` from eq. 14, ``v^T (grad E(x0 + v) - grad E(x0)) =
+  mu v^T P_{mu=1} v``, with the test displacement of eq. 15, ``v = M (sin(x / L_x), sin(y / L_y), sin(z / L_z))``,
+  ``M = 10^-2 r_nn``. ``P_{mu=1}`` is the unstabilised metric of eq. 13 (the stabilisation is introduced later in
   the paper, and only conditions the operator). ``L_i`` are the lengths of the lattice vectors; along a
   non-periodic direction the extent of the structure plus ``r_nn``.
-* Rebuilds (Section II.E): the graph and the coefficients ``c_ij`` are rebuilt when an atom has moved more than
+* Rebuilds (Section II.F): the graph and the coefficients ``c_ij`` are rebuilt when an atom has moved more than
   ``rebuild * r_nn`` (default ``r_nn / 2``) since the last build. ``r_nn`` and ``mu`` are kept for the whole run.
-* Variable cell (Section II.E, eq. 17): the cell degrees of freedom are preconditioned in magnitude only, by
+* Variable cell (Section II.F, eq. 17): the cell degrees of freedom are preconditioned in magnitude only, by
   ``mu_c`` times the identity, with ``mu_c`` estimated together with ``mu`` from a cell probe of ``10^-2`` strain
-  (``10^-2 I`` in the deformation). Here the cell variable is the filter's (for :class:`ExpCell`, ``n_atoms`` times
+  (``10^-2 I`` in the deformation, added to the probe of eq. 15). Here the cell variable is the filter's (for :class:`ExpCell`, ``n_atoms`` times
   the log-strain), so the probe is ``10^-2`` strain expressed in that variable and ``mu_c`` has units of eV per
   unit of it. The probe strain is the paper's identity plus half of it off the diagonal, so that part of it survives
   the filter's constraints (a constant volume removes the identity), and both estimates use the displacement
   actually taken.
-* Preconditioned L-BFGS (Section II.C, eq. 7): the two-loop recursion of Nocedal and Wright with the initial
+* Preconditioned L-BFGS (Section II.C, eq. 11): the two-loop recursion of Nocedal and Wright with the initial
   inverse Hessian ``P^-1`` (the boxed step). Step lengths by the backtracking Armijo line search of Appendix A
   (eqs. A1 and A3: ``c1 = 0.1``, initial step 1, the minimiser of the quadratic through ``f(x)``,
   ``grad f(x) . p`` and ``f(x + a p)``, at least a tenth of the previous step). When the step falls below
-  ``1e-10`` the history is reset and the line search restarted (Appendix A); without history the point is taken.
+  ``1e-10`` the history is reset and the line search restarted (Appendix A resets the history when the line
+  search fails; the ``1e-10`` threshold is our choice, the paper gives none); without history the point is taken.
 * Preconditioned FIRE: the paper's change of coordinates (Section II.B, ``x~ = P^1/2 x``, so that the gradient is
   ``P^-1/2 grad f``) applied to FIRE (Bitzek et al., Phys. Rev. Lett. 97, 170201 (2006)) and written back in
   ``x``: the power ``F . v`` is unchanged, the velocity update uses ``P^-1 F`` and the mixing uses the ``P`` norms,
@@ -44,7 +45,11 @@ as a :class:`~turbomace.relax.optimizers.StepContext` (``uses_context = True``).
 Solvers: ``"direct"`` factorises ``P`` once per rebuild on the host (``scipy.sparse.linalg.splu``) and solves with
 it every step; ``"cg"`` runs Jacobi-preconditioned conjugate gradients on the device, batched over systems,
 with a host check every 25 iterations. ``"auto"`` picks ``"direct"`` on the CPU and ``"cg"`` on other devices.
-The rebuild test reads one value on the host each step.
+Host reads per step: the rebuild test (one value), and for :class:`PreconLBFGS` the descent test of the new
+direction (one value); a rebuild adds a few more (the unknown ``r_nn``, the graph cutoff). The direct solver also
+copies its right-hand side to the host and back for every solve, and the CG solver reads one value every 25
+iterations. A CG solve that reaches ``max_iter`` before ``tol`` warns (:class:`~turbomace.TurboMACEWarning`) and
+returns its last iterate.
 
 Not supported over many GPUs (``relax(..., domains=...)``): the metric graph and its solve are not distributed.
 """
@@ -65,7 +70,8 @@ _REGISTRY: dict = {}
 _SOLVERS = ("auto", "cg", "direct")
 _NN_START, _NN_MAX = 3.0, 12.0   # Angstrom: first search radius for r_nn, and the largest (isolated atoms)
 _CG_CHECK = 25                    # CG iterations between host convergence checks
-_ALPHA_MIN = 1e-10                # line-search step below which the history is reset (Appendix A)
+_ALPHA_MIN = 1e-10                # line-search step below which the history is reset (our threshold; Appendix A
+                                  # resets on a failed search but gives no value)
 
 
 def _optional_positive(name, value):
@@ -116,7 +122,7 @@ def as_preconditioner(precon) -> Preconditioner:
 
 
 class Exp(Preconditioner):
-    """The exponential metric of Packwood et al. 2016 (eqs. 9 and 16), see the module docstring.
+    """The exponential metric of Packwood et al. 2016 (eqs. 13 and 16), see the module docstring.
 
     Parameters
     ----------
@@ -128,14 +134,14 @@ class Exp(Preconditioner):
     r_nn : float, optional
         Nearest-neighbour distance (Angstrom). Default per structure, ``max_i min_j r_ij`` at the start.
     mu : float, optional
-        Energy scale of the atom block (eV/Angstrom^2). Default per structure from eq. 10 (one extra evaluation).
+        Energy scale of the atom block (eV/Angstrom^2). Default per structure from eq. 14 (one extra evaluation).
     mu_c : float, optional
         Energy scale of the cell block (eV per unit of the filter's cell variable). Default per structure from
         the same probe. Ignored at a fixed cell.
     c_stab : float
         Stabilisation of the diagonal (eq. 16, dimensionless, default 0.1).
     probe : float
-        Amplitude of the test displacement in units of ``r_nn`` (eq. 11, default 1e-2), and the cell probe strain.
+        Amplitude of the test displacement in units of ``r_nn`` (eq. 15, default 1e-2), and the cell probe strain.
     rebuild : float
         Rebuild the graph when an atom moved more than ``rebuild * r_nn`` since the last build (default 0.5).
     mu_min : float
@@ -344,17 +350,24 @@ class Exp(Preconditioner):
             beta = torch.where(rz > 0, rz_new / torch.where(rz > 0, rz, torch.ones_like(rz)), 0.0)
             p = z + beta[sysi].unsqueeze(-1) * p
             rz = rz_new
-            if (it + 1) % _CG_CHECK == 0:
+            if (it + 1) % _CG_CHECK == 0 or it + 1 == self.max_iter:
                 run = run & ~(sdot(r, r) <= bound)
                 if not bool(run.any()):
                     break
+        else:
+            # max_iter reached with a system above tol: the solve is approximate, so P^-1 is degraded
+            import warnings
+            from .._warn import TurboMACEWarning
+            warnings.warn(f"Exp preconditioner: the CG solve reached max_iter={self.max_iter} before the relative "
+                          f"residual tol={self.tol} for some structures; the last iterate is used (raise max_iter or "
+                          f"use solver='direct')", TurboMACEWarning, stacklevel=2)
         return y
 
-    # ---- the probe of eq. 10/11
+    # ---- the probe of eqs. 14 and 15
 
     def begin(self, st, lay, ctx, x, g, live):
         """Probe bookkeeping before an optimiser step. Returns ``(probing, dr)``: the systems whose step this is
-        the test displacement ``dr`` (eq. 11). Systems whose probe was evaluated get ``mu`` (and ``mu_c``) here."""
+        the test displacement ``dr`` (eq. 15). Systems whose probe was evaluated get ``mu`` (and ``mu_c``) here."""
         graph = self._ensure(st, ctx)
         n = ctx.n_atoms
         cell_rows = x.shape[0] > n
@@ -363,7 +376,7 @@ class Exp(Preconditioner):
         phase = torch.where((phase == 0) & ~need_mu, torch.full_like(phase, 2), phase)
         start = live & (phase == 0)
         finish = live & (phase == 1)
-        # estimate from the probe evaluated now (eq. 10), per system, with the displacement actually taken (a cell
+        # estimate from the probe evaluated now (eq. 14), per system, with the displacement actually taken (a cell
         # filter projects the cell rows onto its constraints)
         dg = g - st["p_g0"]
         v = x - st["p_x0"]
@@ -386,7 +399,7 @@ class Exp(Preconditioner):
             updc = finish & torch.isnan(st["p_muc"])
             st["p_muc"] = torch.where(updc, muc, st["p_muc"])
         # (the LU factor is of L + c_stab, free of mu, so a new mu does not invalidate it)
-        # the test displacement of eq. 11 for the systems starting a probe
+        # the test displacement of eq. 15 for the systems starting a probe
         probe = self._probe(st, lay, ctx, x)
         rows_start = lay.rows(start)
         st["p_x0"] = torch.where(rows_start, x, st["p_x0"])
@@ -450,7 +463,7 @@ class _Precon(Optimizer):
 
 
 class PreconLBFGS(_Precon):
-    """Preconditioned L-BFGS with a backtracking Armijo line search (Packwood et al. 2016, eq. 7 and Appendix A).
+    """Preconditioned L-BFGS with a backtracking Armijo line search (Packwood et al. 2016, eq. 11 and Appendix A).
 
     Parameters
     ----------
@@ -489,7 +502,7 @@ class PreconLBFGS(_Precon):
         return st
 
     def _direction(self, st, lay, ctx, gb):
-        """``-H gb``: the two-loop recursion with ``P^-1`` as the initial inverse Hessian (eq. 7), newest first
+        """``-H gb``: the two-loop recursion with ``P^-1`` as the initial inverse Hessian (eq. 11), newest first
         per system."""
         m = self.memory
         q = gb.clone()
