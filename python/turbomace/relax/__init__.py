@@ -5,9 +5,12 @@
 gradients in :mod:`turbomace.relax.cell`.
 """
 
+from ..constraints import (Constraint, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom, FixSymmetry,
+                           FixedLine, FixedPlane, Hookean)
 from .driver import RelaxResult, RelaxStats, relax
 from .filters import CellFilter, ExpCell, NoCell
 from .optimizers import BFGS, FIRE, FIRE2, LBFGS, Optimizer
 
-__all__ = ["BFGS", "CellFilter", "ExpCell", "FIRE", "FIRE2", "LBFGS", "NoCell", "Optimizer", "RelaxResult",
-           "RelaxStats", "relax"]
+__all__ = ["BFGS", "CellFilter", "Constraint", "ExpCell", "ExternalForce", "FIRE", "FIRE2", "FixAtoms",
+           "FixBondLengths", "FixCartesian", "FixCom", "FixSymmetry", "FixedLine", "FixedPlane", "Hookean", "LBFGS",
+           "NoCell", "Optimizer", "RelaxResult", "RelaxStats", "relax"]

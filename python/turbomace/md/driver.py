@@ -129,6 +129,8 @@ class _Item:
     cell_ref: Optional[np.ndarray] = None  # the input cell (anisotropic NpT keeps the box's orientation to it)
     steps_done: int = 0
     comp_state: Optional[list] = None  # per ensemble component: {name: this structure's rows} (state_tags)
+    cons: list = field(default_factory=list)  # [(constraint, data)] (turbomace.constraints)
+    com: bool = True  # fix_com applies (no constraint anchors the structure)
     log: list = field(default_factory=list)
     frames: list = field(default_factory=list)
     frame_steps: list = field(default_factory=list)
@@ -192,6 +194,15 @@ class _Batch(MDState):
         self.nl = None
         self.logs: list = []    # (step, host tensor (S, 4)) valid after the next sync
         self.frames: list = []  # (step, host tensor (N, 3))
+        if any(not it.com for it in items):
+            self.com_mask = t([1.0 if it.com else 0.0 for it in items])
+        from ..constraints import BatchConstraints
+
+        self.constraints = BatchConstraints.build([it.cons for it in items], self.offsets, S, dev, self.inv_mass,
+                                                  self.mass)
+        if self.constraints is not None:  # start on the constraint surface with tangent velocities
+            self.constraints.adjust_positions(self, self.pos.clone(), self.pos)
+            self.constraints.project(self, self.vel, self.pos)
         self.comps = cfg["ensemble"].components
         self.comp_state = [c.init_state(self) for c in self.comps]
         for k, c in enumerate(self.comps):  # requeued structures bring their rows back
@@ -230,7 +241,7 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
        trajectory_interval: int = 0, callback: Optional[Callable[[MDFrame], None]] = None,
        return_stats: bool = False, structure_ids: Optional[Sequence[int]] = None, noise: str = "auto",
        domains=None, gather="auto", halo_buffer_mb: float = 256.0, checkpoint_dir=None,
-       checkpoint_interval: int = 0, trajectory_dir=None, balance=None):
+       checkpoint_interval: int = 0, trajectory_dir=None, balance=None, constraints="auto"):
     """Run molecular dynamics for a list of structures in batches on the model's device.
 
     Parameters
@@ -263,7 +274,15 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
     fix_com : bool, optional
         Remove each system's centre-of-mass momentum from the initial velocities and after every
         Langevin noise step (default ``True``); the temperature then uses ``3n - 3`` degrees of
-        freedom instead of ``3n``.
+        freedom instead of ``3n``. It does not act on a structure anchored by a constraint
+        (fixed atoms, lines, planes, a spring to a point).
+    constraints : "auto", None, list or list of lists, optional
+        Constraints and restraints (:mod:`turbomace.constraints`: ``FixAtoms``, ``FixCom``, ``FixCartesian``,
+        ``FixedLine``, ``FixedPlane``, ``FixBondLengths`` (RATTLE), ``Hookean``, ``ExternalForce``): ``"auto"``
+        (default) converts each structure's ``atoms.constraints`` (``ValueError`` for one without an equivalent),
+        ``None`` or ``[]`` uses none, a list applies to every structure, and a list of lists (one per structure)
+        gives each its own. The temperature and the thermostats count ``3n`` minus the constrained degrees of
+        freedom (minus 3 with ``fix_com``). Not with a barostat or ``domains`` (``NotImplementedError``).
     skin : float, optional
         Verlet skin in Angstrom (default 0.5).
     max_atoms : int, optional
@@ -329,10 +348,15 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
 
     from ..model import as_model
 
+    from .. import constraints as cons_mod
+
     ensemble = as_ensemble(ensemble)
     if noise not in ("auto", "torch", "hash"):
         raise ValueError("noise must be 'auto', 'torch' or 'hash'")
     if domains is not None:
+        if _has_constraints(constraints, structures):
+            raise NotImplementedError("constraints with domains= are not implemented (one structure over many GPUs); "
+                                      "pass constraints=[] to ignore the structure's ASE constraints")
         from .domains import md_domains
 
         return md_domains(structures, model, ensemble=ensemble, temperature=temperature, timestep=timestep,
@@ -367,27 +391,33 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
     ids = list(range(len(structures))) if structure_ids is None else [int(k) for k in structure_ids]
     if len(ids) != len(structures):
         raise ValueError("structure_ids needs one id per structure")
+    bound = cons_mod.bind_all(cons_mod.per_structure(constraints, structures), structures, "md")
+    if ensemble.varies_cell and any(bound):
+        raise NotImplementedError("constraints with a barostat (NPT) are not implemented")
     tm = model if hasattr(model, "compute_torch") else as_model(model)
     items = []
     for i, at in enumerate(structures):
         masses = np.asarray(at.get_masses(), dtype=np.float64)
         kt = float(units.kB * temps[i])
         n = len(at)
+        com = fix_com and not cons_mod.anchors(bound[i])
+        dof = 3 * n - cons_mod.removed_dof(bound[i])
+        if com and not cons_mod.fixes_com(bound[i]):
+            dof -= 3
         if at.has("momenta"):
             vel = np.array(at.get_velocities(), dtype=np.float64)
-            if fix_com and n:
+            if com and n:
                 vel -= (masses[:, None] * vel).sum(0) / masses.sum()
         else:
-            vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), ids[i]]), fix_com)
+            vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), ids[i]]), com)
         if not (np.isfinite(at.positions).all() and np.isfinite(vel).all() and np.isfinite(at.cell.array).all()):
             raise ValueError(f"structure {i}: non-finite positions, velocities or cell")
         ensemble.check_structure(i, at.pbc)
         items.append(_Item(i, np.asarray(at.numbers, dtype=np.int64),
                            np.array(at.positions, dtype=np.float64), vel, masses,
                            np.array(at.cell.array, dtype=np.float64),
-                           np.asarray(at.pbc, dtype=bool).reshape(3), kt,
-                           max(3 * n - 3, 0) if fix_com else 3 * n, ids[i],
-                           np.array(at.cell.array, dtype=np.float64)))
+                           np.asarray(at.pbc, dtype=bool).reshape(3), kt, max(dof, 0), ids[i],
+                           np.array(at.cell.array, dtype=np.float64), cons=bound[i], com=com))
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     kind = "cuda" if dev.type == "cuda" else "cpu"
     cfg = dict(ensemble=ensemble, dt=float(timestep) * units.fs, timestep=float(timestep), steps=int(steps),
@@ -464,6 +494,9 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                                **kw)
         b.energy, b.forces = res["energy"], res["forces"]
         b.W = res.get("dE_dstrain") if virial else None
+        if b.constraints is not None:
+            b.energy, b.forces = b.energy.clone(), b.forces.clone()
+            stepper.constrain_forces(b)
         bad_atom = (~torch.isfinite(b.forces)).any(1).to(f64)
         b.bad = ~torch.isfinite(b.energy) | (integ.system_sum(bad_atom, b.system, b.S) > 0)
 
@@ -636,6 +669,23 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             else:
                 requeue(b, max(1, b.n_atoms // 2))
             torch.cuda.empty_cache()
+
+
+def _has_constraints(constraints, structures):
+    """Whether ``constraints`` (``md``'s or ``relax``'s argument) gives any structure a constraint."""
+    from ase import Atoms
+
+    if constraints is None:
+        return False
+    if isinstance(constraints, str):
+        items = [structures] if isinstance(structures, Atoms) else (
+            list(structures) if isinstance(structures, (list, tuple)) else [])
+        return any(len(getattr(at, "constraints", ()) or ()) for at in items)
+    try:
+        return any(x is not None and (not isinstance(x, (list, tuple)) or len(x)) for x in
+                   ([constraints] if not isinstance(constraints, (list, tuple)) else constraints))
+    except TypeError:
+        return True
 
 
 def _clone_state(comp_state):

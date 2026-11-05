@@ -31,6 +31,8 @@ class MDState:
     S: int
     timestep: float
     dt: float
+    constraints = None  # a turbomace.constraints.BatchConstraints (single-device batches only)
+    com_mask = None     # per system: 1.0 where remove_com_velocity acts (None: everywhere)
 
     def sum(self, values):
         """Per-system sum of per-atom ``values`` (over every process)."""
@@ -47,6 +49,8 @@ class MDState:
     def remove_com_velocity(self):
         """Subtract each system's centre-of-mass velocity."""
         p = self.sum(self.mass[:, None] * self.vel)
+        if self.com_mask is not None:  # structures anchored by a constraint keep their centre-of-mass motion
+            p = p * self.com_mask[:, None]
         self.vel.sub_((p / self.total_mass[:, None])[self.system])
 
     def set_cell(self, cell, volume):
@@ -65,7 +69,16 @@ class MDState:
 
 
 class MDStepper:
-    """One velocity-Verlet step of ``ensemble`` split around the force evaluation."""
+    """One velocity-Verlet step of ``ensemble`` split around the force evaluation.
+
+    With constraints (``state.constraints``, :mod:`turbomace.constraints`) the step is RATTLE (Andersen, J. Comput.
+    Phys. 52, 24 (1983)): every drift is followed by the position correction (SHAKE for bond lengths, with the same
+    correction divided by the drift time added to the velocities), the forces are projected after each evaluation
+    (:meth:`constrain_forces`, which the drivers call), and the velocities are projected after the second half kick
+    and after every stage at which a component acted (the thermostat's noise or rescaling), as in the geodesic BAOAB
+    scheme of Leimkuhler and Matthews (Proc. R. Soc. A 472, 20160138 (2016)). This is generic: components need not
+    know about constraints.
+    """
 
     def __init__(self, ensemble):
         comps = ensemble.components
@@ -79,6 +92,24 @@ class MDStepper:
         for k, c in self.at[stage]:
             st.cstate = st.comp_state[k]
             c.apply(st, stage)
+        if self.at[stage] and st.constraints is not None:
+            st.constraints.project(st, st.vel, st.pos)
+
+    def _drift(self, st, h):
+        c = st.constraints
+        if c is None:
+            st.pos.add_(st.vel, alpha=h)
+            return
+        x_old = st.pos.clone()
+        st.pos.add_(st.vel, alpha=h)
+        x_free = st.pos.clone()
+        c.adjust_positions(st, x_old, st.pos)
+        st.vel.add_(st.pos - x_free, alpha=1.0 / h)  # RATTLE: the constraint impulse of the position correction
+
+    def constrain_forces(self, st):
+        """Add restraint forces and energies and project the forces (after every force evaluation)."""
+        if st.constraints is not None:
+            st.constraints.forces(st, st.pos, st.forces, st.energy)
 
     def before_forces(self, st):
         """Pre-step components, half kick, drift (split around the ``MID`` components)."""
@@ -87,13 +118,15 @@ class MDStepper:
         integ.half_kick(st.vel, st.forces, st.inv_mass, half)
         self._stage(st, Stage.AFTER_KICK)
         if self.split_drift:
-            st.pos.add_(st.vel, alpha=half)
+            self._drift(st, half)
             self._stage(st, Stage.MID)
-            st.pos.add_(st.vel, alpha=half)
+            self._drift(st, half)
         else:
-            st.pos.add_(st.vel, alpha=st.dt)
+            self._drift(st, st.dt)
 
     def after_forces(self, st):
         """Half kick with the new forces, then the post-step components."""
         integ.half_kick(st.vel, st.forces, st.inv_mass, 0.5 * st.dt)
+        if st.constraints is not None:
+            st.constraints.project(st, st.vel, st.pos)
         self._stage(st, Stage.POST_STEP)
