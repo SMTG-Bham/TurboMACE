@@ -111,6 +111,8 @@ class _Item:
     cell: np.ndarray
     pbc: np.ndarray
     steps_done: int = 0
+    masses: Optional[np.ndarray] = None
+    cons: list = field(default_factory=list)  # [(constraint, data)] (turbomace.constraints)
 
     @property
     def n(self):
@@ -131,6 +133,7 @@ class _Batch:
         self.species = torch.from_numpy(
             np.asarray(species_of(cat([it.numbers for it in items])), dtype=np.int32)).to(dev)
         self.s = torch.from_numpy(cat([it.positions for it in items])).to(dev)
+        self.masses = torch.from_numpy(cat([it.masses for it in items]).astype(np.float64)).to(dev)
         self.ref_cell = torch.from_numpy(np.stack([it.cell for it in items])).to(dev)
         self.pbc = torch.from_numpy(np.stack([it.pbc for it in items])).to(dev)
         self.cf = torch.tensor(self.counts, dtype=torch.float64, device=dev)
@@ -163,6 +166,17 @@ class _Batch:
             row_sys, max_rows = sysi, int(counts.max(initial=0))
         self.layout = Layout(torch.from_numpy(row_sys).to(dev), S, torch.from_numpy(local).to(dev),
                              max_rows)
+        from ..constraints import BatchConstraints
+
+        # the projections use unit weights (the optimiser's metric); cell: the reference cells (fixed cell: the cell)
+        self.cons = BatchConstraints.build([it.cons for it in self.items], np.cumsum(counts) - counts, S, dev,
+                                           torch.ones(self.n_atoms, dtype=torch.float64, device=dev), self.masses)
+
+    @property
+    def cell(self):
+        """The reference cells: what the constraints' image shifts use (constraints that need them only run at a
+        fixed cell)."""
+        return self.ref_cell
 
 
 def _split_join(t, n_atoms, n_sys, cell, dim, atom_idx=None, sys_idx=None):
@@ -194,7 +208,7 @@ def _merge(old: Optional[_Batch], keep: List[int], new: Optional[_Batch], opt, d
     b = old
     b.items = [old.items[k] for k in keep]
     b.counts = [old.counts[k] for k in keep]
-    for name in ("numbers", "species", "s", "forces"):
+    for name in ("numbers", "species", "s", "forces", "masses"):
         setattr(b, name, getattr(old, name)[atom_idx])
     for name in ("ref_cell", "pbc", "cf", "x_cell", "steps", "done", "converged", "failed", "retreated", "energy",
                  "stress"):
@@ -214,7 +228,7 @@ def _merge(old: Optional[_Batch], keep: List[int], new: Optional[_Batch], opt, d
     if new is not None:
         b.items += new.items
         b.counts += new.counts
-        for name in ("numbers", "species", "s", "forces", "ref_cell", "pbc", "cf", "x_cell", "steps",
+        for name in ("numbers", "species", "s", "forces", "masses", "ref_cell", "pbc", "cf", "x_cell", "steps",
                      "done", "converged", "failed", "retreated", "energy", "stress"):
             setattr(b, name, torch.cat([getattr(b, name), getattr(new, name)]))
     max_rows = max(b.counts) + (3 if cell else 0)
@@ -313,7 +327,7 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
           max_atoms: Optional[int] = None, max_systems: Optional[int] = None,
           batching: str = "auto", serial_atoms: Optional[int] = None, refill="auto",
           return_stats: bool = False, domains=None, gather="auto",
-          halo_buffer_mb: float = 256.0, balance=None):
+          halo_buffer_mb: float = 256.0, balance=None, constraints="auto"):
     """Relax a list of structures in batches on the model's device.
 
     Parameters
@@ -375,6 +389,15 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
         With ``domains``: size of each per-layer exchange buffer.
     balance : bool, optional
         With ``domains``: balance the domains by work (neighbour counts) before relaxing.
+    constraints : "auto", None, list or list of lists, optional
+        Constraints and restraints (:mod:`turbomace.constraints`: ``FixAtoms``, ``FixCom``, ``FixCartesian``,
+        ``FixedLine``, ``FixedPlane``, ``FixBondLengths``, ``Hookean``, ``ExternalForce``, ``FixSymmetry``):
+        ``"auto"`` (default) converts each structure's ``atoms.constraints`` (``ValueError`` for one without an
+        equivalent), ``None`` or ``[]`` uses none, a list applies to every structure and a list of lists (one per
+        structure) gives each its own. Forces are projected before the convergence test (a fixed atom's force does
+        not count) and every step is moved back onto the constraints. With a variable cell only ``FixAtoms``,
+        ``FixCom`` and ``FixSymmetry`` (which also symmetrises the cell) are implemented, acting in the reference
+        frame of the cell; with ``domains`` none (``NotImplementedError``).
 
     Returns
     -------
@@ -397,7 +420,12 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
     optimizer = _as_optimizer(optimizer)
     cell = as_cell_filter(cell)
     if domains is not None:
+        from ..md.driver import _has_constraints
         from .domains import relax_domains
+
+        if _has_constraints(constraints, structures):
+            raise NotImplementedError("constraints with domains= are not implemented (one structure over many GPUs); "
+                                      "pass constraints=[] to ignore the structure's ASE constraints")
 
         if max_atoms is not None or max_systems is not None or serial_atoms is not None:
             raise ValueError("max_atoms / max_systems / serial_atoms are batch limits; domains= runs one structure")
@@ -419,13 +447,19 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
     structures, single = _structure_list(structures)
     # anything with the TurboMACE evaluation interface (compute_torch, species_of, r_max) is accepted
     tm = model if hasattr(model, "compute_torch") else as_model(model)
+    from .. import constraints as cons_mod
+
+    for i, at in enumerate(structures):
+        cell.check_structure(i, np.asarray(at.pbc, dtype=bool).reshape(3))
+    bound = cons_mod.bind_all(cons_mod.per_structure(constraints, structures), structures, "relax",
+                              variable_cell=cell.variable_cell)
     items = []
     for i, at in enumerate(structures):
         pbc = np.asarray(at.pbc, dtype=bool).reshape(3)
-        cell.check_structure(i, pbc)
         items.append(_Item(i, np.asarray(at.numbers, dtype=np.int64),
                            np.ascontiguousarray(at.positions, dtype=np.float64),
-                           np.ascontiguousarray(at.cell.array, dtype=np.float64), pbc))
+                           np.ascontiguousarray(at.cell.array, dtype=np.float64), pbc,
+                           masses=np.asarray(at.get_masses(), dtype=np.float64), cons=bound[i]))
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     kind = "cuda" if dev.type == "cuda" else "cpu"
     stats = RelaxStats()
@@ -718,7 +752,7 @@ def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atom
             for k in reversed([k for k, d in enumerate(done) if not d]):
                 it = b.items[k]
                 queue.appendleft(_Item(it.index, it.numbers, p_host[offs[k]:offs[k + 1]].copy(),
-                                       c_host[k].copy(), it.pbc, steps_h[k]))
+                                       c_host[k].copy(), it.pbc, steps_h[k], masses=it.masses, cons=it.cons))
             batch, need_refill = None, True
             torch.cuda.empty_cache()
             continue
@@ -775,11 +809,17 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps):
     """Convergence bookkeeping and one optimiser step for every live structure."""
     S = len(b.counts)
     energy, forces = res["energy"], res["forces"]
+    cons = b.cons
+    if cons is not None:  # restraint forces and energies, then the forces projected onto the constraints
+        energy, forces = energy.clone(), forces.clone()
+        cons.forces(b, pos, forces, energy)
     fa = forces.new_zeros(S).scatter_reduce(0, b.system, torch.linalg.vector_norm(forces, dim=-1),
                                             "amax", include_self=True)
     relax_cell = b.relax_cell
     if relax_cell:
         cell_f, f_atoms, vol = b.cellf.gradients(b.x_cell, b.cf, cell, forces, res["dE_dstrain"], b.system)
+        if cons is not None and cons.has_cell:
+            cell_f = b.cellf.project(cons.cell(b, cell_f))
         fc = torch.linalg.vector_norm(cell_f, dim=-1).amax(-1)
         if not b.cellf.relax_positions:  # the atoms follow the cell: only the cell forces converge
             fa = torch.where(torch.isfinite(fa), torch.zeros_like(fa), fa)
@@ -828,9 +868,16 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps):
     n = b.n_atoms
     if relax_cell and not b.cellf.relax_positions:
         dx[:n] = 0.0  # fractional coordinates fixed (their force rows are zero already)
-    b.s = b.s + dx[:n]
+    s_old = b.s
+    s_new = s_old + dx[:n]
+    if cons is not None:  # the step back onto the constraints (SHAKE for bonds, projections, symmetrisation)
+        cons.adjust_positions(b, s_old, s_new)
     if relax_cell:
-        b.x_cell, runaway = b.cellf.advance(b.x_cell, dx[n:].view(-1, 3, 3), b.cf, live)
-        b.s = torch.where(runaway[b.system].unsqueeze(-1), b.s - dx[:n], b.s)
+        dxc = dx[n:].view(-1, 3, 3)
+        if cons is not None and cons.has_cell:
+            dxc = cons.cell(b, dxc)
+        b.x_cell, runaway = b.cellf.advance(b.x_cell, dxc, b.cf, live)
+        s_new = torch.where(runaway[b.system].unsqueeze(-1), s_old, s_new)
         b.failed = b.failed | runaway
         b.done = b.done | runaway
+    b.s = s_new

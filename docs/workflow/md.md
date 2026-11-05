@@ -1,6 +1,6 @@
 # Molecular dynamics
 
-`turbomace.md.md` runs molecular dynamics for many structures at once on the model's device: NVE, NVT with a Langevin (BAOAB or G-JF), Bussi, Andersen, Berendsen or Nose-Hoover chain thermostat, or NpT with a thermostat and stochastic cell rescaling, the Martyna-Tobias-Klein barostats, the Melchionna barostat, a Langevin piston (or, to equilibrate, the Berendsen barostat). Like {doc}`relax`, it drives the engine directly, without torch-sim or ASE, and needs torch.
+`turbomace.md.md` runs molecular dynamics for many structures at once on the model's device: NVE, NVT with a Langevin (BAOAB or G-JF), Bussi, Andersen, Berendsen or Nose-Hoover chain thermostat, or NpT with a thermostat and stochastic cell rescaling, the Martyna-Tobias-Klein barostats, the Melchionna barostat, a Langevin piston (or, to equilibrate, the Berendsen barostat), optionally with constraints (fixed atoms, rigid bonds by RATTLE, ...). Like {doc}`relax`, it drives the engine directly, without torch-sim or ASE, and needs torch.
 
 The dynamics is an ensemble object built from a thermostat and a barostat, each configured with its own arguments:
 
@@ -42,6 +42,7 @@ Each result holds the final `ase.Atoms` with velocities and a `SinglePointCalcul
 | `checkpoint_dir`, `checkpoint_interval` | | With `domains`: checkpoint every `checkpoint_interval` steps and at the end (one file per rank, plus `ensemble.json` with `ensemble.to_dict()` and the components' per-system state); if the directory already holds a checkpoint the run resumes from it and runs to `steps` in total, so the same call can be repeated job after job. `turbomace.md.checkpoint_ensemble(dir)` returns the saved ensemble; resuming with a different one warns |
 | `trajectory_dir` | | With `domains`: write the frames to one file per rank (`turbomace.dd.traj.read_frames` gathers them) instead of gathering them |
 | `balance` | | With `domains`: balance the domains by work at the start and whenever the measured imbalance passes this threshold at a rebuild (e.g. `1.1`) |
+| `constraints` | `"auto"` | Constraints and restraints (see below): `"auto"` converts each structure's `atoms.constraints`, `None`/`[]` uses none, a list applies to every structure, a list of lists gives one per structure |
 
 Units are ASE's for the structures and results (Å, eV, amu; velocities in Å per ASE time unit, as `Atoms.get_velocities`). Structures that carry momenta keep their velocities (minus the centre-of-mass motion with `fix_com`); the others get Maxwell-Boltzmann velocities at their temperature, drawn from `seed` and their index (or `structure_ids`), so they do not depend on batching.
 
@@ -112,6 +113,63 @@ ensemble: four 40 ps runs at 0 GPa (`tau=200`) give a compressibility from the f
 mean pressure of −0.02 GPa. With `anisotropic=True` (same settings, four 40 ps runs) the fluctuation compressibility is 0.00722/GPa against 0.00755/GPa from the mean volumes at ±1 GPa (ratio 0.96), the mean pressure is −0.05 ± 0.02 GPa, and the cubic cell stays cubic on average (lengths within 0.5%, angles within 0.6° of 90°).
 
 Pressure across neighbour-list rebuilds (E20, {doc}`validation`): the lists are reused under the changing cell by the strain-aware skin rule. Over 150 steps a reused list (`skin=0.5`, 6-7 builds) and one rebuilt every step (151 builds) give the same trajectory and pressure series to 1e-13 Å and 2e-15 eV/Å³ (`tests/qualification/test_q6_dynamics.py`), and over three 16 ps runs per setting on the real model above the mean pressures differ by 0.0004 GPa (isotropic) and 0.0002 GPa (anisotropic), against a seed-to-seed spread of 0.12 GPa.
+
+## Constraints
+
+`md(..., constraints=[...])` and `relax(..., constraints=[...])` take the same classes, from
+`turbomace.constraints` (also exported by `turbomace.md` and `turbomace.relax`). Indices refer to each structure's
+atoms; a list applies to every structure and a list of lists (one entry per structure, `None` for none) gives
+structures of one batch different constraints. The default `constraints="auto"` converts each structure's ASE
+constraints (`FixAtoms`, `FixCom`, `FixCartesian`, `FixedLine`, `FixedPlane`, `FixBondLength(s)`, `Hookean` to an
+atom or a point with `rt`, `ExternalForce`, `FixSymmetry`, read through ASE's public `todict()`); any other ASE
+constraint raises `ValueError` (pass `constraints=[]` to ignore them). Every class validates its arguments
+(`ValueError`), has a `repr` that is its constructor call and round-trips through `to_dict()` /
+`turbomace.constraints.Constraint.from_dict`.
+
+| Class | Arguments (units) | Effect | Degrees of freedom removed |
+| --- | --- | --- | --- |
+| `FixAtoms(indices)` or `FixAtoms(mask=...)` | atom indices or a boolean per atom | forces and velocities zero, positions kept | 3 per atom |
+| `FixCartesian(indices, mask=(True, True, True))` | `mask`: `True` = component fixed | those Cartesian components kept | 1 per fixed component |
+| `FixedLine(indices, direction)` | direction (normalised) | each atom moves on the line through its start | 2 per atom |
+| `FixedPlane(indices, direction)` | plane normal (normalised) | each atom moves in the plane through its start | 1 per atom |
+| `FixCom()` | | centre of mass fixed (exact, every step) | 3 |
+| `FixBondLengths(pairs, bondlengths=None, tolerance=1e-10, maxiter=500)` | lengths (Å; default: the starting ones), relative tolerance, sweeps | rigid bonds by RATTLE (e.g. rigid water: the pairs O-H, O-H, H-H) | 1 per pair |
+| `Hookean(a1, a2, k, rt=0)` | `a2` an atom or a point (Å), `k` (eV/Å²), `rt` (Å) | restraint energy `k (d − rt)²/2` beyond `rt` | 0 |
+| `ExternalForce(a1, a2, f_ext)` | `f_ext` (eV/Å; positive pulls apart) | energy `−f_ext d` | 0 |
+| `FixSymmetry(symprec=0.01, adjust_positions=True, adjust_cell=True)` | `symprec` (Å) | relax only: keeps the space group (see {doc}`relax`) | |
+
+The step is RATTLE, H. C. Andersen, J. Comput. Phys. 52, 24 (1983): after every drift the positions go back onto the
+constraints (for bond lengths the SHAKE iteration of Ryckaert, Ciccotti and Berendsen, J. Comput. Phys. 23, 327
+(1977), along the bond vectors of the previous positions with inverse-mass weights; for the linear constraints a
+projection of the displacement) and the velocities take the same correction divided by the drift time (Andersen's
+eqs. 2.4-2.9); after every force evaluation the forces are projected (restraint forces added first), and after the
+second half kick and after every thermostat stage the velocities are projected onto the constraints' tangent space,
+orthogonally in the mass metric (eqs. 2.10-2.12; for Langevin dynamics this is the noise step followed by the
+projection, as in the geodesic BAOAB scheme of Leimkuhler and Matthews, Proc. R. Soc. A 472, 20160138 (2016)). The
+SHAKE and velocity sweeps run colour by colour (no atom twice in a colour), which is the sequential sweep in
+parallel; they check convergence every four sweeps (one host synchronisation each). Atoms fixed by `FixAtoms` take
+part in bonds with zero inverse mass. When several constraint classes are present (a bond with one end in a
+fixed plane, say), their projections are applied in turn until nothing changes (alternating projections, von
+Neumann), which converges to the projection onto all of them; one class takes a single pass. This is
+generic in `turbomace.md.stepper.MDStepper`: thermostats need not know about constraints.
+
+The temperature, Bussi's and Berendsen's kinetic-energy targets and the Bussi chi-square variate use `3n` minus the
+constrained degrees of freedom, minus 3 when `fix_com` acts. A structure anchored by a constraint (`FixAtoms`,
+`FixCartesian`, `FixedLine`, `FixedPlane`, a `Hookean` spring to a point) has no free centre of mass, so `fix_com`
+neither removes its centre-of-mass motion nor counts those 3 degrees of freedom; `FixCom` fixes it exactly. Initial
+velocities are drawn as without constraints and then projected (the first steps start slightly below the
+target). Restraint energies are part of the logged and returned potential energy; constraint and restraint forces
+are not in the virial or the logged pressure.
+
+Tests (`tests/test_constraints.py`, Lennard-Jones stand-in): bond lengths within 1e-9 (relative) at every step of NVE
+with RATTLE (dimers and coupled triangles), `r_ij · v_ij = 0`, total energy conserved; fixed atoms do not move and the
+centre of mass stays put; atoms stay on their lines and planes; Langevin and Bussi temperatures average the target
+with the constrained count (a wrong count would read 23-35% low); restraint forces against finite differences of
+their energy; a batch with a different constraint list per structure equals each structure run alone.
+
+Not implemented (`NotImplementedError`): constraints with a barostat (`NPT`) and with `domains`; `FixSymmetry` in MD.
+ASE's `FixInternals`, `FixScaled`, `FixSubsetCom`, `FixLinearTriatomic`, the parametric relations, `MirrorForce`,
+`MirrorTorque` and `Hookean` to a plane have no equivalent.
 
 ## Adding a method
 
