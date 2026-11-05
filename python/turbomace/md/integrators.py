@@ -227,3 +227,41 @@ def unrotate(cell, ref_cell):
     g = torch.linalg.solve(ref_cell, cell)
     w, _, vh = torch.linalg.svd(g)
     return vh.transpose(1, 2) @ w.transpose(1, 2)
+
+
+# ---------------------------------------------------------------- Andersen stochastic collisions
+# H. C. Andersen, J. Chem. Phys. 72, 2384 (1980), constant-temperature MD: every particle suffers stochastic
+# collisions with a heat bath, a Poisson process of rate nu; at a collision its momentum is replaced by one drawn
+# from the Maxwell-Boltzmann distribution at the bath temperature, and between collisions it follows Newton's
+# equations. With a time step dt the probability that an atom collides during one step is 1 - exp(-nu dt).
+#
+# With fix_com the dynamics keeps each system's total momentum at zero, so the stationary velocity distribution is
+# the Maxwell-Boltzmann one restricted to zero momentum. The colliding atoms C of a system then draw their new
+# velocities from that distribution conditioned on the velocities of the others (a heat-bath, or Gibbs, update, the
+# conditional form of Andersen's collision): w_i ~ N(0, kT/m_i) for i in C, shifted by the same vector so that
+# sum_C m_i w_i = sum_C m_i v_i (the conditional of a Gaussian under a linear constraint). It leaves the total
+# momentum unchanged and the constrained Maxwell-Boltzmann distribution invariant; removing the centre-of-mass
+# velocity after plain collisions instead would cool the system by a relative O(1/N).
+
+_ANDERSEN_BASE = 1 << 20  # streams far from the other thermostats' 2 seed + 2 .. 2 seed + 5
+
+
+def andersen_streams(seed: int):
+    """(collision decisions, new velocities) noise streams of the Andersen thermostat."""
+    return _ANDERSEN_BASE + 2 * int(seed), _ANDERSEN_BASE + 2 * int(seed) + 1
+
+
+def andersen_collide(vel, hit, normals, sigma, mass, sum_fn, system, conserve_momentum):
+    """Replace the velocities of the atoms with ``hit`` (bool ``(N,)``) by Maxwell-Boltzmann ones ``sigma * normals``
+    (``sigma = sqrt(kT/m)`` ``(N, 1)``, ``normals`` ``(N, 3)``), in place. With ``conserve_momentum`` the new
+    velocities of each system's colliding atoms are shifted so that their total momentum is unchanged (see above);
+    ``sum_fn`` sums per-atom values over the atoms of each system (on every process)."""
+    w = normals * sigma
+    hitf = hit.to(vel.dtype)
+    if conserve_momentum:
+        m_hit = mass * hitf
+        m_c = sum_fn(m_hit)
+        dp = sum_fn(m_hit[:, None] * (w - vel))
+        shift = dp / torch.where(m_c > 0, m_c, torch.ones_like(m_c))[:, None]
+        w = w - shift[system]
+    vel.copy_(torch.where(hit[:, None], w, vel))

@@ -8,8 +8,10 @@ Written from the papers (see :mod:`turbomace.md.integrators` for the formulas):
   (2007), eq. A7.
 * :class:`Berendsen`: weak coupling to a heat bath, H. J. C. Berendsen, J. P. M. Postma, W. F. van Gunsteren,
   A. DiNola and J. R. Haak, J. Chem. Phys. 81, 3684 (1984), eq. 11.
+* :class:`Andersen`: stochastic collisions with a heat bath, H. C. Andersen, J. Chem. Phys. 72, 2384 (1980), the
+  constant-temperature method.
 
-Units: times in fs, friction in 1/fs.
+Units: times in fs, friction and collision frequency in 1/fs.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import torch
 from . import integrators as integ
 from .component import Stage, Thermostat, positive
 
-__all__ = ["Berendsen", "Bussi", "Langevin", "Thermostat"]
+__all__ = ["Andersen", "Berendsen", "Bussi", "Langevin", "Thermostat"]
 
 
 class Langevin(Thermostat):
@@ -113,3 +115,51 @@ class Berendsen(Thermostat):
         ratio = target / torch.where(ok, k, torch.ones_like(k))
         lam = torch.sqrt((1 + (st.timestep / self.tau) * (ratio - 1)).clamp_min(0))
         st.vel.mul_(torch.where(ok, lam, torch.ones_like(lam))[st.system][:, None])
+
+
+class Andersen(Thermostat):
+    """Andersen thermostat: stochastic collisions with a heat bath (Andersen 1980, constant-temperature MD).
+
+    Every atom collides with the bath as a Poisson process of rate ``collision_frequency`` (nu): after each
+    velocity-Verlet step it collides with probability ``1 - exp(-nu dt)`` (independently of the other atoms and of
+    earlier steps), and a colliding atom's velocity is replaced by one drawn from the Maxwell-Boltzmann
+    distribution at the target temperature. Samples the canonical ensemble for any ``nu > 0``; the dynamics between
+    collisions is Newtonian, but collisions decorrelate velocities, so transport properties (diffusion, viscosity)
+    depend on ``nu``: take it small enough to perturb the dynamics little and large enough to equilibrate within
+    the run (the kinetic energy relaxes over about ``1/nu``).
+
+    With ``fix_com`` (``md``'s default) each system's total momentum stays zero: the colliding atoms of a system
+    draw their velocities from the Maxwell-Boltzmann distribution conditioned on the system's zero total momentum,
+    i.e. fresh Maxwell-Boltzmann velocities shifted by one common vector that restores the colliding atoms' total
+    momentum (a heat-bath update of those atoms given the others; it leaves the zero-momentum canonical
+    distribution with ``3n - 3`` degrees of freedom exactly invariant). A step in which a single atom of a system
+    collides then leaves it unchanged. With ``fix_com=False`` collisions are Andersen's, unconstrained.
+
+    Noise follows ``md``'s ``noise`` argument: one ``torch.Generator`` per batch, or counter-based (``"hash"``: the
+    collisions and new velocities depend only on the seed, the atom and the step, so a trajectory does not depend
+    on batching or on the number of GPUs with ``domains``).
+
+    Parameters
+    ----------
+    collision_frequency : float
+        Collision rate nu per atom in 1/fs (default 0.01); ``1/nu`` is the mean time between an atom's collisions.
+    """
+
+    stages = (Stage.POST_STEP,)
+    params = ("collision_frequency",)
+
+    def __init__(self, collision_frequency: float = 0.01):
+        self.collision_frequency = positive("collision_frequency", collision_frequency)
+
+    def apply(self, st, stage):
+        p = -math.expm1(-self.collision_frequency * st.timestep)  # P(at least one collision in dt)
+        sigma = st.cached("andersen_sigma", lambda: torch.sqrt(st.kt[st.system] * st.inv_mass)[:, None])
+        if st.hash_noise:
+            s_hit, s_vel = integ.andersen_streams(st.seed)
+            u = torch.special.ndtr(integ.hashed_normals(st.keys, st.nstep, s_hit)[:, 0])
+            z = integ.hashed_normals(st.keys, st.nstep, s_vel)
+        else:
+            n = st.vel.shape[0]
+            u = torch.rand((n,), dtype=st.vel.dtype, device=st.vel.device, generator=st.gen)
+            z = torch.randn((n, 3), dtype=st.vel.dtype, device=st.vel.device, generator=st.gen)
+        integ.andersen_collide(st.vel, u < p, z, sigma, st.mass, st.sum, st.system, bool(st.fix_com))

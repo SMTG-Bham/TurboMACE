@@ -244,9 +244,10 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
     ensemble : turbomace.md.Ensemble, optional
         The dynamics, built from the classes of :mod:`turbomace.md`: ``NVE()`` (velocity Verlet),
         ``NVT(thermostat)`` with ``Langevin(friction)`` (BAOAB; the default is ``NVT(Langevin(friction=0.01))``),
-        ``Bussi(tau)`` (stochastic velocity rescaling) or ``Berendsen(tau)``, and
-        ``NPT(thermostat, CRescale(pressure, compressibility, tau, anisotropic))`` (stochastic cell rescaling, fully
-        periodic structures). Each class documents its parameters and units.
+        ``Bussi(tau)`` (stochastic velocity rescaling), ``Berendsen(tau)`` or ``Andersen(collision_frequency)``,
+        and ``NPT(thermostat, CRescale(pressure, compressibility, tau, anisotropic))`` (stochastic cell rescaling)
+        or ``NPT(thermostat, BerendsenBarostat(pressure, compressibility, tau, mode))`` (weak coupling, for
+        equilibration; fully periodic structures). Each class documents its parameters and units.
     temperature : float or sequence of float, optional
         Target temperature in K (default 300), one value or one per structure. It also sets the
         Maxwell-Boltzmann velocities of structures that carry none.
@@ -262,8 +263,8 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
         another batch split (``turbomace.MultiGPU.md`` does).
     fix_com : bool, optional
         Remove each system's centre-of-mass momentum from the initial velocities and after every
-        Langevin noise step (default ``True``); the temperature then uses ``3n - 3`` degrees of
-        freedom instead of ``3n``.
+        Langevin noise step, and keep it zero through Andersen collisions (default ``True``); the
+        temperature then uses ``3n - 3`` degrees of freedom instead of ``3n``.
     skin : float, optional
         Verlet skin in Angstrom (default 0.5).
     max_atoms : int, optional
