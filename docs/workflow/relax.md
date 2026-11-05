@@ -21,7 +21,7 @@ Each result holds the final `ase.Atoms`, with a `SinglePointCalculator` that sto
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `optimizer` | `LBFGS()` | `FIRE(...)`, `FIRE2(...)`, `FIRE2(abc=True)` (ABC-FIRE), `LBFGS(...)` or `BFGS(...)` (see below). The object is not changed by a run |
-| `cell` | `ExpCell()` | `NoCell()` relaxes positions at a fixed cell (molecules and slabs; no stress computation). `ExpCell(pressure, mask, hydrostatic_strain, constant_volume)` relaxes the cell too and needs all three directions periodic (see below) |
+| `cell` | `ExpCell()` | `NoCell()` relaxes positions at a fixed cell (molecules and slabs; no stress computation). `ExpCell(pressure, mask, hydrostatic_strain, constant_volume)` relaxes the cell too and needs all three directions periodic; `FrechetCell`, `UnitCell` and `StrainCell` are the other variable-cell filters (see below) |
 | `fmax` | `0.01` | Convergence threshold (eV/Å): the largest atomic force and, for a variable cell, the largest row of the cell force |
 | `steps` | `1500` | Maximum optimiser steps per structure |
 | `skin` | `0.5` | Verlet skin (Å) of the neighbour list |
@@ -52,7 +52,8 @@ All five optimisers run batched on the device, with float64 state. Each structur
 
 ## Many GPUs
 
-`relax(structure, model, domains="auto")` (with the same `optimizer` and `cell` objects; `NoCell` and `ExpCell`) relaxes one large structure over the ranks of a `torch.distributed`
+`relax(structure, model, domains="auto")` (with the same `optimizer` and `cell` objects; `NoCell`, `ExpCell` and
+`FrechetCell`; `UnitCell` and `StrainCell` raise `NotImplementedError`) relaxes one large structure over the ranks of a `torch.distributed`
 job with `turbomace.dd` (one GPU per rank, the model on it; every rank calls it with the same arguments), at a
 fixed or variable cell. Each rank's atoms are the optimiser's rows (positions in the starting frame) and the three
 cell rows of a variable cell live on rank 0; the optimisers run unchanged with their per-structure sums and
@@ -71,10 +72,74 @@ cell. `ExpCell(pressure=0.0, mask=None, hydrostatic_strain=False, constant_volum
 log-strain `L`, minimising the enthalpy `E + pV` (`pressure` in eV/Å³; the reported energy is `E`). Because the
 volume is `V0 exp(tr L)`, the constraints are exact projections of the cell gradient and step: `hydrostatic_strain`
 keeps `L` a multiple of the identity (the shape is kept), `constant_volume` keeps `tr L = 0`, and `mask` (six
-Voigt flags `xx, yy, zz, yz, xz, xy` or a symmetric 3x3) relaxes only the chosen strain components. Further filters
-(unit-cell, strain, Fréchet) subclass `turbomace.relax.CellFilter`.
+Voigt flags `xx, yy, zz, yz, xz, xy` or a symmetric 3x3) relaxes only the chosen strain components.
 
-The cell is relaxed through its log-strain `L`. The deformation is `F = expm(L)`, the cell is `C0 Fᵀ` and the positions are `s Fᵀ`, where `C0` is the starting cell and `s` the positions in the starting frame. The cell gradient follows from the engine's virial and the Fréchet derivative of the matrix exponential. This is the same parametrisation as ASE's `FrechetCellFilter`, and the cell forces are divided by the number of atoms as there.
+### Cell filters
+
+All variable-cell filters keep each structure's starting cell `C0` and its positions `s` in that frame; the cell is
+`C0 Fᵀ` and the positions `s Fᵀ` for a deformation gradient `F`, and they minimise the enthalpy `E + pV`. With the
+engine's virial `W = dE/dstrain`, `dH/dF = (W + pV I) F⁻ᵀ` (the first Piola–Kirchhoff stress times the reference
+volume). The optimiser's cell rows are the filter's variable times `c` (the number of atoms, or `cell_factor`), with
+forces `-dH/d(variable) / c`. `pressure` is the scalar (hydrostatic) external pressure in eV/Å³: ASE's
+`scalar_pressure` (1 GPa = 0.0062415 eV/Å³; note that `turbomace.md`'s `CRescale(pressure=)` is in GPa).
+
+| Filter | Cell variable | Atoms | Options | Reference |
+| --- | --- | --- | --- | --- |
+| `NoCell()` | none | relaxed | none | |
+| `ExpCell(pressure=0.0, mask=None, hydrostatic_strain=False, constant_volume=False)` | log-strain `L`, `F = expm(L)` | relaxed | as listed | Fréchet derivative of `expm`: Higham, *Functions of Matrices* (SIAM 2008), Thm. 3.6, Sec. 10.6 |
+| `FrechetCell(..., cell_factor=None)` | `L = logm(F)` (kept as `L`) | relaxed | `ExpCell`'s and `cell_factor` | as `ExpCell` |
+| `UnitCell(pressure=0.0, mask=None, hydrostatic_strain=False, constant_volume=False, cell_factor=None)` | `F` itself (linear), 9 components | relaxed | as listed | Tadmor, Smith, Bernstein and Kaxiras, Phys. Rev. B 59, 235 (1999) |
+| `StrainCell(pressure=0.0, mask=None, hydrostatic_strain=False, constant_volume=False, cell_factor=None)` | symmetric strain `ε`, `F = I + ε` | fixed fractional coordinates | as listed | no paper; the stress conjugate to `F` as in Tadmor et al. |
+
+| Option | Units | `ExpCell` / `FrechetCell` | `UnitCell` / `StrainCell` |
+| --- | --- | --- | --- |
+| `pressure` | eV/Å³ | `H = E + pV`; reported energy `E` | same |
+| `mask` (6 Voigt flags or symmetric 3x3) | | masked components of `L` stay 0 | masked components of `F - I` stay 0 |
+| `hydrostatic_strain` | | `L = λ I` | `F - I = λ I` |
+| `constant_volume` | | `tr L = 0` (linear, exact) | `det F = 1`: the gradient and step projected on the tangent plane, then four Newton iterations along the projected normal restore `det F = 1` to rounding |
+| `cell_factor` | dimensionless | `FrechetCell` only (ASE's `exp_cell_factor`) | scale `c` of the cell rows (ASE's `cell_factor`) |
+
+- **`FrechetCell` is `ExpCell`.** ASE's `FrechetCellFilter` takes the matrix logarithm of the current deformation
+  gradient as its variable and differentiates through the exact Fréchet derivative of `expm`; `ExpCell` keeps the
+  logarithm `L` itself as the variable (`F = expm(L)`, so `logm` is never evaluated) with the same exact
+  derivative. The variable, gradient and steps are the same: `FrechetCell()` and `ExpCell()` give identical
+  relaxations bit for bit. `FrechetCell` only adds `cell_factor`.
+- **`UnitCell`** uses the exact gradient `(W + pV I) F⁻ᵀ`, not the small-strain approximation. The rotational part
+  of `F` gets zero force (the energy is rotation invariant).
+- **`StrainCell`** moves the atoms with the cell (`F` symmetric, no rotation); their forces neither move them nor
+  enter the convergence test, which is on the cell forces alone. Its force is the symmetric part of `-dH/dF`.
+- `UnitCell` and `StrainCell` stop a structure whose `|F_ij - δ_ij|` would exceed 1 (clamped) or whose volume
+  leaves 1/3 to 3 times the start, as `ExpCell`.
+
+Tests (`tests/test_relax_filters.py`, Lennard-Jones argon, 8 atoms, strained and rattled): every filter's cell and
+atom forces equal central finite differences of `E + pV` (also projected under each constraint); BFGS reaches ASE's
+minimum with the matching ASE filter and ASE's BFGS (black box) to 1e-8 eV/atom and 5e-4 Å in the cell at `fmax`
+1e-5; the constraints hold to 1e-12; batched runs equal single ones. BFGS steps to `fmax` 1e-5:
+
+| Filter | TurboMACE | ASE |
+| --- | --- | --- |
+| `UnitCell()` / `UnitCellFilter` | 100 | 99 |
+| `UnitCell(pressure=0.002)` / `scalar_pressure=0.002` | 93 | 92 |
+| `UnitCell(hydrostatic_strain=True)` | 65 | 65 |
+| `UnitCell(mask=[1, 1, 1, 0, 0, 0])` | 99 | 99 |
+| `StrainCell()` / `StrainFilter` | 45 | 25 |
+| `FrechetCell()` / `FrechetCellFilter` | 100 | 100 |
+| `FrechetCell(pressure=0.002)` | 99 | 97 |
+
+`StrainCell` scales its cell rows by the number of atoms, so its steps differ from ASE's `StrainFilter` (same
+minimum); `cell_factor` tunes it.
+
+### Adding a filter
+
+A new filter subclasses `turbomace.relax.CellFilter`, lists its constructor arguments in `params` (for `repr`,
+`to_dict` and `CellFilter.from_dict`), checks them in the constructor (`ValueError`), and implements on batched
+`(S, 3, 3)` tensors `geometry(s, x_cell, ref_cell, cf, system)` (positions and cells), `gradients(x_cell, cf, cell,
+forces, dE_dstrain, system)` (cell forces, atom forces in the reference frame, volume) and `advance(x_cell, dx, cf,
+live)` (new variable and the runaway flags). `relax_positions = False` keeps the atoms at fixed fractional
+coordinates (the driver zeroes their steps and leaves their forces out of the convergence test);
+`supports_domains = True` declares that the multi-GPU path runs it (it implements the log-strain variable only).
+
+The cell is relaxed through its log-strain `L`. The deformation is `F = expm(L)`, the cell is `C0 Fᵀ` and the positions are `s Fᵀ`, where `C0` is the starting cell and `s` the positions in the starting frame. The cell gradient follows from the engine's virial and the Fréchet derivative of the matrix exponential. This is the same parametrisation as ASE's `FrechetCellFilter` (`FrechetCell` above), and the cell forces are divided by the number of atoms as there.
 
 The matrix exponential uses a fixed-order series, so no step synchronises with the host to choose an order. A structure stops and is reported as `failed`, with its input geometry and a NaN energy, in three cases:
 
