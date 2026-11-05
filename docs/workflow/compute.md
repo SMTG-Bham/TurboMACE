@@ -193,11 +193,12 @@ own thread with the single-device code, and results come back in input order:
 
 ```python
 from turbomace import MultiGPU
+from turbomace.md import NVT, Langevin
 
 multi = MultiGPU.load("model.tmace", precision="fp32")  # every visible GPU, or devices=["cuda:0", "cuda:1"]
 res = multi.compute(atoms_list)                          # same format as TurboMACE.compute
 relaxed = multi.relax(atoms_list, fmax=0.01)             # turbomace.relax arguments
-traj = multi.md(atoms_list, ensemble="nvt_langevin", steps=1000)
+traj = multi.md(atoms_list, ensemble=NVT(Langevin(friction=0.01)), steps=1000)  # turbomace.md classes
 ```
 
 Results agree with one GPU to rounding (a different batch can take the host neighbour list or another
@@ -247,6 +248,7 @@ come from each atom's id, the step and the seed, so a trajectory does not depend
 from turbomace import load
 from turbomace.domain import init_from_slurm
 from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md
+from turbomace.md import NVT, Langevin
 
 rank, size, device = init_from_slurm()             # srun: one task per GPU
 model = load("model.tmace", device=device, precision="fp32")
@@ -254,7 +256,7 @@ grid = Grid(unit.cell.array * reps, size, model.r_max + 0.5)   # cutoff + skin
 atoms = DistributedAtoms.from_unit_cell(unit, (reps,) * 3, grid, rank, device, rattle=0.02)
 system = DomainSystem(model, atoms, Comm(), skin=0.5)
 out = system.compute()                             # energy, forces on this rank's atoms, stress
-log = md(system, steps=1000, timestep=2.0, ensemble="nvt_langevin", temperature=300.0)
+log = md(system, steps=1000, timestep=2.0, ensemble=NVT(Langevin(friction=0.01)), temperature=300.0)
 ```
 
 A single large structure from a file (too big for one process or `ase.io`) is converted once into spatial
@@ -281,12 +283,12 @@ an unbroken run:
 ```python
 from turbomace.dd import restart
 
-log = md(system, steps=100000, timestep=2.0, ensemble="nvt_langevin", temperature=300.0,
+log = md(system, steps=100000, timestep=2.0, ensemble=NVT(Langevin()), temperature=300.0,
          checkpoint_dir="run/ck", checkpoint_interval=5000)
 # next job (same cell, any number of ranks):
 atoms, step = restart("run/ck", Grid(cell, size, model.r_max + 0.5), rank, device)
 system = DomainSystem(model, atoms, Comm(), skin=0.5)
-log = md(system, steps=100000, first_step=step, timestep=2.0, ensemble="nvt_langevin", temperature=300.0,
+log = md(system, steps=100000, first_step=step, timestep=2.0, ensemble=NVT(Langevin()), temperature=300.0,
          checkpoint_dir="run/ck", checkpoint_interval=5000)
 ```
 

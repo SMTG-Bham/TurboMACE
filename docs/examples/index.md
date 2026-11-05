@@ -75,11 +75,12 @@ The same four systems with TurboMACE's own driver (Langevin, 300 K, 1 fs steps; 
 ```python
 import turbomace as tm
 from ase.build import bulk
-from turbomace.md import md
+from turbomace.md import NVT, Langevin, md
 
 model = tm.load("model.tmace", device="cuda")
 atoms = [bulk("Cu", cubic=True) * (3, 3, 3) for _ in range(4)]
-results = md(atoms, model, ensemble="nvt_langevin", temperature=300, timestep=1.0, steps=20, log_interval=5)
+results = md(atoms, model, ensemble=NVT(Langevin(friction=0.01)), temperature=300, timestep=1.0, steps=20,
+             log_interval=5)
 print(results[0].log["temperature"])
 ```
 

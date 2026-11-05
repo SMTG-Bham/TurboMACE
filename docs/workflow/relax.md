@@ -1,14 +1,15 @@
 # Structure relaxation
 
-`turbomace.relax.relax` relaxes many structures at once on the model's device, with or without the cell. It drives the engine directly, without torch-sim or ASE, and needs torch.
+`turbomace.relax.relax` relaxes many structures at once on the model's device, with or without the cell. It drives the engine directly, without torch-sim or ASE, and needs torch. The optimiser and the cell treatment are objects configured with their own arguments.
 
 ```python
 import turbomace as tm
-from turbomace.relax import relax
+from turbomace.relax import relax, LBFGS, FIRE, ExpCell, NoCell
 
 model = tm.load("model.tmace", device="cuda", precision="fp32")
-results = relax(structures, model, optimizer="lbfgs", fmax=0.01)          # variable cell
-results = relax(molecules, model, optimizer="fire", relax_cell=False)     # positions only
+results = relax(structures, model, optimizer=LBFGS(), cell=ExpCell(), fmax=0.01)       # variable cell
+results = relax(molecules, model, optimizer=FIRE(maxstep=0.1), cell=NoCell())          # positions only
+results = relax(structures, model, cell=ExpCell(pressure=0.01, hydrostatic_strain=True))
 for r in results:
     print(r.converged, r.steps, r.energy, r.atoms.get_forces().shape)
 ```
@@ -19,39 +20,39 @@ Each result holds the final `ase.Atoms`, with a `SinglePointCalculator` that sto
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `optimizer` | `"lbfgs"` | `"fire"`, `"fire2"`, `"abc_fire"`, `"lbfgs"` or `"bfgs"` (see below) |
+| `optimizer` | `LBFGS()` | `FIRE(...)`, `FIRE2(...)`, `FIRE2(abc=True)` (ABC-FIRE), `LBFGS(...)` or `BFGS(...)` (see below). The object is not changed by a run |
+| `cell` | `ExpCell()` | `NoCell()` relaxes positions at a fixed cell (molecules and slabs; no stress computation). `ExpCell(pressure, mask, hydrostatic_strain, constant_volume)` relaxes the cell too and needs all three directions periodic (see below) |
 | `fmax` | `0.01` | Convergence threshold (eV/Å): the largest atomic force and, for a variable cell, the largest row of the cell force |
 | `steps` | `1500` | Maximum optimiser steps per structure |
-| `relax_cell` | `True` | `False` relaxes positions at a fixed cell. It works for molecules and slabs, and skips the stress computation. `True` needs all three directions periodic |
-| `pressure` | `0.0` | External pressure (eV/Å³). The enthalpy `E + pV` is minimised; the reported energy is `E` |
 | `skin` | `0.5` | Verlet skin (Å) of the neighbour list |
 | `max_atoms` | auto | Atom budget of a batch. On CUDA it is estimated from free device memory and halved after an out-of-memory error; on the CPU it is 4096 |
 | `max_systems` | unlimited | Cap on the structures in a batch |
 | `batching` | `"auto"` | `"auto"` batches whatever fits `max_atoms` together; a structure runs alone when nothing else fits next to it (see the cost model below). `"batched"` ignores `serial_atoms`; `"serial"` relaxes one structure at a time |
 | `serial_atoms` | none | With `"auto"`, relax structures of at least this many atoms on their own (opt-in) |
 | `refill` | `"auto"` | When finished structures are replaced by queued ones (see below): `"auto"`, `"eager"` or a live-atom fraction |
-| `optimizer_kwargs` | | Overrides of the optimiser parameters, for example `{"maxstep": 0.1}`, `{"memory": 50}` |
 | `return_stats` | `False` | Also return counters: steps, rebuilds, refills, host syncs, wall time |
 | `domains` | `None` | Relax one structure over many GPUs (see below): `"auto"`, `(px, py, pz)` or a `turbomace.dd.Grid` |
 | `gather` | `"auto"` | With `domains`: gather the final structure on every rank (`"auto"`: up to 20 million atoms) |
 
 Batch limits (`max_atoms`, `max_systems`, `serial_atoms`) must be positive integers
-or `None`. `fmax` must be positive and finite, `steps` a positive integer, and
-`pressure` finite. Invalid controls raise `ValueError` before relaxation starts.
+or `None`. `fmax` must be positive and finite and `steps` a positive integer. Invalid
+controls raise `ValueError` before relaxation starts; the optimiser and cell classes check
+their arguments when constructed (and `ExpCell` a finite `pressure`). An optimiser given as
+a string, `relax_cell`, `pressure` and `optimizer_kwargs` (the API before #48) are rejected.
 
 ## Optimisers
 
-All five optimisers run batched on the device, with float64 state. Each structure has its own step size, history and convergence flag. The defaults are the published ones and match ASE's documented defaults.
+All five optimisers run batched on the device, with float64 state. Each structure has its own step size, history and convergence flag. The defaults are the published ones and match ASE's documented defaults. The constructors check their arguments (positive, finite; fractions in (0, 1]; integer counts), every object has a `repr` that is its constructor call, and `to_dict()` / `Optimizer.from_dict` round-trip it. A run uses a copy, so one object can drive several runs (for example `MultiGPU.relax`'s threads).
 
-- **FIRE** (`"fire"`): Bitzek et al., Phys. Rev. Lett. 97, 170201 (2006). Explicit Euler, with the step capped at 0.2 Å per structure.
-- **FIRE 2.0** (`"fire2"`): Guénolé et al., Comput. Mater. Sci. 175, 109584 (2020). Semi-implicit Euler with an initial delay of 20 steps, and a half step back after an uphill step. The step back is bounded by the step actually taken.
-- **ABC-FIRE** (`"abc_fire"`): Echeverri Restrepo and Andric, Comput. Mater. Sci. 218, 111978 (2023). FIRE 2.0 with bias-corrected mixing and a velocity cap per component.
-- **L-BFGS** (`"lbfgs"`): Nocedal and Wright, *Numerical Optimization*, Algorithm 7.4. 20 stored pairs, scaled initial Hessian. The longest row of a step is capped at 0.2 Å.
-- **BFGS** (`"bfgs"`): the inverse-Hessian update (Nocedal and Wright, eq. 6.17). Initial Hessian 70 eV/Å² as in ASE. A pair with non-positive curvature is skipped. It stores a dense matrix per structure, so batches of large cells are limited by a 2 GiB budget.
+- **FIRE** (`FIRE(dt=0.1, maxstep=0.2, dtmax=1.0, n_min=5, finc=1.1, fdec=0.5, astart=0.1, fa=0.99)`): Bitzek et al., Phys. Rev. Lett. 97, 170201 (2006). Explicit Euler, with the step capped at `maxstep` Å per structure.
+- **FIRE 2.0** (`FIRE2(dt=0.1, maxstep=0.2, dtmax=1.0, dtmin=2e-3, n_min=20, ...)`): Guénolé et al., Comput. Mater. Sci. 175, 109584 (2020). Semi-implicit Euler with an initial delay of 20 steps, and a half step back after an uphill step. The step back is bounded by the step actually taken.
+- **ABC-FIRE** (`FIRE2(abc=True)`): Echeverri Restrepo and Andric, Comput. Mater. Sci. 218, 111978 (2023). FIRE 2.0 with bias-corrected mixing and a velocity cap per component.
+- **L-BFGS** (`LBFGS(maxstep=0.2, memory=20, alpha=70)`): Nocedal and Wright, *Numerical Optimization*, Algorithm 7.4. `memory` stored pairs, scaled initial Hessian. The longest row of a step is capped at `maxstep` Å.
+- **BFGS** (`BFGS(maxstep=0.2, alpha=70)`): the inverse-Hessian update (Nocedal and Wright, eq. 6.17). Initial Hessian 70 eV/Å² as in ASE. A pair with non-positive curvature is skipped. It stores a dense matrix per structure, so batches of large cells are limited by a 2 GiB budget.
 
 ## Many GPUs
 
-`relax(structure, model, domains="auto")` relaxes one large structure over the ranks of a `torch.distributed`
+`relax(structure, model, domains="auto")` (with the same `optimizer` and `cell` objects; `NoCell` and `ExpCell`) relaxes one large structure over the ranks of a `torch.distributed`
 job with `turbomace.dd` (one GPU per rank, the model on it; every rank calls it with the same arguments), at a
 fixed or variable cell. Each rank's atoms are the optimiser's rows (positions in the starting frame) and the three
 cell rows of a variable cell live on rank 0; the optimisers run unchanged with their per-structure sums and
@@ -64,6 +65,14 @@ rounding on rough energy surfaces: on the synthetic test model a 1e-12 Å change
 3e-7 Å after 40 steps on one GPU.
 
 ## Variable cell
+
+The cell filter owns the cell degrees of freedom, their gradient and the external pressure. `NoCell()` keeps the
+cell. `ExpCell(pressure=0.0, mask=None, hydrostatic_strain=False, constant_volume=False)` relaxes it through its
+log-strain `L`, minimising the enthalpy `E + pV` (`pressure` in eV/Å³; the reported energy is `E`). Because the
+volume is `V0 exp(tr L)`, the constraints are exact projections of the cell gradient and step: `hydrostatic_strain`
+keeps `L` a multiple of the identity (the shape is kept), `constant_volume` keeps `tr L = 0`, and `mask` (six
+Voigt flags `xx, yy, zz, yz, xz, xy` or a symmetric 3x3) relaxes only the chosen strain components. Further filters
+(unit-cell, strain, Fréchet) subclass `turbomace.relax.CellFilter`.
 
 The cell is relaxed through its log-strain `L`. The deformation is `F = expm(L)`, the cell is `C0 Fᵀ` and the positions are `s Fᵀ`, where `C0` is the starting cell and `s` the positions in the starting frame. The cell gradient follows from the engine's virial and the Fréchet derivative of the matrix exponential. This is the same parametrisation as ASE's `FrechetCellFilter`, and the cell forces are divided by the number of atoms as there.
 
