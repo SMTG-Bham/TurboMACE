@@ -8,8 +8,9 @@ in :mod:`turbomace.relax.filters` and the cell variable and its gradients in :mo
 from .driver import RelaxResult, RelaxStats, relax
 from .filters import CellFilter, ExpCell, FrechetCell, NoCell, StrainCell, UnitCell
 from .linesearch import BFGSLineSearch, LBFGSLineSearch, LineSearchOptimizer
-from .optimizers import BFGS, FIRE, FIRE2, LBFGS, MDMin, Optimizer
+from .optimizers import BFGS, FIRE, FIRE2, LBFGS, MDMin, Optimizer, StepContext
+from .precon import Exp, PreconFIRE, PreconLBFGS, Preconditioner
 
-__all__ = ["BFGS", "BFGSLineSearch", "CellFilter", "ExpCell", "FIRE", "FIRE2", "FrechetCell", "LBFGS", "LBFGSLineSearch",
-           "LineSearchOptimizer", "MDMin", "NoCell", "Optimizer", "RelaxResult", "RelaxStats", "StrainCell", "UnitCell",
-           "relax"]
+__all__ = ["BFGS", "BFGSLineSearch", "CellFilter", "Exp", "ExpCell", "FIRE", "FIRE2", "FrechetCell", "LBFGS",
+           "LBFGSLineSearch", "LineSearchOptimizer", "MDMin", "NoCell", "Optimizer", "PreconFIRE", "PreconLBFGS",
+           "Preconditioner", "RelaxResult", "RelaxStats", "StepContext", "StrainCell", "UnitCell", "relax"]

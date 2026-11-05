@@ -45,7 +45,7 @@ import torch
 from .._graph_version import next_graph_version
 from ..neighbors import batched_neighbor_list, image_shifts, skin_bound, skin_reference
 from .filters import ExpCell, as_cell_filter
-from .optimizers import BFGS, LBFGS, Layout, Optimizer
+from .optimizers import BFGS, LBFGS, Layout, Optimizer, StepContext
 
 LOOKAHEAD = 64           # queued structures examined past one that does not fit
 BFGS_BUDGET = 2 << 30    # bytes of padded inverse Hessians per batch
@@ -817,6 +817,9 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps):
     f_rows = torch.where(torch.isfinite(f_rows), f_rows, torch.zeros_like(f_rows))
     if dx_back is not None:
         live = live & ~back
+    if opt.uses_context:  # geometry and objective (the same E or E + pV the line searches get as energy=)
+        objective = b.cellf.objective(energy, vol if relax_cell else None)
+        kw["ctx"] = StepContext(pos, cell, b.pbc, b.system, b.n_atoms, objective)
     dx = opt.step(b.opt_state, lay, x_rows, f_rows, live, **kw)
     b.steps = b.steps + live.to(torch.int64)
     if dx_back is not None:

@@ -80,6 +80,7 @@ Fallbacks and unmet spline-accuracy targets produce a `turbomace.TurboMACEWarnin
 | CPU | `TM_ISA=v3` or `v4` is set but the CPU does not support it or the module was not built; or a module exists but fails to import | The next best instruction-set module (the baseline one is 1.4-1.7 times slower) |
 | CPU, CUDA, Metal | Refinement reaches 4096 intervals per segment without meeting `spline_tol` | Capped tables remain in use; the notice reports the missed target and sampled stored error |
 | CPU, CUDA, Metal | Sampled stored-coefficient error exceeds `spline_tol`, including float rounding | Tables remain in use with an explicit accuracy notice; tightening the target cannot remove float rounding |
+| `relax`, `Exp(solver="cg")` | The CG solve of the preconditioner reaches `max_iter` before `tol` | The last CG iterate is used, so `P^-1` is approximate (the relaxation still converges on forces, possibly in more steps). Raised by the optimiser through `warnings.warn`, not `model.notices` |
 
 FP64 coefficients require eight bytes each, versus four for FP32/Metal. The memory
 budget accounts for this difference. The sampled diagnostic checks both interval

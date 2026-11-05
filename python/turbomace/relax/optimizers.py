@@ -35,7 +35,8 @@ An optimiser whose class sets ``needs_energy = True`` also receives the objectiv
 the enthalpy ``E + pV`` of a variable cell, whose gradient the forces are) as ``step(..., energy=)``. The driver
 evaluates whatever point the returned displacement leads to and passes it to the next ``step``, so an optimiser
 that needs more than one evaluation per iteration (a line search) returns the displacement to its next trial
-point and keeps its own phase per system; ``RelaxResult.steps`` counts evaluations.
+point and keeps its own phase per system; ``RelaxResult.steps`` counts evaluations. ``uses_context = True`` instead hands ``step`` a :class:`StepContext` with the
+geometry and the objective (``step(..., ctx=)``), for methods that need the atoms' positions.
 """
 
 from __future__ import annotations
@@ -103,6 +104,22 @@ class Layout:
         return per_sys[self.row_sys].unsqueeze(-1)
 
 
+@dataclass
+class StepContext:
+    """What an optimiser with ``uses_context = True`` receives besides the rows (built by the driver every step).
+
+    The atom rows are the first ``n_atoms`` rows (in ``system`` order); a variable cell adds three rows per system
+    after them, in system order.
+    """
+
+    positions: torch.Tensor  # (n_atoms, 3) Cartesian positions (Angstrom) of the atom rows' current geometry
+    cell: torch.Tensor       # (S, 3, 3) row-vector cells (Angstrom)
+    pbc: torch.Tensor        # (S, 3) bool
+    system: torch.Tensor     # (n_atoms,) int64 system of every atom
+    n_atoms: int
+    energy: torch.Tensor     # (S,) the objective whose negative gradient is ``f``: E, or E + p V with a variable cell
+
+
 def cap_norm(lay: Layout, dr: torch.Tensor, maxstep: float) -> torch.Tensor:
     """Scale each system's step so its total norm is at most ``maxstep``."""
     norm = lay.sdot(dr, dr).sqrt()
@@ -124,11 +141,15 @@ class Optimizer:
     system ``[D, D]`` matrix over the system's padded rows.
 
     ``params``: the constructor's argument names, which are also attributes (``repr``, ``to_dict``).
+
+    ``uses_context``: when True, the driver calls ``step(..., ctx=StepContext(...))`` with the geometry and the
+    objective (line searches, geometry-based preconditioners); otherwise ``step`` sees only the rows.
     """
 
     tags: dict = {}
     params: tuple = ("maxstep",)
     needs_energy = False  # True: step() also takes energy= (per-system objective at x)
+    uses_context: bool = False
 
     def __init_subclass__(cls, **kw):
         super().__init_subclass__(**kw)
