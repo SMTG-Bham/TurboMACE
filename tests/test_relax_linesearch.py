@@ -263,3 +263,72 @@ def test_line_search_base_is_extensible():
     r = relax([cluster()], LJModel(), optimizer=Steepest(), cell=NoCell(), fmax=1e-3, steps=3000)[0]
     ref = relax([cluster()], LJModel(), optimizer=LBFGSLineSearch(), cell=NoCell(), fmax=1e-3)[0]
     assert r.converged and abs(r.energy - ref.energy) < 1e-4 and r.steps > ref.steps
+
+
+# ---------------------------------------------------------------- the domain path's reductions (CPU stand-in)
+
+class _ThreadComm:
+    """Two "ranks" as threads of one process: ``allreduce`` sums (or maxes) in place over both, as
+    ``turbomace.dd.Comm`` does over a ``torch.distributed`` job."""
+
+    def __init__(self, rank, shared):
+        self.rank, self.shared = rank, shared
+
+    def allreduce(self, t, op="sum"):
+        slots, barrier = self.shared
+        slots[self.rank] = t.clone()
+        barrier.wait()
+        parts = [slots[r] for r in sorted(slots)]
+        out = parts[0]
+        for p in parts[1:]:
+            out = torch.maximum(out, p) if op == "max" else out + p
+        barrier.wait()
+        t.copy_(out)
+
+
+@pytest.mark.parametrize("cls", [LBFGSLineSearch, MDMin])
+def test_rows_split_over_ranks_take_the_same_steps(cls):
+    """``relax(..., domains=)`` runs LBFGSLineSearch and MDMin on each rank's rows with sums and maxima reduced over
+    the ranks (``relax.domains.DistLayout``) and the total energy: split over two ranks, the line-search decisions
+    agree and the trajectory is the one-rank trajectory to rounding."""
+    import threading
+
+    from turbomace.relax.domains import DistLayout
+
+    x0 = torch.tensor([[-1.2, 1.0, 0.3], [0.0, 0.5, -0.2], [2.0, 2.0, 0.0], [-0.5, 1.5, 0.1], [1.5, 1.0, 0.0]])
+    n_steps = 40
+
+    def run(x, lay, total):
+        opt = cls(maxstep=0.5).fresh()
+        st = opt.new_state(x.shape[0], 1, x.shape[0], x)
+        live = torch.ones(1, dtype=torch.bool)
+        for _ in range(n_steps):
+            e_row, g = _rosenbrock_rows(x)
+            kw = {"energy": total(e_row.sum().reshape(1))} if opt.needs_energy else {}
+            x = x + opt.step(st, lay, x, -g, live, **kw)
+        return x
+
+    one = run(x0.clone(), Layout(torch.zeros(5, dtype=torch.int64), 1, torch.arange(5), 5), lambda e: e)
+    shared = ({}, threading.Barrier(2))
+    out, errors = {}, []
+
+    def rank_main(rank, rows):
+        try:
+            comm = _ThreadComm(rank, shared)
+            lay = DistLayout(torch.zeros(len(rows), dtype=torch.int64), 1, torch.arange(len(rows)), len(rows), comm)
+
+            def total(e):
+                comm.allreduce(e)
+                return e
+            out[rank] = run(x0[rows].clone(), lay, total)
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+            shared[1].abort()
+
+    threads = [threading.Thread(target=rank_main, args=(r, rows)) for r, rows in enumerate(([0, 1], [2, 3, 4]))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors, errors
+    assert torch.allclose(torch.cat([out[0], out[1]]), one, atol=1e-10)
