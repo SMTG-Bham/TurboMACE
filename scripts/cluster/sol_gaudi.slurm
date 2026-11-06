@@ -1,13 +1,14 @@
 #!/bin/bash
 # ASU Sol Gaudi2: the Gaudi port's experiments as batch stages (docs/workflow/gaudi.md).
 #   sbatch scripts/cluster/sol_gaudi.slurm                         # all stages
-#   GAUDI_STAGES=build,e3 sbatch scripts/cluster/sol_gaudi.slurm   # some of: build,smoke,e1py,e3,e4
+#   GAUDI_STAGES=build,e3 sbatch scripts/cluster/sol_gaudi.slurm   # some of: build,smoke,e1py,e3,e4,ef
 # Stages:
 #   build  bench/gaudi/build.sh (TPC objects, glue libraries, e0_smoke/e1_custom/e2_bandwidth/run_node)
 #   smoke  E0 runtime smoke test and E2 bandwidth micro-benchmarks (JSON)
 #   e1py   E1 last check: the Synapse route inside Python with torch loaded (bench/gaudi/e1_python.py)
 #   e3     conv forward and backward kernels: float64 checks on a 2k-atom graph, then timings at
 #          10k atoms x 60 neighbours for both radial paths (JSON lines)
+#   ef     energy and forces with turbomace.gaudi (tests/test_gaudi.py against the CPU fixtures)
 #   e4     radial path R0 against R1 including the matrix-engine GEMMs and their overlap, and R1's
 #          hidden-layer spline kernels (JSON lines)
 # Results go to build/gaudi/results/<stage>-<job>.json[l], with the job, node, card module id and SDK
@@ -34,7 +35,7 @@ source scripts/cluster/sol_gaudi_env.sh || exit 1
 JOB=${SLURM_JOB_ID:-local}
 OUT=build/gaudi/results
 PROGRAM=${GAUDI_PROGRAM:-build/gaudi/fixtures/mp0_medium.tmace}
-STAGES=",${GAUDI_STAGES:-build,smoke,e1py,e3,e4},"
+STAGES=",${GAUDI_STAGES:-build,smoke,e1py,ef,e3,e4},"
 stage() { [[ $STAGES == *",$1,"* ]]; }
 fail=0
 run() { "$@" || { echo "FAILED ($?): $*"; fail=1; }; }
@@ -60,7 +61,7 @@ if stage smoke; then
     run build/gaudi/e2_bandwidth build/gaudi/libtm_bench.so build/gaudi > "$OUT/e2-$JOB.json"
 fi
 
-if [[ ! -f $PROGRAM ]] && { stage e1py || stage e3 || stage e4; }; then
+if [[ ! -f $PROGRAM ]] && { stage e1py || stage ef || stage e3 || stage e4; }; then
     echo "no program at $PROGRAM: export MACE-MP-0 medium there (see docs/workflow/gaudi.md)"
     exit 1
 fi
@@ -68,6 +69,11 @@ fi
 if stage e1py; then
     echo "=== E1 inside Python"
     run python bench/gaudi/e1_python.py "$PROGRAM"
+fi
+
+if stage ef; then
+    echo "=== energy and forces (turbomace.gaudi)"
+    run python -m pytest -q -W ignore -p no:cacheprovider tests/test_gaudi.py -rs
 fi
 
 if stage e3; then
