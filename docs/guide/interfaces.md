@@ -1,0 +1,141 @@
+# ASE, torch-sim and PyTorch
+
+TurboMACE plugs into three Python ecosystems: an ASE calculator, a torch-sim model and a
+differentiable PyTorch op. All three use the same loaded model, so load it once with the device and
+precision you want ({doc}`compute`) and pass it in.
+
+## ASE calculator
+
+```python
+import turbomace as tm
+from ase.build import bulk
+from turbomace.ase import TurboMACECalculator
+
+model = tm.load("model.tmace", device="cpu")
+atoms = bulk("Cu", cubic=True) * (3, 3, 3)
+atoms.calc = TurboMACECalculator(model)
+
+print(atoms.get_potential_energy())        # eV
+print(atoms.get_forces().shape)            # (N, 3), eV/Å
+print(atoms.get_stress())                  # Voigt 6-vector, eV/Å³
+print(atoms.get_potential_energies()[:3])  # per-atom energies, eV
+```
+
+The calculator provides `energy`, `free_energy`, `forces`, `stress` and `energies` (per-atom). Use it
+with any ASE tool: optimisers, filters, MD integrators, NEB, phonons.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `model` | | A loaded `TurboMACE`, or a path to a `.tmace` file |
+| `skin` | `0.5` | Verlet skin (Å) for reusing the neighbour list between calls; `0` builds a fresh list every call |
+| `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder: `"native"`, `"cuda"` or `"vesin"` |
+| `device`, `radial`, `spline_tol`, `dispersion` | | Only when `model` is a path: how to load it |
+
+With a path, the model is loaded on the CPU in fp64 unless you pass `device`. To control precision,
+load the model yourself. Passing `radial` or `spline_tol` that differ from an already loaded model
+raises `ValueError`.
+
+**Stress.** Stress is computed only for structures periodic in all three directions; for others,
+asking for it raises ASE's usual "property not implemented" error. When the structure is fully
+periodic, the stress is computed together with the forces, so a barostat that asks for both costs
+one evaluation.
+
+**Neighbour lists.** The list is built out to `r_max + skin` and reused while no atom pair can have
+entered the cutoff, also when the cell changes, so MD and cell relaxations rebuild it only now and
+then. The results are the same as with a fresh list. For single-point calculations on unrelated
+structures, `skin=0` avoids the small cost of the extra edges.
+
+An NPT run with ASE, for example:
+
+```python
+import numpy as np
+from ase import units
+from ase.md.nptberendsen import NPTBerendsen
+from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
+
+MaxwellBoltzmannDistribution(atoms, temperature_K=600, rng=np.random.default_rng(0))
+dyn = NPTBerendsen(atoms, timestep=1 * units.fs, temperature_K=600, pressure_au=0.0,
+                   taut=100 * units.fs, taup=1000 * units.fs, compressibility_au=4.57e-5 / units.bar)
+dyn.run(100)
+print(atoms.calc.neighbors.n_builds, "neighbour-list builds in 100 steps")
+```
+
+For many structures or long runs, TurboMACE's own drivers
+({doc}`relax`, {doc}`md`) avoid ASE's per-step Python overhead and batch structures on the GPU.
+
+## torch-sim model
+
+`TorchSimModel` wraps a model as a [torch-sim](https://pypi.org/project/torch-sim-atomistic/)
+`ModelInterface`, so torch-sim's integrators, optimisers and autobatchers can drive it. Install the
+`torchsim` extra (`torch-sim-atomistic`); importing `turbomace.torchsim` without it raises
+`ImportError`.
+
+```python
+import torch
+import torch_sim as ts
+from ase.build import bulk
+
+import turbomace as tm
+from turbomace.torchsim import TorchSimModel
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+model = TorchSimModel(tm.load("model.tmace", device=device.type), skin=0.5)
+
+systems = [bulk("Cu", cubic=True) * (3, 3, 3) for _ in range(4)]      # four systems, one call per step
+state = ts.io.atoms_to_state(systems, device=device, dtype=torch.float64)
+
+out = model(state)
+print(out["energy"].shape, out["forces"].shape, out["stress"].shape)   # (4,), (432, 3), (4, 3, 3)
+```
+
+All systems of a state are evaluated in one engine call. This example was written for
+torch-sim-atomistic 0.5; torch-sim's own API can change between releases.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `model` | | A loaded `TurboMACE`, or a `.tmace` path (loaded on `device`) |
+| `device` | the model's device | torch device of the state; must match the model's device type (`mps` for a Metal model) |
+| `dtype` | `torch.float64` | dtype of the returned tensors; must be `torch.float32` on `mps` |
+| `compute_forces`, `compute_stress` | `True` | What to return; can be changed later as attributes |
+| `skin` | `0.5` | Verlet skin (Å); `0` rebuilds the neighbour list every call |
+| `neighbor_list_fn` | GPU cell list on CUDA, torch-sim's on the CPU | A neighbour-list function with torch-sim's signature |
+
+The neighbour list is reused under the same rule as the ASE calculator, including under a changing
+cell. Charge and spin, for models that use them, are read from the state's `charge` and `spin`.
+Stress is zero for systems that are not periodic in all three directions.
+
+## PyTorch autograd op
+
+`turbomace.torch_op.energy` returns per-system energies as a differentiable torch tensor, so
+TurboMACE can be part of a larger PyTorch computation: a combined potential, a custom restraint, or
+an optimisation with a torch optimiser. The backward pass is TurboMACE's own force calculation.
+
+```python
+import torch
+import turbomace as tm
+from ase.build import bulk
+from turbomace.neighbors import build_graph
+from turbomace.torch_op import energy
+
+model = tm.load("model.tmace", device="cpu")
+atoms = bulk("Cu", cubic=True) * (3, 3, 3)
+atoms.rattle(0.05, seed=0)
+g, _, _ = build_graph([atoms], model.r_max, model.species_of)
+
+as_t = lambda x: torch.from_numpy(x)
+pos = as_t(g.positions).requires_grad_(True)
+e = energy(model, pos, as_t(g.species), as_t(g.system), as_t(g.sender), as_t(g.receiver),
+           as_t(g.shifts), n_systems=g.n_systems)
+e.sum().backward()
+forces = -pos.grad                     # equals model.compute(atoms)["forces"]
+```
+
+The tensors must be on the model's device and contiguous: positions and shifts float64 (float32 on
+`mps`), the index tensors int32. The shifts are fixed Cartesian vectors, so keep moves small or
+rebuild the graph when atoms move far.
+
+:::{warning}
+Only first derivatives with respect to positions are available. `create_graph=True`, Hessians and
+gradients with respect to the model weights raise `RuntimeError` or are not provided, so the op
+cannot be used for training. For stress, use `compute` or `compute_graph`.
+:::

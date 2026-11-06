@@ -32,10 +32,9 @@ the same layout tags as the relax optimisers), so batch requeueing and checkpoin
 from __future__ import annotations
 
 import enum
-import math
 from typing import Dict
 
-from .._validation import as_float
+from .._validation import finite, positive  # noqa: F401 - the components import them from here
 
 _REGISTRY: Dict[str, type] = {}
 
@@ -47,21 +46,6 @@ class Stage(enum.Enum):
     AFTER_KICK = "after_kick"
     MID = "mid"
     POST_STEP = "post_step"
-
-
-def positive(name: str, value) -> float:
-    """``value`` as a float, or ``ValueError`` unless it is positive and finite."""
-    v = as_float(name, value)
-    if not (math.isfinite(v) and v > 0):
-        raise ValueError(f"{name} must be positive and finite, got {value!r}")
-    return v
-
-
-def finite(name: str, value) -> float:
-    v = as_float(name, value)
-    if not math.isfinite(v):
-        raise ValueError(f"{name} must be finite, got {value!r}")
-    return v
 
 
 class Component:

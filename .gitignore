@@ -19,6 +19,17 @@ CLAUDE.local.md
 *.model
 *.pt
 *.traj
+# benchmark reference cache (bench/plan/common.py)
 bench/plan/cache/
-logs/
-bench/plan/cache/
+# job and run output (LAMMPS logs, Slurm output, profiler stats)
+/logs/
+log.lammps
+*.out
+*.stats
+slurm-*
+# archive/ is frozen experiment output and old reports. It is tracked on
+# purpose and nothing in it is maintained (see archive/README.md), so the
+# patterns above do not apply to it.
+!/archive/**
+# regenerable Symmetrix model cache of the archived CPU drivers
+archive/bench-plan-2026-11/sxcache/

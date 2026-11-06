@@ -42,8 +42,9 @@ from typing import List, Optional, Sequence
 import numpy as np
 import torch
 
+from .._batching import (_atom_budget, _dispersion_charges, _dispersion_inputs, _element_groups, _halved_budget,
+                         _is_cuda_oom, _structure_list, _validate_batch_limits)
 from .._driver_graph import build_graph, graph_inputs
-from .._memory import _auto_max_atoms, _is_oom
 from ..neighbors import skin_bound
 from .filters import ExpCell, as_cell_filter
 from .optimizers import BFGS, LBFGS, Layout, Optimizer, StepContext
@@ -73,7 +74,7 @@ class RelaxResult:
         Optimiser steps taken; each is followed by one evaluation, so the trial points of a line search count.
         A structure stopped by the step limit in the middle of a line search is moved back to the lowest point of
         that line and evaluated there once more; that move is not counted (``Optimizer.retreat``).
-    domain : turbomace.dd.DomainSystem or None
+    domain : turbomace.domain_decomposition.DomainSystem or None
         With ``domains``: this rank's part of the run (its atoms in ``domain.atoms``).
     """
 
@@ -258,39 +259,6 @@ def _merge(old: Optional[_Batch], keep: List[int], new: Optional[_Batch], opt, d
     return b
 
 
-def _dispersion_inputs(tm, charges, cell, pbc, items):
-    """Extra ``compute_torch`` arguments for a dispersion-corrected model: cells, periodicity and the
-    systems' total charges (``charges``: ``Dispersion.charges_from_atoms`` over all structures, indexed
-    by ``_Item.index``). Empty for a model without dispersion, which may not accept them."""
-    if getattr(tm, "dispersion", None) is None:
-        return {}
-    q = None if charges is None else charges[[it.index for it in items]]
-    return dict(cells=cell, pbc=pbc, total_charges=q)
-
-
-def _dispersion_charges(tm, structures):
-    """Total charge of every structure for a dispersion-corrected model (``None`` otherwise or for D3)."""
-    disp = getattr(tm, "dispersion", None)
-    return None if disp is None else disp.charges_from_atoms(structures)
-
-
-def _structure_list(structures):
-    """``(structures as a list, single)``: one ``ase.Atoms`` is accepted like ``TurboMACE.compute`` accepts
-    it, and its caller then returns one result instead of a list."""
-    from ase import Atoms
-
-    if isinstance(structures, Atoms):
-        return [structures], True
-    return list(structures), False
-
-
-def _validate_batch_limits(**limits):
-    """Reject invalid queue limits before any structures are admitted."""
-    for name, value in limits.items():
-        if value is not None and (not math.isfinite(value) or value <= 0 or int(value) != value):
-            raise ValueError(f"{name} must be a positive integer or None")
-
-
 DEFAULT_OPTIMIZER = LBFGS()
 DEFAULT_CELL = ExpCell()
 
@@ -351,12 +319,13 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
         docstring).
     return_stats : bool, optional
         Also return a :class:`RelaxStats`.
-    domains : None, "auto", tuple or turbomace.dd.Grid, optional
+    domains : None, "auto", tuple or turbomace.domain_decomposition.Grid, optional
         Relax one fully periodic structure over the ranks of a ``torch.distributed`` job with
-        :mod:`turbomace.dd` (one GPU per rank, the model loaded on it; every rank calls ``relax`` with the same
-        arguments), at a fixed or variable cell, with every optimiser: the optimiser's sums run over all ranks
-        (BFGS: its rows are gathered, within the dense-matrix budget), so the result is the single-GPU one to
-        rounding. ``structures`` may also be a :class:`turbomace.dd.DistributedAtoms`.
+        :mod:`turbomace.domain_decomposition` (one GPU per rank, the model loaded on it; every rank calls
+        ``relax`` with the same arguments), at a fixed or variable cell, with every optimiser: the optimiser's sums
+        run over all ranks (BFGS: its rows are gathered, within the dense-matrix budget), so the result is the
+        single-GPU one to rounding. ``structures`` may also be a
+        :class:`turbomace.domain_decomposition.DistributedAtoms`.
     gather : bool or "auto", optional
         With ``domains``: gather the final structure on every rank (``"auto"``: up to 20 million atoms).
     halo_buffer_mb : float, optional
@@ -365,7 +334,8 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
         With ``domains``: balance the domains by work (neighbour counts) before relaxing.
     constraints : "auto", None, list or list of lists, optional
         Constraints and restraints (:mod:`turbomace.constraints`: ``FixAtoms``, ``FixCom``, ``FixCartesian``,
-        ``FixedLine``, ``FixedPlane``, ``FixBondLengths``, ``Hookean``, ``ExternalForce``, ``FixSymmetry``):
+        ``FixedLine``, ``FixedPlane``, ``FixBondLengths``, ``FixInternals``, ``Hookean``, ``ExternalForce``,
+        ``FixSymmetry``):
         ``"auto"`` (default) converts each structure's ``atoms.constraints`` (``ValueError`` for one without an
         equivalent), ``None`` or ``[]`` uses none, a list applies to every structure and a list of lists (one per
         structure) gives each its own. Forces are projected before the convergence test (a fixed atom's force does
@@ -395,7 +365,7 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
     cell = as_cell_filter(cell)
     if domains is not None:
         from ..md.driver import _has_constraints
-        from .domains import relax_domains
+        from ..domain_decomposition.relax import relax_domains
 
         if _has_constraints(constraints, structures):
             raise NotImplementedError("constraints with domains= are not implemented (one structure over many GPUs); "
@@ -464,71 +434,12 @@ def _as_optimizer(optimizer) -> Optimizer:
                      f"turbomace.relax, got {optimizer!r} (the names and optimizer_kwargs were replaced in #48)")
 
 
-def _element_groups(tm, dev, items):
-    """Split the run into parts whose radial spline tables fit the engine's memory budget.
-
-    Normally one part holds every structure, with the tables built once for all the run's elements.
-    Tables grow with the number of element pairs for models with pair-dependent radials (e.g.
-    MACE-OMAT-0), and the CUDA and Metal engines raise when they exceed the budget. Then the
-    structures are grouped by element set, greedily merging sets while the union still fits, and
-    the parts run one after another with their own tables (warned once). The CPU engine falls back
-    to the exact radial MLP with its own warning instead, so it is not split.
-    """
-    if not items:
-        return []
-    sets: dict = {}
-    for it in items:
-        key = tuple(sorted({int(v) for v in tm.species_of(np.unique(it.numbers))}))
-        sets.setdefault(key, []).append(it)
-    union = sorted({e for k in sets for e in k})
-    if len(sets) == 1 or _tables_fit(tm, dev, union):
-        return [(union, items)]
-    import warnings
-
-    from .._warn import TurboMACEWarning
-
-    parts, cur, cur_items = [], set(), []
-    for key in sorted(sets, key=lambda k: (-len(k), k)):
-        if cur_items and not _tables_fit(tm, dev, sorted(cur | set(key))):
-            parts.append((sorted(cur), cur_items))
-            cur, cur_items = set(), []
-        cur |= set(key)
-        cur_items = cur_items + sets[key]
-    parts.append((sorted(cur), cur_items))
-    warnings.warn(f"radial spline tables for all {len(union)} elements of the run exceed the spline memory "
-                  f"budget; relaxing {len(parts)} groups of structures by element set one after another. "
-                  "Raise the budget (turbomace.load(..., spline_mem_budget=bytes)) to batch them together.",
-                  TurboMACEWarning, stacklevel=3)
-    return parts
-
-
-def _tables_fit(tm, dev, elements):
-    """Whether the engine can build spline tables for ``elements`` (CUDA and Metal raise if not)."""
-    if not getattr(tm, "is_cuda", False) and not getattr(tm, "is_metal", False):
-        return True
-    tm.engine.set_present_elements(list(elements))
-    f64 = dict(dtype=torch.float64, device=dev)
-    i32 = dict(dtype=torch.int32, device=dev)
-    # a dispersion-corrected model needs a cell for the probe too: one isolated atom
-    extra = {} if getattr(tm, "dispersion", None) is None else dict(
-        cells=torch.zeros((1, 3, 3), **f64), pbc=torch.zeros((1, 3), dtype=torch.bool, device=dev))
-    try:  # one atom, no edges: prepares the tables only
-        tm.compute_torch(torch.zeros((1, 3), **f64), torch.tensor([elements[0]], **i32),
-                         torch.zeros(1, **i32), torch.zeros(0, **i32), torch.zeros(0, **i32),
-                         torch.zeros((0, 3), **f64), 1, forces=False, virial=False, **extra)
-    except RuntimeError as exc:
-        if "spline tables" in str(exc):
-            return False
-        raise
-    return True
-
-
 def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atoms, max_systems, refill, structures,
          results, stats):
     opt = optimizer.fresh()
     relax_cell = cellf.variable_cell
     queue = deque(items)
-    budget = int(max_atoms) if max_atoms else _auto_max_atoms(dev, kind, tm)
+    budget = _atom_budget(max_atoms, dev, kind, tm)
     stats.max_atoms = budget
     charges = _dispersion_charges(tm, structures)
     bfgs = any(tag == "dense" for tag in opt.tags.values())
@@ -687,7 +598,7 @@ def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atom
             res = tm.compute_torch(pos.contiguous(), b.species, b.system32, *edges, len(b.counts), nl["version"],
                                    forces=True, virial=relax_cell, **kw)
         except RuntimeError as exc:
-            if kind != "cuda" or not _is_oom(exc):
+            if not _is_cuda_oom(kind, exc):
                 raise
             stats.oom_retries += 1
             if len(b.counts) == 1:  # a single structure that does not fit: report it as failed
@@ -696,7 +607,7 @@ def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atom
                 harvest(b, [0])
                 batch, need_refill = None, True
                 continue
-            budget = max(1, b.n_atoms // 2)
+            budget = _halved_budget(b.n_atoms)
             done = b.done.cpu().tolist()
             harvest(b, [k for k, d in enumerate(done) if d])
             p_host, c_host = (t.cpu().numpy() for t in _geometry(b))

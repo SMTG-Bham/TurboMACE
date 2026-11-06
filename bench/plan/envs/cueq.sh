@@ -1,8 +1,0 @@
-#!/bin/bash
-# mace-torch + cuEquivariance 0.6.1 (tiling env first, then venv-cueq on top)
-ROOT=/rds/projects/s/scanlodo-sse-workflows/TurboMACE
-HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-source $ROOT/tiling/scripts/cluster/env.sh >/dev/null 2>&1
-source $ROOT/venv-cueq/bin/activate
-export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 PYTHONPATH=$HERE:$PYTHONPATH
-cd $HERE; exec "$@"

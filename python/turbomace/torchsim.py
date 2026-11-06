@@ -2,9 +2,9 @@
 
 Neighbour lists are built at ``r_max + skin`` (on the GPU by
 :func:`turbomace.neighbors.cuda_neighbor_list`, on the CPU by torch-sim's ``torchsim_nl``)
-and reused while atoms remain within the Verlet skin at a fixed cell and PBC.
-Any cell or PBC change rebuilds the list, including newly reachable periodic
-images. Edges beyond ``r_max`` contribute exactly zero, so reuse is exact.
+and reused while atoms remain within the Verlet skin, also under a changing cell (the
+strain-aware bound of :func:`turbomace.neighbors.skin_bound`). A change of the PBC flags
+rebuilds the list. Edges beyond ``r_max`` contribute exactly zero, so reuse is exact.
 
 Positions and cell are evaluated in float64; the returned tensors are cast to the ``dtype`` of
 the model. On the Apple GPU (``device="mps"``, a Metal model) the state tensors are float32 and are
@@ -40,9 +40,10 @@ class TorchSimModel(ModelInterface):
     * there is no cache yet, or ``skin <= 0`` (always rebuild);
     * the number of atoms or systems, or the shape of ``pbc``, changed;
     * the atomic numbers or the system indices changed;
-    * the cell or the ``pbc`` flags changed in any way (even slightly, because newly reachable
-      periodic images cannot be bounded by the old shifts);
-    * twice the largest atomic displacement since the last rebuild is at least ``skin``.
+    * the ``pbc`` flags changed;
+    * the strain-aware displacement bound ``2u + eps (r_max + skin)`` reaches ``skin``, where
+      ``u`` is the largest displacement relative to the affinely deformed reference positions
+      and ``eps`` the cell strain since the last rebuild (:func:`turbomace.neighbors.skin_bound`).
 
     Parameters
     ----------

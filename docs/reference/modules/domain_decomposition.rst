@@ -1,0 +1,23 @@
+turbomace.domain_decomposition
+==============================
+
+One periodic structure over many GPUs (:doc:`../../guide/large-systems`). Most runs only need
+``md(..., domains=...)`` or ``relax(..., domains=...)`` and :func:`init_from_slurm`.
+
+.. automodule:: turbomace.domain_decomposition
+   :members:
+   :show-inheritance:
+
+.. autofunction:: turbomace.domain_decomposition.run_md
+
+Structure files
+---------------
+
+.. automodule:: turbomace.domain_decomposition.io
+   :members:
+
+Trajectories
+------------
+
+.. automodule:: turbomace.domain_decomposition.traj
+   :members:

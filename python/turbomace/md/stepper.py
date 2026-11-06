@@ -1,5 +1,5 @@
 """The velocity-Verlet step shared by the single-device driver (:mod:`turbomace.md.driver`) and the
-domain-decomposed one (:mod:`turbomace.md.domains`).
+domain-decomposed one (:mod:`turbomace.domain_decomposition.md`).
 
 :class:`MDStepper` runs the skeleton and calls the ensemble's components at their stages
 (:mod:`turbomace.md.component`). The two drivers differ only in their :class:`MDState`: the single-device batch

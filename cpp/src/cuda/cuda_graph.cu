@@ -1,0 +1,950 @@
+// CUDA engine, graph stage: the internal graph built on the device, receiver tiles and their sender lists, edges
+// regenerated per tile from the neighbour search's cell list, the domain halo (set_halo, halo_exchange) and the
+// per-tile edge geometry and harmonics (see cuda_engine_impl.cuh).
+
+#include "cuda_engine_impl.cuh"
+#include "cuda_kernels_common.cuh"
+
+namespace turbomace {
+namespace TM_NS {
+namespace {
+
+// ============================================================================ kernels
+
+// ---------------------------------------------------------------- per-tile geometry (#29)
+// vec and r of edges [e0, e0 + n) into tile buffers (row e - e0): the arithmetic and error flags of k_geom
+__global__ void k_geom_tile(int64_t e0, int64_t n, const double* __restrict__ pos, const double* __restrict__ shifts,
+                            const int32_t* __restrict__ ishifts, const double* __restrict__ cells,
+                            const int32_t* __restrict__ gsys, const uint8_t* __restrict__ isp,
+                            const int8_t* __restrict__ is8, const int32_t* __restrict__ is32, int64_t n0,
+                            int64_t nt, const int64_t* __restrict__ row_ptr,
+                            const int64_t* __restrict__ node_perm, const int32_t* __restrict__ edge_perm,
+                            const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv, double* vec, double* r,
+                            int* error) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const int64_t e = e0 + i;
+  const int64_t ue = edge_perm ? edge_perm[e] : e;
+  const int32_t rint = rcv ? rcv[e] : int32_t(n0 + csr_row(row_ptr + n0, nt, e));
+  const int64_t s = node_perm[snd[e]], t = node_perm[rint];
+  double v[3];
+  int invalid = 0;
+  for (int k = 0; k < 3; ++k) {
+    const double sh = (isp || is8 || is32) ? own_shift(isp, is8, is32, cells, gsys, rint, e, k)
+                                    : edge_shift(shifts, ishifts, cells, gsys, rint, ue, k);
+    v[k] = pos[3 * t + k] - pos[3 * s + k] + sh;
+    if (!isfinite(v[k]) || !isfinite(sh)) invalid |= 1;
+  }
+  double r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+  if (!isfinite(r2)) invalid |= 1;
+  if (v[0] == 0 && v[1] == 0 && v[2] == 0) invalid |= 2;
+  else if (r2 == 0) invalid |= 4;
+  if (invalid) {
+    atomicOr(error, invalid);
+    v[0] = 1; v[1] = v[2] = 0; r2 = 1;
+  }
+  for (int k = 0; k < 3; ++k) vec[3 * i + k] = v[k];
+  r[i] = sqrt(r2);
+}
+
+// ---------------------------------------------------------------- graph build on the device (#28)
+__global__ void k_graph_check(int64_t N, int64_t E, int64_t S, int n_el, const int32_t* __restrict__ species,
+                              const int32_t* __restrict__ system, const int32_t* __restrict__ snd,
+                              const int32_t* __restrict__ rcv, int* err) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < N && (species[i] < 0 || species[i] >= n_el || system[i] < 0 || system[i] >= S)) atomicOr(err, 1);
+  if (i < E) {
+    const int32_t s = snd[i], r = rcv[i];
+    if (s < 0 || s >= N || r < 0 || r >= N) atomicOr(err, 2);
+    else if (system[s] != system[r]) atomicOr(err, 4);
+  }
+}
+__global__ void k_iota32(int64_t n, int32_t* o) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) o[i] = int32_t(i);
+}
+__global__ void k_count(int64_t n, const int32_t* __restrict__ key, int32_t* cnt) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) atomicAdd(&cnt[key[i]], 1);  // integer counts: order-independent
+}
+__global__ void k_widen(int64_t n, const int32_t* __restrict__ a, int64_t* o) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) o[i] = a[i];
+}
+__global__ void k_scatter_inv(int64_t n, const int32_t* __restrict__ perm, int32_t* inv) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) inv[perm[i]] = int32_t(i);
+}
+__global__ void k_gather32(int64_t n, const int32_t* __restrict__ idx, const int32_t* __restrict__ src, int32_t* o) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) o[i] = src[idx[i]];
+}
+// o[k] = inv[x[perm[k]]] (perm == nullptr: o[k] = inv[x[k]])
+__global__ void k_remap32(int64_t n, const int32_t* __restrict__ perm, const int32_t* __restrict__ x,
+                          const int32_t* __restrict__ inv, int32_t* o) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) o[i] = inv[x[perm ? perm[i] : i]];
+}
+// tile sender lists: a run starts at every change of sender and at every tile start
+__global__ void k_run_flags(int64_t n, const int32_t* __restrict__ key, int32_t* flag) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) flag[i] = i == 0 || key[i] != key[i - 1];
+  if (i == n) flag[i] = 0;
+}
+__global__ void k_mark(int64_t T, const int64_t* __restrict__ seg, int64_t n, int32_t* flag) {
+  const int64_t t = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (t < T && seg[t] < n) flag[seg[t]] = 1;
+}
+__global__ void k_runs(int64_t n, const int32_t* __restrict__ flag, const int64_t* __restrict__ idx,
+                       const int32_t* __restrict__ key, int32_t* snodes, int64_t* sptr) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n && flag[i]) {
+    snodes[idx[i]] = key[i];
+    sptr[idx[i]] = i;
+  }
+}
+__global__ void k_gather64(int64_t n, const int64_t* __restrict__ idx, const int64_t* __restrict__ src, int64_t* o) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) o[i] = src[idx[i]];
+}
+
+// harmonics of edges [e0, e0 + n) into Y[(e - e0) * nY], for one receiver tile (#26)
+__global__ void k_sph_edges(int64_t e0, int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
+                            fp* Y, int L, int nY) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const int64_t e = e0 + i;
+  double Yl[kMaxY], u[3];
+  edge_unit(vec, r, e, u);
+  sph::eval<double>(L, u[0], u[1], u[2], Yl);
+  for (int k = 0; k < nY; ++k) Y[i * nY + k] = fp(Yl[k]);
+}
+
+}  // namespace
+}  // namespace TM_NS
+using namespace TM_NS;
+
+static __global__ void k_inv_perm(int64_t N, const int64_t* __restrict__ perm, int32_t* inv);
+static __global__ void k_map_local(int64_t n, const int32_t* __restrict__ inv, int32_t* idx);
+static __global__ void k_mark_ghost(int64_t n, const int32_t* __restrict__ idx, uint8_t* flag);
+void TM_ENGINE::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
+                         uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
+                         std::function<void(int, int64_t)> callback) {
+  auto& E = *impl;
+  E.require_usable();
+  CK(cudaSetDevice(E.device));
+  if (send_off.empty() || recv_off.size() != send_off.size())
+    throw std::invalid_argument("set_halo: send_off and recv_off need one prefix offset per peer plus one");
+  const int64_t N = E.g.N, ns = send_off.back(), nr = recv_off.back();
+  if (!N) throw std::invalid_argument("set_halo needs the prepared graph of this rank (prepare_graph)");
+  auto local = [&](DBuf<int32_t>& dst, uintptr_t src, int64_t n) {  // input order -> internal order
+    dst.ensure_exact(size_t(std::max<int64_t>(n, 1)));
+    if (!n) return;
+    CK(cudaMemcpyAsync(dst.p, reinterpret_cast<const void*>(src), size_t(n) * 4, cudaMemcpyDeviceToDevice, E.stream));
+    E.cl_inv.ensure_exact(size_t(N));
+    k_inv_perm<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.g.node_perm.p, E.cl_inv.p);
+    k_map_local<<<nblocks(n, 256), 256, 0, E.stream>>>(n, E.cl_inv.p, dst.p);
+  };
+  local(E.halo.send_idx, send_idx, ns);
+  local(E.halo.recv_idx, recv_idx, nr);
+  E.halo.ghost.ensure_exact(size_t(N));
+  CK(cudaMemsetAsync(E.halo.ghost.p, 0, size_t(N), E.stream));
+  if (nr) k_mark_ghost<<<nblocks(nr, 256), 256, 0, E.stream>>>(nr, E.halo.recv_idx.p, E.halo.ghost.p);
+  CK(cudaStreamSynchronize(E.stream));
+  E.halo.send_off = send_off;
+  E.halo.recv_off = recv_off;
+  E.halo.sendbuf = reinterpret_cast<fp*>(sendbuf);
+  E.halo.recvbuf = reinterpret_cast<fp*>(recvbuf);
+  E.halo.cap = capacity;
+  E.halo.cb = std::move(callback);
+  E.halo.on = true;
+  E.drop_graph();  // a captured CUDA graph cannot call back into the host
+}
+int64_t TM_ENGINE::halo_width() const {  // floats per row of the widest exchanged layer input
+  auto& E = *impl;
+  int64_t w = 0;
+  for (int i = 0; i < int(E.ops.size()); ++i)
+    for (int v : E.halo_values(i, true)) w = std::max(w, E.values[size_t(v)].width());
+  return w;
+}
+void TM_ENGINE::clear_halo() {
+  impl->halo = CudaEngineImpl::Halo{};
+  impl->drop_graph();
+}
+void TM_ENGINE::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
+                              uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, int64_t n_bin_start,
+                              double cutoff, bool self_interaction, uintptr_t stream) {
+  auto& E = *impl;
+  E.require_usable();
+  CK(cudaSetDevice(E.device));
+  if (N != E.g.N || !E.g.internal_shifts)
+    throw std::invalid_argument("set_cell_list needs the graph prepared from this cell list's search (prepare_graph)");
+  cudaStream_t st = stream ? reinterpret_cast<cudaStream_t>(stream) : E.stream;
+  auto copy = [&](auto& dst, uintptr_t src, size_t n) {
+    dst.ensure_exact(std::max<size_t>(n, 1));
+    if (n) CK(cudaMemcpyAsync(dst.p, reinterpret_cast<const void*>(src), n * sizeof(*dst.p), cudaMemcpyDeviceToDevice, st));
+  };
+  copy(E.cl_pos, positions, size_t(3 * N));  // kept for the record; the search used the wrapped positions
+  copy(E.cl_sys, system, size_t(N));
+  copy(E.cl_tab, tab, size_t(S) * sizeof(NlSys));
+  copy(E.cl_bin, bin_id, size_t(N));
+  copy(E.cl_wrap, wrap, size_t(3 * N));
+  copy(E.cl_xw, xw, size_t(3 * N));
+  copy(E.cl_order, order, size_t(N));
+  copy(E.cl_bstart, bin_start, size_t(n_bin_start));
+  E.cl_inv.ensure_exact(size_t(std::max<int64_t>(N, 1)));
+  if (N) k_inv_perm<<<nblocks(N, 256), 256, 0, st>>>(N, E.g.node_perm.p, E.cl_inv.p);
+  CK(cudaStreamSynchronize(st));
+  E.cl_cut = cutoff;
+  E.cl_self = self_interaction;
+  E.cells_version = E.version;
+}
+
+namespace {
+int key_bits(int64_t max_key) {  // radix bits that cover keys in [0, max_key]
+  int b = 1;
+  while (b < 32 && (int64_t(1) << b) <= max_key) ++b;
+  return b;
+}
+// stable sort of (key, value) pairs by key; keys in [0, max_key]
+void sort_pairs(cudaStream_t st, int64_t n, int64_t max_key, const int32_t* kin, int32_t* kout, const int32_t* vin,
+                int32_t* vout) {
+  if (n == 0) return;
+  size_t tb = 0;
+  CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, kin, kout, vin, vout, int(n), 0, key_bits(max_key), st));
+  DBuf<char> tmp;
+  tmp.ensure(std::max<size_t>(tb, 1));
+  CK(cub::DeviceRadixSort::SortPairs(tmp.p, tb, kin, kout, vin, vout, int(n), 0, key_bits(max_key), st));
+}
+// ptr[0..K] = exclusive prefix sum of how often each key in [0, K) occurs (CSR offsets of sorted keys)
+void key_offsets(cudaStream_t st, int64_t n, const int32_t* key, int64_t K, DBuf<int64_t>& ptr) {
+  DBuf<int32_t> cnt;
+  cnt.ensure(size_t(K + 1));
+  CK(cudaMemsetAsync(cnt.p, 0, size_t(K + 1) * sizeof(int32_t), st));
+  if (n) k_count<<<nblocks(n, 256), 256, 0, st>>>(n, key, cnt.p);
+  ptr.ensure(size_t(K + 1));
+  size_t tb = 0;
+  CK(cub::DeviceScan::ExclusiveSum(nullptr, tb, cnt.p, ptr.p, int(K + 1), st));
+  DBuf<char> tmp;
+  tmp.ensure(std::max<size_t>(tb, 1));
+  CK(cub::DeviceScan::ExclusiveSum(tmp.p, tb, cnt.p, ptr.p, int(K + 1), st));
+}
+}  // namespace
+
+// The internal graph on the device (#28): the same orders as build_graph_host's stable counting sorts (nodes
+// by species, edges by internal receiver, the sender transpose, per-system node and edge lists), so results
+// are bit-identical. Returns false when an index or system is invalid; the caller then uses the host path,
+// which reports the exact error.
+// Rows the receiver tiles cover. A domain's ghost rows (set_owned_rows, #40) sort after the owned ones and receive
+// no edges; when the halo exchange fills their layer inputs and every conv starts a tiled segment, nothing reads
+// their tiled-layer outputs, so the tiles stop at the owned rows.
+int64_t CudaEngineImpl::tile_cover() const {
+  const int64_t NA = g.n_active;
+  if (cover_full || !halo.on || g.owned_built < 0 || NA <= 0 || NA >= g.N) return g.N;
+  if (row_ptr_h.size() != size_t(g.N + 1) || row_ptr_h[size_t(NA)] != g.E) return g.N;
+  return NA;
+}
+
+// node sort keys: species, ghosts (rows from owned on, input order) after the owned rows (#40)
+static __global__ void k_split_key(int64_t n, int64_t owned, int n_el, const int32_t* __restrict__ sp, int32_t* key) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) key[i] = sp[i] + (i >= owned ? n_el : 0);
+}
+static __global__ void k_mod32(int64_t n, int m, int32_t* p) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) p[i] %= m;
+}
+
+bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
+                        const int32_t* system, const int32_t* sender, const int32_t* receiver) {
+  const int64_t max_index = std::numeric_limits<int32_t>::max();
+  if (N <= 0 || Ne < 0 || S <= 0 || N > max_index || Ne > max_index || S > max_index) return false;
+  cudaStream_t st = E.stream;
+  DGraph& g = E.g;
+  {
+    DBuf<int> err;
+    err.ensure(1);
+    CK(cudaMemsetAsync(err.p, 0, sizeof(int), st));
+    k_graph_check<<<nblocks(std::max(N, Ne), 256), 256, 0, st>>>(N, Ne, S, E.n_elements, species, system, sender,
+                                                                 receiver, err.p);
+    int h = 0;
+    CK(cudaMemcpyAsync(&h, err.p, sizeof(int), cudaMemcpyDeviceToHost, st));
+    CK(cudaStreamSynchronize(st));
+    if (h) return false;
+  }
+  DBuf<int32_t> iota, perm, inv, k1, v1;
+  iota.ensure(size_t(std::max(N, Ne)));
+  k_iota32<<<nblocks(std::max(N, Ne), 256), 256, 0, st>>>(std::max(N, Ne), iota.p);
+  // nodes: stable by species; owned rows set (#40): by (ghost, species)
+  perm.ensure(size_t(N));
+  inv.ensure(size_t(N));
+  g.species.ensure(size_t(N));
+  const bool split = E.split_rows(N);
+  const int n_keys = split ? 2 * E.n_elements : E.n_elements;
+  DBuf<int32_t> skey;
+  if (split) {
+    skey.ensure(size_t(N));
+    k_split_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, skey.p);
+  }
+  sort_pairs(st, N, n_keys - 1, split ? skey.p : species, g.species.p, iota.p, perm.p);
+  g.node_perm.ensure(size_t(N));
+  k_widen<<<nblocks(N, 256), 256, 0, st>>>(N, perm.p, g.node_perm.p);
+  k_scatter_inv<<<nblocks(N, 256), 256, 0, st>>>(N, perm.p, inv.p);
+  g.system.ensure(size_t(N));
+  k_gather32<<<nblocks(N, 256), 256, 0, st>>>(N, perm.p, system, g.system.p);
+  DBuf<int64_t> elem;
+  key_offsets(st, N, g.species.p, n_keys, elem);
+  if (split) k_mod32<<<nblocks(N, 256), 256, 0, st>>>(N, E.n_elements, g.species.p);
+  // edges: stable by internal receiver
+  k1.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  v1.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  g.receiver.ensure(size_t(Ne));
+  g.sender.ensure(size_t(Ne));
+  g.edge_perm.ensure(size_t(Ne));
+  if (Ne) {
+    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv.p, k1.p);
+    sort_pairs(st, Ne, N - 1, k1.p, g.receiver.p, iota.p, g.edge_perm.p);
+    CK(cudaMemcpyAsync(v1.p, g.edge_perm.p, size_t(Ne) * sizeof(int32_t), cudaMemcpyDeviceToDevice, st));
+    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, v1.p, sender, inv.p, g.sender.p);
+  }
+  key_offsets(st, Ne, g.receiver.p, N, g.row_ptr);
+  // per-system node lists (the sender transpose and per-system edge lists are added on first use)
+  g.sys_nodes.ensure(size_t(N));
+  sort_pairs(st, N, S - 1, g.system.p, perm.p, iota.p, g.sys_nodes.p);
+  key_offsets(st, N, g.system.p, S, g.sys_node_ptr);
+  g.has_transpose = g.has_sys_edges = false;
+  g.has_receiver = true;
+  // host copies: element ranges and row_ptr
+  g.elem_ptr_h.resize(size_t(n_keys + 1));
+  E.row_ptr_h.resize(size_t(N + 1));
+  CK(cudaMemcpyAsync(g.elem_ptr_h.data(), elem.p, g.elem_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
+  CK(cudaMemcpyAsync(E.row_ptr_h.data(), g.row_ptr.p, E.row_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
+  CK(cudaStreamSynchronize(st));  // the scratch buffers above are freed on return
+  g.n_active = split ? g.elem_ptr_h[size_t(E.n_elements)] : N;
+  g.owned_built = split ? E.owned_rows : -1;
+  return true;
+}
+
+// receiver of every internal edge from row_ptr (tiled plans drop the array, #33)
+static __global__ void k_expand_rows(int64_t N, const int64_t* __restrict__ row_ptr, int32_t* rcv) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= N) return;
+  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) rcv[e] = int32_t(n);
+}
+// receivers of one tile's edges [e0, ...): out[e - e0] (#34: no binary search per edge in the tile's kernels)
+static __global__ void k_tile_rcv(int64_t nt, const int64_t* __restrict__ row_ptr, int64_t n0, int64_t e0,
+                                  int32_t* out) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= nt) return;
+  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) out[e - e0] = int32_t(n0 + n);
+}
+void tile_receiver(CudaEngineImpl& E, const CudaEngineImpl::Tile& t) {
+  if (E.g.receiver.p) return;  // the view already points at the graph's receiver array
+  const int64_t nt = t.n1 - t.n0, e0 = E.row_ptr_h[size_t(t.n0)];
+  E.tile_rcv.ensure_exact(size_t(std::max<int64_t>(E.tile_max_edges, 1)));
+  if (nt) k_tile_rcv<<<nblocks(nt, 128), 128, 0, E.stream>>>(nt, E.g.row_ptr.p + t.n0, t.n0, e0, E.tile_rcv.p);
+  E.gv.receiver.p = E.tile_rcv.p - e0;  // indexed by the global edge id
+}
+void ensure_receiver(CudaEngineImpl& E) {
+  DGraph& g = E.g;
+  if (g.has_receiver) return;
+  g.receiver.ensure(size_t(std::max<int64_t>(g.E, 1)));
+  if (g.N) k_expand_rows<<<nblocks(g.N, 128), 128, 0, E.stream>>>(g.N, g.row_ptr.p, g.receiver.p);
+  g.has_receiver = true;
+}
+
+// the sender transpose of a device-built graph: internal edge ids stable by sender, as build_graph_host (#30)
+void ensure_transpose(CudaEngineImpl& E) {
+  DGraph& g = E.g;
+  if (g.has_transpose) return;
+  const int64_t Ne = g.E;
+  DBuf<int32_t> iota, keys;
+  iota.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  keys.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  if (Ne) k_iota32<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, iota.p);
+  g.send_edges32.ensure(size_t(Ne));
+  sort_pairs(E.stream, Ne, g.N - 1, g.sender.p, keys.p, iota.p, g.send_edges32.p);
+  key_offsets(E.stream, Ne, g.sender.p, g.N, g.send_ptr);
+  CK(cudaStreamSynchronize(E.stream));  // scratch freed on return
+  g.has_transpose = true;
+}
+// per-system edge lists of a device-built graph (internal edge ids stable by the receiver's system) (#30)
+void ensure_sys_edges(CudaEngineImpl& E) {
+  DGraph& g = E.g;
+  if (g.has_sys_edges) return;
+  const int64_t Ne = g.E;
+  DBuf<int32_t> iota, keys, out;
+  iota.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  keys.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  out.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  if (Ne) {
+    k_iota32<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, iota.p);
+    k_gather32<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, g.receiver.p, g.system.p, keys.p);
+  }
+  g.sys_edges.ensure(size_t(Ne));
+  sort_pairs(E.stream, Ne, g.S - 1, keys.p, out.p, iota.p, g.sys_edges.p);
+  key_offsets(E.stream, Ne, keys.p, g.S, g.sys_edge_ptr);
+  CK(cudaStreamSynchronize(E.stream));
+  g.has_sys_edges = true;
+}
+
+void CudaEngineImpl::build_tiles() {
+  const int64_t NA = tile_cover();  // the owned rows only when the ghosts are skipped (#40)
+  if (tile_key[0] == version && tile_key[1] == active_tile_rows && tile_key[2] == int64_t(lazy_lists) &&
+      tile_key[3] == NA && !tiles.empty())
+    return;
+  tiles.clear();
+  tile_max_edges = 0;
+  const int64_t R = active_tile_rows, T = (NA + R - 1) / R, Ne = g.E;
+  std::vector<int64_t> seg(size_t(T + 1));
+  for (int64_t t = 0; t < T; ++t) {
+    seg[size_t(t)] = row_ptr_h[size_t(t * R)];
+    tile_max_edges = std::max(tile_max_edges, row_ptr_h[size_t(std::min(NA, (t + 1) * R))] - seg[size_t(t)]);
+  }
+  seg[size_t(T)] = Ne;
+  if (lazy_lists) {  // only the ranges; each tile's lists are built when needed (tile_lists)
+    t_snodes = DBuf<int32_t>();
+    t_sedges = DBuf<int32_t>();
+    t_sptr = DBuf<int64_t>();
+    for (int64_t t = 0; t < T; ++t) tiles.push_back({t * R, std::min(NA, (t + 1) * R), 0, 0, 0});
+    tile_key[0] = version;
+    tile_key[1] = active_tile_rows;
+    tile_key[2] = 1;
+    tile_key[3] = NA;
+    return;
+  }
+  build_sender_lists(R, seg, tiles, t_snodes, t_sptr, t_sedges, NA);
+  tile_key[0] = version;
+  tile_key[1] = active_tile_rows;
+  tile_key[2] = 0;
+  tile_key[3] = NA;
+}
+
+// Receiver blocks of R rows: each block's edges stable-sorted by sender, its senders and where their edges start
+// (CUB segmented sort on the device; the order build_tiles and tile_lists give). seg: each block's first edge.
+void CudaEngineImpl::build_sender_lists(int64_t R, const std::vector<int64_t>& seg, std::vector<Tile>& out,
+                                        DBuf<int32_t>& snodes, DBuf<int64_t>& sptr, DBuf<int32_t>& sedges,
+                                        int64_t rows) {
+  if (rows < 0) rows = g.N;
+  const int64_t T = int64_t(seg.size()) - 1, Ne = g.E;
+  out.clear();
+  DBuf<int64_t> dseg, idx, off;
+  dseg.upload(seg);
+  // each tile's edges (a contiguous range) stable-sorted by sender: a fixed summation order per sender
+  DBuf<int32_t> iota, keys, flag;
+  iota.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  keys.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  sedges.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  if (Ne) {
+    k_iota32<<<nblocks(Ne, 256), 256, 0, stream>>>(Ne, iota.p);
+    size_t tb = 0;
+    CK(cub::DeviceSegmentedRadixSort::SortPairs(nullptr, tb, g.sender.p, keys.p, iota.p, sedges.p, int(Ne), int(T),
+                                                dseg.p, dseg.p + 1, 0, key_bits(g.N - 1), stream));
+    DBuf<char> tmp;
+    tmp.ensure(std::max<size_t>(tb, 1));
+    CK(cub::DeviceSegmentedRadixSort::SortPairs(tmp.p, tb, g.sender.p, keys.p, iota.p, sedges.p, int(Ne), int(T),
+                                                dseg.p, dseg.p + 1, 0, key_bits(g.N - 1), stream));
+  }
+  // runs of equal sender within a tile: the tile's senders and where their edges start
+  flag.ensure(size_t(Ne + 1));
+  k_run_flags<<<nblocks(Ne + 1, 256), 256, 0, stream>>>(Ne, keys.p, flag.p);
+  k_mark<<<nblocks(T, 256), 256, 0, stream>>>(T, dseg.p, Ne, flag.p);
+  idx.ensure(size_t(Ne + 1));
+  {
+    size_t tb = 0;
+    CK(cub::DeviceScan::ExclusiveSum(nullptr, tb, flag.p, idx.p, int(Ne + 1), stream));
+    DBuf<char> tmp;
+    tmp.ensure(std::max<size_t>(tb, 1));
+    CK(cub::DeviceScan::ExclusiveSum(tmp.p, tb, flag.p, idx.p, int(Ne + 1), stream));
+  }
+  off.ensure(size_t(T + 1));
+  k_gather64<<<nblocks(T + 1, 256), 256, 0, stream>>>(T + 1, dseg.p, idx.p, off.p);
+  std::vector<int64_t> off_h(size_t(T + 1));
+  CK(cudaMemcpyAsync(off_h.data(), off.p, off_h.size() * 8, cudaMemcpyDeviceToHost, stream));
+  CK(cudaStreamSynchronize(stream));
+  const int64_t U = off_h[size_t(T)];
+  snodes.ensure(size_t(std::max<int64_t>(U, 1)));
+  sptr.ensure(size_t(U + 1));
+  if (Ne) k_runs<<<nblocks(Ne, 256), 256, 0, stream>>>(Ne, flag.p, idx.p, keys.p, snodes.p, sptr.p);
+  CK(cudaMemcpyAsync(sptr.p + U, &seg[size_t(T)], 8, cudaMemcpyHostToDevice, stream));
+  CK(cudaStreamSynchronize(stream));  // seg is a host temporary
+  for (int64_t t = 0; t < T; ++t) {
+    const int64_t n0 = t * R, n1 = std::min(rows, n0 + R);
+    out.push_back({n0, n1, off_h[size_t(t)], off_h[size_t(t + 1)] - off_h[size_t(t)], off_h[size_t(t)]});
+  }
+}
+
+static __global__ void k_iota32_from(int64_t n, int64_t base, int32_t* o) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) o[i] = int32_t(base + i);
+}
+static __global__ void k_set64(int64_t* p, int64_t v) { *p = v; }
+
+// Edge regeneration (#35). The neighbour search emits, for each sender i (one warp), its neighbours lane by lane
+// in bin-offset order; the graph keeps them stable-sorted by receiver. A receiver j's edges are rebuilt from j's
+// own neighbourhood: the pair test is symmetric, and each candidate i is tested exactly as i's warp tested it
+// (mirrored bin wrap, nl_pair_r2), then keyed by (i, lane, offset) as i's warp emitted it.
+template <bool WRITE>
+static __device__ int64_t regen_lane(int64_t j, int lane, const NlSys& T, int64_t bin_j, const int32_t* __restrict__ wrap,
+                                     const double* __restrict__ xw, const int64_t* __restrict__ order,
+                                     const int64_t* __restrict__ bin_start, double rc2, bool self_inter, int64_t out,
+                                     unsigned long long* key, int32_t* val, int32_t* osnd, int32_t* osh) {
+  const int n0 = T.n[0], n1 = T.n[1], n2 = T.n[2];
+  int64_t lb = bin_j - T.bin_off;
+  const int b2 = int(lb % n2);
+  lb /= n2;
+  const int b1 = int(lb % n1);
+  const int b0 = int(lb / n1);
+  const int w0 = 2 * T.reach[0] + 1, w1 = 2 * T.reach[1] + 1, w2 = 2 * T.reach[2] + 1;
+  const int64_t n_off = int64_t(w0) * w1 * w2;
+  int64_t cnt = 0;
+  for (int64_t o = lane; o < n_off; o += 32) {
+    const int dc = int(o % w2) - T.reach[2];
+    const int64_t rest = o / w2;
+    const int db = int(rest % w1) - T.reach[1];
+    const int da = int(rest / w1) - T.reach[0];
+    int q0 = 0, q1 = 0, q2 = 0, l0 = b0 + da, l1 = b1 + db, l2 = b2 + dc;
+    if (T.periodic[0]) {
+      q0 = l0 >= 0 ? l0 / n0 : -((-l0 + n0 - 1) / n0);
+      l0 -= q0 * n0;
+    } else if (l0 < 0 || l0 >= n0) {
+      continue;
+    }
+    if (T.periodic[1]) {
+      q1 = l1 >= 0 ? l1 / n1 : -((-l1 + n1 - 1) / n1);
+      l1 -= q1 * n1;
+    } else if (l1 < 0 || l1 >= n1) {
+      continue;
+    }
+    if (T.periodic[2]) {
+      q2 = l2 >= 0 ? l2 / n2 : -((-l2 + n2 - 1) / n2);
+      l2 -= q2 * n2;
+    } else if (l2 < 0 || l2 >= n2) {
+      continue;
+    }
+    // seen from the sender i: offset -(da, db, dc), wrap -(q0, q1, q2)
+    const int64_t o_i = (int64_t(-da + T.reach[0]) * w1 + (-db + T.reach[1])) * w2 + (-dc + T.reach[2]);
+    const int64_t cell_id = T.bin_off + (int64_t(l0) * n1 + l1) * n2 + l2;
+    for (int64_t t = bin_start[cell_id]; t < bin_start[cell_id + 1]; ++t) {
+      const int64_t i = order[t];
+      if (!(nl_pair_r2(T, -q0, -q1, -q2, xw + 3 * j, xw + 3 * i) < rc2)) continue;
+      if (j == i && q0 == 0 && q1 == 0 && q2 == 0 && !self_inter) continue;
+      if (WRITE) {
+        const int64_t k = out + cnt;
+        key[k] = ((unsigned long long)i << 21) | ((unsigned long long)(o_i & 31) << 16) | (unsigned long long)(o_i >> 5);
+        val[k] = int32_t(k);
+        osnd[k] = int32_t(i);
+        osh[3 * k] = -q0 - wrap[3 * j] + wrap[3 * i];
+        osh[3 * k + 1] = -q1 - wrap[3 * j + 1] + wrap[3 * i + 1];
+        osh[3 * k + 2] = -q2 - wrap[3 * j + 2] + wrap[3 * i + 2];
+      }
+      ++cnt;
+    }
+  }
+  return cnt;
+}
+// one warp per receiver of the tile: its edges, unsorted, into its slots of the tile (row_ptr - e0)
+static __global__ void k_regen_edges(int64_t n0, int64_t nt, const int64_t* __restrict__ row_ptr, int64_t e0,
+                                     const int64_t* __restrict__ node_perm, const int64_t* __restrict__ sys,
+                                     const NlSys* __restrict__ tab, const int64_t* __restrict__ bin_id,
+                                     const int32_t* __restrict__ wrap, const double* __restrict__ xw,
+                                     const int64_t* __restrict__ order, const int64_t* __restrict__ bin_start, double rc2,
+                                     bool self_inter, unsigned long long* key, int32_t* val, int32_t* osnd, int32_t* osh,
+                                     int* err) {
+  const int lane = threadIdx.x & 31;
+  const int64_t r = int64_t(blockIdx.x) * (blockDim.x >> 5) + (threadIdx.x >> 5);
+  if (r >= nt) return;
+  const int64_t n = n0 + r, j = node_perm[n];
+  if (row_ptr[n + 1] == row_ptr[n]) return;  // no edges to rebuild (also a domain's ghost rows, #38)
+  const NlSys& T = tab[sys[j]];
+  const int64_t mine = regen_lane<false>(j, lane, T, bin_id[j], wrap, xw, order, bin_start, rc2, self_inter, 0,
+                                         key, val, osnd, osh);
+  int64_t inclusive = mine;
+  for (int d = 1; d < 32; d <<= 1) {
+    const int64_t up = __shfl_up_sync(0xffffffffu, inclusive, d);
+    if (lane >= d) inclusive += up;
+  }
+  const int64_t total = __shfl_sync(0xffffffffu, inclusive, 31);
+  if (total != row_ptr[n + 1] - row_ptr[n]) {  // not the graph the cell list built
+    if (lane == 0) atomicOr(err, 32);
+    return;
+  }
+  regen_lane<true>(j, lane, T, bin_id[j], wrap, xw, order, bin_start, rc2, self_inter, row_ptr[n] - e0 + inclusive - mine,
+                   key, val, osnd, osh);
+}
+// Faster path (receivers with up to kRegenWarp edges): one warp per receiver appends its edges to shared memory
+// in any order (one scan, a shared counter), bitonic-sorts them by key there and writes the tile slots directly.
+// Keys are unique per receiver, so the result does not depend on the order of the appends.
+constexpr int kRegenWarp = 256;
+static __global__ void k_regen_warp(int64_t n0, int64_t nt, const int64_t* __restrict__ row_ptr, int64_t e0,
+                                    const int64_t* __restrict__ node_perm, const int64_t* __restrict__ sys,
+                                    const NlSys* __restrict__ tab, const int64_t* __restrict__ bin_id,
+                                    const int32_t* __restrict__ wrap, const double* __restrict__ xw,
+                                    const int64_t* __restrict__ order, const int64_t* __restrict__ bin_start, double rc2,
+                                    bool self_inter, const int32_t* __restrict__ inv, int32_t* snd_out, int32_t* sh_out,
+                                    int* err) {
+  __shared__ unsigned long long skey[4][kRegenWarp];
+  __shared__ int32_t ssnd[4][kRegenWarp], ssh[4][kRegenWarp][3];
+  __shared__ int16_t sidx[4][kRegenWarp];
+  __shared__ int scnt[4];
+  const int lane = threadIdx.x & 31, w = threadIdx.x >> 5;
+  const int64_t r = int64_t(blockIdx.x) * 4 + w;
+  if (r >= nt) return;
+  const int64_t n = n0 + r, j = node_perm[n], L = row_ptr[n + 1] - row_ptr[n];
+  if (L == 0) return;  // no edges to rebuild (also a domain's ghost rows, #38)
+  if (lane == 0) scnt[w] = 0;
+  __syncwarp();
+  const NlSys& T = tab[sys[j]];
+  const int nb0 = T.n[0], nb1 = T.n[1], nb2 = T.n[2];
+  int64_t lb = bin_id[j] - T.bin_off;
+  const int b2 = int(lb % nb2);
+  lb /= nb2;
+  const int b1 = int(lb % nb1);
+  const int b0 = int(lb / nb1);
+  const int w0 = 2 * T.reach[0] + 1, w1 = 2 * T.reach[1] + 1, w2 = 2 * T.reach[2] + 1;
+  const int64_t n_off = int64_t(w0) * w1 * w2;
+  for (int64_t o = lane; o < n_off; o += 32) {
+    const int dc = int(o % w2) - T.reach[2];
+    const int64_t rest = o / w2;
+    const int db = int(rest % w1) - T.reach[1];
+    const int da = int(rest / w1) - T.reach[0];
+    int q0 = 0, q1 = 0, q2 = 0, l0 = b0 + da, l1 = b1 + db, l2 = b2 + dc;
+    if (T.periodic[0]) {
+      q0 = l0 >= 0 ? l0 / nb0 : -((-l0 + nb0 - 1) / nb0);
+      l0 -= q0 * nb0;
+    } else if (l0 < 0 || l0 >= nb0) {
+      continue;
+    }
+    if (T.periodic[1]) {
+      q1 = l1 >= 0 ? l1 / nb1 : -((-l1 + nb1 - 1) / nb1);
+      l1 -= q1 * nb1;
+    } else if (l1 < 0 || l1 >= nb1) {
+      continue;
+    }
+    if (T.periodic[2]) {
+      q2 = l2 >= 0 ? l2 / nb2 : -((-l2 + nb2 - 1) / nb2);
+      l2 -= q2 * nb2;
+    } else if (l2 < 0 || l2 >= nb2) {
+      continue;
+    }
+    const int64_t o_i = (int64_t(-da + T.reach[0]) * w1 + (-db + T.reach[1])) * w2 + (-dc + T.reach[2]);
+    const int64_t cell_id = T.bin_off + (int64_t(l0) * nb1 + l1) * nb2 + l2;
+    for (int64_t t = bin_start[cell_id]; t < bin_start[cell_id + 1]; ++t) {
+      const int64_t i = order[t];
+      if (!(nl_pair_r2(T, -q0, -q1, -q2, xw + 3 * j, xw + 3 * i) < rc2)) continue;
+      if (j == i && q0 == 0 && q1 == 0 && q2 == 0 && !self_inter) continue;
+      const int k = atomicAdd(&scnt[w], 1);
+      if (k < kRegenWarp) {
+        skey[w][k] = ((unsigned long long)i << 21) | ((unsigned long long)(o_i & 31) << 16) | (unsigned long long)(o_i >> 5);
+        ssnd[w][k] = int32_t(i);
+        ssh[w][k][0] = -q0 - wrap[3 * j] + wrap[3 * i];
+        ssh[w][k][1] = -q1 - wrap[3 * j + 1] + wrap[3 * i + 1];
+        ssh[w][k][2] = -q2 - wrap[3 * j + 2] + wrap[3 * i + 2];
+      }
+    }
+  }
+  __syncwarp();
+  if (scnt[w] != L) {  // not the graph the cell list built
+    if (lane == 0) atomicOr(err, 32);
+    return;
+  }
+  int P = 1;
+  while (P < L) P <<= 1;
+  for (int k = lane; k < P; k += 32) {
+    if (k >= L) skey[w][k] = ~0ull;
+    sidx[w][k] = int16_t(k);
+  }
+  __syncwarp();
+  for (int size = 2; size <= P; size <<= 1)
+    for (int stride = size >> 1; stride > 0; stride >>= 1) {
+      for (int k = lane; k < P; k += 32) {
+        const int partner = k ^ stride;
+        if (partner > k) {
+          const bool up = (k & size) == 0;
+          const unsigned long long a = skey[w][k], b = skey[w][partner];
+          if ((a > b) == up) {
+            skey[w][k] = b;
+            skey[w][partner] = a;
+            const int16_t ti = sidx[w][k];
+            sidx[w][k] = sidx[w][partner];
+            sidx[w][partner] = ti;
+          }
+        }
+      }
+      __syncwarp();
+    }
+  const int64_t base = row_ptr[n] - e0;
+  for (int k = lane; k < L; k += 32) {
+    const int q = sidx[w][k];
+    snd_out[base + k] = inv[ssnd[w][q]];
+    for (int c = 0; c < 3; ++c) sh_out[3 * (base + k) + c] = ssh[w][q][c];
+  }
+}
+static __global__ void k_regen_seg(int64_t nt, const int64_t* __restrict__ row_ptr, int64_t n0, int64_t e0, int64_t* seg) {
+  const int64_t r = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (r <= nt) seg[r] = row_ptr[n0 + r] - e0;
+}
+static __global__ void k_regen_gather(int64_t ne, const int32_t* __restrict__ src, const int32_t* __restrict__ osnd,
+                                      const int32_t* __restrict__ osh, const int32_t* __restrict__ inv, int32_t* snd,
+                                      int32_t* sh) {
+  const int64_t k = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (k >= ne) return;
+  const int32_t q = src[k];
+  snd[k] = inv[osnd[q]];
+  for (int c = 0; c < 3; ++c) sh[3 * k + c] = osh[3 * q + c];
+}
+static __global__ void k_inv_perm(int64_t N, const int64_t* __restrict__ perm, int32_t* inv) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n < N) inv[perm[n]] = int32_t(n);
+}
+// TM_REGEN_CHECK: a tile's regenerated senders and shifts against the stored graph
+static __global__ void k_regen_cmp(int64_t ne, int64_t e0, const int32_t* __restrict__ snd, const int32_t* __restrict__ sh,
+                                   const int32_t* __restrict__ gs, const uint8_t* __restrict__ isp,
+                                   const int8_t* __restrict__ is8, const int32_t* __restrict__ is32,
+                                   unsigned long long* bad) {
+  const int64_t k = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (k >= ne) return;
+  const int64_t e = e0 + k;
+  int s[3];
+  if (isp) {
+    const int c = isp[e];
+    s[0] = c / 9 - 1; s[1] = (c / 3) % 3 - 1; s[2] = c % 3 - 1;
+  } else {
+    for (int a = 0; a < 3; ++a) s[a] = is8 ? int(is8[3 * e + a]) : is32[3 * e + a];
+  }
+  if (snd[k] != gs[e] || sh[3 * k] != s[0] || sh[3 * k + 1] != s[1] || sh[3 * k + 2] != s[2]) atomicAdd(bad, 1ull);
+}
+
+
+// halo rows (#38): row k of the packed buffer is node idx[k] of a NodeFeat/Node value (blocks of `dim` columns at
+// N * off; up to 8 blocks; `width` = sum of dims), columns q0 .. q0 + cw of the row (#39: the exchange runs in column
+// chunks that fit the buffers)
+struct HaloBlocks {
+  int nb;
+  int64_t off[8], dim[8], cum[8];
+};
+static __global__ void k_halo_pack(int64_t rows, const int32_t* __restrict__ idx, int64_t N, HaloBlocks B,
+                                   int64_t q0, int64_t cw, const fp* __restrict__ src, fp* dst, bool zero_src) {
+  const int64_t g = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (g >= rows * cw) return;
+  const int64_t k = g / cw, q = q0 + g - k * cw;
+  int b = 0;
+  while (b + 1 < B.nb && q >= B.cum[b + 1]) ++b;
+  const int64_t at = N * B.off[b] + int64_t(idx[k]) * B.dim[b] + (q - B.cum[b]);
+  dst[g] = src[at];
+  if (zero_src) const_cast<fp*>(src)[at] = fp(0);
+}
+static __global__ void k_halo_unpack(int64_t rows, const int32_t* __restrict__ idx, int64_t N, HaloBlocks B,
+                                     int64_t q0, int64_t cw, const fp* __restrict__ src, fp* dst, bool add) {
+  const int64_t g = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (g >= rows * cw) return;
+  const int64_t k = g / cw, q = q0 + g - k * cw;
+  int b = 0;
+  while (b + 1 < B.nb && q >= B.cum[b + 1]) ++b;
+  const int64_t at = N * B.off[b] + int64_t(idx[k]) * B.dim[b] + (q - B.cum[b]);
+  dst[at] = add ? dst[at] + src[g] : src[g];
+}
+static __global__ void k_mark_ghost(int64_t n, const int32_t* __restrict__ idx, uint8_t* flag) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) flag[idx[i]] = 1;
+}
+static __global__ void k_map_local(int64_t n, const int32_t* __restrict__ inv, int32_t* idx) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) idx[i] = inv[idx[i]];
+}
+
+std::vector<int> CudaEngineImpl::halo_values(int op, bool any) const {
+  if (!any && !halo.on) return {};
+  return detail::halo_values(ops, size_t(op), [](const COp& value) -> const std::string& { return value.tag; });
+}
+
+void CudaEngineImpl::halo_exchange(int v, bool reverse) {
+  const DValue& d = values[size_t(v)];
+  HaloBlocks B{};
+  int64_t width = 0;
+  if (d.kind == Kind::NodeFeat) {
+    B.nb = int(d.ir.b.size());
+    if (B.nb > 8) throw std::runtime_error("halo exchange supports up to 8 irreps blocks");
+    for (int k = 0; k < B.nb; ++k) {
+      B.off[k] = d.ir.b[size_t(k)].off;
+      B.dim[k] = d.ir.block_dim(k);
+      B.cum[k] = width;
+      width += B.dim[k];
+    }
+  } else {
+    B.nb = 1;
+    B.off[0] = 0;
+    B.dim[0] = B.cum[0] = 0;
+    B.dim[0] = d.cols;
+    width = d.cols;
+  }
+  const int64_t ns = halo.send_off.back(), nr = halo.recv_off.back(), rows_max = std::max<int64_t>({ns, nr, 1});
+  if (rows_max > halo.cap) throw std::runtime_error("halo buffers are too small for one column of this exchange");
+  const int64_t chunk = std::min(width, halo.cap / rows_max);  // columns per exchange (the callback gets this width)
+  const int64_t N = g.N;
+  for (int64_t q0 = 0; q0 < width; q0 += chunk) {
+    const int64_t cw = std::min(chunk, width - q0);
+    if (!reverse) {  // owned rows to the ranks that hold them as ghosts; ghost rows from their owners
+      if (ns) k_halo_pack<<<nblocks(ns * cw, 256), 256, 0, stream>>>(ns, halo.send_idx.p, N, B, q0, cw, d.data.p,
+                                                                     halo.sendbuf, false);
+      CK(cudaStreamSynchronize(stream));
+      halo.cb(0, cw);
+      if (nr) k_halo_unpack<<<nblocks(nr * cw, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, q0, cw,
+                                                                       halo.recvbuf, d.data.p, false);
+    } else {  // ghost rows' gradients back to their owners, added in peer order (a row can be a ghost on several)
+      if (nr) k_halo_pack<<<nblocks(nr * cw, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, q0, cw, d.grad.p,
+                                                                     halo.sendbuf, true);
+      CK(cudaStreamSynchronize(stream));
+      halo.cb(1, cw);
+      for (size_t r = 0; r + 1 < halo.send_off.size(); ++r) {
+        const int64_t a = halo.send_off[r], rows = halo.send_off[r + 1] - a;
+        if (rows)
+          k_halo_unpack<<<nblocks(rows * cw, 256), 256, 0, stream>>>(rows, halo.send_idx.p + a, N, B, q0, cw,
+                                                                      halo.recvbuf + a * cw, d.grad.p, true);
+      }
+    }
+  }
+}
+void CudaEngineImpl::tile_edges(const Tile& t) {
+  if (!regen_active) return;
+  const int64_t n0 = t.n0, nt = t.n1 - t.n0, e0 = row_ptr_h[size_t(n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+  const size_t cap = size_t(std::max<int64_t>(tile_max_edges, 1));
+  tile_snd.ensure(cap);
+  tile_sh.ensure(3 * cap);
+  int64_t maxdeg = 0;  // host row_ptr: the warp path holds a receiver's edges in shared memory
+  for (int64_t n = n0; n < t.n1; ++n) maxdeg = std::max(maxdeg, row_ptr_h[size_t(n + 1)] - row_ptr_h[size_t(n)]);
+  if (maxdeg <= kRegenWarp) {
+    if (nt)
+      k_regen_warp<<<nblocks(nt, 4), 128, 0, stream>>>(n0, nt, g.row_ptr.p, e0, g.node_perm.p, cl_sys.p,
+                                                        reinterpret_cast<const NlSys*>(cl_tab.p), cl_bin.p, cl_wrap.p,
+                                                        cl_xw.p, cl_order.p, cl_bstart.p, cl_cut * cl_cut, cl_self,
+                                                        cl_inv.p, tile_snd.p, tile_sh.p, geometry_error.p);
+    gv.sender.p = tile_snd.p - e0;
+    return;
+  }
+  rg_key.ensure(cap);
+  rg_key2.ensure(cap);
+  rg_val.ensure(cap);
+  rg_val2.ensure(cap);
+  rg_snd.ensure(cap);
+  rg_sh.ensure(3 * cap);
+  rg_seg.ensure(size_t(std::max<int64_t>(active_tile_rows, 1) + 1));
+  if (nt) {
+    k_regen_edges<<<nblocks(nt, 4), 128, 0, stream>>>(n0, nt, g.row_ptr.p, e0, g.node_perm.p, cl_sys.p,
+                                                       reinterpret_cast<const NlSys*>(cl_tab.p), cl_bin.p, cl_wrap.p,
+                                                       cl_xw.p, cl_order.p, cl_bstart.p, cl_cut * cl_cut, cl_self,
+                                                       rg_key.p, rg_val.p, rg_snd.p, rg_sh.p, geometry_error.p);
+    k_regen_seg<<<nblocks(nt + 1, 256), 256, 0, stream>>>(nt, g.row_ptr.p, n0, e0, rg_seg.p);
+  }
+  if (ne) {
+    size_t tb = 0;
+    const int bits = 21 + key_bits(g.N);
+    CK(cub::DeviceSegmentedRadixSort::SortPairs(nullptr, tb, rg_key.p, rg_key2.p, rg_val.p, rg_val2.p, int(ne), int(nt),
+                                                rg_seg.p, rg_seg.p + 1, 0, bits, stream));
+    rg_tmp.ensure(std::max<size_t>(tb, 1));
+    CK(cub::DeviceSegmentedRadixSort::SortPairs(rg_tmp.p, tb, rg_key.p, rg_key2.p, rg_val.p, rg_val2.p, int(ne), int(nt),
+                                                rg_seg.p, rg_seg.p + 1, 0, bits, stream));
+    k_regen_gather<<<nblocks(ne, 256), 256, 0, stream>>>(ne, rg_val2.p, rg_snd.p, rg_sh.p, cl_inv.p, tile_snd.p, tile_sh.p);
+  }
+  gv.sender.p = tile_snd.p - e0;  // kernels index senders by the global edge id
+}
+
+void CudaEngineImpl::check_regen() {
+  DBuf<unsigned long long> bad;
+  bad.ensure(1);
+  CK(cudaMemsetAsync(bad.p, 0, 8, stream));
+  geometry_error.ensure(1);
+  CK(cudaMemsetAsync(geometry_error.p, 0, sizeof(int), stream));
+  for (const Tile& t : tiles) {
+    const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+    tile_edges(t);
+    if (ne)
+      k_regen_cmp<<<nblocks(ne, 256), 256, 0, stream>>>(ne, e0, tile_snd.p, tile_sh.p, g.sender.p, g.ishp.p, g.ish8.p,
+                                                        g.ish32.p, bad.p);
+  }
+  unsigned long long nbad = 0;
+  int err = 0;
+  CK(cudaMemcpyAsync(&nbad, bad.p, 8, cudaMemcpyDeviceToHost, stream));
+  CK(cudaMemcpyAsync(&err, geometry_error.p, 4, cudaMemcpyDeviceToHost, stream));
+  CK(cudaStreamSynchronize(stream));
+  full_view();
+  if (nbad || (err & 32))
+    throw std::runtime_error("regenerated edges differ from the stored graph in " + std::to_string(nbad) + " edges");
+  if (env_flag("TM_DEBUG")) fprintf(stderr, "regen: all %zu tiles match the stored graph\n", tiles.size());
+}
+
+// One tile's edges stable-sorted by sender (the same order build_tiles gives), its senders and where their
+// edges start, in tile-sized buffers; costs a sort and one host sync per tile and pass (#35).
+void CudaEngineImpl::tile_lists(const Tile& t) {
+  if (!lazy_lists) return;
+  const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+  const size_t cap = size_t(std::max<int64_t>(tile_max_edges, 1));
+  lz_keys.ensure(cap);
+  lz_vals.ensure(cap);
+  ts_sedges.ensure(cap);
+  ts_snodes.ensure(cap);
+  lz_flag.ensure(cap + 1);
+  lz_idx.ensure(cap + 1);
+  ts_sptr.ensure(cap + 1);
+  if (ne) {
+    k_iota32_from<<<nblocks(ne, 256), 256, 0, stream>>>(ne, e0, lz_vals.p);
+    size_t tb = 0;
+    CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, gv.sender.p + e0, lz_keys.p, lz_vals.p, ts_sedges.p, int(ne), 0,
+                                       key_bits(g.N - 1), stream));
+    lz_tmp.ensure(std::max<size_t>(tb, 1));
+    CK(cub::DeviceRadixSort::SortPairs(lz_tmp.p, tb, gv.sender.p + e0, lz_keys.p, lz_vals.p, ts_sedges.p, int(ne), 0,
+                                       key_bits(g.N - 1), stream));
+  }
+  k_run_flags<<<nblocks(ne + 1, 256), 256, 0, stream>>>(ne, lz_keys.p, lz_flag.p);
+  {
+    size_t tb = 0;
+    CK(cub::DeviceScan::ExclusiveSum(nullptr, tb, lz_flag.p, lz_idx.p, int(ne + 1), stream));
+    lz_tmp.ensure(std::max<size_t>(tb, 1));
+    CK(cub::DeviceScan::ExclusiveSum(lz_tmp.p, tb, lz_flag.p, lz_idx.p, int(ne + 1), stream));
+  }
+  int64_t U = 0;
+  CK(cudaMemcpyAsync(&U, lz_idx.p + ne, 8, cudaMemcpyDeviceToHost, stream));
+  CK(cudaStreamSynchronize(stream));
+  if (ne) k_runs<<<nblocks(ne, 256), 256, 0, stream>>>(ne, lz_flag.p, lz_idx.p, lz_keys.p, ts_snodes.p, ts_sptr.p);
+  k_set64<<<1, 1, 0, stream>>>(ts_sptr.p + U, ne);
+  gv.snodes.p = ts_snodes.p;
+  gv.send_ptr.p = ts_sptr.p;
+  gv.send_edges32.p = ts_sedges.p;
+  gv.n_snd = U;
+}
+
+void CudaEngineImpl::tile_geom(const Tile& t, bool bwd) {
+  const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+  if (ne)
+    k_geom_tile<<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, cur_pos, cur_shifts, cur_ishifts, cur_cells,
+                                                      g.system.p,
+                                                      g.internal_shifts && !regen_active ? g.ishp.p : nullptr,
+                                                      g.internal_shifts && !regen_active ? g.ish8.p : nullptr,
+                                                      regen_active ? tile_sh.p - 3 * e0
+                                                                   : g.internal_shifts ? g.ish32.p : nullptr,
+                                                      t.n0, t.n1 - t.n0,
+                                                      g.row_ptr.p, g.node_perm.p, g.edge_perm.p,
+                                                      gv.sender.p, g.receiver.p, tile_vec.p, tile_r.p,
+                                                      geometry_error.p);
+  gv.r.p = tile_r.p - e0;  // kernels index r by the global edge id
+  if (bwd) {
+    if (ne) CK(cudaMemsetAsync(tile_gr.p, 0, size_t(ne) * sizeof(fp), stream));
+    values[size_t(r_id)].grad.p = tile_gr.p - e0;
+  }
+}
+
+void CudaEngineImpl::tile_sph(const Tile& t, bool bwd) {
+  const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+  const int nY = int(values[size_t(Y_id)].cols);
+  const double* vec = geo_tiled ? tile_vec.p - 3 * e0 : g.vec.p;
+  const double* rr = geo_tiled ? tile_r.p - e0 : g.r.p;
+  if (ne) k_sph_edges<<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, vec, rr, tile_y.p, sh_lmax, nY);
+  // kernels index Y and dE/dY by the global edge id: shift the base so edge e0 is row 0
+  values[size_t(Y_id)].data.p = tile_y.p - e0 * nY;
+  if (bwd) {
+    if (ne) CK(cudaMemsetAsync(tile_gy.p, 0, size_t(ne * nY) * sizeof(fp), stream));
+    values[size_t(Y_id)].grad.p = tile_gy.p - e0 * nY;
+  }
+}
+
+}  // namespace turbomace

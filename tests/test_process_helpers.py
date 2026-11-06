@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from process_helpers import ROOT, python_env, run_python
+from support.process_helpers import ROOT, python_env, run_python
 
 
 def test_python_environment_inherits_removes_and_overrides(monkeypatch):

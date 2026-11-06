@@ -11,12 +11,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from process_helpers import python_env, run_python
+from support.process_helpers import python_env, run_python
 
 import turbomace._core as core
-from helpers import (assert_spline_tables_used, load_spline_for_accuracy,
+from support.helpers import (assert_spline_tables_used, load_spline_for_accuracy,
                      make_model, mace_oracle, sample_structures)
-from model_cases import VARIANTS, engine_on_oracle_graph
+from support.model_cases import VARIANTS, engine_on_oracle_graph
 from turbomace import load
 from turbomace.export.mace_export import export_model
 
@@ -50,7 +50,7 @@ SPLINE_ERROR_VARIANTS = {"residual", "density", "agnesi_zbl", "no_apply_cutoff",
 def test_cpu_against_mace(name, mode, tols, qual, variant_cases):
     """The CPU engine against mace-torch, exact MLP and spline radials, every variant (the unit-level parity
     test of the CPU engine)."""
-    # spline mode is gated at spline_tol=1e-10, as in tests/test_engine_cpu.py
+    # spline mode is gated at spline_tol=1e-10, as in tests/backends/cpu/test_engine_cpu.py
     cases = variant_cases(name, reference_forces=True)
     for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], cases):
         tm = load_spline_for_accuracy(prog) if mode == "spline" else load(prog, radial="exact")
@@ -130,7 +130,7 @@ def test_cuda_is_bitwise_deterministic(precision, qual):
 _CHILD = """
 import sys, numpy as np
 sys.path.insert(0, {tests!r})
-from helpers import make_model, sample_structures
+from support.helpers import make_model, sample_structures
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph

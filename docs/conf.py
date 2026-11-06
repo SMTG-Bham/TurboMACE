@@ -69,6 +69,7 @@ napoleon_google_docstring = False
 napoleon_numpy_docstring = True
 napoleon_use_param = True
 napoleon_use_rtype = True
+napoleon_use_ivar = True  # "Attributes" sections as fields, so dataclass fields are not described twice
 
 html_theme = "pydata_sphinx_theme"
 html_static_path = ["_static"]

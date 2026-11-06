@@ -180,7 +180,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     return nb::make_tuple(lowering_binding::calls(owner), lowering_binding::ids(lowering_binding::get(owner)));
   });
   // The native .tmace reader (#40, used by the LAMMPS library): its lowering, for tests against
-  // turbomace.model.lower. Returns (meta, ops), ops = [(kind, inputs, output, ints, reals)] with
+  // turbomace.lowering.lower. Returns (meta, ops), ops = [(kind, inputs, output, ints, reals)] with
   // {name: (values, shape)}.
   m.def("_read_tmace", [](const std::string& path) {
     const tmace::Lowered L = tmace::read(path);

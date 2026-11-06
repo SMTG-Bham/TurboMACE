@@ -4,7 +4,7 @@ Run once with the code before the ensemble classes (commit 3b5e492) from the rep
 
     PYTHONPATH=tests python tests/fixtures/ensembles_golden/record.py
 
-It writes ``md.npz`` and ``relax.npz`` next to this file. ``tests/test_ensembles_golden.py`` replays every case
+It writes ``md.npz`` and ``relax.npz`` next to this file. ``tests/md/test_ensembles_golden.py`` replays every case
 with the classes that replaced the strings and requires bit-identical results. The case names are shared; the
 old arguments of each case are kept here as the record of what was run.
 """
@@ -18,8 +18,8 @@ import torch
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", ".."))  # tests/
 
-from golden_cases import MD_CASES, RELAX_CASES, md_structures, relax_structures  # noqa: E402
-from relax_helpers import LJModel  # noqa: E402
+from support.golden_cases import MD_CASES, RELAX_CASES, md_structures, relax_structures  # noqa: E402
+from support.relax_helpers import LJModel  # noqa: E402
 
 torch.set_default_dtype(torch.float64)
 
@@ -70,7 +70,7 @@ def main(out_dir=HERE):
     from turbomace.md import md
     from turbomace.relax import relax
 
-    from golden_cases import md_record, relax_record
+    from support.golden_cases import md_record, relax_record
 
     assert set(OLD_MD) == set(MD_CASES) and set(OLD_RELAX) == set(RELAX_CASES)
     out = {}

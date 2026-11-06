@@ -55,13 +55,12 @@ geometry and the objective (``step(..., ctx=)``), for methods that need the atom
 from __future__ import annotations
 
 import copy
-import math
 from dataclasses import dataclass
 
 import numpy as np
 import torch
 
-from .._validation import as_float
+from .._validation import number
 
 # names of make_optimizer (internal)
 OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs", "mdmin", "lbfgs_ls", "bfgs_ls", "cellaware_bfgs")
@@ -70,19 +69,10 @@ _REGISTRY: dict = {}
 
 
 def _positive(name, value, integer=False, minimum=None):
-    v = as_float(name, value)
-    if isinstance(value, bool) or not math.isfinite(v):
-        raise ValueError(f"{name} must be a finite number, got {value!r}")
-    if integer:
-        if int(v) != v:
-            raise ValueError(f"{name} must be an integer, got {value!r}")
-        v = int(v)
-    if minimum is None:
-        if not v > 0:
-            raise ValueError(f"{name} must be positive, got {value!r}")
-    elif v < minimum:
-        raise ValueError(f"{name} must be at least {minimum}, got {value!r}")
-    return v
+    """``value`` as a float (int with ``integer``), or ``ValueError`` unless it is finite and positive (at least
+    ``minimum`` when given; booleans are rejected)."""
+    return number(name, value, positive=minimum is None, integer=integer, minimum=minimum,
+                  bool_error="a finite number", error="a finite number")
 
 
 def _fraction(name, value, closed_top=True):

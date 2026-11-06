@@ -42,8 +42,8 @@ MODEL=${TM_BENCH_MODEL:-$PWD/build/models/mace-omat-0-medium.model}
 ls -la build/models
 
 echo "=== tests"
-python -m pytest -q -W ignore -p no:cacheprovider tests/test_relax.py tests/test_cuda_oom.py tests/test_torchsim.py \
-    tests/test_skin_neighbors.py tests/test_cuda_neighbors.py -rs
+python -m pytest -q -W ignore -p no:cacheprovider tests/relax/test_relax.py tests/backends/cuda/test_cuda_oom.py tests/interfaces/test_torchsim.py \
+    tests/interfaces/test_skin_neighbors.py tests/backends/cuda/test_cuda_neighbors.py -rs
 
 echo "=== diagnosis of the synthetic-model energy gap"
 python -u -W ignore bench/diagnose_relax_gap.py

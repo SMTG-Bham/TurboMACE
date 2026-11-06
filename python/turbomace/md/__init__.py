@@ -6,7 +6,7 @@ step. Ensembles (:class:`NVE`, :class:`NVT`, :class:`NPT`) are built from thermo
 :class:`MelchionnaThermostat`) and barostats (:class:`CRescale`, :class:`BerendsenBarostat`, :class:`LangevinPiston`,
 :class:`Melchionna`; the Martyna-Tobias-Klein :class:`IsotropicMTK`, :class:`MTK` and :class:`MaskedMTK`); see
 :func:`turbomace.md.driver.md`,
-:mod:`turbomace.md.component` (how to add a method) and ``docs/workflow/md.md``.
+:mod:`turbomace.md.component` (how to add a method) and the MD guide (``docs/guide/md.md``).
 """
 
 from ..constraints import (Constraint, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom, FixInternals, FixedLine,
@@ -23,7 +23,7 @@ from .thermostats import GJF, Andersen, Berendsen, Bussi, Langevin, NoseHooverCh
 
 def checkpoint_ensemble(checkpoint_dir):
     """The ensemble saved with the latest checkpoint of ``md(..., domains=..., checkpoint_dir=...)``, or ``None``."""
-    from .domains import read_checkpoint_ensemble
+    from ..domain_decomposition.md import read_checkpoint_ensemble
 
     saved = read_checkpoint_ensemble(checkpoint_dir)
     return None if saved is None else ensemble_from_dict(saved["ensemble"])

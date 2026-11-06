@@ -27,6 +27,10 @@ wheel.packages = ["python/turbomace"]
 build-dir = "build/{wheel_tag}"
 
 [tool.scikit-build.cmake.define]
+# These entries let the environment variables of the same name set the CMake options
+# (`TURBOMACE_CUDA=ON pip install ...`, used by CI and the build scripts). The defaults
+# must equal the option() / set(... CACHE) defaults in CMakeLists.txt; the other
+# TURBOMACE_* options are set with -Ccmake.define.<NAME>=<VALUE> only.
 TURBOMACE_CUDA = { env = "TURBOMACE_CUDA", default = "AUTO" }
 TURBOMACE_OPENMP = { env = "TURBOMACE_OPENMP", default = "ON" }
 TURBOMACE_NATIVE = { env = "TURBOMACE_NATIVE", default = "OFF" }
@@ -34,6 +38,10 @@ TURBOMACE_DISPERSION = { env = "TURBOMACE_DISPERSION", default = "ON" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# importlib: test files in different folders may share a name; "tests" makes the shared code importable as
+# `support.*`, "." the benchmark package (`bench`).
+addopts = "--import-mode=importlib"
+pythonpath = [".", "tests"]
 markers = ["slow: extended dynamics qualification or foundation-model downloads", "cuda: needs a CUDA device", "metal: needs a Metal device"]
 
 [tool.cibuildwheel]

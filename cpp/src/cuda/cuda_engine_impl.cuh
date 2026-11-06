@@ -1,0 +1,668 @@
+// Private declarations shared by the CUDA engine's translation units: the engine state (CudaEngineImpl), the
+// op interface (COp) and the helpers of more than one stage. The stage files are cuda_engine.cu (public API,
+// compute, CUDA-graph replay), cuda_plan.cu (arena planning, tiling choices), cuda_graph.cu (device graph
+// build, tiles, edge regeneration, halo), cuda_node_ops.cu (embedding, linear, activations, gates, energy),
+// cuda_radial.cu (radial functions, edge_sum/node_div, ZBL, attention edge MLP), cuda_conv.cu and
+// cuda_symcon.cu. Each is compiled twice: its *_f32.cu twin defines TM_REAL float before including it, so
+// fp64 lives in namespace d64 and fp32 in f32. Kernels stay static (or in an anonymous namespace) in the file
+// that launches them; device code used by more than one file is inline in cuda_kernels_common.cuh, so no
+// relocatable device code is needed.
+
+#pragma once
+
+#include <cublas_v2.h>
+#include <cuda.h>
+#include <nvrtc.h>
+#include <type_traits>
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <memory>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <sstream>
+#include <functional>
+#include <set>
+
+#include <cub/device/device_radix_sort.cuh>
+#include <cub/device/device_scan.cuh>
+#include <cub/device/device_segmented_radix_sort.cuh>
+#include <stdexcept>
+#include <thread>
+#include <atomic>
+#include <string>
+
+#include "../arena_plan.hpp"
+#include "../conv_schedule.hpp"
+#include "../halo_schedule.hpp"
+#include "../graph_metadata.hpp"
+#include "../cpu/conv_host.hpp"
+#include "../cpu/radial_host.hpp"
+#include "../cpu/symcon_host.hpp"
+#include "turbomace/cuda_engine.hpp"
+#include "turbomace/cuda_neighbors.hpp"
+#include "turbomace/math/sph_harm_gen.hpp"
+#include "cuda_buffer.hpp"
+#include "cuda_resources.hpp"
+#include "cuda_compile.hpp"
+#include "cuda_math.cuh"
+#include "cuda_math_source.hpp"
+#include "turbomace/env.hpp"
+
+#ifndef TM_REAL
+#define TM_REAL double
+#define TM_NS d64
+#define TM_ENGINE CudaEngine
+#endif
+
+namespace turbomace {
+namespace TM_NS {
+using fp = TM_REAL;  // feature / activation type of this build (geometry and outputs stay float64)
+
+#define CK(x)                                                                              \
+  do {                                                                                     \
+    cudaError_t e_ = (x);                                                                  \
+    if (e_ != cudaSuccess)                                                                 \
+      cuda_detail::throw_cuda_error(e_, std::string("CUDA error: ") + cudaGetErrorString(e_) + \
+                                    " at " __FILE__ ":" + std::to_string(__LINE__));     \
+  } while (0)
+#define CB(x)                                                                              \
+  do {                                                                                     \
+    cublasStatus_t s_ = (x);                                                               \
+    if (s_ == CUBLAS_STATUS_ALLOC_FAILED)                                                  \
+      throw cuda_detail::OutOfMemory("cuBLAS error: out of memory at " __FILE__ ":" +      \
+                                     std::to_string(__LINE__));                            \
+    if (s_ != CUBLAS_STATUS_SUCCESS)                                                       \
+      throw cuda_detail::RuntimeError("cuBLAS error " + std::to_string(int(s_)) +                 \
+                               " at " __FILE__ ":" + std::to_string(__LINE__));            \
+  } while (0)
+
+// helpers shared by the stage files (inline, external linkage: an unused one is not a warning)
+
+constexpr int kMaxComp = 128;   // symmetric contraction input components
+constexpr int kMaxStore = 1024; // stored (non-leaf) monomials
+constexpr int kMaxL = 6;        // output irrep l of a product block
+constexpr int kMaxY = (sph::kMaxL + 1) * (sph::kMaxL + 1);
+
+inline int pow2_at_least(int x) {
+  int p = 32;
+  while (p < x) p *= 2;
+  return p;
+}
+inline unsigned nblocks(int64_t n, int t) { return unsigned((n + t - 1) / t); }
+
+inline cublasStatus_t tm_gemm(cublasHandle_t h, cublasOperation_t a, cublasOperation_t b, int m, int n, int k,
+                              const double* al, const double* A, int lda, const double* B, int ldb,
+                              const double* be, double* C, int ldc) {
+  return cublasDgemm(h, a, b, m, n, k, al, A, lda, B, ldb, be, C, ldc);
+}
+inline cublasStatus_t tm_gemm(cublasHandle_t h, cublasOperation_t a, cublasOperation_t b, int m, int n, int k,
+                              const float* al, const float* A, int lda, const float* B, int ldb,
+                              const float* be, float* C, int ldc) {
+  return cublasSgemm(h, a, b, m, n, k, al, A, lda, B, ldb, be, C, ldc);
+}
+
+template <class T>
+using DBuf = cuda_detail::DeviceBuffer<T>;
+
+inline std::string nvrtc_architecture(int device) {
+  int major = 0, minor = 0;
+  cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device);
+  cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device);
+  return "--gpu-architecture=sm_" + std::to_string(major * 10 + minor);
+}
+
+using DSpline = cuda_detail::DeviceSpline<fp, RadialOp::kSeg>;
+using WSrc = cuda_detail::DeviceWeights<fp>;
+using cuda_detail::csr_row;
+
+
+// ============================================================================ engine state
+// A value's data or gradient: its own grow-only buffer (edge values and anything not planned), or a
+// range of the engine's node-value arena assigned by CudaEngineImpl::plan (#22).
+struct Slot {
+  fp* p = nullptr;
+  size_t n = 0;
+  DBuf<fp> own;
+  void ensure(size_t m) {
+    own.ensure(m);
+    p = own.p;
+    n = own.n;
+  }
+  void view(fp* base, size_t m) {
+    p = base;
+    n = m;
+  }
+};
+
+struct DValue {
+  Kind kind = Kind::NodeFeat;
+  Irreps ir;
+  int64_t cols = 1;
+  bool needs_grad = false;
+  Slot data, grad;
+  void* provider = nullptr;  // CudaRadial*
+  // edge value whose only reader (an Att conv's receiver pass) writes every element of its gradient: the
+  // gradient is not zeroed and the conv writes instead of adding (#23 att; set per call, TM_ATT_OVW=0 disables)
+  bool grad_overwrite = false;
+  int64_t width() const { return kind == Kind::NodeFeat ? ir.dim : cols; }
+};
+
+struct DGraph {
+  int64_t N = 0, E = 0, S = 0;
+  // host copy of the node ranges per element; with owned rows set (set_owned_rows, #40) the nodes are sorted by
+  // (ghost, species) and there are 2 * n_elements ranges: range r holds element r % n_elements
+  std::vector<int64_t> elem_ptr_h;
+  int64_t n_active = 0;  // rows before the ghosts in internal order (N without owned rows)
+  int64_t owned_built = -1;  // the owned rows this graph was sorted for (-1: none)
+  DBuf<int32_t> species, system, sender, receiver, send_edges32, edge_perm;
+  DBuf<int64_t> row_ptr, send_ptr, node_perm, sys_node_ptr, sys_edge_ptr;
+  DBuf<int32_t> sys_nodes, sys_edges;
+  // the sender transpose (send_ptr, send_edges32) and per-system edge lists are only needed by untiled
+  // plans; graphs built on the device add them on first use (#30)
+  bool has_transpose = false, has_sys_edges = false, has_receiver = true;
+  // engine-owned image shifts in internal edge order (prepare_graph, #32): int8 when every index fits,
+  // else int32; with them edge_perm is not kept and the caller's edge arrays are not read again
+  DBuf<uint8_t> ishp;  // all indices in [-1, 1]: one byte per edge, (i0+1)*9 + (i1+1)*3 + (i2+1) (#33)
+  DBuf<int8_t> ish8;
+  DBuf<int32_t> ish32;
+  bool internal_shifts = false;
+  DBuf<double> vec, r;  // edge geometry is float64 (unit vectors are vec * (1 / r), recomputed)
+};
+
+// The rows the ops work on: the whole graph, or one receiver tile of a tiled layer (#25). Ops index
+// receivers 0..N-1 of the view; species, row_ptr and node_perm are offset by n0. Edge arrays and
+// species_all stay global (senders can be anywhere), and NH is the graph's node count, the layout of
+// graph-sized values such as a conv's input H. The sender pass of a conv backward visits n_snd senders:
+// snodes[b] (or b itself when snodes is null), whose edges into the view are send_edges32[send_ptr[b] ..
+// send_ptr[b + 1]).
+template <class T>
+struct DPtr {
+  T* p = nullptr;
+};
+struct GView {
+  int64_t N = 0, E = 0, n0 = 0, NH = 0, n_snd = 0;
+  DPtr<const int32_t> species, species_all, sender, receiver, send_edges32, snodes;
+  DPtr<const int64_t> row_ptr, send_ptr, node_perm;
+  DPtr<const double> r;
+  std::vector<int64_t> elem_ptr_h;
+};
+
+struct CudaEngineImpl;
+
+struct COp {
+  std::vector<int> in;
+  int out = -1;
+  int order = -1;  // position in the program (ops may be reordered for tiling, #25)
+  std::string tag;
+  virtual ~COp() = default;
+  virtual void declare(CudaEngineImpl&) = 0;
+  virtual void prepare(CudaEngineImpl&) {}
+  virtual void forward(CudaEngineImpl&) = 0;
+  virtual void backward(CudaEngineImpl&) {}
+  virtual size_t workspace_bytes() const { return 0; }  // buffers that grow with the graph (memory_report)
+  // values whose *data* backward() reads (the planner keeps them alive until then); output gradients and
+  // input gradients are implied by in/out
+  virtual void bwd_reads(std::vector<int>&) const {}
+  // Backward may overwrite (instead of accumulate into) the gradient of input q when it writes every element
+  // of it. The planner sets overwrite[q] when this op is that gradient's first writer and then does not zero
+  // it (#34); with the flag clear, backward must accumulate as usual.
+  virtual bool may_overwrite(int /*q*/) const { return false; }
+  std::vector<char> overwrite;
+  bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
+};
+
+struct CudaEngineImpl {
+  int device = 0;
+  int sh_lmax = 0, n_elements = 0;
+  fp r_max = 0;
+  Options opt;
+  std::vector<int32_t> present;
+  double spline_err = 0;
+  std::vector<std::string> notices;  // fallbacks taken, reported to Python as TurboMACEWarning
+  void notify(const std::string& m) {
+    for (const auto& n : notices)
+      if (n == m) return;
+    notices.push_back(m);
+  }
+  std::vector<DValue> values;
+  std::vector<std::unique_ptr<COp>> ops;
+  Graph hg;  // host copy of the internal graph
+  std::vector<int64_t> node_perm, node_inv, edge_perm;
+  DGraph g;
+  GView gv;  // what the ops see: the whole graph (full_view) or a receiver tile
+  void full_view() {
+    gv.N = gv.NH = gv.n_snd = g.N;
+    gv.E = g.E;
+    gv.n0 = 0;
+    gv.species.p = gv.species_all.p = g.species.p;
+    gv.sender.p = g.sender.p;
+    gv.receiver.p = g.receiver.p;
+    gv.send_edges32.p = g.send_edges32.p;
+    gv.snodes.p = nullptr;
+    gv.row_ptr.p = g.row_ptr.p;
+    gv.send_ptr.p = g.send_ptr.p;
+    gv.node_perm.p = g.node_perm.p;
+    gv.r.p = g.r.p;
+    gv.elem_ptr_h = g.elem_ptr_h;
+  }
+  int64_t version = -1;
+  int64_t graph_epoch = 0;  // incremented on every graph rebuild (the fused conv sender pass checks symmetry per epoch)
+  bool prepared = false;
+  bool poisoned = false;
+  cudaStream_t stream = nullptr;
+  cublasHandle_t blas = nullptr;
+  DBuf<double> g_vec, vir_part, final_node_energy;
+  DBuf<int> geometry_error;  // reset and written on the compute stream; checked only on request
+  DBuf<fp> scratch;
+  int Y_id = 0, r_id = 1, E_id = 2;
+  size_t max_shared = 48 * 1024;
+  int n_sm = 108;
+  // CUDA graph replay of the whole pipeline (stable staged inputs/outputs); see CudaEngine::compute
+  cudaGraphExec_t gexec = nullptr;
+  cudaStream_t gstream = nullptr;  // capture needs a non-default stream
+  cudaEvent_t ev_in = nullptr, ev_out = nullptr;
+  int64_t gkey[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+  int64_t gwarm[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+  DBuf<double> st_pos, st_shift, st_en, st_fo, st_vi, st_ne;
+  void drop_graph() {
+    if (gexec) cudaGraphExecDestroy(gexec);
+    gexec = nullptr;
+    for (auto& k : gkey) k = -1;
+    for (auto& k : gwarm) k = -1;
+  }
+  // TM_GRAPH_UPDATE=0: destroy and re-instantiate the executable graph whenever it goes stale, instead of
+  // keeping it for cudaGraphExecUpdate (#23, readout: a new neighbour-list version usually keeps the graph's
+  // topology, so only kernel parameters and addresses change and the update skips the instantiation)
+  static bool graph_update() {
+    static const bool on = [] {
+      const char* v = std::getenv("TM_GRAPH_UPDATE");
+      return !(v && std::string(v) == "0");
+    }();
+    return on;
+  }
+  // inside compute (new graph, plan or buffers): the captured graph must not be replayed, but its executable
+  // stays for an in-place update by the next capture (it is never launched before that update succeeds)
+  void stale_graph() {
+    if (!graph_update()) { drop_graph(); return; }
+    for (auto& k : gkey) k = -1;
+    for (auto& k : gwarm) k = -1;
+  }
+  // node_input: device pointer, size and layout (per_system: one row per system, gathered by the graph's
+  // system index, #23); st_in: their graph-replay staging copies, st_in_cap: what the captured graph read
+  struct Input {
+    const double* p = nullptr;
+    int64_t n = 0;
+    bool per_system = false;
+    bool operator==(const Input& o) const { return p == o.p && n == o.n && per_system == o.per_system; }
+  };
+  std::map<int, Input> inputs;
+  std::map<int, DBuf<double>> st_in;
+  std::map<int, Input> st_in_cap;
+  // TM_PROFILE: ops may time parts of themselves (set by compute while profiling)
+  std::function<void(const char*)> prof_begin;
+  std::function<void()> prof_end;
+  void mark(const char* name) {
+    if (prof_begin) prof_begin(name);
+  }
+  void unmark() {
+    if (prof_end) prof_end();
+  }
+
+  // Node values share one arena; offsets come from each buffer's lifetime over the forward and backward
+  // schedule, so buffers that are never live together overlap (#22). A gradient is zeroed when its
+  // lifetime starts: before the backward of its first writer (zero_before) or before the backward pass.
+  DBuf<fp> arena;
+  int64_t plan_key[6] = {-1, -1, -1, -1, -1, -1};
+  int64_t arena_used = 0;  // elements of the arena the current plan needs
+  std::vector<std::vector<std::pair<fp*, int64_t>>> zero_before;  // per op
+  std::vector<std::pair<fp*, int64_t>> zero_init;
+  bool checkpoint = false;                  // replay each layer's internals before its backward (#24)
+
+  // Receiver tiling of interaction layers (#25). A layer (segment starting at a conv whose other ops are
+  // all row-local) runs tile by tile over contiguous receiver ranges of tile_rows nodes. Values that live
+  // only inside the layer ("local") use tile-sized buffers in tile_arena; graph-sized values the layer
+  // touches row by row ("proxied") get tile-sized proxies whose rows are copied in and out. In the backward
+  // pass every tile replays the forward of the ops producing the local values its backward reads.
+  int64_t tile_rows = 0;  // 0: off
+  struct Tile {
+    int64_t n0, n1, snode_off, nsnd, sptr_off;
+  };
+  std::vector<Tile> tiles;
+  DBuf<int32_t> t_snodes, t_sedges;  // per tile: senders of its edges and their edges, grouped by sender
+  DBuf<int64_t> t_sptr;
+  int64_t tile_key[4] = {-1, -1, -1, -1};  // graph version, tile_rows, lazy_lists and covered rows of the tile lists
+  // owned rows (#40): when a graph of owned_total rows is built, the rows from owned_rows on (input order) are
+  // ghosts: they sort after the owned rows, and when every interaction layer is tiled the tiles cover only the
+  // owned rows, so the ghosts' per-node layer work is skipped (their layer inputs come from the halo exchange)
+  int64_t owned_rows = -1, owned_total = -1;
+  bool split_rows(int64_t N) const { return owned_rows > 0 && owned_rows < N && owned_total == N; }
+  bool cover_full = false;  // a conv outside every tiled segment: the tiles cover the ghosts too
+  int64_t tile_cover() const;  // rows the tiles cover: g.n_active when the ghosts can be skipped, else g.N
+  DBuf<fp> tile_arena;
+  struct TSeg {
+    int first = 0, last = 0;
+    std::vector<int> local, proxied, replay, fwd_gather, fwd_scatter, bwd_gather, gprox;
+    std::vector<int> keep;  // local values the backward reads, kept graph-sized instead of replayed
+    std::vector<int64_t> d_off, g_off;  // per value: offset of its tile buffer (-1: none)
+    std::vector<int64_t> d_off_b;       // local values: data buffer in the backward pass (replayed values)
+    // local gradients zeroed (offset, width) just before the backward of op j inside a tile, and the op
+    // before whose backward the local energy gradient is seeded (#34: tile buffers overlap by lifetime)
+    std::map<int, std::vector<std::pair<int64_t, int64_t>>> zero_at;
+    int seed_at = -1;
+    std::vector<std::pair<fp*, int64_t>> zero_block;  // graph-sized gradients first written in the block
+    bool seed_energy = false;  // the energy value is local: seed its gradient per tile
+  };
+  std::vector<TSeg> tsegs;
+  std::vector<int> tseg_first, tseg_last;  // per op: tiled segment starting / ending at it, or -1
+  std::vector<fp*> grad_glob;              // per value: its graph-sized gradient buffer (planned values)
+  bool energy_tiled = false;
+  // every conv is tiled and nothing else reads Y: harmonics and dE/dY live per tile only (#26)
+  bool y_tiled = false;
+  int64_t tile_max_edges = 0;
+  DBuf<int32_t> tile_rcv;  // receivers of the current tile's edges when the graph-sized array is dropped
+  DBuf<fp> tile_y, tile_gy;
+  std::vector<int64_t> row_ptr_h;  // host copy of the internal row_ptr (tile edge ranges)
+  void build_tiles();  // on the device: each tile's edges stable-sorted by sender (#28)
+  void build_sender_lists(int64_t R, const std::vector<int64_t>& seg, std::vector<Tile>& out, DBuf<int32_t>& snodes,
+                          DBuf<int64_t>& sptr, DBuf<int32_t>& sedges, int64_t rows = -1);
+  // Untiled runs: the conv sender pass in blocks of this many receivers (0: one pass), each block's senders
+  // over its own edges as tiles do; better cache reuse of the receivers' gradients, for 4 bytes per edge (#36)
+  // Regenerated edges (#35, engine.regen_edges): with the cell list of the neighbour search that built the graph
+  // (set_cell_list), fully tiled plans drop the stored senders and image shifts and rebuild each tile's in the
+  // same order whenever a pass needs them (tile_edges).
+  int regen_mode = -1;  // -1: when tile lists are built lazily (memory is tight), 0 never, 1 always
+  bool regen_want = false;  // this call: regenerate if the plan is fully tiled
+  bool regen_active = false;
+  int64_t cells_version = -1;
+  DBuf<double> cl_pos, cl_xw;
+  DBuf<int64_t> cl_sys, cl_bin, cl_order, cl_bstart;
+  DBuf<int32_t> cl_wrap, cl_inv;
+  DBuf<char> cl_tab;
+  double cl_cut = 0;
+  bool cl_self = false;
+  DBuf<unsigned long long> rg_key, rg_key2;
+  DBuf<int32_t> rg_val, rg_val2, rg_snd, rg_sh, tile_snd, tile_sh;
+  DBuf<int64_t> rg_seg;
+  DBuf<char> rg_tmp;
+  void tile_edges(const Tile& t);
+  // Domain decomposition (#38): this engine holds one rank's atoms, owned ones (receivers) and ghosts within one
+  // cutoff of them (the recv_idx rows: no energy gradient seed; callers sum the owned node energies). The graph-sized input of every interaction
+  // layer after the first is exchanged: its owned rows that are ghosts on other ranks are sent before that
+  // layer's forward (ghost rows filled), and its ghost rows' gradients are returned to their owners after that
+  // layer's backward (added there, zeroed here). The caller's callback moves the packed buffers between ranks.
+  struct Halo {
+    bool on = false;
+    DBuf<uint8_t> ghost;  // per internal node
+    std::vector<int64_t> send_off, recv_off;  // per peer, rows into send_idx / recv_idx (prefix offsets)
+    DBuf<int32_t> send_idx, recv_idx;         // internal node indices
+    fp* sendbuf = nullptr;
+    fp* recvbuf = nullptr;
+    int64_t cap = 0;                          // elements of each buffer
+    std::function<void(int, int64_t)> cb;     // (0 forward, 1 reverse; row width)
+  } halo;
+  void halo_exchange(int v, bool reverse);
+  // node values exchanged at op: in a layer after the first, the values op reads at edges' senders (conv's
+  // features, edge_mlp's sender term), at their first such reader; with a halo set, or regardless (`any`)
+  std::vector<int> halo_values(int op, bool any = false) const;
+  void check_regen();  // TM_REGEN_CHECK: every tile's regenerated edges against the stored ones
+  int64_t sender_chunk = 0;
+  std::vector<Tile> chunks;
+  DBuf<int32_t> c_snodes, c_sedges;
+  DBuf<int64_t> c_sptr;
+  int64_t chunk_key[2] = {-1, -1};
+  void build_chunks() {
+    if (chunk_key[0] == version && chunk_key[1] == sender_chunk && !chunks.empty()) return;
+    const int64_t R = sender_chunk, T = (g.N + R - 1) / R;
+    std::vector<int64_t> seg(size_t(T + 1));
+    for (int64_t t = 0; t < T; ++t) seg[size_t(t)] = row_ptr_h[size_t(t * R)];
+    seg[size_t(T)] = g.E;
+    build_sender_lists(R, seg, chunks, c_snodes, c_sptr, c_sedges);
+    chunk_key[0] = version;
+    chunk_key[1] = sender_chunk;
+  }
+  // Memory/speed trade-offs, each on its own switch (#35):
+  // lazy_mode: build each tile's sender lists in the backward pass instead of keeping them for every tile
+  //   (-1 when the plan with kept lists would not fit, 0 never, 1 always);
+  // narrow_keep: replaying tiled layers keep values up to this many columns instead of replaying their
+  //   producers (0: replay everything);
+  // recompute_inputs: rebuild a replaying tiled layer's graph-sized inputs that the ops before the first
+  //   conv make from graph inputs alone just before its backward, instead of holding them;
+  // regrow_tiles: when no tile size met the chooser's margin, grow the tiles on the next call from the free
+  //   memory measured at the end of the first.
+  int lazy_mode = -1;
+  int64_t narrow_keep = 64;
+  bool recompute_inputs = true;
+  bool regrow_tiles = true;
+  bool lazy_lists = false;
+  DBuf<int32_t> lz_keys, lz_vals, lz_flag, ts_snodes, ts_sedges;
+  DBuf<int64_t> lz_idx, ts_sptr;
+  DBuf<char> lz_tmp;
+  void tile_lists(const Tile& t);  // lazy_lists: this tile's sender lists into ts_* and the view
+  bool choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  void tile_view(const Tile& t) {
+    gv.N = t.n1 - t.n0;
+    gv.n0 = t.n0;
+    gv.NH = g.N;
+    gv.E = g.E;
+    gv.species.p = g.species.p + t.n0;
+    gv.species_all.p = g.species.p;
+    gv.row_ptr.p = g.row_ptr.p + t.n0;
+    gv.node_perm.p = g.node_perm.p + t.n0;
+    gv.sender.p = g.sender.p;
+    gv.receiver.p = g.receiver.p;
+    gv.r.p = g.r.p;
+    gv.snodes.p = t_snodes.p + t.snode_off;
+    gv.send_ptr.p = t_sptr.p + t.sptr_off;
+    gv.send_edges32.p = t_sedges.p;
+    gv.n_snd = t.nsnd;
+    gv.elem_ptr_h.resize(g.elem_ptr_h.size());
+    for (size_t k = 0; k < g.elem_ptr_h.size(); ++k)
+      gv.elem_ptr_h[k] = std::min(std::max(g.elem_ptr_h[k], t.n0), t.n1) - t.n0;
+  }
+  // point local and proxied values of a tiled segment at their tile buffers, or proxied ones back
+  // Kept values (#34) live in their graph-sized keep buffers tile by tile: the current tile's rows at
+  // gv.n0 * width, in the tile's own block layout, so the forward writes them and the backward reads them in
+  // place (no copies; #39). Nothing reads a keep buffer in graph row order.
+  void tile_bind(const TSeg& ts, bool on, bool bwd = false) {
+    for (int v : ts.local) {
+      const int64_t d = bwd ? ts.d_off_b[size_t(v)] : ts.d_off[size_t(v)];
+      values[size_t(v)].data.p = d >= 0 ? tile_arena.p + d : nullptr;
+      values[size_t(v)].grad.p = ts.g_off[size_t(v)] >= 0 ? tile_arena.p + ts.g_off[size_t(v)] : nullptr;
+    }
+    if (on)
+      for (int v : ts.keep) values[size_t(v)].data.p = keep_glob[size_t(v)] + gv.n0 * values[size_t(v)].width();
+    for (int v : ts.proxied) {
+      values[size_t(v)].data.p = on ? tile_arena.p + ts.d_off[size_t(v)] : data_cur[size_t(v)];
+      if (ts.g_off[size_t(v)] >= 0)
+        values[size_t(v)].grad.p = on ? tile_arena.p + ts.g_off[size_t(v)] : grad_glob[size_t(v)];
+    }
+  }
+  // harmonics of the tile's edges into tile_y (and, in the backward pass, a zeroed tile_gy), bound as
+  // value Y with the tile's first edge at row 0 (#26)
+  void tile_sph(const Tile& t, bool bwd);
+  // every op that reads edge geometry is tiled: vec, r, dE/dr and dE/dvec live per tile, forces and the
+  // per-atom virial are accumulated tile by tile (#29)
+  bool geo_tiled = false;
+  DBuf<double> tile_vec, tile_r, tile_dvec, f_int, w_node;
+  // node_virial: -1 (default) keep the per-atom virial buffer unless tile lists are built lazily, 0 never (each
+  // tile adds its receivers' virials to per-system sums; up to 64 systems), 1 always (#35)
+  int node_virial = -1;
+  bool vir_per_sys = false;
+  DBuf<double> tile_w, vir_acc;
+  DBuf<fp> tile_gr;
+  const double* cur_pos = nullptr;
+  const double* cur_shifts = nullptr;
+  // integer image shifts (#31): set per call; shifts are then int32 indices and the vectors are
+  // indices times these row-vector cells (S x 3 x 3) of the receiver's system
+  const double* image_cells = nullptr;
+  bool graph_only = false;  // prepare_graph: rebuild (and keep the image shifts), then return (#32)
+  // give back the node arena and tile buffers; the next plan sizes them again (#32)
+  void release_workspace() {
+    arena = DBuf<fp>();
+    tile_arena = DBuf<fp>();
+    tile_y = DBuf<fp>();
+    tile_gy = DBuf<fp>();
+    tile_rcv = DBuf<int32_t>();
+    tile_vec = DBuf<double>();
+    tile_r = DBuf<double>();
+    tile_dvec = DBuf<double>();
+    tile_gr = DBuf<fp>();
+    plan_key[0] = -1;
+    drop_graph();
+  }
+  const int32_t* cur_ishifts = nullptr;
+  const double* cur_cells = nullptr;
+  DBuf<double> st_cells;
+  void tile_geom(const Tile& t, bool bwd);
+  // copy the tile's rows of value v between its graph-sized buffer and its tile buffer (block by block)
+  void tile_rows_copy(int v, const Tile& t, fp* graph, fp* tile, bool to_tile) {
+    const DValue& d = values[size_t(v)];
+    const int64_t nt = t.n1 - t.n0;
+    auto one = [&](int64_t off, int64_t dim) {
+      fp* gp = graph + g.N * off + t.n0 * dim;
+      fp* tp = tile + nt * off;
+      CK(cudaMemcpyAsync(to_tile ? tp : gp, to_tile ? gp : tp, size_t(nt * dim) * sizeof(fp),
+                         cudaMemcpyDeviceToDevice, stream));
+    };
+    if (d.kind == Kind::NodeFeat)
+      for (size_t k = 0; k < d.ir.b.size(); ++k) one(d.ir.b[k].off, d.ir.block_dim(int(k)));
+    else
+      one(0, d.cols);
+  }
+  std::vector<std::vector<int>> replay_before;  // per op: ops whose forward is replayed before its backward
+  std::vector<fp*> data_fwd, data_rep;      // per value: forward and replay data buffers (planned values)
+  std::vector<fp*> data_cur;                // per value: the one holding its data now (data_fwd, or data_rep after a replay)
+  // returns the arena plus tile arena elements of the plan; dry: size it only (no allocation, no binding)
+  int64_t plan(int64_t N, bool grads, int64_t tr, bool dry = false);
+  void reorder_ops(bool tiled);
+  bool auto_tile = true;          // tile only when the untiled plan does not fit (#27)
+  int64_t active_tile_rows = 0;   // what the current plan uses
+  int64_t choose_key[4] = {-1, -1, -1, -1}, chosen_rows = 0;
+  // the estimate-based tile size was a fallback (nothing met the margin); the next call regrows the tiles from
+  // the device memory actually left free once (#35)
+  bool chosen_fallback = false, regrown = false;
+  int64_t last_free_after = -1;  // device memory free at the end of the last fallback-tiled call
+  // Keep instead of replay (#34): the tile values a tiled layer's backward reads are copied out to
+  // graph-sized buffers in the forward pass and back in the backward pass, so no tile replays its forward.
+  // keep_mode -1: when the plan with them fits (default), 0: always replay, 1: always keep.
+  int keep_mode = [] {
+    const char* e = std::getenv("TM_TILE_KEEP");
+    return e ? (std::string(e) == "0" ? 0 : 1) : -1;
+  }();
+  uint32_t tile_keep = 0;  // bit k: tiled segment k keeps instead of replaying
+  int64_t keep_key[5] = {-1, -1, -1, -1, -1};
+  uint32_t keep_chosen = 0;
+  std::vector<fp*> keep_glob;  // per value: its graph-sized kept copy
+  uint32_t choose_keep(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  // Tiled geometry (#26/#29) recomputes edge geometry and harmonics per tile and per layer in both passes.
+  // geo_mode -1: graph-sized geometry and harmonics when the plan with them fits (after keep_tiles; not with
+  // lazy tile lists), 0: always graph-sized, 1: per tile whenever every layer is tiled (the old behaviour).
+  bool tf32 = false;  // cuBLAS TF32 tensor-core math for the dense layers (opt-in, #39)
+  int geo_mode = -1;
+  bool geo_off = false;  // this call: geometry and harmonics graph-sized although every layer is tiled
+  int64_t geo_key[6] = {-1, -1, -1, -1, -1, -1};
+  bool geo_chosen = false;
+  bool choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  int64_t tiled_need(int64_t N, int64_t Ne, bool grads, int64_t rows);  // bytes of a tiled plan (dry run)
+  int64_t choose_tile_rows(int64_t N, int64_t Ne, bool grads);
+  // exact radial MLP (#23): Wm/dWm are graph-sized per exact radial op whatever the tiling, plus one shared
+  // forward scratch of at most CRadial::chunk_edges edges; rex_need(E, Ne) is the planned total, rex_held(E) what
+  // is allocated now
+  DBuf<fp> rex_scratch;
+
+  void require_usable() const {
+    if (poisoned)
+      throw std::runtime_error("CUDA engine is unusable after an allocation or runtime failure; reload the model");
+  }
+  void abort_compute(cudaStream_t user) noexcept {
+    // Error-path only: finish any active capture before freeing/reusing its allocations.
+    if (gstream) {
+      cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+      if (cudaStreamIsCapturing(gstream, &status) == cudaSuccess && status != cudaStreamCaptureStatusNone) {
+        cudaGraph_t abandoned = nullptr;
+        cudaStreamEndCapture(gstream, &abandoned);
+        if (abandoned) cudaGraphDestroy(abandoned);
+      }
+      cudaStreamSynchronize(gstream);
+    }
+    cudaStreamSynchronize(user);
+    drop_graph();
+    version = -1;
+    prepared = false;
+    plan_key[0] = -1;
+    stream = user;
+    if (blas) cublasSetStream(blas, user);
+  }
+  ~CudaEngineImpl() {
+    // Also runs if the public constructor throws after acquiring only some of these resources.
+    cudaSetDevice(device);
+    cudaStreamSynchronize(stream);
+    if (gstream) cudaStreamSynchronize(gstream);
+    drop_graph();
+    ops.clear();  // modules cannot be unloaded while kernels/graph launches are still in flight
+    if (blas) cublasDestroy(blas);
+    if (ev_in) cudaEventDestroy(ev_in);
+    if (ev_out) cudaEventDestroy(ev_out);
+    if (gstream) cudaStreamDestroy(gstream);
+    // Buffer members are destroyed next, while this device is still current.
+  }
+
+  DValue& val(int id) { return values.at(size_t(id)); }
+  void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, fp alpha, const fp* A,
+            int64_t lda, const fp* B, int64_t ldb, fp beta, fp* C, int64_t ldc) {
+    if (m == 0 || n == 0) return;
+    // row-major C = op(A) op(B)  <=>  column-major C^T = op(B)^T op(A)^T
+    CB(tm_gemm(blas, tB ? CUBLAS_OP_T : CUBLAS_OP_N, tA ? CUBLAS_OP_T : CUBLAS_OP_N, int(n), int(m), int(k), &alpha,
+               B, int(ldb), A, int(lda), &beta, C, int(ldc)));
+  }
+};
+
+// ============================================================================ shared between stages
+struct CudaRadial {
+  RadialOp host;
+  DBuf<fp> table;
+  DBuf<int32_t> pair_table;
+  DBuf<double2> pseg;  // RadialOp::pseg_rec
+  DSpline sp{};
+  // exact radial MLP (#23): radial="exact", or the spline tables over budget. Wm/dWm are [E, n_out]
+  bool exact = false;
+  DBuf<fp> Wm, dWm;
+  explicit CudaRadial(const Params& p) : host(p) {}
+};
+inline const DSpline& spline_of(CudaEngineImpl& E, int id) {
+  auto* p = static_cast<CudaRadial*>(E.val(id).provider);
+  if (!p) throw std::runtime_error("value is not a radial function");
+  return p->sp;
+}
+
+// Op factories of the stage files: nullptr when `kind` is not theirs (make_cuda_op in cuda_engine.cu tries each).
+std::unique_ptr<COp> make_cuda_node_op(const std::string& kind, const Params& p);    // cuda_node_ops.cu
+std::unique_ptr<COp> make_cuda_radial_op(const std::string& kind, const Params& p);  // cuda_radial.cu
+std::unique_ptr<COp> make_cuda_conv_op(const std::string& kind, const Params& p);    // cuda_conv.cu
+std::unique_ptr<COp> make_cuda_symcon_op(const std::string& kind, const Params& p);  // cuda_symcon.cu
+// k_act (cuda_node_ops.cu), also run by the attention edge MLP's original path (TM_ATT_MLP=0)
+void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st);
+// exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
+bool radial_exact(const COp& op);
+int64_t rex_need(const CudaEngineImpl& E, int64_t Ne);
+int64_t rex_held(const CudaEngineImpl& E);
+// cuda_conv.cu: the edge-weight input of a conv whose receiver pass writes every column of its gradient
+// (CConv::gw_full, the Att block), else -1
+int conv_gw_full_input(const COp& op);
+
+}  // namespace TM_NS
+
+// cuda_graph.cu: the device graph build and the lazily added graph arrays, used by compute (cuda_engine.cu)
+bool build_graph_device(TM_NS::CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
+                        const int32_t* system, const int32_t* sender, const int32_t* receiver);
+void tile_receiver(TM_NS::CudaEngineImpl& E, const TM_NS::CudaEngineImpl::Tile& t);
+void ensure_receiver(TM_NS::CudaEngineImpl& E);
+void ensure_transpose(TM_NS::CudaEngineImpl& E);
+void ensure_sys_edges(TM_NS::CudaEngineImpl& E);
+
+}  // namespace turbomace
