@@ -1,9 +1,9 @@
 # Gaudi2 backend: port notes and measurements
 
 Status: **in development**. `turbomace.gaudi.GaudiModel` computes energies and forces of
-MACE-MP-0-medium-class models with the conv layers and symmetric contractions on the card. The
-remaining node-local ops (linears, adds, readout) still run on the host (G2 stage 2; see "Energy
-and forces" below). It is not yet a `device=` option of `turbomace.load`. This page also records
+MACE-MP-0-medium-class models with the conv layers, the linears between conv and symmetric
+contraction, and the symmetric contractions on the card. The remaining node-local ops (the other
+linears, adds, readout) and the geometry still run on the host (see "Energy and forces" below). It is not yet a `device=` option of `turbomace.load`. This page also records
 the environment, the de-risking experiments (E0–E4) and the decisions they drive. Every number here
 is from physical Gaudi2 hardware unless marked otherwise.
 
@@ -56,20 +56,41 @@ CPU engine; G2 targets 2e-5 eV/atom and 2e-4 eV/Å):
 
 Repeated calls are bitwise identical, and the host chunking does not change the results (1e-9).
 
-**Speed today** (10,976 atoms, 78 edges/atom, one step after warm-up): **4.5–4.9 s**, against
-87 s with the symmetric contractions on the host. Breakdown of a 4.93 s step:
+**Speed** (best of 3 steps after warm-up, energy + forces, fp32 on the card):
 
-| Part | Time |
+| Atoms (edges) | Step | Atom-steps/s | A100 fp32, same size (estimate) |
+|---|---|---|---|
+| 864 (67,394) | 0.173 s | 5.0k | about 4 ms |
+| 10,976 (856,166) | 0.813 s | 13.5k | about 30–45 ms |
+| 97,556 (7.6M) | 8.50 s | 11.5k | about 0.25–0.37 s |
+
+The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a
+batched-relaxation fit of 3 ms + 3.75 µs/atom, and 2.57 µs/atom for one 400k-atom structure.
+**The Gaudi step is about 20–35× slower than the A100 at 10k–100k atoms.** The Gaudi kernels
+alone are about 2.5–3.5× slower.
+
+How the 10,976-atom step came down (6 November):
+
+| Change | Step |
 |---|---|
-| Conv backward (kernels about 0.04 s; the rest is copies and fp64/fp32 conversion of dE/dout, 220 MB, and of the per-edge dE/dY vectors, 219 MB) | 0.91 s |
-| Host segments, forward / backward (reference executor, 2048-node chunks) | 0.86 / 0.80 s |
-| Spherical harmonics forward (e3nn, float64) | 0.29 s |
-| Conv forward (device + copies) | 0.23 s |
-| Neighbour list and graph upload | 0.19 s |
-| Symmetric contraction forward / backward (device + copies) | 0.18 / 0.14 s |
-| The rest: geometry backward through autograd, force scatter, torch glue | about 1.3 s |
+| Convs on the card, everything else in the host reference executor (stage 1) | 87 s |
+| Symmetric contractions on the card (stage 2) | 4.9 s |
+| conv → linear → symcon fused on the card, linears on the MME; species-only ops folded; grouped elem_linear | 2.35 s |
+| Per-edge dE/dY unpacked with a strided view instead of fancy indexing | 1.52 s |
+| Host segments under plain autograd (no chunk recomputation up to 131,072 nodes) | 1.27 s |
+| Closed-form spherical harmonics with an analytic gradient (`harmonics.py`) | 1.18 s |
+| Per-edge gradients downloaded straight into pinned memory | 0.81–0.90 s |
 
-So the step is bound by the host and by host–device copies, not by the Gaudi kernels.
+**Where the 97,556-atom step goes** (8.9 s, `build/gaudi/prof2.py`-style timers):
+
+| Part | Time | What would remove it |
+|---|---|---|
+| Fused backward: kernels about 0.55 s, plus download, unpacking and float64 conversion of the per-edge dE/dY, dE/dt (1.95 GB per conv) | 2.15 s | dE/dvec on the card (geometry on the device) |
+| Neighbour list and graph build (native, host; graph build single-threaded) | 1.90 s | parallel host build (G4) or a device neighbour list |
+| Fused forward (kernels about 0.35 s, H upload) | 0.69 s | R1 path; tuned symmetric contraction |
+| Host segments forward (linears, adds, readout, float64) | 0.59 s | linears, adds and readout on the card |
+| Spherical harmonics forward | 0.56 s | geometry on the card |
+| Graph uploads, autograd glue, geometry backward | about 3 s | geometry on the card |
 
 **Gaudi kernel time in that step** (each kernel timed alone, 10,976 atoms, 856,166 edges): **98 ms**.
 - conv0: forward 3.9 ms, receiver pass 8.8 ms;
@@ -96,9 +117,10 @@ layer-1 symmetric-contraction kernels for about 25 s; later loads reuse `build/g
 - The fp32 tables need the device memory for `[E, …]` buffers; nothing is tiled.
 
 **Next stages (towards G2 exit and G3):**
-1. Keep node features on the card between ops: the linears as MME GEMMs (elem_linear per element
-   via species-sorted rows), adds and the readout as small TPC kernels. That removes the host
-   segments and most transfers.
+1. Keep the rest of the node features on the card: the remaining linears as MME GEMMs
+   (elem_linear per element via species-sorted rows), adds and the readout as small TPC kernels.
+   This removes the host segments and their transfers. The conv → linear → symcon chains are
+   already fused (`GaudiFused`).
 2. Geometry on the card (or in fused host code): edge vectors, harmonics, dE/dvec, force
    assembly.
 3. R1 radial path (default from E4) with its hidden-layer kernels and GEMMs.
