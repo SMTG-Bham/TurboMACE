@@ -26,6 +26,17 @@ configurations.
 Reports under `bench/results/` are ignored by Git; retain or archive useful
 baselines deliberately.
 
+## Polar models (MACE-POLAR)
+
+`bench/polar.py` times a polar checkpoint against mace-torch through the ASE calculators on rattled NaCl
+cells (k-space electrostatics, with stress) and water clusters (real space). mace-torch needs graph_longrange
+and mace-torch >= 0.3.17 (`PYTHONPATH=$PWD/.conda/oracle` on the workstation):
+
+```bash
+python -m bench.polar --model ~/.cache/mace/MACE-POLAR-1-S.model --device cuda --precision fp32 \
+    --sizes 2 4 6 --clusters 64 --output bench/results/polar-cuda-fp32.json
+```
+
 ## Combined MACE and dispersion
 
 With a CUDA build containing dispersion, measure the complete resident-input

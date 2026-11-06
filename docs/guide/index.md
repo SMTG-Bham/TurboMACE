@@ -20,7 +20,8 @@ and {doc}`lammps` cover using TurboMACE from other software.
 
 **Simulating:** {doc}`relax`, {doc}`md` and {doc}`search` are TurboMACE's own batched drivers. They
 run many structures at once on one device, without ASE or torch-sim in the loop.
-{doc}`constraints` and {doc}`dispersion` work with all of them.
+{doc}`constraints` and {doc}`dispersion` work with all of them; {doc}`polar` covers models with long-range
+electrostatics (MACE-POLAR).
 
 **Scaling up:** {doc}`multi-gpu` spreads many structures over several GPUs; {doc}`large-systems`
 splits one very large structure across GPUs; {doc}`hpc` shows Slurm job scripts.
@@ -36,6 +37,7 @@ md
 search
 constraints
 dispersion
+polar
 multi-gpu
 large-systems
 hpc

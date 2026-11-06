@@ -16,6 +16,7 @@ Each public module has its own page. Names starting with `_` are internal and no
 | {doc}`modules/search` | Global search |
 | {doc}`modules/constraints` | Constraints and restraints |
 | {doc}`modules/dispersion` | D3/D4 dispersion |
+| {doc}`modules/polar` | Inputs of polar (long-range electrostatic) models |
 | {doc}`modules/multi_gpu` | Batches over several GPUs |
 | {doc}`modules/domain_decomposition` | One structure over many GPUs |
 | {doc}`modules/export` | Model export and the `turbomace-export` command |
@@ -37,6 +38,7 @@ modules/md
 modules/search
 modules/constraints
 modules/dispersion
+modules/polar
 modules/multi_gpu
 modules/domain_decomposition
 modules/export

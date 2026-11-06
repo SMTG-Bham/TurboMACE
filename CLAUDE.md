@@ -93,6 +93,11 @@ and stress.
   Git Bash `/z/TurboMACE/TurboMACE`). `.gitattributes` forces LF in the working tree; keep LF when editing
   on Windows.
 - **e3nn with torch>=2.6:** set `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`. The tests and the CLI already set it.
+- **Polar oracle (workstation):** `.conda/oracle/` holds mace-torch 0.3.17 and graph_longrange 0.4.4, copied on
+  6 November from the local `mace-polymer-dev` conda env (not pip). mace-torch 0.3.16 (`.conda/dev`) calls
+  graph_longrange 0.4.4 with an older signature, so its `PolarMACE` does not run. Run the polar tests with
+  `PYTHONPATH=$PWD/.conda/oracle` (it shadows 0.3.16 in `.conda/dev` and `.conda/cuda13`); without it they skip.
+  MACE-POLAR-1-S is in `~/.cache/mace/MACE-POLAR-1-S.model` (`TM_POLAR1S_MODEL`).
 - **Models:** MACE-MP-0 medium is fetched into `~/.cache/mace/` by `mace_mp(model='medium')`. The GPU
   benchmarks use a MACE-OMAT-0 medium model.
 
@@ -168,11 +173,27 @@ and stress.
 | `TM_TILE_KEEP=0/1` | CUDA: initial `engine.keep_tiles` (0 replay, 1 keep tiled layers' backward reads; default automatic) |
 | `TM_RECV_CPT`, `TM_SEND_CPT`, `TM_FWD_CPT` | CUDA: channels per thread in the NVRTC conv receiver/sender/forward kernels (default 2, 2, 1 when C is a multiple of 64; 3, 3, 3 when C is a multiple of 96 but not 64, e.g. MACE-OFF23 small; else 1; 1, 2 or 3 force a value where C allows it; A/B only) |
 | `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module (default: best supported) |
+| `TM_LR_MB=n` | CPU, polar models: largest k-space phase table (cos/sin per atom and k-vector) kept per call in MB (default a quarter of the memory); above it the phases are recomputed in every pass (notice) |
 | `TM_SKIP_GHOSTS=0` | CPU engine with a domain halo: process the ghost rows in every layer instead of sorting them last and skipping them after the first interaction layer (A/B) |
 
 ## Layout
 - `python/turbomace/export/mace_export.py`: the exporter. It probes linear maps, CG coefficients and gates,
   and reads stored U buffers.
+- Polar models (mace-torch `PolarMACE`, MACE-POLAR): `python/turbomace/export/polar.py` exports the
+  electrostatic stage (linear/act/gate ops plus `fukui`, `dot_uvu`, `scale_uvu`, `node_mlp`, `lr_feat`,
+  `lr_energy`; GTO constants, self-interaction integrals and the field matrix read from graph_longrange's
+  buffers) and sets `meta["sh_frame"] = "yzx"` (PolarMACE's harmonics of `(y, z, x)`; `Engine::set_sh_frame`,
+  CUDA `k_geom`/`k_dvec`). `python/turbomace/polar.py` reads/validates the per-system inputs (cells, pbc,
+  `total_charge`/`charge`, `total_spin`/`spin` multiplicity, `external_field`) and hands them to the engine
+  (`set_system_inputs`). Ops: `cpp/src/cpu/polar.cpp` (CPU, documents the formulation: per-atom energy
+  `0.5 q.dE/dq`, k-space strain `-sum_k k (x) dE/dk` at fixed phases plus the volume term, other terms
+  `r (x) dE/dr`), `cpp/src/cuda/cuda_polar.cu`, shared maths in `cpp/src/polar_common.hpp`; float64 in both
+  precisions; per-call geometry `LrGeom`/`LrGeomC` built by the first op of a call (`call_id`). Each system gets
+  the periodic handling it has alone (open: displaced point charges, periodic: k-space, TTF: + slab correction);
+  mace-torch's `auto` decides per batch. CUDA polar programs run untiled, without checkpointing or graph
+  replay; LAMMPS (`Lowered::long_range`), Metal, halos and molecule-in-box raise. Reference ops in
+  `reference/executor.py`; tests `tests/parity/test_polar.py`, cases `tests/support/polar_cases.py`, synthetic
+  models `turbomace._testing.make_polar_model`.
 - `python/turbomace/reference/executor.py`: torch reference executor for the op program (validation only).
 - `python/turbomace/lowering.py`: Python wrappers of the native lowering (`lower`, `fuse_nl_gate`,
   `ACT_CODES`, `RESERVED`); the lowering itself is in `cpp/src/common/tmace_reader.cpp`.
@@ -699,6 +720,13 @@ and stress.
   0.5k. Reproduce: build symmetrix-xl in a venv with `SYMMETRIX_KOKKOS=ON`, conda-forge gfortran on PATH,
   `CXXFLAGS="-include shim"` for the missing `std::assoc_legendre` of libc++, and a `symmetrix` symlink in the
   sdist root for an include path; set `CXX=g++-16` at run time.
+- **Polar models (6 November, workstation, mace-torch 0.3.17 + graph_longrange 0.4.4):** synthetic `PolarMACE`
+  in five configurations (`tests/support/polar_cases.CONFIGS`) on crystal, molecule, TTF slab, larger crystal and
+  a cell without k-vectors, each with its own charge, spin and field: reference executor, CPU and CUDA (exact
+  radial) within 1e-12 eV/atom, 2.3e-10 eV/A, 3e-12 eV/A^3 of mace-torch in fp64; CUDA fp64 vs CPU 1e-9
+  relative; FD forces and strain 1e-7 relative; MACE-POLAR-1-S (NaCl, a doublet cation, water in a field) at
+  machine precision in fp64 exact and ~1e-7 eV/atom in fp32. Non-polar results bit-identical to the build
+  before polar support (CPU, 6 variants, both precisions and radial modes).
 - **Chebyshev basis:** mace-torch's version has no autograd, so its forces are wrong. Our Chebyshev forces are
   checked by finite differences instead.
 

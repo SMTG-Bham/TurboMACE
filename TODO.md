@@ -275,6 +275,13 @@ coefficients per edge.
   (`tests/backends/test_fallback_warnings.py`, a 16-component correlation-4 model).
 
 ## Features and scope
+- [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: return atomic charges, dipoles and the total dipole
+      (the values exist in the engine, `meta["polar"]` names them; they need to outlive the call's arena); CUDA
+      tiling and CUDA-graph replay (the long-range ops are not row-local: their k-space and real-space sums need
+      the whole system); molecule-in-box corrections (`pbc_handling="mixed_periodic"` with an open system);
+      Metal; `pair_style turbomace` (per-system cell, charge, spin and field from LAMMPS); multipoles above l = 1;
+      the k-space passes are memory bound on the phase tables (float32 tables for `precision="fp32"`, fused
+      passes) and quadratic in the atom count, as in mace-torch; MACE-POLAR-1-M/L checkpoints not run yet.
 - [ ] Host dispersion performance (#23 follow-up): ATM is ~0.1 us per triangle and thread (D4+ATM on 320-atom
       SrTiO3 is ~23 s on one core); a SIMD inner triangle loop (vector cube root), a per-atom-pair C6 cache
       for moderate N, and MINRES with a matrix-free or packed EEQ for large D4 systems (the host uses dense

@@ -102,8 +102,9 @@ rest of the batch carries on. This usually means the starting geometry is unphys
 
 ### Exporting fails
 
-Only `MACE` and `ScaleShiftMACE` models with the supported blocks can be exported; the error names the part
-that is not supported. Models converted to cuEquivariance must be converted back to e3nn first. With torch 2.6
+Only `MACE`, `ScaleShiftMACE` and `PolarMACE` models with the supported blocks can be exported; the error names
+the part that is not supported. Loading a `PolarMACE` checkpoint (and so exporting it) needs graph_longrange and
+a mace-torch whose `PolarMACE` runs with it, see {doc}`guide/polar`. Models converted to cuEquivariance must be converted back to e3nn first. With torch 2.6
 or later some checkpoints also need `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`, which `turbomace-export` sets for
 you. See {doc}`guide/export`.
 

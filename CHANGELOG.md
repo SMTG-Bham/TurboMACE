@@ -6,6 +6,43 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Polar models (MACE-POLAR)
+
+mace-torch's `PolarMACE` (MACE-POLAR-1) is exported and evaluated natively on the CPU (fp64, fp32) and CUDA
+(fp64, fp32), forward and backward, with energies, forces, stress and per-atom energies
+(`docs/guide/polar.md`).
+
+- Exporter (`turbomace/export/polar.py`): the per-layer multipole sources, the layer mixer, the Fukui source
+  readout, the field-update blocks (potential embedding, the two sparse `uvu` tensor products, the
+  LayerNorm MLP, the gated readout) and the post-field readout become ordinary linear/act/gate ops plus six new
+  ones: `fukui` (charge and spin equilibration), `dot_uvu`, `scale_uvu`, `node_mlp`, `lr_feat` (GTO potential
+  features: k-space, or graph_longrange's displaced point charges for open systems; slab dipole correction,
+  external field, normalisation) and `lr_energy` (per-atom Coulomb energy plus the field times the dipole).
+  GTO constants, self-interaction integrals and the field matrix are read from graph_longrange's buffers.
+  `PolarMACE` evaluates its edge harmonics on `(y, z, x)`: the program says so (`meta["sh_frame"] = "yzx"`)
+  and every engine does the same. `emit_gate` handles a gate with nothing gated (an activation).
+- Engines: per-system inputs (`set_system_inputs`: cells, pbc, total charge, spin multiplicity, external
+  field), atom positions in internal order for the long-range ops, which add dE/dpos and their whole strain
+  derivative (k-space: `-sum_k k (x) dE/dk` at fixed phases plus the volume term) to the forces and the
+  symmetrised virial. The electrostatics are float64 in both precisions; all sums are fixed-order. CPU: phase
+  tables kept per call up to `TM_LR_MB`. CUDA: k-space sums one block per k-vector and one thread per atom,
+  real-space pair sums one block per atom; per-system inputs uploaded only when they change; polar programs run
+  untiled, without checkpointing or graph replay. Shared GTO and real-space maths in
+  `cpp/src/polar_common.hpp`.
+- Python: `turbomace.polar` reads `total_charge`/`charge`, `total_spin`/`spin` and `external_field` from
+  `atoms.info` (mace-torch's keys and defaults); `compute`, the ASE calculator (which recomputes when they
+  change), `compute_graph`/`compute_torch`/`torch_op.energy` (`total_charges`, `total_spins`,
+  `external_fields`, required `cells` and `pbc`), `relax`, `md`, `search`, `MultiGPU` and the torch-sim model
+  pass them. Each structure gets the periodic handling it has alone in mace-torch (`auto`); mace-torch decides
+  per batch. The reference executor implements every new op.
+- Rejected with an error: Metal, `pair_style turbomace`, domain halos, CUDA tiling and checkpointing,
+  molecule-in-box corrections, multipoles above l = 1.
+- Tests: `tests/parity/test_polar.py` (synthetic models in five configurations on a crystal, a molecule, a
+  slab, a larger crystal and a cell without k-vectors, each with its own charge, spin and field; reference
+  executor, CPU and CUDA against mace-torch, finite differences, batch invariance, the ASE calculator,
+  contracts; MACE-POLAR-1-S, slow). fp64 agreement with mace-torch: about 1e-12 eV/atom, 2e-10 eV/Å, 3e-12
+  eV/Å³ (exact radial MLP). The oracle needs graph_longrange and mace-torch >= 0.3.17.
+
 ### Repository layout
 
 Old experiment output and reports moved to a new, frozen `archive/` (see

@@ -71,6 +71,7 @@ the messages so far.
 | CPU | `TM_ISA` requests a module the CPU or build does not support | The baseline module (1.4-1.7x slower). |
 | all | The spline tables miss `spline_tol` (for example because of float32 rounding) | The tables are used; the message gives the error reached. |
 | CPU, D4 | More than 10,000 atoms | Warning about the dense charge solver's cost ({doc}`../guide/dispersion`). |
+| CPU, polar | The k-space phase tables of a call exceed `TM_LR_MB` | The phases are recomputed in every pass (slower; {doc}`../guide/polar`). |
 
 Choices you make yourself (`radial="exact"`, `TM_JIT=0`) do not warn. To turn the warnings into errors, or
 hide them:
@@ -99,6 +100,7 @@ Set these before starting Python (they are read once per process).
 | `TM_SYMCON_JIT_MAX=n` | CUDA: largest symmetric contraction compiled as a specialised kernel (default 20000 terms); larger ones use the generic kernels with a warning. |
 | `TM_TILE_KEEP=0/1` | CUDA: initial value of `model.engine.keep_tiles` (replay or keep values in tiled layers; default automatic). |
 | `TM_REX_MB=n` | CPU, exact radial network: largest per-edge weight store in MB (default a quarter of the physical memory); above it a slower path that stores nothing is used. |
+| `TM_LR_MB=n` | CPU, polar models: largest k-space phase table (cos and sin of every atom and k-vector of a call) in MB (default a quarter of the physical memory); above it the phases are recomputed in every pass, with a warning. |
 | `TM_EEQ_MAX_BYTES=n` | CPU D4 dispersion: largest dense charge-model matrix (default half of the physical memory); above it `RuntimeError`. |
 | `TM_TIMING=1` | Metal: one line per call with host, encoding and GPU times. |
 | `TM_FASTMATH=0` | Metal: compile the specialised kernels without fast math (strict rounding, slower). |

@@ -19,6 +19,22 @@ structure.
 "Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch. On the CPU fp32 is about
 1.9 times as fast as fp64.
 
+**Polar models** (MACE-POLAR-1-S, energy, forces and stress through the ASE calculators, `bench/polar.py`; a
+workstation shared with other jobs, so indicative). k-space: rattled NaCl; real space: a cluster of 64 water
+molecules.
+
+| Hardware | Precision | NaCl 64 | NaCl 512 | NaCl 1728 | water 192 |
+| --- | --- | --- | --- | --- | --- |
+| RTX 4080 SUPER | fp32 | 3.4 ms (56x) | 15.8 ms (11x) | 52 ms (5.4x) | 6.3 ms (5.8x) |
+| RTX 4080 SUPER | fp64 | 12 ms (20x) | 53 ms (5.2x) | | |
+| 16 desktop cores | fp32 | 23 ms (8.3x) | 77 ms (10.6x) | | 85 ms (5.6x) |
+| 16 desktop cores | fp64 | 78 ms (3.6x) | 152 ms (10.4x) | | 129 ms (6.6x) |
+
+In brackets: how many times longer mace-torch 0.3.17 takes on the same device and precision (it ran out of GPU
+memory for 1728 atoms in fp64). The electrostatics are float64 in both precisions, and they dominate on GPUs
+with slow float64 such as the RTX 4080: two thirds of the 1728-atom fp32 step. Their cost grows with the square
+of the atom count, as in mace-torch ({doc}`guide/polar`).
+
 **First call.** Loading a model builds the spline tables and, on CUDA, compiles kernels specialised for the
 model. For MACE-OMAT-0 medium this takes about 0.5 s on 16 CPU cores and a few seconds on CUDA, once per
 process. Warm up before timing anything.

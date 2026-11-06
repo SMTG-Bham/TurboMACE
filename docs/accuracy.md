@@ -29,6 +29,16 @@ The tests pass with these tolerances (the measured errors above sit well inside 
 | fp32 | 5e-7 | 1e-5 | 5e-8 | 1e-5 |
 | fp32 + TF32 | 2e-3 | 1e-2 | 2e-4 | 1e-2 |
 
+Polar models (MACE-POLAR, {doc}`guide/polar`) are compared the same way on MACE-POLAR-1-S (NaCl, a charged
+doublet cation, water in a field) and on synthetic `PolarMACE` models covering charges and dipoles, scalar and
+vector field features, one and two field steps and both self-interaction flags, on a crystal (k-space), an open
+molecule (real space), a slab with the dipole correction and a cell too small for any k-vector, each with its
+own charge, spin and field. With `radial="exact"` the CPU and CUDA engines agree with mace-torch to about
+1e-12 eV/atom, 2e-10 eV/Å and 3e-12 eV/Å³ in fp64 (rounding level; synthetic models reach 1000 eV per structure)
+and to about 1e-7 eV/atom and 2e-6 eV/Å on MACE-POLAR-1-S in fp32; forces and stress also match central finite
+differences of the energy. Per-atom energies of polar models include the electrostatic terms, so they sum to the
+total energy but differ from mace-torch's `node_energy`, which leaves those terms out.
+
 In practice: fp64 with splines is indistinguishable from mace-torch for any simulation; fp32 is well within
 the model's own error and is the usual choice for MD and relaxations on GPUs; TF32 is opt-in and suited to
 screening.
@@ -92,6 +102,8 @@ errors you can meet:
 | Spline tables over the memory budget on Metal | `RuntimeError` |
 | Invalid `relax`/`md` settings (non-positive `fmax` or `timestep`, negative `steps`, an ensemble given as a string, ...) | `ValueError`, before the run starts |
 | A `.tmace` file written by a newer TurboMACE | `ValueError` |
+| A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` (molecule in box); a polar model on Metal | `ValueError` |
+| A polar model with CUDA tiling, checkpointing or a domain halo; in `pair_style turbomace` | `ValueError` / LAMMPS error |
 
 After a geometry error the model stays usable. A CUDA out-of-memory error is raised as
 `torch.cuda.OutOfMemoryError` and also leaves the model usable; `compute`, `relax` and `md` catch it

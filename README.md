@@ -53,16 +53,18 @@ print(relaxed[0].energy, runs[0].log["temperature"][-1])
 | Backends | CPU (OpenMP, fp64 and fp32, AVX2/AVX-512 builds chosen at import), CUDA (fp64, fp32, optional TF32), Metal (fp32) |
 | Interfaces | Python API, ASE calculator, torch-sim model, PyTorch autograd op, LAMMPS `pair_style turbomace` (CUDA, KOKKOS) |
 | Simulation | Batched relaxation (FIRE, L-BFGS, BFGS, line searches, preconditioned and more; fixed or variable cell), batched MD (NVE, Langevin, Bussi, Nose-Hoover chains, NPT with stochastic cell rescaling, MTK and more), basin and minima hopping, constraints |
-| Extras | D3(BJ) and D4 dispersion, charge and spin conditioned models, multihead models |
+| Extras | D3(BJ) and D4 dispersion, long-range electrostatics of polar models (charges, spin, external field), charge and spin conditioned models, multihead models |
 | Scale | Batches over several GPUs (`MultiGPU`); one structure over many GPUs with domain decomposition; over 12 million atoms on one 80 GB GPU |
-| Models | mace-torch `MACE` and `ScaleShiftMACE`, including MACE-MP-0, MACE-OMAT-0, MACE-MPA-0 and MACE-OFF23 |
+| Models | mace-torch `MACE`, `ScaleShiftMACE` and `PolarMACE`, including MACE-MP-0, MACE-OMAT-0, MACE-MPA-0, MACE-OFF23 and MACE-POLAR-1 |
 
 ## Status
 
 TurboMACE is tested against mace-torch as the reference: in float64 it agrees to about 1e-10 eV/atom and
 3e-7 eV/Å (exact radial mode: rounding level), in float32 to about 1e-7 eV/atom and 3e-6 eV/Å. Trained
 foundation models (MACE-MP-0, MACE-OMAT-0, MACE-OFF23) and synthetic models of every supported architecture
-are covered on CPU and CUDA; Metal is validated on synthetic models. See
+are covered on CPU and CUDA; Metal is validated on synthetic models. Polar models with long-range
+electrostatics (MACE-POLAR-1-S and synthetic `PolarMACE` models) agree with mace-torch at rounding level in
+float64 with the exact radial MLP, on the CPU and CUDA. See
 [accuracy and validation](docs/accuracy.md) for the details and known limits.
 
 ## Performance
