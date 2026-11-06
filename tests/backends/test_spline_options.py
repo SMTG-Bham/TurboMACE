@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from helpers import make_model, sample_structures
+from support.helpers import make_model, sample_structures
 from turbomace import _core, load
 from turbomace.export.mace_export import export_model
 
@@ -139,7 +139,7 @@ def test_spline_budget_defaults_per_device():
 
 def test_load_passes_spline_budget():
     import pytest
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace import TurboMACEWarning, load
     from turbomace.export.mace_export import export_model
 
@@ -147,7 +147,7 @@ def test_load_passes_spline_budget():
     assert load(prog).spline_mem_budget == 2 << 30
     tm = load(prog, spline_mem_budget=1)  # tables cannot fit: the CPU falls back to the exact MLP, with a warning
     assert tm.spline_mem_budget == 1
-    from helpers import sample_structures
+    from support.helpers import sample_structures
     with pytest.warns(TurboMACEWarning, match="spline memory budget"):
         tm.compute(sample_structures()[0])
     for bad in (-1, 1.5, True, "1"):

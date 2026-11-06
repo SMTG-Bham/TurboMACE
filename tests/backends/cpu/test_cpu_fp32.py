@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-from helpers import sample_structures
-from model_cases import VARIANTS, check, engine_on_oracle_graph
+from support.helpers import sample_structures
+from support.model_cases import VARIANTS, check, engine_on_oracle_graph
 from turbomace import load
 
 @pytest.mark.parametrize("radial", ["spline", "exact"])

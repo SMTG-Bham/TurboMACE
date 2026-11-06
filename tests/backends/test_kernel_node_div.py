@@ -13,13 +13,13 @@ The switch is read once per process, hence one subprocess per setting.
 import numpy as np
 import pytest
 
-from process_helpers import ROOT, python_env, run_python
+from support.process_helpers import ROOT, python_env, run_python
 
 SCRIPT = r'''
 import sys
 import numpy as np
-from helpers import make_model, sample_structures
-from model_cases import VARIANTS
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph

@@ -16,7 +16,7 @@ from ase.optimize import BFGS as ASE_BFGS
 from ase.optimize import FIRE as ASE_FIRE
 from ase.optimize.fire2 import FIRE2 as ASE_FIRE2
 
-from relax_helpers import LJCalculator, LJModel, RC, argon_cluster as cluster, strained_argon as argon
+from support.relax_helpers import LJCalculator, LJModel, RC, argon_cluster as cluster, strained_argon as argon
 from turbomace.neighbors import batched_neighbor_list, skin_bound, skin_reference
 from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, ExpCell, NoCell, relax
 from turbomace.relax.cell import cell_gradient, det33, expm, frechet_basis, inv33
@@ -359,7 +359,7 @@ def test_same_element_set_keeps_spline_tables(monkeypatch, capfd):
     """Setting the present elements to the set already prepared keeps the spline tables (relax sets them
     on every call, and rebuilding them took seconds per call for many-element pair-radial models), while
     a changed set still rebuilds them and the energies do not depend on which happened."""
-    from helpers import make_model, sample_structures
+    from support.helpers import make_model, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model
 
@@ -436,7 +436,7 @@ def test_invalid_arguments():
 @pytest.fixture(scope="module")
 def synthetic():
     """The qualification set's synthetic model (tests/qualification/conftest.py) and its mace-torch twin."""
-    from helpers import make_model
+    from support.helpers import make_model
     from mace.calculators import MACECalculator
     from turbomace import load
     from turbomace.export.mace_export import export_model
@@ -450,7 +450,7 @@ def synthetic():
 def test_engine_results_match_fresh_calculators(synthetic, relax_cell):
     """Returned energy, forces and stress are those of the returned geometry, by a fresh TurboMACE
     calculator and by mace-torch, and mace-torch sees no force (or stress) left where we stopped."""
-    from helpers import sample_structures
+    from support.helpers import sample_structures
     from turbomace.ase import TurboMACECalculator
 
     tm, mace_calc = synthetic
@@ -547,7 +547,7 @@ def test_engine_oom_is_torch_oom_and_the_engine_recovers():
     """A cudaMalloc failure in the engine surfaces as torch.cuda.OutOfMemoryError (which torch-sim's
     autobatchers and turbomace.relax back off on), and the same engine gives exact results afterwards,
     both for the graph version that failed and for a new one."""
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace import load, next_graph_version
     from turbomace.export.mace_export import export_model
 

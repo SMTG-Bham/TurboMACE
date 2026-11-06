@@ -13,8 +13,8 @@ import torch
 from ase import units
 from ase.build import bulk
 
-from mtk_helpers import ChainNVTForTests, FastLJ, FastLJCalculator, NoThermostatForTests
-from relax_helpers import LJModel
+from support.mtk_helpers import ChainNVTForTests, FastLJ, FastLJCalculator, NoThermostatForTests
+from support.relax_helpers import LJModel
 from turbomace.md import (MTK, NPT, Barostat, Bussi, IsotropicMTK, Langevin, MaskedMTK, ensemble_from_dict, md)
 from turbomace.md.component import Stage
 from turbomace.md.stepper import MDStepper

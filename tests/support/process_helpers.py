@@ -8,7 +8,8 @@ import sys
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
+TESTS = ROOT / "tests"
 
 
 def python_env(overrides=None, *, remove=()):
@@ -17,7 +18,7 @@ def python_env(overrides=None, *, remove=()):
     for name in remove:
         env.pop(name, None)
     env.update(overrides or {})
-    env["PYTHONPATH"] = str(ROOT / "tests") + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = str(TESTS) + os.pathsep + env.get("PYTHONPATH", "")
     return env
 
 
@@ -34,7 +35,7 @@ def run_native_test(tmp_path, source, *, flags=(), includes=(), timeout=10):
     compiler = shutil.which("c++")
     if compiler is None:
         pytest.skip("a C++ compiler is required for the native test")
-    source = ROOT / "tests" / "native" / source
+    source = TESTS / "native" / source
     executable = tmp_path / source.stem
     command = [compiler, "-std=c++20", *flags, *(f"-I{ROOT / path}" for path in includes),
                str(source), "-o", str(executable)]

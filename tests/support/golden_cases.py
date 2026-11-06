@@ -1,7 +1,7 @@
 """Shared inputs of the golden md/relax trajectories (#48; tests/fixtures/ensembles_golden).
 
 Each case is the arguments every API version shares (time step, steps, logging, seeds); the dynamics or optimiser
-arguments are in the recorder (the string API it replaced) and in tests/test_ensembles_golden.py (the classes).
+arguments are in the recorder (the string API it replaced) and in tests/md/test_ensembles_golden.py (the classes).
 """
 
 import numpy as np

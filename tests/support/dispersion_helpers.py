@@ -8,7 +8,7 @@ from turbomace import Dispersion
 
 BOHR = 0.5291772105638411
 HARTREE = 27.211386024367243
-FIXTURES = Path(__file__).parent / "fixtures" / "dispersion"
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "dispersion"
 
 
 def fixture_config(model, row, skin=0.5):

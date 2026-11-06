@@ -7,7 +7,8 @@ import os
 import numpy as np
 import pytest
 
-from lowering_cases import Recorder as _Recorder
+from support.lowering_cases import Recorder as _Recorder
+from support.model_cases import VARIANTS
 from turbomace import _core
 from turbomace.lowering import lower
 from turbomace.program import Program
@@ -37,10 +38,9 @@ def _compare(path):
                 (j, kind, name)
 
 
-@pytest.mark.parametrize("name", sorted(__import__("model_cases").VARIANTS))
+@pytest.mark.parametrize("name", sorted(VARIANTS))
 def test_native_reader_matches_lower(tmp_path, name):
-    from model_cases import VARIANTS
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
 
     kw = VARIANTS[name]

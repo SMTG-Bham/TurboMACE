@@ -7,10 +7,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from process_helpers import python_env, run_python
+from support.process_helpers import python_env, run_python
 
-from helpers import mace_oracle, make_model, sample_structures
-from model_cases import VARIANTS, check, engine_on_oracle_graph
+from support.helpers import mace_oracle, make_model, sample_structures
+from support.model_cases import VARIANTS, check, engine_on_oracle_graph
 from turbomace import load
 from turbomace.export.mace_export import export_model
 
@@ -55,8 +55,8 @@ def test_att_pair_needs_bare_embedding(monkeypatch):
 _SCRIPT = r"""
 import sys, numpy as np
 sys.path.insert(0, {tests!r})
-from helpers import mace_oracle, make_model, sample_structures
-from model_cases import VARIANTS, engine_on_oracle_graph
+from support.helpers import mace_oracle, make_model, sample_structures
+from support.model_cases import VARIANTS, engine_on_oracle_graph
 from turbomace import load
 from turbomace.export.mace_export import export_model
 model = make_model(**VARIANTS[{name!r}])
@@ -76,7 +76,7 @@ def _run(tmp_path, name, device, precision, lean, extra=None):
     env["TM_ATT_PAIR"] = "0"  # both edge_mlp layers, so both paths run twice
     env.update(extra or {})
     env.pop("TM_PROFILE", None)
-    tests = str(Path(__file__).resolve().parent)
+    tests = str(Path(__file__).resolve().parents[1])
     src = _SCRIPT.format(tests=tests, name=name, device=device, precision=precision, out=str(out))
     run_python(src, env=env)
     return dict(np.load(out))

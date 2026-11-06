@@ -7,8 +7,8 @@
 * Harmonic springs: potential and kinetic energy at kT/2 per degree of freedom at a moderate time step.
 * Batching independence.
 
-Lennard-Jones argon (tests/relax_helpers.py) and the harmonic stand-in model of tests/test_md_gjf.py keep the tests
-on the CPU.
+Lennard-Jones argon (tests/support/relax_helpers.py) and the harmonic stand-in model of tests/support/md_helpers.py
+keep the tests on the CPU.
 """
 
 import math
@@ -18,8 +18,8 @@ import pytest
 import torch
 from ase import units
 
-from relax_helpers import LJCalculator, LJModel
-from test_md_gjf import HarmonicModel, argon
+from support.relax_helpers import LJCalculator, LJModel
+from support.md_helpers import HarmonicModel, argon
 from turbomace.md import NVT, Ensemble, VECLangevin, ensemble_from_dict, md
 from turbomace.md import integrators as integ
 

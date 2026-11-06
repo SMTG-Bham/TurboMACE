@@ -87,7 +87,7 @@ def test_drivers_preserve_last_record_versus_all_records(monkeypatch):
 
 
 def test_cluster_fetch_skips_existing_and_keeps_failure_nonfatal(tmp_path):
-    helper = Path(__file__).resolve().parents[1] / "scripts/cluster/fetch_model.sh"
+    helper = Path(__file__).resolve().parents[2] / "scripts/cluster/fetch_model.sh"
     existing = tmp_path / "existing.model"
     existing.touch()
     # A shell function avoids any model import or network request.

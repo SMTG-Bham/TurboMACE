@@ -1,6 +1,6 @@
 """NVRTC source compilation and failure cleanup without a CUDA toolkit."""
 
-from process_helpers import run_native_test
+from support.process_helpers import run_native_test
 
 
 def test_nvrtc_compilation_and_cleanup(tmp_path):

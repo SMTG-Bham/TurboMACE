@@ -12,7 +12,7 @@ import warnings
 import numpy as np
 import pytest
 
-from model_cases import VARIANTS, engine_on_oracle_graph
+from support.model_cases import VARIANTS, engine_on_oracle_graph
 from turbomace import TurboMACEWarning, load
 
 pytestmark = [pytest.mark.cuda, pytest.mark.usefixtures("cuda_device")]
@@ -90,7 +90,7 @@ def test_cuda_exact_tiled_and_graph_replay_match(name, precision, variant_cases)
 _CHUNKED = r"""
 import sys, numpy as np
 sys.path.insert(0, {tests!r})
-from model_cases import engine_on_oracle_graph, make_variant_cases
+from support.model_cases import engine_on_oracle_graph, make_variant_cases
 from turbomace import load
 prog, o = make_variant_cases({name!r})[0]
 r = engine_on_oracle_graph(load(prog, device="cuda", precision={precision!r}, radial="exact"), o)
@@ -113,7 +113,8 @@ def test_cuda_exact_chunked_forward_matches(name, env, precision, tmp_path, vari
     prog, o = variant_cases(name)[0]
     base = engine_on_oracle_graph(load(prog, device="cuda", precision=precision, radial="exact"), o)
     out = tmp_path / "chunked.npz"
-    code = _CHUNKED.format(tests=os.path.dirname(__file__), name=name, precision=precision, out=str(out))
+    tests = os.path.join(os.path.dirname(__file__), "..", "..")
+    code = _CHUNKED.format(tests=tests, name=name, precision=precision, out=str(out))
     key, val = env.split("=")
     subprocess.run([sys.executable, "-c", code], env=dict(os.environ, **{key: val}), check=True)
     got = np.load(out)
@@ -147,7 +148,7 @@ def test_cuda_exact_too_large_fails_up_front_with_advice():
         pytest.skip("needs MACE-OMAT-0 medium")
     import sys
 
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "bench"))
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "bench"))
     from memory_breakdown import perovskite
 
     tm = load(model, device="cuda", precision="fp64", radial="exact")

@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from process_helpers import python_env, run_python
+from support.process_helpers import python_env, run_python
 
 import turbomace._core as core
 
@@ -28,7 +28,7 @@ _CHILD = """
 import sys, dataclasses, numpy as np
 sys.path.insert(0, {tests!r})
 from ase.build import bulk
-from helpers import make_model
+from support.helpers import make_model
 from turbomace import load, next_graph_version
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
@@ -52,7 +52,7 @@ np.save({out!r}, np.concatenate(out))
 
 
 def _run(precision, env_overrides):
-    tests = str(Path(__file__).resolve().parent)
+    tests = str(Path(__file__).resolve().parents[2])
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "r.npy")
         env = python_env(env_overrides, remove=("TM_PROFILE",))

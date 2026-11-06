@@ -8,15 +8,15 @@ bit for bit, in both precisions, with gradients and energy-only, and the arena m
 import numpy as np
 import pytest
 
-from process_helpers import ROOT, python_env, run_python
+from support.process_helpers import ROOT, python_env, run_python
 
-from model_cases import VARIANTS
+from support.model_cases import VARIANTS
 
 PLAN_SCRIPT = r'''
 import sys
 import numpy as np
-from helpers import make_model, sample_structures
-from model_cases import VARIANTS
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
@@ -33,7 +33,7 @@ for name in NAMES:
             g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
             feats = None
             if kw.get("embedding"):
-                from helpers import FEATURES
+                from support.helpers import FEATURES
                 feats = FEATURES
             res = tm.compute_graph(g, forces=False, virial=False, features=feats)  # a plan without gradients
             out[f"{tag}/energy_only"] = res["energy"]

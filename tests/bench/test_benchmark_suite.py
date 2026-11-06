@@ -70,7 +70,7 @@ def test_list_command_works_without_site_packages(tmp_path, benchmark_config):
     path = write_config(tmp_path, benchmark_config)
     result = subprocess.run(
         [sys.executable, "-S", "-m", "bench.suite", "list", "--config", str(path)],
-        cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True,
+        cwd=Path(__file__).resolve().parents[2], text=True, capture_output=True,
         timeout=10,
     )
     assert result.returncode == 0, result.stderr

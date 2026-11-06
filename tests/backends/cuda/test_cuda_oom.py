@@ -42,7 +42,7 @@ def test_neighbor_list_and_engine_work_after_engine_oom():
     """The torch-sim memory probe in miniature: the engine runs out of memory on a large batch, memory
     is freed, and the next neighbour list and engine call on a small system give the same results as
     before the OOM."""
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace import load, next_graph_version
     from turbomace.export.mace_export import export_model
 

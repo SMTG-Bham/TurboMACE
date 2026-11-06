@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 import torch
 
-from dispersion_helpers import BOHR, HARTREE, FIXTURES, fixture_config as _fixture_config, fixture_geometry as _geometry
+from support.dispersion_helpers import (BOHR, HARTREE, FIXTURES, fixture_config as _fixture_config,
+                                       fixture_geometry as _geometry)
 
 from turbomace import Dispersion, _core
 

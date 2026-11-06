@@ -9,7 +9,7 @@
   Mean volume insensitive to the time step, volume fluctuations against ``-d<V>/dP``, the mean volume against
   torch-sim's ``npt_langevin_isotropic`` (a black-box oracle), batching and requeue independence.
 
-Lennard-Jones argon (tests/relax_helpers.py) and a harmonic stand-in model keep the tests on the CPU; the
+Lennard-Jones argon (tests/support/relax_helpers.py) and a harmonic stand-in model keep the tests on the CPU; the
 statistical tests are seeded and sized to run in about a minute each with one thread.
 """
 
@@ -21,48 +21,14 @@ import torch
 from ase import Atoms, units
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 
-from relax_helpers import RC, LJModel, pair_energy, thermal_argon
+from support.md_helpers import HarmonicModel, argon
+from support.relax_helpers import RC, LJModel, pair_energy
 from turbomace.md import (GJF, NPT, NVE, NVT, Bussi, CRescale, Ensemble, Langevin, LangevinPiston,
                           ensemble_from_dict, md)
 from turbomace.md import integrators as integ
 from turbomace.neighbors import batched_neighbor_list
 
 torch.set_default_dtype(torch.float64)
-
-
-def argon(cells=(2, 2, 2), temperature=60.0, seed=0, a=5.3):
-    return thermal_argon(cells, temperature, seed, a)
-
-
-class HarmonicModel:
-    """Every atom bound to its input position by a spring ``k/2 |r - r0|^2`` (eV/A^2); a TurboMACE stand-in.
-
-    The reference positions are those of ``structures`` concatenated in input order (one batch)."""
-
-    is_cuda = False
-    is_metal = False
-    device = "cpu"
-    precision = "fp64"
-    r_max = 0.1  # no pairs: the springs do not need the neighbour list
-
-    def __init__(self, structures, k):
-        from types import SimpleNamespace
-
-        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
-        self.ref = torch.as_tensor(np.concatenate([a.positions for a in structures]))
-        self.k = float(k)
-
-    def species_of(self, numbers):
-        return np.asarray(numbers, dtype=np.int32)
-
-    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
-                      forces=True, virial=True):
-        d = positions - self.ref
-        e = 0.5 * self.k * (d * d).sum(1)
-        out = {"energy": positions.new_zeros(n_systems).index_add(0, system.long(), e), "forces": -self.k * d}
-        if virial:
-            out["dE_dstrain"] = positions.new_zeros((n_systems, 3, 3))
-        return out
 
 
 # ---------------------------------------------------------------- classes: validation, repr, round trip
@@ -115,7 +81,7 @@ def test_langevin_piston_needs_a_periodic_structure():
 # ---------------------------------------------------------------- G-JF: the paper's equations
 
 def _lj_forces(atoms):
-    from relax_helpers import LJCalculator
+    from support.relax_helpers import LJCalculator
 
     atoms = atoms.copy()
     atoms.calc = LJCalculator()

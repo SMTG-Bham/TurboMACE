@@ -8,11 +8,11 @@ import json
 import numpy as np
 import pytest
 
-from process_helpers import python_env, run_python
+from support.process_helpers import python_env, run_python
 
 SCRIPT = r"""
 import json, sys
-from helpers import make_model, sample_structures
+from support.helpers import make_model, sample_structures
 from turbomace import load
 from turbomace.export.mace_export import export_model
 kw = json.loads(sys.argv[1])

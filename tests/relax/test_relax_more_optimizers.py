@@ -18,9 +18,8 @@ import torch
 from ase.filters import FrechetCellFilter
 from ase.optimize import BFGS as ASE_BFGS
 
-from relax_helpers import LJCalculator, LJModel
-from test_relax import argon, cluster
-from test_relax_linesearch import _rosenbrock_rows, expanded_cluster
+from support.relax_helpers import (LJCalculator, LJModel, argon_cluster as cluster, expanded_cluster, rosenbrock_rows,
+                                  strained_argon as argon)
 from turbomace.relax import (RFO, ConjugateGradient, ExpCell, GPMin, GradientDescent, NoCell, Optimizer,
                              TrustRegionQuasiNewton, relax)
 from turbomace.relax.linesearch import BRACKET, IDLE
@@ -107,7 +106,7 @@ def _drive(opt, lay, x, iters, tol=1e-8, check=None):
     st = opt.new_state(x.shape[0], lay.n_sys, lay.max_rows, x)
     live = torch.ones(lay.n_sys, dtype=torch.bool)
     for _ in range(iters):
-        e_row, g = _rosenbrock_rows(x)
+        e_row, g = rosenbrock_rows(x)
         e = lay.ssum(e_row)
         live = live & ~(lay.smax(torch.linalg.vector_norm(g, dim=-1)) < tol)
         if not live.any():
@@ -161,7 +160,7 @@ def test_conjugate_gradients_beat_steepest_descent():
         live = torch.ones(2, dtype=torch.bool)
         n = 0
         while live.any() and n < 20000:
-            e_row, g = _rosenbrock_rows(x)
+            e_row, g = rosenbrock_rows(x)
             live = live & ~(lay.smax(torch.linalg.vector_norm(g, dim=-1)) < 1e-6)
             x = x + opt.step(st, lay, x, -g, live, energy=lay.ssum(e_row))
             n += 1

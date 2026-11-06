@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from dispersion_helpers import periodic_water as _periodic_water
+from support.dispersion_helpers import periodic_water as _periodic_water
 
 from turbomace import Dispersion, load
 from turbomace import _core
@@ -195,7 +195,7 @@ def test_combined_outputs_equal_independent_native_correction(kind, precision):
     import torch
     if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
         pytest.skip("native CUDA dispersion required")
-    from helpers import make_model, sample_structures
+    from support.helpers import make_model, sample_structures
     from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph
 
@@ -242,7 +242,7 @@ def test_interleaved_batch_equals_independent_systems(kind):
     import torch
     if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
         pytest.skip("native CUDA dispersion required")
-    from helpers import make_model, sample_structures
+    from support.helpers import make_model, sample_structures
     from turbomace import Graph, next_graph_version
     from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph
@@ -294,7 +294,7 @@ def test_ase_combined_runtime_matches_independent_calculation(kind):
     import torch
     if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
         pytest.skip("native CUDA dispersion required")
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.ase import TurboMACECalculator
     from turbomace.export.mace_export import export_model
 
@@ -325,7 +325,7 @@ def test_torchsim_combined_runtime_matches_independent_calculation(kind):
     if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
         pytest.skip("native CUDA dispersion required")
     ts = pytest.importorskip("torch_sim")
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
     from turbomace.torchsim import TorchSimModel
 
@@ -365,7 +365,7 @@ def test_combined_force_and_strain_derivatives_by_finite_difference(kind):
     import torch
     if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
         pytest.skip("native CUDA dispersion required")
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
 
     program = export_model(make_model(hidden="4x0e+4x1o", max_ell=1, correlation=2))
@@ -401,7 +401,7 @@ def test_compute_torch_accepts_readonly_cells_and_broadcast_pbc(periodic):
     import torch
     if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
         pytest.skip("native CUDA dispersion required")
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph
 

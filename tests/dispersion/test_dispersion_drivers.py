@@ -22,7 +22,7 @@ def program():
     import torch
     if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
         pytest.skip("native CUDA dispersion required")
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
     return export_model(make_model(zs=ZS))
 
@@ -46,7 +46,7 @@ def crystal(seed, charge=None):
 def structures(kind):
     """Three crystals (192 atoms, so ``compute`` takes the GPU neighbour list) and an isolated molecule;
     with D4 one crystal is charged, so the per-structure charges must follow the chunking."""
-    from helpers import sample_structures
+    from support.helpers import sample_structures
     return [crystal(0), crystal(1, charge=1.0 if kind == "d4" else None), crystal(2), sample_structures()[2]]
 
 

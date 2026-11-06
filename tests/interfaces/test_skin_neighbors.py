@@ -5,7 +5,7 @@ import pytest
 from ase import Atoms
 from ase.build import bulk
 
-from helpers import make_model, sample_structures
+from support.helpers import make_model, sample_structures
 from turbomace import load
 from turbomace.ase import TurboMACECalculator
 from turbomace.export.mace_export import export_model

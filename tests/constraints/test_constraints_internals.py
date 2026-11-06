@@ -16,8 +16,7 @@ import torch
 from ase import Atoms, units
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
-from relax_helpers import LJCalculator, LJModel
-from test_constraints import cluster13
+from support.relax_helpers import LJCalculator, LJModel, cluster13
 from turbomace.constraints import Constraint, FixInternals, constraints_from_ase, internal_coordinate
 from turbomace.constraints.internals import _ic_angle, _ic_bond, _ic_dihedral
 from turbomace.md import NVE, NVT, Langevin, md

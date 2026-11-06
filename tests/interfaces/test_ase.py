@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from helpers import make_model, sample_structures
+from support.helpers import make_model, sample_structures
 from turbomace.ase import TurboMACECalculator
 from turbomace.export.mace_export import export_model
 from turbomace import load
@@ -26,7 +26,7 @@ def test_ase_calculator_matches_mace():
 
 
 def test_ase_embedding_from_info():
-    from helpers import FEATURES, mace_oracle
+    from support.helpers import FEATURES, mace_oracle
 
     model = make_model(embedding=True)
     calc = TurboMACECalculator(load(export_model(model), radial="exact"))

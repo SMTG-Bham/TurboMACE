@@ -13,14 +13,15 @@ import torch
 from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
 
-from relax_helpers import pair_graph_outputs
+from support.relax_helpers import pair_graph_outputs
 
 
 RC = 4.0
 GLOBAL_MINIMA = {7: -16.505384, 13: -44.326801}
 
 
-def pair_energy(r):
+def unit_lj_energy(r):
+    """Plain 12-6 Lennard-Jones in reduced units, truncated (not shifted) at ``RC``."""
     s6 = r ** -6
     return torch.where(r < RC, 4 * (s6 * s6 - s6), torch.zeros_like(r))
 
@@ -44,7 +45,8 @@ class UnitLJModel:
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems,
                       version=-1, forces=True, virial=True):
         self.calls += 1
-        return pair_graph_outputs(pair_energy, positions, system, sender, receiver, shifts, n_systems, forces, virial)
+        return pair_graph_outputs(unit_lj_energy, positions, system, sender, receiver, shifts, n_systems, forces,
+                                  virial)
 
 
 class UnitLJCalculator(Calculator):

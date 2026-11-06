@@ -11,7 +11,7 @@ import turbomace._core as core
 pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
     not (core.has_cuda and torch.cuda.is_available()), reason="needs CUDA build and device")]
 
-from helpers import make_model, sample_structures  # noqa: E402
+from support.helpers import make_model, sample_structures  # noqa: E402
 from turbomace import load  # noqa: E402
 from turbomace.ase import TurboMACECalculator  # noqa: E402
 from turbomace.export.mace_export import export_model  # noqa: E402

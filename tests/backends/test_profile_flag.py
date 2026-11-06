@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-HERE = Path(__file__).parent
+HERE = Path(__file__).resolve().parents[1]
 
 CODE = """
 import sys
@@ -31,7 +31,7 @@ MARKER = {"cpu": "fwd ", "cuda": "TOTAL"}
 @pytest.fixture(scope="module")
 def profile_inputs(tmp_path_factory):
     """Export once; each flag still gets a fresh process and native engine."""
-    from helpers import make_model, sample_structures
+    from support.helpers import make_model, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph

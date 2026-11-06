@@ -9,7 +9,7 @@ import pytest
 
 @pytest.fixture(scope="module")
 def datagen():
-    path = Path(__file__).resolve().parents[1] / "cpp/dispersion/tools/datagen_common.py"
+    path = Path(__file__).resolve().parents[2] / "cpp/dispersion/tools/datagen_common.py"
     spec = importlib.util.spec_from_file_location("dispersion_datagen_common", path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module

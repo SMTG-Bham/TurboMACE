@@ -13,7 +13,7 @@ def test_memory_report_counts_engine_buffers(precision):
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA build and device")
-    from helpers import make_model, sample_structures
+    from support.helpers import make_model, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph
@@ -39,8 +39,8 @@ def test_memory_report_counts_engine_buffers(precision):
 PLAN_SCRIPT = r'''
 import sys
 import numpy as np
-from helpers import make_model, sample_structures
-from model_cases import VARIANTS
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
@@ -69,7 +69,7 @@ def test_planned_buffers_are_bit_identical(tmp_path, names):
     """The lifetime-planned node arena (#22) and layer checkpointing (#24) change only where buffers live
     and what is recomputed: every output must equal TM_PLAN=0 (each value in its own buffers, no replay)
     bit for bit, the arena must be smaller, and checkpointing must not enlarge it."""
-    from process_helpers import ROOT, python_env, run_python
+    from support.process_helpers import ROOT, python_env, run_python
 
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):

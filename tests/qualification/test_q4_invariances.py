@@ -59,7 +59,7 @@ def test_permutation(seed, exact, bulk_atoms, qual):
 
 
 def test_batch_splitting(exact, qual):
-    from helpers import sample_structures
+    from support.helpers import sample_structures
 
     systems = sample_structures(seed=7)
     batch = exact.compute(systems)

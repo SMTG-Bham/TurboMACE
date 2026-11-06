@@ -2,7 +2,7 @@
 (2000). Classes, the conserved quantity (second order in dt), the triangular cell and its orientation, the mask,
 batching, the mean pressure, and the mean volume against ASE's MelchionnaNPT as a black-box oracle.
 
-Lennard-Jones argon (tests/relax_helpers.py) stands in for a model.
+Lennard-Jones argon (tests/support/relax_helpers.py) stands in for a model.
 """
 
 import numpy as np
@@ -10,7 +10,7 @@ import pytest
 import torch
 from ase import units
 
-from relax_helpers import LJCalculator, LJModel, thermal_argon
+from support.relax_helpers import LJCalculator, LJModel, thermal_argon
 from turbomace.md import (NPT, NVT, Barostat, Melchionna, MelchionnaThermostat, Stage, Thermostat,
                           ensemble_from_dict, md)
 from turbomace.md import stepper as stepper_mod

@@ -27,7 +27,7 @@ def mpa0():
     import torch
     from turbomace.export.mace_export import export_model
 
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bench"))
     from memory_breakdown import perovskite
 
     model = torch.load(PATH, map_location="cpu", weights_only=False).double()

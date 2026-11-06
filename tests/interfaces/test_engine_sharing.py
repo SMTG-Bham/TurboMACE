@@ -8,7 +8,7 @@ same-sized systems could present the same version and be handed each other's sta
 import numpy as np
 import pytest
 
-from helpers import make_model, sample_structures
+from support.helpers import make_model, sample_structures
 from turbomace import load
 from turbomace.ase import TurboMACECalculator
 from turbomace.export.mace_export import export_model

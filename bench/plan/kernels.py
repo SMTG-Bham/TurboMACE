@@ -1,4 +1,4 @@
-"""Kernel micro-benchmarks K1-K7 of docs/workflow/benchmark-plan.md (A100).
+"""Kernel micro-benchmarks K1-K7 of archive/reports/benchmark-plan.md (A100).
 
 One fresh subprocess per (package, case); a case is one synthetic MACE model configuration (channels, l_max, correlation,
 block variant, radial settings), one SrTiO3 supercell and one precision. The worker times every kernel of the model that

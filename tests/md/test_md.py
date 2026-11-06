@@ -13,7 +13,7 @@ from ase.build import bulk
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from ase.md.verlet import VelocityVerlet
 
-from relax_helpers import LJCalculator, LJModel, thermal_argon as argon
+from support.relax_helpers import LJCalculator, LJModel, thermal_argon as argon
 from turbomace.md import LOG_DTYPE, NVE, NVT, Bussi, Langevin, md
 
 torch.set_default_dtype(torch.float64)
@@ -209,7 +209,7 @@ def test_removed_keywords(name):
 
 @pytest.fixture(scope="module")
 def synthetic():
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
 
@@ -218,7 +218,7 @@ def synthetic():
 
 def test_engine_matches_ase_with_turbomace_calculator(synthetic):
     """With a MACE engine: the same trajectory as ASE's VelocityVerlet driving the ASE calculator."""
-    from helpers import sample_structures
+    from support.helpers import sample_structures
     from turbomace import load
     from turbomace.ase import TurboMACECalculator
 
@@ -239,7 +239,7 @@ def test_engine_matches_ase_with_turbomace_calculator(synthetic):
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
 def test_cuda_matches_cpu_and_syncs_once_per_step(synthetic):
-    from helpers import sample_structures
+    from support.helpers import sample_structures
     from turbomace import load
 
     structures = [a for a in sample_structures() if a.pbc.all()]

@@ -15,7 +15,7 @@ def _need_two_gpus():
 
 
 def _structures():
-    from helpers import sample_structures
+    from support.helpers import sample_structures
 
     diamond, triclinic, molecule = sample_structures()
     rng = np.random.default_rng(1)
@@ -42,7 +42,7 @@ def test_split_by_work_balances_and_keeps_order():
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_multigpu_compute_matches_one_device(precision):
     _need_two_gpus()
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
     from turbomace.multi_gpu import MultiGPU
@@ -65,7 +65,7 @@ def test_multigpu_compute_matches_one_device(precision):
 
 def test_multigpu_relax_and_nve_match_one_device():
     _need_two_gpus()
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace import load
     from turbomace.md import NVE, md
     from turbomace.relax import NoCell, relax

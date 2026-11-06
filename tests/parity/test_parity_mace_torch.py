@@ -15,7 +15,7 @@ Optional inputs (skipped when absent):
 - ``TM_MACE_OFF_DIR``: directory with ``MACE-OFF23_small.model`` / ``MACE-OFF23_medium.model``;
 - ``TM_OMAT_MODEL``: the mace-torch MACE-OMAT-0 medium checkpoint;
 - ``TM_LAMMPS_PLUGIN`` and ``TM_LAMMPS_RUN`` (and ``TM_LAMMPS_KK_PLUGIN``, ``TM_LAMMPS_KK_RUN`` for
-  ``turbomace/kk``): as for ``tests/test_lammps.py``.
+  ``turbomace/kk``): as for ``tests/interfaces/test_lammps.py``.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ pytest.importorskip("mace", reason="needs mace-torch (the reference)")
 
 from turbomace import _core  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 LOG = Path(os.environ.get("TM_PARITY_LOG", ROOT / "build" / "parity" / "errors.jsonl"))
 MEASURE = os.environ.get("TM_PARITY_MEASURE", "") not in ("", "0")
 OFF_DIR = os.environ.get("TM_MACE_OFF_DIR", "")
@@ -101,7 +101,7 @@ def T(key, model=""):
 def mace_reference(model, atoms_list, device="cpu", head=None):
     """Energies, forces, stresses and per-atom energies of a batch from mace-torch in float64."""
     import torch
-    from helpers import mace_batch
+    from support.helpers import mace_batch
 
     torch.set_default_dtype(torch.float64)
     model = model.double().to(device).eval()
@@ -200,7 +200,7 @@ def _need_cuda():
 def _batch():
     """Three systems, H/C/O: a rattled strained periodic diamond cell (16 atoms), a triclinic cell shorter than
     the cutoff (periodic self-images) and a molecule with an isolated atom (non-periodic)."""
-    from helpers import sample_structures
+    from support.helpers import sample_structures
 
     return sample_structures()
 
@@ -208,7 +208,7 @@ def _batch():
 def _large_batch():
     """134 atoms: 128-atom rattled periodic H/C/O cell plus the triclinic cell and the molecule (enough rows
     for several receiver tiles; TurboMACE.compute uses the GPU neighbour list from 128 atoms)."""
-    from helpers import sample_structures
+    from support.helpers import sample_structures
 
     d, t, m = sample_structures()
     big = d * (2, 2, 2)
@@ -230,7 +230,7 @@ def synthetic():
     """``get(name, which)``: (program, mace reference) of a synthetic model on the small or large batch."""
     from functools import cache
 
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
 
     @cache
@@ -248,7 +248,7 @@ def synthetic():
 
 
 def assert_spline_tables_used(tm):
-    from helpers import assert_spline_tables_used as check
+    from support.helpers import assert_spline_tables_used as check
 
     check(tm)
 
@@ -405,7 +405,7 @@ def test_regenerated_edges(synthetic, precision):
     """regen_edges=1: fully tiled plans drop the stored senders and shifts and rebuild each tile's edges from
     the neighbour search's cell list in the stored order, so the result equals stored edges bit for bit."""
     _need_cuda()
-    from helpers import make_model, sample_structures
+    from support.helpers import make_model, sample_structures
     from turbomace.export.mace_export import export_model
 
     d, t, _ = sample_structures()
@@ -500,7 +500,7 @@ def test_process_switches(synthetic, tmp_path, name, precision):
 
 def _dd_structure():
     """432-atom rattled periodic H/C/O cell, about 10.7 x 10.7 x 21.4 A (room for a 2x2x2 grid)."""
-    from helpers import sample_structures
+    from support.helpers import sample_structures
 
     a = sample_structures()[0] * (3, 3, 3)
     a.rattle(0.05, seed=4)
@@ -542,7 +542,7 @@ def _grid_worker(rank, size, port, model_path, precision, tile_rows, out_dir):
 
 @pytest.fixture(scope="module")
 def dd_case(tmp_path_factory):
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
 
     model = make_model()
@@ -585,20 +585,20 @@ def test_domain_grid(dd_case, tmp_path, ranks, precision, tile_rows):
 @pytest.mark.parametrize("variant", ["plain", "kk", "cpu"])
 def test_lammps(tmp_path, precision, ranks, variant):
     """pair_style turbomace (CUDA, and the CPU engine) and turbomace/kk, one and two MPI ranks, against mace-torch."""
-    from test_lammps import BAR, _lammps, _structure, _thermo, _variant
+    from support.lammps_helpers import BAR, lammps_structure, lammps_variant, run_lammps, thermo_row
 
-    PLUGIN, RUN, extra = _variant(variant)
+    PLUGIN, RUN, extra = lammps_variant(variant)
     from ase.io import write
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
 
     model = make_model()
     path = str(tmp_path / "model.tmace")
     export_model(model).save(path)
-    atoms = _structure()
+    atoms = lammps_structure()
     write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
     ref = mace_reference(model, [atoms])
-    out = _lammps(tmp_path, ranks, f"""units metal
+    out = run_lammps(tmp_path, ranks, f"""units metal
 atom_style atomic
 boundary p p p
 atom_modify map array
@@ -613,7 +613,7 @@ dump d all custom 1 f.dump id fx fy fz
 dump_modify d sort id format float %.15g
 run 0
 """, RUN)
-    vals = [float(v) for v in _thermo(out, "Step")]
+    vals = [float(v) for v in thermo_row(out, "Step")]
     fl = np.loadtxt(tmp_path / "f.dump", skiprows=9)
     fl = fl[np.argsort(fl[:, 0]), 1:4]
     p = np.array(vals[2:8]) / BAR  # pressure tensor = -stress
@@ -627,18 +627,6 @@ run 0
 
 
 # -------------------------------------------------------------------------------------------- real models
-
-def _water():
-    from test_mace_off import _water as w
-
-    return w()
-
-
-def _organics(pbc):
-    from test_mace_off import _organics as o
-
-    return o(pbc=pbc)
-
 
 def _omat_structures():
     """SrTiO3 3x3x3 (135 atoms, rattled, strained), rutile TiO2 (72 atoms, rattled) and a non-periodic SrTiO3
@@ -678,13 +666,17 @@ def real():
     from functools import cache
 
     import torch
+    from support.molecules import organic_molecules, water_box
     from turbomace.export.mace_export import export_model
 
     @cache
     def get(name):
         path = OMAT if name.startswith("MACE-OMAT") else os.path.join(OFF_DIR, f"{name}.model")
         model = torch.load(path, map_location="cpu", weights_only=False).double().eval()
-        atoms = _omat_structures() if name.startswith("MACE-OMAT") else [_water(), _organics(True), _organics(False)]
+        if name.startswith("MACE-OMAT"):
+            atoms = _omat_structures()
+        else:
+            atoms = [water_box(), organic_molecules(True), organic_molecules(False)]
         dev = "cuda" if torch.cuda.is_available() else "cpu"
         ref = mace_reference(model, atoms, device=dev)
         prog = export_model(model.to("cpu"))

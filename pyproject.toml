@@ -38,6 +38,10 @@ TURBOMACE_DISPERSION = { env = "TURBOMACE_DISPERSION", default = "ON" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# importlib: test files in different folders may share a name; "tests" makes the shared code importable as
+# `support.*`, "." the benchmark package (`bench`).
+addopts = "--import-mode=importlib"
+pythonpath = [".", "tests"]
 markers = ["slow: extended dynamics qualification or foundation-model downloads", "cuda: needs a CUDA device", "metal: needs a Metal device"]
 
 [tool.cibuildwheel]

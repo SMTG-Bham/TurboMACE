@@ -5,7 +5,7 @@ from ase import Atoms
 
 torch_sim = pytest.importorskip("torch_sim")
 
-from helpers import make_model, sample_structures  # noqa: E402
+from support.helpers import make_model, sample_structures  # noqa: E402
 from turbomace import load  # noqa: E402
 from turbomace.export.mace_export import export_model  # noqa: E402
 from turbomace.torchsim import TorchSimModel  # noqa: E402

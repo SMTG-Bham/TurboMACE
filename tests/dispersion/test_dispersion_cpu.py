@@ -5,8 +5,8 @@ import json
 import numpy as np
 import pytest
 
-from dispersion_helpers import periodic_water as _periodic_water
-from dispersion_helpers import BOHR, HARTREE, FIXTURES, fixture_config as _config, fixture_geometry as _geometry
+from support.dispersion_helpers import periodic_water as _periodic_water
+from support.dispersion_helpers import BOHR, HARTREE, FIXTURES, fixture_config as _config, fixture_geometry as _geometry
 
 from turbomace import Dispersion, _core, load
 
@@ -212,7 +212,7 @@ np.savez(sys.argv[4], **{k: np.asarray(out[k]) for k in ("energy", "forces", "vi
 def test_host_threads_smaller_team_than_max_threads(model, periodic, tmp_path):
     """OpenMP teams smaller than omp_get_max_threads() (OMP_THREAD_LIMIT, OMP_DYNAMIC, nested
     regions) leave per-thread scatter buffers unused; the reductions must skip them."""
-    from process_helpers import python_env, run_python
+    from support.process_helpers import python_env, run_python
     numbers, positions, cell = _crystal(17, n=27, box=8.0)
     geometry = tmp_path / "geometry.npz"
     np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
@@ -286,7 +286,7 @@ def test_host_matches_cuda_dispersion(model, atm, periodic, ewald):
 
 @pytest.fixture(scope="module")
 def program():
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
     return export_model(make_model(hidden="4x0e+4x1o", max_ell=1, correlation=2))
 
@@ -322,7 +322,7 @@ def test_cpu_model_accepts_dispersion_and_metal_rejects_it(program, monkeypatch)
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_combined_outputs_equal_independent_correction(program, kind, precision):
     from turbomace.neighbors import build_graph
-    from helpers import sample_structures
+    from support.helpers import sample_structures
 
     atoms = sample_structures()[0].copy()
     atoms.pbc = False

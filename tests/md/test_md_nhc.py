@@ -17,7 +17,7 @@ import torch
 from ase import Atoms, units
 from ase.calculators.calculator import Calculator, all_changes
 
-from relax_helpers import EPS, SIGMA, LJModel, thermal_argon
+from support.relax_helpers import EPS, SIGMA, LJModel, thermal_argon
 from turbomace.md import NVE, NVT, NoseHooverChain, Stage, Thermostat, ensemble_from_dict, md
 from turbomace.md import thermostats
 from turbomace.md.stepper import MDState, MDStepper

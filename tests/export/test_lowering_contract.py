@@ -14,12 +14,12 @@ import weakref
 import numpy as np
 import pytest
 
-from lowering_cases import FUSION_CASES, Recorder, all_ops_program, fusion_case, snapshot
+from support.lowering_cases import FUSION_CASES, Recorder, all_ops_program, fusion_case, snapshot
 from turbomace import _core, _isa
 from turbomace.lowering import fuse_nl_gate, lower
 
 
-GOLDEN = json.loads((Path(__file__).parent / "data" / "lowering_golden.json").read_text())
+GOLDEN = json.loads((Path(__file__).resolve().parents[1] / "data" / "lowering_golden.json").read_text())
 
 
 @pytest.mark.parametrize("fuse", [False, True])

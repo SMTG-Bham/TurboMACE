@@ -12,7 +12,7 @@ import re
 import numpy as np
 import pytest
 
-from helpers import make_model, sample_structures
+from support.helpers import make_model, sample_structures
 from turbomace import _core, load
 from turbomace.export.mace_export import export_model
 

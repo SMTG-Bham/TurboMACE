@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from model_cases import ENERGY_ONLY, VARIANTS
+from support.model_cases import ENERGY_ONLY, VARIANTS
 from turbomace.program import Program
 from turbomace.reference.executor import compute
 

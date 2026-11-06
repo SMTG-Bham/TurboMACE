@@ -12,7 +12,7 @@ import os
 import numpy as np
 import pytest
 
-from halo_helpers import _cell, _graphs
+from support.halo_helpers import _cell, _graphs
 
 from turbomace import _isa
 from turbomace.lowering import lower

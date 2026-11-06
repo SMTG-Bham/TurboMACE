@@ -12,11 +12,11 @@ import numpy as np
 import pytest
 import torch
 
-from golden_cases import MD_CASES, RELAX_CASES, md_record, md_structures, relax_record, relax_structures
-from relax_helpers import LJModel
+from support.golden_cases import MD_CASES, RELAX_CASES, md_record, md_structures, relax_record, relax_structures
+from support.relax_helpers import LJModel
 
 torch.set_default_dtype(torch.float64)
-HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "ensembles_golden")
+HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "ensembles_golden")
 
 
 def _md_new():

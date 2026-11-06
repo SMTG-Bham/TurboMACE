@@ -1,6 +1,7 @@
 """turbomace.md and turbomace.relax over many GPUs (#44, ``domains=``) against the single-GPU path.
 
-Eight ranks (2x2x2 domains) share the available GPUs through gloo, as in tests/test_dd.py. With counter-based
+Eight ranks (2x2x2 domains) share the available GPUs through gloo, as in
+tests/domain_decomposition/test_domain_decomposition.py. With counter-based
 noise (``noise="hash"``) MD on one GPU and over the domains follows the same trajectory to rounding for NVE,
 Langevin (with fresh Maxwell-Boltzmann velocities), Bussi, NpT with either thermostat (stochastic cell rescaling),
 NpT with the G-JF thermostat and Langevin piston (#45; its in-step per-atom scratch migrates with the atoms) and with
@@ -80,9 +81,9 @@ RELAX_KW = dict(fmax=0.05, skin=SKIN)  # the synthetic model's minimum is far: a
 
 
 def _md_structure(momenta=True, orthogonal=False):
-    from test_dd import _structure
+    from support.domain_helpers import domain_structure
 
-    at = _structure()
+    at = domain_structure()
     if not momenta:
         at.set_momenta(None)
     if orthogonal:  # MaskedMTK: the active axis must be orthogonal to the others
@@ -91,7 +92,7 @@ def _md_structure(momenta=True, orthogonal=False):
 
 
 def _relax_structure(small=False):
-    from helpers import sample_structures
+    from support.helpers import sample_structures
 
     a = sample_structures()[0] * ((4, 4, 2) if small else (8, 8, 4))  # small: BFGS's dense matrix (2x2x2 domains)
     a.rattle(0.12, seed=11)
@@ -179,7 +180,7 @@ def test_md_and_relax_over_domains_match_one_gpu(tmp_path):
     import torch.multiprocessing as mp
     if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
         pytest.skip("needs a CUDA build and two devices")
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
     from turbomace.md import md
@@ -241,7 +242,7 @@ def test_hash_noise_is_independent_of_batching():
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA")
-    from helpers import make_model, sample_structures
+    from support.helpers import make_model, sample_structures
     from turbomace.export.mace_export import export_model
     from turbomace.md import md
     from turbomace.model import TurboMACE
@@ -265,7 +266,7 @@ def test_domains_needs_a_distributed_job():
     import torch.distributed as dist
     if dist.is_initialized():
         pytest.skip("a process group exists")
-    from helpers import make_model, sample_structures
+    from support.helpers import make_model, sample_structures
     from turbomace.export.mace_export import export_model
     from turbomace.md import md
     from turbomace.model import TurboMACE

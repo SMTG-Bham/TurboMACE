@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from helpers import make_model
+from support.helpers import make_model
 from turbomace import Graph, load
 from turbomace.export.mace_export import export_model
 

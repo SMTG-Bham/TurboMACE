@@ -1,6 +1,6 @@
 """Global search (#45): basin hopping (Wales and Doye 1997) and minima hopping (Goedecker 2004) over batched walkers.
 
-Lennard-Jones clusters in reduced units (tests/search_helpers.py): from starts that relax into other minima, the
+Lennard-Jones clusters in reduced units (tests/support/search_helpers.py): from starts that relax into other minima, the
 searches find the known global minima of LJ7 (-16.505384) and LJ13 (-44.326801); runs are reproducible and a
 walker's run does not depend on the other walkers; the trial-minimum statistics of basin hopping follow ASE's
 ``BasinHopping`` (a black-box oracle) qualitatively.
@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from ase import units
 
-from search_helpers import GLOBAL_MINIMA, UnitLJCalculator, UnitLJModel, random_cluster
+from support.search_helpers import GLOBAL_MINIMA, UnitLJCalculator, UnitLJModel, random_cluster
 from turbomace.relax import FIRE, LBFGS, ExpCell, NoCell  # noqa: F401 (NoCell: eval of the reprs)
 from turbomace.search import BasinHopping, GlobalSearch, MinimaHopping, search
 
@@ -268,7 +268,7 @@ def test_periodic_walkers_with_a_variable_cell():
     """Periodic structures relax their cell too (ExpCell) and minima are compared by minimum-image distances."""
     from ase.build import bulk
 
-    from relax_helpers import LJModel
+    from support.relax_helpers import LJModel
 
     starts = []
     for s in range(2):

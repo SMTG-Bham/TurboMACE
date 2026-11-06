@@ -3,7 +3,7 @@ import pytest
 from ase import Atoms
 from ase.build import bulk
 
-from helpers import sample_structures
+from support.helpers import sample_structures
 from turbomace import _core
 from turbomace.neighbors import _single_nl
 

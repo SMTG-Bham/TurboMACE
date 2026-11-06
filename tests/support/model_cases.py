@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from helpers import FEATURES, make_model, mace_oracle, sample_structures
+from support.helpers import FEATURES, make_model, mace_oracle, sample_structures
 from turbomace import Graph
 from turbomace.export.mace_export import export_model
 from turbomace.reference.executor import compute as ref_compute

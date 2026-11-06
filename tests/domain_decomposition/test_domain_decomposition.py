@@ -8,25 +8,13 @@ import os
 import numpy as np
 import pytest
 
+from support.domain_helpers import domain_structure
 from turbomace import _core
 from turbomace.md import NVE, NVT, Langevin
 
 pytestmark = pytest.mark.cuda
 
 SKIN = 0.4
-
-
-def _structure():
-    from ase import units
-    from helpers import sample_structures
-
-    a = sample_structures()[0] * (8, 8, 4)  # a near-cubic cell (about 28.6 A), 2x2x2 domains of 14.3 A
-    a.rattle(0.05, seed=3)
-    rng = np.random.default_rng(7)
-    m = a.get_masses()
-    v = rng.normal(size=(len(a), 3)) * np.sqrt(units.kB * 1500.0 / m)[:, None]
-    a.set_velocities(v - (m[:, None] * v).sum(0) / m.sum())
-    return a
 
 
 def _worker(rank, size, port, model_path, out_dir):
@@ -40,7 +28,7 @@ def _worker(rank, size, port, model_path, out_dir):
 
     _, _, dev = init_from_slurm("gloo")
     tm = load(model_path, device=dev, precision="fp64")
-    at = _structure()
+    at = domain_structure()
     grid = Grid(at.cell.array, size, tm.r_max + SKIN)
     assert grid.dims == (2, 2, 2)
     da = DistributedAtoms.from_replicated(at, grid, rank, dev)
@@ -76,7 +64,7 @@ def test_domain_grid_matches_one_gpu(tmp_path):
     import torch.multiprocessing as mp
     if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
         pytest.skip("needs a CUDA build and two devices")
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
     from turbomace.md import md
@@ -88,7 +76,7 @@ def test_domain_grid_matches_one_gpu(tmp_path):
     mp.start_processes(_worker, args=(8, port, path, str(tmp_path)), nprocs=8, start_method="spawn")
     got = np.load(tmp_path / "dd.npz")
     one = load(path, device="cuda:0", precision="fp64")
-    at = _structure()
+    at = domain_structure()
     ref = one.compute(at)
     assert abs(float(got["energy"]) - float(ref["energy"])) <= 1e-11 * abs(float(ref["energy"]))
     for k in ("forces", "stress"):
@@ -123,7 +111,7 @@ def _restart_worker(rank, size, port, model_path, out_dir, phase):
 
     _, _, dev = init_from_slurm("gloo")
     tm = load(model_path, device=dev, precision="fp64")
-    at = _structure()
+    at = domain_structure()
     grid = Grid(at.cell.array, size, tm.r_max + SKIN)
     ck = os.path.join(out_dir, "ck")
     kw = dict(timestep=2.0, ensemble=NVT(Langevin(friction=0.02)), temperature=900.0, seed=5, log_interval=0)
@@ -151,7 +139,7 @@ def test_checkpoint_restart_on_other_grid(tmp_path):
     import torch.multiprocessing as mp
     if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
         pytest.skip("needs a CUDA build and two devices")
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
 
     path = str(tmp_path / "model.tmace")
@@ -169,7 +157,7 @@ def test_checkpoint_restart_on_other_grid(tmp_path):
     frames = list(read_frames(str(tmp_path / "traj")))
     assert [f[0] for f in frames] == [0, 5, 10, 15, 20]
     assert np.array_equal(frames[-1][1], a["x"]) and np.array_equal(frames[-1][2], a["v"])
-    assert np.allclose(frames[0][1], _structure().positions, atol=1e-12, rtol=0)
+    assert np.allclose(frames[0][1], domain_structure().positions, atol=1e-12, rtol=0)
 
 
 def test_trajectory_restart_cuts_later_frames(tmp_path):
@@ -238,7 +226,7 @@ def _blowup_worker(rank, size, port, model_path, out_dir):
 
     _, _, dev = init_from_slurm("gloo")
     tm = load(model_path, device=dev, precision="fp64")
-    at = _structure()
+    at = domain_structure()
     grid = Grid(at.cell.array, size, tm.r_max + SKIN)
     da = DistributedAtoms.from_replicated(at, grid, rank, dev)
     if rank == 0:
@@ -260,7 +248,7 @@ def test_md_stops_on_every_rank_when_it_blows_up(tmp_path):
     import torch.multiprocessing as mp
     if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
         pytest.skip("needs a CUDA build and two devices")
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
 
     path = str(tmp_path / "model.tmace")
@@ -276,7 +264,7 @@ def test_md_stops_on_every_rank_when_it_blows_up(tmp_path):
 def _voided():
     """The test structure with the atoms beyond 60% of the first axis removed: dense on one side, empty on the
     other, so an even grid puts most of the work on half of the ranks (#43)."""
-    at = _structure()
+    at = domain_structure()
     keep = at.get_scaled_positions(wrap=True)[:, 0] < 0.6
     return at[keep]
 
@@ -338,7 +326,7 @@ def test_load_balance_moves_cuts_and_keeps_results(tmp_path):
     import torch.multiprocessing as mp
     if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
         pytest.skip("needs a CUDA build and two devices")
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
     from turbomace.md import md

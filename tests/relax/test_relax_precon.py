@@ -17,7 +17,7 @@ from ase.optimize.precon import Exp as ASE_Exp
 from ase.optimize.precon import PreconFIRE as ASE_PreconFIRE
 from ase.optimize.precon import PreconLBFGS as ASE_PreconLBFGS
 
-from relax_helpers import LJCalculator, LJModel
+from support.relax_helpers import LJCalculator, LJModel
 from turbomace.relax import (FIRE, LBFGS, Exp, ExpCell, NoCell, Optimizer, PreconFIRE, PreconLBFGS,
                              Preconditioner, StepContext, relax)
 from turbomace.relax.optimizers import Layout

@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from process_helpers import python_env, run_python
+from support.process_helpers import python_env, run_python
 
 import turbomace._core as core
 
@@ -43,7 +43,7 @@ CASES = {
 _CHILD = """
 import sys, json, numpy as np
 sys.path.insert(0, {tests!r})
-from helpers import make_model, sample_structures, FEATURES
+from support.helpers import make_model, sample_structures, FEATURES
 from turbomace import load
 from turbomace.export.mace_export import export_model
 kw = json.loads({kw!r})
@@ -66,7 +66,7 @@ np.savez({out!r}, **out)
 
 def _child(name, device, precision, tile=0, env_overrides=None):
     import json
-    tests = str(Path(__file__).resolve().parent)
+    tests = str(Path(__file__).resolve().parents[2])
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "r.npz")
         env = python_env(env_overrides, remove=("TM_PROFILE",))

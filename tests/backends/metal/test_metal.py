@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-from helpers import make_model, sample_structures
-from model_cases import FP32_VARIANTS, check, engine_on_oracle_graph
+from support.helpers import make_model, sample_structures
+from support.model_cases import FP32_VARIANTS, check, engine_on_oracle_graph
 from turbomace import _core, load
 from turbomace.export.mace_export import export_model
 

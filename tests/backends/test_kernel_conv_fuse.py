@@ -10,15 +10,15 @@ order: results must agree with the reference switch to rounding, and an asymmetr
 import numpy as np
 import pytest
 
-from process_helpers import ROOT, python_env, run_python
+from support.process_helpers import ROOT, python_env, run_python
 
-from model_cases import VARIANTS
+from support.model_cases import VARIANTS
 
 SCRIPT = r'''
 import sys
 import numpy as np
-from helpers import make_model, sample_structures
-from model_cases import VARIANTS
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
@@ -108,8 +108,8 @@ def test_cuda_asymmetric_graph_falls_back(tmp_path):
 SKIN_SCRIPT = r'''
 import sys
 import numpy as np
-from helpers import make_model, sample_structures
-from model_cases import VARIANTS
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
 from turbomace import load, Graph
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph

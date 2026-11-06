@@ -1,6 +1,6 @@
 """NpT molecular dynamics (#41): isotropic stochastic cell rescaling (Bernetti and Bussi 2020) in turbomace.md.
 
-The multi-GPU path is compared with this one in tests/test_md_domains.py."""
+The multi-GPU path is compared with this one in tests/domain_decomposition/test_md_relax_domains.py."""
 
 import os
 
@@ -16,7 +16,7 @@ def _model():
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA")
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
     from turbomace.model import TurboMACE
 
@@ -24,7 +24,7 @@ def _model():
 
 
 def test_npt_moves_the_cell_and_does_not_depend_on_batching():
-    from helpers import sample_structures
+    from support.helpers import sample_structures
     from turbomace.md import NPT, Bussi, CRescale, md
 
     tm = _model()
@@ -44,7 +44,7 @@ def test_npt_moves_the_cell_and_does_not_depend_on_batching():
 
 
 def test_anisotropic_barostat_changes_the_shape_without_rotating():
-    from helpers import sample_structures
+    from support.helpers import sample_structures
     from turbomace.md import NPT, Bussi, CRescale, md
 
     tm = _model()
@@ -86,7 +86,7 @@ def test_npt_mean_pressure_on_a_real_model(barostat):
         pytest.skip("set TM_OMAT_TMACE to the MACE-OMAT-0 medium .tmace")
     import sys
 
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "bench"))
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "bench"))
     from memory_breakdown import perovskite
     from turbomace import load
     from turbomace.md import NPT, Bussi, CRescale, md

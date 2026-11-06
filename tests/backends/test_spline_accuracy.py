@@ -5,7 +5,7 @@ import warnings
 import numpy as np
 import pytest
 
-from process_helpers import run_native_test
+from support.process_helpers import run_native_test
 from turbomace import Graph, TurboMACEWarning, _core, load
 from turbomace.program import Op, Program
 

@@ -2,7 +2,7 @@
 validation, repr, to_dict/from_dict, the extension point (a new thermostat is one class), Berendsen, per-system
 component state across requeues, and the ExpCell constraints.
 
-Bit-for-bit agreement with the string API they replaced is in tests/test_ensembles_golden.py.
+Bit-for-bit agreement with the string API they replaced is in tests/md/test_ensembles_golden.py.
 """
 
 import math
@@ -13,7 +13,7 @@ import torch
 from ase import units
 from ase.build import bulk
 
-from relax_helpers import LJModel, thermal_argon as argon
+from support.relax_helpers import LJModel, thermal_argon as argon
 from turbomace.md import (NPT, NVE, NVT, Berendsen, Bussi, CRescale, Ensemble, Langevin, Stage, Thermostat,
                           ensemble_from_dict, md)
 from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, CellFilter, ExpCell, NoCell, Optimizer, relax

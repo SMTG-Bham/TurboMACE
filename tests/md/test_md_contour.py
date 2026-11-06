@@ -14,8 +14,8 @@ import numpy as np
 import pytest
 import torch
 
-from relax_helpers import LJModel
-from test_md_gjf import HarmonicModel, argon
+from support.relax_helpers import LJModel
+from support.md_helpers import HarmonicModel, argon
 from turbomace.md import Contour, ContourExploration, Ensemble, ensemble_from_dict, md
 
 torch.set_default_dtype(torch.float64)

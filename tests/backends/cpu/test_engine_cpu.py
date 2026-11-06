@@ -3,7 +3,7 @@ tests/qualification/test_q1_parity.py::test_cpu_against_mace."""
 
 import numpy as np
 
-from model_cases import engine_on_oracle_graph
+from support.model_cases import engine_on_oracle_graph
 from turbomace import load
 
 

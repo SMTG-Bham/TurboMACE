@@ -9,16 +9,16 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from process_helpers import python_env, run_python
+from support.process_helpers import python_env, run_python
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 
 CHILD = r"""
 import json, sys, warnings
 import numpy as np
 sys.path.insert(0, %(tests)r)
-from helpers import make_model, sample_structures
-from model_cases import VARIANTS
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
 from turbomace import load
 from turbomace.export.mace_export import export_model
 warnings.simplefilter("ignore")

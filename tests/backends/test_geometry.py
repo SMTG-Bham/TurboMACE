@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from helpers import make_model
+from support.helpers import make_model
 from turbomace import Graph, _core, load
 from turbomace.export.mace_export import export_model
 

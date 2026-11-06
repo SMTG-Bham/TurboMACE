@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from helpers import make_model, sample_structures  # noqa: E402
+from support.helpers import make_model, sample_structures  # noqa: E402
 from turbomace import load  # noqa: E402
 from turbomace.export.mace_export import export_model  # noqa: E402
 

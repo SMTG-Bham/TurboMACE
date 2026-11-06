@@ -1,4 +1,4 @@
-"""Common harness of the comprehensive benchmark set (docs/workflow/benchmark-plan.md).
+"""Common harness of the comprehensive benchmark set (archive/reports/benchmark-plan.md).
 
 One fresh subprocess per (package, case); every record is one JSON line in
 ``bench/baselines/plan-2026-11/<row>-<package>.jsonl``.
@@ -66,8 +66,9 @@ class Unsupported(Exception):
 
 
 def resolve(name):
-    """Model record. ``syn:<variant>[:<channels>]``: random-weight mace-torch model from tests/model_cases.VARIANTS,
-    cached as a pickled fp64 model (written in the tm env, read everywhere); tm loads its exported program."""
+    """Model record. ``syn:<variant>[:<channels>]``: random-weight mace-torch model from
+    tests/support/model_cases.VARIANTS, cached as a pickled fp64 model (written in the tm env, read everywhere); tm
+    loads its exported program."""
     if name in MODELS:
         return MODELS[name]
     if not name.startswith("syn:"):
@@ -77,8 +78,8 @@ def resolve(name):
     path = CACHE / f"syn-{variant}-{ch or 'def'}.model"
     if not path.exists():
         import torch
-        from helpers import make_model
-        from model_cases import VARIANTS
+        from support.helpers import make_model
+        from support.model_cases import VARIANTS
         kw = dict(VARIANTS[variant])
         if ch:
             kw["hidden"] = f"{ch}x0e+{ch}x1o"

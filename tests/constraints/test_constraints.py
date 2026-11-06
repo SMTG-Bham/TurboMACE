@@ -17,7 +17,7 @@ from ase.constraints import FixBondLengths as AseFixBondLengths
 from ase.constraints import FixedPlane as AseFixedPlane
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
-from relax_helpers import LJCalculator, LJModel
+from support.relax_helpers import LJCalculator, LJModel, cluster13
 from turbomace.constraints import BatchConstraints, Constraint, constraints_from_ase, find_symmetry
 from turbomace.md import NPT, NVE, NVT, Bussi, CRescale, Langevin, md
 from turbomace.relax import (LBFGS, ExpCell, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom,
@@ -324,17 +324,6 @@ def test_relax_fixed_atoms_matches_ase():
     at2.set_constraint(AseFixAtoms(indices=fixed))
     r2 = relax(at2, LJModel(), cell=NoCell(), fmax=1e-5)
     assert np.allclose(r2.atoms.positions, r.atoms.positions, atol=1e-12)
-
-
-def cluster13(seed=1, rattle=0.1):
-    """A 13-atom cuboctahedral argon cluster, rattled (a compact minimum that both optimisers find quickly)."""
-    h = 5.3 / 2
-    shell = [p for p in np.array(np.meshgrid([-h, 0, h], [-h, 0, h], [-h, 0, h])).reshape(3, -1).T
-             if np.count_nonzero(p) == 2]
-    at = Atoms("Ar13", positions=[[0, 0, 0]] + shell, cell=[20.0] * 3, pbc=False)
-    at.positions += 10.0
-    at.positions += np.random.default_rng(seed).normal(0, rattle, at.positions.shape)
-    return at
 
 
 def test_relax_bonds_and_plane_match_ase():

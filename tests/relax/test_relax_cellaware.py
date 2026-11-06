@@ -11,7 +11,7 @@ from ase.build import bulk
 from ase.filters import FrechetCellFilter
 from ase.optimize import BFGS as ASE_BFGS
 
-from relax_helpers import LJCalculator, LJModel
+from support.relax_helpers import LJCalculator, LJModel
 from turbomace.relax import BFGS, FIRE, FIRE2, CellAwareBFGS, ExpCell, NoCell, Optimizer, relax
 from turbomace.relax.optimizers import GPA_PER_EV_A3, Layout
 

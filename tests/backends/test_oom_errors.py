@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from process_helpers import run_python
+from support.process_helpers import run_python
 from turbomace import neighbors
 
 

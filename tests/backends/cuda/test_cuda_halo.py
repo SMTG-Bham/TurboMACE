@@ -1,19 +1,19 @@
 """The CUDA engine's domain halo (CudaEngine.set_halo, #38-#40) across model variants, in one process (#23 V3).
 
-The CUDA twin of tests/test_cpu_halo.py: one domain holding a whole periodic cell, its periodic images within the
-cutoff as explicit ghost atoms (no shifts), only owned atoms receiving edges, the ghosts sorted last and skipped by
-tiled layers (set_owned_rows). Before every interaction layer after the first, the ghosts' layer inputs (the conv
-input and, for attention blocks, edge_mlp's sender term) come from their owners through the halo buffers (here a
-device copy, as the LAMMPS library does for images of a rank's own atoms), and their gradients go back after the
-layer's backward. Energy, forces (ghost forces added to their owners), per-atom energies and virial must equal
-the same engine on the periodic graph, untiled and with receiver tiles, in fp64 and fp32. The multi-process
-paths (tests/test_domain.py, tests/test_dd.py) use the default model only.
+The CUDA twin of tests/backends/cpu/test_cpu_halo.py: one domain holding a whole periodic cell, its periodic
+images within the cutoff as explicit ghost atoms (no shifts), only owned atoms receiving edges, the ghosts sorted
+last and skipped by tiled layers (set_owned_rows). Before every interaction layer after the first, the ghosts' layer
+inputs (the conv input and, for attention blocks, edge_mlp's sender term) come from their owners through the halo
+buffers (here a device copy, as the LAMMPS library does for images of a rank's own atoms), and their gradients go
+back after the layer's backward. Energy, forces (ghost forces added to their owners), per-atom energies and virial
+must equal the same engine on the periodic graph, untiled and with receiver tiles, in fp64 and fp32. The
+multi-process path (tests/domain_decomposition/test_domain_decomposition.py) uses the default model only.
 """
 
 import numpy as np
 import pytest
 
-from halo_helpers import _cell, _graphs
+from support.halo_helpers import _cell, _graphs
 
 pytestmark = [pytest.mark.cuda, pytest.mark.usefixtures("cuda_device")]
 

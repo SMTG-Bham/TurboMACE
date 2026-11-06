@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from helpers import make_model, sample_structures
+from support.helpers import make_model, sample_structures
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph

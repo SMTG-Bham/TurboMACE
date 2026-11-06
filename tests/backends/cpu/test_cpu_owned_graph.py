@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from helpers import sample_structures
+from support.helpers import sample_structures
 from turbomace import load
 from turbomace._graph_version import next_graph_version
 from turbomace.neighbors import batched_neighbor_list, image_shifts
@@ -69,7 +69,7 @@ def test_owned_graph_matches_cartesian_shifts(variant_cases, precision, name):
 
 def test_owned_graph_packing_modes():
     """Image indices beyond [-1, 1] (int8) and beyond int8 (int32) on a tiny cell."""
-    from helpers import make_model
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
 
     tm = load(export_model(make_model()))

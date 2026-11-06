@@ -15,7 +15,7 @@ from ase.build import bulk
 from ase.filters import FrechetCellFilter, StrainFilter, UnitCellFilter
 from ase.optimize import BFGS as ASE_BFGS
 
-from relax_helpers import RC, LJCalculator, LJModel
+from support.relax_helpers import RC, LJCalculator, LJModel
 from turbomace.neighbors import batched_neighbor_list
 from turbomace.relax import BFGS, LBFGS, CellFilter, ExpCell, FrechetCell, NoCell, StrainCell, UnitCell, relax
 from turbomace.relax.cell import det33

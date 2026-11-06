@@ -9,7 +9,7 @@ Berendsen barostat: H. J. C. Berendsen et al., J. Chem. Phys. 81, 3684 (1984). C
 scaling factor of each mode, convergence of the mean pressure to the target, and ASE's ``NPTBerendsen`` as a
 black-box oracle of the volume relaxation V(t) (which beta, tau and the scaling law set).
 
-The model is the Lennard-Jones stand-in of tests/relax_helpers.py (argon-like); all runs are seeded.
+The model is the Lennard-Jones stand-in of tests/support/relax_helpers.py (argon-like); all runs are seeded.
 """
 
 import math
@@ -19,7 +19,7 @@ import pytest
 import torch
 from ase import units
 
-from relax_helpers import LJCalculator, LJModel, thermal_argon
+from support.relax_helpers import LJCalculator, LJModel, thermal_argon
 from turbomace.md import (NPT, NVE, NVT, Andersen, Berendsen, BerendsenBarostat, Bussi, Ensemble, Thermostat,
                           ensemble_from_dict, md)
 

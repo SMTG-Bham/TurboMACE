@@ -40,7 +40,7 @@ stage() { [[ "$STAGES" == *",$1,"* ]]; }
 
 if stage tests; then
     echo "=== in-flight batching tests (mixed sizes, auto serial routing)"
-    python -m pytest -q -W ignore -p no:cacheprovider tests/test_relax.py -k "mixed_sizes or large_structures_alone or refill"
+    python -m pytest -q -W ignore -p no:cacheprovider tests/relax/test_relax.py -k "mixed_sizes or large_structures_alone or refill"
 fi
 
 if stage policy; then

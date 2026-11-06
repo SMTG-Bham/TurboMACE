@@ -14,7 +14,8 @@ from ase.optimize import BFGSLineSearch as ASE_BFGSLS
 from ase.optimize import LBFGSLineSearch as ASE_LBFGSLS
 from ase.optimize import MDMin as ASE_MDMin
 
-from relax_helpers import LJCalculator, LJModel, argon_cluster as cluster, strained_argon as argon
+from support.relax_helpers import (LJCalculator, LJModel, argon_cluster as cluster, expanded_cluster, rosenbrock_rows,
+                                  strained_argon as argon)
 from turbomace.relax import (LBFGS, BFGSLineSearch, ExpCell, LBFGSLineSearch, LineSearchOptimizer, MDMin, NoCell,
                              Optimizer, relax)
 from turbomace.relax.linesearch import BRACKET, IDLE, ZOOM
@@ -33,13 +34,6 @@ def ase_minimum(atoms, opt_cls, cell, fmax, pressure=0.0):
     opt = opt_cls(target, logfile=None)
     opt.run(fmax=fmax, steps=5000)
     return b
-
-
-def expanded_cluster(scale=1.15):
-    """The 13-atom cluster stretched into the concave tail of the pair potential, where plain L-BFGS oscillates."""
-    c = cluster()
-    c.positions = (c.positions - c.positions.mean(0)) * scale + 15.0
-    return c
 
 
 # ---------------------------------------------------------------- construction
@@ -79,14 +73,6 @@ def test_line_search_needs_the_energy():
 
 # ---------------------------------------------------------------- the line search on an analytic function
 
-def _rosenbrock_rows(x):
-    """A sum of 2-D Rosenbrock functions over the (x, y) of each row, per system; its gradient."""
-    x = x.detach().requires_grad_(True)
-    a, b = x[:, 0], x[:, 1]
-    e_row = (1 - a) ** 2 + 10 * (b - a * a) ** 2 + 0.5 * x[:, 2] ** 2
-    return e_row, torch.autograd.grad(e_row.sum(), x)[0]
-
-
 @pytest.mark.parametrize("cls", [LBFGSLineSearch, BFGSLineSearch])
 def test_accepted_steps_satisfy_the_strong_wolfe_conditions(cls):
     """Drive ``step`` directly on two systems of different sizes: every accepted point (a new line starts there)
@@ -100,7 +86,7 @@ def test_accepted_steps_satisfy_the_strong_wolfe_conditions(cls):
     live = torch.ones(2, dtype=torch.bool)
     phases, accepted = set(), 0
     for _ in range(400):
-        e_row, g = _rosenbrock_rows(x)
+        e_row, g = rosenbrock_rows(x)
         e = lay.ssum(e_row)
         conv = lay.smax(torch.linalg.vector_norm(g, dim=-1)) < 1e-8
         live = live & ~conv
@@ -135,7 +121,7 @@ def test_line_search_restarts_after_failure():
     live = torch.ones(1, dtype=torch.bool)
     restarts = 0
     for _ in range(3000):
-        e_row, g = _rosenbrock_rows(x)
+        e_row, g = rosenbrock_rows(x)
         if torch.linalg.vector_norm(g, dim=-1).max() < 1e-7:
             break
         x = x + opt.step(st, lay, x, -g, live, energy=lay.ssum(e_row))
@@ -335,7 +321,7 @@ def test_rows_split_over_ranks_take_the_same_steps(cls):
         st = opt.new_state(x.shape[0], 1, x.shape[0], x)
         live = torch.ones(1, dtype=torch.bool)
         for _ in range(n_steps):
-            e_row, g = _rosenbrock_rows(x)
+            e_row, g = rosenbrock_rows(x)
             kw = {"energy": total(e_row.sum().reshape(1))} if opt.needs_energy else {}
             x = x + opt.step(st, lay, x, -g, live, **kw)
         return x
@@ -391,12 +377,12 @@ def test_rows_migrating_between_ranks_with_cell_rows(cls):
         st = opt.new_state(len(ids), 1, len(ids), x)
         live = torch.ones(1, dtype=torch.bool)
         for i in range(n_steps):
-            e_row, g = _rosenbrock_rows(x)
+            e_row, g = rosenbrock_rows(x)
             kw = {"energy": total(e_row.sum().reshape(1))} if opt.needs_energy else {}
             x = x + opt.step(st, lay_of(len(ids)), x, -g, live, **kw)
             if i in migrate_at:
                 ids, x = exchange(ids, opt, st, x)
-        e_row, g = _rosenbrock_rows(x)
+        e_row, g = rosenbrock_rows(x)
         kw = {"energy": total(e_row.sum().reshape(1))} if opt.needs_energy else {}
         back = opt.retreat(st, lay_of(len(ids)), x, live, **kw)
         if back is not None:

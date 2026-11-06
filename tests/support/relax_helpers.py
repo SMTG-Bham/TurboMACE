@@ -48,6 +48,32 @@ def argon_cluster():
     return a
 
 
+def cluster13(seed=1, rattle=0.1):
+    """A 13-atom cuboctahedral argon cluster, rattled (a compact minimum that both optimisers find quickly)."""
+    h = 5.3 / 2
+    shell = [p for p in np.array(np.meshgrid([-h, 0, h], [-h, 0, h], [-h, 0, h])).reshape(3, -1).T
+             if np.count_nonzero(p) == 2]
+    at = Atoms("Ar13", positions=[[0, 0, 0]] + shell, cell=[20.0] * 3, pbc=False)
+    at.positions += 10.0
+    at.positions += np.random.default_rng(seed).normal(0, rattle, at.positions.shape)
+    return at
+
+
+def expanded_cluster(scale=1.15):
+    """The 13-atom cluster stretched into the concave tail of the pair potential, where plain L-BFGS oscillates."""
+    c = argon_cluster()
+    c.positions = (c.positions - c.positions.mean(0)) * scale + 15.0
+    return c
+
+
+def rosenbrock_rows(x):
+    """A sum of 2-D Rosenbrock functions over the (x, y) of each row, per system; its gradient."""
+    x = x.detach().requires_grad_(True)
+    a, b = x[:, 0], x[:, 1]
+    e_row = (1 - a) ** 2 + 10 * (b - a * a) ** 2 + 0.5 * x[:, 2] ** 2
+    return e_row, torch.autograd.grad(e_row.sum(), x)[0]
+
+
 def pair_graph_outputs(pair_energy, positions, system, sender, receiver, shifts, n_systems, forces, virial):
     """Autograd graph reduction for a supplied pair potential; the potential and analytic oracles stay separate."""
     snd, rcv = sender.long(), receiver.long()

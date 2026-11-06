@@ -5,15 +5,15 @@ the blocks it writes. Results must match the unfused ops on both engines, tiled 
 import numpy as np
 import pytest
 
-from lowering_cases import Recorder as _Recorder
+from support.lowering_cases import Recorder as _Recorder
 from turbomace import _core
 
 NL = ["nonlinear", "nonlinear_mixed"]
 
 
 def _program(name):
-    from helpers import make_model
-    from model_cases import VARIANTS
+    from support.helpers import make_model
+    from support.model_cases import VARIANTS
     from turbomace.export.mace_export import export_model
 
     return export_model(make_model(**VARIANTS[name]))
@@ -55,7 +55,7 @@ def test_lower_fuses_the_chain(name, monkeypatch):
 
 
 def _both(name, device, precision, monkeypatch, tile_rows=None):
-    from helpers import sample_structures
+    from support.helpers import sample_structures
     from turbomace import load
     from turbomace.neighbors import build_graph
 

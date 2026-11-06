@@ -15,8 +15,8 @@ import turbomace._core as core
 pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
     not (core.has_cuda and torch.cuda.is_available()), reason="needs CUDA build and device")]
 
-from helpers import load_spline_for_accuracy, mace_oracle, make_model, sample_structures  # noqa: E402
-from model_cases import engine_on_oracle_graph  # noqa: E402
+from support.helpers import load_spline_for_accuracy, mace_oracle, make_model, sample_structures  # noqa: E402
+from support.model_cases import engine_on_oracle_graph  # noqa: E402
 from turbomace import load  # noqa: E402
 from turbomace.export.mace_export import export_model  # noqa: E402
 
@@ -109,7 +109,7 @@ def test_cuda_atomic_energy_output_modes(precision, variant_cases):
 def test_cuda_generic_convolution_fallback():
     """Keep generic kernels qualified even when JIT kernels are the default: the parity test (fp64 against the
     CPU engine, fp32 against mace-torch) of corr4, residual and att with TM_JIT=0 in a fresh process."""
-    test_file = Path(__file__).resolve().parent / "qualification" / "test_q1_parity.py"
+    test_file = Path(__file__).resolve().parents[2] / "qualification" / "test_q1_parity.py"
     cases = [f"test_cuda_fp64_against_cpu_and_fp32_against_mace[{n}]" for n in ("corr4", "residual", "att")]
     env = os.environ.copy()
     env.update(TM_JIT="0", TM_GRAPH="0")

@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from process_helpers import run_native_test
+from support.process_helpers import run_native_test
 
 
 def test_nvrtc_and_module_cleanup_on_exception(tmp_path):
@@ -59,7 +59,7 @@ int cudaMalloc(void** out, size_t n) {
 import os
 import numpy as np
 import torch
-from helpers import make_model, sample_structures
+from support.helpers import make_model, sample_structures
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
@@ -113,7 +113,7 @@ for key in actual:
     np.testing.assert_allclose(actual[key], reference[key], rtol=2e-5, atol=2e-5)
 print("allocation failure contained; engine succeeds")
 '''.replace("PRECISION", repr(precision)).replace("CODE", str(code))
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[3]
     env = dict(os.environ, LD_PRELOAD=str(library) + (":" + os.environ["LD_PRELOAD"] if os.environ.get("LD_PRELOAD") else ""),
                PYTHONPATH=str(root / "tests") + os.pathsep + os.environ.get("PYTHONPATH", ""), TM_GRAPH="1")
     result = subprocess.run([sys.executable, "-c", script], cwd=root, env=env,
