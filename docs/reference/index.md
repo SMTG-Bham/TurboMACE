@@ -1,9 +1,14 @@
-# API
-
-TurboMACE is a Python package with a compiled engine. It documents one command, `turbomace-export`, by hand on {doc}`../workflow/export`, and the Python API here.
+# Reference
 
 ```{toctree}
 :maxdepth: 1
 
 api
+configuration
 ```
+
+- {doc}`api`: every public class and function, generated from the docstrings.
+- {doc}`configuration`: options of `load` and the engine, environment variables, the warnings for slower
+  fallbacks, and build options.
+
+The command-line tool `turbomace-export` is described in {doc}`../guide/export`.

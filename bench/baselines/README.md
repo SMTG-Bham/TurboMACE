@@ -13,7 +13,7 @@ build configuration with `python -m bench.suite compare bench/baselines/<file> <
 
 A directory per set of comparison runs (`bench/compare_*.py`, `bench/sweep_*.py`), with the raw JSONs and a
 `manifest.json` that gives every file its kind, Slurm job, commit and hardware. `python -m bench.report --set <dir>`
-turns a set into the tables and plots of `docs/workflow/performance.md` and the README summary; nothing is copied by hand.
+turns a set into the tables and plots of `docs/performance.md` and the README summary; nothing is copied by hand.
 
 | Set | Content | Hardware | Status |
 |---|---|---|---|
@@ -34,5 +34,5 @@ resident MACE plus D3/D4, separate host composition, and matched-skin forced reb
 migrated engine. They use synthetic MACE and prescribed small cell changes;
 they do not time the original Vanderfast package. They include parameters,
 hashes, runtime/build provenance, correctness differences, timings and memory
-measurement limits. See the [validation report](../../docs/workflow/dispersion-validation.md)
+measurement limits. See the [validation report](../../archive/reports/dispersion-validation.md)
 before interpreting the speedups, especially for default D4 with ATM.

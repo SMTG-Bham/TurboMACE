@@ -128,7 +128,8 @@ class TurboMACE:
         (float32 node features and spline tables). Positions, shifts and outputs remain
         float64 on CPU/CUDA and the Metal host-array path; resident MPS tensors are float32.
     dispersion : Dispersion, optional
-        Optional CUDA D3(BJ) or D4 correction. Geometry and outputs remain in Angstrom/eV;
+        Optional D3(BJ) or D4 correction (CUDA, or float64 OpenMP on the CPU; not Metal).
+        Geometry and outputs remain in Angstrom/eV;
         the correction is added within the native evaluation call.
 
     Attributes
@@ -1021,7 +1022,7 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         ``"fp64"`` (default) or ``"fp32"`` (float32 features and spline tables).
         Geometry and outputs stay float64 except for resident MPS tensors, which are float32.
     dispersion : Dispersion, optional
-        Add native CUDA D3(BJ) or D4 energy, forces and strain derivatives. For example,
+        Add native D3(BJ) or D4 energy, forces and strain derivatives. For example,
         ``Dispersion(model="d3", method="pbe", atm=False)``. CPU and CUDA models (not Metal).
 
     Returns

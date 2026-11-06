@@ -4,7 +4,7 @@
 structure; every trial relaxes the trial structures of all walkers in one batched :func:`turbomace.relax.relax` call
 (and, for :class:`MinimaHopping`, runs their escape MD in batched :func:`turbomace.md.md` calls). See
 :mod:`turbomace.search.base` (the driver and how to add a method), :mod:`turbomace.search.basin` (Wales and Doye
-1997), :mod:`turbomace.search.minima` (Goedecker 2004) and ``docs/workflow/relax.md``.
+1997), :mod:`turbomace.search.minima` (Goedecker 2004) and the global search guide (``docs/guide/search.md``).
 """
 
 from .base import LOG_DTYPE, GlobalSearch, SearchResult, search

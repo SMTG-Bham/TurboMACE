@@ -1,0 +1,182 @@
+# Molecular dynamics
+
+`turbomace.md.md` runs molecular dynamics for one structure or many at once on the model's device:
+NVE, NVT with a choice of thermostats, and NPT with a choice of barostats. Like {doc}`relax`, it
+drives the engine directly and needs PyTorch. All structures in a batch advance together, one engine
+call per step, so independent replicas or different structures cost little more than one on a GPU.
+
+```python
+import turbomace as tm
+from ase.build import bulk
+from turbomace.md import md, NVT, Langevin
+
+model = tm.load("model.tmace", device="cpu")          # "cuda" for a GPU
+atoms = bulk("Cu", cubic=True) * (3, 3, 3)
+
+replicas = [atoms.copy() for _ in range(4)]           # four independent replicas
+results = md(replicas, model, ensemble=NVT(Langevin(friction=0.01)),
+             temperature=300, timestep=2.0, steps=500, log_interval=50, seed=1)
+for r in results:
+    print(r.log["temperature"][-1], r.energy)
+```
+
+The inputs are not modified. You get one {class}`~turbomace.md.MDResult` per structure, in input
+order (one for a single `ase.Atoms`):
+
+| Attribute | Meaning |
+| --- | --- |
+| `atoms` | Final structure with velocities, and a calculator holding the final energy, forces and stress. Positions are not wrapped into the cell |
+| `log` | Structured array, one row per log step (below) |
+| `trajectory`, `trajectory_steps` | Positions `(frames, N, 3)` and their steps, if `trajectory_interval` is set |
+| `energy` | Final potential energy (eV) |
+| `failed` | A non-finite energy or force stopped the structure (or it alone did not fit on the GPU) |
+| `steps` | Steps completed |
+
+## Main options
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `ensemble` | `NVT(Langevin(friction=0.01))` | `NVE()`, `NVT(thermostat)`, `NPT(thermostat, barostat)` or `Contour(...)` |
+| `temperature` | `300` | Target temperature (K): one value, or one per structure |
+| `timestep` | `1.0` | Time step (fs) |
+| `steps` | `1000` | Number of steps |
+| `seed` | `0` | Seed of the initial velocities and the thermostat noise |
+| `log_interval` | `10` | Log every this many steps (and at the first and last) |
+| `trajectory_interval` | `0` | Keep positions every this many steps (`0`: none) |
+| `fix_com` | `True` | Remove the centre-of-mass motion; the temperature then counts `3N - 3` degrees of freedom |
+| `constraints` | `"auto"` | Constraints from `atoms.constraints`, or your own ({doc}`constraints`) |
+| `skin` | `0.5` | Verlet skin (Å) of the neighbour list |
+
+Units follow ASE: Å, eV and amu, with velocities as `Atoms.get_velocities()` returns them.
+
+## Ensembles
+
+The dynamics is an ensemble object built from a thermostat and, for NPT, a barostat:
+
+```python
+from turbomace.md import NVE, NVT, NPT, Langevin, Bussi, NoseHooverChain, CRescale, MTK
+
+nve = NVE()
+nvt = NVT(Bussi(tau=100))                                          # tau in fs
+npt = NPT(Bussi(tau=100), CRescale(pressure=0.0, compressibility=0.006, tau=500))   # pressure in GPa
+npt_flexible = NPT(NoseHooverChain(tau=100), MTK(pressure=1.0, tau=1000))
+```
+
+**Thermostats** (`NVT(thermostat)` or the first argument of `NPT`):
+
+| Thermostat | Arguments (units) | Use it for |
+| --- | --- | --- |
+| `Langevin(friction=0.01)` | friction (1/fs) | Robust sampling; the default (BAOAB integrator) |
+| `Bussi(tau=100)` | time constant (fs) | Canonical sampling with gentle, global velocity rescaling; good for dynamics |
+| `NoseHooverChain(tau=100, chain_length=3)` | time constant (fs) | Deterministic, time-reversible dynamics with a conserved quantity |
+| `Andersen(collision_frequency=0.01)` | collisions per atom (1/fs) | Stochastic collisions with a heat bath |
+| `Berendsen(tau=100)` | time constant (fs) | Equilibration only (does not sample the canonical ensemble) |
+| `GJF(friction=0.01)` | friction (1/fs) | Langevin with the Grønbech-Jensen-Farago integrator; pair it with `LangevinPiston` |
+| `VECLangevin(friction=0.01)` | friction (1/fs) | The Vanden-Eijnden-Ciccotti Langevin scheme, as ASE's `Langevin` |
+| `MelchionnaThermostat(tau=25)` | time constant (fs) | The thermostat of the Melchionna NPT equations |
+
+**Barostats** (second argument of `NPT`; all pressures in **GPa**, compressibilities in 1/GPa; the
+structure must be periodic in all three directions):
+
+| Barostat | Cell | Notes |
+| --- | --- | --- |
+| `CRescale(pressure=0, compressibility=0.45, tau=1000, anisotropic=False)` | Volume, or the full cell with `anisotropic=True` | Stochastic cell rescaling; samples NPT correctly for any compressibility estimate. A good default |
+| `MTK(pressure=0, tau=1000)`, `IsotropicMTK(...)` | Full cell / volume | Martyna-Tobias-Klein, deterministic with a conserved quantity |
+| `MaskedMTK(mask=(False, False, True), ...)` | Selected cell axes | For slabs and interfaces: only the masked axes change length |
+| `Melchionna(pressure=0, compressibility=0.01, tau=75, mask=None)` | Full cell (no rotation) | As ASE's `NPT` (Melchionna); use with `MelchionnaThermostat` |
+| `LangevinPiston(pressure=0, compressibility=0.45, tau=1000, friction=0.005)` | Volume, or the three lengths with `anisotropic=True` | Langevin piston; use with `GJF` |
+| `BerendsenBarostat(pressure=0, compressibility=0.45, tau=1000, mode="isotropic")` | Volume, axes or full cell | Equilibration only |
+
+`compressibility` is your estimate of the material's isothermal compressibility: about 0.45/GPa for
+water and 0.005 to 0.03/GPa for solids. With `CRescale` it only sets how fast the volume relaxes.
+
+Thermostats and barostats are coupling times, not instantaneous controls: a structure that is still
+releasing energy (a strained or rattled start) runs hot for about one `tau`. Equilibrate before you
+collect statistics.
+
+**Contour exploration.** `Contour(ContourExploration(energy_target=None, maxstep=0.5))` is not
+dynamics: it walks each structure along a surface of constant potential energy (Waters and
+Rondinelli, 2021), as ASE's `ContourExploration` does.
+
+## Initial velocities
+
+Structures that carry momenta (for example from ASE's `MaxwellBoltzmannDistribution`, or the result
+of an earlier run) keep their velocities. Others get Maxwell-Boltzmann velocities at their
+`temperature`, drawn from `seed` and the structure's position in the list, so they do not depend on
+how the structures are batched.
+
+## Logs and trajectories
+
+`result.log` has one row per log step with the fields:
+
+| Field | Unit | Meaning |
+| --- | --- | --- |
+| `step` | | Step number |
+| `energy`, `kinetic` | eV | Potential and kinetic energy |
+| `temperature` | K | Instantaneous temperature |
+| `pressure` | GPa | Pressure including the kinetic term (NaN unless fully periodic) |
+| `volume` | Å³ | Cell volume (NaN unless fully periodic) |
+| `conserved` | eV | Total energy plus the thermostat's and barostat's own energy: constant up to integration error for NVE, Nose-Hoover chains and MTK, a check of the time step |
+
+To write a trajectory file, keep frames and turn them into `ase.Atoms`:
+
+```python
+from ase.io import write
+
+r = md(atoms, model, ensemble=NVT(Bussi(tau=100)), temperature=600, timestep=2.0,
+       steps=1000, trajectory_interval=100)
+frames = []
+for pos in r.trajectory:
+    frame = atoms.copy()
+    frame.positions = pos
+    frames.append(frame)
+write("traj.extxyz", frames)
+```
+
+For NPT runs the cell changes too; the final cell is `r.atoms.cell`. To watch a run as it goes, pass
+`callback=f`: it is called at every log step with an {class}`~turbomace.md.MDFrame` holding the
+step and the energies, temperatures and pressures of the structures in the current batch.
+
+## Continuing a run
+
+`result.atoms` carries positions and velocities, so a run continues by passing the results back in:
+
+```python
+first = md(replicas, model, ensemble=NVT(Langevin()), steps=500)
+second = md([r.atoms for r in first], model, ensemble=NVT(Langevin()), steps=500, seed=2)
+```
+
+Give the continuation a new `seed`, or it repeats the thermostat noise of the first part. Extended
+variables of deterministic thermostats and barostats (Nose-Hoover chains, MTK) start again from
+zero. Runs of one large structure over several GPUs write and resume full checkpoints, including
+those variables; see {doc}`large-systems`.
+
+## Reproducibility and batching
+
+Velocity Verlet does not depend on batching: a structure's NVE trajectory is the same alone or in
+any batch. Stochastic thermostats draw their noise per batch by default (`noise="torch"`), so a
+trajectory depends on which structures shared the batch (its statistics do not). With
+`noise="hash"` the noise comes from the seed, the atom and the step, so each structure's trajectory
+is the same in any batch, on any GPU, and over any number of GPUs.
+
+Structures are packed into batches under an atom budget (`max_atoms`; by default from free GPU
+memory on CUDA and 4096 atoms on the CPU) and `max_systems`. `return_stats=True` also returns an
+`MDStats` with step counts, neighbour-list rebuilds and wall time.
+
+## Constraints
+
+Fixed atoms, rigid bonds (RATTLE), fixed lines and planes, springs and external forces work in NVE
+and NVT, either from `atoms.constraints` or as TurboMACE objects; the temperature then counts only
+the free degrees of freedom. They cannot be combined with a barostat. See {doc}`constraints`.
+
+```python
+from turbomace.md import FixAtoms
+
+r = md(atoms, model, ensemble=NVT(Langevin()), steps=100, constraints=[FixAtoms(indices=[0, 1])])
+```
+
+## More GPUs and larger systems
+
+For many structures over several GPUs, use `turbomace.MultiGPU` ({doc}`multi-gpu`). For one
+structure too large for one GPU, `md(atoms, model, domains="auto")` runs it over several GPUs with
+the same ensembles and logs; see {doc}`large-systems`.

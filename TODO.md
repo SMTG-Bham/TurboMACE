@@ -15,7 +15,7 @@ notebook up to early November 2026.
       `MIT AND LGPL-3.0-or-later AND Apache-2.0`.
 - [ ] Run the CUDA suite and the CUDA benchmark matrix on the A100 against the merged `main`;
       `bench/baselines/a100-cuda.json` is the reference. The later RTX 4080 SUPER runs, including dispersion,
-      are recorded in `docs/workflow/validation-2026-10-28.md` and `docs/workflow/dispersion-validation.md`.
+      are recorded in `archive/reports/validation-2026-10-28.md` and `archive/reports/dispersion-validation.md`.
 - [ ] Run `wheels.yml` (cibuildwheel) and install the wheels into clean Linux and macOS environments; check
   the
       macOS wheel with and without a Metal device (Metal is built by default on macOS).
@@ -232,7 +232,7 @@ coefficients per edge.
       a
       copy to the host or a float32 GPU port. Lift the `ValueError` in `TurboMACE.__init__`, test against
       `tests/test_dispersion_cpu.py`'s references on the M1 Max and document it in
-      `docs/workflow/dispersion.md`.
+      `docs/guide/dispersion.md`.
 - [ ] Per-system joint-embedding rows on Metal (Mac follow-up to the #23 embedding work; CPU/CUDA done): Metal
       models still evaluate per-atom rows in numpy and upload `[N, D]` doubles on every call. Give
       `MetalEngine::set_input` a `per_system` flag and gather `inputs[id][system[j]]` in `MNodeInput` (host

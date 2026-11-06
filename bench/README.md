@@ -352,7 +352,7 @@ only runs the first `--slow-count` structures; speedups compare seconds per stru
 
 **Publishing results** (`bench/report.py`): archive the JSONs of a set of runs with a `manifest.json` in
 `bench/baselines/<set>/` (see `bench/baselines/README.md`), then `python -m bench.report --set <dir>` regenerates
-`docs/_generated/benchmarks.md` (included by `docs/workflow/performance.md`), the plots in
+`docs/_generated/benchmarks.md` (included by `docs/performance.md`), the plots in
 `docs/_static/benchmarks/` and the README block between the `benchmarks:start` and `benchmarks:end` markers.
 `--check` fails if the committed tables do not match the archive.
 

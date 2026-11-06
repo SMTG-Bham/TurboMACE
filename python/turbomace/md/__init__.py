@@ -6,7 +6,7 @@ step. Ensembles (:class:`NVE`, :class:`NVT`, :class:`NPT`) are built from thermo
 :class:`MelchionnaThermostat`) and barostats (:class:`CRescale`, :class:`BerendsenBarostat`, :class:`LangevinPiston`,
 :class:`Melchionna`; the Martyna-Tobias-Klein :class:`IsotropicMTK`, :class:`MTK` and :class:`MaskedMTK`); see
 :func:`turbomace.md.driver.md`,
-:mod:`turbomace.md.component` (how to add a method) and ``docs/workflow/md.md``.
+:mod:`turbomace.md.component` (how to add a method) and the MD guide (``docs/guide/md.md``).
 """
 
 from ..constraints import (Constraint, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom, FixInternals, FixedLine,

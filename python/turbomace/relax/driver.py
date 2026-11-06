@@ -334,7 +334,8 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
         With ``domains``: balance the domains by work (neighbour counts) before relaxing.
     constraints : "auto", None, list or list of lists, optional
         Constraints and restraints (:mod:`turbomace.constraints`: ``FixAtoms``, ``FixCom``, ``FixCartesian``,
-        ``FixedLine``, ``FixedPlane``, ``FixBondLengths``, ``Hookean``, ``ExternalForce``, ``FixSymmetry``):
+        ``FixedLine``, ``FixedPlane``, ``FixBondLengths``, ``FixInternals``, ``Hookean``, ``ExternalForce``,
+        ``FixSymmetry``):
         ``"auto"`` (default) converts each structure's ``atoms.constraints`` (``ValueError`` for one without an
         equivalent), ``None`` or ``[]`` uses none, a list applies to every structure and a list of lists (one per
         structure) gives each its own. Forces are projected before the convergence test (a fixed atom's force does

@@ -285,7 +285,8 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
         by a constraint (fixed atoms, lines, planes, a spring to a point).
     constraints : "auto", None, list or list of lists, optional
         Constraints and restraints (:mod:`turbomace.constraints`: ``FixAtoms``, ``FixCom``, ``FixCartesian``,
-        ``FixedLine``, ``FixedPlane``, ``FixBondLengths`` (RATTLE), ``Hookean``, ``ExternalForce``): ``"auto"``
+        ``FixedLine``, ``FixedPlane``, ``FixBondLengths`` and ``FixInternals`` (RATTLE), ``Hookean``,
+        ``ExternalForce``): ``"auto"``
         (default) converts each structure's ``atoms.constraints`` (``ValueError`` for one without an equivalent),
         ``None`` or ``[]`` uses none, a list applies to every structure, and a list of lists (one per structure)
         gives each its own. The temperature and the thermostats count ``3n`` minus the constrained degrees of
@@ -316,7 +317,7 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
         one fully periodic ``ase.Atoms`` (the same on every rank) or a
         :class:`turbomace.domain_decomposition.DistributedAtoms` (each rank's part, for systems too large to
         replicate). Integrators, logs and results are those of the single-GPU path, and with ``noise="hash"``
-        (the default here) the trajectory is the single-GPU one to rounding. See ``docs/workflow/md.md``.
+        (the default here) the trajectory is the single-GPU one to rounding. See the MD guide (``docs/guide/md.md``).
     gather : bool or "auto", optional
         With ``domains``: gather the final structure (and trajectory frames) on every rank (``True``), keep
         per-rank results only (``False``: ``result.atoms`` is ``None``, ``result.domain`` holds this rank's

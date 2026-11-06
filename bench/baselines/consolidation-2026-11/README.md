@@ -42,7 +42,7 @@ Torch allocator peaks exclude native `cudaMalloc`. The raw reports also retain d
 - CPU `perf` recording was denied by `perf_event_paranoid=4`. Matched native operation profiles used an ignored profiling copy with only the `TM_PROFILE` rejection removed; the permanent benchmark guard and full call/sample protocol stayed unchanged. Profiled timings are excluded from the timing gate.
 - CPU residual64, attention64 and residual512 operation counts match. In the final 512 profile, forward symmetric contraction is 0.991→0.858ms and backward 1.525→1.381ms; the earlier concentrated slowdown is absent in this observation. Four residual scientific operator object files remain byte-identical. These observations do not establish an exact cache/allocation mechanism.
 - Nsight Systems profiles of CUDA residual64, attention64 and512-fp32 have identical kernel names and launch counts. The dominant 512 SGEMM median kernel times are unchanged. Full diagnostic measurements and trace hashes are in `profiles/summary.json`; large binary traces remain ignored.
-- `golden-comparison.json` retains the investigation comparison of 28 trajectory cases and 1,035 bitwise-identical arrays, including the same pre-existing stored-golden failures. Final repository regression-test results and runtime limitations are recorded in [the consolidation report](../../../docs/workflow/consolidation.md).
+- `golden-comparison.json` retains the investigation comparison of 28 trajectory cases and 1,035 bitwise-identical arrays, including the same pre-existing stored-golden failures. Final repository regression-test results and runtime limitations are recorded in [the consolidation report](../../../archive/reports/consolidation.md).
 
 ## Reproduction and retained history
 
