@@ -130,8 +130,9 @@ the E3 backward and E4 are from job 592775 on gaudi001, module 4.
 
 **TPC calibration.** `bench/gaudi/tpc/e2_clock.c` runs independent vector MACs on every TPC.
 Exactly 24 TPCs run in parallel (a 25th index-space member doubles the time), and each issues
-about **1.07 G VLIW bundles/s**. The aggregate is 25.7 G bundles/s, so every 26 bundles in an
-edge loop costs about 1 ns/edge.
+about **1.07 G MACs/s** in this loop. (This was first read as bundles per second. The E3 backward
+section shows the real rate is about 1.7 G bundles/s per TPC, so 1 ns/edge is about 41 bundles. The
+floors below that use 25.7 G bundles/s are about 1.6× too high.)
 
 **Compiler findings:**
 - tpc-clang does not contract `a*b + c` into `mac`, even with `-ffp-contract=fast`. The
@@ -242,9 +243,9 @@ plus `--no-sender-grad` and `--order`).
   so 6M edges (100k atoms) cost about 0.31 s per step for this conv alone.
 - **Where the time goes.** In `chain` order, 1047 of the 1946 bundles in the edge loop are stall
   NOPs behind MAC dependency chains: tpc-clang does not interleave the independent A chains.
-  Emitting them round-robin (`ilp`) removes about a fifth of the time. The issue floor of the
-  vector work (about 560 vector ops plus about 100 for the reductions per edge) is about
-  26 ns/edge.
+  Emitting them round-robin (`ilp`) removes about a fifth of the time. The vector work (about
+  520 vector ops per edge with the reductions) would take about 13 ns/edge if the vector unit
+  issued in every bundle.
 
 **Cross-lane findings (used by the receiver pass):**
 - `v_f32_reduce_add` broadcasts the sum to every lane and costs about 8 bundles at full
@@ -263,9 +264,37 @@ plus `--no-sender-grad` and `--order`).
   one group swap and three shuffles per quad: about 80 vector ops for 16 sums instead of 16
   reductions (136 bundles), and no lookup tables. Output lane of input i: `16·(i%4) + i//4`.
 
+**Static bundles predict the time.** Over six receiver-pass variants (both radial paths, with
+and without P, `chain`/`ilp`), the bundle count of the edge loop predicts the measured time
+within 3% at **0.0243 ns/edge per bundle**. The count is the largest basic block of
+`tpc-clang -O2 -S`, stall NOPs included. At 24 TPCs that is about **1.7 G bundles/s per TPC**.
+The forward kernel fits too (526 bundles: 12.8 ns/edge predicted, 13.9 measured). The E2 clock
+kernel's 1.07 G per TPC counts MACs per second, and that loop schedules 16 MACs in 30 bundles.
+So the issue floors quoted above with 25.7 G bundles/s are about 1.6× too high: 1 ns/edge is
+about 41 bundles, not 26. This gives a compile-only loop for kernel tuning: generate, compile
+with `-S`, count bundles (`build/gaudi/k/stats.py` in the working tree, not committed).
+
+**Schedule of the receiver pass** (layer 2, bundles per edge; vector ops are about 520):
+
+| Variant | Bundles | Stall NOPs | VLM loads | Note |
+|---|---|---|---|---|
+| spline + P, `chain` | 1946 | 1047 | 126 | A chains finish one at a time |
+| spline + P, `ilp` | 1532 | 586 | 147 | |
+| R1 + P, `chain` / `ilp` | 1297 / 1369 | 500 / 558 | 286 | R rows loaded early and spilled to VLM |
+| `skew`: instruction k+1's A chains before k's consumers | R1: 1346 | 530 | 285 | spline: runs out of VLM spill space |
+
+- tpc-clang hoists the loop-invariant U loads out of the edge loop. It cannot keep them in
+  registers, so it spills them to VLM and reloads them. The load count does not grow, but the
+  spill area takes another copy of U. That is why the spline `skew` variant overflows the 80 KB
+  of VLM.
+- With the vector unit busy in about 35–40% of bundles, the receiver pass is latency- and
+  register-bound. Reordering the source alone does not fix this.
+
 **Next options for the receiver pass:**
-1. Software-pipeline the per-edge reduction tail into the next edge (its chains are serial).
-2. Prefetch the next edge's sender rows (the forward gained 0.4 ns/edge from this).
+1. Two edges of the same receiver per iteration: each U load then serves two edges and there are
+   twice as many independent chains, but the 16 dE/dY accumulators double. Needs P or dE/dY
+   accumulators in VLM.
+2. Software-pipeline the per-edge reduction tail into the next edge (its chains are serial).
 3. Fold dY/dvec into the kernel (3 sums instead of 16), if the dE/dvec kernel is merged in.
 
 ### E4: radial path R0 against R1
@@ -313,8 +342,9 @@ at 100k atoms** (A100 class; the A100 runs MACE-OMAT-0 medium at 200–245k atom
 | R1, overlapped | 53.5 + ~1 | 3.3 | ~305k |
 
 The symmetric contraction, linears, geometry and dE/dvec still add to this, so the target needs
-about 1.3–1.5× more from the conv kernels. The largest known gap is the receiver pass: 37 ns/edge
-against an issue floor of about 26 for layer 2, mostly dependency stalls. Next come the forward's
+about 1.3–1.5× more from the conv kernels. The largest known gap is the receiver pass: for layer 2
+the vector unit issues in only about 35–40% of its bundles (37 ns/edge against about 13 for its
+vector work alone), mostly because of dependency stalls. Next come the forward's
 edge-block staging and the R1 receiver pass (24.7 ns/edge without P, 32.5 with it).
 
 ## MACE-MP-0 medium inventory
