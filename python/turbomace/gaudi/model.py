@@ -514,7 +514,7 @@ class GaudiModel:
     """
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, chunk_nodes: int = 2048,
-                 device_symcon: bool = True, fuse: bool = True):
+                 device_symcon: bool = True, fuse: bool = True, direct_nodes: int = 131072):
         self.program = program if isinstance(program, Program) else Program.load(program)
         self.rt = runtime()
         self._z2idx = np.full(119, -1, dtype=np.int32)
@@ -554,6 +554,7 @@ class GaudiModel:
         self.buf = Buffers(self.rt)
         self.g: Optional[dict] = None
         self.chunk_nodes = chunk_nodes
+        self.direct_nodes = direct_nodes  # host segments up to this many nodes keep their autograd graph
         self.plan = self._plan()
 
     def _plan(self):
@@ -671,6 +672,8 @@ class GaudiModel:
                 with torch.no_grad():
                     vals = item.run_chunk(ex, {}, els, 0, len(els))
                 V.update({k: [b[inv] for b in v] if isinstance(v, list) else v[inv] for k, v in vals.items()})
+            elif N <= self.direct_nodes:  # small enough: plain autograd, no recomputation
+                V.update(item.run_chunk(ex, {k: V[k] for k in item.inputs}, species, 0, N))
             else:
                 flat, spec = _flatten(V, item.inputs)
                 outs = _SegmentFn.apply(item, ex, species, N, spec, *flat)
