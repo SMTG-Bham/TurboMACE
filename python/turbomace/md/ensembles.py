@@ -130,7 +130,11 @@ def ensemble_from_dict(d: dict) -> Ensemble:
         return NVT(Thermostat.from_dict(d["thermostat"]))
     if kind == "NPT":
         return NPT(Thermostat.from_dict(d["thermostat"]), Barostat.from_dict(d["barostat"]))
-    raise ValueError(f"unknown ensemble {kind!r}; expected NVE, NVT or NPT")
+    if kind == "Contour":
+        from .contour import Contour
+
+        return Contour(Component.from_dict(d["explorer"]))
+    raise ValueError(f"unknown ensemble {kind!r}; expected NVE, NVT, NPT or Contour")
 
 
 def as_ensemble(ensemble) -> Ensemble:

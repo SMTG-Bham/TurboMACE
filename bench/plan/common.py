@@ -1,4 +1,4 @@
-"""Common harness of the comprehensive benchmark set (docs/workflow/benchmark-plan.md).
+"""Common harness of the comprehensive benchmark set (archive/reports/benchmark-plan.md).
 
 One fresh subprocess per (package, case); every record is one JSON line in
 ``bench/baselines/plan-2026-11/<row>-<package>.jsonl``.
@@ -6,7 +6,7 @@ One fresh subprocess per (package, case); every record is one JSON line in
 Driver:   python -m bench.plan.common run --row P1 --pkgs tm,mt --sizes 2,3,4 --prec fp32 ...   (see ``--help``)
 Worker:   python -m bench.plan.common worker '<case json>'      (called by the driver inside the package's env)
 
-Packages (key -> environment script in ``envs/``):
+Packages (key -> environment script in ``scripts/cluster/envs/``):
   tm       TurboMACE CUDA; scope ``graph`` (engine on a prepared graph, compute_torch) or ``e2e`` (TurboMACE.compute)
   mt       mace-torch (e3nn); scope ``graph`` (model forward on a prebuilt batch) or ``ase`` (MACECalculator)
   mt-cueq  mace-torch + cuEquivariance (enable_cueq); same scopes as mt
@@ -39,6 +39,7 @@ os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]  # worktree root
 OUT_DIR = ROOT / "bench" / "baselines" / "plan-2026-11"
+ENVS = ROOT / "scripts" / "cluster" / "envs"
 CACHE = HERE / "cache"
 TM = Path("/rds/projects/s/scanlodo-sse-workflows/TurboMACE")
 FID_MAX_ATOMS = 3000
@@ -65,8 +66,9 @@ class Unsupported(Exception):
 
 
 def resolve(name):
-    """Model record. ``syn:<variant>[:<channels>]``: random-weight mace-torch model from tests/model_cases.VARIANTS,
-    cached as a pickled fp64 model (written in the tm env, read everywhere); tm loads its exported program."""
+    """Model record. ``syn:<variant>[:<channels>]``: random-weight mace-torch model from
+    tests/support/model_cases.VARIANTS, cached as a pickled fp64 model (written in the tm env, read everywhere); tm
+    loads its exported program."""
     if name in MODELS:
         return MODELS[name]
     if not name.startswith("syn:"):
@@ -76,8 +78,8 @@ def resolve(name):
     path = CACHE / f"syn-{variant}-{ch or 'def'}.model"
     if not path.exists():
         import torch
-        from helpers import make_model
-        from model_cases import VARIANTS
+        from support.helpers import make_model
+        from support.model_cases import VARIANTS
         kw = dict(VARIANTS[variant])
         if ch:
             kw["hidden"] = f"{ch}x0e+{ch}x1o"
@@ -597,7 +599,7 @@ def run_worker_process(command, timeout, env=None):
 def run_case(case, timeout=900):
     """Run one case in a fresh subprocess; returns the record (never raises)."""
     pkg = case["package"]
-    cmd = ["bash", str(HERE / "envs" / f"{ENV[pkg]}.sh"), "python", "-m", case.get("module", "bench.plan.common"), "worker",
+    cmd = ["bash", str(ENVS / f"{ENV[pkg]}.sh"), "python", "-m", case.get("module", "bench.plan.common"), "worker",
            json.dumps(case)]
     base = {k: case[k] for k in KEYS if k in case}
     t0 = time.time()

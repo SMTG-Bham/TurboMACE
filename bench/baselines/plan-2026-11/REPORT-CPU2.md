@@ -3,7 +3,7 @@
 Ice Lake Xeon 8360Y node, MACE-OMAT-0 medium on SrTiO3 (rattled), energy + forces + stress, atom-steps/s. Main with the skin-edge fix (`TM_CONV_SKIP`). Each case is a fresh process, 15-50 sample median, no confidence intervals. Symmetrix-XL 0.1.1 is untuned, sx-cap is its capacity profile and sx-thr its throughput profile. Stages 1 and 3 ran two streams in parallel on separate sockets (timings may be perturbed slightly); S1 at 64 threads ran alone. Some cells still hold run-1 data (3 November, other node, pre-fix) where run 2 did not repeat them: S1 at 200 and 4000 atoms (fp64, up to 16 threads) and F3/K9 on OMAT-0 at 200 and 1000 atoms; those are not comparable with run 2.
 
 ## Result in one line
-Above about 300 atoms at 16 threads TurboMACE is 1.06-1.22x Symmetrix. At 5-200 atoms in ASE scope it is 0.77-0.98x. There is no 2x result. See CPU-SPEEDUP.md for why.
+Above about 300 atoms at 16 threads TurboMACE is 1.06-1.22x Symmetrix. At 5-200 atoms in ASE scope it is 0.77-0.98x. There is no 2x result. See [CPU-SPEEDUP.md](../../../archive/cpu-vs-sx/CPU-SPEEDUP.md) for why.
 
 ## P1: speed vs size (16 threads, ASE scope)
 | atoms | fp64 tm | fp64 sx-cap | tm/sx-cap | fp32 tm | fp32 sx-cap | tm/sx-cap |

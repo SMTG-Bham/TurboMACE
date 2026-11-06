@@ -98,7 +98,8 @@ def maxwell_boltzmann(masses, kt, rng, fix_com=True):
 # ---------------------------------------------------------------- counter-based noise (#44)
 # With ``noise="hash"`` the random numbers depend only on (seed, atom key, step), not on how atoms are batched or
 # distributed: a run of one structure on one GPU and over many GPUs (``domains=``) draws the same numbers. An
-# atom's key is ``(structure id << 32) + atom index``; the normals come from turbomace.dd.system._hash_normal.
+# atom's key is ``(structure id << 32) + atom index``; the normals come from
+# turbomace.domain_decomposition.system._hash_normal.
 _STEP_MUL = 1_000_003
 
 
@@ -109,7 +110,7 @@ def atom_keys(structure_id: int, index):
 
 def hashed_normals(keys, step: int, stream: int):
     """Standard normals ``(len(keys), 3)`` for ``keys`` at ``step`` in ``stream``."""
-    from ..dd.system import _hash_normal
+    from ..domain_decomposition.system import _hash_normal
 
     return _hash_normal(keys * _STEP_MUL + int(step), int(stream))
 
@@ -233,6 +234,14 @@ def unrotate(cell, ref_cell):
 # velocity after plain collisions instead would cool the system by a relative O(1/N).
 
 _ANDERSEN_BASE = 1 << 20  # streams far from the other thermostats' 2 seed + 2 .. 2 seed + 5
+
+
+_VEC_BASE = 1 << 21  # the second normal of the Vanden-Eijnden-Ciccotti step (its first is langevin_stream)
+
+
+def vec_stream(seed: int) -> int:
+    """Noise stream of the second normal ``eta`` of :class:`turbomace.md.VECLangevin`."""
+    return _VEC_BASE + int(seed)
 
 
 def andersen_streams(seed: int):

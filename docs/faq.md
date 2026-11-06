@@ -1,94 +1,134 @@
-# Troubleshooting
+# FAQ and troubleshooting
 
-## Can I use fp32 on the CPU?
+## Choosing settings
 
-Yes: `load(..., device="cpu", precision="fp32")` runs float32 features, activations and spline coefficients with `sgemm`, while geometry and outputs remain float64. It is about 1.9 times faster than fp64 and agrees with fp64 to about 1e-7 eV/atom in energy and 4e-6 eV/Å in forces on MACE-OMAT-0 medium. An installation from before CPU fp32 was added raises `ValueError` for this combination.
+### fp64 or fp32?
 
-## I see a `TurboMACEWarning`
+fp64 (the default) agrees with mace-torch to about 1e-10 eV/atom. fp32 is 1.3-2 times faster and agrees to
+about 1e-7 eV/atom and 3e-6 eV/Å, far below the model's own error; it is the usual choice for MD and
+relaxations on GPUs and works on the CPU too. Metal supports only fp32. See {doc}`accuracy`.
 
-The engine reports slower fallbacks or unmet sampled spline-accuracy targets, once per distinct message per model. Fallbacks include the exact radial MLP because tables exceed the memory budget, generic CUDA kernels because NVRTC specialisation was not possible, generic Metal kernels because model specialisation exceeded its limits or shader compilation failed, or a lower CPU instruction-set module than the one forced with `TM_ISA`. An accuracy notice means the tables remain in use despite missing the requested target. See {doc}`workflow/configuration` for the cases and how to turn the warning into an error.
+### Why are the radial functions splines?
 
-## Why is the radial network a spline?
+Evaluating the radial network for every pair of atoms is a large part of the cost, so TurboMACE tabulates it
+once, to a relative accuracy of `spline_tol` (default `1e-7`). `radial="exact"` evaluates the network
+directly (CPU and CUDA): slower, but identical to mace-torch to rounding. Use it to check results, or for
+finite-difference second derivatives.
 
-Evaluating the radial MLP per edge is a large part of the cost, so TurboMACE tabulates it on the first call. The default `spline_tol=1e-7` is a sampled radial error target, not a bound on model energy or force errors; unmet targets warn. FP64 CPU/CUDA tables store double coefficients; FP32/Metal tables store float coefficients. The exact MLP (`radial="exact"`, CPU and CUDA) is the validation reference. Metal supports only the spline mode.
+### `turbomace.relax` / `turbomace.md`, ASE or torch-sim?
 
-## Why does the first call take longer?
+For many structures, or long runs, use `turbomace.relax` and `turbomace.md`: they batch structures on the
+device with one host synchronisation per step and are several times faster than torch-sim with the same
+engine ({doc}`performance`). Use the ASE calculator when you need an ASE workflow (phonons, NEB, ASE's own
+optimisers or MD), and the torch-sim model inside torch-sim pipelines. See {doc}`guide/interfaces`.
 
-On CUDA the first call on a model compiles specialised NVRTC kernels, which costs about one to three seconds, and a single first call in a process can stall a further 10 ms or so. Warm up with a few calls before timing. On Metal the first call compiles the shaders (about a second). On any backend the first call also prepares the engine and spline tables.
+### How do I use several GPUs?
 
-## How do I disable the NVRTC kernels?
+For many independent structures, {doc}`guide/multi-gpu` (one process). For one structure too large for a GPU,
+or one large MD run, {doc}`guide/large-systems` (one process per GPU).
 
-Set `TM_JIT=0`. The generic CUDA kernels are used instead. This is useful for debugging; it is slower. The engine also falls back to them automatically if NVRTC compilation fails or the model is too large for the specialised kernels.
+## Errors and warnings
 
-## How often is the neighbour list rebuilt in an NPT or cell-relaxation run?
+### I see a `TurboMACEWarning`
 
-Only when a pair could have entered the cutoff: `TorchSimModel` and `TurboMACECalculator` reuse the list while `2u + eps (r_max + skin) < skin`, with `u` the displacement relative to the affinely deformed reference positions and `eps` the strain since the last build (see {doc}`workflow/torchsim`). Slow barostat or cell-filter steps use up the skin much more slowly than atomic motion does. With `skin=0` the list is rebuilt on every call, and it is also rebuilt when the periodic flags, the atomic numbers or the number of atoms change. If you see a rebuild on every step, the skin is too small for the motion per step (try a larger `skin`), or the cell is singular in a periodic direction.
+TurboMACE took a slower path than usual (for example the spline tables exceed their memory budget, or the
+CUDA kernels could not be specialised for the model), or a spline table missed its accuracy target. Results
+are still correct. {doc}`reference/configuration` lists every case and how to turn the warning into an error;
+`model.notices` holds the messages.
 
-## Should I relax structures with `turbomace.relax` or through torch-sim?
+### Steps became much slower after adding an element
 
-For many structures, use `turbomace.relax.relax` (see {doc}`workflow/relax`). It drives the engine directly with one host synchronisation per step and keeps the cell variable as a log-strain, so no step takes a matrix logarithm on the CPU. It also replaces finished structures in flight. A structure reported as `failed` had its volume leave 1/3 to 3 times its start, or produced a non-finite energy or forces. That usually means the starting geometry is unphysical for the model.
+The spline tables of models whose radial functions depend on the element pair (MACE-OMAT-0, MACE-MPA-0) grow
+with the number of element pairs present. Past the memory budget the CPU and CUDA switch to the exact radial
+network, with a `TurboMACEWarning`. Raise the budget (`load(..., spline_mem_budget=4 << 30)`) or `spline_tol`.
+Passing a long `elements=` list makes it worse, not better.
 
-## Should I run molecular dynamics with `turbomace.md` or through torch-sim?
+### `ValueError: elements [...] are not supported by this model`
 
-For NVE and NVT at a fixed cell, use `turbomace.md.md` (see {doc}`workflow/md`). It runs many structures or replicas in one engine call per step with one host synchronisation per step and no per-step Python state objects. torch-sim remains the route for NPT, Nosé-Hoover and its other workflows; `TorchSimModel` is unchanged.
+The structure (or `elements=`) contains an element the model was not trained on. `model.atomic_numbers` lists
+the supported ones.
 
-## `import turbomace` fails with a missing CUDA library
+### `RuntimeError` about coincident atoms or non-finite geometry
 
-The CUDA build links `libnvrtc` and the driver library. Load the CUDA module (on BlueBEAR, `source scripts/cluster/env.sh`) and run on a node with a GPU driver. See {doc}`installation`.
+Two atoms, or an atom and a periodic image of an atom, are at the same position, or a position or the cell is
+NaN or infinite. Fix the structure; the model stays usable for the next call.
 
-## `RuntimeError`: turbomace was built without CUDA support
+### `ValueError: model needs per-graph feature ...`
 
-The extension was built without `nvcc`, or with `TURBOMACE_CUDA=OFF`. Rebuild with `TURBOMACE_CUDA=ON` and check `import turbomace._core as c; c.has_cuda`.
+The model is conditioned on a feature such as total charge or spin, and it has no default. Set it on the
+structure, for example `atoms.info["total_charge"] = -1` and `atoms.info["total_spin"] = 2`.
 
-## `ValueError: elements [...] are not supported by this model`
+### `ValueError: radial=... was passed with an already loaded model`
 
-The structure or the `elements=` list contains an element that the exported model
-was not trained on. Check `model.atomic_numbers`. Atomic numbers must be integers
-in `[0, 118]`; invalid types or out-of-range numbers are rejected separately.
+`radial` and `spline_tol` belong to the model. Set them in `turbomace.load(...)` and pass the loaded model to
+the calculator or torch-sim model without them.
 
-## Geometry errors during an engine evaluation
+### `ValueError` for `device="mps"`, or fp64 on a Mac GPU
 
-An edge has zero or non-finite length, or its distance or inverse cannot be represented by the backend: coincident atoms (also across a periodic image), a NaN or inf position, an extreme displacement, or a periodic shift missing from a graph you built yourself. CPU/Metal evaluations and CUDA `compute_graph` check geometry on every call. CUDA `compute_torch` remains asynchronous by default; use `check_geometry=True` for synchronized errors or call `model.engine.check_geometry()` before the next evaluation. Fix the structure or the graph; positive representable separations are not rejected by an arbitrary distance cutoff. See {doc}`workflow/validation`.
+The device name is `"metal"`, and Apple GPUs need `precision="fp32"`:
+`turbomace.load("model.tmace", device="metal", precision="fp32")`.
 
-## Why does a Metal model refuse `device="mps"` or fp64?
+### `NotImplementedError` from `constraints`
 
-`"metal"` is the device name (`"mps"` is torch's). Apple GPUs have no float64, so `precision="fp32"` is required and torch tensors on `mps` are float32. mace-torch itself cannot run on the Apple GPU either (its model casts energies to float64); the comparison benchmarks use mace-torch on the CPU there.
+Constraints do not combine with a barostat, with `domains=`, or (except `FixAtoms`, `FixCom` and
+`FixSymmetry`) with a variable-cell relaxation. If the error comes from constraints your ASE structures carry
+and you do not need, pass `constraints=[]`. See {doc}`guide/constraints`.
 
-## A coincident-atoms error
+### `ValueError: ... no unambiguous TurboMACE equivalent`
 
-`RuntimeError: neighbour list: coincident atoms ...` means two atoms (or an atom and a periodic image) sit at exactly the same position. Fix the structure.
+`constraints="auto"` met an ASE constraint it cannot convert. Pass the constraints explicitly from
+`turbomace.constraints`, or `constraints=[]`.
 
-## `ValueError: model needs per-graph feature ...`
+### `RuntimeError`: turbomace was built without CUDA support
 
-The model needs a feature (for example a charge or spin embedding) that has no default. Set it in `atoms.info`; see {doc}`workflow/features`.
+The package was built without `nvcc`, or with `TURBOMACE_CUDA=OFF`. Rebuild on a machine with the CUDA
+toolkit ({doc}`getting-started/installation`). `python -c "import turbomace._core as c; print(c.has_cuda)"`
+shows what was built.
 
-## The torch op raises `RuntimeError` in backward
+### `import turbomace` fails with a missing `libnvrtc` or `libcuda`
 
-Only first-order derivatives are supported. Remove `create_graph=True` and Hessian calls; see {doc}`workflow/torch_op`.
+The CUDA build needs the CUDA runtime compiler and the driver library at import time. Load the CUDA module
+(on a cluster) and run on a node with a GPU driver.
 
-## The spline table is too large
+### The torch op raises in `backward`
 
-The tables have a memory budget (by default 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 2 GiB on CPU and 512 MiB on Metal; `turbomace.load(..., spline_mem_budget=bytes)` changes it). MACE-OMAT-0 medium needs 871 MB in float32 and 1742 MB in float64 for three elements. Past it the CPU falls back to the exact radial MLP and emits a `TurboMACEWarning` (the exact MLP is evaluated once per call for every edge in batched GEMMs: on SrTiO3 with MACE-OMAT-0 medium, 320 atoms on 16 threads, about 1.6 times slower than the tables, 56 instead of 34 ms in fp32; before November 2026 it was about 25 times slower); CUDA does the same with the exact MLP evaluated on the GPU (about 2 times slower on MACE-OMAT-0 medium, 1080 atoms of SrTiO3 on an A100, and it keeps the radial weights of every edge: 15 KB per edge in fp32 and 30 KB in fp64 for MACE-OMAT-0 medium, which limits it to about 60,000 atoms of SrTiO3 in fp32 or 30,000 in fp64 per 80 GB GPU; larger systems fail with an out-of-memory error naming the remedies), and Metal raises an error. The tables are already built only for the elements that are in the structure, so passing `elements=[...]` does not help and a longer list makes it worse. Raise `spline_tol`, or use fewer distinct elements. If steps suddenly become much slower after adding an element, this is the likely cause; `model.notices` holds the message.
+Only first derivatives are supported: remove `create_graph=True` and Hessian calls.
 
-## How do I reproduce a benchmark?
+### A structure comes back with `failed=True`
 
-Use the suite, not ad hoc scripts. Keep the result JSON, the configuration, the Git revision and the environment snapshot, and run on an otherwise idle machine:
+In `relax` and `md` a structure stops early if its energy or forces become non-finite, if its cell volume
+leaves 1/3 to 3 times the starting one during a relaxation, or if it alone does not fit in GPU memory. The
+rest of the batch carries on. This usually means the starting geometry is unphysical for the model.
+
+### Exporting fails
+
+Only `MACE` and `ScaleShiftMACE` models with the supported blocks can be exported; the error names the part
+that is not supported. Models converted to cuEquivariance must be converted back to e3nn first. With torch 2.6
+or later some checkpoints also need `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`, which `turbomace-export` sets for
+you. See {doc}`guide/export`.
+
+## Performance
+
+### Why is the first call slow?
+
+The first call builds the spline tables and, on CUDA and Metal, compiles kernels specialised for the model
+(a second up to a few seconds). Later calls are fast. Warm up before timing.
+
+### How often is the neighbour list rebuilt?
+
+The front ends build the list out to the cutoff plus `skin` (default 0.5 Å) and reuse it while no pair can
+have entered the cutoff, also when the cell changes in NPT or a cell relaxation. If it is rebuilt every step,
+the skin is too small for how far atoms move per step; `skin=0` rebuilds every call on purpose.
+
+### How do I profile a run?
+
+`TM_PROFILE=1 python script.py` prints the time of each operation to standard error. See {doc}`performance`.
+
+## Building the documentation
 
 ```bash
-python -m bench.suite run --config bench/configs/cpu.json --output bench/results/cpu.json --require-all
+pip install -r docs/requirements.txt
+make -C docs html            # output in docs/_build/html
 ```
 
-See {doc}`workflow/performance`.
-
-## A model export fails
-
-Only `MACE` and `ScaleShiftMACE` models are exported. With torch 2.6 or later, set `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` (the export command does this by default).
-
-## Documentation does not build
-
-```bash
-python -m pip install -r docs/requirements.txt
-make -C docs clean html
-```
-
-The documentation build treats warnings as errors. Fix broken cross-references and import failures instead of suppressing them.
+The documentation builds without compiling TurboMACE: the compiled module is mocked.

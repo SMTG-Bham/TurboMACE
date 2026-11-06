@@ -22,7 +22,7 @@ def variant_cases():
     from copy import deepcopy
     from functools import cache
 
-    from model_cases import ENERGY_ONLY, make_variant_cases, reference_force_cases
+    from support.model_cases import ENERGY_ONLY, make_variant_cases, reference_force_cases
 
     @cache
     def raw(name):

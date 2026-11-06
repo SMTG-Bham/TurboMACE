@@ -51,7 +51,7 @@ For optional torch-sim integration:
 
 ```bash
 python -m pip install 'torch-sim-atomistic==0.5.0'
-python -m pytest -q tests/test_torchsim.py
+python -m pytest -q tests/interfaces/test_torchsim.py
 make snapshot
 ```
 
@@ -100,7 +100,7 @@ python -m pip install --force-reinstall 'torch==2.8.0' \
   --index-url https://download.pytorch.org/whl/cu126
 TURBOMACE_CUDA=ON TURBOMACE_CUDA_ARCH='80;90' bash build_tools/build.sh
 python -c 'import turbomace._core as c; assert c.has_cuda'
-python -m pytest -q -m cuda tests/test_cuda.py
+python -m pytest -q -m cuda tests/backends/cuda/test_cuda.py
 python -m bench.suite run --config bench/configs/cuda.json --output bench/results/cuda.json
 python build_tools/snapshot.py --output build/cuda-environment
 ```

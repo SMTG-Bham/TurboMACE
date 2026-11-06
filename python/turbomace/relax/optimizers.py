@@ -55,13 +55,12 @@ geometry and the objective (``step(..., ctx=)``), for methods that need the atom
 from __future__ import annotations
 
 import copy
-import math
 from dataclasses import dataclass
 
 import numpy as np
 import torch
 
-from .._validation import as_float
+from .._validation import number
 
 # names of make_optimizer (internal)
 OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs", "mdmin", "lbfgs_ls", "bfgs_ls", "cellaware_bfgs")
@@ -70,19 +69,10 @@ _REGISTRY: dict = {}
 
 
 def _positive(name, value, integer=False, minimum=None):
-    v = as_float(name, value)
-    if isinstance(value, bool) or not math.isfinite(v):
-        raise ValueError(f"{name} must be a finite number, got {value!r}")
-    if integer:
-        if int(v) != v:
-            raise ValueError(f"{name} must be an integer, got {value!r}")
-        v = int(v)
-    if minimum is None:
-        if not v > 0:
-            raise ValueError(f"{name} must be positive, got {value!r}")
-    elif v < minimum:
-        raise ValueError(f"{name} must be at least {minimum}, got {value!r}")
-    return v
+    """``value`` as a float (int with ``integer``), or ``ValueError`` unless it is finite and positive (at least
+    ``minimum`` when given; booleans are rejected)."""
+    return number(name, value, positive=minimum is None, integer=integer, minimum=minimum,
+                  bool_error="a finite number", error="a finite number")
 
 
 def _fraction(name, value, closed_top=True):
@@ -521,6 +511,48 @@ class MDMin(Optimizer):
         lv = lay.rows(live)
         st["v"] = torch.where(lv, dr / self.dt, v)
         return dr * lv
+
+
+def cell_row_mask(lay: Layout) -> torch.Tensor:
+    """``[R]`` bool: the rows that are a system's cell variable (none at a fixed cell)."""
+    if lay.cell_sys is None or lay.cell_dense is None:
+        return torch.zeros_like(lay.row_local, dtype=torch.bool)
+    start = torch.full((lay.n_sys,), torch.iinfo(torch.int64).max, dtype=torch.int64, device=lay.row_local.device)
+    start[lay.cell_sys] = lay.cell_dense[:, 0] // 3
+    return lay.row_local >= start[lay.row_sys]
+
+
+class GradientDescent(Optimizer):
+    """Steepest descent with a fixed step, ``x <- x + lr f`` (the update of torch-sim's ``gradient_descent``, whose
+    documented learning rates are ``pos_lr`` 0.01 and ``cell_lr`` 0.1).
+
+    Parameters
+    ----------
+    lr : float
+        Step per unit force for the atom rows, Angstrom^2/eV (default 0.01).
+    cell_lr : float or None
+        The same for the cell rows of a variable cell (in the filter's cell variable; default 0.1, torch-sim's).
+        ``None`` uses ``lr``.
+    maxstep : float
+        Longest row displacement per step (Angstrom, default 0.2).
+    """
+
+    tags: dict = {}
+    params = ("lr", "cell_lr", "maxstep")
+
+    def __init__(self, lr=0.01, cell_lr=0.1, maxstep=0.2):
+        super().__init__(maxstep)
+        self.lr = _positive("lr", lr)
+        self.cell_lr = None if cell_lr is None else _positive("cell_lr", cell_lr)
+
+    def new_state(self, n_rows, n_sys, max_rows, like):
+        return {}
+
+    def step(self, st, lay, x, f, live):
+        rate = torch.full((f.shape[0], 1), self.lr, dtype=f.dtype, device=f.device)
+        if self.cell_lr is not None:
+            rate = torch.where(cell_row_mask(lay)[:, None], torch.full_like(rate, self.cell_lr), rate)
+        return cap_rows(lay, rate * f, self.maxstep) * lay.rows(live)
 
 
 GPA_PER_EV_A3 = 160.21766208  # 1 eV/Angstrom^3 in GPa

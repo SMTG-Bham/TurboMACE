@@ -67,7 +67,7 @@ class Op:
     ----------
     op : str
         Op kind, for example ``"linear"``, ``"conv"`` or ``"energy"``. The kinds the engine
-        accepts are those handled by :func:`turbomace.model.lower`.
+        accepts are those handled by :func:`turbomace.lowering.lower`.
     inputs : list of str
         Names of the values consumed by the op.
     output : str

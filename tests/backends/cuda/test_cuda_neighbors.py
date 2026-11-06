@@ -1,0 +1,281 @@
+"""GPU cell-list neighbour search (cuda_neighbor_list): agreement with the CPU list and alchemiops."""
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms
+from ase.build import bulk
+
+import turbomace._core as core
+
+pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
+    not (core.has_cuda and torch.cuda.is_available()), reason="needs CUDA build and device")]
+
+from support.helpers import make_model, sample_structures  # noqa: E402
+from turbomace import load  # noqa: E402
+from turbomace.ase import TurboMACECalculator  # noqa: E402
+from turbomace.export.mace_export import export_model  # noqa: E402
+from turbomace.neighbors import SkinGraphBuilder, _single_nl, cuda_neighbor_list  # noqa: E402
+
+DEV = torch.device("cuda")
+
+
+def gpu_pairs(positions, cell, pbc, cutoff, sysidx, **kw):
+    m, sm, sh = cuda_neighbor_list(torch.as_tensor(positions, device=DEV), torch.as_tensor(cell, device=DEV),
+                                   torch.as_tensor(pbc, device=DEV), cutoff,
+                                   torch.as_tensor(sysidx, device=DEV), **kw)
+    m, sm, sh = m.cpu().numpy(), sm.cpu().numpy(), sh.cpu().numpy()
+    assert m.dtype == np.int64 and sm.dtype == np.int64 and sh.dtype == np.int64
+    assert m.shape == (2, len(sm)) and sh.shape == (len(sm), 3)
+    return set(zip(m[0].tolist(), m[1].tolist(), map(tuple, sh.tolist()))), len(sm)
+
+
+def cpu_pairs(atoms_list, cutoff, index_lists=None, self_interaction=False):
+    """Pairs of several systems from the native CPU list, as global (i, j, S) tuples."""
+    out, off = set(), 0
+    for k, at in enumerate(atoms_list):
+        i, j, S = _single_nl(at, cutoff, "native")
+        ids = np.arange(len(at)) + off if index_lists is None else np.asarray(index_lists[k])
+        out |= set(zip(ids[i].tolist(), ids[j].tolist(), map(tuple, np.rint(S).astype(np.int64).tolist())))
+        if self_interaction:
+            out |= {(int(a), int(a), (0, 0, 0)) for a in ids}
+        off += len(at)
+    return out
+
+
+def single(atoms, cutoff, **kw):
+    return gpu_pairs(atoms.positions, atoms.cell.array, atoms.pbc, cutoff, np.zeros(len(atoms), dtype=np.int64), **kw)
+
+
+def rattled(at, amp=0.1, seed=0):
+    at = at.copy()
+    at.rattle(amp, seed=seed)
+    return at
+
+
+CASES = {
+    "cubic": lambda: rattled(bulk("Cu", cubic=True) * (3, 3, 3)),
+    "triclinic": lambda: Atoms("H64", positions=np.random.default_rng(1).uniform(0, 1, (64, 3))
+                               @ np.array([[7.0, 0, 0], [2.0, 6.5, 0], [1.0, 1.5, 8.0]]),
+                               cell=[[7.0, 0, 0], [2.0, 6.5, 0], [1.0, 1.5, 8.0]], pbc=True),
+    "cell_shorter_than_cutoff": lambda: rattled(bulk("Cu", cubic=True), 0.05),  # 3.6 A cell, many images
+    "partial_pbc": lambda: Atoms("H40", positions=np.random.default_rng(2).uniform(0, 1, (40, 3)) * [9, 9, 6],
+                                 cell=[9, 9, 30], pbc=[True, True, False]),
+    "molecule_zero_cell": lambda: Atoms("H25", positions=np.random.default_rng(3).normal(size=(25, 3)) * 2.5, pbc=False),
+    "unwrapped": lambda: rattled(bulk("Cu", cubic=True) * (3, 3, 3)).copy(),
+}
+
+
+@pytest.mark.parametrize("name", list(CASES))
+@pytest.mark.parametrize("cutoff", [3.0, 6.5])
+def test_matches_the_cpu_list(name, cutoff):
+    at = CASES[name]()
+    if name == "unwrapped":
+        at.positions += np.array([53.0, -27.3, 4.1]) * 3.6  # many cells away from the origin
+    got, n = single(at, cutoff)
+    assert got == cpu_pairs([at], cutoff) and n == len(got)  # no duplicates either
+
+
+def test_batched_systems_in_any_order_with_different_cells():
+    systems = [rattled(bulk("Cu", cubic=True) * (2, 2, 2)), CASES["triclinic"](), CASES["molecule_zero_cell"](),
+               CASES["partial_pbc"]()]
+    sizes = [len(a) for a in systems]
+    sysidx = np.repeat(np.arange(4), sizes)
+    perm = np.random.default_rng(5).permutation(len(sysidx))  # atoms of different systems interleaved
+    pos = np.concatenate([a.positions for a in systems])[perm]
+    cell = np.stack([a.cell.array for a in systems])
+    pbc = np.stack([a.pbc for a in systems])
+    got, _ = gpu_pairs(pos, cell, pbc, 4.0, sysidx[perm])
+    # expected: per-system CPU pairs mapped to the permuted global indices
+    inv = np.empty_like(perm)
+    inv[perm] = np.arange(len(perm))
+    offsets = np.concatenate([[0], np.cumsum(sizes)[:-1]])
+    expected = set()
+    for s, at in enumerate(systems):
+        i, j, S = _single_nl(at, 4.0, "native")
+        expected |= set(zip(inv[offsets[s] + i].tolist(), inv[offsets[s] + j].tolist(),
+                            map(tuple, np.rint(S).astype(np.int64).tolist())))
+    assert got == expected
+    system_mapping = cuda_neighbor_list(torch.as_tensor(pos, device=DEV), torch.as_tensor(cell, device=DEV),
+                                        torch.as_tensor(pbc, device=DEV), 4.0,
+                                        torch.as_tensor(sysidx[perm], device=DEV))[1].cpu().numpy()
+    assert set(np.unique(system_mapping)) <= set(range(4))
+
+
+def test_self_interaction_adds_the_zero_shift_self_pairs():
+    at = CASES["cubic"]()
+    got, _ = single(at, 3.0, self_interaction=True)
+    assert got == cpu_pairs([at], 3.0, self_interaction=True)
+
+
+def test_same_inputs_give_the_same_edges_in_the_same_order():
+    at = CASES["cubic"]()
+    args = (torch.as_tensor(at.positions, device=DEV), torch.as_tensor(at.cell.array, device=DEV),
+            torch.tensor([True] * 3, device=DEV), 5.0, torch.zeros(len(at), dtype=torch.int64, device=DEV))
+    a, b = cuda_neighbor_list(*args), cuda_neighbor_list(*args)
+    assert all(torch.equal(x, y) for x, y in zip(a, b))
+
+
+def test_empty_and_isolated_inputs():
+    e = cuda_neighbor_list(torch.zeros((0, 3), device=DEV), torch.eye(3, device=DEV) * 5, torch.ones(3, dtype=bool, device=DEV),
+                           3.0, torch.zeros(0, dtype=torch.int64, device=DEV))
+    assert [tuple(x.shape) for x in e] == [(2, 0), (0,), (0, 3)]
+    got, n = gpu_pairs(np.zeros((1, 3)), np.eye(3) * 20, [True] * 3, 3.0, [0])
+    assert n == 0
+    got, n = gpu_pairs(np.zeros((1, 3)), np.eye(3) * 2.0, [True] * 3, 2.5, [0])  # periodic self images
+    assert n == 6 and got == {(0, 0, s) for s in [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)]}
+
+
+def test_float32_positions_are_evaluated_in_float64():
+    at = CASES["cubic"]()
+    pos32 = torch.as_tensor(at.positions, device=DEV, dtype=torch.float32)
+    m, _, _ = cuda_neighbor_list(pos32, torch.as_tensor(at.cell.array, device=DEV), torch.ones(3, dtype=bool, device=DEV),
+                                 4.0, torch.zeros(len(at), dtype=torch.int64, device=DEV))
+    assert m.shape[1] > 0
+
+
+@pytest.mark.parametrize("coincident_image", [False, True])
+def test_coincident_atoms_are_rejected(coincident_image):
+    pos = np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0] if coincident_image else [0.0, 0.0, 0.0]])
+    with pytest.raises(RuntimeError, match="coincident atoms 0 and 1"):
+        gpu_pairs(pos, np.eye(3) * 5.0, [True] * 3, 2.0, [0, 0])
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_nonfinite_positions_and_cells_are_rejected(value):
+    pos = np.zeros((2, 3))
+    pos[1, 0] = value
+    with pytest.raises(RuntimeError, match="nonfinite position"):
+        gpu_pairs(pos, np.eye(3) * 5.0, [True] * 3, 2.0, [0, 0])
+    cell = np.eye(3) * 5.0
+    cell[0, 0] = value
+    with pytest.raises(RuntimeError, match="cell must contain only finite values"):
+        gpu_pairs(np.zeros((2, 3)) + [[0, 0, 0], [1, 0, 0]], cell, [True] * 3, 2.0, [0, 0])
+
+
+@pytest.mark.parametrize("pbc", [[True] * 3, [True, True, False]])
+def test_singular_periodic_cells_are_rejected(pbc):
+    with pytest.raises(RuntimeError, match="singular cell"):
+        gpu_pairs(np.zeros((1, 3)), np.diag([2.0, 2.0, 0.0]), pbc, 1.0, [0])
+
+
+@pytest.mark.parametrize("cutoff", [0.0, -1.0, float("nan"), float("inf"), 1e-200])
+def test_invalid_cutoffs_are_rejected(cutoff):
+    with pytest.raises(RuntimeError, match="cutoff"):
+        gpu_pairs(np.zeros((1, 3)), np.eye(3), [False] * 3, cutoff, [0])
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_empty_inputs_still_validate_cells(periodic, value):
+    cell = np.eye(3)
+    cell[0, 0] = value
+    with pytest.raises(RuntimeError, match="cell must contain only finite values"):
+        gpu_pairs(np.empty((0, 3)), cell, [periodic] * 3, 1.0, np.empty(0, dtype=np.int64))
+    pairs, count = gpu_pairs(np.empty((0, 3)), np.zeros((3, 3)), [False] * 3,
+                             1.0, np.empty(0, dtype=np.int64))
+    assert not pairs and count == 0
+
+
+def test_empty_periodic_input_rejects_singular_cell():
+    with pytest.raises(RuntimeError, match="singular cell"):
+        gpu_pairs(np.empty((0, 3)), np.zeros((3, 3)), [True] * 3,
+                  1.0, np.empty(0, dtype=np.int64))
+
+
+@pytest.mark.parametrize("cell", [np.zeros(9), np.zeros((1, 9)), np.zeros((3, 3, 1))])
+def test_cell_shape_is_validated_without_reshaping(cell):
+    with pytest.raises(ValueError, match="cell must have shape"):
+        gpu_pairs(np.zeros((1, 3)), cell, [False] * 3, 1.0, [0])
+
+
+@pytest.mark.parametrize("separation", [1e-8, 1e-200, 1e-320])
+def test_positive_distance_is_not_a_neighbor_collision(separation):
+    pairs, count = gpu_pairs(np.array([[0., 0., 0.], [separation, 0., 0.]]),
+                             np.zeros((3, 3)), [False] * 3, 1.0, [0, 0])
+    assert count == 2
+    assert pairs == {(0, 1, (0, 0, 0)), (1, 0, (0, 0, 0))}
+
+
+def test_invalid_search_extent_then_valid_retry():
+    with pytest.raises(RuntimeError, match="finite search box"):
+        gpu_pairs(np.array([[-1e308, 0., 0.], [1e308, 0., 0.]]),
+                  np.zeros((3, 3)), [False] * 3, 1.0, [0, 0])
+    _, count = gpu_pairs(np.array([[0., 0., 0.], [0.5, 0., 0.]]),
+                         np.zeros((3, 3)), [False] * 3, 1.0, [0, 0])
+    assert count == 2
+
+
+def test_input_validation():
+    ok = dict(cell=torch.eye(3, device=DEV), pbc=torch.zeros(3, dtype=bool, device=DEV), cutoff=1.0)
+    with pytest.raises(ValueError, match="CUDA tensor"):
+        cuda_neighbor_list(torch.zeros((1, 3)), ok["cell"], ok["pbc"], 1.0, torch.zeros(1, dtype=torch.int64, device=DEV))
+    with pytest.raises(ValueError, match=r"shape \(N, 3\)"):
+        cuda_neighbor_list(torch.zeros((3,), device=DEV), ok["cell"], ok["pbc"], 1.0, torch.zeros(3, dtype=torch.int64, device=DEV))
+    with pytest.raises(ValueError, match="system_idx"):
+        cuda_neighbor_list(torch.zeros((2, 3), device=DEV), ok["cell"], ok["pbc"], 1.0, torch.tensor([0, 1], device=DEV))
+    with pytest.raises(ValueError, match="pbc must have shape"):
+        cuda_neighbor_list(torch.zeros((1, 3), device=DEV), ok["cell"], torch.zeros(4, dtype=bool, device=DEV), 1.0,
+                           torch.zeros(1, dtype=torch.int64, device=DEV))
+
+
+def test_matches_alchemiops_cell_list():
+    ts = pytest.importorskip("torch_sim.neighbors")
+    if not getattr(ts, "ALCHEMIOPS_AVAILABLE", False):
+        pytest.skip("alchemiops is not available")
+    for at in (CASES["cubic"](), CASES["triclinic"](), rattled(bulk("Li", "bcc", a=3.5, cubic=True) * (6, 6, 6))):
+        pos = torch.as_tensor(at.positions, device=DEV)
+        cell = torch.as_tensor(at.cell.array, device=DEV)[None]
+        pbc = torch.ones(3, dtype=bool, device=DEV)
+        sysidx = torch.zeros(len(at), dtype=torch.int64, device=DEV)
+        ref = ts.alchemiops_nl_cell_list(pos, cell, pbc, 5.0, sysidx)
+        ours = cuda_neighbor_list(pos, cell, pbc, 5.0, sysidx)
+        key = lambda r: set(zip(r[0][0].tolist(), r[0][1].tolist(), map(tuple, r[2].long().cpu().numpy().tolist())))  # noqa: E731
+        assert key(ours) == key(ref)
+
+
+def test_torch_sim_adapter_with_the_gpu_list_matches_the_default():
+    ts = pytest.importorskip("torch_sim")
+    from turbomace.torchsim import TorchSimModel
+
+    tm = load(export_model(make_model(zs=(1, 6, 8, 12, 14, 26))), device="cuda", radial="spline")
+    state = ts.io.atoms_to_state(sample_structures()[:2], device=DEV, dtype=torch.float64)
+    gpu = TorchSimModel(tm, skin=0.5, neighbor_list_fn=cuda_neighbor_list)(state)
+    default = TorchSimModel(tm, skin=0.5, neighbor_list_fn=ts.neighbors.torchsim_nl)(state)
+    for name in ("energy", "forces", "stress"):
+        torch.testing.assert_close(gpu[name], default[name], atol=1e-9, rtol=0)
+
+
+def test_ase_cuda_backend_matches_the_native_one():
+    model = load(export_model(make_model()), device="cuda")
+    at = sample_structures()[0]
+    gpu_graph, _, _ = SkinGraphBuilder(model.r_max, model.species_of, skin=0.5, backend="cuda")(at)
+    cpu_graph, _, _ = SkinGraphBuilder(model.r_max, model.species_of, skin=0.5, backend="native")(at)
+    key = lambda g: set(zip(g.sender.tolist(), g.receiver.tolist(), map(tuple, np.rint(g.shifts @ np.linalg.inv(at.cell.array)).astype(int).tolist())))  # noqa: E731
+    assert key(gpu_graph) == key(cpu_graph)
+    results = []
+    for backend in ("cuda", "native"):
+        a = at.copy()
+        a.calc = TurboMACECalculator(model, neighbor_backend=backend)
+        results.append((a.get_potential_energy(), a.get_forces(), a.get_stress()))
+    np.testing.assert_allclose(results[0][0], results[1][0], atol=1e-9)
+    np.testing.assert_allclose(results[0][1], results[1][1], atol=1e-9)
+    np.testing.assert_allclose(results[0][2], results[1][2], atol=1e-10)
+
+
+def test_torchsim_model_defaults_to_the_gpu_list_on_cuda():
+    pytest.importorskip("torch_sim")
+    from turbomace.torchsim import TorchSimModel
+
+    tm = load(export_model(make_model()), device="cuda", radial="spline")
+    assert TorchSimModel(tm).nl_fn is cuda_neighbor_list
+    assert TorchSimModel(tm, neighbor_list_fn=len).nl_fn is len
+
+
+def test_ase_calculator_picks_the_backend_from_the_model_device():
+    gpu = TurboMACECalculator(load(export_model(make_model()), device="cuda"))
+    cpu = TurboMACECalculator(load(export_model(make_model()), device="cpu"))
+    assert gpu.neighbors.backend == "cuda"
+    assert cpu.neighbors.backend == "native"
+    assert TurboMACECalculator(load(export_model(make_model()), device="cuda"),
+                               neighbor_backend="native").neighbors.backend == "native"

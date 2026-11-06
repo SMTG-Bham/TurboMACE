@@ -79,7 +79,7 @@ def test_npt_reuse_matches_fresh_lists(program, qual):
 def test_langevin_against_mace_torch(program, qual):
     """Same seed and thermostat through mace-torch and TurboMACE: short-time trajectory and means."""
     from mace.calculators import MACECalculator
-    from helpers import make_model
+    from support.helpers import make_model
 
     torch_model = make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)
     tm = load(program, radial="exact")
@@ -115,7 +115,7 @@ def test_langevin_independent_ensembles(program, qual):
     timesteps. This qualifies backend agreement, not canonical sampling itself.
     """
     from mace.calculators import MACECalculator
-    from helpers import make_model
+    from support.helpers import make_model
 
     replicas = int(os.environ.get("TM_QUAL_ENSEMBLE_REPLICAS", "4"))
     steps = int(os.environ.get("TM_QUAL_ENSEMBLE_STEPS", "200"))

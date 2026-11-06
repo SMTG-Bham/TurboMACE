@@ -293,7 +293,7 @@ struct GateOp : Op {
 };
 
 // ---------------------------------------------------------------- nl_gate
-// The NonLinear interaction block's node_div -> add -> gate chain in one pass (#23, turbomace.model.fuse_nl_gate):
+// The NonLinear interaction block's node_div -> add -> gate chain in one pass (#23, turbomace.lowering.fuse_nl_gate):
 // y = gate(x), x = m1 / (a rho + b) + res; in = [m1, rho, res]. res may hold only some of x's blocks
 // (res_blocks[j] = the x block res block j adds to); x is never stored, the backward recomputes it.
 struct NlGateOp : GateOp {

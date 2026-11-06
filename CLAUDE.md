@@ -1,66 +1,135 @@
 # TurboMACE: working notes
 
-TurboMACE is a standalone, fast inference engine for MACE interatomic potentials. It computes energy, forces and stress.
+TurboMACE is a standalone, fast inference engine for MACE interatomic potentials. It computes energy, forces
+and stress.
 
 - **Exporter:** converts a mace-torch model into an op program (a `.tmace` file).
 - **Engine:** a C++ engine runs that program with hand-written backward passes.
-- **Backends:** CPU (OpenMP + BLAS/Accelerate), CUDA and Metal (fp32 only), in fp64 or fp32 feature precision (`precision="fp64"|"fp32"`). CPU/CUDA and Metal host-array geometry/outputs are float64; resident MPS geometry/outputs are float32. Spline coefficients are double for fp64 CPU/CUDA and float for fp32/Metal.
+- **Backends:** CPU (OpenMP + BLAS/Accelerate), CUDA and Metal (fp32 only), in fp64 or fp32 feature precision
+  (`precision="fp64"|"fp32"`). CPU/CUDA and Metal host-array geometry/outputs are float64; resident MPS
+  geometry/outputs are float32. Spline coefficients are double for fp64 CPU/CUDA and float for fp32/Metal.
 - **Front ends:** a Python API, an ASE calculator, a torch-sim model and a torch autograd op.
 
 ## Rules (see CONTRIBUTING.md)
-- **Speed first** at every stage; correctness against the accuracy targets is the only thing that outranks it. Benchmark and profile every engine change. `TM_PROFILE=1` prints per-op timings.
-- **3% gate:** a PR that touches the engine reports wall time, atom-steps/s and peak memory, and a regression above 3% must be justified. Check it with `python -m bench.suite compare baseline.json candidate.json` on the same hardware and configuration, on an otherwise idle machine. Shared CI runners check execution and accuracy, not timing.
+- **Speed first** at every stage; correctness against the accuracy targets is the only thing that outranks it.
+  Benchmark and profile every engine change. `TM_PROFILE=1` prints per-op timings.
+- **3% gate:** a PR that touches the engine reports wall time, atom-steps/s and peak memory, and a regression
+  above 3% must be justified. Check it with `python -m bench.suite compare baseline.json candidate.json` on
+  the same hardware and configuration, on an otherwise idle machine. Shared CI runners check execution and
+  accuracy, not timing.
 - **Clean room.**
   - Do not read or copy code from symmetrix, torch-sim internals, cuEquivariance or openEquivariance.
   - mace-torch is allowed only as the export-time API and the numerical oracle in tests.
   - symmetrix and torch-sim may be used as black boxes (public API, benchmark numbers) only.
   - Keep any local clones of those projects outside this repository.
-- **Docs:** a change to a backend, option, environment variable, fallback or behaviour contract updates the text in the same change: `README.md` (Options, Status, Environment variables, Performance), `docs/` (`workflow/configuration.md` incl. the fallback table, `compute.md`, `validation.md` contracts and known limits, `faq.md`, `performance.md`, `installation.md`, `index.md`), `PERF_NOTES.md`, `bench/README.md`, this file and `TODO.md`.
-- **Git:** do not add AI co-author or "generated with" lines to commits, PRs or issues. A commit that works on a GitHub issue ends its title with `#<issue number>` (one commit per issue where practical).
+- **Docs:** a change to a backend, option, environment variable, fallback or behaviour contract updates the
+  text in the same change: `README.md`, the relevant `docs/` pages (`docs/guide/<topic>.md`, options and
+  environment variables in `docs/reference/configuration.md`, `docs/accuracy.md`, `docs/performance.md`,
+  `docs/faq.md`), `bench/README.md`, `CHANGELOG.md`, `TODO.md` and this file.
+- **Git:** do not add AI co-author or "generated with" lines to commits, PRs or issues. A commit that works on
+  a GitHub issue ends its title with `#<issue number>` (one commit per issue where practical).
 
 ## Environments
 
 ### Developer Mac (M1 Max)
-- **Conda env:** `turbomace` (arm64, Python 3.12, torch 2.14, mace-torch 0.3.16). Use `/opt/anaconda3/envs/turbomace/bin/python`.
-- **OpenMP workaround:** torch's bundled `libomp.dylib` was replaced by a symlink to conda's copy. This avoids the "OMP Error #15" crash from two OpenMP runtimes.
-- **Build:** `CONDA_PREFIX=/opt/anaconda3/envs/turbomace pip install --no-build-isolation -e . -Cbuild-dir=build/dev`
-- **No CUDA on the Mac.** `scripts/check_cuda_syntax.sh` runs a clang host+device semantic check of `cpp/src/cuda/*.cu` against stubs in `scripts/cuda_stub/`. It is NOT an nvcc build and cannot catch NVRTC or runtime issues.
+- **Conda env:** `turbomace` (arm64, Python 3.12, torch 2.14, mace-torch 0.3.16). Use
+  `/opt/anaconda3/envs/turbomace/bin/python`.
+- **OpenMP workaround:** torch's bundled `libomp.dylib` was replaced by a symlink to conda's copy. This avoids
+  the "OMP Error #15" crash from two OpenMP runtimes.
+- **Build:**
+  `CONDA_PREFIX=/opt/anaconda3/envs/turbomace pip install --no-build-isolation -e . -Cbuild-dir=build/dev`
+- **No CUDA on the Mac.** `scripts/check_cuda_syntax.sh` runs a clang host+device semantic check of
+  `cpp/src/cuda/*.cu` against stubs in `scripts/cuda_stub/`. It is NOT an nvcc build and cannot catch NVRTC or
+  runtime issues.
 
 ### BlueBEAR (Linux, A100)
-- **Modules:** `source scripts/cluster/env.sh` (bear-apps 2024a: CUDA 12.6.0, CMake, OpenBLAS, PyTorch 2.7.1 CUDA). Torch, CUDA and OpenBLAS must come from BEAR Apps, not pip. Do not `module purge` without reloading `bear-apps/2024a/live`.
+- **Modules:** `source scripts/cluster/env.sh` (bear-apps 2024a: CUDA 12.6.0, CMake, OpenBLAS, PyTorch 2.7.1
+  CUDA). Torch, CUDA and OpenBLAS must come from BEAR Apps, not pip. Do not `module purge` without reloading
+  `bear-apps/2024a/live`.
 - **Venv:** `.venv-cluster/` (git-ignored) layered on the module PyTorch. mace-torch is installed in it.
-- **Build:** `bash scripts/cluster/build.sh` (CPU+CUDA, sm_80). Incremental rebuild: `TURBOMACE_CUDA=ON pip install --no-build-isolation -e . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=80 -Ccmake.define.BLAS_LIBRARIES="$EBROOTOPENBLAS/lib/libopenblas.so" -Cbuild-dir=$PWD/build/cuda`.
-- **GPU jobs:** pass your project with `sbatch --account=<project>`; QOS `bbgpu`, one A100 (`--gpus=1`). Login nodes have no GPU. Per-user GPU limits apply.
-  - Batch: `sbatch --account=<project> scripts/cluster/test.slurm`, `scripts/cluster/bench.slurm`. The relax and MD scripts (`relax_*.slurm`, `md_gpu.slurm`) also need the Python environment: `sbatch --account=<project> --export=ALL,TM_ENV=<python env> ...` (BlueBEAR does not copy the shell's variables into a job, so pass them with `--export`; see the script headers).
-  - Dev loop: reserve once with `sbatch --wrap "sleep 14400"`, then run each step with `srun --jobid=<id> --overlap <script>`. Cancel the reservation when done.
+- **Build:** `bash scripts/cluster/build.sh` (CPU+CUDA, sm_80). Incremental rebuild:
+  `TURBOMACE_CUDA=ON pip install --no-build-isolation -e . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=80 -Ccmake.define.BLAS_LIBRARIES="$EBROOTOPENBLAS/lib/libopenblas.so" -Cbuild-dir=$PWD/build/cuda`.
+- **GPU jobs:** pass your project with `sbatch --account=<project>`; QOS `bbgpu`, one A100 (`--gpus=1`). Login
+  nodes have no GPU. Per-user GPU limits apply.
+  - Batch: `sbatch --account=<project> scripts/cluster/test.slurm`, `scripts/cluster/bench.slurm`. The relax
+    and MD scripts (`relax_*.slurm`, `md_gpu.slurm`) also need the Python environment:
+    `sbatch --account=<project> --export=ALL,TM_ENV=<python env> ...` (BlueBEAR does not copy the shell's
+    variables into a job, so pass them with `--export`; see the script headers).
+  - Dev loop: reserve once with `sbatch --wrap "sleep 14400"`, then run each step with
+    `srun --jobid=<id> --overlap <script>`. Cancel the reservation when done.
   - Scripts must live on RDS, not node-local `/tmp`, or compute nodes will not see them.
 - **Runtime libraries:** the CUDA module needs `libnvrtc` and `libcuda` at import time.
-- **Git push from a node without `credential-manager-core`:** `GIT_TERMINAL_PROMPT=0 git -c credential.helper='!gh auth git-credential' push`.
+- **Git push from a node without `credential-manager-core`:**
+  `GIT_TERMINAL_PROMPT=0 git -c credential.helper='!gh auth git-credential' push`.
 
 ### Conda CPU workflow (Linux or Apple Silicon)
-- `make dev` (or `bash build_tools/create_env.sh`) creates `.conda/dev` (Python 3.12, OpenBLAS, torch 2.8 CPU, mace-torch 0.3.16). `make build` rebuilds the extension, `make test` runs the CPU tests on one thread, `make bench-smoke` / `make bench-cpu` run the benchmark matrices, `make snapshot` records the exact dependencies.
-- The build is a portable Release CPU build by default (`TURBOMACE_CUDA=OFF`, `TURBOMACE_NATIVE=OFF`). Builds record compiler and BLAS/OpenMP hashes under `build/provenance/`; `bench.suite compare` requires that record. After a plain `pip install -e .`, run `python build_tools/record_build.py --build-dir <dir>`.
-- Reports under `bench/results/` and logs under `build/` are git-ignored; archive useful baselines deliberately.
+- `make dev` (or `bash build_tools/create_env.sh`) creates `.conda/dev` (Python 3.12, OpenBLAS, torch 2.8 CPU,
+  mace-torch 0.3.16). `make build` rebuilds the extension, `make test` runs the CPU tests on one thread,
+  `make bench-smoke` / `make bench-cpu` run the benchmark matrices, `make snapshot` records the exact
+  dependencies.
+- The build is a portable Release CPU build by default (`TURBOMACE_CUDA=OFF`, `TURBOMACE_NATIVE=OFF`). Builds
+  record compiler and BLAS/OpenMP hashes under `build/provenance/`; `bench.suite compare` requires that
+  record. After a plain `pip install -e .`, run `python build_tools/record_build.py --build-dir <dir>`.
+- Reports under `bench/results/` and logs under `build/` are git-ignored; archive useful baselines
+  deliberately.
 
 ### Workstation (Linux, RTX 4080 SUPER)
-- **CUDA env:** `.conda/cuda13`, a venv layered on `.conda/dev` (`--system-site-packages`) with torch 2.9.1+cu130, built with the system CUDA 13.3 (`/usr/local/cuda-13.3`), g++-15 and sm_89. Rebuild with the command in `build_tools/README.md` (CUDA development); it needs `CXXFLAGS=-I.conda/dev/include` for `cblas.h` because the venv is not Conda-activated.
-- The older `.conda/cuda` (torch 2.8.0+cu126) lost its toolkit when Ubuntu's nvcc 12.4 and g++-13 were removed. On 2 November it was rebuilt once for a CUDA 12.6 A/B with a borrowed nvcc 12.6 and the headers from the cu12 pip wheels, so it cannot be rebuilt reproducibly and imports only after `torch`. Use `.conda/cuda13`.
-- **2 November 2026:** the full suite passes (1217 passed, 122 skipped) once `test_receiver_tiling[fp32-agnesi_zbl]` uses the `path/fp32|agnesi_zbl` override (5e-6). Under the earlier 2e-6 it failed at 2.16e-6. That value is bit-identical on CUDA 12.6 and 13.3, and it comes from cuBLAS picking other GEMM kernels for tiles on this GPU, not from tiling error; `docs/workflow/accuracy.md` has the measurements.
+- **CUDA env:** `.conda/cuda13`, a venv layered on `.conda/dev` (`--system-site-packages`) with torch
+  2.9.1+cu130, built with the system CUDA 13.3 (`/usr/local/cuda-13.3`), g++-15 and sm_89. Rebuild with the
+  command in `build_tools/README.md` (CUDA development); it needs `CXXFLAGS=-I.conda/dev/include` for
+  `cblas.h` because the venv is not Conda-activated.
+- The older `.conda/cuda` (torch 2.8.0+cu126) lost its toolkit when Ubuntu's nvcc 12.4 and g++-13 were
+  removed. On 2 November it was rebuilt once for a CUDA 12.6 A/B with a borrowed nvcc 12.6 and the headers
+  from the cu12 pip wheels, so it cannot be rebuilt reproducibly and imports only after `torch`. Use
+  `.conda/cuda13`.
+- **2 November 2026:** the full suite passes (1217 passed, 122 skipped) once
+  `test_receiver_tiling[fp32-agnesi_zbl]` uses the `path/fp32|agnesi_zbl` override (5e-6). Under the earlier
+  2e-6 it failed at 2.16e-6. That value is bit-identical on CUDA 12.6 and 13.3, and it comes from cuBLAS
+  picking other GEMM kernels for tiles on this GPU, not from tiling error; the measurements were in the old
+  `docs/workflow/accuracy.md` (git history before 87e3d87; the rewritten `docs/accuracy.md` drops them).
 
 ### Both
+- **Shared checkout:** the BlueBEAR checkout on RDS is also the Windows working copy (`Z:\TurboMACE\TurboMACE`,
+  Git Bash `/z/TurboMACE/TurboMACE`). `.gitattributes` forces LF in the working tree; keep LF when editing
+  on Windows.
 - **e3nn with torch>=2.6:** set `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`. The tests and the CLI already set it.
-- **Models:** MACE-MP-0 medium is fetched into `~/.cache/mace/` by `mace_mp(model='medium')`. The GPU benchmarks use a MACE-OMAT-0 medium model.
+- **Models:** MACE-MP-0 medium is fetched into `~/.cache/mace/` by `mace_mp(model='medium')`. The GPU
+  benchmarks use a MACE-OMAT-0 medium model.
 
 ## Commands
-- **Audit contracts (30 October):** `species_of` and `elements=` require integer atomic numbers in `[0, 118]` supported by the model. MD/relax batch limits are positive integers or `None`; relaxation additionally rejects non-finite thresholds/pressure and non-integer steps. `Program.add_tensor` owns a copy and preserves existing names after loading. CPU fp32 benchmarks run normally; reports record selected CPU ISA/extension plus `TM_ISA`/`TM_PLAN`, so regenerate older comparison baselines.
+- **Audit contracts (30 October):** `species_of` and `elements=` require integer atomic numbers in `[0, 118]`
+  supported by the model. MD/relax batch limits are positive integers or `None`; relaxation additionally
+  rejects non-finite thresholds/pressure and non-integer steps. `Program.add_tensor` owns a copy and preserves
+  existing names after loading. CPU fp32 benchmarks run normally; reports record selected CPU ISA/extension
+  plus `TM_ISA`/`TM_PLAN`, so regenerate older comparison baselines.
 - **All CPU tests:** `python -m pytest -q -W ignore tests/ -m "not cuda and not slow"`.
-- **CUDA tests (GPU node):** `python -m pytest -q -W ignore tests/test_cuda.py` (CUDA vs CPU engine, fp32 vs mace-torch, determinism, graph replay) and `tests/test_torchsim.py`.
-- **One test:** `python -m pytest -q -W ignore tests/test_cuda.py -k <name>`.
-- **Benchmarks:** `python -m bench.suite list|run|compare --config bench/configs/<name>.json`. Configs: `smoke` (5 cases), `cpu` (22), `cuda` (15), `torchsim` (7, mixed CPU/GPU), `scaling` (9, heavy CPU). Seeded synthetic models need no download. Compare the same scope (`graph`, `e2e`, `ase`, `torchsim`, `neighbors`), outputs, batch size, device and precision. The older scripts `bench/bench_cpu.py`, `bench_gpu.py`, `bench_torchsim.py` are what `bench.suite` wraps. Profile with `TM_PROFILE=1`.
-- **Test counts after merging ls_dev and removing duplicated parity tests (1 November, A100 node):** CPU (`-m "not cuda and not slow"`) 828 passed / 89 skipped in 4.0 min; CUDA (`-m cuda`, includes the 2-GPU multi-GPU tests) 317 passed in 18.6 min; `tests/test_mace_off.py` 2 passed with `TM_MACE_OFF_DIR`. Parity of every model variant with the CPU engine and mace-torch lives only in `tests/qualification/test_q1_parity.py`.
-- **Latest full test counts (28 October follow-up):** CPU-only environment 651 passed/322 skipped under each of `base`, `v3`, `v4`; CUDA environment 885 passed/88 skipped (87 Metal/MPS, one optional alchemiops comparison). Includes slow qualification and a cached checkpoint. See `docs/workflow/validation-2026-10-28.md` for scope, commands and unresolved timing gates. Run the suite under each module too: `TM_ISA=base`, `TM_ISA=v3` (the default picks `v4` on AVX-512 machines).
-- **CPU optimisation loop:** reserve an exclusive node on `icelake-shared` (the PyTorch module only exists for Ice Lake and A100 nodes) and run steps with `srun --jobid=<id> --overlap -n 1 -c 16 <script>`. **Always pass `-n 1`**: without it `srun` launches several copies of the command and the benchmarks fight each other. Profile with `TM_PROFILE=1` aggregated over calls; check why a loop is slow with `g++ -O3 -march=native -fopt-info-vec-missed` (fused 8-lane accumulator loops were silently scalar). Compare against symmetrix on the same node, not across jobs.
-- **Timing GPU changes:** use event-timed steady-state loops (30+ calls after warm-up). A single first call per process can stall about 10 ms. Nsight counters are not permitted on BlueBEAR (`ERR_NVGPUCTRPERM`); use torch.profiler/CUPTI kernel times or `TM_PROFILE=1`.
+- **CUDA tests (GPU node):** `python -m pytest -q -W ignore tests/backends/cuda/test_cuda.py` (CUDA vs CPU
+  engine, fp32 vs mace-torch, determinism, graph replay) and `tests/interfaces/test_torchsim.py`.
+- **One test:** `python -m pytest -q -W ignore tests/backends/cuda/test_cuda.py -k <name>`.
+- **Benchmarks:** `python -m bench.suite list|run|compare --config bench/configs/<name>.json`. Configs:
+  `smoke` (5 cases), `cpu` (22), `cuda` (15), `torchsim` (7, mixed CPU/GPU), `scaling` (9, heavy CPU). Seeded
+  synthetic models need no download. Compare the same scope (`graph`, `e2e`, `ase`, `torchsim`, `neighbors`),
+  outputs, batch size, device and precision. The older scripts `bench/bench_cpu.py`, `bench_gpu.py`,
+  `bench_torchsim.py` are what `bench.suite` wraps. Profile with `TM_PROFILE=1`.
+- **Test counts after merging ls_dev and removing duplicated parity tests (1 November, A100 node):** CPU
+  (`-m "not cuda and not slow"`) 828 passed / 89 skipped in 4.0 min; CUDA (`-m cuda`, includes the 2-GPU
+  multi-GPU tests) 317 passed in 18.6 min; `tests/parity/test_mace_off.py` 2 passed with `TM_MACE_OFF_DIR`.
+  Parity of every model variant with the CPU engine and mace-torch lives only in
+  `tests/qualification/test_q1_parity.py`.
+- **Latest full test counts (28 October follow-up):** CPU-only environment 651 passed/322 skipped under each
+  of `base`, `v3`, `v4`; CUDA environment 885 passed/88 skipped (87 Metal/MPS, one optional alchemiops
+  comparison). Includes slow qualification and a cached checkpoint. See
+  `archive/reports/validation-2026-10-28.md` for scope, commands and unresolved timing gates. Run the suite
+  under each module too: `TM_ISA=base`, `TM_ISA=v3` (the default picks `v4` on AVX-512 machines).
+- **CPU optimisation loop:** reserve an exclusive node on `icelake-shared` (the PyTorch module only exists for
+  Ice Lake and A100 nodes) and run steps with `srun --jobid=<id> --overlap -n 1 -c 16 <script>`. **Always pass
+  `-n 1`**: without it `srun` launches several copies of the command and the benchmarks fight each other.
+  Profile with `TM_PROFILE=1` aggregated over calls; check why a loop is slow with
+  `g++ -O3 -march=native -fopt-info-vec-missed` (fused 8-lane accumulator loops were silently scalar). Compare
+  against symmetrix on the same node, not across jobs.
+- **Timing GPU changes:** use event-timed steady-state loops (30+ calls after warm-up). A single first call
+  per process can stall about 10 ms. Nsight counters are not permitted on BlueBEAR (`ERR_NVGPUCTRPERM`); use
+  torch.profiler/CUPTI kernel times or `TM_PROFILE=1`.
 
 ## Environment variables
 | Variable | Effect |
@@ -91,7 +160,7 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_PAIR_GRID=0` | CPU and CUDA: element-pair spline tables on one shared grid instead of a grid per pair (`RadialOp::per_pair`, `pseg_*`; #23 pairrep, A/B). `TM_GRID_STEPS=0`: power-of-two interval counts only; `TM_PAIR_SEGS=n`: segments per pair grid (default 128). Metal always uses the shared grid |
 | `TM_PAIR_DEDUP=0` | One spline table per unordered element pair; by default pairs with equal `radii[s] + radii[t]` share one (bit-identical; `RadialOp::prepare_tables`, #23 pairrep, A/B). Pair-input (NonLinear) tables are never shared. |
 | `TM_ZBL_SKIP=0` | CPU and CUDA: full ZBL evaluation of every edge instead of returning beyond the covalent radii (A/B, bit-identical) |
-| `TM_NL_FUSE=0` | CPU and CUDA: no `nl_gate` fusion of the NonLinear block's `node_div -> add -> gate` (`tmace::fuse_nl_gate` in `tmace_reader.cpp`, also used by `model.fuse_nl_gate`; read at load; #23, A/B) |
+| `TM_NL_FUSE=0` | CPU and CUDA: no `nl_gate` fusion of the NonLinear block's `node_div -> add -> gate` (`tmace::fuse_nl_gate` in `tmace_reader.cpp`, also used by `lowering.fuse_nl_gate`; read at load; #23, A/B) |
 | `TM_EMB_SYSTEM=0` | Joint embedding with per-system features only: per-atom rows from `joint_embedding` on every call instead of `graph_embedding`'s cached `[S, D]` rows gathered by the engine (`set_input(..., per_system=True)` / `set_input_ptr(..., per_system=True)`, `node_input` reads `g.system`) (#23, A/B) |
 | `TM_INPUT_GRAPH=0` | CUDA: no graph replay with node inputs (the old rule); by default `compute` stages each input into `st_in` and the captured graph reads it there (#23, A/B) |
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
@@ -102,173 +171,640 @@ TurboMACE is a standalone, fast inference engine for MACE interatomic potentials
 | `TM_SKIP_GHOSTS=0` | CPU engine with a domain halo: process the ghost rows in every layer instead of sorting them last and skipping them after the first interaction layer (A/B) |
 
 ## Layout
-- `python/turbomace/export/mace_export.py`: the exporter. It probes linear maps, CG coefficients and gates, and reads stored U buffers.
+- `python/turbomace/export/mace_export.py`: the exporter. It probes linear maps, CG coefficients and gates,
+  and reads stored U buffers.
 - `python/turbomace/reference/executor.py`: torch reference executor for the op program (validation only).
-- `python/turbomace/model.py`: program-to-engine lowering and the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`). `precision` picks `Engine`/`EngineF32` (CPU) or `CudaEngine`/`CudaEngineF32` (CUDA). On CUDA, `compute` uses the GPU neighbour list from 128 atoms per call (`_CUDA_NL_MIN_ATOMS`; the GPU path costs ~0.9 ms fixed per call) and chunks under the relax atom budget with OOM back-off.
+- `python/turbomace/lowering.py`: Python wrappers of the native lowering (`lower`, `fuse_nl_gate`,
+  `ACT_CODES`, `RESERVED`); the lowering itself is in `cpp/src/common/tmace_reader.cpp`.
+- `python/turbomace/{_validation,_batching}.py`: argument checks shared by the constructors and drivers, and
+  the batch handling (atom budget, element groups, OOM halving) shared by the md and relax drivers.
+- `python/turbomace/model.py`: the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`), `as_model`,
+  `default_spline_budget`. `precision` picks `Engine`/`EngineF32` (CPU) or `CudaEngine`/`CudaEngineF32`
+  (CUDA). On CUDA, `compute` uses the GPU neighbour list from 128 atoms per call (`_CUDA_NL_MIN_ATOMS`; the
+  GPU path costs ~0.9 ms fixed per call) and chunks under the relax atom budget with OOM back-off.
 - `python/turbomace/{ase,torchsim,torch_op,neighbors,embedding}.py`: front ends.
-  - `torchsim.py` keeps a Verlet-skin neighbour list, does one device sync per step, and caches the system/species keys. Its strain-aware skin rule lives in `neighbors.skin_reference`/`skin_bound`, shared with the relaxer.
-- `python/turbomace/multi.py`: `MultiGPU` (#37), one model per CUDA device; `compute`/`relax`/`md` split a batch by atom count (`split_by_work`) and run each device's share in a thread (the engine releases the GIL); MD passes global `structure_ids` so initial velocities follow the structure. Tests: `tests/test_multi_gpu.py` (needs 2 GPUs); benchmark `bench/multi_gpu.py`.
-- `python/turbomace/domain.py`: `DomainDecomposition` (#38), one structure across GPUs (one process per GPU, NCCL via `torch.distributed`, `init_from_slurm`). Slabs along the widest periodic direction; ghosts within one cutoff at explicit images (split direction non-periodic locally), owned receivers only. Engine side: `CudaEngine.set_halo` (send/recv row lists per peer in input order, Python-owned buffers, a callback that moves them); `halo_exchange` runs for every node value a layer after the first reads at edges' senders (`halo_values`: conv's input features and edge_mlp's sender term `in[1]` of attention blocks; before the first such reader, gradients returned after its backward, added per peer in order, ghost rows zeroed; the same rule in the CPU engine); ghost rows get no energy seed (`k_fill_owned`); no CUDA-graph capture while a halo is set. A row may appear only once per peer (the driver rejects slabs + two cutoffs longer than a period). Tests: `tests/test_domain.py` (two spawned processes, needs 2 GPUs); `tests/test_cuda_halo.py` (one process, periodic images as explicit ghosts with `set_halo` and `set_owned_rows`, 11 variants incl. attention's edge_mlp sender term, fp64/fp32, tile_rows 0/32, #23).
-- `python/turbomace/dd/` (#39): the scalable version. `grid.py` (3D grid over the periodic cell, `directions` = the up to 26 neighbour offsets across split axes, image shifts; axes with one domain stay periodic locally; per-axis cut planes `cuts`, even by default (`uniform` keeps the floor-based owner), moved by `Grid.balance`/`balanced_cuts` from per-axis work histograms summed over the ranks, every slab at least one halo thick, #43), `comm.py` (`Comm.exchange`: one segment per direction, posted in direction order on both sides so messages pair without tags, self copies local; NCCL `batch_isend_irecv`, or gloo staged through the host so more ranks than GPUs can be tested), `system.py` (`DistributedAtoms`: per-rank ids/positions/velocities/numbers/masses/image counters, built from a unit cell or a replicated structure; `_hash_normal` draws id-based noise), `driver.py` (`DomainSystem`: ghosts, neighbour list with `receiver_limit` so ghosts get no edges, engine halo installed for each compute call only; `md` (`ensemble=NVE()` or `NVT(Langevin())`) with rebuild and migration past half the skin; load balance (#43): `build` records `atom_edges` and the max/mean of owned, ghosts and edges in `stats`, `compute` times each rank's own work (exchange waits excluded), `imbalance()`, `rebalance(by)` moves the cuts and sends atoms to their new owners with an all-to-all (`_redistribute`), `md(balance=threshold)` checks at rebuilds; `checkpoint`/`restart`: one file per rank under `step<n>/`, `latest` moved after every rank has written, restart on any grid reads only overlapping saved domains; `first_step` keeps Langevin noise as in an unbroken run), `io.py` (`convert`: a structure file streamed once, chunk by chunk, into spatial blocks in the checkpoint layout, read per rank with `restart`; `read_gro`/`read_pdb` with vectorised fixed-width parsing and GROMACS element rules), checkpoints and blocks are per-part directories of `.npy` arrays plus `meta.json` (with `cuts` when uneven), `traj.py` (one append-only trajectory file per rank, frame records with ids; a restart cuts frames after its step; `read_frames` gathers by id). The per-layer exchange runs in column chunks through `halo_buffer_mb` buffers. Tests: `tests/test_dd.py` (8 gloo ranks on 2 GPUs; restart 8 -> 4 ranks), `tests/test_dd_io.py` (CPU: GRO/PDB to blocks, loaded on 1-8 ranks). Launch: `scripts/cluster/dd_md.slurm` (checkpoints and resumes).
-- `lammps/` (#40): `pair_style turbomace` (and `turbomace/kk` when built with `TURBOMACE_KOKKOS=ON`) as a LAMMPS plugin (`turbomaceplugin.so`, `plugin load`). No Python: the plugin links `libturbomace_lammps.so` (CMake target `turbomace_lammps` in the main build, `cpp/bindings/lammps_api.cpp` + the CPU sources + `turbomace_cuda`), whose C table `cpp/include/turbomace/lammps_api.h` (v4: `load` (device < 0: CPU engines, `cpp/bindings/lammps_cpu.cpp` compiled twice for fp64/fp32), `destroy`, `info` (`on_cpu`), `compute` with `TM_DEVICE_INPUTS/OUTPUTS/EXCHANGE` flags, `cuda_devices`; the library builds without CUDA too) reads `.tmace` files with the native reader `cpp/src/tmace_reader.cpp` (safetensors + a small JSON parser + the canonical lowering also used by `turbomace.model.lower`; `_core._read_tmace` exposes it, `tests/test_tmace_reader.py` checks file/in-memory parity, and `tests/test_lowering_contract.py` checks frozen pre-consolidation lowering and fusion expectations). Per step: the graph (all skin-list pairs, owned receivers) rebuilt only when LAMMPS rebuilds its list (`neighbor->ago == 0`); `build_halo` finds each ghost's owner (rank, row) with a two-column host `forward_comm` and builds engine peers: images of own rows (peer rank -1, device copies; with only those, one buffer serves as send and receive) first, then one peer per (owning rank, image number) exchanged with MPI Isend/Irecv on a duplicated communicator (`exchange`), staged through pinned host memory or, with `TM_DEVICE_EXCHANGE` (`pair_style ... gpu_aware yes|auto`, default no), device buffers. BlueBEAR's OpenMPI 5.0.3 is CUDA-aware but only through UCX: `mpirun --mca pml ucx` (or `OMPI_MCA_pml=ucx`); its default single-node `pml ob1` segfaults on device pointers although `MPIX_Query_cuda_support()` says yes (this also crashed symmetrix with `gpu/aware on`). `device cpu|cuda|auto` picks the engine. `set_owned_rows` makes the engine skip ghost rows in tiled layers. Forces on ghosts are added to `f` (newton pair sums them); the virial is the engine's edge virial (`no_virial_fdotr_compute`). `pair_turbomace_kokkos.cpp`: x read in place from the KOKKOS view (double, legacy LayoutRight), edges built on the device from the KOKKOS full list, forces/eatom added on the device, `gpu_aware_flag` selects device exchange; the halo discovery uses the host path of `CommKokkos` (the pair is not a `KokkosBase`); device lambdas need public enclosing methods (nvcc). Build: `scripts/lammps/fetch_headers.sh`, `lammps/CMakeLists.txt` (`LAMMPS_HEADER_DIR`, `TURBOMACE_LAMMPS_LIBRARY`; KOKKOS: `nvcc_wrapper` as compiler, `LAMMPS_BUILD_DIR`, `Kokkos_ARCH`; Kokkos symbols resolve from `lmp`); BlueBEAR `scripts/cluster/build_lammps_plugin.sh` and `scripts/cluster/lammps_env.sh` (the LAMMPS module needs `module unload CMake` first; the BEAR LAMMPS KOKKOS is OpenMP only, so the KOKKOS variant was tested with a self-built CUDA KOKKOS LAMMPS 30Sep2026). KOKKOS runs need `-pk kokkos newton on neigh half` (KOKKOS refuses `neigh full` with newton on; the pair requests its own full list). Tests: `tests/test_lammps.py` (`TM_LAMMPS_PLUGIN`, `TM_LAMMPS_RUN`; `TM_LAMMPS_KK_PLUGIN`, `TM_LAMMPS_KK_RUN`).
-- `python/turbomace/relax/`: batched relaxation without torch-sim (`relax(structures, model, optimizer=LBFGS(), cell=ExpCell())`, see `docs/workflow/relax.md`; open items and how to pick the work up are in `TODO.md`). Since #48 the optimiser and the cell are objects (no strings, `optimizer_kwargs`, `relax_cell` or `pressure` keywords).
+  - `torchsim.py` keeps a Verlet-skin neighbour list, does one device sync per step, and caches the
+    system/species keys. Its strain-aware skin rule lives in `neighbors.skin_reference`/`skin_bound`, shared
+    with the relaxer.
+- `python/turbomace/multi_gpu.py`: `MultiGPU` (#37), one model per CUDA device; `compute`/`relax`/`md` split a
+  batch by atom count (`split_by_work`) and run each device's share in a thread (the engine releases the GIL);
+  MD passes global `structure_ids` so initial velocities follow the structure. Tests:
+  `tests/backends/cuda/test_multi_gpu.py` (needs 2 GPUs); benchmark `bench/multi_gpu.py`.
+- Engine halo (#38; the slab `DomainDecomposition` of `domain.py` that introduced it was removed in favour of
+  `domain_decomposition/`): `CudaEngine.set_halo` (send/recv row lists per peer in input order, Python-owned
+  buffers, a callback that moves them); `halo_exchange` runs for every node value a layer after the first
+  reads at edges' senders (`halo_values`: conv's input features and edge_mlp's sender term `in[1]` of
+  attention blocks; before the first such reader, gradients returned after its backward, added per peer in
+  order, ghost rows zeroed; the same rule in the CPU engine); ghost rows get no energy seed (`k_fill_owned`);
+  no CUDA-graph capture while a halo is set. A row may appear only once per peer. Test:
+  `tests/backends/cuda/test_cuda_halo.py` (one process, periodic images as explicit ghosts with `set_halo` and
+  `set_owned_rows`, 11 variants incl. attention's edge_mlp sender term, fp64/fp32, tile_rows 0/32, #23).
+- `python/turbomace/domain_decomposition/` (#39, formerly `dd/`): one structure over many GPUs (one process
+  per GPU, `torch.distributed`, `init_from_slurm` in `comm.py`). `md.py` (`md_domains`, `run_md`: the
+  low-level MD loop on a `DomainSystem`, `SkinRule`, `_DomainState`) and `relax.py` (`relax_domains`,
+  `DistLayout`) are the `md(..., domains=)`/`relax(..., domains=)` drivers (formerly `md/domains.py`,
+  `relax/domains.py`; loaded on first use). `grid.py` (3D grid over the periodic cell, `directions`
+  = the up to 26 neighbour offsets across split axes, image shifts; axes with one domain stay periodic
+  locally; per-axis cut planes `cuts`, even by default (`uniform` keeps the floor-based owner), moved by
+  `Grid.balance`/`balanced_cuts` from per-axis work histograms summed over the ranks, every slab at least one
+  halo thick, #43), `comm.py` (`Comm.exchange`: one segment per direction, posted in direction order on both
+  sides so messages pair without tags, self copies local; NCCL `batch_isend_irecv`, or gloo staged through the
+  host so more ranks than GPUs can be tested), `system.py` (`DistributedAtoms`: per-rank
+  ids/positions/velocities/numbers/masses/image counters, built from a unit cell or a replicated structure;
+  `_hash_normal` draws id-based noise), `driver.py` (`DomainSystem`: ghosts, neighbour list with
+  `receiver_limit` so ghosts get no edges, engine halo installed for each compute call only; `md`
+  (`ensemble=NVE()` or `NVT(Langevin())`) with rebuild and migration past half the skin; load balance (#43):
+  `build` records `atom_edges` and the max/mean of owned, ghosts and edges in `stats`, `compute` times each
+  rank's own work (exchange waits excluded), `imbalance()`, `rebalance(by)` moves the cuts and sends atoms to
+  their new owners with an all-to-all (`_redistribute`), `md(balance=threshold)` checks at rebuilds;
+  `checkpoint`/`restart`: one file per rank under `step<n>/`, `latest` moved after every rank has written,
+  restart on any grid reads only overlapping saved domains; `first_step` keeps Langevin noise as in an
+  unbroken run), `io.py` (`convert`: a structure file streamed once, chunk by chunk, into spatial blocks in
+  the checkpoint layout, read per rank with `restart`; `read_gro`/`read_pdb` with vectorised fixed-width
+  parsing and GROMACS element rules), checkpoints and blocks are per-part directories of `.npy` arrays plus
+  `meta.json` (with `cuts` when uneven), `traj.py` (one append-only trajectory file per rank, frame records
+  with ids; a restart cuts frames after its step; `read_frames` gathers by id). The per-layer exchange runs in
+  column chunks through `halo_buffer_mb` buffers. Tests in `tests/domain_decomposition/`:
+  `test_domain_decomposition.py` (8 gloo ranks on 2 GPUs; restart 8 -> 4 ranks), `test_domain_io.py` (CPU:
+  GRO/PDB to blocks, loaded on 1-8 ranks), `test_run_md.py`, `test_domain_grid.py`. Launch:
+  `scripts/cluster/dd_md.slurm` (checkpoints and resumes).
+- `lammps/` (#40): `pair_style turbomace` (and `turbomace/kk` when built with `TURBOMACE_KOKKOS=ON`) as a
+  LAMMPS plugin (`turbomaceplugin.so`, `plugin load`). No Python: the plugin links `libturbomace_lammps.so`
+  (CMake target `turbomace_lammps` in the main build, `cpp/bindings/lammps_api.cpp` + the CPU sources +
+  `turbomace_cuda`), whose C table `cpp/include/turbomace/lammps_api.h` (v4: `load` (device < 0: CPU engines,
+  `cpp/bindings/lammps_cpu.cpp` compiled twice for fp64/fp32), `destroy`, `info` (`on_cpu`), `compute` with
+  `TM_DEVICE_INPUTS/OUTPUTS/EXCHANGE` flags, `cuda_devices`; the library builds without CUDA too) reads
+  `.tmace` files with the native reader `cpp/src/common/tmace_reader.cpp` (safetensors + a small JSON parser + the
+  canonical lowering also used by `turbomace.lowering.lower`; `_core._read_tmace` exposes it,
+  `tests/export/test_tmace_reader.py` checks file/in-memory parity, and
+  `tests/export/test_lowering_contract.py` checks frozen pre-consolidation lowering and fusion expectations).
+  Per step: the graph (all skin-list pairs, owned receivers) rebuilt only when LAMMPS rebuilds its list
+  (`neighbor->ago == 0`); `build_halo` finds each ghost's owner (rank, row) with a two-column host
+  `forward_comm` and builds engine peers: images of own rows (peer rank -1, device copies; with only those,
+  one buffer serves as send and receive) first, then one peer per (owning rank, image number) exchanged with
+  MPI Isend/Irecv on a duplicated communicator (`exchange`), staged through pinned host memory or, with
+  `TM_DEVICE_EXCHANGE` (`pair_style ... gpu_aware yes|auto`, default no), device buffers. BlueBEAR's OpenMPI
+  5.0.3 is CUDA-aware but only through UCX: `mpirun --mca pml ucx` (or `OMPI_MCA_pml=ucx`); its default
+  single-node `pml ob1` segfaults on device pointers although `MPIX_Query_cuda_support()` says yes (this also
+  crashed symmetrix with `gpu/aware on`). `device cpu|cuda|auto` picks the engine. `set_owned_rows` makes the
+  engine skip ghost rows in tiled layers. Forces on ghosts are added to `f` (newton pair sums them); the
+  virial is the engine's edge virial (`no_virial_fdotr_compute`). `pair_turbomace_kokkos.cpp`: x read in place
+  from the KOKKOS view (double, legacy LayoutRight), edges built on the device from the KOKKOS full list,
+  forces/eatom added on the device, `gpu_aware_flag` selects device exchange; the halo discovery uses the host
+  path of `CommKokkos` (the pair is not a `KokkosBase`); device lambdas need public enclosing methods (nvcc).
+  Build: `scripts/lammps/fetch_headers.sh`, `lammps/CMakeLists.txt` (`LAMMPS_HEADER_DIR`,
+  `TURBOMACE_LAMMPS_LIBRARY`; KOKKOS: `nvcc_wrapper` as compiler, `LAMMPS_BUILD_DIR`, `Kokkos_ARCH`; Kokkos
+  symbols resolve from `lmp`); BlueBEAR `scripts/cluster/build_lammps_plugin.sh` and
+  `scripts/cluster/lammps_env.sh` (the LAMMPS module needs `module unload CMake` first; the BEAR LAMMPS KOKKOS
+  is OpenMP only, so the KOKKOS variant was tested with a self-built CUDA KOKKOS LAMMPS 30Sep2026). KOKKOS
+  runs need `-pk kokkos newton on neigh half` (KOKKOS refuses `neigh full` with newton on; the pair requests
+  its own full list). Tests: `tests/interfaces/test_lammps.py` (`TM_LAMMPS_PLUGIN`, `TM_LAMMPS_RUN`;
+  `TM_LAMMPS_KK_PLUGIN`, `TM_LAMMPS_KK_RUN`).
+- `python/turbomace/relax/`: batched relaxation without torch-sim
+  (`relax(structures, model, optimizer=LBFGS(), cell=ExpCell())`, see `docs/guide/relax.md`; open items and
+  how to pick the work up are in `TODO.md`). Since #48 the optimiser and the cell are objects (no strings,
+  `optimizer_kwargs`, `relax_cell` or `pressure` keywords).
   - `cell.py`: log-strain cell variable, fixed-order `expm`, Fréchet derivative.
-  - `filters.py`: cell filters `NoCell`, `ExpCell(pressure, mask, hydrostatic_strain, constant_volume)` (wraps `cell.py`; owns the cell rows' geometry, gradient with the pressure, constraint projections and clamped update); `FrechetCell` (`ExpCell` plus `cell_factor`), `UnitCell` (linear `F`, exact `(W + pV) F^-T`, Tadmor et al. 1999) and `StrainCell` (symmetric strain, `relax_positions = False`: the driver zeroes atom steps and drops atom forces from convergence), #45; `CellFilter` is the base for new filters (`supports_domains`: only NoCell/ExpCell/FrechetCell run with `domains=`, the others raise NotImplementedError). Tests: `tests/test_relax_filters.py`. `CellFilter.stiffness_scale(ref_cell, n_atoms)` (default `None`; #45) is the factor between a stiffness tensor and the Hessian in the filter's cell variable (`ExpCell` implements it), read by `CellAwareBFGS` from `Layout.cell_sys/cell_dense/cell_scale`.
-  - `optimizers.py`: FIRE, FIRE 2.0 (`abc=True`: ABC-FIRE; Algorithm 2 and Table 1 of Guenole et al. 2020 since #45), L-BFGS, BFGS, CellAwareBFGS (#45: elastic prior on the cell block, seeded in place from `Layout.cell_sys`/`cell_dense`/`cell_scale` built from host data by `Layout.cell_index`, so no host sync; scale from `CellFilter.stiffness_scale`) on packed rows with a per-system live mask; validated constructors (`params`), `repr`, `to_dict`/`Optimizer.from_dict` (class registry); the driver runs `optimizer.fresh()` (a deep copy: L-BFGS keeps a history head), so one object can drive concurrent runs. `make_optimizer`/`OPTIMIZERS` remain as an internal name registry (benchmarks).
-  - `optimizers.MDMin` (quick-min) and `linesearch.py` (#45): `LBFGSLineSearch`, `BFGSLineSearch` on `LineSearchOptimizer` (strong-Wolfe Alg. 3.5/3.6 of Nocedal and Wright as a per-system state machine: each driver step evaluates one trial point; `needs_energy` optimisers get `step(..., energy=)`, the filter's `objective` E or E + pV; `steps` counts evaluations; at the step limit mid line search the driver moves the system back to the line's best evaluated point via the generic `Optimizer.retreat` hook (default None) and evaluates once more, uncounted; per-system L-BFGS history head). Domains: allowed (dense ones gathered by `tags`), not yet run on GPUs. Tests: `tests/test_relax_linesearch.py` (ASE black box; run with `OMP_NUM_THREADS=1` on a shared node: ASE's FrechetCellFilter scipy calls are 20x slower under thread contention).
-  - `precon.py` (#45): `PreconLBFGS`, `PreconFIRE` with the `Exp` preconditioner (Packwood et al. JCP 144, 164109 (2016)): per-system metric graph rebuilt from each system's own reference geometry (`p_ref`/`p_rcell`, kept through refills, so batch-invariant), `mu`/`mu_c` from a probe evaluation (eq. 14), Armijo line search (Appendix A), direct (per-system `splu`, host) or batched CG (device) solve. They set `uses_context = True`: the driver passes `step(..., ctx=StepContext(...))` (geometry and the objective `E` or `E + pV`). Not over domains (`NotImplementedError`). Tests: `tests/test_relax_precon.py`.
+  - `filters.py`: cell filters `NoCell`, `ExpCell(pressure, mask, hydrostatic_strain, constant_volume)` (wraps
+    `cell.py`; owns the cell rows' geometry, gradient with the pressure, constraint projections and clamped
+    update); `FrechetCell` (`ExpCell` plus `cell_factor`), `UnitCell` (linear `F`, exact `(W + pV) F^-T`,
+    Tadmor et al. 1999) and `StrainCell` (symmetric strain, `relax_positions = False`: the driver zeroes atom
+    steps and drops atom forces from convergence), #45; `CellFilter` is the base for new filters
+    (`supports_domains`: only NoCell/ExpCell/FrechetCell run with `domains=`, the others raise
+    NotImplementedError). Tests: `tests/relax/test_relax_filters.py`.
+    `CellFilter.stiffness_scale(ref_cell, n_atoms)` (default `None`; #45) is the factor between a stiffness
+    tensor and the Hessian in the filter's cell variable (`ExpCell` implements it), read by `CellAwareBFGS`
+    from `Layout.cell_sys/cell_dense/cell_scale`.
+  - `optimizers.py`: FIRE, FIRE 2.0 (`abc=True`: ABC-FIRE; Algorithm 2 and Table 1 of Guenole et al. 2020
+    since #45), L-BFGS, BFGS, CellAwareBFGS (#45: elastic prior on the cell block, seeded in place from
+    `Layout.cell_sys`/`cell_dense`/`cell_scale` built from host data by `Layout.cell_index`, so no host sync;
+    scale from `CellFilter.stiffness_scale`) on packed rows with a per-system live mask; validated
+    constructors (`params`), `repr`, `to_dict`/`Optimizer.from_dict` (class registry); the driver runs
+    `optimizer.fresh()` (a deep copy: L-BFGS keeps a history head), so one object can drive concurrent runs.
+    `make_optimizer`/`OPTIMIZERS` remain as an internal name registry (benchmarks).
+  - `optimizers.MDMin` (quick-min) and `linesearch.py` (#45): `LBFGSLineSearch`, `BFGSLineSearch` on
+    `LineSearchOptimizer` (strong-Wolfe Alg. 3.5/3.6 of Nocedal and Wright as a per-system state machine: each
+    driver step evaluates one trial point; `needs_energy` optimisers get `step(..., energy=)`, the filter's
+    `objective` E or E + pV; `steps` counts evaluations; at the step limit mid line search the driver moves
+    the system back to the line's best evaluated point via the generic `Optimizer.retreat` hook (default None)
+    and evaluates once more, uncounted; per-system L-BFGS history head). Domains: allowed (dense ones gathered
+    by `tags`), not yet run on GPUs. Tests: `tests/relax/test_relax_linesearch.py` (ASE black box; run with
+    `OMP_NUM_THREADS=1` on a shared node: ASE's FrechetCellFilter scipy calls are 20x slower under thread
+    contention).
+  - Remaining #45 optimisers (item 13): `ConjugateGradient` (`linesearch.py`, Polak-Ribiere+ on the
+    `LineSearchOptimizer` base; the base's `direction_chosen` hook records the direction actually taken; first
+    trial by N&W eq. 3.60; ASE's `SciPyFminCG`; `SciPyFminBFGS` ~ `BFGSLineSearch`), `GradientDescent`
+    (`optimizers.py`, torch-sim's `gradient_descent`, `cell_lr` on the cell rows via `cell_row_mask`),
+    `hessian.py`: `RFO` (augmented-Hessian lowest eigenvector) and `TrustRegionQuasiNewton` (N&W Alg. 4.1/4.3
+    from `eigh` of the BFGS Hessian `B`, eq. 6.19; rejected trials restart from the last accepted point,
+    `retreat` back to it; the stand-in for ASE's `GoodOldQuasiNewton`), both dense `B` per system (tag
+    `"dense"`, padded with `alpha I`), `gpmin.py`: `GPMin` (Garijo del Rio et al. 2019, squared-exponential GP
+    with gradient observations, prior = max energy, batched inner L-BFGS on the posterior mean with fixed
+    iterations, `hist_*` observation slots with a per-system head; kernel `(M(3n+1))^2`, 1 GiB budget per
+    step). None run with `domains=` (not in `DOMAIN_OPTIMIZERS`). Batch invariance: exact for all but GPMin
+    (1e-10 eV: the batched Cholesky rounds differently with the batch's padding). Tests:
+    `tests/relax/test_relax_more_optimizers.py`.
+  - `precon.py` (#45): `PreconLBFGS`, `PreconFIRE` with the `Exp` preconditioner (Packwood et al. JCP 144,
+    164109 (2016)): per-system metric graph rebuilt from each system's own reference geometry
+    (`p_ref`/`p_rcell`, kept through refills, so batch-invariant), `mu`/`mu_c` from a probe evaluation (eq.
+    14), Armijo line search (Appendix A), direct (per-system `splu`, host) or batched CG (device) solve. They
+    set `uses_context = True`: the driver passes `step(..., ctx=StepContext(...))` (geometry and the objective
+    `E` or `E + pV`). Not over domains (`NotImplementedError`). Tests: `tests/relax/test_relax_precon.py`.
   - `driver.py`: queue, in-flight refill (`refill="auto"` is a ski-rental rule), one host sync per step.
-  - Clean room: written from the papers. torch-sim and ASE are oracles in tests and benchmarks only. Do not read PhaseFinder's `fastrelax.py`, which was written against torch-sim internals.
-  - Tests use a duck-typed Lennard-Jones model (`tests/relax_helpers.py`).
-- `python/turbomace/constraints.py` (#45): constraints for `md(..., constraints=)` and `relax(..., constraints=)` (default `"auto"`: each structure's ASE `atoms.constraints` via `todict()`, unknown ones raise; a list for all or a list per structure, split by `MultiGPU`). Classes (`Constraint` registry, `params`, `bind(atoms)` per-structure data, `pack` into a batched `_Packed` with `add_forces`/`project`/`adjust_positions`/`cell`): `FixAtoms`, `FixCartesian`, `FixedLine`, `FixedPlane`, `FixCom`, `FixBondLengths` (SHAKE/RATTLE by colours, convergence checked every 4 sweeps), `Hookean`, `ExternalForce`, `FixSymmetry` (relax only; own `find_symmetry`, no spglib). `BatchConstraints` (metric `w`: inverse masses in MD, ones in relax) alternates the projections when several classes are present. MD hooks are generic in `MDStepper` (`_drift` + position correction with the velocity impulse, `constrain_forces` after each evaluation, velocity projection after the second kick and after any stage with components); `MDState.com_mask` turns `fix_com` off for anchored structures; dof = 3n - removed (- 3 with fix_com). Relax: forces projected before the convergence test, steps adjusted, `FixSymmetry` symmetrises the cell gradient and step. Not implemented (raise `NotImplementedError`): constraints with a barostat or `domains`, `FixSymmetry` in MD, and anything but `FixAtoms`/`FixCom`/`FixSymmetry` with a variable cell. Tests: `tests/test_constraints.py`.
-- `python/turbomace/search/` (#45): global search over many walkers, one per structure (`search(structures, model, BasinHopping(...) | MinimaHopping(...), steps, seed)`, also exported from `turbomace.relax`; see `docs/workflow/relax.md`). `base.py`: `GlobalSearch` (extension point: `params`, per-walker `state_tags`/`init_state`, `propose` (batched trial minima through `Walkers.relax`/`Walkers.md`), `decide`), the `search` driver (per-walker `default_rng([seed, walker_id])`, distinct-minima archives by energy plus sorted-distance fingerprint, history of accepted minima, `SearchResult`, `LOG_DTYPE`). `basin.py`: Wales and Doye 1997 (Metropolis on eq. 2, uniform displacement, step adapted to 0.5 acceptance, optional container; `from_minimum` False = displace the unrelaxed X). `minima.py`: Goedecker 2004 (NVE escape stopped at the `mdmin`-th potential-energy minimum, run in `md_chunk` batched `md` calls; beta/alpha feedback). `domains=` raises `NotImplementedError`. Tests: `tests/test_search.py` (LJ7/LJ13 in reduced units, `tests/search_helpers.py`; ASE `BasinHopping` as black-box oracle).
-- `python/turbomace/md/`: batched molecular dynamics without torch-sim (`md(structures, model, ensemble=NVT(Langevin(friction=0.01)))`, see `docs/workflow/md.md`). Since #48 ensembles are objects (no strings; `friction`, `tau`, `pressure`, `compressibility`, `tau_p`, `barostat` are the classes' arguments).
-  - `component.py`: `Stage` (`PRE_STEP`, `AFTER_KICK`, `MID`, `POST_STEP`), `Component` base (`stages`, `params`, `needs_virial`, `varies_cell`, `state_tags` "sys"/"atom"/"step" with `init_state`; "step" is per-atom scratch inside one step (migrates with atoms, not checkpointed or requeued; #45 G-JF), `apply(state, stage)`, `to_dict`/`from_dict` by class-name registry), `Thermostat`, `Barostat`. Components keep no run state on `self` (MultiGPU threads share them).
-  - `thermostats.py`: `Langevin(friction)` (MID), `Bussi(tau)`, `Berendsen(tau)` (POST_STEP), `NoseHooverChain(tau, chain_length, n_respa, n_yoshida)` (#45: PRE_STEP and POST_STEP half steps of the chain, MKT 1992 / MTTK 1996 Trotter + Suzuki-Yoshida; per-system `xi`, `p_xi` `(S, M)` state). `Component.energy(state)` (per-system extended energy, default `None`) feeds the log field `conserved` (= potential + kinetic + components' energies) in both drivers (`MDStepper.extended_energy`). Tests: `tests/test_md_nhc.py`. `barostats.py`: `CRescale(pressure, compressibility, tau, anisotropic)` (POST_STEP, after the thermostat). `ensembles.py`: `NVE`, `NVT(thermostat)`, `NPT(thermostat, barostat)` (validates types and periodicity), `ensemble_from_dict`.
-  - `mtk.py` (#45): `IsotropicMTK`, `MTK` (full cell, symmetric `p_g`, system rotated back to the input orientation after each MID cell update) and `MaskedMTK(mask)` (Shinohara 2026: only orthogonal cell axes fluctuate), Martyna-Tobias-Klein with the Tuckerman et al. 2006 factorisation: chain + `p_g` kick + velocity friction at PRE_STEP, `x, h <- x, h exp(v_g dt)` at MID, mirror at POST_STEP (`inner = True`: before the thermostat); the barostat's Nose-Hoover chain is `_chain.py` (the chain propagator shared with `NoseHooverChain`). Protocol addition: `Component.inner`.
-  - Also (#45, `thermostats.py`/`barostats.py`): `Andersen(collision_frequency)` (POST_STEP; per-atom collisions with probability `1 - exp(-nu dt)`, under `fix_com` a momentum-conserving heat-bath update, `integrators.andersen_collide`; hash streams `2^20 + 2 seed (+1)`) and `BerendsenBarostat(pressure, compressibility, tau, mode)` (isotropic/orthorhombic/anisotropic weak coupling, coordinates and cell only, equilibration). Tests: `tests/test_md_andersen_berendsen.py`.
-  - Also (#45) `melchionna.py` (#45): `MelchionnaThermostat(tau)` (single Nose-Hoover, PRE_STEP+POST_STEP, state `zeta`, `xi`) and `Melchionna(pressure, compressibility, tau, mask)` (Hoover-type barostat, upper-triangular strain rate `eta` in the frame of the input cell (`triangular_frame`), PRE_STEP/POST_STEP half steps with momentum scaling `exp(-eta dt/2)`, MID: positions (about the origin: MCH's COM form up to a uniform translation, so the skin rule sees no displacement) and cell by `exp(eta dt)`; mass `W = V0 tau^2/compressibility`); their `energy(state)` is the terms of the logged `conserved`. `MDStepper` runs PRE_STEP in the reverse of POST_STEP's order (inner components first at POST_STEP, then ensemble order), so PRE/POST pairs are symmetric; the domain driver treats `CellRejected` from `before_forces` too. Tests: `tests/test_md_melchionna.py` (ASE `MelchionnaNPT` as oracle).
-  - Also (#45) `GJF(friction)` (AFTER_KICK sets the drift velocity, POST_STEP adds the stored correction; Gronbech-Jensen and Farago 2013, #45). `barostats.py`: `CRescale(pressure, compressibility, tau, anisotropic)` (POST_STEP, after the thermostat), `LangevinPiston(pressure, compressibility, tau, friction, anisotropic)` (G-JF piston on V or the three cell lengths, AFTER_KICK moves cell and positions by eq. 32 of Gronbech-Jensen and Farago 2014, POST_STEP the piston's second half kick; per-system state `mass`, `vel`; force uses N kT/V, not 2K; tests `tests/test_md_gjf.py`).
-  - `stepper.py`: `MDStepper` (the one velocity-Verlet skeleton: stages, drift split only when a component acts at MID) and `MDState` (`sum` per system, `kinetic`, `kinetic_tensor`, `remove_com_velocity`, `set_cell`, `cached`); `driver._Batch` and `domains._DomainState` (sums allreduced, cell through `dom.set_cell`, per-atom state migrating with `_migrate` extra) are its two states. Golden trajectories of the string API (`tests/fixtures/ensembles_golden`, `tests/test_ensembles_golden.py`) pin the single-device numerics bit for bit.
-  - `integrators.py`: velocity Verlet, Langevin BAOAB, Bussi stochastic velocity rescaling, Maxwell-Boltzmann initialisation; all per system on packed batches, no host sync.
-  - `driver.py`: fixed batches under the atom budget (every structure runs the same steps, so no refill), skin neighbour list with one host sync per step, async log/trajectory copies, non-finite and out-of-memory handling. It imports the budget, OOM and spline-group helpers from `relax/driver.py`.
-  - Clean room: written from the papers cited in `integrators.py`; ASE and torch-sim are black-box oracles in tests and benchmarks only (do not read their MD sources).
-  - Tests: `tests/test_md.py` (NVE vs ASE `VelocityVerlet`, canonical sampling, batching invariance, skin reuse).
-  - NpT (#41): `CRescale(anisotropic=True)` is Del Tatto et al. 2022 (`integrators.crescale_mu_aniso`: symmetric mu from the pressure tensor `(2 K_tensor - W)/V`, noise matrix stream `2 seed + 5` keys `3 sid + row`; cell -> cell mu, x -> x mu, v -> v mu^-1, then `integrators.unrotate` rotates everything (cell, positions, velocities, forces) back to the input cell's orientation by the polar decomposition of `C_ref^-1 C`). `NPT(Langevin()|Bussi(), CRescale())`, isotropic stochastic cell rescaling (Bernetti and Bussi 2020, eq. 5, Euler scheme: after the velocity Verlet step, `integrators.crescale_deps` on ln V with `P_int = (2K - tr W)/(3V)`, positions and cell scale by `exp(deps/3)`, velocities by `exp(-deps/3)`, no force recomputation; virial every step; noise stream `2 seed + 5` with `noise="hash"`); the engine-owned graph takes the new `cells` each call, the other path recomputes image shifts from the kept integer images; `skin_bound` handles the strain. Units: `CRescale` `pressure` GPa, `compressibility` 1/GPa, `tau` fs (relax's `ExpCell(pressure)` is eV/A^3). `LOG_DTYPE` has `volume`. Test: `tests/test_md_npt.py` (+ slow OMAT mean pressure with `TM_OMAT_TMACE`).
-  - Many GPUs (#44): `md(..., domains=)` and `relax(..., domains=)` dispatch to `md/domains.py` / `relax/domains.py` for one structure over a `torch.distributed` job with `turbomace.dd` (`DomainSystem`, `_migrate(dom, extra)` carries optimiser rows). MD runs the single path's `MDStepper` on a `_DomainState` with global reductions (rounding-level differences from the pre-#48 domain loop, which summed in another order); noise `"hash"` (`integrators.hashed_normals`: `dd.system._hash_normal` keyed `(structure id << 32) + atom index` and step; Langevin stream `2 seed + 2`, Bussi chi-square `2 seed + 3` over the components `3 i + c >= 3 n - (dof - 1)`, R1 `2 seed + 4`), also available on one GPU (`md(..., noise="hash")`), so runs agree to rounding. Relax: the optimisers unchanged through `relax/domains.DistLayout` (`ssum`/`smax` allreduced) on positions in the starting frame `s` (migrating with their atoms), the variable cell's three log-strain rows on rank 0 (step broadcast; `Grid.set_cell`/`DomainSystem.set_cell` follow it), BFGS gathered by atom id with rank 0's step (within `BFGS_BUDGET`). The domains rebuild by `md.domains.SkinRule` (strain-aware). `md(..., domains=)` also takes `checkpoint_dir`/`checkpoint_interval` (resumes automatically from `latest`, grid from the saved meta; `ensemble.json` in each step directory holds `ensemble.to_dict()` and per-system component state, `turbomace.md.checkpoint_ensemble(dir)` reads it, resuming with another ensemble warns), `trajectory_dir` (per-rank files) and `balance`; `_redistribute`/`rebalance` carry `extra` per-atom state. Test: `tests/test_md_domains.py` (8 gloo ranks on 2 GPUs vs one GPU). Benchmarks: `bench/compare_md.py`, `bench/sweep_md.py`, `scripts/cluster/md_gpu.slurm`; `bench/diagnose_md_thermostat.py` checks thermostat temperatures (a hot mean over the first picosecond of strained starts is relaxation heat, not a thermostat error).
-- `cpp/src/engine.cpp`: the executor. Domain halo (#40, the CPU twin of `CudaEngine::set_halo`, used by the LAMMPS CPU path): `Engine::set_halo(send_off, send_rows, recv_off, recv_rows, max_cols, callback(reverse, cols, send, recv))` with engine-owned host buffers, rows in input order mapped to internal order after each graph build (`halo_map`); exchanges before/after the ops `halo_values` names, ghost rows get no energy seed; with a halo the graph sorts nodes by (ghost, species) (`elem_ptr` then has 2 n_el ranges, range r = element r % n_el) and `Graph::NA` (the rows row-local ops loop over; strides stay `N`, `row_segments` gives per-block spans) drops to the owned rows from the first conv on: linear/elem_linear, add, act, gate, symcon, edge_sum, node_div, zbl and energy honour it (ghost energies 0), conv keeps N (its sender pass reaches ghost senders); `TM_SKIP_GHOSTS=0` disables it; Python `Engine.set_halo` (NumPy views need an owner capsule, or nanobind hands Python copies); test `tests/test_cpu_halo.py` (periodic images as explicit ghosts, CPU only).
+  - Clean room: written from the papers. torch-sim and ASE are oracles in tests and benchmarks only. Do not
+    read PhaseFinder's `fastrelax.py`, which was written against torch-sim internals.
+  - Tests use a duck-typed Lennard-Jones model (`tests/support/relax_helpers.py`).
+- `python/turbomace/constraints/` (#45; `base` registry and packing, `atoms`, `bonds`, `internals`,
+  `symmetry`, `ase` conversion, `batch`): constraints for `md(..., constraints=)` and
+  `relax(..., constraints=)` (default `"auto"`: each structure's ASE `atoms.constraints` via `todict()`,
+  unknown ones raise; a list for all or a list per structure, split by `MultiGPU`). Classes (`Constraint`
+  registry, `params`, `bind(atoms)` per-structure data, `pack` into a batched `_Packed` with
+  `add_forces`/`project`/`adjust_positions`/`cell`): `FixAtoms`, `FixCartesian`, `FixedLine`, `FixedPlane`,
+  `FixCom`, `FixBondLengths` (SHAKE/RATTLE by colours, convergence checked every 4 sweeps), `Hookean`,
+  `ExternalForce`, `FixSymmetry` (relax only; own `find_symmetry`, no spglib), `FixInternals` (#45 item 15:
+  bonds, angles, dihedrals, bond combinations in ASE's argument layout; generalised SHAKE/RATTLE on analytic
+  gradients `_ic_bond/_ic_angle/_ic_dihedral` (dihedral: Blondel-Karplus), gradients summed per (constraint,
+  atom) key, constraints coloured so no atom repeats in a colour, dihedral residuals wrapped;
+  `internal_coordinate` measures as it does; fixed cell only; ASE's `FixInternals` converts; tests
+  `tests/constraints/test_constraints_internals.py`; batches agree with single runs to the solver tolerance,
+  since a batch sweeps until every system converges). `BatchConstraints` (metric `w`: inverse masses in MD,
+  ones in relax) alternates the projections when several classes are present. MD hooks are generic in
+  `MDStepper` (`_drift` + position correction with the velocity impulse, `constrain_forces` after each
+  evaluation, velocity projection after the second kick and after any stage with components);
+  `MDState.com_mask` turns `fix_com` off for anchored structures; dof = 3n - removed (- 3 with fix_com).
+  Relax: forces projected before the convergence test, steps adjusted, `FixSymmetry` symmetrises the cell
+  gradient and step. Not implemented (raise `NotImplementedError`): constraints with a barostat or `domains`,
+  `FixSymmetry` in MD, and anything but `FixAtoms`/`FixCom`/`FixSymmetry` with a variable cell. Tests:
+  `tests/constraints/test_constraints.py`.
+- `python/turbomace/search/` (#45): global search over many walkers, one per structure
+  (`search(structures, model, BasinHopping(...) | MinimaHopping(...), steps, seed)`, also exported from
+  `turbomace.relax`; see `docs/guide/relax.md`). `base.py`: `GlobalSearch` (extension point: `params`,
+  per-walker `state_tags`/`init_state`, `propose` (batched trial minima through `Walkers.relax`/`Walkers.md`),
+  `decide`), the `search` driver (per-walker `default_rng([seed, walker_id])`, distinct-minima archives by
+  energy plus sorted-distance fingerprint, history of accepted minima, `SearchResult`, `LOG_DTYPE`).
+  `basin.py`: Wales and Doye 1997 (Metropolis on eq. 2, uniform displacement, step adapted to 0.5 acceptance,
+  optional container; `from_minimum` False = displace the unrelaxed X). `minima.py`: Goedecker 2004 (NVE
+  escape stopped at the `mdmin`-th potential-energy minimum, run in `md_chunk` batched `md` calls; beta/alpha
+  feedback). `domains=` raises `NotImplementedError`. Tests: `tests/search/test_search.py` (LJ7/LJ13 in
+  reduced units, `tests/support/search_helpers.py`; ASE `BasinHopping` as black-box oracle).
+- `python/turbomace/md/`: batched molecular dynamics without torch-sim
+  (`md(structures, model, ensemble=NVT(Langevin(friction=0.01)))`, see `docs/guide/md.md`). Since #48
+  ensembles are objects (no strings; `friction`, `tau`, `pressure`, `compressibility`, `tau_p`, `barostat` are
+  the classes' arguments).
+  - `component.py`: `Stage` (`PRE_STEP`, `AFTER_KICK`, `MID`, `POST_STEP`), `Component` base (`stages`,
+    `params`, `needs_virial`, `varies_cell`, `state_tags` "sys"/"atom"/"step" with `init_state`; "step" is
+    per-atom scratch inside one step (migrates with atoms, not checkpointed or requeued; #45 G-JF),
+    `apply(state, stage)`, `to_dict`/`from_dict` by class-name registry), `Thermostat`, `Barostat`. Components
+    keep no run state on `self` (MultiGPU threads share them).
+  - `thermostats.py`: `Langevin(friction)` (MID), `Bussi(tau)`, `Berendsen(tau)` (POST_STEP),
+    `NoseHooverChain(tau, chain_length, n_respa, n_yoshida)` (#45: PRE_STEP and POST_STEP half steps of the
+    chain, MKT 1992 / MTTK 1996 Trotter + Suzuki-Yoshida; per-system `xi`, `p_xi` `(S, M)` state).
+    `Component.energy(state)` (per-system extended energy, default `None`) feeds the log field `conserved` (=
+    potential + kinetic + components' energies) in both drivers (`MDStepper.extended_energy`). Tests:
+    `tests/md/test_md_nhc.py`. `barostats.py`: `CRescale(pressure, compressibility, tau, anisotropic)`
+    (POST_STEP, after the thermostat). `ensembles.py`: `NVE`, `NVT(thermostat)`, `NPT(thermostat, barostat)`
+    (validates types and periodicity), `ensemble_from_dict`.
+  - `mtk.py` (#45): `IsotropicMTK`, `MTK` (full cell, symmetric `p_g`, system rotated back to the input
+    orientation after each MID cell update) and `MaskedMTK(mask)` (Shinohara 2026: only orthogonal cell axes
+    fluctuate), Martyna-Tobias-Klein with the Tuckerman et al. 2006 factorisation: chain + `p_g` kick +
+    velocity friction at PRE_STEP, `x, h <- x, h exp(v_g dt)` at MID, mirror at POST_STEP (`inner = True`:
+    before the thermostat); the barostat's Nose-Hoover chain is `_chain.py` (the chain propagator shared with
+    `NoseHooverChain`). Protocol addition: `Component.inner`.
+  - Also (#45, `thermostats.py`/`barostats.py`): `Andersen(collision_frequency)` (POST_STEP; per-atom
+    collisions with probability `1 - exp(-nu dt)`, under `fix_com` a momentum-conserving heat-bath update,
+    `integrators.andersen_collide`; hash streams `2^20 + 2 seed (+1)`) and
+    `BerendsenBarostat(pressure, compressibility, tau, mode)` (isotropic/orthorhombic/anisotropic weak
+    coupling, coordinates and cell only, equilibration). Tests: `tests/md/test_md_andersen_berendsen.py`.
+  - Also (#45) `melchionna.py` (#45): `MelchionnaThermostat(tau)` (single Nose-Hoover, PRE_STEP+POST_STEP,
+    state `zeta`, `xi`) and `Melchionna(pressure, compressibility, tau, mask)` (Hoover-type barostat,
+    upper-triangular strain rate `eta` in the frame of the input cell (`triangular_frame`), PRE_STEP/POST_STEP
+    half steps with momentum scaling `exp(-eta dt/2)`, MID: positions (about the origin: MCH's COM form up to
+    a uniform translation, so the skin rule sees no displacement) and cell by `exp(eta dt)`; mass
+    `W = V0 tau^2/compressibility`); their `energy(state)` is the terms of the logged `conserved`. `MDStepper`
+    runs PRE_STEP in the reverse of POST_STEP's order (inner components first at POST_STEP, then ensemble
+    order), so PRE/POST pairs are symmetric; the domain driver treats `CellRejected` from `before_forces` too.
+    Tests: `tests/md/test_md_melchionna.py` (ASE `MelchionnaNPT` as oracle).
+  - Also (#45) `GJF(friction)` (AFTER_KICK sets the drift velocity, POST_STEP adds the stored correction;
+    Gronbech-Jensen and Farago 2013, #45). `VECLangevin(friction)` (#45 item 8, ASE's non-BAOAB `Langevin`):
+    Vanden-Eijnden and Ciccotti 2006 in the same AFTER_KICK/POST_STEP pattern, second normal `eta` on its own
+    hash stream `integrators.vec_stream` (`1 << 21` + seed); against ASE's `Langevin` at 0 K the positions
+    differ by `(gamma h)^2 h v/8` per step (third order, both second-order schemes;
+    `tests/md/test_md_vec.py`). `contour.py` (#45 item 8): `ContourExploration` (Waters and Rondinelli 2021,
+    Algorithm 1; a `Component` acting at AFTER_KICK (sets `vel = dr/dt`, so the drift is the contour step) and
+    POST_STEP (restores it); per-atom state `dir`, `n_old`, `t_old`; first step `maxstep/4`, our choice;
+    single device only, needs `st.energy`) in its own ensemble `Contour(explorer)` (`ensemble_from_dict` knows
+    it); tests `tests/md/test_md_contour.py` (harmonic hyperspheres, LJ contour, potentiostat, batching).
+    `barostats.py`: `CRescale(pressure, compressibility, tau, anisotropic)` (POST_STEP, after the thermostat),
+    `LangevinPiston(pressure, compressibility, tau, friction, anisotropic)` (G-JF piston on V or the three
+    cell lengths, AFTER_KICK moves cell and positions by eq. 32 of Gronbech-Jensen and Farago 2014, POST_STEP
+    the piston's second half kick; per-system state `mass`, `vel`; force uses N kT/V, not 2K; tests
+    `tests/md/test_md_gjf.py`).
+  - `stepper.py`: `MDStepper` (the one velocity-Verlet skeleton: stages, drift split only when a component
+    acts at MID) and `MDState` (`sum` per system, `kinetic`, `kinetic_tensor`, `remove_com_velocity`,
+    `set_cell`, `cached`); `driver._Batch` and `domain_decomposition.md._DomainState` (sums allreduced, cell
+    through `dom.set_cell`, per-atom state migrating with `_migrate` extra) are its two states. Golden
+    trajectories of the string API (`tests/fixtures/ensembles_golden`, `tests/md/test_ensembles_golden.py`)
+    pin the single-device numerics bit for bit.
+  - `integrators.py`: velocity Verlet, Langevin BAOAB, Bussi stochastic velocity rescaling, Maxwell-Boltzmann
+    initialisation; all per system on packed batches, no host sync.
+  - `driver.py`: fixed batches under the atom budget (every structure runs the same steps, so no refill), skin
+    neighbour list with one host sync per step, async log/trajectory copies, non-finite and out-of-memory
+    handling. The budget, OOM and spline-group helpers it shares with the relax driver are in `_batching.py`.
+  - Clean room: written from the papers cited in `integrators.py`; ASE and torch-sim are black-box oracles in
+    tests and benchmarks only (do not read their MD sources).
+  - Tests: `tests/md/test_md.py` (NVE vs ASE `VelocityVerlet`, canonical sampling, batching invariance, skin
+    reuse).
+  - NpT (#41): `CRescale(anisotropic=True)` is Del Tatto et al. 2022 (`integrators.crescale_mu_aniso`:
+    symmetric mu from the pressure tensor `(2 K_tensor - W)/V`, noise matrix stream `2 seed + 5` keys
+    `3 sid + row`; cell -> cell mu, x -> x mu, v -> v mu^-1, then `integrators.unrotate` rotates everything
+    (cell, positions, velocities, forces) back to the input cell's orientation by the polar decomposition of
+    `C_ref^-1 C`). `NPT(Langevin()|Bussi(), CRescale())`, isotropic stochastic cell rescaling (Bernetti and
+    Bussi 2020, eq. 5, Euler scheme: after the velocity Verlet step, `integrators.crescale_deps` on ln V with
+    `P_int = (2K - tr W)/(3V)`, positions and cell scale by `exp(deps/3)`, velocities by `exp(-deps/3)`, no
+    force recomputation; virial every step; noise stream `2 seed + 5` with `noise="hash"`); the engine-owned
+    graph takes the new `cells` each call, the other path recomputes image shifts from the kept integer
+    images; `skin_bound` handles the strain. Units: `CRescale` `pressure` GPa, `compressibility` 1/GPa, `tau`
+    fs (relax's `ExpCell(pressure)` is eV/A^3). `LOG_DTYPE` has `volume`. Test: `tests/md/test_md_npt.py` (+
+    slow OMAT mean pressure with `TM_OMAT_TMACE`).
+  - Many GPUs (#44): `md(..., domains=)` and `relax(..., domains=)` dispatch to `domain_decomposition/md.py` /
+    `domain_decomposition/relax.py` for one structure over a `torch.distributed` job (`DomainSystem`,
+    `_migrate(dom, extra)` carries optimiser rows). MD runs the single path's `MDStepper` on a `_DomainState`
+    with global reductions (rounding-level differences from the pre-#48 domain loop, which summed in another
+    order); noise `"hash"` (`integrators.hashed_normals`: `domain_decomposition.system._hash_normal` keyed
+    `(structure id << 32) + atom index` and step; Langevin stream `2 seed + 2`, Bussi chi-square `2 seed + 3`
+    over the components `3 i + c >= 3 n - (dof - 1)`, R1 `2 seed + 4`), also available on one GPU
+    (`md(..., noise="hash")`), so runs agree to rounding. Relax: the optimisers unchanged through
+    `domain_decomposition.relax.DistLayout` (`ssum`/`smax` allreduced) on positions in the starting frame `s`
+    (migrating with their atoms), the variable cell's three log-strain rows on rank 0 (step broadcast;
+    `Grid.set_cell`/`DomainSystem.set_cell` follow it), BFGS gathered by atom id with rank 0's step (within
+    `BFGS_BUDGET`). The domains rebuild by `domain_decomposition.md.SkinRule` (strain-aware). `md(...,
+    domains=)` also takes `checkpoint_dir`/`checkpoint_interval` (resumes automatically from `latest`, grid
+    from the saved meta; `ensemble.json` in each step directory holds `ensemble.to_dict()` and per-system
+    component state, `turbomace.md.checkpoint_ensemble(dir)` reads it, resuming with another ensemble warns),
+    `trajectory_dir` (per-rank files) and `balance`; `_redistribute`/`rebalance` carry `extra` per-atom state.
+    Test: `tests/domain_decomposition/test_md_relax_domains.py` (8 gloo ranks on 2 GPUs vs one GPU).
+    Benchmarks: `bench/compare_md.py`, `bench/sweep_md.py`, `scripts/cluster/md_gpu.slurm`;
+    `bench/diagnose_md_thermostat.py` checks thermostat temperatures (a hot mean over the first picosecond of
+    strained starts is relaxation heat, not a thermostat error).
+- `cpp/src/common/engine.cpp`: the executor (`common/` also holds `engine_f32.cpp`, `neighbors.cpp` and
+  `tmace_reader.cpp`). Domain halo (#40, the CPU twin of `CudaEngine::set_halo`, used by the
+  LAMMPS CPU path):
+  `Engine::set_halo(send_off, send_rows, recv_off, recv_rows, max_cols, callback(reverse, cols, send, recv))`
+  with engine-owned host buffers, rows in input order mapped to internal order after each graph build
+  (`halo_map`); exchanges before/after the ops `halo_values` names, ghost rows get no energy seed; with a halo
+  the graph sorts nodes by (ghost, species) (`elem_ptr` then has 2 n_el ranges, range r = element r % n_el)
+  and `Graph::NA` (the rows row-local ops loop over; strides stay `N`, `row_segments` gives per-block spans)
+  drops to the owned rows from the first conv on: linear/elem_linear, add, act, gate, symcon, edge_sum,
+  node_div, zbl and energy honour it (ghost energies 0), conv keeps N (its sender pass reaches ghost senders);
+  `TM_SKIP_GHOSTS=0` disables it; Python `Engine.set_halo` (NumPy views need an owner capsule, or nanobind
+  hands Python copies); test `tests/backends/cpu/test_cpu_halo.py` (periodic images as explicit ghosts, CPU
+  only).
   - Nodes are sorted by species.
   - Edges are sorted by receiver (CSR) with a transpose CSR by sender.
   - Reductions are deterministic.
-  - Engine-owned graph (#23, the CPU twin of CUDA's `prepare_graph`): `Engine::prepare_graph` keeps the internal graph and the int32 image indices in internal edge order (`ishp` one byte per edge for -1/0/1, else `ish8`/`ish32`); `compute` with `sender = receiver = shifts = nullptr` (version and counts of that call) and `set_image_cells` forms each shift as `n . cells[system]` in float64; `compute_images` takes int32 indices in user order. A call with edge arrays that rebuilds the graph drops the indices (`owned_version()` -1). The Python binding's `compute` takes `shifts` float64 (Cartesian, no `cells`) or integer image indices with `cells=` (any integer dtype/layout, converted to contiguous int32) or `None`; an integer array without `cells` or a float array with `cells` raises, so indices are never read as Angstrom; `model.prepare_graph`/`compute_torch(None, None, None, cells=)` and the md/relax drivers (`_image_shift_engine`, `_engine_images`) use it on CPU models.
-  - Lifetime-planned arena (#23, F8, the CPU twin of `CudaEngineImpl::plan`): `Engine::plan(N, E, backward)` gives every value's data and gradient (`Buf`: a view into `arena`, or its own vector with `TM_PLAN=0`) an interval (forward op i at time i, backward op i at 2K-1-i, dE/dvec at 2K) and places them first-fit, largest first. Each op declares the forward data its backward reads (`Op::bwd_reads`; the default is every input and the output, so a new op is safe; a narrower override must be complete or the buffer may be reused). Gradients are zeroed when their lifetime starts (`plan_.zero_at`), dE/dr lives for the whole backward pass (radial consumers write it without listing r as an input). `release_workspace` frees the arena, values and op workspaces (`Op::release_workspace`/`workspace_bytes`, e.g. edge_mlp's activations) but keeps the graph; `memory_report` gives host bytes by category (`values_allocated`, `arena`, unplanned `node_values`/`edge_values`, `graph`, `graph_shifts`, ...). `debug_value` after a call is only meaningful with `TM_PLAN=0`. First-writer overwrite (#23, O7, as CUDA's `may_overwrite`): the planner sets `Op::overwrite[q]` when op is the first backward writer of input q's gradient, uses it once and `may_overwrite(q)` (it writes every element: linear/elem_linear when every input block is a path source, BLAS beta 0 on a block's first path; conv's dE/dH sender pass; symcon; act; add; node_div; energy), and that gradient is not zeroed; never with a halo, nor for dE/dr, dE/dY or the energy seed. A backward that may overwrite must check `ovw(q)` and otherwise accumulate. `tests/test_cpu_plan.py` checks bit identity against `TM_PLAN=0` on every variant in both precisions.
-- `cpp/dispersion/`: D3(BJ)/D4/EEQ/ATM (migrated Vanderfast). CUDA models use `src/cuda` + `bridge.cu` (`_core.DispersionContext`, `compute_dispersion_ptr`); CPU models use the host float64 OpenMP contexts `src/host/host_context.cpp` + `host_bridge.cpp` (`HostDispersionContext`, #23), a separate CMake target built without nvcc into `_core`, `_core_v3` and `_core_v4` (Python takes it from the `_isa`-selected module, `dispersion._host_module`), added after `engine.compute` by `TurboMACE._add_host_dispersion`. The host terms mirror the CUDA kernels (owner rows for pair/CN/reverse passes, ATM once per triangle at the canonical anchor, EEQ lattice sums screened and separable as in `k_eeq_tiles.cu`, dense LU instead of MINRES): change both together. Scatter loops (ATM, EEQ reverse) use static round-robin schedules so per-thread reductions are deterministic; their buffers are sized by `omp_get_max_threads()`, so reductions must skip the empty buffers of threads absent from a smaller team (OMP_THREAD_LIMIT, OMP_DYNAMIC, nested regions). The dense host EEQ matrix is capped at half the physical memory (`TM_EEQ_MAX_BYTES`), and CPU D4 contexts above 10,000 atoms warn. `TM_PROFILE=1` prints host stage times. Metal raises `ValueError` (Mac follow-up in `TODO.md`). Tests: `tests/test_dispersion_cpu.py` (fixtures, CUDA parity marked `cuda`), timings `bench/dispersion_cpu.py` (`--cpu-time` for A/B on a shared node).
+  - Engine-owned graph (#23, the CPU twin of CUDA's `prepare_graph`): `Engine::prepare_graph` keeps the
+    internal graph and the int32 image indices in internal edge order (`ishp` one byte per edge for -1/0/1,
+    else `ish8`/`ish32`); `compute` with `sender = receiver = shifts = nullptr` (version and counts of that
+    call) and `set_image_cells` forms each shift as `n . cells[system]` in float64; `compute_images` takes
+    int32 indices in user order. A call with edge arrays that rebuilds the graph drops the indices
+    (`owned_version()` -1). The Python binding's `compute` takes `shifts` float64 (Cartesian, no `cells`) or
+    integer image indices with `cells=` (any integer dtype/layout, converted to contiguous int32) or `None`;
+    an integer array without `cells` or a float array with `cells` raises, so indices are never read as
+    Angstrom; `model.prepare_graph`/`compute_torch(None, None, None, cells=)` and the md/relax drivers
+    (`_image_shift_engine`, `_engine_images`) use it on CPU models.
+  - Lifetime-planned arena (#23, F8, the CPU twin of `CudaEngineImpl::plan`): `Engine::plan(N, E, backward)`
+    gives every value's data and gradient (`Buf`: a view into `arena`, or its own vector with `TM_PLAN=0`) an
+    interval (forward op i at time i, backward op i at 2K-1-i, dE/dvec at 2K) and places them first-fit,
+    largest first. Each op declares the forward data its backward reads (`Op::bwd_reads`; the default is every
+    input and the output, so a new op is safe; a narrower override must be complete or the buffer may be
+    reused). Gradients are zeroed when their lifetime starts (`plan_.zero_at`), dE/dr lives for the whole
+    backward pass (radial consumers write it without listing r as an input). `release_workspace` frees the
+    arena, values and op workspaces (`Op::release_workspace`/`workspace_bytes`, e.g. edge_mlp's activations)
+    but keeps the graph; `memory_report` gives host bytes by category (`values_allocated`, `arena`, unplanned
+    `node_values`/`edge_values`, `graph`, `graph_shifts`, ...). `debug_value` after a call is only meaningful
+    with `TM_PLAN=0`. First-writer overwrite (#23, O7, as CUDA's `may_overwrite`): the planner sets
+    `Op::overwrite[q]` when op is the first backward writer of input q's gradient, uses it once and
+    `may_overwrite(q)` (it writes every element: linear/elem_linear when every input block is a path source,
+    BLAS beta 0 on a block's first path; conv's dE/dH sender pass; symcon; act; add; node_div; energy), and
+    that gradient is not zeroed; never with a halo, nor for dE/dr, dE/dY or the energy seed. A backward that
+    may overwrite must check `ovw(q)` and otherwise accumulate. `tests/backends/cpu/test_cpu_plan.py` checks
+    bit identity against `TM_PLAN=0` on every variant in both precisions.
+- `cpp/dispersion/`: D3(BJ)/D4/EEQ/ATM (migrated Vanderfast). CUDA models use `src/cuda` + `bridge.cu`
+  (`_core.DispersionContext`, `compute_dispersion_ptr`); CPU models use the host float64 OpenMP contexts
+  `src/host/host_context.cpp` + `host_bridge.cpp` (`HostDispersionContext`, #23), a separate CMake target
+  built without nvcc into `_core`, `_core_v3` and `_core_v4` (Python takes it from the `_isa`-selected module,
+  `dispersion._host_module`), added after `engine.compute` by `TurboMACE._add_host_dispersion`. The host terms
+  mirror the CUDA kernels (owner rows for pair/CN/reverse passes, ATM once per triangle at the canonical
+  anchor, EEQ lattice sums screened and separable as in `k_eeq_tiles.cu`, dense LU instead of MINRES): change
+  both together. Scatter loops (ATM, EEQ reverse) use static round-robin schedules so per-thread reductions
+  are deterministic; their buffers are sized by `omp_get_max_threads()`, so reductions must skip the empty
+  buffers of threads absent from a smaller team (OMP_THREAD_LIMIT, OMP_DYNAMIC, nested regions). The dense
+  host EEQ matrix is capped at half the physical memory (`TM_EEQ_MAX_BYTES`), and CPU D4 contexts above 10,000
+  atoms warn. `TM_PROFILE=1` prints host stage times. Metal raises `ValueError` (Mac follow-up in `TODO.md`).
+  Tests: `tests/dispersion/test_dispersion_cpu.py` (fixtures, CUDA parity marked `cuda`), timings
+  `bench/dispersion_cpu.py` (`--cpu-time` for A/B on a shared node).
 - `cpp/src/cpu/*`: CPU ops. The `*_host.hpp` headers are shared with CUDA for host-side setup.
-- `cpp/src/metal/`: the Metal backend (Apple GPUs). `kernels.hpp` holds the MSL source (compiled at run time with `newLibraryWithSource`, no offline Metal toolchain), `metal_engine.mm` the engine; Python binding in `cpp/bindings/metal_binding.cpp`, tests in `tests/test_metal.py` (marker `metal`).
-  - Two entry points: `compute` (host float64 arrays, as above) and `compute_device` (torch MPS tensors in place: buffer handle + storage offset, float32 only; geometry, spline location, dE/dvec, forces and virial are GPU kernels in `kernels.hpp::kDevice`, energies use compensated sums; the spherical-harmonics source is `sph_harm_gen.hpp` converted for MSL by CMake into `build/.../generated/sph_msl.hpp`). `torch.mps.synchronize()` runs before each call. The torch-sim model keeps the neighbour list and skin test on the host in float64.
-  - GPU runs the float32 network in one command buffer (generic ports of the CUDA kernels, MPS GEMMs). Float64 on the host (unified memory): edge geometry and spherical harmonics, spline-row location (`loc_idx/loc_t/loc_ih` per edge), energy sums, dE/dvec, forces, virial. Same host-pointer API as the CPU engine.
-  - Shader struct mirrors in `metal_engine.mm` must match `kernels.hpp` (4-byte members only). Scalar kernel arguments must have exactly the declared width (`L()` = long, `I()` = int, `F()` = float).
+- `cpp/src/metal/`: the Metal backend (Apple GPUs). `kernels.hpp` holds the MSL source (compiled at run time
+  with `newLibraryWithSource`, no offline Metal toolchain), the engine is split over `metal_engine.mm` (lifecycle, public API, host-array `compute`),
+  `metal_pipelines.mm` (pipelines, shader compilation, MPS GEMMs), `metal_encode.mm` (the ops) and
+  `metal_device.mm` (`compute_device`), sharing the private header `metal_engine_impl.h`; Python binding in
+  `cpp/bindings/metal_binding.cpp`, tests in `tests/backends/metal/test_metal.py` (marker `metal`).
+  - Two entry points: `compute` (host float64 arrays, as above) and `compute_device` (torch MPS tensors in
+    place: buffer handle + storage offset, float32 only; geometry, spline location, dE/dvec, forces and virial
+    are GPU kernels in `kernels.hpp::kDevice`, energies use compensated sums; the spherical-harmonics source
+    is `sph_harm_gen.hpp` converted for MSL by CMake into `build/.../generated/sph_msl.hpp`).
+    `torch.mps.synchronize()` runs before each call. The torch-sim model keeps the neighbour list and skin
+    test on the host in float64.
+  - GPU runs the float32 network in one command buffer (generic ports of the CUDA kernels, MPS GEMMs). Float64
+    on the host (unified memory): edge geometry and spherical harmonics, spline-row location
+    (`loc_idx/loc_t/loc_ih` per edge), energy sums, dE/dvec, forces, virial. Same host-pointer API as the CPU
+    engine.
+  - Shader struct mirrors in `metal_engine_impl.h` must match `kernels.hpp` (4-byte members only). Scalar kernel
+    arguments must have exactly the declared width (`L()` = long, `I()` = int, `F()` = float).
   - Link needs `-U,_openblas_set_num_threads` on macOS (weak symbol in `blas.cpp`); set in `CMakeLists.txt`.
-- `cpp/src/cuda/cuda_engine.cu`: the CUDA backend (all ops in one file, about 2800 lines).
-  - It is compiled twice: `cuda_engine_f32.cu` defines `TM_REAL float` and includes it, so fp64 lives in namespace `d64` and fp32 in `f32`. A change to one is a change to both; build and test both.
-  - Conv layers and the symmetric contraction have NVRTC-generated, model-specialised kernels (`gen_recv_src`, `gen_fwd_kernel`, `gen_send_kernel`, `gen_src`). The generic kernels are the fallback and the reference. Each conv kernel has a `_wm` variant for materialised weights (`WSrc`: the Att block's edge_mlp output with `gWm`, or the exact radial MLP with `dWm` = dW/dr), compiled into its own module when first needed (#23; `TM_JIT_WM=0` for A/B). The Att conv's receiver pass writes `gWm` instead of adding when the conv is that edge value's only reader and its paths cover every column (`CConv::gw_full`, `DValue::grad_overwrite` set per call: untiled, no checkpointing, no halo; the gradient is then not zeroed; CPU twin `ConvOp::may_overwrite(2)`; `TM_ATT_OVW=0`).
-  - Attention edge MLP (`CEdgeMlp`, CPU `EdgeMlpOp`, #23 att): the lean path (`TM_ATT_MLP=0` for the original) runs the output layer's GEMM straight into R and applies the output mask (0 past r_max, cut(r) without `apply_cutoff`) to the last hidden activation's rows (`k_mlp_act_fused`), and the backward starts from P = dE/dR W_out^T (`k_mlp_gact_last` also adds dcut <P, act(z)> to dE/dr), so no [E, K] pre-activation, copy or gradient exists; hidden activations share one buffer `Hb`, which holds dE/dz in the backward. The exporter turns a first attention block that reads the bare species embedding into an element-pair radial (`Exporter.att_species_down`: `linear_down` of each element's embedding row as `src`/`tgt` pair inputs of a radial group; `TM_ATT_PAIR=0` keeps edge_mlp), so only later attention layers run edge_mlp.
-  - Exact radial MLP (#23): `radial="exact"` and the over-budget fallback (with the CPU's notice) run `CRadial::forward`: forward mode in r on a `[2 chunk, w]` activation (values, then d/dr; one GEMM per layer) in chunks of edges through the engine's shared `rex_scratch` (two activations within 1 GiB; `TM_REX_CHUNK` forces the chunk for tests), materialising `CudaRadial::Wm`/`dWm` `[E, n_out]` for the conv (`WSrc`) and `edge_sum`; `radial_exact` keeps the plan's edge geometry graph-sized. Wm/dWm are graph-sized whatever the tiles: `rex_need`/`rex_held` add them to the tile planner (`tiled_need`, the untiled estimate, the held bytes of every chooser), and compute throws `OutOfMemory` naming spline_tol/spline_mem_budget up front when they cannot fit (15 KB/edge fp32, 30 KB/edge fp64 on OMAT-0 medium). Tests: `tests/test_cuda_exact_radial.py` (every variant against CPU exact in fp64, mace-torch in fp32, fallback notice, tiles, graph replay).
-  - CUDA graph capture runs on an engine-owned non-blocking stream; do not capture on the legacy default stream.
-  - Node values (data and gradients) live in one arena planned by lifetime (`CudaEngineImpl::plan`, #22). Each op declares the forward data its backward reads (`COp::bwd_reads`); a new op, or a backward that starts reading another value, must update it or the buffer may already be reused. Gradients are zeroed when their lifetime starts (`zero_before`), and every backward must accumulate (`+=`) into input gradients. `tests/test_cuda_memory.py` checks bit identity against `TM_PLAN=0`. `memory_report()` gives device bytes by category (#20).
-  - Checkpointing (`engine.checkpointing`, #24): the planner's schedule is a list of events (forward ops, backward start, then per op in reverse an optional replay block and its backward). Segments start at each conv; for the middle segments the ops producing what that segment's backward reads are replayed before it, with a second (replay) data buffer per replayed value and the data pointer switched at the replay and reset at the next forward. Replayed ops must stay pure (no state beyond their outputs and own workspaces).
-  - Receiver tiling (#25-#34): a segment that is a conv followed only by row-local ops (`row_local_ops`) can run over tiles of receivers (`tile_rows`, or `auto_tile` when the dry-run plan does not fit). Ops see the graph through `GView` (`E.gv`, receivers `0..N-1` of the view, `n0`, `NH` for graph-sized inputs such as the conv's H, per-tile sender lists); untiled runs use the full view and stay bit-identical. Inside a tiled segment values are tile-local (tile arena, planned by lifetime over one tile's schedule) or proxied (graph-sized, rows copied in and out per irreps block). The backward pass either keeps what the tile's backward reads (`TSeg::keep`, graph-sized `keep_glob` buffers in the node arena laid out tile by tile, tile rows at `n0 * width` in the tile's block layout, bound in place by `tile_bind` so no copies and no tile-arena slots; `keep_tiles`/`choose_keep`: when the dry-run plan with them fits) or replays per tile the ops producing it; the conv sender pass adds into dE/dH from per-tile sender lists (fixed order, no atomics). Tiled plans move row-local ops into the earliest layer holding their inputs (readouts) and edge-only ops (ZBL) into their consumer's layer (`reorder_ops`; untiled plans keep the program order). When every layer is tiled (`geo_tiled`), edge geometry, harmonics, dE/dr and dE/dvec are per tile, forces and the per-atom virial are accumulated per tile, and the receiver array, sender transpose and per-system edge lists are not kept (kernels find an edge's receiver with `csr_row`). New edge-reading kernels or ops must handle the tile view and a missing receiver array.
-  - Memory/speed trade-offs (#35), one switch each, no profiles: `lazy_tile_lists` (`lazy_mode`, `choose_lazy`: each tile's sender lists built in the backward pass by `tile_lists`, a CUB sort of the tile's edges and one host sync per tile and pass; kernels read the lists through `gv`), `keep_narrow` (`narrow_keep`: replaying tiled layers keep values up to that width instead of replaying their producers), `recompute_inputs` (the planner recomputes a replaying layer's graph-sized inputs that the pre-conv ops make from graph inputs alone just before the layer's backward: `replay_before[ts.last]`, run at the start of the tiled block; `data_cur` is the buffer a value's data is in now), `regrow_tiles` (when no tile size meets the chooser's margin, the first call records the free memory at its end, `last_free_after`, and the next call regrows the tiles once: `chosen_fallback`, `regrown`). Each must keep results bit-identical at a fixed tile size (`tests/test_cuda_tiling.py`). `tf32` (default off: `cublasSetMathMode` TF32 on the engine's handle; float32 GEMMs 11-15% faster on MACE-OFF23, energies 1e-5 to 7e-5 eV/atom and forces up to 3e-3 eV/A off; no effect in float64). `tile_geometry` (default -1, `geo_mode`/`choose_geo`/`geo_off`: after `choose_keep`, when tile lists are kept and the dry-run plan with graph-sized geometry and harmonics fits, `plan` sets `y_tiled` and `geo_tiled` off, so geometry is computed once per call instead of per tile and layer; 0 forces graph-sized, 1 the per-tile behaviour; tests that compare other switches bit for bit pin it). `node_virial` (default -1: per-system virial sums per tile, `k_tile_sys_virial` into `vir_acc`, when tile lists are lazy; else the per-atom `w_node`). `regen_edges` (default -1: when tile lists are lazy; `compute()` passes the cell list from 1M atoms): with the CUDA neighbour search's cell list (`set_cell_list`, filled by `batched_neighbor_list(..., cells=)`), fully tiled plans drop `g.sender` and the packed shifts after planning, and `tile_edges` rebuilds each tile's: one warp per receiver scans its own neighbourhood, tests each candidate exactly as the sender's warp did (mirrored bin wrap, `nl_pair_r2` with explicit rounding, shared with `cuda_neighbors.cu`) and keys it (sender, lane, offset); a segmented sort restores the stored order. `TM_REGEN_CHECK=1` compares every tile with the stored graph before dropping it. `sender_chunk_rows` (#36, default 0): untiled runs do the conv sender pass per block of receivers with `build_sender_lists` lists (`chunks`, `c_*`); results change at rounding level.
-  - Large graphs (>= `TM_DEVICE_GRAPH_EDGES`, 2^18) are built on the device with CUB stable radix sorts in the host build's order (`build_graph_device`); `prepare_graph` makes the engine own a graph with packed image shifts (`ish8`/`ishp`, internal order, no `edge_perm`), and `compute_torch` then takes `sender=receiver=shifts=None` with `cells`; int32 `shifts` with `cells` are image indices formed into vectors by the geometry kernels. `release_workspace` frees the arena and tile buffers (callers do this before large neighbour-list builds).
-- **CPU fp32:** every CPU translation unit is compiled twice. `engine.cpp` and `cpu/*.cpp` build the float64 engine in `turbomace`; the `*_f32.cpp` twins define `TM_CPU_F32` first and build the float32 engine in `turbomace::f32` (`precision.hpp`: `TM_PREC_BEGIN/END`). Type-independent code (`Irreps`, `Params`, `Options`, `Graph`, `build_graph_host`, `poly_cutoff`, the activation templates) stays outside those markers and is defined once. Host-side setup (spline tables, radial MLP, ZBL, symcon coefficient tables, weights) is float64 in both builds and is converted on load (`cvt<real>`). BLAS lives in `cpu/blas.cpp` (compiled once, double and float overloads). The Python binding is instantiated per precision from `engine_binding.hpp`. CUDA TUs never define `TM_CPU_F32`, so they still see `real = double`. A change to a CPU op is a change to both builds; build and test both.
-- **CPU ISA modules:** the same sources are built as `_core` (baseline x86-64), `_core_v3` (`-march=x86-64-v3`) and `_core_v4` (`-march=x86-64-v4`, 256-bit vectors) when `TURBOMACE_ISA_VARIANTS` is AUTO/ON (x86-64, not native, not macOS). They are separate extension modules, not separate namespaces, because inline functions compiled with different `-march` flags would be merged by the linker and could execute illegal instructions. `python/turbomace/_isa.py` imports the best one the CPU supports (`/proc/cpuinfo` flags; `TM_ISA` overrides); CUDA and the neighbour list always use `_core`. Never add code that is shared between modules through a header-only static/inline definition without checking it lives per module.
-- **CPU kernels:** `cpu/simd.hpp` has portable 32-byte vector-extension SIMD (`TM_SIMD_BYTES`). The conv groups CG entries by (M, m1) pair with `T[p] = sum cg*Y`, the channel count is a template constant for C = 128/64/32, and the fused receiver kernels use explicit SIMD. GEMMs go through `blas::gemm_rows` (rows split over the OpenMP threads, OpenBLAS forced single-threaded).
+- `cpp/src/cuda/`: the CUDA backend, one translation unit per stage sharing the private header
+  `cuda_engine_impl.cuh` (`CudaEngineImpl`, `COp`, helpers used by several stages): `cuda_engine.cu` (public
+  API, compute, CUDA-graph replay), `cuda_plan.cu` (arena planning, checkpointing, tiling choices),
+  `cuda_graph.cu` (device graph build, tiles and sender lists, edge regeneration, halo, per-tile geometry),
+  `cuda_node_ops.cu` (embedding, linear, activations, gates, energy), `cuda_radial.cu` (radial functions,
+  edge_sum/node_div, ZBL, attention edge MLP), `cuda_conv.cu`, `cuda_symcon.cu`; `cuda_neighbors.cu` is the
+  neighbour search. Device helpers used by more than one stage are `__forceinline__` in
+  `cuda_kernels_common.cuh`; kernels stay `static` in their file (no relocatable device code).
+  - Each stage file is compiled twice: its `*_f32.cu` twin defines `TM_REAL float` and includes it, so fp64
+    lives in namespace `d64` and fp32 in `f32`. A change to one is a change to both; build and test both.
+  - Conv layers and the symmetric contraction have NVRTC-generated, model-specialised kernels (`gen_recv_src`,
+    `gen_fwd_kernel`, `gen_send_kernel`, `gen_src`). The generic kernels are the fallback and the reference.
+    Each conv kernel has a `_wm` variant for materialised weights (`WSrc`: the Att block's edge_mlp output
+    with `gWm`, or the exact radial MLP with `dWm` = dW/dr), compiled into its own module when first needed
+    (#23; `TM_JIT_WM=0` for A/B). The Att conv's receiver pass writes `gWm` instead of adding when the conv is
+    that edge value's only reader and its paths cover every column (`CConv::gw_full`, `DValue::grad_overwrite`
+    set per call: untiled, no checkpointing, no halo; the gradient is then not zeroed; CPU twin
+    `ConvOp::may_overwrite(2)`; `TM_ATT_OVW=0`).
+  - Attention edge MLP (`CEdgeMlp`, CPU `EdgeMlpOp`, #23 att): the lean path (`TM_ATT_MLP=0` for the original)
+    runs the output layer's GEMM straight into R and applies the output mask (0 past r_max, cut(r) without
+    `apply_cutoff`) to the last hidden activation's rows (`k_mlp_act_fused`), and the backward starts from P =
+    dE/dR W_out^T (`k_mlp_gact_last` also adds dcut <P, act(z)> to dE/dr), so no [E, K] pre-activation, copy
+    or gradient exists; hidden activations share one buffer `Hb`, which holds dE/dz in the backward. The
+    exporter turns a first attention block that reads the bare species embedding into an element-pair radial
+    (`Exporter.att_species_down`: `linear_down` of each element's embedding row as `src`/`tgt` pair inputs of
+    a radial group; `TM_ATT_PAIR=0` keeps edge_mlp), so only later attention layers run edge_mlp.
+  - Exact radial MLP (#23): `radial="exact"` and the over-budget fallback (with the CPU's notice) run
+    `CRadial::forward`: forward mode in r on a `[2 chunk, w]` activation (values, then d/dr; one GEMM per
+    layer) in chunks of edges through the engine's shared `rex_scratch` (two activations within 1 GiB;
+    `TM_REX_CHUNK` forces the chunk for tests), materialising `CudaRadial::Wm`/`dWm` `[E, n_out]` for the conv
+    (`WSrc`) and `edge_sum`; `radial_exact` keeps the plan's edge geometry graph-sized. Wm/dWm are graph-sized
+    whatever the tiles: `rex_need`/`rex_held` add them to the tile planner (`tiled_need`, the untiled
+    estimate, the held bytes of every chooser), and compute throws `OutOfMemory` naming
+    spline_tol/spline_mem_budget up front when they cannot fit (15 KB/edge fp32, 30 KB/edge fp64 on OMAT-0
+    medium). Tests: `tests/backends/cuda/test_cuda_exact_radial.py` (every variant against CPU exact in fp64,
+    mace-torch in fp32, fallback notice, tiles, graph replay).
+  - CUDA graph capture runs on an engine-owned non-blocking stream; do not capture on the legacy default
+    stream.
+  - Node values (data and gradients) live in one arena planned by lifetime (`CudaEngineImpl::plan`, #22). Each
+    op declares the forward data its backward reads (`COp::bwd_reads`); a new op, or a backward that starts
+    reading another value, must update it or the buffer may already be reused. Gradients are zeroed when their
+    lifetime starts (`zero_before`), and every backward must accumulate (`+=`) into input gradients.
+    `tests/backends/cuda/test_cuda_memory.py` checks bit identity against `TM_PLAN=0`. `memory_report()` gives
+    device bytes by category (#20).
+  - Checkpointing (`engine.checkpointing`, #24): the planner's schedule is a list of events (forward ops,
+    backward start, then per op in reverse an optional replay block and its backward). Segments start at each
+    conv; for the middle segments the ops producing what that segment's backward reads are replayed before it,
+    with a second (replay) data buffer per replayed value and the data pointer switched at the replay and
+    reset at the next forward. Replayed ops must stay pure (no state beyond their outputs and own workspaces).
+  - Receiver tiling (#25-#34): a segment that is a conv followed only by row-local ops (`row_local_ops`) can
+    run over tiles of receivers (`tile_rows`, or `auto_tile` when the dry-run plan does not fit). Ops see the
+    graph through `GView` (`E.gv`, receivers `0..N-1` of the view, `n0`, `NH` for graph-sized inputs such as
+    the conv's H, per-tile sender lists); untiled runs use the full view and stay bit-identical. Inside a
+    tiled segment values are tile-local (tile arena, planned by lifetime over one tile's schedule) or proxied
+    (graph-sized, rows copied in and out per irreps block). The backward pass either keeps what the tile's
+    backward reads (`TSeg::keep`, graph-sized `keep_glob` buffers in the node arena laid out tile by tile,
+    tile rows at `n0 * width` in the tile's block layout, bound in place by `tile_bind` so no copies and no
+    tile-arena slots; `keep_tiles`/`choose_keep`: when the dry-run plan with them fits) or replays per tile
+    the ops producing it; the conv sender pass adds into dE/dH from per-tile sender lists (fixed order, no
+    atomics). Tiled plans move row-local ops into the earliest layer holding their inputs (readouts) and
+    edge-only ops (ZBL) into their consumer's layer (`reorder_ops`; untiled plans keep the program order).
+    When every layer is tiled (`geo_tiled`), edge geometry, harmonics, dE/dr and dE/dvec are per tile, forces
+    and the per-atom virial are accumulated per tile, and the receiver array, sender transpose and per-system
+    edge lists are not kept (kernels find an edge's receiver with `csr_row`). New edge-reading kernels or ops
+    must handle the tile view and a missing receiver array.
+  - Memory/speed trade-offs (#35), one switch each, no profiles: `lazy_tile_lists` (`lazy_mode`,
+    `choose_lazy`: each tile's sender lists built in the backward pass by `tile_lists`, a CUB sort of the
+    tile's edges and one host sync per tile and pass; kernels read the lists through `gv`), `keep_narrow`
+    (`narrow_keep`: replaying tiled layers keep values up to that width instead of replaying their producers),
+    `recompute_inputs` (the planner recomputes a replaying layer's graph-sized inputs that the pre-conv ops
+    make from graph inputs alone just before the layer's backward: `replay_before[ts.last]`, run at the start
+    of the tiled block; `data_cur` is the buffer a value's data is in now), `regrow_tiles` (when no tile size
+    meets the chooser's margin, the first call records the free memory at its end, `last_free_after`, and the
+    next call regrows the tiles once: `chosen_fallback`, `regrown`). Each must keep results bit-identical at a
+    fixed tile size (`tests/backends/cuda/test_cuda_tiling.py`). `tf32` (default off: `cublasSetMathMode` TF32
+    on the engine's handle; float32 GEMMs 11-15% faster on MACE-OFF23, energies 1e-5 to 7e-5 eV/atom and
+    forces up to 3e-3 eV/A off; no effect in float64). `tile_geometry` (default -1,
+    `geo_mode`/`choose_geo`/`geo_off`: after `choose_keep`, when tile lists are kept and the dry-run plan with
+    graph-sized geometry and harmonics fits, `plan` sets `y_tiled` and `geo_tiled` off, so geometry is
+    computed once per call instead of per tile and layer; 0 forces graph-sized, 1 the per-tile behaviour;
+    tests that compare other switches bit for bit pin it). `node_virial` (default -1: per-system virial sums
+    per tile, `k_tile_sys_virial` into `vir_acc`, when tile lists are lazy; else the per-atom `w_node`).
+    `regen_edges` (default -1: when tile lists are lazy; `compute()` passes the cell list from 1M atoms): with
+    the CUDA neighbour search's cell list (`set_cell_list`, filled by `batched_neighbor_list(..., cells=)`),
+    fully tiled plans drop `g.sender` and the packed shifts after planning, and `tile_edges` rebuilds each
+    tile's: one warp per receiver scans its own neighbourhood, tests each candidate exactly as the sender's
+    warp did (mirrored bin wrap, `nl_pair_r2` with explicit rounding, shared with `cuda_neighbors.cu`) and
+    keys it (sender, lane, offset); a segmented sort restores the stored order. `TM_REGEN_CHECK=1` compares
+    every tile with the stored graph before dropping it. `sender_chunk_rows` (#36, default 0): untiled runs do
+    the conv sender pass per block of receivers with `build_sender_lists` lists (`chunks`, `c_*`); results
+    change at rounding level.
+  - Large graphs (>= `TM_DEVICE_GRAPH_EDGES`, 2^18) are built on the device with CUB stable radix sorts in the
+    host build's order (`build_graph_device`); `prepare_graph` makes the engine own a graph with packed image
+    shifts (`ish8`/`ishp`, internal order, no `edge_perm`), and `compute_torch` then takes
+    `sender=receiver=shifts=None` with `cells`; int32 `shifts` with `cells` are image indices formed into
+    vectors by the geometry kernels. `release_workspace` frees the arena and tile buffers (callers do this
+    before large neighbour-list builds).
+- **CPU fp32:** every CPU translation unit is compiled twice. `common/engine.cpp` and `cpu/*.cpp` build the float64
+  engine in `turbomace`; the `*_f32.cpp` twins define `TM_CPU_F32` first and build the float32 engine in
+  `turbomace::f32` (`precision.hpp`: `TM_PREC_BEGIN/END`). Type-independent code (`Irreps`, `Params`,
+  `Options`, `Graph`, `build_graph_host`, `poly_cutoff`, the activation templates) stays outside those markers
+  and is defined once. Host-side setup (spline tables, radial MLP, ZBL, symcon coefficient tables, weights) is
+  float64 in both builds and is converted on load (`cvt<real>`). BLAS lives in `cpu/blas.cpp` (compiled once,
+  double and float overloads). The Python binding is instantiated per precision from `engine_binding.hpp`.
+  CUDA TUs never define `TM_CPU_F32`, so they still see `real = double`. A change to a CPU op is a change to
+  both builds; build and test both.
+- **CPU ISA modules:** the same sources are built as `_core` (baseline x86-64), `_core_v3`
+  (`-march=x86-64-v3`) and `_core_v4` (`-march=x86-64-v4`, 256-bit vectors) when `TURBOMACE_ISA_VARIANTS` is
+  AUTO/ON (x86-64, not native, not macOS). They are separate extension modules, not separate namespaces,
+  because inline functions compiled with different `-march` flags would be merged by the linker and could
+  execute illegal instructions. `python/turbomace/_isa.py` imports the best one the CPU supports
+  (`/proc/cpuinfo` flags; `TM_ISA` overrides); CUDA and the neighbour list always use `_core`. Never add code
+  that is shared between modules through a header-only static/inline definition without checking it lives per
+  module.
+- **CPU kernels:** `cpu/simd.hpp` has portable 32-byte vector-extension SIMD (`TM_SIMD_BYTES`). The conv
+  groups CG entries by (M, m1) pair with `T[p] = sum cg*Y`, the channel count is a template constant for C =
+  128/64/32, and the fused receiver kernels use explicit SIMD. GEMMs go through `blas::gemm_rows` (rows split
+  over the OpenMP threads, OpenBLAS forced single-threaded).
+- `tests/`: folders mirror the package (`md`, `relax`, `constraints`, `search`, `domain_decomposition`,
+  `dispersion`, `backends/{cpu,cuda,metal}`, `native`, `parity`, `export`, `interfaces`, `bench`,
+  `qualification`); shared helpers and cases (`helpers`, `model_cases`, `relax_helpers`, ...) in
+  `tests/support/`. pytest runs with `--import-mode=importlib`, so test file names may repeat across folders.
 - `scripts/cluster/`: `env.sh`, `build.sh`, `test.slurm`, `bench.slurm` for BlueBEAR.
-- `bench/`: the benchmark suite and configs. `PERF_NOTES.md` has profiles, results and what did not work.
-  - Published comparison numbers come from archived sets in `bench/baselines/<set>/` (JSONs + `manifest.json`) through `python -m bench.report`, which writes `docs/_generated/benchmarks.md`, `docs/_static/benchmarks/*.svg` and the README block between the `benchmarks:start`/`end` markers. Do not edit those by hand; `--check` verifies them.
+- `bench/`: the benchmark suite and configs. `bench/plan/` keeps the plan-2026-11 harness (`common.py`,
+  `drv.py`, `kernels.py`, `records.py`; environment scripts in `scripts/cluster/envs/`), its reports are in
+  `bench/baselines/plan-2026-11/`. `archive/PERF_NOTES-2026-10.md` has the profiles, results and what did not
+  work up to early November 2026.
+- `archive/`: frozen experiment output, one-off drivers and old reports (index in `archive/README.md`). Do not
+  edit or extend it; new results go to `bench/baselines/<set>/`.
+  - Published comparison numbers come from archived sets in `bench/baselines/<set>/` (JSONs + `manifest.json`)
+    through `python -m bench.report`, which writes `docs/_generated/benchmarks.md`,
+    `docs/_static/benchmarks/*.svg` and the README block between the `benchmarks:start`/`end` markers. Do not
+    edit those by hand; `--check` verifies them.
 - `build_tools/`: Conda environment, build and provenance scripts. `Makefile`: the targets above.
 
 ## Verified so far
-- **CPU engine vs mace-torch:** 24 architecture variants pass (see `tests/model_cases.py::VARIANTS`).
+- **CPU engine vs mace-torch:** 24 architecture variants pass (see `tests/support/model_cases.py::VARIANTS`).
   - Exact mode: within 1e-10 eV/atom and 1e-9 eV/Å.
   - Spline mode: within about 1e-8 eV/atom and 2e-6 eV/Å on MACE-MP-medium.
-- **CUDA (nvcc 12.6, A100):** all CUDA and torch-sim GPU tests pass. CUDA agrees with the CPU engine (magnitude-scaled tolerance) and with mace-torch, and results are deterministic run to run. fp32 mode matches mace-torch to about 2e-5 eV/atom and 2e-4 eV/Å (`tests/qualification/test_q1_parity.py::test_cuda_fp64_against_cpu_and_fp32_against_mace`, which with `test_cpu_against_mace` is the parity test of every variant; the unit files no longer repeat it).
-- **CPU fp32 (`precision="fp32"`):** all 24 model variants (every head) against mace-torch at 2e-5 eV/atom, 2e-4 eV/Å, 2e-5 on stress (times max(1, |reference|), as CUDA fp32; chebyshev against the FD-checked reference executor), with splined and with exact radial functions (`tests/test_cpu_fp32.py::test_cpu_fp32_every_variant_matches_mace`, #23); agreement with the fp64 engine; determinism, and the CUDA suite still passes with the shared headers changed. Only synthetic models so far; accuracy on real checkpoints and the speed-up are measured separately.
+- **CUDA (nvcc 12.6, A100):** all CUDA and torch-sim GPU tests pass. CUDA agrees with the CPU engine
+  (magnitude-scaled tolerance) and with mace-torch, and results are deterministic run to run. fp32 mode
+  matches mace-torch to about 2e-5 eV/atom and 2e-4 eV/Å
+  (`tests/qualification/test_q1_parity.py::test_cuda_fp64_against_cpu_and_fp32_against_mace`, which with
+  `test_cpu_against_mace` is the parity test of every variant; the unit files no longer repeat it).
+- **CPU fp32 (`precision="fp32"`):** all 24 model variants (every head) against mace-torch at 2e-5 eV/atom,
+  2e-4 eV/Å, 2e-5 on stress (times max(1, |reference|), as CUDA fp32; chebyshev against the FD-checked
+  reference executor), with splined and with exact radial functions
+  (`tests/backends/cpu/test_cpu_fp32.py::test_cpu_fp32_every_variant_matches_mace`, #23); agreement with the
+  fp64 engine; determinism, and the CUDA suite still passes with the shared headers changed. Only synthetic
+  models so far; accuracy on real checkpoints and the speed-up are measured separately.
 - **Linux CPU build** (OpenBLAS + gcc OpenMP) builds and passes the CPU tests.
 - **Speed:**
   - MACE-MP-medium fp64 on CPU: 20–33× faster than mace-torch for 64–1000 atoms.
-  - MACE-OMAT medium on one A100, atom-steps/s against the symmetrix serial figure at the same precision: 1.9–2.5× serial and 2.6–4.4× batched ×8 through torch-sim. The README has the table; the numbers are from one GPU model and one system.
-- **CPU performance (Ice Lake Xeon 8360Y, native build, MACE-OMAT-0 medium, graph-only):** faster than symmetrix-xl 0.1.1 (same node, fp64 and fp32, 1/4/16 threads, 40-1080 atoms) by 1.11-2.5x. fp32 is 1.9x faster than fp64. The baseline-ISA module is 1.4-1.7x slower than native; AVX2+FMA (`v3`) and AVX-512 (`v4`) are within 2-9% of native, and `v4` is at most about 4% faster than `v3`. The README has the table.
-- **Validation history (independent audit, 27 Oct 2026, RTX 4080 SUPER, CUDA 12.4):** 445 tests pass on GPU, both benchmark matrices pass their execution and accuracy gates, and the `k_conv_fwd` race (below) is fixed. The audit's timing comparison against older reports flagged 9 of 15 CUDA and 2 of 22 CPU cases above 3%, but it ran on a shared, busy host and is not evidence either way; use a controlled `bench.suite compare`.
-- **Metal vs symmetrix-xl 0.1.1 (M1 Max, 28 Oct 2026, MACE-style synthetic model 128x0e+128x1o, lmax 3, r_max 5, Si diamond cells with ASE calculators and a 0.5 A skin, energy + forces + stress, fp32, median of 6 steps).** symmetrix has no Metal backend, so its best CPU configuration is the reference: Kokkos-OpenMP with the execution JIT compiled by Homebrew g++-16 (Apple clang cannot compile the JIT source), `OMP_PROC_BIND=spread OMP_PLACES=threads`, 8 threads (4: 7.7k, 10: 10.6k atom-steps/s). 512 atoms: symmetrix 12.9-13.9k, TurboMACE CPU fp32 15.5k, TurboMACE Metal 20.3k atom-steps/s. 1728 atoms: symmetrix 13.8k, TurboMACE CPU 17.4k, Metal 18.0k. After the symmetric-contraction tiling and fast-math specialised kernels, Metal reaches 26.6k (512) and 33.9k (1728) atom-steps/s, so 2.0x and 2.5x symmetrix; after the float4 table layout, hoisted loads and the depth-first symmetric contraction 42.6k and about 50k (3.3x and 3.6x). Symmetrix without JIT (`streamed_edges="non-compiled"`) is 2.8k at 8 threads and serial non-Kokkos about 0.5k. Reproduce: build symmetrix-xl in a venv with `SYMMETRIX_KOKKOS=ON`, conda-forge gfortran on PATH, `CXXFLAGS="-include shim"` for the missing `std::assoc_legendre` of libc++, and a `symmetrix` symlink in the sdist root for an include path; set `CXX=g++-16` at run time.
-- **Chebyshev basis:** mace-torch's version has no autograd, so its forces are wrong. Our Chebyshev forces are checked by finite differences instead.
+  - MACE-OMAT medium on one A100, atom-steps/s against the symmetrix serial figure at the same precision:
+    1.9–2.5× serial and 2.6–4.4× batched ×8 through torch-sim. The README has the table; the numbers
+    are from one GPU model and one system.
+- **CPU performance (Ice Lake Xeon 8360Y, native build, MACE-OMAT-0 medium, graph-only):** faster than
+  symmetrix-xl 0.1.1 (same node, fp64 and fp32, 1/4/16 threads, 40-1080 atoms) by 1.11-2.5x. fp32 is 1.9x
+  faster than fp64. The baseline-ISA module is 1.4-1.7x slower than native; AVX2+FMA (`v3`) and AVX-512 (`v4`)
+  are within 2-9% of native, and `v4` is at most about 4% faster than `v3`. The README has the table.
+- **Validation history (independent audit, 27 Oct 2026, RTX 4080 SUPER, CUDA 12.4):** 445 tests pass on GPU,
+  both benchmark matrices pass their execution and accuracy gates, and the `k_conv_fwd` race (below) is fixed.
+  The audit's timing comparison against older reports flagged 9 of 15 CUDA and 2 of 22 CPU cases above 3%, but
+  it ran on a shared, busy host and is not evidence either way; use a controlled `bench.suite compare`.
+- **Metal vs symmetrix-xl 0.1.1 (M1 Max, 28 Oct 2026, MACE-style synthetic model 128x0e+128x1o, lmax 3, r_max
+  5, Si diamond cells with ASE calculators and a 0.5 A skin, energy + forces + stress, fp32, median of 6
+  steps).** symmetrix has no Metal backend, so its best CPU configuration is the reference: Kokkos-OpenMP with
+  the execution JIT compiled by Homebrew g++-16 (Apple clang cannot compile the JIT source),
+  `OMP_PROC_BIND=spread OMP_PLACES=threads`, 8 threads (4: 7.7k, 10: 10.6k atom-steps/s). 512 atoms: symmetrix
+  12.9-13.9k, TurboMACE CPU fp32 15.5k, TurboMACE Metal 20.3k atom-steps/s. 1728 atoms: symmetrix 13.8k,
+  TurboMACE CPU 17.4k, Metal 18.0k. After the symmetric-contraction tiling and fast-math specialised kernels,
+  Metal reaches 26.6k (512) and 33.9k (1728) atom-steps/s, so 2.0x and 2.5x symmetrix; after the float4 table
+  layout, hoisted loads and the depth-first symmetric contraction 42.6k and about 50k (3.3x and 3.6x).
+  Symmetrix without JIT (`streamed_edges="non-compiled"`) is 2.8k at 8 threads and serial non-Kokkos about
+  0.5k. Reproduce: build symmetrix-xl in a venv with `SYMMETRIX_KOKKOS=ON`, conda-forge gfortran on PATH,
+  `CXXFLAGS="-include shim"` for the missing `std::assoc_legendre` of libc++, and a `symmetrix` symlink in the
+  sdist root for an include path; set `CXX=g++-16` at run time.
+- **Chebyshev basis:** mace-torch's version has no autograd, so its forces are wrong. Our Chebyshev forces are
+  checked by finite differences instead.
 
 ## NEEDS TESTING
-1. **The CI workflows** (`.github/workflows/ci.yml`, `wheels.yml`) have never run. That covers CPU tests on Linux and macOS, the CUDA compile job in the `nvidia/cuda` container, and cibuildwheel (Linux OpenBLAS, macOS libomp).
+1. **The CI workflows** (`.github/workflows/ci.yml`, `wheels.yml`) have never run. That covers CPU tests on
+   Linux and macOS, the CUDA compile job in the `nvidia/cuda` container, and cibuildwheel (Linux OpenBLAS,
+   macOS libomp).
 2. **Real foundation models beyond MACE-MP-0 medium and OMAT medium** have not been run. Missing:
-   - MP-0 small (MPA-0 medium (Density + Agnesi + ZBL) checked by hand on SrTiO3 135 atoms, #23 density: CPU/CUDA fp64 1.3e-10 eV/atom and 1.4e-7 eV/A against mace-torch, fp32 within 2.8e-7 eV/atom and 3e-6 eV/A; `tests/test_mace_mpa.py` with `TM_MPA0_MODEL`, slow);
-   - (done: MACE-OFF23 small and medium against mace-torch in `tests/test_mace_off.py`, water box, periodic organics with H C N O S F P Cl, a cluster: fp64 CPU/CUDA within 2e-11 eV/atom and 2.6e-7 eV/A, CUDA fp32 within 7e-8 eV/atom and 1.8e-6 eV/A; run with `TM_MACE_OFF_DIR` pointing at the checkpoints);
+   - MP-0 small (MPA-0 medium (Density + Agnesi + ZBL) checked by hand on SrTiO3 135 atoms, #23 density:
+     CPU/CUDA fp64 1.3e-10 eV/atom and 1.4e-7 eV/A against mace-torch, fp32 within 2.8e-7 eV/atom and 3e-6
+     eV/A; `tests/parity/test_mace_mpa.py` with `TM_MPA0_MODEL`, slow);
+   - (done: MACE-OFF23 small and medium against mace-torch in `tests/parity/test_mace_off.py`, water box,
+     periodic organics with H C N O S F P Cl, a cluster: fp64 CPU/CUDA within 2e-11 eV/atom and 2.6e-7 eV/A,
+     CUDA fp32 within 7e-8 eV/atom and 1.8e-6 eV/A; run with `TM_MACE_OFF_DIR` pointing at the checkpoints);
    - a real multihead model (e.g. MH-1);
    - a real model using embedding_specs (e.g. OMOL) or the NonLinear block.
    - Synthetic models cover these code paths, but trained weights have not been tried.
 3. **Large-system and scale tests:**
-   - ~~more than 10k atoms on CPU~~ (done: 27k atoms on CPU fp64/fp32 and Metal in `tests/test_scale.py`, 64k checked by hand: energy per atom of a perfect crystal is size independent to 1e-13 on CPU fp64 and 2e-9 on Metal, 2 s for 64k atoms on CPU, 0.4 s on Metal, 4.6 GB and 1 GB resident);
+   - ~~more than 10k atoms on CPU~~ (done: 27k atoms on CPU fp64/fp32 and Metal in
+     `tests/backends/test_large_supercells.py`, 64k checked by hand: energy per atom of a perfect crystal is
+     size independent to 1e-13 on CPU fp64 and 2e-9 on Metal, 2 s for 64k atoms on CPU, 0.4 s on Metal, 4.6 GB
+     and 1 GB resident);
    - more than 2^31 flat feature elements on GPU (int64 offsets);
-   - spline table memory with many present elements and element-pair-dependent radials (Agnesi/Soft/NonLinear build ordered or unordered pair tables; since #23 pairrep each table has its own grid on CPU/CUDA, and pairs with equal covalent-radius sums share a table (`TM_PAIR_DEDUP`): MACE-OMAT-0 medium with 7 elements 8131 -> 2045 MiB fp64, with 8 ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3) 2621 MiB per-pair, 1979 MiB shared, which fits the 2 GiB CPU budget, PERF_NOTES). The default budget is per device (`model.default_spline_budget`: CUDA 1/16 of GPU memory in [512 MiB, 4 GiB], CPU 2 GiB, Metal 512 MiB; `load(..., spline_mem_budget=)`, #21); past it, the CPU and CUDA fall back to the exact MLP (with a notice) and Metal throws.
-4. **AttResidual performance:** it materialises E×K weights plus stored activations. Speed on synthetic attention models is in `PERF_NOTES.md` (#23: 19-29 ms fp64 at 1080 atoms for 64-128 channels with the `_wm` NVRTC conv kernels); memory and real attention checkpoints are not measured.
-   - spline table memory with many present elements and element-pair-dependent radials (Agnesi/Soft/NonLinear build ordered or unordered pair tables). The default budget is per device (`model.default_spline_budget`: CUDA 1/16 of GPU memory in [512 MiB, 4 GiB], CPU 2 GiB, Metal 512 MiB; `load(..., spline_mem_budget=)`, #21); past it, the CPU and CUDA fall back to the exact MLP (with a notice) and Metal throws.
-4. **AttResidual performance:** speed and memory on production-sized synthetic attention models are in `PERF_NOTES.md` ("Kernel optimisation: att": lean edge MLP, the first block as an element-pair spline, dE/dR overwrite); real attention checkpoints are not measured.
-5. **torch-sim on GPU in long runs:** autobatching with the Verlet skin, and NPT/cell filters. The neighbour list is reused under a changing cell with the rule `2u + eps (r_max + skin) < skin` (`u` = displacement relative to the affinely deformed reference positions, `eps` = ||C0^-1 (C - C0)||); it is rigorous for every pair not in the list (the old bound based on stored image shifts was not). Long-run pressure across rebuilds (E20) is qualified for `turbomace.md`'s NpT (see `docs/workflow/md.md`); the torch-sim path itself is not. The same rule is `SkinGraphBuilder` on the ASE path; change them together and keep the mutation-checked adversarial tests (`tests/test_skin_neighbors.py`, `tests/test_torchsim.py`).
-6. **NVRTC fallback paths:** a fresh-process regression runs the generic kernels (`TM_JIT=0 TM_GRAPH=0`) for fp32 `corr4`/`residual` and fp64 `corr4`/`att`. The automatic fallback for very large monomial sets is now exercised (#23, `tests/test_cuda_symcon.py`): `TM_SYMCON_JIT_MAX=1` forces the generic depth-first walk kernels (notice once, results match the CPU, tiled and untiled, overwrite and accumulate), `TM_SYMCON_DFS=0` the old size-limit notice and generic per-block kernels, `TM_SYMCON_JIT_PART=40` many NVRTC parts. A 16-component correlation-4 model (formerly over the limits) now runs NVRTC silently.
+   - spline table memory with many present elements and element-pair-dependent radials (Agnesi/Soft/NonLinear
+     build ordered or unordered pair tables; since #23 pairrep each table has its own grid on CPU/CUDA, and
+     pairs with equal covalent-radius sums share a table (`TM_PAIR_DEDUP`): MACE-OMAT-0 medium with 7 elements
+     8131 -> 2045 MiB fp64, with 8 ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3) 2621 MiB per-pair, 1979 MiB shared, which fits
+     the 2 GiB CPU budget, `archive/PERF_NOTES-2026-10.md`). The default budget is per device
+     (`model.default_spline_budget`: CUDA 1/16 of GPU memory in [512 MiB, 4 GiB], CPU 2 GiB, Metal 512 MiB;
+     `load(..., spline_mem_budget=)`, #21); past it, the CPU and CUDA fall back to the exact MLP (with a
+     notice) and Metal throws.
+4. **AttResidual performance:** it materialises E×K weights plus stored activations. Speed and memory on
+   production-sized synthetic attention models are in `archive/PERF_NOTES-2026-10.md` ("Kernel optimisation:
+   att": lean edge MLP, the first block as an element-pair spline, dE/dR overwrite; 19-29 ms fp64 at 1080
+   atoms for 64-128 channels with the `_wm` NVRTC conv kernels); real attention checkpoints are not measured.
+5. **torch-sim on GPU in long runs:** autobatching with the Verlet skin, and NPT/cell filters. The neighbour
+   list is reused under a changing cell with the rule `2u + eps (r_max + skin) < skin` (`u` = displacement
+   relative to the affinely deformed reference positions, `eps` = ||C0^-1 (C - C0)||); it is rigorous for
+   every pair not in the list (the old bound based on stored image shifts was not). Long-run pressure across
+   rebuilds (E20) is qualified for `turbomace.md`'s NpT (see `docs/guide/md.md`); the torch-sim path itself
+   is not. The same rule is `SkinGraphBuilder` on the ASE path; change them together and keep the
+   mutation-checked adversarial tests (`tests/interfaces/test_skin_neighbors.py`,
+   `tests/interfaces/test_torchsim.py`).
+6. **NVRTC fallback paths:** a fresh-process regression runs the generic kernels (`TM_JIT=0 TM_GRAPH=0`) for
+   fp32 `corr4`/`residual` and fp64 `corr4`/`att`. The automatic fallback for very large monomial sets is now
+   exercised (#23, `tests/backends/cuda/test_cuda_symcon.py`): `TM_SYMCON_JIT_MAX=1` forces the generic
+   depth-first walk kernels (notice once, results match the CPU, tiled and untiled, overwrite and accumulate),
+   `TM_SYMCON_DFS=0` the old size-limit notice and generic per-block kernels, `TM_SYMCON_JIT_PART=40` many
+   NVRTC parts. A 16-component correlation-4 model (formerly over the limits) now runs NVRTC silently.
 
 ## Validation gotchas and contracts
-- **Sanitizer coverage (2026-10-28, A100, CUDA 12.6, compute-sanitizer 2024.4, small test systems):** `sbatch scripts/cluster/racecheck.slurm` runs the tool over both paths. On the NVRTC-specialised path (the default) racecheck reports 0 hazards for fp64 and fp32 `corr4`, `residual` and the attention variants (specialised symmetric contraction), with and without CUDA-graph replay; synccheck and memcheck report 0 errors on fp64 `corr4`. The specialised forward and sender kernels use no shared memory (registers only) and the receiver kernel uses shared memory with block-wide reductions, so racecheck is meaningful for the receiver and the generic kernels. The `_wm` NVRTC conv variants for materialised weights and the exact radial MLP kernels (#23, 2 November): racecheck 0 hazards on fp32/fp64 `att` (q1 parity) and fp64 exact `corr4`/`density`; memcheck 0 errors on fp64 exact `att`/`agnesi_zbl`/`nonlinear_mixed` and `att_mixed` (`TM_GRAPH=0`). Not covered: large systems (sanitizer runs are too slow) and multi-GPU.
-- **Run the generic CUDA path too.** A fresh process with `TM_JIT=0 TM_GRAPH=0` exposed a race in `k_conv_fwd`: warps could overwrite the single-buffered input features and weights for the next edge while others still read the previous one (fp32 `corr4` error 0.0055 eV/atom). The default JIT path hid it. A block barrier after consumption fixed it. After any conv-kernel change, run the CUDA tests on both paths and run `compute-sanitizer --tool racecheck` on fp32 `corr4`, fp64 `corr4` and fp64 `att`.
+- **Sanitizer coverage (2026-10-28, A100, CUDA 12.6, compute-sanitizer 2024.4, small test systems):**
+  `sbatch scripts/cluster/racecheck.slurm` runs the tool over both paths. On the NVRTC-specialised path (the
+  default) racecheck reports 0 hazards for fp64 and fp32 `corr4`, `residual` and the attention variants
+  (specialised symmetric contraction), with and without CUDA-graph replay; synccheck and memcheck report 0
+  errors on fp64 `corr4`. The specialised forward and sender kernels use no shared memory (registers only) and
+  the receiver kernel uses shared memory with block-wide reductions, so racecheck is meaningful for the
+  receiver and the generic kernels. The `_wm` NVRTC conv variants for materialised weights and the exact
+  radial MLP kernels (#23, 2 November): racecheck 0 hazards on fp32/fp64 `att` (q1 parity) and fp64 exact
+  `corr4`/`density`; memcheck 0 errors on fp64 exact `att`/`agnesi_zbl`/`nonlinear_mixed` and `att_mixed`
+  (`TM_GRAPH=0`). Not covered: large systems (sanitizer runs are too slow) and multi-GPU.
+- **Run the generic CUDA path too.** A fresh process with `TM_JIT=0 TM_GRAPH=0` exposed a race in
+  `k_conv_fwd`: warps could overwrite the single-buffered input features and weights for the next edge while
+  others still read the previous one (fp32 `corr4` error 0.0055 eV/atom). The default JIT path hid it. A block
+  barrier after consumption fixed it. After any conv-kernel change, run the CUDA tests on both paths and run
+  `compute-sanitizer --tool racecheck` on fp32 `corr4`, fp64 `corr4` and fp64 `att`.
 - **Behaviour contracts** (these raise now; do not loosen them silently):
   - `precision` other than `"fp64"`/`"fp32"`, an unsupported `device` or `radial`;
-  - `radial=` / `spline_tol=` on the ASE calculator or the torch-sim model that conflict with an already loaded model (they used to be silently ignored; `as_model` in `model.py` is the single rule);
-  - coincident atoms, including periodic images, in native neighbour builders and checked engine evaluations (exact zero displacement from the original positions, not after wrapping); CUDA `compute_torch` needs `check_geometry=True` or an explicit engine check for a synchronous error;
+  - `radial=` / `spline_tol=` on the ASE calculator or the torch-sim model that conflict with an already
+    loaded model (they used to be silently ignored; `as_model` in `model.py` is the single rule);
+  - coincident atoms, including periodic images, in native neighbour builders and checked engine evaluations
+    (exact zero displacement from the original positions, not after wrapping); CUDA `compute_torch` needs
+    `check_geometry=True` or an explicit engine check for a synchronous error;
   - a missing `atoms.info` model feature with no default (it used to be filled with 0);
   - `create_graph=True` / Hessians (higher-order autograd is unsupported);
-  - invalid public tensor/array metadata (device, dtype, layout, shapes) before array access, and invalid spline options; graph index contents and cross-system edges are checked natively on graph rebuild before cached graph state is mutated. The low-level CUDA pointer API still trusts its buffer metadata.
-- **Fallbacks must warn.** Any path that silently takes a slower fallback (spline tables over budget, generic CUDA kernels, a lower ISA module) records a notice in the engine (`Engine::notify` / `CudaEngineImpl::notify`) which `TurboMACE._flush_notices` emits once as a `TurboMACEWarning` (`TurboMACE.notices`). Add a notice, a test in `tests/test_fallback_warnings.py` and a row in `docs/workflow/configuration.md` when you add a fallback. Choices the user made (`radial="exact"`, `TM_JIT=0`) do not warn.
-- **Cache keys:** ASE results are invalidated when charge/spin or other embedding features change. Callers must advance the graph version when topology, species or system mappings change. The low-level CUDA pointer API is a trusted interface.
-- **Per-atom energies** are available from `compute()`, the ASE `energies` property and the CUDA `compute_torch` path.
-- **Spline options:** changing the radial mode or options on a prepared engine now rebuilds the tables (before, a prepared CPU engine kept the old spline tables, about 1.8e-6 eV/Å off).
+  - invalid public tensor/array metadata (device, dtype, layout, shapes) before array access, and invalid
+    spline options; graph index contents and cross-system edges are checked natively on graph rebuild before
+    cached graph state is mutated. The low-level CUDA pointer API still trusts its buffer metadata.
+- **Fallbacks must warn.** Any path that silently takes a slower fallback (spline tables over budget, generic
+  CUDA kernels, a lower ISA module) records a notice in the engine (`Engine::notify` /
+  `CudaEngineImpl::notify`) which `TurboMACE._flush_notices` emits once as a `TurboMACEWarning`
+  (`TurboMACE.notices`). Add a notice, a test in `tests/backends/test_fallback_warnings.py` and a row in
+  `docs/reference/configuration.md` when you add a fallback. Choices the user made (`radial="exact"`,
+  `TM_JIT=0`) do not warn.
+- **Cache keys:** ASE results are invalidated when charge/spin or other embedding features change. Callers
+  must advance the graph version when topology, species or system mappings change. The low-level CUDA pointer
+  API is a trusted interface.
+- **Per-atom energies** are available from `compute()`, the ASE `energies` property and the CUDA
+  `compute_torch` path.
+- **Spline options:** changing the radial mode or options on a prepared engine now rebuilds the tables
+  (before, a prepared CPU engine kept the old spline tables, about 1.8e-6 eV/Å off).
 
 ## Qualification set (issue #7)
-`tests/qualification/` holds the named set with fixed criteria (parity, finite-difference consistency, smoothness scans, invariances, rejection, dynamics; baselines in `bench/baselines/`). Use `qual.check(item, case, achieved, tol)` so the margin lands in `build/qualification/results.md`. Run it after any engine change; see `docs/workflow/validation.md`. CUDA-versus-CPU parity is relative (1e-9) because the AVX CPU modules sum in a different order from CUDA.
+`tests/qualification/` holds the named set with fixed criteria (parity, finite-difference consistency,
+smoothness scans, invariances, rejection, dynamics; baselines in `bench/baselines/`). Use
+`qual.check(item, case, achieved, tol)` so the margin lands in `build/qualification/results.md`. Run it after
+any engine change; see `docs/accuracy.md`. CUDA-versus-CPU parity is relative (1e-9) because the
+AVX CPU modules sum in a different order from CUDA.
 
-The [28 October follow-up](docs/workflow/validation-2026-10-28.md) records stored-spline,
+The [28 October follow-up](archive/reports/validation-2026-10-28.md) records stored-spline,
 offset and geometry fixes, allocation-failure injection, the checkpoint bond scan,
 2000-step CPU Berendsen NPT list agreement, and eight independent paired CPU
 Langevin replicas. The 23 CPU/17 CUDA benchmark cases pass accuracy/execution;
 8 CPU/4 CUDA timings exceed the 3% gate on the shared desktop host. Retain these
 correctness fixes, but obtain controlled measurements before performance sign-off.
 
-## Qualification backlog (27 Oct 2026 audits)
-Correctness and qualification first, then performance experiments. The original audit files were folded into this section.
-1. **E16, spline continuity after storage.** FP64 CPU/CUDA coefficients now remain double; FP32/Metal retain float. Refinement checks quarter/midpoints; `spline_error` samples stored polynomial values/derivatives after rounding in double arithmetic, excluding backend evaluation roundoff. Unmet interval-cap and stored-error targets warn. Native tests check both sides of knots. FP32 rounding and non-C2/Hessian convergence remain open; do not interpret the diagnostic as a global energy/force bound.
-2. **E17, undefined geometry.** CPU/Metal evaluations and CUDA `compute_graph` now reject invalid geometry on each call, including isolated nonfinite positions and unrepresentable distances. CUDA `compute_torch` keeps its asynchronous default: use `check_geometry=True`, or call the engine checker before another evaluation, for synchronized recoverable errors. Native CUDA neighbor validation covers empty-cell inputs too. Unchecked pointer APIs still require valid buffers and topology/version management.
-3. **E18, checkpoint cutoff screening.** Some synthetic source models (nonlinear, nonlinear_mixed, attention) already jump at the cutoff in original MACE; that is source-model behaviour, not a conversion error. Run bond scans (dimers and crowded bonds) through mace-torch, CPU exact, spline and GPU for each real checkpoint, tracking energy, force, work consistency and topology changes.
-4. **Allocation failure:** a CUDA out-of-memory error (`cuda_detail::OutOfMemory`: `cudaMalloc` or cuBLAS) resets the engine's graph, graph version and prepared tables and leaves it usable, which the OOM back-off in `relax`/`md`/`compute` relies on; other CUDA runtime failures invalidate the engine and require reload; capture cleanup, constructor resources and NVRTC module/program ownership are exception-safe. Tests inject `cudaMalloc` failure after capture: out of memory leaves the same engine correct, another error code rejects reuse until a fresh engine is loaded (`tests/test_cuda_resources.py`). Transactional recovery from other runtime failures remains unsupported. Caller arithmetic can still overflow before `ensure`. Very large valid image enumerations need resource-admission limits; partial-PBC native cells still need a fully invertible cell.
-5. **fp32 total energies with large atomic offsets:** CPU/CUDA now assemble final energies in double, independently of float feature storage; Metal host outputs preserve double offsets too. Regression tests compare offset changes, node/system energies and unchanged derivatives. Resident MPS outputs remain float32 and cannot preserve sub-ULP interaction changes; compensated total sums need not equal sums of already-rounded node outputs.
-6. **Before trusting accelerated simulations:** E19 phonon/Hessian convergence with displacement sweeps (cubic Hermite is not generally C2); E20 pressure across neighbour rebuild cycles (done for `turbomace.md` NpT: `test_md_npt_reuse_matches_fresh_lists`, long runs in `docs/workflow/md.md`); E21 ensemble distributions and effective samples per second, not mean temperature or short NVE runs.
-7. **Numerical controls worth keeping in the qualification suite:** independent-system translation, rotation, permutation and batch-splitting tests. Translating by 1e9 Å moves exact forces about 3e-8 eV/Å (conditioning from subtracting large coordinates, not broken invariance); compare wrapped coordinates plus image counters for long trajectories.
-
-### Research experiments (unscheduled)
-- **E22 two channels per CUDA thread** (reuse spline location, spherical harmonics and CG-times-harmonic terms across channel u and u+32). Already on the CUDA list below. Compare 1, 2 and (if registers allow) 4 channels per thread, collecting registers, spills, occupancy and L2/DRAM traffic. Keep it only for at least 5% complete-call gain beyond noise, otherwise retain the existing path.
-- **E23 exact edge-aligned SO(2) convolution** (Passaro and Zitnick, ICML 2023). It is algebraically equivalent to the full convolution only if every angular component, path and learned weight is kept; truncating orders or changing the radial network/nonlinearity changes the model. Low-order, channelwise specialised kernels may beat it. Build a one-operator reference prototype first.
-- **Exploratory:** E24 Wigner-6j recoupling eligibility, E25 grid contractions (SCALE-CG assumes fixed CP rank), E26 shared geometry for committees and calibrated uncertainty, E27 heat current and seeded reverse passes, E28 multiple time stepping with an exact residual split, E29 explicit long-range capability (charge-conditioned local MACE is not an electrostatic model).
-- Require any improvement to show up in the complete declared workload at the same numerical budget, including memory and repeated-timing uncertainty.
-
-## STILL NEEDS WRITING
-1. **Metal backend, remaining work.** Done: `device="metal"` (fp32), model-specialised conv/symcon kernels (`specialise.hpp`, compiled with fast math: pure multiply-adds, so the compiler fuses FMAs; `TM_FASTMATH=0` turns it off), conv backward as separate receiver and sender passes (a fused variant that stores dE/dh per edge in the receiver pass, `TM_FUSE=1`, is 25-40% slower now that spline rows are float4: the extra accumulators in the receiver kernel cost more than the sender pass they save), symmetric contraction tiled 8 atoms x 32 channels with the coefficient table staged in threadgroup memory (the table is shared by all atoms of an element, so reloading it per atom was bandwidth bound), zero-copy torch MPS tensors (`compute_device`, float32), `TorchSimModel` and `torch_op.energy` on `mps`. `TM_TIMING=1` prints host/encode/GPU/post times per call, `TM_PROFILE=1` per-op GPU times (with the conv receiver/sender split), `TM_DEBUG=1` the pipeline limits (max threads per group is a register-pressure indicator).
-   - Also done: spline rows are stored interleaved (`[column][4 coefficients]`) so one float4 load fetches a column (the receiver pass was bound by table loads: 24 ms -> about 10 ms, forward conv 6.5 -> 1.1 ms); the receiver kernel loads its node's dE/dout once instead of per edge; the symmetric contraction walks the monomial forest depth-first (a stored monomial's value and gradient are live only during its subtree, instead of ~150 live values per thread; the host permutes the coefficient table into the walk order, `coef_jit`). `TM_RECV_J` overrides the receiver chunk count (debugging).
-   - Measured (M1 Max, 128-channel synthetic model, ASE calculator, quiet machine): 7.5 ms/step at 512 atoms (68k atom-steps/s) and 20.5 ms at 1728 atoms (84k). History at 1728 atoms: 81-96 ms (generic kernels), 51 ms (tiling, fast math), 32-36 ms (float4 rows, depth-first symmetric contraction), 20.5 ms (unfused conv backward without the dE/dh accumulators). The receiver pass is ALU/latency bound (86 CG entries per thread-edge in layer 2, but removing the dE/dh accumulators took 8 ms off the step), not table bound any more. GPU time is almost the whole step; timings on this Mac vary by 2x when other processes are busy: alternate variants and take minima (`TM_TIMING=1` prints GPU busy time per call; `TM_PROFILE=1` per-op times; `TM_DEBUG=1` pipeline register-pressure limits, conv/symcon sizes and the dispatch census).
-   - Small systems are dispatch bound: a 64-atom step is about 3 ms for 80 dispatches (48 MPS GEMMs, the rest kernels). All gradient buffers live in one arena (one clear per backward pass instead of 31).
-   - Tried and not kept: a simdgroup-matrix GEMM inside the compute encoder instead of MPS (20% slower than MPS for these shapes; the ~70 GEMMs cost about 4.6 ms of 26 ms GPU time, mostly launch/serialisation, so only a grouped multi-path GEMM could still help); forces and virial on the GPU for the host-array path (`TM_GPU_FORCES=1`, kept as an option: no measurable gain at 512-14k atoms because host post-processing is 2-5 ms, and it gives up float64 accumulation). Scaling: about 20 ms per 1000 atoms (45-50k atom-steps/s) from 1.7k to 14k atoms.
-   - Not done / ideas: a grouped multi-path GEMM (the custom in-encoder GEMM was tried twice and is not faster than MPS); a comparison with mace-torch on MPS; moving the per-edge T[M,m1] sums out of the per-channel receiver loop to cut its ALU work.
-   - Benchmarks: `bench/configs/metal.json` (20 cases, `device: metal`, fp32; `scope: mps` for resident MPS tensors, torch-sim on `mps`) and `bench/baselines/m1max-metal.json`.
-   - torch-sim's `validate_model_outputs` fails on MPS inside torch-sim itself (`allclose` on int64 under a float64 default dtype), not in our model.
-   - Metal fallback notices: tested for the symmetric contraction beyond the specialisation limits (`tests/test_fallback_warnings.py`, a 16-component correlation-4 model); the conv compile-failure notice has no trigger to test.
-2. **LAMMPS pair style (#40) done** (`lammps/`, `docs/workflow/lammps.md`): a LAMMPS plugin, CUDA and CPU engines, native `.tmace` reader, KOKKOS device-resident variant, GPU-aware MPI exchange. Not done: Metal (no halo exchange in the Metal engine), per-atom virials, a multi-node run.
-3. **Remaining CUDA performance ideas** (each worth single-digit percent; see `PERF_NOTES.md`):
-   - batch the roughly 70 small cuBLAS GEMM launches (about 0.9 ms at 1080 atoms); a grouped hand-written GEMM kernel (one launch per linear, all paths) was slower than cuBLAS (#23 residual: OMAT-0 1080 atoms fp32 4.14 -> 4.38 ms), so batching needs cuBLAS grouped/batched calls or CUDA-graph-only gains;
-   - a per-edge gH buffer so the conv sender pass becomes a plain sum (needs a size guard); the reverse-edge fused sender pass (`TM_CONV_FUSE`, #23) only pays with three channels per thread: with two (C = 128) the receiver kernel's extra registers cost more than the sender pass (OMAT-0 1080 atoms fp32 4.14 -> 4.52 ms, 8640 atoms 21.8 -> 27.3 ms);
-   - two channels per thread in the conv kernels;
-   - neighbour-list graph build on device with CUB, instead of the host sort on rebuild;
-   - a torch-allocator workspace callback;
-   - make `libnvrtc` an optional `dlopen` dependency, falling back to the generic kernels.
-4. **CPU performance ideas** (the conv is 55-80% of the step; spline evaluation about 20%, bound by L2 bandwidth reading ~20 KB of coefficients per edge):
-   - blocking several edges per node in the conv forward was tried (#23 residual, `TM_FWD_EB`, 2-4 edges): 2-3% slower at 16 threads (the gain seen at one thread does not survive); the sender pass is now fused into the receiver pass through reverse edges (`TM_CONV_FUSE`, 3-4% faster);
-   - cheaper spline evaluation (fewer bytes per column); a cache of the weights does not pay at one thread;
-   - software prefetch of the next edge's spline row and node rows in the conv loops was tried (#23 residual, `TM_CONV_PF`): 5-8% slower at 16 threads; the conv node-loop chunk is now 4 nodes (`TM_CONV_CHUNK`, was 16: 5-7% faster at 1080 atoms);
-   - Verlet-skin reuse for the plain `compute(atoms)` path (ASE and torch-sim already reuse skin lists).
-   - Tried and rejected: storing only non-leaf monomials in `symcon` and 4-node coefficient blocks (#23: 5-15% slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples), removing table reads (saved 5-12%).
-5. **Neighbour list:** the native list is chunked over OpenMP threads and returns numpy arrays; the GPU cell list is `turbomace.neighbors.cuda_neighbor_list` (`cpp/src/cuda/cuda_neighbors.cu`, warp per atom, deterministic order; torch-sim signature, ASE `neighbor_backend="cuda"`). It is the `TorchSimModel` default on CUDA models. Not done: graph building (sort/CSR) on the device.
-6. **Smaller gaps:**
-   - the exact radial mode on Metal (Metal requires splines; CUDA has it since #23);
-   - mixed heads within one batch;
-   - per-atom virials;
-   - a torch op with second derivatives or weight gradients (training).
+## Backlog
+Open work (the qualification backlog, research experiments, performance ideas and the Metal, LAMMPS and
+feature follow-ups) is in `TODO.md`; finished work is in `CHANGELOG.md`.

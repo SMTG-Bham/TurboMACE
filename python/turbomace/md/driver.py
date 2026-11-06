@@ -27,11 +27,10 @@ from typing import Callable, List, Optional, Sequence
 import numpy as np
 import torch
 
+from .._batching import (_atom_budget, _dispersion_charges, _dispersion_inputs, _element_groups, _halved_budget,
+                         _is_cuda_oom, _structure_list, _validate_batch_limits)
 from .._driver_graph import build_graph, graph_inputs
-from .._memory import _auto_max_atoms, _is_oom
 from ..neighbors import skin_bound
-from ..relax.driver import (_dispersion_charges, _dispersion_inputs, _element_groups, _structure_list,
-                            _validate_batch_limits)
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
 from .stepper import MDState, MDStepper
@@ -71,7 +70,7 @@ class MDResult:
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
     trajectory_steps : numpy.ndarray or None
         The step of every frame.
-    domain : turbomace.dd.DomainSystem or None
+    domain : turbomace.domain_decomposition.DomainSystem or None
         With ``domains``: this rank's part of the run (its atoms in ``domain.atoms``), also when nothing is
         gathered.
     """
@@ -286,7 +285,8 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
         by a constraint (fixed atoms, lines, planes, a spring to a point).
     constraints : "auto", None, list or list of lists, optional
         Constraints and restraints (:mod:`turbomace.constraints`: ``FixAtoms``, ``FixCom``, ``FixCartesian``,
-        ``FixedLine``, ``FixedPlane``, ``FixBondLengths`` (RATTLE), ``Hookean``, ``ExternalForce``): ``"auto"``
+        ``FixedLine``, ``FixedPlane``, ``FixBondLengths`` and ``FixInternals`` (RATTLE), ``Hookean``,
+        ``ExternalForce``): ``"auto"``
         (default) converts each structure's ``atoms.constraints`` (``ValueError`` for one without an equivalent),
         ``None`` or ``[]`` uses none, a list applies to every structure, and a list of lists (one per structure)
         gives each its own. The temperature and the thermostats count ``3n`` minus the constrained degrees of
@@ -310,31 +310,34 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
         Thermostat random numbers: ``"torch"`` (one ``torch.Generator`` per batch: depends on the batching),
         ``"hash"`` (counter-based, from the seed, the atom and the step: the same on one GPU and over many with
         ``domains``) or ``"auto"`` (default: ``"torch"``, and ``"hash"`` with ``domains``).
-    domains : None, "auto", tuple or turbomace.dd.Grid, optional
-        Run one structure over the ranks of a ``torch.distributed`` job with :mod:`turbomace.dd` (one GPU per
-        rank, the model loaded on it): ``"auto"`` picks a grid of domains, ``(px, py, pz)`` sets it. Every rank
-        calls ``md`` with the same arguments. ``structures`` is one fully periodic ``ase.Atoms`` (the same on
-        every rank) or a :class:`turbomace.dd.DistributedAtoms` (each rank's part, for systems too large to
+    domains : None, "auto", tuple or turbomace.domain_decomposition.Grid, optional
+        Run one structure over the ranks of a ``torch.distributed`` job with
+        :mod:`turbomace.domain_decomposition` (one GPU per rank, the model loaded on it): ``"auto"`` picks a grid
+        of domains, ``(px, py, pz)`` sets it. Every rank calls ``md`` with the same arguments. ``structures`` is
+        one fully periodic ``ase.Atoms`` (the same on every rank) or a
+        :class:`turbomace.domain_decomposition.DistributedAtoms` (each rank's part, for systems too large to
         replicate). Integrators, logs and results are those of the single-GPU path, and with ``noise="hash"``
-        (the default here) the trajectory is the single-GPU one to rounding. See ``docs/workflow/md.md``.
+        (the default here) the trajectory is the single-GPU one to rounding. See the MD guide (``docs/guide/md.md``).
     gather : bool or "auto", optional
         With ``domains``: gather the final structure (and trajectory frames) on every rank (``True``), keep
         per-rank results only (``False``: ``result.atoms`` is ``None``, ``result.domain`` holds this rank's
         atoms), or gather up to 20 million atoms (``"auto"``).
     halo_buffer_mb : float, optional
-        With ``domains``: size of each per-layer exchange buffer (see :class:`turbomace.dd.DomainSystem`).
+        With ``domains``: size of each per-layer exchange buffer (see
+        :class:`turbomace.domain_decomposition.DomainSystem`).
     checkpoint_dir, checkpoint_interval : optional
         With ``domains``: checkpoint every ``checkpoint_interval`` steps and at the end
-        (:func:`turbomace.dd.checkpoint`, one file per rank, with ``ensemble.to_dict()`` and the components'
-        per-system state in ``ensemble.json``). If ``checkpoint_dir`` already holds a checkpoint the run resumes from
-        it (any number of ranks) and runs to ``steps`` in total, so the same call can be repeated in a chain of
-        jobs; :func:`turbomace.md.checkpoint_ensemble` reads the saved ensemble.
+        (:func:`turbomace.domain_decomposition.checkpoint`, one file per rank, with ``ensemble.to_dict()`` and
+        the components' per-system state in ``ensemble.json``). If ``checkpoint_dir`` already holds a checkpoint
+        the run resumes from it (any number of ranks) and runs to ``steps`` in total, so the same call can be
+        repeated in a chain of jobs; :func:`turbomace.md.checkpoint_ensemble` reads the saved ensemble.
     trajectory_dir : str, optional
         With ``domains``: write trajectory frames (every ``trajectory_interval`` steps) to one file per rank
-        (:mod:`turbomace.dd.traj`) instead of gathering them.
+        (:mod:`turbomace.domain_decomposition.traj`) instead of gathering them.
     balance : float, optional
-        With ``domains``: balance the domains by work (:meth:`turbomace.dd.DomainSystem.rebalance`) at the start
-        and whenever the measured imbalance passes this threshold at a neighbour-list rebuild (e.g. 1.1).
+        With ``domains``: balance the domains by work
+        (:meth:`turbomace.domain_decomposition.DomainSystem.rebalance`) at the start and whenever the measured
+        imbalance passes this threshold at a neighbour-list rebuild (e.g. 1.1).
 
     Returns
     -------
@@ -365,7 +368,7 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
         if _has_constraints(constraints, structures):
             raise NotImplementedError("constraints with domains= are not implemented (one structure over many GPUs); "
                                       "pass constraints=[] to ignore the structure's ASE constraints")
-        from .domains import md_domains
+        from ..domain_decomposition.md import md_domains
 
         return md_domains(structures, model, ensemble=ensemble, temperature=temperature, timestep=timestep,
                           steps=steps, seed=seed, fix_com=fix_com, skin=skin,
@@ -459,7 +462,7 @@ def _admit(queue, budget, max_systems):
 
 def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats):
     queue = deque(items)
-    budget = int(max_atoms) if max_atoms else _auto_max_atoms(dev, kind, tm)
+    budget = _atom_budget(max_atoms, dev, kind, tm)
     stats.max_atoms = budget
     charges = _dispersion_charges(tm, structures)
     r_list = tm.r_max + cfg["skin"]
@@ -593,13 +596,13 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         try:
             evaluate(b, True, b.any_periodic)
         except RuntimeError as exc:
-            if kind != "cuda" or not _is_oom(exc):
+            if not _is_cuda_oom(kind, exc):
                 raise
             stats.oom_retries += 1
             if b.S == 1:
                 finish(to_items(b, b.x0, b.v0, b.c0, b.cs0)[0], True)
                 continue
-            requeue(b, max(1, b.n_atoms // 2))
+            requeue(b, _halved_budget(b.n_atoms))
             torch.cuda.empty_cache()
             continue
         if b.step == 0 and not any(it.log for it in b.items):  # a fresh start (not a requeued batch)
@@ -627,7 +630,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             try:
                 evaluate(b, bool(status[0]), b.any_periodic and (log_now or needs_virial))
             except RuntimeError as exc:
-                if kind != "cuda" or not _is_oom(exc):
+                if not _is_cuda_oom(kind, exc):
                     raise
                 outcome = "oom"
                 break
@@ -658,7 +661,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             if b.S == 1:
                 finish(to_items(b, b.x0, b.v0, b.c0, b.cs0)[0], True)
             else:
-                requeue(b, max(1, b.n_atoms // 2))
+                requeue(b, _halved_budget(b.n_atoms))
             torch.cuda.empty_cache()
 
 

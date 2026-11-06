@@ -1,0 +1,95 @@
+"""CudaEngine.memory_report: byte counts by buffer category after an evaluation (#20)."""
+
+import numpy as np
+import pytest
+
+from turbomace import _core
+
+pytestmark = pytest.mark.cuda
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_memory_report_counts_engine_buffers(precision):
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model()), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+    tm.compute_graph(g)
+    rep = tm.engine.memory_report()
+    assert rep["n_nodes"] == len(g.positions) and rep["n_edges"] == len(g.sender)
+    for key in ("node_values", "edge_values", "graph", "edge_geometry", "device_used", "device_total"):
+        assert rep[key] > 0, key
+    per_value = sum(v for k, v in rep.items() if k.startswith("value "))
+    # node buffers share an arena by lifetime (#22): what is allocated is at most the sum of the values
+    assert rep["edge_values"] + rep["node_values"] <= per_value * 1.3
+    assert 0 < rep["node_arena_used"] <= rep["node_values"]
+    # Y (values[0]) holds data and gradient for every edge: at least 2 * nY * E elements
+    item = 4 if precision == "fp32" else 8
+    n_y = (tm.program.sh_lmax + 1) ** 2 if hasattr(tm.program, "sh_lmax") else 1
+    assert rep["value 0 sph"] >= 2 * n_y * rep["n_edges"] * item
+    assert np.isfinite(rep["device_used"] / rep["device_total"])
+
+
+PLAN_SCRIPT = r'''
+import sys
+import numpy as np
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+out = {}
+for name in NAMES:
+    for precision in ("fp64", "fp32"):
+        tm = load(export_model(make_model(**VARIANTS[name])), device="cuda", precision=precision)
+        g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+        for k, v in tm.compute_graph(g, node_energy=True).items():
+            out[f"{name}/{precision}/{k}"] = v
+        out[f"{name}/{precision}/node_bytes"] = np.array(tm.engine.memory_report()["node_arena_used"])
+        res = tm.compute_graph(g, forces=False, virial=False)  # energy only: a plan without gradients
+        out[f"{name}/{precision}/energy_only"] = res["energy"]
+        tm.engine.checkpointing = True  # replay layer internals before their backward (#24)
+        for k, v in tm.compute_graph(g, node_energy=True).items():
+            out[f"{name}/{precision}/ckpt/{k}"] = v
+        out[f"{name}/{precision}/ckpt_bytes"] = np.array(tm.engine.memory_report()["node_arena_used"])
+np.savez(sys.argv[1], **out)
+'''
+
+
+@pytest.mark.parametrize("names", [("residual", "density", "agnesi_zbl", "three_layers"),
+                                   ("nonlinear", "att", "corr4", "bias_readout_multihead")])
+def test_planned_buffers_are_bit_identical(tmp_path, names):
+    """The lifetime-planned node arena (#22) and layer checkpointing (#24) change only where buffers live
+    and what is recomputed: every output must equal TM_PLAN=0 (each value in its own buffers, no replay)
+    bit for bit, the arena must be smaller, and checkpointing must not enlarge it."""
+    from support.process_helpers import ROOT, python_env, run_python
+
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    script = PLAN_SCRIPT.replace("NAMES", repr(names))
+    results = {}
+    for plan in ("1", "0"):
+        path = tmp_path / f"plan{plan}.npz"
+        env = python_env({"TM_PLAN": plan})
+        run_python(script, path, cwd=ROOT, env=env, timeout=900)
+        results[plan] = dict(np.load(path))
+    planned, own = results["1"], results["0"]
+    assert planned.keys() == own.keys()
+    for key in planned:
+        if key.endswith("node_bytes"):
+            assert 0 < planned[key], key
+        elif key.endswith("ckpt_bytes"):
+            base = planned[key.replace("ckpt_bytes", "node_bytes")]
+            assert planned[key] <= base, key
+            if key.split("/")[0] in ("residual", "three_layers", "nonlinear"):
+                assert planned[key] < base, key
+        else:
+            assert np.array_equal(planned[key], own[key]), key

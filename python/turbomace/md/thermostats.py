@@ -23,16 +23,16 @@ Units: times in fs, friction and collision frequency in 1/fs.
 from __future__ import annotations
 
 import math
-import numbers
 
 import torch
 from ase import units
 
 from . import _chain
 from . import integrators as integ
+from .._validation import count
 from .component import Stage, Thermostat, positive
 
-__all__ = ["Andersen", "Berendsen", "Bussi", "GJF", "Langevin", "NoseHooverChain", "Thermostat"]
+__all__ = ["Andersen", "Berendsen", "Bussi", "GJF", "Langevin", "NoseHooverChain", "Thermostat", "VECLangevin"]
 
 
 class Langevin(Thermostat):
@@ -126,15 +126,6 @@ class Berendsen(Thermostat):
         st.vel.mul_(torch.where(ok, lam, torch.ones_like(lam))[st.system][:, None])
 
 
-def _count(name, value, allowed=None):
-    """``value`` as an int, or ``ValueError`` unless it is a positive integer (in ``allowed`` when given)."""
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
-        raise ValueError(f"{name} must be a positive integer, got {value!r}")
-    if allowed is not None and value not in allowed:
-        raise ValueError(f"{name} must be one of {', '.join(map(str, allowed))}, got {value!r}")
-    return int(value)
-
-
 def _yoshida_weights(n):
     """Suzuki-Yoshida weights (:data:`turbomace.md._chain.SUZUKI_YOSHIDA`)."""
     return _chain.SUZUKI_YOSHIDA[n]
@@ -200,9 +191,9 @@ class NoseHooverChain(Thermostat):
 
     def __init__(self, tau: float = 100.0, chain_length: int = 3, n_respa: int = 1, n_yoshida: int = 3):
         self.tau = positive("tau", tau)
-        self.chain_length = _count("chain_length", chain_length)
-        self.n_respa = _count("n_respa", n_respa)
-        self.n_yoshida = _count("n_yoshida", n_yoshida, (1, 3, 5, 7))
+        self.chain_length = count("chain_length", chain_length)
+        self.n_respa = count("n_respa", n_respa)
+        self.n_yoshida = count("n_yoshida", n_yoshida, (1, 3, 5, 7))
 
     def init_state(self, st):
         if not bool((st.kt > 0).all()):
@@ -339,3 +330,69 @@ class GJF(Thermostat):
         if st.fix_com:
             st.remove_com_velocity()
         st.cstate["dv"] = st.vel - w
+
+
+class VECLangevin(Thermostat):
+    """Langevin dynamics with the second-order scheme of Vanden-Eijnden and Ciccotti (Chem. Phys. Lett. 429, 310
+    (2006)), the velocity-Verlet-like (non-splitting) Langevin integrator.
+
+    For ``dx = v dt``, ``dv = (f/m - gamma v) dt + sigma dW`` with ``sigma = sqrt(2 gamma kT/m)``, one step of
+    length ``h`` with two independent standard normals ``xi`` and ``eta`` per degree of freedom is::
+
+        A      = h^2/2 (f(n)/m - gamma v(n)) + sigma h^(3/2) (xi/2 + eta/(2 sqrt 3))
+        x(n+1) = x(n) + h v(n) + A
+        v(n+1) = v(n) + h/2 (f(n) + f(n+1))/m - h gamma v(n) + sigma sqrt(h) xi - gamma A
+
+    ``xi`` and ``eta`` give the Gaussian increments ``int dW`` and ``int (W(t) - W(n)) dt`` over the step with
+    their exact covariance, which makes the scheme weakly second order. In the velocity-Verlet skeleton: after the
+    first half kick (``w = v(n) + h f(n)/(2m)``) the drift velocity becomes ``u = v(n) + A/h``, the drift moves the
+    atoms by ``h u``, and after the second half kick (which adds ``h f(n+1)/(2m)``) the velocity is corrected by the
+    stored ``w - h gamma v(n) + sigma sqrt(h) xi - gamma A - u``. With ``fix_com`` the centre-of-mass velocity of
+    each system is removed from ``u`` and from the final velocity. At ``kT = 0`` the step is deterministic.
+
+    :class:`Langevin` (BAOAB) samples configurations more accurately at large time steps; this scheme is here for
+    parity with ASE's ``Langevin``, which is also a second-order non-splitting scheme: compared as a black box at
+    0 K, its positions differ from these by ``(gamma h)^2 h v/8`` per step, a term beyond the order of either.
+
+    Parameters
+    ----------
+    friction : float
+        Friction coefficient gamma in 1/fs (default 0.01); ``gamma dt`` must be below 1.
+    """
+
+    stages = (Stage.AFTER_KICK, Stage.POST_STEP)
+    params = ("friction",)
+    state_tags = {"dv": "step"}
+
+    def __init__(self, friction: float = 0.01):
+        self.friction = positive("friction", friction)
+
+    def init_state(self, st):
+        return {"dv": torch.zeros_like(st.vel)}
+
+    def apply(self, st, stage):
+        if stage is Stage.POST_STEP:
+            st.vel.add_(st.cstate["dv"])
+            if st.fix_com:
+                st.remove_com_velocity()
+            return
+        g, h = self.friction * st.timestep, st.dt  # gamma in 1/(ASE time) is friction * timestep / dt
+        if g >= 1:
+            raise ValueError(f"VECLangevin: friction * timestep = {g:g} must be below 1")
+        gam = g / h
+        # sigma sqrt(h) per atom: sqrt(2 gamma h kT/m), velocity units
+        sig = st.cached(("vec_sigma", g), lambda: torch.sqrt(2 * g * st.kt[st.system] * st.inv_mass)[:, None])
+        if st.hash_noise:
+            xi = integ.hashed_normals(st.keys, st.nstep, integ.langevin_stream(st.seed))
+            eta = integ.hashed_normals(st.keys, st.nstep, integ.vec_stream(st.seed))
+        else:
+            xi = torch.randn(st.vel.shape, dtype=st.vel.dtype, device=st.vel.device, generator=st.gen)
+            eta = torch.randn(st.vel.shape, dtype=st.vel.dtype, device=st.vel.device, generator=st.gen)
+        w = st.vel.clone()                               # v(n) + h a(n)/2
+        acc = st.forces * st.inv_mass[:, None]
+        v0 = w - (0.5 * h) * acc                         # v(n)
+        a_h = (0.5 * h) * (h * acc - g * v0) + (h * sig) * (0.5 * xi + eta / (2 * math.sqrt(3.0)))  # A
+        st.vel.copy_(v0 + a_h / h)                       # u
+        if st.fix_com:
+            st.remove_com_velocity()
+        st.cstate["dv"] = w - g * v0 + sig * xi - gam * a_h - st.vel

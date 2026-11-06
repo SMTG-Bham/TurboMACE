@@ -49,7 +49,7 @@ import torch
 
 from .optimizers import BFGS, CURVATURE_EPS, Optimizer, _bfgs_update, _fraction, _positive
 
-__all__ = ["BFGSLineSearch", "LBFGSLineSearch", "LineSearchOptimizer"]
+__all__ = ["BFGSLineSearch", "ConjugateGradient", "LBFGSLineSearch", "LineSearchOptimizer"]
 
 IDLE, BRACKET, ZOOM = 0, 1, 2  # phases of a system's line search
 _MIN_BRACKET = 1e-10            # relative bracket width below which a line search has failed
@@ -113,6 +113,11 @@ class LineSearchOptimizer(Optimizer):
 
     def hess_reset(self, st, mask) -> None:
         raise NotImplementedError
+
+    def direction_chosen(self, st, lay, g, newdir, steep) -> None:
+        """Called once per step after the search directions are chosen: ``newdir`` marks the systems that start a
+        new line, ``steep`` those of them whose ``-H g`` was not a descent direction and that take steepest descent
+        ``-g / alpha`` instead. Default: nothing (methods whose next direction depends on this one override it)."""
 
     # ---- the line search
 
@@ -196,6 +201,7 @@ class LineSearchOptimizer(Optimizer):
         self.hess_reset(st, steep)
         p_new = w(lay.rows(steep), -self.h0 * g, p_new)
         d_new = w(steep, -self.h0 * lay.sdot(g, g), d_new)
+        self.direction_chosen(st, lay, g, newdir, steep)
         longest = lay.smax(torch.linalg.vector_norm(p_new, dim=-1))
         amax = self.maxstep / longest.clamp_min(1e-300)
 
@@ -358,3 +364,63 @@ class BFGSLineSearch(LineSearchOptimizer):
     def hess_apply(self, st, lay, g):
         d = torch.einsum("sij,sj->si", st["h"], self._dense(lay, g)).view(lay.n_sys, lay.max_rows, 3)
         return d[lay.row_sys, lay.row_local]
+
+
+class ConjugateGradient(LineSearchOptimizer):
+    """Nonlinear conjugate gradients, Polak-Ribiere with ``beta+ = max(beta, 0)`` (Nocedal and Wright, Algorithm 5.4
+    with eq. 5.44 and the restart of eq. 5.45), with the strong-Wolfe line search of
+    :mod:`turbomace.relax.linesearch` (the counterpart of ASE's ``SciPyFminCG``, which calls SciPy's ``fmin_cg``,
+    also a Polak-Ribiere method with a Wolfe line search; the batched one here runs on the device).
+
+    The direction of line ``k`` is ``d_k = -g_k + beta_k d_(k-1)`` with ``beta_k = max(0, g_k . (g_k - g_(k-1)) /
+    |g_(k-1)|^2)`` (``beta = 0``, steepest descent, on the first line, after a failed line search and whenever
+    ``d_k`` is not a descent direction). Its first trial point is chosen by eq. 3.60 of the book, ``a_k (g_k . d_k)
+    = a_(k-1) (g_(k-1) . d_(k-1))`` (the same first-order change as the previous accepted step), and
+    ``1/alpha`` times ``d_k`` on the first line; no row moves more than ``maxstep``.
+
+    Parameters
+    ----------
+    maxstep : float
+        Longest row displacement (Angstrom) of a trial point from the start of its line (default 0.2).
+    alpha : float
+        The first line's trial step is ``-g / alpha`` (eV/Angstrom^2, default 70).
+    c1, c2 : float
+        Strong-Wolfe constants, ``0 < c1 < c2 < 1/2`` for Polak-Ribiere (defaults 1e-4 and 0.1, the book's
+        suggestion for conjugate gradients).
+    max_trials : int
+        Trial points per line search before it is abandoned (default 20).
+    """
+
+    hess_tags = {"d": "row", "beta": "sys", "nlines": "sys"}
+    params = ("maxstep", "alpha", "c1", "c2", "max_trials")
+
+    def __init__(self, maxstep=0.2, alpha=70.0, c1=1e-4, c2=0.1, max_trials=20):
+        super().__init__(maxstep, alpha, c1, c2, max_trials)
+
+    def hess_state(self, n_rows, n_sys, max_rows, like):
+        return {"d": like.new_zeros((n_rows, 3)), "beta": like.new_zeros(n_sys),
+                "nlines": torch.zeros(n_sys, dtype=torch.int64, device=like.device)}
+
+    def hess_update(self, st, lay, s, y, ok):
+        g0 = st["g0"]  # gradient at the start of the accepted line (st is updated after this call)
+        g = g0 + y
+        beta = (lay.sdot(g, y) / lay.sdot(g0, g0).clamp_min(1e-300)).clamp_min(0.0)
+        st["beta"] = torch.where(ok, beta, torch.zeros_like(beta))
+
+    def hess_reset(self, st, mask):
+        st["beta"] = torch.where(mask, torch.zeros_like(st["beta"]), st["beta"])
+
+    def hess_apply(self, st, lay, g):
+        d = -g + lay.rows(st["beta"]) * st["d"]
+        # eq. 3.60 for systems that just accepted a line (still in their old phase); 1/alpha otherwise
+        gd = lay.sdot(g, d)
+        prev = (st["phase"] != IDLE) & (st["nlines"] > 0)
+        c = st["a"] * st["dphi0"] / torch.where(gd < 0, gd, -torch.ones_like(gd))
+        c = torch.where(prev & (gd < 0) & torch.isfinite(c) & (c > 0), c, torch.full_like(c, self.h0))
+        st["_draw"] = d
+        return -lay.rows(c) * d
+
+    def direction_chosen(self, st, lay, g, newdir, steep):
+        d = torch.where(lay.rows(newdir & ~steep), st.pop("_draw"), st["d"])
+        st["d"] = torch.where(lay.rows(steep), -g, d)
+        st["nlines"] = st["nlines"] + newdir.to(torch.int64)

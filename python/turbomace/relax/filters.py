@@ -38,6 +38,7 @@ import math
 import numpy as np
 import torch
 
+from .._validation import as_float, plain
 from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, det33, expm, inv33
 
 __all__ = ["CellFilter", "ExpCell", "FrechetCell", "NoCell", "StrainCell", "UnitCell", "as_cell_filter"]
@@ -100,7 +101,7 @@ class CellFilter:
         return det33(ref_cell).abs() / self.row_scale(cf) ** 2
 
     def to_dict(self) -> dict:
-        return {"type": type(self).__name__, **{p: _plain(getattr(self, p)) for p in self.params}}
+        return {"type": type(self).__name__, **{p: plain(getattr(self, p)) for p in self.params}}
 
     @staticmethod
     def from_dict(d: dict) -> "CellFilter":
@@ -111,17 +112,13 @@ class CellFilter:
         return cls(**d)
 
     def __repr__(self):
-        return f"{type(self).__name__}({', '.join(f'{p}={_plain(getattr(self, p))!r}' for p in self.params)})"
+        return f"{type(self).__name__}({', '.join(f'{p}={plain(getattr(self, p))!r}' for p in self.params)})"
 
     def __eq__(self, other):
         return type(self) is type(other) and self.to_dict() == other.to_dict()
 
     def __hash__(self):
         return hash(repr(self))
-
-
-def _plain(v):
-    return v.tolist() if isinstance(v, np.ndarray) else v
 
 
 class NoCell(CellFilter):
@@ -144,10 +141,7 @@ class _VariableCell(CellFilter):
         return pos, cell
 
     def _options(self, pressure, mask, hydrostatic_strain, constant_volume, cell_factor=None):
-        try:
-            self.pressure = float(pressure)
-        except (TypeError, ValueError):
-            raise ValueError(f"pressure must be a number, got {pressure!r}") from None
+        self.pressure = as_float("pressure", pressure)
         if not math.isfinite(self.pressure):
             raise ValueError("pressure must be finite")
         for name, v in (("hydrostatic_strain", hydrostatic_strain), ("constant_volume", constant_volume)):

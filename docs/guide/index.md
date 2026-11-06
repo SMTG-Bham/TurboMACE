@@ -1,0 +1,43 @@
+# User guide
+
+Each page of the guide starts from a task, shows the code, and then lists the options that matter.
+All examples assume a model converted with `turbomace-export` and saved as `model.tmace`
+({doc}`export`), and that the model contains the elements the example uses.
+
+```{mermaid}
+:alt: Convert a mace-torch model once, load it on a device, then compute directly, through ASE, torch-sim, PyTorch or LAMMPS, or with the batched relax, MD and search drivers.
+:align: center
+
+flowchart LR
+    A("Convert<br/>turbomace-export") --> B[(".tmace")]
+    B --> C("Load<br/>tm.load")
+    C --> D("Compute<br/>compute · ASE · torch-sim<br/>torch op · LAMMPS")
+    C --> E("Simulate<br/>relax · md · search")
+```
+
+**Computing:** {doc}`compute` covers loading a model and evaluating structures; {doc}`interfaces`
+and {doc}`lammps` cover using TurboMACE from other software.
+
+**Simulating:** {doc}`relax`, {doc}`md` and {doc}`search` are TurboMACE's own batched drivers. They
+run many structures at once on one device, without ASE or torch-sim in the loop.
+{doc}`constraints` and {doc}`dispersion` work with all of them.
+
+**Scaling up:** {doc}`multi-gpu` spreads many structures over several GPUs; {doc}`large-systems`
+splits one very large structure across GPUs; {doc}`hpc` shows Slurm job scripts.
+
+```{toctree}
+:maxdepth: 1
+
+compute
+interfaces
+lammps
+relax
+md
+search
+constraints
+dispersion
+multi-gpu
+large-systems
+hpc
+export
+```

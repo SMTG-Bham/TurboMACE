@@ -2,7 +2,7 @@
 
 FIRE, FIRE 2.0 and ABC-FIRE were brought in line with Algorithms 1 and 2 of Guenole et al. (2020) in #45, so their
 cases no longer match ``relax.npz`` (the string API before #48). This script records those cases with the classes
-of #45 into ``relax_45.npz``; ``tests/test_ensembles_golden.py`` replays them bit for bit. Rerun it from the
+of #45 into ``relax_45.npz``; ``tests/md/test_ensembles_golden.py`` replays them bit for bit. Rerun it from the
 repository root only for an intended change of these optimisers, and say why in the commit:
 
     PYTHONPATH=tests python tests/fixtures/ensembles_golden/record_45.py
@@ -16,9 +16,10 @@ import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", ".."))  # tests/
+sys.path.insert(0, os.path.join(HERE, "..", "..", "md"))  # tests/md/test_ensembles_golden.py
 
-from golden_cases import RELAX_CASES, relax_record, relax_structures  # noqa: E402
-from relax_helpers import LJModel  # noqa: E402
+from support.golden_cases import RELAX_CASES, relax_record, relax_structures  # noqa: E402
+from support.relax_helpers import LJModel  # noqa: E402
 from test_ensembles_golden import CHANGED_IN_45, _relax_new  # noqa: E402
 
 torch.set_default_dtype(torch.float64)
