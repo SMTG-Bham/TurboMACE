@@ -56,14 +56,23 @@ CPU engine; G2 targets 2e-5 eV/atom and 2e-4 eV/Å):
 
 Repeated calls are bitwise identical, and the host chunking does not change the results (1e-9).
 
-**Speed today** (10,976 atoms, 78 edges/atom, one step after warm-up): **4.5 s**, against 87 s
-with the symmetric contractions on the host. Of that:
-- device convs with their transfers: 1.1 s (the kernels alone are about 0.05 s);
-- host segments: 1.6 s;
-- the rest: 1.8 s, which includes the device symmetric contractions, the neighbour list, the
-  float64 spherical harmonics with autograd, and torch glue.
+**Speed today** (10,976 atoms, 78 edges/atom, one step after warm-up): **4.5–4.9 s**, against
+87 s with the symmetric contractions on the host. Breakdown of a 4.93 s step:
 
-So the step is bound by the host and by host–device copies, not by the Gaudi kernels. The first
+| Part | Time |
+|---|---|
+| Conv backward (kernels about 0.04 s; the rest is copies and fp64/fp32 conversion of dE/dout, 220 MB, and of the per-edge dE/dY vectors, 219 MB) | 0.91 s |
+| Host segments, forward / backward (reference executor, 2048-node chunks) | 0.86 / 0.80 s |
+| Spherical harmonics forward (e3nn, float64) | 0.29 s |
+| Conv forward (device + copies) | 0.23 s |
+| Neighbour list and graph upload | 0.19 s |
+| Symmetric contraction forward / backward (device + copies) | 0.18 / 0.14 s |
+| The rest: geometry backward through autograd, force scatter, torch glue | about 1.3 s |
+
+So the step is bound by the host and by host–device copies, not by the Gaudi kernels (about
+0.1 s of device time in all). Running the host segments in float32 changes nothing (4.56 s) and
+loses an order of magnitude in accuracy (1e-7 eV/atom), so they stay float64. The fix is to keep
+values on the card (next stages 1–2). The first
 call at a new size compiles recipes (milliseconds each). A cold kernel cache compiles the
 layer-1 symmetric-contraction kernels for about 25 s; later loads reuse `build/gaudi/kcache`.
 
