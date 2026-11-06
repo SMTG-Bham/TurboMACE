@@ -34,7 +34,7 @@ TURBOMACE_DISPERSION = { env = "TURBOMACE_DISPERSION", default = "ON" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["slow: extended dynamics qualification or foundation-model downloads", "cuda: needs a CUDA device", "metal: needs a Metal device"]
+markers = ["slow: extended dynamics qualification or foundation-model downloads", "cuda: needs a CUDA device", "metal: needs a Metal device", "gaudi: needs a Gaudi2 card (Sol gaudi partition) and build/gaudi"]
 
 [tool.cibuildwheel]
 build = "cp310-* cp311-* cp312-* cp313-*"

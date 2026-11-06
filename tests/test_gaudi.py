@@ -1,0 +1,72 @@
+"""Gaudi2 backend (turbomace.gaudi): energy and forces against the CPU engine's references.
+
+Needs a Gaudi2 card, the runtime built by ``bench/gaudi/build.sh`` and the fixtures written by
+``python -m bench.gaudi_fixtures`` (MACE-MP-0 medium exported to build/gaudi/fixtures/mp0_medium.tmace);
+see docs/workflow/gaudi.md. Skipped otherwise.
+"""
+
+import os
+
+import numpy as np
+import pytest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+FIX = os.environ.get("TM_GAUDI_FIXTURES", os.path.join(ROOT, "build", "gaudi", "fixtures"))
+LIB = os.environ.get("TM_GAUDI_LIB_DIR", os.path.join(ROOT, "build", "gaudi"))
+
+pytestmark = [
+    pytest.mark.gaudi,
+    pytest.mark.skipif(not (os.environ.get("SLURM_JOB_GPUS") or os.environ.get("HABANA_VISIBLE_MODULES")),
+                       reason="no Gaudi card assigned"),
+    pytest.mark.skipif(not os.path.exists(os.path.join(LIB, "libtm_gaudi_rt.so")),
+                       reason="Gaudi runtime not built (bench/gaudi/build.sh)"),
+    pytest.mark.skipif(not os.path.exists(os.path.join(FIX, "mp0_ops_108.npz")),
+                       reason="fixtures missing (python -m bench.gaudi_fixtures)"),
+]
+
+# G2 accuracy targets (docs/workflow/gaudi.md): fp32 on the card against the fp64 CPU engine
+TOL_E, TOL_F = 2e-5, 2e-4
+
+
+@pytest.fixture(scope="module")
+def model():
+    from turbomace.gaudi import GaudiModel
+
+    return GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+
+
+def atoms_of(case):
+    from ase import Atoms
+
+    z = np.load(os.path.join(FIX, case + ".npz"))
+    return Atoms(numbers=z["numbers"], positions=z["positions"], cell=z["cells"][0], pbc=z["pbcs"][0]), z
+
+
+@pytest.mark.parametrize("case", ["mp0_ops_108", "mp0_864"])
+def test_energy_forces_against_cpu(model, case):
+    atoms, z = atoms_of(case)
+    r = model.compute(atoms)
+    n = len(atoms)
+    for ref in ("cpu_fp64_exact", "cpu_fp32_spline"):
+        assert abs(r["energy"] - z[f"ref/{ref}/energy"].sum()) / n < TOL_E, ref
+        assert np.abs(r["forces"] - z[f"ref/{ref}/forces"]).max() < TOL_F, ref
+
+
+def test_repeated_calls_are_identical(model):
+    atoms, _ = atoms_of("mp0_ops_108")
+    a, b = model.compute(atoms), model.compute(atoms)
+    assert a["energy"] == b["energy"]
+    assert np.array_equal(a["forces"], b["forces"])
+
+
+def test_host_chunking_does_not_change_results(model):
+    atoms, _ = atoms_of("mp0_ops_108")
+    a = model.compute(atoms)
+    old = model.chunk_nodes
+    try:
+        model.chunk_nodes = 25
+        b = model.compute(atoms)
+    finally:
+        model.chunk_nodes = old
+    assert abs(a["energy"] - b["energy"]) < 1e-9 * len(atoms)
+    assert np.abs(a["forces"] - b["forces"]).max() < 1e-9

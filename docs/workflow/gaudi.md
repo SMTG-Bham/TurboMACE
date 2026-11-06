@@ -1,9 +1,89 @@
 # Gaudi2 backend: port notes and measurements
 
-Status: **in development**. No Gaudi engine is available from Python yet. This page records the
-environment, the de-risking experiments (E0–E4) and the decisions they drive. The implementation
-plan lives with the port's working notes. Every number here is from physical Gaudi2 hardware
-unless marked otherwise.
+Status: **in development**. `turbomace.gaudi.GaudiModel` computes energies and forces of
+MACE-MP-0-medium-class models with the conv layers and symmetric contractions on the card. The
+remaining node-local ops (linears, adds, readout) still run on the host (G2 stage 2; see "Energy
+and forces" below). It is not yet a `device=` option of `turbomace.load`. This page also records
+the environment, the de-risking experiments (E0–E4) and the decisions they drive. Every number here
+is from physical Gaudi2 hardware unless marked otherwise.
+
+## Energy and forces (G2, stages 1–2)
+
+```python
+from turbomace.gaudi import GaudiModel
+
+model = GaudiModel("build/gaudi/fixtures/mp0_medium.tmace")  # exported program; ~10 s, kernels cached
+res = model.compute(atoms)  # {"energy": float eV, "forces": (N, 3) eV/Å}
+```
+
+Inside a Gaudi allocation, after `source scripts/cluster/sol_gaudi_env.sh` and
+`bash bench/gaudi/build.sh`. Tests: `python -m pytest tests/test_gaudi.py` (marker `gaudi`;
+skipped without a card, the runtime or the fixtures).
+
+**What runs where.**
+- **On the card,** fp32 TPC kernels generated per model:
+  - both convs: forward, receiver pass and sender segment sum, with the radial functions
+    evaluated from spline tables inside the kernels (the R0 path);
+  - both symmetric contractions: forward, and the backward split into kernels of at most 96
+    monomials.
+- **On the host,** in float64:
+  - the neighbour list (native);
+  - edge vectors, r and the spherical harmonics, through e3nn with torch autograd;
+  - the remaining node-local ops, from the reference executor. They are grouped into segments
+    between device ops and evaluated over chunks of 2048 nodes, recomputed per chunk in the
+    backward.
+- **Glue:** torch autograd functions carry dE/dY, dE/dr and dE/dH from the device kernels into
+  the forces.
+- **Pieces:**
+  - `cpp/src/gaudi/runtime.cpp`: a C API over libSynapse with a device, buffers, one recipe per
+    kernel and shape, and an explicit shutdown;
+  - `python/turbomace/gaudi/runtime.py`: ctypes, a TPC compile cache in `build/gaudi/kcache`, a
+    recipe cache;
+  - `gen_conv.py`, `gen_symcon.py`: the kernel generators;
+  - `tune.py`: choice of the receiver-pass order by bundle count;
+  - `model.py`: `GaudiModel`.
+- **Spline tables:** cubic Hermite fits of the exact radial MLP, 4096 intervals over [0, r_max],
+  4.5e-8 relative with float32 coefficients.
+
+**Accuracy** (MACE-MP-0 medium, fixtures from `python -m bench.gaudi_fixtures`, against the fp64
+CPU engine; G2 targets 2e-5 eV/atom and 2e-4 eV/Å):
+
+| Atoms (edges) | Energy per atom | Max force error |
+|---|---|---|
+| 108 (8,424), exact radial reference | 2.1e-8 eV | 2.3e-7 eV/Å |
+| 864 (67,394), exact radial reference | 1.1e-8 eV | 3.1e-7 eV/Å |
+| 10,976 (856,166), spline reference | 7.6e-9 eV | 3.9e-7 eV/Å |
+
+Repeated calls are bitwise identical, and the host chunking does not change the results (1e-9).
+
+**Speed today** (10,976 atoms, 78 edges/atom, one step after warm-up): **4.5 s**, against 87 s
+with the symmetric contractions on the host. Of that:
+- device convs with their transfers: 1.1 s (the kernels alone are about 0.05 s);
+- host segments: 1.6 s;
+- the rest: 1.8 s, which includes the device symmetric contractions, the neighbour list, the
+  float64 spherical harmonics with autograd, and torch glue.
+
+So the step is bound by the host and by host–device copies, not by the Gaudi kernels. The first
+call at a new size compiles recipes (milliseconds each). A cold kernel cache compiles the
+layer-1 symmetric-contraction kernels for about 25 s; later loads reuse `build/gaudi/kcache`.
+
+**Limits.**
+- One structure per call.
+- Energy and forces only: no stress or atomic energies yet.
+- MACE-MP-0-medium-class programs only: one radial op without element-dependent transforms,
+  channel counts a multiple of 64, harmonics up to l = 3, no ZBL, density, embedding or
+  attention ops.
+- The fp32 tables need the device memory for `[E, …]` buffers; nothing is tiled.
+
+**Next stages (towards G2 exit and G3):**
+1. Keep node features on the card between ops: the linears as MME GEMMs (elem_linear per element
+   via species-sorted rows), adds and the readout as small TPC kernels. That removes the host
+   segments and most transfers.
+2. Geometry on the card (or in fused host code): edge vectors, harmonics, dE/dvec, force
+   assembly.
+3. R1 radial path (default from E4) with its hidden-layer kernels and GEMMs.
+4. Stress, atomic energies, batches. Then `turbomace.load(..., device="hpu")`, graph-change
+   handling and a recipe disk cache (G3).
 
 ## Environment (ASU Sol)
 
