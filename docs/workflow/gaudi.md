@@ -27,6 +27,9 @@ unless marked otherwise.
   It takes 11 min with 18 cores.
 - **libstdc++ load order.** Without `LD_LIBRARY_PATH`, importing torch before turbomace loads
   the system libstdc++ (GCC 11). `_core` then fails with `GLIBCXX_3.4.31 not found`.
+- **Batch runs.** `sbatch scripts/cluster/sol_gaudi.slurm` runs the experiments below as stages
+  (`GAUDI_STAGES=build,smoke,e3,e4`, 1 h, one card). It writes JSON to `build/gaudi/results/` with
+  the job, node, card module id and SDK version, so a run needs no interactive allocation.
 
 ## Experiments
 
