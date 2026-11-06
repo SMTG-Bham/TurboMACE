@@ -342,8 +342,10 @@ with `-S`, count bundles (`python bench/gaudi/bundles.py kernel.c`).
   register-bound. Reordering the source alone does not fix this.
 
 **Next options for the receiver pass:**
-1. Two edges of the same receiver per iteration: each U load then serves two edges and there are
-   twice as many independent chains. With `lgroup` only 2×7 dE/dY accumulators would be live.
+1. ~~Two edges of the same receiver per iteration.~~ Tried on top of `lgroup` (each U load serves
+   both edges, 2×7 dE/dY accumulators, an odd last edge computed twice). It is correct, but there
+   is no gain: R1 1053 bundles per edge (25.42 ns/edge measured) against 1016 (24.32); spline 1621
+   against 1355 for `ilp`. The doubled live state costs what the shared U loads save. Not kept.
 2. Software-pipeline the per-edge reduction tail into the next edge.
 3. Fold dY/dvec into the kernel (3 sums instead of 16), if the dE/dvec kernel is merged in.
 4. ~~Tune the forward kernel by bundle count.~~ Tried: the spline forward is partly bandwidth bound
