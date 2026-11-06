@@ -8,7 +8,8 @@
 #   e1py   E1 last check: the Synapse route inside Python with torch loaded (bench/gaudi/e1_python.py)
 #   e3     conv forward and backward kernels: float64 checks on a 2k-atom graph, then timings at
 #          10k atoms x 60 neighbours for both radial paths (JSON lines)
-#   e4     radial path R0 against R1 including the matrix-engine GEMMs and their overlap (JSON)
+#   e4     radial path R0 against R1 including the matrix-engine GEMMs and their overlap, and R1's
+#          hidden-layer spline kernels (JSON lines)
 # Results go to build/gaudi/results/<stage>-<job>.json[l], with the job, node, card module id and SDK
 # version recorded in build/gaudi/results/env-<job>.json. The program is GAUDI_PROGRAM (default
 # build/gaudi/fixtures/mp0_medium.tmace, the exported MACE-MP-0 medium checkpoint).
@@ -91,6 +92,8 @@ fi
 if stage e4; then
     echo "=== E4 radial paths"
     run python bench/gaudi/e4_radial.py "$PROGRAM" > "$OUT/e4-$JOB.json"
+    run python bench/gaudi/e4_r1_radial.py --edges 20000 --reps 2 >> "$OUT/e4-$JOB.json"
+    run python bench/gaudi/e4_r1_radial.py >> "$OUT/e4-$JOB.json"
     cat "$OUT/e4-$JOB.json"
 fi
 echo "done (failures: $fail)"
