@@ -346,7 +346,10 @@ with `-S`, count bundles (`python bench/gaudi/bundles.py kernel.c`).
    twice as many independent chains. With `lgroup` only 2×7 dE/dY accumulators would be live.
 2. Software-pipeline the per-edge reduction tail into the next edge.
 3. Fold dY/dvec into the kernel (3 sums instead of 16), if the dE/dvec kernel is merged in.
-4. Tune the forward kernel the same way (orders and register accumulators by bundle count).
+4. ~~Tune the forward kernel by bundle count.~~ Tried: the spline forward is partly bandwidth bound
+   (22 KB of table rows per edge, about 1.6 TB/s), so the bundle model misleads there. Layer 2
+   with `--reg-acc 8 --no-prefetch` (507 bundles against 526) measures 14.58 ns/edge against
+   13.94. Only layer-1 R1 gains: `--reg-acc 16` 3.14 against 3.39 with `--reg-acc 4`.
 
 ### E4: radial path R0 against R1
 
@@ -369,9 +372,14 @@ not slow the TPC kernel.
 | 1 (512 columns, no sender pass) | 4.5 + 14.8 = **19.3** | 12.7 | **10.2** |
 | Both | 71.4 | 62.1 | **53.5** |
 | Both, receiver passes tuned (`--order auto`) | 13.9 + 33.1 + 1.0 + 4.5 + 10.3 = **62.8** | 54.0 | 9.8 + 24.3 + 1.0 + 3.4 + 6.9 = **45.4** |
+| Same, with R1's hidden-layer kernels (2 × (0.67 + 0.55)) | 62.8 | 56.4 | **47.8** |
 
-R1 also needs a 64-column spline and its slope per layer (256 B per edge each way, about 0.5 ns/edge
-from E2) that are not generated yet.
+**R1's own TPC kernels** (`gen_conv.generate_radial_hidden`, `bench/gaudi/e4_r1_radial.py`; both
+correct to 1.2e-7). The forward evaluates the 64-wide hidden layer h3 from a spline and writes it as
+the GEMM's `[E, 64]` input. The backward forms dE/dt = ⟨dE/dh3, dh3/dt⟩, lane-reduced 16 edges at a
+time. Both are memory-latency bound, not issue bound (10–17 bundles per edge). Without prefetching
+the next 16-edge block's interval and t they took 2.82 and 1.70 ns/edge; with it, **0.67 and 0.55**.
+Per step that adds about 2.4 ns/edge over both layers.
 
 **Decision.** R1 is the default radial path: about 25% less conv time than R0 when its GEMMs overlap
 other TPC work. The real graph allows this, because the layer-2 R GEMM depends only on r and can run
@@ -393,9 +401,9 @@ as the kernels: within MP-0's 6 Å cutoff the fcc Cu/Ni/Al fixtures have **78 ed
 | Radial path | Conv ns/edge | atom-steps/s at 60 edges/atom | at 78 edges/atom |
 |---|---|---|---|
 | R0 | 71.4 | 233k | 180k |
-| R1, overlapped | 53.5 + ~1 | ~305k | ~235k |
+| R1, overlapped (hidden-layer kernels estimated) | 53.5 + ~1 | ~305k | ~235k |
 | R0, receiver passes tuned | 62.8 | 265k | 204k |
-| R1, overlapped, tuned | 45.4 + ~1 | ~360k | ~275k |
+| R1, overlapped, tuned, with its hidden-layer kernels | 47.8 | 350k | 268k |
 
 **Real graphs.** On the neighbour graph of the 10976-atom fixture (`--graph
 fixture:build/gaudi/fixtures/mp0_10976.npz`, 856k edges), every conv kernel runs at the same time
