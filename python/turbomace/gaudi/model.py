@@ -33,6 +33,16 @@ def balanced_chunks(ptr: np.ndarray, n_chunks: int) -> np.ndarray:
     return np.unique(b).astype(np.int32)
 
 
+def stable_argsort(keys: np.ndarray) -> np.ndarray:
+    """np.argsort(keys, kind="stable") for non-negative integer keys below 2^32, as two 16-bit radix
+    passes (numpy sorts 16-bit keys with a radix sort): about 5x faster on millions of edges."""
+    k = np.asarray(keys).astype(np.int64)
+    o = np.argsort((k & 0xFFFF).astype(np.uint16), kind="stable")
+    if k.size and k.max() >= 1 << 16:
+        o = o[np.argsort((k[o] >> 16).astype(np.uint16), kind="stable")]
+    return o
+
+
 def spline_table(program: Program, n_int: int):
     """(table [n_int, 4, n_out] float64, h): cubic Hermite coefficients (A, B, C, D in t) of the radial op."""
     ops = [op for op in program.ops if op.op == "radial"]
@@ -616,13 +626,13 @@ class GaudiModel:
         from ..neighbors import build_graph
 
         g, cells, _ = build_graph([atoms], self.r_max, self.species_of)
-        order = np.argsort(np.asarray(g.receiver), kind="stable")
+        order = stable_argsort(np.asarray(g.receiver))
         snd = np.asarray(g.sender, np.int64)[order]
         rcv = np.asarray(g.receiver, np.int64)[order]
         shifts = np.asarray(g.shifts)[order]
         N, E = len(g.positions), len(snd)
         rptr = np.concatenate([[0], np.cumsum(np.bincount(rcv, minlength=N))]).astype(np.int32)
-        sedge = np.argsort(snd, kind="stable").astype(np.int32)
+        sedge = stable_argsort(snd).astype(np.int32)
         sptr = np.concatenate([[0], np.cumsum(np.bincount(snd, minlength=N))]).astype(np.int32)
         chunks, schunks = balanced_chunks(rptr, self.n_chunks), balanced_chunks(sptr, self.n_chunks)
         b = self.buf
