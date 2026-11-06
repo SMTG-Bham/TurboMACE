@@ -45,13 +45,18 @@ def _md_cases():
                               temperature=600.0),
         "npt_berendsen_aniso": dict(ensemble=NPT(Bussi(tau=40.0), BerendsenBarostat(
             pressure=2.0, compressibility=0.05, tau=50.0, mode="anisotropic")), temperature=600.0),
+        # the rattled synthetic crystal never pushes back against 2 GPa (its pressure falls as it shrinks), so the
+        # inertial barostats need slow periods here: a Langevin piston with tau 100 fs collapses the cell to V <= 0
+        # within 30 steps, and Melchionna with tau 50 fs shrinks it by 26%, which grows the rounding differences
+        # between the paths past 1e-8. Melchionna at 200 fs and the pistons at 1000 fs move the volume by 1-4%, enough
+        # to exercise them (and the piston's per-atom scratch) on both paths
         "npt_melchionna": dict(ensemble=NPT(MelchionnaThermostat(tau=40.0),
-                                            Melchionna(pressure=2.0, compressibility=0.05, tau=50.0)),
+                                            Melchionna(pressure=2.0, compressibility=0.05, tau=200.0)),
                                temperature=600.0),
-        "npt_gjf": dict(ensemble=NPT(GJF(friction=0.02), LangevinPiston(pressure=2.0, compressibility=0.05, tau=100.0,
+        "npt_gjf": dict(ensemble=NPT(GJF(friction=0.02), LangevinPiston(pressure=2.0, compressibility=0.05, tau=1000.0,
                                                                           friction=0.02)), temperature=600.0),
         "npt_gjf_aniso": dict(ensemble=NPT(GJF(friction=0.02), LangevinPiston(pressure=2.0, compressibility=0.05,
-                                                                                tau=100.0, friction=0.02,
+                                                                                tau=1000.0, friction=0.02,
                                                                                 anisotropic=True)), temperature=600.0),
         "nve_balanced": dict(ensemble=NVE(), balance=1.0),  # domains only (rebalance at every rebuild)
         # MTK (#45): the cell moves between the half drifts (MID), sums of the kinetic tensor over the ranks
@@ -69,11 +74,13 @@ MD_CASES = ("nve", "langevin", "bussi", "berendsen", "nhc", "npt_bussi", "npt_la
             "npt_mtk_iso", "npt_mtk_full", "npt_mtk_masked")
 DOMAINS_ONLY = ("balance",)
 # steps per optimiser: L-BFGS amplifies rounding on this rough synthetic landscape (one GPU alone: a 1e-12 A
-# perturbation grows to 3e-7 A in 40 steps and to 28 eV in 80), FIRE does not
+# perturbation grows to 3e-7 A in 40 steps and to 28 eV in 80), FIRE does not. MDMin too: a 1e-12 A perturbation
+# is 3e-12 A at 20 steps, 2e-7 A at 40 and 2e-2 A at 60, and two one-GPU runs already differ that much at 60.
+# #45: line searches branch on energy comparisons, so they are kept short like L-BFGS; they stop at the step
+# limit, so the retreat to the best point of the line runs on both paths
 RELAX_CASES = {"fire": 80, "fire2": 80, "lbfgs": 20, "fire_cell": 60, "lbfgs_cell": 20, "bfgs": 20,
-               "bfgs_cell": 20, "mdmin": 60, "mdmin_cell": 40, "lbfgsls": 12, "lbfgsls_cell": 12, "bfgsls": 12,
-               "bfgsls_cell": 12, "cabfgs_cell": 20}  # #45: line searches branch on energy comparisons, so they are kept short like
-# L-BFGS; they stop at the step limit, so the retreat to the best point of the line runs on both paths
+               "bfgs_cell": 20, "mdmin": 20, "mdmin_cell": 20, "lbfgsls": 12, "lbfgsls_cell": 12, "bfgsls": 12,
+               "bfgsls_cell": 12, "cabfgs_cell": 20}
 LOG_FIELDS = ("step", "energy", "kinetic", "temperature", "pressure", "volume", "conserved")
 MD_KW = dict(timestep=2.0, steps=30, skin=SKIN, log_interval=10, seed=3, trajectory_interval=15)
 RELAX_KW = dict(fmax=0.05, skin=SKIN)  # the synthetic model's minimum is far: a fixed number
@@ -215,13 +222,13 @@ def test_md_and_relax_over_domains_match_one_gpu(tmp_path):
     assert np.abs(got["resumed_x"] - ref.atoms.positions).max() < 1e-8
     assert np.abs(got["resumed_v"] - ref.atoms.get_velocities()).max() < 1e-8
     at, kw = _md_args("nhc")
-    ref = md(at, tm, noise="hash", **kw, **MD_KW)
-    assert np.abs(got["resumed_nhc_x"] - ref.atoms.positions).max() < 1e-8
+    ref_nhc = md(at, tm, noise="hash", **kw, **MD_KW)
+    assert np.abs(got["resumed_nhc_x"] - ref_nhc.atoms.positions).max() < 1e-8
     assert list(got["resumed_nhc_steps"]) == [20, 30]  # resumed from the step-15 checkpoint, logs every 10
-    np.testing.assert_allclose(got["resumed_nhc_conserved"], ref.log["conserved"][ref.log["step"] >= 20],
+    np.testing.assert_allclose(got["resumed_nhc_conserved"], ref_nhc.log["conserved"][ref_nhc.log["step"] >= 20],
                                rtol=0, atol=1e-8)
     from turbomace.domain_decomposition.traj import read_frames
-    frames = list(read_frames(str(tmp_path / "traj")))
+    frames = list(read_frames(str(tmp_path / "traj")))  # written by the bussi run resumed above: ref
     assert [f[0] for f in frames] == [0, 15, 30]
     assert np.abs(frames[1][1] - ref.trajectory[0]).max() < 1e-4  # fp32 frames
     assert np.abs(frames[2][1] - ref.trajectory[1]).max() < 1e-4
