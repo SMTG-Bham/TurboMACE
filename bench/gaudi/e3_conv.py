@@ -24,7 +24,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gen_conv import ConvSpec, generate_forward, spec_from_program  # noqa: E402
+from gen_conv import ConvSpec, generate_forward, generate_forward_blocked, spec_from_program  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 RUN_NODE = os.path.join(ROOT, "build", "gaudi", "run_node")
@@ -97,6 +97,9 @@ def main() -> int:
                     help="evaluate the spline table in the kernel, or read precomputed R (R1 path)")
     ap.add_argument("--reg-acc", type=int, default=0, help="accumulator vectors kept in registers")
     ap.add_argument("--no-prefetch", action="store_true", help="disable the next-edge prefetch")
+    ap.add_argument("--block", type=int, default=0,
+                    help="edge-block staging with this many edges per block (generate_forward_blocked)")
+    ap.add_argument("--unroll", type=int, default=1, help="edges per inner iteration with --block (1 or 2)")
     ap.add_argument("--chunks", type=int, default=24 * 16, help="receiver chunks (index-space size)")
     ap.add_argument("--n-int", type=int, default=1024, help="spline intervals")
     ap.add_argument("--cflags", default="-O2", help="tpc-clang flags (write --cflags=...)")
@@ -108,7 +111,10 @@ def main() -> int:
     from turbomace.program import Program
 
     spec = spec_from_program(Program.load(args.program), args.op)
-    src, meta = generate_forward(spec, args.radial, args.reg_acc, not args.no_prefetch)
+    if args.block:
+        src, meta = generate_forward_blocked(spec, args.radial, args.block, args.unroll)
+    else:
+        src, meta = generate_forward(spec, args.radial, args.reg_acc, not args.no_prefetch)
     rng = np.random.default_rng(5)
     N, rptr, snd = make_graph(args.graph, args.atoms, args.degree, rng)
     E, C, nc, nb = int(rptr[-1]), spec.C, spec.n_cols, meta["n_blocks"]

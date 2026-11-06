@@ -198,13 +198,29 @@ so random graphs are representative.
   3.3 ns/edge from E0) and an `[E,1280]` R buffer (5 KB/edge). Counting the GEMM, the two paths
   are close, unless the graph compiler overlaps the R GEMMs with other layers' TPC work (E4: it does).
 
+**Edge-block staging (tried 6 November, loses about 2×).** Per block of B edges of a receiver, the
+sender rows are gathered into VLM once. Each (instruction, channel block) then loops over the
+block with its output rows in register accumulators, which are added into VLM once per block
+(`generate_forward_blocked`, `e3_conv.py --block B [--unroll 2]`, kept in the history: see the
+commit that removes it). Correct to 2e-7.
+
+| Variant (600k edges) | Spline | Precomputed R |
+|---|---|---|
+| per-edge kernel (current) | 13.9 | 9.6 |
+| blocked, edge scalars re-read from HBM in every inner loop | 131–245 | 187–198 |
+| blocked, edge scalars staged in SLM, B = 4 / 8 | 31.5 / 30.6 | 17.6 / 16.4 |
+| same, two edges per inner iteration, B = 8 / 16 | 38.2 / 38.4 | 19.0 / 18.7 |
+
+Global scalar loads inside short inner loops expose their full latency: the per-edge kernel hides
+them with the next-edge prefetch. Even with SLM staging, the 20 inner loops (20–55 bundles each)
+cost about 700 bundles per edge, against 364 for the fused per-edge body. Their accumulator chains
+and per-iteration set-up no longer overlap, and that costs more than the 80 VLM accumulator loads
+and stores they save.
+
 **Next structural options:**
-1. Edge blocks of about 16 with sender rows staged in VLM and `Y` in SLM, then per instruction a
-   register-accumulator loop over the block. This removes the 80 VLM accumulator loads and
-   stores per edge in exchange for about 44 VLM sender-row loads.
-2. Some output accumulators held in registers.
-3. Y formed from the unit vector on the scalar unit (fewer scalar loads; the scalar unit is busy).
-4. Measure on spatially sorted graphs (real structures) rather than random senders.
+1. Some output accumulators held in registers.
+2. Y formed from the unit vector on the scalar unit (fewer scalar loads; the scalar unit is busy).
+3. Measure on spatially sorted graphs (real structures) rather than random senders.
 
 ### E3: conv backward kernels
 
