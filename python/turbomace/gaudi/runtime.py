@@ -52,6 +52,9 @@ class Runtime:
         L.tmg_launch.argtypes = [vp, P64]
         L.tmg_gemm.argtypes = [u64, u64, u64, u32, u32]
         L.tmg_gemm.restype = vp
+        L.tmg_pinned.argtypes, L.tmg_pinned.restype = [u64], vp
+        L.tmg_pinned_free.argtypes = [vp]
+        L.tmg_d2h_pinned.argtypes = [u64, vp, u64]
         L.tmg_node_free.argtypes = [vp]
         self.L = L
         self._closed = False
@@ -123,6 +126,21 @@ class Runtime:
             raise GaudiError(self.L.tmg_error().decode())
         self._nodes[sig] = h
         return h
+
+    def pinned(self, shape, dtype=np.float32) -> np.ndarray:
+        """A numpy array in pinned host memory (DMA target of d2h_pinned, no staging copy)."""
+        n = int(np.prod(shape)) * np.dtype(dtype).itemsize
+        p = self.L.tmg_pinned(n)
+        if not p:
+            raise GaudiError(self.L.tmg_error().decode())
+        buf = (ctypes.c_char * n).from_address(p)
+        arr = np.frombuffer(buf, dtype=dtype).reshape(shape)
+        self._pinned = getattr(self, "_pinned", []) + [p]
+        return arr
+
+    def d2h_pinned(self, addr: int, out: np.ndarray) -> np.ndarray:
+        self._check(self.L.tmg_d2h_pinned(addr, out.ctypes.data, out.nbytes))
+        return out
 
     def gemm(self, M: int, K: int, Nc: int, ta: bool = False, tb: bool = False) -> int:
         """Compiled fp32 GEMM C[M, Nc] = op(A) op(B) on the matrix engine (see tmg_gemm); launch (A, B, C)."""

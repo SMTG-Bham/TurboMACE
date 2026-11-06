@@ -97,6 +97,29 @@ __attribute__((visibility("default"))) int tmg_d2h(uint64_t dev, void* host, uin
 
 __attribute__((visibility("default"))) int tmg_sync() { return guard([&] { g_dev->sync(); }); }
 
+// Pinned host memory the caller reads in place (no staging copy); freed by tmg_pinned_free/shutdown.
+std::vector<void*> g_pinned;
+__attribute__((visibility("default"))) void* tmg_pinned(uint64_t bytes) {
+  void* p = nullptr;
+  if (guard([&] { p = g_dev->hmalloc(bytes); g_pinned.push_back(p); })) return nullptr;
+  return p;
+}
+
+__attribute__((visibility("default"))) int tmg_pinned_free(void* p) {
+  return guard([&] {
+    for (auto& q : g_pinned) if (q == p) q = nullptr;
+    SYN(synHostFree(g_dev->id, p, 0));
+  });
+}
+
+// Device-to-host copy straight into pinned memory from tmg_pinned.
+__attribute__((visibility("default"))) int tmg_d2h_pinned(uint64_t dev, void* pinned, uint64_t bytes) {
+  return guard([&] {
+    g_dev->d2h(dev, pinned, bytes);
+    g_dev->sync();
+  });
+}
+
 // One custom-kernel node. dims: 5 entries per tensor (fastest first), ranks per tensor, dtypes
 // 0 = float32, 1 = int32. Scalars are 32-bit words in kernel-argument order.
 __attribute__((visibility("default"))) void* tmg_node(uint64_t key, uint32_t rank, const uint64_t* space,
@@ -175,6 +198,8 @@ __attribute__((visibility("default"))) int tmg_shutdown() {
   return guard([&] {
     for (auto* p : g_nodes) delete p;
     g_nodes.clear();
+    for (auto* p : g_pinned) if (p) synHostFree(g_dev->id, p, 0);
+    g_pinned.clear();
     if (g_stage) synHostFree(g_dev->id, g_stage, 0);
     g_stage = nullptr;
     g_stage_bytes = 0;
