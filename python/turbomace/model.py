@@ -165,6 +165,7 @@ class TurboMACE:
     """
 
     is_metal = False  # set per instance; a class default keeps partially built test doubles valid
+    is_polar = False  # long-range electrostatics (PolarMACE); set per instance
     dispersion = None
 
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
@@ -230,6 +231,11 @@ class TurboMACE:
                 spline_mem_budget < 0:
             raise ValueError("spline_mem_budget must be a non-negative number of bytes or None")
         self.spline_mem_budget = int(spline_mem_budget)
+        from .polar import is_polar
+
+        self.is_polar = is_polar(program)
+        if self.is_polar and self.is_metal:
+            raise ValueError("polar (long-range electrostatic) models run on the CPU and CUDA backends, not Metal")
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
@@ -450,7 +456,8 @@ class TurboMACE:
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True,
                       features=None, node_energy: bool = False, *, check_geometry: bool = False,
-                      cells=None, pbc=None, atomic_numbers=None, total_charges=None):
+                      cells=None, pbc=None, atomic_numbers=None, total_charges=None, total_spins=None,
+                      external_fields=None):
         """Evaluate the model on torch tensors without copying (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
@@ -509,7 +516,12 @@ class TurboMACE:
             Atomic numbers in input atom order. If omitted, reconstructed from the model's
             species table on graph rebuild. Explicit values must agree with that table.
         total_charges : array_like, optional
-            D4 total charge per system; defaults to the configured charge or zero.
+            Total charge per system: of the D4 correction (defaults to the configured charge or zero) and of a
+            polar model (default zero).
+        total_spins, external_fields : array_like, optional
+            Polar models: spin multiplicity ``2S + 1`` per system (default 1) and uniform external field
+            ``(S, 3)`` in V/Angstrom (default zero). Polar models also need ``cells`` and ``pbc``
+            (see :mod:`turbomace.polar`).
 
         Returns
         -------
@@ -612,6 +624,10 @@ class TurboMACE:
                                  f"on {expected_device}")
         dev = positions.device
         _keep = self._set_features(system, S, features)  # noqa: F841
+        if self.is_polar:
+            from .polar import set_inputs
+
+            set_inputs(self.engine, S, cells, pbc, total_charges, total_spins, external_fields)
         energy = torch.empty(S, dtype=real, device=dev)
         F = torch.empty((N, 3), dtype=real, device=dev) if forces else None
         W = torch.empty((S, 3, 3), dtype=real, device=dev) if virial else None
@@ -675,7 +691,8 @@ class TurboMACE:
 
     def compute_graph(self, g: Graph, forces: bool = True, virial: bool = True,
                       node_energy: bool = False, features=None, *, cells=None, pbc=None,
-                      atomic_numbers=None, total_charges=None) -> Dict[str, np.ndarray]:
+                      atomic_numbers=None, total_charges=None, total_spins=None,
+                      external_fields=None) -> Dict[str, np.ndarray]:
         """Evaluate the model on a prebuilt neighbour graph.
 
         Parameters
@@ -692,7 +709,9 @@ class TurboMACE:
             Input features for models with a joint embedding, as in :meth:`compute_torch`.
         cells, pbc, atomic_numbers, total_charges : optional
             Dispersion geometry and charge metadata, as in :meth:`compute_torch`.
-            ``cells`` and ``pbc`` are required when dispersion is configured.
+            ``cells`` and ``pbc`` are required when dispersion is configured and for polar models.
+        total_spins, external_fields : array_like, optional
+            Polar models' spin multiplicities and external fields, as in :meth:`compute_torch`.
 
         Returns
         -------
@@ -729,12 +748,17 @@ class TurboMACE:
                 t(g.system, torch.int32), t(g.sender, torch.int32), t(g.receiver, torch.int32),
                 t(np.asarray(g.shifts).reshape(-1, 3), torch.float64), g.n_systems, g.version,
                 forces, virial, features, node_energy=node_energy, cells=cells, pbc=pbc,
-                atomic_numbers=atomic_numbers, total_charges=total_charges)
+                atomic_numbers=atomic_numbers, total_charges=total_charges, total_spins=total_spins,
+                external_fields=external_fields)
             out = {k: v.cpu().numpy() for k, v in res.items()}
             self.engine.check_geometry()
             return out
         N, S = len(g.positions), int(g.n_systems)
         self._set_features(g.system, S, features)
+        if self.is_polar:
+            from .polar import set_inputs
+
+            set_inputs(self.engine, S, cells, pbc, total_charges, total_spins, external_fields)
         out = {"energy": np.empty(S)}
         F = np.empty((N, 3)) if forces else None
         W = np.empty((S, 3, 3)) if virial else None
@@ -814,6 +838,9 @@ class TurboMACE:
                 or whose cell volume is below ``1e-10`` Angstrom^3.
             ``"node_energy"``
                 Shape ``(N,)``, eV (only if ``node_energy``).
+
+        Polar models read ``total_charge`` (or ``charge``), ``total_spin`` (or ``spin``, the multiplicity) and
+        ``external_field`` from ``atoms.info`` (see :mod:`turbomace.polar`).
 
         Raises
         ------
@@ -903,6 +930,12 @@ class TurboMACE:
         extra = dict(cells=cell.contiguous())
         if self.dispersion is not None:
             extra.update(pbc=pbc, total_charges=self.dispersion.charges_from_atoms(atoms_list))
+        if self.is_polar:
+            from .polar import inputs_from_atoms
+
+            x = inputs_from_atoms(atoms_list)
+            extra.update(pbc=pbc, total_charges=x["total_charge"], total_spins=x["total_spin"],
+                         external_fields=x["external_field"])
         res = self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
                                  node_energy=node_energy, **extra)
@@ -915,10 +948,19 @@ class TurboMACE:
         total_charges = None
         if self.dispersion is not None:
             total_charges = self.dispersion.charges_from_atoms(atoms_list)
+        polar = {}
+        if self.is_polar:
+            from .polar import inputs_from_atoms
+
+            x = inputs_from_atoms(atoms_list)
+            if self.dispersion is not None and not np.array_equal(x["total_charge"], total_charges):
+                raise ValueError("the D4 total charge and the polar model's total charge differ")
+            total_charges = x["total_charge"]
+            polar = dict(total_spins=x["total_spin"], external_fields=x["external_field"])
         res = self.compute_graph(g, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
                                  node_energy=node_energy, cells=cells, pbc=pbcs,
-                                 total_charges=total_charges)
+                                 total_charges=total_charges, **polar)
         return self._finish(res, cells, pbcs, forces, stress, node_energy, single)
 
     def _finish(self, res, cells, pbcs, forces, stress, node_energy, single):

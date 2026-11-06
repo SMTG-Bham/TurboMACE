@@ -28,6 +28,7 @@ import numpy as np
 import torch
 
 from .._batching import (_atom_budget, _dispersion_charges, _dispersion_inputs, _element_groups, _halved_budget,
+                         _polar_inputs,
                          _is_cuda_oom, _structure_list, _validate_batch_limits)
 from .._driver_graph import build_graph, graph_inputs
 from ..neighbors import skin_bound
@@ -465,6 +466,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     budget = _atom_budget(max_atoms, dev, kind, tm)
     stats.max_atoms = budget
     charges = _dispersion_charges(tm, structures)
+    polar = _polar_inputs(tm, structures)
     r_list = tm.r_max + cfg["skin"]
     stepper = MDStepper(cfg["ensemble"])
     varies_cell, needs_virial = stepper.varies_cell, stepper.needs_virial
@@ -479,7 +481,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             b.nl = build_graph(tm, b.pos, b.cell, b.pbc, b.system, b.S, r_list, fixed_cell=not varies_cell)
             stats.rebuilds += 1
         nl = b.nl
-        kw = _dispersion_inputs(tm, charges, b.cell, b.pbc, b.items)
+        kw = _dispersion_inputs(tm, charges, b.cell, b.pbc, b.items, polar)
         edges, graph_kw = graph_inputs(tm, nl, b.species, b.system32, b.cell, b.S)
         kw.update(graph_kw)
         res = tm.compute_torch(b.pos, b.species, b.system32, *edges, b.S, nl["version"], forces=True, virial=virial,

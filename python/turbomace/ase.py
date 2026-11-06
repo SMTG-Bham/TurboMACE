@@ -94,6 +94,7 @@ class TurboMACECalculator(Calculator):
                                           backend=neighbor_backend)
         self._feature_state = None
         self._dispersion_charge_state = None
+        self._polar_state = None
 
     def check_state(self, atoms, tol=1e-15):
         """Return the list of changes that require a new calculation.
@@ -121,6 +122,11 @@ class TurboMACECalculator(Calculator):
                     or any(not np.array_equal(v, self._feature_state[k])
                            for k, v in features.items())):
                 changes.append("features")
+        if self.atoms is not None and getattr(self.model, "is_polar", False):
+            from .polar import inputs_from_atoms, inputs_key
+
+            if inputs_key(inputs_from_atoms([atoms])) != self._polar_state:
+                changes.append("polar_inputs")
         correction = self.model.dispersion
         if self.atoms is not None and correction is not None and correction.model == "d4":
             charge = correction.charges_from_atoms([atoms])
@@ -164,3 +170,7 @@ class TurboMACECalculator(Calculator):
         correction = self.model.dispersion
         if correction is not None and correction.model == "d4":
             self._dispersion_charge_state = correction.charges_from_atoms([self.atoms]).copy()
+        if getattr(self.model, "is_polar", False):
+            from .polar import inputs_from_atoms, inputs_key
+
+            self._polar_state = inputs_key(inputs_from_atoms([self.atoms]))

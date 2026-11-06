@@ -43,6 +43,7 @@ import numpy as np
 import torch
 
 from .._batching import (_atom_budget, _dispersion_charges, _dispersion_inputs, _element_groups, _halved_budget,
+                         _polar_inputs,
                          _is_cuda_oom, _structure_list, _validate_batch_limits)
 from .._driver_graph import build_graph, graph_inputs
 from ..neighbors import skin_bound
@@ -442,6 +443,7 @@ def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atom
     budget = _atom_budget(max_atoms, dev, kind, tm)
     stats.max_atoms = budget
     charges = _dispersion_charges(tm, structures)
+    polar = _polar_inputs(tm, structures)
     bfgs = any(tag == "dense" for tag in opt.tags.values())
     r_list = tm.r_max + skin
     batch: Optional[_Batch] = None
@@ -591,7 +593,7 @@ def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atom
             b.nl = build_graph(tm, pos, cell, b.pbc, b.system, len(b.counts), r_list)
             stats.rebuilds += 1
         nl = b.nl
-        kw = _dispersion_inputs(tm, charges, cell, b.pbc, b.items)
+        kw = _dispersion_inputs(tm, charges, cell, b.pbc, b.items, polar)
         try:
             edges, graph_kw = graph_inputs(tm, nl, b.species, b.system32, cell, len(b.counts))
             kw.update(graph_kw)

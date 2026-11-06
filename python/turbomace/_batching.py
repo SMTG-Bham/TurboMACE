@@ -49,14 +49,31 @@ def _halved_budget(n_atoms: int) -> int:
     return max(1, n_atoms // 2)
 
 
-def _dispersion_inputs(tm, charges, cell, pbc, items):
-    """Extra ``compute_torch`` arguments for a dispersion-corrected model: cells, periodicity and the
+def _dispersion_inputs(tm, charges, cell, pbc, items, polar=None):
+    """Extra ``compute_torch`` arguments for a dispersion-corrected or polar model: cells, periodicity and the
     systems' total charges (``charges``: ``Dispersion.charges_from_atoms`` over all structures, indexed
-    by ``_Item.index``). Empty for a model without dispersion, which may not accept them."""
-    if getattr(tm, "dispersion", None) is None:
-        return {}
-    q = None if charges is None else charges[[it.index for it in items]]
-    return dict(cells=cell, pbc=pbc, total_charges=q)
+    by ``_Item.index``), plus a polar model's charges, spin multiplicities and external fields (``polar``:
+    :func:`_polar_inputs`). Empty for a model with neither, which may not accept them."""
+    kw = {}
+    idx = [it.index for it in items]
+    if getattr(tm, "dispersion", None) is not None:
+        kw = dict(cells=cell, pbc=pbc, total_charges=None if charges is None else charges[idx])
+    if polar is not None:
+        q = polar["total_charge"][idx]
+        if kw.get("total_charges") is not None and not np.array_equal(np.asarray(kw["total_charges"]), q):
+            raise ValueError("the D4 total charge and the polar model's total charge differ")
+        kw.update(cells=cell, pbc=pbc, total_charges=q, total_spins=polar["total_spin"][idx],
+                  external_fields=polar["external_field"][idx])
+    return kw
+
+
+def _polar_inputs(tm, structures):
+    """A polar model's per-structure charge, spin multiplicity and external field (``None`` otherwise)."""
+    if not getattr(tm, "is_polar", False):
+        return None
+    from .polar import inputs_from_atoms
+
+    return inputs_from_atoms(structures)
 
 
 def _dispersion_charges(tm, structures):

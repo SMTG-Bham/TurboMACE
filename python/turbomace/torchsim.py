@@ -280,13 +280,30 @@ class TorchSimModel(ModelInterface):
         c = self._cache
         shifts = compute_cell_shifts(cell, c["shifts_idx"], c["sys_map"]).contiguous()
         dispersion_inputs = {}
+        charge = getattr(state, "total_charge", None)
+        if charge is None:
+            charge = getattr(state, "charge", None)
         if self.tm.dispersion is not None:
             dispersion_inputs = {"cells": cell, "pbc": pbc}
             if self.tm.dispersion.model == "d4":
-                charge = getattr(state, "total_charge", None)
-                if charge is None:
-                    charge = getattr(state, "charge", None)
                 dispersion_inputs["total_charges"] = charge
+        if getattr(self.tm, "is_polar", False):  # charge and spin multiplicity per system from the state
+            spin = getattr(state, "total_spin", None)
+            if spin is None:
+                spin = getattr(state, "spin", None)
+            # as mace-torch's torch-sim model: state.spin is the multiplicity, used as given (torch-sim's
+            # atoms_to_state defaults it to 0), with the same warning when every system has 0
+            if (spin is not None and not getattr(self, "_warned_spin", False)
+                    and bool((torch.as_tensor(spin) == 0).all())):
+                import warnings
+
+                from ._warn import TurboMACEWarning
+
+                warnings.warn("polar model with total_spin = 0 for every system: the spin multiplicity of a singlet "
+                              "is 1; set state.spin = torch.ones(...) if this is unintentional", TurboMACEWarning,
+                              stacklevel=2)
+                self._warned_spin = True
+            dispersion_inputs.update(cells=cell, pbc=pbc, total_charges=charge, total_spins=spin)
         if mps:
             res = self.tm.compute_torch(
                 state.positions.detach().to(torch.float32).contiguous(), c["dev_species"],
