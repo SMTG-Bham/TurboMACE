@@ -16,7 +16,7 @@ import pytest
 
 from lowering_cases import FUSION_CASES, Recorder, all_ops_program, fusion_case, snapshot
 from turbomace import _core, _isa
-from turbomace.model import fuse_nl_gate, lower
+from turbomace.lowering import fuse_nl_gate, lower
 
 
 GOLDEN = json.loads((Path(__file__).parent / "data" / "lowering_golden.json").read_text())

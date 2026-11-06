@@ -30,7 +30,7 @@ def _structures():
 
 
 def test_split_by_work_balances_and_keeps_order():
-    from turbomace.multi import split_by_work
+    from turbomace.multi_gpu import split_by_work
 
     groups = split_by_work([5, 1, 4, 2, 3, 3], 2)
     assert sorted(i for g in groups for i in g) == list(range(6))
@@ -45,7 +45,7 @@ def test_multigpu_compute_matches_one_device(precision):
     from helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
-    from turbomace.multi import MultiGPU
+    from turbomace.multi_gpu import MultiGPU
 
     prog = export_model(make_model())
     atoms = _structures()
@@ -70,7 +70,7 @@ def test_multigpu_relax_and_nve_match_one_device():
     from turbomace.md import NVE, md
     from turbomace.relax import NoCell, relax
     from turbomace.export.mace_export import export_model
-    from turbomace.multi import MultiGPU
+    from turbomace.multi_gpu import MultiGPU
 
     prog = export_model(make_model())
     atoms = [a for a in _structures() if a.pbc.all()]

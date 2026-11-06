@@ -301,7 +301,7 @@ def test_line_search_base_is_extensible():
 
 class _ThreadComm:
     """Two "ranks" as threads of one process: ``allreduce`` sums (or maxes) in place over both, as
-    ``turbomace.dd.Comm`` does over a ``torch.distributed`` job."""
+    ``turbomace.domain_decomposition.Comm`` does over a ``torch.distributed`` job."""
 
     def __init__(self, rank, shared):
         self.rank, self.shared = rank, shared
@@ -321,11 +321,11 @@ class _ThreadComm:
 @pytest.mark.parametrize("cls", [LBFGSLineSearch, MDMin])
 def test_rows_split_over_ranks_take_the_same_steps(cls):
     """``relax(..., domains=)`` runs LBFGSLineSearch and MDMin on each rank's rows with sums and maxima reduced over
-    the ranks (``relax.domains.DistLayout``) and the total energy: split over two ranks, the line-search decisions
-    agree and the trajectory is the one-rank trajectory to rounding."""
+    the ranks (``domain_decomposition.relax.DistLayout``) and the total energy: split over two ranks, the
+    line-search decisions agree and the trajectory is the one-rank trajectory to rounding."""
     import threading
 
-    from turbomace.relax.domains import DistLayout
+    from turbomace.domain_decomposition.relax import DistLayout
 
     x0 = torch.tensor([[-1.2, 1.0, 0.3], [0.0, 0.5, -0.2], [2.0, 2.0, 0.0], [-0.5, 1.5, 0.1], [1.5, 1.0, 0.0]])
     n_steps = 40
@@ -370,11 +370,11 @@ def test_rows_split_over_ranks_take_the_same_steps(cls):
 def test_rows_migrating_between_ranks_with_cell_rows(cls):
     """The domain path's state handling under migration: rank 0 also holds the "cell" rows after its atom rows;
     between steps (mid line search) atom rows move from one rank to the other with their optimiser state
-    (``relax.domains.split_rows`` / ``join_rows``, as at a domain rebuild), and at the end the step-limit retreat
-    runs on the split rows. The trajectory and the retreat are the one-rank ones to rounding."""
+    (``domain_decomposition.relax.split_rows`` / ``join_rows``, as at a domain rebuild), and at the end the
+    step-limit retreat runs on the split rows. The trajectory and the retreat are the one-rank ones to rounding."""
     import threading
 
-    from turbomace.relax.domains import DistLayout, join_rows, split_rows
+    from turbomace.domain_decomposition.relax import DistLayout, join_rows, split_rows
 
     x0 = torch.tensor([[-1.2, 1.0, 0.3], [0.0, 0.5, -0.2], [2.0, 2.0, 0.0], [-0.5, 1.5, 0.1], [1.5, 1.0, 0.0],
                        [0.3, -0.4, 0.2]])

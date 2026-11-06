@@ -21,7 +21,7 @@ def _program(name):
 
 @pytest.mark.parametrize("name", NL)
 def test_lower_fuses_the_chain(name, monkeypatch):
-    from turbomace.model import lower
+    from turbomace.lowering import lower
 
     prog = _program(name)
     n_gate = sum(o.op == "gate" for o in prog.ops)

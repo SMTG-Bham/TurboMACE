@@ -26,8 +26,9 @@ from typing import Callable, Dict, List, Optional, Sequence
 
 import numpy as np
 
-from .._validation import as_float
-from ..relax.driver import _as_optimizer, _structure_list, _validate_batch_limits
+from .._validation import number, optional  # noqa: F401 - the search methods import them from here
+from .._batching import _structure_list, _validate_batch_limits
+from ..relax.driver import _as_optimizer
 from ..relax.filters import CellFilter, as_cell_filter
 from ..relax.optimizers import Optimizer
 
@@ -41,30 +42,6 @@ NEW, REVISITED, CURRENT, FAILED = 0, 1, 2, -1
 LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("current", np.float64), ("best", np.float64),
                       ("accepted", np.bool_), ("outcome", np.int8), ("step_size", np.float64),
                       ("temperature", np.float64), ("ediff", np.float64)])
-
-
-def number(name, value, positive=True, integer=False, minimum=None, maximum=None, open_max=False):
-    """``value`` as a float (int with ``integer``), or ``ValueError`` unless it is finite and in range."""
-    if isinstance(value, bool):
-        raise ValueError(f"{name} must be a number, got {value!r}")
-    v = as_float(name, value)
-    if not math.isfinite(v):
-        raise ValueError(f"{name} must be finite, got {value!r}")
-    if integer:
-        if int(v) != v:
-            raise ValueError(f"{name} must be an integer, got {value!r}")
-        v = int(v)
-    if positive and not v > 0:
-        raise ValueError(f"{name} must be positive, got {value!r}")
-    if minimum is not None and v < minimum:
-        raise ValueError(f"{name} must be at least {minimum}, got {value!r}")
-    if maximum is not None and (v >= maximum if open_max else v > maximum):
-        raise ValueError(f"{name} must be {'below' if open_max else 'at most'} {maximum}, got {value!r}")
-    return v
-
-
-def optional(name, value, **kw):
-    return None if value is None else number(name, value, **kw)
 
 
 class GlobalSearch:
@@ -317,8 +294,8 @@ def search(structures, model, method: GlobalSearch, steps: int = 100, seed: int 
         walker.
     domains :
         Not supported (``NotImplementedError``): a search runs many small walkers batched on one device; one
-        walker over many GPUs (``turbomace.dd``) is not implemented. Batches of walkers go to the device in
-        one call per trial instead.
+        walker over many GPUs (``turbomace.domain_decomposition``) is not implemented. Batches of walkers go to
+        the device in one call per trial instead.
 
     Returns
     -------

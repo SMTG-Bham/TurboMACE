@@ -1,10 +1,14 @@
 """Distributed evaluation of one structure over a 3D domain grid (#39).
 
-Per rank: the owned atoms (:class:`~turbomace.dd.system.DistributedAtoms`) and ghosts, the owned atoms of the
-neighbouring domains within one halo (cutoff plus skin) of this one, received from the 26 directions and
-placed in this rank's frame. The local neighbour list (owned and ghosts, no periodicity: ghosts carry the
-images) keeps only edges into owned atoms. The engine exchanges the per-layer features of ghost rows with
-their owners through the same 26 segments (``CudaEngine.set_halo``); forces on ghosts go back the same way.
+Per rank: the owned atoms (:class:`~turbomace.domain_decomposition.system.DistributedAtoms`) and ghosts, the
+owned atoms of the neighbouring domains within one halo (cutoff plus skin) of this one, received from the 26
+directions and placed in this rank's frame. The local neighbour list (owned and ghosts, no periodicity: ghosts
+carry the images) keeps only edges into owned atoms. The engine exchanges the per-layer features of ghost rows
+with their owners through the same 26 segments (``CudaEngine.set_halo``); forces on ghosts go back the same way.
+
+Also here: atom migration between neighbouring domains (``_migrate``), redistribution after the cut planes move
+(``_redistribute``) and per-rank :func:`checkpoint` / :func:`restart`, shared by the MD and relaxation drivers
+(:mod:`turbomace.domain_decomposition.md`, :mod:`turbomace.domain_decomposition.relax`).
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ import numpy as np
 
 from .grid import Grid
 
-__all__ = ["DomainSystem", "checkpoint", "md", "restart"]
+__all__ = ["DomainSystem", "checkpoint", "restart"]
 
 _RELEASE_ATOMS = 1 << 20
 
@@ -305,16 +309,6 @@ class DomainSystem:
         return out
 
 
-def _kinetic(at, comm):
-    import torch
-
-    ke = (0.5 * at.masses[:, None] * at.velocities ** 2).sum().reshape(1)
-    n = torch.tensor([float(len(at))], dtype=torch.float64, device=ke.device)
-    comm.allreduce(ke)
-    comm.allreduce(n)
-    return float(ke.item()), int(n.item())
-
-
 def _migrate(dom, extra=None):
     """Send owned atoms that left this rank's domain to their new owners (neighbours: atoms move less than
     half the skin between rebuilds) and append the ones that arrive. ``extra``: per-atom tensors (first
@@ -386,12 +380,6 @@ def _redistribute(dom, extra=None):
     return {k: got[("extra", k)] for k in (extra or {})}
 
 
-def _blowup(step: int, what: str, checkpoint_dir):
-    where = f"; the last checkpoint in {checkpoint_dir} is intact (restart from it)" if checkpoint_dir else ""
-    raise FloatingPointError(f"non-finite {what} at MD step {step} (the simulation blew up: check the timestep, "
-                             f"masses and structure){where}")
-
-
 def checkpoint(dom, directory: str, step: int, keep: int = 1, files=None):
     """Save every rank's atoms to ``directory/step<step>/`` and, once all ranks have written, point
     ``directory/latest`` at it (rank 0; older step directories beyond ``keep`` are removed). A job killed while
@@ -433,137 +421,3 @@ def restart(directory: str, grid, rank: int, device):
         with open(latest) as f:
             directory = os.path.join(directory, f.read().strip())
     return DistributedAtoms.load(directory, grid, rank, device)
-
-
-def md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: float = 300.0, seed: int = 0,
-       log_interval: int = 10, callback=None, first_step: int = 0,
-       checkpoint_dir=None, checkpoint_interval: int = 0, trajectory=None, trajectory_interval: int = 0,
-       trajectory_velocities: bool = False, trajectory_precision: str = "fp32", balance=None):
-    """Molecular dynamics of a :class:`DomainSystem` (all ranks call it together).
-
-    ``ensemble``: ``turbomace.md.NVE()`` (velocity Verlet, the default) or ``turbomace.md.NVT(Langevin(friction))``
-    (BAOAB, ``friction`` in 1/fs); :func:`turbomace.md.md` with ``domains=`` runs every ensemble. Units are ASE's
-    (velocities in Angstrom per ASE time unit, ``timestep`` in fs). Atoms without velocities get
-    Maxwell-Boltzmann ones at ``temperature``. Velocities and Langevin noise are drawn from each atom's id, the
-    step and ``seed``, so a trajectory does not depend on the number of ranks. Neighbour lists are rebuilt
-    (with atom migration) when an atom has moved more than half the skin. Returns the log rows
-    ``(step, potential energy, kinetic energy, temperature)`` (the same on every rank).
-
-    Restarts: steps are numbered from ``first_step + 1`` (the noise depends on the step number, so a run
-    continued from a checkpoint at step ``k`` with ``first_step=k`` draws the same noise as an unbroken run).
-    With ``checkpoint_dir`` and ``checkpoint_interval``, :func:`checkpoint` runs every ``checkpoint_interval``
-    steps and after the last; :func:`restart` reads the latest.
-
-    A non-finite energy or displacement stops the run on every rank with ``FloatingPointError`` before
-    anything is written for that step (checkpoints and trajectory frames stay at the last good step).
-
-    Trajectory: with ``trajectory`` (a directory) and ``trajectory_interval``, every rank appends its atoms'
-    ids and unwrapped positions (and velocities with ``trajectory_velocities``) to its own file every
-    ``trajectory_interval`` steps and at step 0 of a fresh run (:mod:`turbomace.dd.traj`; a restart cuts
-    frames after ``first_step`` first).
-
-    Load balance (#43): with ``balance`` (a threshold such as ``1.1``), at each neighbour-list rebuild the
-    measured compute-time imbalance since the previous rebuild (max / mean over the ranks) is checked, and above
-    the threshold the cut planes move (:meth:`DomainSystem.rebalance`). ``dom.stats`` then holds
-    ``rebalances`` and the last ``time_imbalance``."""
-    import math
-
-    import torch
-    from ase import units
-
-    from .system import _hash_normal
-
-    from ..md.ensembles import NVE, NVT, as_ensemble
-    from ..md.domains import _DomainState
-    from ..md.stepper import MDStepper
-    from ..md.thermostats import Langevin
-
-    ensemble = NVE() if ensemble is None else as_ensemble(ensemble)
-    langevin = isinstance(ensemble, NVT) and type(ensemble.thermostat) is Langevin
-    if not (langevin or isinstance(ensemble, NVE)):
-        raise ValueError("turbomace.dd.md runs NVE() or NVT(Langevin(...)); turbomace.md.md(..., domains=...) runs "
-                         "every ensemble")
-    at, comm = dom.atoms, dom.comm
-    dt = float(timestep) * units.fs
-    kt = units.kB * float(temperature)
-    if at.velocities is None:
-        at.velocities = _hash_normal(at.ids, 2 * int(seed) + 1) * torch.sqrt(kt / at.masses)[:, None]
-        p = (at.masses[:, None] * at.velocities).sum(0)  # remove the centre-of-mass motion
-        m = at.masses.sum().reshape(1)
-        comm.allreduce(p)
-        comm.allreduce(m)
-        at.velocities = at.velocities - p / m
-    if dom.skin <= 0:
-        raise ValueError("md needs a DomainSystem with a skin > 0 (the grid halo is cutoff + skin)")
-    import os
-    trace = (lambda *a: print(f"[dd rank {comm.rank}]", *a, flush=True)) if os.environ.get("TM_DD_TRACE") else \
-        (lambda *a: None)
-    writer = None
-    if trajectory is not None and trajectory_interval:
-        from .traj import TrajectoryWriter
-        writer = TrajectoryWriter(trajectory, comm.rank, trajectory_precision, trajectory_velocities,
-                                  first_step=int(first_step))
-        if int(first_step) == 0:
-            writer.write(0, at)
-    trace("build")
-    dom.build()
-    ref = at.positions.clone()
-    trace("first compute")
-    f = dom.compute(forces=True, stress=False)
-    forces, epot = f["forces"], f["energy"]
-    count = torch.tensor([len(at)], dtype=torch.int64, device=at.device)
-    comm.allreduce(count)
-    n_total = int(count.item())
-    # Keep this API's legacy policy: only generated initial velocities lose COM motion, and logged
-    # temperatures use 3N degrees of freedom. The shared stepper owns Verlet/BAOAB integration.
-    state = _DomainState(dom, ensemble.components, n_total, 3 * n_total, kt, 0, seed, False, dt,
-                         float(timestep), torch.as_tensor(dom.grid.cell, dtype=torch.float64, device=at.device))
-    state.forces = forces
-    stepper = MDStepper(ensemble)
-    log, rebuilds, rebalances = [], 0, 0
-    dom.reset_timing()
-    for step in range(int(first_step) + 1, int(first_step) + int(steps) + 1):
-        state.nstep = step
-        stepper.before_forces(state)
-        moved = ((at.positions - ref) ** 2).sum(1).max().sqrt().reshape(1) if len(at) else \
-            torch.zeros(1, dtype=torch.float64, device=at.device)
-        comm.allreduce(moved, "max")
-        trace("step", step, "moved", float(moved.item()))
-        if not math.isfinite(float(moved.item())):
-            _blowup(step, "positions", checkpoint_dir)
-        if float(moved.item()) > 0.5 * dom.skin:
-            _migrate(dom)
-            dom.build()
-            if balance is not None and dom.imbalance()["time"] > float(balance):
-                dom.rebalance("time")  # new cuts, atoms to their new owners, rebuilt
-                rebalances += 1
-            state.clear_cache()
-            dom.reset_timing()
-            ref = at.positions.clone()
-            rebuilds += 1
-        else:
-            dom.update_ghosts()
-        trace("compute", step)
-        f = dom.compute(forces=True, stress=False)
-        trace("computed", step)
-        forces, epot = f["forces"], f["energy"]
-        if not math.isfinite(epot):  # the energy is summed over all ranks, so every rank stops here together
-            _blowup(step, "energy", checkpoint_dir)
-        state.forces = forces
-        stepper.after_forces(state)
-        if writer is not None and step % trajectory_interval == 0:
-            writer.write(step, at)
-        if checkpoint_dir is not None and checkpoint_interval and \
-                (step % checkpoint_interval == 0 or step == int(first_step) + int(steps)):
-            checkpoint(dom, checkpoint_dir, step)
-        if log_interval and step % log_interval == 0:
-            ke, n = _kinetic(at, comm)
-            temp = 2 * ke / (3 * n * units.kB)
-            log.append((step, epot, ke, temp))
-            if callback is not None:
-                callback(step, epot, ke, temp)
-    if writer is not None:
-        writer.close()
-    dom.stats["rebuilds"] = rebuilds
-    dom.stats["rebalances"] = rebalances
-    return log

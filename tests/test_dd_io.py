@@ -1,4 +1,5 @@
-"""Structure files to distributed atoms (#39): turbomace.dd.io.convert, then DistributedAtoms.load per rank."""
+"""Structure files to distributed atoms (#39): turbomace.domain_decomposition.io.convert, then
+DistributedAtoms.load per rank."""
 
 import numpy as np
 import pytest
@@ -37,7 +38,7 @@ def _write_gro(path, L, pos, res, names, vel):
 
 
 def _load_all(directory, cell, P, dims):
-    from turbomace.dd import Grid, restart
+    from turbomace.domain_decomposition import Grid, restart
 
     grid = Grid(cell, P, 2.0, dims=dims)
     return [restart(directory, grid, r, "cpu")[0] for r in range(P)]
@@ -47,7 +48,7 @@ def test_gro_to_blocks_to_any_grid(tmp_path):
     import torch
     from ase import units
 
-    from turbomace.dd.io import convert, read_gro
+    from turbomace.domain_decomposition.io import convert, read_gro
 
     L, pos, res, names, z, vel = _system()
     gro = tmp_path / "s.gro"
@@ -77,7 +78,7 @@ def test_pdb_to_blocks(tmp_path):
     from ase import Atoms
     from ase.io import write
 
-    from turbomace.dd.io import convert, read_pdb
+    from turbomace.domain_decomposition.io import convert, read_pdb
 
     L, pos, res, names, z, _ = _system(1)
     a = Atoms(numbers=z, positions=pos, cell=np.diag(L), pbc=True)
@@ -97,6 +98,6 @@ def test_pdb_to_blocks(tmp_path):
                                           ("LYS", "1HZ", "H"), ("ARG", "NE", "N"), ("LIG", "CL1", "Cl"),
                                           ("CYS", "SG", "S")])
 def test_gro_element_names(res, name, sym):
-    from turbomace.dd.io import _element_from_names
+    from turbomace.domain_decomposition.io import _element_from_names
 
     assert _element_from_names(res, name, None) == sym

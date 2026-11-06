@@ -23,7 +23,7 @@ from .thermostats import GJF, Andersen, Berendsen, Bussi, Langevin, NoseHooverCh
 
 def checkpoint_ensemble(checkpoint_dir):
     """The ensemble saved with the latest checkpoint of ``md(..., domains=..., checkpoint_dir=...)``, or ``None``."""
-    from .domains import read_checkpoint_ensemble
+    from ..domain_decomposition.md import read_checkpoint_ensemble
 
     saved = read_checkpoint_ensemble(checkpoint_dir)
     return None if saved is None else ensemble_from_dict(saved["ensemble"])

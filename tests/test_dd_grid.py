@@ -5,8 +5,8 @@ import itertools
 import numpy as np
 import pytest
 
-from turbomace.dd.grid import Grid
-from turbomace.dd.system import _bounds
+from turbomace.domain_decomposition.grid import Grid
+from turbomace.domain_decomposition.system import _bounds
 
 
 @pytest.mark.parametrize("cuts", [None, [[0, 0.3, 1], [0, 1], [0, 0.2, 0.6, 1]]])

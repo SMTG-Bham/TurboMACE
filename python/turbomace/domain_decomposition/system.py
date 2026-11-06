@@ -33,7 +33,7 @@ def _hash_normal(ids, seed: int, dim: int = 3):
 
 
 class DistributedAtoms:
-    """This rank's atoms of a periodic structure split over a :class:`~turbomace.dd.grid.Grid`."""
+    """This rank's atoms of a periodic structure split over a :class:`~turbomace.domain_decomposition.grid.Grid`."""
 
     def __init__(self, grid, rank: int, ids, positions, numbers, masses, image=None, velocities=None):
         import torch
@@ -111,7 +111,7 @@ class DistributedAtoms:
         One directory of ``.npy`` arrays per rank (ids, positions, image, numbers, masses, velocities) plus
         ``meta.json`` (from rank 0), so a restart (:meth:`load`) reads only the parts whose domains overlap its
         own, on the same or a different number of ranks. Each rank's arrays are written under a temporary name
-        and renamed. :func:`turbomace.dd.io.convert` writes a structure file in the same layout."""
+        and renamed. :func:`turbomace.domain_decomposition.io.convert` writes a structure file in the same layout."""
         import os
 
         os.makedirs(directory, exist_ok=True)
@@ -124,8 +124,8 @@ class DistributedAtoms:
 
     @classmethod
     def load(cls, directory: str, grid, rank: int, device):
-        """This rank's atoms from a :meth:`save` (or :func:`turbomace.dd.io.convert`) directory, for ``grid``
-        (same cell; any number of ranks).
+        """This rank's atoms from a :meth:`save` (or :func:`turbomace.domain_decomposition.io.convert`) directory,
+        for ``grid`` (same cell; any number of ranks).
 
         Returns ``(atoms, step)``. Only the saved parts whose domains overlap this rank's domain, widened by the
         saved halo (owned atoms may sit up to half a skin outside their domain between rebuilds), are read."""

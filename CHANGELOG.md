@@ -32,6 +32,29 @@ Old experiment output and reports moved to a new, frozen `archive/` (see
 - Finished items moved from `TODO.md` to this file; the backlog sections of `CLAUDE.md`
   ("Qualification backlog", "Research experiments", "STILL NEEDS WRITING") moved to `TODO.md`.
 
+### Python package layout (breaking)
+
+| Old | New |
+|---|---|
+| `turbomace.dd` (3-D domain decomposition) | `turbomace.domain_decomposition` |
+| `turbomace.dd.md` (MD on a caller-built `DomainSystem`) | `turbomace.domain_decomposition.run_md` |
+| `turbomace.md.domains`, `turbomace.relax.domains` | `turbomace.domain_decomposition.md`, `.relax` |
+| `turbomace.domain.init_from_slurm` | `turbomace.domain_decomposition.init_from_slurm` |
+| `turbomace.domain.DomainDecomposition` (slab decomposition, #38) | removed: use `md(domains=)` / `relax(domains=)` or `DomainSystem` |
+| `turbomace.multi` | `turbomace.multi_gpu` (`MultiGPU` is still exported from `turbomace`) |
+| `turbomace.model.lower`, `fuse_nl_gate`, `ACT_CODES`, `RESERVED` | `turbomace.lowering` |
+| `turbomace/constraints.py` | the package `turbomace.constraints` (`base`, `atoms`, `bonds`, `internals`, `symmetry`, `ase`, `batch`); every public name still imports from `turbomace.constraints` |
+
+- `md(domains=)` and `run_md` share one refresh step (skin rule, migration, rebuild, rebalance).
+  `run_md` now uses the strain-aware skin rule (`2u >= skin`) and migrates per-atom component
+  state.
+- Shared helpers: argument checks in `turbomace._validation` (`finite`, `positive`, `number`,
+  `optional`, `count`, `plain`, `as_float`); batch admission, atom budget, out-of-memory
+  back-off and element groups in `turbomace._batching`, used by the md, relax and search
+  drivers.
+- `turbomace.export` and `turbomace.reference` export their entry points (`export_model`,
+  `Exporter`, `UnsupportedModelError`; `ReferenceExecutor`, `compute`), imported lazily.
+
 ## November
 
 ### Batched MD and relaxation (#41, #43, #44)

@@ -36,8 +36,7 @@ def _worker(rank, size, port, model_path, out_dir):
     import torch.distributed as dist
 
     from turbomace import load
-    from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md
-    from turbomace.domain import init_from_slurm
+    from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid, init_from_slurm, run_md
 
     _, _, dev = init_from_slurm("gloo")
     tm = load(model_path, device=dev, precision="fp64")
@@ -56,7 +55,7 @@ def _worker(rank, size, port, model_path, out_dir):
     N = len(at)
     F = torch.zeros((N, 3), dtype=torch.float64, device=dev)
     F[da.ids] = out["forces"]
-    md(dom, 30, timestep=2.0, ensemble=NVE(), log_interval=30)
+    run_md(dom, 30, timestep=2.0, ensemble=NVE(), log_interval=30)
     cell = torch.as_tensor(at.cell.array, dtype=torch.float64, device=dev)
     X = torch.zeros((N, 3), dtype=torch.float64, device=dev)
     V = torch.zeros_like(X)
@@ -119,8 +118,8 @@ def _restart_worker(rank, size, port, model_path, out_dir, phase):
     import torch.distributed as dist
 
     from turbomace import load
-    from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md, restart
-    from turbomace.domain import init_from_slurm
+    from turbomace.domain_decomposition import (Comm, DistributedAtoms, DomainSystem, Grid, init_from_slurm, restart,
+                                                run_md)
 
     _, _, dev = init_from_slurm("gloo")
     tm = load(model_path, device=dev, precision="fp64")
@@ -134,13 +133,13 @@ def _restart_worker(rank, size, port, model_path, out_dir, phase):
         dom = DomainSystem(tm, da, comm, skin=SKIN)
         tr = dict(trajectory=os.path.join(out_dir, "traj"), trajectory_interval=5, trajectory_velocities=True,
                   trajectory_precision="fp64")
-        md(dom, 10, checkpoint_dir=ck, checkpoint_interval=10, **tr, **kw)
-        md(dom, 10, first_step=10, **tr, **kw)
+        run_md(dom, 10, checkpoint_dir=ck, checkpoint_interval=10, **tr, **kw)
+        run_md(dom, 10, first_step=10, **tr, **kw)
     else:  # restart from the checkpoint on another grid
         da, step = restart(ck, grid, rank, dev)
         assert step == 10
         dom = DomainSystem(tm, da, comm, skin=SKIN)
-        md(dom, 10, first_step=step, **kw)
+        run_md(dom, 10, first_step=step, **kw)
     X, V = _gather(da, len(at), comm, dev)
     if rank == 0:
         np.savez(os.path.join(out_dir, f"restart{phase}.npz"), x=X, v=V)
@@ -166,7 +165,7 @@ def test_checkpoint_restart_on_other_grid(tmp_path):
     a, b = np.load(tmp_path / "restart0.npz"), np.load(tmp_path / "restart1.npz")
     assert np.abs(a["x"] - b["x"]).max() < 1e-9
     assert np.abs(a["v"] - b["v"]).max() < 1e-9
-    from turbomace.dd.traj import read_frames
+    from turbomace.domain_decomposition.traj import read_frames
     frames = list(read_frames(str(tmp_path / "traj")))
     assert [f[0] for f in frames] == [0, 5, 10, 15, 20]
     assert np.array_equal(frames[-1][1], a["x"]) and np.array_equal(frames[-1][2], a["v"])
@@ -178,7 +177,7 @@ def test_trajectory_restart_cuts_later_frames(tmp_path):
 
     import torch
 
-    from turbomace.dd.traj import TrajectoryWriter, iter_rank_frames
+    from turbomace.domain_decomposition.traj import TrajectoryWriter, iter_rank_frames
 
     cell = np.eye(3) * 10.0
     class Atoms3(types.SimpleNamespace):
@@ -212,7 +211,7 @@ def test_unit_cell_construction_is_decomposition_independent():
         pytest.skip("needs a CUDA build and device")
     from ase.build import bulk
 
-    from turbomace.dd import DistributedAtoms, Grid
+    from turbomace.domain_decomposition import DistributedAtoms, Grid
 
     unit = bulk("Si", "diamond", a=5.43, cubic=True)
     reps = (6, 5, 4)
@@ -235,8 +234,7 @@ def _blowup_worker(rank, size, port, model_path, out_dir):
     import torch.distributed as dist
 
     from turbomace import load
-    from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md
-    from turbomace.domain import init_from_slurm
+    from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid, init_from_slurm, run_md
 
     _, _, dev = init_from_slurm("gloo")
     tm = load(model_path, device=dev, precision="fp64")
@@ -248,7 +246,7 @@ def _blowup_worker(rank, size, port, model_path, out_dir):
     dom = DomainSystem(tm, da, Comm(), skin=SKIN)
     ck = os.path.join(out_dir, "ck")
     try:
-        md(dom, 5, timestep=2.0, log_interval=0, checkpoint_dir=ck, checkpoint_interval=1)
+        run_md(dom, 5, timestep=2.0, log_interval=0, checkpoint_dir=ck, checkpoint_interval=1)
         msg = "no error"
     except FloatingPointError as exc:
         msg = str(exc)
@@ -290,8 +288,7 @@ def _balance_worker(rank, size, port, model_path, out_dir):
     import torch.distributed as dist
 
     from turbomace import load
-    from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid, md
-    from turbomace.domain import init_from_slurm
+    from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid, init_from_slurm, run_md
 
     _, _, dev = init_from_slurm("gloo")
     tm = load(model_path, device=dev, precision="fp64")
@@ -322,7 +319,7 @@ def _balance_worker(rank, size, port, model_path, out_dir):
     n_back = torch.tensor([float(len(back))], dtype=torch.float64, device=dev)
     comm.allreduce(n_back)
     # MD with rebalancing at every rebuild (threshold 1): the trajectory of one GPU
-    md(dom, 30, timestep=2.0, ensemble=NVE(), log_interval=30, balance=1.0)
+    run_md(dom, 30, timestep=2.0, ensemble=NVE(), log_interval=30, balance=1.0)
     X, V = _gather(da, N, comm, dev)
     if rank == 0:
         np.savez(os.path.join(out_dir, "bal.npz"), e_even=even["energy"], e_bal=bal["energy"],

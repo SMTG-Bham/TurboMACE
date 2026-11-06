@@ -2,7 +2,7 @@
 
 import pytest
 
-from turbomace.constraints import _number as constraint_number
+from turbomace.constraints.base import _number as constraint_number
 from turbomace.md.component import finite, positive
 from turbomace.relax.optimizers import _positive as optimizer_positive
 from turbomace.search.base import number as search_number

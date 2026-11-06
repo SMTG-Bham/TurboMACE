@@ -35,7 +35,7 @@ def _run(tm, g, version, halo=None):
     calls = []
     edges = (snd, rcv, shifts)
     cells = None
-    if halo is not None:  # as turbomace.domain: the engine owns the graph (prepare_graph), ghosts after the owned
+    if halo is not None:  # as DomainSystem: the engine owns the graph (prepare_graph), ghosts after the owned
         tm.engine.set_owned_rows(g["n_own"], N)
         tm.prepare_graph(species, system, snd, rcv, torch.zeros((len(g["sender"]), 3), dtype=torch.int32,
                                                                  device=dev), 1, version)

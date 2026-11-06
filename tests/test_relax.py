@@ -335,7 +335,7 @@ def test_element_groups_when_spline_tables_do_not_fit(monkeypatch):
     """When the tables for all elements exceed the budget, structures run in element groups whose union
     fits, with a warning, and the results are those of one batch, in input order."""
     from turbomace import TurboMACEWarning
-    from turbomace.relax import driver
+    from turbomace import _batching
 
     structures = argon(6, seed=11)
     for i, s in enumerate(structures):  # element sets {18}, {18, 10}, {18, 36}, ... (LJ ignores species)
@@ -343,7 +343,7 @@ def test_element_groups_when_spline_tables_do_not_fit(monkeypatch):
             s.numbers[0] = (10, 36)[i % 3 - 1]
     ref = relax(structures, LJModel(), fmax=1e-3)
     probed = []
-    monkeypatch.setattr(driver, "_tables_fit", lambda tm, dev, els: probed.append(list(els)) or len(els) <= 2)
+    monkeypatch.setattr(_batching, "_tables_fit", lambda tm, dev, els: probed.append(list(els)) or len(els) <= 2)
     model = LJModel()
     present = []
     model.engine.set_present_elements = present.append

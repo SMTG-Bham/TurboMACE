@@ -23,13 +23,13 @@ Units: times in fs, friction and collision frequency in 1/fs.
 from __future__ import annotations
 
 import math
-import numbers
 
 import torch
 from ase import units
 
 from . import _chain
 from . import integrators as integ
+from .._validation import count
 from .component import Stage, Thermostat, positive
 
 __all__ = ["Andersen", "Berendsen", "Bussi", "GJF", "Langevin", "NoseHooverChain", "Thermostat", "VECLangevin"]
@@ -126,15 +126,6 @@ class Berendsen(Thermostat):
         st.vel.mul_(torch.where(ok, lam, torch.ones_like(lam))[st.system][:, None])
 
 
-def _count(name, value, allowed=None):
-    """``value`` as an int, or ``ValueError`` unless it is a positive integer (in ``allowed`` when given)."""
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
-        raise ValueError(f"{name} must be a positive integer, got {value!r}")
-    if allowed is not None and value not in allowed:
-        raise ValueError(f"{name} must be one of {', '.join(map(str, allowed))}, got {value!r}")
-    return int(value)
-
-
 def _yoshida_weights(n):
     """Suzuki-Yoshida weights (:data:`turbomace.md._chain.SUZUKI_YOSHIDA`)."""
     return _chain.SUZUKI_YOSHIDA[n]
@@ -200,9 +191,9 @@ class NoseHooverChain(Thermostat):
 
     def __init__(self, tau: float = 100.0, chain_length: int = 3, n_respa: int = 1, n_yoshida: int = 3):
         self.tau = positive("tau", tau)
-        self.chain_length = _count("chain_length", chain_length)
-        self.n_respa = _count("n_respa", n_respa)
-        self.n_yoshida = _count("n_yoshida", n_yoshida, (1, 3, 5, 7))
+        self.chain_length = count("chain_length", chain_length)
+        self.n_respa = count("n_respa", n_respa)
+        self.n_yoshida = count("n_yoshida", n_yoshida, (1, 3, 5, 7))
 
     def init_state(self, st):
         if not bool((st.kt > 0).all()):

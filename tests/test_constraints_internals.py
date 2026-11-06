@@ -18,8 +18,8 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
 from relax_helpers import LJCalculator, LJModel
 from test_constraints import cluster13
-from turbomace.constraints import (_ic_angle, _ic_bond, _ic_dihedral, Constraint, FixInternals, constraints_from_ase,
-                                   internal_coordinate)
+from turbomace.constraints import Constraint, FixInternals, constraints_from_ase, internal_coordinate
+from turbomace.constraints.internals import _ic_angle, _ic_bond, _ic_dihedral
 from turbomace.md import NVE, NVT, Langevin, md
 from turbomace.relax import FixAtoms, NoCell, relax
 
@@ -173,7 +173,7 @@ def test_md_keeps_the_coordinates_and_conserves_energy():
     dof = 3 * len(at) - 4
     assert np.allclose(r.log["temperature"], 2 * r.log["kinetic"] / (dof * units.kB))
     # the velocities are tangent: d/dt of every coordinate is zero
-    from turbomace.constraints import _ic_angle as ang
+    from turbomace.constraints.internals import _ic_angle as ang
 
     x = torch.as_tensor(r.atoms.positions)
     v = torch.as_tensor(r.atoms.get_velocities())

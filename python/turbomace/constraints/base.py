@@ -1,0 +1,199 @@
+"""The base of the constraints (:class:`Constraint`, its class registry and :class:`_Packed`) and the argument
+checks and geometry helpers the constraint classes share.
+"""
+
+from __future__ import annotations
+
+from typing import Dict
+
+import numpy as np
+import torch
+
+from .._validation import number, plain
+
+_REGISTRY: Dict[str, type] = {}
+
+
+# ---------------------------------------------------------------- argument checks
+
+def _indices(name, values, allow_empty=False):
+    """A tuple of distinct non-negative ints (or a boolean mask, as ASE's ``FixAtoms(mask=...)``)."""
+    if isinstance(values, (int, np.integer)) and not isinstance(values, bool):
+        values = [values]
+    try:
+        arr = np.asarray(list(values))
+    except TypeError:
+        raise ValueError(f"{name} must be a sequence of atom indices, got {values!r}") from None
+    if arr.dtype == bool:
+        arr = np.flatnonzero(arr)
+    if arr.size and not np.issubdtype(arr.dtype, np.integer):
+        if not (np.issubdtype(arr.dtype, np.floating) and np.all(np.isfinite(arr)) and np.all(arr == np.round(arr))):
+            raise ValueError(f"{name} must be integer atom indices, got {values!r}")
+        arr = arr.astype(np.int64)
+    arr = arr.astype(np.int64).reshape(-1)
+    if arr.size and arr.min() < 0:
+        raise ValueError(f"{name} must be non-negative atom indices, got {values!r}")
+    if len(np.unique(arr)) != len(arr):
+        raise ValueError(f"{name} has repeated atom indices: {values!r}")
+    if not allow_empty and arr.size == 0:
+        raise ValueError(f"{name} is empty")
+    return tuple(int(i) for i in arr)
+
+
+def _index(name, value):
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0:
+        raise ValueError(f"{name} must be a non-negative atom index, got {value!r}")
+    return int(value)
+
+
+def _vector(name, value, unit=True):
+    try:
+        v = np.asarray(value, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a 3-vector, got {value!r}") from None
+    if v.shape != (3,) or not np.all(np.isfinite(v)):
+        raise ValueError(f"{name} must be a finite 3-vector, got {value!r}")
+    if unit:
+        n = float(np.linalg.norm(v))
+        if n == 0:
+            raise ValueError(f"{name} must not be the zero vector")
+        if abs(n - 1.0) > 1e-14:  # a unit vector is kept as it is, so the repr round-trips exactly
+            v = v / n
+    return tuple(float(x) for x in v)
+
+
+def _number(name, value, positive=False, nonneg=False):
+    v = number(name, value, positive=positive, bool_error="finite")
+    if nonneg and v < 0:
+        raise ValueError(f"{name} must be non-negative, got {value!r}")
+    return v
+
+
+def _check_range(cls, idx, n):
+    bad = [i for i in idx if i >= n]
+    if bad:
+        raise ValueError(f"{cls}: atom index {bad[0]} out of range for a structure of {n} atoms")
+
+
+def _mic_image(atoms, a, b):
+    """Integer image ``k`` (3,) such that ``x_a - x_b + k @ cell`` is the minimum-image vector (periodic axes only)."""
+    cell = np.asarray(atoms.cell.array, dtype=np.float64)
+    pbc = np.asarray(atoms.pbc, dtype=bool).reshape(3)
+    if not pbc.any():
+        return np.zeros(3, dtype=np.int64)
+    r = np.asarray(atoms.positions[a] - atoms.positions[b], dtype=np.float64)
+    frac = np.linalg.lstsq(cell.T, r, rcond=None)[0]
+    k = np.where(pbc, -np.round(frac), 0.0)
+    # the rounded fraction is the minimum image for reasonable cells; check the 27 neighbours for skewed ones
+    best, best_d = k, np.inf
+    for d in np.array(np.meshgrid([-1, 0, 1], [-1, 0, 1], [-1, 0, 1], indexing="ij")).reshape(3, -1).T:
+        kk = k + np.where(pbc, d, 0)
+        dist = np.linalg.norm(r + kk @ cell)
+        if dist < best_d - 1e-12:
+            best, best_d = kk, dist
+    return best.astype(np.int64)
+
+
+# ---------------------------------------------------------------- base class
+
+class Constraint:
+    """Base of the constraints.
+
+    Subclasses set ``params`` (constructor argument names, also attributes: ``repr``, ``to_dict``), ``order`` (the
+    position in the sequence of projections), and the capability flags
+
+    * ``in_md`` / ``in_relax``: usable in :func:`turbomace.md.md` / :func:`turbomace.relax.relax`;
+    * ``variable_cell``: usable in a variable-cell relaxation (it then acts in the reference frame of the cell);
+    * ``anchors``: the structure's centre of mass is not free (fixed atoms, lines, a spring to a point, ...), so
+      ``md(..., fix_com=True)`` does not remove its centre-of-mass motion or count those 3 degrees of freedom.
+
+    and implement :meth:`bind` (per-structure data, validated against the structure), :meth:`removed_dof` and the
+    classmethod ``pack`` (a :class:`_Packed` acting on a batch).
+    """
+
+    params: tuple = ()
+    order = 50
+    in_md = True
+    in_relax = True
+    variable_cell = False
+    fixes_com = False
+
+    def __init_subclass__(cls, **kw):
+        super().__init_subclass__(**kw)
+        _REGISTRY[cls.__name__] = cls
+
+    def anchors(self, data) -> bool:
+        return False
+
+    def bind(self, atoms) -> dict:
+        """The per-structure data of this constraint for ``atoms`` (``ValueError`` if it does not apply)."""
+        return {}
+
+    def removed_dof(self, data) -> int:
+        """Degrees of freedom this constraint removes from a structure."""
+        return 0
+
+    def atom_rows(self, data):
+        """Rows of the linearised constraint that involve a single atom, as ``(idx, rows)`` with ``rows`` of shape
+        ``(len(idx), k, 3)`` (each ``(k, 3)`` block spans the directions removed from that atom), or ``None``."""
+        return None
+
+    def bond_rows(self, data):
+        """Rows coupling two atoms, as ``(pairs, vec)``: the row of ``pairs[j] = (a, b)`` is ``vec[j]`` on atom a and
+        ``-vec[j]`` on atom b. ``None`` if the constraint has none. Used to count overlapping constraints once."""
+        return None
+
+    @classmethod
+    def pack(cls, entries, ctx) -> "_Packed":
+        raise NotImplementedError
+
+    def to_dict(self) -> dict:
+        return {"type": type(self).__name__, **{p: plain(getattr(self, p)) for p in self.params}}
+
+    @staticmethod
+    def from_dict(d: dict) -> "Constraint":
+        d = dict(d)
+        name = d.pop("type", None)
+        cls = _REGISTRY.get(name)
+        if cls is None:
+            raise ValueError(f"unknown constraint {name!r}")
+        return cls(**d)
+
+    def __repr__(self):
+        return f"{type(self).__name__}({', '.join(f'{p}={plain(getattr(self, p))!r}' for p in self.params)})"
+
+    def __eq__(self, other):
+        return type(self) is type(other) and self.to_dict() == other.to_dict()
+
+    def __hash__(self):
+        return hash(repr(self))
+
+
+class _Packed:
+    """One constraint class acting on a batch: every method works in place on all its structures at once.
+
+    ``ctx`` is the batch (``system`` per atom, ``S``, ``cell`` (S, 3, 3), ``mass`` and the metric ``w`` per atom of
+    :class:`BatchConstraints`)."""
+
+    projects = True  # False for restraints, which only add forces
+
+    def add_forces(self, ctx, pos, forces, energy):
+        pass
+
+    def project(self, ctx, u, pos):
+        pass
+
+    def adjust_positions(self, ctx, x_old, x_new):
+        delta = x_new - x_old
+        self.project(ctx, delta, x_old)
+        x_new.copy_(x_old + delta)
+
+    def cell(self, ctx, g):
+        return g
+
+
+def _cat(parts, dtype, dev, shape=(0,)):
+    parts = [np.asarray(p) for p in parts]
+    if not parts:
+        return torch.zeros(shape, dtype=dtype, device=dev)
+    return torch.as_tensor(np.concatenate(parts), dtype=dtype, device=dev)

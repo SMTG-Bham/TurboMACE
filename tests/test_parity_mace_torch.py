@@ -499,7 +499,7 @@ def test_process_switches(synthetic, tmp_path, name, precision):
 # ------------------------------------------------------------------------------------- domain decomposition
 
 def _dd_structure():
-    """432-atom rattled periodic H/C/O cell, about 10.7 x 10.7 x 21.4 A (room for slabs and a 2x2x2 grid)."""
+    """432-atom rattled periodic H/C/O cell, about 10.7 x 10.7 x 21.4 A (room for a 2x2x2 grid)."""
     from helpers import sample_structures
 
     a = sample_structures()[0] * (3, 3, 3)
@@ -513,23 +513,6 @@ def _free_port():
         return s.getsockname()[1]
 
 
-def _slab_worker(rank, size, port, model_path, precision, tile_rows, backend, out_dir):
-    os.environ.update(RANK=str(rank), WORLD_SIZE=str(size), LOCAL_RANK=str(rank), MASTER_ADDR="127.0.0.1",
-                      MASTER_PORT=str(port))
-    import torch.distributed as dist
-
-    from turbomace import load
-    from turbomace.domain import DomainDecomposition, init_from_slurm
-
-    _, _, dev = init_from_slurm(backend)
-    tm = load(model_path, device=dev, precision=precision, spline_tol=1e-10 if precision == "fp64" else 1e-7)
-    tm.engine.tile_rows = tile_rows
-    out = DomainDecomposition(tm).compute(_dd_structure())
-    if rank == 0:
-        np.savez(os.path.join(out_dir, "dd.npz"), energy=out["energy"], forces=out["forces"], stress=out["stress"])
-    dist.destroy_process_group()
-
-
 def _grid_worker(rank, size, port, model_path, precision, tile_rows, out_dir):
     os.environ.update(RANK=str(rank), WORLD_SIZE=str(size), LOCAL_RANK=str(rank), MASTER_ADDR="127.0.0.1",
                       MASTER_PORT=str(port))
@@ -537,8 +520,7 @@ def _grid_worker(rank, size, port, model_path, precision, tile_rows, out_dir):
     import torch.distributed as dist
 
     from turbomace import load
-    from turbomace.dd import Comm, DistributedAtoms, DomainSystem, Grid
-    from turbomace.domain import init_from_slurm
+    from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid, init_from_slurm
 
     _, _, dev = init_from_slurm("gloo")
     tm = load(model_path, device=dev, precision=precision, spline_tol=1e-10 if precision == "fp64" else 1e-7)
@@ -578,47 +560,12 @@ def _dd_check(feature, precision, ref, got, tile_rows):
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("tile_rows", [0, 32])
-def test_domain_slabs_one_rank(dd_case, tmp_path, precision, tile_rows):
-    """turbomace.domain with one rank (NCCL, one GPU): the slab holds every atom once as owned and its periodic
-    images within a cutoff as ghosts, exchanged through the engine halo with owned/ghost row ordering and
-    ghost-row skipping in tiled layers (set_owned_rows)."""
-    _need_cuda()
-    import torch.multiprocessing as mp
-
-    path, ref = dd_case
-    mp.start_processes(_slab_worker, args=(1, _free_port(), path, precision, tile_rows, "nccl", str(tmp_path)),
-                       nprocs=1, start_method="spawn")
-    _dd_check("turbomace.domain 1 rank (nccl)", precision, ref, dict(np.load(tmp_path / "dd.npz")), tile_rows)
-
-
-@pytest.mark.cuda
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("tile_rows", [0, 32])
-def test_domain_slabs_two_ranks_gloo(dd_case, tmp_path, precision, tile_rows):
-    """turbomace.domain with two slabs on one GPU through gloo (NCCL needs one GPU per rank)."""
-    _need_cuda()
-    import torch.multiprocessing as mp
-
-    path, ref = dd_case
-    try:
-        mp.start_processes(_slab_worker, args=(2, _free_port(), path, precision, tile_rows, "gloo",
-                                               str(tmp_path)), nprocs=2, start_method="spawn")
-    except mp.ProcessRaisedException as exc:
-        if "all_to_all" in str(exc) or "not supported" in str(exc).lower():
-            pytest.skip(f"gloo cannot run turbomace.domain's all_to_all on CUDA tensors: {str(exc)[-200:]}")
-        raise
-    _dd_check("turbomace.domain 2 slabs (gloo)", precision, ref, dict(np.load(tmp_path / "dd.npz")), tile_rows)
-
-
-@pytest.mark.cuda
 @pytest.mark.parametrize("ranks", [2, 8])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("tile_rows", [0, 32])
 def test_domain_grid(dd_case, tmp_path, ranks, precision, tile_rows):
-    """turbomace.dd on a 3D grid of gloo ranks sharing the visible GPU(s); per-rank owned forces gathered by
-    id, energy and virial summed over ranks, against mace-torch on the whole system."""
+    """turbomace.domain_decomposition on a 3D grid of gloo ranks sharing the visible GPU(s); per-rank owned forces
+    gathered by id, energy and virial summed over ranks, against mace-torch on the whole system."""
     _need_cuda()
     import torch.multiprocessing as mp
 
@@ -627,7 +574,7 @@ def test_domain_grid(dd_case, tmp_path, ranks, precision, tile_rows):
                        nprocs=ranks, start_method="spawn")
     got = dict(np.load(tmp_path / "dd.npz"))
     dims = "x".join(str(int(x)) for x in got["dims"])
-    _dd_check(f"turbomace.dd {ranks} ranks ({dims})", precision, ref, got, tile_rows)
+    _dd_check(f"turbomace.domain_decomposition {ranks} ranks ({dims})", precision, ref, got, tile_rows)
 
 
 # ----------------------------------------------------------------------------------------------- LAMMPS

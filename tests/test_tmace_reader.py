@@ -1,4 +1,4 @@
-"""The native .tmace reader (#40, the LAMMPS library's loader) against turbomace.model.lower: for every model
+"""The native .tmace reader (#40, the LAMMPS library's loader) against turbomace.lowering.lower: for every model
 variant (and the real checkpoints when available) it must produce the same engine calls, op by op: kinds,
 value ids, every integer and real parameter with its shape, and the model metadata."""
 
@@ -9,7 +9,7 @@ import pytest
 
 from lowering_cases import Recorder as _Recorder
 from turbomace import _core
-from turbomace.model import lower
+from turbomace.lowering import lower
 from turbomace.program import Program
 
 

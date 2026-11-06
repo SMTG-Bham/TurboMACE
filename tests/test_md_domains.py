@@ -120,7 +120,7 @@ def _worker(rank, size, port, model_path, out_dir):
     import torch.distributed as dist
 
     from turbomace import load
-    from turbomace.domain import init_from_slurm
+    from turbomace.domain_decomposition import init_from_slurm
     from turbomace.md import md
     from turbomace.relax import relax
 
@@ -219,7 +219,7 @@ def test_md_and_relax_over_domains_match_one_gpu(tmp_path):
     assert list(got["resumed_nhc_steps"]) == [20, 30]  # resumed from the step-15 checkpoint, logs every 10
     np.testing.assert_allclose(got["resumed_nhc_conserved"], ref.log["conserved"][ref.log["step"] >= 20],
                                rtol=0, atol=1e-8)
-    from turbomace.dd.traj import read_frames
+    from turbomace.domain_decomposition.traj import read_frames
     frames = list(read_frames(str(tmp_path / "traj")))
     assert [f[0] for f in frames] == [0, 15, 30]
     assert np.abs(frames[1][1] - ref.trajectory[0]).max() < 1e-4  # fp32 frames

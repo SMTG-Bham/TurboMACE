@@ -1,0 +1,274 @@
+"""The constraints of a batch (:class:`BatchConstraints`) and the drivers' ``constraints`` argument
+(:func:`per_structure`, :func:`bind_all`, :func:`removed_dof`, ...).
+"""
+
+from __future__ import annotations
+
+import warnings
+from typing import Dict, List, Optional
+
+import numpy as np
+import torch
+
+from .ase import constraints_from_ase
+from .atoms import FixAtoms
+from .base import Constraint
+from .symmetry import FixSymmetry
+
+
+# ---------------------------------------------------------------- the batch
+
+class BatchConstraints:
+    """The constraints of a batch, packed per class (``bound``: one list of ``(constraint, data)`` per system,
+    ``offsets``: the first atom of each system).
+
+    ``w`` is the metric of the projections per atom (the inverse masses in MD, ones in a relaxation); ``mass`` the
+    atoms' masses (for :class:`FixCom`). The drivers keep ``system``, ``S``, ``cell`` up to date on the batch they
+    pass as ``ctx``; this object adds ``w``, ``w_bonds`` (``w`` with zeros at atoms fixed by :class:`FixAtoms`) and
+    ``mass``.
+    """
+
+    def __init__(self, bound, offsets, S, device, w, mass):
+        groups: Dict[type, list] = {}
+        for j, cons in enumerate(bound):
+            for c, data in cons:
+                groups.setdefault(type(c), []).append((c, data, int(offsets[j]), j))
+        self.device, self.S = device, S
+        self.w, self.mass = w, mass
+        free = torch.ones_like(w)
+        for c, data, off, _ in groups.get(FixAtoms, []):
+            free[torch.as_tensor(data["idx"] + off, dtype=torch.int64, device=device)] = 0.0
+        self.w_bonds = w * free
+        self.packed = [cls.pack(entries, self) for cls, entries in sorted(groups.items(), key=lambda kv: kv[0].order)]
+        self.proj = [p for p in self.packed if p.projects]
+        self.has_cell = FixSymmetry in groups
+
+    @staticmethod
+    def build(bound, offsets, S, device, w, mass) -> Optional["BatchConstraints"]:
+        """A :class:`BatchConstraints`, or ``None`` when no system has a constraint."""
+        if not any(bound):
+            return None
+        return BatchConstraints(bound, offsets, S, device, w, mass)
+
+    class _Ctx:
+        __slots__ = ("system", "S", "cell", "w", "w_bonds", "mass", "device")
+
+    def _ctx(self, batch):
+        ctx = BatchConstraints._Ctx()
+        ctx.system, ctx.S, ctx.cell = batch.system, self.S, batch.cell
+        ctx.w, ctx.w_bonds, ctx.mass, ctx.device = self.w, self.w_bonds, self.mass, self.device
+        return ctx
+
+    # Several constraint classes in one batch (e.g. a bond whose atom also lies in a fixed plane): the projections
+    # are applied in turn until nothing changes (alternating projections, which converge to the projection onto the
+    # intersection; J. von Neumann, Functional Operators II, Princeton 1950, Thm. 13.7). One class: a single pass.
+    ALTERNATE_TOL = 1e-12  # relative to the field's largest entry (positions: to at least 1 Angstrom)
+    ALTERNATE_MAX = 1000
+
+    def _alternate(self, apply, x, floor=1e-300):
+        apply()
+        if len(self.proj) < 2:
+            return
+        for _ in range(self.ALTERNATE_MAX):
+            prev = x.clone()
+            apply()
+            change = float((x - prev).abs().max()) if x.numel() else 0.0
+            if change <= self.ALTERNATE_TOL * max(float(x.abs().max()) if x.numel() else 0.0, floor):
+                return
+        warnings.warn("constraints: the alternating projections of several constraints did not converge "
+                      f"({self.ALTERNATE_MAX} rounds); are they compatible?", RuntimeWarning, stacklevel=3)
+
+    def forces(self, batch, pos, forces, energy):
+        """Add the restraint forces and energies, then project the forces (in place): ``f <- P(w f) / w``."""
+        ctx = self._ctx(batch)
+        for p in self.packed:
+            p.add_forces(ctx, pos, forces, energy)
+        if not self.proj:
+            return
+        a = forces * self.w[:, None]
+        self._alternate(lambda: [p.project(ctx, a, pos) for p in self.proj], a)
+        forces.copy_(a / self.w[:, None])
+
+    def project(self, batch, u, pos):
+        """Project a displacement-like field ``u`` (velocities, steps) in place."""
+        ctx = self._ctx(batch)
+        self._alternate(lambda: [p.project(ctx, u, pos) for p in self.proj], u)
+
+    def adjust_positions(self, batch, x_old, x_new):
+        """Move ``x_new`` back onto the constraints (in place), from ``x_old``."""
+        ctx = self._ctx(batch)
+        if not self.proj:
+            return
+        delta = x_new - x_old  # alternate on the displacement (its scale sets the tolerance)
+
+        def apply():
+            x_new.copy_(x_old + delta)
+            for p in self.proj:
+                p.adjust_positions(ctx, x_old, x_new)
+            delta.copy_(x_new - x_old)
+
+        self._alternate(apply, delta, floor=1.0)
+        x_new.copy_(x_old + delta)
+
+    def cell(self, batch, g):
+        """Symmetrise a per-system cell gradient or step ``(S, 3, 3)`` (identity without :class:`FixSymmetry`)."""
+        if not self.has_cell:
+            return g
+        ctx = self._ctx(batch)
+        for p in self.packed:
+            g = p.cell(ctx, g)
+        return g
+
+
+# ---------------------------------------------------------------- the constraints argument
+
+def _is_list_of_constraints(x):
+    return isinstance(x, (list, tuple)) and all(isinstance(c, Constraint) for c in x)
+
+
+def is_per_structure(constraints, n) -> bool:
+    """Whether ``constraints`` is one list per structure (``n`` of them) rather than one list for all."""
+    if constraints is None or isinstance(constraints, (str, Constraint)):
+        return False
+    seq = list(constraints)
+    return (len(seq) == n and len(seq) > 0 and not all(isinstance(c, Constraint) for c in seq)
+            and all(x is None or _is_list_of_constraints(x) for x in seq))
+
+
+def per_structure(constraints, structures) -> List[List[Constraint]]:
+    """The constraints of every structure from a driver's ``constraints`` argument.
+
+    ``"auto"`` (the drivers' default): each structure's ``atoms.constraints`` (:func:`constraints_from_ase`);
+    ``None`` or ``[]``: none; a :class:`Constraint` or a list of them: the same for every structure (indices refer
+    to each structure's atoms); a list with one entry per structure, each a list of constraints or ``None``.
+    """
+    n = len(structures)
+    if isinstance(constraints, str):
+        if constraints != "auto":
+            raise ValueError(f"constraints must be 'auto', None, a list of constraints or one list per structure, "
+                             f"got {constraints!r}")
+        return [constraints_from_ase(at, i) for i, at in enumerate(structures)]
+    if constraints is None:
+        return [[] for _ in range(n)]
+    if isinstance(constraints, Constraint):
+        return [[constraints] for _ in range(n)]
+    try:
+        seq = list(constraints)
+    except TypeError:
+        raise ValueError(f"constraints must be a list of turbomace constraints, got {constraints!r}") from None
+    if all(isinstance(c, Constraint) for c in seq):
+        return [list(seq) for _ in range(n)]
+    if is_per_structure(seq, n):
+        return [list(x or []) for x in seq]
+    raise ValueError("constraints must be 'auto', None, a list of turbomace constraints (FixAtoms(...), ...) for every "
+                     f"structure, or one list per structure ({n}), got {constraints!r}")
+
+
+def bind_all(per_struct, structures, driver, variable_cell=False):
+    """``(constraint, data)`` lists per structure, checked for ``driver`` (``"md"`` or ``"relax"``)."""
+    out = []
+    for i, (cons, at) in enumerate(zip(per_struct, structures)):
+        bound = []
+        for c in cons:
+            if driver == "md" and not c.in_md:
+                raise NotImplementedError(f"{type(c).__name__} is implemented for relax only, not md")
+            if driver == "relax" and not c.in_relax:
+                raise NotImplementedError(f"{type(c).__name__} is implemented for md only, not relax")
+            if variable_cell and not c.variable_cell:
+                raise NotImplementedError(f"{type(c).__name__} with a variable cell is not implemented; use "
+                                          "cell=NoCell() (structure {i})".replace("{i}", str(i)))
+            try:
+                bound.append((c, c.bind(at)))
+            except ValueError as exc:
+                raise ValueError(f"structure {i}: {exc}") from None
+        out.append(bound)
+    return out
+
+
+def removed_dof(bound) -> int:
+    """Degrees of freedom removed by all constraints of one structure, counting overlapping constraints once.
+
+    The sum of the per-constraint counts is exact unless constraints act on the same atoms (``FixAtoms`` on atoms
+    that also sit in ``FixBondLengths`` pairs, ``FixedPlane`` plus ``FixedLine``, ...). Constraints that expose
+    ``atom_rows`` / ``bond_rows`` are therefore counted as the rank of their linearised rows, per cluster of atoms
+    linked by bonds; the others (``FixCom`` ...) add their own count.
+    """
+    total = 0
+    atom_blocks, bond_blocks = [], []
+    for c, d in bound:
+        ar, br = c.atom_rows(d), c.bond_rows(d)
+        if ar is None and br is None:
+            total += c.removed_dof(d)
+            continue
+        if ar is not None:
+            atom_blocks.append(ar)
+        if br is not None:
+            bond_blocks.append(br)
+    per_atom = {}                      # atom -> stacked rows, only for atoms in bonds (the rest is counted at once)
+    bonded = set()
+    for pairs, _ in bond_blocks:
+        bonded.update(int(i) for i in np.asarray(pairs).reshape(-1))
+    free_idx, free_rows = [], []
+    for idx, rows in atom_blocks:
+        idx = np.asarray(idx)
+        inb = np.fromiter((int(i) in bonded for i in idx), bool, len(idx)) if bonded else np.zeros(len(idx), bool)
+        for i, r in zip(idx[inb], rows[inb]):
+            per_atom.setdefault(int(i), []).append(np.asarray(r, dtype=np.float64))
+        if (~inb).any():
+            free_idx.append(idx[~inb])
+            free_rows.append(np.asarray(rows)[~inb])
+    if free_idx:                       # atoms outside bonds: rank of the stacked rows of each atom
+        order = np.concatenate(free_idx)
+        allrows = np.concatenate([r.reshape(len(r), -1, 3) for r in free_rows]) if len({r.shape[1] for r in free_rows}) == 1 else None
+        uniq, inv = np.unique(order, return_inverse=True)
+        if len(uniq) == len(order) and allrows is not None:
+            total += int(np.linalg.matrix_rank(allrows).sum())
+        else:
+            acc = {}
+            for idx, rows in zip(free_idx, free_rows):
+                for i, r in zip(idx, rows):
+                    acc.setdefault(int(i), []).append(np.asarray(r, dtype=np.float64))
+            total += sum(int(np.linalg.matrix_rank(np.concatenate(v))) for v in acc.values())
+    if bond_blocks:                    # clusters of bonded atoms: union-find, then the rank of each cluster
+        parent = {}
+
+        def find(x):
+            while parent.setdefault(x, x) != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        bonds = []
+        for pairs, vec in bond_blocks:
+            for (a, b), v in zip(np.asarray(pairs), np.asarray(vec)):
+                a, b = int(a), int(b)
+                parent[find(a)] = find(b)
+                bonds.append((a, b, np.asarray(v, dtype=np.float64)))
+        clusters = {}
+        for a, b, v in bonds:
+            clusters.setdefault(find(a), []).append((a, b, v))
+        for members in clusters.values():
+            atoms_c = sorted({x for a, b, _ in members for x in (a, b)})
+            col = {a: j for j, a in enumerate(atoms_c)}
+            rows = []
+            for a, b, v in members:
+                r = np.zeros(3 * len(atoms_c))
+                r[3 * col[a]:3 * col[a] + 3] = v
+                r[3 * col[b]:3 * col[b] + 3] = -v
+                rows.append(r)
+            for a in atoms_c:
+                for blk in per_atom.get(a, ()):
+                    for br in blk:
+                        r = np.zeros(3 * len(atoms_c))
+                        r[3 * col[a]:3 * col[a] + 3] = br
+                        rows.append(r)
+            total += int(np.linalg.matrix_rank(np.asarray(rows)))
+    return total
+
+
+def anchors(bound) -> bool:
+    return any(c.anchors(d) for c, d in bound)
+
+
+def fixes_com(bound) -> bool:
+    return any(c.fixes_com for c, _ in bound)

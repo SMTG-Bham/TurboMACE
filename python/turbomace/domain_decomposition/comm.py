@@ -1,4 +1,6 @@
-"""Neighbour-only communication for the distributed driver (#39).
+"""Process set-up and neighbour-only communication for the distributed driver (#39).
+
+:func:`init_from_slurm` starts ``torch.distributed`` with one process per GPU (under ``srun`` or ``torchrun``).
 
 ``Comm.exchange`` moves one variable-size segment per direction: segment ``d`` goes to ``send_rank[d]`` and
 segment ``d`` arrives from ``recv_rank[d]``. Between any two ranks the segments are posted in direction order
@@ -10,9 +12,31 @@ NCCL refuses two ranks on one device) they are staged through host memory.
 
 from __future__ import annotations
 
+import os
 from typing import Optional, Sequence
 
-__all__ = ["Comm"]
+__all__ = ["Comm", "init_from_slurm"]
+
+
+def init_from_slurm(backend: str = "nccl"):
+    """Initialise ``torch.distributed`` and select this process's GPU. ``RANK``/``WORLD_SIZE``/``LOCAL_RANK``
+    (torchrun, or set by hand) take precedence; otherwise Slurm's (``srun -n P``, one task per GPU on a node).
+    Returns ``(rank, world_size, device)``."""
+    import torch
+    import torch.distributed as dist
+
+    env = os.environ
+    explicit = "RANK" in env and "WORLD_SIZE" in env
+    rank = int(env["RANK"] if explicit else env.get("SLURM_PROCID", "0"))
+    size = int(env["WORLD_SIZE"] if explicit else env.get("SLURM_NTASKS", "1"))
+    local = int(env.get("LOCAL_RANK", rank) if explicit else env.get("SLURM_LOCALID", rank))
+    os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
+    os.environ.setdefault("MASTER_PORT", "29517")
+    device = f"cuda:{local % max(torch.cuda.device_count(), 1)}"
+    torch.cuda.set_device(device)
+    if not dist.is_initialized():
+        dist.init_process_group(backend, rank=rank, world_size=size, device_id=torch.device(device))
+    return rank, size, device
 
 
 class Comm:

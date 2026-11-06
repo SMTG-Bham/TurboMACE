@@ -118,7 +118,7 @@ def test_repr_and_round_trip(obj):
 
 
 def test_domains_not_implemented():
-    from turbomace.relax.domains import relax_domains
+    from turbomace.domain_decomposition.relax import relax_domains
 
     for opt in (PreconLBFGS(), PreconFIRE()):
         with pytest.raises(NotImplementedError, match="domains"):

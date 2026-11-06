@@ -24,7 +24,8 @@ from __future__ import annotations
 
 import torch
 
-from .optimizers import CURVATURE_EPS, BFGS, Optimizer, _fraction, _positive, cap_rows
+from .._validation import as_float
+from .optimizers import CURVATURE_EPS, BFGS, Optimizer, _positive, cap_rows
 
 __all__ = ["RFO", "TrustRegionQuasiNewton"]
 
@@ -162,10 +163,7 @@ class TrustRegionQuasiNewton(_HessianOptimizer):
         self.max_radius = _positive("max_radius", max_radius)
         if self.max_radius < self.radius:
             raise ValueError(f"max_radius ({max_radius!r}) must be at least radius ({radius!r})")
-        try:
-            e = float(eta)
-        except (TypeError, ValueError):
-            raise ValueError(f"eta must be a number, got {eta!r}") from None
+        e = as_float("eta", eta)
         if isinstance(eta, bool) or not 0 <= e < 0.25:
             raise ValueError(f"eta must be in [0, 0.25), got {eta!r}")
         self.eta = e

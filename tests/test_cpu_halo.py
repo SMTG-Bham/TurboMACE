@@ -15,7 +15,7 @@ import pytest
 from halo_helpers import _cell, _graphs
 
 from turbomace import _isa
-from turbomace.model import lower
+from turbomace.lowering import lower
 
 pytestmark = []
 

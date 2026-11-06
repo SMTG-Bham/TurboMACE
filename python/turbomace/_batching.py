@@ -1,0 +1,126 @@
+"""Batch handling shared by the batched workflow drivers (:func:`turbomace.md.md`, :func:`turbomace.relax.relax`).
+
+Both drivers take a list of structures, check their queue limits, split the run into element groups whose
+radial spline tables fit the engine's budget, fill batches up to an atom budget and, on a CUDA out-of-memory
+error, return the batch's structures to the queue and halve the budget. The steps they share live here; the
+admission rules themselves differ (MD batches run to the end in queue order, relaxation refills in flight
+with a look-ahead and a dense-Hessian budget) and stay in the drivers.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from ._memory import _auto_max_atoms, _is_oom
+
+
+def _structure_list(structures):
+    """``(structures as a list, single)``: one ``ase.Atoms`` is accepted like ``TurboMACE.compute`` accepts
+    it, and its caller then returns one result instead of a list."""
+    from ase import Atoms
+
+    if isinstance(structures, Atoms):
+        return [structures], True
+    return list(structures), False
+
+
+def _validate_batch_limits(**limits):
+    """Reject invalid queue limits before any structures are admitted."""
+    for name, value in limits.items():
+        if value is not None and (not math.isfinite(value) or value <= 0 or int(value) != value):
+            raise ValueError(f"{name} must be a positive integer or None")
+
+
+def _atom_budget(max_atoms, dev, kind, tm) -> int:
+    """Atoms per batch: ``max_atoms`` if given, else the device default (from free memory on CUDA)."""
+    return int(max_atoms) if max_atoms else _auto_max_atoms(dev, kind, tm)
+
+
+def _is_cuda_oom(kind, exc: BaseException) -> bool:
+    """Whether ``exc`` is an allocation failure the drivers back off from (CUDA only: the CUDA engine
+    stays usable after one, and the CPU engine has no device memory to free)."""
+    return kind == "cuda" and _is_oom(exc)
+
+
+def _halved_budget(n_atoms: int) -> int:
+    """Atom budget after a batch of ``n_atoms`` ran out of memory."""
+    return max(1, n_atoms // 2)
+
+
+def _dispersion_inputs(tm, charges, cell, pbc, items):
+    """Extra ``compute_torch`` arguments for a dispersion-corrected model: cells, periodicity and the
+    systems' total charges (``charges``: ``Dispersion.charges_from_atoms`` over all structures, indexed
+    by ``_Item.index``). Empty for a model without dispersion, which may not accept them."""
+    if getattr(tm, "dispersion", None) is None:
+        return {}
+    q = None if charges is None else charges[[it.index for it in items]]
+    return dict(cells=cell, pbc=pbc, total_charges=q)
+
+
+def _dispersion_charges(tm, structures):
+    """Total charge of every structure for a dispersion-corrected model (``None`` otherwise or for D3)."""
+    disp = getattr(tm, "dispersion", None)
+    return None if disp is None else disp.charges_from_atoms(structures)
+
+
+def _element_groups(tm, dev, items):
+    """Split the run into parts whose radial spline tables fit the engine's memory budget.
+
+    Normally one part holds every structure, with the tables built once for all the run's elements.
+    Tables grow with the number of element pairs for models with pair-dependent radials (e.g.
+    MACE-OMAT-0), and the CUDA and Metal engines raise when they exceed the budget. Then the
+    structures are grouped by element set, greedily merging sets while the union still fits, and
+    the parts run one after another with their own tables (warned once). The CPU engine falls back
+    to the exact radial MLP with its own warning instead, so it is not split.
+    """
+    if not items:
+        return []
+    sets: dict = {}
+    for it in items:
+        key = tuple(sorted({int(v) for v in tm.species_of(np.unique(it.numbers))}))
+        sets.setdefault(key, []).append(it)
+    union = sorted({e for k in sets for e in k})
+    if len(sets) == 1 or _tables_fit(tm, dev, union):
+        return [(union, items)]
+    import warnings
+
+    from ._warn import TurboMACEWarning
+
+    parts, cur, cur_items = [], set(), []
+    for key in sorted(sets, key=lambda k: (-len(k), k)):
+        if cur_items and not _tables_fit(tm, dev, sorted(cur | set(key))):
+            parts.append((sorted(cur), cur_items))
+            cur, cur_items = set(), []
+        cur |= set(key)
+        cur_items = cur_items + sets[key]
+    parts.append((sorted(cur), cur_items))
+    warnings.warn(f"radial spline tables for all {len(union)} elements of the run exceed the spline memory "
+                  f"budget; relaxing {len(parts)} groups of structures by element set one after another. "
+                  "Raise the budget (turbomace.load(..., spline_mem_budget=bytes)) to batch them together.",
+                  TurboMACEWarning, stacklevel=3)
+    return parts
+
+
+def _tables_fit(tm, dev, elements):
+    """Whether the engine can build spline tables for ``elements`` (CUDA and Metal raise if not)."""
+    if not getattr(tm, "is_cuda", False) and not getattr(tm, "is_metal", False):
+        return True
+    import torch
+
+    tm.engine.set_present_elements(list(elements))
+    f64 = dict(dtype=torch.float64, device=dev)
+    i32 = dict(dtype=torch.int32, device=dev)
+    # a dispersion-corrected model needs a cell for the probe too: one isolated atom
+    extra = {} if getattr(tm, "dispersion", None) is None else dict(
+        cells=torch.zeros((1, 3, 3), **f64), pbc=torch.zeros((1, 3), dtype=torch.bool, device=dev))
+    try:  # one atom, no edges: prepares the tables only
+        tm.compute_torch(torch.zeros((1, 3), **f64), torch.tensor([elements[0]], **i32),
+                         torch.zeros(1, **i32), torch.zeros(0, **i32), torch.zeros(0, **i32),
+                         torch.zeros((0, 3), **f64), 1, forces=False, virial=False, **extra)
+    except RuntimeError as exc:
+        if "spline tables" in str(exc):
+            return False
+        raise
+    return True

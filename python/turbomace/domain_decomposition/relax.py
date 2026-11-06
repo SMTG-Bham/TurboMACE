@@ -1,8 +1,8 @@
 """Relaxation of one structure over the ranks of a ``torch.distributed`` job (#44).
 
 ``turbomace.relax(structure, model, ..., domains="auto")`` lands here. Every rank holds its domain's atoms
-(:mod:`turbomace.dd`). As in the single-GPU path, the optimiser's rows are the atoms' positions ``s`` in the
-starting frame (unwrapped) and, for a variable cell, three rows of the cell's log-strain ``L`` (deformation
+(:mod:`turbomace.domain_decomposition`). As in the single-GPU path, the optimiser's rows are the atoms' positions
+``s`` in the starting frame (unwrapped) and, for a variable cell, three rows of the cell's log-strain ``L`` (deformation
 ``F = expm(L / n)``, cell ``C0 F^T``, positions ``s F^T``; :mod:`turbomace.relax.cell`).
 
 FIRE, FIRE 2.0, ABC-FIRE, L-BFGS, MDMin and L-BFGS with a line search run unchanged through :class:`DistLayout`,
@@ -22,9 +22,9 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
-from .cell import VOLUME_RANGE
-from .linesearch import BFGSLineSearch, LBFGSLineSearch
-from .optimizers import BFGS, FIRE, FIRE2, LBFGS, CellAwareBFGS, Layout, MDMin
+from ..relax.cell import VOLUME_RANGE
+from ..relax.linesearch import BFGSLineSearch, LBFGSLineSearch
+from ..relax.optimizers import BFGS, FIRE, FIRE2, LBFGS, CellAwareBFGS, Layout, MDMin
 
 # classes whose sums run through DistLayout (dense state, as BFGS's: gathered rows)
 DOMAIN_OPTIMIZERS = (FIRE, FIRE2, LBFGS, BFGS, CellAwareBFGS, MDMin, LBFGSLineSearch, BFGSLineSearch)
@@ -78,9 +78,9 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
     """:func:`turbomace.relax.relax` with ``domains``; see there (``optimizer`` and ``cell`` are objects)."""
     from ase.calculators.singlepoint import SinglePointCalculator
 
-    from ..dd.driver import _migrate
-    from ..md.domains import SkinRule, gather_rows, setup, unwrapped, want_gather
-    from .driver import BFGS_BUDGET, RelaxResult, RelaxStats
+    from .driver import _migrate
+    from .md import SkinRule, gather_rows, setup, unwrapped, want_gather
+    from ..relax.driver import BFGS_BUDGET, RelaxResult, RelaxStats
 
     if getattr(optimizer, "uses_context", False):
         raise NotImplementedError(f"{type(optimizer).__name__} does not run with domains= yet: its preconditioner "

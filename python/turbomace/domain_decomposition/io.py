@@ -2,10 +2,10 @@
 
 A structure of a billion atoms cannot be loaded by one process (nor by ``ase.io``). :func:`convert` streams a
 file once, in chunks, and writes it as spatial blocks in the checkpoint layout of
-:meth:`DistributedAtoms.save <turbomace.dd.system.DistributedAtoms.save>`; every rank then reads only the
-blocks overlapping its domain with :func:`turbomace.dd.restart` (any number of ranks)::
+:meth:`DistributedAtoms.save <turbomace.domain_decomposition.system.DistributedAtoms.save>`; every rank then
+reads only the blocks overlapping its domain with :func:`turbomace.domain_decomposition.restart` (any number of ranks)::
 
-    from turbomace.dd.io import convert, read_gro
+    from turbomace.domain_decomposition.io import convert, read_gro
     convert(read_gro("system.gro"), "system.tmd")          # once, one process
     atoms, _ = restart("system.tmd", grid, rank, device)   # every rank
 
@@ -251,10 +251,10 @@ def _block_dims(n_atoms: int, spacing, per_block: int):
 def convert(source, directory: str, per_block: int = 1 << 20, masses: Optional[dict] = None) -> dict:
     """Write a structure from a chunk source (:func:`read_gro`, :func:`read_pdb`, or any object with ``cell``
     that is callable and returns chunks ``dict(numbers, positions[, velocities])``) as spatial blocks in
-    ``directory``, readable by :func:`turbomace.dd.restart` on any grid. Reads the source once (spooling the
-    parsed arrays to a temporary binary file, about 34 bytes per atom, 58 with velocities) and holds one chunk
-    at a time; masses are the standard atomic masses unless
-    ``masses`` maps element numbers to others. Returns a summary (atoms, blocks, elements)."""
+    ``directory``, readable by :func:`turbomace.domain_decomposition.restart` on any grid. Reads the source once
+    (spooling the parsed arrays to a temporary binary file, about 34 bytes per atom, 58 with velocities) and holds
+    one chunk at a time; masses are the standard atomic masses unless ``masses`` maps element numbers to others.
+    Returns a summary (atoms, blocks, elements)."""
     from ase.data import atomic_masses
 
     from .system import _write_part, write_meta

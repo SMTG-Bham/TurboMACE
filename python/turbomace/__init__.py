@@ -26,7 +26,7 @@ from ._graph_version import next_graph_version
 from ._warn import TurboMACEWarning
 from .dispersion import Dispersion
 from .model import Graph, TurboMACE, load
-from .multi import MultiGPU
+from .multi_gpu import MultiGPU
 from .program import Program
 
 __all__ = ["Dispersion", "Graph", "MultiGPU", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version"]
