@@ -24,7 +24,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from e3_conv import GLUE, ROOT, RUN_NODE, balanced_chunks, make_graph, spline_values  # noqa: E402
-from gen_conv import (ConvSpec, backward_terms, generate_backward_recv, generate_segment_sum,  # noqa: E402
+from turbomace.gaudi.gen_conv import (ConvSpec, backward_terms, generate_backward_recv, generate_segment_sum,  # noqa: E402
                       reduce_lanes, reduce_masks, shuffle_patterns, spec_from_program)
 
 

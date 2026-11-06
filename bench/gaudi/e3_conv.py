@@ -24,7 +24,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gen_conv import ConvSpec, generate_forward, spec_from_program  # noqa: E402
+from turbomace.gaudi.gen_conv import ConvSpec, generate_forward, spec_from_program  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 RUN_NODE = os.path.join(ROOT, "build", "gaudi", "run_node")

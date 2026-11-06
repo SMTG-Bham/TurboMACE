@@ -1,0 +1,169 @@
+"""ctypes front end of the Gaudi2 runtime (cpp/src/gaudi/runtime.cpp, built by bench/gaudi/build.sh).
+
+One device per process. Kernels are TPC-C sources compiled with tpc-clang into a cache directory and
+registered with the glue library; a node is one kernel with fixed tensor shapes (one compiled recipe).
+Library directory: ``TM_GAUDI_LIB_DIR`` (default ``<repo>/build/gaudi``), which holds
+``libtm_gaudi_rt.so`` and the glue ``libtm_bench.so``.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import os
+import subprocess
+from typing import Dict, List, Sequence, Tuple
+
+import numpy as np
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+_RT = None
+
+
+def lib_dir() -> str:
+    return os.environ.get("TM_GAUDI_LIB_DIR", os.path.join(_ROOT, "build", "gaudi"))
+
+
+class GaudiError(RuntimeError):
+    pass
+
+
+class Runtime:
+    """The process's Gaudi device (see :func:`runtime`)."""
+
+    def __init__(self):
+        d = lib_dir()
+        path = os.path.join(d, "libtm_gaudi_rt.so")
+        if not os.path.exists(path):
+            raise GaudiError(f"{path} not found: build it with bench/gaudi/build.sh on a Gaudi node")
+        L = ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+        u64, u32, vp, cp = ctypes.c_uint64, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_char_p
+        L.tmg_error.restype = cp
+        L.tmg_init.argtypes = [cp]
+        L.tmg_module.restype = u32
+        L.tmg_register.argtypes = [u64, cp]
+        L.tmg_malloc.argtypes, L.tmg_malloc.restype = [u64], u64
+        L.tmg_free.argtypes = [u64]
+        L.tmg_h2d.argtypes = [vp, u64, u64]
+        L.tmg_d2h.argtypes = [u64, vp, u64]
+        P64, P32 = ctypes.POINTER(u64), ctypes.POINTER(u32)
+        L.tmg_node.argtypes = [u64, u32, P64, u32, P32, u32, u32, P64, P32, P32]
+        L.tmg_node.restype = vp
+        L.tmg_launch.argtypes = [vp, P64]
+        L.tmg_node_free.argtypes = [vp]
+        self.L = L
+        self._closed = False
+        self._check(L.tmg_init(os.path.join(d, "libtm_bench.so").encode()))
+        self.module = int(L.tmg_module())
+        self.cache = os.environ.get("TM_GAUDI_KCACHE", os.path.join(d, "kcache"))
+        os.makedirs(self.cache, exist_ok=True)
+        self._kernels: Dict[str, int] = {}
+        self._nodes: Dict[tuple, int] = {}
+
+    def _check(self, rc):
+        if rc:
+            raise GaudiError(self.L.tmg_error().decode())
+
+    # memory
+    def malloc(self, nbytes: int) -> int:
+        a = self.L.tmg_malloc(int(nbytes))
+        if not a:
+            raise GaudiError(self.L.tmg_error().decode())
+        return a
+
+    def free(self, addr: int) -> None:
+        self._check(self.L.tmg_free(addr))
+
+    def h2d(self, arr: np.ndarray, addr: int) -> None:
+        a = np.ascontiguousarray(arr)
+        self._check(self.L.tmg_h2d(a.ctypes.data, addr, a.nbytes))
+
+    def d2h(self, addr: int, out: np.ndarray) -> np.ndarray:
+        assert out.flags.c_contiguous
+        self._check(self.L.tmg_d2h(addr, out.ctypes.data, out.nbytes))
+        return out
+
+    # kernels and nodes
+    def kernel(self, src: str, cflags: str = "-O2") -> int:
+        """Compile (cached by source hash) and register a TPC-C kernel; returns its key."""
+        h = hashlib.sha1((cflags + "\n" + src).encode()).hexdigest()
+        if h in self._kernels:
+            return self._kernels[h]
+        obj = os.path.join(self.cache, h + ".o")
+        if not os.path.exists(obj):
+            c = os.path.join(self.cache, h + ".c")
+            with open(c, "w") as f:
+                f.write(src)
+            subprocess.run(["tpc-clang", "-march=gaudi2", *cflags.split(), "-c", c, "-o", obj + ".tmp"], check=True)
+            os.replace(obj + ".tmp", obj)
+        key = int(h[:15], 16)
+        self._check(self.L.tmg_register(key, obj.encode()))
+        self._kernels[h] = key
+        return key
+
+    def node(self, key: int, space: Sequence[int], scalars: Sequence[int], tensors: Sequence[Tuple[Sequence[int], str]],
+             n_in: int) -> int:
+        """Compiled recipe for kernel ``key`` with the given index space, int32 scalars and tensors
+        ((dims fastest first, "f32"|"i32"), inputs first)."""
+        sig = (key, tuple(space), tuple(scalars), tuple((tuple(d), t) for d, t in tensors), n_in)
+        if sig in self._nodes:
+            return self._nodes[sig]
+        dims: List[int] = []
+        for d, _ in tensors:
+            dims += list(d) + [1] * (5 - len(d))
+        A64 = ctypes.c_uint64 * len(dims)
+        sp = (ctypes.c_uint64 * len(space))(*space)
+        sc = (ctypes.c_uint32 * max(1, len(scalars)))(*[s & 0xFFFFFFFF for s in scalars])
+        ranks = (ctypes.c_uint32 * len(tensors))(*[len(d) for d, _ in tensors])
+        dts = (ctypes.c_uint32 * len(tensors))(*[1 if t == "i32" else 0 for _, t in tensors])
+        h = self.L.tmg_node(key, len(space), sp, len(scalars), sc, n_in, len(tensors) - n_in, A64(*dims), ranks, dts)
+        if not h:
+            raise GaudiError(self.L.tmg_error().decode())
+        self._nodes[sig] = h
+        return h
+
+    def launch(self, node: int, addrs: Sequence[int]) -> None:
+        self._check(self.L.tmg_launch(node, (ctypes.c_uint64 * len(addrs))(*addrs)))
+
+    def sync(self) -> None:
+        self._check(self.L.tmg_sync())
+
+    def close(self) -> None:
+        """Destroy the recipes and release the device (registered with atexit)."""
+        if not self._closed:
+            self._closed = True
+            self._nodes.clear()
+            self.L.tmg_shutdown()
+
+
+def runtime() -> Runtime:
+    """The process's Gaudi runtime (created on first use)."""
+    global _RT
+    if _RT is None:
+        import atexit
+
+        _RT = Runtime()
+        atexit.register(_RT.close)
+    return _RT
+
+
+class Buffers:
+    """Named device buffers that grow on demand (never shrink)."""
+
+    def __init__(self, rt: Runtime):
+        self.rt = rt
+        self.bufs: Dict[str, Tuple[int, int]] = {}
+
+    def get(self, name: str, nbytes: int) -> int:
+        a, n = self.bufs.get(name, (0, 0))
+        if nbytes > n:
+            if a and not self.rt._closed:
+                self.rt.free(a)
+            a, n = self.rt.malloc(nbytes), nbytes
+            self.bufs[name] = (a, n)
+        return a
+
+    def put(self, name: str, arr: np.ndarray) -> int:
+        a = self.get(name, arr.nbytes)
+        self.rt.h2d(arr, a)
+        return a

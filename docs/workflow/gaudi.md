@@ -107,7 +107,7 @@ the E3 backward and E4 are from job 592775 on gaudi001, module 4.
 ### E3: conv forward kernel
 
 **Tools:**
-- `bench/gaudi/gen_conv.py` generates a model-specialised TPC-C conv forward kernel from an
+- `python/turbomace/gaudi/gen_conv.py` (in `bench/gaudi/` until 6 November) generates a model-specialised TPC-C conv forward kernel from an
   exported `conv` op. It implements the design that won the sweep below:
   - CG coefficients, block offsets and trip counts are compile-time constants;
   - one index-space member per receiver chunk covers every instruction and both 64-channel

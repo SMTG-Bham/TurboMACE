@@ -1,0 +1,161 @@
+// Gaudi2 runtime for the first TurboMACE Gaudi backend (python/turbomace/gaudi): one device per
+// process, device buffers, ELFs registered with the tm_bench_f32 glue and one compiled recipe per
+// custom-kernel node and shape. A C API for ctypes; errors return nonzero / null and set tmg_error().
+//
+// Built by bench/gaudi/build.sh into build/gaudi/libtm_gaudi_rt.so (system g++, links libSynapse; it
+// needs the glue library loaded before synInitialize, which tmg_init does).
+#include "bench_util.hpp"
+
+#include <cstring>
+#include <memory>
+#include <mutex>
+
+using namespace tmg;
+
+namespace {
+
+std::string g_err;
+std::unique_ptr<BenchGlue> g_glue;
+std::unique_ptr<Device> g_dev;
+void* g_stage = nullptr;  // pinned staging buffer for host copies
+uint64_t g_stage_bytes = 0;
+struct Node;
+std::vector<Node*> g_nodes;  // destroyed by tmg_shutdown before the device
+
+struct Node {
+  std::unique_ptr<Graph> graph;
+  std::unique_ptr<Recipe> recipe;
+  std::vector<std::string> names;  // inputs then outputs; tensorName pointers point here
+  size_t n_in = 0, n_out = 0;
+};
+
+template <class F>
+int guard(F&& f) {
+  try {
+    f();
+    return 0;
+  } catch (const std::exception& e) {
+    g_err = e.what();
+    return 1;
+  }
+}
+
+void ensure_stage(uint64_t bytes) {
+  if (bytes <= g_stage_bytes) return;
+  if (g_stage) synHostFree(g_dev->id, g_stage, 0);
+  g_stage_bytes = std::max<uint64_t>(bytes, 64ull << 20);
+  g_stage = g_dev->hmalloc(g_stage_bytes);
+}
+
+}  // namespace
+
+extern "C" {
+
+__attribute__((visibility("default"))) const char* tmg_error() { return g_err.c_str(); }
+
+__attribute__((visibility("default"))) int tmg_init(const char* glue_path) {
+  return guard([&] {
+    if (g_dev) return;
+    g_glue = std::make_unique<BenchGlue>(glue_path);
+    g_dev = std::make_unique<Device>();
+  });
+}
+
+__attribute__((visibility("default"))) uint32_t tmg_module() { return g_dev ? g_dev->module : 0xffffffffu; }
+
+__attribute__((visibility("default"))) int tmg_register(uint64_t key, const char* elf_path) {
+  return guard([&] { g_glue->add(key, elf_path); });
+}
+
+__attribute__((visibility("default"))) uint64_t tmg_malloc(uint64_t bytes) {
+  uint64_t a = 0;
+  if (guard([&] { a = g_dev->dmalloc(bytes ? bytes : 256); })) return 0;
+  return a;
+}
+
+__attribute__((visibility("default"))) int tmg_free(uint64_t addr) {
+  return guard([&] { SYN(synDeviceFree(g_dev->id, addr, 0)); });
+}
+
+__attribute__((visibility("default"))) int tmg_h2d(const void* host, uint64_t dev, uint64_t bytes) {
+  return guard([&] {
+    ensure_stage(bytes);
+    std::memcpy(g_stage, host, bytes);
+    g_dev->h2d(g_stage, dev, bytes);
+    g_dev->sync();
+  });
+}
+
+__attribute__((visibility("default"))) int tmg_d2h(uint64_t dev, void* host, uint64_t bytes) {
+  return guard([&] {
+    ensure_stage(bytes);
+    g_dev->d2h(dev, g_stage, bytes);
+    g_dev->sync();
+    std::memcpy(host, g_stage, bytes);
+  });
+}
+
+__attribute__((visibility("default"))) int tmg_sync() { return guard([&] { g_dev->sync(); }); }
+
+// One custom-kernel node. dims: 5 entries per tensor (fastest first), ranks per tensor, dtypes
+// 0 = float32, 1 = int32. Scalars are 32-bit words in kernel-argument order.
+__attribute__((visibility("default"))) void* tmg_node(uint64_t key, uint32_t rank, const uint64_t* space,
+                                                      uint32_t n_scalars, const uint32_t* scalars,
+                                                      uint32_t n_in, uint32_t n_out, const uint64_t* dims,
+                                                      const uint32_t* ranks, const uint32_t* dtypes) {
+  auto node = std::make_unique<Node>();
+  if (guard([&] {
+        BenchParams bp;
+        bp.variant = key;
+        bp.rank = rank;
+        for (uint32_t i = 0; i < rank; ++i) bp.geometry[i] = space[i];
+        if (n_scalars > 32) throw std::runtime_error("too many scalars");
+        for (uint32_t i = 0; i < n_scalars; ++i) bp.scalars[bp.n_scalars++] = scalars[i];
+        node->graph = std::make_unique<Graph>();
+        node->n_in = n_in;
+        node->n_out = n_out;
+        std::vector<synTensor> ti, to;
+        for (uint32_t t = 0; t < n_in + n_out; ++t) {
+          std::vector<uint64_t> d(dims + 5 * t, dims + 5 * t + ranks[t]);
+          node->names.push_back((t < n_in ? "in" : "out") + std::to_string(t));
+          auto h = node->graph->tensor(node->names.back(), d, dtypes[t] ? syn_type_int32 : syn_type_single, true);
+          (t < n_in ? ti : to).push_back(h);
+        }
+        node->graph->node("tm_bench_f32", "k", ti, to, &bp, sizeof(bp));
+        node->recipe = std::make_unique<Recipe>(*g_dev, *node->graph, "tm_node_" + std::to_string(key));
+      }))
+    return nullptr;
+  g_nodes.push_back(node.get());
+  return node.release();
+}
+
+__attribute__((visibility("default"))) int tmg_launch(void* h, const uint64_t* addrs) {
+  return guard([&] {
+    Node* n = static_cast<Node*>(h);
+    std::vector<std::pair<std::string, uint64_t>> b;
+    for (size_t i = 0; i < n->names.size(); ++i) b.push_back({n->names[i], addrs[i]});
+    auto info = n->recipe->bind(b);
+    for (size_t i = 0; i < info.size(); ++i) info[i].tensorName = n->names[i].c_str();
+    n->recipe->launch(info);
+  });
+}
+
+__attribute__((visibility("default"))) void tmg_node_free(void* h) {
+  for (auto& p : g_nodes) if (p == h) p = nullptr;
+  delete static_cast<Node*>(h);
+}
+
+// Recipes, staging memory and the device, in that order; call before the process exits (the Python
+// runtime registers it with atexit). Releasing the device from static destructors can hang.
+__attribute__((visibility("default"))) int tmg_shutdown() {
+  return guard([&] {
+    for (auto* p : g_nodes) delete p;
+    g_nodes.clear();
+    if (g_stage) synHostFree(g_dev->id, g_stage, 0);
+    g_stage = nullptr;
+    g_stage_bytes = 0;
+    g_dev.reset();
+  });
+}
+
+}  // extern "C"

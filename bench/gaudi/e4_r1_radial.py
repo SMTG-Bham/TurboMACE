@@ -21,7 +21,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from e3_conv import GLUE, ROOT, RUN_NODE  # noqa: E402
-from gen_conv import generate_radial_hidden, reduce_lanes, reduce_masks, shuffle_patterns  # noqa: E402
+from turbomace.gaudi.gen_conv import generate_radial_hidden, reduce_lanes, reduce_masks, shuffle_patterns  # noqa: E402
 
 
 def main() -> int:
