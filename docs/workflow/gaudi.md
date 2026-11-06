@@ -28,7 +28,7 @@ unless marked otherwise.
 - **libstdc++ load order.** Without `LD_LIBRARY_PATH`, importing torch before turbomace loads
   the system libstdc++ (GCC 11). `_core` then fails with `GLIBCXX_3.4.31 not found`.
 - **Batch runs.** `sbatch scripts/cluster/sol_gaudi.slurm` runs the experiments below as stages
-  (`GAUDI_STAGES=build,smoke,e3,e4`, 1 h, one card). It writes JSON to `build/gaudi/results/` with
+  (`GAUDI_STAGES=build,smoke,e1py,e3,e4`, 1 h, one card). It writes JSON to `build/gaudi/results/` with
   the job, node, card module id and SDK version, so a run needs no interactive allocation.
 
 ## Experiments
@@ -73,6 +73,12 @@ the E3 backward and E4 are from job 592775 on gaudi001, module 4.
   with no glue library: kernel binaries travel inside the recipe, so a disk cache works.
 - **No C++ runtime in the glue.** The glue libraries depend only on libc, so they cannot clash
   with whichever libstdc++ the process has loaded.
+- **Inside Python with torch loaded** (`bench/gaudi/e1_python.py PROGRAM`). `run_node.cpp` built as a
+  shared library with the conda toolchain runs the E3 conv forward graph in a Python process that
+  has already imported torch and turbomace. The output is bitwise identical to the standalone run
+  and only conda's libstdc++ (6.0.36) is mapped. The conda linker needs
+  `-Wl,-rpath-link,/usr/lib/habanalabs:/usr/lib64:/lib64` to resolve libSynapse's own
+  dependencies; with that, a `_gaudi` extension can be built like `_core`.
 
 ### E2: TPC memory access
 
