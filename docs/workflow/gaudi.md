@@ -369,6 +369,35 @@ the vector unit issues in only about 35–40% of its bundles (37 ns/edge against
 vector work alone), mostly because of dependency stalls. Next come the forward's
 edge-block staging and the R1 receiver pass (24.7 ns/edge without P, 32.5 with it).
 
+## Fixtures for the engine checks (G0)
+
+`python -m bench.gaudi_fixtures` writes portable fixtures into `build/gaudi/fixtures/`
+(git-ignored; regenerate them rather than committing them). The full set takes about 2 min with
+18 threads, needs about 26 GB of host memory (the 100k-atom case has 7.6M edges) and 420 MB of disk. Each case is one `.npz`, and
+`manifest.json` lists the cases, their files, each program's sha256, versions, commit and host. A
+Gaudi run needs only numpy and these files.
+
+| Case | Structure | Per-op values |
+|---|---|---|
+| `residual_ops` | synthetic `residual` architecture (`tests/helpers.make_model()`, saved as `residual.tmace`) on the test suite's 3 sample structures (22 atoms) | yes |
+| `mp0_ops_108` | MACE-MP-0 medium, rattled fcc Cu/Ni/Al, 108 atoms, 8424 edges | yes |
+| `mp0_864`, `mp0_10976`, `mp0_97556` | same structure type at about 1k, 10k and 100k atoms | no |
+
+- **Every case:** positions, numbers, model species, system, cells, pbc. The graph is stored as the
+  engine builds it (sender, receiver, Cartesian shifts, unit image shifts). CPU references cover
+  fp64 spline, fp32 spline and (up to 20k atoms) fp64 exact radial, each with energy, forces,
+  stress and atomic energies, under `ref/<mode>/<quantity>`.
+- **Per-op cases:** from the float64 reference executor, every op output (`val/<name>`) and
+  dE/d(output) (`grad/<name>`), plus `vec`, `r` and `Y`. Node features are stored per irreps block
+  as `val/<name>/<block>`, shape `[N, 2l+1, C]`. The device layout is `[C, N·rows]`, with block b,
+  node n, component m at row `N·roff_b + n(2l+1) + m`. Edge-sized radial outputs (`R`,
+  `E × n_cols`) are left out; rebuild them from `val/r` with the reference executor.
+- **Consistency** (`mp0_ops_108`):
+  - reference executor against the exact CPU engine: 1.1e-13 eV in energy, 2.8e-15 eV/Å in
+    forces (rebuilt from `grad/vec`);
+  - spline against exact: 2e-11 eV/atom and 1.3e-7 eV/Å;
+  - fp32 against fp64: 1e-7 eV/atom and 5.8e-7 eV/Å.
+
 ## MACE-MP-0 medium inventory
 
 `python -m bench.op_inventory model.tmace` prints this for any exported program.
