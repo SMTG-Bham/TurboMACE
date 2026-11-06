@@ -313,7 +313,7 @@ double half_to_double(uint16_t h) {
   return s ? -v : v;
 }
 
-// ---------------------------------------------------------------- lowering (turbomace.model.lower)
+// ---------------------------------------------------------------- lowering (turbomace.lowering.lower)
 const std::map<std::string, int64_t> kAct = {{"identity", 0}, {"silu", 1}, {"tanh", 2}, {"abs", 3}, {"sigmoid", 4}};
 
 int64_t act_code(const J& a) {
@@ -477,7 +477,7 @@ void fuse_nl_gate(Lowered& L) {
   std::vector<OpCall> kept;
   for (size_t j = 0; j < ops.size(); ++j)
     if (!dead[j]) kept.push_back(std::move(ops[j]));
-  std::set<int> used = {0, 1, 2};  // turbomace.model.RESERVED; public fusion also accepts sparse ids
+  std::set<int> used = {0, 1, 2};  // turbomace.lowering.RESERVED; public fusion also accepts sparse ids
   for (const auto& c : kept) {
     used.insert(c.in.begin(), c.in.end());
     used.insert(c.out);
@@ -590,7 +590,7 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
   L.sh_lmax = int(meta.at("sh_lmax").i());
   L.r_max = meta.at("r_max").d();
 
-  std::map<std::string, int> ids = {{"Y", 0}, {"r", 1}, {"E", 2}};  // turbomace.model.RESERVED
+  std::map<std::string, int> ids = {{"Y", 0}, {"r", 1}, {"E", 2}};  // turbomace.lowering.RESERVED
   const J& ops = prog.at("ops");
   for (const auto& op : ops.arr) {
     for (const auto& x : op.at("inputs").arr)

@@ -29,6 +29,13 @@ Old experiment output and reports moved to a new, frozen `archive/` (see
   regenerable and ignored.
 - `.gitignore`: duplicate line removed; `log.lammps`, `*.out`, `*.stats`, `slurm-*` added;
   `archive/` is exempt from the ignore patterns.
+- C++ sources: `engine.cpp`, `engine_f32.cpp`, `neighbors.cpp` and `tmace_reader.cpp` moved to
+  `cpp/src/common/`. `cuda_engine.cu` (7700 lines) is split by stage into `cuda_engine.cu`,
+  `cuda_plan.cu`, `cuda_graph.cu`, `cuda_node_ops.cu`, `cuda_radial.cu`, `cuda_conv.cu` and
+  `cuda_symcon.cu` (each with an `_f32` twin) over the private header `cuda_engine_impl.cuh`;
+  the generated kernels are unchanged (identical SASS). `metal_engine.mm` is split into
+  `metal_engine.mm`, `metal_pipelines.mm`, `metal_encode.mm` and `metal_device.mm` over
+  `metal_engine_impl.h`.
 - Finished items moved from `TODO.md` to this file; the backlog sections of `CLAUDE.md`
   ("Qualification backlog", "Research experiments", "STILL NEEDS WRITING") moved to `TODO.md`.
 

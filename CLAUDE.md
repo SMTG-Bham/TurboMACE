@@ -175,7 +175,7 @@ and stress.
   and reads stored U buffers.
 - `python/turbomace/reference/executor.py`: torch reference executor for the op program (validation only).
 - `python/turbomace/lowering.py`: Python wrappers of the native lowering (`lower`, `fuse_nl_gate`,
-  `ACT_CODES`, `RESERVED`); the lowering itself is in `cpp/src/tmace_reader.cpp`.
+  `ACT_CODES`, `RESERVED`); the lowering itself is in `cpp/src/common/tmace_reader.cpp`.
 - `python/turbomace/{_validation,_batching}.py`: argument checks shared by the constructors and drivers, and
   the batch handling (atom budget, element groups, OOM halving) shared by the md and relax drivers.
 - `python/turbomace/model.py`: the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`), `as_model`,
@@ -234,7 +234,7 @@ and stress.
   `turbomace_cuda`), whose C table `cpp/include/turbomace/lammps_api.h` (v4: `load` (device < 0: CPU engines,
   `cpp/bindings/lammps_cpu.cpp` compiled twice for fp64/fp32), `destroy`, `info` (`on_cpu`), `compute` with
   `TM_DEVICE_INPUTS/OUTPUTS/EXCHANGE` flags, `cuda_devices`; the library builds without CUDA too) reads
-  `.tmace` files with the native reader `cpp/src/tmace_reader.cpp` (safetensors + a small JSON parser + the
+  `.tmace` files with the native reader `cpp/src/common/tmace_reader.cpp` (safetensors + a small JSON parser + the
   canonical lowering also used by `turbomace.lowering.lower`; `_core._read_tmace` exposes it,
   `tests/export/test_tmace_reader.py` checks file/in-memory parity, and
   `tests/export/test_lowering_contract.py` checks frozen pre-consolidation lowering and fusion expectations).
@@ -446,7 +446,8 @@ and stress.
     Benchmarks: `bench/compare_md.py`, `bench/sweep_md.py`, `scripts/cluster/md_gpu.slurm`;
     `bench/diagnose_md_thermostat.py` checks thermostat temperatures (a hot mean over the first picosecond of
     strained starts is relaxation heat, not a thermostat error).
-- `cpp/src/engine.cpp`: the executor. Domain halo (#40, the CPU twin of `CudaEngine::set_halo`, used by the
+- `cpp/src/common/engine.cpp`: the executor (`common/` also holds `engine_f32.cpp`, `neighbors.cpp` and
+  `tmace_reader.cpp`). Domain halo (#40, the CPU twin of `CudaEngine::set_halo`, used by the
   LAMMPS CPU path):
   `Engine::set_halo(send_off, send_rows, recv_off, recv_rows, max_cols, callback(reverse, cols, send, recv))`
   with engine-owned host buffers, rows in input order mapped to internal order after each graph build
@@ -504,7 +505,9 @@ and stress.
   `bench/dispersion_cpu.py` (`--cpu-time` for A/B on a shared node).
 - `cpp/src/cpu/*`: CPU ops. The `*_host.hpp` headers are shared with CUDA for host-side setup.
 - `cpp/src/metal/`: the Metal backend (Apple GPUs). `kernels.hpp` holds the MSL source (compiled at run time
-  with `newLibraryWithSource`, no offline Metal toolchain), `metal_engine.mm` the engine; Python binding in
+  with `newLibraryWithSource`, no offline Metal toolchain), the engine is split over `metal_engine.mm` (lifecycle, public API, host-array `compute`),
+  `metal_pipelines.mm` (pipelines, shader compilation, MPS GEMMs), `metal_encode.mm` (the ops) and
+  `metal_device.mm` (`compute_device`), sharing the private header `metal_engine_impl.h`; Python binding in
   `cpp/bindings/metal_binding.cpp`, tests in `tests/backends/metal/test_metal.py` (marker `metal`).
   - Two entry points: `compute` (host float64 arrays, as above) and `compute_device` (torch MPS tensors in
     place: buffer handle + storage offset, float32 only; geometry, spline location, dE/dvec, forces and virial
@@ -516,12 +519,19 @@ and stress.
     on the host (unified memory): edge geometry and spherical harmonics, spline-row location
     (`loc_idx/loc_t/loc_ih` per edge), energy sums, dE/dvec, forces, virial. Same host-pointer API as the CPU
     engine.
-  - Shader struct mirrors in `metal_engine.mm` must match `kernels.hpp` (4-byte members only). Scalar kernel
+  - Shader struct mirrors in `metal_engine_impl.h` must match `kernels.hpp` (4-byte members only). Scalar kernel
     arguments must have exactly the declared width (`L()` = long, `I()` = int, `F()` = float).
   - Link needs `-U,_openblas_set_num_threads` on macOS (weak symbol in `blas.cpp`); set in `CMakeLists.txt`.
-- `cpp/src/cuda/cuda_engine.cu`: the CUDA backend (all ops in one file, about 2800 lines).
-  - It is compiled twice: `cuda_engine_f32.cu` defines `TM_REAL float` and includes it, so fp64 lives in
-    namespace `d64` and fp32 in `f32`. A change to one is a change to both; build and test both.
+- `cpp/src/cuda/`: the CUDA backend, one translation unit per stage sharing the private header
+  `cuda_engine_impl.cuh` (`CudaEngineImpl`, `COp`, helpers used by several stages): `cuda_engine.cu` (public
+  API, compute, CUDA-graph replay), `cuda_plan.cu` (arena planning, checkpointing, tiling choices),
+  `cuda_graph.cu` (device graph build, tiles and sender lists, edge regeneration, halo, per-tile geometry),
+  `cuda_node_ops.cu` (embedding, linear, activations, gates, energy), `cuda_radial.cu` (radial functions,
+  edge_sum/node_div, ZBL, attention edge MLP), `cuda_conv.cu`, `cuda_symcon.cu`; `cuda_neighbors.cu` is the
+  neighbour search. Device helpers used by more than one stage are `__forceinline__` in
+  `cuda_kernels_common.cuh`; kernels stay `static` in their file (no relocatable device code).
+  - Each stage file is compiled twice: its `*_f32.cu` twin defines `TM_REAL float` and includes it, so fp64
+    lives in namespace `d64` and fp32 in `f32`. A change to one is a change to both; build and test both.
   - Conv layers and the symmetric contraction have NVRTC-generated, model-specialised kernels (`gen_recv_src`,
     `gen_fwd_kernel`, `gen_send_kernel`, `gen_src`). The generic kernels are the fallback and the reference.
     Each conv kernel has a `_wm` variant for materialised weights (`WSrc`: the Att block's edge_mlp output
@@ -609,7 +619,7 @@ and stress.
     `sender=receiver=shifts=None` with `cells`; int32 `shifts` with `cells` are image indices formed into
     vectors by the geometry kernels. `release_workspace` frees the arena and tile buffers (callers do this
     before large neighbour-list builds).
-- **CPU fp32:** every CPU translation unit is compiled twice. `engine.cpp` and `cpu/*.cpp` build the float64
+- **CPU fp32:** every CPU translation unit is compiled twice. `common/engine.cpp` and `cpu/*.cpp` build the float64
   engine in `turbomace`; the `*_f32.cpp` twins define `TM_CPU_F32` first and build the float32 engine in
   `turbomace::f32` (`precision.hpp`: `TM_PREC_BEGIN/END`). Type-independent code (`Irreps`, `Params`,
   `Options`, `Graph`, `build_graph_host`, `poly_cutoff`, the activation templates) stays outside those markers

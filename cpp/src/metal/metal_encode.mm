@@ -1,0 +1,842 @@
+// Metal backend: the ops of the program (command encoding of the forward and backward passes, the
+// model-specialised conv / symmetric-contraction kernels from specialise.hpp) and encode_network
+// (see metal_engine_impl.h). MRadial and MRadialOp are in the header because compute() uses them.
+
+#include "metal_engine_impl.h"
+
+namespace turbomace {
+
+namespace {
+
+// ============================================================================ ops
+struct MEmbed : MOp {
+  Irreps ir;
+  MBuf<float> table;
+  explicit MEmbed(const Params& p) : ir(Irreps::from(p.ints("irreps_out"))) { table.upload(p.reals("table")); }
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = ir;
+  }
+  void forward(Eng& E) override {
+    E.run_1d(E.pso("k_embed"), E.g.N * ir.dim, L(E.g.N), L(ir.dim), E.g.species, table, E.val(out).data);
+  }
+};
+
+struct MLinear : MOp {
+  Irreps ir_in, ir_out;
+  std::vector<std::pair<int, int>> paths;
+  std::vector<MBuf<float>> W;
+  std::vector<std::pair<int, MBuf<float>>> bias;
+  bool per_elem;
+  MLinear(const Params& p, bool elem) : per_elem(elem) {
+    ir_in = Irreps::from(p.ints("irreps_in"));
+    ir_out = Irreps::from(p.ints("irreps_out"));
+    const auto& pp = p.ints("paths");
+    for (size_t k = 0; k < pp.size() / 2; ++k) {
+      paths.push_back({int(pp[2 * k]), int(pp[2 * k + 1])});
+      MBuf<float> w;
+      w.upload(p.reals("w" + std::to_string(k)));
+      W.push_back(std::move(w));
+    }
+    if (p.has("bias_blocks"))
+      for (auto bo : p.ints("bias_blocks")) {
+        MBuf<float> b;
+        b.upload(p.reals("b" + std::to_string(bo)));
+        bias.push_back({int(bo), std::move(b)});
+      }
+  }
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = ir_out;
+  }
+  void forward(Eng& E) override {
+    const int64_t N = E.g.N;
+    const MBuf<float>& x = E.val(in[0]).data;
+    const MBuf<float>& y = E.val(out).data;
+    E.zero(y, 0, N * ir_out.dim);
+    for (size_t k = 0; k < paths.size(); ++k) {
+      auto [bi, bo] = paths[k];
+      const auto& Bi = ir_in.b[size_t(bi)];
+      const auto& Bo = ir_out.b[size_t(bo)];
+      const int64_t d = 2 * Bi.l + 1;
+      if (!per_elem) {
+        E.gemm(false, false, N * d, Bo.mul, Bi.mul, 1.0f, at(x, N * Bi.off), Bi.mul, at(W[k]), Bo.mul, 1.0f,
+               at(y, N * Bo.off), Bo.mul);
+      } else {
+        const auto& ep = E.g.elem_ptr_h;
+        for (size_t e = 0; e + 1 < ep.size(); ++e) {
+          const int64_t a = ep[e], b = ep[e + 1];
+          if (b == a) continue;
+          E.gemm(false, false, (b - a) * d, Bo.mul, Bi.mul, 1.0f, at(x, N * Bi.off + a * d * Bi.mul), Bi.mul,
+                 at(W[k], int64_t(e) * Bi.mul * Bo.mul), Bo.mul, 1.0f, at(y, N * Bo.off + a * d * Bo.mul), Bo.mul);
+        }
+      }
+    }
+    for (auto& bb : bias) {
+      const auto& Bo = ir_out.b[size_t(bb.first)];
+      E.run_1d(E.pso("k_bias"), N * Bo.mul, L(N), I(Bo.mul), bb.second, at(y, N * Bo.off));
+    }
+  }
+  void backward(Eng& E) override {
+    MValue& X = E.val(in[0]);
+    if (!X.needs_grad) return;
+    const int64_t N = E.g.N;
+    const MBuf<float>& gy = E.val(out).grad;
+    const MBuf<float>& gx = X.grad;
+    for (size_t k = 0; k < paths.size(); ++k) {
+      auto [bi, bo] = paths[k];
+      const auto& Bi = ir_in.b[size_t(bi)];
+      const auto& Bo = ir_out.b[size_t(bo)];
+      const int64_t d = 2 * Bi.l + 1;
+      if (!per_elem) {
+        E.gemm(false, true, N * d, Bi.mul, Bo.mul, 1.0f, at(gy, N * Bo.off), Bo.mul, at(W[k]), Bo.mul, 1.0f,
+               at(gx, N * Bi.off), Bi.mul);
+      } else {
+        const auto& ep = E.g.elem_ptr_h;
+        for (size_t e = 0; e + 1 < ep.size(); ++e) {
+          const int64_t a = ep[e], b = ep[e + 1];
+          if (b == a) continue;
+          E.gemm(false, true, (b - a) * d, Bi.mul, Bo.mul, 1.0f, at(gy, N * Bo.off + a * d * Bo.mul), Bo.mul,
+                 at(W[k], int64_t(e) * Bi.mul * Bo.mul), Bo.mul, 1.0f, at(gx, N * Bi.off + a * d * Bi.mul), Bi.mul);
+        }
+      }
+    }
+  }
+};
+
+struct MAdd : MOp {
+  void declare(Eng& E) override {
+    E.val(out).kind = E.val(in[0]).kind;
+    E.val(out).ir = E.val(in[0]).ir;
+    E.val(out).cols = E.val(in[0]).cols;
+  }
+  void forward(Eng& E) override {
+    const int64_t n = E.g.N * E.val(out).width();
+    E.run_1d(E.pso("k_add"), n, L(n), E.val(in[0]).data, E.val(in[1]).data, E.val(out).data);
+  }
+  void backward(Eng& E) override {
+    const int64_t n = E.g.N * E.val(out).width();
+    for (int k = 0; k < 2; ++k)
+      if (E.val(in[k]).needs_grad)
+        E.run_1d(E.pso("k_axpy"), n, L(n), F(1.0), E.val(out).grad, E.val(in[k]).grad);
+  }
+};
+
+struct MAct : MOp {
+  int fn;
+  float cst;
+  explicit MAct(const Params& p) : fn(int(p.i("fn"))), cst(float(p.f("cst"))) {}
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = E.val(in[0]).ir;
+  }
+  void forward(Eng& E) override {
+    const int64_t n = E.g.N * E.val(out).width();
+    E.run_1d(E.pso("k_act"), n, L(n), I(fn), cst, E.val(in[0]).data, E.val(out).data);
+  }
+  void backward(Eng& E) override {
+    if (!E.val(in[0]).needs_grad) return;
+    const int64_t n = E.g.N * E.val(out).width();
+    E.run_1d(E.pso("k_act_bwd"), n, L(n), I(fn), cst, E.val(in[0]).data, E.val(out).grad, E.val(in[0]).grad);
+  }
+};
+
+struct MGate : MOp {
+  Irreps ir_in, ir_out;
+  GateDev G{};
+  MBuf<int32_t> in_off, out_off, d, mul, goff;
+  explicit MGate(const Params& p) {
+    ir_in = Irreps::from(p.ints("irreps_in"));
+    ir_out = Irreps::from(p.ints("irreps_out"));
+    G.ns = int(p.i("n_scalars"));
+    G.S0 = int(ir_in.b[0].mul);
+    G.fs = int(p.ints("acts")[0]);
+    G.fg = int(p.ints("acts")[1]);
+    G.cs = float(p.reals("csts")[0]);
+    G.cg = float(p.reals("csts")[1]);
+    std::vector<int32_t> io, oo, vd, vm, vg;
+    const auto& gg = p.ints("gated");
+    for (size_t k = 0; k + 2 < gg.size(); k += 3) {
+      io.push_back(to_i32(ir_in.b[size_t(gg[k])].off, "gate offset"));
+      oo.push_back(to_i32(ir_out.b[size_t(gg[k + 1])].off, "gate offset"));
+      vd.push_back(2 * ir_in.b[size_t(gg[k])].l + 1);
+      vm.push_back(int32_t(ir_in.b[size_t(gg[k])].mul));
+      vg.push_back(int32_t(gg[k + 2]));
+    }
+    G.n_g = int(vd.size());
+    in_off.upload(io); out_off.upload(oo); d.upload(vd); mul.upload(vm); goff.upload(vg);
+  }
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = ir_out;
+  }
+  void forward(Eng& E) override {
+    if (!E.g.N) return;
+    const MBuf<float>& x = E.val(in[0]).data;
+    E.run_groups(E.pso("k_gate"), E.g.N, 128, 0, L(E.g.N), G, in_off, out_off, d, mul, goff, x, x, E.val(out).data,
+                 x, I(0));
+  }
+  void backward(Eng& E) override {
+    if (!E.g.N || !E.val(in[0]).needs_grad) return;
+    const MBuf<float>& x = E.val(in[0]).data;
+    E.run_groups(E.pso("k_gate"), E.g.N, 128, 0, L(E.g.N), G, in_off, out_off, d, mul, goff, x,
+                 E.val(out).grad, x, E.val(in[0]).grad, I(1));
+  }
+};
+
+
+struct MEdgeSum : MOp {
+  int64_t col;
+  explicit MEdgeSum(const Params& p) : col(p.i("col")) {}
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::NodeScalar;
+    E.val(out).cols = 1;
+  }
+  void run(Eng& E, bool bwd) {
+    MRadial* R = radial_of(E, in[0]);
+    const MBuf<float>& go = bwd ? E.val(out).grad : E.val(out).data;
+    E.run_1d(E.pso("k_edge_sum"), E.g.N * 32, L(E.g.N), L(R->host.n_out), L(col), R->table, E.g.row_ptr,
+             R->loc_idx, R->loc_t, R->loc_ih, go, E.val(out).data, E.val(E.r_id).grad, I(bwd));
+  }
+  void forward(Eng& E) override { run(E, false); }
+  void backward(Eng& E) override { run(E, true); }
+};
+
+struct MNodeDiv : MOp {
+  float a, b;
+  MBuf<int32_t> boff, bw;
+  int nb = 0;
+  explicit MNodeDiv(const Params& p) : a(float(p.f("a"))), b(float(p.f("b"))) {}
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = E.val(in[0]).ir;
+    std::vector<int32_t> o, w;
+    const Irreps& ir = E.val(in[0]).ir;
+    for (size_t k = 0; k < ir.b.size(); ++k) {
+      o.push_back(to_i32(ir.b[k].off, "node_div offset"));
+      w.push_back(to_i32(ir.block_dim(int(k)), "node_div width"));
+    }
+    nb = int(o.size());
+    boff.upload(o);
+    bw.upload(w);
+  }
+  void forward(Eng& E) override {
+    E.run_groups(E.pso("k_node_div"), E.g.N, 128, 0, L(E.g.N), I(nb), boff, bw, a, b, E.val(in[1]).data,
+                 E.val(in[0]).data, E.val(out).data);
+  }
+  void backward(Eng& E) override {
+    MValue& X = E.val(in[0]);
+    MValue& Rho = E.val(in[1]);
+    E.run_groups(E.pso("k_node_div_bwd"), E.g.N, 128, 0, L(E.g.N), I(nb), boff, bw, a, b, Rho.data,
+                 E.val(out).data, E.val(out).grad, X.needs_grad ? X.grad : E.none_f(), Rho.needs_grad ? Rho.grad : E.none_f(),
+                 I(X.needs_grad), I(Rho.needs_grad));
+  }
+};
+
+struct MZbl : MOp {
+  ZblDev z{};
+  MBuf<float> radii, Z;
+  explicit MZbl(const Params& p) {
+    const auto& c = p.reals("c");
+    for (int k = 0; k < 4; ++k) z.c[k] = float(c[size_t(k)]);
+    z.p = int(p.i("p"));
+    z.a_exp = float(p.f("a_exp"));
+    z.a_pref = float(p.f("a_prefactor"));
+    radii.upload(p.reals("radii"));
+    Z.upload(p.reals("Z"));
+  }
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::NodeScalar;
+    E.val(out).cols = 1;
+    z.r_cut = float(E.r_max);
+  }
+  void run(Eng& E, bool bwd) {
+    const MBuf<float>& go = bwd ? E.val(out).grad : E.val(out).data;
+    E.run_1d(E.pso("k_zbl"), E.g.N * 32, L(E.g.N), z, radii, Z, E.g.row_ptr, E.g.sender, E.g.species,
+             E.val(E.r_id).data, go, E.val(out).data, E.val(E.r_id).grad, I(bwd));
+  }
+  void forward(Eng& E) override { run(E, false); }
+  void backward(Eng& E) override { run(E, true); }
+};
+
+struct MEnergy : MOp {
+  float scale;
+  double shift;
+  int64_t n_scaled;
+  std::vector<double> e0;
+  explicit MEnergy(const Params& p)
+      : scale(float(p.f("scale"))), shift(p.f("shift")), n_scaled(p.i("n_scaled")), e0(p.reals("e0")) {}
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::NodeScalar;
+    E.val(out).cols = 1;
+    E.energy_offsets.resize(e0.size());
+    std::vector<float> hi(e0.size()), lo(e0.size());
+    for (size_t k = 0; k < e0.size(); ++k) {
+      E.energy_offsets[k] = e0[k] + shift;
+      hi[k] = float(E.energy_offsets[k]);
+      lo[k] = float(E.energy_offsets[k] - double(hi[k]));
+    }
+    E.energy_offset_hi.upload(hi);
+    E.energy_offset_lo.upload(lo);
+  }
+  void forward(Eng& E) override {
+    const int64_t N = E.g.N;
+    const MBuf<float>& o = E.val(out).data;
+    E.zero(o, 0, N);
+    for (int64_t k = 0; k < n_scaled; ++k) E.run_1d(E.pso("k_axpy"), N, L(N), scale, E.val(in[size_t(k)]).data, o);
+    for (size_t k = size_t(n_scaled); k < in.size(); ++k)
+      E.run_1d(E.pso("k_axpy"), N, L(N), F(1.0), E.val(in[k]).data, o);
+  }
+  void backward(Eng& E) override {
+    const int64_t N = E.g.N;
+    for (size_t k = 0; k < in.size(); ++k)
+      if (E.val(in[k]).needs_grad)
+        E.run_1d(E.pso("k_axpy"), N, L(N), int64_t(k) < n_scaled ? scale : 1.0f, E.val(out).grad, E.val(in[k]).grad);
+  }
+};
+
+constexpr size_t kHeBudget = size_t(1) << 30;  // bytes of per-edge dE/dh the fused backward may keep
+
+struct MConv : MOp {
+  ConvOp host;
+  ConvDev c{};
+  MBuf<int32_t> itab;
+  MBuf<float> ftab;
+  int threads = 32;
+  id<MTLLibrary> jit = nil;  // model-specialised kernels (spline weights only); nil = generic kernels
+  bool jit_tried = false;
+  std::vector<int32_t> it;  // tables under construction
+  std::vector<float> ft;
+
+  template <class V>
+  int addi(const V& v) {
+    const int off = int(it.size());
+    for (auto x : v) it.push_back(int32_t(x));
+    return off;
+  }
+  template <class V>
+  int addf(const V& v) {
+    const int off = int(ft.size());
+    for (auto x : v) ft.push_back(float(x));
+    return off;
+  }
+
+  explicit MConv(const Params& p) : host(p) {
+    std::vector<int32_t> vin, vout, vw, vd1, vd2, vsh, vq0{0}, vM, vm1, vm2, vib, vibd;
+    std::vector<float> vcg;
+    for (const auto& I_ : host.ins) {
+      vin.push_back(to_i32(host.ir_in.b[size_t(I_.in_block)].off, "conv offset"));
+      vout.push_back(to_i32(host.ir_out.b[size_t(I_.out_block)].off, "conv offset"));
+      vw.push_back(to_i32(I_.w_off, "conv weight column"));
+      vd1.push_back(2 * host.ir_in.b[size_t(I_.in_block)].l + 1);
+      vd2.push_back(2 * host.ir_out.b[size_t(I_.out_block)].l + 1);
+      vsh.push_back(I_.sh_off);
+      for (size_t q = 0; q < I_.cg.size(); ++q) {
+        vM.push_back(I_.M[q]);
+        vm1.push_back(I_.m1[q]);
+        vm2.push_back(I_.m2[q]);
+        vcg.push_back(float(I_.cg[q]));
+      }
+      vq0.push_back(int32_t(vcg.size()));
+    }
+    for (auto& B : host.ir_in.b) {
+      vib.push_back(to_i32(B.off, "conv offset"));
+      vibd.push_back(2 * B.l + 1);
+    }
+    for (auto& B : host.ir_out.b)
+      if (B.mul != host.C) fail("conv: non-uniform channel count");
+    c.n_ins = int(host.ins.size());
+    c.C = int(host.C);
+    c.o_in_off = addi(vin); c.o_out_off = addi(vout); c.o_wcol = addi(vw); c.o_d1 = addi(vd1); c.o_d2 = addi(vd2);
+    c.o_sh_off = addi(vsh); c.o_q0 = addi(vq0); c.o_eM = addi(vM); c.o_em1 = addi(vm1); c.o_em2 = addi(vm2);
+    c.f_ecg = addf(vcg);
+    c.n_in_blk = int(vib.size());
+    c.o_ib_off = addi(vib); c.o_ib_d = addi(vibd);
+    c.in_dim = to_i32(host.ir_in.dim, "conv input width");
+    build_T_tables();
+    itab.upload(it);
+    ftab.upload(ft);
+    it.clear(); it.shrink_to_fit();
+    ft.clear(); ft.shrink_to_fit();
+    threads = pow2_at_least(c.C);
+    if (threads > 1024) fail("conv: more than 1024 channels");
+  }
+
+  // Pack the host convolution's pair schedule into the Metal integer/float tables.
+  void build_T_tables() {
+    const auto p = detail::pack_conv_schedule<float>(host);
+    c.nT = p.nT; c.nco = p.nco; c.nci = p.nci; c.slabs = p.slabs;
+    c.o_tptr = addi(p.tptr); c.o_pm2 = addi(p.pm2); c.f_pcg = addf(p.pcg);
+    c.o_tm1 = addi(p.tm1);
+    c.o_sk_ptr = addi(p.sk); c.o_sm1 = addi(p.sm1); c.o_sg_ptr = addi(p.sg); c.o_sord_t = addi(p.sord_t);
+    c.o_sord_M = addi(p.sord_M);
+    c.o_comp_ptr = addi(p.comp_ptr); c.o_grp_k = addi(p.grp_k); c.o_grp_t0 = addi(p.grp_t0); c.o_grp_t1 = addi(p.grp_t1);
+    c.o_ic_off = addi(p.ic_off); c.o_ic_d = addi(p.ic_d); c.o_ic_m = addi(p.ic_m);
+    c.o_oc_off = addi(p.oc_off); c.o_oc_d = addi(p.oc_d); c.o_oc_m = addi(p.oc_m);
+  }
+
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = host.ir_out;
+  }
+  size_t sh_fwd() const {
+    return sizeof(float) * (size_t(c.nco) * 32 + 2 * size_t(c.nT) + size_t(c.nci) * 32 + size_t(c.n_ins) * 32);
+  }
+  size_t sh_send_blk() const { return sizeof(float) * (size_t(c.in_dim) + 2 * size_t(c.nT)); }
+  size_t sh_send() const {
+    return sizeof(float) * (4 * (2 * size_t(c.nT) + size_t(c.n_ins) * 32) + 4 * size_t(c.nci) * 32);
+  }
+  size_t sh_recv(int nY) const { return sizeof(float) * size_t(nY + 1) * size_t(threads + 2 * (threads / 32)); }
+  void prepare(Eng& E) override {
+    if (sh_fwd() > E.max_tg_mem)
+      fail("conv: the forward kernel needs " + std::to_string(sh_fwd()) + " bytes of threadgroup memory (limit " +
+           std::to_string(E.max_tg_mem) + ")");
+    if (std::min(sh_send(), sh_send_blk()) > E.max_tg_mem)
+      fail("conv: the sender kernels exceed the threadgroup memory");
+    if (sh_recv(int(E.val(E.Y_id).cols)) > E.max_tg_mem)
+      fail("conv: the receiver kernel exceeds the threadgroup memory");
+    if (env_flag("TM_DEBUG") && !jit_tried) {
+      size_t q = 0;
+      for (const auto& I_ : host.ins) q += I_.cg.size();
+      fprintf(stderr, "metal conv: %d paths, %zu CG entries, %d (M,m1) pairs, C=%d, in comps %d, out comps %d\n", c.n_ins, q,
+              c.nT, c.C, c.nci, c.nco);
+    }
+    if (!jit_tried) {
+      jit_tried = true;
+      if (!env_off("TM_JIT")) {
+        try {
+          jit = E.compile(metal_src::gen_conv_src(host, int(E.val(E.Y_id).cols), env_flag("TM_FUSE")), "specialised convolution",
+                          !env_off("TM_FASTMATH"));
+        } catch (const std::exception& ex) {
+          fprintf(stderr, "turbomace: %s\n", ex.what());
+          E.notify("a convolution layer could not use the model-specialised Metal kernels (see the message on "
+                   "standard error): using the generic Metal kernels, which are several times slower");
+        }
+      }
+    }
+  }
+  int64_t sh_recv_jit(int nY) const { return int64_t(sizeof(float)) * 2 * (nY + 1) * (threads / 32); }
+
+  // weights come from the spline table (per-edge location) or from a materialised edge value (Att block)
+  void run_fwd(Eng& E) {
+    MValue& Wv = E.val(in[2]);
+    ConvDev cc = c;
+    MRadial* R = Wv.provider ? radial_of(E, in[2]) : nullptr;
+    cc.use_wm = R ? 0 : 1;
+    cc.wstride = R ? 0 : int(Wv.cols);
+    const MValue& Yv = E.val(in[1]);
+    if (jit && R) {
+      E.run_1d(E.pso("conv_fwd_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(R->host.n_out), R->table,
+               E.g.row_ptr, E.g.sender, R->loc_idx, R->loc_t, Yv.data, E.val(in[0]).data, E.val(out).data);
+      return;
+    }
+    E.run_groups(E.pso("k_conv_fwd"), E.g.N * c.slabs, 128, sh_fwd(), L(E.g.N), cc, itab, ftab,
+                 R ? R->table : E.none_f(), L(R ? R->host.n_out : 0), E.g.row_ptr, E.g.sender,
+                 R ? R->loc_idx : E.none, R ? R->loc_t : E.none_f(), R ? E.none_f() : Wv.data, Yv.data,
+                 I(Yv.cols), E.val(in[0]).data, E.val(out).data);
+  }
+  void forward(Eng& E) override {
+    if (E.g.N == 0) return;
+    run_fwd(E);
+  }
+  void backward(Eng& E) override {
+    if (E.g.N == 0) return;
+    MValue& Hv = E.val(in[0]);
+    MValue& Yv = E.val(in[1]);
+    MValue& Wv = E.val(in[2]);
+    const int nY = int(Yv.cols);
+    MRadial* R = Wv.provider ? radial_of(E, in[2]) : nullptr;
+    ConvDev cc = c;
+    cc.use_wm = R ? 0 : 1;
+    cc.wstride = R ? 0 : int(Wv.cols);
+    cc.J = int(std::max<int64_t>(1, std::min<int64_t>(8, (256 + E.g.N - 1) / E.g.N)));
+    if (const char* jv = std::getenv("TM_RECV_J")) cc.J = std::max(1, std::atoi(jv));
+    const MBuf<float>& tbl = R ? R->table : E.none_f();
+    const int64_t n_out = R ? R->host.n_out : 0;
+    if (jit && R) {
+      // The receiver pass also stores dE/dh per edge, so the sender pass is a plain sum and does not read the
+      // spline table again (unless the per-edge buffer would exceed the budget).
+      const int64_t he_elems = E.g.E * c.nci * int64_t(c.C);
+      const bool use_he = Hv.needs_grad && size_t(he_elems) * sizeof(float) <= kHeBudget && env_flag("TM_FUSE");  // fused is opt-in: the sender pass got cheap with float4 rows
+      if (use_he) E.he.ensure(size_t(he_elems));
+      E.run_groups(E.pso("conv_recv_jit", jit), E.g.N * cc.J, threads, size_t(sh_recv_jit(nY)), L(E.g.N), I(c.C),
+                   I(cc.J), L(n_out), tbl, E.g.row_ptr, E.g.sender, R->loc_idx, R->loc_t, R->loc_ih, Yv.data,
+                   Hv.data, E.val(out).grad, Yv.grad, E.val(E.r_id).grad, use_he ? E.he : E.none_f(), I(use_he));
+      E.mark("conv receiver pass");
+      if (use_he)
+        E.run_1d(E.pso("k_conv_gather_he"), E.g.N * c.slabs * 32, L(E.g.N), cc, itab, E.g.send_ptr, E.g.send_edges,
+                 R->loc_idx, E.he, Hv.grad);
+      else if (Hv.needs_grad)
+        E.run_1d(E.pso("conv_send_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(n_out), tbl, E.g.send_ptr,
+                 E.g.send_edges, E.g.receiver, R->loc_idx, R->loc_t, Yv.data, E.val(out).grad, Hv.grad);
+      E.mark("conv sender pass");
+      return;
+    }
+    E.run_groups(E.pso("k_conv_bwd_recv"), E.g.N * cc.J, threads, sh_recv(nY), L(E.g.N), cc, itab, ftab, tbl,
+                 L(n_out), E.g.row_ptr, E.g.sender, R ? R->loc_idx : E.none, R ? R->loc_t : E.none_f(),
+                 R ? R->loc_ih : E.none_f(), R ? E.none_f() : Wv.data,
+                 (!R && Wv.needs_grad) ? Wv.grad : E.none_f(), I(!R && Wv.needs_grad), Yv.data, I(nY), Hv.data,
+                 E.val(out).grad, Yv.grad, E.val(E.r_id).grad);
+    if (!Hv.needs_grad) return;
+    const bool blk = E.g.N >= 160 ? sh_send_blk() <= E.max_tg_mem : sh_send() > E.max_tg_mem;
+    if (blk)
+      E.run_groups(E.pso("k_conv_bwd_send_blk"), E.g.N, threads, sh_send_blk(), L(E.g.N), cc, itab, ftab, tbl,
+                   L(n_out), E.g.send_ptr, E.g.send_edges, E.g.receiver, R ? R->loc_idx : E.none,
+                   R ? R->loc_t : E.none_f(), R ? E.none_f() : Wv.data, Yv.data, I(nY), E.val(out).grad, Hv.grad);
+    else
+      E.run_groups(E.pso("k_conv_bwd_send"), E.g.N * c.slabs, 128, sh_send(), L(E.g.N), cc, itab, ftab, tbl,
+                   L(n_out), E.g.send_ptr, E.g.send_edges, E.g.receiver, R ? R->loc_idx : E.none,
+                   R ? R->loc_t : E.none_f(), R ? E.none_f() : Wv.data, Yv.data, I(nY), E.val(out).grad, Hv.grad);
+  }
+};
+
+struct MSymcon : MOp {
+  SymconOp host;
+  SymDev d{};
+  MBuf<int32_t> comp_off, comp_d, comp_m, el_slot;
+  struct Blk {
+    SymBlockDev dev{};
+    MBuf<int32_t> parent, last, pM, pmono;
+    MBuf<float> coef;
+    MBuf<float> coef_jit;  // the coefficients in the order the specialised kernels consume them
+  };
+  std::vector<Blk> blks;
+  int threads = 32;
+  id<MTLLibrary> lib = nil;
+  id<MTLLibrary> jit = nil;  // monomials and entries baked in; nil = generic kernels
+  bool jit_tried = false;
+  MBuf<int32_t> tile_start, tile_n;  // slot-uniform tiles of up to 8 atoms for the specialised kernels
+  int n_tiles = 0;
+  int64_t tiles_epoch = -1;
+  explicit MSymcon(const Params& p) : host(p) {
+    std::vector<int32_t> co, cd;
+    for (int i = 0; i < host.n_comp; ++i) {
+      co.push_back(to_i32(host.ir_in.b[size_t(host.comp_block[size_t(i)])].off, "symcon offset"));
+      cd.push_back(2 * host.ir_in.b[size_t(host.comp_block[size_t(i)])].l + 1);
+    }
+    comp_off.upload(co);
+    comp_d.upload(cd);
+    comp_m.upload(host.comp_m);
+    d.C = int(host.C);
+    d.n_comp = int(host.n_comp);
+    d.agnostic = host.agnostic;
+    threads = pow2_at_least(d.C);
+    if (threads > 1024) fail("symcon: more than 1024 channels");
+    blks.resize(host.blocks.size());
+  }
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = host.ir_out;
+  }
+  void prepare(Eng& E) override {
+    host.prepare_coefs(E.n_elements, E.present);
+    el_slot.upload(host.el_slot);
+    int max_store = 1, max_d = 1;
+    for (size_t b = 0; b < host.blocks.size(); ++b) {
+      const auto& B = host.blocks[b];
+      Blk& K = blks[b];
+      int n_store = 0;
+      for (auto pr : B.parent) n_store = std::max(n_store, pr + 1);
+      K.parent.upload(B.parent);
+      K.last.upload(B.last);
+      K.pM.upload(B.pM);
+      K.pmono.upload(B.pmono);
+      K.coef.upload(B.coef);
+      K.dev.L = B.L;
+      K.dev.n_store = n_store;
+      K.dev.P = to_i32(int64_t(B.pM.size()), "symcon entries");
+      K.dev.out_off = to_i32(host.ir_out.b[b].off, "symcon offset");
+      max_store = std::max(max_store, n_store);
+      max_d = std::max(max_d, 2 * B.L + 1);
+    }
+    std::ostringstream s;
+    s << "#include <metal_stdlib>\nusing namespace metal;\ntypedef float fp;\n#define SYM_NCOMP " << std::max(1, d.n_comp)
+      << "\n#define SYM_NSTORE " << max_store << "\n#define SYM_MAXD " << max_d << "\n"
+      << metal_src::kSymcon;
+    lib = E.compile(s.str(), "symmetric contraction");
+    if (!jit_tried) {
+      jit_tried = true;
+      build_jit(E);
+    }
+    if (jit) permute_coefficients();  // the coefficients change with the present elements
+  }
+  // tiles of up to kSymTile consecutive atoms that share an element (atoms are sorted by element)
+  void build_tiles(Eng& E) {
+    if (tiles_epoch == E.epoch) return;
+    std::vector<int32_t> ts, tn;
+    const auto& ep = E.g.elem_ptr_h;
+    for (size_t e = 0; e + 1 < ep.size(); ++e)
+      for (int64_t a = ep[e]; a < ep[e + 1]; a += metal_src::kSymTile) {
+        ts.push_back(int32_t(a));
+        tn.push_back(int32_t(std::min<int64_t>(metal_src::kSymTile, ep[e + 1] - a)));
+      }
+    n_tiles = int(ts.size());
+    tile_start.upload(ts);
+    tile_n.upload(tn);
+    tiles_epoch = E.epoch;
+  }
+  void run_jit(Eng& E, id<MTLComputePipelineState> pj, bool bwd) {
+    auto e = E.encoder();
+    [e setComputePipelineState:pj];
+    int i = 0;
+    set_arg(e, i++, L(E.g.N)); set_arg(e, i++, I(d.C)); set_arg(e, i++, E.g.species); set_arg(e, i++, el_slot);
+    set_arg(e, i++, tile_start); set_arg(e, i++, tile_n); set_arg(e, i++, E.val(in[0]).data);
+    set_arg(e, i++, bwd ? E.val(out).grad : E.val(out).data);
+    for (auto& K : blks) set_arg(e, i++, K.coef_jit);
+    if (bwd) set_arg(e, i++, E.val(in[0]).grad);
+    const int slabs = (d.C + 31) / 32;
+    [e setThreadgroupMemoryLength:size_t(2 * metal_src::kSymChunk * 32) * sizeof(float) atIndex:0];
+    [e dispatchThreadgroups:MTLSizeMake(NSUInteger(n_tiles) * NSUInteger(slabs), 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(NSUInteger(metal_src::kSymTile) * 32, 1, 1)];
+  }
+  // coefficient table in the consumption order of the specialised kernels: [slot][rank][C]
+  void permute_coefficients() {
+    for (size_t b = 0; b < host.blocks.size(); ++b) {
+      const auto& B = host.blocks[b];
+      const std::vector<int> order = metal_src::sym_entry_order(B);
+      const size_t P = B.pM.size(), C = size_t(d.C);
+      if (P == 0 || B.coef.empty()) continue;
+      const size_t n_slots = B.coef.size() / (P * C);
+      blks[b].coef_jit.ensure(B.coef.size());
+      float* dst = blks[b].coef_jit.p();
+      for (size_t sl = 0; sl < n_slots; ++sl)
+        for (size_t k = 0; k < P; ++k)
+          for (size_t u = 0; u < C; ++u) dst[(sl * P + k) * C + u] = float(B.coef[(sl * P + size_t(order[k])) * C + u]);
+    }
+  }
+  void build_jit(Eng& E) {
+    if (env_off("TM_JIT")) return;
+    // keep the generated code small: very large monomial sets use the generic kernels
+    size_t total = 0;
+    bool small = host.n_comp <= 64 && host.blocks.size() <= 16;
+    for (const auto& B : host.blocks) {
+      int n_store = 0;
+      for (auto pr : B.parent) n_store = std::max(n_store, pr + 1);
+      if (n_store > 160 || B.pM.size() > 1500) small = false;
+      total += B.pM.size() + size_t(n_store);
+    }
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "metal symcon: %d components, %zu blocks, %zu entries+stored in total, specialised: %s\n", int(host.n_comp),
+              host.blocks.size(), total, (small && total <= 4000) ? "yes" : "no");
+    if (!small || total > 4000) {
+      E.notify("the symmetric contraction of this model is too large for the model-specialised Metal kernels "
+               "(limits: 160 stored monomials, 1500 entries per block, 64 input components, 4000 in total): "
+               "using the generic Metal kernels, which are much slower");
+      return;
+    }
+    try {
+      jit = E.compile(metal_src::gen_symcon_src(host), "specialised symmetric contraction", !env_off("TM_FASTMATH"));
+    } catch (const std::exception& ex) {
+      fprintf(stderr, "turbomace: %s\n", ex.what());
+      E.notify("the symmetric contraction could not use the model-specialised Metal kernels (see the message on "
+               "standard error): using the generic Metal kernels, which are much slower");
+    }
+  }
+  void forward(Eng& E) override {
+    if (E.g.N == 0) return;
+    if (jit) {
+      build_tiles(E);
+      auto pj = E.pso("symcon_fwd_jit", jit);
+      run_jit(E, pj, false);
+      return;
+    }
+    auto p = E.pso("k_symcon_fwd", lib);
+    for (auto& K : blks)
+      E.run_groups(p, E.g.N, threads, 0, L(E.g.N), d, K.dev, comp_off, comp_d, comp_m, el_slot, E.g.species,
+                   K.parent, K.last, K.pM, K.pmono, K.coef, E.val(in[0]).data, E.val(out).data);
+  }
+  void backward(Eng& E) override {
+    if (E.g.N == 0 || !E.val(in[0]).needs_grad) return;
+    if (jit) {
+      build_tiles(E);
+      auto pj = E.pso("symcon_bwd_jit", jit);
+      run_jit(E, pj, true);
+      return;
+    }
+    auto p = E.pso("k_symcon_bwd", lib);
+    for (auto& K : blks)
+      E.run_groups(p, E.g.N, threads, 0, L(E.g.N), d, K.dev, comp_off, comp_d, comp_m, el_slot, E.g.species,
+                   K.parent, K.last, K.pM, K.pmono, K.coef, E.val(in[0]).data, E.val(out).grad,
+                   E.val(in[0]).grad);
+  }
+};
+
+struct MEdgeMlp : MOp {
+  RadialOp host;  // basis parameters
+  BasisDev B{};
+  MBuf<float> bw, radii;
+  std::vector<MBuf<float>> W;
+  std::vector<int64_t> width;
+  std::vector<int> act;
+  std::vector<float> cst;
+  int64_t nb, K;
+  float r_max;
+  MBuf<float> F_, dF, cut, dcut, G, Gp, gF;
+  std::vector<MBuf<float>> Z, Hs;
+  explicit MEdgeMlp(const Params& p) : host(p) {
+    nb = host.n_basis;
+    K = p.i("n_out");
+    r_max = float(p.f("r_max"));
+    const auto& a = p.ints("mlp_acts");
+    const auto& cs = p.reals("mlp_csts");
+    for (size_t j = 0; j < a.size(); ++j) {
+      const std::string key = j == 0 ? "w_r" : "w" + std::to_string(j);
+      MBuf<float> w;
+      w.upload(p.reals(key));
+      W.push_back(std::move(w));
+      width.push_back(p.shape.at(key)[1]);
+      act.push_back(int(a[j]));
+      cst.push_back(float(cs[j]));
+    }
+    Z.resize(W.size());
+    Hs.resize(W.size());
+    bw.upload(host.bw.empty() ? std::vector<double>{0.0} : host.bw);
+    radii.upload(host.radii.empty() ? std::vector<double>{0.0} : host.radii);
+    B.basis = host.basis; B.n_basis = int(nb); B.cut_p = host.cut_p; B.transform = host.transform;
+    B.apply_cutoff = host.apply_cutoff; B.prefactor = float(host.prefactor); B.gcoeff = float(host.gcoeff);
+    B.cut_rmax = float(host.cut_rmax); B.tq = float(host.tq); B.tp = float(host.tp); B.ta = float(host.ta);
+    B.talpha = float(host.talpha);
+  }
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::Edge;
+    E.val(out).cols = K;
+  }
+  void forward(Eng& E) override {
+    const int64_t Ne = E.g.E;
+    if (Ne == 0) return;
+    F_.ensure(size_t(Ne * nb)); dF.ensure(size_t(Ne * nb)); cut.ensure(size_t(Ne)); dcut.ensure(size_t(Ne));
+    E.run_1d(E.pso("k_mlp_feats"), Ne, L(Ne), B, bw, radii, E.g.sender, E.g.receiver, E.g.species,
+             E.val(E.r_id).data, F_, dF, cut, dcut);
+    const size_t Lr = W.size();
+    Z[0].ensure(size_t(Ne * width[0]));
+    E.gemm(false, false, Ne, width[0], nb, 1.0f, at(F_), nb, at(W[0]), width[0], 0.0f, at(Z[0]), width[0]);
+    E.run_1d(E.pso("k_mlp_addnodes"), Ne * width[0], L(Ne), L(width[0]), E.g.sender, E.g.receiver,
+             E.val(in[1]).data, E.val(in[2]).data, Z[0]);
+    for (size_t j = 0; j < Lr; ++j) {
+      const int64_t n = Ne * width[j];
+      Hs[j].ensure(size_t(n));
+      if (act[j] >= 0) {
+        E.run_1d(E.pso("k_act"), n, L(n), I(act[j]), cst[j], Z[j], Hs[j]);
+      } else {  // identity: y = 1 * x
+        E.run_1d(E.pso("k_act"), n, L(n), I(0), 1.0f, Z[j], Hs[j]);
+      }
+      if (j + 1 < Lr) {
+        Z[j + 1].ensure(size_t(Ne * width[j + 1]));
+        E.gemm(false, false, Ne, width[j + 1], width[j], 1.0f, at(Hs[j]), width[j], at(W[j + 1]), width[j + 1], 0.0f,
+               at(Z[j + 1]), width[j + 1]);
+      }
+    }
+    E.run_1d(E.pso("k_mlp_out"), Ne * K, L(Ne), L(K), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut,
+             Hs[Lr - 1], E.val(out).data);
+  }
+  void backward(Eng& E) override {
+    const int64_t Ne = E.g.E, N = E.g.N;
+    if (Ne == 0) return;
+    const size_t Lr = W.size();
+    const MBuf<float>& gr = E.val(E.r_id).grad;
+    int64_t maxw = 0;
+    for (auto w : width) maxw = std::max(maxw, w);
+    G.ensure(size_t(Ne * maxw));
+    Gp.ensure(size_t(Ne * maxw));
+    E.run_1d(E.pso("k_mlp_gout"), Ne, L(Ne), L(K), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut, dcut,
+             E.val(out).grad, Hs[Lr - 1], G, gr);
+    for (size_t j = Lr; j-- > 0;) {
+      if (act[j] >= 0)
+        E.run_1d(E.pso("k_mlp_dact"), Ne * width[j], L(Ne * width[j]), I(act[j]), cst[j], Z[j], G);
+      if (j == 0) break;
+      E.gemm(false, true, Ne, width[j - 1], width[j], 1.0f, at(G), width[j], at(W[j]), width[j], 0.0f, at(Gp),
+             width[j - 1]);
+      std::swap(G, Gp);
+    }
+    gF.ensure(size_t(Ne * nb));
+    E.gemm(false, true, Ne, nb, width[0], 1.0f, at(G), width[0], at(W[0]), width[0], 0.0f, at(gF), nb);
+    E.run_1d(E.pso("k_mlp_gr"), Ne, L(Ne), I(nb), gF, dF, gr);
+    MValue& Av = E.val(in[1]);
+    MValue& Bv = E.val(in[2]);
+    if (N && (Av.needs_grad || Bv.needs_grad))
+      E.run_1d(E.pso("k_mlp_gnodes"), N * width[0], L(N), L(width[0]), E.g.send_ptr, E.g.send_edges, E.g.row_ptr, G,
+               Av.needs_grad ? Av.grad : E.none_f(), Bv.needs_grad ? Bv.grad : E.none_f(), I(Av.needs_grad),
+               I(Bv.needs_grad));
+  }
+};
+
+struct MNodeInput : MOp {
+  Irreps ir;
+  explicit MNodeInput(const Params& p) : ir(Irreps::from(p.ints("irreps_out"))) {}
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = ir;
+  }
+  void forward(Eng& E) override {  // host gather (unified memory), before the command buffer is committed
+    auto it = E.inputs.find(out);
+    const int64_t N = E.g.N, D = ir.dim;
+    if (it == E.inputs.end() || int64_t(it->second.size()) != N * D) fail("node_input: missing or wrong-size input");
+    float* dst = E.val(out).data.p();
+    const double* src = it->second.data();
+    const int64_t* perm = E.node_perm.data();
+    par_for(N, [&](int64_t j) {
+      for (int64_t k = 0; k < D; ++k) dst[j * D + k] = float(src[perm[j] * D + k]);
+    });
+  }
+};
+
+}  // namespace
+
+namespace metal_impl {
+
+std::unique_ptr<MOp> make_metal_op(const std::string& kind, const Params& p) {
+  if (kind == "embed") return std::make_unique<MEmbed>(p);
+  if (kind == "linear") return std::make_unique<MLinear>(p, false);
+  if (kind == "elem_linear") return std::make_unique<MLinear>(p, true);
+  if (kind == "add") return std::make_unique<MAdd>();
+  if (kind == "act") return std::make_unique<MAct>(p);
+  if (kind == "gate") return std::make_unique<MGate>(p);
+  if (kind == "radial") return std::make_unique<MRadialOp>(p);
+  if (kind == "edge_sum") return std::make_unique<MEdgeSum>(p);
+  if (kind == "node_div") return std::make_unique<MNodeDiv>(p);
+  if (kind == "zbl") return std::make_unique<MZbl>(p);
+  if (kind == "energy") return std::make_unique<MEnergy>(p);
+  if (kind == "conv") return std::make_unique<MConv>(p);
+  if (kind == "symcon") return std::make_unique<MSymcon>(p);
+  if (kind == "edge_mlp") return std::make_unique<MEdgeMlp>(p);
+  if (kind == "node_input") return std::make_unique<MNodeInput>(p);
+  fail("unknown op '" + kind + "'");
+}
+
+// forward ops and (when forces or the virial are wanted) the backward pass, encoded into the command
+// buffer; returns whether a backward pass was encoded
+bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, bool prof,
+                    std::vector<std::pair<std::string, double>>& times) {
+  E.prof_on = prof;
+  E.prof_times = &times;
+  {
+    auto step = [&](const std::string& name, auto&& fn) {
+      if (!prof) {
+        fn();
+        return;
+      }
+      fn();
+      E.flush();
+      times.push_back({name, E.last_gpu_ms});
+    };
+    for (auto& op : E.ops) step("fwd " + op->tag, [&] { op->forward(E); });
+
+    const bool want_grad = need_grad && E.values[size_t(E.E_id)].needs_grad;
+    if (want_grad) {
+      step("bwd init", [&] {
+        E.zero(E.grad_arena, 0, E.grad_arena_used);
+        if (N) E.run_1d(E.pso("k_fill"), N, L(N), F(1.0), E.values[size_t(E.E_id)].grad);
+      });
+      for (auto it = E.ops.rbegin(); it != E.ops.rend(); ++it) {
+        bool any = false;
+        for (int i : (*it)->in) any = any || E.val(i).needs_grad;
+        if (any) step("bwd " + (*it)->tag, [&] { (*it)->backward(E); });
+      }
+    }
+    return want_grad;
+  }
+}
+
+}  // namespace metal_impl
+
+}  // namespace turbomace

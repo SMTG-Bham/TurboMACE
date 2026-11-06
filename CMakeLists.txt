@@ -23,7 +23,7 @@ execute_process(
 find_package(nanobind CONFIG REQUIRED)
 
 # ---------------------------------------------------------------- core sources
-file(GLOB TM_CPU_SOURCES CONFIGURE_DEPENDS cpp/src/*.cpp cpp/src/cpu/*.cpp)
+file(GLOB TM_CPU_SOURCES CONFIGURE_DEPENDS cpp/src/common/*.cpp cpp/src/cpu/*.cpp)
 nanobind_add_module(_core NB_STATIC cpp/bindings/module.cpp cpp/bindings/engine_f32_binding.cpp ${TM_CPU_SOURCES})
 target_include_directories(_core PRIVATE cpp/include)
 target_compile_options(_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wno-unknown-pragmas>)
@@ -215,8 +215,10 @@ if(TM_WITH_METAL)
   set(CMAKE_OBJCXX_STANDARD 20)
   set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
   # shaders are compiled at run time (newLibraryWithSource): only the Metal frameworks are needed
-  target_sources(_core PRIVATE cpp/src/metal/metal_engine.mm cpp/bindings/metal_binding.cpp)
-  set_source_files_properties(cpp/src/metal/metal_engine.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-O3")
+  set(TM_METAL_SOURCES cpp/src/metal/metal_engine.mm cpp/src/metal/metal_pipelines.mm
+                       cpp/src/metal/metal_encode.mm cpp/src/metal/metal_device.mm)
+  target_sources(_core PRIVATE ${TM_METAL_SOURCES} cpp/bindings/metal_binding.cpp)
+  set_source_files_properties(${TM_METAL_SOURCES} PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-O3")
   target_link_libraries(_core PRIVATE "-framework Metal" "-framework MetalPerformanceShaders"
                                       "-framework Foundation")
   target_compile_definitions(_core PRIVATE TURBOMACE_METAL)

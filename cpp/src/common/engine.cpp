@@ -7,9 +7,9 @@
 #include <cstdlib>
 #include <limits>
 
-#include "arena_plan.hpp"
-#include "halo_schedule.hpp"
-#include "graph_metadata.hpp"
+#include "../arena_plan.hpp"
+#include "../halo_schedule.hpp"
+#include "../graph_metadata.hpp"
 #include "turbomace/env.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "turbomace/parallel.hpp"
