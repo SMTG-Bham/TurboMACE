@@ -152,3 +152,27 @@ def test_metal_tm_jit_off_is_a_choice_not_a_fallback(case, monkeypatch):
         tm = load(prog, device="metal", precision="fp32", spline_tol=1e-6)
         engine_on_oracle_graph(tm, o)
         assert tm.notices == []
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_polar_phase_tables_over_budget_warn_and_match(monkeypatch, precision):
+    """Polar models on the CPU: k-space phase tables over TM_LR_MB are recomputed in every pass, with a notice."""
+    from support.polar_cases import oracle_skip, structures, with_inputs
+
+    reason = oracle_skip()
+    if reason:
+        pytest.skip(reason)
+    from turbomace._testing import make_polar_model
+
+    prog = export_model(make_polar_model())
+    ats = with_inputs(structures())
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        ref = load(prog, radial="exact", precision=precision).compute(ats)
+    monkeypatch.setenv("TM_LR_MB", "0")
+    tm = load(prog, radial="exact", precision=precision)
+    with pytest.warns(TurboMACEWarning, match="phase tables exceed TM_LR_MB") as rec:
+        res = tm.compute(ats)
+    assert len(rec) == 1
+    for k in ("energy", "forces", "stress"):
+        assert np.allclose(res[k], ref[k], rtol=1e-12 if precision == "fp64" else 1e-6, atol=1e-12), k

@@ -22,6 +22,7 @@ def _compare(path):
         assert meta[k] == v, k
     assert meta["atomic_numbers"] == list(prog.meta["atomic_numbers"])
     assert meta["node_inputs"] == any(o.op == "node_input" for o in prog.ops)
+    assert meta["long_range"] == any(o.op in ("lr_feat", "lr_energy") for o in prog.ops)
     assert len(ops) == len(rec.ops)
     for j, ((kind, ins, out, ints, reals), (k2, i2, o2, I2, F2)) in enumerate(zip(rec.ops, ops)):
         assert (kind, ins, out) == (k2, i2, o2), j
@@ -48,6 +49,22 @@ def test_native_reader_matches_lower(tmp_path, name):
     for head in kw.get("heads") or [None]:
         path = str(tmp_path / f"{name}_{head}.tmace")
         export_model(model, head=head).save(path)
+        _compare(path)
+
+
+def test_native_reader_matches_lower_polar(tmp_path):
+    """Polar programs (the long-range ops' parameters) read natively as lowered in Python."""
+    from support.polar_cases import CONFIGS, oracle_skip
+
+    reason = oracle_skip()
+    if reason:
+        pytest.skip(reason)
+    from turbomace._testing import make_polar_model
+    from turbomace.export.mace_export import export_model
+
+    for name, kw in CONFIGS.items():
+        path = str(tmp_path / f"polar_{name}.tmace")
+        export_model(make_polar_model(**kw)).save(path)
         _compare(path)
 
 
