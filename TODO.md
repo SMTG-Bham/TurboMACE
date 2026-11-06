@@ -24,8 +24,8 @@ notebook up to early November 2026.
 ## Needed to back the accuracy and speed claims
 - [ ] Run real trained models, not only synthetic ones: MACE-MP-0 small, OFF23, a
       real multihead model, a real embedding-spec model (OMOL) or NonLinear block. Check accuracy against
-      mace-torch and speed on CPU, CUDA and Metal. (MPA-0 medium: `tests/test_mace_mpa.py` on CPU/CUDA with
-      `TM_MPA0_MODEL`, #23 density, PERF_NOTES; not yet on Metal.)
+      mace-torch and speed on CPU, CUDA and Metal. (MPA-0 medium: `tests/parity/test_mace_mpa.py` on CPU/CUDA
+      with `TM_MPA0_MODEL`, #23 density, PERF_NOTES; not yet on Metal.)
 - [ ] Density blocks (#23 density follow-up, proposals in PERF_NOTES): fold `node_div` into its consumer
       (the symmetric contraction's load of A, or the first layer's skip `elem_linear`) and `edge_sum`'s
       forward
@@ -124,10 +124,10 @@ this section; the finished parts are in `CHANGELOG.md`.
    in `relax`/`md`/`compute` relies on; other CUDA runtime failures invalidate the engine and require reload;
    capture cleanup, constructor resources and NVRTC module/program ownership are exception-safe. Tests inject
    `cudaMalloc` failure after capture: out of memory leaves the same engine correct, another error code
-   rejects reuse until a fresh engine is loaded (`tests/test_cuda_resources.py`). Transactional recovery from
-   other runtime failures remains unsupported. Caller arithmetic can still overflow before `ensure`. Very
-   large valid image enumerations need resource-admission limits; partial-PBC native cells still need a fully
-   invertible cell.
+   rejects reuse until a fresh engine is loaded (`tests/backends/cuda/test_cuda_resources.py`). Transactional
+   recovery from other runtime failures remains unsupported. Caller arithmetic can still overflow before
+   `ensure`. Very large valid image enumerations need resource-admission limits; partial-PBC native cells
+   still need a fully invertible cell.
 5. **fp32 total energies with large atomic offsets:** CPU/CUDA now assemble final energies in double,
    independently of float feature storage; Metal host outputs preserve double offsets too. Regression tests
    compare offset changes, node/system energies and unchanged derivatives. Resident MPS outputs remain float32
@@ -135,7 +135,7 @@ this section; the finished parts are in `CHANGELOG.md`.
    already-rounded node outputs.
 6. **Before trusting accelerated simulations:** E19 phonon/Hessian convergence with displacement sweeps (cubic
    Hermite is not generally C2); E20 pressure across neighbour rebuild cycles (done for `turbomace.md` NpT:
-   `test_md_npt_reuse_matches_fresh_lists`, long runs in `docs/workflow/md.md`); E21 ensemble distributions
+   `test_md_npt_reuse_matches_fresh_lists`, long runs in `docs/guide/md.md`); E21 ensemble distributions
    and effective samples per second, not mean temperature or short NVE runs.
 7. **Numerical controls worth keeping in the qualification suite:** independent-system translation, rotation,
    permutation and batch-splitting tests. Translating by 1e9 Å moves exact forces about 3e-8 eV/Å
@@ -231,13 +231,13 @@ coefficients per edge.
       `model.py` (`_add_host_dispersion`) does, in float64. Resident MPS tensors (`compute_device`) would need
       a
       copy to the host or a float32 GPU port. Lift the `ValueError` in `TurboMACE.__init__`, test against
-      `tests/test_dispersion_cpu.py`'s references on the M1 Max and document it in
+      `tests/dispersion/test_dispersion_cpu.py`'s references on the M1 Max and document it in
       `docs/guide/dispersion.md`.
 - [ ] Per-system joint-embedding rows on Metal (Mac follow-up to the #23 embedding work; CPU/CUDA done): Metal
       models still evaluate per-atom rows in numpy and upload `[N, D]` doubles on every call. Give
       `MetalEngine::set_input` a `per_system` flag and gather `inputs[id][system[j]]` in `MNodeInput` (host
       memory, the graph's internal `system`), then drop the `not self.is_metal` guard of `_hx_per_system` in
-      `model.py`; `tests/test_embedding_engine.py` shows the checks to port.
+      `model.py`; `tests/backends/test_embedding_engine.py` shows the checks to port.
 - [ ] #23 work not yet on Metal: `nl_gate` (Metal keeps the three ops), a fused readout (dispatch-bound small
       systems, no graph replay), the engine-owned graph / `release_workspace` / `memory_report` API, and the
       depth-first union-walk symmetric contraction.
@@ -272,7 +272,7 @@ coefficients per edge.
 - Benchmarks: `bench/configs/metal.json` (20 cases, `device: metal`, fp32; `scope: mps` for resident MPS
   tensors, torch-sim on `mps`) and `bench/baselines/m1max-metal.json`.
 - Metal fallback notices: tested for the symmetric contraction beyond the specialisation limits
-  (`tests/test_fallback_warnings.py`, a 16-component correlation-4 model).
+  (`tests/backends/test_fallback_warnings.py`, a 16-component correlation-4 model).
 
 ## Features and scope
 - [ ] Host dispersion performance (#23 follow-up): ATM is ~0.1 us per triangle and thread (D4+ATM on 320-atom
@@ -283,13 +283,12 @@ coefficients per edge.
 - [ ] LAMMPS follow-ups (#40): Metal engine (needs a halo exchange there), per-atom virials, a 2-node scaling
   run.
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
-      boundaries in `turbomace.dd`. Single-device batched RATTLE (`FixBondLengths`) and the other constraints
-      (`FixAtoms`, `FixCom`, lines, planes, restraints, `FixSymmetry` for relax, `FixInternals`) are in
-      `turbomace.constraints` (#45); still missing: constraints with `domains` (per-atom ones could follow
-      their
-      atoms by id; bonds need both atoms on a rank or a cross-rank solver), with a barostat (molecular scaling
-      of
-      rigid molecules), `FixSymmetry` in MD and `FixInternals` with a variable cell.
+      boundaries in `turbomace.domain_decomposition`. Single-device batched RATTLE (`FixBondLengths`) and the
+      other constraints (`FixAtoms`, `FixCom`, lines, planes, restraints, `FixSymmetry` for relax,
+      `FixInternals`) are in `turbomace.constraints` (#45); still missing: constraints with `domains`
+      (per-atom ones could follow their atoms by id; bonds need both atoms on a rank or a cross-rank solver),
+      with a barostat (molecular scaling of rigid molecules), `FixSymmetry` in MD and `FixInternals` with a
+      variable cell.
 - [ ] #45 leftovers after the remaining items (VECLangevin, ContourExploration, ConjugateGradient,
   GradientDescent,
       RFO, TrustRegionQuasiNewton, GPMin, FixInternals): model composition and long-range electrostatics (item 16)
@@ -299,13 +298,12 @@ coefficients per edge.
       implemented; the new optimisers and `ContourExploration` do not run with `domains=`; the iterative
       constraint
       solvers check convergence once per batch, so batches agree with single runs only to their tolerance.
-- [ ] `turbomace.dd` load balancing (#43) is still a tensor-product grid: work that varies along two axes at
-  once
-      (a sphere in water) balances only per slab; a staggered grid or recursive bisection would need neighbour
-      lists of more than 26 domains.
+- [ ] `turbomace.domain_decomposition` load balancing (#43) is still a tensor-product grid: work that varies
+      along two axes at once (a sphere in water) balances only per slab; a staggered grid or recursive
+      bisection would need neighbour lists of more than 26 domains.
 - [ ] Mixed heads in one batch; per-atom virials; a torch op with second derivatives or weight gradients
       (training); the exact radial mode on Metal (see the Metal list).
-- [ ] Batched relaxation (`turbomace.relax`; user docs `docs/workflow/relax.md`, results PERF_NOTES):
+- [ ] Batched relaxation (`turbomace.relax`; user docs `docs/guide/relax.md`, results PERF_NOTES):
   - Design, for picking it up: the cell is a log-strain `L` (`F = expm(L)`, cell `C0 F^T`, positions `s F^T`),
     its
     gradient from the virial and the Frechet derivative of `expm` (`relax/cell.py`, fixed-order series, no
@@ -346,7 +344,6 @@ coefficients per edge.
 - [ ] Batched MD (`turbomace.md`):
   - Full ensemble qualification (E21: distributions, effective samples per second).
   - Then decide whether to deprecate `turbomace.torchsim` (torch-sim kept only as a benchmark reference).
-  - Move the shared batching helpers of `relax/driver.py` and `md/driver.py` into one module.
 
 ## Documentation and housekeeping
 - [ ] Get the docs build warning-free with `-W`: in a bare venv with `docs/requirements.txt`, autodoc reports
