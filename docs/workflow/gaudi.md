@@ -356,18 +356,27 @@ rule), and as the reference.
 at 100k atoms** (A100 class; the A100 runs MACE-OMAT-0 medium at 200–245k atom-steps/s fp32,
 `PERF_NOTES.md`).
 
-**Projection from the measured kernels** (60 edges per atom, conv kernels only):
+**Projection from the measured kernels** (conv kernels only). The neighbour count matters as much
+as the kernels: within MP-0's 6 Å cutoff the fcc Cu/Ni/Al fixtures have **78 edges per atom**, so
+60 is optimistic for dense metals.
 
-| Radial path | Conv ns/edge | µs per atom | atom-steps/s (convs only) |
+| Radial path | Conv ns/edge | atom-steps/s at 60 edges/atom | at 78 edges/atom |
 |---|---|---|---|
-| R0 | 71.4 | 4.3 | 233k |
-| R1, overlapped | 53.5 + ~1 | 3.3 | ~305k |
+| R0 | 71.4 | 233k | 180k |
+| R1, overlapped | 53.5 + ~1 | ~305k | ~235k |
 
-The symmetric contraction, linears, geometry and dE/dvec still add to this, so the target needs
-about 1.3–1.5× more from the conv kernels. The largest known gap is the receiver pass: for layer 2
-the vector unit issues in only about 35–40% of its bundles (37 ns/edge against about 13 for its
-vector work alone), mostly because of dependency stalls. Next come the forward's
-edge-block staging and the R1 receiver pass (24.7 ns/edge without P, 32.5 with it).
+**Real graphs.** On the neighbour graph of the 10976-atom fixture (`--graph
+fixture:build/gaudi/fixtures/mp0_10976.npz`, 856k edges), every conv kernel runs at the same time
+per edge as on random senders. Layer-2 forward: 13.86 (spline) and 9.58 (R1). Receiver pass: 37.21
+and 32.44. Segment sum: 0.94. Layer 1: forward 4.48, receiver pass 15.30. Random graphs are
+representative for timing.
+
+The symmetric contraction, linears, geometry and dE/dvec still add to this, so for dense metals the
+target needs about 1.5–2× more from the conv kernels. The largest known gap is the receiver
+pass: for layer 2 the vector unit issues in only about 35–40% of its bundles (37 ns/edge against about 13 for its
+vector work alone), mostly because of dependency stalls. The R1 receiver pass (24.7 ns/edge
+without P, 32.5 with it) is the kernel to work on, since R1 is the default. Edge-block staging of
+the forward did not pay (see E3).
 
 ## Fixtures for the engine checks (G0)
 

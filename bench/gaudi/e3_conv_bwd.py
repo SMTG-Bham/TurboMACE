@@ -80,7 +80,7 @@ def main() -> int:
     ap.add_argument("--op", type=int, default=11, help="index of the conv op in the program")
     ap.add_argument("--atoms", type=int, default=10000)
     ap.add_argument("--degree", type=int, default=60)
-    ap.add_argument("--graph", choices=["random", "lattice"], default="random")
+    ap.add_argument("--graph", default="random", help="random, lattice or fixture:<case.npz>")
     ap.add_argument("--radial", choices=["spline", "input"], default="spline")
     ap.add_argument("--no-sender-grad", action="store_true", help="receiver pass only (no P, no segment sum)")
     ap.add_argument("--no-prefetch", action="store_true")

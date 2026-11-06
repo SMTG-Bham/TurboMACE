@@ -33,7 +33,16 @@ GLUE = os.path.join(ROOT, "build", "gaudi", "libtm_bench.so")
 
 def make_graph(kind: str, atoms: int, degree: int, rng):
     """Receiver-sorted CSR: (N, rptr, snd). ``lattice`` is a periodic cubic lattice in spatial
-    order whose neighbours are the ``degree`` nearest sites (senders local in index space)."""
+    order whose neighbours are the ``degree`` nearest sites (senders local in index space).
+    ``fixture:<file.npz>`` takes the neighbour graph of a bench/gaudi_fixtures case (atoms and
+    degree are then ignored)."""
+    if kind.startswith("fixture:"):
+        z = np.load(kind.split(":", 1)[1])
+        rcv, snd = z["receiver"].astype(np.int64), z["sender"].astype(np.int32)
+        N = len(z["positions"])
+        order = np.argsort(rcv, kind="stable")
+        rptr = np.concatenate([[0], np.cumsum(np.bincount(rcv, minlength=N))]).astype(np.int32)
+        return N, rptr, snd[order]
     if kind == "random":
         deg = np.clip(rng.poisson(degree, atoms), 1, None)
         rptr = np.concatenate([[0], np.cumsum(deg)]).astype(np.int32)
@@ -92,7 +101,7 @@ def main() -> int:
     ap.add_argument("--op", type=int, default=11, help="index of the conv op in the program")
     ap.add_argument("--atoms", type=int, default=10000)
     ap.add_argument("--degree", type=int, default=60)
-    ap.add_argument("--graph", choices=["random", "lattice"], default="random")
+    ap.add_argument("--graph", default="random", help="random, lattice or fixture:<case.npz>")
     ap.add_argument("--radial", choices=["spline", "input"], default="spline",
                     help="evaluate the spline table in the kernel, or read precomputed R (R1 path)")
     ap.add_argument("--reg-acc", type=int, default=0, help="accumulator vectors kept in registers")
