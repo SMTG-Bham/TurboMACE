@@ -117,6 +117,20 @@ inline void bind_engine(nb::module_& m, const char* name) {
              e.set_input(id, std::vector<double>(a.data(), a.data() + a.size()), per_system);
            },
            nb::arg("id"), nb::arg("values"), nb::arg("per_system") = false)
+      .def("add_output", &Engine::add_output, nb::arg("id"))
+      .def("value_width", [](Engine& e, int id) { return e.val(id).width(); }, nb::arg("id"))
+      .def(
+          "node_output",
+          [](Engine& e, int id, nb::object out, std::vector<int> cols) {
+            // an output (add_output) of the last call, written into out [N, width] (float64, user atom order),
+            // or its columns cols into out [N, len(cols)]
+            const size_t N = e.internal_to_user_nodes().size();
+            const size_t w = cols.empty() ? size_t(e.val(id).width()) : cols.size();
+            F64 o = require_output(out, {N, w}, "out", "[N, width] or [N, len(cols)]");
+            nb::gil_scoped_release release;
+            e.node_output(id, o.data(), cols);
+          },
+          nb::arg("id"), nb::arg("out"), nb::arg("cols") = std::vector<int>())
       .def("debug_value",
            [](Engine& e, int id) {
              // (data, grad) of a value, node rows in user order (debugging only)

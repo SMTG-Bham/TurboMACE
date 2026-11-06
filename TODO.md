@@ -275,8 +275,10 @@ coefficients per edge.
   (`tests/backends/test_fallback_warnings.py`, a 16-component correlation-4 model).
 
 ## Features and scope
-- [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: return atomic charges, dipoles and the total dipole
-      (the values exist in the engine, `meta["polar"]` names them; they need to outlive the call's arena); CUDA
+- [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: spin outputs (mace-torch's `spins` and
+      `spin_charge_density`: the spin-resolved multipoles `meta["polar"]["charges"]` would need an `add_output`
+      too), charges/dipoles from the torch-sim model, and an end-to-end A/B of the charge/dipole outputs on an idle
+      GPU (piece by piece about 1% of a 64-atom call; the GPU was shared when they were added); CUDA
       tiling and CUDA-graph replay (the long-range ops are not row-local: their k-space and real-space sums need
       the whole system); molecule-in-box corrections (`pbc_handling="mixed_periodic"` with an open system);
       Metal; `pair_style turbomace` (per-system cell, charge, spin and field from LAMMPS); multipoles above l = 1;

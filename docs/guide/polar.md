@@ -87,8 +87,32 @@ it the phases are recomputed in every pass, with a warning.
 
 Energies, forces, stress and per-atom energies, as for any model. Per-atom energies include the electrostatic
 terms (half of each atom's multipoles times its potential, its local electron energy and its dipole in the
-field), so they sum to the total energy; mace-torch's `node_energy` leaves those terms out. Atomic charges and
-dipoles are not returned yet.
+field), so they sum to the total energy; mace-torch's `node_energy` leaves those terms out.
+
+Polar models also return the multipoles the electrostatics used (the sums over the two spin channels after the
+last field step), with every evaluation:
+
+| Key | Shape | Unit | mace-torch |
+| --- | --- | --- | --- |
+| `charges` | `(N,)` | e | `charges` |
+| `dipoles` | `(N, 3)`, Cartesian | e Angstrom | `density_coefficients[:, [3, 1, 2]]` (stored as `[q, p_y, p_z, p_x]`) |
+| `dipole` | `(S, 3)` (`(3,)` for one structure in `compute`) | e Angstrom | `dipole` |
+
+`dipole` is each structure's `sum_i (q_i r_i + p_i)` with the positions as given (not wrapped into the cell), as
+mace-torch computes it, so for a charged structure it depends on the origin. Charge-only models (multipoles
+l = 0) return zero atomic dipoles. `compute`, `compute_graph` and `compute_torch` (device tensors on CUDA) return
+all three; the ASE calculator stores `charges` and `dipole`, so `atoms.get_charges()` and
+`atoms.get_dipole_moment()` work:
+
+```python
+res = model.compute(ion)
+print(res["charges"], res["dipoles"], res["dipole"])
+print(ion.get_charges(), ion.get_dipole_moment())  # through TurboMACECalculator
+```
+
+The engine keeps these values to the end of the call instead of reusing their memory (`add_output`), at most 32
+bytes per atom; the per-system sums of the total dipole are fixed-order on both devices, so repeated calls give
+the same bits.
 
 ## Limits
 

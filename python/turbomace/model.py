@@ -29,6 +29,9 @@ from .program import Program
 # compute() on CUDA builds the neighbour list on the GPU from this many atoms per call; below it the host
 # list is faster (fixed cost about 0.9 ms per call; crossover 100-140 atoms, fp32 and fp64, A100, PERF_NOTES.md)
 _CUDA_NL_MIN_ATOMS = 128
+# a polar model's total multipoles per atom are [q, p_y, p_z, p_x] (l = 1 in the order of the harmonics of (y, z, x),
+# PolarMACE's frame; charge-only models have column 0 alone): the columns of the charges and Cartesian dipoles
+_CHARGE_COLS, _DIPOLE_COLS = [0], [3, 1, 2]
 _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-list blocks before larger engine calls
 
 
@@ -240,6 +243,12 @@ class TurboMACE:
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
         self._hx_id = self.value_ids.get("hx")
+        # polar models: the total multipoles per atom (charges, dipoles) are read back after every call
+        self._rho_id = None
+        if self.is_polar:
+            self._rho_id = self.value_ids[self.meta["polar"]["rho"]]
+            self.engine.add_output(self._rho_id)
+            self._rho_dipoles = self.engine.value_width(self._rho_id) >= 4
         # joint embedding with per-system features only: the engine gathers one row per system to the atoms, and
         # the last rows are reused while the features do not change (#23; TM_EMB_SYSTEM=0: per-atom rows, A/B)
         from .embedding import per_system
@@ -539,6 +548,10 @@ class TurboMACE:
                 Shape ``(N,)``, eV, in input atom order, summing to ``"energy"`` per system
                 (only if ``node_energy``). Resident MPS node values round separately, so their
                 sum can differ from the compensated system total.
+            ``"charges"``, ``"dipoles"``, ``"dipole"``
+                Polar models only: atomic charges ``(N,)`` in e, atomic dipoles ``(N, 3)`` and the total
+                dipole ``sum_i (q_i r_i + p_i)`` of each system ``(n_systems, 3)`` in e Angstrom, with the
+                positions as given (mace-torch's ``charges``, ``density_coefficients`` and ``dipole``).
 
         Raises
         ------
@@ -687,7 +700,40 @@ class TurboMACE:
             out["dE_dstrain"] = W
         if node_energy:
             out["node_energy"] = NE
+        if self.is_polar:
+            out.update(self._polar_outputs_torch(positions, system, N, S))
         return out
+
+    def _polar_outputs_torch(self, positions, system, N, S):
+        """Charges, atomic dipoles and per-system total dipoles of the last call as torch tensors."""
+        import torch
+
+        if not self.is_cuda:
+            q, p = self._polar_multipoles(N)
+            q, p = torch.from_numpy(q), torch.from_numpy(p)
+            return {"charges": q, "dipoles": p, "dipole": torch.from_numpy(
+                _system_sums(torch.addcmul(p, q[:, None], positions).numpy(), system.numpy(), S))}
+        f64 = dict(dtype=torch.float64, device=positions.device)
+        stream = torch.cuda.current_stream(positions.device).cuda_stream
+        q, D = torch.empty(N, **f64), torch.empty((S, 3), **f64)
+        self.engine.node_output_ptr(self._rho_id, q.data_ptr(), stream, _CHARGE_COLS)
+        if self._rho_dipoles:
+            p = torch.empty((N, 3), **f64)
+            self.engine.node_output_ptr(self._rho_id, p.data_ptr(), stream, _DIPOLE_COLS)
+        else:
+            p = torch.zeros((N, 3), **f64)
+        moments = torch.addcmul(p, q[:, None], positions)
+        self.engine.system_sums_ptr(moments.data_ptr(), 3, D.data_ptr(), stream)  # deterministic, unlike index_add_
+        return {"charges": q, "dipoles": p, "dipole": D}
+
+    def _polar_multipoles(self, N):
+        """CPU engines: charges ``(N,)`` and Cartesian atomic dipoles ``(N, 3)`` of the last call (NumPy)."""
+        q = np.empty(N)
+        self.engine.node_output(self._rho_id, q.reshape(N, 1), _CHARGE_COLS)
+        p = np.zeros((N, 3))
+        if self._rho_dipoles:
+            self.engine.node_output(self._rho_id, p, _DIPOLE_COLS)
+        return q, p
 
     def compute_graph(self, g: Graph, forces: bool = True, virial: bool = True,
                       node_energy: bool = False, features=None, *, cells=None, pbc=None,
@@ -728,6 +774,8 @@ class TurboMACE:
                 edge ``e``.
             ``"node_energy"``
                 Shape ``(N,)``, eV (only if ``node_energy``).
+            ``"charges"``, ``"dipoles"``, ``"dipole"``
+                Polar models: atomic charges, atomic dipoles and total dipoles, as in :meth:`compute_torch`.
 
         Raises
         ------
@@ -779,6 +827,10 @@ class TurboMACE:
             out["dE_dstrain"] = W  # sym(sum_e vec_e (x) dE/dvec_e) per system
         if node_energy:
             out["node_energy"] = NE
+        if self.is_polar:
+            q, p = self._polar_multipoles(N)
+            out.update(charges=q, dipoles=p,
+                       dipole=_system_sums(q[:, None] * _f64(g.positions).reshape(-1, 3) + p, g.system, S))
         return out
 
     def _add_host_dispersion(self, positions, species, system, S, version, cells, pbc, atomic_numbers,
@@ -838,6 +890,10 @@ class TurboMACE:
                 or whose cell volume is below ``1e-10`` Angstrom^3.
             ``"node_energy"``
                 Shape ``(N,)``, eV (only if ``node_energy``).
+            ``"charges"``, ``"dipoles"``, ``"dipole"``
+                Polar models only: atomic charges ``(N,)`` in e, atomic dipoles ``(N, 3)`` and the total dipole
+                ``sum_i (q_i r_i + p_i)`` of each structure ``(B, 3)`` (``(3,)`` for a single structure) in
+                e Angstrom, from the positions as given.
 
         Polar models read ``total_charge`` (or ``charge``), ``total_spin`` (or ``spin``, the multiplicity) and
         ``external_field`` from ``atoms.info`` (see :mod:`turbomace.polar`).
@@ -977,9 +1033,18 @@ class TurboMACE:
                 if np.all(pbc) and vol > 1e-10:
                     st[s] = res["dE_dstrain"][s] / vol
             out["stress"] = st
+        for k in ("charges", "dipoles", "dipole"):  # polar models
+            if k in res:
+                out[k] = res[k]
         if single:
-            out = {k: (v[0] if k in ("energy", "stress") else v) for k, v in out.items()}
+            out = {k: (v[0] if k in ("energy", "stress", "dipole") else v) for k, v in out.items()}
         return out
+
+
+def _system_sums(x, system, S):
+    """Per-system sums ``(S, k)`` of the rows of ``x`` ``(N, k)``, in atom order (deterministic)."""
+    system = np.asarray(system, dtype=np.int64)
+    return np.stack([np.bincount(system, weights=x[:, k], minlength=S) for k in range(x.shape[1])], axis=1)
 
 
 def _atoms_sequence(atoms_list):

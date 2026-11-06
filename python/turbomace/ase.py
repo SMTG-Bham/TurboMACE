@@ -65,7 +65,10 @@ class TurboMACECalculator(Calculator):
         ``"forces"`` has shape ``(N, 3)`` in eV/Angstrom, ``"energies"`` (per-atom energies, shape
         ``(N,)``, eV) is stored only when requested, and ``"stress"`` (Voigt, shape ``(6,)``,
         eV/Angstrom^3) is stored only when requested and all periodic boundary conditions are
-        enabled.
+        enabled. Polar models also store ``"charges"`` (atomic charges, shape ``(N,)``, e) and
+        ``"dipole"`` (the total dipole ``sum_i (q_i r_i + p_i)``, shape ``(3,)``, e Angstrom) on every
+        evaluation, so ``atoms.get_charges()`` and ``atoms.get_dipole_moment()`` work; other models do
+        not list these properties.
 
     Raises
     ------
@@ -88,6 +91,8 @@ class TurboMACECalculator(Calculator):
         super().__init__(**kwargs)
         self.model = as_model(model, radial=radial, spline_tol=spline_tol,
                               dispersion=dispersion, device=device)
+        if getattr(self.model, "is_polar", False):
+            self.implemented_properties = [*type(self).implemented_properties, "charges", "dipole"]
         if neighbor_backend is None:
             neighbor_backend = "cuda" if str(self.model.device).startswith("cuda") else "native"
         self.neighbors = SkinGraphBuilder(self.model.r_max, self.model.species_of, skin=skin,
@@ -162,6 +167,9 @@ class TurboMACECalculator(Calculator):
             self.results["energies"] = res["node_energy"]
         if want_stress:
             self.results["stress"] = full_3x3_to_voigt_6_stress(res["stress"])
+        if "charges" in res:  # polar models
+            self.results["charges"] = res["charges"]
+            self.results["dipole"] = res["dipole"]
         # ASE's atom comparison omits atoms.info, whose values can also be
         # mutated in place. Keep independent copies of the effective inputs.
         self._feature_state = {

@@ -77,7 +77,8 @@ def oracle_skip():
 
 
 def oracle(model, atoms_list):
-    """mace-torch's energies, forces, stress and charges with the graph it used (charge/spin/field from info)."""
+    """mace-torch's energies, forces, stress, charges, multipoles and dipoles with the graph it used (charge/spin/field
+    from info)."""
     from mace import data as mdata
     from mace.tools import torch_geometric, utils
 
@@ -97,6 +98,7 @@ def oracle(model, atoms_list):
         "forces": out["forces"].detach().numpy(),
         "stress": out["stress"].detach().numpy().reshape(-1, 3, 3),
         "charges": out["charges"].detach().numpy(),
+        "density_coefficients": out["density_coefficients"].detach().numpy(),  # [q, p_y, p_z, p_x] per atom
         "dipole": out["dipole"].detach().numpy(),
         "batch": b,
     }

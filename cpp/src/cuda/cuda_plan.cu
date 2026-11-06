@@ -94,7 +94,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       for (int v : touched) {
         if (!planned(v) || producer[size_t(v)] < 0) continue;
         const int p = producer[size_t(v)];
-        bool local = p >= a && p <= b && !conv_input[size_t(v)];
+        bool local = p >= a && p <= b && !conv_input[size_t(v)] &&
+                     std::find(out_values.begin(), out_values.end(), v) == out_values.end();
         for (int i = 0; i < n_ops && local; ++i)
           for (int u : ops[size_t(i)]->in) local = local && (u != v || (i >= a && i <= b));
         (local ? ts.local : ts.proxied).push_back(v);
@@ -317,6 +318,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
           read(k, b_lo[size_t(j)]);
           read(k, b_hi[size_t(j)]);
         }
+  for (int k : out_values)  // read back after the call (node_output)
+    if (planned(k) && producer[size_t(k)] >= 0) read(k, t);  // t: after the last event
   energy_tiled = E_id < n_val && local_any[size_t(E_id)];
   geo_tiled = false;
   y_tiled = !tsegs.empty();

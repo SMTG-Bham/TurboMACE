@@ -31,6 +31,7 @@
 #include <cub/device/device_radix_sort.cuh>
 #include <cub/device/device_scan.cuh>
 #include <cub/device/device_segmented_radix_sort.cuh>
+#include <exception>
 #include <stdexcept>
 #include <thread>
 #include <atomic>
@@ -230,6 +231,8 @@ struct CudaEngineImpl {
     notices.push_back(m);
   }
   std::vector<DValue> values;
+  std::vector<int> out_values;  // add_output: graph-sized data live to the end of the call
+  bool outputs_ready = false;   // the last call's outputs can be read (node_output)
   std::vector<std::unique_ptr<COp>> ops;
   Graph hg;  // host copy of the internal graph
   std::vector<int64_t> node_perm, node_inv, edge_perm;
@@ -503,6 +506,7 @@ struct CudaEngineImpl {
   bool graph_only = false;  // prepare_graph: rebuild (and keep the image shifts), then return (#32)
   // give back the node arena and tile buffers; the next plan sizes them again (#32)
   void release_workspace() {
+    outputs_ready = false;
     arena = DBuf<fp>();
     tile_arena = DBuf<fp>();
     tile_y = DBuf<fp>();

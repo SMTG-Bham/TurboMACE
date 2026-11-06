@@ -37,7 +37,10 @@ own charge, spin and field. With `radial="exact"` the CPU and CUDA engines agree
 1e-12 eV/atom, 2e-10 eV/Å and 3e-12 eV/Å³ in fp64 (rounding level; synthetic models reach 1000 eV per structure)
 and to about 1e-7 eV/atom and 2e-6 eV/Å on MACE-POLAR-1-S in fp32; forces and stress also match central finite
 differences of the energy. Per-atom energies of polar models include the electrostatic terms, so they sum to the
-total energy but differ from mace-torch's `node_energy`, which leaves those terms out.
+total energy but differ from mace-torch's `node_energy`, which leaves those terms out. The atomic charges, atomic
+dipoles and total dipoles match mace-torch's `charges`, `density_coefficients` and `dipole` to about 1e-13 of
+their magnitudes in fp64 and 1.2e-5 in fp32 on the synthetic models (CPU and CUDA), and on MACE-POLAR-1-S to
+1e-15 e and 1e-14 e Å in fp64, 4e-7 e and 1e-6 e Å in fp32.
 
 In practice: fp64 with splines is indistinguishable from mace-torch for any simulation; fp32 is well within
 the model's own error and is the usual choice for MD and relaxations on GPUs; TF32 is opt-in and suited to

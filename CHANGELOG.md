@@ -6,6 +6,33 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Polar models: atomic charges and dipoles
+
+Polar models return mace-torch's `charges`, the atomic dipoles of its `density_coefficients` and its `dipole`
+(`docs/guide/polar.md`, "Outputs").
+
+- Engines: `add_output(value)` makes the lifetime planner keep a node value's data to the end of the call (CPU
+  `Engine::plan`, CUDA `CudaEngineImpl::plan`, where such a value is never tile-local), and `node_output` copies
+  it out as float64 rows in user atom order, all columns or a list of them in any order (`node_columns`; CUDA:
+  one launch into a device array on the caller's stream). Reading after `release_workspace` or a graph-only call
+  raises. CUDA `system_sums`: per-system sums of a user-order device array,
+  one block per system and column (fixed order, unlike `index_add_`). Programs without outputs plan exactly as
+  before: the 24 variants (CPU and CUDA, fp64 and fp32, spline and exact) and the polar energies, forces and
+  virials are bit-identical to the previous build.
+- Python: polar models keep `meta["polar"]["rho"]` (`[q, p_y, p_z, p_x]` per atom); `compute`, `compute_graph`
+  and `compute_torch` return `charges` `(N,)`, Cartesian `dipoles` `(N, 3)` and `dipole` `(S, 3)` =
+  `sum_i (q_i r_i + p_i)` with the positions as given; the ASE calculator stores `charges` and `dipole` (listed in
+  its `implemented_properties` for polar models only); `MultiGPU.compute` scatters the per-atom ones back.
+- Tests: `tests/parity/test_polar.py::test_charges_and_dipoles_against_mace` (every configuration and structure,
+  CPU and CUDA, fp64 and fp32, energy-only and with gradients, batch against single, `compute_torch` run to run),
+  the large CUDA batch, `compute` and the ASE calculator, and MACE-POLAR-1-S against mace-torch's calculator.
+  Agreement with mace-torch: about 1e-13 of the magnitudes in fp64, 1.2e-5 in fp32.
+- Cost: the charges and dipoles are written straight into their arrays (columns `[0]` and `[3, 1, 2]`), so the
+  outputs add about 14 us of host time and four small kernels per CUDA call, plus about 21 us of copies when
+  `compute`/`compute_graph` return NumPy (about 1% of a 64-atom MACE-POLAR-1-S call, 2.8 ms on the RTX 4080
+  SUPER); nothing measurable on the CPU. Measured piece by piece: the GPU was shared during this work, so an
+  end-to-end A/B on an idle machine is still to do.
+
 ### Polar models (MACE-POLAR)
 
 mace-torch's `PolarMACE` (MACE-POLAR-1) is exported and evaluated natively on the CPU (fp64, fp32) and CUDA

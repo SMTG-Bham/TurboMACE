@@ -100,6 +100,15 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
           nb::arg("external_field"))
       .def("set_sh_frame", &Engine::set_sh_frame, nb::arg("yzx"))
       .def_prop_ro("long_range", &Engine::long_range)
+      .def("add_output", &Engine::add_output, nb::arg("id"))
+      .def("value_width", &Engine::value_width, nb::arg("id"))
+      // an output of the last call into the device array out [N, value_width] (float64, user atom order), or its
+      // columns cols into out [N, len(cols)]
+      .def("node_output_ptr", &Engine::node_output, nb::arg("id"), nb::arg("out"), nb::arg("stream"),
+           nb::arg("cols") = std::vector<int>(), nb::call_guard<nb::gil_scoped_release>())
+      // per-system sums of the device array x [N, w] (float64, user order) into out [S, w], deterministic
+      .def("system_sums_ptr", &Engine::system_sums, nb::arg("x"), nb::arg("w"), nb::arg("out"), nb::arg("stream"),
+           nb::call_guard<nb::gil_scoped_release>())
       .def("prepare_graph", &Engine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("graph_owned", &Engine::graph_owned)
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())

@@ -185,7 +185,12 @@ and stress.
   buffers) and sets `meta["sh_frame"] = "yzx"` (PolarMACE's harmonics of `(y, z, x)`; `Engine::set_sh_frame`,
   CUDA `k_geom`/`k_dvec`). `python/turbomace/polar.py` reads/validates the per-system inputs (cells, pbc,
   `total_charge`/`charge`, `total_spin`/`spin` multiplicity, `external_field`) and hands them to the engine
-  (`set_system_inputs`). Ops: `cpp/src/cpu/polar.cpp` (CPU, documents the formulation: per-atom energy
+  (`set_system_inputs`). Outputs: `TurboMACE.__init__` calls `engine.add_output` on `meta["polar"]["rho"]` (the
+  total multipoles `[q, p_y, p_z, p_x]`; the planner keeps an output's data to the end of the call: CPU
+  `out_values` in `Engine::plan`, CUDA `out_values` in `CudaEngineImpl::plan`, never tile-local), and
+  `compute*` read it back with `node_output` (CUDA `node_output_ptr`, user order, columns `_CHARGE_COLS` `[0]`
+  and `_DIPOLE_COLS` `[3, 1, 2]` straight into their arrays) into `charges`, Cartesian `dipoles` and `dipole` = `sum_i (q_i r_i + p_i)` per system (`_system_sums` on the host, CUDA `system_sums_ptr`:
+  fixed-order block sums); the ASE calculator lists `charges`/`dipole` for polar models only. Ops: `cpp/src/cpu/polar.cpp` (CPU, documents the formulation: per-atom energy
   `0.5 q.dE/dq`, k-space strain `-sum_k k (x) dE/dk` at fixed phases plus the volume term, other terms
   `r (x) dE/dr`), `cpp/src/cuda/cuda_polar.cu`, shared maths in `cpp/src/polar_common.hpp`; float64 in both
   precisions; per-call geometry `LrGeom`/`LrGeomC` built by the first op of a call (`call_id`). Each system gets
@@ -499,7 +504,8 @@ and stress.
     largest first. Each op declares the forward data its backward reads (`Op::bwd_reads`; the default is every
     input and the output, so a new op is safe; a narrower override must be complete or the buffer may be
     reused). Gradients are zeroed when their lifetime starts (`plan_.zero_at`), dE/dr lives for the whole
-    backward pass (radial consumers write it without listing r as an input). `release_workspace` frees the
+    backward pass (radial consumers write it without listing r as an input), and `add_output` values to the end
+    of the call (`node_output` reads them afterwards). `release_workspace` frees the
     arena, values and op workspaces (`Op::release_workspace`/`workspace_bytes`, e.g. edge_mlp's activations)
     but keeps the graph; `memory_report` gives host bytes by category (`values_allocated`, `arena`, unplanned
     `node_values`/`edge_values`, `graph`, `graph_shifts`, ...). `debug_value` after a call is only meaningful
@@ -585,6 +591,7 @@ and stress.
     op declares the forward data its backward reads (`COp::bwd_reads`); a new op, or a backward that starts
     reading another value, must update it or the buffer may already be reused. Gradients are zeroed when their
     lifetime starts (`zero_before`), and every backward must accumulate (`+=`) into input gradients.
+    `add_output` values (graph-sized, never tile-local) live to the end of the call for `node_output`.
     `tests/backends/cuda/test_cuda_memory.py` checks bit identity against `TM_PLAN=0`. `memory_report()` gives
     device bytes by category (#20).
   - Checkpointing (`engine.checkpointing`, #24): the planner's schedule is a list of events (forward ops,
@@ -726,7 +733,11 @@ and stress.
   radial) within 1e-12 eV/atom, 2.3e-10 eV/A, 3e-12 eV/A^3 of mace-torch in fp64; CUDA fp64 vs CPU 1e-9
   relative; FD forces and strain 1e-7 relative; MACE-POLAR-1-S (NaCl, a doublet cation, water in a field) at
   machine precision in fp64 exact and ~1e-7 eV/atom in fp32. Non-polar results bit-identical to the build
-  before polar support (CPU, 6 variants, both precisions and radial modes).
+  before polar support (CPU, 6 variants, both precisions and radial modes). Charges, atomic dipoles and total
+  dipoles (6 November, `test_charges_and_dipoles_against_mace`): within 1e-13 of the magnitudes in fp64 and
+  1.2e-5 in fp32 of mace-torch on CPU and CUDA; MACE-POLAR-1-S 1e-15 e / 1e-14 e A (fp64), 4e-7 e / 1e-6 e A
+  (fp32). `add_output` left every non-polar output bit-identical (24 variants, CPU and CUDA, fp64/fp32,
+  spline/exact, against a build of the previous commit).
 - **Chebyshev basis:** mace-torch's version has no autograd, so its forces are wrong. Our Chebyshev forces are
   checked by finite differences instead.
 

@@ -114,7 +114,7 @@ class MultiGPU:
             sub_starts = np.concatenate([[0], np.cumsum(sub_counts)])
             for key, val in res.items():
                 val = np.asarray(val)
-                if key in ("forces", "node_energy"):  # per atom: scatter back structure by structure
+                if key in ("forces", "node_energy", "charges", "dipoles"):  # per atom: back structure by structure
                     if key not in out:
                         out[key] = np.empty((int(starts[-1]),) + val.shape[1:], dtype=val.dtype)
                     for j, i in enumerate(groups[d]):

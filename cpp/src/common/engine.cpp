@@ -27,6 +27,30 @@ Irreps Irreps::from(const std::vector<int64_t>& flat) {
   return ir;
 }
 
+void node_columns(const Irreps* ir, int64_t width, int64_t N, const std::vector<int>& cols,
+                  std::vector<int64_t>& base, std::vector<int64_t>& stride) {
+  base.clear();
+  stride.clear();
+  const size_t nc = cols.empty() ? size_t(width) : cols.size();
+  for (size_t c = 0; c < nc; ++c) {
+    const int64_t k = cols.empty() ? int64_t(c) : cols[c];
+    if (k < 0 || k >= width) throw std::invalid_argument("node_output: column " + std::to_string(k) + " out of range");
+    if (!ir) {  // [N, width] rows
+      base.push_back(k);
+      stride.push_back(width);
+      continue;
+    }
+    for (const auto& B : ir->b) {  // block-major: block B is [N, mul (2l+1)] at N * B.off
+      const int64_t bw = int64_t(2 * B.l + 1) * B.mul;
+      if (k >= B.off && k < B.off + bw) {
+        base.push_back(N * B.off + (k - B.off));
+        stride.push_back(bw);
+        break;
+      }
+    }
+  }
+}
+
 const std::vector<int64_t>& Params::ints(const std::string& k) const {
   auto it = I.find(k);
   if (it == I.end()) throw std::runtime_error("missing int param '" + k + "'");
@@ -64,6 +88,29 @@ void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const
   ops.push_back(std::move(op));
   prepared = false;
   plan_.N = -1;  // replan
+}
+
+void Engine::add_output(int id) {
+  if (values.at(size_t(id)).kind == Kind::Edge) throw std::invalid_argument("add_output: not a node value");
+  if (std::find(out_values.begin(), out_values.end(), id) != out_values.end()) return;
+  out_values.push_back(id);
+  plan_.N = -1;  // replan
+}
+
+void Engine::node_output(int id, double* out, const std::vector<int>& cols) const {
+  if (std::find(out_values.begin(), out_values.end(), id) == out_values.end())
+    throw std::invalid_argument("node_output: value " + std::to_string(id) + " is not an output (add_output)");
+  const Value& v = values.at(size_t(id));
+  const int64_t N = int64_t(node_perm.size()), w = v.width();
+  if (!outputs_ready || int64_t(v.data.size()) != N * w)
+    throw std::runtime_error("node_output: no values (no call since the last graph change or release_workspace)");
+  std::vector<int64_t> base, stride;  // output column c is d[base[c] + j * stride[c]] for internal node j
+  node_columns(v.kind == Kind::NodeFeat ? &v.ir : nullptr, w, N, cols, base, stride);
+  const int64_t nc = int64_t(base.size());
+  const real* d = v.data.data();
+  TM_PARALLEL_FOR
+  for (int64_t j = 0; j < N; ++j)
+    for (int64_t c = 0; c < nc; ++c) out[node_perm[size_t(j)] * nc + c] = double(d[base[size_t(c)] + j * stride[size_t(c)]]);
 }
 
 void Engine::set_present_elements(const std::vector<int32_t>& els) {
@@ -301,6 +348,7 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
   if (nl_version < 0) throw std::invalid_argument("prepare_graph needs a non-negative graph version");
   if (E > 0 && !image_shifts) throw std::invalid_argument("prepare_graph needs the image shifts");
   build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
+  outputs_ready = false;  // the node order changed
   split_built = skip_ghosts();
   graph_version = nl_version;
   halo.mapped_version = -2;
@@ -425,6 +473,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
       }
     }
   de[size_t(r_id)] = T_END;  // E elements: kept
+  for (int v : out_values) de[size_t(v)] = T_END;  // read back after the call (node_output)
   struct B {
     int64_t size, lo, hi, off = -1;
     int v;
@@ -468,6 +517,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
 }
 
 void Engine::release_workspace() {
+  outputs_ready = false;
   for (auto& v : values) {
     v.data.release();
     v.grad.release();
@@ -548,6 +598,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
                           const int32_t* system, const int32_t* sender, const int32_t* receiver,
                           const double* shifts, const int32_t* images, int64_t nl_version, bool need_forces,
                           bool need_virial, double* energy, double* forces, double* virial, double* node_energy) {
+  outputs_ready = false;
   const bool rebuild = nl_version < 0 || nl_version != graph_version || N != g.N || E != g.E ||
                        S != g.S;
   const bool want_split = skip_ghosts();
@@ -717,6 +768,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += final_node_energy[j];
   if (node_energy)
     for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = final_node_energy[j];
+  outputs_ready = true;  // add_output values are complete (and kept through the backward pass)
   if (!need_forces && !need_virial) return;
 
   // ------------------------------------------------------------ backward

@@ -259,6 +259,17 @@ __global__ void k_sys_energy(const int64_t* __restrict__ ptr, const int32_t* __r
   if (threadIdx.x == 0) energy[s] = v[0];
 }
 
+// per-system sums of user-order rows x [N, w]: block (system, column) over the system's nodes (system_sums)
+__global__ void k_sys_rows(const int64_t* __restrict__ ptr, const int32_t* __restrict__ nodes,
+                           const int64_t* __restrict__ perm, int64_t w, const double* __restrict__ x, double* out) {
+  extern __shared__ double sh[];
+  const int64_t s = blockIdx.x, c = blockIdx.y;
+  double v[1] = {0};
+  for (int64_t q = ptr[s] + threadIdx.x; q < ptr[s + 1]; q += blockDim.x) v[0] += x[perm[nodes[q]] * w + c];
+  block_reduce<1>(v, sh);
+  if (threadIdx.x == 0) out[s * w + c] = v[0];
+}
+
 __global__ void k_sys_virial(const int64_t* __restrict__ ptr, const int32_t* __restrict__ edges,
                              const double* __restrict__ vec, const double* __restrict__ gvec,
                              double* virial) {
@@ -334,6 +345,19 @@ __global__ void k_node_scatter(int64_t N, const int64_t* __restrict__ perm, cons
                                double* dst) {
   const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (j < N) dst[perm[j]] = src[j];
+}
+// columns of a node value to user-order rows [N, nc] (node_output): output column c0 + c of internal node j is
+// src[base[c] + j * stride[c]], up to kNodeCols columns per launch
+constexpr int kNodeCols = 16;
+struct NodeCols {
+  int64_t base[kNodeCols], stride[kNodeCols];
+};
+__global__ void k_node_cols(int64_t N, int64_t nc, int64_t c0, int64_t n, NodeCols m, const int64_t* __restrict__ perm,
+                            const fp* __restrict__ src, double* __restrict__ dst) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * n) return;
+  const int64_t j = i / n, c = i - j * n;
+  dst[perm[j] * nc + c0 + c] = double(src[m.base[c] + j * m.stride[c]]);
 }
 // zero many buffers with one launch (gradient buffers are cleared at the start of every backward pass)
 struct ZeroRegion {
@@ -550,6 +574,53 @@ void TM_ENGINE::set_sh_frame(bool yzx) {
   impl->stale_graph();
 }
 bool TM_ENGINE::long_range() const { return impl->lr; }
+void TM_ENGINE::add_output(int value_id) {
+  impl->require_usable();
+  if (impl->values.at(size_t(value_id)).kind == Kind::Edge) throw std::invalid_argument("add_output: not a node value");
+  auto& o = impl->out_values;
+  if (std::find(o.begin(), o.end(), value_id) != o.end()) return;
+  o.push_back(value_id);
+  impl->plan_key[0] = -1;
+  impl->drop_graph();
+}
+int64_t TM_ENGINE::value_width(int value_id) const { return impl->values.at(size_t(value_id)).width(); }
+void TM_ENGINE::system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t stream) const {
+  const auto& E = *impl;
+  if (!E.outputs_ready)
+    throw std::runtime_error("system_sums: no graph (no call since the last graph change or release_workspace)");
+  if (!E.g.S || w <= 0) return;
+  CK(cudaSetDevice(E.device));
+  k_sys_rows<<<dim3(unsigned(E.g.S), unsigned(w)), 256, 256 * sizeof(double), reinterpret_cast<cudaStream_t>(stream)>>>(
+      E.g.sys_node_ptr.p, E.g.sys_nodes.p, E.g.node_perm.p, w, reinterpret_cast<const double*>(x),
+      reinterpret_cast<double*>(out));
+  CK(cudaGetLastError());
+}
+void TM_ENGINE::node_output(int value_id, uintptr_t out, uintptr_t stream, const std::vector<int>& cols) const {
+  const auto& E = *impl;
+  const auto& o = E.out_values;
+  if (std::find(o.begin(), o.end(), value_id) == o.end())
+    throw std::invalid_argument("node_output: value " + std::to_string(value_id) + " is not an output (add_output)");
+  if (!E.outputs_ready)
+    throw std::runtime_error("node_output: no values (no call since the last graph change or release_workspace)");
+  const DValue& v = E.values[size_t(value_id)];
+  const int64_t N = E.g.N;
+  std::vector<int64_t> base, stride;
+  node_columns(v.kind == Kind::NodeFeat ? &v.ir : nullptr, v.width(), N, cols, base, stride);
+  const int64_t nc = int64_t(base.size());
+  if (!N || !nc) return;
+  CK(cudaSetDevice(E.device));
+  for (int64_t c0 = 0; c0 < nc; c0 += kNodeCols) {
+    const int64_t n = std::min<int64_t>(kNodeCols, nc - c0);
+    NodeCols m{};
+    for (int64_t c = 0; c < n; ++c) {
+      m.base[c] = base[size_t(c0 + c)];
+      m.stride[c] = stride[size_t(c0 + c)];
+    }
+    k_node_cols<<<nblocks(N * n, 256), 256, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+        N, nc, c0, n, m, E.g.node_perm.p, v.data.p, reinterpret_cast<double*>(out));
+  }
+  CK(cudaGetLastError());
+}
 
 void TM_ENGINE::set_auto_tile(bool on) {
   impl->auto_tile = on;
@@ -745,6 +816,14 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   auto& E = *impl;
   E.require_usable();
   const cudaStream_t user = reinterpret_cast<cudaStream_t>(stream);
+  E.outputs_ready = false;
+  struct Ready {  // add_output values can be read after a call that evaluated the model and returned normally
+    CudaEngineImpl& e;
+    int n_exc = std::uncaught_exceptions();
+    ~Ready() {
+      if (std::uncaught_exceptions() == n_exc && !e.graph_only) e.outputs_ready = true;
+    }
+  } ready{E};
   try {
   CK(cudaSetDevice(E.device));
   E.stream = user;

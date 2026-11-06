@@ -135,6 +135,12 @@ struct SystemData {
   const double* field = nullptr;
 };
 
+// Where the columns cols (all width columns when empty) of a node value live: column c of internal node j is
+// element base[c] + j * stride[c] of the value's data (block-major irreps, or [N, width] rows when ir is null).
+// Used by node_output on every backend.
+void node_columns(const Irreps* ir, int64_t width, int64_t N, const std::vector<int>& cols,
+                  std::vector<int64_t>& base, std::vector<int64_t>& stride);
+
 // Build the internal graph (species-sorted nodes, receiver-sorted edges,
 // transpose CSR) from user-ordered arrays. Shared by all backends.
 void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
@@ -247,6 +253,12 @@ class Engine {
 
   Value& val(int id) { return values.at(id); }
   const std::vector<int64_t>& internal_to_user_nodes() const { return node_perm; }
+  // Node values read back after a call (a polar model's multipoles): the planner keeps an output's data to
+  // the end of the call, and node_output writes it as out [N, width] (float64, user atom order, the irreps blocks
+  // of each atom side by side), or only the columns cols in that order as out [N, cols.size()], until the next
+  // call or release_workspace.
+  void add_output(int id);
+  void node_output(int id, double* out, const std::vector<int>& cols = {}) const;
   // inputs for node_input ops, keyed by value id: per-atom rows (user order), or with per_system one row per
   // system that the op gathers to the atoms through the graph's system index (#23, the joint embedding)
   void set_input(int id, const std::vector<double>& v, bool per_system = false) {
@@ -360,6 +372,8 @@ class Engine {
   std::vector<int32_t> ish32;         // [E,3] internal order
   const double* image_cells = nullptr;
   std::vector<Value> values;
+  std::vector<int> out_values;  // add_output: data live to the end of the call
+  bool outputs_ready = false;   // the last call's outputs can be read (node_output)
   std::vector<std::unique_ptr<Op>> ops;
   Graph g;
   int64_t graph_version = -1;
