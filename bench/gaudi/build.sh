@@ -8,7 +8,10 @@ SRC=$ROOT/bench/gaudi
 OUT=${1:-$ROOT/build/gaudi}
 SYN_INC=${SYN_INC:-/usr/include/habanalabs}
 SYN_LIB=${SYN_LIB:-/usr/lib/habanalabs}
-CXX=${CXX_HOST:-g++}   # system g++: these tools link libSynapse only, not the conda toolchain
+# System compilers even when the conda environment is on PATH: its linker cannot resolve the
+# libraries libSynapse.so depends on. These tools link libSynapse only, not the conda toolchain.
+CXX=${CXX_HOST:-/usr/bin/g++}
+CC=${CC_HOST:-/usr/bin/gcc}
 mkdir -p "$OUT"
 
 for k in "$SRC"/tpc/*.c; do
@@ -21,7 +24,7 @@ glue() {  # glue <name> <source> [extra flags]
     shift 2
     $CXX -O2 -std=c++17 -Wall -fPIC -fno-exceptions -fno-rtti -fvisibility=hidden -I"$SYN_INC" "$@" \
         -c "$src" -o "$OUT/$name.o"
-    gcc -shared -Wl,--no-undefined -o "$OUT/lib$name.so" "$OUT/$name.o" -lpthread
+    $CC -shared -Wl,--no-undefined -o "$OUT/lib$name.so" "$OUT/$name.o" -lpthread
 }
 glue tm_e1 "$SRC/e1_glue.cpp" -DAXPY_ELF_PATH="\"$OUT/e1_axpy.o\""
 glue tm_bench "$SRC/tm_bench_glue.cpp"

@@ -30,8 +30,9 @@ unless marked otherwise.
 
 ## Experiments
 
-Sources are in `bench/gaudi/`; build them with `bench/gaudi/build.sh`. All figures are from job
-326463 on gaudi002, module 1.
+Sources are in `bench/gaudi/`; build them with `bench/gaudi/build.sh` (it uses the system compilers
+even with the environment sourced). E0 to the E3 forward are from job 326463 on gaudi002, module 1;
+the E3 backward is from job 592775 on gaudi001, module 4.
 
 ### E0: runtime and MME
 
@@ -94,7 +95,7 @@ Sources are in `bench/gaudi/`; build them with `bench/gaudi/build.sh`. All figur
   re-reading R), and R0 needs no `[E, n_out]` buffers. R0 is the default candidate; E4 compares
   them inside the real conv kernels.
 
-### E3: conv forward kernel (in progress)
+### E3: conv forward kernel
 
 **Tools:**
 - `bench/gaudi/gen_conv.py` generates a model-specialised TPC-C conv forward kernel from an
@@ -200,6 +201,69 @@ so random graphs are representative.
 2. Some output accumulators held in registers.
 3. Y formed from the unit vector on the scalar unit (fewer scalar loads; the scalar unit is busy).
 4. Measure on spatially sorted graphs (real structures) rather than random senders.
+
+### E3: conv backward kernels
+
+**Design.** Two kernels, both generated from the exported op (`gen_conv.generate_backward_recv`,
+`generate_segment_sum`), checked by `bench/gaudi/e3_conv_bwd.py` (same options as `e3_conv.py`
+plus `--no-sender-grad` and `--order`).
+- **Receiver pass,** one index-space member per receiver chunk as in the forward. With g = dE/dout
+  of the receiver, `U[k][m1][m] = Σ_M cg · g[M]` depends only on the receiver, so it is formed once
+  per receiver into VLM (76 terms × 2 channel blocks for layer 2, 38 KB). Per edge,
+  `A[k][m1] = Σ_m Y[m] U[k][m1][m]`, then dE/dY[m] += ⟨R_k h[m1], U[k][m1][m]⟩,
+  dE/dR_k = Σ_m1 h[m1] A[k][m1] and the edge's share of dE/dH, `P[m1] = Σ_k R_k A[k][m1]`. That is
+  two vector MACs per (k, m1, m) term instead of a product, a MAC and a lane reduction per CG pair.
+  The spline path chains dE/dR_k to dE/dt with the cubic's slope; the R1 path stores dE/dR
+  (`[64, E·20]`) for the matrix engine instead. The 17 per-edge lane sums (16 harmonics and dE/dt)
+  leave as one vector per edge.
+- **Segment sum,** one member per chunk of senders: dE/dH[s] = Σ P[e] over the sender's edges
+  (transpose CSR, fixed order, no atomics). P is `[64, E·8]` with an edge's 8 vectors contiguous
+  (2 KB per edge, 1.2 GB at 600k edges).
+- Layer 1's input depends only on species, so it runs the receiver pass without P or a segment sum.
+
+**Results, MACE-MP-0 medium** (10k atoms × 60 neighbours, random senders, 600k edges):
+
+| Kernel | ns/edge |
+|---|---|
+| Layer-2 receiver pass, fused spline, `--order chain` | 46.7 |
+| Layer-2 receiver pass, fused spline, `--order ilp` (default) | **37.2** |
+| Layer-2 receiver pass, precomputed R (stores dE/dR), `chain` / `ilp` | 30.8 / 32.5 |
+| Same without P (`--no-sender-grad`), spline / precomputed R | 38.6 / 24.7 |
+| Layer-2 segment sum (2 KB per edge, about 2.1 TB/s) | **0.96** |
+| Layer-1 receiver pass, fused spline, no P | 14.8 |
+
+- **Correct:** dE/dY, dE/dt, dE/dR, P and dE/dH are within 1.1e-7 to 2.2e-7 (relative to the
+  largest value) of float64 in every variant, layer 1 included. A spatially sorted lattice graph
+  gives the same times.
+- Layer 2 forward plus backward on the spline path is about 13.9 + 37.2 + 1.0 = **52 ns/edge**,
+  so 6M edges (100k atoms) cost about 0.31 s per step for this conv alone.
+- **Where the time goes.** In `chain` order, 1047 of the 1946 bundles in the edge loop are stall
+  NOPs behind MAC dependency chains: tpc-clang does not interleave the independent A chains.
+  Emitting them round-robin (`ilp`) removes about a fifth of the time. The issue floor of the
+  vector work (about 560 vector ops plus about 100 for the reductions per edge) is about
+  26 ns/edge.
+
+**Cross-lane findings (used by the receiver pass):**
+- `v_f32_reduce_add` broadcasts the sum to every lane and costs about 8 bundles at full
+  throughput, but it reads its shuffle patterns through `lookup` instructions. That forces the
+  compiler's **16 KB small-VLM mode**, so a 38 KB table does not compile. With
+  `-mllvm --enable-small-vlm-opt` it compiles, but the results are wrong as soon as spills reach
+  the lookup tables' area. Do not use it in kernels with large VLM data.
+- `v_f32_mov_dual_group_all_b(a, mask, s0, s1, s2, s3, write, income, 1, 0)` sets destination dual
+  group (DG, 16 lanes) j to `a`'s DG s_j where `write` (`SW_WR_LOWER_GROUPj|SW_WR_UPPER_GROUPj`)
+  enables it, else `income`. `v_f32_mov_group_b` with `SW_GROUP0_EN|SW_GROUP1_EN|SW_DUAL_GROUPj_EN`
+  swaps the two 8-lane groups of each DG.
+- `v_f32_shuffle_b(a, p, 0, income, 1, 0)` gives lane i the lane `p[4i] & 7` of the **lower** group
+  of i's DG (bit 7 marks it valid). That suffices for an in-group butterfly once both groups of a
+  DG hold the same values.
+- `gen_conv.transposing_reduction` folds quads of vectors together at the two DG levels, then runs
+  one group swap and three shuffles per quad: about 80 vector ops for 16 sums instead of 16
+  reductions (136 bundles), and no lookup tables. Output lane of input i: `16·(i%4) + i//4`.
+
+**Next options for the receiver pass:**
+1. Software-pipeline the per-edge reduction tail into the next edge (its chains are serial).
+2. Prefetch the next edge's sender rows (the forward gained 0.4 ns/edge from this).
+3. Fold dY/dvec into the kernel (3 sums instead of 16), if the dE/dvec kernel is merged in.
 
 ## MACE-MP-0 medium inventory
 

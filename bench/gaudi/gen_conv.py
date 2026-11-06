@@ -265,3 +265,423 @@ def generate_forward(spec: ConvSpec, radial: str = "spline", reg_acc: int = 0,
     meta = {"radial": radial, "reg_acc": reg_acc, "prefetch": prefetch, "n_blocks": n_blocks,
             "accumulators": n_acc}
     return "\n".join(L) + "\n", meta
+
+
+# --------------------------------------------------------------------------------------------------
+# Backward pass (E3 continued): receiver pass and sender segment sum.
+#
+# With g = dE/dout of the receiver, the gradients of one edge are
+#     dE/dY[e][m]  = sum_k sum_{m1} < R_k * h[m1], U[k][m1][m] >
+#     dE/dR_k[e]   = sum_{m1} h[m1] * A[k][m1]                  (vector over channels)
+#     P[e][bi][m1] = sum_{k: in_block=bi} R_k * A[k][m1]        (edge's share of dE/dH[snd(e)])
+# where U[k][m1][m] = sum_M cg(M, m1, m - sh_off) g[out_block][M] depends only on the receiver and is
+# formed once per receiver, and A[k][m1] = sum_m Y[e][m] U[k][m1][m]. That turns the per-edge work
+# into two vector MACs per (k, m1, m) term instead of one product, one MAC and one reduction per CG
+# pair. The spline path chains dE/dR to dE/dt = sum_k <dE/dR_k, dR_k/dt>; the input (R1) path stores
+# dE/dR for the matrix engine instead.
+#
+# Receiver pass outputs:
+#    gyr  [64, E]               lane 16*(i%4) + i//4: dE/dY[e][ys[i]] (ys = harmonics the conv reads);
+#                               lane 4 (spline): dE/dt[e] (dE/dr = dE/dt / h). See reduce_lanes().
+#    gR   [64, E*n_blocks]      radial="input": dE/dR, row e*n_blocks + block
+#    P    [64, E*n_p]           sender_grad: row e*n_p + hrow*ncb + cb (an edge's rows are contiguous)
+# Segment sum: gH[snd] = sum over the sender's edges of P (transpose CSR, deterministic order).
+# --------------------------------------------------------------------------------------------------
+
+
+def backward_terms(spec: ConvSpec):
+    """(h_rows, u_terms): input rows (in_block, m1) read by the conv, and the (k, m1, m) terms of U
+    with their (M, cg) coefficients, in instruction order."""
+    h_rows = sorted({(ins.in_block, m1) for ins in spec.instrs for (_, m1, _, _) in ins.triples})
+    u: Dict[Tuple[int, int, int], List[Tuple[int, float]]] = {}
+    for k, ins in enumerate(spec.instrs):
+        for M, m1, m2, cg in sorted(ins.triples, key=lambda t: (t[1], t[2], t[0])):
+            u.setdefault((k, m1, ins.sh_off + m2), []).append((M, cg))
+    return h_rows, u
+
+
+def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: bool = True,
+                           prefetch: bool = True, order: str = "ilp") -> Tuple[str, Dict]:
+    """Return (TPC-C source, metadata) for the conv receiver pass (see the block comment above).
+
+    Index space and chunks as in the forward kernel. Kernel arguments: H, Y, table, erow, et (spline)
+    or R (input), snd, rptr, chunks, G (dE/dout, layout of out), masks ([64, 5], reduce_masks()), pats
+    ([64, 3] float32 holding the shuffle byte patterns, shuffle_patterns()), then outputs gyr, gR (input
+    only), P (sender_grad only), and the scalar N.
+
+    ``order`` is the emission order of each instruction's work. "chain" finishes one A[k][m1] chain
+    and its consumers before the next; "ilp" (fastest for the spline path) runs the A chains of every
+    m1 round-robin, then the dE/dY terms, then dE/dR and P; "rr" adds the dE/dY terms inside the
+    round-robin. tpc-clang does not reorder these chains itself: in "chain" order over half of the
+    edge loop's bundles are stall NOPs.
+
+    The per-edge lane sums use dual-group moves and shuffles (transposing_reduction), not
+    v_f32_reduce_add: that intrinsic reads its shuffle patterns through lookup tables, which forces the
+    compiler's 16 KB small-VLM mode, and the U table does not fit in 16 KB.
+    """
+    if spec.C % 64:
+        raise NotImplementedError("prototype requires C to be a multiple of 64")
+    if radial not in ("spline", "input"):
+        raise ValueError("radial must be 'spline' or 'input'")
+    if order not in ("chain", "ilp", "rr"):
+        raise ValueError("order must be 'chain', 'ilp' or 'rr'")
+    spline = radial == "spline"
+    ncb = spec.C // 64
+    n_blocks = spec.n_cols // 64
+    roff_in, roff_out = spec.roff_in, spec.roff_out
+    h_rows, u = backward_terms(spec)
+    hidx = {r: i for i, r in enumerate(h_rows)}
+    n_p = len(h_rows) * ncb
+    u_keys = list(u)
+    uidx = {key: i for i, key in enumerate(u_keys)}
+    if len(u_keys) * ncb * 256 > 64 * 1024:
+        raise ValueError(f"{len(u_keys) * ncb} U vectors do not fit in VLM")
+    ys = sorted({m for (_, _, m) in u_keys})
+    if max(ys) >= 16:
+        raise NotImplementedError("harmonics beyond l=3")
+
+    L: List[str] = []
+    w = L.append
+
+    def edge_scalars(ed: str, sfx: str, decl: bool) -> None:
+        w(f"        ci[0] = {ed};")
+        w(f"        {'int ' if decl else ''}sn{sfx} = s_i32_ld_g((__global__ int*)gen_addr(ci, snd));")
+        if spline:
+            w(f"        {'int ' if decl else ''}rw{sfx} = s_i32_ld_g((__global__ int*)gen_addr(ci, erow));")
+            w(f"        {'float ' if decl else ''}tt{sfx} = s_f32_ld_g((__global__ float*)gen_addr(ci, et));")
+
+    w("// Generated by bench/gaudi/gen_conv.py: conv backward receiver pass, model-specialised.")
+    w(f"// C={spec.C}, in l={spec.in_l}, out l={spec.out_l}, radial={radial}, sender_grad={sender_grad}, "
+      f"U terms={len(u_keys)}, h rows={len(h_rows)}")
+    w(f"__local__ float64 U[{len(u_keys) * ncb}];")
+    w("__local__ float64 mk[5];")
+    w("__local__ uchar256 pt[3];")
+    args = ["tensor H", "tensor Y"] + (["tensor table", "tensor erow", "tensor et"] if spline else ["tensor R"])
+    args += ["tensor snd", "tensor rptr", "tensor chunks", "tensor G", "tensor masks", "tensor pats", "tensor gyr"]
+    args += [] if spline else ["tensor gR"]
+    args += ["tensor P"] if sender_grad else []
+    w("void main(" + ", ".join(args) + ", int N)")
+    w("{")
+    w("const int5 s = get_index_space_offset();")
+    w("const int5 e = get_index_space_size() + s;")
+    w("int5 ci = {0, 0, 0, 0, 0}, cy = {0, 0, 0, 0, 0}, ch = {0, 0, 0, 0, 0}, ct = {0, 0, 0, 0, 0};")
+    w("int5 cg = {0, 0, 0, 0, 0}, cq = {0, 0, 0, 0, 0}, cp = {0, 0, 0, 0, 0};")
+    w("for (int i = 0; i < 5; i++) { cq[1] = i; mk[i] = v_f32_ld_tnsr_b(cq, masks); }")
+    w("for (int i = 0; i < 3; i++) { cq[1] = i; pt[i] = v_u8_ld_tnsr_b(cq, pats); }")
+    w("for (int c = s[0]; c < e[0]; c++) {")
+    w("    ci[0] = c;")
+    w("    const int n0 = s_i32_ld_g((__global__ int*)gen_addr(ci, chunks));")
+    w("    ci[0] = c + 1;")
+    w("    const int n1 = s_i32_ld_g((__global__ int*)gen_addr(ci, chunks));")
+    w("    for (int n = n0; n < n1; n++) {")
+    w("    ci[0] = n;")
+    w("    const int p0 = s_i32_ld_g((__global__ int*)gen_addr(ci, rptr));")
+    w("    ci[0] = n + 1;")
+    w("    const int p1 = s_i32_ld_g((__global__ int*)gen_addr(ci, rptr));")
+    w("    if (p0 < p1) {")
+    # U for this receiver, one instruction at a time (its output rows only)
+    for k, ins in enumerate(spec.instrs):
+        bo = ins.out_block
+        d_out = 2 * spec.out_l[bo] + 1
+        Ms = sorted({M for key in u_keys if key[0] == k for (M, _) in u[key]})
+        for cb in range(ncb):
+            w(f"    cg[0] = {cb * 64};")
+            for M in Ms:
+                w(f"    cg[1] = N * {roff_out[bo]} + n * {d_out} + {M}; "
+                  f"const float64 g{k}_{M}_{cb} = v_f32_ld_tnsr_b(cg, G);")
+            for key in u_keys:
+                if key[0] != k:
+                    continue
+                terms = u[key]
+                expr = f"g{k}_{terms[0][0]}_{cb} * {_f(terms[0][1])}"
+                w(f"    {{ float64 a = {expr};")
+                for M, cgv in terms[1:]:
+                    w(f"      a = v_f32_mac_b(g{k}_{M}_{cb}, {_f(cgv)}, a, 0, 1, 0);")
+                w(f"      U[{uidx[key] * ncb + cb}] = a; }}")
+    if prefetch:
+        edge_scalars("p0", "_n", True)
+    w("    for (int ed = p0; ed < p1; ed++) {")
+    if prefetch:
+        w("        const int sn = sn_n;")
+        if spline:
+            w("        const int rw = rw_n; const float tt = tt_n;")
+        w("        const int en = ed + 1 < p1 ? ed + 1 : ed;")
+        edge_scalars("en", "_n", False)
+    else:
+        edge_scalars("ed", "", True)
+    if spline:
+        w(f"        const int rb = rw * {4 * n_blocks};")
+        w("        const float t15 = 1.5f * tt; const float t2 = tt + tt;")
+    else:
+        w(f"        const int rb = ed * {n_blocks};")
+    if sender_grad:
+        w(f"        const int pb = ed * {n_p};")
+    w("        cy[1] = ed;")
+    for m in ys:
+        w(f"        cy[0] = {m}; const float y{m} = s_f32_ld_g((__global__ float*)gen_addr(cy, Y));")
+    gy_set = set()
+    gr_set = False
+    for cb in range(ncb):
+        for bi, m1 in h_rows:
+            w(f"        ch[1] = N * {roff_in[bi]} + sn * {2 * spec.in_l[bi] + 1} + {m1}; ch[0] = {cb * 64}; "
+              f"const float64 h{bi}_{m1}_{cb} = v_f32_ld_tnsr_b(ch, H);")
+        p_set = set()
+        for k, ins in enumerate(spec.instrs):
+            bi = ins.in_block
+            b = (ins.w_off - spec.col0) // 64 + cb
+            if spline:
+                for j, nm in enumerate("ABCD"):
+                    w(f"        ct[1] = rb + {b * 4 + j}; const float64 {nm}{k}_{cb} = v_f32_ld_tnsr_b(ct, table);")
+                w(f"        float64 R{k}_{cb} = v_f32_mac_b(D{k}_{cb}, tt, C{k}_{cb}, 0, 1, 0);")
+                w(f"        R{k}_{cb} = v_f32_mac_b(R{k}_{cb}, tt, B{k}_{cb}, 0, 1, 0);")
+                w(f"        R{k}_{cb} = v_f32_mac_b(R{k}_{cb}, tt, A{k}_{cb}, 0, 1, 0);")
+                w(f"        float64 dR{k}_{cb} = v_f32_mac_b(D{k}_{cb}, t15, C{k}_{cb}, 0, 1, 0);")
+                w(f"        dR{k}_{cb} = v_f32_mac_b(dR{k}_{cb}, t2, B{k}_{cb}, 0, 1, 0);")
+            else:
+                w(f"        ct[1] = rb + {b}; const float64 R{k}_{cb} = v_f32_ld_tnsr_b(ct, R);")
+            m1s = sorted({m1 for (kk, m1, _) in u_keys if kk == k})
+            w(f"        float64 gw{k}_{cb};")
+            if order == "chain":
+                for j, m1 in enumerate(m1s):
+                    h = f"h{bi}_{m1}_{cb}"
+                    w(f"        {{ const float64 x = {h} * R{k}_{cb};")
+                    first = True
+                    for key in u_keys:
+                        if key[0] != k or key[1] != m1:
+                            continue
+                        m = key[2]
+                        w(f"          const float64 u{m} = U[{uidx[key] * ncb + cb}];")
+                        w(f"          {'float64 A = ' if first else 'A = '}"
+                          + (f"u{m} * y{m};" if first else f"v_f32_mac_b(u{m}, y{m}, A, 0, 1, 0);"))
+                        first = False
+                        if m in gy_set:
+                            w(f"          Gy{m} = v_f32_mac_b(x, u{m}, Gy{m}, 0, 1, 0);")
+                        else:
+                            w(f"          Gy{m} = x * u{m};")
+                            gy_set.add(m)
+                    w(f"          gw{k}_{cb} = " + (f"{h} * A;" if j == 0 else f"v_f32_mac_b({h}, A, gw{k}_{cb}, 0, 1, 0);"))
+                    if sender_grad:
+                        pi = hidx[(bi, m1)]
+                        if pi in p_set:
+                            w(f"          P{pi} = v_f32_mac_b(R{k}_{cb}, A, P{pi}, 0, 1, 0); }}")
+                        else:
+                            w(f"          P{pi} = R{k}_{cb} * A; }}")
+                            p_set.add(pi)
+                    else:
+                        w("        }")
+            else:  # interleave the A chains of all m1 round-robin ("ilp": Gy after all A; "rr": Gy with A)
+                terms = {m1: [(key[2], uidx[key] * ncb + cb) for key in u_keys if key[0] == k and key[1] == m1]
+                         for m1 in m1s}
+                depth = max(len(v) for v in terms.values())
+                w("        {")
+                if order == "rr":
+                    for m1 in m1s:
+                        w(f"          const float64 x{m1} = h{bi}_{m1}_{cb} * R{k}_{cb};")
+
+                def gy(m1, t, terms=terms):
+                    m = terms[m1][t][0]
+                    if m in gy_set:
+                        w(f"          Gy{m} = v_f32_mac_b(x{m1}, u{m1}_{t}, Gy{m}, 0, 1, 0);")
+                    else:
+                        w(f"          Gy{m} = x{m1} * u{m1}_{t};")
+                        gy_set.add(m)
+                for t in range(depth):
+                    for m1 in m1s:
+                        if t < len(terms[m1]):
+                            m, ui = terms[m1][t]
+                            w(f"          const float64 u{m1}_{t} = U[{ui}];")
+                            w(f"          float64 A{m1} = u{m1}_{t} * y{m};" if t == 0 else
+                              f"          A{m1} = v_f32_mac_b(u{m1}_{t}, y{m}, A{m1}, 0, 1, 0);")
+                            if order == "rr":
+                                gy(m1, t)
+                if order == "ilp":
+                    for m1 in m1s:
+                        w(f"          const float64 x{m1} = h{bi}_{m1}_{cb} * R{k}_{cb};")
+                    for t in range(depth):
+                        for m1 in m1s:
+                            if t < len(terms[m1]):
+                                gy(m1, t)
+                for j, m1 in enumerate(m1s):
+                    h = f"h{bi}_{m1}_{cb}"
+                    w(f"          gw{k}_{cb} = " + (f"{h} * A{m1};" if j == 0 else
+                                                   f"v_f32_mac_b({h}, A{m1}, gw{k}_{cb}, 0, 1, 0);"))
+                if sender_grad:
+                    for m1 in m1s:
+                        pi = hidx[(bi, m1)]
+                        if pi in p_set:
+                            w(f"          P{pi} = v_f32_mac_b(R{k}_{cb}, A{m1}, P{pi}, 0, 1, 0);")
+                        else:
+                            w(f"          P{pi} = R{k}_{cb} * A{m1};")
+                            p_set.add(pi)
+                w("        }")
+            if spline:
+                if gr_set:
+                    w(f"        Gr = v_f32_mac_b(gw{k}_{cb}, dR{k}_{cb}, Gr, 0, 1, 0);")
+                else:
+                    w(f"        Gr = gw{k}_{cb} * dR{k}_{cb};")
+                    gr_set = True
+            else:
+                w(f"        cp[1] = rb + {b}; cp[0] = 0; v_f32_st_tnsr(cp, gR, gw{k}_{cb});")
+        if sender_grad:
+            for pi in range(len(h_rows)):
+                val = f"P{pi}" if pi in p_set else "0"
+                w(f"        cp[1] = pb + {pi * ncb + cb}; cp[0] = 0; v_f32_st_tnsr(cp, P, {val});")
+    # one output vector per edge (layout: reduce_lanes)
+    w("        {")
+    for line in transposing_reduction([f"Gy{m}" for m in ys], "Gr" if spline else None):
+        w("        " + line)
+    w("        cq[1] = ed; cq[0] = 0; v_f32_st_tnsr(cq, gyr, o);")
+    w("        }")
+    w("    }")  # edges
+    w("    }")  # p0 < p1
+    w("    }")  # receivers
+    w("}")  # chunks
+    w("}")
+    src = "\n".join(L) + "\n"
+    # Gy/P/Gr accumulators are declared on first use inside the edge loop body; hoist declarations
+    decl = ["        float64 " + ", ".join([f"Gy{m}" for m in ys] + (["Gr"] if spline else [])
+                                         + ([f"P{i}" for i in range(len(h_rows))] if sender_grad else [])) + ";"]
+    src = src.replace("    for (int ed = p0; ed < p1; ed++) {\n",
+                      "    for (int ed = p0; ed < p1; ed++) {\n" + "\n".join(decl) + "\n", 1)
+    meta = {"radial": radial, "sender_grad": sender_grad, "prefetch": prefetch, "order": order, "n_blocks": n_blocks,
+            "u_terms": len(u_keys), "h_rows": len(h_rows), "n_p": n_p, "ys": ys}
+    return src, meta
+
+
+# Cross-lane primitives (measured on Gaudi2, bench/gaudi probes): a float64 vector is 4 dual groups (DG)
+# of 16 lanes, each 2 groups of 8. v_f32_mov_dual_group_all_b(a, mask, s0, s1, s2, s3, write, income)
+# sets destination DG j to a's DG s_j where `write` enables it, else income. v_f32_mov_group_b with both
+# group enables swaps the two groups of every DG. v_f32_shuffle_b(a, p) gives lane i the lane
+# (p[4i] & 7) of the lower group of i's DG (bit 7 of p[4i] marks it valid); that is enough for a
+# butterfly once both groups of a DG hold the same values.
+_W = {j: f"SW_WR_LOWER_GROUP{j}|SW_WR_UPPER_GROUP{j}" for j in range(4)}
+_ALLW = "|".join(_W[j] for j in range(4))
+_ALLDG = "SW_DUAL_GROUP0_EN|SW_DUAL_GROUP1_EN|SW_DUAL_GROUP2_EN|SW_DUAL_GROUP3_EN"
+
+
+def _dg(a: str, src: Tuple[int, int, int, int], write: Sequence[int], income: str) -> str:
+    wr = _ALLW if len(write) == 4 else "|".join(_W[j] for j in write)
+    return f"v_f32_mov_dual_group_all_b({a}, 0xFFFFFFFF, {src[0]}, {src[1]}, {src[2]}, {src[3]}, {wr}, {income}, 1, 0)"
+
+
+def transposing_reduction(vecs: List[str], extra: str = None) -> List[str]:
+    """TPC-C lines that sum the 64 lanes of every vector in ``vecs`` (and of ``extra``) into one vector
+    ``o`` laid out as reduce_lanes() says. Quads of inputs are folded together at the DG levels, so 16
+    inputs cost about 80 vector ops instead of 16 full reductions. Needs ``mk`` (reduce_masks) and
+    ``pt`` (shuffle_patterns) in local memory."""
+    if len(vecs) > 16:
+        raise NotImplementedError("at most 16 reduced vectors")
+    v = list(vecs) + ["zv"] * (-len(vecs) % 4)
+    L = ["const float64 zv = 0;"] if "zv" in v else []
+    L.append("float64 o = 0;")
+    for q in range(len(v) // 4):
+        a, b, c, d = v[4 * q: 4 * q + 4]
+        # level A: DG pairs (0,1), (2,3); a in DG 0/2, b in DG 1/3
+        L.append(f"{{ const float64 x1 = {_dg(b, (0, 1, 2, 3), (1, 3), a)};")
+        L.append(f"  const float64 x2 = {_dg(b, (0, 0, 2, 2), (1, 3), _dg(a, (1, 0, 3, 2), range(4), a))};")
+        L.append("  const float64 X = x1 + x2;")
+        L.append(f"  const float64 y1 = {_dg(d, (0, 1, 2, 3), (1, 3), c)};")
+        L.append(f"  const float64 y2 = {_dg(d, (0, 0, 2, 2), (1, 3), _dg(c, (1, 0, 3, 2), range(4), c))};")
+        L.append("  const float64 Yq = y1 + y2;")
+        # level B: halves; DG j now holds input j's 16 partial sums
+        L.append(f"  const float64 z1 = {_dg('Yq', (0, 1, 2, 3), (2, 3), 'X')};")
+        L.append(f"  const float64 z2 = {_dg('Yq', (0, 0, 0, 1), (2, 3), _dg('X', (2, 3, 0, 1), range(4), 'X'))};")
+        L.append("  float64 Z = z1 + z2;")
+        L += _group_and_shuffle("Z")
+        L.append(f"  o = v_f32_mac_b(Z, mk[{q}], o, 0, 1, 0); }}")
+    if extra:
+        L.append(f"{{ float64 Z = {extra} + {_dg(extra, (1, 0, 3, 2), range(4), extra)};")
+        L.append(f"  Z = Z + {_dg('Z', (2, 3, 0, 1), range(4), 'Z')};")
+        L += _group_and_shuffle("Z")
+        L.append("  o = v_f32_mac_b(Z, mk[4], o, 0, 1, 0); }")
+    return L
+
+
+def _group_and_shuffle(z: str) -> List[str]:
+    return [f"  {z} = {z} + v_f32_mov_group_b({z}, 0xFFFFFFFF, SW_GROUP0_EN|SW_GROUP1_EN|{_ALLDG}, {z}, 1, 0);"] + [
+        f"  {z} = {z} + v_f32_shuffle_b({z}, pt[{i}], 0, {z}, 1, 0);" for i in range(3)]
+
+
+def reduce_lanes(n: int, extra: bool) -> List[int]:
+    """Output lane of each reduced vector: input i at 16*(i%4) + i//4, ``extra`` at lane 4."""
+    return [16 * (i % 4) + i // 4 for i in range(n)] + ([4] if extra else [])
+
+
+def reduce_masks():
+    """[5, 64] float32 masks: row q selects the lanes of quad q's sums, row 4 the extra sum."""
+    import numpy as np
+    m = np.zeros((5, 64), np.float32)
+    for q in range(4):
+        m[q, [16 * j + q for j in range(4)]] = 1
+    m[4, 4] = 1
+    return m
+
+
+def shuffle_patterns():
+    """[3, 64] float32 rows holding the byte patterns for lane ^ 1, ^ 2, ^ 4 within a group."""
+    import numpy as np
+    p = np.zeros((3, 256), np.uint8)
+    i = np.arange(64)
+    for r, k in enumerate((1, 2, 4)):
+        p[r, 0::4] = ((i ^ k) & 7) | 0x80
+    return p.view(np.float32).reshape(3, 64)
+
+
+def generate_segment_sum(spec: ConvSpec, prefetch: bool = True) -> Tuple[str, Dict]:
+    """Return (TPC-C source, metadata) for dE/dH = sum of the receiver pass's P rows by sender.
+
+    Kernel arguments: P [64, E*n_p], sptr [N+1] (CSR by sender), sedge [E] (edge ids in sender
+    order), chunks (sender ranges), output gH [C, N*rows_in] (layout of H), scalar N. Input rows the
+    conv does not read are written as zero.
+    """
+    ncb = spec.C // 64
+    h_rows, _ = backward_terms(spec)
+    n_p = len(h_rows) * ncb
+    roff_in = spec.roff_in
+    L: List[str] = []
+    w = L.append
+    w("// Generated by bench/gaudi/gen_conv.py: conv backward sender segment sum.")
+    w(f"// C={spec.C}, in l={spec.in_l}, h rows={h_rows}")
+    w("void main(tensor P, tensor sptr, tensor sedge, tensor chunks, tensor gH, int N)")
+    w("{")
+    w("const int5 s = get_index_space_offset();")
+    w("const int5 e = get_index_space_size() + s;")
+    w("int5 ci = {0, 0, 0, 0, 0}, cp = {0, 0, 0, 0, 0}, co = {0, 0, 0, 0, 0};")
+    w("for (int c = s[0]; c < e[0]; c++) {")
+    w("    ci[0] = c;")
+    w("    const int n0 = s_i32_ld_g((__global__ int*)gen_addr(ci, chunks));")
+    w("    ci[0] = c + 1;")
+    w("    const int n1 = s_i32_ld_g((__global__ int*)gen_addr(ci, chunks));")
+    w("    for (int n = n0; n < n1; n++) {")
+    w("    ci[0] = n;")
+    w("    const int q0 = s_i32_ld_g((__global__ int*)gen_addr(ci, sptr));")
+    w("    ci[0] = n + 1;")
+    w("    const int q1 = s_i32_ld_g((__global__ int*)gen_addr(ci, sptr));")
+    for j in range(n_p):
+        w(f"    float64 a{j} = 0;")
+    w("    if (q0 < q1) {")
+    if prefetch:
+        w("    ci[0] = q0; int ee_n = s_i32_ld_g((__global__ int*)gen_addr(ci, sedge));")
+    w("    for (int q = q0; q < q1; q++) {")
+    if prefetch:
+        w("        const int ee = ee_n;")
+        w("        ci[0] = q + 1 < q1 ? q + 1 : q; ee_n = s_i32_ld_g((__global__ int*)gen_addr(ci, sedge));")
+    else:
+        w("        ci[0] = q; const int ee = s_i32_ld_g((__global__ int*)gen_addr(ci, sedge));")
+    w(f"        const int pb = ee * {n_p};")
+    for j in range(n_p):
+        w(f"        cp[1] = pb + {j}; a{j} = a{j} + v_f32_ld_tnsr_b(cp, P);")
+    w("    }")
+    w("    }")
+    rows = set(h_rows)
+    for bi, l in enumerate(spec.in_l):
+        d = 2 * l + 1
+        for m1 in range(d):
+            w(f"    co[1] = N * {roff_in[bi]} + n * {d} + {m1};")
+            for cb in range(ncb):
+                val = f"a{h_rows.index((bi, m1)) * ncb + cb}" if (bi, m1) in rows else "0"
+                w(f"    co[0] = {cb * 64}; v_f32_st_tnsr(co, gH, {val});")
+    w("    }")
+    w("}")
+    w("}")
+    return "\n".join(L) + "\n", {"n_p": n_p, "h_rows": len(h_rows), "prefetch": prefetch}
