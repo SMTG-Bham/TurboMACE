@@ -792,6 +792,7 @@ std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int ou
   if (!op) op = make_conv_op(kind, p);
   if (!op) op = make_symcon_op(kind, p);
   if (!op) op = make_edge_mlp_op(kind, p);
+  if (!op) op = make_polar_op(kind, p);
   if (!op) throw std::runtime_error("unknown op kind '" + kind + "'");
   op->in = std::move(in);
   op->out = out;

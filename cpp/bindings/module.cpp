@@ -193,6 +193,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     for (int z : L.atomic_numbers) zs.append(z);
     meta["atomic_numbers"] = zs;
     meta["node_inputs"] = L.node_inputs;
+    meta["long_range"] = L.long_range;
     nb::list ops;
     for (const auto& op : L.ops) {
       nb::list in;

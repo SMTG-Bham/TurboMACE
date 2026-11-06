@@ -762,6 +762,71 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
     } else if (k == "node_input") {
       B.flat_irreps("irreps_out", a.at("irreps_out"));
       L.node_inputs = true;
+    } else if (k == "fukui") {
+      B.flat_irreps("irreps", a.at("irreps"));
+    } else if (k == "dot_uvu" || k == "scale_uvu") {
+      B.flat_irreps("irreps_in1", a.at("irreps_in1"));
+      B.flat_irreps("irreps_in2", a.at("irreps_in2"));
+      B.flat_irreps("irreps_out", a.at("irreps_out"));
+      B.Ij("paths", a.at("paths"), true);
+      for (size_t j = 0; j < a.at("paths").arr.size(); ++j)
+        B.weight("w" + std::to_string(j), tensor(prm, "w" + std::to_string(j)));
+    } else if (k == "node_mlp") {
+      B.Ij("widths", a.at("widths"), true);
+      std::vector<int64_t> acts, flags;
+      std::vector<double> csts, eps;
+      for (size_t j = 0; j < a.at("acts").arr.size(); ++j) {
+        const J& act = a.at("acts")[j];
+        acts.push_back(act_code(act));
+        csts.push_back(act.is_null() ? 1.0 : act.at("cst").d());
+        const bool bias = a.at("bias")[j].d() != 0.0, ln = !a.at("ln_eps")[j].is_null();
+        flags.push_back(int64_t(bias));
+        flags.push_back(int64_t(ln));
+        eps.push_back(ln ? a.at("ln_eps")[j].d() : 0.0);
+        const std::string js = std::to_string(j);
+        B.weight("w" + js, tensor(prm, "w" + js));
+        if (bias) B.weight("b" + js, tensor(prm, "b" + js));
+        if (ln) {
+          B.weight("lng" + js, tensor(prm, "lng" + js));
+          B.weight("lnb" + js, tensor(prm, "lnb" + js));
+        }
+      }
+      B.I("acts", acts);
+      B.F("csts", csts);
+      B.I("lflags", flags);
+      B.F("ln_eps", eps);
+    } else if (k == "lr_feat" || k == "lr_energy") {
+      L.long_range = true;
+      B.flat_irreps("irreps_in", a.at("irreps_in"));
+      if (k == "lr_feat") B.flat_irreps("irreps_out", a.at("irreps_out"));
+      static const std::map<std::string, int64_t> kModes = {
+          {"auto", 0}, {"realspace", 1}, {"pbc", 2}, {"slab", 3}, {"mixed_periodic", 4}};
+      const auto mode = kModes.find(a.at("mode").s());
+      if (mode == kModes.end()) throw std::runtime_error("tmace: unknown pbc_handling " + a.at("mode").s());
+      B.i1("mode", mode->second);
+      B.i1("multipoles_l", a.at("multipoles_l").i());
+      B.i1("field_l", a.at("field_l").i());
+      for (const char* key : {"kspace_cutoff", "field_constant", "density_width", "rs_feat_offset",
+                              "rs_energy_offset"})
+        B.f1(key, a.at(key).d());
+      B.i1("field_si", a.at("field_si").d() != 0.0);
+      B.i1("energy_si", a.at("energy_si").d() != 0.0);
+      for (const char* pre : {"dens", "feat"}) {  // sigma^2 per width, [width][l] prefactors padded to l <= 1
+        const J& basis = a.at(std::string(pre) == "dens" ? "density_basis" : "feature_basis");
+        B.Fj(std::string(pre) + "_sigma2", basis.at("sigma2"));
+        std::vector<double> pref;
+        for (const auto& w : basis.at("pref").arr) {
+          pref.push_back(w[0].d());
+          pref.push_back(w.arr.size() > 1 ? w[1].d() : 0.0);
+        }
+        B.F(std::string(pre) + "_pref", pref);
+      }
+      for (const char* key : {"si_feat", "si_energy", "rs_l0", "rs_l1", "rs_tau", "ext_matrix", "norms"}) {
+        std::vector<double> v;
+        std::vector<int64_t> shape;
+        flatten(a.at(key), v, shape, 0);
+        B.F(key, v);
+      }
     } else if (k == "energy") {
       B.i1("n_scaled", a.has("n_scaled") ? a.at("n_scaled").i() : int64_t(op.at("inputs").arr.size()));
       B.f1("scale", a.at("scale").d());
