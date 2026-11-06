@@ -201,8 +201,8 @@ so random graphs are representative.
 **Edge-block staging (tried 6 November, loses about 2×).** Per block of B edges of a receiver, the
 sender rows are gathered into VLM once. Each (instruction, channel block) then loops over the
 block with its output rows in register accumulators, which are added into VLM once per block
-(`generate_forward_blocked`, `e3_conv.py --block B [--unroll 2]`, kept in the history: see the
-commit that removes it). Correct to 2e-7.
+(`generate_forward_blocked`, `e3_conv.py --block B [--unroll 2]`, in the history:
+`git show e6f19e0:bench/gaudi/gen_conv.py`). Correct to 2e-7.
 
 | Variant (600k edges) | Spline | Precomputed R |
 |---|---|---|
