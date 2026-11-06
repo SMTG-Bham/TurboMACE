@@ -272,7 +272,7 @@ The forward kernel fits too (526 bundles: 12.8 ns/edge predicted, 13.9 measured)
 kernel's 1.07 G per TPC counts MACs per second, and that loop schedules 16 MACs in 30 bundles.
 So the issue floors quoted above with 25.7 G bundles/s are about 1.6× too high: 1 ns/edge is
 about 41 bundles, not 26. This gives a compile-only loop for kernel tuning: generate, compile
-with `-S`, count bundles (`build/gaudi/k/stats.py` in the working tree, not committed).
+with `-S`, count bundles (`python bench/gaudi/bundles.py kernel.c`).
 
 **Schedule of the receiver pass** (layer 2, bundles per edge; vector ops are about 520):
 
