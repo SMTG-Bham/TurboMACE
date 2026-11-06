@@ -84,8 +84,11 @@ def main() -> int:
     ap.add_argument("--radial", choices=["spline", "input"], default="spline")
     ap.add_argument("--no-sender-grad", action="store_true", help="receiver pass only (no P, no segment sum)")
     ap.add_argument("--no-prefetch", action="store_true")
-    ap.add_argument("--order", choices=["chain", "ilp", "rr"], default="ilp",
-                    help="emission order of the per-instruction work (see generate_backward_recv)")
+    ap.add_argument("--order", choices=["auto", "chain", "ilp", "rr", "lgroup"], default="auto",
+                    help="emission order of the per-instruction work (see generate_backward_recv); auto "
+                         "compiles every order and reduction style and keeps the fewest static bundles")
+    ap.add_argument("--quad-reduction", action="store_true",
+                    help="with an explicit --order: emit the lane reduction quad by quad")
     ap.add_argument("--chunks", type=int, default=24 * 16)
     ap.add_argument("--n-int", type=int, default=1024)
     ap.add_argument("--cflags", default="-O2", help="tpc-clang flags (write --cflags=...)")
@@ -99,7 +102,12 @@ def main() -> int:
     spec = spec_from_program(Program.load(args.program), args.op)
     sender_grad = not args.no_sender_grad
     spline = args.radial == "spline"
-    src, meta = generate_backward_recv(spec, args.radial, sender_grad, not args.no_prefetch, args.order)
+    if args.order == "auto":  # fewest static bundles over the orders and reduction styles
+        from bundles import best_backward_recv
+        src, meta = best_backward_recv(spec, args.radial, sender_grad, not args.no_prefetch)
+    else:
+        src, meta = generate_backward_recv(spec, args.radial, sender_grad, not args.no_prefetch, args.order,
+                                           not args.quad_reduction)
     rng = np.random.default_rng(7)
     N, rptr, snd = make_graph(args.graph, args.atoms, args.degree, rng)
     E, C, nc, nb, n_p = int(rptr[-1]), spec.C, spec.n_cols, meta["n_blocks"], meta["n_p"]
@@ -116,7 +124,8 @@ def main() -> int:
     keep_out = not args.no_check or sender_grad  # P feeds the segment sum
 
     report = {"experiment": "E3-conv-bwd", "op": args.op, "C": C, "graph": args.graph, "atoms": N, "edges": E,
-              "chunks": len(chunks) - 1, **{k: v for k, v in meta.items() if k != "ys"}, "cflags": args.cflags}
+              "chunks": len(chunks) - 1, **{k: v for k, v in meta.items() if k not in ("ys", "candidates")},
+              "candidates": meta.get("candidates"), "cflags": args.cflags}
     with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build", "gaudi")) as tmp:
         work = args.keep or tmp
         os.makedirs(work, exist_ok=True)

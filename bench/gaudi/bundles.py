@@ -59,6 +59,40 @@ def stats(asm: str) -> dict:
             "add": count(r"\badd\.f32"), "predicted_ns_per_edge": round(len(b) * NS_PER_BUNDLE, 1)}
 
 
+def count_source(src: str, cflags: str = "-O2") -> int:
+    """Static bundles of a kernel source's largest basic block (compile only); a very large number
+    if it does not compile (e.g. out of VLM spill space)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        c, s = os.path.join(tmp, "k.c"), os.path.join(tmp, "k.s")
+        with open(c, "w") as f:
+            f.write(src)
+        r = subprocess.run(["tpc-clang", "-march=gaudi2", *cflags.split(), "-S", c, "-o", s], capture_output=True)
+        if r.returncode:
+            return 1 << 30
+        with open(s) as f:
+            return len(bundles(f.read()))
+
+
+def best_backward_recv(spec, radial: str, sender_grad: bool = True, prefetch: bool = True,
+                       orders=("chain", "ilp", "lgroup")):
+    """Generate the receiver pass in every (order, interleave) combination and return
+    (source, meta) of the one with the fewest static bundles; meta["candidates"] lists all counts.
+    About one second of compile time per candidate."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from gen_conv import generate_backward_recv
+
+    best, cands = None, {}
+    for order in orders:
+        for inter in (True, False):
+            src, meta = generate_backward_recv(spec, radial, sender_grad, prefetch, order, inter)
+            n = count_source(src)
+            cands[f"{order}/{'interleave' if inter else 'quad'}"] = n
+            if best is None or n < best[0]:
+                best = (n, src, meta)
+    n, src, meta = best
+    return src, dict(meta, bundles=n, candidates=cands)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("kernels", nargs="+")

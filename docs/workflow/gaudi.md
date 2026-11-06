@@ -252,17 +252,46 @@ plus `--no-sender-grad` and `--order`).
 | Kernel | ns/edge |
 |---|---|
 | Layer-2 receiver pass, fused spline, `--order chain` | 46.7 |
-| Layer-2 receiver pass, fused spline, `--order ilp` (default) | **37.2** |
+| Layer-2 receiver pass, fused spline, `--order ilp` | 37.2 |
 | Layer-2 receiver pass, precomputed R (stores dE/dR), `chain` / `ilp` | 30.8 / 32.5 |
 | Same without P (`--no-sender-grad`), spline / precomputed R | 38.6 / 24.7 |
 | Layer-2 segment sum (2 KB per edge, about 2.1 TB/s) | **0.96** |
 | Layer-1 receiver pass, fused spline, no P | 14.8 |
+| **Tuned** (`--order auto`, see below): layer-2 receiver pass, spline / precomputed R | **33.06 / 24.32** |
+| **Tuned**: layer-1 receiver pass, spline / precomputed R | **10.31 / 6.87** |
+
+**Tuned by static bundle count** (`--order auto`, `bundles.best_backward_recv`). The best emission
+differs by layer and radial path, so the harness compiles every order (`chain`, `ilp`, `lgroup`)
+in both reduction styles (six compiles, about 6 s) and keeps the fewest bundles:
+
+| Kernel | chain | ilp | lgroup | Chosen | Measured |
+|---|---|---|---|---|---|
+| layer 2, spline | 1804 / 1946 | **1355** / 1532 | 1829 / 1775 | ilp, interleaved | 33.06 |
+| layer 2, precomputed R | 1343 / 1297 | 1345 / 1369 | **1016** / 1114 | lgroup, interleaved | 24.32 |
+| layer 1, spline | 668 / 613 | 675 / 611 | 330 / **327** | lgroup, by quad | 10.31 |
+| layer 1, precomputed R | 255 / **251** | 255 / 251 | 309 / 299 | chain, by quad | 6.87 |
+
+(bundles with the reduction interleaved / by quad)
+
+- **`lgroup`:** every instruction reads one harmonic block, so dE/dY[m] only receives terms from
+  instructions of m's block. Working through the blocks one at a time keeps at most 7 dE/dY
+  accumulators live instead of 16. Sender rows are staged in VLM and P is flushed to VLM per block.
+  It needs `volatile` on the U table: otherwise tpc-clang hoists the U loads, spills a second copy
+  of U and runs out of VLM.
+- **Interleaved reduction:** emitting the four quads' reduction chains level by level, rather than
+  quad by quad, removes about 180 bundles in layer 2. The quad-by-quad tail was about 330
+  bundles, two thirds of them NOPs. In layer 1 the extra live values cost spills, so it is a
+  choice, not a default.
+- The bundle model holds for the tuned layer-2 kernels (32.9 and 24.7 predicted). It undershoots
+  the small layer-1 spline kernel (7.9 predicted, 10.3 measured), where the per-receiver U set-up
+  outside the edge loop weighs more.
 
 - **Correct:** dE/dY, dE/dt, dE/dR, P and dE/dH are within 1.1e-7 to 2.2e-7 (relative to the
   largest value) of float64 in every variant, layer 1 included. A spatially sorted lattice graph
   gives the same times.
-- Layer 2 forward plus backward on the spline path is about 13.9 + 37.2 + 1.0 = **52 ns/edge**,
-  so 6M edges (100k atoms) cost about 0.31 s per step for this conv alone.
+- Layer 2 forward plus backward on the spline path is about 13.9 + 37.2 + 1.0 = **52 ns/edge**
+  (48 after the tuning below), so 6M edges (100k atoms) cost about 0.3 s per step for this conv
+  alone.
 - **Where the time goes.** In `chain` order, 1047 of the 1946 bundles in the edge loop are stall
   NOPs behind MAC dependency chains: tpc-clang does not interleave the independent A chains.
   Emitting them round-robin (`ilp`) removes about a fifth of the time. The vector work (about
@@ -314,10 +343,10 @@ with `-S`, count bundles (`python bench/gaudi/bundles.py kernel.c`).
 
 **Next options for the receiver pass:**
 1. Two edges of the same receiver per iteration: each U load then serves two edges and there are
-   twice as many independent chains, but the 16 dE/dY accumulators double. Needs P or dE/dY
-   accumulators in VLM.
-2. Software-pipeline the per-edge reduction tail into the next edge (its chains are serial).
+   twice as many independent chains. With `lgroup` only 2×7 dE/dY accumulators would be live.
+2. Software-pipeline the per-edge reduction tail into the next edge.
 3. Fold dY/dvec into the kernel (3 sums instead of 16), if the dE/dvec kernel is merged in.
+4. Tune the forward kernel the same way (orders and register accumulators by bundle count).
 
 ### E4: radial path R0 against R1
 
@@ -339,6 +368,7 @@ not slow the TPC kernel.
 | 2 (1280 columns) | 13.9 + 37.2 + 1.0 = **52.1** | 49.4 | **43.3** |
 | 1 (512 columns, no sender pass) | 4.5 + 14.8 = **19.3** | 12.7 | **10.2** |
 | Both | 71.4 | 62.1 | **53.5** |
+| Both, receiver passes tuned (`--order auto`) | 13.9 + 33.1 + 1.0 + 4.5 + 10.3 = **62.8** | 54.0 | 9.8 + 24.3 + 1.0 + 3.4 + 6.9 = **45.4** |
 
 R1 also needs a 64-column spline and its slope per layer (256 B per edge each way, about 0.5 ns/edge
 from E2) that are not generated yet.
@@ -364,6 +394,8 @@ as the kernels: within MP-0's 6 Å cutoff the fcc Cu/Ni/Al fixtures have **78 ed
 |---|---|---|---|
 | R0 | 71.4 | 233k | 180k |
 | R1, overlapped | 53.5 + ~1 | ~305k | ~235k |
+| R0, receiver passes tuned | 62.8 | 265k | 204k |
+| R1, overlapped, tuned | 45.4 + ~1 | ~360k | ~275k |
 
 **Real graphs.** On the neighbour graph of the 10976-atom fixture (`--graph
 fixture:build/gaudi/fixtures/mp0_10976.npz`, 856k edges), every conv kernel runs at the same time
@@ -372,11 +404,10 @@ and 32.44. Segment sum: 0.94. Layer 1: forward 4.48, receiver pass 15.30. Random
 representative for timing.
 
 The symmetric contraction, linears, geometry and dE/dvec still add to this, so for dense metals the
-target needs about 1.5–2× more from the conv kernels. The largest known gap is the receiver
-pass: for layer 2 the vector unit issues in only about 35–40% of its bundles (37 ns/edge against about 13 for its
-vector work alone), mostly because of dependency stalls. The R1 receiver pass (24.7 ns/edge
-without P, 32.5 with it) is the kernel to work on, since R1 is the default. Edge-block staging of
-the forward did not pay (see E3).
+target needs about 1.3–1.6× more from the conv kernels (after the receiver-pass tuning). The
+receiver pass is still the largest kernel: the tuned layer-2 R1 pass has 1016 bundles per edge for
+about 470 vector ops, so dependency stalls still take about half of it. Edge-block staging of the
+forward did not pay (see E3).
 
 ## Fixtures for the engine checks (G0)
 
