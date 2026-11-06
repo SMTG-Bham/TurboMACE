@@ -32,7 +32,7 @@ unless marked otherwise.
 
 Sources are in `bench/gaudi/`; build them with `bench/gaudi/build.sh` (it uses the system compilers
 even with the environment sourced). E0 to the E3 forward are from job 326463 on gaudi002, module 1;
-the E3 backward is from job 592775 on gaudi001, module 4.
+the E3 backward and E4 are from job 592775 on gaudi001, module 4.
 
 ### E0: runtime and MME
 
@@ -192,7 +192,7 @@ so random graphs are representative.
   sender×R products; the scalar unit holds the `CG·Y` products, index set-up and addresses.
 - **R1 is not cheaper in total yet.** It also needs the matrix-engine GEMM (`[E,64]×[64,1280]`,
   3.3 ns/edge from E0) and an `[E,1280]` R buffer (5 KB/edge). Counting the GEMM, the two paths
-  are close, unless the graph compiler overlaps the R GEMMs with other layers' TPC work.
+  are close, unless the graph compiler overlaps the R GEMMs with other layers' TPC work (E4: it does).
 
 **Next structural options:**
 1. Edge blocks of about 16 with sender rows staged in VLM and `Y` in SLM, then per instruction a
@@ -264,6 +264,55 @@ plus `--no-sender-grad` and `--order`).
 1. Software-pipeline the per-edge reduction tail into the next edge (its chains are serial).
 2. Prefetch the next edge's sender rows (the forward gained 0.4 ns/edge from this).
 3. Fold dY/dvec into the kernel (3 sums instead of 16), if the dE/dvec kernel is merged in.
+
+### E4: radial path R0 against R1
+
+`bench/gaudi/e4_radial.py PROGRAM` times both paths' conv kernels (the same kernels and inputs as
+E3) and the R1 matrix-engine GEMMs alone. It also runs each R1 kernel with its GEMM as two
+independent nodes of one graph. R1 evaluates the 64-wide last hidden layer from a spline and forms
+R = h3 × W on the MME; the backward maps dE/dR back with the transposed GEMM.
+
+**MME and TPC run at the same time.** The layer-2 R1 forward kernel takes 9.65 ns/edge alone and
+9.84 with an independent `[E,64]×[64,1280]` GEMM (3.24 ns/edge alone) in the same graph. The
+receiver pass takes 32.49 alone and 32.52 with the `[E,1280]×[1280,64]` GEMM (3.05). The graph
+compiler overlaps them without being asked, and the HBM traffic of the GEMM (5 KB per edge) does
+not slow the TPC kernel.
+
+**Per conv, forward + receiver pass + segment sum** (MP-0 medium, 600k edges, ns/edge):
+
+| Layer | R0 (fused spline) | R1, GEMMs serial | R1, GEMMs overlapped |
+|---|---|---|---|
+| 2 (1280 columns) | 13.9 + 37.2 + 1.0 = **52.1** | 49.4 | **43.3** |
+| 1 (512 columns, no sender pass) | 4.5 + 14.8 = **19.3** | 12.7 | **10.2** |
+| Both | 71.4 | 62.1 | **53.5** |
+
+R1 also needs a 64-column spline and its slope per layer (256 B per edge each way, about 0.5 ns/edge
+from E2) that are not generated yet.
+
+**Decision.** R1 is the default radial path: about 25% less conv time than R0 when its GEMMs overlap
+other TPC work. The real graph allows this, because the layer-2 R GEMM depends only on r and can run
+during layer 1, and the dE/dR GEMMs can run during the segment sums and layer-1 backward. Its cost
+is an `[E, n_cols]` buffer for R and dE/dR (5 KB per edge for layer 2, 30 GB at 6M edges). R0
+stays as the switch for systems whose R buffers do not fit (the CONTRIBUTING §1 two-implementation
+rule), and as the reference.
+
+## Throughput target (G1 exit)
+
+**Target:** MACE-MP-0 medium, one Gaudi2 card, fp32, energy + forces + stress, **300k atom-steps/s
+at 100k atoms** (A100 class; the A100 runs MACE-OMAT-0 medium at 200–245k atom-steps/s fp32,
+`PERF_NOTES.md`).
+
+**Projection from the measured kernels** (60 edges per atom, conv kernels only):
+
+| Radial path | Conv ns/edge | µs per atom | atom-steps/s (convs only) |
+|---|---|---|---|
+| R0 | 71.4 | 4.3 | 233k |
+| R1, overlapped | 53.5 + ~1 | 3.3 | ~305k |
+
+The symmetric contraction, linears, geometry and dE/dvec still add to this, so the target needs
+about 1.3–1.5× more from the conv kernels. The largest known gap is the receiver pass: 37 ns/edge
+against an issue floor of about 26 for layer 2, mostly dependency stalls. Next come the forward's
+edge-block staging and the R1 receiver pass (24.7 ns/edge without P, 32.5 with it).
 
 ## MACE-MP-0 medium inventory
 
