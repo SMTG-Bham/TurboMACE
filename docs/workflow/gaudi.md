@@ -69,8 +69,19 @@ Repeated calls are bitwise identical, and the host chunking does not change the 
 | Symmetric contraction forward / backward (device + copies) | 0.18 / 0.14 s |
 | The rest: geometry backward through autograd, force scatter, torch glue | about 1.3 s |
 
-So the step is bound by the host and by host–device copies, not by the Gaudi kernels (about
-0.1 s of device time in all). Running the host segments in float32 changes nothing (4.56 s) and
+So the step is bound by the host and by host–device copies, not by the Gaudi kernels.
+
+**Gaudi kernel time in that step** (each kernel timed alone, 10,976 atoms, 856,166 edges): **98 ms**.
+- conv0: forward 3.9 ms, receiver pass 8.8 ms;
+- conv1: forward 11.8 ms, receiver pass 28.4 ms, segment sum 0.8 ms (convs together 53.7 ms,
+  62.8 ns/edge as in E3);
+- symmetric contraction, layer 1: forward 24.7 ms, backward 19.2 ms (5 parts), about 4 µs per atom;
+- symmetric contraction, layer 2: forward 0.2 ms, backward 0.5 ms.
+
+The layer-1 symmetric contraction is a first, untuned version. On the A100 the whole symmetric
+contraction costs about 0.14 µs per atom (55 ms at 397k atoms, `PERF_NOTES.md`), so this kernel
+is about 30× slower, against 1.4–1.8× for the convs. It needs its own tuning pass: per-term VLM
+read-modify-write of the accumulators, and five backward parts that each reload the inputs. Running the host segments in float32 changes nothing (4.56 s) and
 loses an order of magnitude in accuracy (1e-7 eV/atom), so they stay float64. The fix is to keep
 values on the card (next stages 1–2). The first
 call at a new size compiles recipes (milliseconds each). A cold kernel cache compiles the
