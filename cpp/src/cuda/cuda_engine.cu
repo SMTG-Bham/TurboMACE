@@ -26,7 +26,7 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
                        const int8_t* __restrict__ is8, const int32_t* __restrict__ is32,
                        const int64_t* __restrict__ node_perm, const int32_t* __restrict__ edge_perm,
                        const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv,
-                       double* vec, double* r, fp* Y, int L, int nY, int* error) {
+                       double* vec, double* r, fp* Y, int L, int nY, int* error, int yzx) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e < N && (!isfinite(pos[3 * e]) || !isfinite(pos[3 * e + 1]) || !isfinite(pos[3 * e + 2])))
     atomicOr(error, 1);
@@ -57,7 +57,10 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
   if (!Y) return;  // harmonics computed per tile instead (#26)
   const double inv = 1.0 / len;
   double Yl[kMaxY];
-  sph::eval<double>(L, v[0] * inv, v[1] * inv, v[2] * inv, Yl);
+  if (yzx)  // PolarMACE: harmonics of (y, z, x)
+    sph::eval<double>(L, v[1] * inv, v[2] * inv, v[0] * inv, Yl);
+  else
+    sph::eval<double>(L, v[0] * inv, v[1] * inv, v[2] * inv, Yl);
   for (int k = 0; k < nY; ++k) Y[e * nY + k] = fp(Yl[k]);
 }
 
@@ -167,17 +170,27 @@ __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] += out[k];
 }
 
-// gY == nullptr: dE/dY was already added to gvec per tile (#26); add only the dE/dr part
+// gY == nullptr: dE/dY was already added to gvec per tile (#26); add only the dE/dr part. yzx: harmonics of
+// (y, z, x) (PolarMACE), their gradient mapped back to (x, y, z)
 __global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* __restrict__ r,
                        const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec,
-                       int L, int nY) {
+                       int L, int nY, int yzx) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e >= E) return;
   double out[3] = {0, 0, 0};
   if (r[e] > 0) {
     double u[3];
     edge_unit(vec, r, e, u);
-    if (gY) add_angular_dvec(L, nY, u, 1.0 / r[e], gY + e * nY, out);
+    if (gY && yzx) {
+      const double up[3] = {u[1], u[2], u[0]};
+      double o[3] = {0, 0, 0};
+      add_angular_dvec(L, nY, up, 1.0 / r[e], gY + e * nY, o);
+      out[1] += o[0];
+      out[2] += o[1];
+      out[0] += o[2];
+    } else if (gY) {
+      add_angular_dvec(L, nY, u, 1.0 / r[e], gY + e * nY, out);
+    }
     for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
   }
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] = gY ? out[k] : gvec[3 * e + k] + out[k];
@@ -186,7 +199,7 @@ __global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* 
 __global__ void k_forces(int64_t N, const int64_t* __restrict__ row_ptr,
                          const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
                          const int64_t* __restrict__ node_perm, const double* __restrict__ gvec,
-                         double* forces) {
+                         double* forces, const double* __restrict__ gpos) {
   const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (j >= N) return;
   double f[3] = {0, 0, 0};
@@ -196,6 +209,8 @@ __global__ void k_forces(int64_t N, const int64_t* __restrict__ row_ptr,
     const int64_t e = send_edges[q];
     for (int k = 0; k < 3; ++k) f[k] += gvec[3 * e + k];
   }
+  if (gpos)  // long-range ops' dE/dpos (internal order)
+    for (int k = 0; k < 3; ++k) f[k] -= gpos[3 * j + k];
   const int64_t u = node_perm[j];
   for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
 }
@@ -280,7 +295,8 @@ __global__ void k_sys_virial_part(const int64_t* __restrict__ ptr, const int32_t
   if (threadIdx.x == 0)
     for (int k = 0; k < 9; ++k) part[blockIdx.x * 9 + k] = W[k];
 }
-__global__ void k_sys_virial_fin(int chunks, const double* __restrict__ part, double* virial) {
+__global__ void k_sys_virial_fin(int chunks, const double* __restrict__ part, double* virial,
+                                 const double* __restrict__ gstrain) {
   const int64_t s = blockIdx.x;
   if (threadIdx.x >= 9) return;
   const int a = threadIdx.x / 3, b = threadIdx.x % 3;
@@ -288,6 +304,10 @@ __global__ void k_sys_virial_fin(int chunks, const double* __restrict__ part, do
   for (int c = 0; c < chunks; ++c) {
     wab += part[(s * chunks + c) * 9 + 3 * a + b];
     wba += part[(s * chunks + c) * 9 + 3 * b + a];
+  }
+  if (gstrain) {  // long-range ops' strain derivatives
+    wab += gstrain[9 * s + 3 * a + b];
+    wba += gstrain[9 * s + 3 * b + a];
   }
   virial[9 * s + 3 * a + b] = 0.5 * (wab + wba);
 }
@@ -343,6 +363,7 @@ std::unique_ptr<COp> make_cuda_op(const std::string& kind, const Params& p) {
   if (auto op = make_cuda_radial_op(kind, p)) return op;
   if (auto op = make_cuda_conv_op(kind, p)) return op;
   if (auto op = make_cuda_symcon_op(kind, p)) return op;
+  if (auto op = make_cuda_polar_op(kind, p)) return op;
   throw std::runtime_error("CUDA backend: unknown op '" + kind + "'");
 }
 
@@ -514,6 +535,22 @@ void TM_ENGINE::release_workspace() {
   if (impl->stream) CK(cudaStreamSynchronize(impl->stream));  // no kernel may still use the buffers
   impl->release_workspace();
 }
+void TM_ENGINE::set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+                                  const double* spin, const double* field) {
+  auto copy = [S](const double* x, int64_t w) { return x ? std::vector<double>(x, x + S * w) : std::vector<double>(); };
+  auto& in = impl->sysin;
+  in.cells = copy(cells, 9);
+  in.pbc = copy(pbc, 3);
+  in.charge = copy(charge, 1);
+  in.spin = copy(spin, 1);
+  in.field = copy(field, 3);
+}
+void TM_ENGINE::set_sh_frame(bool yzx) {
+  impl->sh_yzx = yzx;
+  impl->stale_graph();
+}
+bool TM_ENGINE::long_range() const { return impl->lr; }
+
 void TM_ENGINE::set_auto_tile(bool on) {
   impl->auto_tile = on;
   impl->plan_key[0] = -1;
@@ -655,6 +692,7 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
                bytes(g.sys_edges);
   m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(E.g_vec);
   m["outputs"] = bytes(E.final_node_energy) + bytes(E.vir_part) + bytes(E.geometry_error);
+  m["long_range"] = bytes(E.lr_pos) + bytes(E.g_pos) + bytes(E.g_strain) + int64_t(lr_geom_bytes(E));
   m["graph_replay_staging"] = bytes(E.st_pos) + bytes(E.st_shift) + bytes(E.st_cells) + bytes(E.st_en) + bytes(E.st_fo) +
                               bytes(E.st_vi) + bytes(E.st_ne);
   for (const auto& kv : E.st_in) m["graph_replay_staging"] += bytes(kv.second);
@@ -880,7 +918,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   {
     const bool grads = need_forces || need_virial;
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
-    if (rows == 0 && E.auto_tile) rows = E.choose_tile_rows(N, Ne, grads);
+    if (rows == 0 && E.auto_tile && !E.lr) rows = E.choose_tile_rows(N, Ne, grads);
+    if (E.lr && (rows > 0 || E.checkpoint || E.halo.on || E.split_rows(N)))
+      throw std::invalid_argument("long-range (polar) models run untiled, without checkpointing, halo or owned rows");
     // a domain's ghosts (#40): tiled layers cover only the owned rows; untiled, one tile of them
     const bool skip_ghosts = !E.cover_full && E.tile_cover() < N;
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
@@ -1009,8 +1049,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         g.internal_shifts ? g.ish32.p : nullptr, g.node_perm.p,
         g.edge_perm.p,
         g.sender.p, g.receiver.p, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].data.p, E.sh_lmax, nY,
-        E.geometry_error.p);
+        E.geometry_error.p, int(E.sh_yzx));
   if (Ng) k_cvt<<<nblocks(Ng, 256), 256, 0, E.stream>>>(Ng, g.r.p, E.values[1].data.p);
+  if (E.lr) lr_begin(E, (const double*)pos_p);  // positions of the long-range ops, internal order
   prof.end();
   for (int i = 0; i < int(E.ops.size());) {
     const int ti = E.tseg_first[size_t(i)];
@@ -1106,6 +1147,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     if (vi_p && S) CK(cudaMemsetAsync((void*)vi_p, 0, 9 * S * sizeof(double), E.stream));
     return;
   }
+  if (E.lr) lr_backward_begin(E);
   if (N && !E.energy_tiled) {
     if (E.halo.on)  // ghosts carry no energy (#38)
       k_fill_owned<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p, E.halo.ghost.p);
@@ -1255,17 +1297,19 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }
   if (Ne)
     k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
-                                                   E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY);
+                                                   E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx));
   if (need_forces && fo_p && N)
     k_forces<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
-                                                    g.node_perm.p, E.g_vec.p, (double*)fo_p);
+                                                    g.node_perm.p, E.g_vec.p, (double*)fo_p,
+                                                    E.lr ? E.g_pos.p : nullptr);
   if (need_virial && vi_p && S)
   {
     const int chunks = int(std::max<int64_t>(1, std::min<int64_t>(64, (Ne / std::max<int64_t>(S, 1)) / 2048)));
     E.vir_part.ensure(size_t(S) * chunks * 9);
     k_sys_virial_part<<<unsigned(S * chunks), 128, 9 * 128 * sizeof(double), E.stream>>>(
         g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, E.g_vec.p, chunks, E.vir_part.p);
-    k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p);
+    k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p,
+                                                       E.lr ? E.g_strain.p : nullptr);
   }
   prof.end();
   };
@@ -1275,7 +1319,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     const char* v = std::getenv("TM_GRAPH");
     return v ? std::atoi(v) : -1;
   }();
-  const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < 256));  // no host callbacks in a graph
+  // no host callbacks in a graph; the long-range ops build host-side geometry per call
+  const bool graphs_on = !E.halo.on && !E.lr && (graph_mode == 1 || (graph_mode < 0 && N < 256));
   // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (#23;
   // TM_INPUT_GRAPH=0: no graphs with node inputs, as before, A/B)
   static const bool input_graphs = [] {

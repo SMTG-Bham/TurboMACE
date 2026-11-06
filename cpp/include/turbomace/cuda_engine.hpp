@@ -131,6 +131,12 @@ class CudaEngine {
   // device buffer [N, D] (user atom order) for a node_input op, or with per_system [S, D] (one row per
   // system, gathered to the atoms by the graph's system index, #23); must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n, bool per_system = false);
+  // Long-range (polar) models: per-system host inputs of the next calls (copied; null = default): cells [S,3,3],
+  // pbc [S,3] (0/1), total charge [S], spin multiplicity [S], external field [S,3] (see Engine::set_system_inputs)
+  void set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+                         const double* spin, const double* field);
+  void set_sh_frame(bool yzx);  // edge harmonics of (y, z, x) (PolarMACE)
+  bool long_range() const;      // the program has long-range ops
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
   void check_geometry() const;
 
@@ -259,6 +265,12 @@ class CudaEngineF32 {
   // device buffer [N, D] (user atom order) for a node_input op, or with per_system [S, D] (one row per
   // system, gathered to the atoms by the graph's system index, #23); must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n, bool per_system = false);
+  // Long-range (polar) models: per-system host inputs of the next calls (copied; null = default): cells [S,3,3],
+  // pbc [S,3] (0/1), total charge [S], spin multiplicity [S], external field [S,3] (see Engine::set_system_inputs)
+  void set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+                         const double* spin, const double* field);
+  void set_sh_frame(bool yzx);  // edge harmonics of (y, z, x) (PolarMACE)
+  bool long_range() const;      // the program has long-range ops
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
   void check_geometry() const;
 

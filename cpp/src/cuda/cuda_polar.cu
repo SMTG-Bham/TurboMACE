@@ -1,0 +1,1591 @@
+// CUDA engine, long-range (polar) ops of mace-torch's PolarMACE: fukui, dot_uvu, scale_uvu, node_mlp, lr_feat,
+// lr_energy. Same semantics as the CPU ops (cpu/polar.cpp, which documents the formulation); the electrostatics
+// run in float64 in both builds. k-space sums are fixed-order reductions per k-vector (one block each) and per
+// atom (one thread each, over its system's k-vectors); real-space pair sums loop over the system's atoms. Forces
+// go to E.g_pos (internal order), strain derivatives to E.g_strain (per system), as on the CPU.
+#include "cuda_engine_impl.cuh"
+#include "cuda_kernels_common.cuh"
+#include "../polar_common.hpp"
+
+namespace turbomace {
+namespace TM_NS {
+
+// per-call geometry shared by the polar ops (built by the first one to run, cached while the graph, cells and
+// periodic flags are unchanged)
+struct LrGeomC {
+  int64_t call_id = -1, epoch = -1;
+  double kc = 0;
+  int handling = -1;
+  std::vector<double> cells, pbc;           // what the k-vectors were built from
+  std::vector<int64_t> sys_ptr;             // host copy of g.sys_node_ptr
+  std::vector<int64_t> k0, nk;              // per system
+  std::vector<int32_t> mode;
+  int64_t K = 0;
+  DBuf<double> kv, k2, vol, bary, field;    // [K,3], [K], [S], [S,3], [S,3]
+  std::vector<double> h_field;              // host copy of what field holds
+  DBuf<int32_t> ksys, dmode;                // [K], [S]
+  DBuf<int64_t> dk0, dnk;                   // [S]
+  size_t bytes() const {
+    return (kv.n + k2.n + vol.n + bary.n + field.n) * 8 + (ksys.n + dmode.n) * 4 +
+           (dk0.n + dnk.n) * 8;
+  }
+};
+
+namespace {
+
+using polar::GtoBasis;
+using polar::kMaxW;
+// feature components per spin channel on CUDA (at most 4 widths, l <= 1): sizes the per-thread arrays
+constexpr int kMaxF = 16;
+
+// upload a small per-system input only when it changed: DBuf::upload is a synchronous cudaMemcpy, which would
+// otherwise stall the host on every call
+void upload_cached(const std::vector<double>& v, double dflt, int64_t n, std::vector<double>& host, DBuf<double>& d) {
+  std::vector<double> h = v;
+  if (h.empty()) h.assign(size_t(std::max<int64_t>(n, 1)), dflt);
+  if (d.p && h == host) return;
+  host = h;
+  d.upload(h);
+}
+
+template <int NV>
+__device__ void block_sum(double (&v)[NV], double* sh) {
+  const int t = threadIdx.x, B = blockDim.x;
+  for (int k = 0; k < NV; ++k) sh[k * B + t] = v[k];
+  __syncthreads();
+  for (int s = B / 2; s > 0; s >>= 1) {
+    if (t < s)
+      for (int k = 0; k < NV; ++k) sh[k * B + t] += sh[k * B + t + s];
+    __syncthreads();
+  }
+  for (int k = 0; k < NV; ++k) v[k] = sh[k * B];
+  __syncthreads();
+}
+
+// --------------------------------------------------------------------------------------------- layouts
+// a value of spin-resolved blocks: block c * nl + l at N * off[c * nl + l], (2l + 1) x mul entries per node
+struct BLay {
+  int64_t off[8];
+  int nl, mul;  // blocks per channel (l_max + 1), multiplicity
+};
+__device__ __forceinline__ int64_t bidx(const BLay& L, int64_t N, int c, int l, int64_t n, int m, int w) {
+  return N * L.off[c * L.nl + l] + (n * (2 * l + 1) + m) * L.mul + w;
+}
+
+// constants of lr_feat / lr_energy (kernel parameter, by value)
+struct LrK {
+  int ld, lf, nw, nd, nf, F;
+  double C, sigma_d, rs_off_f, rs_off_e;
+  int field_si, energy_si;
+  GtoBasis dens, feat;
+  double si_feat[2][kMaxW], si_energy[2];
+  double rs_l0[kMaxW], rs_l1[kMaxW], rs_tau[kMaxW];
+  double ext[kMaxF][4], norms[kMaxF];
+  __device__ int fcol(int l, int w, int m) const { return nw * l * l + w * (2 * l + 1) + m; }
+};
+
+struct SysDev {  // per-system geometry of the call
+  const int64_t *ptr, *k0, *nk;
+  const int32_t *nodes, *mode, *ksys, *system;
+  const double *kv, *k2, *vol, *bary, *field, *pos;
+};
+
+__device__ __forceinline__ void load_q(const BLay& L, int64_t N, const fp* x, int nchan, int ld, int64_t n, double* q) {
+  const int nd = (ld + 1) * (ld + 1);
+  for (int c = 0; c < nchan; ++c)
+    for (int l = 0; l <= ld; ++l)
+      for (int m = 0; m < 2 * l + 1; ++m) q[c * nd + l * l + m] = double(x[bidx(L, N, c, l, n, m, 0)]);
+}
+
+// --------------------------------------------------------------------------------------------- k-space kernels
+// S_k = sum_n q_n e^{-i k r_n} for the nc columns of every k (block per k, fixed order)
+template <int NC>
+__global__ void k_sfac(SysDev D, BLay L, int64_t N, const fp* x, int nchan, int ld, double* Sre, double* Sim) {
+  extern __shared__ double sh[];
+  const int64_t k = blockIdx.x;
+  const int s = D.ksys[k];
+  const double* kv = D.kv + 3 * k;
+  double acc[2 * NC];
+  for (int i = 0; i < 2 * NC; ++i) acc[i] = 0;
+  for (int64_t q = D.ptr[s] + threadIdx.x; q < D.ptr[s + 1]; q += blockDim.x) {
+    const int64_t n = D.nodes[q];
+    const double* r = D.pos + 3 * n;
+    double sn, cs;
+    sincos(kv[0] * r[0] + kv[1] * r[1] + kv[2] * r[2], &sn, &cs);
+    double qq[8];
+    load_q(L, N, x, nchan, ld, n, qq);
+    for (int c = 0; c < NC; ++c) {
+      acc[c] += cs * qq[c];
+      acc[NC + c] -= sn * qq[c];
+    }
+  }
+  block_sum<2 * NC>(acc, sh);
+  if (threadIdx.x == 0)
+    for (int c = 0; c < NC; ++c) {
+      Sre[k * NC + c] = acc[c];
+      Sim[k * NC + c] = acc[NC + c];
+    }
+}
+
+// lr_feat: per k, A + iB = w conj(F) (both channels) with w = rho 2C / (V k^2), rho = sum_d B_d S_d
+__device__ void feat_coeffs(const LrK& K, const double* kv, double k2, double vol, const double* sre, const double* sim,
+                            double* A, double* B, double* wr, double* wi) {
+  double br[4], bi[4], fr[kMaxF], fi[kMaxF];
+  polar::basis_eval(K.dens, kv, k2, br, bi);
+  polar::basis_eval(K.feat, kv, k2, fr, fi);
+  const double pre = 2 * K.C / (vol * k2);
+  for (int c = 0; c < 2; ++c) {
+    double rr = 0, ri = 0;
+    for (int d = 0; d < K.nd; ++d) {
+      const double sr = sre[c * K.nd + d], si = sim[c * K.nd + d];
+      rr += br[d] * sr - bi[d] * si;
+      ri += br[d] * si + bi[d] * sr;
+    }
+    wr[c] = rr * pre;
+    wi[c] = ri * pre;
+    for (int o = 0; o < K.F; ++o) {
+      A[c * K.F + o] = wr[c] * fr[o] + wi[c] * fi[o];
+      B[c * K.F + o] = wi[c] * fr[o] - wr[c] * fi[o];
+    }
+  }
+}
+__global__ void k_feat_coeff(int64_t Kt, LrK K, SysDev D, const double* Sre, const double* Sim, double* A, double* B) {
+  const int64_t k = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (k >= Kt) return;
+  double wr[2], wi[2];
+  const int nc = 2 * K.nd, F2 = 2 * K.F;
+  feat_coeffs(K, D.kv + 3 * k, D.k2[k], D.vol[D.ksys[k]], Sre + k * nc, Sim + k * nc, A + k * F2, B + k * F2, wr, wi);
+}
+
+// real-space scalar features of node n (both channels): sc[c][point][w]
+// real-space sums are one block per atom: thread t takes partners t, t + blockDim, ... of the atom's system, and a
+// fixed-order block reduction adds them (deterministic); kRsW widths x 2 channels x 4 points per atom
+constexpr int kRsT = 64;
+constexpr int kRsW = kMaxF / 4;
+__device__ void rs_scalar_feats(const LrK& K, const SysDev& D, const BLay& L, int64_t N, const fp* x, int64_t n, int s,
+                                int64_t j0, int64_t js, double (&sc)[2][4][kRsW]) {
+  const double c4 = K.C / (4 * polar::kPi), dl = K.rs_off_f;
+  const int nrs = K.lf ? 4 : 1;
+  const double* ri = D.pos + 3 * n;
+  for (int c = 0; c < 2; ++c)
+    for (int p = 0; p < 4; ++p)
+      for (int w = 0; w < kRsW; ++w) sc[c][p][w] = 0;
+  for (int64_t qj = D.ptr[s] + j0; qj < D.ptr[s + 1]; qj += js) {
+    const int64_t j = D.nodes[qj];
+    if (j == n) continue;
+    const double* rj = D.pos + 3 * j;
+    double q[8], Qs[2][4];
+    load_q(L, N, x, 2, K.ld, j, q);
+    int ns = 0;
+    for (int c = 0; c < 2; ++c) ns = polar::rs_charges(K.ld, q + c * K.nd, dl, Qs[c]);
+    for (int bq = 0; bq < nrs; ++bq) {
+      double pb[3];
+      polar::sub_pos(ri, bq, dl, pb);
+      for (int aq = 0; aq < ns; ++aq) {
+        double pa[3];
+        polar::sub_pos(rj, aq, dl, pa);
+        const double d = sqrt((pa[0] - pb[0]) * (pa[0] - pb[0]) + (pa[1] - pb[1]) * (pa[1] - pb[1]) +
+                              (pa[2] - pb[2]) * (pa[2] - pb[2]));
+        for (int w = 0; w < K.nw; ++w) {
+          double kf, kd;
+          polar::rs_kernel(d, K.rs_tau[w], c4, kf, kd);
+          for (int c = 0; c < 2; ++c) sc[c][bq][w] += Qs[c][aq] * kf;
+        }
+      }
+    }
+  }
+}
+
+__global__ void k_rs_feat(int64_t N, LrK K, SysDev D, BLay Lq, const fp* x, double* rs_sc) {
+  extern __shared__ double sh[];
+  const int64_t n = blockIdx.x;
+  const int s = D.system[n];
+  if (D.mode[s] != polar::S_REAL) return;  // uniform over the block
+  double sc[2][4][kRsW];
+  rs_scalar_feats(K, D, Lq, N, x, n, s, threadIdx.x, blockDim.x, sc);
+  double v[2 * 4 * kRsW];
+  for (int i = 0; i < 2 * 4 * kRsW; ++i) v[i] = (&sc[0][0][0])[i];
+  block_sum<2 * 4 * kRsW>(v, sh);
+  if (threadIdx.x == 0)
+    for (int i = 0; i < 2 * 4 * kRsW; ++i) rs_sc[n * 2 * 4 * kRsW + i] = v[i];
+}
+
+// features of every node: k-space projection or the real-space sums (rs_sc), then self-interaction, slab and
+// external field, normalised, into the output blocks
+__global__ void k_feat_node(int64_t N, LrK K, SysDev D, BLay Lq, BLay Lo, const fp* x, const double* A,
+                            const double* B, const double* Ez, const double* rs_sc, fp* out) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= N) return;
+  const int s = D.system[n], mode = D.mode[s];
+  const int F = K.F, F2 = 2 * F;
+  double f[2 * kMaxF];
+  for (int o = 0; o < F2; ++o) f[o] = 0;
+  const double* r = D.pos + 3 * n;
+  if (mode == polar::S_REAL) {
+    const double(&sc)[2][4][kRsW] = *reinterpret_cast<const double(*)[2][4][kRsW]>(rs_sc + n * 2 * 4 * kRsW);
+    for (int c = 0; c < 2; ++c)
+      for (int w = 0; w < K.nw; ++w) {
+        f[c * F + K.fcol(0, w, 0)] = K.rs_l0[w] * sc[c][0][w];
+        if (K.lf)
+          for (int m = 0; m < 3; ++m) f[c * F + K.fcol(1, w, m)] = K.rs_l1[w] * (sc[c][polar::perm(m) + 1][w] - sc[c][0][w]);
+      }
+  } else {
+    const int64_t k0 = D.k0[s], k1 = k0 + D.nk[s];
+    for (int64_t k = k0; k < k1; ++k) {
+      const double* kv = D.kv + 3 * k;
+      double sn, cs;
+      sincos(kv[0] * r[0] + kv[1] * r[1] + kv[2] * r[2], &sn, &cs);
+      const double* a = A + k * F2;
+      const double* b = B + k * F2;
+      for (int o = 0; o < F2; ++o) f[o] += a[o] * cs - b[o] * sn;
+    }
+  }
+  double q[8];
+  load_q(Lq, N, x, 2, K.ld, n, q);
+  const double si_sign = mode == polar::S_REAL ? (K.field_si ? 1.0 : 0.0) : (K.field_si ? 0.0 : -1.0);
+  const double* E = D.field + 3 * s;
+  const double* bc = D.bary + 3 * s;
+  const double V = (r[0] - bc[0]) * E[0] + (r[1] - bc[1]) * E[1] + (r[2] - bc[2]) * E[2];
+  for (int c = 0; c < 2; ++c) {
+    double* fi = f + c * F;
+    if (si_sign != 0)
+      for (int l = 0; l <= min(K.ld, K.lf); ++l)
+        for (int w = 0; w < K.nw; ++w)
+          for (int m = 0; m < 2 * l + 1; ++m) fi[K.fcol(l, w, m)] += si_sign * K.si_feat[l][w] * q[c * K.nd + l * l + m];
+    const double ez = mode == polar::S_KSLAB ? Ez[2 * s + c] : 0.0;
+    for (int col = 0; col < F; ++col) {
+      const double* M = K.ext[col];
+      double v = 0.5 * (M[0] * V + M[1] * E[2] + M[2] * E[0] + M[3] * E[1]);
+      v += M[0] * ez * r[2] + M[1] * ez;
+      fi[col] = (fi[col] + v) / K.norms[col];
+    }
+    for (int l = 0; l <= K.lf; ++l)
+      for (int m = 0; m < 2 * l + 1; ++m)
+        for (int w = 0; w < K.nw; ++w) out[bidx(Lo, N, c, l, n, m, w)] = fp(fi[K.fcol(l, w, m)]);
+  }
+}
+
+// per-system z-dipole of both channels (slab correction): Ez_c = C mz_c / V
+__global__ void k_slab_ez(SysDev D, BLay L, int64_t N, const fp* x, int nchan, int ld, double C, double* Ez) {
+  extern __shared__ double sh[];
+  const int s = blockIdx.x;
+  double m[2] = {0, 0};
+  if (D.mode[s] == polar::S_KSLAB)
+    for (int64_t q = D.ptr[s] + threadIdx.x; q < D.ptr[s + 1]; q += blockDim.x) {
+      const int64_t n = D.nodes[q];
+      double qq[8];
+      load_q(L, N, x, nchan, ld, n, qq);
+      const int nd = (ld + 1) * (ld + 1);
+      for (int c = 0; c < nchan; ++c) m[c] += D.pos[3 * n + 2] * qq[c * nd] + (ld ? qq[c * nd + 2] : 0.0);
+    }
+  block_sum<2>(m, sh);
+  if (threadIdx.x == 0)
+    for (int c = 0; c < nchan; ++c) Ez[nchan * s + c] = D.mode[s] == polar::S_KSLAB ? C * m[c] / D.vol[s] : 0.0;
+}
+
+// barycentres of the systems
+__global__ void k_bary(SysDev D, double* bary) {
+  extern __shared__ double sh[];
+  const int s = blockIdx.x;
+  double v[3] = {0, 0, 0};
+  for (int64_t q = D.ptr[s] + threadIdx.x; q < D.ptr[s + 1]; q += blockDim.x)
+    for (int c = 0; c < 3; ++c) v[c] += D.pos[3 * D.nodes[q] + c];
+  block_sum<3>(v, sh);
+  const int64_t n = D.ptr[s + 1] - D.ptr[s];
+  if (threadIdx.x == 0)
+    for (int c = 0; c < 3; ++c) bary[3 * s + c] = n ? v[c] / double(n) : 0.0;
+}
+__global__ void k_gather_pos(int64_t N, const int64_t* perm, const double* pos, double* out) {
+  const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (j >= N) return;
+  for (int c = 0; c < 3; ++c) out[3 * j + c] = pos[3 * perm[j] + c];
+}
+
+// ---------------------------------------------------------------- lr_feat backward
+// dE/d(pre-normalisation feature) of node n: Gf[c * F + col]
+__device__ __forceinline__ void load_gf(const LrK& K, const BLay& Lo, int64_t N, const fp* go, int64_t n, double* g) {
+  for (int c = 0; c < 2; ++c)
+    for (int l = 0; l <= K.lf; ++l)
+      for (int m = 0; m < 2 * l + 1; ++m)
+        for (int w = 0; w < K.nw; ++w) {
+          const int col = K.fcol(l, w, m);
+          g[c * K.F + col] = double(go[bidx(Lo, N, c, l, n, m, w)]) / K.norms[col];
+        }
+}
+// gA_k = sum_n cos G_n, gB_k = -sum_n sin G_n (block per k)
+template <int F2>
+__global__ void k_feat_gsum(SysDev D, LrK K, BLay Lo, int64_t N, const fp* go, double* gA, double* gB) {
+  extern __shared__ double sh[];
+  const int64_t k = blockIdx.x;
+  const int s = D.ksys[k];
+  const double* kv = D.kv + 3 * k;
+  double acc[2 * F2];
+  for (int i = 0; i < 2 * F2; ++i) acc[i] = 0;
+  for (int64_t q = D.ptr[s] + threadIdx.x; q < D.ptr[s + 1]; q += blockDim.x) {
+    const int64_t n = D.nodes[q];
+    const double* r = D.pos + 3 * n;
+    double sn, cs;
+    sincos(kv[0] * r[0] + kv[1] * r[1] + kv[2] * r[2], &sn, &cs);
+    double g[2 * kMaxF];
+    load_gf(K, Lo, N, go, n, g);
+    for (int o = 0; o < 2 * K.F; ++o) {
+      acc[o] += cs * g[o];
+      acc[F2 + o] -= sn * g[o];
+    }
+  }
+  block_sum<2 * F2>(acc, sh);
+  if (threadIdx.x == 0)
+    for (int o = 0; o < 2 * K.F; ++o) {
+      gA[k * 2 * K.F + o] = acc[o];
+      gB[k * 2 * K.F + o] = acc[F2 + o];
+    }
+}
+// per k: dS (for dq and phase forces), A, B (recomputed) and the strain derivative W_k
+__global__ void k_feat_kback(int64_t Kt, LrK K, SysDev D, const double* Sre, const double* Sim, const double* gA,
+                             const double* gB, double* A, double* B, double* dSr, double* dSi, double* Wk) {
+  const int64_t k = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (k >= Kt) return;
+  const int nd = K.nd, F = K.F, nc = 2 * nd, F2 = 2 * F;
+  const double* kv = D.kv + 3 * k;
+  const double k2 = D.k2[k], vol = D.vol[D.ksys[k]];
+  const double* sre = Sre + k * nc;
+  const double* sim = Sim + k * nc;
+  double wr[2], wi[2];
+  feat_coeffs(K, kv, k2, vol, sre, sim, A + k * F2, B + k * F2, wr, wi);
+  const double pre = 2 * K.C / (vol * k2);
+  double br[4], bi[4], fr[kMaxF], fi[kMaxF];
+  polar::basis_eval(K.dens, kv, k2, br, bi);
+  polar::basis_eval(K.feat, kv, k2, fr, fi);
+  double Dv[3] = {0, 0, 0}, Ek = 0;
+  for (int c = 0; c < 2; ++c) {
+    const double* ga = gA + k * F2 + c * F;
+    const double* gb = gB + k * F2 + c * F;
+    double dwr = 0, dwi = 0;
+    for (int o = 0; o < F; ++o) {
+      dwr += ga[o] * fr[o] - gb[o] * fi[o];
+      dwi += ga[o] * fi[o] + gb[o] * fr[o];
+      Ek += A[k * F2 + c * F + o] * ga[o] + B[k * F2 + c * F + o] * gb[o];
+    }
+    const double xr = pre * dwr, xi = -pre * dwi;
+    for (int d = 0; d < nd; ++d) {
+      dSr[k * nc + c * nd + d] = pre * (dwr * br[d] + dwi * bi[d]);
+      dSi[k * nc + c * nd + d] = pre * (-dwr * bi[d] + dwi * br[d]);
+    }
+    for (int b = 0; b < 3; ++b) {
+      double dbr[4], dbi[4], dfr[kMaxF], dfi[kMaxF];
+      polar::basis_grad(K.dens, kv, k2, b, dbr, dbi);
+      polar::basis_grad(K.feat, kv, k2, b, dfr, dfi);
+      double tr = 0, ti = 0;
+      for (int d = 0; d < nd; ++d) {
+        tr += dbr[d] * sre[c * nd + d] - dbi[d] * sim[c * nd + d];
+        ti += dbr[d] * sim[c * nd + d] + dbi[d] * sre[c * nd + d];
+      }
+      double ur = 0, ui = 0;
+      for (int o = 0; o < F; ++o) {
+        ur += dfr[o] * ga[o] - dfi[o] * gb[o];
+        ui += -dfr[o] * gb[o] - dfi[o] * ga[o];
+      }
+      Dv[b] += tr * xr - ti * xi + wr[c] * ur - wi[c] * ui;
+    }
+  }
+  for (int b = 0; b < 3; ++b) Dv[b] -= 2 * kv[b] * Ek / k2;
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b) Wk[9 * k + 3 * a + b] = -kv[a] * Dv[b] - (a == b ? Ek : 0.0);
+}
+// per system: [mean of a_n (external field), gamma_c and Ez_c (slab)], a_n = 0.5 sum_c,col G M[col][0]
+__global__ void k_feat_sys_bwd(SysDev D, LrK K, BLay Lo, int64_t N, const fp* go, const double* Ez, double* out) {
+  extern __shared__ double sh[];
+  const int s = blockIdx.x;
+  double v[3] = {0, 0, 0};
+  for (int64_t q = D.ptr[s] + threadIdx.x; q < D.ptr[s + 1]; q += blockDim.x) {
+    const int64_t n = D.nodes[q];
+    double g[2 * kMaxF];
+    load_gf(K, Lo, N, go, n, g);
+    const double z = D.pos[3 * n + 2];
+    for (int c = 0; c < 2; ++c)
+      for (int col = 0; col < K.F; ++col) {
+        v[0] += 0.5 * g[c * K.F + col] * K.ext[col][0];
+        v[1 + c] += g[c * K.F + col] * (K.ext[col][0] * z + K.ext[col][1]);
+      }
+  }
+  block_sum<3>(v, sh);
+  const int64_t n = D.ptr[s + 1] - D.ptr[s];
+  if (threadIdx.x == 0) {
+    out[5 * s] = n ? v[0] / double(n) : 0.0;
+    out[5 * s + 1] = v[1];
+    out[5 * s + 2] = v[2];
+    out[5 * s + 3] = Ez[2 * s];
+    out[5 * s + 4] = Ez[2 * s + 1];
+  }
+}
+// real-space receiver weights dE/d(scalar feature) per node: dsc[n][c][point][w]
+__global__ void k_feat_dsc(int64_t N, LrK K, SysDev D, BLay Lo, const fp* go, double* dsc) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= N || D.mode[D.system[n]] != polar::S_REAL) return;
+  double g[2 * kMaxF];
+  load_gf(K, Lo, N, go, n, g);
+  double* d = dsc + n * 2 * 4 * K.nw;
+  for (int i = 0; i < 2 * 4 * K.nw; ++i) d[i] = 0;
+  for (int c = 0; c < 2; ++c)
+    for (int w = 0; w < K.nw; ++w) {
+      d[(c * 4) * K.nw + w] += K.rs_l0[w] * g[c * K.F + K.fcol(0, w, 0)];
+      if (K.lf)
+        for (int m = 0; m < 3; ++m) {
+          const double v = K.rs_l1[w] * g[c * K.F + K.fcol(1, w, m)];
+          d[(c * 4 + polar::perm(m) + 1) * K.nw + w] += v;
+          d[(c * 4) * K.nw + w] -= v;
+        }
+    }
+}
+// real-space pair sums of the feature backward, block per atom: dE/d(its displaced charges) and dE/dr
+__global__ void k_rs_feat_bwd(int64_t N, LrK K, SysDev D, BLay Lq, const fp* x, const double* dsc, double* rs_bwd) {
+  extern __shared__ double sh[];
+  const int64_t n = blockIdx.x;
+  const int s = D.system[n];
+  if (D.mode[s] != polar::S_REAL) return;
+  const int nd = K.nd;
+  const double* r = D.pos + 3 * n;
+  double q[8], gp[3] = {0, 0, 0};
+  load_q(Lq, N, x, 2, K.ld, n, q);
+  const double c4 = K.C / (4 * polar::kPi), dl = K.rs_off_f;
+  const int nrs = K.lf ? 4 : 1;
+  double Qi[2][4], dQi[2][4] = {};
+  int nsi = 0;
+  for (int c = 0; c < 2; ++c) nsi = polar::rs_charges(K.ld, q + c * nd, dl, Qi[c]);
+  const double* dsn = dsc + n * 2 * 4 * K.nw;
+  for (int64_t qj = D.ptr[s] + threadIdx.x; qj < D.ptr[s + 1]; qj += blockDim.x) {
+    const int64_t j = D.nodes[qj];
+    if (j == n) continue;
+    const double* rj = D.pos + 3 * j;
+    double qjv[8], Qj[2][4];
+    load_q(Lq, N, x, 2, K.ld, j, qjv);
+    int nsj = 0;
+    for (int c = 0; c < 2; ++c) nsj = polar::rs_charges(K.ld, qjv + c * nd, dl, Qj[c]);
+    const double* dsj = dsc + j * 2 * 4 * K.nw;
+    for (int bq = 0; bq < nrs; ++bq) {  // n receives j's charges
+      double pb[3];
+      polar::sub_pos(r, bq, dl, pb);
+      for (int aq = 0; aq < nsj; ++aq) {
+        double pa[3], dv[3];
+        polar::sub_pos(rj, aq, dl, pa);
+        for (int k = 0; k < 3; ++k) dv[k] = pb[k] - pa[k];
+        const double d = sqrt(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]);
+        double t = 0;
+        for (int w = 0; w < K.nw; ++w) {
+          double kf, kd;
+          polar::rs_kernel(d, K.rs_tau[w], c4, kf, kd);
+          for (int c = 0; c < 2; ++c) t += dsn[(c * 4 + bq) * K.nw + w] * Qj[c][aq] * kd;
+        }
+        if (d > 0)
+          for (int k = 0; k < 3; ++k) gp[k] += t * dv[k] / d;
+      }
+    }
+    for (int bq = 0; bq < nrs; ++bq) {  // n's charges at j's receiver points
+      double pb[3];
+      polar::sub_pos(rj, bq, dl, pb);
+      for (int aq = 0; aq < nsi; ++aq) {
+        double pa[3], dv[3];
+        polar::sub_pos(r, aq, dl, pa);
+        for (int k = 0; k < 3; ++k) dv[k] = pa[k] - pb[k];
+        const double d = sqrt(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]);
+        double t = 0;
+        for (int w = 0; w < K.nw; ++w) {
+          double kf, kd;
+          polar::rs_kernel(d, K.rs_tau[w], c4, kf, kd);
+          for (int c = 0; c < 2; ++c) {
+            const double ds = dsj[(c * 4 + bq) * K.nw + w];
+            dQi[c][aq] += ds * kf;
+            t += ds * Qi[c][aq] * kd;
+          }
+        }
+        if (d > 0)
+          for (int k = 0; k < 3; ++k) gp[k] += t * dv[k] / d;
+      }
+    }
+  }
+  double v[11];
+  for (int c = 0; c < 2; ++c)
+    for (int p = 0; p < 4; ++p) v[4 * c + p] = dQi[c][p];
+  for (int k = 0; k < 3; ++k) v[8 + k] = gp[k];
+  block_sum<11>(v, sh);
+  if (threadIdx.x == 0)
+    for (int i = 0; i < 11; ++i) rs_bwd[n * 11 + i] = v[i];
+}
+// per node: dq into the input gradient, dE/dpos into g_pos, non-phase dE/dpos into gp (virial r (x) gp)
+__global__ void k_feat_node_bwd(int64_t N, LrK K, SysDev D, BLay Lq, BLay Lo, const fp* x, const fp* go,
+                                const double* A, const double* B, const double* dSr, const double* dSi,
+                                const double* sysb, const double* rs_bwd, fp* gx, double* gpos, double* gp_np) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= N) return;
+  const int s = D.system[n], mode = D.mode[s];
+  const int nd = K.nd, F = K.F, nc = 2 * nd, F2 = 2 * F;
+  double g[2 * kMaxF], q[8], dq[8], gp[3] = {0, 0, 0}, gph[3] = {0, 0, 0};
+  load_gf(K, Lo, N, go, n, g);
+  load_q(Lq, N, x, 2, K.ld, n, q);
+  for (int i = 0; i < nc; ++i) dq[i] = 0;
+  const double* r = D.pos + 3 * n;
+  const double* E = D.field + 3 * s;
+  // external field: (a_n - mean a) E
+  {
+    double a = 0;
+    for (int c = 0; c < 2; ++c)
+      for (int col = 0; col < F; ++col) a += 0.5 * g[c * F + col] * K.ext[col][0];
+    for (int k = 0; k < 3; ++k) gp[k] += (a - sysb[5 * s]) * E[k];
+  }
+  const double si_sign = mode == polar::S_REAL ? (K.field_si ? 1.0 : 0.0) : (K.field_si ? 0.0 : -1.0);
+  if (si_sign != 0)
+    for (int c = 0; c < 2; ++c)
+      for (int l = 0; l <= min(K.ld, K.lf); ++l)
+        for (int w = 0; w < K.nw; ++w)
+          for (int m = 0; m < 2 * l + 1; ++m) dq[c * nd + l * l + m] += si_sign * K.si_feat[l][w] * g[c * F + K.fcol(l, w, m)];
+  if (mode == polar::S_KSLAB)
+    for (int c = 0; c < 2; ++c) {
+      const double gam = sysb[5 * s + 1 + c], ez = sysb[5 * s + 3 + c], dmz = gam * K.C / D.vol[s];
+      double az = 0;
+      for (int col = 0; col < F; ++col) az += g[c * F + col] * K.ext[col][0];
+      dq[c * nd] += dmz * r[2];
+      if (K.ld) dq[c * nd + 2] += dmz;
+      gp[2] += dmz * q[c * nd] + ez * az;
+    }
+  if (mode == polar::S_REAL) {
+    const double* rb = rs_bwd + n * 11;  // dE/d(displaced charges) [2][4] and dE/dr [3] of the pair sums
+    double dQi[2][4];
+    for (int c = 0; c < 2; ++c)
+      for (int p = 0; p < 4; ++p) dQi[c][p] = rb[4 * c + p];
+    for (int k = 0; k < 3; ++k) gp[k] += rb[8 + k];
+    for (int c = 0; c < 2; ++c) polar::rs_charges_bwd(K.ld, dQi[c], K.rs_off_f, dq + c * nd);
+  } else {
+    const int64_t k0 = D.k0[s], k1 = k0 + D.nk[s];
+    for (int64_t k = k0; k < k1; ++k) {
+      const double* kv = D.kv + 3 * k;
+      double sn, cs;
+      sincos(kv[0] * r[0] + kv[1] * r[1] + kv[2] * r[2], &sn, &cs);
+      const double* a = A + k * F2;
+      const double* b = B + k * F2;
+      const double* sr = dSr + k * nc;
+      const double* si = dSi + k * nc;
+      double pa = 0, pb = 0;
+      for (int o = 0; o < F2; ++o) {
+        pa += a[o] * g[o];
+        pb += b[o] * g[o];
+      }
+      for (int i = 0; i < nc; ++i) {
+        dq[i] += cs * sr[i] - sn * si[i];
+        pa += sr[i] * q[i];
+        pb += si[i] * q[i];
+      }
+      const double t = sn * pa + cs * pb;
+      for (int c = 0; c < 3; ++c) gph[c] -= kv[c] * t;
+    }
+  }
+  if (gx)
+    for (int c = 0; c < 2; ++c)
+      for (int l = 0; l <= K.ld; ++l)
+        for (int m = 0; m < 2 * l + 1; ++m) gx[bidx(Lq, N, c, l, n, m, 0)] += fp(dq[c * nd + l * l + m]);
+  for (int c = 0; c < 3; ++c) {
+    gpos[3 * n + c] += gp[c] + gph[c];
+    gp_np[3 * n + c] = gp[c];
+  }
+}
+// strain derivative per system: sum over its k of W_k, r (x) gp of its atoms and the slab volume terms
+__global__ void k_lr_strain(SysDev D, const double* Wk, const double* gp_np, const double* vterm, double* g_strain) {
+  extern __shared__ double sh[];
+  const int s = blockIdx.x;
+  double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  if (Wk)
+    for (int64_t k = D.k0[s] + threadIdx.x; k < D.k0[s] + D.nk[s]; k += blockDim.x)
+      for (int i = 0; i < 9; ++i) W[i] += Wk[9 * k + i];
+  for (int64_t q = D.ptr[s] + threadIdx.x; q < D.ptr[s + 1]; q += blockDim.x) {
+    const int64_t n = D.nodes[q];
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) W[3 * a + b] += D.pos[3 * n + a] * gp_np[3 * n + b];
+  }
+  block_sum<9>(W, sh);
+  if (threadIdx.x == 0) {
+    const double v = vterm ? vterm[s] : 0.0;
+    for (int i = 0; i < 9; ++i) g_strain[9 * s + i] += W[i] - ((i % 4 == 0) ? v : 0.0);
+  }
+}
+__global__ void k_feat_vterm(int64_t S, const double* sysb, const int32_t* mode, double* v) {
+  const int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (s >= S) return;
+  v[s] = mode[s] == polar::S_KSLAB ? sysb[5 * s + 1] * sysb[5 * s + 3] + sysb[5 * s + 2] * sysb[5 * s + 4] : 0.0;
+}
+
+// ---------------------------------------------------------------- lr_energy
+// per k: (dSr, dSi) = (Re, -Im) of (2C / (V k^2)) conj(rho) B_d, rho = sum_d B_d S_d
+__global__ void k_en_coeff(int64_t Kt, LrK K, SysDev D, const double* Sre, const double* Sim, double* dSr, double* dSi) {
+  const int64_t k = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (k >= Kt) return;
+  const int nd = K.nd;
+  const double* kv = D.kv + 3 * k;
+  const double k2 = D.k2[k];
+  double br[4], bi[4];
+  polar::basis_eval(K.dens, kv, k2, br, bi);
+  double rr = 0, ri = 0;
+  for (int d = 0; d < nd; ++d) {
+    rr += br[d] * Sre[k * nd + d] - bi[d] * Sim[k * nd + d];
+    ri += br[d] * Sim[k * nd + d] + bi[d] * Sre[k * nd + d];
+  }
+  const double pre = 2 * K.C / (D.vol[D.ksys[k]] * k2);
+  for (int d = 0; d < nd; ++d) {
+    dSr[k * nd + d] = pre * (rr * br[d] + ri * bi[d]);
+    dSi[k * nd + d] = pre * (-rr * bi[d] + ri * br[d]);
+  }
+}
+// real-space potential of every displaced charge of an atom (lr_energy), block per atom
+__global__ void k_rs_en_phi(int64_t N, LrK K, SysDev D, BLay Lq, const fp* x, double* rs_phi) {
+  extern __shared__ double sh[];
+  const int64_t n = blockIdx.x;
+  const int s = D.system[n];
+  if (D.mode[s] != polar::S_REAL) return;
+  const double* r = D.pos + 3 * n;
+  const double c4 = K.C / (4 * polar::kPi), dl = K.rs_off_e;
+  const int nsi = K.ld ? 4 : 1;
+  double phi[4] = {0, 0, 0, 0};
+  for (int64_t qj = D.ptr[s] + threadIdx.x; qj < D.ptr[s + 1]; qj += blockDim.x) {
+    const int64_t j = D.nodes[qj];
+    if (j == n) continue;
+    double qj4[4], Qj[4];
+    load_q(Lq, N, x, 1, K.ld, j, qj4);
+    const int nsj = polar::rs_charges(K.ld, qj4, dl, Qj);
+    for (int bq = 0; bq < nsi; ++bq) {
+      double pb[3];
+      polar::sub_pos(r, bq, dl, pb);
+      for (int aq = 0; aq < nsj; ++aq) {
+        double pa[3];
+        polar::sub_pos(D.pos + 3 * j, aq, dl, pa);
+        const double d = sqrt((pa[0] - pb[0]) * (pa[0] - pb[0]) + (pa[1] - pb[1]) * (pa[1] - pb[1]) +
+                              (pa[2] - pb[2]) * (pa[2] - pb[2]));
+        double kf, kd;
+        polar::rs_kernel(d, K.sigma_d, c4, kf, kd);
+        phi[bq] += Qj[aq] * kf;
+      }
+    }
+  }
+  block_sum<4>(phi, sh);
+  if (threadIdx.x == 0)
+    for (int i = 0; i < 4; ++i) rs_phi[n * 4 + i] = phi[i];
+}
+// potential P_n = dE/dq_n (quadratic form) and the per-atom energy 0.5 q.P + E.(q r + p)
+__global__ void k_en_node(int64_t N, LrK K, SysDev D, BLay Lq, const fp* x, const double* dSr, const double* dSi,
+                          const double* Ez, const double* rs_phi, double* P, fp* out) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= N) return;
+  const int s = D.system[n], mode = D.mode[s];
+  const int nd = K.nd;
+  double q[4], p[4] = {0, 0, 0, 0};
+  load_q(Lq, N, x, 1, K.ld, n, q);
+  const double* r = D.pos + 3 * n;
+  if (mode == polar::S_REAL) {
+    const double dl = K.rs_off_e;
+    double phi[4];
+    for (int i = 0; i < 4; ++i) phi[i] = rs_phi[n * 4 + i];
+    polar::rs_charges_bwd(K.ld, phi, dl, p);
+    if (K.energy_si)
+      for (int l = 0; l <= K.ld; ++l)
+        for (int m = 0; m < 2 * l + 1; ++m) p[l * l + m] += K.si_energy[l] * q[l * l + m];
+  } else {
+    if (!K.energy_si)
+      for (int l = 0; l <= K.ld; ++l)
+        for (int m = 0; m < 2 * l + 1; ++m) p[l * l + m] -= K.si_energy[l] * q[l * l + m];
+    if (mode == polar::S_KSLAB) {
+      p[0] += Ez[s] * r[2];
+      if (K.ld) p[2] += Ez[s];
+    }
+    const int64_t k0 = D.k0[s], k1 = k0 + D.nk[s];
+    for (int64_t k = k0; k < k1; ++k) {
+      const double* kv = D.kv + 3 * k;
+      double sn, cs;
+      sincos(kv[0] * r[0] + kv[1] * r[1] + kv[2] * r[2], &sn, &cs);
+      for (int d = 0; d < nd; ++d) p[d] += cs * dSr[k * nd + d] - sn * dSi[k * nd + d];
+    }
+  }
+  const double* E = D.field + 3 * s;
+  double e = 0;
+  for (int d = 0; d < nd; ++d) {
+    e += 0.5 * q[d] * p[d];
+    P[n * nd + d] = p[d];
+  }
+  e += q[0] * (r[0] * E[0] + r[1] * E[1] + r[2] * E[2]);
+  if (K.ld) e += q[3] * E[0] + q[1] * E[1] + q[2] * E[2];
+  out[n] = fp(e);
+}
+// real-space dE/dr of an atom (lr_energy, unit gradient), block per atom
+__global__ void k_rs_en_force(int64_t N, LrK K, SysDev D, BLay Lq, const fp* x, double* rs_g) {
+  extern __shared__ double sh[];
+  const int64_t n = blockIdx.x;
+  const int s = D.system[n];
+  if (D.mode[s] != polar::S_REAL) return;
+  double q[4], gp[3] = {0, 0, 0};
+  load_q(Lq, N, x, 1, K.ld, n, q);
+  const double* r = D.pos + 3 * n;
+  const double c4 = K.C / (4 * polar::kPi), dl = K.rs_off_e;
+  double Qi[4];
+  const int nsi = polar::rs_charges(K.ld, q, dl, Qi);
+  for (int64_t qj = D.ptr[s] + threadIdx.x; qj < D.ptr[s + 1]; qj += blockDim.x) {
+    const int64_t j = D.nodes[qj];
+    if (j == n) continue;
+    double qj4[4], Qj[4];
+    load_q(Lq, N, x, 1, K.ld, j, qj4);
+    const int nsj = polar::rs_charges(K.ld, qj4, dl, Qj);
+    for (int bq = 0; bq < nsi; ++bq) {
+      double pb[3];
+      polar::sub_pos(r, bq, dl, pb);
+      for (int aq = 0; aq < nsj; ++aq) {
+        double pa[3], dv[3];
+        polar::sub_pos(D.pos + 3 * j, aq, dl, pa);
+        for (int k = 0; k < 3; ++k) dv[k] = pb[k] - pa[k];
+        const double d = sqrt(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]);
+        double kf, kd;
+        polar::rs_kernel(d, K.sigma_d, c4, kf, kd);
+        if (d > 0)
+          for (int k = 0; k < 3; ++k) gp[k] += Qi[bq] * Qj[aq] * kd * dv[k] / d;
+      }
+    }
+  }
+  block_sum<3>(gp, sh);
+  if (threadIdx.x == 0)
+    for (int k = 0; k < 3; ++k) rs_g[n * 3 + k] = gp[k];
+}
+// backward per node, gamma = dE/de of the system's first atom (the energy op seeds every atom alike)
+__global__ void k_en_node_bwd(int64_t N, LrK K, SysDev D, BLay Lq, const fp* x, const fp* go, const double* P,
+                              const double* dSr, const double* dSi, const double* Ez, const double* rs_g, fp* gx,
+                              double* gpos, double* gp_np) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= N) return;
+  const int s = D.system[n], mode = D.mode[s];
+  const int nd = K.nd;
+  const double gam = double(go[D.nodes[D.ptr[s]]]);
+  double q[4];
+  load_q(Lq, N, x, 1, K.ld, n, q);
+  const double* r = D.pos + 3 * n;
+  const double* E = D.field + 3 * s;
+  double dq[4], gp[3], gph[3] = {0, 0, 0};
+  for (int d = 0; d < nd; ++d) dq[d] = P[n * nd + d];
+  dq[0] += r[0] * E[0] + r[1] * E[1] + r[2] * E[2];
+  if (K.ld) {
+    dq[3] += E[0];
+    dq[1] += E[1];
+    dq[2] += E[2];
+  }
+  for (int k = 0; k < 3; ++k) gp[k] = q[0] * E[k];
+  if (mode == polar::S_REAL) {
+    for (int k = 0; k < 3; ++k) gp[k] += rs_g[n * 3 + k];
+  } else {
+    if (mode == polar::S_KSLAB) gp[2] += Ez[s] * q[0];
+    const int64_t k0 = D.k0[s], k1 = k0 + D.nk[s];
+    for (int64_t k = k0; k < k1; ++k) {
+      const double* kv = D.kv + 3 * k;
+      double sn, cs;
+      sincos(kv[0] * r[0] + kv[1] * r[1] + kv[2] * r[2], &sn, &cs);
+      double pa = 0, pb = 0;
+      for (int d = 0; d < nd; ++d) {
+        pa += dSr[k * nd + d] * q[d];
+        pb += dSi[k * nd + d] * q[d];
+      }
+      const double t = sn * pa + cs * pb;
+      for (int c = 0; c < 3; ++c) gph[c] -= kv[c] * t;
+    }
+  }
+  if (gx)
+    for (int l = 0; l <= K.ld; ++l)
+      for (int m = 0; m < 2 * l + 1; ++m) gx[bidx(Lq, N, 0, l, n, m, 0)] += fp(gam * dq[l * l + m]);
+  for (int c = 0; c < 3; ++c) {
+    gpos[3 * n + c] += gam * (gp[c] + gph[c]);
+    gp_np[3 * n + c] = gam * gp[c];
+  }
+}
+// strain per k of the energy (gamma-scaled), and the slab volume term per system
+__global__ void k_en_kstrain(int64_t Kt, LrK K, SysDev D, const double* Sre, const double* Sim, const double* gamma,
+                             double* Wk) {
+  const int64_t k = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (k >= Kt) return;
+  const int nd = K.nd;
+  const double* kv = D.kv + 3 * k;
+  const double k2 = D.k2[k], vol = D.vol[D.ksys[k]], gam = gamma[D.ksys[k]];
+  double br[4], bi[4];
+  polar::basis_eval(K.dens, kv, k2, br, bi);
+  double rr = 0, ri = 0;
+  for (int d = 0; d < nd; ++d) {
+    rr += br[d] * Sre[k * nd + d] - bi[d] * Sim[k * nd + d];
+    ri += br[d] * Sim[k * nd + d] + bi[d] * Sre[k * nd + d];
+  }
+  const double Ek = K.C / vol * (rr * rr + ri * ri) / k2;
+  double Dv[3];
+  for (int b = 0; b < 3; ++b) {
+    double dbr[4], dbi[4];
+    polar::basis_grad(K.dens, kv, k2, b, dbr, dbi);
+    double tr = 0, ti = 0;
+    for (int d = 0; d < nd; ++d) {
+      tr += dbr[d] * Sre[k * nd + d] - dbi[d] * Sim[k * nd + d];
+      ti += dbr[d] * Sim[k * nd + d] + dbi[d] * Sre[k * nd + d];
+    }
+    Dv[b] = gam * (2 * K.C / vol * (rr * tr + ri * ti) / k2 - 2 * kv[b] * Ek / k2);
+  }
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b) Wk[9 * k + 3 * a + b] = -kv[a] * Dv[b] - (a == b ? gam * Ek : 0.0);
+}
+// gamma per system and the slab volume term gamma 0.5 Ez mz (mz from Ez)
+__global__ void k_en_sys_bwd(int64_t S, SysDev D, const fp* go, const double* Ez, double C, double* gamma, double* v) {
+  const int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (s >= S) return;
+  const double gam = D.ptr[s + 1] > D.ptr[s] ? double(go[D.nodes[D.ptr[s]]]) : 0.0;
+  gamma[s] = gam;
+  v[s] = D.mode[s] == polar::S_KSLAB ? gam * 0.5 * Ez[s] * Ez[s] * D.vol[s] / C : 0.0;
+}
+
+// --------------------------------------------------------------------------------------------- fukui
+__global__ void k_fukui_sums(SysDev D, int64_t N, const fp* x, int64_t off_a, int64_t off_b, const fp* f, const fp* go,
+                             const double* fhat, const double* R, int bwd, double* out) {
+  extern __shared__ double sh[];
+  const int s = blockIdx.x;
+  double v[4] = {0, 0, 0, 0};
+  for (int64_t q = D.ptr[s] + threadIdx.x; q < D.ptr[s + 1]; q += blockDim.x) {
+    const int64_t n = D.nodes[q];
+    if (!bwd) {
+      v[0] += double(f[2 * n]);
+      v[1] += double(f[2 * n + 1]);
+      v[2] += double(x[N * off_a + n]);
+      v[3] += double(x[N * off_b + n]);
+    } else {
+      const double g0 = double(go[N * off_a + n]), g1 = double(go[N * off_b + n]);
+      v[0] += g0 * fhat[2 * n];
+      v[1] += g1 * fhat[2 * n + 1];
+      v[2] += g0 * R[2 * s] * fhat[2 * n];
+      v[3] += g1 * R[2 * s + 1] * fhat[2 * n + 1];
+    }
+  }
+  block_sum<4>(v, sh);
+  if (threadIdx.x == 0)
+    for (int i = 0; i < 4; ++i) out[4 * s + i] = v[i];
+}
+__global__ void k_fukui_targets(int64_t S, const double* sums, const double* charge, const double* spin, double* R,
+                                double* A) {
+  const int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (s >= S) return;
+  const double Q = charge[s], Sp = spin[s];
+  R[2 * s] = 0.5 * (Q + Sp - 1) - sums[4 * s + 2];
+  R[2 * s + 1] = 0.5 * (Q - Sp + 1) - sums[4 * s + 3];
+  A[2 * s] = sums[4 * s];
+  A[2 * s + 1] = sums[4 * s + 1];
+}
+__global__ void k_fukui_fwd(int64_t N, int64_t D2, const int32_t* system, const fp* x, int64_t off_a, int64_t off_b,
+                            const fp* f, const double* R, const double* A, double* fhat, fp* o) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < N * D2) o[i] = x[i];
+  if (i >= N) return;
+  const int s = system[i];
+  for (int c = 0; c < 2; ++c) {
+    const double a = A[2 * s + c];
+    const double fh = double(f[2 * i + c]) / (a == 0 ? 1.0 : a);
+    fhat[2 * i + c] = fh;
+  }
+}
+__global__ void k_fukui_fwd2(int64_t N, const int32_t* system, int64_t off_a, int64_t off_b, const double* R,
+                             const double* fhat, fp* o) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= N) return;
+  const int s = system[n];
+  o[N * off_a + n] = fp(double(o[N * off_a + n]) + fhat[2 * n] * R[2 * s]);
+  o[N * off_b + n] = fp(double(o[N * off_b + n]) + fhat[2 * n + 1] * R[2 * s + 1]);
+}
+__global__ void k_add_grad(int64_t n, const fp* go, fp* gx) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) gx[i] += go[i];
+}
+__global__ void k_fukui_bwd(int64_t N, const int32_t* system, int64_t off_a, int64_t off_b, const fp* go,
+                            const double* fhat, const double* R, const double* A, const double* sums, fp* gx, fp* gf) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N) return;
+  const int s = system[i];
+  const int64_t offs[2] = {off_a, off_b};
+  for (int c = 0; c < 2; ++c) {
+    const double g0 = double(go[N * offs[c] + i]);
+    if (gx) gx[N * offs[c] + i] -= fp(sums[4 * s + c]);
+    if (gf) {
+      const double a = A[2 * s + c], d = g0 * R[2 * s + c];
+      gf[2 * i + c] += fp(a == 0 ? d : (d - sums[4 * s + 2 + c]) / a);
+    }
+  }
+}
+
+// --------------------------------------------------------------------------------------------- uvu, mlp
+__global__ void k_uvu_dot(int64_t N, int d, int C, const fp* a, const fp* z, fp* y) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * C) return;
+  const int64_t n = i / C, u = i % C;
+  fp acc = 0;
+  for (int m = 0; m < d; ++m) acc += a[(n * d + m) * C + u] * z[(n * d + m) * C + u];
+  y[i] += acc;
+}
+__global__ void k_uvu_scale(int64_t N, int d, int C, const fp* a, const fp* t, fp* y) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * d * C) return;
+  const int64_t n = i / (int64_t(d) * C), u = i % C;
+  y[i] += a[i] * t[n * C + u];
+}
+__global__ void k_uvu_dot_bwd(int64_t N, int d, int C, const fp* a, const fp* z, const fp* gy, fp* ga, fp* gz) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * d * C) return;
+  const int64_t n = i / (int64_t(d) * C), u = i % C;
+  const fp g = gy[n * C + u];
+  if (ga) ga[i] += g * z[i];
+  gz[i] = g * a[i];
+}
+__global__ void k_uvu_scale_bwd(int64_t N, int d, int C, const fp* a, const fp* t, const fp* gy, fp* ga, fp* gt) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * C) return;
+  const int64_t n = i / C, u = i % C;
+  fp acc = 0;
+  for (int m = 0; m < d; ++m) {
+    const int64_t j = (n * d + m) * C + u;
+    if (ga) ga[j] += gy[j] * t[n * C + u];
+    acc += gy[j] * a[j];
+  }
+  gt[i] = acc;
+}
+__global__ void k_concat(int64_t N, int w, int din, int c0, const fp* x, fp* h) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * w) return;
+  h[(i / w) * din + c0 + i % w] = x[i];
+}
+__global__ void k_unconcat(int64_t N, int w, int din, int c0, const fp* h, fp* gx) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * w) return;
+  gx[i] += h[(i / w) * din + c0 + i % w];
+}
+// one warp per row: bias, LayerNorm (optional) and activation of z [N, w] -> y (pre-activation), h, rstd
+__global__ void k_mlp_row(int64_t N, int w, const fp* b, const fp* lng, const fp* lnb, double eps, int act, fp cst,
+                          fp* z, fp* y, fp* h, fp* rstd) {
+  const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) / 32;
+  const int lane = threadIdx.x % 32;
+  if (n >= N) return;
+  fp* zr = z + n * w;
+  if (b)
+    for (int c = lane; c < w; c += 32) zr[c] += b[c];
+  if (eps >= 0) {
+    double mu = 0;
+    for (int c = lane; c < w; c += 32) mu += double(zr[c]);
+    for (int o = 16; o > 0; o >>= 1) mu += __shfl_xor_sync(0xffffffffu, mu, o);
+    mu /= double(w);
+    double var = 0;
+    for (int c = lane; c < w; c += 32) var += (double(zr[c]) - mu) * (double(zr[c]) - mu);
+    for (int o = 16; o > 0; o >>= 1) var += __shfl_xor_sync(0xffffffffu, var, o);
+    const double rs = 1.0 / sqrt(var / double(w) + eps);
+    if (lane == 0) rstd[n] = fp(rs);
+    for (int c = lane; c < w; c += 32) y[n * w + c] = fp((double(zr[c]) - mu) * rs) * lng[c] + lnb[c];
+  } else {
+    for (int c = lane; c < w; c += 32) y[n * w + c] = zr[c];
+  }
+  for (int c = lane; c < w; c += 32) h[n * w + c] = act >= 0 ? cst * d_act(act, y[n * w + c]) : y[n * w + c];
+}
+__global__ void k_mlp_row_bwd(int64_t N, int w, const fp* lng, double eps, int act, fp cst, const fp* z, const fp* y,
+                              const fp* rstd, const fp* dh, fp* dz) {
+  const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) / 32;
+  const int lane = threadIdx.x % 32;
+  if (n >= N) return;
+  for (int c = lane; c < w; c += 32) {
+    const fp v = y[n * w + c];
+    dz[n * w + c] = act >= 0 ? dh[n * w + c] * cst * d_dact(act, v) : dh[n * w + c];
+  }
+  if (eps < 0) return;
+  __syncwarp();
+  const fp* zr = z + n * w;
+  double mu = 0;
+  for (int c = lane; c < w; c += 32) mu += double(zr[c]);
+  for (int o = 16; o > 0; o >>= 1) mu += __shfl_xor_sync(0xffffffffu, mu, o);
+  mu /= double(w);
+  const double rs = double(rstd[n]);
+  double m1 = 0, m2 = 0;
+  for (int c = lane; c < w; c += 32) {
+    const double xh = (double(zr[c]) - mu) * rs, dx = double(dz[n * w + c]) * double(lng[c]);
+    m1 += dx;
+    m2 += dx * xh;
+  }
+  for (int o = 16; o > 0; o >>= 1) {
+    m1 += __shfl_xor_sync(0xffffffffu, m1, o);
+    m2 += __shfl_xor_sync(0xffffffffu, m2, o);
+  }
+  m1 /= double(w);
+  m2 /= double(w);
+  __syncwarp();
+  for (int c = lane; c < w; c += 32) {
+    const double xh = (double(zr[c]) - mu) * rs, dx = double(dz[n * w + c]) * double(lng[c]);
+    dz[n * w + c] = fp(rs * (dx - m1 - xh * m2));
+  }
+}
+
+// --------------------------------------------------------------------------------------------- host helpers
+BLay layout(const Irreps& ir, int nl) {
+  BLay L{};
+  for (size_t b = 0; b < ir.b.size() && b < 8; ++b) L.off[b] = ir.b[b].off;
+  L.nl = nl;
+  L.mul = ir.b.empty() ? 1 : ir.b[0].mul;
+  return L;
+}
+
+LrGeomC& geometry(CudaEngineImpl& E, double kc, int handling) {
+  if (!E.lr_geom) E.lr_geom = std::make_shared<LrGeomC>();
+  LrGeomC& G = *static_cast<LrGeomC*>(E.lr_geom.get());
+  if (G.call_id == E.call_id) {
+    if (G.kc != kc || G.handling != handling)
+      throw std::runtime_error("polar ops with different k-space cutoffs or periodic handling");
+    return G;
+  }
+  G.call_id = E.call_id;
+  const int64_t S = E.g.S;
+  const auto& in = E.sysin;
+  const bool same = G.epoch == E.graph_epoch && G.kc == kc && G.handling == handling && G.cells == in.cells &&
+                    G.pbc == in.pbc && int64_t(G.mode.size()) == S;
+  if (!same) {
+    G.epoch = E.graph_epoch;
+    G.kc = kc;
+    G.handling = handling;
+    G.cells = in.cells;
+    G.pbc = in.pbc;
+    G.sys_ptr.assign(size_t(S + 1), 0);
+    if (S) CK(cudaMemcpy(G.sys_ptr.data(), E.g.sys_node_ptr.p, sizeof(int64_t) * size_t(S + 1), cudaMemcpyDeviceToHost));
+    G.mode.assign(size_t(S), 0);
+    G.k0.assign(size_t(S), 0);
+    G.nk.assign(size_t(S), 0);
+    std::vector<double> kv, k2, vol(size_t(S), 0.0);
+    std::vector<int32_t> ksys;
+    for (int64_t s = 0; s < S; ++s) {
+      bool p[3] = {false, false, false};
+      if (!in.pbc.empty())
+        for (int i = 0; i < 3; ++i) p[i] = in.pbc[size_t(3 * s + i)] != 0;
+      G.mode[size_t(s)] = polar::system_mode(handling, p);
+      G.k0[size_t(s)] = int64_t(k2.size());
+      if (G.mode[size_t(s)] == polar::S_REAL || G.sys_ptr[size_t(s + 1)] == G.sys_ptr[size_t(s)]) continue;
+      if (in.cells.empty()) throw std::invalid_argument("polar: periodic systems need their cells (set_system_inputs)");
+      vol[size_t(s)] = polar::kvectors(in.cells.data() + 9 * s, kc, kv, k2, s);
+      G.nk[size_t(s)] = int64_t(k2.size()) - G.k0[size_t(s)];
+      ksys.resize(k2.size(), int32_t(s));
+    }
+    G.K = int64_t(k2.size());
+    if (G.K == 0) {  // keep valid pointers
+      kv.assign(3, 0.0);
+      k2.assign(1, 0.0);
+      ksys.assign(1, 0);
+    }
+    G.kv.upload(kv);
+    G.k2.upload(k2);
+    G.ksys.upload(ksys);
+    G.vol.upload(vol);
+    G.dmode.upload(G.mode);
+    G.dk0.upload(G.k0);
+    G.dnk.upload(G.nk);
+  }
+  upload_cached(in.field, 0.0, 3 * S, G.h_field, G.field);
+  G.bary.ensure(size_t(std::max<int64_t>(3 * S, 1)));
+  return G;
+}
+
+bool any_real(const LrGeomC& G) {
+  return std::any_of(G.mode.begin(), G.mode.end(), [](int32_t m) { return m == polar::S_REAL; });
+}
+
+SysDev sysdev(CudaEngineImpl& E, const LrGeomC& G) {
+  SysDev D;
+  D.ptr = E.g.sys_node_ptr.p;
+  D.nodes = E.g.sys_nodes.p;
+  D.system = E.g.system.p;
+  D.k0 = G.dk0.p;
+  D.nk = G.dnk.p;
+  D.mode = G.dmode.p;
+  D.ksys = G.ksys.p;
+  D.kv = G.kv.p;
+  D.k2 = G.k2.p;
+  D.vol = G.vol.p;
+  D.bary = G.bary.p;
+  D.field = G.field.p;
+  D.pos = E.lr_pos.p;
+  return D;
+}
+
+void read_basis(const Params& p, const std::string& pre, int lmax, GtoBasis& B) {
+  B.lmax = lmax;
+  const auto& s2 = p.reals(pre + "_sigma2");
+  const auto& pf = p.reals(pre + "_pref");
+  if (s2.size() > size_t(kMaxF / 4)) throw std::runtime_error("polar (CUDA): at most 4 GTO widths");
+  B.nw = int(s2.size());
+  for (int w = 0; w < B.nw; ++w) {
+    B.sigma2[w] = s2[size_t(w)];
+    B.pref[w][0] = pf[size_t(2 * w)];
+    B.pref[w][1] = pf[size_t(2 * w + 1)];
+  }
+}
+
+LrK read_consts(const Params& p, double& kc, int& handling) {
+  LrK K{};
+  K.ld = int(p.i("multipoles_l"));
+  K.lf = int(p.i("field_l"));
+  handling = int(p.i("mode"));
+  kc = p.f("kspace_cutoff");
+  K.C = p.f("field_constant");
+  K.sigma_d = p.f("density_width");
+  read_basis(p, "dens", K.ld, K.dens);
+  read_basis(p, "feat", K.lf, K.feat);
+  K.nw = K.feat.nw;
+  K.nd = (K.ld + 1) * (K.ld + 1);
+  K.nf = (K.lf + 1) * (K.lf + 1);
+  K.F = K.nw * K.nf;
+  K.field_si = int(p.i("field_si"));
+  K.energy_si = int(p.i("energy_si"));
+  const auto& sf = p.reals("si_feat");
+  for (size_t i = 0; i < sf.size(); ++i) K.si_feat[i / size_t(K.nw)][i % size_t(K.nw)] = sf[i];
+  const auto& se = p.reals("si_energy");
+  for (size_t i = 0; i < se.size() && i < 2; ++i) K.si_energy[i] = se[i];
+  K.rs_off_f = p.f("rs_feat_offset");
+  K.rs_off_e = p.f("rs_energy_offset");
+  for (int w = 0; w < K.nw; ++w) {
+    K.rs_l0[w] = p.reals("rs_l0")[size_t(w)];
+    K.rs_l1[w] = p.reals("rs_l1")[size_t(w)];
+    K.rs_tau[w] = p.reals("rs_tau")[size_t(w)];
+  }
+  const auto& ext = p.reals("ext_matrix");
+  const auto& nr = p.reals("norms");
+  for (int o = 0; o < K.F; ++o) {
+    for (int j = 0; j < 4; ++j) K.ext[o][j] = ext[size_t(4 * o + j)];
+    K.norms[o] = nr[size_t(o)];
+  }
+  return K;
+}
+
+template <int NC>
+void launch_sfac(int64_t Kt, const SysDev& D, const BLay& L, int64_t N, const fp* x, int nchan, int ld, double* Sre,
+                 double* Sim, cudaStream_t st) {
+  if (Kt) k_sfac<NC><<<unsigned(Kt), 128, 2 * NC * 128 * sizeof(double), st>>>(D, L, N, x, nchan, ld, Sre, Sim);
+}
+
+// --------------------------------------------------------------------------------------------- ops
+struct CFukui : COp {
+  Irreps ir;
+  DBuf<double> fhat, R, A, sums, charge, spin;
+  std::vector<double> h_charge, h_spin;
+  explicit CFukui(const Params& p) : ir(Irreps::from(p.ints("irreps"))) {}
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = ir;
+    E.lr = true;
+  }
+  size_t workspace_bytes() const override { return (fhat.n + R.n + A.n + sums.n + charge.n + spin.n) * sizeof(double); }
+  int64_t off(int c) const { return ir.b[size_t(c * int(ir.b.size() / 2))].off; }
+  SysDev nodes(CudaEngineImpl& E) const {  // only the per-system atom lists (the geometry may not exist yet)
+    SysDev D{};
+    D.ptr = E.g.sys_node_ptr.p;
+    D.nodes = E.g.sys_nodes.p;
+    D.system = E.g.system.p;
+    return D;
+  }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N, S = E.g.S;
+    const SysDev D = nodes(E);
+    upload_cached(E.sysin.charge, 0.0, S, h_charge, charge);
+    upload_cached(E.sysin.spin, 1.0, S, h_spin, spin);
+    const fp* x = E.val(in[0]).data.p;
+    const fp* f = E.val(in[1]).data.p;
+    fp* o = E.val(out).data.p;
+    fhat.ensure(size_t(2 * std::max<int64_t>(N, 1)));
+    R.ensure(size_t(2 * std::max<int64_t>(S, 1)));
+    A.ensure(size_t(2 * std::max<int64_t>(S, 1)));
+    sums.ensure(size_t(4 * std::max<int64_t>(S, 1)));
+    if (S) {
+      k_fukui_sums<<<unsigned(S), 128, 4 * 128 * sizeof(double), E.stream>>>(D, N, x, off(0), off(1), f, nullptr,
+                                                                             nullptr, nullptr, 0, sums.p);
+      k_fukui_targets<<<nblocks(S, 64), 64, 0, E.stream>>>(S, sums.p, charge.p, spin.p, R.p, A.p);
+    }
+    const int64_t tot = std::max<int64_t>(N * ir.dim, N);
+    if (tot) k_fukui_fwd<<<nblocks(tot, 256), 256, 0, E.stream>>>(N, ir.dim, E.g.system.p, x, off(0), off(1), f, R.p,
+                                                                   A.p, fhat.p, o);
+    if (N) k_fukui_fwd2<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.g.system.p, off(0), off(1), R.p, fhat.p, o);
+  }
+  void backward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N, S = E.g.S;
+    const SysDev D = nodes(E);
+    const fp* go = E.val(out).grad.p;
+    DValue& X = E.val(in[0]);
+    DValue& F = E.val(in[1]);
+    if (S)
+      k_fukui_sums<<<unsigned(S), 128, 4 * 128 * sizeof(double), E.stream>>>(D, N, nullptr, off(0), off(1), nullptr,
+                                                                             go, fhat.p, R.p, 1, sums.p);
+    if (X.needs_grad && N * ir.dim)
+      k_add_grad<<<nblocks(N * ir.dim, 256), 256, 0, E.stream>>>(N * ir.dim, go, X.grad.p);
+    if (N)
+      k_fukui_bwd<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.g.system.p, off(0), off(1), go, fhat.p, R.p, A.p, sums.p,
+                                                         X.needs_grad ? X.grad.p : nullptr,
+                                                         F.needs_grad ? F.grad.p : nullptr);
+  }
+};
+
+struct CUvu : COp {
+  bool dot;
+  Irreps ir1, ir2, iro;
+  std::vector<std::array<int, 3>> paths;
+  std::vector<DBuf<fp>> W;
+  std::vector<DBuf<fp>> zs;
+  DBuf<fp> gz;
+  CUvu(const Params& p, bool d)
+      : dot(d), ir1(Irreps::from(p.ints("irreps_in1"))), ir2(Irreps::from(p.ints("irreps_in2"))),
+        iro(Irreps::from(p.ints("irreps_out"))) {
+    const auto& pp = p.ints("paths");
+    for (size_t k = 0; k < pp.size() / 3; ++k) {
+      paths.push_back({int(pp[3 * k]), int(pp[3 * k + 1]), int(pp[3 * k + 2])});
+      DBuf<fp> w;
+      w.upload(p.reals("w" + std::to_string(k)));
+      W.push_back(std::move(w));
+    }
+    zs.resize(paths.size());
+  }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = iro;
+  }
+  void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
+  size_t workspace_bytes() const override {
+    size_t b = gz.n * sizeof(fp);
+    for (const auto& z : zs) b += z.n * sizeof(fp);
+    return b;
+  }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N;
+    const fp* x1 = E.val(in[0]).data.p;
+    const fp* x2 = E.val(in[1]).data.p;
+    fp* o = E.val(out).data.p;
+    if (N * iro.dim) CK(cudaMemsetAsync(o, 0, sizeof(fp) * size_t(N * iro.dim), E.stream));
+    for (size_t k = 0; k < paths.size(); ++k) {
+      const auto& pq = paths[k];
+      const auto& Bi = ir1.b[size_t(pq[0])];
+      const auto& Bj = ir2.b[size_t(pq[1])];
+      const auto& Bo = iro.b[size_t(pq[2])];
+      const int d = 2 * Bi.l + 1, C = Bi.mul;
+      const int64_t rows = N * (dot ? d : 1);
+      zs[k].ensure(size_t(std::max<int64_t>(rows * C, 1)));
+      E.gemm(false, false, rows, C, Bj.mul, 1.0, x2 + N * Bj.off, Bj.mul, W[k].p, C, 0.0, zs[k].p, C);
+      if (dot) {
+        if (N * C) k_uvu_dot<<<nblocks(N * C, 256), 256, 0, E.stream>>>(N, d, C, x1 + N * Bi.off, zs[k].p, o + N * Bo.off);
+      } else if (N * d * C) {
+        k_uvu_scale<<<nblocks(N * d * C, 256), 256, 0, E.stream>>>(N, d, C, x1 + N * Bi.off, zs[k].p, o + N * Bo.off);
+      }
+    }
+  }
+  void backward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N;
+    DValue& X1 = E.val(in[0]);
+    DValue& X2 = E.val(in[1]);
+    const fp* x1 = X1.data.p;
+    const fp* go = E.val(out).grad.p;
+    for (size_t k = 0; k < paths.size(); ++k) {
+      const auto& pq = paths[k];
+      const auto& Bi = ir1.b[size_t(pq[0])];
+      const auto& Bj = ir2.b[size_t(pq[1])];
+      const auto& Bo = iro.b[size_t(pq[2])];
+      const int d = 2 * Bi.l + 1, C = Bi.mul;
+      const int64_t zr = dot ? N * d : N;
+      gz.ensure(size_t(std::max<int64_t>(zr * C, 1)));
+      fp* ga = X1.needs_grad ? X1.grad.p + N * Bi.off : nullptr;
+      if (dot) {
+        if (N * d * C)
+          k_uvu_dot_bwd<<<nblocks(N * d * C, 256), 256, 0, E.stream>>>(N, d, C, x1 + N * Bi.off, zs[k].p, go + N * Bo.off,
+                                                                       ga, gz.p);
+      } else if (N * C) {
+        k_uvu_scale_bwd<<<nblocks(N * C, 256), 256, 0, E.stream>>>(N, d, C, x1 + N * Bi.off, zs[k].p, go + N * Bo.off,
+                                                                   ga, gz.p);
+      }
+      if (X2.needs_grad)
+        E.gemm(false, true, zr, Bj.mul, C, 1.0, gz.p, C, W[k].p, C, 1.0, X2.grad.p + N * Bj.off, Bj.mul);
+    }
+  }
+};
+
+struct CNodeMlp : COp {
+  std::vector<int64_t> widths;
+  struct Layer {
+    DBuf<fp> w, b, lng, lnb;
+    int64_t in = 0, out = 0;
+    int act = -1;
+    fp cst = 1;
+    double eps = -1;
+  };
+  std::vector<Layer> L;
+  std::vector<DBuf<fp>> H, Z, Yv, rstd;
+  DBuf<fp> dh, dz;
+  explicit CNodeMlp(const Params& p) : widths(p.ints("widths")) {
+    const auto& acts = p.ints("acts");
+    const auto& csts = p.reals("csts");
+    const auto& flags = p.ints("lflags");
+    const auto& eps = p.reals("ln_eps");
+    L.resize(acts.size());
+    for (size_t j = 0; j < acts.size(); ++j) {
+      Layer& y = L[j];
+      const std::string js = std::to_string(j);
+      y.w.upload(p.reals("w" + js));
+      y.in = p.shape.at("w" + js).at(0);
+      y.out = p.shape.at("w" + js).at(1);
+      if (flags[2 * j]) y.b.upload(p.reals("b" + js));
+      if (flags[2 * j + 1]) {
+        y.lng.upload(p.reals("lng" + js));
+        y.lnb.upload(p.reals("lnb" + js));
+        y.eps = eps[j];
+      }
+      y.act = int(acts[j]);
+      y.cst = fp(csts[j]);
+    }
+    H.resize(L.size() + 1);
+    Z.resize(L.size());
+    Yv.resize(L.size());
+    rstd.resize(L.size());
+  }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = Irreps::from({L.back().out, 0, 1});
+  }
+  size_t workspace_bytes() const override {
+    size_t b = (dh.n + dz.n) * sizeof(fp);
+    for (auto* v : {&H, &Z, &Yv, &rstd})
+      for (auto& x : *v) b += x.n * sizeof(fp);
+    return b;
+  }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N;
+    int64_t din = 0;
+    for (auto w : widths) din += w;
+    H[0].ensure(size_t(std::max<int64_t>(N * din, 1)));
+    int64_t c0 = 0;
+    for (size_t q = 0; q < in.size(); ++q) {
+      const int64_t w = widths[q];
+      if (N * w) k_concat<<<nblocks(N * w, 256), 256, 0, E.stream>>>(N, int(w), int(din), int(c0), E.val(in[q]).data.p, H[0].p);
+      c0 += w;
+    }
+    for (size_t j = 0; j < L.size(); ++j) {
+      const Layer& y = L[j];
+      const size_t n = size_t(std::max<int64_t>(N * y.out, 1));
+      Z[j].ensure(n);
+      Yv[j].ensure(n);
+      H[j + 1].ensure(n);
+      rstd[j].ensure(size_t(std::max<int64_t>(N, 1)));
+      E.gemm(false, false, N, y.out, y.in, 1.0, H[j].p, y.in, y.w.p, y.out, 0.0, Z[j].p, y.out);
+      if (N)
+        k_mlp_row<<<nblocks(N * 32, 128), 128, 0, E.stream>>>(N, int(y.out), y.b.p, y.lng.p, y.lnb.p, y.eps, y.act, y.cst,
+                                                              Z[j].p, Yv[j].p, H[j + 1].p, rstd[j].p);
+    }
+    if (N * L.back().out)
+      CK(cudaMemcpyAsync(E.val(out).data.p, H[L.size()].p, sizeof(fp) * size_t(N * L.back().out),
+                         cudaMemcpyDeviceToDevice, E.stream));
+  }
+  void backward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N;
+    int64_t wmax = 0, din = 0;
+    for (const auto& y : L) wmax = std::max({wmax, y.in, y.out});
+    for (auto w : widths) din += w;
+    dh.ensure(size_t(std::max<int64_t>(N * wmax, 1)));
+    dz.ensure(size_t(std::max<int64_t>(N * wmax, 1)));
+    if (N * L.back().out)
+      CK(cudaMemcpyAsync(dh.p, E.val(out).grad.p, sizeof(fp) * size_t(N * L.back().out), cudaMemcpyDeviceToDevice,
+                         E.stream));
+    for (size_t jj = L.size(); jj-- > 0;) {
+      const Layer& y = L[jj];
+      if (N)
+        k_mlp_row_bwd<<<nblocks(N * 32, 128), 128, 0, E.stream>>>(N, int(y.out), y.lng.p, y.eps, y.act, y.cst, Z[jj].p,
+                                                                  Yv[jj].p, rstd[jj].p, dh.p, dz.p);
+      E.gemm(false, true, N, y.in, y.out, 1.0, dz.p, y.out, y.w.p, y.out, 0.0, dh.p, y.in);
+    }
+    int64_t c0 = 0;
+    for (size_t q = 0; q < in.size(); ++q) {
+      const int64_t w = widths[q];
+      DValue& X = E.val(in[q]);
+      if (X.needs_grad && N * w)
+        k_unconcat<<<nblocks(N * w, 256), 256, 0, E.stream>>>(N, int(w), int(din), int(c0), dh.p, X.grad.p);
+      c0 += w;
+    }
+  }
+};
+
+struct CLrFeat : COp {
+  LrK K;
+  double kc = 0;
+  int handling = 0;
+  Irreps ir_in, ir_out;
+  DBuf<double> Sre, Sim, A, B, gA, gB, dSr, dSi, Wk, Ez, sysb, vterm, dsc, gp_np, rs_sc, rs_bwd;
+  explicit CLrFeat(const Params& p)
+      : ir_in(Irreps::from(p.ints("irreps_in"))), ir_out(Irreps::from(p.ints("irreps_out"))) {
+    K = read_consts(p, kc, handling);
+  }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = ir_out;
+    E.val(out).needs_grad = true;
+    E.lr = true;
+  }
+  void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
+  size_t workspace_bytes() const override {
+    size_t b = 0;
+    for (auto* d : {&Sre, &Sim, &A, &B, &gA, &gB, &dSr, &dSi, &Wk, &Ez, &sysb, &vterm, &dsc, &gp_np, &rs_sc, &rs_bwd})
+      b += d->n * 8;
+    return b;
+  }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N, S = E.g.S;
+    LrGeomC& G = geometry(E, kc, handling);
+    const SysDev D = sysdev(E, G);
+    const BLay Lq = layout(ir_in, K.ld + 1), Lo = layout(ir_out, K.lf + 1);
+    const fp* x = E.val(in[0]).data.p;
+    const int64_t Kt = G.K, nc = 2 * K.nd, F2 = 2 * K.F;
+    for (auto* d : {&Sre, &Sim}) d->ensure(size_t(std::max<int64_t>(Kt * nc, 1)));
+    for (auto* d : {&A, &B}) d->ensure(size_t(std::max<int64_t>(Kt * F2, 1)));
+    Ez.ensure(size_t(std::max<int64_t>(2 * S, 1)));
+    if (S) {
+      k_bary<<<unsigned(S), 128, 3 * 128 * sizeof(double), E.stream>>>(D, G.bary.p);
+      k_slab_ez<<<unsigned(S), 128, 2 * 128 * sizeof(double), E.stream>>>(D, Lq, N, x, 2, K.ld, K.C, Ez.p);
+    }
+    if (K.nd == 1) launch_sfac<2>(Kt, D, Lq, N, x, 2, K.ld, Sre.p, Sim.p, E.stream);
+    else launch_sfac<8>(Kt, D, Lq, N, x, 2, K.ld, Sre.p, Sim.p, E.stream);
+    if (Kt) k_feat_coeff<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, A.p, B.p);
+    rs_sc.ensure(size_t(std::max<int64_t>(N * 8 * kRsW, 1)));
+    if (N && any_real(G))
+      k_rs_feat<<<unsigned(N), kRsT, 8 * kRsW * kRsT * sizeof(double), E.stream>>>(N, K, D, Lq, x, rs_sc.p);
+    if (N) k_feat_node<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Lq, Lo, x, A.p, B.p, Ez.p, rs_sc.p,
+                                                            E.val(out).data.p);
+  }
+  void backward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N, S = E.g.S;
+    LrGeomC& G = geometry(E, kc, handling);
+    const SysDev D = sysdev(E, G);
+    const BLay Lq = layout(ir_in, K.ld + 1), Lo = layout(ir_out, K.lf + 1);
+    DValue& X = E.val(in[0]);
+    const fp* go = E.val(out).grad.p;
+    const int64_t Kt = G.K, nc = 2 * K.nd, F2 = 2 * K.F;
+    for (auto* d : {&gA, &gB}) d->ensure(size_t(std::max<int64_t>(Kt * F2, 1)));
+    for (auto* d : {&dSr, &dSi}) d->ensure(size_t(std::max<int64_t>(Kt * nc, 1)));
+    Wk.ensure(size_t(std::max<int64_t>(9 * Kt, 1)));
+    sysb.ensure(size_t(std::max<int64_t>(5 * S, 1)));
+    vterm.ensure(size_t(std::max<int64_t>(S, 1)));
+    dsc.ensure(size_t(std::max<int64_t>(N * 8 * K.nw, 1)));
+    gp_np.ensure(size_t(std::max<int64_t>(3 * N, 1)));
+    if (Kt) {
+      if (F2 <= 8) k_feat_gsum<8><<<unsigned(Kt), 64, 2 * 8 * 64 * sizeof(double), E.stream>>>(D, K, Lo, N, go, gA.p, gB.p);
+      else if (F2 <= 16) k_feat_gsum<16><<<unsigned(Kt), 64, 2 * 16 * 64 * sizeof(double), E.stream>>>(D, K, Lo, N, go, gA.p, gB.p);
+      else k_feat_gsum<32><<<unsigned(Kt), 32, 2 * 32 * 32 * sizeof(double), E.stream>>>(D, K, Lo, N, go, gA.p, gB.p);
+      k_feat_kback<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, gA.p, gB.p, A.p, B.p, dSr.p, dSi.p, Wk.p);
+    }
+    if (S) {
+      k_feat_sys_bwd<<<unsigned(S), 128, 3 * 128 * sizeof(double), E.stream>>>(D, K, Lo, N, go, Ez.p, sysb.p);
+      k_feat_vterm<<<nblocks(S, 64), 64, 0, E.stream>>>(S, sysb.p, G.dmode.p, vterm.p);
+    }
+    rs_bwd.ensure(size_t(std::max<int64_t>(N * 11, 1)));
+    if (N && any_real(G)) {
+      k_feat_dsc<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Lo, go, dsc.p);
+      k_rs_feat_bwd<<<unsigned(N), kRsT, 11 * kRsT * sizeof(double), E.stream>>>(N, K, D, Lq, X.data.p, dsc.p, rs_bwd.p);
+    }
+    if (N)
+      k_feat_node_bwd<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Lq, Lo, X.data.p, go, A.p, B.p, dSr.p, dSi.p, sysb.p,
+                                                           rs_bwd.p, X.needs_grad ? X.grad.p : nullptr, E.g_pos.p,
+                                                           gp_np.p);
+    if (S)
+      k_lr_strain<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(D, Kt ? Wk.p : nullptr, gp_np.p, vterm.p,
+                                                                             E.g_strain.p);
+  }
+};
+
+struct CLrEnergy : COp {
+  LrK K;
+  double kc = 0;
+  int handling = 0;
+  Irreps ir_in;
+  DBuf<double> Sre, Sim, dSr, dSi, Ez, P, Wk, gamma, vterm, gp_np, rs_phi, rs_g;
+  explicit CLrEnergy(const Params& p) : ir_in(Irreps::from(p.ints("irreps_in"))) { K = read_consts(p, kc, handling); }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeScalar;
+    E.val(out).cols = 1;
+    E.val(out).needs_grad = true;
+    E.lr = true;
+  }
+  void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
+  size_t workspace_bytes() const override {
+    size_t b = 0;
+    for (auto* d : {&Sre, &Sim, &dSr, &dSi, &Ez, &P, &Wk, &gamma, &vterm, &gp_np, &rs_phi, &rs_g}) b += d->n * 8;
+    return b;
+  }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N, S = E.g.S;
+    LrGeomC& G = geometry(E, kc, handling);
+    const SysDev D = sysdev(E, G);
+    const BLay Lq = layout(ir_in, K.ld + 1);
+    const fp* x = E.val(in[0]).data.p;
+    const int64_t Kt = G.K, nd = K.nd;
+    for (auto* d : {&Sre, &Sim, &dSr, &dSi}) d->ensure(size_t(std::max<int64_t>(Kt * nd, 1)));
+    Ez.ensure(size_t(std::max<int64_t>(S, 1)));
+    P.ensure(size_t(std::max<int64_t>(N * nd, 1)));
+    if (S) {
+      k_bary<<<unsigned(S), 128, 3 * 128 * sizeof(double), E.stream>>>(D, G.bary.p);
+      k_slab_ez<<<unsigned(S), 128, 2 * 128 * sizeof(double), E.stream>>>(D, Lq, N, x, 1, K.ld, K.C, Ez.p);
+    }
+    if (nd == 1) launch_sfac<1>(Kt, D, Lq, N, x, 1, K.ld, Sre.p, Sim.p, E.stream);
+    else launch_sfac<4>(Kt, D, Lq, N, x, 1, K.ld, Sre.p, Sim.p, E.stream);
+    if (Kt) k_en_coeff<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, dSr.p, dSi.p);
+    rs_phi.ensure(size_t(std::max<int64_t>(N * 4, 1)));
+    if (N && any_real(G))
+      k_rs_en_phi<<<unsigned(N), kRsT, 4 * kRsT * sizeof(double), E.stream>>>(N, K, D, Lq, x, rs_phi.p);
+    if (N)
+      k_en_node<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Lq, x, dSr.p, dSi.p, Ez.p, rs_phi.p, P.p,
+                                                     E.val(out).data.p);
+  }
+  void backward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N, S = E.g.S;
+    LrGeomC& G = geometry(E, kc, handling);
+    const SysDev D = sysdev(E, G);
+    const BLay Lq = layout(ir_in, K.ld + 1);
+    DValue& X = E.val(in[0]);
+    const fp* go = E.val(out).grad.p;
+    const int64_t Kt = G.K;
+    Wk.ensure(size_t(std::max<int64_t>(9 * Kt, 1)));
+    gamma.ensure(size_t(std::max<int64_t>(S, 1)));
+    vterm.ensure(size_t(std::max<int64_t>(S, 1)));
+    gp_np.ensure(size_t(std::max<int64_t>(3 * N, 1)));
+    if (S) k_en_sys_bwd<<<nblocks(S, 64), 64, 0, E.stream>>>(S, D, go, Ez.p, K.C, gamma.p, vterm.p);
+    rs_g.ensure(size_t(std::max<int64_t>(N * 3, 1)));
+    if (N && any_real(G))
+      k_rs_en_force<<<unsigned(N), kRsT, 3 * kRsT * sizeof(double), E.stream>>>(N, K, D, Lq, X.data.p, rs_g.p);
+    if (N)
+      k_en_node_bwd<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Lq, X.data.p, go, P.p, dSr.p, dSi.p, Ez.p, rs_g.p,
+                                                         X.needs_grad ? X.grad.p : nullptr, E.g_pos.p, gp_np.p);
+    if (Kt) k_en_kstrain<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, gamma.p, Wk.p);
+    if (S)
+      k_lr_strain<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(D, Kt ? Wk.p : nullptr, gp_np.p, vterm.p,
+                                                                             E.g_strain.p);
+  }
+};
+
+}  // namespace
+
+std::unique_ptr<COp> make_cuda_polar_op(const std::string& kind, const Params& p) {
+  if (kind == "fukui") return std::make_unique<CFukui>(p);
+  if (kind == "dot_uvu") return std::make_unique<CUvu>(p, true);
+  if (kind == "scale_uvu") return std::make_unique<CUvu>(p, false);
+  if (kind == "node_mlp") return std::make_unique<CNodeMlp>(p);
+  if (kind == "lr_feat") return std::make_unique<CLrFeat>(p);
+  if (kind == "lr_energy") return std::make_unique<CLrEnergy>(p);
+  return nullptr;
+}
+
+// positions in internal order (forward) and the zeroed position / strain gradients (backward)
+void lr_begin(CudaEngineImpl& E, const double* pos) {
+  const int64_t N = E.g.N;
+  E.lr_pos.ensure(size_t(std::max<int64_t>(3 * N, 1)));
+  if (N) k_gather_pos<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.g.node_perm.p, pos, E.lr_pos.p);
+  ++E.call_id;
+}
+void lr_backward_begin(CudaEngineImpl& E) {
+  const int64_t N = E.g.N, S = E.g.S;
+  E.g_pos.ensure(size_t(std::max<int64_t>(3 * N, 1)));
+  E.g_strain.ensure(size_t(std::max<int64_t>(9 * S, 1)));
+  if (N) CK(cudaMemsetAsync(E.g_pos.p, 0, sizeof(double) * size_t(3 * N), E.stream));
+  if (S) CK(cudaMemsetAsync(E.g_strain.p, 0, sizeof(double) * size_t(9 * S), E.stream));
+}
+size_t lr_geom_bytes(const CudaEngineImpl& E) {
+  return E.lr_geom ? static_cast<const LrGeomC*>(E.lr_geom.get())->bytes() : 0;
+}
+
+}  // namespace TM_NS
+}  // namespace turbomace

@@ -84,6 +84,22 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_ro("halo_width", &Engine::halo_width)
       .def("set_cell_list", &Engine::set_cell_list, nb::call_guard<nb::gil_scoped_release>())
       .def("set_image_cells", &Engine::set_image_cells)
+      .def(
+          "set_system_inputs",
+          [](Engine& e, int64_t S, F64 cells, F64 pbc, F64 charge, F64 spin, F64 field) {
+            // polar models (see Engine::set_system_inputs): host arrays, an empty one leaves the default
+            auto ptr = [S](const F64& a, int64_t w, const char* what) -> const double* {
+              if (a.size() == 0) return nullptr;
+              if (int64_t(a.size()) != S * w) throw nb::value_error((std::string(what) + ": wrong size").c_str());
+              return a.data();
+            };
+            e.set_system_inputs(S, ptr(cells, 9, "cells"), ptr(pbc, 3, "pbc"), ptr(charge, 1, "total_charge"),
+                                ptr(spin, 1, "total_spin"), ptr(field, 3, "external_field"));
+          },
+          nb::arg("n_systems"), nb::arg("cells"), nb::arg("pbc"), nb::arg("total_charge"), nb::arg("total_spin"),
+          nb::arg("external_field"))
+      .def("set_sh_frame", &Engine::set_sh_frame, nb::arg("yzx"))
+      .def_prop_ro("long_range", &Engine::long_range)
       .def("prepare_graph", &Engine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("graph_owned", &Engine::graph_owned)
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())

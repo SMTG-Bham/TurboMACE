@@ -574,6 +574,19 @@ struct CudaEngineImpl {
   // forward scratch of at most CRadial::chunk_edges edges; rex_need(E, Ne) is the planned total, rex_held(E) what
   // is allocated now
   DBuf<fp> rex_scratch;
+  // Long-range (polar) ops (cuda_polar.cu): lr is set by their declare(). They read the atom positions in internal
+  // order (lr_pos, filled by lr_begin each call) and the per-system inputs (sysin, host copies from
+  // set_system_inputs), and add dE/dpos (g_pos, internal order) and their strain derivatives (g_strain [S,9]),
+  // which compute adds to the forces and the symmetrised virial. Polar programs run untiled, without
+  // checkpointing or CUDA-graph replay. sh_yzx: edge harmonics of (y, z, x) (PolarMACE's frame).
+  bool lr = false;
+  bool sh_yzx = false;
+  struct SysIn {
+    std::vector<double> cells, pbc, charge, spin, field;
+  } sysin;
+  DBuf<double> lr_pos, g_pos, g_strain;
+  int64_t call_id = 0;
+  std::shared_ptr<void> lr_geom;  // LrGeomC (cuda_polar.cu)
 
   void require_usable() const {
     if (poisoned)
@@ -645,6 +658,12 @@ std::unique_ptr<COp> make_cuda_node_op(const std::string& kind, const Params& p)
 std::unique_ptr<COp> make_cuda_radial_op(const std::string& kind, const Params& p);  // cuda_radial.cu
 std::unique_ptr<COp> make_cuda_conv_op(const std::string& kind, const Params& p);    // cuda_conv.cu
 std::unique_ptr<COp> make_cuda_symcon_op(const std::string& kind, const Params& p);  // cuda_symcon.cu
+std::unique_ptr<COp> make_cuda_polar_op(const std::string& kind, const Params& p);   // cuda_polar.cu
+// cuda_polar.cu: positions of the call in internal order (forward), zeroed position / strain gradients (backward),
+// bytes of the shared long-range geometry
+void lr_begin(CudaEngineImpl& E, const double* pos);
+void lr_backward_begin(CudaEngineImpl& E);
+size_t lr_geom_bytes(const CudaEngineImpl& E);
 // k_act (cuda_node_ops.cu), also run by the attention edge MLP's original path (TM_ATT_MLP=0)
 void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st);
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
