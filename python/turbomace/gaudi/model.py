@@ -134,10 +134,15 @@ class GaudiConv:
                 ([C, N * s.rows_in], "f32")], 4)
             rt.launch(node, [P, m.dSptr, m.dSedge, m.dSchunks, gH])
             dH = rt.d2h(gH, np.empty((N * s.rows_in, C), np.float32))
-        v = rt.d2h(gyr, np.empty((E, 64), np.float32))
-        dY = np.zeros((E, 16), np.float32)
-        dY[:, self.ys] = v[:, self.lanes[:len(self.ys)]]
-        dt = v[:, self.lanes[-1]]
+        if getattr(self, "_gyr_host", None) is None or self._gyr_host.shape[0] != E:
+            self._gyr_host = np.empty((E, 64), np.float32)  # reused: no page faults per call
+        v = rt.d2h(gyr, self._gyr_host)
+        dt = v[:, self.lanes[-1]].copy()
+        if self.ys == list(range(16)):  # lane 16*(i%4) + i//4 holds harmonic i: one strided pass
+            dY = np.ascontiguousarray(v.reshape(E, 4, 16)[:, :, :4].transpose(0, 2, 1)).reshape(E, 16)
+        else:
+            dY = np.zeros((E, 16), np.float32)
+            dY[:, self.ys] = v[:, self.lanes[:len(self.ys)]]
         return dH, dY, dt
 
 
