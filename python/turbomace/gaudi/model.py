@@ -646,10 +646,15 @@ class GaudiModel:
         s_t, r_t = torch.as_tensor(snd), torch.as_tensor(rcv)
         vec = pos[r_t] - pos[s_t] + torch.as_tensor(shifts, dtype=torch.float64)
         r = torch.linalg.norm(vec, dim=-1)
-        import e3nn.o3 as o3
+        lmax = int(self.program.meta["sh_lmax"])
+        if lmax <= 3:  # closed form with an analytic gradient (harmonics.py), exact to 1e-14
+            from .harmonics import spherical_harmonics
 
-        Y = o3.spherical_harmonics(list(range(self.program.meta["sh_lmax"] + 1)), vec, normalize=True,
-                                   normalization="component")
+            Y = spherical_harmonics(vec, lmax)
+        else:
+            import e3nn.o3 as o3
+
+            Y = o3.spherical_harmonics(list(range(lmax + 1)), vec, normalize=True, normalization="component")
         x = r.detach().numpy() / self.h
         erow = np.clip(np.floor(x).astype(np.int64), 0, self.n_int - 1)
         self.dY = self.buf.put("Y", Y.detach().numpy().astype(np.float32))
