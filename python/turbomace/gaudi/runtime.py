@@ -50,6 +50,8 @@ class Runtime:
         L.tmg_node.argtypes = [u64, u32, P64, u32, P32, u32, u32, P64, P32, P32]
         L.tmg_node.restype = vp
         L.tmg_launch.argtypes = [vp, P64]
+        L.tmg_gemm.argtypes = [u64, u64, u64, u32, u32]
+        L.tmg_gemm.restype = vp
         L.tmg_node_free.argtypes = [vp]
         self.L = L
         self._closed = False
@@ -121,6 +123,16 @@ class Runtime:
             raise GaudiError(self.L.tmg_error().decode())
         self._nodes[sig] = h
         return h
+
+    def gemm(self, M: int, K: int, Nc: int, ta: bool = False, tb: bool = False) -> int:
+        """Compiled fp32 GEMM C[M, Nc] = op(A) op(B) on the matrix engine (see tmg_gemm); launch (A, B, C)."""
+        sig = ("gemm", M, K, Nc, bool(ta), bool(tb))
+        if sig not in self._nodes:
+            h = self.L.tmg_gemm(M, K, Nc, int(ta), int(tb))
+            if not h:
+                raise GaudiError(self.L.tmg_error().decode())
+            self._nodes[sig] = h
+        return self._nodes[sig]
 
     def launch(self, node: int, addrs: Sequence[int]) -> None:
         self._check(self.L.tmg_launch(node, (ctypes.c_uint64 * len(addrs))(*addrs)))

@@ -90,25 +90,35 @@ class GaudiConv:
 
     # node feature layout: device [C, N*rows] == host [N*rows, C] with blocks stacked
     def forward(self, H: np.ndarray) -> np.ndarray:
+        s, g = self.spec, self.m.g
+        out = self.forward_dev(self.buf.put("H", H.astype(np.float32)))
+        return self.m.rt.d2h(out, np.empty((g["N"] * s.rows_out, self.C), np.float32))
+
+    def forward_dev(self, Ha: int) -> int:
+        """Conv forward from node features at device address Ha; returns the output's address."""
         m, rt, s, g = self.m, self.m.rt, self.spec, self.m.g
         N, E, C = g["N"], g["E"], self.C
-        Ha = self.buf.put("H", H.astype(np.float32))
+        self.ha = Ha
         out = self.buf.get("out", N * s.rows_out * C * 4)
         node = rt.node(self.k_fwd, [g["nch"]], [N], [
             ([C, N * s.rows_in], "f32"), ([16, E], "f32"), (self.table_dims, "f32"), ([E], "i32"), ([E], "f32"),
             ([E], "i32"), ([N + 1], "i32"), ([g["nch"] + 1], "i32"), ([C, N * s.rows_out], "f32")], 8)
         rt.launch(node, [Ha, m.dY, self.table, m.dErow, m.dEt, m.dSnd, m.dRptr, m.dChunks, out])
-        return rt.d2h(out, np.empty((N * s.rows_out, C), np.float32))
+        return out
 
     def backward(self, G: np.ndarray, need_dH: bool):
+        return self.backward_dev(self.buf.put("G", G.astype(np.float32)), need_dH)
+
+    def backward_dev(self, Ga: int, need_dH: bool):
+        """Receiver pass (and segment sum) from dE/dout at device address Ga; returns host
+        (dE/dH or None, dE/dY [E, 16], dE/dt [E])."""
         m, rt, s, g = self.m, self.m.rt, self.spec, self.m.g
         N, E, C = g["N"], g["E"], self.C
-        Ga = self.buf.put("G", G.astype(np.float32))
         gyr = self.buf.get("gyr", E * 64 * 4)
         tensors = [([C, N * s.rows_in], "f32"), ([16, E], "f32"), (self.table_dims, "f32"), ([E], "i32"),
                    ([E], "f32"), ([E], "i32"), ([N + 1], "i32"), ([g["nch"] + 1], "i32"),
                    ([C, N * s.rows_out], "f32"), ([64, 5], "f32"), ([64, 3], "f32"), ([64, E], "f32")]
-        addrs = [self.buf.bufs["H"][0], m.dY, self.table, m.dErow, m.dEt, m.dSnd, m.dRptr, m.dChunks, Ga,
+        addrs = [self.ha, m.dY, self.table, m.dErow, m.dEt, m.dSnd, m.dRptr, m.dChunks, Ga,
                  self.masks, self.pats, gyr]
         n_p = self.bwd_meta["n_p"]
         if self.sender_grad:
@@ -153,27 +163,36 @@ class GaudiSymcon:
         return g["N"], s.C, g["nnch"]
 
     def forward(self, X: np.ndarray) -> np.ndarray:
+        N, C, _ = self._common()
+        out = self.forward_dev(self.buf.put("X", X.astype(np.float32)))
+        return self.m.rt.d2h(out, np.empty((N * self.spec.rows_out, C), np.float32))
+
+    def forward_dev(self, Xa: int) -> int:
         rt, s, m = self.m.rt, self.spec, self.m
         N, C, nn = self._common()
-        Xa = self.buf.put("X", X.astype(np.float32))
+        self.xa = Xa
         out = self.buf.get("out", N * s.rows_out * C * 4)
         tens = [([C, N * s.rows_in], "f32"), ([N], "i32")] + [([C, rows], "f32") for _, rows in self.W] + \
             [([nn + 1], "i32"), ([C, N * s.rows_out], "f32")]
         rt.launch(rt.node(self.k_fwd, [nn], [N], tens, len(tens) - 1),
                   [Xa, m.dSpc, *[a for a, _ in self.W], m.dNchunks, out])
-        return rt.d2h(out, np.empty((N * s.rows_out, C), np.float32))
+        return out
 
     def backward(self, G: np.ndarray) -> np.ndarray:
+        N, C, _ = self._common()
+        dX = self.backward_dev(self.buf.put("G", G.astype(np.float32)))
+        return self.m.rt.d2h(dX, np.empty((N * self.spec.rows_in, C), np.float32))
+
+    def backward_dev(self, Ga: int) -> int:
         rt, s, m = self.m.rt, self.spec, self.m
         N, C, nn = self._common()
-        Ga = self.buf.put("G", G.astype(np.float32))
         dX = self.buf.get("dX", N * s.rows_in * C * 4)
         for b, key in self.parts:
             tens = [([C, N * s.rows_in], "f32"), ([N], "i32"), ([C, self.W[b][1]], "f32"),
                     ([C, N * s.rows_out], "f32"), ([nn + 1], "i32"), ([C, N * s.rows_in], "f32")]
             rt.launch(rt.node(key, [nn], [N], tens, 5),
-                      [self.buf.bufs["X"][0], m.dSpc, self.W[b][0], Ga, m.dNchunks, dX])
-        return rt.d2h(dX, np.empty((N * s.rows_in, C), np.float32))
+                      [self.xa, m.dSpc, self.W[b][0], Ga, m.dNchunks, dX])
+        return dX
 
 
 class _SymconFn(torch.autograd.Function):
@@ -185,6 +204,117 @@ class _SymconFn(torch.autograd.Function):
     @staticmethod
     def backward(ctx, gout: torch.Tensor):
         return None, torch.from_numpy(ctx.sym.backward(gout.detach().contiguous().numpy())).to(gout.dtype)
+
+
+def _add_kernel(n_in: int, C: int) -> str:
+    """out = sum of n_in tensors [C, R]; one member per range of ``per`` rows (scalars R, per)."""
+    args = ", ".join(f"tensor a{i}" for i in range(n_in))
+    L = [f"void main({args}, tensor out, int R, int per)", "{",
+         "const int5 s = get_index_space_offset();", "const int5 e = get_index_space_size() + s;",
+         "int5 x = {0, 0, 0, 0, 0};", "for (int m = s[0]; m < e[0]; m++) {",
+         "    const int r0 = m * per; const int r1 = r0 + per < R ? r0 + per : R;",
+         "    for (int r = r0; r < r1; r++) {", "        x[1] = r;"]
+    for cb in range(C // 64):
+        L.append(f"        x[0] = {cb * 64}; v_f32_st_tnsr(x, out, "
+                 + " + ".join(f"v_f32_ld_tnsr_b(x, a{i})" for i in range(n_in)) + ");")
+    L += ["    }", "}", "}"]
+    return "\n".join(L) + "\n"
+
+
+class GaudiLinear:
+    """An equivariant linear map on the matrix engine: one GEMM per path, summed by a TPC add where
+    several input blocks feed one output block; the backward is one transposed GEMM per path."""
+
+    def __init__(self, model: "GaudiModel", op, in_l):
+        self.m = model
+        rt = model.rt
+        a = op.attrs
+        if a.get("bias_blocks"):
+            raise NotImplementedError("linear with bias on the card")
+        self.in_l = list(in_l)
+        self.out_l = [l for _, l, _ in a["irreps_out"]]
+        self.C_out = {mul for mul, _, _ in a["irreps_out"]}.pop()
+        self.buf = Buffers(rt)
+        self.paths = []
+        for k, (bi, bo) in enumerate(a["paths"]):
+            W = np.ascontiguousarray(np.asarray(model.program.tensors[op.params[f"w{k}"]], np.float32))
+            self.C_in = W.shape[0]
+            self.paths.append((bi, bo, self.buf.put(f"W{k}", W)))
+        covered = sorted(bi for bi, _, _ in self.paths)
+        if covered != list(range(len(self.in_l))):
+            raise NotImplementedError("every input block must feed exactly one path")
+        self.by_out = {}
+        for j, (bi, bo, _) in enumerate(self.paths):
+            self.by_out.setdefault(bo, []).append(j)
+        self.k_add = {n: rt.kernel(_add_kernel(n, self.C_out)) for n in {len(v) for v in self.by_out.values()} if n > 1}
+        self.roff_in = np.concatenate([[0], np.cumsum([2 * l + 1 for l in self.in_l])]).astype(int)
+        self.roff_out = np.concatenate([[0], np.cumsum([2 * l + 1 for l in self.out_l])]).astype(int)
+
+    def forward_dev(self, xa: int) -> int:
+        rt, N = self.m.rt, self.m.g["N"]
+        Ci, Co = self.C_in, self.C_out
+        out = self.buf.get("out", N * self.roff_out[-1] * Co * 4)
+        for bo, js in self.by_out.items():
+            M = N * (2 * self.out_l[bo] + 1)
+            dst = out + N * int(self.roff_out[bo]) * Co * 4
+            g = rt.gemm(M, Ci, Co)
+            if len(js) == 1:
+                bi, _, W = self.paths[js[0]]
+                rt.launch(g, [xa + N * int(self.roff_in[bi]) * Ci * 4, W, dst])
+                continue
+            tmp = []
+            for t, j in enumerate(js):
+                bi, _, W = self.paths[j]
+                ta = self.buf.get(f"t{t}", M * Co * 4)
+                rt.launch(g, [xa + N * int(self.roff_in[bi]) * Ci * 4, W, ta])
+                tmp.append(ta)
+            per = max(1, -(-M // 384))
+            node = rt.node(self.k_add[len(js)], [-(-M // per)], [M, per], [([Co, M], "f32")] * (len(js) + 1), len(js))
+            rt.launch(node, tmp + [dst])
+        return out
+
+    def backward_dev(self, ga: int) -> int:
+        rt, N = self.m.rt, self.m.g["N"]
+        Ci, Co = self.C_in, self.C_out
+        dx = self.buf.get("dx", N * self.roff_in[-1] * Ci * 4)
+        for bi, bo, W in self.paths:
+            M = N * (2 * self.in_l[bi] + 1)
+            rt.launch(rt.gemm(M, Co, Ci, False, True),
+                      [ga + N * int(self.roff_out[bo]) * Co * 4, W, dx + N * int(self.roff_in[bi]) * Ci * 4])
+        return dx
+
+
+class GaudiFused:
+    """conv -> linear -> symmetric contraction kept on the card: only the conv input, the contraction
+    output and their gradients (plus the per-edge dE/dY, dE/dt) cross the bus."""
+
+    def __init__(self, conv: "GaudiConv", lin: GaudiLinear, sym: "GaudiSymcon"):
+        self.conv, self.lin, self.sym = conv, lin, sym
+        self.m = conv.m
+
+    def forward(self, H: np.ndarray) -> np.ndarray:
+        c, rt, N = self.conv, self.m.rt, self.m.g["N"]
+        out = self.sym.forward_dev(self.lin.forward_dev(c.forward_dev(c.buf.put("H", H.astype(np.float32)))))
+        return rt.d2h(out, np.empty((N * self.sym.spec.rows_out, self.sym.spec.C), np.float32))
+
+    def backward(self, G: np.ndarray, need_dH: bool):
+        dmsg = self.sym.backward_dev(self.sym.buf.put("G", G.astype(np.float32)))
+        return self.conv.backward_dev(self.lin.backward_dev(dmsg), need_dH)
+
+
+class _FusedFn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, f: GaudiFused, H: torch.Tensor, Y: torch.Tensor, r: torch.Tensor):
+        ctx.f = f
+        return torch.from_numpy(f.forward(H.detach().numpy())).to(H.dtype)
+
+    @staticmethod
+    def backward(ctx, gout: torch.Tensor):
+        f = ctx.f
+        dH, dY, dt = f.backward(gout.detach().contiguous().numpy(), ctx.needs_input_grad[1])
+        dr = torch.from_numpy(dt).to(torch.float64) / f.m.h
+        return (None, None if dH is None else torch.from_numpy(dH).to(gout.dtype),
+                torch.from_numpy(dY).to(torch.float64), dr)
 
 
 class _ConvFn(torch.autograd.Function):
@@ -220,6 +350,28 @@ class _Executor(ReferenceExecutor):
     def op_radial(self, op, V, **kw):  # the conv kernels evaluate the radial functions from splines
         return None
 
+    def op_elem_linear(self, op, V, species, **kw):
+        """Element-dependent linear map, one matmul per element present (the reference forms an
+        [N, C, C'] weight tensor per node)."""
+        xs = V[op.inputs[0]]
+        N = xs[0].shape[0]
+        outs = [torch.zeros(N, 2 * l + 1, mul, dtype=xs[0].dtype) for mul, l, _ in op.attrs["irreps_out"]]
+        groups = [(el, (species == el).nonzero().squeeze(1)) for el in torch.unique(species).tolist()]
+        for k, (bi, bo) in enumerate(op.attrs["paths"]):
+            W = self.t(op.params[f"w{k}"])
+            for el, idx in groups:
+                outs[bo] = outs[bo].index_add(0, idx, xs[bi][idx] @ W[el])
+        for bo in op.attrs.get("bias_blocks", []):
+            outs[bo] = outs[bo] + self.t(op.params[f"b{bo}"]).reshape(1, 1, -1)
+        return outs
+
+    def op_fused(self, item, V, N):
+        f = self.m.fused[item[0].output]
+        H = V[item[0].inputs[0]]
+        C = H[0].shape[-1]
+        out = _FusedFn.apply(f, torch.cat([b.reshape(-1, C) for b in H], 0), V["Y"], V["r"])
+        return _blocks(out, [b.L for b in f.sym.spec.blocks], N, C)
+
     def op_symcon_device(self, op, V, N):
         sym = self.m.symcons[op.output]
         X = V[op.inputs[0]]
@@ -241,6 +393,7 @@ class _Executor(ReferenceExecutor):
 
 
 _EDGE_OPS = {"radial", "conv", "zbl", "edge_sum", "edge_mlp"}
+_SPECIES_OPS = {"embed", "linear", "elem_linear", "add", "act"}
 
 
 def _flatten(vals: dict, names):
@@ -274,6 +427,8 @@ class _Segment:
     def __init__(self, model: "GaudiModel", ops, inputs, outputs):
         self.m, self.ops, self.inputs, self.outputs = model, ops, inputs, outputs
         self.out_spec = None
+        # no inputs and only per-node maps: the outputs depend on the element alone
+        self.species_only = not inputs and all(o.op in _SPECIES_OPS for o in ops)
 
     def run_chunk(self, ex, vals: dict, species, s: int, e: int) -> dict:
         V = dict(vals)
@@ -354,7 +509,7 @@ class GaudiModel:
     """
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, chunk_nodes: int = 2048,
-                 device_symcon: bool = True):
+                 device_symcon: bool = True, fuse: bool = True):
         self.program = program if isinstance(program, Program) else Program.load(program)
         self.rt = runtime()
         self._z2idx = np.full(119, -1, dtype=np.int32)
@@ -377,6 +532,20 @@ class GaudiModel:
             for i, op in enumerate(self.program.ops):
                 if op.op == "symcon":
                     self.symcons[op.output] = GaudiSymcon(self, i)
+        self.fused: Dict[str, GaudiFused] = {}
+        if fuse and device_symcon:
+            ops = self.program.ops
+            used = {}
+            for o in ops:
+                for x in o.inputs:
+                    used[x] = used.get(x, 0) + 1
+            for i in range(len(ops) - 2):
+                c, l_, y = ops[i], ops[i + 1], ops[i + 2]
+                if (c.op == "conv" and l_.op == "linear" and y.op == "symcon" and l_.inputs == [c.output]
+                        and y.inputs == [l_.output] and used.get(c.output) == 1 and used.get(l_.output) == 1
+                        and not l_.attrs.get("bias_blocks")):
+                    lin = GaudiLinear(self, l_, self.convs[c.output].spec.out_l)
+                    self.fused[c.output] = GaudiFused(self.convs[c.output], lin, self.symcons[y.output])
         self.buf = Buffers(self.rt)
         self.g: Optional[dict] = None
         self.chunk_nodes = chunk_nodes
@@ -401,10 +570,15 @@ class GaudiModel:
             plan.append(("host", _Segment(self, list(cur), ins, outs)))
             cur.clear()
 
-        for op in ops:
-            if op.op == "radial":
+        skip = set()
+        for i, op in enumerate(ops):
+            if op.op == "radial" or i in skip:
                 continue
-            if op.op == "conv":
+            if op.op == "conv" and op.output in self.fused:
+                close()
+                plan.append(("fused", (op, ops[i + 1], ops[i + 2])))
+                skip.update({i + 1, i + 2})
+            elif op.op == "conv":
                 close()
                 plan.append(("conv", op))
             elif op.op == "symcon" and op.output in self.symcons:
@@ -485,6 +659,13 @@ class GaudiModel:
                 V[item.output] = ex.op_conv(item, V, N=N)
             elif kind == "symcon":
                 V[item.output] = ex.op_symcon_device(item, V, N)
+            elif kind == "fused":
+                V[item[2].output] = ex.op_fused(item, V, N)
+            elif item.species_only:  # once per element present, then gathered
+                els, inv = torch.unique(species, return_inverse=True)
+                with torch.no_grad():
+                    vals = item.run_chunk(ex, {}, els, 0, len(els))
+                V.update({k: [b[inv] for b in v] if isinstance(v, list) else v[inv] for k, v in vals.items()})
             else:
                 flat, spec = _flatten(V, item.inputs)
                 outs = _SegmentFn.apply(item, ex, species, N, spec, *flat)

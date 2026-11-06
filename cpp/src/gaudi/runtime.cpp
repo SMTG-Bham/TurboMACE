@@ -129,6 +129,30 @@ __attribute__((visibility("default"))) void* tmg_node(uint64_t key, uint32_t ran
   return node.release();
 }
 
+// One fp32 GEMM node C[M, Nc] = op(A) op(B), row-major operands: A is [M, K] (ta = 0) or stored
+// [K, M] (ta = 1); B is [K, Nc] (tb = 0) or stored [Nc, K] (tb = 1). Launch with (A, B, C).
+__attribute__((visibility("default"))) void* tmg_gemm(uint64_t M, uint64_t K, uint64_t Nc, uint32_t ta,
+                                                      uint32_t tb) {
+  auto node = std::make_unique<Node>();
+  if (guard([&] {
+        node->graph = std::make_unique<Graph>();
+        node->n_in = 2;
+        node->n_out = 1;
+        node->names = {"in0", "in1", "out2"};
+        auto tA = node->graph->tensor("in0", ta ? std::vector<uint64_t>{M, K} : std::vector<uint64_t>{K, M},
+                                      syn_type_single, true);
+        auto tB = node->graph->tensor("in1", tb ? std::vector<uint64_t>{K, Nc} : std::vector<uint64_t>{Nc, K},
+                                      syn_type_single, true);
+        auto tC = node->graph->tensor("out2", {Nc, M}, syn_type_single, true);
+        synGEMMParams gp(ta != 0, tb != 0);
+        node->graph->node("gemm", "g", {tA, tB}, {tC}, &gp, sizeof(gp));
+        node->recipe = std::make_unique<Recipe>(*g_dev, *node->graph, "tm_gemm");
+      }))
+    return nullptr;
+  g_nodes.push_back(node.get());
+  return node.release();
+}
+
 __attribute__((visibility("default"))) int tmg_launch(void* h, const uint64_t* addrs) {
   return guard([&] {
     Node* n = static_cast<Node*>(h);
