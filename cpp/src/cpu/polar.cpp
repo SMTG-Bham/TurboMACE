@@ -36,6 +36,8 @@ struct LrSys {
   int64_t k0 = 0, nk = 0;  // k-vectors [k0, k0 + nk) of LrGeom::k
   int64_t t0 = 0;          // phase tables at t0 (cached: [n, nk] node-major)
   double vol = 0;
+  double rc[9] = {};       // reciprocal rows b_a
+  int32_t nm[3] = {0, 0, 0};  // power-table extents (polar::KCell::nmax)
   double bary[3] = {0, 0, 0};
 };
 
@@ -46,11 +48,13 @@ struct LrGeom {
   std::vector<int64_t> ptr, nodes;  // nodes of system s: nodes[ptr[s] .. ptr[s+1]) (internal order)
   std::vector<LrSys> sys;
   std::vector<double> k, k2;        // [K,3], [K]
+  std::vector<int32_t> kn;          // [K,3] integer triplets: k = n1 b1 + n2 b2 + n3 b3
   bool cached = false;              // phase tables kept for the whole call
   std::vector<double> cs, sn;       // cos / sin of k . r per system, [n_s, nk_s] at sys[s].t0
   size_t bytes() const {
     return (ptr.capacity() + nodes.capacity()) * sizeof(int64_t) + sys.capacity() * sizeof(LrSys) +
-           (k.capacity() + k2.capacity() + cs.capacity() + sn.capacity()) * sizeof(double);
+           (k.capacity() + k2.capacity() + cs.capacity() + sn.capacity()) * sizeof(double) +
+           kn.capacity() * sizeof(int32_t);
   }
 };
 
@@ -103,6 +107,36 @@ const double* sys_field(const Engine& e, int64_t s) {
   return e.systems.field ? e.systems.field + 3 * s : zero;
 }
 
+// cos / sin of k.r of one atom at r for the system's k-vectors, from its power tables (cos, sin)(m b_a.r), m < nm[a]
+// (polar::KCell) instead of a cos and a sin per k-vector: z1^n1 z2^n2 is kept while (n1, n2) repeats (n3 runs
+// innermost), so most k-vectors cost one complex product
+void phase_row(const LrGeom& G, const LrSys& Y, const double* r, double* c, double* sv) {
+  std::vector<double> pw(size_t(2 * (Y.nm[0] + Y.nm[1] + Y.nm[2])));
+  double* t[3] = {pw.data(), pw.data() + 2 * Y.nm[0], pw.data() + 2 * (Y.nm[0] + Y.nm[1])};
+  for (int a = 0; a < 3; ++a) {
+    const double* b = Y.rc + 3 * a;
+    const double th = b[0] * r[0] + b[1] * r[1] + b[2] * r[2];
+    for (int m = 0; m < Y.nm[a]; ++m) {
+      t[a][2 * m] = std::cos(double(m) * th);
+      t[a][2 * m + 1] = std::sin(double(m) * th);
+    }
+  }
+  int32_t n1 = -1, n2 = 0;
+  double zr = 0, zi = 0;
+  for (int64_t q = 0; q < Y.nk; ++q) {
+    const int32_t* n = G.kn.data() + 3 * (Y.k0 + q);
+    if (n[0] != n1 || n[1] != n2) {
+      n1 = n[0];
+      n2 = n[1];
+      const double* z1 = t[0] + 2 * n1;
+      const double* z2 = t[1] + 2 * std::abs(n2);
+      polar::cmul(z1[0], z1[1], z2[0], n2 < 0 ? -z2[1] : z2[1], zr, zi);
+    }
+    const double* z3 = t[2] + 2 * std::abs(n[2]);
+    polar::cmul(zr, zi, z3[0], n[2] < 0 ? -z3[1] : z3[1], c[q], sv[q]);
+  }
+}
+
 // The geometry the polar ops share in one call: built by the first of them to run.
 LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
   if (!eng.lr) eng.lr = std::make_shared<LrGeom>();
@@ -127,6 +161,7 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
   G.sys.assign(size_t(S), LrSys{});
   G.k.clear();
   G.k2.clear();
+  G.kn.clear();
   const SystemData& D = eng.systems;
   for (int64_t s = 0; s < S; ++s) {
     LrSys& Y = G.sys[size_t(s)];
@@ -142,7 +177,10 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
     Y.k0 = int64_t(G.k2.size());
     if (Y.mode == 0 || b == a) continue;
     if (!D.cells) throw std::invalid_argument("polar: periodic systems need their cells (set_systems)");
-    Y.vol = polar::kvectors(D.cells + 9 * s, kc, G.k, G.k2, s);
+    const polar::KCell c = polar::kvectors(D.cells + 9 * s, kc, G.k, G.k2, G.kn, s);
+    Y.vol = c.vol;
+    std::copy(c.rc, c.rc + 9, Y.rc);
+    std::copy(c.nmax, c.nmax + 3, Y.nm);
     Y.nk = int64_t(G.k2.size()) - Y.k0;
   }
   int64_t cells = 0;
@@ -164,17 +202,9 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
     if (Y.nk == 0) continue;
     const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
     TM_PARALLEL_FOR
-    for (int64_t i = 0; i < n; ++i) {
-      const double* r = eng.pos.data() + 3 * G.nodes[size_t(a + i)];
-      double* c = G.cs.data() + Y.t0 + i * Y.nk;
-      double* sv = G.sn.data() + Y.t0 + i * Y.nk;
-      for (int64_t q = 0; q < Y.nk; ++q) {
-        const double* kv = G.k.data() + 3 * (Y.k0 + q);
-        const double ph = kv[0] * r[0] + kv[1] * r[1] + kv[2] * r[2];
-        c[q] = std::cos(ph);
-        sv[q] = std::sin(ph);
-      }
-    }
+    for (int64_t i = 0; i < n; ++i)
+      phase_row(G, Y, eng.pos.data() + 3 * G.nodes[size_t(a + i)], G.cs.data() + Y.t0 + i * Y.nk,
+                G.sn.data() + Y.t0 + i * Y.nk);
   }
   return G;
 }
@@ -195,15 +225,9 @@ void phases(const Engine& eng, const LrGeom& G, int64_t s, int64_t i0, int64_t i
   P.bs.resize(size_t((i1 - i0) * Y.nk));
   const int64_t a = G.ptr[size_t(s)];
   TM_PARALLEL_FOR
-  for (int64_t i = i0; i < i1; ++i) {
-    const double* r = eng.pos.data() + 3 * G.nodes[size_t(a + i)];
-    for (int64_t q = 0; q < Y.nk; ++q) {
-      const double* kv = G.k.data() + 3 * (Y.k0 + q);
-      const double ph = kv[0] * r[0] + kv[1] * r[1] + kv[2] * r[2];
-      P.bc[size_t((i - i0) * Y.nk + q)] = std::cos(ph);
-      P.bs[size_t((i - i0) * Y.nk + q)] = std::sin(ph);
-    }
-  }
+  for (int64_t i = i0; i < i1; ++i)
+    phase_row(G, Y, eng.pos.data() + 3 * G.nodes[size_t(a + i)], P.bc.data() + (i - i0) * Y.nk,
+              P.bs.data() + (i - i0) * Y.nk);
   P.c = P.bc.data();
   P.s = P.bs.data();
 }

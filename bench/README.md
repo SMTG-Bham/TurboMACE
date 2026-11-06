@@ -34,8 +34,12 @@ and mace-torch >= 0.3.17 (`PYTHONPATH=$PWD/.conda/oracle` on the workstation):
 
 ```bash
 python -m bench.polar --model ~/.cache/mace/MACE-POLAR-1-S.model --device cuda --precision fp32 \
-    --sizes 2 4 6 --clusters 64 --output bench/results/polar-cuda-fp32.json
+    --sizes 2 4 6 --clusters 64 --repeat 20 --output bench/results/polar-cuda-fp32.json
 ```
+
+mace-torch is timed over `repeat // 4` calls (at least two). With the default `--repeat 10` its first calls
+still include warm-up (258 ms instead of 34 ms for NaCl 64 on an RTX 4080 SUPER), so use `--repeat 20` or more.
+For an A/B of an engine change pass `--no-mace` and alternate the two builds.
 
 ## Combined MACE and dispersion
 

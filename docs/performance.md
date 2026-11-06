@@ -25,15 +25,19 @@ molecules.
 
 | Hardware | Precision | NaCl 64 | NaCl 512 | NaCl 1728 | water 192 |
 | --- | --- | --- | --- | --- | --- |
-| RTX 4080 SUPER | fp32 | 3.4 ms (56x) | 15.8 ms (11x) | 52 ms (5.4x) | 6.3 ms (5.8x) |
-| RTX 4080 SUPER | fp64 | 12 ms (20x) | 53 ms (5.2x) | | |
+| RTX 4080 SUPER | fp32 | 2.3 ms (14x) | 5.2 ms (12x) | 15.9 ms (11x) | 6.6 ms (5.9x) |
+| RTX 4080 SUPER | fp64 | 12.4 ms (4.0x) | 54 ms (3.1x) | 160 ms | |
 | 16 desktop cores | fp32 | 23 ms (8.3x) | 77 ms (10.6x) | | 85 ms (5.6x) |
 | 16 desktop cores | fp64 | 78 ms (3.6x) | 152 ms (10.4x) | | 129 ms (6.6x) |
 
 In brackets: how many times longer mace-torch 0.3.17 takes on the same device and precision (it ran out of GPU
-memory for 1728 atoms in fp64). The electrostatics are float64 in both precisions, and they dominate on GPUs
-with slow float64 such as the RTX 4080: two thirds of the 1728-atom fp32 step. Their cost grows with the square
-of the atom count, as in mace-torch ({doc}`guide/polar`).
+memory for 1728 atoms in fp64). The GPU rows (6 November, after the k-space power tables) are medians of six
+runs alternated with the previous build; mace-torch is the median of five calls (`--repeat 20`; the default
+times only two, which still include warm-up, and the CPU rows are from such a run). The electrostatics are
+float64 in both precisions, so they weigh most on GPUs with slow float64 such as the RTX 4080. The power tables
+and the reorganised k-space kernels cut them from 32 to about 5 ms of GPU time in the 1728-atom fp32 step, which
+went from 42 to 16 ms (2.6x; 2.4x at 512 atoms, 1.24x at 1728 atoms in fp64, where the float64 network
+dominates). Their cost grows with the square of the atom count, as in mace-torch ({doc}`guide/polar`).
 
 **First call.** Loading a model builds the spline tables and, on CUDA, compiles kernels specialised for the
 model. For MACE-OMAT-0 medium this takes about 0.5 s on 16 CPU cores and a few seconds on CUDA, once per

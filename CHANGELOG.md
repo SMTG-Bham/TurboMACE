@@ -52,10 +52,24 @@ mace-torch's `PolarMACE` (MACE-POLAR-1) is exported and evaluated natively on th
   field), atom positions in internal order for the long-range ops, which add dE/dpos and their whole strain
   derivative (k-space: `-sum_k k (x) dE/dk` at fixed phases plus the volume term) to the forces and the
   symmetrised virial. The electrostatics are float64 in both precisions; all sums are fixed-order. CPU: phase
-  tables kept per call up to `TM_LR_MB`. CUDA: k-space sums one block per k-vector and one thread per atom,
-  real-space pair sums one block per atom; per-system inputs uploaded only when they change; polar programs run
-  untiled, without checkpointing or graph replay. Shared GTO and real-space maths in
-  `cpp/src/polar_common.hpp`.
+  tables kept per call up to `TM_LR_MB`. CUDA: k-space sums one block per k-vector and, per atom, threads over
+  atoms and chunks of the k-vectors; real-space pair sums one block per atom; per-system inputs uploaded only
+  when they change; polar programs run untiled, without checkpointing or graph replay. Shared GTO and
+  real-space maths in `cpp/src/polar_common.hpp`.
+- k-space phases from power tables: every k-vector is `n1 b1 + n2 b2 + n3 b3`, so `exp(i k.r)` is a product
+  of powers of `exp(i b_a.r)`. `polar::kvectors` also returns the integer triplets and the per-axis extents
+  (`KCell`); each call tabulates `(cos, sin)(m b_a.r)` per atom (CUDA `k_pow_tab`, CPU `phase_row`), and a
+  phase costs at most two complex products instead of a float64 sine and cosine (one while `n1, n2` repeat).
+  CUDA also reorganises the k-space sums. The per-atom sums used one thread per atom (27 blocks for 1728
+  atoms); they now run over atoms x chunks of k-vectors, with lanes over atoms so coefficients are broadcast
+  and table reads coalesced, and the chunks are added in order. Charges and feature gradients are converted
+  once into float64 columns instead of once per (k-vector, atom) pair (the gradient path divided by the
+  norms for every pair). MACE-POLAR-1-S on the RTX 4080 SUPER, energy, forces and stress, medians of six
+  alternated runs: NaCl 1728 fp32 42 -> 16 ms per step (2.6x; polar kernels 32 -> about 5 ms of GPU time), NaCl
+  512 fp32 2.4x, NaCl 1728 fp64 198 -> 160 ms; small and real-space cases unchanged within noise. Memory: +19 MiB
+  at 1728 atoms (the power tables and one partial-sum buffer shared by the ops, at most 2^17 x values x 8 bytes
+  whatever the atom count). Results stay deterministic; fp64 forces differ from the sincos kernels by at most
+  8e-14 eV/Å on NaCl 1728, and energies are identical.
 - Python: `turbomace.polar` reads `total_charge`/`charge`, `total_spin`/`spin` and `external_field` from
   `atoms.info` (mace-torch's keys and defaults); `compute`, the ASE calculator (which recomputes when they
   change), `compute_graph`/`compute_torch`/`torch_op.energy` (`total_charges`, `total_spins`,

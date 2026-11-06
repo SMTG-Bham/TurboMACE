@@ -282,8 +282,13 @@ coefficients per edge.
       tiling and CUDA-graph replay (the long-range ops are not row-local: their k-space and real-space sums need
       the whole system); molecule-in-box corrections (`pbc_handling="mixed_periodic"` with an open system);
       Metal; `pair_style turbomace` (per-system cell, charge, spin and field from LAMMPS); multipoles above l = 1;
-      the k-space passes are memory bound on the phase tables (float32 tables for `precision="fp32"`, fused
-      passes) and quadratic in the atom count, as in mace-torch; MACE-POLAR-1-M/L checkpoints not run yet.
+      MACE-POLAR-1-M/L checkpoints not run yet. k-space speed: the passes stay quadratic in the atom count, as in
+      mace-torch. On CUDA, after the power tables (6 November) the per-(k, atom) sums are float64-throughput
+      bound on consumer GPUs; time them on the A100 as well. Fewer float64 operations are possible:
+      `A_k`, `B_k` of `lr_feat` are `w_k` times a real (l = 0) or imaginary (l = 1) basis, so the per-atom
+      sums need F + 4 instead of 2F products per channel; `lr_energy` could form its phase forces in the
+      forward pass when forces are wanted. On the CPU the passes read the stored phase tables (float32 tables
+      for `precision="fp32"`, fused passes).
 - [ ] Host dispersion performance (#23 follow-up): ATM is ~0.1 us per triangle and thread (D4+ATM on 320-atom
       SrTiO3 is ~23 s on one core); a SIMD inner triangle loop (vector cube root), a per-atom-pair C6 cache
       for moderate N, and MINRES with a matrix-free or packed EEQ for large D4 systems (the host uses dense

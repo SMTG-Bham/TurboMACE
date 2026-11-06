@@ -3,6 +3,7 @@
 // backends: the GTO Fourier bases and their k-derivatives, graph_longrange's smoothed real-space Coulomb kernel,
 // the displaced point charges of l = 1 multipoles, the per-system periodic handling and the k-vectors.
 // Everything is float64. Functions callable from device code are TM_HD.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
@@ -102,6 +103,18 @@ TM_HD void sub_pos(const double* r, int sub, double delta, double* out) {
   out[2] = r[2];
   if (sub > 0) out[sub - 1] += delta;
 }
+// (r, i) = (ar + i ai) (br + i bi)
+TM_HD void cmul(double ar, double ai, double br, double bi, double& r, double& i) {
+  r = ar * br - ai * bi;
+  i = ar * bi + ai * br;
+}
+// e^{i k.r} = cs + i sn of k = n1 b1 + n2 b2 + n3 b3 from the power-table entries (c_a, s_a) = z_a^{n_a}:
+// (z1 z2) z3 (the caller conjugates the entries of negative n_a)
+TM_HD void pow_phase(double c1, double s1, double c2, double s2, double c3, double s3, double& cs, double& sn) {
+  double xr, xi;
+  cmul(c1, s1, c2, s2, xr, xi);
+  cmul(xr, xi, c3, s3, cs, sn);
+}
 
 // ------------------------------------------------------------------------------------------- host only
 inline int system_mode(int handling, const bool* p) {
@@ -119,10 +132,19 @@ inline int system_mode(int handling, const bool* p) {
   }
 }
 
+// What kvectors found for one cell. Every k-vector is k = n1 b1 + n2 b2 + n3 b3, so e^{i k.r} is the product of
+// the powers z_a^{n_a} of z_a = e^{i b_a.r}: power tables of |m| < nmax[a] per atom give every phase (n1 >= 0;
+// negative powers are complex conjugates).
+struct KCell {
+  double vol = 0;            // |det|
+  double rc[9] = {};         // reciprocal rows b_a = 2 pi inv(cell)^T rows
+  int32_t nmax[3] = {0, 0, 0};  // 1 + the largest |n_a| of the cell's k-vectors (0 without k-vectors)
+};
+
 // k-vectors of one cell (rows a_i) in the half space (n1 > 0, or n1 = 0 and n2 > 0, or n1 = n2 = 0 and n3 > 0)
-// with |k| <= kc, appended to k [.,3] and k2; returns the volume |det|. k = 0 carries no Coulomb energy.
-inline double kvectors(const double* cell, double kc, std::vector<double>& k, std::vector<double>& k2,
-                       int64_t system) {
+// with |k| <= kc, appended to k [.,3], k2 and their integer triplets n [.,3]. k = 0 carries no Coulomb energy.
+inline KCell kvectors(const double* cell, double kc, std::vector<double>& k, std::vector<double>& k2,
+                      std::vector<int32_t>& n, int64_t system) {
   for (int i = 0; i < 9; ++i)
     if (!std::isfinite(cell[i])) throw std::runtime_error("polar: nonfinite cell of system " + std::to_string(system));
   const double* a = cell;
@@ -141,7 +163,8 @@ inline double kvectors(const double* cell, double kc, std::vector<double>& k, st
   inv[6] = (a[3] * a[7] - a[4] * a[6]) * d;
   inv[7] = (a[1] * a[6] - a[0] * a[7]) * d;
   inv[8] = (a[0] * a[4] - a[1] * a[3]) * d;
-  double rc[9];  // reciprocal rows b_i = 2 pi inv(cell)^T rows
+  KCell out;
+  double* rc = out.rc;
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j < 3; ++j) rc[3 * i + j] = 2 * kPi * inv[3 * j + i];
   int64_t nmax[3];
@@ -149,6 +172,8 @@ inline double kvectors(const double* cell, double kc, std::vector<double>& k, st
     const double len = std::sqrt(a[3 * i] * a[3 * i] + a[3 * i + 1] * a[3 * i + 1] + a[3 * i + 2] * a[3 * i + 2]);
     const double dot = (rc[3 * i] * a[3 * i] + rc[3 * i + 1] * a[3 * i + 1] + rc[3 * i + 2] * a[3 * i + 2]) / len;
     nmax[i] = int64_t(std::ceil(kc / dot));
+    if (!(nmax[i] < (int64_t(1) << 30)))
+      throw std::runtime_error("polar: system " + std::to_string(system) + " needs too many k-vectors");
   }
   for (int64_t n1 = 0; n1 < nmax[0]; ++n1)
     for (int64_t n2 = (n1 > 0 ? -nmax[1] : 0); n2 < nmax[1]; ++n2)
@@ -159,8 +184,14 @@ inline double kvectors(const double* cell, double kc, std::vector<double>& k, st
         if (q2 > kc * kc) continue;
         k.insert(k.end(), kv, kv + 3);
         k2.push_back(q2);
+        const int64_t t[3] = {n1, n2, n3};
+        for (int c = 0; c < 3; ++c) {
+          n.push_back(int32_t(t[c]));
+          out.nmax[c] = std::max(out.nmax[c], int32_t(std::abs(t[c]) + 1));
+        }
       }
-  return std::abs(det);
+  out.vol = std::abs(det);
+  return out;
 }
 
 }  // namespace polar

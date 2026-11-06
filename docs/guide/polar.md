@@ -79,9 +79,13 @@ with an explicit `pbc_handling` (`realspace`, `pbc`, `slab`, `mixed_periodic`) k
 corrections (an open system under `mixed_periodic`) are not implemented and raise `ValueError`.
 
 Both sums are quadratic in the number of atoms, as in mace-torch: the k-space cutoff is fixed by the model's
-Gaussian widths, so the number of k-vectors grows with the cell volume. On the CPU the phase table of every
-(atom, k-vector) pair is kept for the call up to `TM_LR_MB` (default a quarter of the physical memory); beyond
-it the phases are recomputed in every pass, with a warning.
+Gaussian widths, so the number of k-vectors grows with the cell volume. Every k-vector is an integer combination
+`n1 b1 + n2 b2 + n3 b3` of the reciprocal cell vectors, so each phase `exp(i k.r)` is a product of powers of
+`exp(i b_a.r)`. Both engines tabulate those powers once per atom and call, and form each phase with complex
+products instead of a sine and cosine. On the CPU the phase table of every (atom, k-vector) pair is kept for the
+call up to `TM_LR_MB` (default a quarter of the physical memory); beyond it the phases are recomputed in every
+pass, with a warning. On CUDA the phases are formed inside each k-space sum. The sums run in float64 in both
+precisions, so they cost relatively more on GPUs with slow float64 (consumer cards) than on an A100 or H100.
 
 ## Outputs
 

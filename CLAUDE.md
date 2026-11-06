@@ -193,7 +193,15 @@ and stress.
   fixed-order block sums); the ASE calculator lists `charges`/`dipole` for polar models only. Ops: `cpp/src/cpu/polar.cpp` (CPU, documents the formulation: per-atom energy
   `0.5 q.dE/dq`, k-space strain `-sum_k k (x) dE/dk` at fixed phases plus the volume term, other terms
   `r (x) dE/dr`), `cpp/src/cuda/cuda_polar.cu`, shared maths in `cpp/src/polar_common.hpp`; float64 in both
-  precisions; per-call geometry `LrGeom`/`LrGeomC` built by the first op of a call (`call_id`). Each system gets
+  precisions; per-call geometry `LrGeom`/`LrGeomC` built by the first op of a call (`call_id`). k-space phases
+  come from per-atom power tables: `polar::kvectors` returns the integer triplets of `k = n . b` and a `KCell`
+  (reciprocal rows, `nmax` per axis), each call tabulates `(cos, sin)(m b_a.r)` for `m < nmax[a]` (CUDA
+  `k_pow_tab`, layout `[t0[s] + (axis offset + m) n_s + i]` in system-list order; CPU `phase_row`), and a phase
+  is `z1^n1 z2^n2 z3^n3` (negative powers conjugated; `z1^n1 z2^n2` kept while it repeats). CUDA k-space sums:
+  per k-vector one block over the system's atoms (`k_sfac`, `k_feat_gsum`); per atom threads over atoms x
+  chunks of the k-vectors (`kchunk`, partials in the shared `LrGeomC::part`, folded in order by `k_chunk_sum`;
+  `k_feat_ksum`, `k_feat_ksum_bwd`, `k_en_ksum`, `k_en_ksum_bwd`); charges and feature gradients converted once
+  into float64 columns (`k_load_q`, `k_load_g`). Each system gets
   the periodic handling it has alone (open: displaced point charges, periodic: k-space, TTF: + slab correction);
   mace-torch's `auto` decides per batch. CUDA polar programs run untiled, without checkpointing or graph
   replay; LAMMPS (`Lowered::long_range`), Metal, halos and molecule-in-box raise. Reference ops in
@@ -737,7 +745,11 @@ and stress.
   dipoles (6 November, `test_charges_and_dipoles_against_mace`): within 1e-13 of the magnitudes in fp64 and
   1.2e-5 in fp32 of mace-torch on CPU and CUDA; MACE-POLAR-1-S 1e-15 e / 1e-14 e A (fp64), 4e-7 e / 1e-6 e A
   (fp32). `add_output` left every non-polar output bit-identical (24 variants, CPU and CUDA, fp64/fp32,
-  spline/exact, against a build of the previous commit).
+  spline/exact, against a build of the previous commit). k-space power tables (6 November, RTX 4080 SUPER,
+  MACE-POLAR-1-S, energy + forces + stress): NaCl 1728 fp32 42 -> 16 ms per step, polar kernels 32 -> about 5 ms
+  of GPU time (float64-throughput bound on this card; not yet timed on the A100), +19 MiB (`LrGeomC::part`, at
+  most 2^17 x values x 8 bytes, and the tables); fp64 within 8e-14 eV/A of the sincos kernels, deterministic.
+  Time `bench.polar` with `--repeat 20`: the default times mace-torch over two calls that still include warm-up.
 - **Chebyshev basis:** mace-torch's version has no autograd, so its forces are wrong. Our Chebyshev forces are
   checked by finite differences instead.
 
