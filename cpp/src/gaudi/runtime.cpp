@@ -33,6 +33,7 @@ void* g_stage = nullptr;  // pinned staging buffer for host copies
 uint64_t g_stage_bytes = 0;
 struct Node;
 std::vector<Node*> g_nodes;  // destroyed by tmg_shutdown before the device
+std::mutex g_reg_m;  // guards g_nodes and g_plans (several Python threads may create nodes and plans)
 
 struct Node {
   std::unique_ptr<Graph> graph;
@@ -262,7 +263,10 @@ __attribute__((visibility("default"))) void* tmg_node(uint64_t key, uint32_t ran
         node->recipe = make_recipe(*node->graph, "tm_node_" + std::to_string(key), sig);
       }))
     return nullptr;
-  g_nodes.push_back(node.get());
+  {
+    std::lock_guard<std::mutex> l(g_reg_m);
+    g_nodes.push_back(node.get());
+  }
   return node.release();
 }
 
@@ -317,7 +321,10 @@ __attribute__((visibility("default"))) void* tmg_group(uint64_t key, uint32_t ra
         node->recipe = make_recipe(*node->graph, "tm_group_" + std::to_string(key), sig);
       }))
     return nullptr;
-  g_nodes.push_back(node.get());
+  {
+    std::lock_guard<std::mutex> l(g_reg_m);
+    g_nodes.push_back(node.get());
+  }
   return node.release();
 }
 
@@ -341,7 +348,10 @@ __attribute__((visibility("default"))) void* tmg_gemm(uint64_t M, uint64_t K, ui
         node->recipe = make_recipe(*node->graph, "tm_gemm", sig_of("gemm", M, K, Nc, ta, tb));
       }))
     return nullptr;
-  g_nodes.push_back(node.get());
+  {
+    std::lock_guard<std::mutex> l(g_reg_m);
+    g_nodes.push_back(node.get());
+  }
   return node.release();
 }
 
@@ -373,7 +383,10 @@ __attribute__((visibility("default"))) void* tmg_probe_chain(uint64_t key, uint3
         node->recipe = std::make_unique<Recipe>(*g_dev, *node->graph, "tm_chain");
       }))
     return nullptr;
-  g_nodes.push_back(node.get());
+  {
+    std::lock_guard<std::mutex> l(g_reg_m);
+    g_nodes.push_back(node.get());
+  }
   return node.release();
 }
 
@@ -396,7 +409,10 @@ __attribute__((visibility("default"))) void* tmg_gemm_dt(uint64_t M, uint64_t K,
         node->recipe = make_recipe(*node->graph, "tm_gemm_dt", sig_of("gemm_dt", M, K, Nc, ta, tb, dta, dtb, dtc));
       }))
     return nullptr;
-  g_nodes.push_back(node.get());
+  {
+    std::lock_guard<std::mutex> l(g_reg_m);
+    g_nodes.push_back(node.get());
+  }
   return node.release();
 }
 
@@ -419,7 +435,10 @@ __attribute__((visibility("default"))) void* tmg_transpose(uint64_t d0, uint64_t
         node->recipe = make_recipe(*node->graph, "tm_transpose", sig_of("transpose", d0, d1));
       }))
     return nullptr;
-  g_nodes.push_back(node.get());
+  {
+    std::lock_guard<std::mutex> l(g_reg_m);
+    g_nodes.push_back(node.get());
+  }
   return node.release();
 }
 
@@ -1091,8 +1110,9 @@ struct Cmd {
   uint32_t stream = 0, ev = 0;
   uint64_t src = 0, dst = 0, bytes = 0;
 };
-bool g_rec = false;
-std::vector<Cmd> g_cmds;
+// recording is per thread (pipelined models record and replay on their own threads)
+thread_local bool g_rec = false;
+thread_local std::vector<Cmd> g_cmds;
 std::vector<std::shared_ptr<Graph>> g_fused_graphs;  // graphs of fused recipes (released at shutdown)
 std::vector<std::vector<Cmd>*> g_plans;
 
@@ -1126,13 +1146,19 @@ __attribute__((visibility("default"))) void* tmg_rec_stop() {
   if (g_cmds.empty()) return nullptr;
   auto* p = new std::vector<Cmd>(std::move(g_cmds));
   g_cmds.clear();
-  g_plans.push_back(p);
+  {
+    std::lock_guard<std::mutex> l(g_reg_m);
+    g_plans.push_back(p);
+  }
   return p;
 }
 
 __attribute__((visibility("default"))) void tmg_plan_free(void* plan) {
-  for (auto& p : g_plans)
-    if (p == plan) p = nullptr;
+  {
+    std::lock_guard<std::mutex> l(g_reg_m);
+    for (auto& p : g_plans)
+      if (p == plan) p = nullptr;
+  }
   delete static_cast<std::vector<Cmd>*>(plan);
 }
 
@@ -1169,7 +1195,10 @@ __attribute__((visibility("default"))) void* tmg_plan_slice(void* plan, uint64_t
   const auto& c = *static_cast<std::vector<Cmd>*>(plan);
   i1 = std::min<uint64_t>(i1, c.size());
   auto* p = new std::vector<Cmd>(c.begin() + std::min(i0, i1), c.begin() + i1);
-  g_plans.push_back(p);
+  {
+    std::lock_guard<std::mutex> l(g_reg_m);
+    g_plans.push_back(p);
+  }
   return p;
 }
 
@@ -1179,7 +1208,10 @@ __attribute__((visibility("default"))) void* tmg_plan_concat(void* const* plans,
     const auto& c = *static_cast<std::vector<Cmd>*>(plans[i]);
     p->insert(p->end(), c.begin(), c.end());
   }
-  g_plans.push_back(p);
+  {
+    std::lock_guard<std::mutex> l(g_reg_m);
+    g_plans.push_back(p);
+  }
   return p;
 }
 
@@ -1389,7 +1421,10 @@ __attribute__((visibility("default"))) void* tmg_plan_fuse(void* plan_h, uint64_
     delete out;
     return nullptr;
   }
-  g_plans.push_back(out);
+  {
+    std::lock_guard<std::mutex> l(g_reg_m);
+    g_plans.push_back(out);
+  }
   return out;
 }
 
@@ -1404,7 +1439,7 @@ void rec_copy(int kind, uint32_t stream, uint64_t src, uint64_t dst, uint64_t by
   g_cmds.push_back(std::move(c));
 }
 
-uint64_t g_rec_bad = 0;
+thread_local uint64_t g_rec_bad = 0;
 void rec_bad() {
   if (g_rec) ++g_rec_bad;
 }
@@ -1462,7 +1497,10 @@ __attribute__((visibility("default"))) int tmg_sync_all() {
 
 __attribute__((visibility("default"))) void tmg_node_free(void* h) {
   g_rc_writer.drain();
-  for (auto& p : g_nodes) if (p == h) p = nullptr;
+  {
+    std::lock_guard<std::mutex> l(g_reg_m);
+    for (auto& p : g_nodes) if (p == h) p = nullptr;
+  }
   delete static_cast<Node*>(h);
 }
 

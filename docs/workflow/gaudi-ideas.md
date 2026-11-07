@@ -16,11 +16,11 @@ the reasoning behind each idea. The scratch scripts for the probes are in `build
 | K1 | **done** (`symcon_wf=True`) | contraction −35%; step −2.7% (11k), −3.3% (97k) |
 | K2 | **done (Horner forward and backward):** | at 11k, layer-1 forward 1.010 → 0.945 ms and backward 2.269 → 1.757 ms; layer 2 0.72 → 0.64 ms; node pairs per coefficient load not tried (forward not load-bound) |
 | K3 | **bounded by ablation:** the R GEMM over half the rows | 11k atoms 53.28 → 52.32 ms (−1.8%, untiled); at 97k also no R1 tiles (2–3%) and R memory 39 → 19.5 GB |
-| K4 | **bounded by ablation:** every transposing reduction replaced by one copy | 11k atoms 52.88 → 48.32 ms (−8.6%); amortising them over four edges might recover about half |
+| K4 | **bounded, and near the ISA floor:** every transposing reduction replaced by one copy saves at most 8.6% at 11k | staging several edges does not cut ops: the in-group butterfly only reads each dual group's lower group, so every quad needs its own swap and 3 shuffle levels (about 5 ops per sum either way); merging pairs of quads before the butterfly saves about 3% of part G at most |
 | K5 | **not pursued** (static count) | receiver part G is VPU-bound: 353 bundles, 247 arithmetic ops plus about 60 cross-lane moves, 26 NOPs; two edges per iteration would only share loads. Part A: 444 bundles, about 284 VPU ops |
 | K6 | **probed, not pursued on the MME:** the R GEMM is bound by its fp32 output | [1M,64]×[64,1280]: fp32 3.40 ms, bf16 3.35 ms (2.8e-3 error), split bf16 ×3 3.55 ms (7e-6), ×6 3.62 ms (6e-7) |
 | W1 | open: needs a distilled inner model (training, outside the engine) | DMTS reports 3.7–5.6× with MACE-OFF |
-| W2 | **partly done:** batch neighbour lists on a thread pool (`build_graph`, all backends) | 16 structures of 108 atoms in one batch: 1.54 → 0.94 ms each (one at a time 1.78 ms with fused plans); pipelining host prep against the card still open |
+| W2 | **done:** batch neighbour lists on a thread pool (`build_graph`, all backends) and `compute_pipelined` (two model copies on two threads) | 108-atom structures: 2.49 ms one at a time before, 1.54 per structure in batches of 16, 0.94 with threaded lists, 0.65 pipelined |
 | W3 | **done:** recipe disk cache, tuner count cache, atom-count buckets for batches | model load 22 → 5.1 s; first step at a known shape in a fresh process 181 → 102 ms (864 atoms); new random batches 78–92 → 24.6 ms (54 recipes compiled over 6 batches instead of 318–358) |
 | W4 | open: needs halo hooks in `GaudiModel` and a transport | |
 

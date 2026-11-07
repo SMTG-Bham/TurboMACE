@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import threading
 import hashlib
 import os
 import subprocess
@@ -92,7 +93,8 @@ class Runtime:
         L.tmg_rec_bad.restype = u64
         self.L = L
         self._closed = False
-        self.is_dry = False
+        self._tl = threading.local()  # dry mode is per thread (pipelined models, GaudiModel.compute_pipelined)
+        self._lock = threading.RLock()  # node creation and the allocation generation
         self.gen = 0  # allocation generation (see malloc)
         # recipe disk cache (tmg_init reads it): compiled recipes are stored by a hash of their creation
         # parameters and read back by later processes; TM_GAUDI_RCACHE=0 turns it off
@@ -117,24 +119,30 @@ class Runtime:
     # dry mode: queued device commands (launches, asynchronous copies, events, synchronisations) are
     # dropped while host work, allocations and synchronous staged copies still happen; GaudiModel runs
     # its host path this way before replaying a plan
+    @property
+    def is_dry(self) -> bool:
+        return getattr(self._tl, "dry", False)
+
     @contextlib.contextmanager
     def dry(self):
-        was, self.is_dry = self.is_dry, True
+        was, self._tl.dry = self.is_dry, True
         try:
             yield
         finally:
-            self.is_dry = was
+            self._tl.dry = was
 
     # memory; every allocation or free advances ``gen`` (recorded plans hold addresses)
     def malloc(self, nbytes: int) -> int:
         a = self.L.tmg_malloc(int(nbytes))
         if not a:
             raise GaudiError(self.L.tmg_error().decode())
-        self.gen += 1
+        with self._lock:
+            self.gen += 1
         return a
 
     def free(self, addr: int) -> None:
-        self.gen += 1
+        with self._lock:
+            self.gen += 1
         self._check(self.L.tmg_free(addr))
 
     def h2d(self, arr: np.ndarray, addr: int) -> None:
@@ -149,7 +157,7 @@ class Runtime:
         return out
 
     # kernels and nodes
-    def kernel(self, src: str, cflags: str = "-O2") -> int:
+    def _kernel_impl(self, src: str, cflags: str = "-O2") -> int:
         """Compile (cached by source hash) and register a TPC-C kernel; returns its key."""
         h = hashlib.sha1((cflags + "\n" + src).encode()).hexdigest()
         if h in self._kernels:
@@ -166,7 +174,7 @@ class Runtime:
         self._kernels[h] = key
         return key
 
-    def node(self, key: int, space: Sequence[int], scalars: Sequence[int], tensors: Sequence[Tuple[Sequence[int], str]],
+    def _node_impl(self, key: int, space: Sequence[int], scalars: Sequence[int], tensors: Sequence[Tuple[Sequence[int], str]],
              n_in: int) -> int:
         """Compiled recipe for kernel ``key`` with the given index space, int32 scalars and tensors
         ((dims fastest first, "f32"|"i32"), inputs first)."""
@@ -187,7 +195,7 @@ class Runtime:
         self._nodes[sig] = h
         return h
 
-    def group(self, key: int, space: Sequence[int], scalars: Sequence[int], tensors, n_in: int,
+    def _group_impl(self, key: int, space: Sequence[int], scalars: Sequence[int], tensors, n_in: int,
               gemms: Sequence[Tuple[int, int, int, bool, bool]]) -> int:
         """One recipe holding the custom node of :meth:`node` and independent GEMMs (M, K, Nc, ta, tb),
         which the graph compiler overlaps with the kernel. Launch with the kernel's addresses followed
@@ -220,8 +228,9 @@ class Runtime:
             raise GaudiError(self.L.tmg_error().decode())
         buf = (ctypes.c_char * n).from_address(p)
         arr = np.frombuffer(buf, dtype=dtype).reshape(shape)
-        self._pinned = getattr(self, "_pinned", []) + [p]
-        self.gen += 1
+        with self._lock:
+            self._pinned = getattr(self, "_pinned", []) + [p]
+            self.gen += 1
         return arr
 
     def d2h_pinned(self, addr: int, out: np.ndarray) -> np.ndarray:
@@ -232,7 +241,7 @@ class Runtime:
         """Upload from pinned memory (an array from :meth:`pinned`), no staging copy."""
         self._check(self.L.tmg_h2d_pinned(arr.ctypes.data, addr, arr.nbytes))
 
-    def transpose(self, d0: int, d1: int) -> int:
+    def _transpose_impl(self, d0: int, d1: int) -> int:
         """Compiled fp32 transpose [d0, d1] -> [d1, d0] (dims fastest first); launch (in, out)."""
         sig = ("transpose", int(d0), int(d1))
         if sig not in self._nodes:
@@ -378,7 +387,7 @@ class Runtime:
         self._check(self.L.tmg_strided_slots(nb, si.ctypes.data, sf.ctypes.data, di.ctypes.data, df.ctypes.data,
                                              self._threads(threads, len(si))))
 
-    def gemm(self, M: int, K: int, Nc: int, ta: bool = False, tb: bool = False) -> int:
+    def _gemm_impl(self, M: int, K: int, Nc: int, ta: bool = False, tb: bool = False) -> int:
         """Compiled fp32 GEMM C[M, Nc] = op(A) op(B) on the matrix engine (see tmg_gemm); launch (A, B, C)."""
         sig = ("gemm", M, K, Nc, bool(ta), bool(tb))
         if sig not in self._nodes:
@@ -511,6 +520,28 @@ class Runtime:
 
     def plan_free(self, plan: int) -> None:
         self.L.tmg_plan_free(plan)
+
+    # creation is serialised (pipelined models may compile from two threads; the C registries and the
+    # Python node cache must not see two creations of one signature)
+    def kernel(self, *a, **k):
+        with self._lock:
+            return self._kernel_impl(*a, **k)
+
+    def node(self, *a, **k):
+        with self._lock:
+            return self._node_impl(*a, **k)
+
+    def group(self, *a, **k):
+        with self._lock:
+            return self._group_impl(*a, **k)
+
+    def transpose(self, *a, **k):
+        with self._lock:
+            return self._transpose_impl(*a, **k)
+
+    def gemm(self, *a, **k):
+        with self._lock:
+            return self._gemm_impl(*a, **k)
 
     def close(self) -> None:
         """Destroy the recipes and release the device (registered with atexit)."""

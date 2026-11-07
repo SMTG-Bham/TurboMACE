@@ -466,6 +466,14 @@ takes 24.6 ms against 78–92 ms, compiling 54 recipes in all against 318–358.
 single graphs from given edges too; single structures and skin lists are never padded, since their
 size is fixed.
 
+**Pipelined batches (7 November, `GaudiModel.compute_pipelined(batches)`).** A batch of small structures
+is bound by its host work, so a second copy of the model (own buffers, same program) takes every other
+batch on a second thread, and one batch's host work overlaps the other's card time. The runtime keeps
+dry mode (Python, thread-local) and command recording (C, `thread_local`) per thread, and serialises
+node creation (a lock, and a mutex around the C registries). Results are bitwise those of `compute`, in
+order (`test_compute_pipelined`). 24 batches of 16 structures of 108 atoms: 0.90 → 0.65 ms per
+structure.
+
 **Skin lists: stored grouping and live edges (7 November).** The ASE calculator keeps a Verlet-skin list
 whose graph `version` changes only on a rebuild. `_graph_edges_host` groups a new version once (receiver
 CSR, sender grouping, element order) into private arrays (`_topo`). Every call then computes the

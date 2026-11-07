@@ -611,6 +611,9 @@ class GaudiModel:
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True,
                  radial_path: str = "auto", r1_budget: int = 48 << 30, factorise: bool = True,
                  symcon_wf: bool = True, plans: bool = True):
+        self._init_kwargs = dict(n_int=n_int, chunks=chunks, fuse=fuse, radial_path=radial_path, r1_budget=r1_budget,
+                                 factorise=factorise, symcon_wf=symcon_wf, plans=plans)
+        self._twin = None
         self.symcon_wf = symcon_wf
         self.plans = plans
         self.fuse_plans = True  # plan segments fused into a few recipes once a key is reused (see _step)
@@ -1507,6 +1510,26 @@ class GaudiModel:
 
         g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
+
+    def compute_pipelined(self, batches, **kwargs):
+        """Evaluate a sequence of batches (each an ``ase.Atoms`` or a list of them, as for :meth:`compute`)
+        with this model and a second copy of it (same program and options, own buffers), alternating
+        between two threads, so that the host work of one batch (neighbour lists, graph arrays, sorts)
+        overlaps the card's work on the other. Yields the results in order. The runtime keeps dry mode
+        and command recording per thread and serialises node creation; the card runs one recipe at a time
+        either way. Useful for many small structures, where a batch is bound by its host work."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        if self._twin is None:
+            self._twin = GaudiModel(self.program, **self._init_kwargs)
+        for k in ("fuse_plans", "node_buckets", "live_edges", "reuse_topology"):
+            setattr(self._twin, k, getattr(self, k))
+        models = (self, self._twin)
+        with ThreadPoolExecutor(1) as e0, ThreadPoolExecutor(1) as e1:
+            ex = (e0, e1)
+            futs = [ex[i % 2].submit(models[i % 2].compute, b, **kwargs) for i, b in enumerate(batches)]
+            for f in futs:
+                yield f.result()
 
     def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):
         """Evaluate a prebuilt graph (``turbomace.model.Graph``: input atom order, any edge order,

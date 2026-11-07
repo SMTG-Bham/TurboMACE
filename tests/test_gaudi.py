@@ -401,3 +401,24 @@ def test_batch_atom_buckets(model):
     n1 = len(model.rt._nodes)
     m0.compute(smaller)
     assert n1 - n0 < len(model.rt._nodes) - n1  # fewer new recipes than the unpadded model needs
+
+
+def test_compute_pipelined(model):
+    """Batches evaluated by compute_pipelined (two model copies on two threads) give bitwise the results
+    of compute, in order."""
+    from ase.build import bulk
+
+    rng = np.random.default_rng(9)
+    batches = []
+    for k in range(5):
+        b = []
+        for el in ("Cu", "Ni"):
+            a = bulk(el, "fcc", a=3.6, cubic=True) * (2, 2, 2 + k % 2)
+            a.positions += rng.normal(0, 0.03, a.positions.shape)
+            b.append(a)
+        batches.append(b)
+    seq = [model.compute(b) for b in batches]
+    pip = list(model.compute_pipelined(batches))
+    assert len(pip) == len(seq)
+    for r, r0 in zip(pip, seq):
+        assert np.array_equal(r["energy"], r0["energy"]) and np.array_equal(r["forces"], r0["forces"])
