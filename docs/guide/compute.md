@@ -43,7 +43,8 @@ The CPU backend uses OpenMP; set the number of threads with `OMP_NUM_THREADS`.
 model = tm.load("model.tmace", device="cuda")      # first GPU
 model = tm.load("model.tmace", device="cuda:1")    # a particular GPU
 ```
-The first call compiles kernels specialised for the model (a second or two).
+The first call compiles kernels specialised for the model (a second or two). The compiled kernels are cached on
+disk (`TM_KERNEL_CACHE`, see {doc}`../reference/configuration`), so later processes skip the compilation.
 :::
 :::{tab-item} Metal
 ```python
