@@ -62,6 +62,8 @@ class Runtime:
         L.tmg_graph_prep.argtypes = [i64, i64, vp, vp, vp, vp, vp, ctypes.c_double, i32, i32,
                                      vp, vp, vp, vp, vp, vp, vp]
         L.tmg_neighbors.argtypes = [i64, vp, vp, vp, ctypes.c_double, i32, ctypes.POINTER(i64)]
+        L.tmg_graph_prep_edges.argtypes = [i64, i64, vp, vp, vp, vp, ctypes.c_double, i32, i32,
+                                           vp, vp, vp, vp, vp, vp, vp, vp]
         L.tmg_graph_prep_last.argtypes = [i64, vp, vp, ctypes.c_double, i32, i32, vp, vp, vp, vp, vp, vp, vp]
         self.L = L
         self._closed = False
@@ -201,6 +203,20 @@ class Runtime:
         self._check(self.L.tmg_graph_prep_last(len(pos), p(pos), p(cell), float(h), int(n_int), self._threads(threads),
                                                p(out["vec"]), p(out["erow"]), p(out["et"]), p(out["snd"]),
                                                p(out["rptr"]), p(out["sedge"]), p(out["sptr"])))
+
+    def graph_prep_edges(self, pos, rcv, snd, shift, h: float, n_int: int, out: dict, threads: int = 0) -> None:
+        """Graph arrays from arbitrary edges (vector pos[rcv] - pos[snd] + shift), grouped by receiver
+        with a stable counting sort; ``out`` as for :meth:`graph_prep` plus ``order`` [E] int32 (input
+        edge of each output edge)."""
+        pos = np.ascontiguousarray(pos, np.float64)
+        rcv = np.ascontiguousarray(rcv, np.int32)
+        snd = np.ascontiguousarray(snd, np.int32)
+        shift = np.ascontiguousarray(shift, np.float64).reshape(-1, 3)
+        p = lambda a: a.ctypes.data
+        self._check(self.L.tmg_graph_prep_edges(len(pos), len(rcv), p(pos), p(rcv), p(snd), p(shift), float(h),
+                                                int(n_int), self._threads(threads), p(out["vec"]), p(out["erow"]),
+                                                p(out["et"]), p(out["snd"]), p(out["rptr"]), p(out["sedge"]),
+                                                p(out["sptr"]), p(out["order"])))
 
     def gemm(self, M: int, K: int, Nc: int, ta: bool = False, tb: bool = False) -> int:
         """Compiled fp32 GEMM C[M, Nc] = op(A) op(B) on the matrix engine (see tmg_gemm); launch (A, B, C)."""

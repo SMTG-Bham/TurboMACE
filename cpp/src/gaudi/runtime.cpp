@@ -246,6 +246,21 @@ struct NlState {
 
 void sender_sort(int T, int64_t N, int64_t E, const int32_t* jj, int32_t* sedge, int32_t* sptr);
 
+// Spline interval and offset of distance r: floor(r / h) and r / h - floor, clamped to the table.
+// At and beyond r_max (skin lists) the edge sits at the last knot (t = 1), where the radial
+// functions and their slopes vanish.
+inline void spline_loc(double r, double h, int32_t n_int, int32_t* row, float* t) {
+  const double x = r / h;
+  if (!(x < double(n_int))) {
+    *row = n_int - 1;
+    *t = 1.0f;
+    return;
+  }
+  const int64_t k = x > 0 ? int64_t(std::floor(x)) : 0;
+  *row = int32_t(k);
+  *t = float(x - double(k));
+}
+
 void graph_prep(int T, int64_t N, int64_t E, const double* pos, const double* cell, const int32_t* ii,
                 const int32_t* jj, const int32_t* S, double h, int32_t n_int, float* vec, int32_t* erow,
                 float* et, int32_t* snd, int32_t* rptr, int32_t* sedge, int32_t* sptr) {
@@ -265,11 +280,7 @@ void graph_prep(int T, int64_t N, int64_t E, const double* pos, const double* ce
         r2 += v[k] * v[k];
         vec[k * E + e] = float(v[k]);
       }
-      const double x = std::sqrt(r2) / h;
-      int64_t row = int64_t(std::floor(x));
-      row = row < 0 ? 0 : (row >= n_int ? n_int - 1 : row);
-      erow[e] = int32_t(row);
-      et[e] = float(x - double(row));
+      spline_loc(std::sqrt(r2), h, n_int, &erow[e], &et[e]);
       snd[e] = int32_t(j);
     }
   });
@@ -617,11 +628,7 @@ __attribute__((visibility("default"))) int tmg_graph_prep_last(
             r2 += v[q] * v[q];
             vec[q * E + e] = float(v[q]);
           }
-          const double x = std::sqrt(r2) / h;
-          int64_t row = int64_t(std::floor(x));
-          row = row < 0 ? 0 : (row >= n_int ? n_int - 1 : row);
-          erow[e] = int32_t(row);
-          et[e] = float(x - double(row));
+          spline_loc(std::sqrt(r2), h, n_int, &erow[e], &et[e]);
           snd[e] = int32_t(j);
         }
         // receiver CSR for this chunk's receivers
@@ -634,6 +641,36 @@ __attribute__((visibility("default"))) int tmg_graph_prep_last(
       }
     });
     rptr[N] = int32_t(E);
+    sender_sort(T, N, E, snd, sedge, sptr);
+  });
+}
+
+// Graph arrays (as tmg_graph_prep) from arbitrary edges: receiver rcv, sender snd (any order) and
+// Cartesian shift (float64 [E, 3]) with vector pos[rcv] - pos[snd] + shift. The edges are grouped by
+// receiver with a stable counting sort; ``order`` [E] returns the input edge of each output edge.
+__attribute__((visibility("default"))) int tmg_graph_prep_edges(
+    int64_t N, int64_t E, const double* pos, const int32_t* rcv, const int32_t* sn, const double* shift,
+    double h, int32_t n_int, int32_t n_threads, float* vec, int32_t* erow, float* et, int32_t* snd,
+    int32_t* rptr, int32_t* sedge, int32_t* sptr, int32_t* order) {
+  return guard([&] {
+    const int T = threads_of(n_threads);
+    for (int64_t e = 0; e < E; ++e)
+      if (rcv[e] < 0 || rcv[e] >= N || sn[e] < 0 || sn[e] >= N)
+        throw std::runtime_error("graph prep: edge index out of range");
+    sender_sort(T, N, E, rcv, order, rptr);
+    par_for(T, [&](int b) {
+      for (int64_t e = E * b / T; e < E * (b + 1) / T; ++e) {
+        const int64_t o = order[e], i = rcv[o], j = sn[o];
+        double r2 = 0;
+        for (int q = 0; q < 3; ++q) {
+          const double v = pos[3 * i + q] - pos[3 * j + q] + shift[3 * o + q];
+          r2 += v * v;
+          vec[q * E + e] = float(v);
+        }
+        spline_loc(std::sqrt(r2), h, n_int, &erow[e], &et[e]);
+        snd[e] = int32_t(j);
+      }
+    });
     sender_sort(T, N, E, snd, sedge, sptr);
   });
 }

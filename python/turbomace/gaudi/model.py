@@ -310,6 +310,9 @@ class GaudiModel:
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True):
         self.program = program if isinstance(program, Program) else Program.load(program)
+        if self.program.meta.get("embedding"):
+            raise NotImplementedError("models with a joint embedding (charge, spin, ...) are not supported "
+                                      "by the Gaudi backend yet")
         self.rt = rt = runtime()
         self._z2idx = np.full(119, -1, dtype=np.int32)
         for i, z in enumerate(self.program.meta["atomic_numbers"]):
@@ -385,6 +388,8 @@ class GaudiModel:
                                                        1.0 / self.h, lmax)[0])
         self.k_force = rt.kernel(gen_geom.generate_forces()[0])
         self.g: Optional[dict] = None
+        self.device, self.radial, self.precision, self.dispersion = "hpu", "spline", "fp32", None
+        self.spline_tol = None
 
     def species_of(self, numbers) -> np.ndarray:
         """Model element index of each atomic number."""
@@ -401,12 +406,18 @@ class GaudiModel:
             self._pin[name] = arr
         return arr[:n]
 
+    def _out_arrays(self, N: int, E: int, order: bool = False) -> dict:
+        out = {"vec": self._pinned("vec", 3 * E, np.float32).reshape(3, E),
+               "erow": self._pinned("erow", E, np.int32), "et": self._pinned("et", E, np.float32),
+               "snd": self._pinned("snd", E, np.int32), "sedge": self._pinned("sedge", E, np.int32),
+               "rptr": np.empty(N + 1, np.int32), "sptr": np.empty(N + 1, np.int32)}
+        if order:
+            out["order"] = np.empty(E, np.int32)
+        return out
+
     def _graph(self, atoms):
         """Neighbour list and device graph of one structure, with the atoms sorted by element.
-
-        Returns (perm, species): the sorted order of the input atoms and their model elements. Device
-        state set: CSR graph, edge vectors, spline intervals, harmonics (``dY``), duplicated edge
-        vectors for the virial (``dV6``)."""
+        Returns (perm, species): the sorted order of the input atoms and their model elements."""
         sp_in = self.species_of(atoms.numbers)
         perm = np.argsort(sp_in, kind="stable")
         species = sp_in[perm]
@@ -415,17 +426,47 @@ class GaudiModel:
         # threaded cell list in the runtime (same edges as the native list), grouped by receiver
         E = self.rt.neighbors(pos, cell, atoms.pbc, self.r_max)
         N = len(pos)
-        if E == 0:
-            raise NotImplementedError("structures without edges are not supported by the Gaudi backend yet")
-        out = {"vec": self._pinned("vec", 3 * E, np.float32).reshape(3, E),
-               "erow": self._pinned("erow", E, np.int32), "et": self._pinned("et", E, np.float32),
-               "snd": self._pinned("snd", E, np.int32), "sedge": self._pinned("sedge", E, np.int32),
-               "rptr": np.empty(N + 1, np.int32), "sptr": np.empty(N + 1, np.int32)}
-        self.rt.graph_prep_last(pos, cell, self.h, self.n_int, out)
+        out = self._out_arrays(N, E)
+        if E:
+            self.rt.graph_prep_last(pos, cell, self.h, self.n_int, out)
+        else:
+            out["rptr"][:] = 0
+            out["sptr"][:] = 0
+        self._upload(out, N, E, species)
+        return perm, species
+
+    def _graph_edges(self, positions, species_in, sender, receiver, shifts):
+        """Device graph from given edges (vector pos[receiver] - pos[sender] + shift, e.g. a skin
+        list or a batch); the atoms are sorted by element. Returns (perm, species)."""
+        sp_in = np.asarray(species_in, np.int32)
+        perm = np.argsort(sp_in, kind="stable")
+        inv = np.empty_like(perm)
+        inv[perm] = np.arange(len(perm))
+        species = sp_in[perm]
+        pos = np.ascontiguousarray(np.asarray(positions, np.float64)[perm])
+        N, E = len(pos), len(np.asarray(sender))
+        out = self._out_arrays(N, E, order=True)
+        if E:
+            self.rt.graph_prep_edges(pos, inv[np.asarray(receiver)], inv[np.asarray(sender)], shifts,
+                                     self.h, self.n_int, out)
+        else:
+            out["rptr"][:] = 0
+            out["sptr"][:] = 0
+        self._upload(out, N, E, species)
+        return perm, species
+
+    def _upload(self, out: dict, N: int, E: int, species: np.ndarray) -> None:
+        """Upload the graph arrays and launch the geometry kernels (harmonics ``dY``, duplicated edge
+        vectors for the virial ``dV6``)."""
         rptr, sptr = out["rptr"], out["sptr"]
         chunks, schunks = balanced_chunks(rptr, self.n_chunks), balanced_chunks(sptr, self.n_chunks)
         nchunks = balanced_chunks(np.arange(N + 1, dtype=np.int32), self.n_chunks)
         b, rt = self.buf, self.rt
+        self.g = {"N": N, "E": E, "nch": len(chunks) - 1, "snch": len(schunks) - 1, "nnch": len(nchunks) - 1}
+        self.dNchunks = b.put("nchunks", nchunks)
+        self.dSpc = b.put("spc", species.astype(np.int32))
+        if E == 0:
+            return
 
         def up(name, arr):
             a = b.get(name, arr.nbytes)
@@ -441,10 +482,6 @@ class GaudiModel:
         self.dSptr = b.put("sptr", sptr)
         self.dChunks = b.put("chunks", chunks)
         self.dSchunks = b.put("schunks", schunks)
-        self.dNchunks = b.put("nchunks", nchunks)
-        self.dSpc = b.put("spc", species.astype(np.int32))
-        self.g = {"N": N, "E": E, "nch": len(chunks) - 1, "snch": len(schunks) - 1, "nnch": len(nchunks) - 1}
-        # harmonics and the duplicated vectors on the card
         G = -(-E // 64)
         per = max(1, -(-G // (24 * 16)))
         self._eg = ([-(-G // per)], [G, per])
@@ -454,7 +491,6 @@ class GaudiModel:
                   [self.dVec, Ys, v6s])
         rt.launch(rt.transpose(E, 16), [Ys, self.dY])
         rt.launch(rt.transpose(E, 6), [v6s, self.dV6])
-        return perm, species
 
     def _forces(self):
         """Forces [N, 3] and the per-node virial [N, 6] (float32, sorted order) from the convs'
@@ -592,27 +628,72 @@ class GaudiModel:
                 acc(op.inputs[0], dst)
         return node_e
 
-    def compute(self, atoms, forces: bool = True, stress: bool = False) -> dict:
-        """Energy (eV) and, by default, forces (eV/Angstrom, shape (N, 3)) of one ``ase.Atoms``;
-        ``stress=True`` adds the stress (eV/Angstrom^3, 3x3, ASE sign convention). The result also
-        holds the per-atom energies (``energies``)."""
-        perm, sp = self._graph(atoms)
-        N = len(perm)
-        els, starts = np.unique(sp, return_index=True)
+    def _evaluate(self, species: np.ndarray, need_grad: bool):
+        """(per-node energies float64, forces [N, 3] float32 or None, per-node virial [N, 6] float32
+        or None), all in the element-sorted order of the current device graph."""
+        N = self.g["N"]
+        els, starts = np.unique(species, return_index=True)
         self.elem_ranges = [(int(e), int(s0), int(s1)) for e, s0, s1 in zip(els, starts, list(starts[1:]) + [N])]
-        need_grad = forces or stress
-        node_e = self._run(sp, need_grad)
-        e = np.empty(N)
-        e[perm] = node_e
-        out = {"energy": float(node_e.sum()), "energies": e}
-        if need_grad:
-            F, W = self._forces()
-            if forces:
-                f = np.empty((N, 3))
-                f[perm] = F
-                out["forces"] = f
-            if stress:
-                w = W.astype(np.float64).sum(0)
-                vir = np.array([[w[0], w[5], w[4]], [w[5], w[1], w[3]], [w[4], w[3], w[2]]])
-                out["stress"] = vir / abs(np.linalg.det(atoms.cell.array))
+        if self.g["E"] == 0:  # isolated atoms: no conv messages; evaluated with zero edge features
+            raise NotImplementedError("structures without edges are not supported by the Gaudi backend yet")
+        node_e = self._run(species, need_grad)
+        if not need_grad:
+            return node_e, None, None
+        F, W = self._forces()
+        return node_e, F, W
+
+    def compute(self, atoms_list, forces: bool = True, stress: bool = True, node_energy: bool = False,
+                max_atoms: Optional[int] = None) -> dict:
+        """Energies, forces and stresses of one or several ``ase.Atoms``, with the result layout of
+        :meth:`turbomace.TurboMACE.compute`: for a single structure ``energy`` is a float and
+        ``stress`` (3, 3); for a batch of B structures ``energy`` is (B,), ``stress`` (B, 3, 3) and
+        ``forces`` / ``node_energy`` follow the concatenated atoms. Stress is zero for a structure
+        that is not periodic in all three directions or whose volume is below 1e-10 A^3. A batch is
+        evaluated as one block-diagonal graph; ``max_atoms`` is accepted for compatibility and
+        ignored."""
+        from ..model import _atoms_sequence
+
+        atoms_list, single = _atoms_sequence(atoms_list)
+        cells = [np.asarray(a.cell.array, np.float64) for a in atoms_list]
+        pbcs = [np.asarray(a.pbc, bool) for a in atoms_list]
+        if len(atoms_list) == 1:
+            perm, sp = self._graph(atoms_list[0])
+            system = np.zeros(len(perm), np.int64)
+            return self._finish(perm, sp, system, cells, pbcs, forces, stress, node_energy, single)
+        from ..neighbors import build_graph
+
+        g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
+        return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
+
+    def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):
+        """Evaluate a prebuilt graph (``turbomace.model.Graph``: input atom order, any edge order,
+        Cartesian shifts; e.g. from the ASE calculator's skin list) like :meth:`compute`."""
+        perm, sp = self._graph_edges(g.positions, g.species, g.sender, g.receiver, g.shifts)
+        system = np.asarray(g.system, np.int64)[perm]
+        return self._finish(perm, sp, system, cells, pbcs, forces, stress, node_energy, single)
+
+    def _finish(self, perm, sp, system, cells, pbcs, forces, stress, node_energy, single):
+        B = len(cells)
+        node_e, F, W = self._evaluate(sp, forces or stress)
+        out = {"energy": np.bincount(system, node_e, minlength=B)}
+        N = len(perm)
+        if node_energy:
+            e = np.empty(N)
+            e[perm] = node_e
+            out["node_energy"] = e
+        if forces:
+            f = np.empty((N, 3))
+            f[perm] = F
+            out["forces"] = f
+        if stress:
+            w = np.stack([np.bincount(system, W[:, k].astype(np.float64), minlength=B) for k in range(6)], 1)
+            st = np.zeros((B, 3, 3))
+            for s_, (cell, pbc) in enumerate(zip(cells, pbcs)):
+                vol = abs(np.linalg.det(cell))
+                if np.all(pbc) and vol > 1e-10:
+                    x = w[s_]
+                    st[s_] = np.array([[x[0], x[5], x[4]], [x[5], x[1], x[3]], [x[4], x[3], x[2]]]) / vol
+            out["stress"] = st
+        if single:
+            out = {k: (float(v[0]) if k == "energy" else v[0] if k == "stress" else v) for k, v in out.items()}
         return out

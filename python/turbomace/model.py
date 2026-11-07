@@ -1097,9 +1097,9 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
     ValueError
         If ``radial``, ``spline_tol`` or ``dispersion`` differs from an already loaded model.
     """
-    if isinstance(model, TurboMACE):
+    if isinstance(model, TurboMACE) or getattr(model, "device", None) == "hpu":
         for name, value, have in (("radial", radial, model.radial),
-                                  ("spline_tol", spline_tol, model.spline_tol),
+                                  ("spline_tol", spline_tol, 1e-7 if model.spline_tol is None else model.spline_tol),
                                   ("dispersion", dispersion, model.dispersion)):
             if value is not None and value != have:
                 raise ValueError(
@@ -1121,14 +1121,17 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     path_or_program : str or path-like or Program
         Path of a ``.tmace`` file (see :meth:`Program.save`), or a program in memory.
     device : str, optional
-        ``"cpu"`` (default), ``"cuda"``, ``"cuda:<index>"`` or ``"metal"`` (Apple GPU; needs
-        ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
+        ``"cpu"`` (default), ``"cuda"``, ``"cuda:<index>"``, ``"metal"`` (Apple GPU; needs
+        ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory)
+        or ``"hpu"`` (Intel Gaudi2, in development: returns a :class:`turbomace.gaudi.GaudiModel` with
+        the same ``compute`` results; needs ``precision="fp32"``, the default spline options, a
+        MACE-MP-0-medium-class program and the Gaudi runtime, see docs/workflow/gaudi.md).
     radial : str, optional
         ``"spline"`` (default) or ``"exact"``.
     spline_tol : float, optional
         Spline accuracy relative to the column maximum (default ``1e-7``).
     elements : sequence of int, optional
-        Atomic numbers to prepare the engine for in advance.
+        Atomic numbers to prepare the engine for in advance (ignored for ``"hpu"``).
     spline_mem_budget : int, optional
         Spline-table memory budget in bytes (default: per device, see :class:`TurboMACE`).
     precision : str, optional
@@ -1153,5 +1156,15 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     """
     prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
         str(path_or_program))
+    if device == "hpu":
+        if precision != "fp32":
+            raise ValueError("device='hpu' runs float32 on the Gaudi card; pass precision='fp32'")
+        if radial != "spline" or spline_tol != 1e-7:
+            raise ValueError("device='hpu' supports radial='spline' with the default spline_tol only")
+        if dispersion is not None or spline_mem_budget is not None:
+            raise ValueError("device='hpu' supports neither dispersion nor spline_mem_budget")
+        from .gaudi import GaudiModel
+
+        return GaudiModel(prog)
     return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
                      elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget)

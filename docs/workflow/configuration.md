@@ -8,7 +8,7 @@ This page lists every option and environment variable. Defaults are shown in the
 
 | Option | Values | Default | Effect |
 | --- | --- | --- | --- |
-| `device` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"` | `"cpu"` | Backend. Anything else raises `ValueError` (`"mps"` is not a device name here: use `"metal"`). `"cuda"` is normalised to `"cuda:0"`. Metal requires a macOS build, `precision="fp32"` and `radial="spline"`. |
+| `device` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"`, `"hpu"` | `"cpu"` | Backend. Anything else raises `ValueError` (`"mps"` is not a device name here: use `"metal"`). `"cuda"` is normalised to `"cuda:0"`. Metal requires a macOS build, `precision="fp32"` and `radial="spline"`. `"hpu"` (Intel Gaudi2, in development) makes `load` return a `turbomace.gaudi.GaudiModel`; it raises `ValueError` unless `precision="fp32"`, `radial="spline"`, the default `spline_tol`, no `dispersion` and no `spline_mem_budget`, and `NotImplementedError` for programs it cannot run yet (see `docs/workflow/gaudi.md`). |
 | `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Feature and activation precision; spline coefficients use the same precision. CPU/CUDA geometry and outputs remain float64. Metal host-array geometry and outputs are float64; resident MPS tensors are float32. |
 | `radial` | `"spline"`, `"exact"` | `"spline"` | Spline tables, or the exact radial MLP. CUDA and Metal support only `"spline"`. |
 | `spline_tol` | float | `1e-7` | Sampled spline error target relative to the column maximum. Smaller generally means larger tables; unmet targets warn. |

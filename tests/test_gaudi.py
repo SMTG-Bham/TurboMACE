@@ -54,7 +54,7 @@ def test_energy_forces_against_cpu(model, case):
 
 def test_stress_against_cpu(model):
     atoms, z = atoms_of("mp0_864")
-    r = model.compute(atoms, stress=True)
+    r = model.compute(atoms)
     for ref in ("cpu_fp64_exact", "cpu_fp32_spline"):
         assert np.abs(r["stress"] - z[f"ref/{ref}/stress"].reshape(3, 3)).max() < 2e-5, ref
 
@@ -76,10 +76,10 @@ def test_repeated_calls_are_identical(model):
 
 def test_atomic_energies_sum_to_energy(model):
     atoms, z = atoms_of("mp0_864")
-    r = model.compute(atoms)
-    assert abs(r["energies"].sum() - r["energy"]) < 1e-9 * len(atoms)
+    r = model.compute(atoms, node_energy=True)
+    assert abs(r["node_energy"].sum() - r["energy"]) < 1e-9 * len(atoms)
     ref = z["ref/cpu_fp64_spline/node_energy"]
-    assert np.abs(r["energies"] - ref).max() < 1e-5
+    assert np.abs(r["node_energy"] - ref).max() < 1e-5
 
 
 def _structures():
@@ -127,3 +127,52 @@ def test_coincident_atoms_raise():
     bad = Atoms("Cu2", positions=[[0, 0, 0], [0, 0, 0]], cell=[10, 10, 10], pbc=True)
     with pytest.raises(GaudiError, match="coincident"):
         runtime().neighbors(bad.positions, bad.cell.array, bad.pbc, 6.0)
+
+
+def test_batch_matches_single_structures(model):
+    a, _ = atoms_of("mp0_ops_108")
+    b = a.copy()
+    b.rattle(0.05, seed=3)
+    c = atoms_of("mp0_864")[0]
+    batch = model.compute([a, b, c], node_energy=True)
+    n = 0
+    for k, at in enumerate((a, b, c)):
+        r = model.compute(at, node_energy=True)
+        # edge order within a receiver differs (native list + counting sort): float32 rounding only
+        assert abs(batch["energy"][k] - r["energy"]) < 1e-7 * len(at)
+        assert np.abs(batch["forces"][n: n + len(at)] - r["forces"]).max() < 1e-5
+        assert np.abs(batch["stress"][k] - r["stress"]).max() < 1e-7
+        assert np.abs(batch["node_energy"][n: n + len(at)] - r["node_energy"]).max() < 1e-5
+        n += len(at)
+    assert batch["energy"].shape == (3,) and batch["stress"].shape == (3, 3, 3)
+
+
+def test_ase_calculator_with_skin_list(model):
+    """The ASE calculator's skin list holds edges beyond r_max; they must contribute nothing."""
+    from turbomace.ase import TurboMACECalculator
+
+    atoms, z = atoms_of("mp0_864")
+    calc = TurboMACECalculator(model, skin=1.0)
+    atoms.calc = calc
+    e = atoms.get_potential_energy()
+    f = atoms.get_forces()
+    s = atoms.get_stress(voigt=False)
+    r = model.compute(atoms)
+    n = len(atoms)
+    assert abs(e - r["energy"]) < 1e-7 * n  # float32 rounding: edge order and skin edges differ
+    assert np.abs(f - r["forces"]).max() < 1e-5
+    assert np.abs(s - r["stress"]).max() < 1e-7
+    assert abs(e - z["ref/cpu_fp64_spline/energy"].sum()) < TOL_E * n
+    atoms.positions += 0.01  # within the skin: the list is reused
+    assert abs(atoms.get_potential_energy() - model.compute(atoms)["energy"]) < 1e-7 * n
+
+
+def test_load_hpu():
+    import turbomace
+
+    with pytest.raises(ValueError, match="fp32"):
+        turbomace.load(os.path.join(FIX, "mp0_medium.tmace"), device="hpu")
+    m = turbomace.load(os.path.join(FIX, "mp0_medium.tmace"), device="hpu", precision="fp32")
+    atoms, z = atoms_of("mp0_ops_108")
+    r = m.compute(atoms)
+    assert abs(r["energy"] - z["ref/cpu_fp64_exact/energy"].sum()) / len(atoms) < TOL_E

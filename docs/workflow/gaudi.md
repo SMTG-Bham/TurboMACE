@@ -11,11 +11,22 @@ is from physical Gaudi2 hardware unless marked otherwise.
 ## Energy and forces (G2)
 
 ```python
-from turbomace.gaudi import GaudiModel
+import turbomace as tm
+from turbomace.ase import TurboMACECalculator
 
-model = GaudiModel("build/gaudi/fixtures/mp0_medium.tmace")  # exported program; ~10 s, kernels cached
-res = model.compute(atoms, stress=True)  # {"energy": eV, "forces": (N, 3) eV/Å, "stress": (3, 3) eV/Å^3}
+model = tm.load("build/gaudi/fixtures/mp0_medium.tmace", device="hpu", precision="fp32")  # a GaudiModel
+res = model.compute(atoms)                    # as TurboMACE.compute: energy, forces, stress
+res = model.compute([a, b, c], node_energy=True)  # a batch: one block-diagonal graph
+atoms.calc = TurboMACECalculator(model)       # ASE, with the calculator's Verlet-skin list
 ```
+
+`load(..., device="hpu")` needs `precision="fp32"` and the default spline options (it raises
+`ValueError` otherwise). A single structure uses the runtime's threaded neighbour list; a batch
+uses the native list per structure and `tmg_graph_prep_edges`, which groups arbitrary edges by
+receiver (a stable counting sort). The ASE calculator passes its skin list the same way: edges at
+or beyond r_max are placed at the last spline knot (t = 1), where the radial functions and their
+slopes vanish, so they contribute nothing. The summation order within a receiver then differs from
+the single-structure path, which changes results at float32 rounding level (2e-6 eV on 4222 eV).
 
 Inside a Gaudi allocation, after `source scripts/cluster/sol_gaudi_env.sh` and
 `bash bench/gaudi/build.sh`. Tests: `python -m pytest tests/test_gaudi.py` (marker `gaudi`;
@@ -173,9 +184,9 @@ call at a new size compiles recipes (milliseconds each). A cold kernel cache com
 layer-1 symmetric-contraction kernels for about 25 s; later loads reuse `build/gaudi/kcache`.
 
 **Limits.**
-- One structure per call.
-- Energy, forces, stress and atomic energies; no per-atom virials in the result yet (the kernel
-  computes them).
+- Energy, forces, stress and atomic energies (`node_energy=True`); no per-atom virials in the
+  result yet (the kernel computes them).
+- No structures without edges, no joint embeddings (charge, spin), no dispersion.
 - MACE-MP-0-medium-class programs only: one radial op without element-dependent transforms,
   channel counts a multiple of 64, harmonics up to l = 3, no ZBL, density, embedding or
   attention ops.
@@ -183,8 +194,7 @@ layer-1 symmetric-contraction kernels for about 25 s; later loads reuse `build/g
 
 **Next stages (towards G2 exit and G3):**
 1. R1 radial path; per-edge gradients without the transposes.
-2. Batches; `turbomace.load(..., device="hpu")`, graph-change handling and a recipe disk cache
-   (G3).
+2. Recipe disk cache; device-resident MD/relax drivers and torch-sim (G3).
 
 ## Environment (ASU Sol)
 
