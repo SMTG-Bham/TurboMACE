@@ -15,14 +15,14 @@ the reasoning behind each idea. The scratch scripts for the probes are in `build
 | H3 | **probed:** dependent custom kernels in one recipe work (graph compiler places the intermediates, 40 nodes compile in 3–7 ms) | device time per small kernel 10.9 → 3.1 µs (108-atom sizes), 11.2 → 5.6 µs (864); whole-step graphs still to build |
 | K1 | **done** (`symcon_wf=True`) | contraction −35%; step −2.7% (11k), −3.3% (97k) |
 | K2 | **partly done:** Horner form of the weights-first forward | layer-1 forward 1.010 → 0.945 ms, layer 2 0.245 → 0.209 ms at 11k; chain count does not matter; a full product DAG and node pairs remain |
-| K3 | open | |
-| K4 | open | |
+| K3 | **bounded by ablation:** the R GEMM over half the rows | 11k atoms 53.28 → 52.32 ms (−1.8%, untiled); at 97k also no R1 tiles (2–3%) and R memory 39 → 19.5 GB |
+| K4 | **bounded by ablation:** every transposing reduction replaced by one copy | 11k atoms 52.88 → 48.32 ms (−8.6%); amortising them over four edges might recover about half |
 | K5 | **not pursued** (static count) | receiver part G is VPU-bound: 353 bundles, 247 arithmetic ops plus about 60 cross-lane moves, 26 NOPs; two edges per iteration would only share loads. Part A: 444 bundles, about 284 VPU ops |
 | K6 | **probed, not pursued on the MME:** the R GEMM is bound by its fp32 output | [1M,64]×[64,1280]: fp32 3.40 ms, bf16 3.35 ms (2.8e-3 error), split bf16 ×3 3.55 ms (7e-6), ×6 3.62 ms (6e-7) |
-| W1 | open (needs a distilled inner model) | |
-| W2 | open | |
+| W1 | open: needs a distilled inner model (training, outside the engine) | DMTS reports 3.7–5.6× with MACE-OFF |
+| W2 | **assessed:** batching already covers part of it | 16 structures of 108 atoms: 2.49 ms each one at a time, 1.65 in batches of 8, 1.54 as one batch, which is then bound by host graph building (about 1 ms per structure); pipelining would hide that |
 | W3 | **partly done:** recipe disk cache, tuner count cache | model load 22 → 5.1 s; first step at a known shape in a fresh process 181 → 102 ms (864 atoms); atom-count buckets for many sizes in one process still open (each new size compiles 58–62 recipes, 74–168 ms) |
-| W4 | open | |
+| W4 | open: needs halo hooks in `GaudiModel` and a transport | |
 
 ## Where the time goes now
 
@@ -208,7 +208,12 @@ as its MAC.
 - **Fewer parts:** the backward's parts can be merged now that they are smaller (7 parts, each node
   reading x and G again).
 
-**K3. Pair symmetry in the radial path.** Every undirected pair appears as two edges with the same
+**K3. Pair symmetry in the radial path.** *Ablation (7 November, `build/gaudi/ideas/t_k3.py`):* with the
+R GEMM over half the rows, as pairs would give (wrong results, timing only), the 10,976-atom step is
+52.32 against 53.28 ms (−1.8%). The edge vectors i→j and j→i are exact negations, so r, the spline
+location, h3 and R would be bitwise the same and the results unchanged. The obstacle is the pairing
+itself: the threaded search lists each pair from both ends, and finding each edge's reverse costs a
+scan per edge. It fits the skin path (once per rebuild) or a search that emits half-lists. Every undirected pair appears as two edges with the same
 r, so h3(r), R = h3 W and the spline location are identical, and Y(−u) = (−1)^l Y(u). Computing h3
 and R once per pair halves the R GEMM (3.24 ns/edge on the MME), the hidden-layer kernels and R's
 memory: 39 GB → 19.5 GB at 97k. Then R and dE/dR fit `r1_budget` untiled, which was worth 2–3% at 11k,
@@ -219,7 +224,10 @@ because combining the two directions needs a pass over both rows. I found no MLI
 quantifies this (the survey left it unverified), so it is an original but modest idea: about −2 to −4%
 at 97k, and mainly a memory win.
 
-**K4. Lane reductions amortised over edges.** The Z receiver kernel spends about 100 of its 150
+**K4. Lane reductions amortised over edges.** *Ablation (7 November, `build/gaudi/ideas/t_k4.py`):* with
+every transposing reduction replaced by one vector copy, which gives wrong results but shows what they
+cost, the 10,976-atom step is 48.32 against 52.88 ms (−8.6%). That is the most any reduction scheme can
+win there. The Z receiver kernel spends about 100 of its 150
 vector ops per edge on the transposing reduction (16 dE/dY sums plus dE/dt), and receiver part G
 reduces 16 sums per edge. Today's reduction shares work between four vectors at the dual-group
 levels, about 5 ops per sum.
