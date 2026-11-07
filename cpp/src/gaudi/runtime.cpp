@@ -158,6 +158,54 @@ __attribute__((visibility("default"))) void* tmg_node(uint64_t key, uint32_t ran
   return node.release();
 }
 
+// One custom-kernel node and n_gemm independent fp32 GEMMs in a single recipe, so the graph
+// compiler can run the matrix engine during the TPC kernel (separate streams do not overlap: the
+// device runs one recipe at a time). Custom node as tmg_node; GEMM g has (M, K, Nc, ta, tb) at
+// gemm[5 g .. 5 g + 4]. Launch with the custom tensors, then (A, B, C) of each GEMM. The caller must
+// make sure the GEMMs and the kernel touch no common memory except read-only inputs.
+__attribute__((visibility("default"))) void* tmg_group(uint64_t key, uint32_t rank, const uint64_t* space,
+                                                       uint32_t n_scalars, const uint32_t* scalars, uint32_t n_in,
+                                                       uint32_t n_out, const uint64_t* dims, const uint32_t* ranks,
+                                                       const uint32_t* dtypes, uint32_t n_gemm, const uint64_t* gemm) {
+  auto node = std::make_unique<Node>();
+  if (guard([&] {
+        BenchParams bp;
+        bp.variant = key;
+        bp.rank = rank;
+        for (uint32_t i = 0; i < rank; ++i) bp.geometry[i] = space[i];
+        if (n_scalars > 32) throw std::runtime_error("too many scalars");
+        for (uint32_t i = 0; i < n_scalars; ++i) bp.scalars[bp.n_scalars++] = scalars[i];
+        node->graph = std::make_unique<Graph>();
+        std::vector<synTensor> ti, to;
+        for (uint32_t t = 0; t < n_in + n_out; ++t) {
+          std::vector<uint64_t> d(dims + 5 * t, dims + 5 * t + ranks[t]);
+          node->names.push_back((t < n_in ? "in" : "out") + std::to_string(t));
+          auto h = node->graph->tensor(node->names.back(), d, dtypes[t] ? syn_type_int32 : syn_type_single, true);
+          (t < n_in ? ti : to).push_back(h);
+        }
+        node->graph->node("tm_bench_f32", "k", ti, to, &bp, sizeof(bp));
+        for (uint32_t g = 0; g < n_gemm; ++g) {
+          const uint64_t M = gemm[5 * g], K = gemm[5 * g + 1], Nc = gemm[5 * g + 2];
+          const bool ta = gemm[5 * g + 3] != 0, tb = gemm[5 * g + 4] != 0;
+          const std::string p = "g" + std::to_string(g);
+          node->names.push_back(p + "a");
+          auto tA = node->graph->tensor(node->names.back(), ta ? std::vector<uint64_t>{M, K} : std::vector<uint64_t>{K, M},
+                                        syn_type_single, true);
+          node->names.push_back(p + "b");
+          auto tB = node->graph->tensor(node->names.back(), tb ? std::vector<uint64_t>{K, Nc} : std::vector<uint64_t>{Nc, K},
+                                        syn_type_single, true);
+          node->names.push_back(p + "c");
+          auto tC = node->graph->tensor(node->names.back(), {Nc, M}, syn_type_single, true);
+          synGEMMParams gp(ta, tb);
+          node->graph->node("gemm", p, {tA, tB}, {tC}, &gp, sizeof(gp));
+        }
+        node->recipe = std::make_unique<Recipe>(*g_dev, *node->graph, "tm_group_" + std::to_string(key));
+      }))
+    return nullptr;
+  g_nodes.push_back(node.get());
+  return node.release();
+}
+
 // One fp32 GEMM node C[M, Nc] = op(A) op(B), row-major operands: A is [M, K] (ta = 0) or stored
 // [K, M] (ta = 1); B is [K, Nc] (tb = 0) or stored [Nc, K] (tb = 1). Launch with (A, B, C).
 __attribute__((visibility("default"))) void* tmg_gemm(uint64_t M, uint64_t K, uint64_t Nc, uint32_t ta,
@@ -712,14 +760,60 @@ __attribute__((visibility("default"))) int tmg_d2h_async(uint64_t dev, void* pin
   return guard([&] { g_dev->d2h(dev, pinned, bytes); });
 }
 
-__attribute__((visibility("default"))) int tmg_launch(void* h, const uint64_t* addrs) {
+// Streams: 0 is the device's stream; 1.. are created on first use. Events order work across them
+// (record on one stream, wait on another); recipes on different streams may run concurrently
+// (each recipe has its own workspace, but one recipe must not run on two streams at once).
+std::vector<synStreamHandle> g_streams;
+std::vector<synEventHandle> g_events;
+
+synStreamHandle stream_of(uint32_t s) {
+  if (s == 0) return g_dev->stream;
+  while (g_streams.size() < s) {
+    synStreamHandle h;
+    SYN(synStreamCreateGeneric(&h, g_dev->id, 0));
+    g_streams.push_back(h);
+  }
+  return g_streams[s - 1];
+}
+
+__attribute__((visibility("default"))) int tmg_launch_on(void* h, const uint64_t* addrs, uint32_t stream) {
   return guard([&] {
     Node* n = static_cast<Node*>(h);
     std::vector<std::pair<std::string, uint64_t>> b;
     for (size_t i = 0; i < n->names.size(); ++i) b.push_back({n->names[i], addrs[i]});
     auto info = n->recipe->bind(b);
     for (size_t i = 0; i < info.size(); ++i) info[i].tensorName = n->names[i].c_str();
-    n->recipe->launch(info);
+    n->recipe->launch(info, stream_of(stream));
+  });
+}
+
+__attribute__((visibility("default"))) int tmg_launch(void* h, const uint64_t* addrs) {
+  return tmg_launch_on(h, addrs, 0);
+}
+
+// Record event ``ev`` (created on first use) on ``stream``; make ``stream`` wait for event ``ev``.
+__attribute__((visibility("default"))) int tmg_record(uint32_t ev, uint32_t stream) {
+  return guard([&] {
+    while (g_events.size() <= ev) {
+      synEventHandle e;
+      SYN(synEventCreate(&e, g_dev->id, 0));
+      g_events.push_back(e);
+    }
+    SYN(synEventRecord(g_events[ev], stream_of(stream)));
+  });
+}
+
+__attribute__((visibility("default"))) int tmg_wait(uint32_t stream, uint32_t ev) {
+  return guard([&] {
+    if (ev >= g_events.size()) throw std::runtime_error("tmg_wait: event never recorded");
+    SYN(synStreamWaitEvent(stream_of(stream), g_events[ev], 0));
+  });
+}
+
+__attribute__((visibility("default"))) int tmg_sync_all() {
+  return guard([&] {
+    g_dev->sync();
+    for (auto s : g_streams) SYN(synStreamSynchronize(s));
   });
 }
 
@@ -734,6 +828,10 @@ __attribute__((visibility("default"))) int tmg_shutdown() {
   return guard([&] {
     for (auto* p : g_nodes) delete p;
     g_nodes.clear();
+    for (auto e : g_events) synEventDestroy(e);
+    g_events.clear();
+    for (auto st : g_streams) synStreamDestroy(st);
+    g_streams.clear();
     for (auto* p : g_pinned) if (p) synHostFree(g_dev->id, p, 0);
     g_pinned.clear();
     if (g_stage) synHostFree(g_dev->id, g_stage, 0);

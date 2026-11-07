@@ -176,9 +176,9 @@ struct Recipe {
     }
     return info;
   }
-  void launch(const std::vector<synLaunchTensorInfoExt>& info) const {
-    SYN(synLaunchWithExternalEventsExt(dev->stream, info.data(), uint32_t(info.size()), ws_addr, r,
-                                       nullptr, 0, 0));
+  void launch(const std::vector<synLaunchTensorInfoExt>& info) const { launch(info, dev->stream); }
+  void launch(const std::vector<synLaunchTensorInfoExt>& info, synStreamHandle stream) const {
+    SYN(synLaunchWithExternalEventsExt(stream, info.data(), uint32_t(info.size()), ws_addr, r, nullptr, 0, 0));
   }
 };
 

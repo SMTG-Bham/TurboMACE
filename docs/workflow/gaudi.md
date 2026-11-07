@@ -114,7 +114,7 @@ Repeated calls are bitwise identical, and the host chunking does not change the 
 |---|---|---|---|---|
 | 108 (8,424) | 6 ms | 18k | | |
 | 864 (67,394) | 10.6 ms | 81k | 0.173 s | about 4 ms |
-| 10,976 (856,166), R1 on layer 2 | 78.3 ms | 140k | 0.813 s | about 30–45 ms |
+| 10,976 (856,166), R1 on layer 2 | 68.5 ms | 160k | 0.813 s | about 30–45 ms |
 | 97,556 (7.6M) | 0.675 s | 144k | 8.50 s | about 0.25–0.37 s |
 
 Reproduce with `python bench/gaudi/ef_steps.py` (one JSON line per fixture: errors, radial path
@@ -194,10 +194,18 @@ Layer 2 R0 = forward 12.0 + receiver pass 28.5; R1 = forward 8.2 + receiver pass
 
 R1 accuracy matches R0 (3e-8 eV/atom, 1e-6 eV/Å). The default `radial_path="auto"` takes R1 for
 convs with at least 1024 radial columns from 2^18 edges, while R and dE/dR fit within `r1_budget`
-(24 GB): about 4% for MP-0 medium from roughly 4k to 30k atoms. The E4 estimate (25% of the conv
-time) assumed the R GEMMs overlap TPC work inside one graph. Here every kernel and GEMM is its own
-recipe on one stream, so they run back to back. Overlap (multi-node recipes, or a second stream with
-events) is what would make R1 pay fully.
+(24 GB): about 4% for MP-0 medium from roughly 4k to 30k atoms. **MME/TPC overlap.** Two Synapse streams do not overlap at all (a 12 ms conv kernel and a 2.9 ms
+GEMM: 15.0 ms on one stream or two; the device runs one recipe at a time). Inside one recipe the
+graph compiler does overlap them: `tmg_group` builds a recipe of one custom kernel and up to two
+independent GEMMs (kernel + GEMM 13.1 ms against 14.9 serial; kernel + 2 GEMMs 14.6 against 17.8,
+so 55–60% of the GEMM time hidden, the rest lost to shared HBM bandwidth). Persistent tensors of
+one recipe must not overlap in memory (Synapse rejects the launch: "Sections' validation
+failure"). `GaudiModel.queue_gemm` / `launch_tpc` use this: R = h3 W of the R1 layer depends on the
+geometry only, so it is queued before the forward and runs inside the layer-1 conv forward; its
+dE/dh3 GEMM runs inside the layer-1 receiver pass, with the hidden backward queued after it. At
+10,976 atoms this takes `auto` from 72 to 68.5 ms (R0: 75.2 ms). Tiling R1 so the wide layer fits
+at 100k atoms would net only about 3% (R must be recomputed in the backward, a third GEMM pass),
+so it is not done.
 
 **Instruction-cache limit (7 November).** The layer-1 symmetric contraction above was 26 ms
 forward and 20 ms backward, 10× its static bundle count. A TPC kernel whose per-node loop body is

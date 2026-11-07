@@ -50,7 +50,12 @@ class Runtime:
         L.tmg_node.argtypes = [u64, u32, P64, u32, P32, u32, u32, P64, P32, P32]
         L.tmg_node.restype = vp
         L.tmg_launch.argtypes = [vp, P64]
+        L.tmg_launch_on.argtypes = [vp, P64, u32]
+        L.tmg_record.argtypes = [u32, u32]
+        L.tmg_wait.argtypes = [u32, u32]
         L.tmg_gemm.argtypes = [u64, u64, u64, u32, u32]
+        L.tmg_group.argtypes = [u64, u32, P64, u32, P32, u32, u32, P64, P32, P32, u32, P64]
+        L.tmg_group.restype = vp
         L.tmg_gemm.restype = vp
         L.tmg_pinned.argtypes, L.tmg_pinned.restype = [u64], vp
         L.tmg_pinned_free.argtypes = [vp]
@@ -135,6 +140,31 @@ class Runtime:
         ranks = (ctypes.c_uint32 * len(tensors))(*[len(d) for d, _ in tensors])
         dts = (ctypes.c_uint32 * len(tensors))(*[1 if t == "i32" else 0 for _, t in tensors])
         h = self.L.tmg_node(key, len(space), sp, len(scalars), sc, n_in, len(tensors) - n_in, A64(*dims), ranks, dts)
+        if not h:
+            raise GaudiError(self.L.tmg_error().decode())
+        self._nodes[sig] = h
+        return h
+
+    def group(self, key: int, space: Sequence[int], scalars: Sequence[int], tensors, n_in: int,
+              gemms: Sequence[Tuple[int, int, int, bool, bool]]) -> int:
+        """One recipe holding the custom node of :meth:`node` and independent GEMMs (M, K, Nc, ta, tb),
+        which the graph compiler overlaps with the kernel. Launch with the kernel's addresses followed
+        by (A, B, C) of each GEMM."""
+        sig = ("group", key, tuple(space), tuple(scalars), tuple((tuple(d), t) for d, t in tensors), n_in,
+               tuple(tuple(int(x) for x in g_) for g_ in gemms))
+        if sig in self._nodes:
+            return self._nodes[sig]
+        dims: List[int] = []
+        for d, _ in tensors:
+            dims += list(d) + [1] * (5 - len(d))
+        A64 = ctypes.c_uint64 * len(dims)
+        sp = (ctypes.c_uint64 * len(space))(*space)
+        sc = (ctypes.c_uint32 * max(1, len(scalars)))(*[s_ & 0xFFFFFFFF for s_ in scalars])
+        ranks = (ctypes.c_uint32 * len(tensors))(*[len(d) for d, _ in tensors])
+        dts = (ctypes.c_uint32 * len(tensors))(*[1 if t == "i32" else 0 for _, t in tensors])
+        gl = [int(x) for g_ in gemms for x in g_]
+        h = self.L.tmg_group(key, len(space), sp, len(scalars), sc, n_in, len(tensors) - n_in, A64(*dims), ranks, dts,
+                             len(gemms), (ctypes.c_uint64 * max(1, len(gl)))(*gl))
         if not h:
             raise GaudiError(self.L.tmg_error().decode())
         self._nodes[sig] = h
@@ -255,11 +285,20 @@ class Runtime:
             self._nodes[sig] = h
         return self._nodes[sig]
 
-    def launch(self, node: int, addrs: Sequence[int]) -> None:
-        self._check(self.L.tmg_launch(node, (ctypes.c_uint64 * len(addrs))(*addrs)))
+    def launch(self, node: int, addrs: Sequence[int], stream: int = 0) -> None:
+        self._check(self.L.tmg_launch_on(node, (ctypes.c_uint64 * len(addrs))(*addrs), stream))
+
+    def record(self, event: int, stream: int) -> None:
+        """Record ``event`` on ``stream`` (events are small integers, created on first use)."""
+        self._check(self.L.tmg_record(event, stream))
+
+    def wait(self, stream: int, event: int) -> None:
+        """Make ``stream`` wait for the last recording of ``event``."""
+        self._check(self.L.tmg_wait(stream, event))
 
     def sync(self) -> None:
-        self._check(self.L.tmg_sync())
+        """Wait for every stream."""
+        self._check(self.L.tmg_sync_all())
 
     def close(self) -> None:
         """Destroy the recipes and release the device (registered with atexit)."""

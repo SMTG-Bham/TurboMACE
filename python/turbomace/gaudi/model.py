@@ -136,7 +136,7 @@ class GaudiConv:
         self.table_dims = [64, n_int * self.nb * 4]
         self.masks = self.buf.put("masks", gen_conv.reduce_masks())
         self.pats = self.buf.put("pats", gen_conv.shuffle_patterns())
-        self.r1, self.has_r1 = False, False
+        self.r1, self.has_r1, self.r_queued = False, False, False
 
     def enable_r1(self, program: Program) -> bool:
         """Compile the R1 path (radial weights R = h3 W on the matrix engine) if the radial group
@@ -174,23 +174,32 @@ class GaudiConv:
         self.ha = Ha
         out = self.buf.get("out", N * s.rows_out * C * 4)
         if self.r1:
-            E16, nbk = g["E16"], g["nblk"]
-            h3 = self.buf.get("h3", E16 * 64 * 4)
-            rt.launch(rt.node(self.k_hid_f, [nbk], [], [([64, self.m.n_int * 4], "f32"), ([E16], "i32"), ([E16], "f32"),
-                                                       ([nbk + 1], "i32"), ([64, E16], "f32")], 4),
-                      [self.hid, m.dErow, m.dEt, m.dBlocks, h3])
-            self.R = self.buf.get("R", E16 * s.n_cols * 4)
-            rt.launch(rt.gemm(E16, 64, s.n_cols), [h3, self.Wl, self.R])
+            if not self.r_queued:
+                self.queue_radial()
+            m.flush_mme()  # R must be complete before this kernel reads it
             node = rt.node(self.k_fwd_r1, [g["nch"]], [N], [
                 ([C, N * s.rows_in], "f32"), ([16, E], "f32"), ([64, E * self.nb], "f32"), ([E], "i32"),
                 ([N + 1], "i32"), ([g["nch"] + 1], "i32"), ([C, N * s.rows_out], "f32")], 6)
             rt.launch(node, [Ha, m.dY, self.R, m.dSnd, m.dRptr, m.dChunks, out])
             return out
-        node = rt.node(self.k_fwd, [g["nch"]], [N], [
+        m.launch_tpc(self.k_fwd, [g["nch"]], [N], [
             ([C, N * s.rows_in], "f32"), ([16, E], "f32"), (self.table_dims, "f32"), ([E], "i32"), ([E], "f32"),
-            ([E], "i32"), ([N + 1], "i32"), ([g["nch"] + 1], "i32"), ([C, N * s.rows_out], "f32")], 8)
-        rt.launch(node, [Ha, m.dY, self.table, m.dErow, m.dEt, m.dSnd, m.dRptr, m.dChunks, out])
+            ([E], "i32"), ([N + 1], "i32"), ([g["nch"] + 1], "i32"), ([C, N * s.rows_out], "f32")], 8,
+            [Ha, m.dY, self.table, m.dErow, m.dEt, m.dSnd, m.dRptr, m.dChunks, out])
         return out
+
+    def queue_radial(self) -> None:
+        """R1: the hidden layer now and R = h3 W queued on the model's matrix-engine queue, so the GEMM
+        can run inside an earlier conv kernel's recipe (it depends on the geometry only)."""
+        m, rt, s, g = self.m, self.m.rt, self.spec, self.m.g
+        E16, nbk = g["E16"], g["nblk"]
+        h3 = self.buf.get("h3", E16 * 64 * 4)
+        rt.launch(rt.node(self.k_hid_f, [nbk], [], [([64, self.m.n_int * 4], "f32"), ([E16], "i32"), ([E16], "f32"),
+                                                   ([nbk + 1], "i32"), ([64, E16], "f32")], 4),
+                  [self.hid, m.dErow, m.dEt, m.dBlocks, h3])
+        self.R = self.buf.get("R", E16 * s.n_cols * 4)
+        self.r_queued = True
+        m.queue_gemm((E16, 64, s.n_cols, False, False), (h3, self.Wl, self.R))
 
     def backward_dev(self, Ga: int, need_dH: bool):
         """Receiver pass (and segment sum) from dE/dout at device address Ga. The per-edge dE/dY and
@@ -217,19 +226,22 @@ class GaudiConv:
             P = self.buf.get("P", E * n_p * 64 * 4)
             tensors.append(([64, E * n_p], "f32"))
             addrs.append(P)
-        rt.launch(rt.node(k_recv, [g["nch"]], [N], tensors, n_in), addrs)
-        if self.r1:  # dE/dR -> dE/dh3 (MME) -> dE/dt (hidden backward) -> edge order
+        m.launch_tpc(k_recv, [g["nch"]], [N], tensors, n_in, addrs)
+        if self.r1:  # dE/dR -> dE/dh3 (MME, queued) -> dE/dt (hidden backward) -> edge order
             E16, nbk = g["E16"], g["nblk"]
             dh3 = self.buf.get("dh3", E16 * 64 * 4)
-            rt.launch(rt.gemm(E16, s.n_cols, 64, False, True), [gR, self.Wl, dh3])
             nb = E16 // 16
             gt = self.buf.get("gt", nb * 64 * 4)
-            rt.launch(rt.node(self.k_hid_b, [nbk], [nb], [
-                ([64, self.m.n_int * 4], "f32"), ([E16], "i32"), ([E16], "f32"), ([64, E16], "f32"), ([nbk + 1], "i32"),
-                ([64, 5], "f32"), ([64, 3], "f32"), ([64, nb], "f32")], 7),
-                [self.hid, m.dErowS, m.dEtS, dh3, m.dBlocks, self.masks, self.pats, gt])
             self.dt = self.buf.get("dt", nb * 64 * 4)  # [nb, 64]: edges k nb .. (k + 1) nb - 1 in one row
-            rt.launch(rt.transpose(64, nb), [gt, self.dt])
+
+            def after():
+                rt.launch(rt.node(self.k_hid_b, [nbk], [nb], [
+                    ([64, self.m.n_int * 4], "f32"), ([E16], "i32"), ([E16], "f32"), ([64, E16], "f32"),
+                    ([nbk + 1], "i32"), ([64, 5], "f32"), ([64, 3], "f32"), ([64, nb], "f32")], 7),
+                    [self.hid, m.dErowS, m.dEtS, dh3, m.dBlocks, self.masks, self.pats, gt])
+                rt.launch(rt.transpose(64, nb), [gt, self.dt])
+
+            m.queue_gemm((E16, s.n_cols, 64, False, True), (gR, self.Wl, dh3), after)
         if self.sender_grad and need_dH:
             gH = self.buf.get("gH", N * s.rows_in * C * 4)
             node = rt.node(self.k_seg, [g["snch"]], [N], [
@@ -512,6 +524,7 @@ class GaudiModel:
         self.device, self.radial, self.precision, self.dispersion = "hpu", "spline", "fp32", None
         self._sv_cache: Dict[tuple, Dict[str, np.ndarray]] = {}
         self._eyes: Dict[int, int] = {}
+        self._mme: List[tuple] = []
         self._sel: Dict[tuple, Tuple[int, tuple, int]] = {}
         self._sv_ex, self._sv_dev_key, self._sv_dev = None, None, {}
         self.spline_tol = None
@@ -671,6 +684,35 @@ class GaudiModel:
         self._to_rows(Ys, self.dY, E, 16)
         self._to_rows(v6s, self.dV6, E, 6)
 
+    # matrix-engine queue: GEMMs that run inside the next independent TPC kernel's recipe
+    def queue_gemm(self, sig, addrs, after=None) -> None:
+        """Queue GEMM ``sig`` = (M, K, Nc, ta, tb) on (A, B, C). It joins the recipe of the next conv
+        kernel launched through :meth:`launch_tpc` (the graph compiler overlaps them; separate streams
+        do not, the device runs one recipe at a time), or runs alone at :meth:`flush_mme`. The GEMM
+        must not touch memory that kernel writes. ``after`` runs once the GEMM is queued."""
+        self._mme.append((tuple(sig), tuple(addrs), after))
+
+    def launch_tpc(self, key, space, scalars, tensors, n_in, addrs) -> None:
+        rt = self.rt
+        if not self._mme:
+            rt.launch(rt.node(key, space, scalars, tensors, n_in), addrs)
+            return
+        take, self._mme = self._mme[:2], self._mme[2:]
+        rt.launch(rt.group(key, space, scalars, tensors, n_in, [sg for sg, _, _ in take]),
+                  list(addrs) + [a for _, ad, _ in take for a in ad])
+        for _, _, after in take:
+            if after:
+                after()
+
+    def flush_mme(self) -> None:
+        """Run the queued GEMMs on their own (and their follow-ups)."""
+        take, self._mme = self._mme, []
+        for sg, ad, _ in take:
+            self.rt.launch(self.rt.gemm(*sg), list(ad))
+        for _, _, after in take:
+            if after:
+                after()
+
     def _sender_arrays(self, sorted_: bool = False) -> None:
         """Sender grouping (sedge, sptr, chunks) of the current graph, uploaded asynchronously: needed by
         the backward pass only, so it is computed while the card runs the forward pass."""
@@ -722,6 +764,7 @@ class GaudiModel:
         per-edge gradients left on the card by the backward pass."""
         rt, b, g = self.rt, self.buf, self.g
         N, E = g["N"], g["E"]
+        self.flush_mme()
         # per conv, the lanes dE/dvec reads (16 harmonics and dE/dt of 64), picked and transposed to rows
         # of edges in one GEMM, S^T gyr^T, with S a 0/1 selection matrix
         gts, rows = [], []
@@ -822,6 +865,11 @@ class GaudiModel:
         rt, b, N = self.rt, self.buf, self.g["N"]
         vals = self._species_values(species)
         slopes, e_op, e_bufs = {}, None, []
+        self._mme = []
+        for c in self.conv_list:
+            c.r_queued = False
+            if c.r1:  # R depends on the geometry only: its GEMM rides inside an earlier conv kernel
+                c.queue_radial()
         for kind, op, obj, x in self.steps:
             if kind in ("fused", "conv", "symcon", "linear"):
                 vals[op.output] = obj.forward_dev(vals[x])
