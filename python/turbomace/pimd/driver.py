@@ -210,7 +210,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     config = PIMDConfig(
         beads=int(beads), temperature=temps.tolist(), timestep=float(timestep),
         thermostat=None if thermostat is None else thermostat.to_dict(), seed=int(seed),
-        walker_ids=[int(i) for i in ids], numbers=array_digest(state.numbers), masses=array_digest(np.concatenate(mlist)),
+        walker_ids=[int(i) for i in ids], numbers=array_digest(state.numbers),
+        masses=array_digest(np.concatenate(mlist)),
         cells=array_digest(np.array([at.cell.array for at in items])), pbc=pbc, n_atoms=[len(at) for at in items],
         model=model_identity(tm), init=init, skin=float(skin), steps=int(steps), log_interval=int(log_interval),
         trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
@@ -267,6 +268,8 @@ class _Run:
 
     def _drop(self, bad_walkers, snapshot):
         """Stop the walkers ``bad_walkers`` (indices) at ``snapshot`` and continue with the others."""
+        import torch
+
         st = self.state
         q0, p0 = snapshot
         for w in bad_walkers:
@@ -274,8 +277,6 @@ class _Run:
             wid = int(st.walker_ids[w])
             self.failed[wid] = (st.step - 1, q0[:, a0:a1].cpu().numpy(), p0[:, a0:a1].cpu().numpy())
         keep = [w for w in range(st.W) if w not in set(bad_walkers)]
-        import torch
-
         widx = torch.as_tensor(keep, dtype=torch.int64, device=st.device)
         heat = self.heat[widx]
         self.E = self.E[:, widx] if self.E is not None else None
@@ -551,8 +552,6 @@ class _Run:
         return self._results()
 
     def _results(self):
-        from ase import Atoms  # noqa: F401 - ASE is required by the structure inputs anyway
-
         st = self.state
         q = st.q.detach().cpu().numpy()
         p = st.p.detach().cpu().numpy()

@@ -9,8 +9,9 @@ its batching, tiling and memory management are used unchanged.
 
 The systems are evaluated in microbatches: consecutive runs of whole systems under the atom budget ``max_atoms``.
 By default one microbatch holds everything, so the engine owns its graph between rebuilds (it tiles a call that
-does not fit in memory by itself), and only an out-of-memory error splits it. Each microbatch keeps a Verlet-skin neighbour list; all are rebuilt
-together when any of them could have missed a pair (:func:`turbomace.neighbors.skin_bound`). An out-of-memory error
+does not fit in memory by itself), and only an out-of-memory error splits it. Each microbatch keeps a Verlet-skin
+neighbour list; all are rebuilt together when any of them could have missed a pair
+(:func:`turbomace.neighbors.skin_bound`). An out-of-memory error
 on CUDA halves the microbatch and evaluates the same coordinates again: the retry is a pure force evaluation (no
 random numbers, no bias, no state change), so it does not change the trajectory.
 
