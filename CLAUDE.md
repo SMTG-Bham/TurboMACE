@@ -167,6 +167,7 @@ and stress.
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy (CUDA also: tile choice, tiled layers' kept/replayed values, each gradient's first writer) |
 | `TM_TILE_KEEP=0/1` | CUDA: initial `engine.keep_tiles` (0 replay, 1 keep tiled layers' backward reads; default automatic) |
 | `TM_AUTO_CKPT=0/1` | CUDA: initial `engine.auto_checkpoint` (0 never, 1 every untiled call with gradients checkpoints; default automatic: an untiled call whose plan does not fit checkpoints, W1) |
+| `TM_H_OFFLOAD=0/1` | CUDA: initial `engine.host_offload` (0 never, 1 every tiled call with gradients keeps its tiled layers' conv inputs in pinned host memory for their backward; default automatic: only when no tile size fits without it) |
 | `TM_RECV_CPT`, `TM_SEND_CPT`, `TM_FWD_CPT` | CUDA: channels per thread in the NVRTC conv receiver/sender/forward kernels (default 2, 2, 1 when C is a multiple of 64; 3, 3, 3 when C is a multiple of 96 but not 64, e.g. MACE-OFF23 small; else 1; 1, 2 or 3 force a value where C allows it; A/B only) |
 | `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module (default: best supported) |
 | `TM_SKIP_GHOSTS=0` | CPU engine with a domain halo: process the ghost rows in every layer instead of sorting them last and skipping them after the first interaction layer (A/B) |
@@ -621,6 +622,29 @@ and stress.
     only without it. `sender_chunk_rows` (#36, default 0): untiled runs do
     the conv sender pass per block of receivers with `build_sender_lists` lists (`chunks`, `c_*`); results
     change at rounding level.
+  - Host offload (`engine.host_offload`, `h_mode`, `TM_H_OFFLOAD`, `cuda_offload.cu`; W1 follow-up): with
+    `h_offload` (automatic: `choose_tile_rows` found no tile size under its margin, `choose_offload` for fixed tile
+    rows, and `h_host_room` sees room in host memory, MemAvailable and the cgroup limits; 1 forces it on tiled
+    calls with gradients), `plan` puts in `h_list` every tiled layer's conv input that nothing but that conv reads
+    after the forward pass (`h_candidate`; `recompute_inputs` then does not recompute it): its device buffer ends
+    after its last forward reader, `h_store` copies it on `h_stream` (beside the forward pass, joined after that
+    reader) to pinned mapped host memory (`h_host`, `h_ensure_host`; no room or a failed allocation re-plans
+    without, i.e. out of memory as before), and in the layer's backward `h_tile` fetches each tile's senders' rows
+    (zero-copy reads, 16-byte words) into a device row cache (`h_cache_glob`, in the arena for that block only,
+    `h_cap` rows: 4x the most distinct senders of a tile, at least 2x those of a 32k-row tile, counted per graph
+    by `h_senders`; it fits in the arena's backward headroom, the arena peaks in the forward). Slots stay filled across
+    tiles (`h_slot`/`h_owner`/`h_stamp`, free slots taken first in first out from `h_head`), so each row crosses
+    PCIe about once per species block of tiles (3.0 rows per graph row on SrTiO3). The conv's replayed forward
+    and receiver pass read H there through senders remapped to slots and the slots' species (`CConv::h_in`,
+    `h_bound`); the sender pass is unchanged, so results are bit-identical at a fixed tile size
+    (`test_host_offload_is_bit_identical`, `test_host_offload_capacity_configuration`). In the offload branch the
+    chooser also counts the graph arrays a fully tiled plan frees before it allocates (`drop`). Not with a domain
+    halo. `host_offload_active`; `memory_report()` `host_offload_pinned` (host bytes) and `host_offload_cache`.
+    OMAT-0 medium fp32: arena 4.57 -> 3.07 KB/atom at the limit, 2.5 KB/atom of pinned host memory, 7-8% slower
+    at a fixed tile size (the fetch at ~24 GB/s; not overlapped with compute).
+  - `build_graph_device` sorts the edges in CUB's double-buffer mode and frees the sort's inputs before the
+    senders are allocated: 16 instead of 32 bytes per edge at its peak (the same stable sort), which with the
+    caller's neighbour list (20 bytes per edge) set the largest graph that could be prepared (W1 follow-up).
   - Large graphs (>= `TM_DEVICE_GRAPH_EDGES`, 2^18) are built on the device with CUB stable radix sorts in the
     host build's order (`build_graph_device`); `prepare_graph` makes the engine own a graph with packed image
     shifts (`ish8`/`ishp`, internal order, no `edge_perm`), and `compute_torch` then takes

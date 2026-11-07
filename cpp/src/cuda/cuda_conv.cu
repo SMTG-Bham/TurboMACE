@@ -939,17 +939,31 @@ using turbomace::cuda_detail::csr_row;
   CUfunction k_fwd(CudaEngineImpl& E) const { return spline_w(E) ? jit_fwd : jit_fwd_wm; }
   CUfunction k_recv(CudaEngineImpl& E) const { return spline_w(E) ? jit_recv : jit_recv_wm; }
   CUfunction k_send(CudaEngineImpl& E) const { return spline_w(E) ? jit_send : jit_send_wm; }
+  // where the forward and the receiver pass read H: graph-sized (NH rows, senders and their species as in the view),
+  // or, when H is in host memory for this layer's backward (cuda_offload.cu), the tile's row cache with each edge's
+  // sender remapped to its cache slot and the slots' species
+  struct HIn {
+    const fp* H;
+    long long NH;
+    const int32_t* snd;
+    const int32_t* sp;
+  };
+  HIn h_in(CudaEngineImpl& E) const {
+    if (E.h_bound == in[0]) return {E.h_buf, (long long)E.h_cap, E.h_snd_v, E.h_csp.p};
+    return {E.val(in[0]).data.p, (long long)E.gv.NH, E.gv.sender.p, E.gv.species_all.p};
+  }
   void forward(CudaEngineImpl& E) override {
     if (E.gv.N == 0) return;
     const DValue& Yv = E.val(in[1]);
+    const HIn hi = h_in(E);
     if (CUfunction kf = k_fwd(E)) {
-      long long Nn = E.gv.N, NHn = E.gv.NH;
+      long long Nn = E.gv.N, NHn = hi.NH;
       int Ci = int(c.C);
       DSpline sp = spl(E);
       WSrc ws = wsrc(E);
-      const void* a_row = E.gv.row_ptr.p; const void* a_snd = E.gv.sender.p; const void* a_sp = E.gv.species_all.p;
+      const void* a_row = E.gv.row_ptr.p; const void* a_snd = hi.snd; const void* a_sp = hi.sp;
       const void* a_spr = E.gv.species.p;
-      const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = E.val(in[0]).data.p;
+      const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = hi.H;
       void* a_O = E.val(out).data.p;
       void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O};
       const long long warps = Nn * ((c.C + 32 * fwd_cpt() - 1) / (32 * fwd_cpt()));
@@ -958,8 +972,8 @@ using turbomace::cuda_detail::csr_row;
       return;
     }
     k_conv_fwd<<<unsigned(E.gv.N * c.slabs), 128, sh_fwd(), E.stream>>>(
-        E.gv.N, E.gv.NH, c, spl(E), wsrc(E), E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
-        E.gv.r.p, Yv.data.p, int(Yv.cols), E.val(in[0]).data.p, E.val(out).data.p);
+        E.gv.N, hi.NH, c, spl(E), wsrc(E), E.gv.row_ptr.p, hi.snd, hi.sp, E.gv.species.p,
+        E.gv.r.p, Yv.data.p, int(Yv.cols), hi.H, E.val(out).data.p);
   }
   // Fused sender pass (opt-in with TM_CONV_FUSE=1, #23 residual): spline weights that do not depend on the edge
   // direction, the whole graph (untiled, no tile view), dE/dH wanted. Whether the graph is symmetric is decided
@@ -1000,14 +1014,15 @@ using turbomace::cuda_detail::csr_row;
                                                            E.g.vec.p, symf.p);
       sym_epoch = E.graph_epoch;
     }
+    const HIn hi = h_in(E);  // (fz needs the whole graph untiled, so never the host offload's cache)
     if (CUfunction kr = fz ? jit_recv_fused : k_recv(E)) {  // NVRTC-specialised kernel
-      long long Nn = E.gv.N, NHn = E.gv.NH;
+      long long Nn = E.gv.N, NHn = hi.NH;
       int Ci = int(c.C), Ji = J;
       DSpline sp = spl(E);
       WSrc ws = wsrc(E);
-      const void* a_row = E.gv.row_ptr.p; const void* a_snd = E.gv.sender.p; const void* a_sp = E.gv.species_all.p;
+      const void* a_row = E.gv.row_ptr.p; const void* a_snd = hi.snd; const void* a_sp = hi.sp;
       const void* a_spr = E.gv.species.p;
-      const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = Hv.data.p;
+      const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = hi.H;
       const void* a_GO = E.val(out).grad.p; void* a_gY = Yv.grad.p; void* a_gr = E.val(E.r_id).grad.p;
       if (fz && J > 1) ghp.ensure(size_t(J) * size_t(E.gv.N) * size_t(c.in_dim));
       void* a_GH = Hv.grad.p; void* a_GHp = fz && J > 1 ? ghp.p : nullptr; const void* a_sym = symf.p;
@@ -1026,8 +1041,8 @@ using turbomace::cuda_detail::csr_row;
     const int Jp = J >= 8 ? 8 : J >= 4 ? 4 : J >= 2 ? 2 : 1;  // template instances
 #define TM_RECV(JJ)                                                                                       \
   k_conv_bwd_recv<JJ><<<unsigned(E.gv.N * JJ), threads, sh_recv, E.stream>>>(                              \
-      E.gv.N, E.gv.NH, c, spl(E), wsrc(E), E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p, \
-      E.gv.r.p, Yv.data.p, nY, Hv.data.p, E.val(out).grad.p, Yv.grad.p, E.val(E.r_id).grad.p)
+      E.gv.N, hi.NH, c, spl(E), wsrc(E), E.gv.row_ptr.p, hi.snd, hi.sp, E.gv.species.p, \
+      E.gv.r.p, Yv.data.p, nY, hi.H, E.val(out).grad.p, Yv.grad.p, E.val(E.r_id).grad.p)
     if (Jp == 8) TM_RECV(8);
     else if (Jp == 4) TM_RECV(4);
     else if (Jp == 2) TM_RECV(2);

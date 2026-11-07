@@ -57,8 +57,13 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
 
 - **fp32** halves the memory of the network values.
 - **Tiling** is automatic: when a system does not fit, interaction layers run over blocks of atoms.
-  MACE-OMAT-0 medium in fp32 runs about 375k atoms of SrTiO3 untiled and 12 million tiled on one 80 GB A100,
-  at some cost in speed.
+  MACE-OMAT-0 medium in fp32 runs about 1.6 million atoms of SrTiO3 untiled and 17 million tiled on one 80 GB
+  A100, at some cost in speed.
+- **Host offload** is automatic too: when no tile size fits, each tiled layer's input features wait in pinned
+  host memory during the layer's backward pass (`model.engine.host_offload`, identical results). MACE-OMAT-0
+  medium fp32 then needs about 3.4 KB of device memory per atom instead of 4.6, so one 80 GB A100 runs 25
+  million atoms of SrTiO3; it costs 2.5 KB of host memory per atom (64 GB at 25 million atoms) and about 7% of
+  speed. On a shared node, ask the scheduler for that much host memory.
 - **`model.engine.checkpointing = True`** recomputes each layer's internals during the backward pass:
   about 1.3x less memory per atom, about 8% slower, identical results. With tiling turned off (`auto_tile = False`) a
   call that would not fit checkpoints by itself (`model.engine.auto_checkpoint`, default automatic): MACE-OMAT-0

@@ -236,6 +236,88 @@ def test_regen_edges_switch():
         e.regen_edges = 2
 
 
+@pytest.mark.parametrize("name", ["residual", "three_layers", "agnesi_zbl"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_host_offload_is_bit_identical(name, precision):
+    """engine.host_offload: tiled layers' conv inputs go to pinned host memory for their backward pass and each tile
+    fetches its senders' rows into a device cache. At a fixed tile size the outputs are the same bits as without
+    it, with layers replaying or keeping, and repeated calls (CUDA graph replay on small systems) agree."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model(**VARIANTS[name])), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+    e = tm.engine
+    assert e.host_offload == -1 and not e.host_offload_active
+    for rows in (7, 40):
+        e.tile_rows = rows
+        for keep in (0, 1):
+            e.keep_tiles = keep
+            e.host_offload = 0
+            ref = tm.compute_graph(g, node_energy=True)
+            assert not e.host_offload_active
+            e.host_offload = 1
+            outs = [tm.compute_graph(g, node_energy=True) for _ in range(3)]
+            assert e.host_offload_active
+            assert e.memory_report()["host_offload_pinned"] > 0
+            for out in outs:
+                for k in ref:
+                    assert np.array_equal(out[k], ref[k]), (rows, keep, k)
+    e.keep_tiles = -1
+    e.host_offload = -1
+    tm.compute_graph(g, node_energy=True)
+    assert not e.host_offload_active  # automatic: the plan fits without it
+    assert e.memory_report()["host_offload_pinned"] == 0  # given back
+    e.tile_rows = 0
+    e.host_offload = 1
+    tm.compute_graph(g, node_energy=True)
+    assert not e.host_offload_active  # untiled: nothing to offload
+    with pytest.raises(ValueError):
+        e.host_offload = 2
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_host_offload_capacity_configuration(precision):
+    """The host offload together with the other switches of the capacity limit (replaying layers, per-tile
+    geometry, lazy tile lists, regenerated edges) gives the same bits as without it."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    diamond, triclinic, _ = sample_structures()
+    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
+    model = export_model(make_model(**VARIANTS["three_layers"]))
+    outs = []
+    for offload in (0, 1):
+        tm = load(model, device="cuda", precision=precision)
+        e = tm.engine
+        e.tile_rows = 128
+        e.keep_tiles = 0
+        e.tile_geometry = 1
+        e.node_virial = 0
+        e.lazy_tile_lists = 1
+        e.regen_edges = 1
+        e.host_offload = offload
+        out = tm.compute(atoms, forces=True, stress=True)
+        again = tm.compute(atoms, forces=True, stress=True)
+        assert e.host_offload_active == bool(offload) and e.tile_lists_lazy
+        for k in out:
+            assert np.array_equal(np.asarray(out[k]), np.asarray(again[k])), (offload, k)
+        outs.append(out)
+    for k in outs[0]:
+        assert np.array_equal(np.asarray(outs[0][k]), np.asarray(outs[1][k])), k
+
+
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_capacity_limit_configuration(precision):
     """The switches the engine picks at the capacity limit (replaying layers, per-tile geometry, lazy tile lists,

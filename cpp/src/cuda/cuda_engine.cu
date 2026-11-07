@@ -499,6 +499,16 @@ void TM_ENGINE::set_auto_checkpoint(int mode) {
 }
 int TM_ENGINE::auto_checkpoint() const { return impl->ckpt_mode; }
 bool TM_ENGINE::checkpoint_active() const { return impl->checkpoint; }
+void TM_ENGINE::set_host_offload(int mode) {
+  if (mode < -1 || mode > 1) throw std::invalid_argument("host_offload must be -1 (auto), 0 or 1");
+  impl->h_mode = mode;
+  impl->choose_key[0] = -1;
+  impl->h_key[0] = -1;
+  impl->plan_key[0] = -1;
+  impl->drop_graph();
+}
+int TM_ENGINE::host_offload() const { return impl->h_mode; }
+bool TM_ENGINE::host_offload_active() const { return !impl->h_list.empty(); }
 void TM_ENGINE::set_tile_rows(int64_t rows) {
   impl->require_usable();
   if (rows < 0) throw std::invalid_argument("tile_rows must be non-negative (0 turns tiling off)");
@@ -679,6 +689,8 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
                     bytes(E.tile_gr);
   m["node_forces"] = bytes(E.f_int) + bytes(E.w_node) + bytes(E.tile_w) + bytes(E.vir_acc);
   m["tile_rows_active"] = E.active_tile_rows;
+  m["host_offload_cache"] = E.h_held();                               // device: the row cache's bookkeeping
+  m["host_offload_pinned"] = int64_t(E.h_host_n * sizeof(*E.h_host));  // host memory, not device
   size_t free_b = 0, total_b = 0;
   if (cudaSetDevice(E.device) == cudaSuccess && cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
     m["device_used"] = int64_t(total_b - free_b);
@@ -892,11 +904,14 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     const bool ckpt_prev = E.checkpoint;
     E.checkpoint = E.ckpt_user;  // the choices below estimate the plan the user asked for
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
-    if (rows == 0 && E.auto_tile) rows = E.choose_tile_rows(N, Ne, grads);
+    const bool chooser_rows = rows == 0 && E.auto_tile;
+    if (chooser_rows) rows = E.choose_tile_rows(N, Ne, grads);  // (also decides the host offload)
     // a domain's ghosts (#40): tiled layers cover only the owned rows; untiled, one tile of them
     const bool skip_ghosts = !E.cover_full && E.tile_cover() < N;
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
     E.active_tile_rows = rows > 0 && rows < N ? rows : 0;
+    if (!E.active_tile_rows || !grads) E.h_offload = false;
+    else if (!chooser_rows || E.chosen_rows <= 0) E.h_offload = E.choose_offload(N, Ne, grads, E.active_tile_rows);
     // untiled and the plan does not fit (tiling off, or the user's tile rows 0): checkpoint this call (W1)
     // (when the tile chooser picked untiled, the same estimate already found that it fits)
     const bool chooser_ran = E.tile_rows == 0 && E.auto_tile && !skip_ghosts;
@@ -1044,6 +1059,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       prof.begin("fwd " + E.ops[size_t(i)]->tag);
       E.ops[size_t(i)]->forward(E);
       prof.end();
+      if (!E.h_list.empty()) E.h_store(i);  // conv inputs to host memory (cuda_offload.cu)
       ++i;
       continue;
     }
@@ -1073,6 +1089,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     }
     E.tile_bind(ts, false);
     E.full_view();
+    if (!E.h_list.empty()) E.h_store(ts.last);
     i = ts.last + 1;
   }
   prof.begin("sys_energy");
@@ -1159,6 +1176,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       prof.begin("tile bwd zero block");
       zero(ts.zero_block);
       prof.end();
+      const int hk = E.h_seg.empty() ? -1 : E.h_seg[size_t(ti)];  // this layer's input is in host memory
+      if (hk >= 0) E.h_begin(hk);
+      int tid = 0;
       std::vector<std::pair<fp*, int64_t>> local_grads;
       for (const auto& t : E.tiles) {
         const int64_t nt = t.n1 - t.n0;
@@ -1171,6 +1191,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         if (E.geo_tiled) E.tile_geom(t, true);
         if (E.y_tiled) E.tile_sph(t, true);
         prof.end();
+        if (hk >= 0) {
+          prof.begin("tile bwd host fetch");
+          E.h_tile(t, tid, hk);
+          prof.end();
+        }
+        ++tid;
         prof.begin("tile bwd copy in/zero");
         for (int v : ts.bwd_gather)
           E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
@@ -1231,6 +1257,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       }
       E.tile_bind(ts, false);
       E.full_view();
+      E.h_bound = -1;
+      if (hk >= 0) E.h_end(hk);
       for (int hv : E.halo_values(ts.first)) {  // ghost rows' gradients to their owners (#38)
         prof.begin("halo reverse");
         E.halo_exchange(hv, true);

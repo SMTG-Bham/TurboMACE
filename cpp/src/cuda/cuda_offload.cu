@@ -1,0 +1,373 @@
+// CUDA engine, host offload of tiled layers' conv inputs (engine.host_offload; see cuda_engine_impl.cuh).
+//
+// At the capacity limit of tiled runs the node arena holds a layer's input H, its gradient and a skip connection's
+// gradient during that layer's backward. H cannot share memory with dE/dH: every tile's backward reads H at its
+// senders (the replayed conv forward rebuilds what the symmetric contraction's backward reads, then the receiver
+// pass), until the last tile. With the offload, H is copied to pinned host memory once its last forward reader has
+// run (on a second stream, beside the rest of the forward pass), its device buffer ends there, and each tile of
+// the layer's backward fetches the rows of its senders into a device cache: one slot per row, slots kept from tile
+// to tile, so only rows the previous tiles did not hold cross PCIe (consecutive tiles share most senders). The conv
+// reads H in the cache through each edge's sender remapped to its slot (CConv::h_in), so every sum keeps its order
+// and the results are bit-identical.
+
+#include "cuda_engine_impl.cuh"
+
+namespace turbomace {
+using namespace TM_NS;
+
+namespace {
+
+constexpr int kHBlocks = 16;
+struct HBlocks {  // irreps blocks of H: offsets in the host (N rows) and cache (cap rows) layouts, row widths
+  int n = 0;
+  int64_t src_off[kHBlocks], dst_off[kHBlocks], dim[kHBlocks];
+  int vec[kHBlocks];  // the block's rows can be copied in 16-byte words
+};
+
+// distinct senders of one tile: mark[s] holds the last tile that counted s (tiles run one after another)
+__global__ void k_hc_count(int64_t ne, const int32_t* __restrict__ snd, int32_t* mark, int32_t* cnt, int tid) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  bool first = false;
+  if (i < ne) first = atomicExch(&mark[snd[i]], tid) != tid;
+  const unsigned m = __ballot_sync(0xffffffffu, first);
+  if ((threadIdx.x & 31) == 0 && m) atomicAdd(cnt, __popc(m));
+}
+
+// the tile's senders already cached keep their slot (stamped with this tile); the others are misses
+__global__ void k_hc_mark(int64_t nsnd, const int32_t* __restrict__ snodes, const int32_t* __restrict__ slot,
+                          int32_t* stamp, int32_t* miss, int tid) {
+  const int64_t b = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (b > nsnd) return;
+  if (b == nsnd) {  // so that the exclusive sum's last element is the miss count
+    miss[b] = 0;
+    return;
+  }
+  const int sl = slot[snodes[b]];
+  if (sl >= 0) stamp[sl] = tid;
+  miss[b] = sl < 0;
+}
+
+// slots this tile does not need (empty, or holding rows of earlier tiles only) are free; they are listed from the
+// cache's head on (*head: the slot after the last one filled), so the rows fetched longest ago go first
+__global__ void k_hc_free(int64_t cap, const int32_t* __restrict__ stamp, const int32_t* __restrict__ head,
+                          int32_t* fre, int tid) {
+  const int64_t r = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (r < cap) fre[r] = stamp[(*head + r) % cap] != tid;
+  else if (r == cap) fre[r] = 0;
+}
+
+__global__ void k_hc_flist(int64_t cap, const int32_t* __restrict__ fre, const int32_t* __restrict__ fidx,
+                           const int32_t* __restrict__ head, int32_t* flist) {
+  const int64_t r = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (r < cap && fre[r]) flist[fidx[r]] = int32_t((*head + r) % cap);
+}
+
+// the k-th miss takes the k-th free slot; its previous row (not a sender of this tile) loses it. owner[sl] = s
+// exactly when slot[s] = sl, so an evicted row is never one of this tile's misses. The last miss moves the head.
+__global__ void k_hc_assign(int64_t nsnd, int64_t cap, const int32_t* __restrict__ snodes,
+                            const int32_t* __restrict__ miss, const int32_t* __restrict__ midx,
+                            const int32_t* __restrict__ flist, const int32_t* __restrict__ species, int32_t* slot,
+                            int32_t* owner, int32_t* stamp, int32_t* csp, int32_t* head, unsigned long long* fetched,
+                            int tid) {
+  const int64_t b = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (b >= nsnd || !miss[b]) return;
+  const int s = snodes[b], sl = flist[midx[b]];
+  const int old = owner[sl];
+  if (old >= 0) slot[old] = -1;
+  owner[sl] = s;
+  slot[s] = sl;
+  stamp[sl] = tid;
+  csp[sl] = species[s];
+  if (midx[b] == midx[nsnd] - 1) {  // (nobody else reads the head in this kernel)
+    *head = int32_t((sl + 1) % cap);
+    *fetched += (unsigned long long)midx[nsnd];
+  }
+}
+
+// rows of the misses from host memory (mapped, read over PCIe) into their slots, one block per sender
+__global__ void k_hc_copy(int64_t nsnd, const int32_t* __restrict__ snodes, const int32_t* __restrict__ miss,
+                          const int32_t* __restrict__ slot, HBlocks hb, const fp* __restrict__ host,
+                          fp* __restrict__ cache) {
+  const int64_t b = blockIdx.x;
+  if (b >= nsnd || !miss[b]) return;
+  const int64_t s = snodes[b], sl = slot[s];
+  for (int k = 0; k < hb.n; ++k) {
+    const int64_t dim = hb.dim[k];
+    const fp* src = host + hb.src_off[k] + s * dim;
+    fp* dst = cache + hb.dst_off[k] + sl * dim;
+    if (hb.vec[k]) {
+      const int64_t n4 = dim * int64_t(sizeof(fp)) / 16;
+      const uint4* s4 = reinterpret_cast<const uint4*>(src);
+      uint4* d4 = reinterpret_cast<uint4*>(dst);
+      for (int64_t j = threadIdx.x; j < n4; j += blockDim.x) d4[j] = s4[j];
+    } else {
+      for (int64_t j = threadIdx.x; j < dim; j += blockDim.x) dst[j] = src[j];
+    }
+  }
+}
+
+// each tile edge's sender as its cache slot
+__global__ void k_hc_remap(int64_t ne, const int32_t* __restrict__ snd, const int32_t* __restrict__ slot,
+                           int32_t* csnd) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < ne) csnd[i] = slot[snd[i]];
+}
+
+int64_t read_i64(const std::string& path) {
+  FILE* f = std::fopen(path.c_str(), "r");
+  if (!f) return -1;
+  char buf[64] = {0};
+  const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
+  std::fclose(f);
+  if (!n || buf[0] < '0' || buf[0] > '9') return -1;  // "max": no limit at this level
+  return std::strtoll(buf, nullptr, 10);
+}
+
+// Host memory this process can still use: MemAvailable, and the room under every memory limit of its cgroup and
+// the cgroup's ancestors (a Slurm job's limit sits on an ancestor of the task's cgroup); -1 when unknown.
+int64_t host_available() {
+  int64_t avail = -1;
+  if (FILE* f = std::fopen("/proc/meminfo", "r")) {
+    char line[256];
+    long long kb = 0;
+    while (std::fgets(line, sizeof line, f))
+      if (std::sscanf(line, "MemAvailable: %lld kB", &kb) == 1) {
+        avail = int64_t(kb) * 1024;
+        break;
+      }
+    std::fclose(f);
+  }
+  if (FILE* f = std::fopen("/proc/self/cgroup", "r")) {
+    char line[4096];
+    while (std::fgets(line, sizeof line, f)) {
+      std::string s(line);
+      while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+      const size_t a = s.find(':'), b = a == std::string::npos ? a : s.find(':', a + 1);
+      if (b == std::string::npos) continue;
+      const std::string ctl = "," + s.substr(a + 1, b - a - 1) + ",";
+      std::string path = s.substr(b + 1), base, lim, use;
+      if (ctl == ",,") {  // cgroup v2
+        base = "/sys/fs/cgroup";
+        lim = "/memory.max";
+        use = "/memory.current";
+      } else if (ctl.find(",memory,") != std::string::npos) {  // cgroup v1
+        base = "/sys/fs/cgroup/memory";
+        lim = "/memory.limit_in_bytes";
+        use = "/memory.usage_in_bytes";
+      } else {
+        continue;
+      }
+      for (;;) {
+        const std::string dir = base + (path == "/" ? "" : path);
+        const int64_t L = read_i64(dir + lim), U = read_i64(dir + use);
+        if (L > 0 && U >= 0 && L < (int64_t(1) << 60)) {
+          const int64_t room = std::max<int64_t>(0, L - U);
+          avail = avail < 0 ? room : std::min(avail, room);
+        }
+        if (path.empty() || path == "/") break;
+        const size_t k = path.rfind('/');
+        path = k == 0 || k == std::string::npos ? "/" : path.substr(0, k);
+      }
+    }
+    std::fclose(f);
+  }
+  return avail;
+}
+
+}  // namespace
+
+// The most distinct senders of any tile of `rows` receivers (the row cache's size), counted once per graph for
+// this and every power-of-two size the tile chooser tries, from the stored senders. Without them (dropped for
+// regeneration) the largest tile's edge count bounds it.
+int64_t CudaEngineImpl::h_senders(int64_t R) {
+  const int64_t NA = tile_cover(), N = g.N;
+  if (h_nsnd_key[0] != version || h_nsnd_key[1] != NA) {
+    h_nsnd.clear();
+    h_nsnd_key[0] = version;
+    h_nsnd_key[1] = NA;
+  }
+  if (auto it = h_nsnd.find(R); it != h_nsnd.end()) return it->second;
+  if (R <= 0 || NA <= 0) return 0;
+  if (!g.sender.p || int64_t(row_ptr_h.size()) < NA + 1) {
+    int64_t b = 0;
+    for (int64_t n0 = 0; n0 < NA && int64_t(row_ptr_h.size()) > NA; n0 += R)
+      b = std::max(b, std::min(N, row_ptr_h[size_t(std::min(NA, n0 + R))] - row_ptr_h[size_t(n0)]));
+    return int64_t(row_ptr_h.size()) > NA ? b : N;
+  }
+  std::vector<int64_t> want{R};
+  for (int64_t r = 1024; r <= (int64_t(1) << 15); r *= 2)
+    if (r != R && r < N && !h_nsnd.count(r)) want.push_back(r);
+  int64_t T = 0;
+  for (int64_t r : want) T += (NA + r - 1) / r;
+  h_slot.ensure_exact(size_t(std::max<int64_t>(N, 1)));
+  h_cnt.ensure_exact(size_t(std::max<int64_t>(T, 1)));
+  CK(cudaMemsetAsync(h_slot.p, 0xff, size_t(N) * sizeof(int32_t), stream));
+  CK(cudaMemsetAsync(h_cnt.p, 0, size_t(T) * sizeof(int32_t), stream));
+  int tid = 0;
+  for (int64_t r : want)
+    for (int64_t n0 = 0; n0 < NA; n0 += r, ++tid) {
+      const int64_t e0 = row_ptr_h[size_t(n0)], e1 = row_ptr_h[size_t(std::min(NA, n0 + r))];
+      if (e1 > e0)
+        k_hc_count<<<nblocks(e1 - e0, 256), 256, 0, stream>>>(e1 - e0, g.sender.p + e0, h_slot.p, h_cnt.p + tid, tid);
+    }
+  std::vector<int32_t> cnt(static_cast<size_t>(T));
+  CK(cudaMemcpyAsync(cnt.data(), h_cnt.p, size_t(T) * sizeof(int32_t), cudaMemcpyDeviceToHost, stream));
+  CK(cudaStreamSynchronize(stream));
+  tid = 0;
+  for (int64_t r : want) {
+    int64_t m = 0;
+    for (int64_t n0 = 0; n0 < NA; n0 += r) m = std::max<int64_t>(m, cnt[size_t(tid++)]);
+    h_nsnd[r] = m;
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "host offload: tiles of %lld rows have at most %lld senders\n", (long long)r, (long long)m);
+  }
+  return h_nsnd[R];
+}
+
+int64_t CudaEngineImpl::h_held() const {
+  int64_t s = 0;
+  for (const auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd,
+                        &h_cnt, &h_head})
+    s += int64_t(b->n * sizeof(int32_t));
+  return s + int64_t(h_tmp.n);
+}
+
+// Room for `bytes` of pinned host memory (counting what the offload already holds), keeping 4 GiB or a tenth free.
+bool CudaEngineImpl::h_host_room(int64_t bytes) const {
+  const int64_t avail = host_available();
+  if (avail < 0) return true;  // unknown: the pinned allocation decides
+  const double room = double(avail) + double(h_host_n * sizeof(fp));
+  return double(bytes) + std::max(4.0 * 1073741824.0, 0.1 * room) <= room;
+}
+
+bool CudaEngineImpl::h_ensure_host(int64_t bytes) {
+  const size_t n = size_t(bytes) / sizeof(fp);
+  if (h_host && h_host_n >= n) return true;
+  if (!h_host_room(bytes)) return false;
+  h_free_host();
+  void* p = nullptr;
+  if (cudaHostAlloc(&p, std::max<size_t>(size_t(bytes), 16), cudaHostAllocMapped) != cudaSuccess) {
+    (void)cudaGetLastError();  // not sticky: the call plans without the offload
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "host offload: pinned allocation of %.2f GiB failed\n", double(bytes) / 1073741824.0);
+    return false;
+  }
+  void* d = nullptr;
+  if (cudaHostGetDevicePointer(&d, p, 0) != cudaSuccess) {
+    (void)cudaGetLastError();
+    cudaFreeHost(p);
+    return false;
+  }
+  h_host = static_cast<fp*>(p);
+  h_host_dev = static_cast<fp*>(d);
+  h_host_n = n;
+  stale_graph();  // a captured graph copies to the old buffer
+  return true;
+}
+
+void CudaEngineImpl::h_free_host() {
+  if (stream) CK(cudaStreamSynchronize(stream));  // nothing may still read or fill these
+  if (h_stream) CK(cudaStreamSynchronize(h_stream));
+  if (h_host) CK(cudaFreeHost(h_host));
+  h_host = h_host_dev = nullptr;
+  h_host_n = 0;
+  for (auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd,
+                  &h_cnt, &h_head})
+    *b = DBuf<int32_t>();
+  h_tmp = DBuf<char>();
+  h_stat = DBuf<unsigned long long>();
+  stale_graph();
+}
+
+// After op's forward (or the tiled block ending at op): an offloaded value whose producer this was is copied to
+// host memory on h_stream, beside the next ops (which only read it); after its last forward reader the compute
+// stream waits for the copy, so the buffer can be reused from there on.
+void CudaEngineImpl::h_store(int op) {
+  for (size_t k = 0; k < h_list.size(); ++k) {
+    const HOff& h = h_list[k];
+    if (h.from == op) {
+      if (!h_stream) CK(cudaStreamCreateWithFlags(&h_stream, cudaStreamNonBlocking));
+      while (h_ev.size() < 2 * h_list.size()) {
+        cudaEvent_t e = nullptr;
+        CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+        h_ev.push_back(e);
+      }
+      CK(cudaEventRecord(h_ev[2 * k], stream));
+      CK(cudaStreamWaitEvent(h_stream, h_ev[2 * k], 0));
+      CK(cudaMemcpyAsync(h_host + h.host_off, data_fwd[size_t(h.v)],
+                         size_t(g.N * values[size_t(h.v)].width()) * sizeof(fp), cudaMemcpyDeviceToHost, h_stream));
+      CK(cudaEventRecord(h_ev[2 * k + 1], h_stream));
+    }
+    if (h.after == op) CK(cudaStreamWaitEvent(stream, h_ev[2 * k + 1], 0));
+  }
+}
+
+void CudaEngineImpl::h_begin(int /*k*/) {
+  CK(cudaMemsetAsync(h_slot.p, 0xff, size_t(g.N) * sizeof(int32_t), stream));
+  CK(cudaMemsetAsync(h_owner.p, 0xff, size_t(h_cap + 1) * sizeof(int32_t), stream));
+  CK(cudaMemsetAsync(h_stamp.p, 0xff, size_t(h_cap + 1) * sizeof(int32_t), stream));
+  CK(cudaMemsetAsync(h_head.p, 0, sizeof(int32_t), stream));
+  CK(cudaMemsetAsync(h_stat.p, 0, sizeof(unsigned long long), stream));
+}
+
+void CudaEngineImpl::h_end(int k) {
+  h_bound = -1;
+  if (!env_flag("TM_DEBUG")) return;
+  unsigned long long rows = 0;
+  CK(cudaMemcpyAsync(&rows, h_stat.p, sizeof rows, cudaMemcpyDeviceToHost, stream));
+  CK(cudaStreamSynchronize(stream));
+  const double w = double(values[size_t(h_list[size_t(k)].v)].width());
+  fprintf(stderr, "host offload: value %d: %llu rows fetched (%.2f per row of the graph, %.2f GB), cache %lld rows\n",
+          h_list[size_t(k)].v, rows, double(rows) / double(std::max<int64_t>(g.N, 1)),
+          double(rows) * w * double(sizeof(fp)) / 1e9, (long long)h_cap);
+}
+
+// This tile's senders (gv.snodes, from its sender lists) into the row cache, and each edge's sender as its slot.
+void CudaEngineImpl::h_tile(const Tile& t, int tid, int k) {
+  const HOff& h = h_list[size_t(k)];
+  const DValue& d = values[size_t(h.v)];
+  const int64_t nsnd = gv.n_snd, e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+  if (nsnd > h_cap) throw cuda_detail::RuntimeError("host offload: a tile has more senders than the row cache");
+  fp* const cache = h_cache_glob[size_t(h.v)];
+  if (nsnd) {
+    k_hc_mark<<<nblocks(nsnd + 1, 256), 256, 0, stream>>>(nsnd, gv.snodes.p, h_slot.p, h_stamp.p, h_miss.p, tid);
+    k_hc_free<<<nblocks(h_cap + 1, 256), 256, 0, stream>>>(h_cap, h_stamp.p, h_head.p, h_free.p, tid);
+    size_t tb = h_tmp.n;
+    CK(cub::DeviceScan::ExclusiveSum(h_tmp.p, tb, h_miss.p, h_midx.p, int(nsnd + 1), stream));
+    tb = h_tmp.n;
+    CK(cub::DeviceScan::ExclusiveSum(h_tmp.p, tb, h_free.p, h_fidx.p, int(h_cap + 1), stream));
+    k_hc_flist<<<nblocks(h_cap, 256), 256, 0, stream>>>(h_cap, h_free.p, h_fidx.p, h_head.p, h_flist.p);
+    k_hc_assign<<<nblocks(nsnd, 256), 256, 0, stream>>>(nsnd, h_cap, gv.snodes.p, h_miss.p, h_midx.p, h_flist.p,
+                                                         g.species.p, h_slot.p, h_owner.p, h_stamp.p, h_csp.p, h_head.p,
+                                                         h_stat.p, tid);
+    const int64_t N = g.N;
+    auto aligned = [](int64_t elems) { return elems * int64_t(sizeof(fp)) % 16 == 0; };
+    HBlocks hb;
+    auto flush = [&] {
+      if (hb.n)
+        k_hc_copy<<<unsigned(nsnd), 128, 0, stream>>>(nsnd, gv.snodes.p, h_miss.p, h_slot.p, hb,
+                                                      h_host_dev + h.host_off, cache);
+      hb.n = 0;
+    };
+    auto add = [&](int64_t off, int64_t dim) {
+      if (hb.n == kHBlocks) flush();
+      hb.src_off[hb.n] = N * off;
+      hb.dst_off[hb.n] = h_cap * off;
+      hb.dim[hb.n] = dim;
+      hb.vec[hb.n] = aligned(dim) && aligned(N * off) && aligned(h_cap * off) && aligned(h.host_off) &&
+                     reinterpret_cast<uintptr_t>(cache) % 16 == 0 && reinterpret_cast<uintptr_t>(h_host_dev) % 16 == 0;
+      ++hb.n;
+    };
+    if (d.kind == Kind::NodeFeat)
+      for (size_t q = 0; q < d.ir.b.size(); ++q) add(d.ir.b[q].off, d.ir.block_dim(int(q)));
+    else
+      add(0, d.cols);
+    flush();
+  }
+  if (ne) k_hc_remap<<<nblocks(ne, 256), 256, 0, stream>>>(ne, gv.sender.p + e0, h_slot.p, h_csnd.p);
+  h_bound = h.v;
+  h_buf = cache;
+  h_snd_v = h_csnd.p - e0;  // kernels index senders by the global edge id
+}
+
+}  // namespace turbomace

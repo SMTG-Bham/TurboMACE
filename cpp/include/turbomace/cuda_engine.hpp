@@ -44,6 +44,12 @@ class CudaEngine {
   void set_auto_checkpoint(int mode);
   int auto_checkpoint() const;
   bool checkpoint_active() const;
+  // Tiled runs with gradients: -1 move the tiled layers' conv inputs to pinned host memory for their backward
+  // pass only when no tile size fits in device memory without it (default), 0 never, 1 always. Same results.
+  // host_offload_active: what the last call did.
+  void set_host_offload(int mode);
+  int host_offload() const;
+  bool host_offload_active() const;
   // Run interaction layers over tiles of this many receivers (0: off, the default): only each layer's
   // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
   void set_tile_rows(int64_t rows);
@@ -178,6 +184,12 @@ class CudaEngineF32 {
   void set_auto_checkpoint(int mode);
   int auto_checkpoint() const;
   bool checkpoint_active() const;
+  // Tiled runs with gradients: -1 move the tiled layers' conv inputs to pinned host memory for their backward
+  // pass only when no tile size fits in device memory without it (default), 0 never, 1 always. Same results.
+  // host_offload_active: what the last call did.
+  void set_host_offload(int mode);
+  int host_offload() const;
+  bool host_offload_active() const;
   // Run interaction layers over tiles of this many receivers (0: off, the default): only each layer's
   // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
   void set_tile_rows(int64_t rows);
