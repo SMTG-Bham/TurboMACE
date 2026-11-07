@@ -599,12 +599,16 @@ __attribute__((visibility("default"))) int tmg_neighbors(int64_t N, const double
                 const int64_t j = q.atom;
                 if (j == i && q.S[0] == 0 && q.S[1] == 0 && q.S[2] == 0) continue;
                 int64_t S[3];
-                bool coincident = true;
                 for (int k = 0; k < 3; ++k) S[k] = int64_t(q.S[k]) - wrap[3 * j + k] + wrap[3 * i + k];
-                for (int k = 0; k < 3; ++k) {
-                  const double image = S[0] * cell[k] + S[1] * cell[3 + k] + S[2] * cell[6 + k];
-                  coincident = coincident && pos[3 * j + k] - pos[3 * i + k] + image == 0;
-                }
+                // Exact check of the original displacement only for pairs that are (nearly) on top of
+                // each other after wrapping: wrapping moves points by rounding (~1e-15 relative), so a
+                // zero original displacement always gives a wrapped distance far below this bound.
+                bool coincident = d2 < 1e-12 * rc2;
+                if (coincident)
+                  for (int k = 0; k < 3; ++k) {
+                    const double image = S[0] * cell[k] + S[1] * cell[3 + k] + S[2] * cell[6 + k];
+                    coincident = coincident && pos[3 * j + k] - pos[3 * i + k] + image == 0;
+                  }
                 if (coincident && cerr[chunk].empty())
                   cerr[chunk] = "neighbour list: coincident atoms " + std::to_string(i) + " and " + std::to_string(j);
                 B.J.push_back(int32_t(j));
