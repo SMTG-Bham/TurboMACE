@@ -57,6 +57,11 @@ In fp64 on CUDA, convolution backward passes whose specialised kernel needs very
 kernels, each over part of the paths (`TM_CONV_SPLIT`): about 3% faster from 100k atoms on MACE-OMAT-0 medium,
 no change at 1000 atoms. In fp32 splitting was slower, so it is not used.
 
+fp64 spline tables on CUDA store each row as two planes, the (a, b) coefficients of every column and then the
+(c, d) coefficients (`TM_SPLINE_PLANES=0` for the interleaved layout), so each 16-byte coefficient load of a warp
+reads one contiguous span: 2-3.5% faster per fp64 call on MACE-OMAT-0 medium from 1000 to 1M atoms, results
+bit-identical.
+
 ## Choosing settings for memory
 
 On CUDA, `relax`, `md` and `compute` size their batches from the free device memory and halve the batch

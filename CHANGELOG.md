@@ -29,6 +29,20 @@ positions and a new neighbour list every call; switches A/B in the same job).
 - Tried and not kept (TODO.md): keeping the conv chain's output of as many leading tiles as memory allows
   (partial keep, 0.4% at 4.0M atoms; bit-identical but little memory is left over).
 
+### fp64 spline rows in two planes (W3)
+
+- **CUDA fp64 spline rows are stored as two planes** (`TM_SPLINE_PLANES=0` for the old layout; `cuda_radial.cu`
+  fills them, `DeviceSpline::coef` reads them through `cstride`/`cdoff`): each row holds the (a, b) pairs of
+  all columns, then the (c, d) pairs, instead of [n_out][4]. A warp's two 16-byte loads of a column then each
+  read one contiguous 512-byte span instead of half of every 32-byte sector of a 1 KB span. Same values and
+  arithmetic, so results are bit-identical; fp32 keeps its one float4 per column. MACE-OMAT-0 medium fp64 on
+  SrTiO3 (A100-80, E+F+S, steady-state `compute()`, alternating A/B in one job): 1080 atoms device time 6.76 ->
+  6.51 ms (-3.5%), 102k atoms 558.9 -> 541.9 ms (-3.0%, three pairs), 1.01M atoms 5627 -> 5458 ms (-3.0%, two
+  pairs); with the fp64 rule of PR #68 (`TM_RECV_CPT=1`, split sender only) 541.5 -> 528.0 ms (-2.5%) and 5445
+  -> 5328 ms (-2.1%). fp32 unchanged.
+- Measured and not kept (TODO.md): spline-coefficient load cache hints, edge-loop pipelining of the spline
+  location and L2 prefetch of the next edge's coefficient lines.
+
 ### Split conv kernels for fp64 backward passes (W3)
 
 - **The NVRTC conv receiver and sender passes can run as one kernel per group of paths** (`TM_CONV_SPLIT`,
