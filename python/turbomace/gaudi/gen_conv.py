@@ -814,6 +814,32 @@ def shuffle_patterns():
     return p.view(np.float32).reshape(3, 64)
 
 
+def broadcast_patterns():
+    """[8, 64] float32 rows holding the byte patterns of v_f32_shuffle_b that give every lane lane k of the
+    lower group of its dual group (k = 0..7): with a vector's first dual group copied to all four and, for
+    lanes 8..15, its groups swapped, one shuffle broadcasts one of its first 16 lanes (y_broadcast)."""
+    import numpy as np
+    p = np.zeros((8, 256), np.uint8)
+    for k in range(8):
+        p[k, 0::4] = k | 0x80
+    return p.view(np.float32).reshape(8, 64)
+
+
+def y_broadcast(src: str, idx: Sequence[int], name: str = "yb") -> List[str]:
+    """TPC-C lines broadcasting lanes ``idx`` (< 16) of vector ``src`` to whole vectors ``{name}{i}``, one per
+    entry of idx (needs ``bp``, broadcast_patterns, in local memory): one dual-group copy, one group swap if
+    any lane is >= 8, then one shuffle per lane. Used instead of 16 scalar loads of an edge's harmonics,
+    which cost about 2.2 ns per edge in the Z kernels (scalar global loads issue about one per 6 cycles)."""
+    L = [f"const float64 {name}_lo = {_dg(src, (0, 0, 0, 0), range(4), src)};"]
+    if any(m >= 8 for m in idx):
+        L.append(f"const float64 {name}_hi = v_f32_mov_group_b({name}_lo, 0xFFFFFFFF, "
+                 f"SW_GROUP0_EN|SW_GROUP1_EN|{_ALLDG}, {name}_lo, 1, 0);")
+    for i, m in enumerate(idx):
+        base = f"{name}_lo" if m < 8 else f"{name}_hi"
+        L.append(f"const float64 {name}{i} = v_f32_shuffle_b({base}, bp[{m % 8}], 0, {base}, 1, 0);")
+    return L
+
+
 def generate_segment_sum(spec: ConvSpec, prefetch: bool = True) -> Tuple[str, Dict]:
     """Return (TPC-C source, metadata) for dE/dH = sum of the receiver pass's P rows by sender.
 
@@ -979,6 +1005,276 @@ def generate_radial_hidden(backward: bool = False, prefetch: str = None, strided
     w("}")
     return "\n".join(L) + "\n", {"backward": backward, "prefetch": prefetch, "strided": strided}
 
+
+
+# --------------------------------------------------------------------------------------------------
+# Element-factorised conv (the "Z path", MACE's first conv). When the conv input depends only on the
+# sender's element (one 0e block: the up-projected embedding) and R = h3 W (an R1-eligible radial
+# group), the conv factorises through the 64-wide last hidden layer h3:
+#     out[n][ob][M][c] = sum_s sum_j Z[n][m][s][j] W'_{s,k}[j][c]      (m = sh_off_k + M)
+#     Z[n][m][s][j]    = sum_{e: rcv(e) = n, elem(snd(e)) = s} Y[e][m] h3(r_e)[j]
+#     W'_{s,k}[j][c]   = cg_k W[j][w_off_k - col0 + c] h_s[c]
+# for convs whose every out block is written by one instruction that copies a harmonic block (triples
+# (M, 0, M, cg_k), species_z_rows). Per edge that is one 64-wide spline row and one vector MAC per
+# harmonic (the edge kernel) instead of the full tensor product; the rest is one GEMM per out block with
+# K = P*64 for the P elements present. Backward: dZ = G W'^T (GEMMs), then per edge
+#     dE/dY[e][m] = <dZ[n][m][s], h3(r_e)>,   dE/dt[e] = <sum_m Y[e][m] dZ[n][m][s], dh3/dt(r_e)>.
+#    Z, dZ  [P*64, N*rows_out]  row N*roff_ob + n*d + M as the conv output; element s at columns s*64
+#    esp    [E] int32           local element (0..P-1) of each edge's sender (host graph prep)
+#    hid    [64, n_int*4]       h3 spline (generate_radial_hidden's table)
+#    gyr    [64, E]             receiver kernel output as the R0 receiver pass (reduce_lanes(len(rows), True))
+# --------------------------------------------------------------------------------------------------
+Z_MAX_ELEMENTS = 12  # Z accumulators / staged dZ rows in VLM: 4 KB per element
+
+
+def species_z_rows(spec: ConvSpec) -> List[Tuple[int, int, int, int]]:
+    """(harmonic m, out row offset, out block size d, component M) of every harmonic an element-factorised
+    conv reads, by m; raises NotImplementedError when the conv is not of that form (see above)."""
+    if spec.in_l != [0]:
+        raise NotImplementedError("the Z path needs a single 0e input block")
+    rows, seen = [], set()
+    for ins in spec.instrs:
+        d = 2 * spec.out_l[ins.out_block] + 1
+        if ins.in_block != 0 or ins.out_block in seen:
+            raise NotImplementedError("the Z path needs one instruction per out block")
+        seen.add(ins.out_block)
+        if sorted((M, m1, m2) for M, m1, m2, _ in ins.triples) != [(M, 0, M) for M in range(d)]:
+            raise NotImplementedError("the Z path needs instructions that copy a harmonic block")
+        if len({cg for *_, cg in ins.triples}) != 1:
+            raise NotImplementedError("the Z path needs one CG value per instruction")
+        rows += [(ins.sh_off + M, spec.roff_out[ins.out_block], d, M) for M in range(d)]
+    if len(seen) != len(spec.out_l) or len({r[0] for r in rows}) != len(rows) or len(rows) > 16:
+        raise NotImplementedError("the Z path needs every out block written once from distinct harmonics")
+    return sorted(rows)
+
+
+def _z_edge_scalars(w, n_sp: int, first: bool) -> None:
+    """The Z kernels' per-edge scalars (spline interval, t and, with several elements, the sender's
+    element from ``esp``), loaded one edge ahead. ``esp`` is written by the host graph prep: on the card
+    lsp[snd[e]] would be a scattered scalar load (about 15 ns per edge, measured)."""
+    ld_i = lambda t: f"s_i32_ld_g((__global__ int*)gen_addr(ci, {t}))"
+    ld_f = lambda t: f"s_f32_ld_g((__global__ float*)gen_addr(ci, {t}))"
+    if first:
+        w(f"    ci[0] = p0; int rw_n = {ld_i('erow')} * 4; float tt_n = {ld_f('et')};")
+        if n_sp > 1:
+            w(f"    int sp_n = {ld_i('esp')};")
+        return
+    w("        const int rw = rw_n; const float tt = tt_n;")
+    if n_sp > 1:
+        w("        const int ab = sp_n;")
+    w(f"        ci[0] = ed + 1 < p1 ? ed + 1 : ed; rw_n = {ld_i('erow')} * 4; tt_n = {ld_f('et')};")
+    if n_sp > 1:
+        w(f"        sp_n = {ld_i('esp')};")
+
+
+_Z_HEAD = "int5 ci = {0, 0, 0, 0, 0}, cy = {0, 0, 0, 0, 0}, ct = {0, 0, 0, 0, 0}, co = {0, 0, 0, 0, 0};"
+
+
+def generate_species_z(rows: Sequence[Tuple[int, int, int, int]], n_sp: int,
+                       rows_ahead: bool = True, y_vec: bool = True) -> Tuple[str, Dict]:
+    """Return (TPC-C source, metadata) of the Z path's edge kernel (see the block comment above):
+    Z[n][m][s] = sum over receiver n's edges with sender element s of Y[e][m] h3(r_e).
+
+    Kernel arguments: hid, erow, et, Y [16, E], esp, rptr, chunks, output Z, scalar N. Index
+    space: the receiver chunks. One element (n_sp = 1) keeps the accumulators in registers; otherwise
+    they are in VLM, indexed by the sender's element at run time.
+
+    ``rows_ahead`` loads the next edge's four spline rows while this edge computes (its scalars two
+    edges ahead). The loop body is short (about 76 bundles), so without it every edge waits for its
+    table rows: 4.7 ns/edge against 1.8 predicted by the bundle count (10,976 atoms, 3 elements).
+    ``y_vec`` loads the edge's harmonics as one vector and broadcasts them (y_broadcast; kernel argument
+    ``bpat`` [64, 8] = broadcast_patterns() after ``chunks``) instead of 16 scalar loads."""
+    nm = len(rows)
+    if not 1 <= n_sp <= Z_MAX_ELEMENTS:
+        raise ValueError(f"the Z path supports 1..{Z_MAX_ELEMENTS} elements")
+    reg = n_sp == 1
+    L: List[str] = []
+    w = L.append
+    w("// Generated by turbomace/gaudi/gen_conv.py: element-factorised conv, edge accumulation of Z.")
+    w(f"// harmonics {[r[0] for r in rows]}, elements {n_sp}")
+    if not reg:
+        w(f"__local__ float64 acc[{n_sp * nm}];")
+    if y_vec:
+        w("__local__ uchar256 bp[8];")
+    w("void main(tensor hid, tensor erow, tensor et, tensor Y, tensor esp, tensor rptr, tensor chunks,"
+      + (" tensor bpat," if y_vec else "") + " tensor Z, int N)")
+    w("{")
+    w("const int5 s = get_index_space_offset();")
+    w("const int5 e = get_index_space_size() + s;")
+    w(_Z_HEAD)
+    if y_vec:
+        w("for (int i = 0; i < 8; i++) { co[1] = i; bp[i] = v_u8_ld_tnsr_b(co, bpat); }")
+        w("co[1] = 0;")
+    w("for (int c = s[0]; c < e[0]; c++) {")
+    w("    ci[0] = c;")
+    w("    const int n0 = s_i32_ld_g((__global__ int*)gen_addr(ci, chunks));")
+    w("    ci[0] = c + 1;")
+    w("    const int n1 = s_i32_ld_g((__global__ int*)gen_addr(ci, chunks));")
+    w("    for (int n = n0; n < n1; n++) {")
+    w("    ci[0] = n;")
+    w("    const int p0 = s_i32_ld_g((__global__ int*)gen_addr(ci, rptr));")
+    w("    ci[0] = n + 1;")
+    w("    const int p1 = s_i32_ld_g((__global__ int*)gen_addr(ci, rptr));")
+    if reg:
+        for i in range(nm):
+            w(f"    float64 z{i} = 0;")
+    else:
+        w(f"    for (int i = 0; i < {n_sp * nm}; i++) acc[i] = 0;")
+    w("    if (p0 < p1) {")
+    if rows_ahead:
+        ld_i = lambda t: f"s_i32_ld_g((__global__ int*)gen_addr(ci, {t}))"
+        ld_f = lambda t: f"s_f32_ld_g((__global__ float*)gen_addr(ci, {t}))"
+        sp = n_sp > 1
+        w(f"    ci[0] = p0; const int rw0 = {ld_i('erow')} * 4; float tt_c = {ld_f('et')};"
+          + (f" int sp_c = {ld_i('esp')};" if sp else ""))
+        for j, nm_ in enumerate("ABCD"):
+            w(f"    ct[1] = rw0 + {j}; float64 {nm_}n = v_f32_ld_tnsr_b(ct, hid);")
+        w(f"    ci[0] = p0 + 1 < p1 ? p0 + 1 : p0; int rw_n = {ld_i('erow')} * 4; float tt_n = {ld_f('et')};"
+          + (f" int sp_n = {ld_i('esp')};" if sp else ""))
+        w("    for (int ed = p0; ed < p1; ed++) {")
+        w("        const float64 A = An, B = Bn, C = Cn, D = Dn;")
+        w("        const float tt = tt_c;" + (" const int ab = sp_c;" if sp else ""))
+        for j, nm_ in enumerate("ABCD"):  # the next edge's rows (its scalars came last iteration)
+            w(f"        ct[1] = rw_n + {j}; {nm_}n = v_f32_ld_tnsr_b(ct, hid);")
+        w("        tt_c = tt_n;" + (" sp_c = sp_n;" if sp else ""))
+        w(f"        ci[0] = ed + 2 < p1 ? ed + 2 : p1 - 1; rw_n = {ld_i('erow')} * 4; tt_n = {ld_f('et')};"
+          + (f" sp_n = {ld_i('esp')};" if sp else ""))
+    else:
+        _z_edge_scalars(w, n_sp, True)
+        w("    for (int ed = p0; ed < p1; ed++) {")
+        _z_edge_scalars(w, n_sp, False)
+        for j, nm_ in enumerate("ABCD"):
+            w(f"        ct[1] = rw + {j}; const float64 {nm_} = v_f32_ld_tnsr_b(ct, hid);")
+    w("        float64 hv = v_f32_mac_b(D, tt, C, 0, 1, 0);")
+    w("        hv = v_f32_mac_b(hv, tt, B, 0, 1, 0);")
+    w("        hv = v_f32_mac_b(hv, tt, A, 0, 1, 0);")
+    if y_vec:
+        w("        cy[0] = 0; cy[1] = ed; const float64 yv = v_f32_ld_tnsr_b(cy, Y);")
+        for x in y_broadcast("yv", [r[0] for r in rows], "y"):
+            w("        " + x)
+    else:
+        w("        cy[1] = ed;")
+        for i, (m, *_) in enumerate(rows):
+            w(f"        cy[0] = {m}; const float y{i} = s_f32_ld_g((__global__ float*)gen_addr(cy, Y));")
+    for i in range(nm):
+        if reg:
+            w(f"        z{i} = v_f32_mac_b(hv, y{i}, z{i}, 0, 1, 0);")
+        else:
+            w(f"        acc[ab * {nm} + {i}] = v_f32_mac_b(hv, y{i}, acc[ab * {nm} + {i}], 0, 1, 0);")
+    w("    }")  # edges
+    w("    }")  # p0 < p1
+    if reg:
+        w("    co[0] = 0;")
+        for i, (_, roff, d, M) in enumerate(rows):
+            w(f"    co[1] = N * {roff} + n * {d} + {M}; v_f32_st_tnsr(co, Z, z{i});")
+    else:
+        w(f"    for (int sp = 0; sp < {n_sp}; sp++) {{")
+        w("    co[0] = sp * 64;")
+        for i, (_, roff, d, M) in enumerate(rows):
+            w(f"    co[1] = N * {roff} + n * {d} + {M}; v_f32_st_tnsr(co, Z, acc[sp * {nm} + {i}]);")
+        w("    }")
+    w("    }")  # receivers
+    w("}")  # chunks
+    w("}")
+    return "\n".join(L) + "\n", {"rows": list(rows), "n_sp": n_sp, "rows_ahead": rows_ahead, "y_vec": y_vec}
+
+
+def generate_species_z_recv(rows: Sequence[Tuple[int, int, int, int]], n_sp: int,
+                            y_vec: bool = True) -> Tuple[str, Dict]:
+    """Return (TPC-C source, metadata) of the Z path's receiver kernel: per edge dE/dY[e][m] =
+    <dZ[n][m][s], h3> and dE/dt = <sum_m Y[e][m] dZ[n][m][s], dh3/dt>, written to gyr in the R0 receiver
+    pass's lanes (reduce_lanes(len(rows), True)). The receiver's dZ rows (every element) are staged in VLM.
+
+    Kernel arguments: hid, erow, et, Y, esp, rptr, chunks, dZ, masks, pats, [bpat, with ``y_vec``: the
+    harmonics as one vector load and broadcasts, as in generate_species_z], output gyr, scalar N."""
+    nm = len(rows)
+    if not 1 <= n_sp <= Z_MAX_ELEMENTS:
+        raise ValueError(f"the Z path supports 1..{Z_MAX_ELEMENTS} elements")
+    L: List[str] = []
+    w = L.append
+    w("// Generated by turbomace/gaudi/gen_conv.py: element-factorised conv, receiver pass.")
+    w(f"// harmonics {[r[0] for r in rows]}, elements {n_sp}")
+    w(f"__local__ float64 dz[{n_sp * nm}];")
+    w("__local__ float64 mk[5];")
+    w("__local__ uchar256 pt[3];")
+    if y_vec:
+        w("__local__ uchar256 bp[8];")
+    w("void main(tensor hid, tensor erow, tensor et, tensor Y, tensor esp, tensor rptr, tensor chunks, tensor dZ,"
+      " tensor masks, tensor pats," + (" tensor bpat," if y_vec else "") + " tensor gyr, int N)")
+    w("{")
+    w("const int5 s = get_index_space_offset();")
+    w("const int5 e = get_index_space_size() + s;")
+    w(_Z_HEAD)
+    w("for (int i = 0; i < 5; i++) { co[1] = i; mk[i] = v_f32_ld_tnsr_b(co, masks); }")
+    w("for (int i = 0; i < 3; i++) { co[1] = i; pt[i] = v_u8_ld_tnsr_b(co, pats); }")
+    if y_vec:
+        w("for (int i = 0; i < 8; i++) { co[1] = i; bp[i] = v_u8_ld_tnsr_b(co, bpat); }")
+    w("for (int c = s[0]; c < e[0]; c++) {")
+    w("    ci[0] = c;")
+    w("    const int n0 = s_i32_ld_g((__global__ int*)gen_addr(ci, chunks));")
+    w("    ci[0] = c + 1;")
+    w("    const int n1 = s_i32_ld_g((__global__ int*)gen_addr(ci, chunks));")
+    w("    for (int n = n0; n < n1; n++) {")
+    w("    ci[0] = n;")
+    w("    const int p0 = s_i32_ld_g((__global__ int*)gen_addr(ci, rptr));")
+    w("    ci[0] = n + 1;")
+    w("    const int p1 = s_i32_ld_g((__global__ int*)gen_addr(ci, rptr));")
+    w("    if (p0 < p1) {")
+    w(f"    for (int sp = 0; sp < {n_sp}; sp++) {{")
+    w("    co[0] = sp * 64;")
+    for i, (_, roff, d, M) in enumerate(rows):
+        w(f"    co[1] = N * {roff} + n * {d} + {M}; dz[sp * {nm} + {i}] = v_f32_ld_tnsr_b(co, dZ);")
+    w("    }")
+    _z_edge_scalars(w, n_sp, True)
+    w("    for (int ed = p0; ed < p1; ed++) {")
+    _z_edge_scalars(w, n_sp, False)
+    base = "ab * %d + " % nm if n_sp > 1 else ""
+    for j, nm_ in enumerate("ABCD"):
+        w(f"        ct[1] = rw + {j}; const float64 {nm_} = v_f32_ld_tnsr_b(ct, hid);")
+    w("        float64 hv = v_f32_mac_b(D, tt, C, 0, 1, 0);")
+    w("        float64 dv = v_f32_mac_b(D, 1.5f * tt, C, 0, 1, 0);")
+    w("        hv = v_f32_mac_b(hv, tt, B, 0, 1, 0);")
+    w("        dv = v_f32_mac_b(dv, tt + tt, B, 0, 1, 0);")
+    w("        hv = v_f32_mac_b(hv, tt, A, 0, 1, 0);")
+    if y_vec:
+        w("        cy[0] = 0; cy[1] = ed; const float64 yv = v_f32_ld_tnsr_b(cy, Y);")
+        for x in y_broadcast("yv", [r[0] for r in rows], "y"):
+            w("        " + x)
+    else:
+        w("        cy[1] = ed;")
+        for i, (m, *_) in enumerate(rows):
+            w(f"        cy[0] = {m}; const float y{i} = s_f32_ld_g((__global__ float*)gen_addr(cy, Y));")
+    # per quad of harmonics: its dZ rows, the products with h3, its share of dE/dh3 and the first level of
+    # the lane reduction, so few vectors are live at once
+    red = transposing_reduction([f"q{i}" for i in range(nm)], "gt", True)
+    head = [x for x in red if x.startswith("const float64 zv")]
+    lvl_a = [x for x in red if x.startswith(("const float64 rqX", "const float64 rqY"))]
+    rest = [x for x in red if x not in head and x not in lvl_a]
+    for x in head:
+        w("        " + x)
+    nq = -(-nm // 4)
+    for q in range(nq):
+        idx = [i for i in range(4 * q, min(4 * q + 4, nm))]
+        for i in idx:
+            w(f"        const float64 d{i} = dz[{base}{i}];")
+            w(f"        const float64 q{i} = d{i} * hv;")
+        w(f"        float64 gh{q} = d{idx[0]} * y{idx[0]};")
+        for i in idx[1:]:
+            w(f"        gh{q} = v_f32_mac_b(d{i}, y{i}, gh{q}, 0, 1, 0);")
+        for x in lvl_a[2 * q: 2 * q + 2]:
+            w("        " + x)
+    w("        const float64 gt = (" + " + ".join(f"gh{q}" for q in range(nq)) + ") * dv;")
+    w("        {")
+    for x in rest:
+        w("        " + x)
+    w("        co[0] = 0; co[1] = ed; v_f32_st_tnsr(co, gyr, o);")
+    w("        }")
+    w("    }")  # edges
+    w("    }")  # p0 < p1
+    w("    }")  # receivers
+    w("}")  # chunks
+    w("}")
+    return "\n".join(L) + "\n", {"rows": list(rows), "n_sp": n_sp, "ys": [r[0] for r in rows], "y_vec": y_vec}
 
 
 def strided_slots(nb: int):

@@ -666,11 +666,13 @@ __attribute__((visibility("default"))) int tmg_graph_prep(
 }
 
 // The same from the edges of the last tmg_neighbors call (same positions and cell), read straight
-// from the search's per-thread buffers.
+// from the search's per-thread buffers. With ``elem`` (a value per atom, e.g. its local element index)
+// and ``esp`` non-null, esp[e] = elem[snd[e]] (the Z-path kernels read the sender's element contiguously:
+// a scalar load from lsp[snd[e]] on the card is a scattered load, about 15 ns per edge).
 __attribute__((visibility("default"))) int tmg_graph_prep_last(
     int64_t N, const double* pos, const double* cell, double h, int32_t n_int, int32_t n_threads, float* vec,
     int32_t* erow, float* et, int32_t* snd, int32_t* rptr, int32_t* sedge, int32_t* sptr, int32_t do_sender,
-    int64_t vec_stride) {
+    int64_t vec_stride, const int32_t* elem, int32_t* esp) {
   return guard([&] {
     if (N != g_nl.N) throw std::runtime_error("graph prep: atom count differs from the last neighbour list");
     const double t0 = now_s();
@@ -691,6 +693,7 @@ __attribute__((visibility("default"))) int tmg_graph_prep_last(
           vec[2 * vec_stride + e] = V[3 * k + 2];
           spline_loc(B.R[f + k], h, n_int, &erow[e], &et[e]);
           snd[e] = B.J[f + k];
+          if (esp) esp[e] = elem[B.J[f + k]];
         }
         // receiver CSR for this chunk's receivers
         const int64_t i0 = N * c / nchunk, i1 = N * (c + 1) / nchunk;
@@ -710,10 +713,12 @@ __attribute__((visibility("default"))) int tmg_graph_prep_last(
 // Graph arrays (as tmg_graph_prep) from arbitrary edges: receiver rcv, sender snd (any order) and
 // Cartesian shift (float64 [E, 3]) with vector pos[rcv] - pos[snd] + shift. The edges are grouped by
 // receiver with a stable counting sort; ``order`` [E] returns the input edge of each output edge.
+// ``elem`` / ``esp`` as for tmg_graph_prep_last (both may be null).
 __attribute__((visibility("default"))) int tmg_graph_prep_edges(
     int64_t N, int64_t E, const double* pos, const int32_t* rcv, const int32_t* sn, const double* shift,
     double h, int32_t n_int, int32_t n_threads, float* vec, int32_t* erow, float* et, int32_t* snd,
-    int32_t* rptr, int32_t* sedge, int32_t* sptr, int32_t* order, int64_t vec_stride) {
+    int32_t* rptr, int32_t* sedge, int32_t* sptr, int32_t* order, int64_t vec_stride, const int32_t* elem,
+    int32_t* esp) {
   return guard([&] {
     const int T = threads_of(n_threads);
     for (int64_t e = 0; e < E; ++e)
@@ -731,6 +736,7 @@ __attribute__((visibility("default"))) int tmg_graph_prep_edges(
         }
         spline_loc(std::sqrt(r2), h, n_int, &erow[e], &et[e]);
         snd[e] = int32_t(j);
+        if (esp) esp[e] = elem[j];
       }
     });
     sender_sort(T, N, E, snd, sedge, sptr);

@@ -137,24 +137,107 @@ class GaudiConv:
         self.masks = self.buf.put("masks", gen_conv.reduce_masks())
         self.pats = self.buf.put("pats", gen_conv.shuffle_patterns())
         self.r1, self.has_r1, self.r_queued = False, False, False
+        self.z, self.has_z = False, False
 
-    def enable_r1(self, program: Program) -> bool:
-        """Compile the R1 path (radial weights R = h3 W on the matrix engine) if the radial group
-        allows it; returns whether it is available. ``self.r1`` selects it per call."""
+    def _hidden(self, program: Program):
+        """(h3 spline table, W_last columns of this conv [64, n_cols] float32) of the conv's radial group;
+        raises NotImplementedError when the group's last layer is not a plain matrix. The table goes to
+        the card once (``self.hid``)."""
         op = [o for o in program.ops if o.op == "radial"][0]
         groups = op.attrs["groups"]
         g = [k for k, grp in enumerate(groups)
              if grp["col"] <= self.spec.col0 and self.spec.col0 + self.spec.n_cols <= grp["col"] + grp["ncol"]]
+        if not g:
+            raise NotImplementedError("conv columns span several radial groups")
+        table, W, col = hidden_table(program, g[0], self.m.n_int)
+        c0 = self.spec.col0 - col
+        if not hasattr(self, "hid"):
+            self.hid = self.buf.put("hid", np.ascontiguousarray(table.astype(np.float32).reshape(-1, 64)))
+        return table, np.ascontiguousarray(W[:, c0: c0 + self.spec.n_cols])
+
+    def enable_z(self, program: Program, in_name: str) -> bool:
+        """Element-factorised path (gen_conv's Z path) when the conv input ``in_name`` depends only on the
+        element and the radial group's last layer is a plain matrix; returns whether it is available.
+        ``self.z`` selects it per call (it needs at most gen_conv.Z_MAX_ELEMENTS elements present)."""
+        if self.sender_grad:
+            return False
         try:
-            table, W, col = hidden_table(program, g[0], self.m.n_int)
+            self.z_rows = gen_conv.species_z_rows(self.spec)
+            _, W = self._hidden(program)
+        except NotImplementedError:
+            return False
+        s = self.spec
+        # per out block: cg_k W[:, block k columns] (float64), applied to the element rows per element set
+        self.z_W = {ins.out_block: ins.triples[0][3] * W[:, ins.w_off - s.col0: ins.w_off - s.col0 + s.C].astype(np.float64)
+                    for ins in s.instrs}
+        self.z_in, self.z_kernels, self.z_key = in_name, {}, None
+        self.bpat = self.buf.put("bpat", gen_conv.broadcast_patterns())
+        self.z_lanes = gen_conv.reduce_lanes(len(self.z_rows), True)
+        return True
+
+    def _z_kernels(self, P: int):
+        k = self.z_kernels.get(P)
+        if k is None:
+            rt = self.m.rt
+            k = self.z_kernels[P] = (rt.kernel(gen_conv.generate_species_z(self.z_rows, P)[0]),
+                                     rt.kernel(gen_conv.generate_species_z_recv(self.z_rows, P)[0]))
+        return k
+
+    def _z_weights(self) -> None:
+        """W'_{s,k} = cg_k W_k * h_s for the current element set, [P*64, C] per out block (float64 on the
+        host, uploaded once per element set)."""
+        m = self.m
+        if self.z_key == m._sv_dev_key:
+            return
+        hS = m._sv_tables[self.z_in].astype(np.float64)  # [P, C]: one 0e row per element
+        self.z_Wp = {}
+        for ob, Wk in self.z_W.items():
+            Wp = (hS[:, None, :] * Wk[None, :, :]).reshape(-1, self.C)
+            self.z_Wp[ob] = self.buf.put(f"zW{ob}", np.ascontiguousarray(Wp, np.float32))
+        self.z_key = m._sv_dev_key
+
+    def _forward_z(self, out: int) -> int:
+        m, rt, s, g = self.m, self.m.rt, self.spec, self.m.g
+        N, E, C, P = g["N"], g["E"], self.C, m._sv_P
+        self._z_weights()
+        kf, _ = self._z_kernels(P)
+        Z = self.buf.get("Z", P * 64 * N * s.rows_out * 4)
+        m.launch_tpc(kf, [g["nch"]], [N], [
+            ([64, m.n_int * 4], "f32"), ([E], "i32"), ([E], "f32"), ([16, E], "f32"), ([E], "i32"),
+            ([N + 1], "i32"), ([g["nch"] + 1], "i32"), ([64, 8], "f32"), ([P * 64, N * s.rows_out], "f32")], 8,
+            [self.hid, m.dErow, m.dEt, m.dY, m.dEsp, m.dRptr, m.dChunks, self.bpat, Z])
+        for ob, l in enumerate(s.out_l):
+            r0 = N * s.roff_out[ob]
+            rt.launch(rt.gemm(N * (2 * l + 1), P * 64, C, False, False),
+                      [Z + r0 * P * 64 * 4, self.z_Wp[ob], out + r0 * C * 4])
+        return out
+
+    def _backward_z(self, Ga: int) -> None:
+        m, rt, s, g = self.m, self.m.rt, self.spec, self.m.g
+        N, E, C, P = g["N"], g["E"], self.C, m._sv_P
+        _, kr = self._z_kernels(P)
+        dZ = self.buf.get("dZ", P * 64 * N * s.rows_out * 4)
+        for ob, l in enumerate(s.out_l):
+            r0 = N * s.roff_out[ob]
+            rt.launch(rt.gemm(N * (2 * l + 1), C, P * 64, False, True),
+                      [Ga + r0 * C * 4, self.z_Wp[ob], dZ + r0 * P * 64 * 4])
+        m.launch_tpc(kr, [g["nch"]], [N], [
+            ([64, m.n_int * 4], "f32"), ([E], "i32"), ([E], "f32"), ([16, E], "f32"), ([E], "i32"),
+            ([N + 1], "i32"), ([g["nch"] + 1], "i32"), ([P * 64, N * s.rows_out], "f32"), ([64, 5], "f32"),
+            ([64, 3], "f32"), ([64, 8], "f32"), ([64, E], "f32")], 11,
+            [self.hid, m.dErow, m.dEt, m.dY, m.dEsp, m.dRptr, m.dChunks, dZ, self.masks, self.pats, self.bpat,
+             self.gyr])
+
+    def enable_r1(self, program: Program) -> bool:
+        """Compile the R1 path (radial weights R = h3 W on the matrix engine) if the radial group
+        allows it; returns whether it is available. ``self.r1`` selects it per call."""
+        try:
+            table, Wl = self._hidden(program)
         except (NotImplementedError, IndexError):
             return False
         rt = self.m.rt
-        c0 = self.spec.col0 - col
-        Wl = np.ascontiguousarray(W[:, c0: c0 + self.spec.n_cols])
         self.Wl = self.buf.put("Wl", Wl)
         self.Wl_parts = [self.buf.put(f"Wl{j}", Wl) for j in range(4)]
-        self.hid = self.buf.put("hid", np.ascontiguousarray(table.astype(np.float32).reshape(-1, 64)))
         self.k_fwd_r1 = rt.kernel(gen_conv.generate_forward(self.spec, "input", 4, True)[0])
         src, self.bwd_meta_r1 = best_backward_recv(self.spec, "input", self.sender_grad, gr_offset=True)
         self.k_recv_r1 = rt.kernel(src)
@@ -176,6 +259,8 @@ class GaudiConv:
         N, E, C = g["N"], g["E"], self.C
         self.ha = Ha
         out = self.buf.get("out", N * s.rows_out * C * 4)
+        if self.z:
+            return self._forward_z(out)
         if self.r1:
             if not self.r_queued:
                 self.queue_radial()
@@ -217,6 +302,9 @@ class GaudiConv:
         m, rt, s, g = self.m, self.m.rt, self.spec, self.m.g
         N, E, C = g["N"], g["E"], self.C
         self.gyr = gyr = self.buf.get("gyr", E * 64 * 4)
+        if self.z:
+            self._backward_z(Ga)
+            return None
         if self.r1:
             return self._backward_r1(Ga, need_dH)
         else:
@@ -288,7 +376,10 @@ class GaudiConv:
     def harmonic_lanes(self):
         """(lane of harmonic m for m = 0..15, or -1 where unread; lane of dE/dt, or -1 on the R1 path,
         where dE/dt comes in edge order in ``self.dt``) in ``gyr``."""
-        ys, lanes = (self.ys_r1, self.lanes_r1) if self.r1 else (self.ys, self.lanes)
+        if self.z:
+            ys, lanes = [r[0] for r in self.z_rows], self.z_lanes
+        else:
+            ys, lanes = (self.ys_r1, self.lanes_r1) if self.r1 else (self.ys, self.lanes)
         lane = [-1] * 16
         for i, mm in enumerate(ys):
             lane[mm] = lanes[i]
@@ -468,10 +559,14 @@ class GaudiModel:
         allows it. "auto" (default): R1 for convs with at least 1024 radial columns from 2^18 edges,
         while their R and dE/dR buffers stay within ``r1_budget`` bytes; R0 otherwise (measured in
         docs/workflow/gaudi.md, "R1 in the model": R1 pays only on the wide layer of large graphs).
+    factorise : bool
+        Run convs whose input depends only on the element (MACE's first conv) through the 64-wide
+        hidden layer of their radial MLP (gen_conv's Z path) when at most gen_conv.Z_MAX_ELEMENTS
+        elements are present and the conv is not on the R1 path (default True).
     """
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True,
-                 radial_path: str = "auto", r1_budget: int = 48 << 30):
+                 radial_path: str = "auto", r1_budget: int = 48 << 30, factorise: bool = True):
         self.program = program if isinstance(program, Program) else Program.load(program)
         if self.program.meta.get("embedding"):
             raise NotImplementedError("models with a joint embedding (charge, spin, ...) are not supported "
@@ -514,6 +609,8 @@ class GaudiModel:
                 spec = gen_conv.spec_from_program(self.program, idx)
                 conv = GaudiConv(self, idx, table[:, :, spec.col0: spec.col0 + spec.n_cols],
                                  sender_grad=op.inputs[0] not in self.species_vals)
+                if factorise and not conv.sender_grad:
+                    conv.has_z = conv.enable_z(self.program, op.inputs[0])
                 self.convs[op.output] = conv
                 nxt = dev[i + 1: i + 3]
                 if (fuse and len(nxt) == 2 and nxt[0].op == "linear" and nxt[1].op == "symcon"
@@ -555,6 +652,7 @@ class GaudiModel:
                 if radial_path == "R1" or c.spec.n_cols >= 1024:
                     c.has_r1 = c.enable_r1(self.program)
         self.k_force = rt.kernel(gen_geom.generate_forces()[0])
+        self._z_any = any(c.has_z for c in self.conv_list)
         self.g: Optional[dict] = None
         self.device, self.radial, self.precision, self.dispersion = "hpu", "spline", "fp32", None
         self._sv_cache: Dict[tuple, Dict[str, np.ndarray]] = {}
@@ -598,6 +696,8 @@ class GaudiModel:
                "erow": self._pinned("erow", Eb, np.int32), "et": self._pinned("et", Eb, np.float32),
                "snd": self._pinned("snd", Eb, np.int32), "sedge": self._pinned("sedge", Eb, np.int32),
                "rptr": self._pinned("rptr", N + 1, np.int32), "sptr": self._pinned("sptr", N + 1, np.int32)}
+        if self._z_any:
+            out["esp"] = self._pinned("esp", Eb, np.int32)
         if order:
             out["order"] = np.empty(E, np.int32)
         return out
@@ -614,6 +714,8 @@ class GaudiModel:
             out["et"][E:] = 1.0
             out["snd"][E:] = 0
             out["sedge"][E:] = 0
+            if "esp" in out:
+                out["esp"][E:] = 0
 
     def _graph(self, atoms):
         """Neighbour list and device graph of one structure, with the atoms sorted by element.
@@ -626,9 +728,11 @@ class GaudiModel:
         # threaded cell list in the runtime (same edges as the native list), grouped by receiver
         E = self.rt.neighbors(pos, cell, atoms.pbc, self.r_max)
         N = len(pos)
+        lsp = self._local_elements(species)
         out = self._out_arrays(N, E)
         if E:  # receiver arrays now; the sender grouping runs while the card does the forward pass
-            self.rt.graph_prep_last(pos, cell, self.h, self.n_int, out, sender=False)
+            self.rt.graph_prep_last(pos, cell, self.h, self.n_int, out, sender=False,
+                                    elem=lsp if self._z_any else None)
         else:
             out["rptr"][:] = 0
             out["sptr"][:] = 0
@@ -646,10 +750,11 @@ class GaudiModel:
         species = sp_in[perm]
         pos = np.ascontiguousarray(np.asarray(positions, np.float64)[perm])
         N, E = len(pos), len(np.asarray(sender))
+        lsp = self._local_elements(species)
         out = self._out_arrays(N, E, order=True)
         if E:
             self.rt.graph_prep_edges(pos, inv[np.asarray(receiver)], inv[np.asarray(sender)], shifts,
-                                     self.h, self.n_int, out)
+                                     self.h, self.n_int, out, elem=lsp if self._z_any else None)
         else:
             out["rptr"][:] = 0
             out["sptr"][:] = 0
@@ -694,6 +799,8 @@ class GaudiModel:
         self.dErow = up("erow", out["erow"])
         self.dEt = up("et", out["et"])
         self.dSnd = up("snd", out["snd"])
+        if "esp" in out:
+            self.dEsp = up("esp", out["esp"])
         if s1:
             rt.record(_EV_FWD, 1)
         self._late = False  # whether stream 0 must still wait for the late uploads (_EV_LATE)
@@ -935,7 +1042,7 @@ class GaudiModel:
     def _species_values(self, species: np.ndarray) -> Dict[str, int]:
         """Element-only values gathered to node rows on the card for every one a device op reads (the
         per-element tables are cached per element set and uploaded only when the set changes)."""
-        els = np.unique(species)
+        els, lsp = self._els, self._lsp  # from _local_elements(species)
         P = len(els)
         tables = self._species_tables(els)
         rt, b, N = self.rt, self.buf, self.g["N"]
@@ -943,10 +1050,9 @@ class GaudiModel:
         if self._sv_dev_key != key:
             self._sv_dev = {name: b.put(f"tab:{name}", t) for name, t in tables.items()}
             self._sv_dev_key = key
-        lsp = self._pinned("lsp", N, np.int32)
-        lsp[:] = np.searchsorted(els, species)
         dl = b.get("lsp", lsp.nbytes)
         rt.h2d_async(lsp, dl)
+        self._sv_tables, self._sv_P = tables, P
         out = {}
         for name in tables:
             C, ls = self.meta[name]
@@ -961,6 +1067,13 @@ class GaudiModel:
             out[name] = dst
         return out
 
+    def _local_elements(self, species: np.ndarray) -> np.ndarray:
+        """Local element index (0..P-1 over the elements present) of each (element-sorted) atom."""
+        self._els = np.unique(species)
+        lsp = self._lsp = self._pinned("lsp", len(species), np.int32)
+        lsp[:] = np.searchsorted(self._els, species)
+        return lsp
+
     def _size(self, name: str) -> int:
         C, ls = self.meta[name]
         return self.g["N"] * sum(2 * l + 1 for l in ls) * C
@@ -970,6 +1083,8 @@ class GaudiModel:
         without ``need_grad``, else a function returning them once the stream is synchronised."""
         rt, b, N = self.rt, self.buf, self.g["N"]
         vals = self._species_values(species)
+        for c in self.conv_list:
+            c.z = c.has_z and not c.r1 and self._sv_P <= gen_conv.Z_MAX_ELEMENTS
         slopes, e_op, e_bufs = {}, None, []
         self._mme = []
         for c in self.conv_list:

@@ -245,3 +245,22 @@ def test_other_structures_against_cpu_engine(model):
         assert np.abs(rc["forces"] - rg["forces"]).max() < TOL_F
         if periodic:
             assert np.abs(rc["stress"] - rg["stress"]).max() < 2e-5
+
+
+def test_element_factorised_conv_matches_r0(model):
+    """The first conv through its radial MLP's hidden layer (gen_conv's Z path) against the full tensor
+    product (R0): one element (register accumulators) and three (accumulators by sender element)."""
+    from ase.build import bulk
+
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), factorise=False)
+    cu = bulk("Cu", "fcc", a=3.61, cubic=True) * (3, 3, 3)
+    cu.rattle(0.05, seed=4)
+    for at in (cu, atoms_of("mp0_864")[0]):
+        r, r0 = model.compute(at), m0.compute(at)
+        assert model.conv_list[0].z and not m0.conv_list[0].z
+        n = len(at)
+        assert abs(r["energy"] - r0["energy"]) / n < 2e-7
+        assert np.abs(r["forces"] - r0["forces"]).max() < 5e-6
+        assert np.abs(r["stress"] - r0["stress"]).max() < 1e-7

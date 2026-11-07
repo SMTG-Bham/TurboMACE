@@ -35,7 +35,9 @@ skipped without a card, the runtime or the fixtures).
 **What runs where.**
 - **On the card,** fp32 TPC kernels generated per model:
   - both convs: forward, receiver pass and sender segment sum, with the radial functions
-    evaluated from spline tables inside the kernels (the R0 path);
+    evaluated from spline tables inside the kernels (the R0 path); the first conv, whose input
+    depends only on the element, through its radial MLP's hidden layer instead (the Z path, see
+    "Element-factorised first conv" below);
   - both symmetric contractions: the forward split by ranges of k into parts whose per-node body
     stays small, the backward split into kernels of at most 64 monomials; each body loops over the
     64-channel blocks at run time (see "Instruction-cache limit" below);
@@ -112,13 +114,14 @@ Repeated calls are bitwise identical, and the host chunking does not change the 
 
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
 |---|---|---|---|---|
-| 108 (8,424) | 2.9 ms | 38k | | |
-| 864 (67,394) | 7.6 ms | 114k | 0.173 s | about 4 ms |
-| 10,976 (856,166), R1 on layer 2 | 67 ms | 164k | 0.813 s | about 30–45 ms |
-| 97,556 (7.6M), R1 on layer 2 by tiles | 0.567 s | 173k | 8.50 s | about 0.25–0.37 s |
+| 108 (8,424) | 3.1 ms | 35k | | |
+| 864 (67,394), Z path on layer 1 | 7.4 ms | 117k | 0.173 s | about 4 ms |
+| 10,976 (856,166), Z path on layer 1, R1 on layer 2 | 62 ms | 177k | 0.813 s | about 30–45 ms |
+| 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles | 0.514 s | 190k | 8.50 s | about 0.25–0.37 s |
 
 Reproduce with `python bench/gaudi/ef_steps.py` (one JSON line per fixture: errors, radial path
-per conv, step times; 7 November, gaudi005, module 4).
+per conv, step times; 7 November, gaudi003, module 6; before the Z path the same node gave 3.2 ms,
+8.1 ms, 68.7 ms and 0.565 s).
 
 The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a
 batched-relaxation fit of 3 ms + 3.75 µs/atom, and 2.57 µs/atom for one 400k-atom structure.
@@ -151,6 +154,7 @@ How the 10,976-atom step came down (6 November):
 | Transposes as GEMMs; sender sort during the forward; queued uploads | 0.072 s |
 | R1 GEMMs inside conv kernel recipes (MME/TPC overlap); host threads by work | 0.068 s |
 | Edge vectors from the neighbour search; weight rows in VLM; uploads on a second stream | 0.067 s |
+| First conv element-factorised through the radial hidden layer (Z path) | 0.062 s |
 
 Neighbour list at 97,556 atoms (7.6M edges, 18 hyperthreads = 9 cores): native 0.37–0.40 s
 (0.60 s on one thread); `tmg_neighbors` 0.6 s on one thread, 0.032 s for the search on 18, 0.051 s
@@ -223,6 +227,40 @@ aligned: views at `chunks + 4 c0` fail Synapse's section validation, so each til
 and first edge sit in 128-byte slots. `radial_path="auto"` tiles when R + dE/dR exceed `r1_budget`
 (48 GB) but R + two tiles fit. 97,556 atoms: 0.584–0.594 s against 0.64–0.66 s for R0 (−9%);
 10,976 atoms with tiles forced: 69.0–69.6 ms against 67.6 untiled.
+
+**Element-factorised first conv (Z path, 7 November, `factorise=True`, the default).** The first
+conv's input is the up-projected embedding, one `128x0e` block that depends only on the sender's
+element s, and each of its four instructions copies one harmonic block (out[n][l][M] =
+Σ_e R_l(r_e) h_s Y_{l²+M}(e), cg = 1). With R = h3 W (the R1 hidden layer, 64 wide) it factorises:
+
+    out[n][l][M][c] = Σ_s Σ_j Z[n][l²+M][s][j] · W'_{s,l}[j][c],   W'_{s,l} = cg_l W[:, block l] ⊙ h_s
+    Z[n][m][s][j]   = Σ_{e→n, elem(snd e)=s} Y_m(e) h3_j(r_e)
+
+so per edge one 64-wide spline row and 16 vector MACs build Z (`gen_conv.generate_species_z`), and one
+GEMM per out block (K = 64 P for P elements present, W' rebuilt once per element set) gives the conv
+output. Backward: dZ = G W'^T (GEMMs), then per edge dE/dY_m = ⟨dZ[n][m][s], h3⟩ and dE/dt =
+⟨Σ_m Y_m dZ[n][m][s], dh3/dt⟩ (`generate_species_z_recv`), written in the R0 receiver pass's lanes, so
+dE/dvec reads it unchanged. It is exact: the numpy check on the 108-atom fixture gives the direct sum's
+error (1e-8, from the spline), and the step agrees with R0 to float32 rounding (3e-8 eV/atom, 1e-6
+eV/Å against the CPU engine). `species_z_rows` checks that a conv has this form; up to
+`Z_MAX_ELEMENTS` = 12 elements (Z accumulators in VLM), otherwise and on the R1 path the conv stays R0.
+Three things made the kernels fast (10,976 atoms, 3 elements, each kernel alone):
+- **The sender's element per edge comes from the host.** `lsp[snd[e]]` on the card is a scattered
+  scalar load: both kernels took about 15 ns/edge more. The graph prep writes `esp[e]` (the sender's
+  local element) next to `snd` (`tmg_graph_prep_last` / `_edges`, `elem=`).
+- **Harmonics as one vector load.** 16 scalar loads of Y per edge cost about 2.2 ns/edge (scalar global
+  loads issue about one per 6 cycles; without them the forward ran at 2.2 instead of 4.4 ns/edge).
+  `y_broadcast` loads the edge's 16 harmonics as one vector and broadcasts each to all lanes with one
+  dual-group copy, one group swap and one shuffle per harmonic (`broadcast_patterns`); bitwise the same.
+- **The next edge's spline rows are loaded ahead** (forward; the body is about 55 bundles): 4.74 →
+  4.40 ns/edge with scalar harmonics.
+
+| Kernel (868k edges) | R0 | Z path |
+|---|---|---|
+| layer-1 forward | 3.83 ms (4.5 ns/edge) | 1.90 ms (2.2 ns/edge) + GEMMs |
+| layer-1 receiver pass | 8.84 ms (10.3 ns/edge) | 4.14 ms (4.8 ns/edge) + GEMMs |
+
+The Z kernels still carry the layer-2 R1 GEMMs (launch_tpc), which they hide almost entirely.
 
 **Instruction-cache limit (7 November).** The layer-1 symmetric contraction above was 26 ms
 forward and 20 ms backward, 10× its static bundle count. A TPC kernel whose per-node loop body is

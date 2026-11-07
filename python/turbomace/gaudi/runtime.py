@@ -69,9 +69,10 @@ class Runtime:
                                      vp, vp, vp, vp, vp, vp, vp]
         L.tmg_neighbors.argtypes = [i64, vp, vp, vp, ctypes.c_double, i32, ctypes.POINTER(i64)]
         L.tmg_graph_prep_edges.argtypes = [i64, i64, vp, vp, vp, vp, ctypes.c_double, i32, i32,
-                                           vp, vp, vp, vp, vp, vp, vp, vp, i64]
+                                           vp, vp, vp, vp, vp, vp, vp, vp, i64, vp, vp]
         L.tmg_strided_slots.argtypes = [i64, vp, vp, vp, vp, i32]
-        L.tmg_graph_prep_last.argtypes = [i64, vp, vp, ctypes.c_double, i32, i32, vp, vp, vp, vp, vp, vp, vp, i32, i64]
+        L.tmg_graph_prep_last.argtypes = [i64, vp, vp, ctypes.c_double, i32, i32, vp, vp, vp, vp, vp, vp, vp, i32, i64,
+                                          vp, vp]
         L.tmg_sender_sort.argtypes = [i64, i64, vp, vp, vp, i32]
         L.tmg_h2d_async.argtypes = [vp, u64, u64]
         L.tmg_d2h_async.argtypes = [u64, vp, u64]
@@ -236,17 +237,27 @@ class Runtime:
         return int(E.value)
 
     def graph_prep_last(self, pos, cell, h: float, n_int: int, out: dict, threads: int = 0,
-                        sender: bool = True) -> None:
+                        sender: bool = True, elem: np.ndarray = None) -> None:
         """:meth:`graph_prep` from the edges of the last :meth:`neighbors` call; ``sender=False`` skips
-        sedge/sptr (see :meth:`sender_sort`)."""
+        sedge/sptr (see :meth:`sender_sort`). With ``elem`` (int32 per atom) also out["esp"][e] =
+        elem[snd[e]]."""
         pos = np.ascontiguousarray(pos, np.float64)
         cell = np.ascontiguousarray(cell, np.float64)
         p = lambda a: a.ctypes.data
+        el, esp = self._elem_args(elem, out)
         self._check(self.L.tmg_graph_prep_last(len(pos), p(pos), p(cell), float(h), int(n_int),
                                                self._threads(threads, out["vec"].shape[1], 16384),
                                                p(out["vec"]), p(out["erow"]), p(out["et"]), p(out["snd"]),
                                                p(out["rptr"]), p(out["sedge"]), p(out["sptr"]), int(sender),
-                                               out["vec"].shape[1]))
+                                               out["vec"].shape[1], el, esp))
+
+    @staticmethod
+    def _elem_args(elem, out):
+        if elem is None:
+            return None, None
+        elem = np.ascontiguousarray(elem, np.int32)
+        out["_elem"] = elem  # alive for the call
+        return elem.ctypes.data, out["esp"].ctypes.data
 
     def sender_sort(self, snd: np.ndarray, sedge: np.ndarray, sptr: np.ndarray, threads: int = 0) -> None:
         """sedge, sptr: the edges grouped by sender (stable counting sort of ``snd``)."""
@@ -262,19 +273,22 @@ class Runtime:
         self._check(self.L.tmg_d2h_async(addr, out.ctypes.data, out.nbytes))
         return out
 
-    def graph_prep_edges(self, pos, rcv, snd, shift, h: float, n_int: int, out: dict, threads: int = 0) -> None:
+    def graph_prep_edges(self, pos, rcv, snd, shift, h: float, n_int: int, out: dict, threads: int = 0,
+                         elem: np.ndarray = None) -> None:
         """Graph arrays from arbitrary edges (vector pos[rcv] - pos[snd] + shift), grouped by receiver
         with a stable counting sort; ``out`` as for :meth:`graph_prep` plus ``order`` [E] int32 (input
-        edge of each output edge). ``out["vec"]`` may have more columns than edges (padding)."""
+        edge of each output edge). ``out["vec"]`` may have more columns than edges (padding). ``elem``
+        as for :meth:`graph_prep_last`."""
         pos = np.ascontiguousarray(pos, np.float64)
         rcv = np.ascontiguousarray(rcv, np.int32)
         snd = np.ascontiguousarray(snd, np.int32)
         shift = np.ascontiguousarray(shift, np.float64).reshape(-1, 3)
         p = lambda a: a.ctypes.data
+        el, esp = self._elem_args(elem, out)
         self._check(self.L.tmg_graph_prep_edges(len(pos), len(rcv), p(pos), p(rcv), p(snd), p(shift), float(h),
                                                 int(n_int), self._threads(threads, len(rcv)), p(out["vec"]), p(out["erow"]),
                                                 p(out["et"]), p(out["snd"]), p(out["rptr"]), p(out["sedge"]),
-                                                p(out["sptr"]), p(out["order"]), out["vec"].shape[1]))
+                                                p(out["sptr"]), p(out["order"]), out["vec"].shape[1], el, esp))
 
     def strided_slots(self, si: np.ndarray, sf: np.ndarray, di: np.ndarray, df: np.ndarray, threads: int = 0) -> None:
         """di, df = si, sf in the strided R1 backward's slot order (gen_conv.strided_slots), threaded."""
