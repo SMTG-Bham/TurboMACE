@@ -729,6 +729,35 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   return chosen;
 }
 
+// Untiled calls (W1): checkpoint (#24) when the untiled plan without it does not fit, with the margin and the
+// estimate choose_tile_rows uses to decide whether to tile. Called with checkpoint = ckpt_user (false here).
+bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
+  if (!grads || ckpt_mode == 0) return false;
+  if (ckpt_mode == 1) return true;
+  if (ckpt_key[0] == N && ckpt_key[1] == Ne && ckpt_key[2] == int64_t(grads)) return ckpt_chosen;
+  auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
+  const DValue& Yv = values[size_t(Y_id)];
+  const int64_t nY = Yv.cols, fsz = int64_t(sizeof(fp));
+  size_t free_b = 0, total_b = 0;
+  CK(cudaMemGetInfo(&free_b, &total_b));
+  const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
+                       bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
+                       bytes(tile_dvec) + rex_held(*this);
+  const double avail = 0.85 * double(int64_t(free_b) + held);
+  const bool ck0 = checkpoint;
+  checkpoint = false;
+  const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne);
+  checkpoint = ck0;
+  ckpt_chosen = double(untiled) > avail;
+  if (env_flag("TM_DEBUG"))
+    fprintf(stderr, "checkpoint: untiled plan needs %.2f GiB of %.2f GiB -> %s\n", untiled / 1073741824.0,
+            avail / 1073741824.0, ckpt_chosen ? "checkpoint" : "keep");
+  ckpt_key[0] = N;
+  ckpt_key[1] = Ne;
+  ckpt_key[2] = int64_t(grads);
+  return ckpt_chosen;
+}
+
 int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t rows) {
   const int64_t nY = values[size_t(Y_id)].cols, fsz = int64_t(sizeof(fp));
   const int64_t per_row_edges = N ? (Ne + N - 1) / N : 0;

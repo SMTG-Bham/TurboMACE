@@ -124,6 +124,7 @@ __global__ void k_sph_edges(int64_t e0, int64_t n, const double* __restrict__ ve
 }  // namespace TM_NS
 using namespace TM_NS;
 
+static __global__ void k_narrow32(int64_t n, const int64_t* __restrict__ src, int32_t* dst);
 static __global__ void k_inv_perm(int64_t N, const int64_t* __restrict__ perm, int32_t* inv);
 static __global__ void k_map_local(int64_t n, const int32_t* __restrict__ inv, int32_t* idx);
 static __global__ void k_mark_ghost(int64_t n, const int32_t* __restrict__ idx, uint8_t* flag);
@@ -184,14 +185,23 @@ void TM_ENGINE::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr
     dst.ensure_exact(std::max<size_t>(n, 1));
     if (n) CK(cudaMemcpyAsync(dst.p, reinterpret_cast<const void*>(src), n * sizeof(*dst.p), cudaMemcpyDeviceToDevice, st));
   };
-  copy(E.cl_pos, positions, size_t(3 * N));  // kept for the record; the search used the wrapped positions
-  copy(E.cl_sys, system, size_t(N));
+  // The search's int64 indices (atoms, systems, bins and bin starts, all below 2^31) are kept as int32, and the
+  // unwrapped positions are not kept (the search and the regeneration use the wrapped ones): 36 fewer bytes per
+  // atom than copies of the search's arrays (W1)
+  if (N >= INT32_MAX || S >= INT32_MAX || n_bin_start >= INT32_MAX)
+    throw std::invalid_argument("set_cell_list: more than 2^31 atoms, systems or bins");
+  (void)positions;
+  auto narrow = [&](DBuf<int32_t>& dst, uintptr_t src, int64_t n) {
+    dst.ensure_exact(size_t(std::max<int64_t>(n, 1)));
+    if (n) k_narrow32<<<nblocks(n, 256), 256, 0, st>>>(n, reinterpret_cast<const int64_t*>(src), dst.p);
+  };
+  narrow(E.cl_sys, system, N);
   copy(E.cl_tab, tab, size_t(S) * sizeof(NlSys));
-  copy(E.cl_bin, bin_id, size_t(N));
+  narrow(E.cl_bin, bin_id, N);
   copy(E.cl_wrap, wrap, size_t(3 * N));
   copy(E.cl_xw, xw, size_t(3 * N));
-  copy(E.cl_order, order, size_t(N));
-  copy(E.cl_bstart, bin_start, size_t(n_bin_start));
+  narrow(E.cl_order, order, N);
+  narrow(E.cl_bstart, bin_start, n_bin_start);
   E.cl_inv.ensure_exact(size_t(std::max<int64_t>(N, 1)));
   if (N) k_inv_perm<<<nblocks(N, 256), 256, 0, st>>>(N, E.g.node_perm.p, E.cl_inv.p);
   CK(cudaStreamSynchronize(st));
@@ -486,8 +496,8 @@ static __global__ void k_set64(int64_t* p, int64_t v) { *p = v; }
 // (mirrored bin wrap, nl_pair_r2), then keyed by (i, lane, offset) as i's warp emitted it.
 template <bool WRITE>
 static __device__ int64_t regen_lane(int64_t j, int lane, const NlSys& T, int64_t bin_j, const int32_t* __restrict__ wrap,
-                                     const double* __restrict__ xw, const int64_t* __restrict__ order,
-                                     const int64_t* __restrict__ bin_start, double rc2, bool self_inter, int64_t out,
+                                     const double* __restrict__ xw, const int32_t* __restrict__ order,
+                                     const int32_t* __restrict__ bin_start, double rc2, bool self_inter, int64_t out,
                                      unsigned long long* key, int32_t* val, int32_t* osnd, int32_t* osh) {
   const int n0 = T.n[0], n1 = T.n[1], n2 = T.n[2];
   int64_t lb = bin_j - T.bin_off;
@@ -545,10 +555,10 @@ static __device__ int64_t regen_lane(int64_t j, int lane, const NlSys& T, int64_
 }
 // one warp per receiver of the tile: its edges, unsorted, into its slots of the tile (row_ptr - e0)
 static __global__ void k_regen_edges(int64_t n0, int64_t nt, const int64_t* __restrict__ row_ptr, int64_t e0,
-                                     const int64_t* __restrict__ node_perm, const int64_t* __restrict__ sys,
-                                     const NlSys* __restrict__ tab, const int64_t* __restrict__ bin_id,
+                                     const int64_t* __restrict__ node_perm, const int32_t* __restrict__ sys,
+                                     const NlSys* __restrict__ tab, const int32_t* __restrict__ bin_id,
                                      const int32_t* __restrict__ wrap, const double* __restrict__ xw,
-                                     const int64_t* __restrict__ order, const int64_t* __restrict__ bin_start, double rc2,
+                                     const int32_t* __restrict__ order, const int32_t* __restrict__ bin_start, double rc2,
                                      bool self_inter, unsigned long long* key, int32_t* val, int32_t* osnd, int32_t* osh,
                                      int* err) {
   const int lane = threadIdx.x & 31;
@@ -577,10 +587,10 @@ static __global__ void k_regen_edges(int64_t n0, int64_t nt, const int64_t* __re
 // Keys are unique per receiver, so the result does not depend on the order of the appends.
 constexpr int kRegenWarp = 256;
 static __global__ void k_regen_warp(int64_t n0, int64_t nt, const int64_t* __restrict__ row_ptr, int64_t e0,
-                                    const int64_t* __restrict__ node_perm, const int64_t* __restrict__ sys,
-                                    const NlSys* __restrict__ tab, const int64_t* __restrict__ bin_id,
+                                    const int64_t* __restrict__ node_perm, const int32_t* __restrict__ sys,
+                                    const NlSys* __restrict__ tab, const int32_t* __restrict__ bin_id,
                                     const int32_t* __restrict__ wrap, const double* __restrict__ xw,
-                                    const int64_t* __restrict__ order, const int64_t* __restrict__ bin_start, double rc2,
+                                    const int32_t* __restrict__ order, const int32_t* __restrict__ bin_start, double rc2,
                                     bool self_inter, const int32_t* __restrict__ inv, int32_t* snd_out, int32_t* sh_out,
                                     int* err) {
   __shared__ unsigned long long skey[4][kRegenWarp];
@@ -692,6 +702,10 @@ static __global__ void k_regen_gather(int64_t ne, const int32_t* __restrict__ sr
   const int32_t q = src[k];
   snd[k] = inv[osnd[q]];
   for (int c = 0; c < 3; ++c) sh[3 * k + c] = osh[3 * q + c];
+}
+static __global__ void k_narrow32(int64_t n, const int64_t* __restrict__ src, int32_t* dst) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) dst[i] = int32_t(src[i]);
 }
 static __global__ void k_inv_perm(int64_t N, const int64_t* __restrict__ perm, int32_t* inv) {
   const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;

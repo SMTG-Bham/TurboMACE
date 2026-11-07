@@ -49,6 +49,7 @@ Set these on `model.engine` after loading; they persist for that model.
 | --- | --- | --- | --- |
 | `tf32` | CUDA fp32 | `False` | TF32 tensor cores for dense layers: faster, about 1e-3 relative error. |
 | `checkpointing` | CUDA | `False` | Recompute layer internals in the backward pass: about 1.3x less memory, about 8% slower, identical results. |
+| `auto_checkpoint` | CUDA | `-1` (automatic) | Checkpoint (as `checkpointing`) a call that runs untiled, e.g. with `auto_tile = False`, when its plan does not fit in device memory; `0` never, `1` always. Identical results to `checkpointing`; `checkpoint_active` says what the last call did. |
 | `auto_tile` | CUDA | `True` | Run interaction layers over blocks of atoms when a system does not fit in memory. |
 | `tile_rows` | CUDA | `0` (automatic) | Fix the tile size. |
 | `memory_report()` | CUDA, CPU | | Memory in use by category. |
@@ -98,6 +99,7 @@ Set these before starting Python (they are read once per process).
 | `TM_GRAPH=0` / `TM_GRAPH=1` | CUDA: force graph replay off or on. Default: on for systems under 256 atoms. |
 | `TM_SYMCON_JIT_MAX=n` | CUDA: largest symmetric contraction compiled as a specialised kernel (default 20000 terms); larger ones use the generic kernels with a warning. |
 | `TM_TILE_KEEP=0/1` | CUDA: initial value of `model.engine.keep_tiles` (replay or keep values in tiled layers; default automatic). |
+| `TM_AUTO_CKPT=0/1` | CUDA: initial value of `model.engine.auto_checkpoint` (never or always checkpoint untiled calls; default: only when the untiled plan does not fit). |
 | `TM_REX_MB=n` | CPU, exact radial network: largest per-edge weight store in MB (default a quarter of the physical memory); above it a slower path that stores nothing is used. |
 | `TM_EEQ_MAX_BYTES=n` | CPU D4 dispersion: largest dense charge-model matrix (default half of the physical memory); above it `RuntimeError`. |
 | `TM_TIMING=1` | Metal: one line per call with host, encoding and GPU times. |

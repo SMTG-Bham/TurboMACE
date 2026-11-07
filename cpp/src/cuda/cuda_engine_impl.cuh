@@ -321,7 +321,17 @@ struct CudaEngineImpl {
   int64_t arena_used = 0;  // elements of the arena the current plan needs
   std::vector<std::vector<std::pair<fp*, int64_t>>> zero_before;  // per op
   std::vector<std::pair<fp*, int64_t>> zero_init;
-  bool checkpoint = false;                  // replay each layer's internals before its backward (#24)
+  bool checkpoint = false;                  // replay each layer's internals before its backward (#24); this call
+  bool ckpt_user = false;                   // engine.checkpointing
+  // Untiled calls with gradients whose plan does not fit checkpoint automatically (W1): -1 when the untiled plan
+  // does not fit (default), 0 never, 1 always (TM_AUTO_CKPT=0/1 sets the initial mode)
+  int ckpt_mode = [] {
+    const char* e = std::getenv("TM_AUTO_CKPT");
+    return e ? (std::string(e) == "0" ? 0 : 1) : -1;
+  }();
+  int64_t ckpt_key[3] = {-1, -1, -1};
+  bool ckpt_chosen = false;
+  bool choose_checkpoint(int64_t N, int64_t Ne, bool grads);
 
   // Receiver tiling of interaction layers (#25). A layer (segment starting at a conv whose other ops are
   // all row-local) runs tile by tile over contiguous receiver ranges of tile_rows nodes. Values that live
@@ -379,8 +389,8 @@ struct CudaEngineImpl {
   bool regen_want = false;  // this call: regenerate if the plan is fully tiled
   bool regen_active = false;
   int64_t cells_version = -1;
-  DBuf<double> cl_pos, cl_xw;
-  DBuf<int64_t> cl_sys, cl_bin, cl_order, cl_bstart;
+  DBuf<double> cl_xw;  // wrapped positions of the search (the unwrapped ones are not kept, W1)
+  DBuf<int32_t> cl_sys, cl_bin, cl_order, cl_bstart;  // the search's int64 indices as int32
   DBuf<int32_t> cl_wrap, cl_inv;
   DBuf<char> cl_tab;
   double cl_cut = 0;

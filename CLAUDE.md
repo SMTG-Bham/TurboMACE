@@ -166,6 +166,7 @@ and stress.
 | `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy (CUDA also: tile choice, tiled layers' kept/replayed values, each gradient's first writer) |
 | `TM_TILE_KEEP=0/1` | CUDA: initial `engine.keep_tiles` (0 replay, 1 keep tiled layers' backward reads; default automatic) |
+| `TM_AUTO_CKPT=0/1` | CUDA: initial `engine.auto_checkpoint` (0 never, 1 every untiled call with gradients checkpoints; default automatic: an untiled call whose plan does not fit checkpoints, W1) |
 | `TM_RECV_CPT`, `TM_SEND_CPT`, `TM_FWD_CPT` | CUDA: channels per thread in the NVRTC conv receiver/sender/forward kernels (default 2, 2, 1 when C is a multiple of 64; 3, 3, 3 when C is a multiple of 96 but not 64, e.g. MACE-OFF23 small; else 1; 1, 2 or 3 force a value where C allows it; A/B only) |
 | `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module (default: best supported) |
 | `TM_SKIP_GHOSTS=0` | CPU engine with a domain halo: process the ghost rows in every layer instead of sorting them last and skipping them after the first interaction layer (A/B) |
@@ -571,6 +572,10 @@ and stress.
     conv; for the middle segments the ops producing what that segment's backward reads are replayed before it,
     with a second (replay) data buffer per replayed value and the data pointer switched at the replay and
     reset at the next forward. Replayed ops must stay pure (no state beyond their outputs and own workspaces).
+    `auto_checkpoint` (W1, `ckpt_mode`, `choose_checkpoint`): an untiled call with gradients whose plan does not
+    fit (choose_tile_rows's estimate and 15% margin) sets `checkpoint` for that call; `ckpt_user` is what
+    `checkpointing` set, `checkpoint` what the current call uses (`checkpoint_active`); OMAT-0 medium untiled fp32
+    70.4 -> 54.0 KB/atom.
   - Receiver tiling (#25-#34): a segment that is a conv followed only by row-local ops (`row_local_ops`) can
     run over tiles of receivers (`tile_rows`, or `auto_tile` when the dry-run plan does not fit). Ops see the
     graph through `GView` (`E.gv`, receivers `0..N-1` of the view, `n0`, `NH` for graph-sized inputs such as
@@ -610,7 +615,10 @@ and stress.
     tile's: one warp per receiver scans its own neighbourhood, tests each candidate exactly as the sender's
     warp did (mirrored bin wrap, `nl_pair_r2` with explicit rounding, shared with `cuda_neighbors.cu`) and
     keys it (sender, lane, offset); a segmented sort restores the stored order. `TM_REGEN_CHECK=1` compares
-    every tile with the stored graph before dropping it. `sender_chunk_rows` (#36, default 0): untiled runs do
+    every tile with the stored graph before dropping it. The engine keeps the search's int64 indices as int32
+    (`cl_sys`, `cl_bin`, `cl_order`, `cl_bstart`) and not the unwrapped positions (W1). Fully tiled plans add forces
+    straight into the caller's array at `node_perm` rows (`f_perm`) when one is given; `f_int` and `k_scatter3`
+    only without it. `sender_chunk_rows` (#36, default 0): untiled runs do
     the conv sender pass per block of receivers with `build_sender_lists` lists (`chunks`, `c_*`); results
     change at rounding level.
   - Large graphs (>= `TM_DEVICE_GRAPH_EDGES`, 2^18) are built on the device with CUB stable radix sorts in the

@@ -6,6 +6,28 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### CUDA memory per atom (W1 capacity)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; slope of the peak device
+memory between two sizes).
+
+- **Untiled calls checkpoint when they do not fit** (`engine.auto_checkpoint`, default `-1`; `0` never, `1`
+  always; `TM_AUTO_CKPT=0/1` sets the initial mode; `engine.checkpoint_active` says what the last call did). A
+  call that runs untiled (for example with `auto_tile = False`) and whose plan does not fit under the same
+  estimate and margin the tile chooser uses replays layer 1's internals before its backward (#24) instead of
+  holding them: node arena 49.0 -> 33.0 KB/atom, 70.4 -> 54.0 KB/atom in total (200k-400k atoms), below
+  Symmetrix-XL's published 62 KB/atom. Untiled capacity (`bench.plan.capacity --package tm`) 1.23M -> 1.62M atoms. Results are those of `checkpointing` (bit-identical outputs at 400k
+  atoms); the call is about 8% slower, but only calls that would otherwise not fit take this path.
+- **Smaller fixed buffers of tiled runs:** the neighbour search's cell list (kept for edge regeneration) keeps
+  its int64 atom, system, bin and bin-start indices as int32 and no longer copies the unwrapped positions
+  (never read), 105 -> 68 B/atom; tiled forces go straight into the caller's array at the user-order rows
+  instead of an internal-order buffer and a scatter (same additions in the same order), 31 -> 0.6 B/atom.
+  Tiled capacity-limit plan 4.93 -> 4.88 KB/atom, outputs bit-identical at 2M and 4M atoms. Tiled
+  capacity 16.99M -> 17.10M atoms (17.33M runs out of memory). The CUDA benchmark matrix is within 3% of the
+  unchanged build.
+- New regression test `test_capacity_limit_configuration` (tiled, the switches chosen at the capacity limit)
+  and automatic checkpointing in `test_planned_buffers_are_bit_identical`.
+
 ### Repository layout
 
 Old experiment output and reports moved to a new, frozen `archive/` (see

@@ -234,3 +234,48 @@ def test_regen_edges_switch():
     assert e.regen_edges == 1
     with pytest.raises(ValueError):
         e.regen_edges = 2
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_capacity_limit_configuration(precision):
+    """The switches the engine picks at the capacity limit (replaying layers, per-tile geometry, lazy tile lists,
+    regenerated edges, per-system virial sums; W1) at a fixed tile size give the same bits as the same plan with
+    stored lists and edges, agree with the untiled run, and keep no per-atom force buffer of their own (tiles add
+    forces straight into the caller's array)."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    diamond, triclinic, _ = sample_structures()
+    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
+    n = sum(len(a) for a in atoms)
+    model = export_model(make_model(**VARIANTS["three_layers"]))
+    ref = load(model, device="cuda", precision=precision).compute(atoms, forces=True, stress=True)
+    outs = []
+    for stored in (True, False):
+        tm = load(model, device="cuda", precision=precision)
+        e = tm.engine
+        e.tile_rows = 128
+        e.keep_tiles = 0
+        e.tile_geometry = 1
+        e.node_virial = 0
+        e.lazy_tile_lists = 0 if stored else 1
+        e.regen_edges = 0 if stored else 1
+        out = tm.compute(atoms, forces=True, stress=True)
+        again = tm.compute(atoms, forces=True, stress=True)
+        rep = e.memory_report()
+        assert e.geometry_tiled and e.tile_lists_lazy == (not stored)
+        assert (rep["graph_shifts"] == 0) == (not stored)
+        assert rep["node_forces"] < 8 * n, rep["node_forces"]  # no 3 doubles per atom
+        for k in out:
+            assert np.array_equal(np.asarray(out[k]), np.asarray(again[k])), (stored, k)
+        outs.append(out)
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    for k in outs[0]:
+        a, b, r = (np.asarray(x[k]) for x in (outs[0], outs[1], ref))
+        assert np.array_equal(a, b), k
+        assert np.abs(a - r).max() / (np.abs(r).max() + 1e-30) < tol, k
