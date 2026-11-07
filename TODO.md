@@ -348,6 +348,16 @@ coefficients per edge.
   (`tests/backends/test_fallback_warnings.py`, a 16-component correlation-4 model).
 
 ## Features and scope
+- [ ] Path-integral MD follow-ups (#47; stages 0-3 done in `turbomace.pimd`):
+      RPMD and TRPMD with specified correlation estimators, prepared from the unbiased canonical ring-polymer
+      ensemble (#63); isotope free energies by mass thermodynamic integration (#64); isotropic path-integral NPT
+      with a documented barostat and centroid-virial pressure, after validating the bias strain term (#65); RPMD
+      rates and ring-polymer instantons (#66). Performance (#67): the driver synchronises twice per step (skin
+      check, non-finite check; plus the centroid copy with a PLUMED bias), so unbiased runs could take the
+      speculative chunks of `turbomace.md` (`TM_MD_SYNC`); capture the propagation (4 normal-mode products and the
+      O/A/B updates per step) as a CUDA graph; distribute whole walkers over GPUs (`MultiGPU`, work = P x atoms).
+      A Cayley free-ring step (Korol et al. 2019) for larger timesteps; PIGLET only as a separately validated
+      sampler.
 - [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: spin outputs (mace-torch's `spins` and
       `spin_charge_density`: the spin-resolved multipoles `meta["polar"]["charges"]` would need an `add_output`
       too), charges/dipoles from the torch-sim model, and an end-to-end A/B of the charge/dipole outputs on an idle

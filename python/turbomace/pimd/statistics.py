@@ -1,0 +1,54 @@
+"""Correlation-aware averages of time series (#59, #61).
+
+The statistical inefficiency ``g = 1 + 2 sum_t (1 - t/N) C(t)`` of a stationary series (``C`` the normalised
+autocorrelation) is the number of correlated samples worth one independent sample; the standard error of the mean
+is ``sqrt(g var / N)``. The sum stops at the first non-positive ``C(t)`` (Chodera, Swope, Pitera, Seok and Dill,
+J. Chem. Theory Comput. 3, 26 (2007), section 2.4; Janke, NIC Series 10, 423 (2002)).
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+__all__ = ["mean_and_error", "statistical_inefficiency", "subsample"]
+
+
+def _autocorrelation(x):
+    x = np.asarray(x, dtype=np.float64) - np.mean(x)
+    n = len(x)
+    f = np.fft.rfft(x, 2 * n)
+    acf = np.fft.irfft(f * np.conj(f))[:n]
+    return acf / acf[0] if acf[0] > 0 else np.zeros(n)
+
+
+def statistical_inefficiency(x, mintime: int = 3) -> float:
+    """``g >= 1`` of the series ``x`` (1 for a constant or very short series)."""
+    x = np.asarray(x, dtype=np.float64)
+    n = len(x)
+    if n < 2 or np.var(x) == 0:
+        return 1.0
+    c = _autocorrelation(x)
+    g = 1.0
+    for t in range(1, n):
+        if c[t] <= 0 and t > mintime:
+            break
+        g += 2.0 * c[t] * (1.0 - t / n)
+    return max(1.0, g)
+
+
+def mean_and_error(x, discard: int = 0):
+    """``(mean, standard error, g)`` of ``x[discard:]`` with the error widened by the statistical inefficiency."""
+    x = np.asarray(x, dtype=np.float64)[discard:]
+    if len(x) == 0:
+        return float("nan"), float("nan"), float("nan")
+    g = statistical_inefficiency(x)
+    err = float(np.sqrt(g * np.var(x, ddof=1) / len(x))) if len(x) > 1 else float("nan")
+    return float(np.mean(x)), err, g
+
+
+def subsample(x, g=None):
+    """Indices of roughly uncorrelated samples of ``x``: every ``ceil(g)``-th (``g`` estimated if not given)."""
+    n = len(x)
+    g = statistical_inefficiency(x) if g is None else g
+    stride = max(1, int(np.ceil(g)))
+    return np.arange(0, n, stride)

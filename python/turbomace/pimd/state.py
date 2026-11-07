@@ -111,6 +111,24 @@ class RingPolymerState:
         out = torch.zeros((self.W,) + tuple(values.shape[1:]), dtype=values.dtype, device=values.device)
         return out.index_add_(0, self.walker, values)
 
+    def select(self, walkers):
+        """A new state holding only ``walkers`` (indices into this run's walkers, in order)."""
+        import torch
+
+        walkers = [int(w) for w in walkers]
+        atoms = np.concatenate([np.arange(self.offsets[w], self.offsets[w + 1]) for w in walkers]) if walkers \
+            else np.zeros(0, dtype=np.int64)
+        idx = torch.as_tensor(atoms, dtype=torch.int64, device=self.device)
+        counts = self.counts()[walkers]
+        offsets = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+        widx = torch.as_tensor(walkers, dtype=torch.int64, device=self.device)
+        walker = torch.as_tensor(np.repeat(np.arange(len(walkers)), counts), dtype=torch.int64, device=self.device)
+        return RingPolymerState(
+            q=self.q[:, idx].contiguous(), p=self.p[:, idx].contiguous(), masses=self.masses[idx],
+            numbers=self.numbers[atoms], walker=walker, local=self.local[idx], offsets=offsets,
+            cells=self.cells[widx], pbc=self.pbc[walkers], walker_ids=self.walker_ids[walkers],
+            temperature=self.temperature[widx], step=self.step, image=self.image[idx])
+
     @classmethod
     def build(cls, positions, numbers, masses, cells, pbc, walker_ids, temperature, P: int, device):
         """A state with every bead of atom ``i`` at ``positions[w][i]`` and zero momenta.

@@ -1,12 +1,20 @@
 """Path-integral molecular dynamics: nuclear quantum effects with batched MACE forces (#47).
 
 Each atom is a ring polymer of ``P`` beads coupled by harmonic springs; every bead of every walker is one system of
-the engine's batched force call. See ``docs/guide/pimd.md``.
+the engine's batched force call. :func:`pimd` samples the quantum canonical ensemble with the PILE-L thermostat and
+reports the centroid-virial estimators. See ``docs/guide/pimd.md``.
 """
 
+from .checkpoint import latest as latest_checkpoint
+from .config import PIMDConfig
+from .driver import LOG_DTYPE, PIMDResult, PIMDStats, pimd, read_log
+from .estimators import FIELDS
 from .forces import BeadForces
 from .normal_modes import free_ring_coefficients, free_ring_step, frequencies, transform
 from .state import RingPolymerState, resolve_masses
+from .statistics import mean_and_error, statistical_inefficiency
+from .thermostats import PILE, thermostat_from_dict
 
-__all__ = ["BeadForces", "RingPolymerState", "free_ring_coefficients", "free_ring_step", "frequencies",
-           "resolve_masses", "transform"]
+__all__ = ["BeadForces", "FIELDS", "LOG_DTYPE", "PILE", "PIMDConfig", "PIMDResult", "PIMDStats", "RingPolymerState",
+           "free_ring_coefficients", "free_ring_step", "frequencies", "latest_checkpoint", "mean_and_error", "pimd",
+           "read_log", "resolve_masses", "statistical_inefficiency", "thermostat_from_dict", "transform"]

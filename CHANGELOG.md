@@ -6,6 +6,36 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: PILE-L sampling, estimators, isotopes and checkpoints (#59, part of #47)
+
+`turbomace.pimd.pimd(structures, model, beads, ...)` runs batched path-integral MD on the model's device
+(`docs/guide/pimd.md`).
+
+- **Integrator:** PILE-L (Ceriotti et al. 2010) as O(dt/2) B(dt/2) A(dt) B(dt/2) O(dt/2): the exact free
+  ring-polymer flow, kicks by the physical force only, and an exact Ornstein-Uhlenbeck step per normal mode
+  (`gamma_k = 2 lambda omega_k`, centroid `1/tau`; `PILE(tau=None)` for an unthermostatted centroid,
+  `thermostat=None` for constant `H_P`). P = 1 is classical dynamics.
+- **Estimators per walker:** potential, centroid-virial and primitive kinetic energies, total energy, spring and
+  fictitious kinetic energies, physical-scale temperature, the conserved `H_P + heat`, and the radius of gyration
+  (per atom in the trajectory frames). `PIMDResult.mean` gives correlation-aware errors
+  (`turbomace.pimd.statistics`).
+- **Isotopes:** `masses={"H": 2.014}` (or per-atom arrays) change the springs, propagation, momenta and noise,
+  but not the potential.
+- **Checkpoints** (`checkpoint_dir`): versioned, atomic (complete step directory before `latest`), with the cached
+  forces, image counters, thermostat heat and the run's versioned `PIMDConfig` (model SHA-256, beads,
+  temperatures, timestep, masses, thermostat, seed, walkers). A restart refuses changes to any of these, cuts
+  per-walker logs back to the checkpoint, and continues bit for bit (no neighbour list) or to rounding (LJ crystal
+  with rebuilds).
+- **Failures:** a non-finite walker stops alone at its last finite state.
+- **Validation:**
+  - The harmonic trap matches the exact finite-P values within the 2-4% test tolerances: bead variance,
+    potential, both kinetic estimators, energy, centroid variance and radius of gyration at P = 1, 4, 16, and
+    deuterium.
+  - P = 1 without a thermostat equals ASE's VelocityVerlet to 1e-10. The `H_P` fluctuation scales with `dt^2`.
+  - Noise and trajectories do not depend on microbatching (bit for bit) or on the other walkers (rounding).
+  - i-PI 3.3.1 (black box, ASE socket client), hydrogens in a trap at P = 8: K_cv 0.22572 +- 0.00024 eV
+    (exact 0.22575) against i-PI's 0.22430 +- 0.00069; potential 0.2240 +- 0.0016 against 0.2246 +- 0.0065.
+
 ### Path-integral MD: units, ring-polymer state and bead force adapter (#58, part of #47)
 
 - **`turbomace.units`:** one units module in ASE's convention (Angstrom, eV, amu, ASE time; CODATA 2014), with

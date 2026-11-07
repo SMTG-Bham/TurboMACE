@@ -89,3 +89,18 @@ def state_from(structures, P, temperature=300.0, masses=None, walker_ids=None, d
         np.array([a.cell.array for a in structures]), [bool(a.pbc.all()) for a in structures],
         np.arange(W) if walker_ids is None else walker_ids, np.full(W, temperature) if np.isscalar(temperature)
         else temperature, P, torch.device(device))
+
+
+def trap_calculator(k, centre=(0.0, 0.0, 0.0)):
+    """An ASE calculator of :class:`HarmonicTrap` (one force constant for every atom)."""
+    from ase.calculators.calculator import Calculator, all_changes
+
+    class _Trap(Calculator):
+        implemented_properties = ["energy", "forces"]
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            d = self.atoms.positions - np.asarray(centre)
+            self.results = {"energy": 0.5 * k * float((d * d).sum()), "forces": -k * d}
+
+    return _Trap()

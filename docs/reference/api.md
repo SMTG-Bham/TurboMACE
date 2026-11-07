@@ -13,6 +13,7 @@ Each public module has its own page. Names starting with `_` are internal and no
 | {doc}`modules/embedding` | Charge and spin features |
 | {doc}`modules/relax` | Batched relaxation: optimisers and cell filters |
 | {doc}`modules/md` | Batched molecular dynamics: ensembles, thermostats and barostats |
+| {doc}`modules/pimd` | Batched path-integral MD, PLUMED centroid biases, umbrella sampling; `turbomace.units` |
 | {doc}`modules/search` | Global search |
 | {doc}`modules/constraints` | Constraints and restraints |
 | {doc}`modules/dispersion` | D3/D4 dispersion |
@@ -35,6 +36,7 @@ modules/neighbors
 modules/embedding
 modules/relax
 modules/md
+modules/pimd
 modules/search
 modules/constraints
 modules/dispersion

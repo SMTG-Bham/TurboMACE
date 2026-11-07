@@ -71,6 +71,25 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
 - **Derivatives.** Forces and stresses are checked against finite differences of the energy, and MD runs
   conserve energy in NVE.
 
+## Path-integral MD
+
+`turbomace.pimd` ({doc}`guide/pimd`) reuses the force evaluation above, one engine system per bead, so its forces
+are as accurate as any other call. The tests check that batched, microbatched and per-bead evaluation agree to
+1e-10, and that CUDA with and without receiver tiles agrees with the CPU engine. Its sampling is checked against
+exact results and against i-PI:
+
+| Check | Result |
+| --- | --- |
+| Harmonic trap, P = 1, 4, 16 (128 hydrogens at 300 K, `beta hbar omega = 2.5`) | Exact finite-P bead variance, potential, centroid-virial and primitive kinetic energies, total energy, centroid variance and radius of gyration within the 2-4% test tolerances |
+| Deuterium by `masses={"H": 2.014}` | Exact finite-P kinetic energy of mass 2.014 within 2.5% |
+| P = 1, no thermostat | ASE `VelocityVerlet` to 1e-10 Å |
+| Constant `H_P` | Fluctuation of `H_P` scales with `dt^2` |
+| i-PI 3.3.1, trap, P = 8 | K_cv 0.22572 +- 0.00024 eV (exact 0.22575; i-PI 0.22430 +- 0.00069), potential 0.2240 +- 0.0016 eV (i-PI 0.2246 +- 0.0065) |
+
+The i-PI comparison is `tests/pimd/test_pimd_ipi.py` (slow, `TM_IPI`). i-PI is a black box: its XML input, its
+executable and ASE's socket client with an ASE calculator of the same potential. Averages are compared with
+correlation-aware errors.
+
 ## Known limits
 
 - **Chebyshev radial basis.** mace-torch does not differentiate its Chebyshev basis, so its forces miss the

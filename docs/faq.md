@@ -27,6 +27,23 @@ optimisers or MD), and the torch-sim model inside torch-sim pipelines. See {doc}
 For many independent structures, {doc}`guide/multi-gpu` (one process). For one structure too large for a GPU,
 or one large MD run, {doc}`guide/large-systems` (one process per GPU).
 
+### How many beads, and what timestep, for path-integral MD?
+
+The number of beads needed grows with `beta hbar omega_max`, the highest vibrational frequency over `kB T`. For
+O-H stretches at 300 K, 32 beads converge the kinetic energy to about 1%, and 6-8 beads are enough for heavy
+atoms or high temperatures. Converge the observable you need in both `beads` and `timestep`. The free
+ring-polymer step is exact, but the splitting still has resonances, so 0.25-0.5 fs is typical with hydrogens
+({doc}`guide/pimd`).
+
+### Is path-integral MD time physical time?
+
+No. `turbomace.pimd.pimd` samples the quantum canonical ensemble: averages are exact as the number of beads
+grows, but the bead dynamics (and its thermostat) is a sampling device. Use it for static properties such as
+energies, radii of gyration, structure and free energies, not for time correlation functions. RPMD and TRPMD,
+which approximate quantum dynamics, are tracked in issue #63. A free-energy profile along a CV of the centroid
+(an umbrella window, metadynamics) is a centroid PMF. It is in general not the free energy of the same CV
+evaluated on the beads.
+
 ## Errors and warnings
 
 ### I see a `TurboMACEWarning`

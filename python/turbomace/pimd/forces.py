@@ -142,9 +142,11 @@ class BeadForces:
                   for p in self.parts]
         return torch.stack(bounds).amax()
 
-    def rebuild(self, state):
-        """Re-wrap the model inputs and rebuild every microbatch's neighbour list."""
-        self.wrap(state)
+    def rebuild(self, state, wrap: bool = True):
+        """Re-wrap the model inputs (unless ``wrap`` is false: a restart keeps the saved images) and rebuild every
+        microbatch's neighbour list."""
+        if wrap:
+            self.wrap(state)
         x = self.inputs(state)
         for p in self.parts:
             p["graph"] = None
