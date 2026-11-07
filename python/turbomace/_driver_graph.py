@@ -15,10 +15,13 @@ def _image_shift_engine(tm, shifts_idx):
 
 def _release_for_rebuild(tm, n_atoms):
     """Free a large engine's workspace so the next neighbour list can fit alongside it."""
-    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
+    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE, _release_for_list
 
     if isinstance(tm, TurboMACE) and not tm.is_metal and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS:
-        tm.engine.release_workspace()
+        if tm.is_cuda:
+            _release_for_list(tm.engine, n_atoms, tm.device)  # kept when the list fits beside it (W2)
+        else:
+            tm.engine.release_workspace()
 
 
 def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=False):

@@ -106,6 +106,8 @@ Set these before starting Python (they are read once per process).
 | `TM_H_OFFLOAD=0/1` | CUDA: initial value of `model.engine.host_offload` (never or always keep tiled layers' inputs in host memory for their backward pass; default: only when no tile size fits without it). |
 | `TM_H_PREFETCH=0` | CUDA, host offload: fetch each tile's rows from host memory right before the tile computes instead of copying them beside the previous tile's compute (slower; identical results; read when the model is loaded). |
 | `TM_H_COPY_BLOCKS=n` | CUDA, host offload: thread blocks of the row copy that runs beside the computation (default 16; for tuning). |
+| `TM_TILE_GROW=0` | CUDA: do not grow tiles beyond what the 15% memory margin allows (by default tiles the margin holds under 32k rows grow into the remaining headroom, which is faster; for A/B). |
+| `TM_NL_RELEASE=1` | CUDA, 2^20 atoms and more: free the engine's workspace before every neighbour-list build, as before (by default it is kept when the list fits beside it, which saves reallocating it; for A/B). |
 | `TM_REX_MB=n` | CPU, exact radial network: largest per-edge weight store in MB (default a quarter of the physical memory); above it a slower path that stores nothing is used. |
 | `TM_EEQ_MAX_BYTES=n` | CPU D4 dispersion: largest dense charge-model matrix (default half of the physical memory); above it `RuntimeError`. |
 | `TM_TIMING=1` | Metal: one line per call with host, encoding and GPU times. |

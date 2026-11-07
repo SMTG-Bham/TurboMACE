@@ -6,6 +6,29 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Speed of tiled runs (W2, #34)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; `compute()` with jittered
+positions and a new neighbour list every call; switches A/B in the same job).
+
+- **The engine's workspace survives neighbour-list rebuilds when the list fits beside it.** From 2^20 atoms
+  `compute()` and the MD/relax rebuilds released the workspace before every GPU neighbour list, so every call
+  allocated the node arena again (1.2 s at 12M atoms). Now they release it only when the list (64 bytes per edge,
+  estimated from the last graph; the search peaks at 25) would not fit (`model._release_for_list`,
+  `TM_NL_RELEASE=1` for the old rule): 2.0M atoms 6.88 -> 5.40 s per call (2.95e5 -> 3.75e5 atom-steps/s),
+  4.0M atoms with 8k-row tiles 13.39 -> 12.32 s; from about 10M atoms the list does not fit and nothing changes.
+- **Larger tiles when the margin alone held them small** (`TM_TILE_GROW=0` for A/B). The tile chooser grows tiles
+  that its 15% margin held under 32k rows within half the headroom above 2 GiB, and once more from the free memory
+  measured after the first call, as it already did near the capacity limit: 12.0M atoms 4k -> 32k rows, 45.5 s
+  (later calls 48.3 s) -> 43.5 s per call. 10.0M atoms already ran 32k rows (36.4 s, 2.75e5 atom-steps/s; the
+  3.5e5 target is not reached: the replayed conv forward is about a fifth of a call there).
+- Capacity unchanged: 25.0M atoms run with the automatic plan (host offload, lazy lists, 8k-row tiles regrown to
+  16k), 118 s for the first call and 95 s for later ones.
+- `TM_PROFILE` prints a `cuda host:` line splitting the host time before the forward pass (graph, choosers,
+  tiles and sender lists, plan with the arena allocation).
+- Tried and not kept (TODO.md): keeping the conv chain's output of as many leading tiles as memory allows
+  (partial keep, 0.4% at 4.0M atoms; bit-identical but little memory is left over).
+
 ### Split conv kernels for fp64 backward passes (W3)
 
 - **The NVRTC conv receiver and sender passes can run as one kernel per group of paths** (`TM_CONV_SPLIT`,

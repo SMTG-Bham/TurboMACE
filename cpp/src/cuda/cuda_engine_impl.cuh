@@ -451,6 +451,12 @@ struct CudaEngineImpl {
   int64_t narrow_keep = 64;
   bool recompute_inputs = true;
   bool regrow_tiles = true;
+  // grow_tiles (W2, TM_TILE_GROW=0 off): grow tiles the 15% margin held under 32k rows within half the headroom above
+  // 2 GiB, and once more from the free memory measured after the first call (the regrow), as near the limit
+  bool grow_tiles = [] {
+    const char* e = std::getenv("TM_TILE_GROW");
+    return !(e && std::string(e) == "0");
+  }();
   bool lazy_lists = false;
   DBuf<int32_t> lz_keys, lz_vals, lz_flag, ts_snodes, ts_sedges;
   DBuf<int64_t> lz_idx, ts_sptr;
