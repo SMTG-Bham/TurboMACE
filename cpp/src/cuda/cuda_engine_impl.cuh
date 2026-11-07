@@ -397,9 +397,12 @@ struct CudaEngineImpl {
   bool cl_self = false;
   DBuf<unsigned long long> rg_key, rg_key2;
   DBuf<int32_t> rg_val, rg_val2, rg_snd, rg_sh, tile_snd, tile_sh;
+  DBuf<int32_t> tile_snd1, tile_sh1;  // second set: the host offload's prefetch prepares the next tile's edges here
   DBuf<int64_t> rg_seg;
   DBuf<char> rg_tmp;
-  void tile_edges(const Tile& t);
+  const int32_t* cur_tile_sh = nullptr;  // the current tile's regenerated image shifts (tile_sh or tile_sh1)
+  // regenerate tile t's edges into edge set b (0: tile_snd/tile_sh, 1: tile_snd1/tile_sh1) and bind them
+  void tile_edges(const Tile& t, int b = 0);
   // Domain decomposition (#38): this engine holds one rank's atoms, owned ones (receivers) and ghosts within one
   // cutoff of them (the recv_idx rows: no energy gradient seed; callers sum the owned node energies). The graph-sized input of every interaction
   // layer after the first is exchanged: its owned rows that are ghosts on other ranks are sent before that
@@ -451,9 +454,15 @@ struct CudaEngineImpl {
   bool lazy_lists = false;
   DBuf<int32_t> lz_keys, lz_vals, lz_flag, ts_snodes, ts_sedges;
   DBuf<int64_t> lz_idx, ts_sptr;
+  DBuf<int32_t> ts_snodes1, ts_sedges1;  // second set (host offload prefetch: the next tile's lists)
+  DBuf<int64_t> ts_sptr1;
+  int64_t ts_n[2] = {0, 0};              // senders in each set
   DBuf<char> lz_tmp;
-  void tile_lists(const Tile& t);  // lazy_lists: this tile's sender lists into ts_* and the view
-  bool choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  // lazy_lists: this tile's sender lists into set b (0: ts_*, 1: ts_*1) and the view; senders of its edges by the
+  // global edge id (nullptr: gv.sender)
+  void tile_lists(const Tile& t, int b = 0, const int32_t* snd = nullptr);
+  void bind_lists(int b);  // the view's sender lists from set b
+  bool choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows, bool quiet = false);
   void tile_view(const Tile& t) {
     gv.N = t.n1 - t.n0;
     gv.n0 = t.n0;
@@ -523,7 +532,7 @@ struct CudaEngineImpl {
     tile_dvec = DBuf<double>();
     tile_gr = DBuf<fp>();
     for (auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd, &h_cnt,
-                    &h_head})
+                    &h_head, &h_mrow})
       *b = DBuf<int32_t>();
     h_stat = DBuf<unsigned long long>();
     h_tmp = DBuf<char>();  // (the pinned host buffer is host memory: kept for the next call)
@@ -562,6 +571,10 @@ struct CudaEngineImpl {
   // the device memory actually left free once (#35)
   bool chosen_fallback = false, regrown = false;
   int64_t last_free_after = -1;  // device memory free at the end of the last fallback-tiled call
+  // what the estimate of a fully tiled plan (tiled_need) may leave out: set by compute() before the choosers (forces
+  // go straight into the caller's array; systems in the call) and by choose_tile_rows (no per-atom virial buffer)
+  bool est_f_given = false, est_wnode_free = false;
+  int64_t est_S = 0;
   // Keep instead of replay (#34): the tile values a tiled layer's backward reads are copied out to
   // graph-sized buffers in the forward pass and back in the backward pass, so no tile replays its forward.
   // keep_mode -1: when the plan with them fits (default), 0: always replay, 1: always keep.
@@ -613,7 +626,22 @@ struct CudaEngineImpl {
   fp* h_host_dev = nullptr;          // its address on the device
   size_t h_host_n = 0;
   DBuf<int32_t> h_slot, h_owner, h_stamp, h_miss, h_midx, h_free, h_fidx, h_flist, h_csp, h_csnd, h_cnt, h_head;
+  DBuf<int32_t> h_mrow;             // the current assignment's misses (rows), k-th miss -> slot h_flist[k]
   DBuf<unsigned long long> h_stat;  // rows fetched in the current block (TM_DEBUG)
+  // Prefetch (TM_H_PREFETCH=0: off, A/B): tile t+1's sender lists (and regenerated edges) are built and its misses
+  // assigned to slots before tile t computes, and their rows are copied on h_stream beside tile t; slots that tile t
+  // reads are not given to tile t+1 (the cache holds both tiles' senders). Same values, so the same bits.
+  bool h_prefetch = [] {
+    const char* e = std::getenv("TM_H_PREFETCH");
+    return !(e && std::string(e) == "0");
+  }();
+  cudaEvent_t h_pev[3] = {nullptr, nullptr, nullptr};  // copy of an even / odd tile done; assignment done
+  int64_t h_last_nsnd = 0;                             // senders of the tile assigned last
+  // tile t's senders into the row cache: assign its misses to slots (stream), copy their rows (on h_stream when
+  // side, else stream); keep_from: slots stamped with this tile id or later are not reassigned
+  void h_assign(const int32_t* snodes, int64_t nsnd, int tid, int keep_from, int k, bool side);
+  void h_prepare(const Tile& t, int tid, int k);  // prefetch: tile t's edges, lists (set tid & 1) and rows
+  void h_bind(const Tile& t, int tid, int k);     // the current tile (after tile_view): its set, rows and slots
   DBuf<char> h_tmp;
   std::map<int64_t, int64_t> h_nsnd;  // tile rows -> most distinct senders of a tile (graph version h_nsnd_key)
   int64_t h_nsnd_key[2] = {-1, -1};
@@ -627,6 +655,7 @@ struct CudaEngineImpl {
   bool h_host_room(int64_t bytes) const;
   bool h_ensure_host(int64_t bytes);  // false: no room or the pinned allocation failed
   void h_free_host();
+  void h_make_stream();             // h_stream at the highest priority
   void h_store(int op);              // after op's forward (or its tiled block): start / join copies
   void h_begin(int k);               // before the tiled backward block of h_list[k]: empty cache
   void h_tile(const Tile& t, int tid, int k);  // fetch this tile's sender rows, bind them for the conv
@@ -671,6 +700,8 @@ struct CudaEngineImpl {
     drop_graph();
     if (h_host) cudaFreeHost(h_host);
     for (cudaEvent_t e : h_ev) cudaEventDestroy(e);
+    for (cudaEvent_t e : h_pev)
+      if (e) cudaEventDestroy(e);
     if (h_stream) cudaStreamDestroy(h_stream);
     ops.clear();  // modules cannot be unloaded while kernels/graph launches are still in flight
     if (blas) cublasDestroy(blas);

@@ -831,8 +831,10 @@ void CudaEngineImpl::halo_exchange(int v, bool reverse) {
     }
   }
 }
-void CudaEngineImpl::tile_edges(const Tile& t) {
+void CudaEngineImpl::tile_edges(const Tile& t, int b) {
   if (!regen_active) return;
+  DBuf<int32_t>& tile_snd = b ? tile_snd1 : this->tile_snd;  // (the edge set this call fills)
+  DBuf<int32_t>& tile_sh = b ? tile_sh1 : this->tile_sh;
   const int64_t n0 = t.n0, nt = t.n1 - t.n0, e0 = row_ptr_h[size_t(n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
   const size_t cap = size_t(std::max<int64_t>(tile_max_edges, 1));
   tile_snd.ensure(cap);
@@ -846,6 +848,7 @@ void CudaEngineImpl::tile_edges(const Tile& t) {
                                                         cl_xw.p, cl_order.p, cl_bstart.p, cl_cut * cl_cut, cl_self,
                                                         cl_inv.p, tile_snd.p, tile_sh.p, geometry_error.p);
     gv.sender.p = tile_snd.p - e0;
+    cur_tile_sh = tile_sh.p;
     return;
   }
   rg_key.ensure(cap);
@@ -873,6 +876,7 @@ void CudaEngineImpl::tile_edges(const Tile& t) {
     k_regen_gather<<<nblocks(ne, 256), 256, 0, stream>>>(ne, rg_val2.p, rg_snd.p, rg_sh.p, cl_inv.p, tile_snd.p, tile_sh.p);
   }
   gv.sender.p = tile_snd.p - e0;  // kernels index senders by the global edge id
+  cur_tile_sh = tile_sh.p;
 }
 
 void CudaEngineImpl::check_regen() {
@@ -901,8 +905,12 @@ void CudaEngineImpl::check_regen() {
 
 // One tile's edges stable-sorted by sender (the same order build_tiles gives), its senders and where their
 // edges start, in tile-sized buffers; costs a sort and one host sync per tile and pass (#35).
-void CudaEngineImpl::tile_lists(const Tile& t) {
+void CudaEngineImpl::tile_lists(const Tile& t, int b, const int32_t* snd) {
   if (!lazy_lists) return;
+  if (!snd) snd = gv.sender.p;
+  DBuf<int32_t>& ts_sedges = b ? ts_sedges1 : this->ts_sedges;  // (the list set this call fills)
+  DBuf<int32_t>& ts_snodes = b ? ts_snodes1 : this->ts_snodes;
+  DBuf<int64_t>& ts_sptr = b ? ts_sptr1 : this->ts_sptr;
   const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
   const size_t cap = size_t(std::max<int64_t>(tile_max_edges, 1));
   lz_keys.ensure(cap);
@@ -915,10 +923,10 @@ void CudaEngineImpl::tile_lists(const Tile& t) {
   if (ne) {
     k_iota32_from<<<nblocks(ne, 256), 256, 0, stream>>>(ne, e0, lz_vals.p);
     size_t tb = 0;
-    CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, gv.sender.p + e0, lz_keys.p, lz_vals.p, ts_sedges.p, int(ne), 0,
+    CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, snd + e0, lz_keys.p, lz_vals.p, ts_sedges.p, int(ne), 0,
                                        key_bits(g.N - 1), stream));
     lz_tmp.ensure(std::max<size_t>(tb, 1));
-    CK(cub::DeviceRadixSort::SortPairs(lz_tmp.p, tb, gv.sender.p + e0, lz_keys.p, lz_vals.p, ts_sedges.p, int(ne), 0,
+    CK(cub::DeviceRadixSort::SortPairs(lz_tmp.p, tb, snd + e0, lz_keys.p, lz_vals.p, ts_sedges.p, int(ne), 0,
                                        key_bits(g.N - 1), stream));
   }
   k_run_flags<<<nblocks(ne + 1, 256), 256, 0, stream>>>(ne, lz_keys.p, lz_flag.p);
@@ -933,10 +941,15 @@ void CudaEngineImpl::tile_lists(const Tile& t) {
   CK(cudaStreamSynchronize(stream));
   if (ne) k_runs<<<nblocks(ne, 256), 256, 0, stream>>>(ne, lz_flag.p, lz_idx.p, lz_keys.p, ts_snodes.p, ts_sptr.p);
   k_set64<<<1, 1, 0, stream>>>(ts_sptr.p + U, ne);
-  gv.snodes.p = ts_snodes.p;
-  gv.send_ptr.p = ts_sptr.p;
-  gv.send_edges32.p = ts_sedges.p;
-  gv.n_snd = U;
+  ts_n[b] = U;
+  bind_lists(b);
+}
+
+void CudaEngineImpl::bind_lists(int b) {
+  gv.snodes.p = (b ? ts_snodes1 : ts_snodes).p;
+  gv.send_ptr.p = (b ? ts_sptr1 : ts_sptr).p;
+  gv.send_edges32.p = (b ? ts_sedges1 : ts_sedges).p;
+  gv.n_snd = ts_n[b];
 }
 
 void CudaEngineImpl::tile_geom(const Tile& t, bool bwd) {
@@ -946,7 +959,7 @@ void CudaEngineImpl::tile_geom(const Tile& t, bool bwd) {
                                                       g.system.p,
                                                       g.internal_shifts && !regen_active ? g.ishp.p : nullptr,
                                                       g.internal_shifts && !regen_active ? g.ish8.p : nullptr,
-                                                      regen_active ? tile_sh.p - 3 * e0
+                                                      regen_active ? cur_tile_sh - 3 * e0
                                                                    : g.internal_shifts ? g.ish32.p : nullptr,
                                                       t.n0, t.n1 - t.n0,
                                                       g.row_ptr.p, g.node_perm.p, g.edge_perm.p,

@@ -169,6 +169,8 @@ and stress.
 | `TM_TILE_KEEP=0/1` | CUDA: initial `engine.keep_tiles` (0 replay, 1 keep tiled layers' backward reads; default automatic) |
 | `TM_AUTO_CKPT=0/1` | CUDA: initial `engine.auto_checkpoint` (0 never, 1 every untiled call with gradients checkpoints; default automatic: an untiled call whose plan does not fit checkpoints, W1) |
 | `TM_H_OFFLOAD=0/1` | CUDA: initial `engine.host_offload` (0 never, 1 every tiled call with gradients keeps its tiled layers' conv inputs in pinned host memory for their backward; default automatic: only when no tile size fits without it) |
+| `TM_H_PREFETCH=0` | CUDA, host offload: fetch each tile's missing rows on the compute stream right before it computes (the serial fetch) instead of preparing tile t+1's lists, edges and slots before tile t and copying its rows on `h_stream` beside it (read when the engine is made; A/B, bit-identical) |
+| `TM_H_COPY_BLOCKS=n` | CUDA, host offload prefetch: blocks of the row copy beside the compute (default 16; an SM waiting on PCIe reads also slows the compute kernels on it: 216 blocks hid almost nothing, 8-16 hid the copy at 1M atoms; tuning only) |
 | `TM_RECV_CPT`, `TM_SEND_CPT`, `TM_FWD_CPT` | CUDA: channels per thread in the NVRTC conv receiver/sender/forward kernels (default 2, 2, 1 when C is a multiple of 64; 3, 3, 3 when C is a multiple of 96 but not 64, e.g. MACE-OFF23 small; else 1; 1, 2 or 3 force a value where C allows it; A/B only) |
 | `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module (default: best supported) |
 | `TM_SKIP_GHOSTS=0` | CPU engine with a domain halo: process the ghost rows in every layer instead of sorting them last and skipping them after the first interaction layer (A/B) |
@@ -602,7 +604,8 @@ and stress.
     make from graph inputs alone just before the layer's backward: `replay_before[ts.last]`, run at the start
     of the tiled block; `data_cur` is the buffer a value's data is in now), `regrow_tiles` (when no tile size
     meets the chooser's margin, the first call records the free memory at its end, `last_free_after`, and the
-    next call regrows the tiles once: `chosen_fallback`, `regrown`). Each must keep results bit-identical at a
+    next call regrows the tiles once: `chosen_fallback`, `regrown`; a fallback choice stands while Ne stays within
+    0.1% of the Ne it was made for, so jittered calls and MD steps reach the regrow). Each must keep results bit-identical at a
     fixed tile size (`tests/backends/cuda/test_cuda_tiling.py`). `tf32` (default off: `cublasSetMathMode` TF32
     on the engine's handle; float32 GEMMs 11-15% faster on MACE-OFF23, energies 1e-5 to 7e-5 eV/atom and
     forces up to 3e-3 eV/A off; no effect in float64). `tile_geometry` (default -1,
@@ -639,10 +642,26 @@ and stress.
     and receiver pass read H there through senders remapped to slots and the slots' species (`CConv::h_in`,
     `h_bound`); the sender pass is unchanged, so results are bit-identical at a fixed tile size
     (`test_host_offload_is_bit_identical`, `test_host_offload_capacity_configuration`). In the offload branch the
-    chooser also counts the graph arrays a fully tiled plan frees before it allocates (`drop`). Not with a domain
+    chooser also counts the graph arrays a fully tiled plan frees before it allocates (`drop`). `tiled_need`'s
+    fully tiled term counts the per-atom force buffer only without a caller's force array (`est_f_given`, set by
+    compute) and the per-atom virial only when the tiles will not sum per system (`est_wnode_free`: set by
+    `choose_tile_rows`' `need_at` when S <= 64 and `choose_lazy` for those rows says lazy; its room only shrinks
+    before compute asks it again); before, 96 B/atom (2.2 GiB at 24M atoms) were counted and never allocated. The
+    node arena is placed by `detail::place_lifetimes_best` from 1 GiB (the smallest of first fit in four orders;
+    TM_DEBUG prints which; below 1 GiB first fit by size, since small graphs re-plan every call). Not with a domain
     halo. `host_offload_active`; `memory_report()` `host_offload_pinned` (host bytes) and `host_offload_cache`.
     OMAT-0 medium fp32: arena 4.57 -> 3.07 KB/atom at the limit, 2.5 KB/atom of pinned host memory, 7-8% slower
-    at a fixed tile size (the fetch at ~24 GB/s; not overlapped with compute).
+    at a fixed tile size with the serial fetch (~24 GB/s on the compute stream).
+    Prefetch (`h_prefetch`, `TM_H_PREFETCH=0` for the serial fetch, read at engine construction): `h_prepare(t+1)`
+    runs before tile t computes: tile t+1's regenerated edges (`tile_edges(t, b)`) and lazy sender lists
+    (`tile_lists(t, b, snd)`) go into the second tile buffer set (`tile_snd1`/`tile_sh1`, `ts_*1`, `ts_n[b]`, b =
+    tile & 1; kept lists need nothing), the compute stream waits for tile t's copy (`h_pev[t & 1]`), then
+    `h_assign` marks/assigns tile t+1's misses with `keep_from = t` (slots stamped by tile t stay taken; the cache
+    holds both tiles' senders since `h_cap` >= 4 tiles' senders, guarded) and `k_hc_copy` (one warp per miss over
+    `h_mrow`/`h_flist`, 16 blocks (`TM_H_COPY_BLOCKS`; a block per SM over all SMs made the kernels sharing those SMs as much slower as the copy took, so nothing was gained), miss count read on the device) runs on `h_stream` (highest priority, `h_make_stream`). `h_bind(t)`
+    (after `tile_view`) binds set t & 1 (`bind_lists`, `cur_tile_sh` for `tile_geom`), waits for its copy and
+    remaps. Same host syncs per tile (tile_lists' one); the first tile's copy is not overlapped. 12.0M atoms with
+    8192-row tiles: +0.9% over no offload instead of +7.9%.
   - `build_graph_device` sorts the edges in CUB's double-buffer mode and frees the sort's inputs before the
     senders are allocated: 16 instead of 32 bytes per edge at its peak (the same stable sort), which with the
     caller's neighbour list (20 bytes per edge) set the largest graph that could be prepared (W1 follow-up).

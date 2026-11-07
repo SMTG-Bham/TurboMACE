@@ -9,6 +9,11 @@
 // to tile, so only rows the previous tiles did not hold cross PCIe (consecutive tiles share most senders). The conv
 // reads H in the cache through each edge's sender remapped to its slot (CConv::h_in), so every sum keeps its order
 // and the results are bit-identical.
+//
+// Prefetch (h_prefetch, TM_H_PREFETCH=0 for the serial fetch): before tile t computes, tile t+1's sender lists (and,
+// with regen_edges, its edges) are built into a second set of tile buffers, its misses get slots that tile t does not
+// read, and the copy of their rows runs on h_stream while tile t computes. The compute stream waits for that copy
+// before the assignment of tile t+2 and before tile t+1 computes. Same host syncs per tile (tile_lists' one).
 
 #include "cuda_engine_impl.cuh"
 
@@ -47,12 +52,13 @@ __global__ void k_hc_mark(int64_t nsnd, const int32_t* __restrict__ snodes, cons
   miss[b] = sl < 0;
 }
 
-// slots this tile does not need (empty, or holding rows of earlier tiles only) are free; they are listed from the
-// cache's head on (*head: the slot after the last one filled), so the rows fetched longest ago go first
+// slots no tile from keep_from on needs (empty, or holding rows of earlier tiles only; stamps only grow) are free;
+// they are listed from the cache's head on (*head: the slot after the last one filled), so the rows fetched longest
+// ago go first. keep_from is this tile (serial fetch) or the tile computing meanwhile (prefetch).
 __global__ void k_hc_free(int64_t cap, const int32_t* __restrict__ stamp, const int32_t* __restrict__ head,
-                          int32_t* fre, int tid) {
+                          int32_t* fre, int keep_from) {
   const int64_t r = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (r < cap) fre[r] = stamp[(*head + r) % cap] != tid;
+  if (r < cap) fre[r] = stamp[(*head + r) % cap] < keep_from;
   else if (r == cap) fre[r] = 0;
 }
 
@@ -64,11 +70,12 @@ __global__ void k_hc_flist(int64_t cap, const int32_t* __restrict__ fre, const i
 
 // the k-th miss takes the k-th free slot; its previous row (not a sender of this tile) loses it. owner[sl] = s
 // exactly when slot[s] = sl, so an evicted row is never one of this tile's misses. The last miss moves the head.
+// mrow[k] is the k-th miss's row, for the copy (which may run on another stream after this).
 __global__ void k_hc_assign(int64_t nsnd, int64_t cap, const int32_t* __restrict__ snodes,
                             const int32_t* __restrict__ miss, const int32_t* __restrict__ midx,
                             const int32_t* __restrict__ flist, const int32_t* __restrict__ species, int32_t* slot,
                             int32_t* owner, int32_t* stamp, int32_t* csp, int32_t* head, unsigned long long* fetched,
-                            int tid) {
+                            int32_t* mrow, int tid) {
   const int64_t b = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (b >= nsnd || !miss[b]) return;
   const int s = snodes[b], sl = flist[midx[b]];
@@ -78,30 +85,34 @@ __global__ void k_hc_assign(int64_t nsnd, int64_t cap, const int32_t* __restrict
   slot[s] = sl;
   stamp[sl] = tid;
   csp[sl] = species[s];
+  mrow[midx[b]] = s;
   if (midx[b] == midx[nsnd] - 1) {  // (nobody else reads the head in this kernel)
     *head = int32_t((sl + 1) % cap);
     *fetched += (unsigned long long)midx[nsnd];
   }
 }
 
-// rows of the misses from host memory (mapped, read over PCIe) into their slots, one block per sender
-__global__ void k_hc_copy(int64_t nsnd, const int32_t* __restrict__ snodes, const int32_t* __restrict__ miss,
-                          const int32_t* __restrict__ slot, HBlocks hb, const fp* __restrict__ host,
+// rows of the misses from host memory (mapped, read over PCIe) into their slots: one warp per miss, a fixed grid
+// striding over them (the count, *nmiss, is on the device), so beside the compute it occupies few SMs
+__global__ void k_hc_copy(const int32_t* __restrict__ nmiss, const int32_t* __restrict__ mrow,
+                          const int32_t* __restrict__ flist, HBlocks hb, const fp* __restrict__ host,
                           fp* __restrict__ cache) {
-  const int64_t b = blockIdx.x;
-  if (b >= nsnd || !miss[b]) return;
-  const int64_t s = snodes[b], sl = slot[s];
-  for (int k = 0; k < hb.n; ++k) {
-    const int64_t dim = hb.dim[k];
-    const fp* src = host + hb.src_off[k] + s * dim;
-    fp* dst = cache + hb.dst_off[k] + sl * dim;
-    if (hb.vec[k]) {
-      const int64_t n4 = dim * int64_t(sizeof(fp)) / 16;
-      const uint4* s4 = reinterpret_cast<const uint4*>(src);
-      uint4* d4 = reinterpret_cast<uint4*>(dst);
-      for (int64_t j = threadIdx.x; j < n4; j += blockDim.x) d4[j] = s4[j];
-    } else {
-      for (int64_t j = threadIdx.x; j < dim; j += blockDim.x) dst[j] = src[j];
+  const int lane = int(threadIdx.x & 31);
+  const int64_t nw = int64_t(gridDim.x) * (blockDim.x >> 5), nm = *nmiss;
+  for (int64_t m = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5; m < nm; m += nw) {
+    const int64_t s = mrow[m], sl = flist[m];
+    for (int k = 0; k < hb.n; ++k) {
+      const int64_t dim = hb.dim[k];
+      const fp* src = host + hb.src_off[k] + s * dim;
+      fp* dst = cache + hb.dst_off[k] + sl * dim;
+      if (hb.vec[k]) {
+        const int64_t n4 = dim * int64_t(sizeof(fp)) / 16;
+        const uint4* s4 = reinterpret_cast<const uint4*>(src);
+        uint4* d4 = reinterpret_cast<uint4*>(dst);
+        for (int64_t j = lane; j < n4; j += 32) d4[j] = s4[j];
+      } else {
+        for (int64_t j = lane; j < dim; j += 32) dst[j] = src[j];
+      }
     }
   }
 }
@@ -224,10 +235,18 @@ int64_t CudaEngineImpl::h_senders(int64_t R) {
   return h_nsnd[R];
 }
 
+// The offload's second stream, at the highest priority: its row copies are light (a few blocks) and must get SMs
+// while the compute stream's kernels fill the GPU, or the prefetch would wait for the compute to drain.
+void CudaEngineImpl::h_make_stream() {
+  int least = 0, greatest = 0;
+  CK(cudaDeviceGetStreamPriorityRange(&least, &greatest));
+  CK(cudaStreamCreateWithPriority(&h_stream, cudaStreamNonBlocking, greatest));
+}
+
 int64_t CudaEngineImpl::h_held() const {
   int64_t s = 0;
   for (const auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd,
-                        &h_cnt, &h_head})
+                        &h_cnt, &h_head, &h_mrow})
     s += int64_t(b->n * sizeof(int32_t));
   return s + int64_t(h_tmp.n);
 }
@@ -272,7 +291,7 @@ void CudaEngineImpl::h_free_host() {
   h_host = h_host_dev = nullptr;
   h_host_n = 0;
   for (auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd,
-                  &h_cnt, &h_head})
+                  &h_cnt, &h_head, &h_mrow})
     *b = DBuf<int32_t>();
   h_tmp = DBuf<char>();
   h_stat = DBuf<unsigned long long>();
@@ -286,7 +305,7 @@ void CudaEngineImpl::h_store(int op) {
   for (size_t k = 0; k < h_list.size(); ++k) {
     const HOff& h = h_list[k];
     if (h.from == op) {
-      if (!h_stream) CK(cudaStreamCreateWithFlags(&h_stream, cudaStreamNonBlocking));
+      if (!h_stream) h_make_stream();
       while (h_ev.size() < 2 * h_list.size()) {
         cudaEvent_t e = nullptr;
         CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
@@ -322,31 +341,53 @@ void CudaEngineImpl::h_end(int k) {
           double(rows) * w * double(sizeof(fp)) / 1e9, (long long)h_cap);
 }
 
-// This tile's senders (gv.snodes, from its sender lists) into the row cache, and each edge's sender as its slot.
-void CudaEngineImpl::h_tile(const Tile& t, int tid, int k) {
+// Tile tid's senders (snodes, nsnd of them) into the row cache: the misses get free slots (not stamped from keep_from
+// on) and their rows are copied there, on h_stream when `side` (copy done: h_pev[tid & 1]), else on the compute stream.
+void CudaEngineImpl::h_assign(const int32_t* snodes, int64_t nsnd, int tid, int keep_from, int k, bool side) {
   const HOff& h = h_list[size_t(k)];
   const DValue& d = values[size_t(h.v)];
-  const int64_t nsnd = gv.n_snd, e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
   if (nsnd > h_cap) throw cuda_detail::RuntimeError("host offload: a tile has more senders than the row cache");
+  // prefetch: the slots of the tile computing meanwhile stay taken, so both tiles' senders must fit (h_cap is at
+  // least four tiles' senders, or every row)
+  if (side && tid > 0 && h_cap < g.N && nsnd + h_last_nsnd > h_cap)
+    throw cuda_detail::RuntimeError("host offload: two tiles have more senders than the row cache");
+  h_last_nsnd = nsnd;
   fp* const cache = h_cache_glob[size_t(h.v)];
+  if (side) {
+    if (!h_stream) h_make_stream();
+    for (auto& e : h_pev)
+      if (!e) CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+  }
+  cudaStream_t cs = side ? h_stream : stream;
   if (nsnd) {
-    k_hc_mark<<<nblocks(nsnd + 1, 256), 256, 0, stream>>>(nsnd, gv.snodes.p, h_slot.p, h_stamp.p, h_miss.p, tid);
-    k_hc_free<<<nblocks(h_cap + 1, 256), 256, 0, stream>>>(h_cap, h_stamp.p, h_head.p, h_free.p, tid);
+    k_hc_mark<<<nblocks(nsnd + 1, 256), 256, 0, stream>>>(nsnd, snodes, h_slot.p, h_stamp.p, h_miss.p, tid);
+    k_hc_free<<<nblocks(h_cap + 1, 256), 256, 0, stream>>>(h_cap, h_stamp.p, h_head.p, h_free.p, keep_from);
     size_t tb = h_tmp.n;
     CK(cub::DeviceScan::ExclusiveSum(h_tmp.p, tb, h_miss.p, h_midx.p, int(nsnd + 1), stream));
     tb = h_tmp.n;
     CK(cub::DeviceScan::ExclusiveSum(h_tmp.p, tb, h_free.p, h_fidx.p, int(h_cap + 1), stream));
     k_hc_flist<<<nblocks(h_cap, 256), 256, 0, stream>>>(h_cap, h_free.p, h_fidx.p, h_head.p, h_flist.p);
-    k_hc_assign<<<nblocks(nsnd, 256), 256, 0, stream>>>(nsnd, h_cap, gv.snodes.p, h_miss.p, h_midx.p, h_flist.p,
+    k_hc_assign<<<nblocks(nsnd, 256), 256, 0, stream>>>(nsnd, h_cap, snodes, h_miss.p, h_midx.p, h_flist.p,
                                                          g.species.p, h_slot.p, h_owner.p, h_stamp.p, h_csp.p, h_head.p,
-                                                         h_stat.p, tid);
+                                                         h_stat.p, h_mrow.p, tid);
+    if (side) {
+      CK(cudaEventRecord(h_pev[2], stream));
+      CK(cudaStreamWaitEvent(h_stream, h_pev[2], 0));
+    }
     const int64_t N = g.N;
+    // one warp per miss (the misses are at most nsnd; their count is on the device). Serial: two blocks per SM.
+    // Beside the compute: few blocks, since an SM waiting on PCIe reads also slows the compute kernels sharing it
+    static const int64_t side_blocks = [] {
+      const char* e = std::getenv("TM_H_COPY_BLOCKS");
+      return e ? std::max<int64_t>(1, std::atoll(e)) : int64_t(16);
+    }();
+    const int64_t cap_blocks = side ? side_blocks : 2 * int64_t(n_sm);
+    const unsigned blocks = unsigned(std::max<int64_t>(1, std::min<int64_t>(cap_blocks, (nsnd + 7) / 8)));
     auto aligned = [](int64_t elems) { return elems * int64_t(sizeof(fp)) % 16 == 0; };
     HBlocks hb;
     auto flush = [&] {
       if (hb.n)
-        k_hc_copy<<<unsigned(nsnd), 128, 0, stream>>>(nsnd, gv.snodes.p, h_miss.p, h_slot.p, hb,
-                                                      h_host_dev + h.host_off, cache);
+        k_hc_copy<<<blocks, 256, 0, cs>>>(h_midx.p + nsnd, h_mrow.p, h_flist.p, hb, h_host_dev + h.host_off, cache);
       hb.n = 0;
     };
     auto add = [&](int64_t off, int64_t dim) {
@@ -364,10 +405,59 @@ void CudaEngineImpl::h_tile(const Tile& t, int tid, int k) {
       add(0, d.cols);
     flush();
   }
+  if (side) CK(cudaEventRecord(h_pev[tid & 1], h_stream));
+}
+
+// Serial fetch (TM_H_PREFETCH=0): this tile's senders (gv.snodes, from its sender lists) into the row cache on the
+// compute stream, and each edge's sender as its slot.
+void CudaEngineImpl::h_tile(const Tile& t, int tid, int k) {
+  const HOff& h = h_list[size_t(k)];
+  const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+  h_assign(gv.snodes.p, gv.n_snd, tid, tid, k, false);
   if (ne) k_hc_remap<<<nblocks(ne, 256), 256, 0, stream>>>(ne, gv.sender.p + e0, h_slot.p, h_csnd.p);
   h_bound = h.v;
-  h_buf = cache;
+  h_buf = h_cache_glob[size_t(h.v)];
   h_snd_v = h_csnd.p - e0;  // kernels index senders by the global edge id
+}
+
+// Prefetch, before tile tid - 1 computes: tile tid's edges (regen_edges) and sender lists (lazy) into set tid & 1 (the
+// other set holds tile tid - 1's), then its misses into slots that neither tile tid - 1 nor tile tid reads, and the
+// copy of their rows on h_stream. The compute stream first waits for tile tid - 1's copy, which reads the
+// assignment's buffers (h_midx, h_mrow, h_flist) that this one overwrites.
+void CudaEngineImpl::h_prepare(const Tile& t, int tid, int k) {
+  const int b = tid & 1;
+  const int32_t* snodes = nullptr;
+  int64_t nsnd = 0;
+  if (lazy_lists) {
+    const int64_t e0 = row_ptr_h[size_t(t.n0)];
+    tile_edges(t, b);
+    tile_lists(t, b, regen_active ? (b ? tile_snd1 : tile_snd).p - e0 : g.sender.p);
+    snodes = (b ? ts_snodes1 : ts_snodes).p;
+    nsnd = ts_n[b];
+  } else {
+    snodes = t_snodes.p + t.snode_off;
+    nsnd = t.nsnd;
+  }
+  if (tid > 0) CK(cudaStreamWaitEvent(stream, h_pev[(tid - 1) & 1], 0));
+  h_assign(snodes, nsnd, tid, std::max(tid - 1, 0), k, true);  // (stamps start at -1: empty)
+}
+
+// Prefetch, after tile_view(t): tile tid's edges and lists from set tid & 1, its rows in the cache (the compute
+// stream waits for their copy), and each edge's sender as its slot.
+void CudaEngineImpl::h_bind(const Tile& t, int tid, int k) {
+  const HOff& h = h_list[size_t(k)];
+  const int b = tid & 1;
+  const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+  if (regen_active) {
+    gv.sender.p = (b ? tile_snd1 : tile_snd).p - e0;  // kernels index senders by the global edge id
+    cur_tile_sh = (b ? tile_sh1 : tile_sh).p;
+  }
+  if (lazy_lists) bind_lists(b);
+  CK(cudaStreamWaitEvent(stream, h_pev[b], 0));
+  if (ne) k_hc_remap<<<nblocks(ne, 256), 256, 0, stream>>>(ne, gv.sender.p + e0, h_slot.p, h_csnd.p);
+  h_bound = h.v;
+  h_buf = h_cache_glob[size_t(h.v)];
+  h_snd_v = h_csnd.p - e0;
 }
 
 }  // namespace turbomace

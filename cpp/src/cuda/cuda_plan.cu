@@ -329,7 +329,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     const int64_t wide = tr < big && N > big ? h_senders(big) : 0;
     h_cap = std::min<int64_t>(N, std::max(4 * ns, 2 * wide));
     const int64_t per_row_edges = N ? (g.E + N - 1) / N : 0;
-    h_aux_need = 4 * (N + 9 * (h_cap + 1) + 2 * tr * per_row_edges) + (int64_t(1) << 20);
+    h_aux_need = 4 * (N + 10 * (h_cap + 1) + 2 * tr * per_row_edges) + (int64_t(1) << 20);
+    // the prefetch's second set of tile lists and regenerated edges (32 bytes per tile edge)
+    if (h_prefetch) h_aux_need += 32 * 2 * tr * per_row_edges;
   }
 
   // lifetimes: forward buffer, replay buffer (replayed values) and gradient of every graph-sized value
@@ -445,7 +447,12 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     if (grads && v.needs_grad && g[size_t(k)].hi >= 0)
       bufs.push_back({&grad_glob[size_t(k)], align(n), 0, g[size_t(k)].lo, g[size_t(k)].hi});
   }
-  const int64_t total = detail::place_lifetimes(bufs);
+  // arenas from 1 GiB: the best of a few first-fit orders (at the capacity limit first fit by size alone left 2% of
+  // the arena unused at its peak, OMAT-0 medium tiled with the host offload); small ones keep first fit by size,
+  // since small graphs re-plan every call and the extra placements cost 0.1 ms there
+  int arena_order = 0;
+  int64_t total = detail::place_lifetimes(bufs);
+  if (total * int64_t(sizeof(fp)) >= (int64_t(1) << 30)) total = detail::place_lifetimes_best(bufs, &arena_order);
   // Tile arena (#34): every tiled segment lays out its buffers from offset 0 (segments never run at the same
   // time), and inside a segment by lifetime over one tile's schedule: the forward ops, then the replayed ops
   // and the backward ops in reverse. Local values have a forward and a backward (replay) data buffer and a
@@ -581,8 +588,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         tmax = tt;
       }
     }
-    fprintf(stderr, "arena: %.2f KB/atom total, peak %.2f KB/atom at t=%d of %d:", N ? total * 4.0 / 1024 / N : 0.0,
-            N ? best * 4.0 / 1024 / N : 0.0, tmax, t);
+    fprintf(stderr, "arena: %.2f KB/atom total (placement order %d), peak %.2f KB/atom at t=%d of %d:",
+            N ? total * 4.0 / 1024 / N : 0.0, arena_order, N ? best * 4.0 / 1024 / N : 0.0, tmax, t);
     for (const Buf& b : bufs)
       if (b.lo <= tmax && tmax <= b.hi) {
         int k = -1;
@@ -622,10 +629,11 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   }
   if (!h_list.empty()) {  // the row cache's bookkeeping (cuda_offload.cu)
     std::vector<const void*> was;
-    for (auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd})
+    for (auto* b :
+         {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd, &h_mrow})
       was.push_back(b->p);
     h_slot.ensure_exact(size_t(std::max<int64_t>(N, 1)));
-    for (auto* b : {&h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp})
+    for (auto* b : {&h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_mrow})
       b->ensure_exact(size_t(h_cap + 1));
     h_csnd.ensure_exact(size_t(std::max<int64_t>(tile_max_edges, 1)));
     h_head.ensure_exact(1);
@@ -635,7 +643,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     CK(cub::DeviceScan::ExclusiveSum(nullptr, tb2, h_free.p, h_fidx.p, int(h_cap + 1), stream));
     h_tmp.ensure_exact(std::max<size_t>({tb, tb2, 1}));
     size_t k = 0;
-    for (auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd})
+    for (auto* b :
+         {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd, &h_mrow})
       if (b->p != was[k++]) stale_graph();
   }
 
@@ -748,7 +757,23 @@ void CudaEngineImpl::reorder_ops(bool tiled) {
 int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   int64_t* key = choose_key;
   int64_t& chosen = chosen_rows;
-  if (key[0] == N && key[1] == Ne && key[2] == int64_t(grads) && key[3] == int64_t(checkpoint)) {
+  // The estimate of a tiled plan for these tile rows, with the per-atom virial buffer not counted when the plan will
+  // not allocate it: per-system virial sums (vir_per_sys) whenever the tile lists will be lazy (choose_lazy, whose
+  // room only shrinks until compute() asks it again) and the systems are few.
+  auto need_at = [&](int64_t rows) {
+    est_wnode_free = false;
+    const bool lean =
+        grads && est_S <= 64 && node_virial != 1 && (node_virial == 0 || choose_lazy(N, Ne, grads, rows, true));
+    est_wnode_free = lean;
+    const int64_t need = tiled_need(N, Ne, grads, rows);
+    est_wnode_free = false;
+    return need;
+  };
+  // Near the capacity limit (chosen_fallback) the choice stands while Ne stays within 0.1% of the Ne it was made for:
+  // MD steps and jittered calls change Ne slightly, and re-choosing from the estimate each call would undo the regrown
+  // tiles (the edge count moves the graph's memory by a few MB there, far inside the reserves).
+  const bool same_ne = key[1] == Ne || (chosen_fallback && std::llabs(key[1] - Ne) * 1000 <= key[1]);
+  if (key[0] == N && same_ne && key[2] == int64_t(grads) && key[3] == int64_t(checkpoint)) {
     h_offload = h_chosen;
     if (!chosen_fallback || regrown || last_free_after < 0 || !regrow_tiles) return chosen;
     // A call with these tiles has run: grow them while the extra estimated need stays within half of what
@@ -759,9 +784,9 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
     const double slack = 0.5 * std::max(0.0, double(last_free_after) - double(int64_t(1) << 30));
     const uint32_t keep0 = tile_keep;
     tile_keep = 0;
-    const double base = double(tiled_need(N, Ne, grads, chosen));
+    const double base = double(need_at(chosen));
     for (int64_t rows = int64_t(1) << 15; rows > chosen; rows >>= 1)
-      if (rows < N && double(tiled_need(N, Ne, grads, rows)) - base <= slack) {
+      if (rows < N && double(need_at(rows)) - base <= slack) {
         chosen = rows;
         break;
       }
@@ -799,7 +824,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
     auto pick = [&] {
       for (int64_t rows = int64_t(1) << 15; rows >= 1024; rows >>= 1) {
         if (rows >= N) continue;
-        const int64_t need = tiled_need(N, Ne, grads, rows);
+        const int64_t need = need_at(rows);
         if (env_flag("TM_DEBUG"))
           fprintf(stderr, "tiles: %lld rows%s need %.2f GiB of %.2f GiB (free %.2f, held %.2f)\n", (long long)rows,
                   h_offload ? " (host offload)" : "", need / 1073741824.0, avail / 1073741824.0,
@@ -827,22 +852,26 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
       pick();
       if (!h_offload) drop = 0;  // no room in host memory: the fallback below as without the offload
     }
-    if (chosen == 1024 && N > 1024) {
+    // near the capacity limit: nothing fits under the margin, or only with the automatic host offload
+    const bool near = chosen == 1024 || (h_offload && h_mode < 0);
+    if (near && N > chosen && chosen < (int64_t(1) << 15)) {
       chosen_fallback = true;
-      // Nothing fits under the margin (a system near the capacity limit). The estimate is conservative and
-      // small tiles are slow (12.3M atoms: 1k rows 76 s, 16k rows 56 s per call), so grow the tiles while the
-      // extra need over 1k rows stays within half of what is left above a 2 GiB reserve.
+      // A system near the capacity limit. The estimate is conservative and small tiles are slow (12.3M atoms: 1k
+      // rows 76 s, 16k rows 56 s per call), so grow the tiles while the extra need over the chosen size stays within
+      // half of what is left above a 2 GiB reserve (also when a size fitted the margin with the offload: 22M atoms
+      // fitted 8k rows under it, and 32k rows ran with 3 GiB to spare).
+      const int64_t from = chosen;
       const double raw = double(int64_t(free_b) + held + geo_held + drop);
-      const double base = double(tiled_need(N, Ne, grads, 1024));
+      const double base = double(need_at(from));
       const double slack = 0.5 * std::max(0.0, raw - base - double(int64_t(2) << 30));
-      for (int64_t rows = int64_t(1) << 15; rows > 1024; rows >>= 1)
-        if (rows < N && double(tiled_need(N, Ne, grads, rows)) - base <= slack) {
+      for (int64_t rows = int64_t(1) << 15; rows > from; rows >>= 1)
+        if (rows < N && double(need_at(rows)) - base <= slack) {
           chosen = rows;
           break;
         }
       if (env_flag("TM_DEBUG"))
-        fprintf(stderr, "tiles: nothing fits the margin; %lld rows (slack %.2f GiB)\n", (long long)chosen,
-                slack / 1073741824.0);
+        fprintf(stderr, "tiles: near the limit; %lld rows grown to %lld (slack %.2f GiB)\n", (long long)from,
+                (long long)chosen, slack / 1073741824.0);
     }
     tile_keep = keep0;
   }
@@ -925,9 +954,13 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
   const int64_t per_row_edges = N ? (Ne + N - 1) / N : 0;
   const int64_t arena_elems = plan(N, grads, rows, true);
   const int64_t tile_edges = 2 * rows * per_row_edges;  // the largest tile, with room for uneven tiles
+  // fully tiled: the per-atom force buffer unless forces go straight into the caller's array (f_int), the per-atom
+  // virial unless the tiles sum per system (w_node; est_wnode_free, set by choose_tile_rows) and the tile's virials
+  const int64_t geo =
+      geo_tiled ? N * ((est_f_given ? 0 : 24) + (est_wnode_free ? 0 : 72)) + 72 * rows : Ne * (56 + 2 * fsz);
   // the exact radial MLP's per-edge weights are graph-sized whatever the tiles (rex_need, #23)
-  return arena_elems * fsz + tile_edges * (nY * fsz * (grads ? 2 : 1) + 56 + fsz) +
-         (geo_tiled ? N * 96 : Ne * (56 + 2 * fsz)) + (y_tiled ? 0 : Ne * nY * fsz * (grads ? 2 : 1)) +
+  return arena_elems * fsz + tile_edges * (nY * fsz * (grads ? 2 : 1) + 56 + fsz) + geo +
+         (y_tiled ? 0 : Ne * nY * fsz * (grads ? 2 : 1)) +
          rex_need(*this, Ne) + h_aux_need;  // (h_aux_need: 0 without the host offload)
 }
 
@@ -966,7 +999,7 @@ bool CudaEngineImpl::choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows)
 // Lazy tile sender lists (#35): forced, or (automatic) when the plan with every tile's sender lists kept would
 // not fit with a 2 GiB reserve. The lists take 4 bytes per edge plus 12 per sender and tile (a sender appears
 // in about two tiles).
-bool CudaEngineImpl::choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows) {
+bool CudaEngineImpl::choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows, bool quiet) {
   if (!rows || !grads) return false;
   if (lazy_mode >= 0) return lazy_mode == 1;
   auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
@@ -981,7 +1014,7 @@ bool CudaEngineImpl::choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows
   const double need = double(tiled_need(N, Ne, grads, rows)) + 4.0 * double(Ne) + 24.0 * double(N);
   tile_keep = keep0;
   const double room = double(int64_t(free_b) + held) - double(int64_t(2) << 30);
-  if (env_flag("TM_DEBUG"))
+  if (env_flag("TM_DEBUG") && !quiet)
     fprintf(stderr, "tile lists: plan with kept lists needs %.2f GiB of %.2f GiB -> %s\n", need / 1073741824.0,
             room / 1073741824.0, need > room ? "built per tile" : "kept");
   return need > room;

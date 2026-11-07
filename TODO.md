@@ -73,17 +73,18 @@ notebook up to early November 2026.
       smaller
       tile lists), keeping the replayed values when memory allows, fewer launches per tile (CUDA graphs per
       tile shape).
-- [ ] Tiled capacity after the host offload (W1 follow-up, `engine.host_offload`): the node arena is 3.07 KB/atom
-      fp32 at the limit, peaking in layer 1's forward (its input 0.5, layer 2's input H 2.0 being written, the
-      skip connection 0.5); 25.0M atoms of SrTiO3 fit on an A100-80. Left: (1) the row fetch is 7-8% of a call
-      and runs on the compute stream; prefetching tile t+1's misses on the second stream while tile t computes
-      needs tile t+1's sender lists (and regenerated edges) early, i.e. double-buffered `ts_*`/`tile_snd` with lazy
-      lists; (2) near the limit the chooser falls back to 1k-row tiles (24.1M: 147 s per call, 22M with 32k rows:
-      88 s) because the estimate is conservative and `regrow_tiles` never runs when every call has a new graph
-      (jittered positions change Ne, so the choice is redone); (3) the caller's neighbour list (20 bytes per edge)
-      plus the graph build (16) is now about 36 bytes per edge at prepare_graph; (4) the earlier options (b)
-      spatial node order across species with a rolling per-row lifetime of H/dE/dH and (c) the skip gradient
-      recomputed in layer 1's tiles remain possible.
+- [ ] Tiled capacity after the host offload (W1 follow-up, `engine.host_offload`): the node arena is 3.01 KB/atom
+      fp32 at the limit (3.07 before the best-of-four placement), peaking in layer 1's forward (its input 0.5, layer
+      2's input H 2.0 being written, the skip connection 0.5); 25.6M atoms of SrTiO3 fit on an A100-80. Done: the
+      row fetch overlaps the previous tile (prefetch, +0.9% instead of +7.7% at 12M atoms with 8192-row tiles), and
+      near the limit the tiles grow (24.1M: 32k rows, 96 s per call; 25.0M: 16k rows, 101 s). Left: (1) the first
+      call near the limit still uses the estimate (24.1M: 16k rows, 119 s; 25.0M: 8k rows, 127 s), the regrow
+      takes the measured headroom only once and keeps half of it; (2) the row copy runs on SMs (16 blocks): a
+      copy-engine gather (host-side packing of each tile's misses) would free them, but needs the miss list on the
+      host; (3) the caller's neighbour list (20 bytes per edge) plus the graph build (16) is now about 36 bytes per
+      edge at prepare_graph; (4) the earlier options (b) spatial node order across species with a rolling per-row
+      lifetime of H/dE/dH, (c) the skip gradient recomputed in layer 1's tiles, and offloading layer 2's input H
+      while layer 1's forward writes it (it is 2.0 of the 3.01 KB/atom peak) remain possible.
       Tried and not kept: H and dE/dH stored in 16 bits at rest (fp32 compute), which would save 1-2 KB/atom.
       Against fp64 on rattled SrTiO3 (1080 atoms; budget 2e-4 eV/A max force, fp32 today 5.7e-6): bf16 H and
       dE/dH 1.6e-2 eV/A and NVE drift 7-10x fp32; fp16 2.2e-3; fp16 scaled by 2^10 on dE/dH only 4.9e-4 (passes
