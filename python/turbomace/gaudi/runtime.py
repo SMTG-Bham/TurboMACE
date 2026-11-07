@@ -85,6 +85,7 @@ class Runtime:
         L.tmg_replay_ex.argtypes = [vp, u32]
         L.tmg_plan_size.argtypes, L.tmg_plan_size.restype = [vp], u64
         L.tmg_plan_free.argtypes = [vp]
+        L.tmg_plan_fuse.argtypes, L.tmg_plan_fuse.restype = [vp, ctypes.POINTER(u64)], vp
         L.tmg_rec_bad.restype = u64
         self.L = L
         self._closed = False
@@ -444,6 +445,15 @@ class Runtime:
         must still be allocated and every pinned input already written. ``skip_sync`` drops the recorded
         synchronisations (timing only)."""
         self._check(self.L.tmg_replay_ex(plan, 1 if skip_sync else 0))
+
+    def plan_fuse(self, plan: int):
+        """One recipe for a recorded plan (tmg_plan_fuse): returns (fused plan, launches fused), or (0, reason)
+        when the plan cannot be fused (events, or a copy that cannot move before or after the recipe)."""
+        n = ctypes.c_uint64(0)
+        f = self.L.tmg_plan_fuse(plan, ctypes.byref(n))
+        if not f:
+            return 0, self.L.tmg_error().decode()
+        return f, int(n.value)
 
     def plan_free(self, plan: int) -> None:
         self.L.tmg_plan_free(plan)

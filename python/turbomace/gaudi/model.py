@@ -608,6 +608,7 @@ class GaudiModel:
                  symcon_wf: bool = True, plans: bool = True):
         self.symcon_wf = symcon_wf
         self.plans = plans
+        self.fuse_plans = True  # recorded plan segments as single recipes where possible (see _step)
         self._plans: Dict[tuple, tuple] = {}
         self._rec_split = None
         self._topo = None  # receiver/sender grouping of the last skin list (see _graph_edges_host)
@@ -1390,6 +1391,12 @@ class GaudiModel:
                 old = self._plans.pop(k)
                 rt.plan_free(old[0])
                 rt.plan_free(old[1])
+            if self.fuse_plans:  # each segment as one recipe where Synapse accepts it (tmg_plan_fuse)
+                for i in range(2):
+                    f, _ = rt.plan_fuse(seg[i])
+                    if f:
+                        rt.plan_free(seg[i])
+                        seg[i] = f
             self._plans[key] = (seg[0], seg[1], self.g.get("snch"), self._e_out, self._fv_out)
         else:
             for pl in seg:

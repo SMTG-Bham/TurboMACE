@@ -427,6 +427,23 @@ uploads and the force/virial downloads are queued copies through pinned memory n
 - **Speed:** A/B medians 108 atoms 3.49 → 2.60 ms, 864 atoms 7.5 → 6.5 ms; 2,916 atoms +1.5% and 6,912
   +1%, where the card bounds the step, hence the threshold.
 
+**Fused plan segments (7 November, `GaudiModel.fuse_plans`, default on).** After recording, each plan
+segment is rebuilt as one Synapse graph (`tmg_plan_fuse`, `Runtime.plan_fuse`):
+- **Nodes:** every launch's nodes (each `Graph` records its tensors and nodes) are added in recorded
+  order, every node control-dependent on the previous one.
+- **Tensors:** they are bound to their recorded addresses through one persistent section per buffer
+  (tensors at offsets), with a new tensor per write, because a graph tensor has one producer. A read of
+  memory written earlier in another shape of the same size gets a logical `reshape` from the producer,
+  because the graph compiler's memory-coherence check counts only data edges.
+- **Copies:** uploads move before the recipe and downloads after it when no launch in between touches
+  their memory.
+
+Segment A (geometry and forward, about 50 launches) fuses. Segment B does not yet: several GEMMs write
+row blocks of one buffer that a kernel then reads whole. The compiler's coherence check wants a data
+edge there, which would take concat/slice joins, so B stays a replay. Results are bitwise those of the
+normal path (the plan and skin tests run with it). A/B medians: 108 atoms 2.33 → 1.92 ms, 864 atoms
+5.93 → 5.79 ms.
+
 **Skin lists: stored grouping and live edges (7 November).** The ASE calculator keeps a Verlet-skin list
 whose graph `version` changes only on a rebuild. `_graph_edges_host` groups a new version once (receiver
 CSR, sender grouping, element order) into private arrays (`_topo`). Every call then computes the

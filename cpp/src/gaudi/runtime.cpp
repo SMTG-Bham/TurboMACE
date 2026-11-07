@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <functional>
 #include <limits>
 #include <cmath>
 #include <cstdio>
@@ -1034,14 +1035,17 @@ synStreamHandle stream_of(uint32_t s) {
 // again from C without Python or name lookups (the CUDA-graph analogue). Host pointers and device
 // addresses are replayed as recorded, so the caller must keep them valid and stable.
 struct Cmd {
-  int kind = 0;  // 0 launch, 1 h2d, 2 d2h, 3 record, 4 wait, 5 sync
+  int kind = 0;  // 0 launch, 1 h2d, 2 d2h, 3 record, 4 wait, 5 sync, 6 fused recipe (tmg_plan_fuse)
   Node* n = nullptr;
+  std::shared_ptr<Recipe> rec;                       // kind 6
+  std::shared_ptr<std::vector<std::string>> names;   // kind 6: tensor names the infos point at
   std::vector<synLaunchTensorInfoExt> info;
   uint32_t stream = 0, ev = 0;
   uint64_t src = 0, dst = 0, bytes = 0;
 };
 bool g_rec = false;
 std::vector<Cmd> g_cmds;
+std::vector<std::shared_ptr<Graph>> g_fused_graphs;  // graphs of fused recipes (released at shutdown)
 std::vector<std::vector<Cmd>*> g_plans;
 
 __attribute__((visibility("default"))) int tmg_launch_on(void* h, const uint64_t* addrs, uint32_t stream) {
@@ -1095,6 +1099,7 @@ __attribute__((visibility("default"))) int tmg_replay_ex(void* plan, uint32_t fl
       if ((flags & 1) && c.kind == 5) continue;
       switch (c.kind) {
         case 0: c.n->recipe->launch(c.info, stream_of(c.stream)); break;
+        case 6: c.rec->launch(c.info, stream_of(c.stream)); break;
         case 1: SYN(synMemCopyAsync(stream_of(c.stream), c.src, c.bytes, c.dst, HOST_TO_DRAM)); break;
         case 2: SYN(synMemCopyAsync(stream_of(c.stream), c.src, c.bytes, c.dst, DRAM_TO_HOST)); break;
         case 3: SYN(synEventRecord(g_events[c.ev], stream_of(c.stream))); break;
@@ -1109,6 +1114,210 @@ __attribute__((visibility("default"))) int tmg_replay_ex(void* plan, uint32_t fl
 }
 
 __attribute__((visibility("default"))) int tmg_replay(void* plan) { return tmg_replay_ex(plan, 0); }
+
+// One recipe for a recorded plan (docs/workflow/gaudi-ideas.md, H3): every launch's nodes rebuilt in
+// one graph, in recorded order (control dependencies from each launch's nodes to the next one's),
+// tensors bound to their recorded addresses through one persistent section per buffer (views at
+// offsets), uploads moved before the recipe and downloads after it when no launch in between
+// touches their memory. Returns a new plan [uploads, recipe, downloads], or null (tmg_error says
+// why) if the plan has events or a copy that cannot move. ``n_fused`` returns the launches fused.
+__attribute__((visibility("default"))) void* tmg_plan_fuse(void* plan_h, uint64_t* n_fused) {
+  std::vector<Cmd>* out = nullptr;
+  if (guard([&] {
+        const auto& cmds = *static_cast<std::vector<Cmd>*>(plan_h);
+        struct Use {
+          uint64_t addr, bytes;
+          std::vector<uint64_t> sizes;
+          synDataType dt;
+          bool write;
+        };
+        auto esize = [](synDataType dt) { return dt == syn_type_bf16 || dt == syn_type_fp16 ? 2u : 4u; };
+        // tensor uses of each launch
+        std::vector<std::vector<Use>> uses;
+        std::vector<size_t> launch_at;
+        for (size_t ci = 0; ci < cmds.size(); ++ci) {
+          const Cmd& c = cmds[ci];
+          if (c.kind == 3 || c.kind == 4) throw std::runtime_error("plan has events (stream 1)");
+          if (c.kind != 0) continue;
+          const Graph& g = *c.n->graph;
+          if (g.subs.empty()) throw std::runtime_error("launch without a recorded graph");
+          std::vector<Use> u;
+          for (size_t t = 0; t < g.tdesc.size(); ++t) {
+            uint64_t addr = 0;
+            for (const auto& inf : c.info)
+              if (g.tdesc[t].name == inf.tensorName) addr = inf.pTensorAddress;
+            if (!addr) throw std::runtime_error("tensor " + g.tdesc[t].name + " not bound");
+            uint64_t b = esize(g.tdesc[t].dt);
+            for (auto d : g.tdesc[t].sizes) b *= d;
+            bool w = false;
+            for (const auto& sn : g.subs)
+              for (int o : sn.out) w |= o == int(t);
+            u.push_back({addr, b, g.tdesc[t].sizes, g.tdesc[t].dt, w});
+          }
+          uses.push_back(std::move(u));
+          launch_at.push_back(ci);
+        }
+        if (uses.empty()) throw std::runtime_error("no launches");
+        auto overlaps = [](uint64_t a0, uint64_t a1, uint64_t b0, uint64_t b1) { return a0 < b1 && b0 < a1; };
+        // copies: uploads move to the front (no earlier launch may touch their memory), downloads to the
+        // back (no later launch may write their memory)
+        std::vector<Cmd> pre, post;
+        size_t li = 0;
+        for (size_t ci = 0; ci < cmds.size(); ++ci) {
+          const Cmd& c = cmds[ci];
+          if (c.kind == 0) {
+            ++li;
+            continue;
+          }
+          if (c.kind == 5) continue;
+          if (c.kind == 1) {
+            for (size_t k = 0; k < li; ++k)
+              for (const auto& u : uses[k])
+                if (overlaps(c.dst, c.dst + c.bytes, u.addr, u.addr + u.bytes))
+                  throw std::runtime_error("an upload overwrites memory an earlier launch uses");
+            pre.push_back(c);
+          } else if (c.kind == 2) {
+            for (size_t k = li; k < uses.size(); ++k)
+              for (const auto& u : uses[k])
+                if (u.write && overlaps(c.src, c.src + c.bytes, u.addr, u.addr + u.bytes))
+                  throw std::runtime_error("a download reads memory a later launch writes");
+            post.push_back(c);
+          }
+        }
+        // buffers: union of overlapping address ranges, one persistent section each
+        std::vector<std::pair<uint64_t, uint64_t>> iv;
+        for (const auto& u : uses)
+          for (const auto& x : u) iv.push_back({x.addr, x.addr + x.bytes});
+        std::sort(iv.begin(), iv.end());
+        std::vector<std::pair<uint64_t, uint64_t>> bufs;
+        for (const auto& r : iv) {
+          if (!bufs.empty() && r.first < bufs.back().second)
+            bufs.back().second = std::max(bufs.back().second, r.second);
+          else
+            bufs.push_back(r);
+        }
+        auto buf_of = [&](uint64_t a) {
+          auto it = std::upper_bound(bufs.begin(), bufs.end(), std::make_pair(a, ~uint64_t(0)));
+          return size_t(it - bufs.begin() - 1);
+        };
+        auto G = std::make_shared<Graph>();
+        std::vector<synSectionHandle> secs(bufs.size());
+        for (size_t b = 0; b < bufs.size(); ++b) {
+          SYN(synSectionCreate(&secs[b], 0, G->g));
+          SYN(synSectionSetPersistent(secs[b], true));
+          G->sections.push_back(secs[b]);
+        }
+        // one tensor per distinct (address, shape, type)
+        auto names = std::make_shared<std::vector<std::string>>();
+        std::vector<uint64_t> taddr;
+        std::vector<synTensor> tens;
+        std::vector<std::tuple<uint64_t, std::vector<uint64_t>, synDataType>> keys;
+        // a graph tensor has one producer, so every write gets a new tensor over the same memory (reads take
+        // the latest one); the control dependencies keep the recorded order
+        std::vector<bool> produced;
+        std::vector<uint64_t> tbytes;
+        int n_reshape = 0;
+        std::function<synTensor(const Use&, bool)> tensor_of = [&](const Use& u, bool write) -> synTensor {
+          for (size_t k = keys.size(); k-- > 0;)
+            if (std::get<0>(keys[k]) == u.addr && std::get<1>(keys[k]) == u.sizes && std::get<2>(keys[k]) == u.dt) {
+              if (!write || !produced[k]) {
+                if (write) produced[k] = true;
+                return tens[k];
+              }
+              break;
+            }
+          if (!write) {
+            // a read of memory written earlier in another shape: a logical reshape gives the data edge
+            // Synapse's coherence check wants (control dependencies do not count there)
+            for (size_t k = keys.size(); k-- > 0;) {
+              if (!produced[k]) continue;
+              const uint64_t a0 = taddr[k], a1 = a0 + tbytes[k];
+              if (!(u.addr < a1 && a0 < u.addr + u.bytes)) continue;
+              if (a0 != u.addr || tbytes[k] != u.bytes || std::get<2>(keys[k]) != u.dt) break;  // partial: no edge
+              const synTensor src = tens[k];
+              Use w = u;
+              w.write = true;
+              const synTensor dst = tensor_of(w, true);
+              synNodeId id = 0;
+              const std::string name = "reshape_" + std::to_string(n_reshape++);
+              synTensor in[1] = {src}, outv[1] = {dst};
+              SYN(synNodeCreateWithId(G->g, in, outv, 1, 1, nullptr, 0, "reshape", name.c_str(), &id, nullptr, nullptr));
+              return dst;
+            }
+          }
+          produced.push_back(write);
+          tbytes.push_back(u.bytes);
+          names->push_back("t" + std::to_string(keys.size()));
+          synTensor t;
+          SYN(synTensorHandleCreate(&t, G->g, DATA_TENSOR, names->back().c_str()));
+          const size_t b = buf_of(u.addr);
+          SYN(synTensorAssignToSection(t, secs[b], u.addr - bufs[b].first));
+          synTensorGeometry geo{};
+          geo.dims = uint32_t(u.sizes.size());
+          for (size_t i = 0; i < u.sizes.size(); ++i) geo.sizes[i] = u.sizes[i];
+          SYN(synTensorSetGeometry(t, &geo, synGeometrySizes));
+          synTensorDeviceFullLayout lay{};
+          lay.deviceDataType = u.dt;
+          SYN(synTensorSetDeviceFullLayout(t, &lay));
+          G->tensors.push_back(t);
+          keys.emplace_back(u.addr, u.sizes, u.dt);
+          tens.push_back(t);
+          taddr.push_back(u.addr);
+          return t;
+        };
+        std::vector<synNodeId> prev;
+        int nn = 0;
+        for (size_t k = 0; k < uses.size(); ++k) {
+          const Graph& g = *cmds[launch_at[k]].n->graph;
+          std::vector<synNodeId> cur;
+          for (const auto& sn : g.subs) {
+            std::vector<synTensor> in, outv;
+            for (int i : sn.in) in.push_back(tensor_of(uses[k][i], false));
+            for (int o : sn.out) outv.push_back(tensor_of(uses[k][o], true));
+            synNodeId id = 0;
+            const std::string name = sn.name + "_" + std::to_string(nn++);
+            SYN(synNodeCreateWithId(G->g, in.data(), outv.data(), uint32_t(in.size()), uint32_t(outv.size()),
+                                    sn.params.empty() ? nullptr : sn.params.data(), uint32_t(sn.params.size()),
+                                    sn.guid.c_str(), name.c_str(), &id, nullptr, nullptr));
+            // every node after the previous one: Synapse's coherence check wants all nodes that touch one
+            // section connected, and buffers viewed whole by one launch and in parts by another share a
+            // section (this gives up the MME/TPC overlap inside tmg_group recipes)
+            if (!prev.empty()) SYN(synNodeDependencySet(G->g, prev.data(), &id, uint32_t(prev.size()), 1));
+            prev = {id};
+            cur.push_back(id);
+          }
+        }
+        auto rec = std::make_shared<Recipe>(*g_dev, *G, "tm_fused");
+        std::vector<const char*> nm;
+        for (auto& x : *names) nm.push_back(x.c_str());
+        std::vector<uint64_t> ids(nm.size());
+        SYN(synTensorRetrieveIds(rec->r, nm.data(), ids.data(), uint32_t(nm.size())));
+        Cmd f;
+        f.kind = 6;
+        f.rec = rec;
+        f.names = names;
+        f.stream = 0;
+        for (size_t i = 0; i < nm.size(); ++i) {
+          synLaunchTensorInfoExt inf{};
+          inf.tensorName = (*names)[i].c_str();
+          inf.pTensorAddress = taddr[i];
+          inf.tensorType = DATA_TENSOR;
+          inf.tensorId = ids[i];
+          f.info.push_back(inf);
+        }
+        out = new std::vector<Cmd>();
+        for (auto& c : pre) out->push_back(c);
+        out->push_back(std::move(f));
+        for (auto& c : post) out->push_back(c);
+        g_fused_graphs.push_back(G);
+        *n_fused = uses.size();
+      })) {
+    delete out;
+    return nullptr;
+  }
+  g_plans.push_back(out);
+  return out;
+}
 
 void rec_copy(int kind, uint32_t stream, uint64_t src, uint64_t dst, uint64_t bytes) {
   if (!g_rec) return;
@@ -1186,8 +1395,9 @@ __attribute__((visibility("default"))) void tmg_node_free(void* h) {
 // runtime registers it with atexit). Releasing the device from static destructors can hang.
 __attribute__((visibility("default"))) int tmg_shutdown() {
   return guard([&] {
-    for (auto* p : g_plans) delete p;  // plans point at nodes
+    for (auto* p : g_plans) delete p;  // plans point at nodes and hold fused recipes
     g_plans.clear();
+    g_fused_graphs.clear();
     g_cmds.clear();
     g_rec = false;
     for (auto* p : g_nodes) delete p;

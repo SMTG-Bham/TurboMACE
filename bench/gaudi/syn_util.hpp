@@ -100,12 +100,25 @@ struct Device {
   void sync() const { SYN(synStreamSynchronize(stream)); }
 };
 
-// A graph whose persistent tensors each live in their own section.
+// A graph whose persistent tensors each live in their own section. It also records how it was built
+// (tensor descriptions and nodes) so that several graphs can be rebuilt as one (tmg_plan_fuse).
 struct Graph {
+  struct TDesc {
+    std::string name;
+    std::vector<uint64_t> sizes;
+    synDataType dt;
+  };
+  struct SubNode {
+    std::string guid, name;
+    std::vector<uint8_t> params;
+    std::vector<int> in, out;  // indices into tdesc
+  };
   synGraphHandle g = nullptr;
   std::vector<synSectionHandle> sections;
   std::vector<synTensor> tensors;
   std::vector<std::string> persistent_names;
+  std::vector<TDesc> tdesc;
+  std::vector<SubNode> subs;
   explicit Graph(synDeviceType t = synDeviceGaudi2) { SYN(synGraphCreate(&g, t)); }
   ~Graph() {
     for (auto t : tensors) synTensorDestroy(t);
@@ -133,10 +146,21 @@ struct Graph {
     lay.deviceDataType = dt;
     SYN(synTensorSetDeviceFullLayout(t, &lay));
     tensors.push_back(t);
+    tdesc.push_back({name, sizes, dt});
     return t;
   }
   synNodeId node(const char* guid, const std::string& name, std::vector<synTensor> in,
                  std::vector<synTensor> out, const void* params = nullptr, unsigned psize = 0) {
+    SubNode sn{guid, name, {}, {}, {}};
+    if (params) sn.params.assign((const uint8_t*)params, (const uint8_t*)params + psize);
+    auto idx = [&](synTensor t) {
+      for (size_t i = 0; i < tensors.size(); ++i)
+        if (tensors[i] == t) return int(i);
+      return -1;
+    };
+    for (auto t : in) sn.in.push_back(idx(t));
+    for (auto t : out) sn.out.push_back(idx(t));
+    subs.push_back(std::move(sn));
     synNodeId id = 0;
     SYN(synNodeCreateWithId(g, in.data(), out.data(), uint32_t(in.size()), uint32_t(out.size()),
                             params, psize, guid, name.c_str(), &id, nullptr, nullptr));

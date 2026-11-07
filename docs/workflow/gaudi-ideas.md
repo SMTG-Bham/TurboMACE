@@ -12,7 +12,7 @@ the reasoning behind each idea. The scratch scripts for the probes are in `build
 |---|---|---|
 | H1 | **done** (`plans=True`) | 108 atoms 3.49 → 2.60 ms, 864 atoms 7.5 → 6.5 ms per `compute()`; bitwise the same results |
 | H2 | **partly done:** stored skin-list grouping and live-edge compaction on the host | ASE MD per step 864 atoms 8.85 → 7.63 ms, 2,916 atoms 22.2 → 17.9 ms; device-side geometry and a device integrator still open |
-| H3 | **probed:** dependent custom kernels in one recipe work (graph compiler places the intermediates, 40 nodes compile in 3–7 ms) | device time per small kernel 10.9 → 3.1 µs (108-atom sizes), 11.2 → 5.6 µs (864); whole-step graphs still to build |
+| H3 | **partly done** (`fuse_plans`): recorded segment A (geometry, forward) as one recipe | 108 atoms 2.33 → 1.92 ms, 864 atoms 5.93 → 5.79 ms; segment B blocked by Synapse's coherence check (row-block GEMM writes read whole: needs concat/slice joins) |
 | K1 | **done** (`symcon_wf=True`) | contraction −35%; step −2.7% (11k), −3.3% (97k) |
 | K2 | **partly done:** Horner form of the weights-first forward | layer-1 forward 1.010 → 0.945 ms, layer 2 0.245 → 0.209 ms at 11k; chain count does not matter; a full product DAG and node pairs remain |
 | K3 | **bounded by ablation:** the R GEMM over half the rows | 11k atoms 53.28 → 52.32 ms (−1.8%, untiled); at 97k also no R1 tiles (2–3%) and R memory 39 → 19.5 GB |
