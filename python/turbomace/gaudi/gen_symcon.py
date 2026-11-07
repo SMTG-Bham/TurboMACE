@@ -365,6 +365,7 @@ def generate_symcon_backward(spec: SymconSpec, block: int, monos: List[int], fir
 
 WF_MAX_PAIRS = 150
 WF_CHAINS = 4
+WF_HORNER = True
 WF_MAX_LIVE = 12
 WF_BWD_MONOS = 64
 
@@ -470,29 +471,32 @@ def generate_symcon_forward_wf(spec: SymconSpec, block: int, monos: List[int], f
         for q in range(nch):
             w(f"    float64 o{M}_{q} = 0;")
     cnt = {M: 0 for M in Ms}
-    # pairs in component order, so monomials sharing a degree-2 prefix are adjacent and each prefix is
-    # live only for its group
-    order = sorted(range(len(pairs)), key=lambda j: (blk.monos[pairs[j][1]], pairs[j][0]))
-    cur = None
-    for j in order:
-        M, m = pairs[j]
-        c = blk.monos[m]
-        if len(c) == 3 and c[:2] != cur:
-            if cur is not None:
+    if WF_HORNER:
+        _emit_horner(L, blk, pairs, nch, cnt, d_out, Ms)
+    else:
+        # pairs in component order, so monomials sharing a degree-2 prefix are adjacent and each prefix is
+        # live only for its group
+        order = sorted(range(len(pairs)), key=lambda j: (blk.monos[pairs[j][1]], pairs[j][0]))
+        cur = None
+        for j in order:
+            M, m = pairs[j]
+            c = blk.monos[m]
+            if len(c) == 3 and c[:2] != cur:
+                if cur is not None:
+                    w("    }")
+                cur = c[:2]
+                w(f"    {{ const float64 pp = x{c[0]} * x{c[1]};")
+            elif len(c) != 3 and cur is not None:
                 w("    }")
-            cur = c[:2]
-            w(f"    {{ const float64 pp = x{c[0]} * x{c[1]};")
-        elif len(c) != 3 and cur is not None:
+                cur = None
+            e = f"pp * x{c[2]}" if len(c) == 3 else " * ".join(f"x{i}" for i in c)
+            q = cnt[M] % nch
+            cnt[M] += 1
+            w(f"    o{M}_{q} = v_f32_mac_b({e}, cv[{j}], o{M}_{q}, 0, 1, 0);")
+        if cur is not None:
             w("    }")
-            cur = None
-        e = f"pp * x{c[2]}" if len(c) == 3 else " * ".join(f"x{i}" for i in c)
-        q = cnt[M] % nch
-        cnt[M] += 1
-        w(f"    o{M}_{q} = v_f32_mac_b({e}, cv[{j}], o{M}_{q}, 0, 1, 0);")
-    if cur is not None:
-        w("    }")
-    for M in range(d_out):
-        w(f"    const float64 o{M} = " + (" + ".join(f"o{M}_{q}" for q in range(nch)) if M in Ms else "0") + ";")
+        for M in range(d_out):
+            w(f"    const float64 o{M} = " + (" + ".join(f"o{M}_{q}" for q in range(nch)) if M in Ms else "0") + ";")
     for M in range(d_out):
         w(f"    co[1] = N * {out_off} + n * {d_out} + {M};")
         if first:
@@ -527,6 +531,40 @@ def wf_bwd_parts(spec: SymconSpec, max_monos: int = WF_BWD_MONOS) -> List[Tuple[
         ms = sorted(blk.terms)
         parts += [(b, ms[i: i + max_monos]) for i in range(0, len(ms), max_monos)]
     return parts
+
+
+def _emit_horner(L: List[str], blk: SymconBlock, pairs, nch: int, cnt: dict, d_out: int, Ms) -> None:
+    """Forward body in Horner form: degree-3 monomials grouped by their degree-2 prefix (a, b) give
+    o[M] += x_a x_b * (sum_c cw[(M, abc)] x_c), one MAC per pair plus one multiply and MAC per (prefix, M);
+    degree <= 2 monomials as before. Then the output stores (as generate_symcon_forward_wf)."""
+    w = L.append
+    groups: Dict[Tuple[int, int], List[int]] = {}
+    rest = []
+    for j, (M, m) in enumerate(pairs):
+        c = blk.monos[m]
+        (groups.setdefault(c[:2], []) if len(c) == 3 else rest).append(j)
+    for j in rest:
+        M, m = pairs[j]
+        e = " * ".join(f"x{i}" for i in blk.monos[m])
+        q = cnt[M] % nch
+        cnt[M] += 1
+        w(f"    o{M}_{q} = v_f32_mac_b({e}, cv[{j}], o{M}_{q}, 0, 1, 0);")
+    for (a, b_), js in sorted(groups.items()):
+        w(f"    {{ const float64 pp = x{a} * x{b_};")
+        byM: Dict[int, List[int]] = {}
+        for j in js:
+            byM.setdefault(pairs[j][0], []).append(j)
+        for M, jm in sorted(byM.items()):
+            c0 = blk.monos[pairs[jm[0]][1]][2]
+            w(f"      float64 s{M} = x{c0} * cv[{jm[0]}];")
+            for j in jm[1:]:
+                w(f"      s{M} = v_f32_mac_b(x{blk.monos[pairs[j][1]][2]}, cv[{j}], s{M}, 0, 1, 0);")
+            q = cnt[M] % nch
+            cnt[M] += 1
+            w(f"      o{M}_{q} = v_f32_mac_b(pp, s{M}, o{M}_{q}, 0, 1, 0);")
+        w("    }")
+    for M in range(d_out):
+        w(f"    const float64 o{M} = " + (" + ".join(f"o{M}_{q}" for q in range(nch)) if M in Ms else "0") + ";")
 
 
 def generate_symcon_backward_wf(spec: SymconSpec, block: int, monos: List[int], first: bool) -> Tuple[str, Dict]:

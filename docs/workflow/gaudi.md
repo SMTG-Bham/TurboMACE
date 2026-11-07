@@ -395,6 +395,11 @@ the explicit MACs 5211 of 8751 bundles were stall NOPs). Layer 1: forward 3701 �
 median 55.1 → 53.6 ms at 10,976 atoms (A/B in one process), 0.459/0.464 → 0.444/0.447 s at 97,556
 (separate processes, best 0.451 → 0.437 s). Accuracy unchanged (3.2e-8 eV/atom, 1.3e-6 eV/Å; 7e-7
 eV/Å from the per-term kernels). `GaudiModel(..., symcon_wf=False)` runs the per-term kernels.
+The forward emits degree-3 monomials in Horner form (`gen_symcon.WF_HORNER`): per degree-2 prefix
+(a, b), o[M] += x_a x_b (Σ_c cw[(M, abc)] x_c), one MAC per pair instead of a product and a MAC. That
+is 1652 → 1523 bundles for layer 1 and 352 → 281 for layer 2; at 10,976 atoms the forward takes
+1.010 → 0.945 ms and 0.245 → 0.209 ms. More chains per output do not help (1600–1670 bundles from 1 to
+4 chains; 8 spill out of VLM): the remaining stalls are spills and product latency.
 
 **Launch plans (7 November, `GaudiModel(plans=True)`, the default below `PLAN_MAX_EDGES` = 2^17
 edges).** A step issues about 120 device commands. From Python each costs 12–18 µs (ctypes, a name
