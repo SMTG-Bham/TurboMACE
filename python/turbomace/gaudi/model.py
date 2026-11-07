@@ -151,7 +151,9 @@ class GaudiConv:
             return False
         rt = self.m.rt
         c0 = self.spec.col0 - col
-        self.Wl = self.buf.put("Wl", np.ascontiguousarray(W[:, c0: c0 + self.spec.n_cols]))
+        Wl = np.ascontiguousarray(W[:, c0: c0 + self.spec.n_cols])
+        self.Wl = self.buf.put("Wl", Wl)
+        self.Wl_parts = [self.buf.put(f"Wl{j}", Wl) for j in range(4)]
         self.hid = self.buf.put("hid", np.ascontiguousarray(table.astype(np.float32).reshape(-1, 64)))
         self.k_fwd_r1 = rt.kernel(gen_conv.generate_forward(self.spec, "input", 4, True)[0])
         src, self.bwd_meta_r1 = best_backward_recv(self.spec, "input", self.sender_grad, gr_offset=True)
@@ -200,7 +202,13 @@ class GaudiConv:
                   [self.hid, m.dErow, m.dEt, m.dBlocks, h3])
         self.R = self.buf.get("R", E16 * s.n_cols * 4)
         self.r_queued = True
-        m.queue_gemm((E16, 64, s.n_cols, False, False), (h3, self.Wl, self.R))
+        # in row parts, so several independent kernels can each carry one (the GEMM is bound by writing
+        # R, 5 KB per edge, and outlasts any single kernel before the conv that reads it)
+        parts = 4 if E16 % 4096 == 0 else 1
+        Mp = E16 // parts
+        for j in range(parts):  # each part its own copy of W: tensors of one recipe must not share memory
+            m.queue_gemm((Mp, 64, s.n_cols, False, False),
+                         (h3 + j * Mp * 64 * 4, self.Wl_parts[j], self.R + j * Mp * s.n_cols * 4))
 
     def backward_dev(self, Ga: int, need_dH: bool):
         """Receiver pass (and segment sum) from dE/dout at device address Ga. The per-edge dE/dY and
@@ -318,7 +326,7 @@ class GaudiSymcon:
         for b, key in self.fwd_parts:
             tens = [([C, N * s.rows_in], "f32"), ([N], "i32"), ([C, self.W[b][1]], "f32"), ([nn + 1], "i32"),
                     ([C, N * s.rows_out], "f32")]
-            rt.launch(rt.node(key, [nn], [N], tens, 4), [Xa, m.dSpc, self.W[b][0], m.dNchunks, out])
+            m.launch_tpc(key, [nn], [N], tens, 4, [Xa, m.dSpc, self.W[b][0], m.dNchunks, out])
         return out
 
     def backward_dev(self, Ga: int) -> int:
@@ -739,7 +747,19 @@ class GaudiModel:
         if not self._mme:
             rt.launch(rt.node(key, space, scalars, tensors, n_in), addrs)
             return
-        take, self._mme = self._mme[:2], self._mme[2:]
+        # up to two queued GEMMs whose buffers are disjoint (a recipe's tensors must not share memory)
+        take, used = [], []
+        for item in list(self._mme):
+            if len(take) == 2:
+                break
+            sg, ad, _ = item
+            M, K, Nc, _, _ = sg
+            rng = [(ad[0], ad[0] + 4 * M * K), (ad[1], ad[1] + 4 * K * Nc), (ad[2], ad[2] + 4 * M * Nc)]
+            if any(a < d and c < b for a, b in rng for c, d in used):
+                break  # keep the queue order
+            take.append(item)
+            used += rng
+        self._mme = self._mme[len(take):]
         rt.launch(rt.group(key, space, scalars, tensors, n_in, [sg for sg, _, _ in take]),
                   list(addrs) + [a for _, ad, _ in take for a in ad])
         for _, _, after in take:
