@@ -38,9 +38,11 @@ skipped without a card, the runtime or the fixtures).
     evaluated from spline tables inside the kernels (the R0 path); the first conv, whose input
     depends only on the element, through its radial MLP's hidden layer instead (the Z path, see
     "Element-factorised first conv" below);
-  - both symmetric contractions: the forward split by ranges of k into parts whose per-node body
-    stays small, the backward split into kernels of at most 64 monomials; each body loops over the
-    64-channel blocks at run time (see "Instruction-cache limit" below);
+  - both symmetric contractions with the weights folded into the coupling coefficients per element
+    (`symcon_wf=True`, the default since 7 November; see "Weights-first symmetric contraction" below):
+    one vector MAC per (M, monomial) pair, the forward in parts of at most 150 pairs whose
+    coefficient rows sit in VLM, the backward in parts of at most 64 monomials; each body loops over
+    the 64-channel blocks at run time (see "Instruction-cache limit" below);
   - every linear as MME GEMMs, one per path; element-dependent linears as one GEMM per element
     present over its rows (the atoms are sorted by element, so each element's rows are
     contiguous); several paths into one output block summed by a flat TPC add;
@@ -124,8 +126,8 @@ addresses (shifting every allocation in one process changes nothing) or recipe c
 |---|---|---|---|---|
 | 108 (8,424) | 3.1 ms | 35k | | |
 | 864 (67,394), Z path on layer 1, R1 on layer 2 | 6.55 ms | 132k | 0.173 s | about 4 ms |
-| 10,976 (856,166), Z path on layer 1, R1 on layer 2 (split receiver pass) | 53.6 ms | 205k | 0.813 s | about 30–45 ms |
-| 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles (split) | 0.449 s | 218k | 8.50 s | about 0.25–0.37 s |
+| 10,976 (856,166), Z path on layer 1, R1 on layer 2 (split receiver pass), weights-first symcon | 52.3 ms | 210k | 0.813 s | about 30–45 ms |
+| 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles (split), weights-first symcon | 0.437 s | 223k | 8.50 s | about 0.25–0.37 s |
 
 Reproduce with `python bench/gaudi/ef_steps.py` (one JSON line per fixture: errors, radial path
 per conv, step times; 7 November, gaudi003, module 6, best of 6; a node shared with other jobs (load
@@ -174,6 +176,7 @@ How the 10,976-atom step came down (6 November):
 | One queued GEMM per symmetric-contraction kernel (R GEMM parts spread over three kernels) | 0.055 s |
 | Receiver part A with vector harmonics | 0.0545 s |
 | R1 from 2^15 edges; sender array after the forward's first uploads (97k only) | 0.054 s |
+| Weights-first symmetric contraction (job 685847; medians 55.1 → 53.6 ms in an A/B) | 0.0523 s |
 
 Neighbour list at 97,556 atoms (7.6M edges, 18 hyperthreads = 9 cores): native 0.37–0.40 s
 (0.60 s on one thread); `tmg_neighbors` 0.6 s on one thread, 0.032 s for the search on 18, 0.051 s
@@ -375,6 +378,35 @@ at 864 atoms). The sender sort must cover the real edges only: with the pads in,
    process: 35.7 against 35.2 ms median at 97k; the fixtures are already in lattice order within an
    element).
 4. Recipe disk cache; device-resident MD/relax drivers and torch-sim (G3).
+5. The ranked list in [gaudi-ideas.md](gaudi-ideas.md) (7 November survey): launch plans in
+   `compute()` first, then device-resident MD with live-edge lists.
+
+**Weights-first symmetric contraction (7 November, round 5).** The per-term kernels accumulate each
+term (M, m, k) with its scalar U value into one accumulator per (M, k) and contract with W[s][k] at
+the end: layer 1's L = 1 block has 1616 terms and 159 accumulators per node and channel block against
+316 (M, m) pairs (L = 0: 293 terms, 94 pairs). `gen_symcon.wf_table` folds the weights in on the host
+(cw[s][(M, m)] = Σ_k U W[s][k], float64, every element of the model), so each pair is one vector MAC
+into at most 2L+1 outputs held in four independent chains each. A part's coefficient rows for one
+channel block sit in VLM and are reloaded when the element changes (the channel-block loop is
+outermost). The backward forms T_m = Σ_M g[M] cw[(M, m)] and updates dE/dx with explicit MACs in an
+order that spreads consecutive monomials over different components (`spread_order`; without it and
+the explicit MACs 5211 of 8751 bundles were stall NOPs). Layer 1: forward 3701 → 1652 bundles, 2.02 →
+1.01 ms at 10,976 atoms; backward 6122 → 3927 bundles, 3.36 → 2.27 ms; layer 2 0.79 → 0.72 ms. Steps:
+median 55.1 → 53.6 ms at 10,976 atoms (A/B in one process), 0.459/0.464 → 0.444/0.447 s at 97,556
+(separate processes, best 0.451 → 0.437 s). Accuracy unchanged (3.2e-8 eV/atom, 1.3e-6 eV/Å; 7e-7
+eV/Å from the per-term kernels). `GaudiModel(..., symcon_wf=False)` runs the per-term kernels.
+
+**Command recording (experiment).** The runtime can record the commands a step queues (launches with
+their bound tensors, copies, events, synchronisations: `tmg_rec_start`, `tmg_rec_stop`) and issue them
+again from C (`tmg_replay`, `tmg_replay_ex` with flag 1 to skip the recorded synchronisations;
+`tmg_rec_bad` counts staged copies, which cannot be replayed). A replayed step gives bitwise the same
+forces; 108 atoms 1.32 ms against 3.19 ms, 864 atoms 4.05 against 6.98 ms (host graph prep skipped,
+inputs unchanged). `GaudiModel` does not use it yet; see [gaudi-ideas.md](gaudi-ideas.md) (H1).
+
+**Speed-up ideas.** [gaudi-ideas.md](gaudi-ideas.md) ranks the next ideas (launch plans,
+device-resident MD with live-edge lists, one recipe per step, symmetric-contraction DAGs, pair
+symmetry, amortised lane reductions, opt-in mixed precision, multiple time stepping) with the probes
+and literature behind them.
 
 ## Environment (ASU Sol)
 
