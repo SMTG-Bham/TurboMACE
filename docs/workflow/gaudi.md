@@ -112,23 +112,25 @@ Repeated calls are bitwise identical, and the host chunking does not change the 
 
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
 |---|---|---|---|---|
-| 108 (8,424) | 3.1 ms | 35k | | |
-| 864 (67,394) | 8.1 ms | 107k | 0.173 s | about 4 ms |
-| 10,976 (856,166), R1 on layer 2 | 68 ms | 161k | 0.813 s | about 30–45 ms |
-| 97,556 (7.6M), R1 on layer 2 by tiles | 0.575 s | 170k | 8.50 s | about 0.25–0.37 s |
+| 108 (8,424) | 2.9 ms | 38k | | |
+| 864 (67,394) | 7.6 ms | 114k | 0.173 s | about 4 ms |
+| 10,976 (856,166), R1 on layer 2 | 67 ms | 164k | 0.813 s | about 30–45 ms |
+| 97,556 (7.6M), R1 on layer 2 by tiles | 0.567 s | 173k | 8.50 s | about 0.25–0.37 s |
 
 Reproduce with `python bench/gaudi/ef_steps.py` (one JSON line per fixture: errors, radial path
 per conv, step times; 7 November, gaudi005, module 4).
 
 The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a
 batched-relaxation fit of 3 ms + 3.75 µs/atom, and 2.57 µs/atom for one 400k-atom structure.
-**The Gaudi step is about 1.5–2.3× slower than the A100 at 10k–100k atoms** and about 2× at
+**The Gaudi step is about 1.5–2.3× slower than the A100 at 10k–100k atoms** and about 1.9× at
 864 atoms (20–35× on 6 November). The A100 figures are estimates from a different model and
-structure (see above), so the ratios carry roughly ±30%. At 97,556 atoms the step is about 0.06 s
-on the host (neighbour list 26–50 ms, edge arrays 13 ms; the sender sort, uploads and energy
-download overlap the card) and about 0.49 s on the card, of which the conv kernels are about
-0.39 s (layer-2 receiver pass 0.19 s, layer-2 forward 0.07 s, layer 1 0.13 s) and the symmetric
-contractions about 0.04 s.
+structure (see above), so the ratios carry roughly ±30%. At 97,556 atoms the step is about 0.045 s
+on the host (neighbour list about 33 ms, edge arrays 8.6 ms; the sender sort, the late uploads and
+the energy download overlap the card) and about 0.52 s on the card, of which the conv kernels are
+about 0.39 s (layer-2 receiver pass 0.19 s, layer-2 forward 0.07 s, layer 1 0.11 s plus the R GEMM
+it carries) and the symmetric contractions about 0.04 s. Note that timing each launch on its own
+(synchronising before and after) adds about 0.4 ms per launch: pipelined, a [10976, 128] × [128,
+128] GEMM takes 11 µs, not the 0.48 ms such a profile shows.
 
 How the 10,976-atom step came down (6 November):
 
@@ -148,6 +150,7 @@ How the 10,976-atom step came down (6 November):
 | Element-only tables cached; R1 on the 1280-column layer (`radial_path="auto"`) | 0.078 s |
 | Transposes as GEMMs; sender sort during the forward; queued uploads | 0.072 s |
 | R1 GEMMs inside conv kernel recipes (MME/TPC overlap); host threads by work | 0.068 s |
+| Edge vectors from the neighbour search; weight rows in VLM; uploads on a second stream | 0.067 s |
 
 Neighbour list at 97,556 atoms (7.6M edges, 18 hyperthreads = 9 cores): native 0.37–0.40 s
 (0.60 s on one thread); `tmg_neighbors` 0.6 s on one thread, 0.032 s for the search on 18, 0.051 s
@@ -244,6 +247,11 @@ loses an order of magnitude in accuracy (1e-7 eV/atom), so they stay float64. Th
 values on the card (next stages 1–2). The first
 call at a new size compiles recipes (milliseconds each). A cold kernel cache compiles the
 layer-1 symmetric-contraction kernels for about 25 s; later loads reuse `build/gaudi/kcache`.
+
+**Second stream for copies.** Compute recipes never overlap across streams, but copies do: a
+256 MB upload on stream 1 completely hides a 12 ms kernel on stream 0. From 2^20 edges the graph
+arrays go up on stream 1 in the order the kernels need them, with events (`tmg_h2d_on`,
+`tmg_record`, `tmg_wait`); smaller graphs keep one stream, where the events cost about 0.3 ms.
 
 **Changing graphs.** Recipes are compiled per tensor shape, so an exact edge count recompiled
 about 12 of them whenever it changed (every MD step): +13 ms on a 9 ms step at 864 atoms, +4 ms
