@@ -6,6 +6,45 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Speed near the tiled capacity limit (host offload follow-up)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; calls with jittered
+positions, as `bench.plan.capacity` probes; before/after on the same node type).
+
+- **The host offload's row fetch overlaps the previous tile** (prefetch; `TM_H_PREFETCH=0` restores the serial
+  fetch for A/B). Before tile t computes, tile t+1's sender lists and regenerated edges are built into a second set
+  of tile buffers (about 32 bytes per tile edge), its missing rows get cache slots that tile t does not read, and
+  their copy from pinned host memory runs on the offload stream (highest priority) beside tile t; the compute
+  stream waits for it only before tile t+2's assignment and tile t+1's compute. Same host syncs per tile; the
+  first tile's copy is not overlapped. The copy kernel now runs one warp per miss over a fixed grid of 16 blocks
+  (`TM_H_COPY_BLOCKS`): with a block or two on every SM the copy overlapped but slowed the kernels sharing those
+  SMs by about as much as it took (1M atoms, torch.profiler: 3.90 s per call either way), with 8-16 blocks the
+  call took 3.63-3.64 s. Bit-identical outputs at a fixed tile size (fp32 and fp64; kept lists with CUDA graph
+  replay, lazy lists with regenerated edges).
+- Cost of the offload forced at a fixed tile size: 12.0M atoms, 8192-row tiles, 45.6 s without it, 49.2 -> 46.0 s
+  with it (+7.9% -> +0.9%); 4.0M atoms device time +6.6% -> +1.1% (TM_PROFILE).
+- **Larger tiles near the limit.** The tiled-plan estimate no longer counts the per-atom force and virial buffers
+  a fully tiled plan does not allocate (forces go into the caller's array; per-system virial sums when the tile
+  lists will be lazy and there are at most 64 systems): 96 B/atom, 2.2 GiB at 24M atoms. When a tile size fits
+  the margin only with the automatic offload, the tiles grow by the same rule as when nothing fits (half of what
+  is left above a 2 GiB reserve). Near the limit a choice now stands while Ne stays within 0.1% of the Ne it was
+  made for, so jittered calls and MD steps reach `regrow_tiles` (before, each call had a new Ne and re-chose from
+  the estimate). Arenas from 1 GiB are placed by the best of four first-fit orders: 3.07 -> 3.01 KB/atom at the
+  limit, the peak of live buffers.
+- Speed per call (calls after the first; tile rows): 22.05M atoms 88.0 s (32k) -> 82.7 s (32k); 24.1M 146.5 s
+  (1k) -> 90.3 s (32k, 267k atoms/s); 25.0M 151.8 s (1k) -> 95.2 s (16k, 263k atoms/s). First calls: 22.05M
+  107.6 -> 102.0 s; 24.1M 167.3 -> 112.8 s (16k rows); 25.0M 173.4 -> 120.7 s (8k rows). 24.1M with 32k rows
+  forced on the old build ran with 1.5 GB free; 25.0M with 16k rows forced ran out of memory there.
+- Capacity: 25.0M atoms still run (83.8 of 85.1 GB in use with 16k-row tiles); 25.59M atoms now run too (1k-row
+  tiles, 153.7 s per call; not probed further).
+- The CUDA benchmark matrix (17 cases) is within -1.1% to +1.3% of the h-offload build (medians compared by hand;
+  `compare` calls the reports incomparable over provenance). A first version placed every arena by the four orders
+  and made `cuda-e2e-64` 10% slower (small graphs re-plan every call); hence the 1 GiB threshold.
+- New test `test_host_offload_prefetch_is_bit_identical` (fp32 and fp64: serial fetch, prefetch and no offload give
+  the same bits with kept lists and graph replay, and with lazy lists, regenerated edges, per-tile geometry and
+  per-system virials).
+
+
 ### Host offload of tiled layers' inputs (W1 follow-up)
 
 Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; three calls with jittered

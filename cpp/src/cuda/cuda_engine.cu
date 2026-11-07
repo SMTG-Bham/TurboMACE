@@ -668,7 +668,8 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   m["cell_list"] = bytes(E.cl_xw) + bytes(E.cl_sys) + bytes(E.cl_bin) + bytes(E.cl_order) +
                    bytes(E.cl_bstart) + bytes(E.cl_wrap) + bytes(E.cl_inv) + bytes(E.cl_tab) + bytes(E.rg_key) +
                    bytes(E.rg_key2) + bytes(E.rg_val) + bytes(E.rg_val2) + bytes(E.rg_snd) + bytes(E.rg_sh) +
-                   bytes(E.tile_snd) + bytes(E.tile_sh) + bytes(E.rg_seg) + bytes(E.rg_tmp);
+                   bytes(E.tile_snd) + bytes(E.tile_sh) + bytes(E.tile_snd1) + bytes(E.tile_sh1) + bytes(E.rg_seg) +
+                   bytes(E.rg_tmp);
   m["graph"] = bytes(g.species) + bytes(g.system) + bytes(g.sender) + bytes(g.receiver) +
                bytes(g.send_edges32) + bytes(g.row_ptr) + bytes(g.send_ptr) + bytes(g.node_perm) +
                bytes(g.edge_perm) + bytes(g.sys_node_ptr) + bytes(g.sys_edge_ptr) + bytes(g.sys_nodes) +
@@ -684,7 +685,8 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   m["radial_exact_scratch"] = bytes(E.rex_scratch);
   m["tile_arena"] = bytes(E.tile_arena);
   m["tile_lists"] = bytes(E.t_snodes) + bytes(E.t_sedges) + bytes(E.t_sptr) + bytes(E.c_snodes) + bytes(E.c_sedges) +
-                    bytes(E.c_sptr) + bytes(E.ts_snodes) + bytes(E.ts_sedges) + bytes(E.ts_sptr);
+                    bytes(E.c_sptr) + bytes(E.ts_snodes) + bytes(E.ts_sedges) + bytes(E.ts_sptr) + bytes(E.ts_snodes1) +
+                    bytes(E.ts_sedges1) + bytes(E.ts_sptr1);
   m["tile_edges"] = bytes(E.tile_y) + bytes(E.tile_gy) + bytes(E.tile_vec) + bytes(E.tile_r) + bytes(E.tile_dvec) +
                     bytes(E.tile_gr);
   m["node_forces"] = bytes(E.f_int) + bytes(E.w_node) + bytes(E.tile_w) + bytes(E.vir_acc);
@@ -903,6 +905,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     const bool grads = need_forces || need_virial;
     const bool ckpt_prev = E.checkpoint;
     E.checkpoint = E.ckpt_user;  // the choices below estimate the plan the user asked for
+    E.est_f_given = forces && need_forces;  // tiled plans then keep no per-atom force buffer (tiled_need)
+    E.est_S = S;
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
     const bool chooser_rows = rows == 0 && E.auto_tile;
     if (chooser_rows) rows = E.choose_tile_rows(N, Ne, grads);  // (also decides the host offload)
@@ -1178,20 +1182,37 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       prof.end();
       const int hk = E.h_seg.empty() ? -1 : E.h_seg[size_t(ti)];  // this layer's input is in host memory
       if (hk >= 0) E.h_begin(hk);
+      // prefetch (cuda_offload.cu): tile t+1's lists and rows are prepared before tile t computes, its rows copied
+      // beside it
+      const bool pf = hk >= 0 && E.h_prefetch;
+      if (pf && !E.tiles.empty()) {
+        prof.begin("tile bwd host prefetch");
+        E.h_prepare(E.tiles[0], 0, hk);
+        prof.end();
+      }
       int tid = 0;
       std::vector<std::pair<fp*, int64_t>> local_grads;
       for (const auto& t : E.tiles) {
         const int64_t nt = t.n1 - t.n0;
+        if (pf && size_t(tid) + 1 < E.tiles.size()) {
+          prof.begin("tile bwd host prefetch");
+          E.h_prepare(E.tiles[size_t(tid) + 1], tid + 1, hk);
+          prof.end();
+        }
         E.tile_view(t);
         tile_receiver(E, t);
-        E.tile_edges(t);
-        E.tile_lists(t);
+        if (pf) {
+          E.h_bind(t, tid, hk);  // this tile's edges, lists and cached rows, prepared above
+        } else {
+          E.tile_edges(t);
+          E.tile_lists(t);
+        }
         E.tile_bind(ts, true, true);
         prof.begin("tile bwd geometry+sph");
         if (E.geo_tiled) E.tile_geom(t, true);
         if (E.y_tiled) E.tile_sph(t, true);
         prof.end();
-        if (hk >= 0) {
+        if (hk >= 0 && !pf) {
           prof.begin("tile bwd host fetch");
           E.h_tile(t, tid, hk);
           prof.end();

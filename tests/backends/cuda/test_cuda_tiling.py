@@ -319,6 +319,63 @@ def test_host_offload_capacity_configuration(precision):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_host_offload_prefetch_is_bit_identical(precision, monkeypatch):
+    """The host offload's prefetch (TM_H_PREFETCH, default on) prepares tile t+1's sender lists and edges in a second
+    set of tile buffers and copies its rows on a second stream while tile t computes. At a fixed tile size the outputs
+    are the same bits as the serial fetch and as no offload: kept lists with CUDA graph replay (small graph, repeated
+    calls), and lazy lists with regenerated edges, per-tile geometry and per-system virial sums."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    model = export_model(make_model(**VARIANTS["three_layers"]))
+    diamond, triclinic, _ = sample_structures()
+    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
+
+    def run(prefetch, offload):
+        monkeypatch.setenv("TM_H_PREFETCH", prefetch)  # read when the engine is made
+        tm = load(model, device="cuda", precision=precision)
+        g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+        e = tm.engine
+        e.host_offload = offload
+        small = {}
+        for rows in (7, 40):  # 66 atoms: CUDA graph replay from the second call
+            e.tile_rows = rows
+            e.keep_tiles = 0
+            outs = [tm.compute_graph(g, node_energy=True) for _ in range(3)]
+            assert e.host_offload_active == bool(offload) and not e.tile_lists_lazy
+            for out in outs[1:]:
+                for k in out:
+                    assert np.array_equal(out[k], outs[0][k]), (prefetch, offload, rows, k)
+            small[rows] = outs[0]
+        e.tile_rows = 128
+        e.tile_geometry = 1
+        e.node_virial = 0
+        e.lazy_tile_lists = 1
+        e.regen_edges = 1
+        big = [tm.compute(atoms, forces=True, stress=True) for _ in range(2)]
+        assert e.host_offload_active == bool(offload) and e.tile_lists_lazy
+        assert e.memory_report()["graph_shifts"] == 0  # edges regenerated per tile
+        for k in big[0]:
+            assert np.array_equal(np.asarray(big[0][k]), np.asarray(big[1][k])), (prefetch, offload, k)
+        return small, big[0]
+
+    ref_small, ref_big = run("1", 0)
+    for prefetch in ("0", "1"):
+        small, big = run(prefetch, 1)
+        for rows in ref_small:
+            for k in ref_small[rows]:
+                assert np.array_equal(small[rows][k], ref_small[rows][k]), (prefetch, rows, k)
+        for k in ref_big:
+            assert np.array_equal(np.asarray(big[k]), np.asarray(ref_big[k])), (prefetch, k)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_capacity_limit_configuration(precision):
     """The switches the engine picks at the capacity limit (replaying layers, per-tile geometry, lazy tile lists,
     regenerated edges, per-system virial sums; W1) at a fixed tile size give the same bits as the same plan with
