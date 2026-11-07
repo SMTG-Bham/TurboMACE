@@ -124,8 +124,8 @@ addresses (shifting every allocation in one process changes nothing) or recipe c
 |---|---|---|---|---|
 | 108 (8,424) | 3.0 ms | 36k | | |
 | 864 (67,394), Z path on layer 1 | 7.2 ms | 119k | 0.173 s | about 4 ms |
-| 10,976 (856,166), Z path on layer 1, R1 on layer 2 (split receiver pass) | 55 ms | 199k | 0.813 s | about 30–45 ms |
-| 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles (split) | 0.463 s | 211k | 8.50 s | about 0.25–0.37 s |
+| 10,976 (856,166), Z path on layer 1, R1 on layer 2 (split receiver pass) | 54.5 ms | 202k | 0.813 s | about 30–45 ms |
+| 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles (split) | 0.451 s | 216k | 8.50 s | about 0.25–0.37 s |
 
 Reproduce with `python bench/gaudi/ef_steps.py` (one JSON line per fixture: errors, radial path
 per conv, step times; 7 November, gaudi003, module 6, a node shared with other jobs (load average
@@ -170,6 +170,7 @@ How the 10,976-atom step came down (6 November):
 | First conv element-factorised through the radial hidden layer (Z path) | 0.062 s |
 | Layer-2 R1 receiver pass split into its dE/dR+P and dE/dY halves | 0.058 s |
 | One queued GEMM per symmetric-contraction kernel (R GEMM parts spread over three kernels) | 0.055 s |
+| Receiver part A with vector harmonics | 0.0545 s |
 
 Neighbour list at 97,556 atoms (7.6M edges, 18 hyperthreads = 9 cores): native 0.37–0.40 s
 (0.60 s on one thread); `tmg_neighbors` 0.6 s on one thread, 0.032 s for the search on 18, 0.051 s
@@ -342,7 +343,9 @@ at 864 atoms). The sender sort must cover the real edges only: with the pads in,
    the bundle model holds), 0.514 → 0.486 s at 97,556 atoms. `tune.best_backward_recv_r1` picks
    fused or split by total bundles; the split pass costs a second read of R and the sender rows.
    Each tile's dE/dh3 GEMM is queued after part A and rides in part G's recipe (G's arguments
-   leave out gR: tensors of one recipe must not overlap, `gen_conv.recv_args`). Next: the same
+   leave out gR: tensors of one recipe must not overlap, `gen_conv.recv_args`). Part A takes the
+   edge's harmonics as one vector with lane broadcasts (`y_vec`, as the Z kernels): 10.85 → 8.97 ms
+   at 868k edges, 444 bundles, bitwise the same (its 16 scalar loads also occupied the scalar unit). Next: the same
    split for the forward (364 bundles, about 196 vector ops: VLM accumulator round trips and MAC
    chains), splitting part A further, software-pipelining the reduction tail. Register
    accumulators for the forward kernels are already at their optimum (layer 1 spline 3.84 ms with

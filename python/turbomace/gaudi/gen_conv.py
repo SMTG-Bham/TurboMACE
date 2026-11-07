@@ -292,7 +292,7 @@ def generate_forward(spec: ConvSpec, radial: str = "spline", reg_acc: int = 0,
 ORDERS = ("chain", "ilp", "rr", "lgroup", "lgroup2")
 
 
-def recv_args(radial: str, sender_grad: bool, gr_offset: bool, part: str = "all") -> List[str]:
+def recv_args(radial: str, sender_grad: bool, gr_offset: bool, part: str = "all", y_vec: bool = False) -> List[str]:
     """Tensor arguments of the receiver pass, in order (generate_backward_recv). The parts of a split
     pass take only what they read or write: "A" (dE/dR and P) no masks, pats or gyr; "G" (dE/dY) no Y,
     eo, gR or P, so the previous tile's dE/dh3 GEMM, which reads gR, can share G's recipe (tensors of
@@ -300,7 +300,7 @@ def recv_args(radial: str, sender_grad: bool, gr_offset: bool, part: str = "all"
     spline = radial == "spline"
     do_a, do_g = part != "G", part != "A"
     a = ["H"] + (["Y"] if do_a else []) + (["table", "erow", "et"] if spline else ["R"])
-    a += ["snd", "rptr", "chunks", "G"] + (["masks", "pats"] if do_g else [])
+    a += ["snd", "rptr", "chunks", "G"] + (["masks", "pats"] if do_g else []) + (["bpat"] if y_vec and do_a else [])
     a += ["eo"] if gr_offset and not spline and do_a else []
     a += ["gyr"] if do_g else []
     a += ["gR"] if not spline and do_a else []
@@ -321,7 +321,8 @@ def backward_terms(spec: ConvSpec):
 
 def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: bool = True,
                            prefetch: bool = True, order: str = "ilp",
-                           interleave: bool = True, gr_offset: bool = False, part: str = "all") -> Tuple[str, Dict]:
+                           interleave: bool = True, gr_offset: bool = False, part: str = "all",
+                           y_vec: bool = False) -> Tuple[str, Dict]:
     """Return (TPC-C source, metadata) for the conv receiver pass (see the block comment above).
 
     Index space and chunks as in the forward kernel. Kernel arguments: H, Y, table, erow, et (spline)
@@ -359,6 +360,9 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
         raise ValueError(f"order must be one of {ORDERS}")
     if part not in ("all", "A", "G") or (part != "all" and (radial != "input" or not order.startswith("lgroup"))):
         raise ValueError("part 'A'/'G' needs radial='input' and an lgroup order")
+    y_vec = y_vec and part != "G"
+    if y_vec and not order.startswith("lgroup"):
+        raise ValueError("y_vec needs an lgroup order")
     spline = radial == "spline"
     ncb = spec.C // 64
     n_blocks = spec.n_cols // 64
@@ -398,9 +402,12 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
     if do_g:
         w("__local__ float64 mk[5];")
         w("__local__ uchar256 pt[3];")
-    w(f"// arguments: {', '.join(recv_args(radial, sender_grad, gr_offset, part))}")
+    if y_vec:
+        w("__local__ uchar256 bp[8];")
     gr_offset = gr_offset and not spline and do_a
-    w("void main(" + ", ".join("tensor " + a for a in recv_args(radial, sender_grad, gr_offset, part)) + ", int N)")
+    args = recv_args(radial, sender_grad, gr_offset, part, y_vec)
+    w(f"// arguments: {', '.join(args)}")
+    w("void main(" + ", ".join("tensor " + a for a in args) + ", int N)")
     w("{")
     w("const int5 s = get_index_space_offset();")
     w("const int5 e = get_index_space_size() + s;")
@@ -409,6 +416,8 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
     if do_g:
         w("for (int i = 0; i < 5; i++) { cq[1] = i; mk[i] = v_f32_ld_tnsr_b(cq, masks); }")
         w("for (int i = 0; i < 3; i++) { cq[1] = i; pt[i] = v_u8_ld_tnsr_b(cq, pats); }")
+    if y_vec:
+        w("for (int i = 0; i < 8; i++) { cq[1] = i; bp[i] = v_u8_ld_tnsr_b(cq, bpat); }")
     w("const int eoff = " + ("s_i32_ld_g((__global__ int*)gen_addr(cg, eo));" if gr_offset else "0;"))
     w("for (int c = s[0]; c < e[0]; c++) {")
     w("    ci[0] = c;")
@@ -460,11 +469,15 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
     if sender_grad:
         w(f"        const int pb = ed * {n_p};")
     w("        cy[1] = ed;")
-    for m in (ys if part != "G" else []):
+    if y_vec:  # one vector load; each harmonic block broadcasts its lanes (y_broadcast) where it needs them
+        w("        cy[0] = 0; const float64 yv = v_f32_ld_tnsr_b(cy, Y);")
+        for x in y_broadcast("yv", ys, "yb")[:2]:
+            w("        " + x)
+    for m in (ys if part != "G" and not y_vec else []):
         w(f"        cy[0] = {m}; const float y{m} = s_f32_ld_g((__global__ float*)gen_addr(cy, Y));")
     if order in ("lgroup", "lgroup2"):
         _emit_lgroup(spec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb, n_blocks, spline, sender_grad, interleave,
-                     cb_interleave=order == "lgroup2", part=part)
+                     cb_interleave=order == "lgroup2", part=part, y_vec=y_vec)
     else:
         gy_set = set()
         gr_set = False
@@ -591,14 +604,15 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
     src = src.replace("    for (int ed = p0; ed < p1; ed++) {\n",
                       "    for (int ed = p0; ed < p1; ed++) {\n" + "\n".join(decl) + "\n", 1)
     meta = {"radial": radial, "sender_grad": sender_grad, "prefetch": prefetch, "order": order,
-            "interleave": interleave, "n_blocks": n_blocks, "part": part,
+            "interleave": interleave, "n_blocks": n_blocks, "part": part, "y_vec": y_vec,
             "u_terms": len(u_keys), "h_rows": len(h_rows), "n_p": n_p, "ys": ys}
     return src, meta
 
 
 
 def _emit_lgroup(spec: ConvSpec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb: int, n_blocks: int, spline: bool,
-                 sender_grad: bool, interleave: bool = True, cb_interleave: bool = False, part: str = "all") -> None:
+                 sender_grad: bool, interleave: bool = True, cb_interleave: bool = False, part: str = "all",
+                 y_vec: bool = False) -> None:
     """Receiver-pass edge body grouped by harmonic block (order "lgroup").
 
     Every instruction reads one harmonic block (sh_off), so dE/dY[m] only receives terms from the
@@ -631,6 +645,10 @@ def _emit_lgroup(spec: ConvSpec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb: int,
         gms = sorted({m for (kk, _, m) in u_keys if kk in ks})
         gy_set = set()
         w_outer(f"        {{  // harmonic block at {sh}: instructions {ks}")
+        if y_vec and do_a:  # this block's harmonics broadcast from the edge's vector (y_broadcast)
+            for m in gms:
+                src = "yb_lo" if m < 8 else "yb_hi"
+                w_outer(f"        const float64 y{m} = v_f32_shuffle_b({src}, bp[{m % 8}], 0, {src}, 1, 0);")
         streams = []
         for cb in range(ncb):
             lines: List[str] = []

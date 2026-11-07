@@ -240,7 +240,7 @@ class GaudiConv:
         self.Wl_parts = [self.buf.put(f"Wl{j}", Wl) for j in range(4)]
         self.k_fwd_r1 = rt.kernel(gen_conv.generate_forward(self.spec, "input", 4, True)[0])
         srcs, self.bwd_meta_r1 = best_backward_recv_r1(self.spec, self.sender_grad, gr_offset=True)
-        self.k_recv_r1_parts = [(part, rt.kernel(src)) for part, src in srcs]
+        self.k_recv_r1_parts = [(part, rt.kernel(src), yv) for part, src, yv in srcs]
         self.k_recv_r1 = self.k_recv_r1_parts[0][1]
         self.ys_r1 = self.bwd_meta_r1["ys"]
         self.lanes_r1 = gen_conv.reduce_lanes(len(self.ys_r1), False)
@@ -360,7 +360,7 @@ class GaudiConv:
                    "G": (([C, N * s.rows_out], "f32"), Ga), "masks": (([64, 5], "f32"), self.masks),
                    "pats": (([64, 3], "f32"), self.pats), "eo": (([1], "i32"), m.dEo + 128 * t),
                    "gyr": (([64, E], "f32"), gyr), "gR": (([64, Mt * self.nb], "f32"), gRb[t % 2]),
-                   "P": (([64, E * n_p], "f32"), P)}
+                   "P": (([64, E * n_p], "f32"), P), "bpat": (([64, 8], "f32"), m.bpat)}
 
             def after():
                 rt.launch(rt.node(self.k_hid_b, [nbk], [nb], [
@@ -373,8 +373,8 @@ class GaudiConv:
             # does not touch gR), else the next tile's or the next conv's kernel
             gemm = ((Mt, s.n_cols, 64, False, True), (gRb[t % 2], self.Wl, dh3 + e0 * 64 * 4),
                     after if t == len(tiles) - 1 else None)
-            for part, key in self.k_recv_r1_parts:
-                names = gen_conv.recv_args("input", self.sender_grad, True, part)
+            for part, key, y_vec in self.k_recv_r1_parts:
+                names = gen_conv.recv_args("input", self.sender_grad, True, part, y_vec)
                 m.launch_tpc(key, [c1 - c0], [N], [arg[a][0] for a in names],
                              sum(a not in ("gyr", "gR", "P") for a in names), [arg[a][1] for a in names])
                 if part in ("A", "all"):
@@ -660,6 +660,7 @@ class GaudiModel:
                 if radial_path == "R1" or c.spec.n_cols >= 1024:
                     c.has_r1 = c.enable_r1(self.program)
         self.k_force = rt.kernel(gen_geom.generate_forces()[0])
+        self.bpat = self.buf.put("bpat", gen_conv.broadcast_patterns())  # lane broadcasts (gen_conv.y_broadcast)
         self._z_any = any(c.has_z for c in self.conv_list)
         self.g: Optional[dict] = None
         self.device, self.radial, self.precision, self.dispersion = "hpu", "spline", "fp32", None
