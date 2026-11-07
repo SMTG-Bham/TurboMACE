@@ -73,6 +73,8 @@ class Runtime:
                                            vp, vp, vp, vp, vp, vp, vp, vp, i64, vp, vp]
         L.tmg_strided_slots.argtypes = [i64, vp, vp, vp, vp, i32]
         L.tmg_graph_vec.argtypes = [i64, vp, vp, vp, vp, vp, ctypes.c_double, i32, i32, vp, vp, vp, i64]
+        L.tmg_graph_live.argtypes = [i32, i64, i64, vp, vp, vp, vp, vp, vp, vp, vp, ctypes.c_double, i32, ctypes.c_double,
+                                     i32, vp, vp, vp, vp, vp, vp, vp, i64, vp, vp, vp, ctypes.POINTER(i64)]
         L.tmg_graph_prep_last.argtypes = [i64, vp, vp, ctypes.c_double, i32, i32, vp, vp, vp, vp, vp, vp, vp, i32, i64,
                                           vp, vp]
         L.tmg_sender_sort.argtypes = [i64, i64, vp, vp, vp, i32]
@@ -329,6 +331,30 @@ class Runtime:
         self._check(self.L.tmg_graph_vec(len(order), p(pos), p(rcv), p(snd), p(shift), p(order), float(h), int(n_int),
                                          self._threads(threads, len(order)), p(out["vec"]), p(out["erow"]),
                                          p(out["et"]), out["vec"].shape[1]))
+
+    def graph_live(self, phase: int, topo: dict, pos, shift, h: float, n_int: int, r_cut: float, out: dict,
+                   threads: int = 0) -> int:
+        """Live edges (r < r_cut) of a stored skin-list topology (``topo``: rcv, snd, order, rptr_f,
+        sedge_f, sptr_f, live scratch, elem) into ``out`` (tmg_graph_live). Phase 1 marks them and writes
+        out["rptr"], returning the live count; phase 2 (``out`` laid out for that count) writes the rest."""
+        pos = np.ascontiguousarray(pos, np.float64)
+        shift = np.ascontiguousarray(shift, np.float64).reshape(-1, 3)
+        p = lambda a: a.ctypes.data if a is not None else None
+        n = ctypes.c_int64(0)
+        if phase == 1:
+            vec = erow = et = snd = sedge = sptr = esp = None
+            stride = 0
+        else:
+            vec, erow, et, snd, sedge, sptr = (out[k] for k in ("vec", "erow", "et", "snd", "sedge", "sptr"))
+            esp, stride = out.get("esp"), out["vec"].shape[1]
+        el = topo["elem"] if esp is not None else None
+        self._check(self.L.tmg_graph_live(phase, len(topo["rptr_f"]) - 1, len(topo["order"]), p(pos), p(topo["rcv"]),
+                                          p(topo["snd"]), p(shift), p(topo["order"]), p(topo["rptr_f"]),
+                                          p(topo["sedge_f"]), p(topo["sptr_f"]), float(h), int(n_int), float(r_cut),
+                                          self._threads(threads, len(topo["order"])), p(vec), p(erow), p(et), p(snd),
+                                          p(out["rptr"]), p(sedge), p(sptr), stride, p(el), p(esp), p(topo["live"]),
+                                          ctypes.byref(n)))
+        return int(n.value)
 
     def strided_slots(self, si: np.ndarray, sf: np.ndarray, di: np.ndarray, df: np.ndarray, threads: int = 0) -> None:
         """di, df = si, sf in the strided R1 backward's slot order (gen_conv.strided_slots), threaded."""

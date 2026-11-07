@@ -28,10 +28,6 @@ from .runtime import Buffers, runtime
 from .tune import best_backward_recv, best_backward_recv_r1
 
 
-# pinned graph arrays a reused skin-list topology keeps (see GaudiModel._graph_edges_host)
-_TOPO_ARRAYS = ("vec", "erow", "et", "snd", "sedge", "rptr", "sptr", "esp")
-
-
 def balanced_chunks(ptr: np.ndarray, n_chunks: int) -> np.ndarray:
     """Row boundaries so that each chunk holds about the same number of edges (+1 per row)."""
     n = len(ptr) - 1
@@ -616,6 +612,7 @@ class GaudiModel:
         self._rec_split = None
         self._topo = None  # receiver/sender grouping of the last skin list (see _graph_edges_host)
         self.reuse_topology = True
+        self.live_edges = True  # skin lists: only edges inside r_max reach the card (_graph_edges_host)
         self.program = program if isinstance(program, Program) else Program.load(program)
         if self.program.meta.get("embedding"):
             raise NotImplementedError("models with a joint embedding (charge, spin, ...) are not supported "
@@ -776,7 +773,6 @@ class GaudiModel:
 
     def _graph_host(self, atoms):
         """Host part of :meth:`_graph`: (perm, species, arguments of :meth:`_upload`)."""
-        self._topo = None
         sp_in = self.species_of(atoms.numbers)
         perm = np.argsort(sp_in, kind="stable")
         species = sp_in[perm]
@@ -804,40 +800,62 @@ class GaudiModel:
         return perm, species
 
     def _graph_edges_host(self, positions, species_in, sender, receiver, shifts, version: int = -1):
-        """Host part of :meth:`_graph_edges`: (perm, species, arguments of :meth:`_upload`). A graph whose
-        ``version`` (>= 0) matches the previous call's, as a Verlet-skin list reused between rebuilds,
-        keeps that call's receiver and sender grouping: only the edge vectors and spline locations are
-        recomputed (tmg_graph_vec), and the sorts are skipped."""
+        """Host part of :meth:`_graph_edges`: (perm, species, arguments of :meth:`_upload`).
+
+        A graph with a ``version`` >= 0 (a Verlet-skin list, which keeps its version between rebuilds)
+        is grouped once per version and the grouping stored (``_topo``); later calls recompute only the
+        geometry in the stored order. With ``live_edges`` each call keeps only the edges inside r_max
+        (tmg_graph_live: the skin's outer edges contribute nothing but cost kernel time), with the
+        receiver and sender groupings filtered from the stored ones; otherwise every listed edge is
+        kept and only vectors and spline locations are recomputed (tmg_graph_vec)."""
         sp_in = np.asarray(species_in, np.int32)
         topo = self._topo
         N, E = len(sp_in), len(np.asarray(sender))
-        if (self.reuse_topology and topo is not None and version >= 0 and topo["version"] == version and topo["N"] == N
-                and topo["E"] == E and np.array_equal(topo["species_in"], sp_in)):
+        if not (self.reuse_topology and topo is not None and version >= 0 and topo["version"] == version
+                and topo["N"] == N and topo["E"] == E and np.array_equal(topo["species_in"], sp_in)):
+            topo = self._topo = None
+            perm = np.argsort(sp_in, kind="stable")
+            inv = np.empty_like(perm)
+            inv[perm] = np.arange(len(perm))
+            species = sp_in[perm]
+            pos = np.ascontiguousarray(np.asarray(positions, np.float64)[perm])
+            lsp = self._local_elements(species)
+            if E and version >= 0 and self.reuse_topology:
+                # group once into private arrays, then fill the pinned ones below as a reused topology
+                full = {"vec": np.empty((3, E), np.float32), "erow": np.empty(E, np.int32), "et": np.empty(E, np.float32),
+                        "snd": np.empty(E, np.int32), "sedge": np.empty(E, np.int32), "rptr": np.empty(N + 1, np.int32),
+                        "sptr": np.empty(N + 1, np.int32), "order": np.empty(E, np.int32)}
+                rcv, snd = inv[np.asarray(receiver)], inv[np.asarray(sender)]
+                self.rt.graph_prep_edges(pos, rcv, snd, shifts, self.h, self.n_int, full)
+                topo = self._topo = {
+                    "version": version, "N": N, "E": E, "species_in": sp_in.copy(), "perm": perm, "species": species,
+                    "rcv": np.ascontiguousarray(rcv, np.int32), "snd": np.ascontiguousarray(snd, np.int32),
+                    "order": full["order"], "rptr_f": full["rptr"], "sedge_f": full["sedge"], "sptr_f": full["sptr"],
+                    "elem": np.ascontiguousarray(lsp, np.int32).copy(), "live": np.empty(E, np.int32)}
+        if topo is not None:
             perm, species = topo["perm"], topo["species"]
             pos = np.ascontiguousarray(np.asarray(positions, np.float64)[perm])
             self._local_elements(species)
-            out = self._out_arrays(N, E)
-            if all(k in out and out[k].ctypes.data == a for k, a in topo["ptrs"].items()):
+            if self.live_edges:
+                rptr = self._pinned("rptr", N + 1, np.int32)
+                E = self.rt.graph_live(1, topo, pos, shifts, self.h, self.n_int, self.r_max, {"rptr": rptr})
+                out = self._out_arrays(N, E)
+                self.rt.graph_live(2, topo, pos, shifts, self.h, self.n_int, self.r_max, out)
+            else:
+                out = self._out_arrays(N, E)
+                out["rptr"][:] = topo["rptr_f"]
+                out["snd"][:E] = topo["snd"][topo["order"]]
+                out["sedge"][:E] = topo["sedge_f"]
+                out["sptr"][:] = topo["sptr_f"]
+                if "esp" in out:
+                    out["esp"][:E] = topo["elem"][out["snd"][:E]]
                 self.rt.graph_vec(pos, topo["rcv"], topo["snd"], shifts, topo["order"], self.h, self.n_int, out)
-                self._pad_edges(out, E)
-                return perm, species, (out, N, E, species, False)
-        self._topo = None
-        perm = np.argsort(sp_in, kind="stable")
-        inv = np.empty_like(perm)
-        inv[perm] = np.arange(len(perm))
-        species = sp_in[perm]
-        pos = np.ascontiguousarray(np.asarray(positions, np.float64)[perm])
-        lsp = self._local_elements(species)
+            self._pad_edges(out, E)
+            return perm, species, (out, N, E, species, False)
         out = self._out_arrays(N, E, order=True)
         if E:
-            rcv, snd = inv[np.asarray(receiver)], inv[np.asarray(sender)]
-            self.rt.graph_prep_edges(pos, rcv, snd, shifts, self.h, self.n_int, out,
-                                     elem=lsp if self._z_any else None)
-            if version >= 0:
-                self._topo = {"version": version, "N": N, "E": E, "species_in": sp_in.copy(), "perm": perm,
-                              "species": species, "rcv": np.ascontiguousarray(rcv, np.int32),
-                              "snd": np.ascontiguousarray(snd, np.int32), "order": out["order"],
-                              "ptrs": {k: out[k].ctypes.data for k in _TOPO_ARRAYS if k in out}}
+            self.rt.graph_prep_edges(pos, inv[np.asarray(receiver)], inv[np.asarray(sender)], shifts,
+                                     self.h, self.n_int, out, elem=lsp if self._z_any else None)
         else:
             out["rptr"][:] = 0
             out["sptr"][:] = 0

@@ -418,16 +418,27 @@ uploads and the force/virial downloads are queued copies through pinned memory n
 - **Speed:** A/B medians 108 atoms 3.49 → 2.60 ms, 864 atoms 7.5 → 6.5 ms; 2,916 atoms +1.5% and 6,912
   +1%, where the card bounds the step, hence the threshold.
 
-**Skin-list topology reuse (7 November).** The ASE calculator keeps a Verlet-skin list whose graph
-`version` changes only on a rebuild. While it is unchanged, `_graph_edges_host` keeps the previous
-call's receiver grouping, sender grouping, element order and padded arrays (pinned memory, checked by
-address) and recomputes only the edge vectors and spline locations in the stored order
-(`tmg_graph_vec`, threaded); the counting sorts of `tmg_graph_prep_edges` and the sender sort are
-skipped. Bitwise the same trajectories (`test_skin_topology_reuse_bitwise`). ASE velocity Verlet, ms per
-step without / with reuse / with reuse and launch plans: 108 atoms 4.36 / 4.04 / 3.16, 864 atoms 11.5 /
-9.7 / 9.2, 2,916 atoms 26.5 / 20.4 (no plans at that size). `GaudiModel.reuse_topology = False` turns it
-off. Skin edges beyond r_max still run through every kernel (contributing nothing): live-edge lists are
-the next step ([gaudi-ideas.md](gaudi-ideas.md), H2).
+**Skin lists: stored grouping and live edges (7 November).** The ASE calculator keeps a Verlet-skin list
+whose graph `version` changes only on a rebuild. `_graph_edges_host` groups a new version once (receiver
+CSR, sender grouping, element order) into private arrays (`_topo`). Every call then computes the
+geometry in that order:
+- **Live edges (`live_edges`, the default).** `tmg_graph_live` (threaded) keeps only the edges inside
+  r_max, filters the stored receiver CSR and sender grouping (relative order kept, as a stable sort of
+  the live edges would give) and writes them to the pinned graph arrays. The skin's outer edges
+  contribute nothing but cost kernel time: about 27% more edges at a 0.5 Å skin and MP-0's 6 Å cutoff.
+  Forces agree with keeping every edge to 5e-7 eV/Å; the last spline knot's float32 values are not
+  exactly zero (`test_skin_live_edges`).
+- **All edges (`live_edges = False`).** `tmg_graph_vec` recomputes only vectors and spline locations.
+  The trajectory is bitwise that of a full graph prep every step (`test_skin_topology_reuse_bitwise`).
+
+ASE velocity Verlet, ms per step, with launch plans where they apply:
+
+| Atoms | Live edges | All edges, grouping reused | Grouped every step |
+|---|---|---|---|
+| 864 | 7.63 | 8.06 | 8.85 |
+| 2,916 | 17.92 | 20.45 | 22.23 |
+
+`GaudiModel.reuse_topology = False` regroups every step.
 
 **Speed-up ideas.** [gaudi-ideas.md](gaudi-ideas.md) ranks the next ideas (launch plans,
 device-resident MD with live-edge lists, one recipe per step, symmetric-contraction DAGs, pair

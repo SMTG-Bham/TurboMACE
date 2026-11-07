@@ -323,7 +323,7 @@ def test_launch_plans_bitwise(model):
 def test_skin_topology_reuse_bitwise(model):
     """A Verlet-skin list reused between rebuilds keeps its receiver and sender grouping (only edge
     vectors and spline locations are recomputed): MD gives bitwise the trajectory of a full graph prep
-    every step, across a list rebuild."""
+    every step, across a list rebuild (live-edge compaction off in both)."""
     from ase import units
     from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
     from ase.md.verlet import VelocityVerlet
@@ -331,10 +331,12 @@ def test_skin_topology_reuse_bitwise(model):
     from turbomace.ase import TurboMACECalculator
     from turbomace.gaudi import GaudiModel
 
+    m1 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    m1.live_edges = False
     m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
     m0.reuse_topology = False
     traj = []
-    for m in (model, m0):
+    for m in (m1, m0):
         at = atoms_of("mp0_ops_108")[0]
         MaxwellBoltzmannDistribution(at, temperature_K=1500, rng=np.random.default_rng(3))
         at.calc = TurboMACECalculator(m, skin=0.3)
@@ -342,5 +344,30 @@ def test_skin_topology_reuse_bitwise(model):
         dyn.run(30)
         assert at.calc.neighbors.n_builds >= 2  # the list was rebuilt at least once
         traj.append((at.positions.copy(), at.get_forces().copy()))
-    assert model._topo is not None
+    assert m1._topo is not None and m0._topo is None
     assert np.array_equal(traj[0][0], traj[1][0]) and np.array_equal(traj[0][1], traj[1][1])
+
+
+def test_skin_live_edges(model):
+    """Live-edge compaction of a reused skin list (the default): only edges inside r_max reach the card,
+    which matches keeping every listed edge to float32 rounding, on reused and rebuilt lists."""
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    m0.live_edges = False
+    assert model.live_edges
+    base = atoms_of("mp0_864")[0]
+    a, b = base.copy(), base.copy()
+    a.calc, b.calc = TurboMACECalculator(model, skin=0.5), TurboMACECalculator(m0, skin=0.5)
+    rng = np.random.default_rng(11)
+    n = len(base)
+    for step in range(6):
+        d = rng.normal(0, 0.03 if step < 5 else 0.3, (n, 3))  # the last step forces a rebuild
+        a.positions += d
+        b.positions += d
+        fa, fb = a.get_forces(), b.get_forces()
+        assert np.abs(fa - fb).max() < 5e-6
+        assert abs(a.get_potential_energy() - b.get_potential_energy()) / n < 1e-7
+        assert np.abs(a.get_stress() - b.get_stress()).max() < 1e-7
+    assert model.g["E_real"] < len(model._topo["order"])  # skin edges were dropped

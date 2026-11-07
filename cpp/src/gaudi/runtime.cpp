@@ -773,6 +773,91 @@ __attribute__((visibility("default"))) int tmg_graph_vec(int64_t E, const double
   });
 }
 
+// Live edges of a stored skin-list topology (grouped earlier by tmg_graph_prep_edges: ``order``,
+// receiver CSR ``rptr_f``, sender grouping ``sedge_f``/``sptr_f`` of all E_f edges): edges with
+// r < r_cut, in their stored order, with their receiver CSR, senders, sender elements, vectors and
+// spline locations, and the sender grouping filtered from the stored one (relative order kept, so it
+// equals a stable sort of the live edges). Edges at or beyond r_cut contribute exactly zero, so the
+// compacted graph gives the same sums with fewer terms. ``live`` is int32 scratch of E_f entries.
+// Two phases, because the vector layout's stride is the padded live count: phase 1 marks the live
+// edges and writes ``rptr`` and the live count ``e_live``; phase 2 writes everything else.
+__attribute__((visibility("default"))) int tmg_graph_live(
+    int32_t phase, int64_t N, int64_t E_f, const double* pos, const int32_t* rcv, const int32_t* sn,
+    const double* shift, const int32_t* order, const int32_t* rptr_f, const int32_t* sedge_f, const int32_t* sptr_f,
+    double h, int32_t n_int, double r_cut, int32_t n_threads, float* vec, int32_t* erow, float* et, int32_t* snd,
+    int32_t* rptr, int32_t* sedge, int32_t* sptr, int64_t vec_stride, const int32_t* elem, int32_t* esp,
+    int32_t* live, int64_t* e_live) {
+  return guard([&] {
+    const int T = threads_of(n_threads);
+    const double rc2 = r_cut * r_cut;
+    if (phase == 2) goto write;
+    // pass 1: live flags and counts per receiver
+    par_for(T, [&](int b) {
+      for (int64_t n = N * b / T; n < N * (b + 1) / T; ++n) {
+        int32_t c = 0;
+        for (int64_t e = rptr_f[n]; e < rptr_f[n + 1]; ++e) {
+          const int64_t o = order[e], i = rcv[o], j = sn[o];
+          double r2 = 0;
+          for (int q = 0; q < 3; ++q) {
+            const double v = pos[3 * i + q] - pos[3 * j + q] + shift[3 * o + q];
+            r2 += v * v;
+          }
+          live[e] = r2 < rc2;
+          c += live[e];
+        }
+        rptr[n + 1] = c;
+      }
+    });
+    rptr[0] = 0;
+    for (int64_t n = 0; n < N; ++n) rptr[n + 1] += rptr[n];
+    *e_live = rptr[N];
+    return;
+  write:
+    // pass 2: compacted edges in stored order; live[e] becomes the new index (or -1)
+    par_for(T, [&](int b) {
+      for (int64_t n = N * b / T; n < N * (b + 1) / T; ++n) {
+        int32_t k = rptr[n];
+        for (int64_t e = rptr_f[n]; e < rptr_f[n + 1]; ++e) {
+          if (!live[e]) {
+            live[e] = -1;
+            continue;
+          }
+          const int64_t o = order[e], i = rcv[o], j = sn[o];
+          double r2 = 0;
+          for (int q = 0; q < 3; ++q) {
+            const double v = pos[3 * i + q] - pos[3 * j + q] + shift[3 * o + q];
+            r2 += v * v;
+            vec[q * vec_stride + k] = float(v);
+          }
+          spline_loc(std::sqrt(r2), h, n_int, &erow[k], &et[k]);
+          snd[k] = int32_t(j);
+          if (esp) esp[k] = elem[j];
+          live[e] = k++;
+        }
+      }
+    });
+    // passes 3-4: the stored sender grouping, filtered
+    par_for(T, [&](int b) {
+      for (int64_t s = N * b / T; s < N * (b + 1) / T; ++s) {
+        int32_t c = 0;
+        for (int64_t k = sptr_f[s]; k < sptr_f[s + 1]; ++k) c += live[sedge_f[k]] >= 0;
+        sptr[s + 1] = c;
+      }
+    });
+    sptr[0] = 0;
+    for (int64_t s = 0; s < N; ++s) sptr[s + 1] += sptr[s];
+    par_for(T, [&](int b) {
+      for (int64_t s = N * b / T; s < N * (b + 1) / T; ++s) {
+        int32_t w = sptr[s];
+        for (int64_t k = sptr_f[s]; k < sptr_f[s + 1]; ++k) {
+          const int32_t ne = live[sedge_f[k]];
+          if (ne >= 0) sedge[w++] = ne;
+        }
+      }
+    });
+  });
+}
+
 // Slot order of the strided R1 hidden-layer backward (gen_conv.strided_slots): dst[16 b + i] =
 // src[r_i nb + b] with r_i = 4 (i % 4) + i / 4, for an int32 and a float32 array of 16 nb entries.
 __attribute__((visibility("default"))) int tmg_strided_slots(int64_t nb, const int32_t* si, const float* sf,
