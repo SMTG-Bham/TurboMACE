@@ -852,8 +852,10 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
       pick();
       if (!h_offload) drop = 0;  // no room in host memory: the fallback below as without the offload
     }
-    // near the capacity limit: nothing fits under the margin, or only with the automatic host offload
-    const bool near = chosen == 1024 || (h_offload && h_mode < 0);
+    // near the capacity limit: nothing fits under the margin, or only with the automatic host offload; and (W2,
+    // grow_tiles) whenever the margin alone held the tiles under 32k rows: each tile costs about 1.9 ms of launches
+    // and small GEMMs (12.0M atoms fitted 4k rows under the 15% margin, 2937 tiles, with 12 GiB to spare)
+    const bool near = chosen == 1024 || (h_offload && h_mode < 0) || grow_tiles;
     if (near && N > chosen && chosen < (int64_t(1) << 15)) {
       chosen_fallback = true;
       // A system near the capacity limit. The estimate is conservative and small tiles are slow (12.3M atoms: 1k

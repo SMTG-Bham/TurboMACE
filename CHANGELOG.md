@@ -6,6 +6,64 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Per-step overhead of batched MD and relaxation (W4)
+
+Measured on an A100-80 (MACE-OMAT-0 medium; MD: NVT Langevin, 1 fs, skin 0.5 A, log every 10 steps; relaxation:
+256 mixed 2-40-atom structures, ExpCell, fmax 0.05, refill auto). MD before -> after on the same node in one job
+(61199857), ms per MD step (ns/day at 1 fs or atom-steps/s):
+
+| case | fp32 | fp64 |
+| --- | --- | --- |
+| 64 atoms (Si) | 1.297 -> 1.030 (66.6 -> 83.9 ns/day, 1.26x) | 1.374 -> 1.152 (62.9 -> 75.0, 1.19x) |
+| 135 atoms (SrTiO3) | 1.996 -> 1.720 (43.3 -> 50.2 ns/day, 1.16x) | 2.247 -> 2.058 (38.4 -> 42.0, 1.09x) |
+| 8 x 60 atoms | 2.784 -> 2.649 (1.72e5 -> 1.81e5 atom-steps/s, 1.05x) | 4.185 -> 4.055 (1.03x) |
+| 64 x 60 atoms | 11.30 -> 11.17 (3.40e5 -> 3.44e5, 1.01x) | 21.69 -> 21.51 (1.01x) |
+
+Relaxation with L-BFGS (structure steps per second, before job 61199857, after job 61200431): ExpCell fp32 1649 -> 1897
+(1.15x), fp64 1521 -> 1699 (1.12x), NoCell fp32 2303 -> 2569 (1.12x); FIRE 1.00-1.01x (sync-bound, see TODO).
+
+- **MD steps run ahead of the host** (`TM_MD_SYNC`, default 16 on CUDA, 1 on the CPU). The skin-rule rebuild check
+  and the non-finite check stay on the GPU for up to k steps (the bound of each step, `energy.sum() +
+  forces.sum()` of each evaluation, and a device copy of the state before each step) and are read back once; if
+  step j failed, the state before step j comes back and step j runs as a single synced step. Trajectories, logs,
+  trajectories frames and callbacks are those of a sync after every step bit for bit (the golden trajectories
+  pass with chunks forced on the CPU; CUDA fp32/fp64 checked against `TM_MD_SYNC=1`). k is planned from the skin
+  margin and the bound's growth. `MDStats.replays` counts the undone chunks.
+- **One captured graph per MD batch:** on CUDA the driver asks for the virial of periodic systems on every step;
+  switching it on at log steps changed the engine's graph key and re-captured the graph twice per log interval
+  (+0.09 ms per step at 64 atoms). Forces and energies are bit-identical with and without the virial.
+- **Cheaper skin check at a fixed cell:** `skin_bound(..., fixed_cell=True)` keeps the affine reference positions and
+  the strain term (the same values) instead of recomputing them every step (MD at fixed cell, relaxation with
+  `NoCell`).
+- **The L-BFGS step replays as a CUDA graph** (`turbomace._graphed.graphed`, a small helper for pure tensor
+  functions; `TM_PY_GRAPH=0` for A/B): with 20 stored pairs the step was about 400 tiny kernel launches, 5.1 ms of host
+  time per relaxation step at ~2000 atoms. L-BFGS now keeps its history newest first instead of a rotating head (the
+  same arithmetic), so its step is the same computation every time. Same kernels, same bits (CPU golden relaxations
+  unchanged; CUDA op-by-op vs replay checked bit for bit). Each new batch shape (every refill) pays one capture.
+
+### Speed of tiled runs (W2, #34)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; `compute()` with jittered
+positions and a new neighbour list every call; switches A/B in the same job).
+
+- **The engine's workspace survives neighbour-list rebuilds when the list fits beside it.** From 2^20 atoms
+  `compute()` and the MD/relax rebuilds released the workspace before every GPU neighbour list, so every call
+  allocated the node arena again (1.2 s at 12M atoms). Now they release it only when the list (64 bytes per edge,
+  estimated from the last graph; the search peaks at 25) would not fit (`model._release_for_list`,
+  `TM_NL_RELEASE=1` for the old rule): 2.0M atoms 6.88 -> 5.40 s per call (2.95e5 -> 3.75e5 atom-steps/s),
+  4.0M atoms with 8k-row tiles 13.39 -> 12.32 s; from about 10M atoms the list does not fit and nothing changes.
+- **Larger tiles when the margin alone held them small** (`TM_TILE_GROW=0` for A/B). The tile chooser grows tiles
+  that its 15% margin held under 32k rows within half the headroom above 2 GiB, and once more from the free memory
+  measured after the first call, as it already did near the capacity limit: 12.0M atoms 4k -> 32k rows, 45.5 s
+  (later calls 48.3 s) -> 43.5 s per call. 10.0M atoms already ran 32k rows (36.4 s, 2.75e5 atom-steps/s; the
+  3.5e5 target is not reached: the replayed conv forward is about a fifth of a call there).
+- Capacity unchanged: 25.0M atoms run with the automatic plan (host offload, lazy lists, 8k-row tiles regrown to
+  16k), 118 s for the first call and 95 s for later ones.
+- `TM_PROFILE` prints a `cuda host:` line splitting the host time before the forward pass (graph, choosers,
+  tiles and sender lists, plan with the arena allocation).
+- Tried and not kept (TODO.md): keeping the conv chain's output of as many leading tiles as memory allows
+  (partial keep, 0.4% at 4.0M atoms; bit-identical but little memory is left over).
+
 ### Faster fp64 conv backward passes: split sender, one receiver channel per thread (W3)
 
 - **The NVRTC conv receiver and sender passes can run as one kernel per group of paths** (`TM_CONV_SPLIT`,

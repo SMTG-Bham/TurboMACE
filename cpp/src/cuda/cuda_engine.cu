@@ -368,6 +368,7 @@ struct CudaProf {
   std::vector<Rec> recs;
   std::vector<size_t> open;  // nested sections (an op may mark parts of itself, e.g. the conv passes)
   fp host_graph_ms = 0;
+  fp host_ph[4] = {0, 0, 0, 0};  // of host_graph_ms: graph build, choosers, tiles and sender lists, plan
   explicit CudaProf(cudaStream_t s) : on(profile_enabled()), st(s) {}
   void begin(const std::string& name) {
     if (!on) return;
@@ -407,6 +408,8 @@ struct CudaProf {
     }
     fprintf(stderr, "cuda %-18s %8.3f ms  (device sum; host graph build %.3f ms)\n", "TOTAL", tot,
             host_graph_ms);
+    fprintf(stderr, "cuda host: graph %.3f choose %.3f tiles %.3f plan %.3f ms\n", host_ph[0], host_ph[1],
+            host_ph[2], host_ph[3]);
   }
 };
 }  // namespace
@@ -838,6 +841,14 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     ++E.graph_epoch;
 
   }
+  auto host_last = t_graph0;
+  auto host_mark = [&](int k) {  // TM_PROFILE: host phases since the last mark
+    const auto now = std::chrono::steady_clock::now();
+    auto& last = host_last;
+    prof.host_ph[k] += std::chrono::duration<fp, std::milli>(now - last).count();
+    last = now;
+  };
+  host_mark(0);
   if (rebuild && detail::extend_present_elements(E.present, g.elem_ptr_h, E.n_elements)) E.prepared = false;
   if (rebuild) g.internal_shifts = false;  // rebuilt from caller arrays: the caller's shifts are read
   if (E.graph_only) {  // prepare_graph (#32): keep the image shifts in internal order, then stop
@@ -934,6 +945,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       E.geo_off = off;  // graph-sized geometry when it fits, after keep (#39)
       E.plan_key[0] = -1;
     }
+    host_mark(1);
     if (E.active_tile_rows) E.build_tiles();  // receiver tiles of tiled layers (#25)
     if (!E.active_tile_rows && grads && E.sender_chunk > 0 && N > E.sender_chunk) {
       E.build_chunks();
@@ -944,7 +956,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       E.c_sptr = DBuf<int64_t>();
       E.chunk_key[0] = -1;
     }
+    host_mark(2);
     E.plan(N, grads, E.active_tile_rows);   // node values: arena offsets by lifetime (#22)
+    host_mark(3);
     if (skip_ghosts) {  // the ghosts' tiled-layer outputs are never computed: every conv must be tiled
       bool all = true;
       for (size_t i = 0; i < E.ops.size(); ++i)

@@ -67,12 +67,30 @@ notebook up to early November 2026.
 - [ ] Regression tests in `tests/` for tiled runs (tiled vs untiled across variants, NVRTC and `TM_JIT=0`,
       determinism), the GPU graph build (`TM_DEVICE_GRAPH_EDGES=1` bit identity), `prepare_graph` / `None`
       edges, int32 image shifts and auto tiling; today these checks are scripts outside the repository.
-- [ ] Speed of tiled runs (#34): the replayed layer forward costs about 25% at 400k atoms and small tiles up
-  to
-      +80%. Ideas: tiles that are spatially compact across species (fewer, denser per-tile sender lists,
-      smaller
-      tile lists), keeping the replayed values when memory allows, fewer launches per tile (CUDA graphs per
-      tile shape).
+- [ ] Speed of tiled runs (#34, W2; A100-80, MACE-OMAT-0 medium, SrTiO3 fp32, E+F+S, compute() with a new
+      neighbour list every call). Profile (TM_PROFILE, steady call): at 400k atoms untiled 1.06 s per call, 32k-row
+      tiles keeping the backward reads 1.08 s, replaying 1.38 s; the extra is the replay alone (conv 234 ms, linear
+      45, elem_linear 13, node_div 8, edge_sum 1); the conv backward costs the same per atom tiled. At 12.0M atoms
+      (automatic, both layers replayed) the replay is 8.6-9.9 s of 44-46 s, per-tile geometry and harmonics in both
+      passes 1.3-1.5 s, per-tile forces 0.9-1.2 s, small-tile GEMMs (linear, symcon) about 1.5 s more than untiled
+      per atom, and 1.7-2.1 s of host time per call (TM_PROFILE `cuda host:` line: the arena's cudaMalloc after the
+      workspace release 1.2 s, the kept tile lists' build 0.5 s). Done: the workspace is kept across neighbour-list
+      rebuilds when the list fits beside it (`model._release_for_list`, TM_NL_RELEASE=1 for the old rule: 2.0M atoms
+      6.88 -> 5.40 s, 4.0M with 8k-row tiles 13.39 -> 12.32 s), and tiles that the 15% margin held under 32k rows
+      grow (`grow_tiles`, TM_TILE_GROW=0: 12.0M atoms 4k -> 32k rows, 45.5-48.3 -> 43.7 s). Still open (10.0M atoms
+      36.4 s, 2.75e5 atom-steps/s against the 3.5e5 target): the replayed conv forward (only W3's conv work or more
+      memory removes it); the arena's cudaMalloc after each release at 10-12M atoms (the idle arena could hold the
+      neighbour search's output between calls); geometry recomputed per tile and layer in both passes.
+      Tried and not kept: partial keep (TM_TILE_PART): a replaying layer kept the end of its conv -> linear chain
+      (16 KB per atom) for as many leading tiles as memory allowed, so those tiles skipped the conv and linear in
+      their replay (bit-identical). Forced at 400k atoms with 32k-row tiles: 1.383 s replaying, 1.251 s with 6 of
+      13 tiles kept, 1.112 s with all. Automatic, it found little room: 2.0M atoms keep everything already; 4.0M
+      (8k-row tiles) 12.32 -> 12.27 s (0.4%) once it left room for the next neighbour list, 13.42 -> 14.07 s when it
+      did not (the larger arena is then reallocated every call); 12.0M 43.71 -> 43.64 s. Not attempted, for measured
+      reasons: Morton/cell-ordered receivers (untiled Morton order gave 1.5% earlier, gather locality is not the
+      limit, and the per-element linears need species-contiguous rows); replaying fewer ops (the replay is already
+      only the conv chain the backward reads); removing the lazy lists' per-tile host sync (lazy lists cost 0.4% at
+      400k atoms with 32k-row tiles, 1.388 vs 1.383 s).
 - [ ] Tiled capacity after the host offload (W1 follow-up, `engine.host_offload`): the node arena is 3.01 KB/atom
       fp32 at the limit (3.07 before the best-of-four placement), peaking in layer 1's forward (its input 0.5, layer
       2's input H 2.0 being written, the skip connection 0.5); 25.6M atoms of SrTiO3 fit on an A100-80. Done: the
@@ -206,7 +224,33 @@ this section; the finished parts are in `CHANGELOG.md`.
 - CUDA exact radial (#23 follow-up): fuse the last radial layer into the conv `_wm` kernels so Wm/dWm are not
   materialised (2 GB per call in fp64 on MACE-OMAT-0 medium 6^3); needs the att/residual kernel owners.
 - `TurboMACE.compute` on many structures: the ~0.9 ms fixed cost per call of the GPU path, which sets the
-  128-atom threshold.
+  128-atom threshold (not addressed by W4, which worked on the md/relax drivers).
+
+### Small systems and batching (W4, branch `md-graph`)
+Profile before W4 (A100-80, MACE-OMAT-0 medium, NVT Langevin 1 fs, skin 0.5 A, log every 10; ms per MD step / engine
+call alone): 64 atoms fp32 1.31 / 0.79, 135 atoms 1.99 / 1.36, 8x60 atoms 2.77 / 2.23, 64x60 atoms 11.3-12.6 / 10.3.
+The rest was the per-step host sync serialising ~0.7 ms of Python host work (skin check 0.25 ms, integrator 0.2 ms,
+`compute_torch` 0.23 ms) with the GPU, the virial switched on at log steps re-capturing the engine graph (+0.09 ms
+per step), and rebuilds (every 18-50 steps, 3-5 ms each). Done: speculative chunks (`TM_MD_SYNC`), virial every step on
+CUDA, fixed-cell skin cache, L-BFGS step as a CUDA graph (see CHANGELOG). Open:
+- Relaxation is now sync-bound, not host-bound (FIRE + ExpCell at ~2150 atoms per batch: 8.9 ms per step, of which
+  2.8 ms the host waits at the status sync and ~2 ms the GPU waits for the host between that sync and the engine
+  launch). Pipeline it: launch the engine call before reading the status (rebuild flag, live count), redo it when a
+  skin rebuild was due (11% of steps there), and apply refill decisions one step later (per-structure results do not
+  depend on when a refill happens).
+- Relaxation rebuilds on every refill (148 rebuilds in 501 steps for 256 structures, ~3 ms each with the graph
+  preparation): splice the new structures' lists into the kept graph instead.
+- MD chunks still sync every 4-8 steps (0.12-0.30 syncs per step): the first sync after a rebuild and the planner's
+  caution; each sync costs ~0.5 ms of GPU idle at 64 atoms. The integrator (~40 tiny kernels per step) could be captured
+  together with the engine graph for single small systems (bounded by the engine's 0.79 ms at 64 atoms now).
+- Graph replay for batched MD above 256 atoms: `TM_GRAPH=1` gave 8x60 fp32 2.66 -> 2.52 ms per step (+5%), fp64 +0.5%,
+  64x60 +-1% (job 61198070); the engine's default (N < 256) is unchanged.
+- Tried and not kept (W4, job 61199857, 256 relaxations, before -> after): CUDA-graph replay of the relaxation cell
+  filter's `expm` and `cell_gradient` and of the FIRE step (host time per step 3.2 -> 1.7 ms for the cell filter,
+  0.76 -> 0.51 ms for FIRE, but steps/s FIRE + ExpCell fp32 110.9 -> 112.1, fp64 84.4 -> 86.2, NoCell 153.7 -> 153.2:
+  the steps are sync-bound; revisit after the pipelining above). Device graph build for relaxation-sized graphs
+  (`TM_DEVICE_GRAPH_EDGES=16384`: preparation 1.47 -> 0.54 ms at 48k edges, relaxation steps/s +3% FIRE, +1.6%
+  L-BFGS, job 61197714; within noise, default unchanged).
 
 ### CPU
 The conv is 55-80% of the step; spline evaluation about 20%, bound by L2 bandwidth reading ~20 KB of

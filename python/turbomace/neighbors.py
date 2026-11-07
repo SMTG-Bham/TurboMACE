@@ -339,7 +339,7 @@ def skin_reference(pos, cell, pbc, system):
     return dict(out, mode="strain", cinv=cinv, frac=torch.einsum("ni,nij->nj", pos, cinv[system]))
 
 
-def skin_bound(pos, cell, ref, list_cutoff: float):
+def skin_bound(pos, cell, ref, list_cutoff: float, fixed_cell: bool = False):
     """Largest amount by which a pair left out of a neighbour list can have closed (0-d tensor).
 
     Every pair that was not in the list had a length of at least ``list_cutoff`` (the model cutoff
@@ -351,13 +351,25 @@ def skin_bound(pos, cell, ref, list_cutoff: float):
     periodic singular cell any cell change gives ``inf``. NaN inputs give NaN, which never passes
     ``< skin``. The same rule, on the host, is :class:`SkinGraphBuilder`.
 
-    Computed on the device of ``pos`` without synchronising.
+    Computed on the device of ``pos`` without synchronising. ``fixed_cell=True`` promises that ``cell`` is the
+    one ``ref`` was taken with for as long as ``ref`` is used: the affine reference positions and the strain term
+    are then evaluated once and kept in ``ref`` (the same values, so the same bound bit for bit, from about a
+    third of the kernel launches; the MD and relaxation drivers' per-step check).
     """
     import torch
 
     mode = ref["mode"]
     if pos.shape[0] == 0:
         return torch.zeros((), dtype=pos.dtype, device=pos.device)
+    if mode == "strain" and fixed_cell:
+        fixed = ref.get("fixed")
+        if fixed is None:
+            affine = torch.einsum("ni,nij->nj", ref["frac"], cell[ref["system"]])
+            eps = torch.linalg.matrix_norm(torch.matmul(ref["cinv"], cell - ref["cell"])).amax()
+            fixed = ref["fixed"] = (affine, eps * list_cutoff, list_cutoff)
+        if fixed[2] == list_cutoff:
+            u = torch.linalg.vector_norm(pos - fixed[0], dim=-1).amax()
+            return 2.0 * u + fixed[1]
     if mode == "strain":
         affine = torch.einsum("ni,nij->nj", ref["frac"], cell[ref["system"]])
         u = torch.linalg.vector_norm(pos - affine, dim=-1).amax()

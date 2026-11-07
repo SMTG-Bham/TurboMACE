@@ -418,3 +418,34 @@ def test_capacity_limit_configuration(precision):
         a, b, r = (np.asarray(x[k]) for x in (outs[0], outs[1], ref))
         assert np.array_equal(a, b), k
         assert np.abs(a - r).max() / (np.abs(r).max() + 1e-30) < tol, k
+
+
+def test_workspace_kept_when_the_next_list_fits(monkeypatch):
+    """compute() and the MD/relax rebuilds release a large engine's workspace before the next neighbour list only when
+    the list (64 bytes per edge, estimated from the last graph) would not fit beside it (W2); TM_NL_RELEASE=1 always
+    releases (the old rule). Below 2^20 atoms nothing is released."""
+    import torch
+    if not torch.cuda.is_available():
+        pytest.skip("needs a CUDA device")
+    from turbomace import model as tmodel
+
+    class Fake:
+        def __init__(self, edges):
+            self.edges, self.released = edges, 0
+
+        def memory_report(self):
+            return {"n_nodes": 1 << 21, "n_edges": self.edges}
+
+        def release_workspace(self):
+            self.released += 1
+
+    free, _ = torch.cuda.mem_get_info()
+    small, huge = Fake(1000), Fake(int(4 * free))  # a list of 4 x free edges cannot fit
+    for e in (small, huge):
+        tmodel._release_for_list(e, 1 << 21)
+    assert (small.released, huge.released) == (0, 1)
+    tmodel._release_for_list(huge, 1 << 10)  # small systems: never
+    assert huge.released == 1
+    monkeypatch.setenv("TM_NL_RELEASE", "1")
+    tmodel._release_for_list(small, 1 << 21)
+    assert small.released == 1
