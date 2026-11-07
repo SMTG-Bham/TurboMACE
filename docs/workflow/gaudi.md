@@ -115,9 +115,9 @@ Repeated calls are bitwise identical, and the host chunking does not change the 
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
 |---|---|---|---|---|
 | 108 (8,424) | 3.1 ms | 35k | | |
-| 864 (67,394), Z path on layer 1 | 7.4 ms | 117k | 0.173 s | about 4 ms |
-| 10,976 (856,166), Z path on layer 1, R1 on layer 2 | 62 ms | 177k | 0.813 s | about 30–45 ms |
-| 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles | 0.514 s | 190k | 8.50 s | about 0.25–0.37 s |
+| 864 (67,394), Z path on layer 1 | 7.4 ms | 118k | 0.173 s | about 4 ms |
+| 10,976 (856,166), Z path on layer 1, R1 on layer 2 (split receiver pass) | 58 ms | 188k | 0.813 s | about 30–45 ms |
+| 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles (split) | 0.486 s | 201k | 8.50 s | about 0.25–0.37 s |
 
 Reproduce with `python bench/gaudi/ef_steps.py` (one JSON line per fixture: errors, radial path
 per conv, step times; 7 November, gaudi003, module 6; before the Z path the same node gave 3.2 ms,
@@ -155,6 +155,7 @@ How the 10,976-atom step came down (6 November):
 | R1 GEMMs inside conv kernel recipes (MME/TPC overlap); host threads by work | 0.068 s |
 | Edge vectors from the neighbour search; weight rows in VLM; uploads on a second stream | 0.067 s |
 | First conv element-factorised through the radial hidden layer (Z path) | 0.062 s |
+| Layer-2 R1 receiver pass split into its dE/dR+P and dE/dY halves | 0.058 s |
 
 Neighbour list at 97,556 atoms (7.6M edges, 18 hyperthreads = 9 cores): native 0.37–0.40 s
 (0.60 s on one thread); `tmg_neighbors` 0.6 s on one thread, 0.032 s for the search on 18, 0.051 s
@@ -318,14 +319,20 @@ at 864 atoms). The sender sort must cover the real edges only: with the pads in,
 - The fp32 tables need the device memory for `[E, …]` buffers; nothing is tiled.
 
 **Next stages (towards G2 exit and G3):**
-1. The conv receiver passes (the layer-2 one is about 40% of the device time): 30–40% of their
-   bundles are stall NOPs; software-pipelining the per-edge reduction tail into the next edge is
-   the open idea. Checked 7 November: `-O3` gives the same schedules as `-O2`; emitting the two
-   channel blocks' independent chains interleaved (order `lgroup2`, per-block dE/dY
-   accumulators) spills in layer 2 (1868 bundles against 1013) and wins only for the layer-1 R1
-   pass (242 against 251), so it is a tuner candidate, not a default; register accumulators for
-   the forward kernels are already at their optimum (layer 1 spline 3.84 ms with none, 3.78 with
-   32; layer 2 R1 best with 4).
+1. The conv receiver passes (the layer-2 one is still about 35% of the device time). Checked 7
+   November: `-O3` gives the same schedules as `-O2`; emitting the two channel blocks' independent
+   chains interleaved (order `lgroup2`, per-block dE/dY accumulators) spills in the fused layer-2
+   pass (1868 bundles against 1013), but **split into two kernels it wins**: part "A" (the A[k][m1]
+   chains, dE/dR and P; 490 bundles) and part "G" (dE/dY, which needs no harmonics; 353 bundles)
+   have half the live values each. 17.8 against 20.9 ms at 868k edges (843 against 1013 bundles,
+   the bundle model holds), 0.514 → 0.486 s at 97,556 atoms. `tune.best_backward_recv_r1` picks
+   fused or split by total bundles; the split pass costs a second read of R and the sender rows.
+   Each tile's dE/dh3 GEMM is queued after part A and rides in part G's recipe (G's arguments
+   leave out gR: tensors of one recipe must not overlap, `gen_conv.recv_args`). Next: the same
+   split for the forward (364 bundles, about 196 vector ops: VLM accumulator round trips and MAC
+   chains), splitting part A further, software-pipelining the reduction tail. Register
+   accumulators for the forward kernels are already at their optimum (layer 1 spline 3.84 ms with
+   none, 3.78 with 32; layer 2 R1 best with 4).
 2. Recipe disk cache; device-resident MD/relax drivers and torch-sim (G3).
 
 ## Environment (ASU Sol)

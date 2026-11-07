@@ -25,7 +25,7 @@ from ..program import Program
 from ..reference.executor import ReferenceExecutor
 from . import gen_conv, gen_geom, gen_node, gen_symcon
 from .runtime import Buffers, runtime
-from .tune import best_backward_recv
+from .tune import best_backward_recv, best_backward_recv_r1
 
 
 def balanced_chunks(ptr: np.ndarray, n_chunks: int) -> np.ndarray:
@@ -239,8 +239,9 @@ class GaudiConv:
         self.Wl = self.buf.put("Wl", Wl)
         self.Wl_parts = [self.buf.put(f"Wl{j}", Wl) for j in range(4)]
         self.k_fwd_r1 = rt.kernel(gen_conv.generate_forward(self.spec, "input", 4, True)[0])
-        src, self.bwd_meta_r1 = best_backward_recv(self.spec, "input", self.sender_grad, gr_offset=True)
-        self.k_recv_r1 = rt.kernel(src)
+        srcs, self.bwd_meta_r1 = best_backward_recv_r1(self.spec, self.sender_grad, gr_offset=True)
+        self.k_recv_r1_parts = [(part, rt.kernel(src)) for part, src in srcs]
+        self.k_recv_r1 = self.k_recv_r1_parts[0][1]
         self.ys_r1 = self.bwd_meta_r1["ys"]
         self.lanes_r1 = gen_conv.reduce_lanes(len(self.ys_r1), False)
         self.k_hid_f = rt.kernel(gen_conv.generate_radial_hidden(False)[0])
@@ -352,15 +353,14 @@ class GaudiConv:
         self.dt = self.buf.get("dt", nb * 64 * 4)  # [nb, 64]: edges k nb .. (k + 1) nb - 1 in one row
         tiles = g["r1_tiles"]
         for t, (c0, c1, e0) in enumerate(tiles):
-            tensors = [([C, N * s.rows_in], "f32"), ([16, E], "f32"), ([64, E * self.nb], "f32"), ([E], "i32"),
-                       ([N + 1], "i32"), ([c1 - c0 + 1], "i32"), ([C, N * s.rows_out], "f32"), ([64, 5], "f32"),
-                       ([64, 3], "f32"), ([1], "i32"), ([64, E], "f32"), ([64, Mt * self.nb], "f32")]
-            addrs = [self.ha, m.dY, self.R, m.dSnd, m.dRptr, m.dTiles + 4 * t * g["r1_slot"], Ga, self.masks,
-                     self.pats, m.dEo + 128 * t, gyr, gRb[t % 2]]
-            if self.sender_grad:
-                tensors.append(([64, E * n_p], "f32"))
-                addrs.append(P)
-            m.launch_tpc(self.k_recv_r1, [c1 - c0], [N], tensors, 10, addrs)
+            arg = {"H": (([C, N * s.rows_in], "f32"), self.ha), "Y": (([16, E], "f32"), m.dY),
+                   "R": (([64, E * self.nb], "f32"), self.R), "snd": (([E], "i32"), m.dSnd),
+                   "rptr": (([N + 1], "i32"), m.dRptr),
+                   "chunks": (([c1 - c0 + 1], "i32"), m.dTiles + 4 * t * g["r1_slot"]),
+                   "G": (([C, N * s.rows_out], "f32"), Ga), "masks": (([64, 5], "f32"), self.masks),
+                   "pats": (([64, 3], "f32"), self.pats), "eo": (([1], "i32"), m.dEo + 128 * t),
+                   "gyr": (([64, E], "f32"), gyr), "gR": (([64, Mt * self.nb], "f32"), gRb[t % 2]),
+                   "P": (([64, E * n_p], "f32"), P)}
 
             def after():
                 rt.launch(rt.node(self.k_hid_b, [nbk], [nb], [
@@ -369,8 +369,16 @@ class GaudiConv:
                     [self.hid, m.dErowS, m.dEtS, dh3, m.dBlocks, self.masks, self.pats, gt])
                 rt.launch(rt.transpose(64, nb), [gt, self.dt])
 
-            m.queue_gemm((Mt, s.n_cols, 64, False, True), (gRb[t % 2], self.Wl, dh3 + e0 * 64 * 4),
-                         after if t == len(tiles) - 1 else None)
+            # this tile's dE/dh3 GEMM rides in the next kernel's recipe: the split pass's "G" part (which
+            # does not touch gR), else the next tile's or the next conv's kernel
+            gemm = ((Mt, s.n_cols, 64, False, True), (gRb[t % 2], self.Wl, dh3 + e0 * 64 * 4),
+                    after if t == len(tiles) - 1 else None)
+            for part, key in self.k_recv_r1_parts:
+                names = gen_conv.recv_args("input", self.sender_grad, True, part)
+                m.launch_tpc(key, [c1 - c0], [N], [arg[a][0] for a in names],
+                             sum(a not in ("gyr", "gR", "P") for a in names), [arg[a][1] for a in names])
+                if part in ("A", "all"):
+                    m.queue_gemm(*gemm)
         return self._segment_sum(n_p, need_dH)
 
     def harmonic_lanes(self):

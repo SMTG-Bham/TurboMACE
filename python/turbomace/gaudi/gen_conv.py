@@ -292,6 +292,22 @@ def generate_forward(spec: ConvSpec, radial: str = "spline", reg_acc: int = 0,
 ORDERS = ("chain", "ilp", "rr", "lgroup", "lgroup2")
 
 
+def recv_args(radial: str, sender_grad: bool, gr_offset: bool, part: str = "all") -> List[str]:
+    """Tensor arguments of the receiver pass, in order (generate_backward_recv). The parts of a split
+    pass take only what they read or write: "A" (dE/dR and P) no masks, pats or gyr; "G" (dE/dY) no Y,
+    eo, gR or P, so the previous tile's dE/dh3 GEMM, which reads gR, can share G's recipe (tensors of
+    one recipe must not overlap)."""
+    spline = radial == "spline"
+    do_a, do_g = part != "G", part != "A"
+    a = ["H"] + (["Y"] if do_a else []) + (["table", "erow", "et"] if spline else ["R"])
+    a += ["snd", "rptr", "chunks", "G"] + (["masks", "pats"] if do_g else [])
+    a += ["eo"] if gr_offset and not spline and do_a else []
+    a += ["gyr"] if do_g else []
+    a += ["gR"] if not spline and do_a else []
+    a += ["P"] if sender_grad and do_a else []
+    return a
+
+
 def backward_terms(spec: ConvSpec):
     """(h_rows, u_terms): input rows (in_block, m1) read by the conv, and the (k, m1, m) terms of U
     with their (M, cg) coefficients, in instruction order."""
@@ -305,7 +321,7 @@ def backward_terms(spec: ConvSpec):
 
 def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: bool = True,
                            prefetch: bool = True, order: str = "ilp",
-                           interleave: bool = True, gr_offset: bool = False) -> Tuple[str, Dict]:
+                           interleave: bool = True, gr_offset: bool = False, part: str = "all") -> Tuple[str, Dict]:
     """Return (TPC-C source, metadata) for the conv receiver pass (see the block comment above).
 
     Index space and chunks as in the forward kernel. Kernel arguments: H, Y, table, erow, et (spline)
@@ -320,6 +336,11 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
     ``gr_offset`` (input only) adds an int32 [1] input ``eo`` after ``pats``: gR rows are then
     (e - eo[0]) * n_blocks + block, so dE/dR of a range of receivers can go to a buffer that holds
     only their edges (tiles; the offset is a tensor, not a scalar, so recipes stay shape-only).
+
+    ``part`` splits the R1 pass (an lgroup order) into two kernels over the same receivers: "A" forms
+    the A[k][m1] chains and writes dE/dR and P, "G" forms dE/dY (it needs no harmonics). Each has half
+    the live values: MACE-MP-0 layer 2 with lgroup2, 490 + 353 bundles against 1013 fused, 17.8 against
+    20.9 ms at 868k edges. The argument list then depends on the part (recv_args).
 
     ``interleave`` is the emission style of the lane reduction (transposing_reduction). The best
     combination differs by layer and radial path; bundles.best_backward_recv picks it by static
@@ -336,6 +357,8 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
         raise ValueError("radial must be 'spline' or 'input'")
     if order not in ORDERS:
         raise ValueError(f"order must be one of {ORDERS}")
+    if part not in ("all", "A", "G") or (part != "all" and (radial != "input" or not order.startswith("lgroup"))):
+        raise ValueError("part 'A'/'G' needs radial='input' and an lgroup order")
     spline = radial == "spline"
     ncb = spec.C // 64
     n_blocks = spec.n_cols // 64
@@ -371,23 +394,21 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
         w(f"__local__ float64 hs[{len(h_rows) * ncb}];  // this edge's sender rows")
         w(f"__local__ float64 pv[{max(n_p, 1)}];  // this edge's P rows")
         w("__local__ float64 gv[16];  // this edge's dE/dY partial vectors")
-    w("__local__ float64 mk[5];")
-    w("__local__ uchar256 pt[3];")
-    args = ["tensor H", "tensor Y"] + (["tensor table", "tensor erow", "tensor et"] if spline else ["tensor R"])
-    gr_offset = gr_offset and not spline
-    args += ["tensor snd", "tensor rptr", "tensor chunks", "tensor G", "tensor masks", "tensor pats"]
-    args += ["tensor eo"] if gr_offset else []
-    args += ["tensor gyr"]
-    args += [] if spline else ["tensor gR"]
-    args += ["tensor P"] if sender_grad else []
-    w("void main(" + ", ".join(args) + ", int N)")
+    do_a, do_g = part != "G", part != "A"
+    if do_g:
+        w("__local__ float64 mk[5];")
+        w("__local__ uchar256 pt[3];")
+    w(f"// arguments: {', '.join(recv_args(radial, sender_grad, gr_offset, part))}")
+    gr_offset = gr_offset and not spline and do_a
+    w("void main(" + ", ".join("tensor " + a for a in recv_args(radial, sender_grad, gr_offset, part)) + ", int N)")
     w("{")
     w("const int5 s = get_index_space_offset();")
     w("const int5 e = get_index_space_size() + s;")
     w("int5 ci = {0, 0, 0, 0, 0}, cy = {0, 0, 0, 0, 0}, ch = {0, 0, 0, 0, 0}, ct = {0, 0, 0, 0, 0};")
     w("int5 cg = {0, 0, 0, 0, 0}, cq = {0, 0, 0, 0, 0}, cp = {0, 0, 0, 0, 0};")
-    w("for (int i = 0; i < 5; i++) { cq[1] = i; mk[i] = v_f32_ld_tnsr_b(cq, masks); }")
-    w("for (int i = 0; i < 3; i++) { cq[1] = i; pt[i] = v_u8_ld_tnsr_b(cq, pats); }")
+    if do_g:
+        w("for (int i = 0; i < 5; i++) { cq[1] = i; mk[i] = v_f32_ld_tnsr_b(cq, masks); }")
+        w("for (int i = 0; i < 3; i++) { cq[1] = i; pt[i] = v_u8_ld_tnsr_b(cq, pats); }")
     w("const int eoff = " + ("s_i32_ld_g((__global__ int*)gen_addr(cg, eo));" if gr_offset else "0;"))
     w("for (int c = s[0]; c < e[0]; c++) {")
     w("    ci[0] = c;")
@@ -439,11 +460,11 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
     if sender_grad:
         w(f"        const int pb = ed * {n_p};")
     w("        cy[1] = ed;")
-    for m in ys:
+    for m in (ys if part != "G" else []):
         w(f"        cy[0] = {m}; const float y{m} = s_f32_ld_g((__global__ float*)gen_addr(cy, Y));")
     if order in ("lgroup", "lgroup2"):
         _emit_lgroup(spec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb, n_blocks, spline, sender_grad, interleave,
-                     cb_interleave=order == "lgroup2")
+                     cb_interleave=order == "lgroup2", part=part)
     else:
         gy_set = set()
         gr_set = False
@@ -570,14 +591,14 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
     src = src.replace("    for (int ed = p0; ed < p1; ed++) {\n",
                       "    for (int ed = p0; ed < p1; ed++) {\n" + "\n".join(decl) + "\n", 1)
     meta = {"radial": radial, "sender_grad": sender_grad, "prefetch": prefetch, "order": order,
-            "interleave": interleave, "n_blocks": n_blocks,
+            "interleave": interleave, "n_blocks": n_blocks, "part": part,
             "u_terms": len(u_keys), "h_rows": len(h_rows), "n_p": n_p, "ys": ys}
     return src, meta
 
 
 
 def _emit_lgroup(spec: ConvSpec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb: int, n_blocks: int, spline: bool,
-                 sender_grad: bool, interleave: bool = True, cb_interleave: bool = False) -> None:
+                 sender_grad: bool, interleave: bool = True, cb_interleave: bool = False, part: str = "all") -> None:
     """Receiver-pass edge body grouped by harmonic block (order "lgroup").
 
     Every instruction reads one harmonic block (sh_off), so dE/dY[m] only receives terms from the
@@ -589,8 +610,12 @@ def _emit_lgroup(spec: ConvSpec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb: int,
     ``cb_interleave`` ("lgroup2"): the 64-channel blocks' statements of a harmonic block are emitted
     interleaved line by line (their chains are independent; tpc-clang does not reorder them itself)
     and each channel block has its own dE/dY accumulators, summed when the block is done, so the Gy
-    chains are half as long."""
+    chains are half as long.
+
+    ``part`` (R1 only): "A" emits dE/dR and P only (the A[k][m1] chains), "G" dE/dY only (no harmonics
+    needed), "all" both (see generate_backward_recv)."""
     roff_in = spec.roff_in
+    do_a, do_g = part != "G", part != "A"
     w_outer = w
     for (bi, m1), i in hidx.items():
         w(f"        ch[1] = N * {roff_in[bi]} + sn * {2 * spec.in_l[bi] + 1} + {m1};")
@@ -616,7 +641,7 @@ def _emit_lgroup(spec: ConvSpec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb: int,
             rows = sorted({hidx[(spec.instrs[k].in_block, m1)] for k in ks for (kk, m1, _) in u_keys if kk == k})
             for i in rows:
                 w(f"        const float64 hh{i}_{cb} = hs[{i * ncb + cb}];")
-            if sender_grad:
+            if sender_grad and do_a:
                 w("        float64 " + ", ".join(f"Pq{i}_{cb}" for i in rows) + ";")
             p_set = set()
             for k in ks:
@@ -643,11 +668,12 @@ def _emit_lgroup(spec: ConvSpec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb: int,
                         if t < len(terms[m1]):
                             m, ui = terms[m1][t]
                             w(f"        const float64 {nm('u', m1, t)} = U[{ui}];")
-                            w(f"        float64 {nm('A', m1)} = {nm('u', m1, t)} * y{m};" if t == 0 else
-                              f"        {nm('A', m1)} = v_f32_mac_b({nm('u', m1, t)}, y{m}, {nm('A', m1)}, 0, 1, 0);")
-                for m1 in m1s:
+                            if do_a:
+                                w(f"        float64 {nm('A', m1)} = {nm('u', m1, t)} * y{m};" if t == 0 else
+                                  f"        {nm('A', m1)} = v_f32_mac_b({nm('u', m1, t)}, y{m}, {nm('A', m1)}, 0, 1, 0);")
+                for m1 in (m1s if do_g else []):
                     w(f"        const float64 {nm('x', m1)} = hh{hidx[(bi, m1)]}_{cb} * R{k}_{cb};")
-                for t in range(depth):
+                for t in (range(depth) if do_g else []):
                     for m1 in m1s:
                         if t < len(terms[m1]):
                             m = terms[m1][t][0]
@@ -657,6 +683,8 @@ def _emit_lgroup(spec: ConvSpec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb: int,
                                 w(f"        float64 {gyn(m)} = {nm('x', m1)} * {nm('u', m1, t)};" if cb_interleave else
                                   f"        Gy{m} = {nm('x', m1)} * {nm('u', m1, t)};")
                                 gy_set.add(m)
+                if not do_a:
+                    continue
                 for j, m1 in enumerate(m1s):
                     h = f"hh{hidx[(bi, m1)]}_{cb}"
                     w(f"        float64 gw{k}_{cb} = {h} * {nm('A', m1)};" if j == 0 else
@@ -693,17 +721,19 @@ def _emit_lgroup(spec: ConvSpec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb: int,
                 for x in streams:
                     if i < len(x):
                         w(x[i])
-            for m in gms:
+            for m in (gms if do_g else []):
                 w(f"        gv[{m}] = " + " + ".join(f"Gy{m}_{cb}" for cb in range(ncb)) + ";")
         else:
-            for m in gms:
+            for m in (gms if do_g else []):
                 w(f"        gv[{m}] = Gy{m};")
         w("        }")
-    if sender_grad:
+    if sender_grad and do_a:
         for pi in range(len(h_rows)):
             for cb in range(ncb):
                 val = f"pv[{pi * ncb + cb}]" if (pi, cb) in p_written else "0"
                 w(f"        cp[1] = pb + {pi * ncb + cb}; cp[0] = 0; v_f32_st_tnsr(cp, P, {val});")
+    if not do_g:
+        return
     w("        {")
     for line in transposing_reduction([f"gv[{m}]" for m in ys], "Gr" if spline else None, interleave):
         w("        " + line)

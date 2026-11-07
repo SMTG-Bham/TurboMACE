@@ -83,3 +83,26 @@ def best_backward_recv(spec, radial: str, sender_grad: bool = True, prefetch: bo
                 best = (n, src, meta)
     n, src, meta = best
     return src, dict(meta, bundles=n, candidates=cands)
+
+
+def best_backward_recv_r1(spec, sender_grad: bool = True, gr_offset: bool = True):
+    """The R1 receiver pass with the fewest static bundles: the best fused kernel (best_backward_recv) or
+    the best split pair (parts "A" and "G" of an lgroup order, counted together). Returns ([(part,
+    source), ...], meta); meta["parts"] lists the parts in launch order and meta["candidates"] all
+    counts. The split pays when the fused kernel is register-bound (MACE-MP-0 layer 2: 843 against 1013
+    bundles); for small passes the fused kernel's single set of sender and R loads wins."""
+    from .gen_conv import generate_backward_recv
+
+    src, meta = best_backward_recv(spec, "input", sender_grad, gr_offset=gr_offset)
+    best = (meta["bundles"], [("all", src)], meta)
+    cands = dict(meta["candidates"])
+    for order in ("lgroup", "lgroup2"):
+        for inter in (True, False):
+            pa = generate_backward_recv(spec, "input", sender_grad, True, order, inter, gr_offset, "A")
+            pg = generate_backward_recv(spec, "input", sender_grad, True, order, inter, gr_offset, "G")
+            na, ng = count_source(pa[0]), count_source(pg[0])
+            cands[f"split {order}/{'interleave' if inter else 'quad'}"] = (na, ng)
+            if na + ng < best[0]:
+                best = (na + ng, [("A", pa[0]), ("G", pg[0])], dict(pg[1], bundles=na + ng))
+    n, srcs, meta = best
+    return srcs, dict(meta, parts=[p for p, _ in srcs], candidates=cands)
