@@ -803,6 +803,11 @@ __attribute__((visibility("default"))) int tmg_launch(void* h, const uint64_t* a
 }
 
 // Record event ``ev`` (created on first use) on ``stream``; make ``stream`` wait for event ``ev``.
+// Queued copy on stream ``stream`` (pinned host memory; see tmg_h2d_async).
+__attribute__((visibility("default"))) int tmg_h2d_on(const void* pinned, uint64_t dev, uint64_t bytes, uint32_t stream) {
+  return guard([&] { SYN(synMemCopyAsync(stream_of(stream), uint64_t(pinned), bytes, dev, HOST_TO_DRAM)); });
+}
+
 __attribute__((visibility("default"))) int tmg_record(uint32_t ev, uint32_t stream) {
   return guard([&] {
     while (g_events.size() <= ev) {

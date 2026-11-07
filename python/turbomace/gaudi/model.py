@@ -436,6 +436,7 @@ class GaudiFused:
 
 
 _SPECIES_OPS = {"embed", "linear", "elem_linear", "add", "act"}
+_EV_VEC, _EV_FWD, _EV_LATE = 0, 1, 2  # events: edge vectors, forward graph arrays, late uploads (stream 1)
 
 
 def _irreps(op):
@@ -669,17 +670,25 @@ class GaudiModel:
             return
         self.dChunks = b.put("chunks", chunks)
 
+        s1 = E >= 1 << 20  # large graphs: uploads on stream 1, overlapping compute; small ones: stream 0
+        self._s1 = s1
+
         def up(name, arr):
             a = b.get(name, arr.nbytes)
-            rt.h2d_async(arr, a)
+            rt.h2d_on(arr, a, 1 if s1 else 0)
             return a
 
         self._up = up
-        self.dRptr = up("rptr", rptr)
         self.dVec = up("vec", out["vec"])
+        if s1:
+            rt.record(_EV_VEC, 1)
+        self.dRptr = up("rptr", rptr)
         self.dErow = up("erow", out["erow"])
         self.dEt = up("et", out["et"])
         self.dSnd = up("snd", out["snd"])
+        if s1:
+            rt.record(_EV_FWD, 1)
+        self._late = False  # whether stream 0 must still wait for the late uploads (_EV_LATE)
         self._pending = out
         if not defer_sender:
             self._sender_arrays(sorted_=True)
@@ -698,7 +707,8 @@ class GaudiModel:
                 self.dEt = up("et", self._pin["et"][:E16])
             ei, ef = self._pinned("erow_s", E16, np.int32), self._pinned("et_s", E16, np.float32)
             rt.strided_slots(self._pin["erow"][:E16], self._pin["et"][:E16], ei, ef)  # the strided backward's order
-            self.dErowS, self.dEtS = up("erow_s", ei), up("et_s", ef)
+            self.dErowS, self.dEtS = up("erow_s", ei), up("et_s", ef)  # needed in the backward only
+            self._late = True
         bl = self._pinned("blocks16", len(blocks), np.int32)
         bl[:] = blocks
         self.dBlocks = up("blocks16", bl)
@@ -707,10 +717,14 @@ class GaudiModel:
         self._eg = ([-(-G // per)], [G, per])
         Ys, v6s = b.get("Ys", 16 * E * 4), b.get("v6s", 6 * E * 4)
         self.dY, self.dV6 = b.get("Y", 16 * E * 4), b.get("v6", 6 * E * 4)
+        if self._s1:
+            rt.wait(0, _EV_VEC)
         rt.launch(rt.node(self.k_geo, *self._eg, [([E, 3], "f32"), ([E, 16], "f32"), ([E, 6], "f32")], 1),
                   [self.dVec, Ys, v6s])
         self._to_rows(Ys, self.dY, E, 16)
         self._to_rows(v6s, self.dV6, E, 6)
+        if self._s1:
+            rt.wait(0, _EV_FWD)  # the forward needs the receiver arrays and spline intervals
 
     # matrix-engine queue: GEMMs that run inside the next independent TPC kernel's recipe
     def queue_gemm(self, sig, addrs, after=None) -> None:
@@ -757,6 +771,7 @@ class GaudiModel:
         sc = self._pinned("schunks", len(schunks), np.int32)
         sc[:] = schunks
         self.dSchunks = self._up("schunks", sc)
+        self._late = True
 
     def _eye(self, n: int) -> int:
         a = self._eyes.get(n)
@@ -960,6 +975,9 @@ class GaudiModel:
                 e_bufs = [rt.d2h_async(vals[name], self._pinned(f"e{k}", N, np.float32))
                           for k, name in enumerate(op.inputs)]
         self._sender_arrays()  # host work overlapping the forward pass on the card
+        if self._late and self._s1:  # sender arrays (and R1 intervals) uploaded during the forward
+            rt.record(_EV_LATE, 1)
+            rt.wait(0, _EV_LATE)
 
         def energies():
             rt.sync()

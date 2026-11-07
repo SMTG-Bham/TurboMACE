@@ -52,6 +52,7 @@ class Runtime:
         L.tmg_launch.argtypes = [vp, P64]
         L.tmg_launch_on.argtypes = [vp, P64, u32]
         L.tmg_record.argtypes = [u32, u32]
+        L.tmg_h2d_on.argtypes = [vp, u64, u64, u32]
         L.tmg_wait.argtypes = [u32, u32]
         L.tmg_gemm.argtypes = [u64, u64, u64, u32, u32]
         L.tmg_group.argtypes = [u64, u32, P64, u32, P32, u32, u32, P64, P32, P32, u32, P64]
@@ -293,6 +294,10 @@ class Runtime:
 
     def launch(self, node: int, addrs: Sequence[int], stream: int = 0) -> None:
         self._check(self.L.tmg_launch_on(node, (ctypes.c_uint64 * len(addrs))(*addrs), stream))
+
+    def h2d_on(self, arr: np.ndarray, addr: int, stream: int) -> None:
+        """Queue an upload from pinned memory on ``stream`` without waiting."""
+        self._check(self.L.tmg_h2d_on(arr.ctypes.data, addr, arr.nbytes, stream))
 
     def record(self, event: int, stream: int) -> None:
         """Record ``event`` on ``stream`` (events are small integers, created on first use)."""
