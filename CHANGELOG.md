@@ -29,6 +29,27 @@ positions and a new neighbour list every call; switches A/B in the same job).
 - Tried and not kept (TODO.md): keeping the conv chain's output of as many leading tiles as memory allows
   (partial keep, 0.4% at 4.0M atoms; bit-identical but little memory is left over).
 
+### Split conv kernels for fp64 backward passes (W3)
+
+- **The NVRTC conv receiver and sender passes can run as one kernel per group of paths** (`TM_CONV_SPLIT`,
+  `cuda_conv.cu`: `path_groups`, `gen_*` with a path subset). Each kernel then holds only its paths' dE/dout,
+  weights and accumulators; the per-edge spline location, harmonics and the receiver's reduction are repeated
+  per group. Paths are grouped by output l (receiver, forward) or by input block (sender), balanced by CG
+  entries, two groups by default (`TM_CONV_SPLIT_K`). The forward pass, and the sender pass of a layer with
+  several input blocks, stay bit-identical (each
+  output component keeps one writer and its summation order); the receiver pass adds each group's dE/dY and
+  dE/dr in turn (fp64 forces within 3e-15 eV/A of the one-kernel path, energies identical).
+- **Default (auto): fp64 only**, the receiver and sender passes of layers whose one-kernel version needs 160 or
+  more registers (`TM_CONV_SPLIT_REGS`), from 4096 receiver rows per call or tile (`TM_CONV_SPLIT_MIN`).
+  MACE-OMAT-0 medium fp64 on SrTiO3 (A100-80, energy + forces + stress, steady-state `compute()`): layer 2's
+  receiver uses 255 registers with spills and its sender 174 (128 and 66 split); 102k atoms 536.8 -> 518.8 ms
+  (-3.3 to -3.6%, three runs), 1.01M atoms 5402 -> 5244 ms (-2.4 to -3.1%), 1080 atoms unchanged (not split).
+  fp32 builds no split kernels: split, every pass was slower (102k atoms 265.6 -> 297.4 ms with all passes,
+  three groups 321.9 ms), as was the fp64 forward pass (80.4 -> 94.8 ms for layer 2), although registers fell
+  (fp32 layer-2 receiver 168 -> 127/130).
+- `TM_CONV_SPLIT=0` restores the one-kernel passes, `1` splits the passes in `TM_CONV_SPLIT_PASSES` (default
+  `frs`) in both precisions (A/B). `TM_DEBUG=1` prints each conv kernel's registers and local memory.
+
 ### Speed near the tiled capacity limit (host offload follow-up)
 
 Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; calls with jittered

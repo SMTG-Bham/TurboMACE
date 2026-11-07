@@ -110,6 +110,18 @@ notebook up to early November 2026.
       is the mantissa. Real tiled bf16 kernels matched the emulation to 4e-8 eV/A.
 - [ ] Conv backward is 61% of an untiled call (receiver pass 37%, sender pass 25%). A warp-per-edge receiver
       pass was tried and was slower (599 vs 472 ms at 400k atoms); see PERF_NOTES.
+      Split kernels per path group (W3, `TM_CONV_SPLIT`): kept for fp64 receiver/sender passes only (auto,
+      102k atoms OMAT-0 -3.3%, 1M -2.4 to -3.1%). Tried and not kept: the split in fp32 (102k atoms fp32,
+      per pass forward 58.0 -> 67.4 ms, receiver 69.9 -> 90.0, sender 63.7 -> 66.1; call 265.6 -> 297.4 ms;
+      three groups 321.9 ms; 1M atoms 2636 -> 2943 ms) and the fp64 forward pass (114.4 -> 130.8 ms), although
+      registers fell (fp32 layer-2 receiver 168 -> 127/130, forward 106 -> 66/78): the repeated per-edge work
+      (spline location, harmonics, the receiver's 17-value reduction and gY/gr update) costs more than the
+      occupancy gains; the receiver does not get under ~120 registers by output-l groups (harmonics and the
+      gY accumulators stay).
+      Follow-up (measured, not adopted here): fp64 receiver with one channel per thread (`TM_RECV_CPT=1`) beats
+      the split receiver: 102k atoms fp64 receiver 180.1 -> 167.3 ms unsplit (split: 176.4); with the split
+      sender (`TM_CONV_SPLIT=1 TM_CONV_SPLIT_PASSES=s TM_RECV_CPT=1`) the call is 536.8 -> 510.8 ms (-4.8%),
+      1M atoms 5402 -> 5191 ms (-3.9%). Needs other models (MP-0, OFF23) before changing the fp64 default.
 - [ ] Multi-system batches with tiling are covered by the variant checks only on small systems; check
       per-system virials of large tiled batches.
 

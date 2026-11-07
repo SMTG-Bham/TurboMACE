@@ -53,6 +53,10 @@ plots below are generated from the archived results by `python -m bench.report`.
 Small systems on CUDA (under 256 atoms) replay a captured CUDA graph automatically, which removes kernel
 launch overhead; batching many small structures is still much faster than calling them one by one.
 
+In fp64 on CUDA, convolution backward passes whose specialised kernel needs very many registers run as two
+kernels, each over part of the paths (`TM_CONV_SPLIT`): about 3% faster from 100k atoms on MACE-OMAT-0 medium,
+no change at 1000 atoms. In fp32 splitting was slower, so it is not used.
+
 ## Choosing settings for memory
 
 On CUDA, `relax`, `md` and `compute` size their batches from the free device memory and halve the batch
