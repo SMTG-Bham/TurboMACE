@@ -11,7 +11,7 @@ the reasoning behind each idea. The scratch scripts for the probes are in `build
 | # | Status | Result |
 |---|---|---|
 | H1 | **done** (`plans=True`) | 108 atoms 3.49 → 2.60 ms, 864 atoms 7.5 → 6.5 ms per `compute()`; bitwise the same results |
-| H2 | **partly done:** stored skin-list grouping and live-edge compaction on the host | ASE MD per step 864 atoms 8.85 → 7.63 ms, 2,916 atoms 22.2 → 17.9 ms; device-side geometry and a device integrator still open |
+| H2 | **host side done:** stored skin-list grouping, live-edge compaction, grouped-order arrays; `SkinGraphBuilder` caching | ASE MD per step: 864 atoms 8.85 → 6.2 ms (median, with fused plans), 2,916 atoms 22.2 → 15.6 ms, 97,556 atoms 645–773 → 446–460 ms. Open: geometry on the card from displacements since the rebuild (vec0 + u_i − u_j keeps float32 accuracy), live compaction on the card (per-chunk prefix sums), R1 strided slots on the card; then a device integrator |
 | H3 | **done for plan sizes** (`fuse_plans`): recorded plan segments fused greedily into 4 recipes (A: 1, B: 3) | 108 atoms 2.47 → 1.81 ms, 864 atoms 6.52 → 6.06 ms; one recipe for all of B would need concat/slice joins for row-block writes |
 | K1 | **done** (`symcon_wf=True`) | contraction −35%; step −2.7% (11k), −3.3% (97k) |
 | K2 | **done (Horner forward and backward):** | at 11k, layer-1 forward 1.010 → 0.945 ms and backward 2.269 → 1.757 ms; layer 2 0.72 → 0.64 ms; node pairs per coefficient load not tried (forward not load-bound) |
@@ -19,10 +19,10 @@ the reasoning behind each idea. The scratch scripts for the probes are in `build
 | K4 | **bounded, and near the ISA floor:** every transposing reduction replaced by one copy saves at most 8.6% at 11k | staging several edges does not cut ops: the in-group butterfly only reads each dual group's lower group, so every quad needs its own swap and 3 shuffle levels (about 5 ops per sum either way); merging pairs of quads before the butterfly saves about 3% of part G at most |
 | K5 | **not pursued** (static count) | receiver part G is VPU-bound: 353 bundles, 247 arithmetic ops plus about 60 cross-lane moves, 26 NOPs; two edges per iteration would only share loads. Part A: 444 bundles, about 284 VPU ops |
 | K6 | **probed, not pursued on the MME:** the R GEMM is bound by its fp32 output | [1M,64]×[64,1280]: fp32 3.40 ms, bf16 3.35 ms (2.8e-3 error), split bf16 ×3 3.55 ms (7e-6), ×6 3.62 ms (6e-7) |
-| W1 | open: needs a distilled inner model (training, outside the engine) | DMTS reports 3.7–5.6× with MACE-OFF |
+| W1 | open: needs a distilled inner model (training, outside the engine); no small MP-0 model is available locally | DMTS reports 3.7–5.6× with MACE-OFF |
 | W2 | **done:** batch neighbour lists on a thread pool (`build_graph`, all backends) and `compute_pipelined` (two model copies on two threads) | 108-atom structures: 2.49 ms one at a time before, 1.54 per structure in batches of 16, 0.94 with threaded lists, 0.65 pipelined |
 | W3 | **done:** recipe disk cache, tuner count cache, atom-count buckets for batches | model load 22 → 5.1 s; first step at a known shape in a fresh process 181 → 102 ms (864 atoms); new random batches 78–92 → 24.6 ms (54 recipes compiled over 6 batches instead of 318–358) |
-| W4 | open: needs halo hooks in `GaudiModel` and a transport | |
+| W4 | open: needs halo hooks in `GaudiModel` and a transport (host-staged first); not useful while jobs get one card | |
 
 ## Where the time goes now
 
