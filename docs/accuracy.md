@@ -85,6 +85,7 @@ exact results and against i-PI:
 | P = 1, no thermostat | ASE `VelocityVerlet` to 1e-10 Å |
 | Constant `H_P` | Fluctuation of `H_P` scales with `dt^2` |
 | i-PI 3.3.1, trap, P = 8 | K_cv 0.22572 +- 0.00024 eV (exact 0.22575; i-PI 0.22430 +- 0.00069), potential 0.2240 +- 0.0016 eV (i-PI 0.2246 +- 0.0065) |
+| i-PI 3.3.1, water, MACE-OFF23 small, P = 16, 300 K | K_cv 0.3288 +- 0.0008 eV (i-PI 0.3281 +- 0.0022; classical 3N kT/2 = 0.116), potential -2080.8612 +- 0.0012 eV (i-PI -2080.8608 +- 0.0028) |
 
 The i-PI comparison is `tests/pimd/test_pimd_ipi.py` (slow, `TM_IPI`). i-PI is a black box: its XML input, its
 executable and ASE's socket client with an ASE calculator of the same potential. Averages are compared with

@@ -35,6 +35,8 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   - Noise and trajectories do not depend on microbatching (bit for bit) or on the other walkers (rounding).
   - i-PI 3.3.1 (black box, ASE socket client), hydrogens in a trap at P = 8: K_cv 0.22572 +- 0.00024 eV
     (exact 0.22575) against i-PI's 0.22430 +- 0.00069; potential 0.2240 +- 0.0016 against 0.2246 +- 0.0065.
+  - i-PI, water with MACE-OFF23 small at P = 16 and 300 K: K_cv 0.3288 +- 0.0008 eV against 0.3281 +- 0.0022
+    (classically 0.116); potential -2080.8612 +- 0.0012 against -2080.8608 +- 0.0028 eV.
 
 ### Path-integral MD: units, ring-polymer state and bead force adapter (#58, part of #47)
 
