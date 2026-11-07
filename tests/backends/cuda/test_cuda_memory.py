@@ -59,6 +59,14 @@ for name in NAMES:
         for k, v in tm.compute_graph(g, node_energy=True).items():
             out[f"{name}/{precision}/ckpt/{k}"] = v
         out[f"{name}/{precision}/ckpt_bytes"] = np.array(tm.engine.memory_report()["node_arena_used"])
+        tm.engine.checkpointing = False
+        tm.engine.auto_checkpoint = 1  # W1: what an untiled call that does not fit does
+        for k, v in tm.compute_graph(g, node_energy=True).items():
+            out[f"{name}/{precision}/autockpt/{k}"] = v
+        out[f"{name}/{precision}/autockpt_active"] = np.array(tm.engine.checkpoint_active)
+        tm.engine.auto_checkpoint = 0
+        tm.compute_graph(g)
+        out[f"{name}/{precision}/autockpt_off"] = np.array(tm.engine.checkpoint_active)
 np.savez(sys.argv[1], **out)
 '''
 
@@ -86,6 +94,10 @@ def test_planned_buffers_are_bit_identical(tmp_path, names):
     for key in planned:
         if key.endswith("node_bytes"):
             assert 0 < planned[key], key
+        elif key.endswith("autockpt_active"):
+            assert bool(planned[key]) and not bool(planned[key.replace("_active", "_off")]), key
+        elif key.endswith("autockpt_off"):
+            continue
         elif key.endswith("ckpt_bytes"):
             base = planned[key.replace("ckpt_bytes", "node_bytes")]
             assert planned[key] <= base, key
@@ -93,3 +105,5 @@ def test_planned_buffers_are_bit_identical(tmp_path, names):
                 assert planned[key] < base, key
         else:
             assert np.array_equal(planned[key], own[key]), key
+            if "/autockpt/" in key:  # automatic checkpointing (W1) gives the checkpointed results
+                assert np.array_equal(planned[key], planned[key.replace("/autockpt/", "/ckpt/")]), key

@@ -73,6 +73,15 @@ notebook up to early November 2026.
       smaller
       tile lists), keeping the replayed values when memory allows, fewer launches per tile (CUDA graphs per
       tile shape).
+- [ ] Tiled capacity (W1): at the limit the node arena is 4.57 KB/atom fp32 = layer-2 conv input H (2.0),
+      its gradient (2.0, from layer 2's backward to layer 1's) and the skip connection's gradient (0.5). H and
+      dE/dH cannot share a buffer by splitting layer 2's backward into a receiver sweep and a sender sweep: the
+      sender sweep needs each tile's dE/dO, which needs the replayed conv forward (symcon's backward reads the
+      2048-wide linear(conv(H))), so H stays live to the last tile. Options needing a design decision: (a) H to
+      pinned host memory for layer 2's backward, each tile gathering its senders' rows (zero-copy) into a
+      compact buffer with remapped sender indices (about 2 KB/atom of host RAM, PCIe cost per tile); (b) spatial
+      node order across species and a rolling per-row lifetime of H/dE/dH; (c) the skip gradient recomputed in
+      layer 1's tiles from the kept 16-wide readout input (a backward replay of layer 2's readout ops).
 - [ ] Conv backward is 61% of an untiled call (receiver pass 37%, sender pass 25%). A warp-per-edge receiver
       pass was tried and was slower (599 vs 472 ms at 400k atoms); see PERF_NOTES.
 - [ ] Multi-system batches with tiling are covered by the variant checks only on small systems; check

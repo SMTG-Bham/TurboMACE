@@ -38,6 +38,12 @@ class CudaEngine {
   // device memory, part of a forward pass more work). Off by default.
   void set_checkpointing(bool on);
   bool checkpointing() const;
+  // Untiled runs with gradients: -1 checkpoint (as set_checkpointing) for a call whose untiled plan does not fit in
+  // device memory (default), 0 never, 1 always. Results are those of checkpointing (W1). checkpoint_active: what
+  // the last call did.
+  void set_auto_checkpoint(int mode);
+  int auto_checkpoint() const;
+  bool checkpoint_active() const;
   // Run interaction layers over tiles of this many receivers (0: off, the default): only each layer's
   // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
   void set_tile_rows(int64_t rows);
@@ -166,6 +172,12 @@ class CudaEngineF32 {
   // device memory, part of a forward pass more work). Off by default.
   void set_checkpointing(bool on);
   bool checkpointing() const;
+  // Untiled runs with gradients: -1 checkpoint (as set_checkpointing) for a call whose untiled plan does not fit in
+  // device memory (default), 0 never, 1 always. Results are those of checkpointing (W1). checkpoint_active: what
+  // the last call did.
+  void set_auto_checkpoint(int mode);
+  int auto_checkpoint() const;
+  bool checkpoint_active() const;
   // Run interaction layers over tiles of this many receivers (0: off, the default): only each layer's
   // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
   void set_tile_rows(int64_t rows);
