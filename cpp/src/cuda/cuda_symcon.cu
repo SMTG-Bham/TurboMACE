@@ -176,12 +176,22 @@ __global__ void k_symcon_bwd_walk(int64_t N, SymDev d, SymWalkDev w, const int32
 
 // ============================================================================ ops
 
-// Compile `src` with NVRTC for the engine's device and load the cubin; returns false (after logging) on failure.
-bool nvrtc_load(const std::string& src, const char* name, int device, cuda_detail::DriverModule& mod) {
-  std::vector<char> cubin;
-  if (!cuda_detail::compile_nvrtc(src, name, nvrtc_architecture(device), cubin, name)) return false;
-  cudaFree(nullptr);  // make sure the primary context is current for the driver API
-  return mod.load(cubin.data()) == CUDA_SUCCESS;
+// Compile `src` with NVRTC for the engine's device (or take the cached cubin) and load it with the functions
+// `fn` (null-terminated list); returns false (after logging) on failure.
+bool nvrtc_load(const std::string& src, const char* name, int device, cuda_detail::DriverModule& mod,
+                const char* const* fn) {
+  return cuda_detail::compile_and_load(src, name, nvrtc_architecture(device), name, nullptr,
+                                       [&](const std::vector<char>& cubin) {
+                                         cudaFree(nullptr);  // the primary context current for the driver API
+                                         if (mod.load(cubin.data()) != CUDA_SUCCESS) return false;
+                                         CUfunction f = nullptr;
+                                         for (const char* const* p = fn; *p; ++p)
+                                           if (cuModuleGetFunction(&f, mod, *p) != CUDA_SUCCESS) {
+                                             mod.reset();
+                                             return false;
+                                           }
+                                         return true;
+                                       });
 }
 
 struct CSymcon : COp {
@@ -561,10 +571,12 @@ struct CSymcon : COp {
       srcs[2 * k + 1] = gen_part_dfs(parts[k].first, parts[k].second, false);
     }
     std::vector<std::vector<char>> cubins(srcs.size());
-    std::vector<char> ok(srcs.size(), 0);
+    std::vector<char> ok(srcs.size(), 0), cached(srcs.size(), 0);
     const std::string arch = nvrtc_architecture(E.device);
     auto compile = [&](size_t j) {
-      ok[j] = cuda_detail::compile_nvrtc(srcs[j], "symcon.cu", arch, cubins[j], "symcon.cu") ? 1 : 0;
+      bool hit = false;
+      ok[j] = cuda_detail::compile_nvrtc(srcs[j], "symcon.cu", arch, cubins[j], "symcon.cu", nullptr, &hit) ? 1 : 0;
+      cached[j] = hit ? 1 : 0;
     };
     const size_t nthr = std::min<size_t>(srcs.size(), std::max(1u, std::min(8u, std::thread::hardware_concurrency())));
     if (nthr <= 1) {
@@ -586,9 +598,18 @@ struct CSymcon : COp {
     for (size_t j = 0; j < srcs.size(); ++j) {
       mods.push_back(std::make_unique<cuda_detail::DriverModule>());
       CUfunction f = nullptr;
-      if (mods.back()->load(cubins[j].data()) != CUDA_SUCCESS ||
-          cuModuleGetFunction(&f, *mods.back(), j % 2 ? "symcon_bwd_jit" : "symcon_fwd_jit") != CUDA_SUCCESS)
-        return false;
+      auto load = [&] {
+        return mods.back()->load(cubins[j].data()) == CUDA_SUCCESS &&
+               cuModuleGetFunction(&f, *mods.back(), j % 2 ? "symcon_bwd_jit" : "symcon_fwd_jit") == CUDA_SUCCESS;
+      };
+      if (!load()) {
+        // a cached cubin that does not load: compile this part again (overwriting the entry) and retry once
+        if (!cached[j]) return false;
+        cuda_detail::kernel_cache_counter(cuda_detail::kc_reloads)++;
+        if (!cuda_detail::compile_nvrtc(srcs[j], "symcon.cu", arch, cubins[j], "symcon.cu", nullptr, nullptr, true) ||
+            !load())
+          return false;
+      }
       (j % 2 ? bw : fw).push_back(f);
     }
     part_mods = std::move(mods);
@@ -644,7 +665,8 @@ struct CSymcon : COp {
     if (dfs) {
       if (!build_parts(E)) E.notify(symcon_fail_notice);
     } else {
-      if (!nvrtc_load(gen_src(), "symcon.cu", E.device, jit_mod)) {
+      static const char* const fns[] = {"symcon_fwd_jit", "symcon_bwd_jit", nullptr};
+      if (!nvrtc_load(gen_src(), "symcon.cu", E.device, jit_mod, fns)) {
         E.notify(symcon_fail_notice);
         return;
       }

@@ -1,0 +1,31 @@
+// On-disk NVRTC cubin cache: the test hooks declared in turbomace/cuda_engine.hpp (compiled once, no f32 twin).
+#include "cuda_compile.hpp"
+#include "turbomace/cuda_engine.hpp"
+
+namespace turbomace {
+
+std::string cuda_kernel_cache_dir() { return cuda_detail::kernel_cache::directory(); }
+
+std::string cuda_kernel_cache_key(const std::string& source, const std::string& name, const std::string& architecture,
+                                  const std::string& header_name, const std::string& header_source,
+                                  const std::vector<std::string>& extra_options) {
+  const cuda_detail::NvrtcHeader header{header_name.c_str(), header_source.c_str()};
+  const cuda_detail::NvrtcHeader* h = header_name.empty() ? nullptr : &header;
+  if (extra_options.empty()) return cuda_detail::nvrtc_cache_key(source, name.c_str(), architecture, h).hex();
+  const cuda_detail::NvrtcOptions base(architecture);
+  std::vector<const char*> opts(base.v, base.v + cuda_detail::NvrtcOptions::n);
+  for (const auto& o : extra_options) opts.push_back(o.c_str());
+  return cuda_detail::kernel_cache::make_key(source, name.c_str(), h ? &h->name : nullptr, h ? &h->source : nullptr,
+                                             h ? 1 : 0, opts.data(), int(opts.size()))
+      .hex();
+}
+
+std::map<std::string, long> cuda_kernel_cache_stats() {
+  using namespace cuda_detail;
+  return {{"hits", kernel_cache_counter(kc_hits).load()},
+          {"compiles", kernel_cache_counter(kc_compiles).load()},
+          {"stores", kernel_cache_counter(kc_stores).load()},
+          {"reloads", kernel_cache_counter(kc_reloads).load()}};
+}
+
+}  // namespace turbomace
