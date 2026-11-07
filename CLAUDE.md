@@ -149,6 +149,8 @@ and stress.
 | `TM_TABLE_PAR=0` | Spline table build: zero the host table on one thread before the fill, and on CUDA interleave the device layout serially into a host vector (A/B); default: the fill tasks first-touch the table and the CUDA interleave runs in parallel into the device-typed buffer; same tables |
 | `TM_TABLE_SIMD=0` | Spline table build: measure the stored-table error column by column instead of in one vectorised pass per sample point (A/B); same tables and error |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
+| `TM_MD_SYNC=n` | `turbomace.md`: most steps between host syncs (speculative chunks, undone and replayed when a check fails; bit-identical trajectories for any n; default 16 on CUDA, 1 on the CPU; read per `md` call; W4) |
+| `TM_PY_GRAPH=0` | CUDA: no CUDA-graph replay of the Python per-step functions decorated with `turbomace._graphed.graphed` (the relaxation L-BFGS step; A/B, bit-identical; W4) |
 | `TM_SYMCON_DFS=0` | CPU and CUDA: per-block symmetric contraction kernels with every stored monomial live instead of the depth-first walk of the union monomial forest (#23, A/B) |
 | `TM_SYMCON_CHUNK=n` | CPU: channels per chunk of the depth-first symcon walk (default 32, else the widest of 16/8/4 dividing C; 4-64); with `TM_SYMCON_DFS=0`, `n>0` selects the chunked per-block kernels (not faster) and `0` the whole-row ones (A/B) |
 | `TM_SYMCON_JIT_MAX=n`, `TM_SYMCON_JIT_PART=n` | CUDA: largest depth-first walk (monomials plus coefficient entries, default 20000) given NVRTC kernels, beyond it the generic walk kernels; lines per NVRTC part kernel (default 2000, parts compiled in parallel) |
@@ -171,10 +173,10 @@ and stress.
 | `TM_H_OFFLOAD=0/1` | CUDA: initial `engine.host_offload` (0 never, 1 every tiled call with gradients keeps its tiled layers' conv inputs in pinned host memory for their backward; default automatic: only when no tile size fits without it) |
 | `TM_H_PREFETCH=0` | CUDA, host offload: fetch each tile's missing rows on the compute stream right before it computes (the serial fetch) instead of preparing tile t+1's lists, edges and slots before tile t and copying its rows on `h_stream` beside it (read when the engine is made; A/B, bit-identical) |
 | `TM_H_COPY_BLOCKS=n` | CUDA, host offload prefetch: blocks of the row copy beside the compute (default 16; an SM waiting on PCIe reads also slows the compute kernels on it: 216 blocks hid almost nothing, 8-16 hid the copy at 1M atoms; tuning only) |
+| `TM_RECV_CPT`, `TM_SEND_CPT`, `TM_FWD_CPT` | CUDA: channels per thread in the NVRTC conv receiver/sender/forward kernels (default 2, 2, 1 when C is a multiple of 64, except the fp64 receiver under `TM_CONV_SPLIT` auto: 1 (`recv_cpt`); 3, 3, 3 when C is a multiple of 96 but not 64, e.g. MACE-OFF23 small; else 1; 1, 2 or 3 force a value where C allows it; A/B only) |
+| `TM_CONV_SPLIT=0/1` | CUDA: NVRTC conv passes as one kernel per path group (`CConv::path_groups`: by output l, the sender by input block when there are several, LPT-balanced by CG entries into `TM_CONV_SPLIT_K` groups, default 2; `grp`/`gk`/`split_on`, W3). Default auto, fp64 only: the sender pass split from `TM_CONV_SPLIT_MIN` (4096) rows of the call or tile (`TM_CONV_SPLIT_REGS`, default 0, restricts it to kernels with at least that many registers) and the receiver at one channel per thread where the default is two (`recv_cpt`); OMAT-0/MPA-0/OFF23 medium 4-7% faster from 10k atoms, OFF23 small 2-3%. Split receivers lost (to CPT 1, and on OFF23 small's CPT 3 by 24%), and fp32 builds none (slower in every pass). `0`: the previous kernels (one per pass, receiver CPT 2); `1` splits the passes in `TM_CONV_SPLIT_PASSES` (default `frs`) in both precisions (A/B). Forward split is bit-identical, the sender too when it has several input blocks, the receiver adds gY/gr per group (rounding). `TM_DEBUG` prints registers per conv kernel |
 | `TM_TILE_GROW=0` | CUDA: keep the tile size the 15% margin allows instead of growing tiles it held under 32k rows within half the headroom above 2 GiB, and again from the free memory measured after the first call (`grow_tiles`, `choose_tile_rows`; read when the engine is made; A/B, W2) |
 | `TM_NL_RELEASE=1` | CUDA `compute()` and the MD/relax rebuilds from 2^20 atoms: always release the engine's workspace before a neighbour-list build (the old rule) instead of only when the list (64 bytes per edge, estimated from the last graph) does not fit beside it (`model._release_for_list`; A/B, W2) |
-| `TM_RECV_CPT`, `TM_SEND_CPT`, `TM_FWD_CPT` | CUDA: channels per thread in the NVRTC conv receiver/sender/forward kernels (default 2, 2, 1 when C is a multiple of 64; 3, 3, 3 when C is a multiple of 96 but not 64, e.g. MACE-OFF23 small; else 1; 1, 2 or 3 force a value where C allows it; A/B only) |
-| `TM_CONV_SPLIT=0/1` | CUDA: NVRTC conv passes as one kernel per path group (`CConv::path_groups`: by output l, the sender by input block, LPT-balanced by CG entries into `TM_CONV_SPLIT_K` groups, default 2; `grp`/`gk`/`split_on`, W3). Default auto: fp64 receiver and sender passes whose one-kernel version needs >= `TM_CONV_SPLIT_REGS` (160) registers, from `TM_CONV_SPLIT_MIN` (4096) rows; fp32 builds none (slower in every pass). `1` splits the passes in `TM_CONV_SPLIT_PASSES` (default `frs`) in both precisions, `0` never (A/B). Forward split is bit-identical, the sender too when it has several input blocks (else grouped by output l), the receiver adds gY/gr per group (rounding). `TM_DEBUG` prints registers per conv kernel |
 | `TM_SPLINE_PLANES=0` | CUDA fp64: interleaved spline rows `[n_out][4]` instead of the default two planes per row (`[n_out]` (a, b) pairs, then `[n_out]` (c, d) pairs; `DeviceSpline::cstride`/`cdoff`, filled in `cuda_radial.cu`; W3, A/B, bit-identical). Every device consumer of a spline table must read it through `DeviceSpline::coef/val/der` |
 | `TM_ISA=base\|v3\|v4` | Force the CPU instruction-set module (default: best supported) |
 | `TM_SKIP_GHOSTS=0` | CPU engine with a domain halo: process the ghost rows in every layer instead of sorting them last and skipping them after the first interaction layer (A/B) |
@@ -187,6 +189,13 @@ and stress.
   `ACT_CODES`, `RESERVED`); the lowering itself is in `cpp/src/common/tmace_reader.cpp`.
 - `python/turbomace/{_validation,_batching}.py`: argument checks shared by the constructors and drivers, and
   the batch handling (atom budget, element groups, OOM halving) shared by the md and relax drivers.
+- `python/turbomace/_graphed.py` (W4): `@graphed` replays a pure tensor function as a CUDA graph per call signature
+  (first call runs it and captures it on a per-thread side stream into a shared pool, later calls copy inputs, replay,
+  clone outputs; same kernels, same bits; CPU tensors, autograd and nested captures run directly; `TM_PY_GRAPH=0`).
+  Used by the L-BFGS step (`optimizers._layout_call`: the pure `_lbfgs_core` on a plain `Layout`; distributed
+  layouts run it directly; the cell algebra and FIRE were tried and not kept, see TODO).
+  L-BFGS keeps its history newest first (slot 0 is this step's pair; no head on the optimiser), the same arithmetic
+  as the old rotating head. Shapes change at every refill, so each new batch shape pays one capture.
 - `python/turbomace/model.py`: the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`), `as_model`,
   `default_spline_budget`. `precision` picks `Engine`/`EngineF32` (CPU) or `CudaEngine`/`CudaEngineF32`
   (CUDA). On CUDA, `compute` uses the GPU neighbour list from 128 atoms per call (`_CUDA_NL_MIN_ATOMS`; the
@@ -417,8 +426,17 @@ and stress.
   - `integrators.py`: velocity Verlet, Langevin BAOAB, Bussi stochastic velocity rescaling, Maxwell-Boltzmann
     initialisation; all per system on packed batches, no host sync.
   - `driver.py`: fixed batches under the atom budget (every structure runs the same steps, so no refill), skin
-    neighbour list with one host sync per step, async log/trajectory copies, non-finite and out-of-memory
-    handling. The budget, OOM and spline-group helpers it shares with the relax driver are in `_batching.py`.
+    neighbour list, async log/trajectory copies, non-finite and out-of-memory handling. Host syncs (W4,
+    `TM_MD_SYNC`, default 16 on CUDA, 1 on the CPU): speculative chunks of up to k steps run without a sync, keeping
+    the largest skin bound and a non-finite probe (`energy.sum() + forces.sum()`) on the device, and sync once after
+    the last step's skin bound; a chunk with a rebuild or a non-finite value is undone (`undo`: x0/v0/c0/cs0 plus
+    the outputs, volume, generator state and queued logs) and replayed one sync per step, so trajectories are bit
+    for bit those of `TM_MD_SYNC=1` (`tests/md/test_md_sync.py` forces it on the CPU over the golden cases; the CUDA
+    twin is in `tests/md/test_md.py`). `_plan_chunk` sizes k from the skin margin and the bound's growth since the
+    last rebuild and sync (x1.5). Constraints, `skin=0` and callbacks between logs force shorter chunks or k = 1.
+    On CUDA the virial of periodic systems is requested every step so the engine's captured graph keeps one key
+    (switching it at log steps re-captured the graph). With a fixed cell `skin_bound(..., fixed_cell=True)` caches
+    the affine reference positions and strain term in the list's `ref` (same bits). The budget, OOM and spline-group helpers it shares with the relax driver are in `_batching.py`.
   - Clean room: written from the papers cited in `integrators.py`; ASE and torch-sim are black-box oracles in
     tests and benchmarks only (do not read their MD sources).
   - Tests: `tests/md/test_md.py` (NVE vs ASE `VelocityVerlet`, canonical sampling, batching invariance, skin

@@ -6,6 +6,41 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Per-step overhead of batched MD and relaxation (W4)
+
+Measured on an A100-80 (MACE-OMAT-0 medium; MD: NVT Langevin, 1 fs, skin 0.5 A, log every 10 steps; relaxation:
+256 mixed 2-40-atom structures, ExpCell, fmax 0.05, refill auto). MD before -> after on the same node in one job
+(61199857), ms per MD step (ns/day at 1 fs or atom-steps/s):
+
+| case | fp32 | fp64 |
+| --- | --- | --- |
+| 64 atoms (Si) | 1.297 -> 1.030 (66.6 -> 83.9 ns/day, 1.26x) | 1.374 -> 1.152 (62.9 -> 75.0, 1.19x) |
+| 135 atoms (SrTiO3) | 1.996 -> 1.720 (43.3 -> 50.2 ns/day, 1.16x) | 2.247 -> 2.058 (38.4 -> 42.0, 1.09x) |
+| 8 x 60 atoms | 2.784 -> 2.649 (1.72e5 -> 1.81e5 atom-steps/s, 1.05x) | 4.185 -> 4.055 (1.03x) |
+| 64 x 60 atoms | 11.30 -> 11.17 (3.40e5 -> 3.44e5, 1.01x) | 21.69 -> 21.51 (1.01x) |
+
+Relaxation with L-BFGS (structure steps per second, before job 61199857, after job 61200431): ExpCell fp32 1649 -> 1897
+(1.15x), fp64 1521 -> 1699 (1.12x), NoCell fp32 2303 -> 2569 (1.12x); FIRE 1.00-1.01x (sync-bound, see TODO).
+
+- **MD steps run ahead of the host** (`TM_MD_SYNC`, default 16 on CUDA, 1 on the CPU). The skin-rule rebuild check
+  and the non-finite check stay on the GPU for up to k steps (the bound of each step, `energy.sum() +
+  forces.sum()` of each evaluation, and a device copy of the state before each step) and are read back once; if
+  step j failed, the state before step j comes back and step j runs as a single synced step. Trajectories, logs,
+  trajectories frames and callbacks are those of a sync after every step bit for bit (the golden trajectories
+  pass with chunks forced on the CPU; CUDA fp32/fp64 checked against `TM_MD_SYNC=1`). k is planned from the skin
+  margin and the bound's growth. `MDStats.replays` counts the undone chunks.
+- **One captured graph per MD batch:** on CUDA the driver asks for the virial of periodic systems on every step;
+  switching it on at log steps changed the engine's graph key and re-captured the graph twice per log interval
+  (+0.09 ms per step at 64 atoms). Forces and energies are bit-identical with and without the virial.
+- **Cheaper skin check at a fixed cell:** `skin_bound(..., fixed_cell=True)` keeps the affine reference positions and
+  the strain term (the same values) instead of recomputing them every step (MD at fixed cell, relaxation with
+  `NoCell`).
+- **The L-BFGS step replays as a CUDA graph** (`turbomace._graphed.graphed`, a small helper for pure tensor
+  functions; `TM_PY_GRAPH=0` for A/B): with 20 stored pairs the step was about 400 tiny kernel launches, 5.1 ms of host
+  time per relaxation step at ~2000 atoms. L-BFGS now keeps its history newest first instead of a rotating head (the
+  same arithmetic), so its step is the same computation every time. Same kernels, same bits (CPU golden relaxations
+  unchanged; CUDA op-by-op vs replay checked bit for bit). Each new batch shape (every refill) pays one capture.
+
 ### Speed of tiled runs (W2, #34)
 
 Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; `compute()` with jittered
@@ -43,7 +78,7 @@ positions and a new neighbour list every call; switches A/B in the same job).
 - Measured and not kept (TODO.md): spline-coefficient load cache hints, edge-loop pipelining of the spline
   location and L2 prefetch of the next edge's coefficient lines.
 
-### Split conv kernels for fp64 backward passes (W3)
+### Faster fp64 conv backward passes: split sender, one receiver channel per thread (W3)
 
 - **The NVRTC conv receiver and sender passes can run as one kernel per group of paths** (`TM_CONV_SPLIT`,
   `cuda_conv.cu`: `path_groups`, `gen_*` with a path subset). Each kernel then holds only its paths' dE/dout,
@@ -53,16 +88,33 @@ positions and a new neighbour list every call; switches A/B in the same job).
   several input blocks, stay bit-identical (each
   output component keeps one writer and its summation order); the receiver pass adds each group's dE/dY and
   dE/dr in turn (fp64 forces within 3e-15 eV/A of the one-kernel path, energies identical).
-- **Default (auto): fp64 only**, the receiver and sender passes of layers whose one-kernel version needs 160 or
-  more registers (`TM_CONV_SPLIT_REGS`), from 4096 receiver rows per call or tile (`TM_CONV_SPLIT_MIN`).
-  MACE-OMAT-0 medium fp64 on SrTiO3 (A100-80, energy + forces + stress, steady-state `compute()`): layer 2's
-  receiver uses 255 registers with spills and its sender 174 (128 and 66 split); 102k atoms 536.8 -> 518.8 ms
-  (-3.3 to -3.6%, three runs), 1.01M atoms 5402 -> 5244 ms (-2.4 to -3.1%), 1080 atoms unchanged (not split).
-  fp32 builds no split kernels: split, every pass was slower (102k atoms 265.6 -> 297.4 ms with all passes,
-  three groups 321.9 ms), as was the fp64 forward pass (80.4 -> 94.8 ms for layer 2), although registers fell
-  (fp32 layer-2 receiver 168 -> 127/130).
-- `TM_CONV_SPLIT=0` restores the one-kernel passes, `1` splits the passes in `TM_CONV_SPLIT_PASSES` (default
-  `frs`) in both precisions (A/B). `TM_DEBUG=1` prints each conv kernel's registers and local memory.
+- **Default (auto): fp64 only** (measured on MACE-OMAT-0 medium, MPA-0 medium, MACE-OFF23 small and medium and
+  OMAT-0 with `radial="exact"`; SrTiO3 or a water box, A100-80, energy + forces + stress, steady-state
+  `compute()`):
+  - the receiver pass runs one channel per thread where it ran two (C a multiple of 64): layer 2 of OMAT-0
+    medium 255 registers with spills -> 254 without, layer 1 214 -> 128; receiver 131.3 -> 118.5 ms at 102k
+    atoms. The split receiver was slower than this (about 125 ms), and on MACE-OFF23 small (C = 96, three channels
+    per thread) both the split receiver (+24%) and one channel per thread (+35%) were slower, so it keeps three;
+  - the sender pass is split (by input block when there are several, else by output l) from 4096 receiver rows
+    per call or tile (`TM_CONV_SPLIT_MIN`; `TM_CONV_SPLIT_REGS`, default 0, can restrict it to kernels with many
+    registers): OMAT-0 layer 2 (174 registers) 143.6 -> 130.0 ms at 102k atoms, MACE-OFF23 small (70) 25.8 ->
+    22.2 ms; at 135-1080 atoms the split sender was slower (+1% to +46%), so small calls keep one kernel.
+  - Whole call against the previous kernels (`TM_CONV_SPLIT=0`), ms: OMAT-0 10k 56.1 -> 53.1, 102k 535.9 ->
+    509.4, 1.01M 5389 -> 5143; MPA-0 10k 56.3 -> 53.7, 102k 538.7 -> 511.0, 1.01M 5427 -> 5162; OFF23 medium
+    (water) 10k 42.7 -> 40.0, 100k 390.5 -> 366.4, 1M 3975 -> 3737; OFF23 small 100k 134.5 -> 130.2, 1M 1323 ->
+    1294 (10k: device time 14.06 -> 13.66 ms); OMAT-0 exact radial 1080 15.0 -> 13.3, 10k 103.7 -> 96.0. At
+    135-1080 atoms the device time is equal or lower (the calls are dominated by host time). fp64 forces move by
+    at most 6e-14 eV/A (1M atoms), energies are identical; against the fp64 CPU engine 5.12e-13 eV/A as before.
+  - The first version of this default (split receiver and sender passes of kernels with 160 or more registers)
+    made MACE-OFF23 small 7% slower from 10k atoms (its three-channel receiver, 252 registers, was split) and
+    gained less elsewhere (OMAT-0 102k atoms 518.5 ms).
+  fp32 builds no split kernels and keeps its channels per thread (outputs bit-identical to before): split,
+  every pass was slower (OMAT-0 102k atoms 265.6 -> 297.4 ms with all passes, three groups 321.9 ms), as was
+  the fp64 forward pass (80.4 -> 94.8 ms for layer 2), although registers fell (fp32 layer-2 receiver 168 ->
+  127/130).
+- `TM_CONV_SPLIT=0` restores the previous kernels (one per pass, two receiver channels per thread), `1` splits
+  the passes in `TM_CONV_SPLIT_PASSES` (default `frs`) in both precisions (A/B); `TM_RECV_CPT` still forces the
+  receiver's channels per thread. `TM_DEBUG=1` prints each conv kernel's registers and local memory.
 
 ### Speed near the tiled capacity limit (host offload follow-up)
 
