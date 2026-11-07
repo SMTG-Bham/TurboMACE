@@ -160,6 +160,27 @@ row except the neighbour list and the kernels is gone now):
 - symmetric contraction, layer 1: forward 24.7 ms, backward 19.2 ms (5 parts), about 4 µs per atom;
 - symmetric contraction, layer 2: forward 0.2 ms, backward 0.5 ms.
 
+**R1 in the model (7 November).** `GaudiModel(..., radial_path="R1")` runs the E4 R1 path: the
+last hidden layer h3(r) from a 4096-interval Hermite spline (`hidden_table`,
+`gen_conv.generate_radial_hidden`), R = h3 W on the matrix engine, the conv kernels with
+precomputed R, dE/dR → dE/dh3 by the transposed GEMM, the hidden backward, and
+`generate_radial_dt`, which puts that kernel's dE/dt (16 edges per vector, in reduction-lane order)
+into edge order for dE/dvec. It is as accurate as R0 (3e-8 eV/atom, 1e-6 eV/Å) but slower:
+
+| Atoms | R0 | R1, both convs | R1, layer 2 only |
+|---|---|---|---|
+| 864 | 10.5–10.9 ms | 10.8–11.0 ms | 10.2–10.4 ms |
+| 10,976 | 81.2 ms | 85.8 ms | 82.7 ms |
+
+The E4 gain (about 25% of the conv time) assumed the R GEMMs overlap TPC work inside one graph. In
+the model every kernel and GEMM is its own recipe launch on one stream, so they run back to back
+and R1 only adds work (two GEMMs, the hidden kernels, and 2 × 5 KB per edge of R and dE/dR
+traffic for layer 2). Its buffers are also large: R and dE/dR for both convs are 14 KB per edge,
+107 GB at 97,556 atoms, more than the card (`radial_path="auto"` keeps them within `r1_budget`,
+24 GB by default). R0 therefore stays the default. R1 pays only once its GEMMs overlap other work:
+multi-node recipes (a conv kernel and the next layer's R GEMM in one graph, the dE/dR GEMM with the
+following backward kernels) or a second stream with events.
+
 **Instruction-cache limit (7 November).** The layer-1 symmetric contraction above was 26 ms
 forward and 20 ms backward, 10× its static bundle count. A TPC kernel whose per-node loop body is
 longer than about 2800 bundles (90 KB of code) runs 7–12× slower than its bundles predict, because the
@@ -194,7 +215,8 @@ layer-1 symmetric-contraction kernels for about 25 s; later loads reuse `build/g
 - The fp32 tables need the device memory for `[E, …]` buffers; nothing is tiled.
 
 **Next stages (towards G2 exit and G3):**
-1. R1 radial path; per-edge gradients without the transposes.
+1. Overlap the MME with the TPC (multi-node recipes or a second stream), which R1 needs to pay;
+   per-edge gradients without the transposes.
 2. Recipe disk cache; device-resident MD/relax drivers and torch-sim (G3).
 
 ## Environment (ASU Sol)

@@ -176,3 +176,17 @@ def test_load_hpu():
     atoms, z = atoms_of("mp0_ops_108")
     r = m.compute(atoms)
     assert abs(r["energy"] - z["ref/cpu_fp64_exact/energy"].sum()) / len(atoms) < TOL_E
+
+
+def test_r1_path_matches_r0():
+    from turbomace.gaudi import GaudiModel
+
+    m1 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), radial_path="R1")
+    atoms, z = atoms_of("mp0_864")
+    r = m1.compute(atoms)
+    assert all(c.r1 for c in m1.conv_list)
+    n = len(atoms)
+    for ref in ("cpu_fp64_exact", "cpu_fp32_spline"):
+        assert abs(r["energy"] - z[f"ref/{ref}/energy"].sum()) / n < TOL_E, ref
+        assert np.abs(r["forces"] - z[f"ref/{ref}/forces"]).max() < TOL_F, ref
+        assert np.abs(r["stress"] - z[f"ref/{ref}/stress"].reshape(3, 3)).max() < 2e-5, ref

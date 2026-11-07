@@ -66,6 +66,51 @@ def spline_table(program: Program, n_int: int):
     return table, h
 
 
+def hidden_table(program: Program, group: int, n_int: int):
+    """R1: (table [n_int, 4, 64] float64 of the last hidden layer h3(r) as cubic Hermite coefficients,
+    W_last [64, ncol] float32, first column of the group) for radial group ``group``; R = h3 W_last.
+    Raises NotImplementedError when the group's last layer is not a plain matrix (bias, layer norm,
+    activation or a post-transform)."""
+    op = [o for o in program.ops if o.op == "radial"][0]
+    a = op.attrs
+    grp = a["groups"][group]
+    last = len(grp["acts"]) - 1
+    if (grp["acts"][last] is not None or grp.get("bias", [False] * 99)[last]
+            or grp.get("ln_eps", [None] * 99)[last] is not None or grp.get("post", "none") != "none"
+            or grp.get("pair_inputs")):
+        raise NotImplementedError("R1 needs a radial group whose last layer is a plain matrix")
+    r_max = float(a["cutoff"]["r_max"])
+    h = r_max / n_int
+    ex = ReferenceExecutor(program)
+    z = torch.zeros(1, dtype=torch.long)
+
+    def f(r):
+        rt = torch.as_tensor(r, dtype=torch.float64)
+        with torch.no_grad():
+            x, cut = ex._radial_feats(a, rt, z.expand(len(r)), z.expand(len(r)), z.expand(len(r)))
+            for j, act in enumerate(grp["acts"][:last]):
+                x = x @ ex.t(op.params[f"g{group}_w{j}"])
+                if grp.get("bias", [False] * 99)[j]:
+                    x = x + ex.t(op.params[f"g{group}_b{j}"])
+                if act is not None:
+                    from ..reference.executor import _act
+
+                    x = _act(x, act)
+            if not a["apply_cutoff"]:
+                x = x * cut
+        return x.numpy()
+
+    knots = np.arange(n_int + 1) * h
+    knots[0] = 1e-4
+    d = 1e-6
+    val = f(knots)
+    slope = (f(knots + d) - f(knots - d)) / (2 * d) * h
+    f0, f1, d0, d1 = val[:-1], val[1:], slope[:-1], slope[1:]
+    table = np.stack([f0, d0, 3 * (f1 - f0) - 2 * d0 - d1, 2 * (f0 - f1) + d0 + d1], axis=1)
+    W = np.asarray(program.tensors[op.params[f"g{group}_w{last}"]], np.float32)
+    return table, W, int(grp["col"])
+
+
 class GaudiConv:
     """One conv op on Gaudi2: forward, receiver pass and sender segment sum, sharing edge buffers."""
 
@@ -91,6 +136,36 @@ class GaudiConv:
         self.table_dims = [64, n_int * self.nb * 4]
         self.masks = self.buf.put("masks", gen_conv.reduce_masks())
         self.pats = self.buf.put("pats", gen_conv.shuffle_patterns())
+        self.r1, self.has_r1 = False, False
+
+    def enable_r1(self, program: Program) -> bool:
+        """Compile the R1 path (radial weights R = h3 W on the matrix engine) if the radial group
+        allows it; returns whether it is available. ``self.r1`` selects it per call."""
+        op = [o for o in program.ops if o.op == "radial"][0]
+        groups = op.attrs["groups"]
+        g = [k for k, grp in enumerate(groups)
+             if grp["col"] <= self.spec.col0 and self.spec.col0 + self.spec.n_cols <= grp["col"] + grp["ncol"]]
+        try:
+            table, W, col = hidden_table(program, g[0], self.m.n_int)
+        except (NotImplementedError, IndexError):
+            return False
+        rt = self.m.rt
+        c0 = self.spec.col0 - col
+        self.Wl = self.buf.put("Wl", np.ascontiguousarray(W[:, c0: c0 + self.spec.n_cols]))
+        self.hid = self.buf.put("hid", np.ascontiguousarray(table.astype(np.float32).reshape(-1, 64)))
+        self.k_fwd_r1 = rt.kernel(gen_conv.generate_forward(self.spec, "input", 4, True)[0])
+        src, self.bwd_meta_r1 = best_backward_recv(self.spec, "input", self.sender_grad)
+        self.k_recv_r1 = rt.kernel(src)
+        self.ys_r1 = self.bwd_meta_r1["ys"]
+        self.lanes_r1 = gen_conv.reduce_lanes(len(self.ys_r1), False)
+        self.k_hid_f = rt.kernel(gen_conv.generate_radial_hidden(False)[0])
+        self.k_hid_b = rt.kernel(gen_conv.generate_radial_hidden(True)[0])
+        self.k_dt = rt.kernel(gen_conv.generate_radial_dt()[0])
+        return True
+
+    def r1_bytes(self, E16: int) -> int:
+        """Device bytes of the R1 buffers at E16 edges (R and dE/dR)."""
+        return 2 * E16 * self.spec.n_cols * 4
 
     # node feature layout: device [C, N*rows] == host [N*rows, C] with blocks stacked
     def forward_dev(self, Ha: int) -> int:
@@ -99,6 +174,19 @@ class GaudiConv:
         N, E, C = g["N"], g["E"], self.C
         self.ha = Ha
         out = self.buf.get("out", N * s.rows_out * C * 4)
+        if self.r1:
+            E16, nbk = g["E16"], g["nblk"]
+            h3 = self.buf.get("h3", E16 * 64 * 4)
+            rt.launch(rt.node(self.k_hid_f, [nbk], [], [([64, self.m.n_int * 4], "f32"), ([E16], "i32"), ([E16], "f32"),
+                                                       ([nbk + 1], "i32"), ([64, E16], "f32")], 4),
+                      [self.hid, m.dErow, m.dEt, m.dBlocks, h3])
+            self.R = self.buf.get("R", E16 * s.n_cols * 4)
+            rt.launch(rt.gemm(E16, 64, s.n_cols), [h3, self.Wl, self.R])
+            node = rt.node(self.k_fwd_r1, [g["nch"]], [N], [
+                ([C, N * s.rows_in], "f32"), ([16, E], "f32"), ([64, E * self.nb], "f32"), ([E], "i32"),
+                ([N + 1], "i32"), ([g["nch"] + 1], "i32"), ([C, N * s.rows_out], "f32")], 6)
+            rt.launch(node, [Ha, m.dY, self.R, m.dSnd, m.dRptr, m.dChunks, out])
+            return out
         node = rt.node(self.k_fwd, [g["nch"]], [N], [
             ([C, N * s.rows_in], "f32"), ([16, E], "f32"), (self.table_dims, "f32"), ([E], "i32"), ([E], "f32"),
             ([E], "i32"), ([N + 1], "i32"), ([g["nch"] + 1], "i32"), ([C, N * s.rows_out], "f32")], 8)
@@ -112,17 +200,37 @@ class GaudiConv:
         m, rt, s, g = self.m, self.m.rt, self.spec, self.m.g
         N, E, C = g["N"], g["E"], self.C
         self.gyr = gyr = self.buf.get("gyr", E * 64 * 4)
-        tensors = [([C, N * s.rows_in], "f32"), ([16, E], "f32"), (self.table_dims, "f32"), ([E], "i32"),
-                   ([E], "f32"), ([E], "i32"), ([N + 1], "i32"), ([g["nch"] + 1], "i32"),
-                   ([C, N * s.rows_out], "f32"), ([64, 5], "f32"), ([64, 3], "f32"), ([64, E], "f32")]
-        addrs = [self.ha, m.dY, self.table, m.dErow, m.dEt, m.dSnd, m.dRptr, m.dChunks, Ga,
-                 self.masks, self.pats, gyr]
-        n_p = self.bwd_meta["n_p"]
+        if self.r1:
+            gR = self.buf.get("gR", g["E16"] * s.n_cols * 4)
+            tensors = [([C, N * s.rows_in], "f32"), ([16, E], "f32"), ([64, E * self.nb], "f32"), ([E], "i32"),
+                       ([N + 1], "i32"), ([g["nch"] + 1], "i32"), ([C, N * s.rows_out], "f32"), ([64, 5], "f32"),
+                       ([64, 3], "f32"), ([64, E], "f32"), ([64, E * self.nb], "f32")]
+            addrs = [self.ha, m.dY, self.R, m.dSnd, m.dRptr, m.dChunks, Ga, self.masks, self.pats, gyr, gR]
+            n_p, k_recv, n_in = self.bwd_meta_r1["n_p"], self.k_recv_r1, 9
+        else:
+            tensors = [([C, N * s.rows_in], "f32"), ([16, E], "f32"), (self.table_dims, "f32"), ([E], "i32"),
+                       ([E], "f32"), ([E], "i32"), ([N + 1], "i32"), ([g["nch"] + 1], "i32"),
+                       ([C, N * s.rows_out], "f32"), ([64, 5], "f32"), ([64, 3], "f32"), ([64, E], "f32")]
+            addrs = [self.ha, m.dY, self.table, m.dErow, m.dEt, m.dSnd, m.dRptr, m.dChunks, Ga,
+                     self.masks, self.pats, gyr]
+            n_p, k_recv, n_in = self.bwd_meta["n_p"], self.k_recv, 11
         if self.sender_grad:
             P = self.buf.get("P", E * n_p * 64 * 4)
             tensors.append(([64, E * n_p], "f32"))
             addrs.append(P)
-        rt.launch(rt.node(self.k_recv, [g["nch"]], [N], tensors, 11), addrs)
+        rt.launch(rt.node(k_recv, [g["nch"]], [N], tensors, n_in), addrs)
+        if self.r1:  # dE/dR -> dE/dh3 (MME) -> dE/dt (hidden backward) -> edge order
+            E16, nbk = g["E16"], g["nblk"]
+            dh3 = self.buf.get("dh3", E16 * 64 * 4)
+            rt.launch(rt.gemm(E16, s.n_cols, 64, False, True), [gR, self.Wl, dh3])
+            gt = self.buf.get("gt", (E16 // 16) * 64 * 4)
+            rt.launch(rt.node(self.k_hid_b, [nbk], [], [
+                ([64, self.m.n_int * 4], "f32"), ([E16], "i32"), ([E16], "f32"), ([64, E16], "f32"), ([nbk + 1], "i32"),
+                ([64, 5], "f32"), ([64, 3], "f32"), ([64, E16 // 16], "f32")], 7),
+                [self.hid, m.dErow, m.dEt, dh3, m.dBlocks, self.masks, self.pats, gt])
+            self.dt = self.buf.get("dt", E16 * 4)
+            rt.launch(rt.node(self.k_dt, [nbk], [], [([64, E16 // 16], "f32"), ([nbk + 1], "i32"), ([E16], "f32")], 2),
+                      [gt, m.dBlocks, self.dt])
         if self.sender_grad and need_dH:
             gH = self.buf.get("gH", N * s.rows_in * C * 4)
             node = rt.node(self.k_seg, [g["snch"]], [N], [
@@ -133,11 +241,13 @@ class GaudiConv:
         return None
 
     def harmonic_lanes(self):
-        """(lane of harmonic m for m = 0..15, or -1 where unread; lane of dE/dt) in ``gyr``."""
+        """(lane of harmonic m for m = 0..15, or -1 where unread; lane of dE/dt, or -1 on the R1 path,
+        where dE/dt comes in edge order in ``self.dt``) in ``gyr``."""
+        ys, lanes = (self.ys_r1, self.lanes_r1) if self.r1 else (self.ys, self.lanes)
         lane = [-1] * 16
-        for i, mm in enumerate(self.ys):
-            lane[mm] = self.lanes[i]
-        return lane, self.lanes[-1]
+        for i, mm in enumerate(ys):
+            lane[mm] = lanes[i]
+        return lane, -1 if self.r1 else lanes[-1]
 
 
 class GaudiSymcon:
@@ -306,9 +416,17 @@ class GaudiModel:
         element-dependent transforms, conv channel counts a multiple of 64, harmonics up to l=3).
     n_int : int
         Spline intervals over [0, r_max] (default 4096).
+    radial_path : str
+        "R0" (default): radial functions from spline tables inside the conv kernels. "R1": the last
+        hidden layer from a spline and R = h3 W on the matrix engine, for every conv whose radial
+        group allows it. "auto": R1 for the convs with most columns while their R and dE/dR buffers
+        stay within ``r1_budget`` bytes. R1 is measured 2-6% slower than R0 here, because each GEMM
+        is its own launch and cannot overlap the TPC kernels (docs/workflow/gaudi.md, "R1 in the
+        model").
     """
 
-    def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True):
+    def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True,
+                 radial_path: str = "R0", r1_budget: int = 24 << 30):
         self.program = program if isinstance(program, Program) else Program.load(program)
         if self.program.meta.get("embedding"):
             raise NotImplementedError("models with a joint embedding (charge, spin, ...) are not supported "
@@ -384,8 +502,12 @@ class GaudiModel:
         if lmax > 3:
             raise NotImplementedError("harmonics above l = 3 are not supported by the Gaudi backend")
         self.k_geo = rt.kernel(gen_geom.generate_geometry(lmax)[0])
-        self.k_dvec = rt.kernel(gen_geom.generate_dvec([c.harmonic_lanes() for c in self.conv_list],
-                                                       1.0 / self.h, lmax)[0])
+        if radial_path not in ("auto", "R0", "R1"):
+            raise ValueError("radial_path must be 'auto', 'R0' or 'R1'")
+        self.radial_path, self.r1_budget, self.lmax = radial_path, int(r1_budget), lmax
+        if radial_path != "R0":
+            for c in self.conv_list:
+                c.has_r1 = c.enable_r1(self.program)
         self.k_force = rt.kernel(gen_geom.generate_forces()[0])
         self.g: Optional[dict] = None
         self.device, self.radial, self.precision, self.dispersion = "hpu", "spline", "fp32", None
@@ -480,6 +602,19 @@ class GaudiModel:
         self.dEt = up("et", out["et"])
         self.dSnd = up("snd", out["snd"])
         self.dSedge = up("sedge", out["sedge"])
+        # R1 path: padded spline intervals (16-edge blocks) and the block ranges per member
+        E16 = -(-E // 16) * 16
+        nblk16 = E16 // 16
+        blocks = np.unique(np.linspace(0, nblk16, self.n_chunks + 1).astype(np.int32))
+        self.g.update(E16=E16, nblk=len(blocks) - 1)
+        self._choose_radial()
+        if any(c.r1 for c in self.conv_list) and E16 > E:
+            for name in ("erow", "et"):
+                base = self._pin[name]
+                base[E:E16] = 0
+            self.dErow = up("erow", self._pin["erow"][:E16])
+            self.dEt = up("et", self._pin["et"][:E16])
+        self.dBlocks = b.put("blocks16", blocks)
         self.dRptr = b.put("rptr", rptr)
         self.dSptr = b.put("sptr", sptr)
         self.dChunks = b.put("chunks", chunks)
@@ -494,6 +629,22 @@ class GaudiModel:
         rt.launch(rt.transpose(E, 16), [Ys, self.dY])
         rt.launch(rt.transpose(E, 6), [v6s, self.dV6])
 
+    def _choose_radial(self) -> None:
+        """Per conv, R1 (radial weights on the matrix engine) or R0 (spline tables in the kernels):
+        "auto" takes R1 for the convs with most columns first while their R and dE/dR buffers stay
+        within ``r1_budget`` bytes."""
+        E16, budget = self.g["E16"], self.r1_budget
+        for c in self.conv_list:
+            c.r1 = False
+        if self.radial_path == "R0":
+            return
+        for c in sorted(self.conv_list, key=lambda c: -c.spec.n_cols):
+            if not c.has_r1:
+                continue
+            if self.radial_path == "R1" or c.r1_bytes(E16) <= budget:
+                c.r1 = True
+                budget -= c.r1_bytes(E16)
+
     def _forces(self):
         """Forces [N, 3] and the per-node virial [N, 6] (float32, sorted order) from the convs'
         per-edge gradients left on the card by the backward pass."""
@@ -505,8 +656,11 @@ class GaudiModel:
             rt.launch(rt.transpose(64, E), [conv.gyr, gt])
             gts.append(gt)
         gs, g6 = b.get("gs", 6 * E * 4), b.get("g6", 6 * E * 4)
-        tens = [([E, 3], "f32")] + [([E, 64], "f32")] * len(gts) + [([E, 6], "f32")]
-        rt.launch(rt.node(self.k_dvec, *self._eg, tens, len(tens) - 1), [self.dVec, *gts, gs])
+        dts = [c.dt for c in self.conv_list if c.r1]
+        k_dvec = rt.kernel(gen_geom.generate_dvec([c.harmonic_lanes() for c in self.conv_list], 1.0 / self.h,
+                                                  self.lmax, len(dts))[0])
+        tens = [([E, 3], "f32")] + [([E, 64], "f32")] * len(gts) + [([E], "f32")] * len(dts) + [([E, 6], "f32")]
+        rt.launch(rt.node(k_dvec, *self._eg, tens, len(tens) - 1), [self.dVec, *gts, *dts, gs])
         rt.launch(rt.transpose(E, 6), [gs, g6])
         F, V = b.get("F", 3 * N * 4), b.get("Vir", 6 * N * 4)
         node = rt.node(self.k_force, [g["nnch"]], [], [
