@@ -1544,6 +1544,8 @@ std::unique_ptr<Recipe> make_recipe(Graph& g, const std::string& name, const std
   if (version.empty()) {
     char v[256] = {0};
     if (synDriverGetVersion(v, sizeof(v)) == synSuccess) version = v;
+    // bump this salt whenever the glue library (tm_bench_glue.cpp) or BenchParams change: the key holds
+    // their values, not their meaning, and a stale recipe would run the old kernel binding
     version += "|tmg-rcache-1";
   }
   char hex[17];

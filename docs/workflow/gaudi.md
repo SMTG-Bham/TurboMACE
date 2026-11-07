@@ -522,7 +522,9 @@ about 2 ms to compile; kernel binaries travel inside recipes). For the 864-atom 
 process the first step is 102 ms warm against 181 ms without the cache, with bitwise the same results.
 Writing a recipe to scratch costs about 18 ms, so files are written by a background thread (drained
 before recipes are destroyed); a cold cache costs the first call 292 ms instead of 1.46 s when the
-writes were inline. `Runtime.rcache_stats()` reports hits, misses and times.
+writes were inline. `Runtime.rcache_stats()` reports hits, misses and times. The key holds parameter values, not their
+meaning: bump the salt in `make_recipe` (`tmg-rcache-1`) whenever the glue library or `BenchParams`
+change, or clear the directory.
 
 **Speed-up ideas.** [gaudi-ideas.md](gaudi-ideas.md) ranks the next ideas (launch plans,
 device-resident MD with live-edge lists, one recipe per step, symmetric-contraction DAGs, pair
