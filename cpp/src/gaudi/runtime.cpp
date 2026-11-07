@@ -278,18 +278,20 @@ void par_for(int T, F&& f) {
 int threads_of(int32_t n) { return std::max(1, std::min<int>(n, 64)); }
 
 // Edges of the last tmg_neighbors call, left where the search wrote them: per-thread buffers of
-// receiver I (ascending within a chunk), sender J and image shift S (int32 x3), with
-// pos[J] - pos[I] + S @ cell the pair vector; chunk c (receivers N c / nchunk .. N (c + 1) / nchunk)
-// sits in buffer loc[c][0] at [loc[c][1], loc[c][2]) and starts at global edge off[c].
+// sender J, grouped by receiver (ascending within a chunk; IE holds each receiver's end in the
+// buffer, one entry per atom); chunk c (receivers N c / nchunk .. N (c + 1) / nchunk) sits in buffer
+// loc[c][0] at [loc[c][1], loc[c][2]) and starts at global edge off[c]. The image shift is not kept
+// (it was 12 bytes per edge that nothing read; the coincidence check forms it when it needs it).
 struct alignas(64) TBuf {
-  std::vector<int32_t> J, I, S;
+  std::vector<int32_t> J;
+  std::vector<int64_t> IE;  // per receiver of this buffer's chunks, in order: end of its edges in J
   std::vector<float> V;  // edge vector pos[I] - pos[J] - S @ cell (x, y, z), from the search's float64 displacement
   std::vector<double> R;  // its length
-  std::vector<std::array<int64_t, 3>> ranges;  // (chunk, first, end) in this buffer
+  std::vector<std::array<int64_t, 4>> ranges;  // (chunk, first, end, first IE entry) in this buffer
 };
 struct NlState {
   std::vector<TBuf> tb;
-  std::vector<std::array<int64_t, 3>> loc;
+  std::vector<std::array<int64_t, 4>> loc;
   std::vector<int64_t> off;
   int64_t N = 0, E = 0;
 } g_nl;
@@ -577,14 +579,13 @@ __attribute__((visibility("default"))) int tmg_neighbors(int64_t N, const double
     par_for(T, [&](int tid) {
       TBuf& B = tb[tid];
       B.J.clear();
-      B.I.clear();
-      B.S.clear();
+      B.IE.clear();
       B.V.clear();
       B.R.clear();
       B.ranges.clear();
       for (int64_t chunk; (chunk = next.fetch_add(1)) < nchunk;) {
         const int64_t i0 = N * chunk / nchunk, i1 = N * (chunk + 1) / nchunk;
-        const int64_t first = int64_t(B.J.size());
+        const int64_t first = int64_t(B.J.size()), ie0 = int64_t(B.IE.size());
         for (int64_t i = i0; i < i1; ++i) {
           int b[3];
           bin_of(&x[3 * i], b);
@@ -602,22 +603,21 @@ __attribute__((visibility("default"))) int tmg_neighbors(int64_t N, const double
                 if (d2 >= rc2) continue;
                 const int64_t j = q.atom;
                 if (j == i && q.S[0] == 0 && q.S[1] == 0 && q.S[2] == 0) continue;
-                int64_t S[3];
-                for (int k = 0; k < 3; ++k) S[k] = int64_t(q.S[k]) - wrap[3 * j + k] + wrap[3 * i + k];
                 // Exact check of the original displacement only for pairs that are (nearly) on top of
                 // each other after wrapping: wrapping moves points by rounding (~1e-15 relative), so a
                 // zero original displacement always gives a wrapped distance far below this bound.
-                bool coincident = d2 < 1e-12 * rc2;
-                if (coincident)
+                if (d2 < 1e-12 * rc2) {
+                  bool coincident = true;
                   for (int k = 0; k < 3; ++k) {
+                    int64_t S[3];
+                    for (int a = 0; a < 3; ++a) S[a] = int64_t(q.S[a]) - wrap[3 * j + a] + wrap[3 * i + a];
                     const double image = S[0] * cell[k] + S[1] * cell[3 + k] + S[2] * cell[6 + k];
                     coincident = coincident && pos[3 * j + k] - pos[3 * i + k] + image == 0;
                   }
-                if (coincident && cerr[chunk].empty())
-                  cerr[chunk] = "neighbour list: coincident atoms " + std::to_string(i) + " and " + std::to_string(j);
+                  if (coincident && cerr[chunk].empty())
+                    cerr[chunk] = "neighbour list: coincident atoms " + std::to_string(i) + " and " + std::to_string(j);
+                }
                 B.J.push_back(int32_t(j));
-                B.I.push_back(int32_t(i));
-                for (int k = 0; k < 3; ++k) B.S.push_back(int32_t(S[k]));
                 // receiver i, sender j: vector x_i - q = -d (the wrapped displacement, float64)
                 B.V.push_back(float(-d0));
                 B.V.push_back(float(-d1));
@@ -625,16 +625,17 @@ __attribute__((visibility("default"))) int tmg_neighbors(int64_t N, const double
                 B.R.push_back(std::sqrt(d2));
               }
             }
+          B.IE.push_back(int64_t(B.J.size()));
         }
-        B.ranges.push_back({chunk, first, int64_t(B.J.size())});
+        B.ranges.push_back({chunk, first, int64_t(B.J.size()), ie0});
       }
     });
     lap("search");
     auto& loc = g_nl.loc;
     auto& off = g_nl.off;
-    loc.assign(nchunk, {0, 0, 0});
+    loc.assign(nchunk, {0, 0, 0, 0});
     for (int t = 0; t < T; ++t)
-      for (auto& r : tb[t].ranges) loc[r[0]] = {t, r[1], r[2]};
+      for (auto& r : tb[t].ranges) loc[r[0]] = {t, r[1], r[2], r[3]};
     off.assign(nchunk + 1, 0);
     for (int64_t c = 0; c < nchunk; ++c) {
       if (!cerr[c].empty()) throw std::runtime_error(cerr[c]);
@@ -695,13 +696,9 @@ __attribute__((visibility("default"))) int tmg_graph_prep_last(
           snd[e] = B.J[f + k];
           if (esp) esp[e] = elem[B.J[f + k]];
         }
-        // receiver CSR for this chunk's receivers
-        const int64_t i0 = N * c / nchunk, i1 = N * (c + 1) / nchunk;
-        int64_t k = 0;
-        for (int64_t r = i0; r < i1; ++r) {
-          while (k < n && B.I[f + k] < r) ++k;
-          rptr[r] = int32_t(e0 + k);
-        }
+        // receiver CSR for this chunk's receivers (the search recorded each receiver's end)
+        const int64_t i0 = N * c / nchunk, i1 = N * (c + 1) / nchunk, ie0 = g_nl.loc[c][3];
+        for (int64_t r = i0; r < i1; ++r) rptr[r] = int32_t(e0 + (r == i0 ? 0 : B.IE[ie0 + r - i0 - 1] - f));
       }
     });
     rptr[N] = int32_t(E);
