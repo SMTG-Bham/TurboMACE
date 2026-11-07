@@ -237,6 +237,38 @@ __attribute__((visibility("default"))) void* tmg_gemm(uint64_t M, uint64_t K, ui
   return node.release();
 }
 
+// Probe for one recipe per step (docs/workflow/gaudi-ideas.md, H3): a chain of n custom nodes of one
+// 2-input kernel, x_{i+1} = k(x_i, c), in a single graph, with the intermediates x_1..x_{n-1} as
+// non-persistent tensors that the graph compiler places. Launch with (x_0, c, x_n).
+__attribute__((visibility("default"))) void* tmg_probe_chain(uint64_t key, uint32_t rank, const uint64_t* space,
+                                                             uint32_t n_scalars, const uint32_t* scalars, uint64_t L,
+                                                             uint32_t n) {
+  auto node = std::make_unique<Node>();
+  if (guard([&] {
+        BenchParams bp;
+        bp.variant = key;
+        bp.rank = rank;
+        for (uint32_t i = 0; i < rank; ++i) bp.geometry[i] = space[i];
+        for (uint32_t i = 0; i < n_scalars; ++i) bp.scalars[bp.n_scalars++] = scalars[i];
+        node->graph = std::make_unique<Graph>();
+        node->n_in = 2;
+        node->n_out = 1;
+        node->names = {"in0", "in1", "out2"};
+        auto x = node->graph->tensor("in0", {L}, syn_type_single, true);
+        auto c = node->graph->tensor("in1", {L}, syn_type_single, true);
+        for (uint32_t i = 0; i < n; ++i) {
+          const bool last = i + 1 == n;
+          auto y = node->graph->tensor(last ? "out2" : "mid" + std::to_string(i), {L}, syn_type_single, last);
+          node->graph->node("tm_bench_f32", "k" + std::to_string(i), {x, c}, {y}, &bp, sizeof(bp));
+          x = y;
+        }
+        node->recipe = std::make_unique<Recipe>(*g_dev, *node->graph, "tm_chain");
+      }))
+    return nullptr;
+  g_nodes.push_back(node.get());
+  return node.release();
+}
+
 // GEMM with explicit data types (dt: 0 float32, 1 bfloat16, 2 float16) for A, B and C; otherwise as
 // tmg_gemm. Used by the mixed-precision probes (split-bf16 GEMMs, docs/workflow/gaudi-ideas.md K6).
 __attribute__((visibility("default"))) void* tmg_gemm_dt(uint64_t M, uint64_t K, uint64_t Nc, uint32_t ta, uint32_t tb,

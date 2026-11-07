@@ -12,12 +12,12 @@ the reasoning behind each idea. The scratch scripts for the probes are in `build
 |---|---|---|
 | H1 | **done** (`plans=True`) | 108 atoms 3.49 → 2.60 ms, 864 atoms 7.5 → 6.5 ms per `compute()`; bitwise the same results |
 | H2 | **partly done:** stored skin-list grouping and live-edge compaction on the host | ASE MD per step 864 atoms 8.85 → 7.63 ms, 2,916 atoms 22.2 → 17.9 ms; device-side geometry and a device integrator still open |
-| H3 | open | |
+| H3 | **probed:** dependent custom kernels in one recipe work (graph compiler places the intermediates, 40 nodes compile in 3–7 ms) | device time per small kernel 10.9 → 3.1 µs (108-atom sizes), 11.2 → 5.6 µs (864); whole-step graphs still to build |
 | K1 | **done** (`symcon_wf=True`) | contraction −35%; step −2.7% (11k), −3.3% (97k) |
-| K2 | in progress: Horner form of the weights-first forward | layer-1 forward 1652 → 1523 bundles, layer 2 352 → 281 |
+| K2 | **partly done:** Horner form of the weights-first forward | layer-1 forward 1.010 → 0.945 ms, layer 2 0.245 → 0.209 ms at 11k; chain count does not matter; a full product DAG and node pairs remain |
 | K3 | open | |
 | K4 | open | |
-| K5 | open | |
+| K5 | **not pursued** (static count) | receiver part G is VPU-bound: 353 bundles, 247 arithmetic ops plus about 60 cross-lane moves, 26 NOPs; two edges per iteration would only share loads. Part A: 444 bundles, about 284 VPU ops |
 | K6 | **probed, not pursued on the MME:** the R GEMM is bound by its fp32 output | [1M,64]×[64,1280]: fp32 3.40 ms, bf16 3.35 ms (2.8e-3 error), split bf16 ×3 3.55 ms (7e-6), ×6 3.62 ms (6e-7) |
 | W1–W4 | open | |
 
@@ -138,6 +138,24 @@ overlaps the MME and TPC only inside the small groups `tmg_group` builds.
   the compiler might overlap more GEMMs (linears, the dE/dh3 GEMMs) with TPC work.
 - **First step:** compile the layer-1 forward chain (Z kernel, its GEMMs, linear, symmetric
   contraction) as one graph and compare it with the same work as separate recipes.
+- **Probe (7 November, `tmg_probe_chain`, `build/gaudi/ideas/t_chain.py`).** A chain of n flat-add
+  kernels, x_{i+1} = x_i + c, as one graph with non-persistent intermediates, against n recipes:
+
+  | Elements (step size) | n | Separate recipes | One recipe |
+  |---|---|---|---|
+  | 55k (108 atoms × 128 × 4) | 40 | 10.9 µs per kernel | 3.1 µs |
+  | 442k (864 atoms) | 40 | 11.2 µs | 5.6 µs |
+  | 5.6M (11k atoms) | 40 | 36.1 µs | 33.5 µs |
+
+  Results are correct, and 40 nodes compile in 3–7 ms. The separate figure includes Python issue;
+  replay from C issues at 7.6 µs per command, so a one-recipe step should cut the small-system device
+  time by about half again.
+- **What a whole-step graph needs** (from the recorded plan): the creation parameters of every node
+  (kept on `Node`, not kept today); one persistent section per buffer with tensors at offsets for the
+  views (R1 tiles, element row ranges), since persistent tensors of one recipe must not overlap in
+  different sections; control dependencies in recorded order for in-place accumulation (symcon
+  parts, gradient adds); uploads before and downloads after the recipe (segments A/B become two
+  recipes around the host's late work).
 
 ### Kernels (large systems)
 
@@ -210,7 +228,11 @@ levels, about 5 ops per sum.
 - **Expected:** Z receiver −20 to −30% (−7 to −10 ms at 97k), part G −10 to −15%. Uncertain; build a
   compile-only bundle prototype first.
 
-**K5. Two edges per iteration in the split receiver parts.** Interleaving two edges lost when the
+**K5. Two edges per iteration in the split receiver parts (not pursued, 7 November).** Static counts
+show part G VPU-bound (353 bundles: 247 arithmetic ops plus about 60 cross-lane moves of the
+reduction, 26 NOPs, 193 loads) and part A mostly so (444 bundles, about 284 VPU ops, 55 NOPs). A second
+edge per iteration would share the U loads, not the arithmetic, so it cannot gain much; reducing VPU
+work (K4) is the lever. Original note: Interleaving two edges lost when the
 receiver pass was one kernel (1053 against 1016 bundles), because the doubled live state spilled.
 Parts A (444 bundles) and G (353) now each carry about half the live values. Lee et al.
 (arXiv:2501.00210) recommend unrolling ×4 on Gaudi to cover the 4-cycle latency. Worth a compile-only
