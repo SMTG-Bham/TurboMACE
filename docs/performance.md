@@ -52,6 +52,9 @@ plots below are generated from the archived results by `python -m bench.report`.
 
 Small systems on CUDA (under 256 atoms) replay a captured CUDA graph automatically, which removes kernel
 launch overhead; batching many small structures is still much faster than calling them one by one.
+`turbomace.md` on CUDA also lets steps run ahead of the host and checks the neighbour-list skin once every few
+steps (`TM_MD_SYNC`, trajectories unchanged): on an A100 a 64-atom MACE-OMAT-0 medium NVT step went from 1.30 to
+1.03 ms in fp32 (84 instead of 67 ns/day at 1 fs), 135 atoms from 2.00 to 1.72 ms.
 
 ## Choosing settings for memory
 

@@ -6,6 +6,41 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Per-step overhead of batched MD and relaxation (W4)
+
+Measured on an A100-80 (MACE-OMAT-0 medium; MD: NVT Langevin, 1 fs, skin 0.5 A, log every 10 steps; relaxation:
+256 mixed 2-40-atom structures, ExpCell, fmax 0.05, refill auto). MD before -> after on the same node in one job
+(61199857), ms per MD step (ns/day at 1 fs or atom-steps/s):
+
+| case | fp32 | fp64 |
+| --- | --- | --- |
+| 64 atoms (Si) | 1.297 -> 1.030 (66.6 -> 83.9 ns/day, 1.26x) | 1.374 -> 1.152 (62.9 -> 75.0, 1.19x) |
+| 135 atoms (SrTiO3) | 1.996 -> 1.720 (43.3 -> 50.2 ns/day, 1.16x) | 2.247 -> 2.058 (38.4 -> 42.0, 1.09x) |
+| 8 x 60 atoms | 2.784 -> 2.649 (1.72e5 -> 1.81e5 atom-steps/s, 1.05x) | 4.185 -> 4.055 (1.03x) |
+| 64 x 60 atoms | 11.30 -> 11.17 (3.40e5 -> 3.44e5, 1.01x) | 21.69 -> 21.51 (1.01x) |
+
+Relaxation with L-BFGS (structure steps per second, before job 61199857, after job 61200431): ExpCell fp32 1649 -> 1897
+(1.15x), fp64 1521 -> 1699 (1.12x), NoCell fp32 2303 -> 2569 (1.12x); FIRE 1.00-1.01x (sync-bound, see TODO).
+
+- **MD steps run ahead of the host** (`TM_MD_SYNC`, default 16 on CUDA, 1 on the CPU). The skin-rule rebuild check
+  and the non-finite check stay on the GPU for up to k steps (the bound of each step, `energy.sum() +
+  forces.sum()` of each evaluation, and a device copy of the state before each step) and are read back once; if
+  step j failed, the state before step j comes back and step j runs as a single synced step. Trajectories, logs,
+  trajectories frames and callbacks are those of a sync after every step bit for bit (the golden trajectories
+  pass with chunks forced on the CPU; CUDA fp32/fp64 checked against `TM_MD_SYNC=1`). k is planned from the skin
+  margin and the bound's growth. `MDStats.replays` counts the undone chunks.
+- **One captured graph per MD batch:** on CUDA the driver asks for the virial of periodic systems on every step;
+  switching it on at log steps changed the engine's graph key and re-captured the graph twice per log interval
+  (+0.09 ms per step at 64 atoms). Forces and energies are bit-identical with and without the virial.
+- **Cheaper skin check at a fixed cell:** `skin_bound(..., fixed_cell=True)` keeps the affine reference positions and
+  the strain term (the same values) instead of recomputing them every step (MD at fixed cell, relaxation with
+  `NoCell`).
+- **The L-BFGS step replays as a CUDA graph** (`turbomace._graphed.graphed`, a small helper for pure tensor
+  functions; `TM_PY_GRAPH=0` for A/B): with 20 stored pairs the step was about 400 tiny kernel launches, 5.1 ms of host
+  time per relaxation step at ~2000 atoms. L-BFGS now keeps its history newest first instead of a rotating head (the
+  same arithmetic), so its step is the same computation every time. Same kernels, same bits (CPU golden relaxations
+  unchanged; CUDA op-by-op vs replay checked bit for bit). Each new batch shape (every refill) pays one capture.
+
 ### Speed near the tiled capacity limit (host offload follow-up)
 
 Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; calls with jittered
