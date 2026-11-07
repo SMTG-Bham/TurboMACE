@@ -525,6 +525,7 @@ class GaudiModel:
         self._sv_cache: Dict[tuple, Dict[str, np.ndarray]] = {}
         self._eyes: Dict[int, int] = {}
         self._mme: List[tuple] = []
+        self._kcache: Dict[tuple, int] = {}  # generated kernels by parameters (skips regeneration)
         self._sel: Dict[tuple, Tuple[int, tuple, int]] = {}
         self._sv_ex, self._sv_dev_key, self._sv_dev = None, None, {}
         self.spline_tol = None
@@ -785,7 +786,10 @@ class GaudiModel:
             rows.append(rw)
         gs, g6 = b.get("gs", 6 * E * 4), b.get("g6", 6 * E * 4)
         dts = [c.dt for c in self.conv_list if c.r1]
-        k_dvec = rt.kernel(gen_geom.generate_dvec(rows, 1.0 / self.h, self.lmax, len(dts))[0])
+        dkey = (tuple((tuple(r), d) for r, d in rows), len(dts))
+        k_dvec = self._kcache.get(dkey)
+        if k_dvec is None:
+            k_dvec = self._kcache[dkey] = rt.kernel(gen_geom.generate_dvec(rows, 1.0 / self.h, self.lmax, len(dts))[0])
         nb = self.g["E16"] // 16
         tens = ([([E, 3], "f32")] + [([E, ns], "f32") for _, ns in gts] + [([nb, 64], "f32")] * len(dts)
                 + [([E, 6], "f32")])
@@ -848,7 +852,9 @@ class GaudiModel:
             C, ls = self.meta[name]
             rows = sum(2 * l + 1 for l in ls)
             dst = b.get(f"sv:{name}", N * rows * C * 4)
-            k = rt.kernel(gen_node.generate_gather(ls, C))
+            k = self._kcache.get(("gather", tuple(ls), C))
+            if k is None:
+                k = self._kcache[("gather", tuple(ls), C)] = rt.kernel(gen_node.generate_gather(ls, C))
             rt.launch(rt.node(k, [self.g["nnch"]], [N, P], [([C, P * rows], "f32"), ([N], "i32"),
                                                            ([self.g["nnch"] + 1], "i32"), ([C, N * rows], "f32")], 3),
                       [self._sv_dev[name], dl, self.dNchunks, dst])
@@ -926,7 +932,10 @@ class GaudiModel:
                 for k, name in enumerate(op.inputs):
                     value = float(op.attrs["scale"]) if k < n_scaled else 1.0
                     dst = b.get(f"seed{k}", N * 4)
-                    rt.launch(rt.node(rt.kernel(gen_node.generate_fill(value)), *gen_node.flat_space(N), [([N], "f32")], 0), [dst])
+                    kf = self._kcache.get(("fill", value))
+                    if kf is None:
+                        kf = self._kcache[("fill", value)] = rt.kernel(gen_node.generate_fill(value))
+                    rt.launch(rt.node(kf, *gen_node.flat_space(N), [([N], "f32")], 0), [dst])
                     acc(name, dst)
                 continue
             g = grads.get(op.output)

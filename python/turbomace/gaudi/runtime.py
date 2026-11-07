@@ -216,8 +216,13 @@ class Runtime:
                                           p(out["snd"]), p(out["rptr"]), p(out["sedge"]), p(out["sptr"])))
 
     @staticmethod
-    def _threads(threads: int) -> int:
-        return threads or min(64, len(os.sched_getaffinity(0)))
+    def _threads(threads: int, work: int = 1 << 30, grain: int = 32768) -> int:
+        """Thread count: ``threads`` if given, else the CPUs available but at most one thread per
+        ``grain`` work items (every parallel phase starts fresh threads, about 20 us each, which
+        dominated small systems: 2 ms of neighbour list at 864 atoms)."""
+        if threads:
+            return threads
+        return max(1, min(64, len(os.sched_getaffinity(0)), work // grain))
 
     def neighbors(self, pos, cell, pbc, cutoff: float, threads: int = 0) -> int:
         """Threaded full neighbour list (tmg_neighbors), kept for :meth:`graph_prep_last`; returns E."""
@@ -226,7 +231,7 @@ class Runtime:
         pb = np.ascontiguousarray([int(bool(b)) for b in pbc], np.int32)
         E = ctypes.c_int64(0)
         self._check(self.L.tmg_neighbors(len(pos), pos.ctypes.data, cell.ctypes.data, pb.ctypes.data,
-                                         float(cutoff), self._threads(threads), ctypes.byref(E)))
+                                         float(cutoff), self._threads(threads, len(pos), 128), ctypes.byref(E)))
         return int(E.value)
 
     def graph_prep_last(self, pos, cell, h: float, n_int: int, out: dict, threads: int = 0,
@@ -236,7 +241,8 @@ class Runtime:
         pos = np.ascontiguousarray(pos, np.float64)
         cell = np.ascontiguousarray(cell, np.float64)
         p = lambda a: a.ctypes.data
-        self._check(self.L.tmg_graph_prep_last(len(pos), p(pos), p(cell), float(h), int(n_int), self._threads(threads),
+        self._check(self.L.tmg_graph_prep_last(len(pos), p(pos), p(cell), float(h), int(n_int),
+                                               self._threads(threads, out["vec"].shape[1], 16384),
                                                p(out["vec"]), p(out["erow"]), p(out["et"]), p(out["snd"]),
                                                p(out["rptr"]), p(out["sedge"]), p(out["sptr"]), int(sender),
                                                out["vec"].shape[1]))
@@ -244,7 +250,7 @@ class Runtime:
     def sender_sort(self, snd: np.ndarray, sedge: np.ndarray, sptr: np.ndarray, threads: int = 0) -> None:
         """sedge, sptr: the edges grouped by sender (stable counting sort of ``snd``)."""
         self._check(self.L.tmg_sender_sort(len(sptr) - 1, len(snd), snd.ctypes.data, sedge.ctypes.data,
-                                           sptr.ctypes.data, self._threads(threads)))
+                                           sptr.ctypes.data, self._threads(threads, len(snd), 65536)))
 
     def h2d_async(self, arr: np.ndarray, addr: int) -> None:
         """Queue an upload from pinned memory without waiting (the array must stay valid)."""
@@ -265,7 +271,7 @@ class Runtime:
         shift = np.ascontiguousarray(shift, np.float64).reshape(-1, 3)
         p = lambda a: a.ctypes.data
         self._check(self.L.tmg_graph_prep_edges(len(pos), len(rcv), p(pos), p(rcv), p(snd), p(shift), float(h),
-                                                int(n_int), self._threads(threads), p(out["vec"]), p(out["erow"]),
+                                                int(n_int), self._threads(threads, len(rcv)), p(out["vec"]), p(out["erow"]),
                                                 p(out["et"]), p(out["snd"]), p(out["rptr"]), p(out["sedge"]),
                                                 p(out["sptr"]), p(out["order"]), out["vec"].shape[1]))
 
@@ -273,7 +279,7 @@ class Runtime:
         """di, df = si, sf in the strided R1 backward's slot order (gen_conv.strided_slots), threaded."""
         nb = len(si) // 16
         self._check(self.L.tmg_strided_slots(nb, si.ctypes.data, sf.ctypes.data, di.ctypes.data, df.ctypes.data,
-                                             self._threads(threads)))
+                                             self._threads(threads, len(si))))
 
     def gemm(self, M: int, K: int, Nc: int, ta: bool = False, tb: bool = False) -> int:
         """Compiled fp32 GEMM C[M, Nc] = op(A) op(B) on the matrix engine (see tmg_gemm); launch (A, B, C)."""
