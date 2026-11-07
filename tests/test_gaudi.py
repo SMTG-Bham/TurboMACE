@@ -190,3 +190,22 @@ def test_r1_path_matches_r0():
         assert abs(r["energy"] - z[f"ref/{ref}/energy"].sum()) / n < TOL_E, ref
         assert np.abs(r["forces"] - z[f"ref/{ref}/forces"]).max() < TOL_F, ref
         assert np.abs(r["stress"] - z[f"ref/{ref}/stress"].reshape(3, 3)).max() < 2e-5, ref
+
+
+def test_padded_edges_do_not_leak_between_calls():
+    """Edge counts are padded to buckets; pad edges must stay out of every sum even when the buffers
+    hold another structure's data (a fresh model, a batch first, then a single structure)."""
+    from turbomace.gaudi import GaudiModel
+
+    m = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    a, z = atoms_of("mp0_ops_108")
+    c = atoms_of("mp0_864")[0]
+    m.compute([c, a])
+    r = m.compute(a)
+    assert m.g["E"] > m.g["E_real"]
+    assert np.abs(r["forces"] - z["ref/cpu_fp64_exact/forces"]).max() < TOL_F
+    b = a.copy()
+    b.rattle(0.01, seed=5)  # a different edge count in the same bucket reuses the recipes
+    n = len(m.rt._nodes)
+    m.compute(b)
+    assert len(m.rt._nodes) == n

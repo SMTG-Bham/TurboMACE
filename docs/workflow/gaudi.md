@@ -71,8 +71,15 @@ skipped without a card, the runtime or the fixtures).
     reference executor once per element set (cached; uploaded again only when the set changes),
     then gathered to node rows on the card (`gen_node.generate_gather`). Rebuilding them every call
     cost 5 ms, half of an 864-atom step.
-- **No torch autograd** is involved; each step is one sequence of device launches (89 at 97k
-  atoms) and three downloads (per-node energies, forces, per-node virial).
+- **No torch autograd** is involved; each step is one sequence of device launches (about 90) and
+  three downloads (per-node energies, forces, per-node virial). Graph arrays go up as queued copies
+  from pinned memory; the sender grouping (`tmg_sender_sort`) is computed on the host while the
+  card runs the forward pass, and the energies are downloaded asynchronously so the backward is
+  queued at once.
+- **Transposes as GEMMs.** The built-in transpose node is slow for these shapes (23 ms for the
+  two convs' [64, E] per-edge vectors at 97k atoms, 3 ms per [E, 6] array). A GEMM with a 0/1
+  selection matrix, S^T gyr^T, picks the 16–17 lanes dE/dvec reads and transposes them in 2.4 ms;
+  the others are src^T I (exact: one nonzero term per output).
 - **Pieces:**
   - `cpp/src/gaudi/runtime.cpp`: a C API over libSynapse with a device, buffers, one recipe per
     kernel and shape, and an explicit shutdown;
@@ -215,6 +222,16 @@ loses an order of magnitude in accuracy (1e-7 eV/atom), so they stay float64. Th
 values on the card (next stages 1–2). The first
 call at a new size compiles recipes (milliseconds each). A cold kernel cache compiles the
 layer-1 symmetric-contraction kernels for about 25 s; later loads reuse `build/gaudi/kcache`.
+
+**Changing graphs.** Recipes are compiled per tensor shape, so an exact edge count recompiled
+about 12 of them whenever it changed (every MD step): +13 ms on a 9 ms step at 864 atoms, +4 ms
+at 11k. The edge count is now padded to buckets (`GaudiModel.edge_bucket`: a multiple of
+max(1024, 2^(floor(log2 E) − 5)), at most about 3% more). Pad edges sit beyond r_max at the last
+spline knot with sender 0, and no CSR range or sender list includes them, so they never enter a
+conv, segment sum or force sum. A rattled structure now reuses every recipe (9.2 ms against 22 ms
+at 864 atoms). The sender sort must cover the real edges only: with the pads in, they joined atom
+0's sender list and stale P rows from earlier calls corrupted its neighbours' forces (covered by
+`test_padded_edges_do_not_leak_between_calls`).
 
 **Limits.**
 - Energy, forces, stress and atomic energies (`node_energy=True`); no per-atom virials in the

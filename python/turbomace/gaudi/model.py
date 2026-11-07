@@ -531,15 +531,40 @@ class GaudiModel:
             self._pin[name] = arr
         return arr[:n]
 
+    @staticmethod
+    def edge_bucket(E: int) -> int:
+        """Padded edge count: E rounded up to a multiple of max(1024, 2^(floor(log2 E) - 5)), at most
+        about 3% more. Recipes are compiled per tensor shape, so an exact count would recompile about
+        a dozen of them whenever the edge count changes (every MD step: +13 ms at 864 atoms)."""
+        if E <= 0:
+            return 0
+        q = max(1024, 1 << max(0, int(np.log2(E)) - 5))
+        return -(-E // q) * q
+
     def _out_arrays(self, N: int, E: int, order: bool = False) -> dict:
-        Ep = -(-E // 1024) * 1024  # the R1 path reads intervals padded to a multiple of 1024
-        out = {"vec": self._pinned("vec", 3 * E, np.float32).reshape(3, E),
-               "erow": self._pinned("erow", Ep, np.int32)[:E], "et": self._pinned("et", Ep, np.float32)[:E],
-               "snd": self._pinned("snd", E, np.int32), "sedge": self._pinned("sedge", E, np.int32),
+        """Pinned graph arrays for E edges padded to Eb = edge_bucket(E); pad edges are filled by
+        :meth:`_pad_edges`."""
+        Eb = self.edge_bucket(E)
+        out = {"vec": self._pinned("vec", 3 * Eb, np.float32).reshape(3, Eb),
+               "erow": self._pinned("erow", Eb, np.int32), "et": self._pinned("et", Eb, np.float32),
+               "snd": self._pinned("snd", Eb, np.int32), "sedge": self._pinned("sedge", Eb, np.int32),
                "rptr": self._pinned("rptr", N + 1, np.int32), "sptr": self._pinned("sptr", N + 1, np.int32)}
         if order:
             out["order"] = np.empty(E, np.int32)
         return out
+
+    def _pad_edges(self, out: dict, E: int) -> None:
+        """Pad edges E..Eb-1: beyond r_max (vector (2 r_max, 0, 0), last spline knot, t = 1), sender 0.
+        No CSR range reaches them, so they never enter a conv, segment sum or force sum; the
+        elementwise geometry kernels process them harmlessly."""
+        Eb = out["vec"].shape[1]
+        if Eb > E:
+            out["vec"][:, E:] = 0.0
+            out["vec"][0, E:] = 2.0 * self.r_max
+            out["erow"][E:] = self.n_int - 1
+            out["et"][E:] = 1.0
+            out["snd"][E:] = 0
+            out["sedge"][E:] = 0
 
     def _graph(self, atoms):
         """Neighbour list and device graph of one structure, with the atoms sorted by element.
@@ -558,6 +583,7 @@ class GaudiModel:
         else:
             out["rptr"][:] = 0
             out["sptr"][:] = 0
+        self._pad_edges(out, E)
         self._upload(out, N, E, species, defer_sender=E > 0)
         return perm, species
 
@@ -578,6 +604,7 @@ class GaudiModel:
         else:
             out["rptr"][:] = 0
             out["sptr"][:] = 0
+        self._pad_edges(out, E)
         self._upload(out, N, E, species)
         return perm, species
 
@@ -590,7 +617,8 @@ class GaudiModel:
         chunks = balanced_chunks(rptr, self.n_chunks)
         nchunks = balanced_chunks(np.arange(N + 1, dtype=np.int32), self.n_chunks)
         b, rt = self.buf, self.rt
-        self.g = {"N": N, "E": E, "nch": len(chunks) - 1, "nnch": len(nchunks) - 1}
+        E_real, E = E, out["vec"].shape[1]  # tensors see the padded count (see edge_bucket)
+        self.g = {"N": N, "E": E, "E_real": E_real, "nch": len(chunks) - 1, "nnch": len(nchunks) - 1}
         # small staged uploads first (each waits for the stream), then the queued large ones
         self.dNchunks = b.put("nchunks", nchunks)
         self.dSpc = b.put("spc", species.astype(np.int32))
@@ -622,10 +650,11 @@ class GaudiModel:
         self.g.update(E16=E16, nblk=len(blocks) - 1)
         self._choose_radial()
         if any(c.r1 for c in self.conv_list):
-            for name in ("erow", "et"):
-                self._pin[name][E:E16] = 0
-            self.dErow = up("erow", self._pin["erow"][:E16])
-            self.dEt = up("et", self._pin["et"][:E16])
+            if E16 > E:
+                for name in ("erow", "et"):
+                    self._pin[name][E:E16] = 0
+                self.dErow = up("erow", self._pin["erow"][:E16])
+                self.dEt = up("et", self._pin["et"][:E16])
             ei, ef = self._pinned("erow_s", E16, np.int32), self._pinned("et_s", E16, np.float32)
             rt.strided_slots(self._pin["erow"][:E16], self._pin["et"][:E16], ei, ef)  # the strided backward's order
             self.dErowS, self.dEtS = up("erow_s", ei), up("et_s", ef)
@@ -649,8 +678,8 @@ class GaudiModel:
         if out is None:
             return
         self._pending = None
-        if not sorted_:
-            self.rt.sender_sort(out["snd"], out["sedge"], out["sptr"])
+        if not sorted_:  # real edges only: pad edges must not join any sender's list
+            self.rt.sender_sort(out["snd"][: self.g["E_real"]], out["sedge"], out["sptr"])
         schunks = balanced_chunks(out["sptr"], self.n_chunks)
         self.g["snch"] = len(schunks) - 1
         self.dSedge = self._up("sedge", out["sedge"])
@@ -683,7 +712,7 @@ class GaudiModel:
         for c in sorted(self.conv_list, key=lambda c: -c.spec.n_cols):
             if not c.has_r1:
                 continue
-            if self.radial_path == "R1" or (c.spec.n_cols >= 1024 and self.g["E"] >= 1 << 18
+            if self.radial_path == "R1" or (c.spec.n_cols >= 1024 and self.g["E_real"] >= 1 << 18
                                             and c.r1_bytes(E16) <= budget):
                 c.r1 = True
                 budget -= c.r1_bytes(E16)
@@ -877,7 +906,7 @@ class GaudiModel:
         N = self.g["N"]
         els, starts = np.unique(species, return_index=True)
         self.elem_ranges = [(int(e), int(s0), int(s1)) for e, s0, s1 in zip(els, starts, list(starts[1:]) + [N])]
-        if self.g["E"] == 0:  # isolated atoms: no conv messages; evaluated with zero edge features
+        if self.g["E_real"] == 0:  # isolated atoms: no conv messages; evaluated with zero edge features
             raise NotImplementedError("structures without edges are not supported by the Gaudi backend yet")
         res = self._run(species, need_grad)
         if not need_grad:

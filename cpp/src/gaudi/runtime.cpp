@@ -608,7 +608,8 @@ __attribute__((visibility("default"))) int tmg_graph_prep(
 // from the search's per-thread buffers.
 __attribute__((visibility("default"))) int tmg_graph_prep_last(
     int64_t N, const double* pos, const double* cell, double h, int32_t n_int, int32_t n_threads, float* vec,
-    int32_t* erow, float* et, int32_t* snd, int32_t* rptr, int32_t* sedge, int32_t* sptr, int32_t do_sender) {
+    int32_t* erow, float* et, int32_t* snd, int32_t* rptr, int32_t* sedge, int32_t* sptr, int32_t do_sender,
+    int64_t vec_stride) {
   return guard([&] {
     if (N != g_nl.N) throw std::runtime_error("graph prep: atom count differs from the last neighbour list");
     const double t0 = now_s();
@@ -627,7 +628,7 @@ __attribute__((visibility("default"))) int tmg_graph_prep_last(
             const double sh = S[0] * cell[q] + S[1] * cell[3 + q] + S[2] * cell[6 + q];
             v[q] = pos[3 * i + q] - pos[3 * j + q] - sh;
             r2 += v[q] * v[q];
-            vec[q * E + e] = float(v[q]);
+            vec[q * vec_stride + e] = float(v[q]);
           }
           spline_loc(std::sqrt(r2), h, n_int, &erow[e], &et[e]);
           snd[e] = int32_t(j);
@@ -653,7 +654,7 @@ __attribute__((visibility("default"))) int tmg_graph_prep_last(
 __attribute__((visibility("default"))) int tmg_graph_prep_edges(
     int64_t N, int64_t E, const double* pos, const int32_t* rcv, const int32_t* sn, const double* shift,
     double h, int32_t n_int, int32_t n_threads, float* vec, int32_t* erow, float* et, int32_t* snd,
-    int32_t* rptr, int32_t* sedge, int32_t* sptr, int32_t* order) {
+    int32_t* rptr, int32_t* sedge, int32_t* sptr, int32_t* order, int64_t vec_stride) {
   return guard([&] {
     const int T = threads_of(n_threads);
     for (int64_t e = 0; e < E; ++e)
@@ -667,7 +668,7 @@ __attribute__((visibility("default"))) int tmg_graph_prep_edges(
         for (int q = 0; q < 3; ++q) {
           const double v = pos[3 * i + q] - pos[3 * j + q] + shift[3 * o + q];
           r2 += v * v;
-          vec[q * E + e] = float(v);
+          vec[q * vec_stride + e] = float(v);
         }
         spline_loc(std::sqrt(r2), h, n_int, &erow[e], &et[e]);
         snd[e] = int32_t(j);
