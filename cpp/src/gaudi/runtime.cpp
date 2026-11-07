@@ -283,6 +283,8 @@ int threads_of(int32_t n) { return std::max(1, std::min<int>(n, 64)); }
 // sits in buffer loc[c][0] at [loc[c][1], loc[c][2]) and starts at global edge off[c].
 struct alignas(64) TBuf {
   std::vector<int32_t> J, I, S;
+  std::vector<float> V;  // edge vector pos[I] - pos[J] - S @ cell (x, y, z), from the search's float64 displacement
+  std::vector<double> R;  // its length
   std::vector<std::array<int64_t, 3>> ranges;  // (chunk, first, end) in this buffer
 };
 struct NlState {
@@ -577,6 +579,8 @@ __attribute__((visibility("default"))) int tmg_neighbors(int64_t N, const double
       B.J.clear();
       B.I.clear();
       B.S.clear();
+      B.V.clear();
+      B.R.clear();
       B.ranges.clear();
       for (int64_t chunk; (chunk = next.fetch_add(1)) < nchunk;) {
         const int64_t i0 = N * chunk / nchunk, i1 = N * (chunk + 1) / nchunk;
@@ -614,6 +618,11 @@ __attribute__((visibility("default"))) int tmg_neighbors(int64_t N, const double
                 B.J.push_back(int32_t(j));
                 B.I.push_back(int32_t(i));
                 for (int k = 0; k < 3; ++k) B.S.push_back(int32_t(S[k]));
+                // receiver i, sender j: vector x_i - q = -d (the wrapped displacement, float64)
+                B.V.push_back(float(-d0));
+                B.V.push_back(float(-d1));
+                B.V.push_back(float(-d2s));
+                B.R.push_back(std::sqrt(d2));
               }
             }
         }
@@ -672,18 +681,16 @@ __attribute__((visibility("default"))) int tmg_graph_prep_last(
       for (int64_t c; (c = nx.fetch_add(1)) < nchunk;) {
         const TBuf& B = g_nl.tb[g_nl.loc[c][0]];
         const int64_t f = g_nl.loc[c][1], n = g_nl.loc[c][2] - f, e0 = g_nl.off[c];
+        // the search kept each edge's vector and length (from the wrapped float64 displacement, equal to
+        // pos[i] - pos[j] - S @ cell up to the wrap's rounding): no position lookups here
+        const float* V = &B.V[3 * f];
         for (int64_t k = 0; k < n; ++k) {
-          const int64_t e = e0 + k, i = B.I[f + k], j = B.J[f + k];
-          const int32_t* S = &B.S[3 * (f + k)];
-          double v[3], r2 = 0;
-          for (int q = 0; q < 3; ++q) {
-            const double sh = S[0] * cell[q] + S[1] * cell[3 + q] + S[2] * cell[6 + q];
-            v[q] = pos[3 * i + q] - pos[3 * j + q] - sh;
-            r2 += v[q] * v[q];
-            vec[q * vec_stride + e] = float(v[q]);
-          }
-          spline_loc(std::sqrt(r2), h, n_int, &erow[e], &et[e]);
-          snd[e] = int32_t(j);
+          const int64_t e = e0 + k;
+          vec[e] = V[3 * k];
+          vec[vec_stride + e] = V[3 * k + 1];
+          vec[2 * vec_stride + e] = V[3 * k + 2];
+          spline_loc(B.R[f + k], h, n_int, &erow[e], &et[e]);
+          snd[e] = B.J[f + k];
         }
         // receiver CSR for this chunk's receivers
         const int64_t i0 = N * c / nchunk, i1 = N * (c + 1) / nchunk;
