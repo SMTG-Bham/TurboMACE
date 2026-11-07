@@ -813,6 +813,7 @@ class GaudiModel:
             rt.record(_EV_FWD, 1)
         self._late = False  # whether stream 0 must still wait for the late uploads (_EV_LATE)
         self._pending = out
+        self._strided_pending = 0
         if not defer_sender:
             self._sender_arrays(sorted_=True)
         # R1 path: edges padded to a multiple of 1024 (16-edge blocks, nb a multiple of 64) and the block
@@ -828,10 +829,7 @@ class GaudiModel:
                     self._pin[name][E:E16] = 0
                 self.dErow = up("erow", self._pin["erow"][:E16])
                 self.dEt = up("et", self._pin["et"][:E16])
-            ei, ef = self._pinned("erow_s", E16, np.int32), self._pinned("et_s", E16, np.float32)
-            rt.strided_slots(self._pin["erow"][:E16], self._pin["et"][:E16], ei, ef)  # the strided backward's order
-            self.dErowS, self.dEtS = up("erow_s", ei), up("et_s", ef)  # needed in the backward only
-            self._late = True
+            self._strided_pending = E16  # the strided backward's order: _late_arrays, during the forward
         bl = self._pinned("blocks16", len(blocks), np.int32)
         bl[:] = blocks
         self.dBlocks = up("blocks16", bl)
@@ -889,6 +887,18 @@ class GaudiModel:
         for _, _, after in take:
             if after:
                 after()
+
+    def _late_arrays(self) -> None:
+        """Host work the backward pass needs, done while the card runs the forward: the R1 hidden-layer
+        backward's interval and t in strided slot order (4.5 ms at 7.7M edges), then the sender grouping."""
+        E16 = getattr(self, "_strided_pending", 0)
+        if E16:
+            self._strided_pending = 0
+            ei, ef = self._pinned("erow_s", E16, np.int32), self._pinned("et_s", E16, np.float32)
+            self.rt.strided_slots(self._pin["erow"][:E16], self._pin["et"][:E16], ei, ef)
+            self.dErowS, self.dEtS = self._up("erow_s", ei), self._up("et_s", ef)
+            self._late = True
+        self._sender_arrays()
 
     def _sender_arrays(self, sorted_: bool = False) -> None:
         """Sender grouping (sedge, sptr, chunks) of the current graph, uploaded asynchronously: needed by
@@ -1117,7 +1127,7 @@ class GaudiModel:
                 e_op = op
                 e_bufs = [rt.d2h_async(vals[name], self._pinned(f"e{k}", N, np.float32))
                           for k, name in enumerate(op.inputs)]
-        self._sender_arrays()  # host work overlapping the forward pass on the card
+        self._late_arrays()  # host work overlapping the forward pass on the card
         if self._late and self._s1:  # sender arrays (and R1 intervals) uploaded during the forward
             rt.record(_EV_LATE, 1)
             rt.wait(0, _EV_LATE)
