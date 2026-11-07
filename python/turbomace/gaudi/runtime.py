@@ -8,6 +8,7 @@ Library directory: ``TM_GAUDI_LIB_DIR`` (default ``<repo>/build/gaudi``), which 
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import hashlib
 import os
@@ -84,6 +85,8 @@ class Runtime:
         L.tmg_rec_bad.restype = u64
         self.L = L
         self._closed = False
+        self.is_dry = False
+        self.gen = 0  # allocation generation (see malloc)
         self._check(L.tmg_init(os.path.join(d, "libtm_bench.so").encode()))
         self.module = int(L.tmg_module())
         self.cache = os.environ.get("TM_GAUDI_KCACHE", os.path.join(d, "kcache"))
@@ -95,17 +98,32 @@ class Runtime:
         if rc:
             raise GaudiError(self.L.tmg_error().decode())
 
-    # memory
+    # dry mode: queued device commands (launches, asynchronous copies, events, synchronisations) are
+    # dropped while host work, allocations and synchronous staged copies still happen; GaudiModel runs
+    # its host path this way before replaying a plan
+    @contextlib.contextmanager
+    def dry(self):
+        was, self.is_dry = self.is_dry, True
+        try:
+            yield
+        finally:
+            self.is_dry = was
+
+    # memory; every allocation or free advances ``gen`` (recorded plans hold addresses)
     def malloc(self, nbytes: int) -> int:
         a = self.L.tmg_malloc(int(nbytes))
         if not a:
             raise GaudiError(self.L.tmg_error().decode())
+        self.gen += 1
         return a
 
     def free(self, addr: int) -> None:
+        self.gen += 1
         self._check(self.L.tmg_free(addr))
 
     def h2d(self, arr: np.ndarray, addr: int) -> None:
+        # synchronous staged copies run even in dry mode: they fill constant buffers on first use (an
+        # identity matrix, selection matrices, element tables) that later steps rely on
         a = np.ascontiguousarray(arr)
         self._check(self.L.tmg_h2d(a.ctypes.data, addr, a.nbytes))
 
@@ -187,6 +205,7 @@ class Runtime:
         buf = (ctypes.c_char * n).from_address(p)
         arr = np.frombuffer(buf, dtype=dtype).reshape(shape)
         self._pinned = getattr(self, "_pinned", []) + [p]
+        self.gen += 1
         return arr
 
     def d2h_pinned(self, addr: int, out: np.ndarray) -> np.ndarray:
@@ -272,10 +291,14 @@ class Runtime:
 
     def h2d_async(self, arr: np.ndarray, addr: int) -> None:
         """Queue an upload from pinned memory without waiting (the array must stay valid)."""
+        if self.is_dry:
+            return
         self._check(self.L.tmg_h2d_async(arr.ctypes.data, addr, arr.nbytes))
 
     def d2h_async(self, addr: int, out: np.ndarray) -> np.ndarray:
         """Queue a download into pinned memory without waiting; valid after :meth:`sync`."""
+        if self.is_dry:
+            return out
         self._check(self.L.tmg_d2h_async(addr, out.ctypes.data, out.nbytes))
         return out
 
@@ -313,39 +336,51 @@ class Runtime:
         return self._nodes[sig]
 
     def launch(self, node: int, addrs: Sequence[int], stream: int = 0) -> None:
+        if self.is_dry:
+            return
         self._check(self.L.tmg_launch_on(node, (ctypes.c_uint64 * len(addrs))(*addrs), stream))
 
     def h2d_on(self, arr: np.ndarray, addr: int, stream: int) -> None:
         """Queue an upload from pinned memory on ``stream`` without waiting."""
+        if self.is_dry:
+            return
         self._check(self.L.tmg_h2d_on(arr.ctypes.data, addr, arr.nbytes, stream))
 
     def record(self, event: int, stream: int) -> None:
         """Record ``event`` on ``stream`` (events are small integers, created on first use)."""
+        if self.is_dry:
+            return
         self._check(self.L.tmg_record(event, stream))
 
     def wait(self, stream: int, event: int) -> None:
         """Make ``stream`` wait for the last recording of ``event``."""
+        if self.is_dry:
+            return
         self._check(self.L.tmg_wait(stream, event))
 
     def sync(self) -> None:
         """Wait for every stream."""
+        if self.is_dry:
+            return
         self._check(self.L.tmg_sync_all())
 
     # command recording (experiment; docs/workflow/gaudi-ideas.md, H1)
     def record_start(self) -> None:
         """Record every queued launch, copy, event and synchronisation from now on (they still run)."""
+        self._rec_bad0 = int(self.L.tmg_rec_bad())
         self.L.tmg_rec_start()
 
-    def record_stop(self) -> int:
-        """Stop recording and return a plan handle (0 if nothing was recorded). Raises if a staged copy
-        (``h2d``/``d2h``, which cannot be replayed) was made while recording."""
-        bad = int(self.L.tmg_rec_bad())
+    def record_stop(self, strict: bool = True) -> int:
+        """Stop recording and return a plan handle (0 if nothing was recorded). A staged copy (``h2d`` /
+        ``d2h``) made while recording cannot be replayed: then this raises, or returns 0 when not
+        ``strict``."""
         plan = self.L.tmg_rec_stop() or 0
-        if bad != getattr(self, "_rec_bad", 0):
-            self._rec_bad = bad
+        if int(self.L.tmg_rec_bad()) != getattr(self, "_rec_bad0", 0):
             if plan:
                 self.L.tmg_plan_free(plan)
-            raise GaudiError("staged copies were made while recording; the plan would be incomplete")
+            if strict:
+                raise GaudiError("staged copies were made while recording; the plan would be incomplete")
+            return 0
         return plan
 
     def replay(self, plan: int, skip_sync: bool = False) -> None:

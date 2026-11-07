@@ -585,6 +585,10 @@ class GaudiModel:
         Run convs whose input depends only on the element (MACE's first conv) through the 64-wide
         hidden layer of their radial MLP (gen_conv's Z path) when at most gen_conv.Z_MAX_ELEMENTS
         elements are present and the conv is not on the R1 path (default True).
+    plans : bool
+        Launch plans for graphs of fewer than PLAN_MAX_EDGES edges (default True): each step's device
+        commands are recorded once per graph shape and element set and replayed from C afterwards
+        (bitwise the same results; see _step).
     symcon_wf : bool
         Symmetric contractions with the weights folded into the coupling coefficients per element
         (gen_symcon weights-first kernels: one vector MAC per (M, monomial) pair instead of one per
@@ -594,11 +598,18 @@ class GaudiModel:
     # "auto" radial path: R1 on the wide conv from this many edges. With the split receiver pass R1 wins
     # from about 20k edges (MACE-MP-0 medium, 7 November: 256 atoms equal, 500 atoms -6%, 864 -10%).
     R1_MIN_EDGES = 1 << 15
+    # launch plans (see _step) below this many edges. 7 November, A/B medians: 108 atoms 3.49 -> 2.60 ms,
+    # 864 atoms 7.5 -> 6.5 ms; 2916 atoms (227k edges) +1.5%, 6912 +1%, 10976 +0.3% (bound by the card)
+    PLAN_MAX_EDGES = 1 << 17
+    PLAN_CACHE = 8
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True,
                  radial_path: str = "auto", r1_budget: int = 48 << 30, factorise: bool = True,
-                 symcon_wf: bool = True):
+                 symcon_wf: bool = True, plans: bool = True):
         self.symcon_wf = symcon_wf
+        self.plans = plans
+        self._plans: Dict[tuple, tuple] = {}
+        self._rec_split = None
         self.program = program if isinstance(program, Program) else Program.load(program)
         if self.program.meta.get("embedding"):
             raise NotImplementedError("models with a joint embedding (charge, spin, ...) are not supported "
@@ -753,6 +764,12 @@ class GaudiModel:
     def _graph(self, atoms):
         """Neighbour list and device graph of one structure, with the atoms sorted by element.
         Returns (perm, species): the sorted order of the input atoms and their model elements."""
+        perm, species, up = self._graph_host(atoms)
+        self._upload(*up)
+        return perm, species
+
+    def _graph_host(self, atoms):
+        """Host part of :meth:`_graph`: (perm, species, arguments of :meth:`_upload`)."""
         sp_in = self.species_of(atoms.numbers)
         perm = np.argsort(sp_in, kind="stable")
         species = sp_in[perm]
@@ -770,12 +787,17 @@ class GaudiModel:
             out["rptr"][:] = 0
             out["sptr"][:] = 0
         self._pad_edges(out, E)
-        self._upload(out, N, E, species, defer_sender=E > 0)
-        return perm, species
+        return perm, species, (out, N, E, species, E > 0)
 
     def _graph_edges(self, positions, species_in, sender, receiver, shifts):
         """Device graph from given edges (vector pos[receiver] - pos[sender] + shift, e.g. a skin
         list or a batch); the atoms are sorted by element. Returns (perm, species)."""
+        perm, species, up = self._graph_edges_host(positions, species_in, sender, receiver, shifts)
+        self._upload(*up)
+        return perm, species
+
+    def _graph_edges_host(self, positions, species_in, sender, receiver, shifts):
+        """Host part of :meth:`_graph_edges`: (perm, species, arguments of :meth:`_upload`)."""
         sp_in = np.asarray(species_in, np.int32)
         perm = np.argsort(sp_in, kind="stable")
         inv = np.empty_like(perm)
@@ -792,8 +814,7 @@ class GaudiModel:
             out["rptr"][:] = 0
             out["sptr"][:] = 0
         self._pad_edges(out, E)
-        self._upload(out, N, E, species)
-        return perm, species
+        return perm, species, (out, N, E, species, False)
 
     def _upload(self, out: dict, N: int, E: int, species: np.ndarray, defer_sender: bool = False) -> None:
         """Upload the graph arrays and launch the geometry kernels (harmonics ``dY``, duplicated edge
@@ -807,14 +828,14 @@ class GaudiModel:
         b, rt = self.buf, self.rt
         E_real, E = E, out["vec"].shape[1]  # tensors see the padded count (see edge_bucket)
         self.g = {"N": N, "E": E, "E_real": E_real, "nch": len(chunks) - 1, "nnch": len(nchunks) - 1}
-        # small staged uploads first (each waits for the stream), then the queued large ones
-        self.dNchunks = b.put("nchunks", nchunks)
-        self.dSpc = b.put("spc", species.astype(np.int32))
+        # small uploads from pinned copies (queued on stream 0, so a step can be recorded), then the large ones
+        self.dNchunks = self._put_async("nchunks", nchunks)
+        self.dSpc = self._put_async("spc", species.astype(np.int32))
         self._pending = None
         if E == 0:
             self.g["snch"] = 0
             return
-        self.dChunks = b.put("chunks", chunks)
+        self.dChunks = self._put_async("chunks", chunks)
 
         s1 = E >= 1 << 20  # large graphs: uploads on stream 1, overlapping compute; small ones: stream 0
         self._s1 = s1
@@ -1064,7 +1085,12 @@ class GaudiModel:
             ([6, E], "f32"), ([6, E], "f32"), ([N + 1], "i32"), ([E], "i32"), ([N + 1], "i32"),
             ([g["nnch"] + 1], "i32"), ([3, N], "f32"), ([6, N], "f32")], 6)
         rt.launch(node, [g6, self.dV6, self.dRptr, self.dSedge, self.dSptr, self.dNchunks, F, V])
-        return rt.d2h(F, np.empty((N, 3), np.float32)), rt.d2h(V, np.empty((N, 6), np.float32))
+        # queued downloads into pinned memory (a step with staged copies could not be recorded)
+        Fp = rt.d2h_async(F, self._pinned("outF", 3 * N, np.float32).reshape(N, 3))
+        Vp = rt.d2h_async(V, self._pinned("outV", 6 * N, np.float32).reshape(N, 6))
+        self._fv_out = (Fp, Vp)
+        rt.sync()
+        return Fp, Vp
 
     # ------------------------------------------------------------------ device program
     def _species_tables(self, els: np.ndarray) -> Dict[str, np.ndarray]:
@@ -1165,23 +1191,18 @@ class GaudiModel:
                 e_op = op
                 e_bufs = [rt.d2h_async(vals[name], self._pinned(f"e{k}", N, np.float32))
                           for k, name in enumerate(op.inputs)]
+        if self._rec_split is not None:
+            self._rec_split()  # launch plans: segment A ends here (see _step)
         self._late_arrays()  # host work overlapping the forward pass on the card
         if self._late and self._s1:  # sender arrays (and R1 intervals) uploaded during the forward
             rt.record(_EV_LATE, 1)
             rt.wait(0, _EV_LATE)
 
+        self._e_out = (e_op, e_bufs)
+
         def energies():
             rt.sync()
-            a = e_op.attrs
-            n_scaled = a.get("n_scaled", len(e_op.inputs))
-            tot, uns = np.zeros(N), np.zeros(N)
-            for k, v in enumerate(e_bufs):
-                if k < n_scaled:
-                    tot += v
-                else:
-                    uns += v
-            e0 = np.asarray(self.program.tensors[e_op.params["e0"]], np.float64)[species]
-            return e0 + a["scale"] * tot + a["shift"] + uns
+            return self._energies(e_op, e_bufs, species)
 
         if not need_grad:
             return energies()
@@ -1231,6 +1252,100 @@ class GaudiModel:
                 acc(op.inputs[0], dst)
         return energies
 
+    def _energies(self, e_op, e_bufs, species: np.ndarray) -> np.ndarray:
+        """Per-node energies (float64) from the downloaded readouts ``e_bufs`` (after a sync)."""
+        a = e_op.attrs
+        n_scaled = a.get("n_scaled", len(e_op.inputs))
+        N = len(species)
+        tot, uns = np.zeros(N), np.zeros(N)
+        for k, v in enumerate(e_bufs):
+            if k < n_scaled:
+                tot += v
+            else:
+                uns += v
+        e0 = np.asarray(self.program.tensors[e_op.params["e0"]], np.float64)[species]
+        return e0 + a["scale"] * tot + a["shift"] + uns
+
+    def _put_async(self, name: str, arr: np.ndarray) -> int:
+        """Device buffer ``name`` filled from a pinned copy of the small array ``arr`` (queued on stream 0)."""
+        arr = np.ascontiguousarray(arr).reshape(-1)
+        p = self._pinned("put:" + name, arr.size, arr.dtype)
+        p[:] = arr
+        a = self.buf.get(name, arr.nbytes)
+        self.rt.h2d_async(p, a)
+        return a
+
+    # ------------------------------------------------------------------ launch plans
+    def _plan_key(self, species: np.ndarray, need_grad: bool) -> tuple:
+        """Everything that decides a step's device commands, their shapes and addresses before the host's
+        late work: graph sizes and chunk counts, element ranges, radial paths and R1 tiles, the element set
+        whose tables are on the card, and the runtime's allocation generation (any allocation or free
+        changes addresses). The sender chunk count, known only after the sender sort, is checked
+        separately (see _step)."""
+        g = self.g
+        els, starts = np.unique(species, return_index=True)
+        ranges = tuple(zip(els.tolist(), starts.tolist()))
+        convs = tuple((c.r1, c.has_z, getattr(c, "z_key", None)) for c in self.conv_list)
+        tiles = (tuple((c0, c1) for c0, c1, _ in g.get("r1_tiles", ())), g.get("r1_Mt"), g.get("r1_slot"))
+        return (self.rt.gen, need_grad, g["N"], g["E"], g.get("E16"), g["nch"], g["nnch"], ranges, convs, tiles,
+                self._sv_dev_key)
+
+    def _step(self, up: tuple, species: np.ndarray, need_grad: bool):
+        """Upload the graph (``up``: arguments of :meth:`_upload`) and evaluate it, as :meth:`_evaluate`.
+
+        Launch plans (``plans``, from 1 to PLAN_MAX_EDGES edges): a step is recorded once per plan key as
+        two segments, A (uploads, geometry, forward pass) and B (the late uploads, backward pass, forces),
+        split where the host does its late work (sender sort, R1 strided slots). Later steps with the same
+        key run the host work in the same order with the device commands dropped (``Runtime.dry``) and
+        issue each segment from C in one call: A as soon as the graph arrays are ready, the late work
+        while the card runs it, then B. Results are bitwise those of the normal path."""
+        rt = self.rt
+        if not (self.plans and need_grad and 0 < up[2] < self.PLAN_MAX_EDGES):
+            self._upload(*up)
+            return self._evaluate(species, need_grad)
+        with rt.dry():
+            self._upload(*up)
+        key = self._plan_key(species, need_grad)
+        hit = self._plans.get(key)
+        if hit is not None:
+            plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp) = hit
+            rt.replay(plan_a, skip_sync=True)
+            with rt.dry():
+                self._late_arrays()
+            if self.g.get("snch") == snch:
+                rt.replay(plan_b, skip_sync=True)
+                rt.sync()
+                return self._energies(e_op, e_bufs, species), Fp, Vp
+            rt.sync()  # another sender chunk count (rare): run this step on the normal path
+            self._upload(*up)
+            return self._evaluate(species, need_grad)
+        seg = []
+
+        def split():  # called by _run just before the host's late work
+            seg.append(rt.record_stop(strict=False))
+            rt.record_start()
+
+        self._rec_split = split
+        rt.record_start()
+        try:
+            self._upload(*up)
+            res = self._evaluate(species, need_grad)
+        finally:
+            self._rec_split = None
+            seg.append(rt.record_stop(strict=False))
+        if len(seg) == 2 and all(seg):
+            key = self._plan_key(species, need_grad)  # after the recorded step's allocations
+            for k in [k for k in self._plans if k[0] != rt.gen or len(self._plans) >= self.PLAN_CACHE]:
+                old = self._plans.pop(k)
+                rt.plan_free(old[0])
+                rt.plan_free(old[1])
+            self._plans[key] = (seg[0], seg[1], self.g.get("snch"), self._e_out, self._fv_out)
+        else:
+            for pl in seg:
+                if pl:
+                    rt.plan_free(pl)
+        return res
+
     def _evaluate(self, species: np.ndarray, need_grad: bool):
         """(per-node energies float64, forces [N, 3] float32 or None, per-node virial [N, 6] float32
         or None), all in the element-sorted order of the current device graph."""
@@ -1260,9 +1375,9 @@ class GaudiModel:
         cells = [np.asarray(a.cell.array, np.float64) for a in atoms_list]
         pbcs = [np.asarray(a.pbc, bool) for a in atoms_list]
         if len(atoms_list) == 1:
-            perm, sp = self._graph(atoms_list[0])
+            perm, sp, up = self._graph_host(atoms_list[0])
             system = np.zeros(len(perm), np.int64)
-            return self._finish(perm, sp, system, cells, pbcs, forces, stress, node_energy, single)
+            return self._finish(perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single)
         from ..neighbors import build_graph
 
         g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
@@ -1271,13 +1386,13 @@ class GaudiModel:
     def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):
         """Evaluate a prebuilt graph (``turbomace.model.Graph``: input atom order, any edge order,
         Cartesian shifts; e.g. from the ASE calculator's skin list) like :meth:`compute`."""
-        perm, sp = self._graph_edges(g.positions, g.species, g.sender, g.receiver, g.shifts)
+        perm, sp, up = self._graph_edges_host(g.positions, g.species, g.sender, g.receiver, g.shifts)
         system = np.asarray(g.system, np.int64)[perm]
-        return self._finish(perm, sp, system, cells, pbcs, forces, stress, node_energy, single)
+        return self._finish(perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single)
 
-    def _finish(self, perm, sp, system, cells, pbcs, forces, stress, node_energy, single):
+    def _finish(self, perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single):
         B = len(cells)
-        node_e, F, W = self._evaluate(sp, forces or stress)
+        node_e, F, W = self._step(up, sp, forces or stress)
         out = {"energy": np.bincount(system, node_e, minlength=B)}
         N = len(perm)
         if node_energy:

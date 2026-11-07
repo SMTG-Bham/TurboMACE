@@ -282,3 +282,39 @@ def test_weights_first_symcon_matches_per_term(model):
         assert abs(r["energy"] - r0["energy"]) / n < 2e-7
         assert np.abs(r["forces"] - r0["forces"]).max() < 5e-6
         assert np.abs(r["stress"] - r0["stress"]).max() < 1e-7
+
+
+def test_launch_plans_bitwise(model):
+    """Steps replayed from launch plans give bitwise the results of the normal path: rattled geometries
+    within one plan, element-set and size changes between plans, and the ASE calculator's skin list."""
+    from ase.build import bulk
+
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), plans=False)
+    assert model.plans
+    cu = bulk("Cu", "fcc", a=3.61, cubic=True) * (3, 3, 3)
+    rng = np.random.default_rng(7)
+    seq = []
+    for at in (atoms_of("mp0_ops_108")[0], cu, atoms_of("mp0_864")[0]):
+        for _ in range(3):
+            a = at.copy()
+            a.positions += rng.normal(0, 0.02, a.positions.shape)
+            seq.append(a)
+    seq.append(atoms_of("mp0_ops_108")[0])
+    for a in seq:
+        r, r0 = model.compute(a), m0.compute(a)
+        assert r["energy"] == r0["energy"]
+        assert np.array_equal(r["forces"], r0["forces"]) and np.array_equal(r["stress"], r0["stress"])
+    assert model._plans  # replays happened
+    fs = []
+    for m in (model, m0):
+        a = atoms_of("mp0_864")[0]
+        a.calc = TurboMACECalculator(m)
+        f = []
+        for _ in range(3):
+            a.positions += 0.01
+            f.append(a.get_forces().copy())
+        fs.append(f)
+    assert all(np.array_equal(x, y) for x, y in zip(*fs))

@@ -396,12 +396,27 @@ median 55.1 → 53.6 ms at 10,976 atoms (A/B in one process), 0.459/0.464 → 0.
 (separate processes, best 0.451 → 0.437 s). Accuracy unchanged (3.2e-8 eV/atom, 1.3e-6 eV/Å; 7e-7
 eV/Å from the per-term kernels). `GaudiModel(..., symcon_wf=False)` runs the per-term kernels.
 
-**Command recording (experiment).** The runtime can record the commands a step queues (launches with
-their bound tensors, copies, events, synchronisations: `tmg_rec_start`, `tmg_rec_stop`) and issue them
-again from C (`tmg_replay`, `tmg_replay_ex` with flag 1 to skip the recorded synchronisations;
-`tmg_rec_bad` counts staged copies, which cannot be replayed). A replayed step gives bitwise the same
-forces; 108 atoms 1.32 ms against 3.19 ms, 864 atoms 4.05 against 6.98 ms (host graph prep skipped,
-inputs unchanged). `GaudiModel` does not use it yet; see [gaudi-ideas.md](gaudi-ideas.md) (H1).
+**Launch plans (7 November, `GaudiModel(plans=True)`, the default below `PLAN_MAX_EDGES` = 2^17
+edges).** A step issues about 120 device commands. From Python each costs 12–18 µs (ctypes, a name
+lookup in `synTensorRetrieveIds`, `synLaunch`), so steps of a few hundred atoms were bound by the host.
+The runtime records the commands a step queues (launches with their bound tensors, copies, events,
+synchronisations: `Runtime.record_start` / `record_stop`, C `tmg_rec_*`) and issues them again from C
+(`Runtime.replay`, 7.6–8.8 µs per command; staged copies cannot be recorded, so the small per-step
+uploads and the force/virial downloads are queued copies through pinned memory now).
+- **Plan key** (`_plan_key`): the runtime's allocation generation (any allocation or free changes
+  addresses), the graph sizes and chunk counts, the element ranges, the radial paths and R1 tiles, and
+  the element set whose tables are on the card.
+- **Recording:** the first step for a key records two segments: A (uploads, geometry, forward) and B
+  (late uploads, backward, forces), split where the host does its late work (sender sort, R1 strided
+  slots).
+- **Replay:** later steps run the host path with the device commands dropped (`Runtime.dry`; staged
+  copies still run, because they fill constant buffers on first use), replay A, do the late host work
+  while the card runs A, then replay B. A different sender chunk count (rare) falls back to the normal
+  path.
+- **Correctness:** results are bitwise those of the normal path (`test_launch_plans_bitwise`: rattled
+  geometries, element-set and size changes, the ASE skin list).
+- **Speed:** A/B medians 108 atoms 3.49 → 2.60 ms, 864 atoms 7.5 → 6.5 ms; 2,916 atoms +1.5% and 6,912
+  +1%, where the card bounds the step, hence the threshold.
 
 **Speed-up ideas.** [gaudi-ideas.md](gaudi-ideas.md) ranks the next ideas (launch plans,
 device-resident MD with live-edge lists, one recipe per step, symmetric-contraction DAGs, pair
