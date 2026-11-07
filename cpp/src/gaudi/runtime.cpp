@@ -237,6 +237,29 @@ __attribute__((visibility("default"))) void* tmg_gemm(uint64_t M, uint64_t K, ui
   return node.release();
 }
 
+// GEMM with explicit data types (dt: 0 float32, 1 bfloat16, 2 float16) for A, B and C; otherwise as
+// tmg_gemm. Used by the mixed-precision probes (split-bf16 GEMMs, docs/workflow/gaudi-ideas.md K6).
+__attribute__((visibility("default"))) void* tmg_gemm_dt(uint64_t M, uint64_t K, uint64_t Nc, uint32_t ta, uint32_t tb,
+                                                         uint32_t dta, uint32_t dtb, uint32_t dtc) {
+  auto dt = [](uint32_t d) { return d == 1 ? syn_type_bf16 : d == 2 ? syn_type_fp16 : syn_type_single; };
+  auto node = std::make_unique<Node>();
+  if (guard([&] {
+        node->graph = std::make_unique<Graph>();
+        node->n_in = 2;
+        node->n_out = 1;
+        node->names = {"in0", "in1", "out2"};
+        auto tA = node->graph->tensor("in0", ta ? std::vector<uint64_t>{M, K} : std::vector<uint64_t>{K, M}, dt(dta), true);
+        auto tB = node->graph->tensor("in1", tb ? std::vector<uint64_t>{K, Nc} : std::vector<uint64_t>{Nc, K}, dt(dtb), true);
+        auto tC = node->graph->tensor("out2", {Nc, M}, dt(dtc), true);
+        synGEMMParams gp(ta != 0, tb != 0);
+        node->graph->node("gemm", "g", {tA, tB}, {tC}, &gp, sizeof(gp));
+        node->recipe = std::make_unique<Recipe>(*g_dev, *node->graph, "tm_gemm_dt");
+      }))
+    return nullptr;
+  g_nodes.push_back(node.get());
+  return node.release();
+}
+
 // One fp32 transpose node: in [d0, d1] (fastest first) -> out [d1, d0]. Launch with (in, out).
 __attribute__((visibility("default"))) void* tmg_transpose(uint64_t d0, uint64_t d1) {
   auto node = std::make_unique<Node>();

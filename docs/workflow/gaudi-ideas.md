@@ -6,6 +6,21 @@ from measurements on the card. The status, the design and every earlier measurem
 the reasoning behind each idea. The scratch scripts for the probes are in `build/gaudi/ideas/`
 (git-ignored).
 
+## Status of each idea (updated as they are followed up)
+
+| # | Status | Result |
+|---|---|---|
+| H1 | **done** (`plans=True`) | 108 atoms 3.49 → 2.60 ms, 864 atoms 7.5 → 6.5 ms per `compute()`; bitwise the same results |
+| H2 | **partly done:** stored skin-list grouping and live-edge compaction on the host | ASE MD per step 864 atoms 8.85 → 7.63 ms, 2,916 atoms 22.2 → 17.9 ms; device-side geometry and a device integrator still open |
+| H3 | open | |
+| K1 | **done** (`symcon_wf=True`) | contraction −35%; step −2.7% (11k), −3.3% (97k) |
+| K2 | in progress: Horner form of the weights-first forward | layer-1 forward 1652 → 1523 bundles, layer 2 352 → 281 |
+| K3 | open | |
+| K4 | open | |
+| K5 | open | |
+| K6 | **probed, not pursued on the MME:** the R GEMM is bound by its fp32 output | [1M,64]×[64,1280]: fp32 3.40 ms, bf16 3.35 ms (2.8e-3 error), split bf16 ×3 3.55 ms (7e-6), ×6 3.62 ms (6e-7) |
+| W1–W4 | open | |
+
 ## Where the time goes now
 
 | Atoms (edges) | Step | What bounds it |
@@ -217,6 +232,14 @@ its lane rate with bf16 or fp16 inputs and fp32 accumulation; the MME's bf16 pea
   - fp16 storage of R (fp32 accumulation) to halve the R1 kernels' 5 KB-per-edge reads.
 - **Measure first:** 2000-step NVE energy drift and relaxation convergence. The conv kernels are
   latency-bound (vector unit busy in 35–40% of bundles), so do not expect the 2× of P3 there.
+- **Probe (7 November, `build/gaudi/ideas/t_bf16gemm.py`, `tmg_gemm_dt`).** For the R GEMM shape,
+  [2^20, 64] × [64, 1280], fp32 takes 3.40 ms (50.5 TFLOPS) with relative error 3e-7. bf16 inputs:
+  3.35 ms, 2.8e-3. A 2-way split as one GEMM with K tripled: 3.55 ms, 7e-6. A 3-way split with six
+  products: 3.62 ms, 6e-7, so it matches fp32 accuracy as Henry et al. report. None is faster: with
+  K = 64 the GEMM is bound by writing its 5 KB-per-edge fp32 output (about 1.6 TB/s), not by the MME.
+  Low-precision MME work does not pay for these shapes. Only a narrower *output* (R stored in
+  fp16/bf16, which the conv kernels would also read in half the bytes) could, and that needs the
+  accuracy checks above.
 
 ### Workflow level
 
