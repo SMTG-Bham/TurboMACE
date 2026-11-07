@@ -1,0 +1,21 @@
+# Path-integral MD examples
+
+Runnable examples of `turbomace.pimd` ({doc}`../../docs/guide/pimd`):
+
+| Script | Shows |
+| --- | --- |
+| `classical_vs_pimd.py` | Classical (P = 1) against quantum (P = 32) water: centroid-virial kinetic energy and hydrogen delocalisation |
+| `isotope_substitution.py` | H2O against D2O with isotope masses (same potential) |
+| `umbrella_restart.py` | Batched PLUMED umbrella windows on the malonaldehyde proton-transfer coordinate, interrupted and restarted, with MBAR/WHAM centroid PMFs, bootstrap errors and window overlap |
+
+They use MACE-OFF23 small from `~/.cache/mace/MACE-OFF23_small.tmace` by default (export one with
+`turbomace-export`, or pass `--model`), on the GPU when there is one. `--synthetic` swaps in a small random MACE
+model to check the workflow quickly. Its numbers mean nothing physically.
+
+```bash
+python examples/pimd/classical_vs_pimd.py
+python examples/pimd/isotope_substitution.py
+PLUMED_KERNEL=$PWD/.conda/plumed/lib/libplumedKernel.so python examples/pimd/umbrella_restart.py --run-dir /tmp/pt
+```
+
+The umbrella example needs PLUMED 2.10.2 (`build_tools/install_plumed.sh`).

@@ -6,6 +6,29 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: batched umbrella windows and the centroid PMF (#61, part of #47)
+
+- **`UmbrellaWindows`:** writes one PLUMED input per window from a template (`{AT}`, `{KAPPA}`, `{DIR}`,
+  `{STRIDE}`), with absolute per-window paths. It refuses to overwrite other windows in the same `run_dir`.
+  `UmbrellaWindows.proton_transfer` builds the `d(D-H) - d(A-H)` coordinate.
+- **`umbrella`:** runs every window as a walker of one batched `pimd` call, with checkpoints; calling it again
+  resumes.
+- **`umbrella_pmf` and `free_energy_profile`:**
+  - methods: MBAR (Shirts and Chodera 2008; Newton's method on the convex objective, equal to pymbar 4.0.3 to
+    1e-6) or histogram WHAM (Kumar et al. 1992);
+  - each window's series is thinned by its statistical inefficiency, and errors are a bootstrap over the thinned
+    samples;
+  - the MBAR overlap matrix is returned;
+  - the result is labelled a centroid PMF.
+- **Validation:** an analytic double well (17 windows) is recovered to 0.01 eV with covering errors. A toy
+  donor-H-acceptor run with PLUMED, interrupted and resumed, gives the expected harmonic profile.
+- **Examples** (`examples/pimd/`):
+  - `classical_vs_pimd.py`: water with MACE-OFF23 small, P = 32. K_cv is 0.350 eV against the classical 0.116, and
+    the H radius of gyration is 0.17 A.
+  - `isotope_substitution.py`: D2O gives K_cv 0.280 eV.
+  - `umbrella_restart.py`: malonaldehyde proton transfer, 13 windows x 16 beads on one RTX 4080 SUPER, 3000 steps
+    in 39 s including the restart. The centroid barrier is 0.12 +- 0.01 eV.
+
 ### Path-integral MD: PLUMED and other biases on the centroid (#60, part of #47)
 
 - **`pimd(..., bias=...)`:** the bias enters as `H_P + P B(centroid)`. The full centroid force goes to every bead

@@ -217,6 +217,45 @@ PLUMED's own kernel version is read from its log and recorded in the run's confi
 2.10.2 warns, since the restart protocol depends on the release. See `build_tools/README.md` for building
 PLUMED 2.10.2 (`PLUMED_KERNEL`).
 
+## Umbrella sampling and the centroid PMF
+
+`UmbrellaWindows` writes one PLUMED input per window from a template, each in its own directory and with
+absolute paths. `umbrella` runs every window as a walker of one batched `pimd` call: one GPU and one force call
+per step for every window and bead. It checkpoints, so calling it again after an interruption continues the run.
+`umbrella_pmf` reads the windows' COLVAR files, drops restart bootstrap records, and reconstructs the centroid PMF:
+
+```python
+import numpy as np
+from turbomace.pimd import PILE, UmbrellaWindows, umbrella, umbrella_pmf
+
+windows = UmbrellaWindows.proton_transfer(donor=0, hydrogen=2, acceptor=1, centres=np.linspace(-0.9, 0.9, 13),
+                                          kappa=6.0, run_dir="/runs/malonaldehyde")
+umbrella(mol, model, windows, beads=16, temperature=300, timestep=0.25, steps=20000,
+         thermostat=PILE(tau=50), checkpoint_interval=1000)        # call again to resume after a crash
+pmf = umbrella_pmf(windows, 300, method="mbar", bins=np.linspace(-0.9, 0.9, 25), discard=500.0)
+print(pmf.label)                                    # "centroid PMF of pt"
+print(pmf.grid, pmf.free_energy, pmf.error)         # eV, bootstrap standard errors
+print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~0.03 add windows
+```
+
+- **Templates:** a template has the placeholders `{AT}`, `{KAPPA}`, `{DIR}` and `{STRIDE}`. Use
+  `UNITS LENGTH=A ENERGY=eV` so that `KAPPA` is in eV per CV unit squared.
+- **Temperature:** all windows share one physical temperature, and the reduced bias of window `k` is
+  `beta B_k`.
+- **Analysis:** `turbomace.pimd.free_energy_profile` does the same analysis on any CV series with any bias
+  function.
+- **Correlation:** each window's series is thinned to roughly independent samples using its statistical
+  inefficiency.
+- **Methods:** MBAR (Shirts and Chodera 2008, solved by Newton's method) and histogram WHAM (Kumar et al. 1992)
+  give the profile.
+- **Errors:** the error is a bootstrap over the thinned samples.
+- **Overlap:** the MBAR overlap matrix shows whether neighbouring windows overlap.
+- **Equilibration:** establish it, for example by comparing profiles from the first and second halves.
+- **Unbiased averages:** other observables from biased windows need reweighting with the MBAR weights.
+
+`examples/pimd/umbrella_restart.py` runs the full workflow on malonaldehyde with MACE-OFF23 small (13 windows,
+16 beads), interrupting and resuming it halfway.
+
 ## Reproducibility and batching
 
 - **Walker ids:** the random numbers depend only on `(seed, walker id, normal mode, atom, step)`. A walker therefore
