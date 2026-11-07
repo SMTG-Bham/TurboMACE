@@ -446,6 +446,13 @@ B three (53–56 launches), in about 0.3 s, so a key is fused only once it has b
 = 2 times. Results are bitwise those of the normal path (the plan and skin tests run with it). A/B
 medians: 108 atoms 2.47 → 1.81 ms, 864 atoms 6.52 → 6.06 ms.
 
+**Batches of small structures (7 November).** `compute([a, b, ...])` was bound by its host graph build:
+`build_graph` ran the native neighbour list of each structure in turn (11.8 of 23.3 ms for 16 structures
+of 108 atoms). The native list releases the GIL, so batches of structures up to 4096 atoms now build
+their lists on a thread pool (`neighbors._batch_lists`; shared by every backend): 9.4 → 1.6 ms for the
+lists, a batch of 16 in 15.2 ms, that is 0.94 ms per 108-atom structure (1.78 ms one at a time with
+fused plans, 2.49 before).
+
 **Skin lists: stored grouping and live edges (7 November).** The ASE calculator keeps a Verlet-skin list
 whose graph `version` changes only on a rebuild. `_graph_edges_host` groups a new version once (receiver
 CSR, sender grouping, element order) into private arrays (`_topo`). Every call then computes the

@@ -20,7 +20,7 @@ the reasoning behind each idea. The scratch scripts for the probes are in `build
 | K5 | **not pursued** (static count) | receiver part G is VPU-bound: 353 bundles, 247 arithmetic ops plus about 60 cross-lane moves, 26 NOPs; two edges per iteration would only share loads. Part A: 444 bundles, about 284 VPU ops |
 | K6 | **probed, not pursued on the MME:** the R GEMM is bound by its fp32 output | [1M,64]×[64,1280]: fp32 3.40 ms, bf16 3.35 ms (2.8e-3 error), split bf16 ×3 3.55 ms (7e-6), ×6 3.62 ms (6e-7) |
 | W1 | open: needs a distilled inner model (training, outside the engine) | DMTS reports 3.7–5.6× with MACE-OFF |
-| W2 | **assessed:** batching already covers part of it | 16 structures of 108 atoms: 2.49 ms each one at a time, 1.65 in batches of 8, 1.54 as one batch, which is then bound by host graph building (about 1 ms per structure); pipelining would hide that |
+| W2 | **partly done:** batch neighbour lists on a thread pool (`build_graph`, all backends) | 16 structures of 108 atoms in one batch: 1.54 → 0.94 ms each (one at a time 1.78 ms with fused plans); pipelining host prep against the card still open |
 | W3 | **partly done:** recipe disk cache, tuner count cache | model load 22 → 5.1 s; first step at a known shape in a fresh process 181 → 102 ms (864 atoms); atom-count buckets for many sizes in one process still open (each new size compiles 58–62 recipes, 74–168 ms) |
 | W4 | open: needs halo hooks in `GaudiModel` and a transport | |
 

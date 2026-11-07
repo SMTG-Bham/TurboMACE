@@ -471,6 +471,25 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
             torch.from_numpy(np.concatenate(sh)))
 
 
+# Batches of small structures: the native list releases the GIL, so their lists are built on a thread
+# pool (16 structures of 108 atoms: 9.4 -> 1.6 ms). Large structures already use OpenMP inside the list.
+_POOL_MAX_ATOMS = 4096
+_POOL = None
+
+
+def _batch_lists(atoms_list: Sequence, cutoff: float, backend: str):
+    global _POOL
+    if (backend != "native" or len(atoms_list) < 2
+            or max(len(at) for at in atoms_list) > _POOL_MAX_ATOMS):
+        return [_single_nl(at, cutoff, backend) for at in atoms_list]
+    if _POOL is None:
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+
+        _POOL = ThreadPoolExecutor(max_workers=max(1, min(16, len(os.sched_getaffinity(0)))))
+    return list(_POOL.map(lambda at: _single_nl(at, cutoff, backend), atoms_list))
+
+
 def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backend: str = "native"):
     """Build one batched engine graph for a list of structures.
 
@@ -504,11 +523,12 @@ def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backe
     """
     from .model import Graph
 
+    lists = _batch_lists(atoms_list, cutoff, backend)
     pos, sp, sysi, snd, rcv, shifts, cells, pbcs = [], [], [], [], [], [], [], []
     off = 0
     for s, at in enumerate(atoms_list):
         n = len(at)
-        i, j, S = _single_nl(at, cutoff, backend)
+        i, j, S = lists[s]
         cell = np.asarray(at.cell.array, dtype=np.float64)
         # vesin: vector = pos[j] - pos[i] + S @ cell; MACE: vec = pos[recv] - pos[send] + shift
         # -> receiver = j, sender = i
