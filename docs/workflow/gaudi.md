@@ -112,19 +112,23 @@ Repeated calls are bitwise identical, and the host chunking does not change the 
 
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
 |---|---|---|---|---|
-| 108 (8,424) | 3.0 ms | 35k | | |
+| 108 (8,424) | 3.1 ms | 35k | | |
 | 864 (67,394) | 8.1 ms | 107k | 0.173 s | about 4 ms |
-| 10,976 (856,166), R1 on layer 2 | 68.5 ms | 160k | 0.813 s | about 30–45 ms |
-| 97,556 (7.6M), R1 on layer 2 by tiles | 0.588 s | 166k | 8.50 s | about 0.25–0.37 s |
+| 10,976 (856,166), R1 on layer 2 | 68 ms | 161k | 0.813 s | about 30–45 ms |
+| 97,556 (7.6M), R1 on layer 2 by tiles | 0.575 s | 170k | 8.50 s | about 0.25–0.37 s |
 
 Reproduce with `python bench/gaudi/ef_steps.py` (one JSON line per fixture: errors, radial path
 per conv, step times; 7 November, gaudi005, module 4).
 
 The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a
 batched-relaxation fit of 3 ms + 3.75 µs/atom, and 2.57 µs/atom for one 400k-atom structure.
-**The Gaudi step is about 2–2.7× slower than the A100 at 10k–100k atoms** (20–35× on 6 November).
-At 97,556 atoms the step is about 0.1 s on the host (neighbour list, graph preparation, uploads)
-and about 0.58 s of device work, of which the convs are about 0.48 s.
+**The Gaudi step is about 1.5–2.3× slower than the A100 at 10k–100k atoms** and about 2× at
+864 atoms (20–35× on 6 November). The A100 figures are estimates from a different model and
+structure (see above), so the ratios carry roughly ±30%. At 97,556 atoms the step is about 0.06 s
+on the host (neighbour list 26–50 ms, edge arrays 13 ms; the sender sort, uploads and energy
+download overlap the card) and about 0.49 s on the card, of which the conv kernels are about
+0.39 s (layer-2 receiver pass 0.19 s, layer-2 forward 0.07 s, layer 1 0.13 s) and the symmetric
+contractions about 0.04 s.
 
 How the 10,976-atom step came down (6 November):
 
@@ -142,6 +146,8 @@ How the 10,976-atom step came down (6 November):
 | Threaded neighbour list in the runtime, graph prep from its buffers | 0.123 s |
 | Symmetric-contraction kernels under the instruction-cache limit | 0.082 s |
 | Element-only tables cached; R1 on the 1280-column layer (`radial_path="auto"`) | 0.078 s |
+| Transposes as GEMMs; sender sort during the forward; queued uploads | 0.072 s |
+| R1 GEMMs inside conv kernel recipes (MME/TPC overlap); host threads by work | 0.068 s |
 
 Neighbour list at 97,556 atoms (7.6M edges, 18 hyperthreads = 9 cores): native 0.37–0.40 s
 (0.60 s on one thread); `tmg_neighbors` 0.6 s on one thread, 0.032 s for the search on 18, 0.051 s
