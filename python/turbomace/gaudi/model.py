@@ -262,6 +262,7 @@ class GaudiConv:
         out = self.buf.get("out", N * s.rows_out * C * 4)
         if self.z:
             return self._forward_z(out)
+        m.wait_snd()
         if self.r1:
             if not self.r_queued:
                 self.queue_radial()
@@ -306,6 +307,7 @@ class GaudiConv:
         if self.z:
             self._backward_z(Ga)
             return None
+        m.wait_snd()
         if self.r1:
             return self._backward_r1(Ga, need_dH)
         else:
@@ -543,7 +545,8 @@ class GaudiFused:
 
 
 _SPECIES_OPS = {"embed", "linear", "elem_linear", "add", "act"}
-_EV_VEC, _EV_FWD, _EV_LATE = 0, 1, 2  # events: edge vectors, forward graph arrays, late uploads (stream 1)
+# events on stream 1: edge vectors, the forward's graph arrays, late uploads, senders
+_EV_VEC, _EV_FWD, _EV_LATE, _EV_SND = 0, 1, 2, 3
 
 
 def _irreps(op):
@@ -812,11 +815,16 @@ class GaudiModel:
         self.dRptr = up("rptr", rptr)
         self.dErow = up("erow", out["erow"])
         self.dEt = up("et", out["et"])
-        self.dSnd = up("snd", out["snd"])
         if "esp" in out:
             self.dEsp = up("esp", out["esp"])
         if s1:
             rt.record(_EV_FWD, 1)
+        # senders after the forward's first arrays: the first conv on the Z path and the R1 hidden layer do
+        # not read them, so its first kernels need not wait for these 4 bytes per edge (see wait_snd)
+        self.dSnd = up("snd", out["snd"])
+        self._snd_event = s1
+        if s1:
+            rt.record(_EV_SND, 1)
         self._late = False  # whether stream 0 must still wait for the late uploads (_EV_LATE)
         self._pending = out
         self._strided_pending = 0
@@ -852,6 +860,12 @@ class GaudiModel:
         self._to_rows(v6s, self.dV6, E, 6)
         if self._s1:
             rt.wait(0, _EV_FWD)  # the forward needs the receiver arrays and spline intervals
+
+    def wait_snd(self) -> None:
+        """Make stream 0 wait for the sender upload (once per graph); before any kernel that reads snd."""
+        if getattr(self, "_snd_event", False):
+            self.rt.wait(0, _EV_SND)
+            self._snd_event = False
 
     # matrix-engine queue: GEMMs that run inside the next independent TPC kernel's recipe
     def queue_gemm(self, sig, addrs, after=None) -> None:
