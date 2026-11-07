@@ -6,6 +6,36 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: PLUMED and other biases on the centroid (#60, part of #47)
+
+- **`pimd(..., bias=...)`:** the bias enters as `H_P + P B(centroid)`. The full centroid force goes to every bead
+  (not divided by P). The physical `B` and `P B` are logged separately, and the configuration records the bias.
+  `DistanceRestraint` is a device-side harmonic restraint on one centroid distance, with one centre per walker
+  for umbrella windows.
+- **`PlumedBias`:** one PLUMED context per walker, with persistent float64 host buffers. Units go through
+  `setMD*Units` (Å, eV, fs, amu), using PLUMED's own eV (96.48530749925792 kJ/mol) so that eV in an input is eV
+  here. PLUMED gets the physical `kB T`.
+- **Input subset:** a whitelist parser (comments, `...` blocks, labels, `ENDPLUMED`) accepts `UNITS`, `DISTANCE`,
+  `COMBINE`, `RESTRAINT` and `PRINT`. Every other action or keyword raises, every `FILE` must be absolute, and no
+  file may be shared between walkers. `isEnergyNeeded` is checked.
+- **Lifecycle:** `performCalcNoUpdate` once per step after the model's forces; one `update` after the step is
+  complete; `doCheckPoint` on checkpoint steps.
+- **Restart:** PLUMED's outputs are truncated to their checkpoint sizes, then a non-propagating bootstrap
+  evaluate/update runs at the checkpoint step. Its forces are discarded and its record is listed in
+  `<file>.continuation.json`, which `read_colvar` skips.
+- **Versions:** the kernel version is read from PLUMED's log; a kernel other than 2.10.2 warns.
+- **Build:** `build_tools/install_plumed.sh` builds PLUMED 2.10.2 from the release tarball (SHA-256 checked) with
+  the system compiler. conda-forge's package would switch `.conda/dev` to LLVM's OpenMP.
+- **Validation:**
+  - Finite-difference centroid forces.
+  - Harmonic centroid restraint on two free particles: the centroid-distance mean and variance are those of
+    `r^2 exp(-beta B)` at P = 1, 4, 8 (device restraint) and at P = 1, 4 (PLUMED).
+  - PLUMED and the device restraint give the same trajectory to 1e-12.
+  - PLUMED's virial is `+dB/dstrain` (strain finite differences, periodic minimum image).
+  - Shared files are refused.
+  - An interrupted and restarted run follows the uninterrupted one bit for bit, and its COLVAR is identical once
+    the bootstrap record is dropped.
+
 ### Path-integral MD: PILE-L sampling, estimators, isotopes and checkpoints (#59, part of #47)
 
 `turbomace.pimd.pimd(structures, model, beads, ...)` runs batched path-integral MD on the model's device

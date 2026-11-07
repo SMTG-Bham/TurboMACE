@@ -117,6 +117,8 @@ Set these before starting Python (they are read once per process).
 | `TM_TIMING=1` | Metal: one line per call with host, encoding and GPU times. |
 | `TM_FASTMATH=0` | Metal: compile the specialised kernels without fast math (strict rounding, slower). |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Needed to load some mace-torch checkpoints with torch 2.6 or later; `turbomace-export` sets it. |
+| `PLUMED_KERNEL=path` | `turbomace.pimd.PlumedBias`: the PLUMED kernel library (`libplumedKernel.so`) the Python binding loads; default `<sys.prefix>/lib/libplumedKernel.so`. `build_tools/install_plumed.sh` builds PLUMED 2.10.2 into `.conda/plumed`. |
+| `TM_IPI=path`, `TM_PIMD_MODEL=path` | Tests only: the `i-pi` executable of a reference environment, and a `.tmace` model, for the slow statistical comparison with i-PI (`tests/pimd/test_pimd_ipi.py`). |
 
 Flags such as `TM_PROFILE` and `TM_DEBUG` are on for any value except empty or `0`.
 

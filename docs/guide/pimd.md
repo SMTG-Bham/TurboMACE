@@ -50,6 +50,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `checkpoint_dir`, `checkpoint_interval`, `keep` | `None`, `0`, `1` | Checkpoints and per-walker logs (below) |
 | `walker_ids` | `0 .. W-1` | Stable ids: the noise of a walker depends on its id, not on its position in the call |
 | `skin`, `max_atoms` | `0.5`, device budget | Verlet skin (Å); atoms per force call (larger runs are split into microbatches of whole beads) |
+| `bias` | `None` | A centroid bias: `PlumedBias([...])` or `DistanceRestraint(...)` (below) |
 
 Units follow ASE (Å, eV, amu; bead momenta in ASE's momentum unit), with timesteps and relaxation times in fs.
 Structures must be isolated (no periodic direction) or fully periodic. The cell is fixed. Polar models
@@ -131,6 +132,90 @@ from the newest checkpoint and continues to `steps`. Pass a larger `steps` to ex
   after the checkpoint are not repeated. `turbomace.pimd.read_log(checkpoint_dir, walker_id)` reads a whole log.
 - **Same trajectory:** the noise is counter-based, so a restarted run follows the uninterrupted one. It is
   identical bit for bit when no neighbour list is involved, and agrees to rounding otherwise.
+
+## Biases on the centroid
+
+A bias `B` on the centroids `qbar = (1/P) sum_s q_s` enters the Hamiltonian as `H_P + P B(qbar)`. Sampled at
+`exp(-beta H_P / P)`, it weights the centroid by `exp(-beta B)`: the physical bias at the physical temperature.
+The force on every bead is the **full** centroid force `-dB/dqbar`, not divided by `P`. The log reports the
+physical `bias` and the `bias_ext = P B` of `H_P` separately, and a window's reduced bias is `beta B`, with no
+factor `P`.
+
+A free-energy profile along a CV of the centroids is a **centroid PMF**. For a nonlinear CV it differs in
+general from the profile of the same CV measured bead by bead.
+
+`DistanceRestraint(i, j, at, kappa)` is a harmonic restraint on one centroid distance (0-based atoms; one `at`
+per walker gives umbrella windows) evaluated on the device. `PlumedBias` drives PLUMED:
+
+```python
+from turbomace.pimd import PlumedBias
+
+# one input per walker, each writing its own absolute paths
+inputs = ["/runs/pt/window_000/plumed.dat", "/runs/pt/window_001/plumed.dat"]
+res = pimd([mol, mol], model, beads=16, temperature=300, timestep=0.25, steps=50000,
+           bias=PlumedBias(inputs), checkpoint_dir="/runs/pt/checkpoint", checkpoint_interval=1000)
+```
+
+with, for an isolated donor-H-acceptor (one-based atoms 1, 2, 3):
+
+```text
+UNITS LENGTH=A ENERGY=eV TIME=fs
+dh: DISTANCE ATOMS=1,2 NOPBC
+ah: DISTANCE ATOMS=3,2 NOPBC
+pt: COMBINE ARG=dh,ah COEFFICIENTS=1,-1 PERIODIC=NO
+umbrella: RESTRAINT ARG=pt AT=0.0 KAPPA=1.0
+PRINT ARG=pt,umbrella.bias STRIDE=10 FILE=/runs/pt/window_000/COLVAR
+```
+
+### PLUMED contexts and units
+
+- **Contexts:** every walker gets its own PLUMED context. It is never shared between walkers and never called
+  concurrently.
+- **Exchanged data:** each step, the walker's centroids are copied once from the device into the context's
+  float64 host buffers, together with the isotope masses and, for periodic walkers, the cell. The forces come
+  back to the device.
+- **Units:** the exchanged arrays are in Å, eV, fs and amu. The `UNITS` line of the input only sets the units of
+  the input and output files. PLUMED gets the physical `kB T` (`setKbT`).
+- **eV in the input:** the MD energy unit handed to PLUMED is PLUMED's own eV (96.48530749925792 kJ/mol), so an
+  input written in eV means exactly that many eV. ASE's eV is 2.6e-7 larger, which matters only for inputs
+  written in kJ/mol.
+- **Virial:** PLUMED's virial is the strain derivative `+dB/dstrain`, the engine's convention; this is checked by
+  finite differences. It is kept for a future NPT; at fixed cell it is not used.
+
+### Tested input subset
+
+Only these actions are accepted; anything else raises before PLUMED starts:
+
+| Action | Keywords |
+| --- | --- |
+| `UNITS` | `LENGTH`, `ENERGY`, `TIME` |
+| `DISTANCE` | two `ATOMS`, `NOPBC` |
+| `COMBINE` | `ARG`, `COEFFICIENTS`, `POWERS`, `PARAMETERS`, `PERIODIC=NO` |
+| `RESTRAINT` | `ARG`, `AT`, `KAPPA`, `SLOPE` |
+| `PRINT` | `ARG`, `STRIDE`, `FILE`, `FMT` |
+| `ENDPLUMED` | |
+
+Rejected keywords and actions include `COMPONENTS`, grids, `INCLUDE`, `RESTART` (restarts are managed by
+`pimd`), charge- or energy-dependent CVs, and any other action or keyword. Every `FILE` must be an absolute path,
+and no two walkers may write the same file: a relative path would resolve against the process directory, which
+every walker shares. Inputs that need the potential energy are also refused at run time (`isEnergyNeeded`).
+
+### Step lifecycle and restarts
+
+1. **Startup:** at step 0 the model and the bias are evaluated once and PLUMED makes one update.
+2. **Each step:** after the model's forces (including any out-of-memory retry), the bias is evaluated once
+   (`performCalcNoUpdate`). The step then finishes (second kick, thermostat), the device synchronises, and PLUMED
+   makes exactly one `update`. The force that was used is cached and never recomputed.
+3. **Checkpoint steps:** PLUMED is asked to flush (`doCheckPoint`) before the calculation. The checkpoint
+   records the size of every PLUMED output file.
+4. **Restart:** those files are cut back to the recorded sizes. The contexts restart (`setRestart`), and one
+   non-propagating evaluation and update runs at the checkpoint step. Its forces are discarded in favour of the
+   cached ones, and its PRINT record is listed in `<file>.continuation.json`.
+   `turbomace.pimd.read_colvar` drops that record, so a restarted COLVAR reads exactly like an uninterrupted one.
+
+PLUMED's own kernel version is read from its log and recorded in the run's configuration. A kernel other than
+2.10.2 warns, since the restart protocol depends on the release. See `build_tools/README.md` for building
+PLUMED 2.10.2 (`PLUMED_KERNEL`).
 
 ## Reproducibility and batching
 

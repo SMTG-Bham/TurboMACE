@@ -29,6 +29,7 @@ from .._batching import _dispersion_charges, _structure_list
 from . import checkpoint as ckpt
 from .config import PIMDConfig, array_digest, model_identity
 from .estimators import FIELDS, estimators, radius_of_gyration
+from .bias import CentroidBias
 from .forces import BeadForces
 from .noise import INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, mode_keys, normals
 from .normal_modes import free_ring_coefficients, free_ring_step, from_modes, to_modes, transform
@@ -116,7 +117,7 @@ def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpo
 def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5, steps: int = 1000,
          thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin: float = 0.5,
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
-         checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, walker_ids=None,
+         checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, walker_ids=None, bias=None,
          return_stats: bool = False):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
@@ -162,6 +163,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         Checkpoints kept.
     walker_ids : sequence of int, optional
         Stable walker ids (default ``0 .. W-1``); the noise of a walker depends on its id, not its position.
+    bias : CentroidBias, optional
+        A bias on the centroids (:class:`~turbomace.pimd.plumed.PlumedBias`,
+        :class:`~turbomace.pimd.bias.DistanceRestraint`): ``H_P + P B(centroid)``, the full centroid force on every
+        bead. It is evaluated once per step after the model and committed once the step is complete.
     return_stats : bool
         Also return :class:`PIMDStats`.
 
@@ -180,6 +185,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         raise ValueError("no structures")
     _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed)
     thermostat = check_thermostat(thermostat)
+    if bias is not None and not isinstance(bias, CentroidBias):
+        raise TypeError(f"bias must be a turbomace.pimd CentroidBias, got {bias!r}")
     tm = model if hasattr(model, "compute_torch") else as_model(model)
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     W = len(items)
@@ -206,10 +213,14 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         cells=array_digest(np.array([at.cell.array for at in items])), pbc=pbc, n_atoms=[len(at) for at in items],
         model=model_identity(tm), init=init, skin=float(skin), steps=int(steps), log_interval=int(log_interval),
         trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
-        checkpoint_interval=int(checkpoint_interval))
+        checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe())
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
-               checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None)
-    results = run.execute()
+               checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias)
+    try:
+        results = run.execute()
+    finally:
+        if bias is not None:
+            bias.close()
     out = results[0] if single else results
     return (out, run.stats) if return_stats else out
 
@@ -217,11 +228,12 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
 class _Run:
     """One call of :func:`pimd`: the state, the force adapter and the integrator's coefficients."""
 
-    def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats):
+    def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
+                 bias=None):
         import torch
 
         self.tm, self.state, self.config, self.thermostat, self.items = tm, state, config, thermostat, items
-        self.masses = masses
+        self.masses, self.bias = masses, bias
         self.skin, self.max_atoms, self.keep, self.stats = skin, max_atoms, keep, stats
         self.dir = None if checkpoint_dir is None else Path(checkpoint_dir).absolute()
         self.P = state.P
@@ -235,6 +247,8 @@ class _Run:
         self.rg_frames = {i: [] for i in self.all_ids}
         self.frame_steps = {i: [] for i in self.all_ids}
         self.heat = torch.zeros(state.W, dtype=torch.float64, device=state.device)
+        self.B = torch.zeros(state.W, dtype=torch.float64, device=state.device)  # physical bias per walker
+        self.Fb = torch.zeros((state.A, 3), dtype=torch.float64, device=state.device)  # its force on each centroid
         self._setup()
 
     # ------------------------------------------------------------------ derived tensors
@@ -266,6 +280,9 @@ class _Run:
         aidx = torch.as_tensor(np.concatenate([np.arange(st.offsets[w], st.offsets[w + 1]) for w in keep])
                                if keep else np.zeros(0, dtype=np.int64), dtype=torch.int64, device=st.device)
         self.F = self.F[:, aidx] if self.F is not None else None
+        self.B, self.Fb = self.B[widx], self.Fb[aidx]
+        if self.bias is not None:
+            self.bias.drop(bad_walkers)
         self.state = st.select(keep)
         if keep:
             self._setup()
@@ -288,6 +305,27 @@ class _Run:
 
     def _kick(self, h):
         self.state.p.add_(self.F, alpha=h)
+        if self.bias is not None:
+            self.state.p.add_(self.Fb[None], alpha=h)  # the full centroid force on every bead
+
+    def _bias_eval(self, step, checkpoint):
+        if self.bias is None:
+            return
+        t0 = self._tick()
+        B, Fb, _ = self.bias.evaluate(step, self.state, checkpoint)
+        self.B, self.Fb = B, Fb
+        self._tock("bias", t0)
+
+    def _bias_commit(self, step):
+        if self.bias is not None:
+            t0 = self._tick()
+            self.bias.commit(step)
+            self._tock("bias", t0)
+
+    def _checkpoint_due(self, n):
+        cfg = self.config
+        return self.dir is not None and ((cfg.checkpoint_interval and n % cfg.checkpoint_interval == 0)
+                                         or n == cfg.steps)
 
     def _evaluate(self, rebuild):
         t0 = self._tick()
@@ -328,7 +366,11 @@ class _Run:
         st.p.copy_(from_modes(self.C, Pm))
         st.step = 0
         self._evaluate(rebuild=True)
+        if self.bias is not None:  # startup: one evaluation and one update at step 0
+            self.bias.setup(st, self.config.timestep, restart=False)
+            self._bias_eval(0, checkpoint=False)
         self._check_finite(None, startup=True)
+        self._bias_commit(0)
 
     def _restore(self, path):
         import torch
@@ -357,6 +399,11 @@ class _Run:
         self.E = torch.as_tensor(arrays["energy"], device=dev)
         self.F = torch.as_tensor(arrays["forces"], device=dev)
         ckpt.truncate_outputs({str(self.dir / k): v for k, v in meta.get("outputs", {}).items()})
+        if self.bias is not None:
+            files = {f.name: f for f in (path / "files").iterdir()} if (path / "files").is_dir() else {}
+            self.bias.restore(files, meta.get("bias_outputs", {}), st.step, st, self.config.timestep)
+            self.B = torch.as_tensor(arrays["bias_energy"], device=dev)  # the bootstrap's forces are discarded
+            self.Fb = torch.as_tensor(arrays["bias_forces"], device=dev)
         self.forces.rebuild(st, wrap=False)
         if self.stats is not None:
             self.stats.restarted_from = st.step
@@ -366,9 +413,9 @@ class _Run:
         import torch
 
         st = self.state
-        bad_atom = ~torch.isfinite(self.F).all(-1).all(0)
+        bad_atom = ~torch.isfinite(self.F).all(-1).all(0) | ~torch.isfinite(self.Fb).all(-1)
         bad = st.walker_sum(bad_atom.to(torch.float64)) > 0
-        bad |= ~torch.isfinite(self.E).all(0)
+        bad |= ~torch.isfinite(self.E).all(0) | ~torch.isfinite(self.B)
         if not bool(bad.any()):
             return
         walkers = torch.nonzero(bad).flatten().tolist()
@@ -379,7 +426,7 @@ class _Run:
 
     def _log(self):
         st = self.state
-        est = estimators(st, self.E, self.F, self.heat)
+        est = estimators(st, self.E, self.F, self.heat, None if self.bias is None else self.B)
         rows = np.zeros(st.W, dtype=LOG_DTYPE)
         rows["step"] = st.step
         rows["time"] = st.step * self.config.timestep
@@ -422,12 +469,18 @@ class _Run:
             if p.exists():
                 outputs[str(p.relative_to(self.dir))] = p.stat().st_size
         arrays = {"q": st.q, "p": st.p, "masses": st.masses, "image": st.image, "cells": st.cells,
-                  "temperature": st.temperature, "energy": self.E, "forces": self.F, "heat": self.heat}
+                  "temperature": st.temperature, "energy": self.E, "forces": self.F, "heat": self.heat,
+                  "bias_energy": self.B, "bias_forces": self.Fb}
         arrays = {k: v.detach().cpu().numpy() for k, v in arrays.items()}
         arrays.update(numbers=st.numbers, pbc=st.pbc, walker_ids=st.walker_ids, offsets=st.offsets)
         meta = {"config": self.config.to_dict(), "outputs": outputs,
                 "failed": {str(k): int(v[0]) for k, v in self.failed.items()}}
-        ckpt.save(self.dir, st.step, arrays, meta, keep=self.keep)
+        files = None
+        if self.bias is not None:
+            meta["bias_outputs"] = self.bias.outputs()
+            meta["bias_last_update"] = st.step
+            files = self.bias.snapshots()
+        ckpt.save(self.dir, st.step, arrays, meta, files=files, keep=self.keep)
 
     # ------------------------------------------------------------------ main loop
     def execute(self):
@@ -457,6 +510,7 @@ class _Run:
             rebuild = bool(self.forces.skin_bound(st) >= self.skin)
             self._tock("neighbours", t0)
             self._evaluate(rebuild)
+            self._bias_eval(n, self._checkpoint_due(n))
             t0 = self._tick()
             self._kick(h)
             self._o_step(2 * n + 1)
@@ -465,13 +519,14 @@ class _Run:
             self._check_finite(snapshot)
             if not self.state.W:
                 break
+            self._bias_commit(n)
             t0 = self._tick()
             last = n == cfg.steps
             if cfg.log_interval and (n % cfg.log_interval == 0 or last):
                 self._log()
             if cfg.trajectory_interval and n % cfg.trajectory_interval == 0:
                 self._frame()
-            if self.dir is not None and ((cfg.checkpoint_interval and n % cfg.checkpoint_interval == 0) or last):
+            if self._checkpoint_due(n):
                 self._checkpoint()
             self._tock("io", t0)
             if self.stats is not None:

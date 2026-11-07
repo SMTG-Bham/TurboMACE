@@ -1,0 +1,131 @@
+"""Biases on the ring-polymer centroid (#60).
+
+A physical bias ``B`` on the Cartesian centroids ``qbar = (1/P) sum_s q_s`` enters the path-integral Hamiltonian
+as ``H_P + P B(qbar)``. Sampled at ``exp(-beta H_P / P)`` this weights the centroid by ``exp(-beta B(qbar))``, the
+physical bias at the physical temperature, and the force on every bead is ``-d(P B)/dq_s = -dB/dqbar``: **the full
+centroid force on every bead, not divided by P**. The physical ``B`` is reported (log field ``bias``) separately
+from ``P B`` (``bias_ext``). A free-energy profile along a CV of the centroids is a centroid PMF, which in general
+differs from the profile of the same CV evaluated bead by bead.
+
+The driver calls a bias at fixed points of each step (:func:`turbomace.pimd.pimd`):
+
+1. ``setup(state, timestep_fs, restart)`` once, after the walkers are known;
+2. ``evaluate(step, state, checkpoint)`` once per step, after the model's forces (including any force-only retries)
+   and before the second half kick: the bias energy ``[W]`` and the force on each centroid ``[A, 3]`` (device
+   tensors), plus ``dB/dstrain`` ``[W, 3, 3]`` or ``None``; ``checkpoint`` asks history-keeping biases to flush;
+3. ``commit(step)`` exactly once per step, after the momenta and the thermostat are final: the bias may now change
+   its state (deposit a hill); the force already used is never recomputed;
+4. at checkpoints, ``outputs()`` (files whose size must be restored on restart) and ``snapshots()`` (files copied
+   into the checkpoint); on restart ``restore(files, sizes, step, state)`` before stepping on;
+5. ``drop(walkers)`` when walkers stop, ``close()`` at the end (also on errors).
+
+:class:`DistanceRestraint` is a harmonic restraint on one centroid distance per walker, evaluated on the device;
+:class:`turbomace.pimd.plumed.PlumedBias` drives PLUMED.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+__all__ = ["CentroidBias", "DistanceRestraint"]
+
+
+class CentroidBias:
+    """Base of centroid biases (see the module docstring for the call sequence)."""
+
+    def describe(self) -> dict:
+        """JSON record for the run configuration (a restart refuses a different one)."""
+        return {"type": type(self).__name__}
+
+    def setup(self, state, timestep_fs: float, restart: bool = False) -> None:
+        pass
+
+    def evaluate(self, step: int, state, checkpoint: bool = False):
+        raise NotImplementedError
+
+    def commit(self, step: int) -> None:
+        pass
+
+    def outputs(self) -> dict:
+        return {}
+
+    def snapshots(self) -> dict:
+        return {}
+
+    def restore(self, files: dict, sizes: dict, step: int, state) -> None:
+        pass
+
+    def drop(self, walkers) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+class DistanceRestraint(CentroidBias):
+    """``kappa/2 (|qbar_j - qbar_i| - at)^2`` on the distance between the centroids of atoms ``i`` and ``j``
+    (0-based, the same in every walker).
+
+    Parameters
+    ----------
+    i, j : int
+        Atom indices within each walker.
+    at : float or sequence of float
+        Centre (Angstrom), one or one per walker (umbrella windows without PLUMED).
+    kappa : float
+        Force constant (eV/Angstrom^2).
+    pbc : bool
+        Use the minimum image in periodic walkers (default ``False``: the plain distance of the continuous
+        centroids, like PLUMED's ``NOPBC``).
+    """
+
+    def __init__(self, i: int, j: int, at, kappa: float, pbc: bool = False):
+        from .._validation import positive
+
+        if int(i) == int(j) or int(i) < 0 or int(j) < 0:
+            raise ValueError("i and j must be two different non-negative atom indices")
+        self.i, self.j = int(i), int(j)
+        self.at = np.atleast_1d(np.asarray(at, dtype=np.float64))
+        self.kappa = positive("kappa", kappa)
+        self.pbc = bool(pbc)
+        self._at = None
+
+    def describe(self) -> dict:
+        return {"type": "DistanceRestraint", "i": self.i, "j": self.j, "at": self.at.tolist(), "kappa": self.kappa,
+                "pbc": self.pbc}
+
+    def setup(self, state, timestep_fs, restart=False):
+        import torch
+
+        if (state.counts() <= max(self.i, self.j)).any():
+            raise ValueError("a walker has fewer atoms than the restraint's indices")
+        if len(self.at) not in (1, state.W):
+            raise ValueError(f"at must have one value or one per walker ({state.W}), got {len(self.at)}")
+        at = np.ascontiguousarray(np.broadcast_to(self.at, (state.W,)))
+        self._at = torch.as_tensor(at, dtype=torch.float64, device=state.device)
+
+    def evaluate(self, step, state, checkpoint=False):
+        import torch
+
+        off = torch.as_tensor(state.offsets[:-1], dtype=torch.int64, device=state.device)
+        c = state.centroid()
+        d = c[off + self.j] - c[off + self.i]
+        if self.pbc and state.pbc.any():
+            cinv = torch.linalg.inv(state.cells)
+            frac = torch.einsum("wi,wij->wj", d, cinv)
+            mic = torch.einsum("wi,wij->wj", torch.round(frac), state.cells)
+            per = torch.as_tensor(state.pbc, device=state.device)[:, None]
+            d = torch.where(per, d - mic, d)
+        r = torch.linalg.vector_norm(d, dim=-1)
+        x = r - self._at
+        energy = 0.5 * self.kappa * x * x
+        g = (self.kappa * x / r)[:, None] * d  # dB/d(qbar_j)
+        forces = torch.zeros_like(c)
+        forces.index_add_(0, off + self.j, -g)
+        forces.index_add_(0, off + self.i, g)
+        strain = d[:, :, None] * g[:, None, :]
+        return energy, forces, 0.5 * (strain + strain.transpose(1, 2))
+
+    def drop(self, walkers):
+        keep = np.setdiff1d(np.arange(len(self._at)), np.asarray(walkers, dtype=np.int64))
+        self._at = self._at[keep.tolist()]
