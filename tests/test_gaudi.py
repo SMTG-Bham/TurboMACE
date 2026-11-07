@@ -52,6 +52,21 @@ def test_energy_forces_against_cpu(model, case):
         assert np.abs(r["forces"] - z[f"ref/{ref}/forces"]).max() < TOL_F, ref
 
 
+def test_stress_against_cpu(model):
+    atoms, z = atoms_of("mp0_864")
+    r = model.compute(atoms, stress=True)
+    for ref in ("cpu_fp64_exact", "cpu_fp32_spline"):
+        assert np.abs(r["stress"] - z[f"ref/{ref}/stress"].reshape(3, 3)).max() < 2e-5, ref
+
+
+def test_atom_order_does_not_matter(model):
+    atoms, _ = atoms_of("mp0_ops_108")
+    perm = np.random.default_rng(1).permutation(len(atoms))
+    a, b = model.compute(atoms), model.compute(atoms[perm])
+    assert abs(a["energy"] - b["energy"]) < 1e-6
+    assert np.abs(a["forces"][perm] - b["forces"]).max() < 1e-5
+
+
 def test_repeated_calls_are_identical(model):
     atoms, _ = atoms_of("mp0_ops_108")
     a, b = model.compute(atoms), model.compute(atoms)

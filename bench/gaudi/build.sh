@@ -31,7 +31,7 @@ glue tm_bench "$SRC/tm_bench_glue.cpp"
 
 # Runtime of the Gaudi backend prototype (python/turbomace/gaudi): a C API over libSynapse.
 $CXX -O2 -std=c++17 -Wall -fPIC -shared -I"$SYN_INC" -I"$SRC" "$ROOT/cpp/src/gaudi/runtime.cpp" -L"$SYN_LIB" \
-    -Wl,-rpath,"$SYN_LIB" -lSynapse -ldl -o "$OUT/libtm_gaudi_rt.so"
+    -Wl,-rpath,"$SYN_LIB" -lSynapse -ldl -lpthread -o "$OUT/libtm_gaudi_rt.so"
 
 for prog in e0_smoke e1_custom e2_bandwidth run_node; do
     $CXX -O2 -std=c++17 -Wall -I"$SYN_INC" "$SRC/$prog.cpp" -L"$SYN_LIB" -Wl,-rpath,"$SYN_LIB" -lSynapse -ldl \

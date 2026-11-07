@@ -56,6 +56,11 @@ class Runtime:
         L.tmg_pinned_free.argtypes = [vp]
         L.tmg_d2h_pinned.argtypes = [u64, vp, u64]
         L.tmg_node_free.argtypes = [vp]
+        L.tmg_transpose.argtypes, L.tmg_transpose.restype = [u64, u64], vp
+        L.tmg_h2d_pinned.argtypes = [vp, u64, u64]
+        i64, i32 = ctypes.c_int64, ctypes.c_int32
+        L.tmg_graph_prep.argtypes = [i64, i64, vp, vp, vp, vp, vp, ctypes.c_double, i32, i32,
+                                     vp, vp, vp, vp, vp, vp, vp]
         self.L = L
         self._closed = False
         self._check(L.tmg_init(os.path.join(d, "libtm_bench.so").encode()))
@@ -141,6 +146,36 @@ class Runtime:
     def d2h_pinned(self, addr: int, out: np.ndarray) -> np.ndarray:
         self._check(self.L.tmg_d2h_pinned(addr, out.ctypes.data, out.nbytes))
         return out
+
+    def h2d_pinned(self, arr: np.ndarray, addr: int) -> None:
+        """Upload from pinned memory (an array from :meth:`pinned`), no staging copy."""
+        self._check(self.L.tmg_h2d_pinned(arr.ctypes.data, addr, arr.nbytes))
+
+    def transpose(self, d0: int, d1: int) -> int:
+        """Compiled fp32 transpose [d0, d1] -> [d1, d0] (dims fastest first); launch (in, out)."""
+        sig = ("transpose", int(d0), int(d1))
+        if sig not in self._nodes:
+            h = self.L.tmg_transpose(int(d0), int(d1))
+            if not h:
+                raise GaudiError(self.L.tmg_error().decode())
+            self._nodes[sig] = h
+        return self._nodes[sig]
+
+    def graph_prep(self, pos, cell, i, j, S, h: float, n_int: int, out: dict, threads: int = 0) -> None:
+        """Host graph arrays from the native full list (i ascending): see tmg_graph_prep. ``out``
+        holds preallocated arrays vec [3, E] f32, erow [E] i32, et [E] f32, snd [E] i32,
+        rptr [N+1] i32, sedge [E] i32, sptr [N+1] i32 (pinned or not)."""
+        pos = np.ascontiguousarray(pos, np.float64)
+        cell = np.ascontiguousarray(cell, np.float64)
+        i = np.ascontiguousarray(i, np.int32)
+        j = np.ascontiguousarray(j, np.int32)
+        S = np.ascontiguousarray(S, np.int32)
+        N, E = len(pos), len(i)
+        threads = threads or min(64, os.cpu_count() or 1, len(os.sched_getaffinity(0)))
+        p = lambda a: a.ctypes.data
+        self._check(self.L.tmg_graph_prep(N, E, p(pos), p(cell), p(i), p(j), p(S), float(h), int(n_int),
+                                          int(threads), p(out["vec"]), p(out["erow"]), p(out["et"]),
+                                          p(out["snd"]), p(out["rptr"]), p(out["sedge"]), p(out["sptr"])))
 
     def gemm(self, M: int, K: int, Nc: int, ta: bool = False, tb: bool = False) -> int:
         """Compiled fp32 GEMM C[M, Nc] = op(A) op(B) on the matrix engine (see tmg_gemm); launch (A, B, C)."""

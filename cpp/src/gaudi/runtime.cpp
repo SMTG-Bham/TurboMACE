@@ -6,9 +6,12 @@
 // needs the glue library loaded before synInitialize, which tmg_init does).
 #include "bench_util.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 using namespace tmg;
 
@@ -174,6 +177,116 @@ __attribute__((visibility("default"))) void* tmg_gemm(uint64_t M, uint64_t K, ui
     return nullptr;
   g_nodes.push_back(node.get());
   return node.release();
+}
+
+// One fp32 transpose node: in [d0, d1] (fastest first) -> out [d1, d0]. Launch with (in, out).
+__attribute__((visibility("default"))) void* tmg_transpose(uint64_t d0, uint64_t d1) {
+  auto node = std::make_unique<Node>();
+  if (guard([&] {
+        node->graph = std::make_unique<Graph>();
+        node->n_in = 1;
+        node->n_out = 1;
+        node->names = {"in0", "out1"};
+        auto ti = node->graph->tensor("in0", {d0, d1}, syn_type_single, true);
+        auto to = node->graph->tensor("out1", {d1, d0}, syn_type_single, true);
+        synTransposeParams tp{};
+        tp.permutation[0] = TPD_Width;
+        tp.permutation[1] = TPD_Channel;
+        for (int i = 2; i < MAX_DIMENSIONS_NUM; ++i) tp.permutation[i] = TransposePermutationDim(i);
+        tp.tensorDim = 2;
+        node->graph->node("transpose", "t", {ti}, {to}, &tp, sizeof(tp));
+        node->recipe = std::make_unique<Recipe>(*g_dev, *node->graph, "tm_transpose");
+      }))
+    return nullptr;
+  g_nodes.push_back(node.get());
+  return node.release();
+}
+
+// Host-to-device copy straight from pinned memory (tmg_pinned), no staging copy.
+__attribute__((visibility("default"))) int tmg_h2d_pinned(const void* pinned, uint64_t dev, uint64_t bytes) {
+  return guard([&] {
+    g_dev->h2d(pinned, dev, bytes);
+    g_dev->sync();
+  });
+}
+
+// Host graph preparation for one neighbour list (no device involved), threaded with std::thread.
+// Input: the native full list (i, j, S) with i ascending and pos[j] - pos[i] + S @ cell the pair
+// vector. The list is symmetric, so it is read with receiver = i, sender = j and vector
+// pos[i] - pos[j] - S @ cell: the same edge set, already grouped by receiver (no sort).
+// Outputs (any host memory, typically pinned):
+//   vec [3, E] float32 rows x, y, z (computed in float64, rounded once)
+//   erow [E] int32, et [E] float32: spline interval floor(r / h) in [0, n_int - 1] and r / h - erow
+//   snd [E] int32 (copy of j); rptr [N + 1]; sedge [E], sptr [N + 1]: edges grouped by sender,
+//   stable (a counting sort), so every segment sum over them runs in a fixed order.
+__attribute__((visibility("default"))) int tmg_graph_prep(
+    int64_t N, int64_t E, const double* pos, const double* cell, const int32_t* ii, const int32_t* jj,
+    const int32_t* S, double h, int32_t n_int, int32_t n_threads, float* vec, int32_t* erow, float* et,
+    int32_t* snd, int32_t* rptr, int32_t* sedge, int32_t* sptr) {
+  return guard([&] {
+    const int T = std::max(1, std::min<int>(n_threads, 64));
+    auto par = [&](auto&& f) {
+      std::vector<std::thread> th;
+      for (int b = 1; b < T; ++b) th.emplace_back(f, b);
+      f(0);
+      for (auto& t : th) t.join();
+    };
+    std::vector<std::string> err(T);
+    par([&](int b) {
+      const int64_t e0 = E * b / T, e1 = E * (b + 1) / T;
+      for (int64_t e = e0; e < e1; ++e) {
+        const int64_t i = ii[e], j = jj[e];
+        if (i < 0 || i >= N || j < 0 || j >= N || (e > 0 && ii[e - 1] > ii[e])) {
+          err[b] = "graph prep: receiver indices out of range or not ascending";
+          return;
+        }
+        double v[3], r2 = 0;
+        for (int k = 0; k < 3; ++k) {
+          const double sh = S[3 * e] * cell[k] + S[3 * e + 1] * cell[3 + k] + S[3 * e + 2] * cell[6 + k];
+          v[k] = pos[3 * i + k] - pos[3 * j + k] - sh;
+          r2 += v[k] * v[k];
+          vec[k * E + e] = float(v[k]);
+        }
+        const double x = std::sqrt(r2) / h;
+        int64_t row = int64_t(std::floor(x));
+        row = row < 0 ? 0 : (row >= n_int ? n_int - 1 : row);
+        erow[e] = int32_t(row);
+        et[e] = float(x - double(row));
+        snd[e] = int32_t(j);
+      }
+    });
+    for (auto& s : err)
+      if (!s.empty()) throw std::runtime_error(s);
+    // receiver CSR (ii ascending)
+    {
+      int64_t e = 0;
+      for (int64_t n = 0; n <= N; ++n) {
+        while (e < E && ii[e] < n) ++e;
+        rptr[n] = int32_t(e);
+      }
+    }
+    // sender grouping: per-block counts, offsets, stable scatter
+    std::vector<int32_t> cnt(size_t(T) * size_t(N), 0);
+    par([&](int b) {
+      int32_t* c = cnt.data() + size_t(b) * N;
+      for (int64_t e = E * b / T; e < E * (b + 1) / T; ++e) ++c[jj[e]];
+    });
+    int64_t run = 0;
+    for (int64_t n = 0; n < N; ++n) {
+      sptr[n] = int32_t(run);
+      for (int b = 0; b < T; ++b) {
+        int32_t& c = cnt[size_t(b) * N + n];
+        const int32_t k = c;
+        c = int32_t(run);
+        run += k;
+      }
+    }
+    sptr[N] = int32_t(run);
+    par([&](int b) {
+      int32_t* c = cnt.data() + size_t(b) * N;
+      for (int64_t e = E * b / T; e < E * (b + 1) / T; ++e) sedge[c[jj[e]]++] = int32_t(e);
+    });
+  });
 }
 
 __attribute__((visibility("default"))) int tmg_launch(void* h, const uint64_t* addrs) {
