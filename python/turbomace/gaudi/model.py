@@ -148,7 +148,9 @@ class GaudiSymcon:
         rt = model.rt
         op = model.program.ops[op_index]
         self.spec = spec = gen_symcon.symcon_spec(model.program, op_index)
-        self.k_fwd = rt.kernel(gen_symcon.generate_symcon_forward(spec)[0])
+        fp = gen_symcon.forward_parts(spec)
+        self.fwd_parts = [(b, rt.kernel(gen_symcon.generate_symcon_forward_part(spec, b, ks, j == 0 or fp[j - 1][0] != b)[0]))
+                          for j, (b, ks) in enumerate(fp)]
         self.parts = [(b, rt.kernel(gen_symcon.generate_symcon_backward(spec, b, ms, j == 0)[0]))
                       for j, (b, ms) in enumerate(gen_symcon.backward_parts(spec))]
         self.buf = Buffers(rt)
@@ -166,10 +168,10 @@ class GaudiSymcon:
         N, C, nn = self._common()
         self.xa = Xa
         out = self.buf.get("out", N * s.rows_out * C * 4)
-        tens = [([C, N * s.rows_in], "f32"), ([N], "i32")] + [([C, rows], "f32") for _, rows in self.W] + \
-            [([nn + 1], "i32"), ([C, N * s.rows_out], "f32")]
-        rt.launch(rt.node(self.k_fwd, [nn], [N], tens, len(tens) - 1),
-                  [Xa, m.dSpc, *[a for a, _ in self.W], m.dNchunks, out])
+        for b, key in self.fwd_parts:
+            tens = [([C, N * s.rows_in], "f32"), ([N], "i32"), ([C, self.W[b][1]], "f32"), ([nn + 1], "i32"),
+                    ([C, N * s.rows_out], "f32")]
+            rt.launch(rt.node(key, [nn], [N], tens, 4), [Xa, m.dSpc, self.W[b][0], m.dNchunks, out])
         return out
 
     def backward_dev(self, Ga: int) -> int:

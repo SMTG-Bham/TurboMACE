@@ -25,8 +25,9 @@ skipped without a card, the runtime or the fixtures).
 - **On the card,** fp32 TPC kernels generated per model:
   - both convs: forward, receiver pass and sender segment sum, with the radial functions
     evaluated from spline tables inside the kernels (the R0 path);
-  - both symmetric contractions: forward, and the backward split into kernels of at most 96
-    monomials;
+  - both symmetric contractions: the forward split by ranges of k into parts whose per-node body
+    stays small, the backward split into kernels of at most 64 monomials; each body loops over the
+    64-channel blocks at run time (see "Instruction-cache limit" below);
   - every linear as MME GEMMs, one per path; element-dependent linears as one GEMM per element
     present over its rows (the atoms are sorted by element, so each element's rows are
     contiguous); several paths into one output block summed by a flat TPC add;
@@ -93,16 +94,15 @@ Repeated calls are bitwise identical, and the host chunking does not change the 
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
 |---|---|---|---|---|
 | 108 (8,424) | 7 ms | 15k | | |
-| 864 (67,394) | 15 ms | 58k | 0.173 s | about 4 ms |
-| 10,976 (856,166) | 0.123 s | 89k | 0.813 s | about 30–45 ms |
-| 97,556 (7.6M) | 1.04 s | 94k | 8.50 s | about 0.25–0.37 s |
+| 864 (67,394) | 10 ms | 86k | 0.173 s | about 4 ms |
+| 10,976 (856,166) | 0.082 s | 134k | 0.813 s | about 30–45 ms |
+| 97,556 (7.6M) | 0.69 s | 142k | 8.50 s | about 0.25–0.37 s |
 
 The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a
 batched-relaxation fit of 3 ms + 3.75 µs/atom, and 2.57 µs/atom for one 400k-atom structure.
-**The Gaudi step is about 3–4× slower than the A100 at 10k–100k atoms** (20–35× on 6 November).
+**The Gaudi step is about 2–2.7× slower than the A100 at 10k–100k atoms** (20–35× on 6 November).
 At 97,556 atoms the step is about 0.1 s on the host (neighbour list, graph preparation, uploads)
-and about 0.93 s of device work, of which the convs are about 0.48 s and the layer-1 symmetric
-contraction about 0.39 s.
+and about 0.58 s of device work, of which the convs are about 0.48 s.
 
 How the 10,976-atom step came down (6 November):
 
@@ -118,6 +118,7 @@ How the 10,976-atom step came down (6 November):
 | Geometry, dE/dvec, forces and virial on the card; host graph prep without sorts (7 November) | 0.41–0.52 s |
 | Linears, element linears, adds, activation and readout on the card; device backward, no torch autograd | 0.163 s |
 | Threaded neighbour list in the runtime, graph prep from its buffers | 0.123 s |
+| Symmetric-contraction kernels under the instruction-cache limit | 0.082 s |
 
 Neighbour list at 97,556 atoms (7.6M edges, 18 hyperthreads = 9 cores): native 0.37–0.40 s
 (0.60 s on one thread); `tmg_neighbors` 0.6 s on one thread, 0.032 s for the search on 18, 0.051 s
@@ -147,10 +148,25 @@ row except the neighbour list and the kernels is gone now):
 - symmetric contraction, layer 1: forward 24.7 ms, backward 19.2 ms (5 parts), about 4 µs per atom;
 - symmetric contraction, layer 2: forward 0.2 ms, backward 0.5 ms.
 
-The layer-1 symmetric contraction is a first, untuned version. On the A100 the whole symmetric
-contraction costs about 0.14 µs per atom (55 ms at 397k atoms, `PERF_NOTES.md`), so this kernel
-is about 30× slower, against 1.4–1.8× for the convs. It needs its own tuning pass: per-term VLM
-read-modify-write of the accumulators, and five backward parts that each reload the inputs. Running the host segments in float32 changes nothing (4.56 s) and
+**Instruction-cache limit (7 November).** The layer-1 symmetric contraction above was 26 ms
+forward and 20 ms backward, 10× its static bundle count. A TPC kernel whose per-node loop body is
+longer than about 2800 bundles (90 KB of code) runs 7–12× slower than its bundles predict, because the
+body no longer fits the instruction cache:
+
+| Kernel (10,976 atoms) | Body bundles | Predicted | Measured |
+|---|---|---|---|
+| backward part 1 | 2,822 | 0.76 ms | 0.77 ms |
+| backward part 2 | 3,259 | 0.88 ms | 6.2 ms |
+| backward part 3 | 3,895 | 1.05 ms | 12.4 ms |
+| forward (both channel blocks unrolled) | 9,293 | 2.5 ms | 26.1 ms |
+
+Every symmetric-contraction kernel now loops over the 64-channel blocks at run time (one copy of
+the body) and is split so that each body stays below about 2000 bundles (`gen_symcon.BODY_BUDGET`,
+`forward_parts`, `backward_parts`). Layer 1: forward 26.1 → 2.08 ms (3 + 2 parts of 333–1933
+bundles), backward 20.0 → 3.22 ms (7 parts); layer 2: 0.31 and 0.64 ms. That is about 0.5 µs per
+atom for the whole contraction, against about 0.14 µs on the A100. The conv kernels are below the
+limit (the largest, the layer-2 receiver pass, is 1355 bundles). Any new generator must keep its
+loop bodies under the limit too. Running the host segments in float32 changes nothing (4.56 s) and
 loses an order of magnitude in accuracy (1e-7 eV/atom), so they stay float64. The fix is to keep
 values on the card (next stages 1–2). The first
 call at a new size compiles recipes (milliseconds each). A cold kernel cache compiles the
@@ -166,7 +182,7 @@ layer-1 symmetric-contraction kernels for about 25 s; later loads reuse `build/g
 - The fp32 tables need the device memory for `[E, …]` buffers; nothing is tiled.
 
 **Next stages (towards G2 exit and G3):**
-1. Tune the layer-1 symmetric contraction (0.39 s at 97k atoms); R1 radial path.
+1. R1 radial path; per-edge gradients without the transposes.
 2. Batches; `turbomace.load(..., device="hpu")`, graph-change handling and a recipe disk cache
    (G3).
 
