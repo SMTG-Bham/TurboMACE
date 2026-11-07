@@ -57,6 +57,27 @@ plots below are generated from the archived results by `python -m bench.report`.
 :relative-images:
 ```
 
+## Path-integral MD
+
+`turbomace.pimd.pimd` ({doc}`guide/pimd`) evaluates every bead of every walker in one engine call per step, so
+its force cost is that of classical MD on `P x N` atoms. On top of that it pays a fixed cost per step for the
+ring polymer: four normal-mode products, two thermostat draws and two host synchronisations (neighbour-list check
+and non-finite check). `python -m bench.pimd` measures both against `turbomace.md` on `P` replicas of the same
+box (MACE-OFF23 small, fp32, liquid-density water, one RTX 4080 SUPER, 0.25 fs, PILE-L):
+
+| Water box | Beads | ms per step | Bead-atom steps/s | Classical MD, P replicas (ms) | Ratio |
+| --- | --- | --- | --- | --- | --- |
+| 32 molecules (96 atoms) | 8 | 2.27 | 3.4e5 | 1.30 | 1.75 |
+| 32 molecules | 32 | 4.99 | 6.2e5 | 4.13 | 1.21 |
+| 64 molecules (192 atoms) | 8 | 2.80 | 5.5e5 | 1.70 | 1.65 |
+| 64 molecules | 32 | 6.59 | 9.3e5 | 6.57 | 1.00 |
+
+The ring-polymer part takes about 0.55 ms per step (propagation and noise) whatever the size. It dominates small
+cases and vanishes into the force cost from a few thousand bead atoms. Capturing it as a CUDA graph and syncing
+less often are tracked in issue #67. A PLUMED bias adds one centroid copy to the host per step, plus PLUMED's
+own time per walker. `pimd(..., return_stats=True)` times the stages separately (forces, neighbours,
+propagation, bias, output; each with a device sync, so use it for profiles, not for totals).
+
 ## Choosing settings for speed
 
 | Setting | Faster choice | Cost |

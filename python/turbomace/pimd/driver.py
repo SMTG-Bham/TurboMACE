@@ -31,7 +31,7 @@ from .config import PIMDConfig, array_digest, model_identity
 from .estimators import FIELDS, estimators, radius_of_gyration
 from .bias import CentroidBias
 from .forces import BeadForces
-from .noise import INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, mode_keys, normals
+from .noise import INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, hashed_keys, mode_keys, normals
 from .normal_modes import free_ring_coefficients, free_ring_step, from_modes, to_modes, transform
 from .state import RingPolymerState, resolve_masses
 from .thermostats import PILE, check_thermostat, mode_frequencies
@@ -149,7 +149,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     skin : float
         Verlet skin (Angstrom).
     max_atoms : int, optional
-        Atoms per force call (default: the device's budget); larger runs are split into microbatches of whole beads.
+        Atoms per force call (default: every bead of every walker in one call; a CUDA out-of-memory error halves
+        it); larger runs are split into microbatches of whole beads.
     log_interval, trajectory_interval : int
         Log every this many steps (and at the start and the end; 0: never) and keep centroids every this many steps
         (0: none).
@@ -259,9 +260,10 @@ class _Run:
                                  [self.charges[self.all_ids.index(int(i))] for i in st.walker_ids])
         self.omega = mode_frequencies(self.P, st.temperature, st.walker)
         self.coeff = free_ring_coefficients(self.omega, st.masses, self.dt)
-        self.keys = mode_keys(_atom_ids(st), st.local, self.P, st.device)
+        self.keys = hashed_keys(mode_keys(_atom_ids(st), st.local, self.P, st.device))
         self.ocoeff = None if self.thermostat is None else self.thermostat.coefficients(
             self.omega, st.masses, st.kt_atom(), self.P, 0.5 * self.dt)
+        self.half_inv_mass = 0.5 / st.masses
 
     def _drop(self, bad_walkers, snapshot):
         """Stop the walkers ``bad_walkers`` (indices) at ``snapshot`` and continue with the others."""
@@ -275,7 +277,7 @@ class _Run:
         import torch
 
         widx = torch.as_tensor(keep, dtype=torch.int64, device=st.device)
-        self.heat = self.heat[widx]
+        heat = self.heat[widx]
         self.E = self.E[:, widx] if self.E is not None else None
         aidx = torch.as_tensor(np.concatenate([np.arange(st.offsets[w], st.offsets[w + 1]) for w in keep])
                                if keep else np.zeros(0, dtype=np.int64), dtype=torch.int64, device=st.device)
@@ -284,24 +286,31 @@ class _Run:
         if self.bias is not None:
             self.bias.drop(bad_walkers)
         self.state = st.select(keep)
+        self.heat = heat
         if keep:
             self._setup()
 
     # ------------------------------------------------------------------ integrator pieces
-    def _kinetic_modes(self, Pm):
-        st = self.state
-        return st.walker_sum((Pm * Pm).sum(-1).sum(0) / (2.0 * st.masses))
-
     def _o_step(self, counter):
         if self.ocoeff is None:
             return
         st = self.state
         c, sigma = self.ocoeff
         Pm = to_modes(self.C, st.p)
-        k0 = self._kinetic_modes(Pm)
-        Pm.mul_(c).addcmul_(normals(self.keys, self.config.seed, THERMOSTAT, counter), sigma)
-        self.heat += k0 - self._kinetic_modes(Pm)
+        self.heat_atom.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass)  # kinetic energy before ...
+        Pm.mul_(c).addcmul_(normals(self.keys, self.config.seed, THERMOSTAT, counter, hashed=True), sigma)
+        self.heat_atom.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass, value=-1.0)  # ... minus after
         st.p.copy_(from_modes(self.C, Pm))
+
+    @property
+    def heat(self):
+        """Energy the thermostat removed, per walker [W] (eV)."""
+        return self.heat_atom_base + self.state.walker_sum(self.heat_atom)
+
+    @heat.setter
+    def heat(self, value):
+        self.heat_atom_base = value
+        self.heat_atom = self.state.q.new_zeros(self.state.A)
 
     def _kick(self, h):
         self.state.p.add_(self.F, alpha=h)
@@ -356,13 +365,14 @@ class _Run:
         m = st.masses
         if self.config.init == "free" and self.P > 1:
             Q = to_modes(self.C, st.q)
-            xi = normals(self.keys, self.config.seed, INIT_POSITIONS, 0)
+            xi = normals(self.keys, self.config.seed, INIT_POSITIONS, 0, hashed=True)
             w = torch.where(self.omega > 0, self.omega, torch.ones_like(self.omega))
             sd = torch.sqrt(self.P * kt[None, :] / (m[None, :] * w * w))
             sd[0] = 0.0
             Q.addcmul_(xi, sd[..., None])
             st.q.copy_(from_modes(self.C, Q))
-        Pm = normals(self.keys, self.config.seed, INIT_MOMENTA, 0) * torch.sqrt(m * self.P * kt)[None, :, None]
+        Pm = normals(self.keys, self.config.seed, INIT_MOMENTA, 0, hashed=True) * \
+            torch.sqrt(m * self.P * kt)[None, :, None]
         st.p.copy_(from_modes(self.C, Pm))
         st.step = 0
         self._evaluate(rebuild=True)
@@ -395,7 +405,8 @@ class _Run:
         for wid, step in failed.items():
             self.failed[wid] = (step, None, None)
         self._setup()
-        self.heat = torch.as_tensor(arrays["heat"], device=dev)
+        self.heat_atom_base = torch.as_tensor(arrays["heat_base"], device=dev)
+        self.heat_atom = torch.as_tensor(arrays["heat_atom"], device=dev)
         self.E = torch.as_tensor(arrays["energy"], device=dev)
         self.F = torch.as_tensor(arrays["forces"], device=dev)
         ckpt.truncate_outputs({str(self.dir / k): v for k, v in meta.get("outputs", {}).items()})
@@ -470,6 +481,7 @@ class _Run:
                 outputs[str(p.relative_to(self.dir))] = p.stat().st_size
         arrays = {"q": st.q, "p": st.p, "masses": st.masses, "image": st.image, "cells": st.cells,
                   "temperature": st.temperature, "energy": self.E, "forces": self.F, "heat": self.heat,
+                  "heat_base": self.heat_atom_base, "heat_atom": self.heat_atom,
                   "bias_energy": self.B, "bias_forces": self.Fb}
         arrays = {k: v.detach().cpu().numpy() for k, v in arrays.items()}
         arrays.update(numbers=st.numbers, pbc=st.pbc, walker_ids=st.walker_ids, offsets=st.offsets)

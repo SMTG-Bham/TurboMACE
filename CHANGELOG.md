@@ -6,6 +6,31 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: one force call per step by default, faster noise, CUDA tests (#59, part of #67)
+
+- **One force call by default.** `pimd` and `BeadForces` now evaluate every bead of every walker in a single
+  engine call unless `max_atoms` is given. The engine owns its graph and tiles large calls itself, and a CUDA
+  out-of-memory error still halves the microbatch. Before, the conservative device budget of `turbomace.md`
+  split 6144 bead atoms into three microbatches with explicit edges.
+- **Faster noise:** the counter-based draws hash the keys once per run and compute the six uniforms of a key as
+  one tensor. A draw is about 20 kernels instead of about 110, 0.11 ms instead of 0.51 ms on the RTX 4080 SUPER,
+  and gives the same numbers.
+- **Thermostat heat** is accumulated per atom and reduced per walker only when logged, with both parts
+  checkpointed, so restarts stay bit for bit.
+- **Speed:** MACE-OFF23 small fp32 water, RTX 4080 SUPER, ms per step before -> after:
+
+  | Case | Before | After |
+  | --- | --- | --- |
+  | 64 molecules x 32 beads | 12.02 | 6.59 (equal to classical MD of 32 replicas, 6.57) |
+  | 32 x 32 | 8.13 | 4.99 |
+  | 32 x 8 | 3.20 | 2.27 |
+
+  The fixed ring-polymer cost per step fell from 1.58 to 0.55 ms. `bench/pimd.py` times it.
+- **Fixes:** isolated walkers with a zero ASE cell no longer fail when the model inputs are wrapped (cell
+  inversion is skipped for them). A restart with `DistanceRestraint` now sets the restraint up again.
+- **CUDA tests:** CPU and fp64 CUDA runs agree step by step (crystal and molecule, P = 4, with a restraint), a
+  CUDA restart continues the run, and fp32 stays within 1e-4 A of fp64.
+
 ### Path-integral MD: restricted well-tempered metadynamics with coordinated restart (#62, part of #47)
 
 - **METAD subset:** `PlumedBias` accepts `METAD` with a fixed `SIGMA`, `HEIGHT`, `PACE` and `BIASFACTOR` (> 1),

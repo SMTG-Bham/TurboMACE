@@ -264,3 +264,15 @@ def test_plumed_restart_continues_the_run_and_its_files(tmp_path):
         np.testing.assert_array_equal(a, b)
         assert len(read_colvar(run_dir / f"window_{w:03d}" / "COLVAR", exclude_bootstrap=False)) == len(a) + 1
     assert os.path.exists(str(run_dir / "window_000" / "COLVAR") + ".continuation.json")
+
+
+def test_device_restraint_restart(tmp_path):
+    """A run with a device-side restraint (isolated walkers with a zero cell) restarts bit for bit."""
+    kw = dict(beads=3, temperature=300.0, timestep=0.5, seed=4, log_interval=5, init="free")
+    bias = lambda: DistanceRestraint(0, 1, [1.8, 2.1], 3.0)  # noqa: E731
+    ref = pimd([pair(1.9), pair(2.2)], HarmonicTrap(0.3), steps=30, bias=bias(), **kw)
+    pimd([pair(1.9), pair(2.2)], HarmonicTrap(0.3), steps=10, bias=bias(), checkpoint_dir=tmp_path, **kw)
+    again = pimd([pair(1.9), pair(2.2)], HarmonicTrap(0.3), steps=30, bias=bias(), checkpoint_dir=tmp_path, **kw)
+    for a, b in zip(ref, again):
+        np.testing.assert_array_equal(a.beads, b.beads)
+        np.testing.assert_array_equal(a.log, b.log)

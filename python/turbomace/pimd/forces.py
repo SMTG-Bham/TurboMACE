@@ -7,9 +7,9 @@ float64 on the model's device in request order. Each (bead, walker) pair is one 
 ``s A + a`` of ``q.view(P * A, 3)``, system ``s W + walker[a]``), so the model never couples beads or walkers, and
 its batching, tiling and memory management are used unchanged.
 
-The systems are evaluated in microbatches: consecutive runs of whole systems under the atom budget
-(``max_atoms``, by default the device's, as :func:`turbomace.md.md` uses). Normally one microbatch holds everything
-and the engine owns its graph between rebuilds. Each microbatch keeps a Verlet-skin neighbour list; all are rebuilt
+The systems are evaluated in microbatches: consecutive runs of whole systems under the atom budget ``max_atoms``.
+By default one microbatch holds everything, so the engine owns its graph between rebuilds (it tiles a call that
+does not fit in memory by itself), and only an out-of-memory error splits it. Each microbatch keeps a Verlet-skin neighbour list; all are rebuilt
 together when any of them could have missed a pair (:func:`turbomace.neighbors.skin_bound`). An out-of-memory error
 on CUDA halves the microbatch and evaluates the same coordinates again: the retry is a pure force evaluation (no
 random numbers, no bias, no state change), so it does not change the trajectory.
@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .._batching import _atom_budget, _is_cuda_oom
+from .._batching import _is_cuda_oom
 from .._driver_graph import build_graph, graph_inputs
 
 __all__ = ["BeadForces"]
@@ -41,7 +41,8 @@ class BeadForces:
     skin : float
         Verlet skin (Angstrom); the lists hold pairs up to ``r_max + skin``.
     max_atoms : int, optional
-        Atoms per microbatch (default: the device's budget).
+        Atoms per microbatch (default: all bead systems in one call; the engine tiles large calls itself and an
+        out-of-memory error halves the microbatch).
     charges : sequence of float, optional
         Total charge of every walker, for a dispersion-corrected (D4) model.
     """
@@ -76,7 +77,7 @@ class BeadForces:
         self.walker_pbc = torch.as_tensor(state.pbc, device=dev)
         self.sys_rows = np.concatenate([[0], np.cumsum(np.tile(state.counts(), P))])
         self.charges = None if charges is None else np.tile(np.asarray(charges, dtype=np.float64), P)
-        self.budget = _atom_budget(max_atoms, dev, self.kind, tm)
+        self.budget = int(max_atoms) if max_atoms else P * A
         self.parts = [self._part(a, b) for a, b in self._partition(0, self.S)]
         self.retries = 0
         self.rebuilds = 0
@@ -113,7 +114,9 @@ class BeadForces:
 
         if not state.pbc.any():
             return
-        cinv = torch.linalg.inv(state.cells)[state.walker]
+        per = self.walker_pbc[:, None, None]
+        cells = torch.where(per, state.cells, torch.eye(3, dtype=state.cells.dtype, device=self.device))
+        cinv = torch.linalg.inv(cells)[state.walker]  # isolated walkers (any cell, even zero) get no image
         frac = torch.einsum("ai,aij->aj", state.centroid(), cinv)
         image = torch.floor(frac).to(torch.int64)
         state.image = torch.where(self.walker_pbc[state.walker][:, None], image, torch.zeros_like(image))

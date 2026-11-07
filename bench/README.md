@@ -26,6 +26,17 @@ configurations.
 Reports under `bench/results/` are ignored by Git; retain or archive useful
 baselines deliberately.
 
+## Path-integral MD
+
+`bench/pimd.py` times `turbomace.pimd.pimd` on liquid-density water boxes with `P` beads, against classical
+`turbomace.md` on `P` replicas of the same box, and reports the per-stage times of `return_stats`. Add `--plumed`
+for a PLUMED restraint per walker:
+
+```bash
+python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda --precision fp32 \
+    --molecules 32 64 --beads 8 32 --steps 200 --output bench/results/pimd-cuda-fp32.json
+```
+
 ## Polar models (MACE-POLAR)
 
 `bench/polar.py` times a polar checkpoint against mace-torch through the ASE calculators on rattled NaCl

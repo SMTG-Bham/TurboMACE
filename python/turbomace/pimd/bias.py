@@ -16,7 +16,7 @@ The driver calls a bias at fixed points of each step (:func:`turbomace.pimd.pimd
 3. ``commit(step)`` exactly once per step, after the momenta and the thermostat are final: the bias may now change
    its state (deposit a hill); the force already used is never recomputed;
 4. at checkpoints, ``outputs()`` (files whose size must be restored on restart) and ``snapshots()`` (files copied
-   into the checkpoint); on restart ``restore(files, sizes, step, state)`` before stepping on;
+   into the checkpoint); on restart ``restore(files, sizes, step, state, timestep_fs)`` instead of ``setup``;
 5. ``drop(walkers)`` when walkers stop, ``close()`` at the end (also on errors).
 
 :class:`DistanceRestraint` is a harmonic restraint on one centroid distance per walker, evaluated on the device;
@@ -52,8 +52,9 @@ class CentroidBias:
     def snapshots(self) -> dict:
         return {}
 
-    def restore(self, files: dict, sizes: dict, step: int, state) -> None:
-        pass
+    def restore(self, files: dict, sizes: dict, step: int, state, timestep_fs: float = None) -> None:
+        """Resume at checkpoint ``step``: a stateless bias only sets itself up again."""
+        self.setup(state, timestep_fs, restart=True)
 
     def drop(self, walkers) -> None:
         pass
@@ -111,7 +112,8 @@ class DistanceRestraint(CentroidBias):
         c = state.centroid()
         d = c[off + self.j] - c[off + self.i]
         if self.pbc and state.pbc.any():
-            cinv = torch.linalg.inv(state.cells)
+            per = torch.as_tensor(state.pbc, device=state.device)[:, None, None]
+            cinv = torch.linalg.inv(torch.where(per, state.cells, torch.eye(3, dtype=d.dtype, device=d.device)))
             frac = torch.einsum("wi,wij->wj", d, cinv)
             mic = torch.einsum("wi,wij->wj", torch.round(frac), state.cells)
             per = torch.as_tensor(state.pbc, device=state.device)[:, None]
