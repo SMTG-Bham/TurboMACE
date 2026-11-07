@@ -86,6 +86,9 @@ class Runtime:
         L.tmg_plan_size.argtypes, L.tmg_plan_size.restype = [vp], u64
         L.tmg_plan_free.argtypes = [vp]
         L.tmg_plan_fuse.argtypes, L.tmg_plan_fuse.restype = [vp, ctypes.POINTER(u64)], vp
+        L.tmg_plan_slice.argtypes, L.tmg_plan_slice.restype = [vp, u64, u64], vp
+        L.tmg_plan_concat.argtypes, L.tmg_plan_concat.restype = [ctypes.POINTER(vp), u64], vp
+        L.tmg_plan_kind.argtypes, L.tmg_plan_kind.restype = [vp, u64], ctypes.c_int
         L.tmg_rec_bad.restype = u64
         self.L = L
         self._closed = False
@@ -454,6 +457,57 @@ class Runtime:
         if not f:
             return 0, self.L.tmg_error().decode()
         return f, int(n.value)
+
+    def plan_fuse_greedy(self, plan: int, min_run: int = 2):
+        """Fuse a plan by runs: from each launch, the longest run of commands that tmg_plan_fuse accepts
+        (binary search on the run's end) becomes one recipe; commands of runs shorter than ``min_run``
+        launches stay as they are. Returns (new plan, recipes, launches fused) or (0, 0, 0) if nothing fused."""
+        L = self.L
+        n = int(L.tmg_plan_size(plan))
+        kinds = [L.tmg_plan_kind(plan, i) for i in range(n)]
+        launches = [i for i, k in enumerate(kinds) if k == 0]
+        parts, i, n_rec, n_fused = [], 0, 0, 0
+
+        def try_fuse(i0, i1):
+            sub = L.tmg_plan_slice(plan, i0, i1)
+            f, m = self.plan_fuse(sub)
+            L.tmg_plan_free(sub)
+            return f, m
+
+        start = 0
+        while start < len(launches):
+            i0 = launches[start] if start else 0  # commands before the first launch join the first run
+            lo, hi, best = start + min_run - 1, len(launches) - 1, None
+            while lo <= hi:  # the largest end launch j with [i0, launches[j] + 1) fusible
+                mid = (lo + hi) // 2
+                end = launches[mid + 1] if mid + 1 < len(launches) else n
+                f, m = try_fuse(i0, end)
+                if f:
+                    if best:
+                        L.tmg_plan_free(best[0])
+                    best, lo = (f, mid, end, m), mid + 1
+                else:
+                    hi = mid - 1
+            if best:
+                parts.append(best[0])
+                n_rec += 1
+                n_fused += best[3]
+                start = best[1] + 1
+                i = best[2]
+            else:
+                end = launches[start + 1] if start + 1 < len(launches) else n
+                parts.append(L.tmg_plan_slice(plan, i0, end))
+                start += 1
+                i = end
+        if not n_rec:
+            for p in parts:
+                L.tmg_plan_free(p)
+            return 0, 0, 0
+        arr = (ctypes.c_void_p * len(parts))(*parts)
+        out = L.tmg_plan_concat(arr, len(parts))
+        for p in parts:
+            L.tmg_plan_free(p)
+        return out, n_rec, n_fused
 
     def plan_free(self, plan: int) -> None:
         self.L.tmg_plan_free(plan)

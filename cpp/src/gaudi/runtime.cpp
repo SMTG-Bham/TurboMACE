@@ -1115,6 +1115,32 @@ __attribute__((visibility("default"))) int tmg_replay_ex(void* plan, uint32_t fl
 
 __attribute__((visibility("default"))) int tmg_replay(void* plan) { return tmg_replay_ex(plan, 0); }
 
+// Plan surgery for greedy fusion: the commands [i0, i1) of a plan as a new plan, and the concatenation
+// of plans (each copied).
+__attribute__((visibility("default"))) void* tmg_plan_slice(void* plan, uint64_t i0, uint64_t i1) {
+  const auto& c = *static_cast<std::vector<Cmd>*>(plan);
+  i1 = std::min<uint64_t>(i1, c.size());
+  auto* p = new std::vector<Cmd>(c.begin() + std::min(i0, i1), c.begin() + i1);
+  g_plans.push_back(p);
+  return p;
+}
+
+__attribute__((visibility("default"))) void* tmg_plan_concat(void* const* plans, uint64_t n) {
+  auto* p = new std::vector<Cmd>();
+  for (uint64_t i = 0; i < n; ++i) {
+    const auto& c = *static_cast<std::vector<Cmd>*>(plans[i]);
+    p->insert(p->end(), c.begin(), c.end());
+  }
+  g_plans.push_back(p);
+  return p;
+}
+
+// Kind of command i (0 launch, 1 h2d, 2 d2h, 3 record, 4 wait, 5 sync, 6 fused recipe; -1 past the end).
+__attribute__((visibility("default"))) int tmg_plan_kind(void* plan, uint64_t i) {
+  const auto& c = *static_cast<std::vector<Cmd>*>(plan);
+  return i < c.size() ? c[i].kind : -1;
+}
+
 // One recipe for a recorded plan (docs/workflow/gaudi-ideas.md, H3): every launch's nodes rebuilt in
 // one graph, in recorded order (control dependencies from each launch's nodes to the next one's),
 // tensors bound to their recorded addresses through one persistent section per buffer (views at

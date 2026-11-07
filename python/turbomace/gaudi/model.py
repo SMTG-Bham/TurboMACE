@@ -602,13 +602,14 @@ class GaudiModel:
     # 864 atoms 7.5 -> 6.5 ms; 2916 atoms (227k edges) +1.5%, 6912 +1%, 10976 +0.3% (bound by the card)
     PLAN_MAX_EDGES = 1 << 17
     PLAN_CACHE = 8
+    FUSE_AFTER = 2  # replays of a plan key before its segments are fused into recipes (fuse_plans)
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True,
                  radial_path: str = "auto", r1_budget: int = 48 << 30, factorise: bool = True,
                  symcon_wf: bool = True, plans: bool = True):
         self.symcon_wf = symcon_wf
         self.plans = plans
-        self.fuse_plans = True  # recorded plan segments as single recipes where possible (see _step)
+        self.fuse_plans = True  # plan segments fused into a few recipes once a key is reused (see _step)
         self._plans: Dict[tuple, tuple] = {}
         self._rec_split = None
         self._topo = None  # receiver/sender grouping of the last skin list (see _graph_edges_host)
@@ -1350,7 +1351,10 @@ class GaudiModel:
         split where the host does its late work (sender sort, R1 strided slots). Later steps with the same
         key run the host work in the same order with the device commands dropped (``Runtime.dry``) and
         issue each segment from C in one call: A as soon as the graph arrays are ready, the late work
-        while the card runs it, then B. Results are bitwise those of the normal path."""
+        while the card runs it, then B. Once a key has been replayed FUSE_AFTER times (``fuse_plans``), each
+        segment is fused into a few recipes (``Runtime.plan_fuse_greedy``: the longest runs of launches the
+        graph compiler accepts as one graph), which removes most per-recipe launch costs. Results are
+        bitwise those of the normal path."""
         rt = self.rt
         if not (self.plans and need_grad and 0 < up[2] < self.PLAN_MAX_EDGES):
             self._upload(*up)
@@ -1360,7 +1364,19 @@ class GaudiModel:
         key = self._plan_key(species, need_grad)
         hit = self._plans.get(key)
         if hit is not None:
-            plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp) = hit
+            plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp), n_rep = hit
+            if self.fuse_plans and n_rep + 1 == self.FUSE_AFTER:
+                # a reused key: its segments become a few recipes (greedy runs that Synapse compiles; about
+                # 0.3 s once, so one-off shapes do not pay it)
+                for i, pl in enumerate((plan_a, plan_b)):
+                    f, _, _ = rt.plan_fuse_greedy(pl)
+                    if f:
+                        rt.plan_free(pl)
+                        if i == 0:
+                            plan_a = f
+                        else:
+                            plan_b = f
+            self._plans[key] = (plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp), n_rep + 1)
             rt.replay(plan_a, skip_sync=True)
             with rt.dry():
                 self._late_arrays()
@@ -1391,13 +1407,7 @@ class GaudiModel:
                 old = self._plans.pop(k)
                 rt.plan_free(old[0])
                 rt.plan_free(old[1])
-            if self.fuse_plans:  # each segment as one recipe where Synapse accepts it (tmg_plan_fuse)
-                for i in range(2):
-                    f, _ = rt.plan_fuse(seg[i])
-                    if f:
-                        rt.plan_free(seg[i])
-                        seg[i] = f
-            self._plans[key] = (seg[0], seg[1], self.g.get("snch"), self._e_out, self._fv_out)
+            self._plans[key] = (seg[0], seg[1], self.g.get("snch"), self._e_out, self._fv_out, 0)
         else:
             for pl in seg:
                 if pl:
