@@ -166,8 +166,9 @@ def test_optimizer_object_is_not_modified_by_a_run():
     structures = [bulk("Ar", "fcc", a=5.4, cubic=True) for _ in range(2)]
     for s in structures:
         s.rattle(0.05, seed=1)
+    before = dict(vars(opt))
     a = relax(structures, LJModel(), optimizer=opt, fmax=1e-4)
-    assert opt.head == 0
+    assert vars(opt) == before
     b = relax(structures, LJModel(), optimizer=opt, fmax=1e-4)
     assert [r.steps for r in a] == [r.steps for r in b]
     assert np.array_equal(a[0].atoms.positions, b[0].atoms.positions)

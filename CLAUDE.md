@@ -149,6 +149,8 @@ and stress.
 | `TM_TABLE_PAR=0` | Spline table build: zero the host table on one thread before the fill, and on CUDA interleave the device layout serially into a host vector (A/B); default: the fill tasks first-touch the table and the CUDA interleave runs in parallel into the device-typed buffer; same tables |
 | `TM_TABLE_SIMD=0` | Spline table build: measure the stored-table error column by column instead of in one vectorised pass per sample point (A/B); same tables and error |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
+| `TM_MD_SYNC=n` | `turbomace.md`: most steps between host syncs (speculative chunks, undone and replayed when a check fails; bit-identical trajectories for any n; default 16 on CUDA, 1 on the CPU; read per `md` call; W4) |
+| `TM_PY_GRAPH=0` | CUDA: no CUDA-graph replay of the Python per-step functions decorated with `turbomace._graphed.graphed` (the relaxation L-BFGS step; A/B, bit-identical; W4) |
 | `TM_SYMCON_DFS=0` | CPU and CUDA: per-block symmetric contraction kernels with every stored monomial live instead of the depth-first walk of the union monomial forest (#23, A/B) |
 | `TM_SYMCON_CHUNK=n` | CPU: channels per chunk of the depth-first symcon walk (default 32, else the widest of 16/8/4 dividing C; 4-64); with `TM_SYMCON_DFS=0`, `n>0` selects the chunked per-block kernels (not faster) and `0` the whole-row ones (A/B) |
 | `TM_SYMCON_JIT_MAX=n`, `TM_SYMCON_JIT_PART=n` | CUDA: largest depth-first walk (monomials plus coefficient entries, default 20000) given NVRTC kernels, beyond it the generic walk kernels; lines per NVRTC part kernel (default 2000, parts compiled in parallel) |
@@ -186,6 +188,13 @@ and stress.
   `ACT_CODES`, `RESERVED`); the lowering itself is in `cpp/src/common/tmace_reader.cpp`.
 - `python/turbomace/{_validation,_batching}.py`: argument checks shared by the constructors and drivers, and
   the batch handling (atom budget, element groups, OOM halving) shared by the md and relax drivers.
+- `python/turbomace/_graphed.py` (W4): `@graphed` replays a pure tensor function as a CUDA graph per call signature
+  (first call runs it and captures it on a per-thread side stream into a shared pool, later calls copy inputs, replay,
+  clone outputs; same kernels, same bits; CPU tensors, autograd and nested captures run directly; `TM_PY_GRAPH=0`).
+  Used by the L-BFGS step (`optimizers._layout_call`: the pure `_lbfgs_core` on a plain `Layout`; distributed
+  layouts run it directly; the cell algebra and FIRE were tried and not kept, see TODO).
+  L-BFGS keeps its history newest first (slot 0 is this step's pair; no head on the optimiser), the same arithmetic
+  as the old rotating head. Shapes change at every refill, so each new batch shape pays one capture.
 - `python/turbomace/model.py`: the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`), `as_model`,
   `default_spline_budget`. `precision` picks `Engine`/`EngineF32` (CPU) or `CudaEngine`/`CudaEngineF32`
   (CUDA). On CUDA, `compute` uses the GPU neighbour list from 128 atoms per call (`_CUDA_NL_MIN_ATOMS`; the
@@ -416,8 +425,17 @@ and stress.
   - `integrators.py`: velocity Verlet, Langevin BAOAB, Bussi stochastic velocity rescaling, Maxwell-Boltzmann
     initialisation; all per system on packed batches, no host sync.
   - `driver.py`: fixed batches under the atom budget (every structure runs the same steps, so no refill), skin
-    neighbour list with one host sync per step, async log/trajectory copies, non-finite and out-of-memory
-    handling. The budget, OOM and spline-group helpers it shares with the relax driver are in `_batching.py`.
+    neighbour list, async log/trajectory copies, non-finite and out-of-memory handling. Host syncs (W4,
+    `TM_MD_SYNC`, default 16 on CUDA, 1 on the CPU): speculative chunks of up to k steps run without a sync, keeping
+    the largest skin bound and a non-finite probe (`energy.sum() + forces.sum()`) on the device, and sync once after
+    the last step's skin bound; a chunk with a rebuild or a non-finite value is undone (`undo`: x0/v0/c0/cs0 plus
+    the outputs, volume, generator state and queued logs) and replayed one sync per step, so trajectories are bit
+    for bit those of `TM_MD_SYNC=1` (`tests/md/test_md_sync.py` forces it on the CPU over the golden cases; the CUDA
+    twin is in `tests/md/test_md.py`). `_plan_chunk` sizes k from the skin margin and the bound's growth since the
+    last rebuild and sync (x1.5). Constraints, `skin=0` and callbacks between logs force shorter chunks or k = 1.
+    On CUDA the virial of periodic systems is requested every step so the engine's captured graph keeps one key
+    (switching it at log steps re-captured the graph). With a fixed cell `skin_bound(..., fixed_cell=True)` caches
+    the affine reference positions and strain term in the list's `ref` (same bits). The budget, OOM and spline-group helpers it shares with the relax driver are in `_batching.py`.
   - Clean room: written from the papers cited in `integrators.py`; ASE and torch-sim are black-box oracles in
     tests and benchmarks only (do not read their MD sources).
   - Tests: `tests/md/test_md.py` (NVE vs ASE `VelocityVerlet`, canonical sampling, batching invariance, skin

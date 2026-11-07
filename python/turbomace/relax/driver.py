@@ -540,7 +540,7 @@ def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atom
         if b.nl is None:
             rebuild = True
         else:
-            bound = skin_bound(pos, cell, b.nl["ref"], r_list)
+            bound = skin_bound(pos, cell, b.nl["ref"], r_list, fixed_cell=not relax_cell)
             flag = ~(bound < skin) if skin > 0 else torch.ones((), dtype=torch.bool, device=dev)
             live_atoms = (~b.done).to(torch.float64)[b.system].sum()
             status = torch.stack([flag.to(torch.float64), live_atoms]).cpu()  # the one sync per step
