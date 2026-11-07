@@ -12,6 +12,7 @@
 #include <functional>
 #include <limits>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -70,6 +71,53 @@ void sig_add(std::string& s, const V* p, size_t n) {
 }
 
 std::unique_ptr<Recipe> make_recipe(Graph& g, const std::string& name, const std::string& sig);
+
+// Recipe files are written by a background thread (about 18 ms each on scratch; the calling step only
+// pays the compilation). rcache_drain waits for the queue; it runs before any recipe is destroyed.
+struct RcacheWriter {
+  std::mutex m;
+  std::condition_variable cv, idle;
+  std::vector<std::pair<synRecipeHandle, std::string>> q;
+  bool stop = false, busy = false;
+  std::thread th;
+  void push(synRecipeHandle r, std::string path) {
+    {
+      std::lock_guard<std::mutex> l(m);
+      q.emplace_back(r, std::move(path));
+      if (!th.joinable()) th = std::thread([this] { run(); });
+    }
+    cv.notify_one();
+  }
+  void run() {
+    std::unique_lock<std::mutex> l(m);
+    for (;;) {
+      cv.wait(l, [this] { return stop || !q.empty(); });
+      if (q.empty() && stop) return;
+      auto item = q.front();
+      q.erase(q.begin());
+      busy = true;
+      l.unlock();
+      const std::string tmp = item.second + ".tmp" + std::to_string(::getpid());
+      if (synRecipeSerialize(item.first, tmp.c_str()) == synSuccess) std::rename(tmp.c_str(), item.second.c_str());
+      l.lock();
+      busy = false;
+      idle.notify_all();
+    }
+  }
+  void drain() {
+    std::unique_lock<std::mutex> l(m);
+    idle.wait(l, [this] { return q.empty() && !busy; });
+  }
+  void join() {
+    {
+      std::lock_guard<std::mutex> l(m);
+      stop = true;
+    }
+    cv.notify_one();
+    if (th.joinable()) th.join();
+  }
+};
+RcacheWriter g_rc_writer;
 
 template <class F>
 int guard(F&& f) {
@@ -1413,6 +1461,7 @@ __attribute__((visibility("default"))) int tmg_sync_all() {
 }
 
 __attribute__((visibility("default"))) void tmg_node_free(void* h) {
+  g_rc_writer.drain();
   for (auto& p : g_nodes) if (p == h) p = nullptr;
   delete static_cast<Node*>(h);
 }
@@ -1421,6 +1470,8 @@ __attribute__((visibility("default"))) void tmg_node_free(void* h) {
 // runtime registers it with atexit). Releasing the device from static destructors can hang.
 __attribute__((visibility("default"))) int tmg_shutdown() {
   return guard([&] {
+    g_rc_writer.drain();  // queued recipe files refer to live recipes
+    g_rc_writer.join();
     for (auto* p : g_plans) delete p;  // plans point at nodes and hold fused recipes
     g_plans.clear();
     g_fused_graphs.clear();
@@ -1474,8 +1525,7 @@ std::unique_ptr<Recipe> make_recipe(Graph& g, const std::string& name, const std
   auto r = std::make_unique<Recipe>(*g_dev, g, name);
   g_rc_compile_s += now_s() - t0;
   ++g_rc_miss;
-  const std::string tmp = path + ".tmp" + std::to_string(::getpid());
-  if (synRecipeSerialize(r->r, tmp.c_str()) == synSuccess) std::rename(tmp.c_str(), path.c_str());
+  g_rc_writer.push(r->r, path);
   return r;
 }
 }  // namespace

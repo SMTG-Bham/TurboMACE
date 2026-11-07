@@ -506,8 +506,9 @@ call at 108–864 atoms). The runtime keeps a recipe disk cache (`TM_GAUDI_RCACH
 and the driver version, and later processes read it back with `synRecipeDeSerialize` (0.7 ms against
 about 2 ms to compile; kernel binaries travel inside recipes). For the 864-atom fixture in a fresh
 process the first step is 102 ms warm against 181 ms without the cache, with bitwise the same results.
-Writing a recipe to scratch costs about 18 ms, once per shape: the first process for a shape pays
-about 1.2 s. `Runtime.rcache_stats()` reports hits, misses and times.
+Writing a recipe to scratch costs about 18 ms, so files are written by a background thread (drained
+before recipes are destroyed); a cold cache costs the first call 292 ms instead of 1.46 s when the
+writes were inline. `Runtime.rcache_stats()` reports hits, misses and times.
 
 **Speed-up ideas.** [gaudi-ideas.md](gaudi-ideas.md) ranks the next ideas (launch plans,
 device-resident MD with live-edge lists, one recipe per step, symmetric-contraction DAGs, pair
