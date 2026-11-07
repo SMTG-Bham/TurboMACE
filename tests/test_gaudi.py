@@ -80,3 +80,50 @@ def test_atomic_energies_sum_to_energy(model):
     assert abs(r["energies"].sum() - r["energy"]) < 1e-9 * len(atoms)
     ref = z["ref/cpu_fp64_spline/node_energy"]
     assert np.abs(r["energies"] - ref).max() < 1e-5
+
+
+def _structures():
+    from ase.build import bulk, molecule
+
+    out = [bulk("Cu", "fcc", a=3.6, cubic=True), bulk("Cu", "fcc", a=3.6), bulk("Mg", "hcp", a=3.2, c=5.2) * (2, 2, 2)]
+    si = bulk("Si", "diamond", a=5.43) * (3, 3, 3)
+    si.rattle(0.1, seed=1)
+    slab = bulk("Al", "fcc", a=4.05, cubic=True) * (3, 3, 2)
+    slab.pbc = [True, True, False]
+    slab.positions[:, 2] += 1.0
+    return out + [si, molecule("C60"), slab, atoms_of("mp0_864")[0]]
+
+
+@pytest.mark.parametrize("k", range(7))
+def test_neighbour_list_matches_native(k):
+    """tmg_neighbors + tmg_graph_prep_last give the native list's edge set (receiver = its i)."""
+    from turbomace import _core
+    from turbomace.gaudi.runtime import runtime
+
+    at = _structures()[k]
+    pos, cell = np.ascontiguousarray(at.positions), np.ascontiguousarray(at.cell.array)
+    i, j, S = (np.asarray(a) for a in _core.neighbor_list(pos, cell, [bool(b) for b in at.pbc], 6.0))
+    rt = runtime()
+    E, N = rt.neighbors(pos, cell, at.pbc, 6.0), len(at)
+    assert E == len(i)
+    o = {"vec": np.empty((3, E), np.float32), "erow": np.empty(E, np.int32), "et": np.empty(E, np.float32),
+         "snd": np.empty(E, np.int32), "rptr": np.empty(N + 1, np.int32), "sedge": np.empty(E, np.int32),
+         "sptr": np.empty(N + 1, np.int32)}
+    rt.graph_prep_last(pos, cell, 6.0 / 4096, 4096, o)
+    rcv = np.repeat(np.arange(N), np.diff(o["rptr"]))
+    v_n = pos[i] - pos[j] - S.reshape(-1, 3) @ cell
+    v_o = o["vec"].T.astype(np.float64)
+    kn = np.lexsort((*np.round(v_n.T[::-1], 4), j, i))
+    ko = np.lexsort((*np.round(v_o.T[::-1], 4), o["snd"], rcv))
+    assert (rcv[ko] == i[kn]).all() and (o["snd"][ko] == j[kn]).all()
+    assert np.abs(v_o[ko] - v_n[kn]).max() < 1e-5
+    assert (o["sedge"] == np.argsort(o["snd"], kind="stable")).all()
+
+
+def test_coincident_atoms_raise():
+    from ase import Atoms
+    from turbomace.gaudi.runtime import GaudiError, runtime
+
+    bad = Atoms("Cu2", positions=[[0, 0, 0], [0, 0, 0]], cell=[10, 10, 10], pbc=True)
+    with pytest.raises(GaudiError, match="coincident"):
+        runtime().neighbors(bad.positions, bad.cell.array, bad.pbc, 6.0)

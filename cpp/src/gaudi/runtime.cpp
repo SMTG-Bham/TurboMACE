@@ -7,6 +7,9 @@
 #include "bench_util.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <limits>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -210,82 +213,428 @@ __attribute__((visibility("default"))) int tmg_h2d_pinned(const void* pinned, ui
   });
 }
 
-// Host graph preparation for one neighbour list (no device involved), threaded with std::thread.
-// Input: the native full list (i, j, S) with i ascending and pos[j] - pos[i] + S @ cell the pair
-// vector. The list is symmetric, so it is read with receiver = i, sender = j and vector
-// pos[i] - pos[j] - S @ cell: the same edge set, already grouped by receiver (no sort).
-// Outputs (any host memory, typically pinned):
-//   vec [3, E] float32 rows x, y, z (computed in float64, rounded once)
-//   erow [E] int32, et [E] float32: spline interval floor(r / h) in [0, n_int - 1] and r / h - erow
-//   snd [E] int32 (copy of j); rptr [N + 1]; sedge [E], sptr [N + 1]: edges grouped by sender,
-//   stable (a counting sort), so every segment sum over them runs in a fixed order.
+// ---------------------------------------------------------------------------------------------
+// Host side of a step (no device involved), threaded with std::thread.
+}  // extern "C"
+
+namespace {
+
+template <class F>
+void par_for(int T, F&& f) {
+  std::vector<std::thread> th;
+  for (int b = 1; b < T; ++b) th.emplace_back(f, b);
+  f(0);
+  for (auto& t : th) t.join();
+}
+
+int threads_of(int32_t n) { return std::max(1, std::min<int>(n, 64)); }
+
+// Edges of the last tmg_neighbors call, left where the search wrote them: per-thread buffers of
+// receiver I (ascending within a chunk), sender J and image shift S (int32 x3), with
+// pos[J] - pos[I] + S @ cell the pair vector; chunk c (receivers N c / nchunk .. N (c + 1) / nchunk)
+// sits in buffer loc[c][0] at [loc[c][1], loc[c][2]) and starts at global edge off[c].
+struct alignas(64) TBuf {
+  std::vector<int32_t> J, I, S;
+  std::vector<std::array<int64_t, 3>> ranges;  // (chunk, first, end) in this buffer
+};
+struct NlState {
+  std::vector<TBuf> tb;
+  std::vector<std::array<int64_t, 3>> loc;
+  std::vector<int64_t> off;
+  int64_t N = 0, E = 0;
+} g_nl;
+
+void sender_sort(int T, int64_t N, int64_t E, const int32_t* jj, int32_t* sedge, int32_t* sptr);
+
+void graph_prep(int T, int64_t N, int64_t E, const double* pos, const double* cell, const int32_t* ii,
+                const int32_t* jj, const int32_t* S, double h, int32_t n_int, float* vec, int32_t* erow,
+                float* et, int32_t* snd, int32_t* rptr, int32_t* sedge, int32_t* sptr) {
+  std::vector<std::string> err(T);
+  par_for(T, [&](int b) {
+    const int64_t e0 = E * b / T, e1 = E * (b + 1) / T;
+    for (int64_t e = e0; e < e1; ++e) {
+      const int64_t i = ii[e], j = jj[e];
+      if (i < 0 || i >= N || j < 0 || j >= N || (e > 0 && ii[e - 1] > ii[e])) {
+        err[b] = "graph prep: receiver indices out of range or not ascending";
+        return;
+      }
+      double v[3], r2 = 0;
+      for (int k = 0; k < 3; ++k) {
+        const double sh = S[3 * e] * cell[k] + S[3 * e + 1] * cell[3 + k] + S[3 * e + 2] * cell[6 + k];
+        v[k] = pos[3 * i + k] - pos[3 * j + k] - sh;
+        r2 += v[k] * v[k];
+        vec[k * E + e] = float(v[k]);
+      }
+      const double x = std::sqrt(r2) / h;
+      int64_t row = int64_t(std::floor(x));
+      row = row < 0 ? 0 : (row >= n_int ? n_int - 1 : row);
+      erow[e] = int32_t(row);
+      et[e] = float(x - double(row));
+      snd[e] = int32_t(j);
+    }
+  });
+  for (auto& s : err)
+    if (!s.empty()) throw std::runtime_error(s);
+  {  // receiver CSR (ii ascending)
+    int64_t e = 0;
+    for (int64_t n = 0; n <= N; ++n) {
+      while (e < E && ii[e] < n) ++e;
+      rptr[n] = int32_t(e);
+    }
+  }
+  sender_sort(T, N, E, jj, sedge, sptr);
+}
+
+// Edges grouped by sender, stable: per-block counts, offsets, scatter (a counting sort).
+void sender_sort(int T, int64_t N, int64_t E, const int32_t* jj, int32_t* sedge, int32_t* sptr) {
+  std::vector<int32_t> cnt(size_t(T) * size_t(N), 0);
+  par_for(T, [&](int b) {
+    int32_t* c = cnt.data() + size_t(b) * N;
+    for (int64_t e = E * b / T; e < E * (b + 1) / T; ++e) ++c[jj[e]];
+  });
+  int64_t run = 0;
+  for (int64_t n = 0; n < N; ++n) {
+    sptr[n] = int32_t(run);
+    for (int b = 0; b < T; ++b) {
+      int32_t& c = cnt[size_t(b) * N + n];
+      const int32_t k = c;
+      c = int32_t(run);
+      run += k;
+    }
+  }
+  sptr[N] = int32_t(run);
+  par_for(T, [&](int b) {
+    int32_t* c = cnt.data() + size_t(b) * N;
+    for (int64_t e = E * b / T; e < E * (b + 1) / T; ++e) sedge[c[jj[e]]++] = int32_t(e);
+  });
+}
+
+void inv3(const double* A, double* B) {
+  const double det = A[0] * (A[4] * A[8] - A[5] * A[7]) - A[1] * (A[3] * A[8] - A[5] * A[6]) +
+                     A[2] * (A[3] * A[7] - A[4] * A[6]);
+  if (!std::isfinite(det) || det == 0) throw std::runtime_error("neighbour list: singular cell");
+  const double id = 1.0 / det;
+  B[0] = (A[4] * A[8] - A[5] * A[7]) * id;
+  B[1] = (A[2] * A[7] - A[1] * A[8]) * id;
+  B[2] = (A[1] * A[5] - A[2] * A[4]) * id;
+  B[3] = (A[5] * A[6] - A[3] * A[8]) * id;
+  B[4] = (A[0] * A[8] - A[2] * A[6]) * id;
+  B[5] = (A[2] * A[3] - A[0] * A[5]) * id;
+  B[6] = (A[3] * A[7] - A[4] * A[6]) * id;
+  B[7] = (A[1] * A[6] - A[0] * A[7]) * id;
+  B[8] = (A[0] * A[4] - A[1] * A[3]) * id;
+}
+
+}  // namespace
+
+extern "C" {
+
+// Full neighbour list within ``cutoff`` (the same edge set and conventions as the engine's native
+// list, cpp/src/neighbors.cpp): atoms wrapped into the cell along periodic directions, candidate
+// points = atoms in the periodic images within the repeat range, binned at half the cutoff over
+// the bounding box of the wrapped atoms +- cutoff. Only image points inside that box are built
+// (the native list builds all of them and discards most), and every phase is threaded. Edges come
+// grouped by receiver i in ascending order (fixed receiver chunks, concatenated in order, so the
+// order does not depend on the thread count). Coincident atoms (zero original displacement,
+// including periodic images) raise. Stores the edges for tmg_graph_prep_last; returns E.
+__attribute__((visibility("default"))) int tmg_neighbors(int64_t N, const double* pos, const double* cell,
+                                                         const int32_t* pbc, double cutoff, int32_t n_threads,
+                                                         int64_t* E_out) {
+  return guard([&] {
+    const int T = threads_of(n_threads);
+    const bool timing = std::getenv("TM_NL_TIMING") != nullptr;
+    double tp = now_s();
+    auto lap = [&](const char* what) {
+      if (!timing) return;
+      const double t = now_s();
+      std::fprintf(stderr, "tmg_neighbors %-10s %.4f s\n", what, t - tp);
+      tp = t;
+    };
+    g_nl.N = g_nl.E = 0;
+    g_nl.loc.clear();
+    g_nl.off.clear();
+    *E_out = 0;
+    if (N < 0 || N > std::numeric_limits<int32_t>::max()) throw std::runtime_error("neighbour list: too many atoms");
+    const double rc2 = cutoff * cutoff;
+    if (!std::isfinite(cutoff) || cutoff <= 0 || !std::isfinite(rc2) || rc2 == 0)
+      throw std::runtime_error("neighbour list: cutoff and its square must be finite and positive");
+    for (int k = 0; k < 9; ++k)
+      if (!std::isfinite(cell[k])) throw std::runtime_error("neighbour list: cell must contain only finite values");
+    if (N == 0) return;
+    const bool any_pbc = pbc[0] || pbc[1] || pbc[2];
+    double inv[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    int nrep[3] = {0, 0, 0};
+    if (any_pbc) {
+      inv3(cell, inv);
+      for (int k = 0; k < 3; ++k) {
+        if (!pbc[k]) continue;
+        const double sp = 1.0 / std::sqrt(inv[k] * inv[k] + inv[3 + k] * inv[3 + k] + inv[6 + k] * inv[6 + k]);
+        const double rep = std::ceil(cutoff / sp);
+        if (!std::isfinite(rep) || rep > 1000) throw std::runtime_error("neighbour list: too many periodic images");
+        nrep[k] = int(rep);
+      }
+    }
+    std::vector<double> x(3 * N);
+    std::vector<int32_t> wrap(3 * N, 0);
+    std::vector<std::string> err(T);
+    par_for(T, [&](int b) {
+      for (int64_t i = N * b / T; i < N * (b + 1) / T; ++i) {
+        double f[3];
+        for (int k = 0; k < 3; ++k) {
+          if (!std::isfinite(pos[3 * i + k])) {
+            err[b] = "neighbour list: nonfinite position for atom " + std::to_string(i);
+            return;
+          }
+          f[k] = pos[3 * i] * inv[k] + pos[3 * i + 1] * inv[3 + k] + pos[3 * i + 2] * inv[6 + k];
+        }
+        for (int k = 0; k < 3; ++k)
+          if (any_pbc && pbc[k]) {
+            const double w = std::floor(f[k]);
+            if (!(w >= -2.0e9 && w <= 2.0e9)) {
+              err[b] = "neighbour list: periodic wrap count exceeds int32 range";
+              return;
+            }
+            wrap[3 * i + k] = int32_t(w);
+            f[k] -= w;
+          }
+        for (int k = 0; k < 3; ++k)
+          x[3 * i + k] = any_pbc ? f[0] * cell[k] + f[1] * cell[3 + k] + f[2] * cell[6 + k] : pos[3 * i + k];
+      }
+    });
+    for (auto& s : err)
+      if (!s.empty()) throw std::runtime_error(s);
+    lap("wrap");
+    double lo[3], hi[3];
+    for (int k = 0; k < 3; ++k) {
+      lo[k] = hi[k] = x[k];
+      for (int64_t i = 1; i < N; ++i) {
+        lo[k] = std::min(lo[k], x[3 * i + k]);
+        hi[k] = std::max(hi[k], x[3 * i + k]);
+      }
+      lo[k] -= cutoff;
+      hi[k] += cutoff;
+      if (!std::isfinite(hi[k] - lo[k]) || hi[k] <= lo[k])
+        throw std::runtime_error("neighbour list: coordinate range cannot represent a finite search box");
+    }
+    // image points inside the box, in (image, atom) order
+    struct Pt {
+      double p[3];
+      int32_t atom;
+      int32_t S[3];
+    };
+    std::vector<std::array<int, 3>> imgs;
+    for (int a = -nrep[0]; a <= nrep[0]; ++a)
+      for (int b = -nrep[1]; b <= nrep[1]; ++b)
+        for (int c = -nrep[2]; c <= nrep[2]; ++c) imgs.push_back({a, b, c});
+    std::vector<std::vector<Pt>> part(size_t(T) * imgs.size());
+    par_for(T, [&](int b) {
+      for (size_t m = 0; m < imgs.size(); ++m) {
+        auto& out = part[m * T + b];
+        const int* I = imgs[m].data();
+        double off[3];
+        for (int k = 0; k < 3; ++k) off[k] = I[0] * cell[k] + I[1] * cell[3 + k] + I[2] * cell[6 + k];
+        for (int64_t i = N * b / T; i < N * (b + 1) / T; ++i) {
+          Pt q;
+          bool in = true;
+          for (int k = 0; k < 3; ++k) {
+            q.p[k] = x[3 * i + k] + off[k];
+            in = in && q.p[k] >= lo[k] && q.p[k] < hi[k];
+          }
+          if (!in) continue;
+          q.atom = int32_t(i);
+          q.S[0] = I[0], q.S[1] = I[1], q.S[2] = I[2];
+          out.push_back(q);
+        }
+      }
+    });
+    std::vector<Pt> pts;
+    {
+      size_t n = 0;
+      for (auto& v : part) n += v.size();
+      pts.reserve(n);
+      for (auto& v : part) pts.insert(pts.end(), v.begin(), v.end());
+      part.clear();
+    }
+    lap("images");
+    constexpr double kSub = 2.0;
+    int nb[3];
+    for (int k = 0; k < 3; ++k) {
+      const double count = (hi[k] - lo[k]) / (cutoff / kSub);
+      nb[k] = count >= 1024 ? 1024 : std::max(1, int(count));
+    }
+    {
+      const double max_bins = 8.0 * double(pts.size()) + 64.0;
+      const double total = double(nb[0]) * nb[1] * nb[2];
+      if (total > max_bins) {
+        const double f = std::cbrt(max_bins / total);
+        for (int k = 0; k < 3; ++k) nb[k] = std::max(1, int(nb[k] * f));
+      }
+    }
+    int reach[3];
+    for (int k = 0; k < 3; ++k) {
+      const double width = (hi[k] - lo[k]) / nb[k];
+      reach[k] = std::min(nb[k], std::max(1, int(std::ceil(cutoff / width))));
+    }
+    auto bin_of = [&](const double* p, int* b) {
+      for (int k = 0; k < 3; ++k) {
+        int v = int((p[k] - lo[k]) / (hi[k] - lo[k]) * nb[k]);
+        b[k] = v < 0 ? 0 : (v >= nb[k] ? nb[k] - 1 : v);
+      }
+    };
+    const int64_t nbins = int64_t(nb[0]) * nb[1] * nb[2];
+    std::vector<int64_t> head(nbins + 1, 0);
+    std::vector<int64_t> pbin(pts.size());
+    par_for(T, [&](int b) {
+      for (size_t q = pts.size() * b / T; q < pts.size() * (b + 1) / T; ++q) {
+        int bb[3];
+        bin_of(pts[q].p, bb);
+        pbin[q] = (int64_t(bb[0]) * nb[1] + bb[1]) * nb[2] + bb[2];
+      }
+    });
+    for (size_t q = 0; q < pts.size(); ++q) head[pbin[q] + 1]++;
+    for (int64_t k = 0; k < nbins; ++k) head[k + 1] += head[k];
+    // points stored in bin order, so a bin row (consecutive bins along the last axis) is one
+    // contiguous range of memory
+    std::vector<Pt> ptsb(pts.size());
+    {
+      std::vector<int64_t> cur(head.begin(), head.end() - 1);
+      for (size_t q = 0; q < pts.size(); ++q) ptsb[cur[pbin[q]]++] = pts[q];
+    }
+    pts.clear();
+    pts.shrink_to_fit();
+    lap("bins");
+    // pair search over fixed receiver chunks, claimed dynamically
+    const int64_t nchunk = std::min<int64_t>(N, 1024);
+    // Per-thread edge buffers (g_nl.tb), padded to separate cache lines and kept across calls
+    // (capacity persists). Per-chunk vectors in one array scale badly: their headers share cache
+    // lines and every push_back writes one; fresh vectors every call also page-fault on the
+    // address-space lock.
+    auto& tb = g_nl.tb;
+    if (int(tb.size()) < T) tb.resize(T);
+    std::vector<std::string> cerr(nchunk);
+    std::atomic<int64_t> next{0};
+    par_for(T, [&](int tid) {
+      TBuf& B = tb[tid];
+      B.J.clear();
+      B.I.clear();
+      B.S.clear();
+      B.ranges.clear();
+      for (int64_t chunk; (chunk = next.fetch_add(1)) < nchunk;) {
+        const int64_t i0 = N * chunk / nchunk, i1 = N * (chunk + 1) / nchunk;
+        const int64_t first = int64_t(B.J.size());
+        for (int64_t i = i0; i < i1; ++i) {
+          int b[3];
+          bin_of(&x[3 * i], b);
+          const double xi[3] = {x[3 * i], x[3 * i + 1], x[3 * i + 2]};
+          const int c0 = std::max(0, b[2] - reach[2]), c1 = std::min(nb[2] - 1, b[2] + reach[2]);
+          for (int da = -reach[0]; da <= reach[0]; ++da)
+            for (int db = -reach[1]; db <= reach[1]; ++db) {
+              const int ba = b[0] + da, bb = b[1] + db;
+              if (ba < 0 || bb < 0 || ba >= nb[0] || bb >= nb[1]) continue;
+              const int64_t row = (int64_t(ba) * nb[1] + bb) * nb[2];
+              for (int64_t t = head[row + c0]; t < head[row + c1 + 1]; ++t) {
+                const Pt& q = ptsb[t];
+                const double d0 = q.p[0] - xi[0], d1 = q.p[1] - xi[1], d2s = q.p[2] - xi[2];
+                const double d2 = d0 * d0 + d1 * d1 + d2s * d2s;
+                if (d2 >= rc2) continue;
+                const int64_t j = q.atom;
+                if (j == i && q.S[0] == 0 && q.S[1] == 0 && q.S[2] == 0) continue;
+                int64_t S[3];
+                bool coincident = true;
+                for (int k = 0; k < 3; ++k) S[k] = int64_t(q.S[k]) - wrap[3 * j + k] + wrap[3 * i + k];
+                for (int k = 0; k < 3; ++k) {
+                  const double image = S[0] * cell[k] + S[1] * cell[3 + k] + S[2] * cell[6 + k];
+                  coincident = coincident && pos[3 * j + k] - pos[3 * i + k] + image == 0;
+                }
+                if (coincident && cerr[chunk].empty())
+                  cerr[chunk] = "neighbour list: coincident atoms " + std::to_string(i) + " and " + std::to_string(j);
+                B.J.push_back(int32_t(j));
+                B.I.push_back(int32_t(i));
+                for (int k = 0; k < 3; ++k) B.S.push_back(int32_t(S[k]));
+              }
+            }
+        }
+        B.ranges.push_back({chunk, first, int64_t(B.J.size())});
+      }
+    });
+    lap("search");
+    auto& loc = g_nl.loc;
+    auto& off = g_nl.off;
+    loc.assign(nchunk, {0, 0, 0});
+    for (int t = 0; t < T; ++t)
+      for (auto& r : tb[t].ranges) loc[r[0]] = {t, r[1], r[2]};
+    off.assign(nchunk + 1, 0);
+    for (int64_t c = 0; c < nchunk; ++c) {
+      if (!cerr[c].empty()) throw std::runtime_error(cerr[c]);
+      off[c + 1] = off[c] + (loc[c][2] - loc[c][1]);
+    }
+    const int64_t E = off[nchunk];
+    if (E > std::numeric_limits<int32_t>::max()) throw std::runtime_error("neighbour list: too many edges");
+    g_nl.N = N;
+    g_nl.E = E;
+    lap("index");
+    *E_out = E;
+  });
+}
+
+// Graph arrays (see graph_prep) from the native full list (i, j, S): i ascending, pos[j] - pos[i] +
+// S @ cell the pair vector. The list is symmetric, so it is read with receiver = i, sender = j and
+// vector pos[i] - pos[j] - S @ cell: the same edge set, already grouped by receiver (no sort).
+// Outputs (any host memory, typically pinned): vec [3, E] float32 rows x, y, z (float64, rounded
+// once); erow [E] int32, et [E] float32 (spline interval floor(r / h) in [0, n_int - 1] and
+// r / h - erow); snd [E] int32; rptr [N + 1]; sedge [E], sptr [N + 1]: edges grouped by sender,
+// stable (a counting sort), so every segment sum over them runs in a fixed order.
 __attribute__((visibility("default"))) int tmg_graph_prep(
     int64_t N, int64_t E, const double* pos, const double* cell, const int32_t* ii, const int32_t* jj,
     const int32_t* S, double h, int32_t n_int, int32_t n_threads, float* vec, int32_t* erow, float* et,
     int32_t* snd, int32_t* rptr, int32_t* sedge, int32_t* sptr) {
   return guard([&] {
-    const int T = std::max(1, std::min<int>(n_threads, 64));
-    auto par = [&](auto&& f) {
-      std::vector<std::thread> th;
-      for (int b = 1; b < T; ++b) th.emplace_back(f, b);
-      f(0);
-      for (auto& t : th) t.join();
-    };
-    std::vector<std::string> err(T);
-    par([&](int b) {
-      const int64_t e0 = E * b / T, e1 = E * (b + 1) / T;
-      for (int64_t e = e0; e < e1; ++e) {
-        const int64_t i = ii[e], j = jj[e];
-        if (i < 0 || i >= N || j < 0 || j >= N || (e > 0 && ii[e - 1] > ii[e])) {
-          err[b] = "graph prep: receiver indices out of range or not ascending";
-          return;
+    graph_prep(threads_of(n_threads), N, E, pos, cell, ii, jj, S, h, n_int, vec, erow, et, snd, rptr, sedge, sptr);
+  });
+}
+
+// The same from the edges of the last tmg_neighbors call (same positions and cell), read straight
+// from the search's per-thread buffers.
+__attribute__((visibility("default"))) int tmg_graph_prep_last(
+    int64_t N, const double* pos, const double* cell, double h, int32_t n_int, int32_t n_threads, float* vec,
+    int32_t* erow, float* et, int32_t* snd, int32_t* rptr, int32_t* sedge, int32_t* sptr) {
+  return guard([&] {
+    if (N != g_nl.N) throw std::runtime_error("graph prep: atom count differs from the last neighbour list");
+    const int T = threads_of(n_threads);
+    const int64_t E = g_nl.E, nchunk = int64_t(g_nl.loc.size());
+    std::atomic<int64_t> nx{0};
+    par_for(T, [&](int) {
+      for (int64_t c; (c = nx.fetch_add(1)) < nchunk;) {
+        const TBuf& B = g_nl.tb[g_nl.loc[c][0]];
+        const int64_t f = g_nl.loc[c][1], n = g_nl.loc[c][2] - f, e0 = g_nl.off[c];
+        for (int64_t k = 0; k < n; ++k) {
+          const int64_t e = e0 + k, i = B.I[f + k], j = B.J[f + k];
+          const int32_t* S = &B.S[3 * (f + k)];
+          double v[3], r2 = 0;
+          for (int q = 0; q < 3; ++q) {
+            const double sh = S[0] * cell[q] + S[1] * cell[3 + q] + S[2] * cell[6 + q];
+            v[q] = pos[3 * i + q] - pos[3 * j + q] - sh;
+            r2 += v[q] * v[q];
+            vec[q * E + e] = float(v[q]);
+          }
+          const double x = std::sqrt(r2) / h;
+          int64_t row = int64_t(std::floor(x));
+          row = row < 0 ? 0 : (row >= n_int ? n_int - 1 : row);
+          erow[e] = int32_t(row);
+          et[e] = float(x - double(row));
+          snd[e] = int32_t(j);
         }
-        double v[3], r2 = 0;
-        for (int k = 0; k < 3; ++k) {
-          const double sh = S[3 * e] * cell[k] + S[3 * e + 1] * cell[3 + k] + S[3 * e + 2] * cell[6 + k];
-          v[k] = pos[3 * i + k] - pos[3 * j + k] - sh;
-          r2 += v[k] * v[k];
-          vec[k * E + e] = float(v[k]);
+        // receiver CSR for this chunk's receivers
+        const int64_t i0 = N * c / nchunk, i1 = N * (c + 1) / nchunk;
+        int64_t k = 0;
+        for (int64_t r = i0; r < i1; ++r) {
+          while (k < n && B.I[f + k] < r) ++k;
+          rptr[r] = int32_t(e0 + k);
         }
-        const double x = std::sqrt(r2) / h;
-        int64_t row = int64_t(std::floor(x));
-        row = row < 0 ? 0 : (row >= n_int ? n_int - 1 : row);
-        erow[e] = int32_t(row);
-        et[e] = float(x - double(row));
-        snd[e] = int32_t(j);
       }
     });
-    for (auto& s : err)
-      if (!s.empty()) throw std::runtime_error(s);
-    // receiver CSR (ii ascending)
-    {
-      int64_t e = 0;
-      for (int64_t n = 0; n <= N; ++n) {
-        while (e < E && ii[e] < n) ++e;
-        rptr[n] = int32_t(e);
-      }
-    }
-    // sender grouping: per-block counts, offsets, stable scatter
-    std::vector<int32_t> cnt(size_t(T) * size_t(N), 0);
-    par([&](int b) {
-      int32_t* c = cnt.data() + size_t(b) * N;
-      for (int64_t e = E * b / T; e < E * (b + 1) / T; ++e) ++c[jj[e]];
-    });
-    int64_t run = 0;
-    for (int64_t n = 0; n < N; ++n) {
-      sptr[n] = int32_t(run);
-      for (int b = 0; b < T; ++b) {
-        int32_t& c = cnt[size_t(b) * N + n];
-        const int32_t k = c;
-        c = int32_t(run);
-        run += k;
-      }
-    }
-    sptr[N] = int32_t(run);
-    par([&](int b) {
-      int32_t* c = cnt.data() + size_t(b) * N;
-      for (int64_t e = E * b / T; e < E * (b + 1) / T; ++e) sedge[c[jj[e]]++] = int32_t(e);
-    });
+    rptr[N] = int32_t(E);
+    sender_sort(T, N, E, snd, sedge, sptr);
   });
 }
 

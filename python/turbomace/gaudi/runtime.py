@@ -61,6 +61,8 @@ class Runtime:
         i64, i32 = ctypes.c_int64, ctypes.c_int32
         L.tmg_graph_prep.argtypes = [i64, i64, vp, vp, vp, vp, vp, ctypes.c_double, i32, i32,
                                      vp, vp, vp, vp, vp, vp, vp]
+        L.tmg_neighbors.argtypes = [i64, vp, vp, vp, ctypes.c_double, i32, ctypes.POINTER(i64)]
+        L.tmg_graph_prep_last.argtypes = [i64, vp, vp, ctypes.c_double, i32, i32, vp, vp, vp, vp, vp, vp, vp]
         self.L = L
         self._closed = False
         self._check(L.tmg_init(os.path.join(d, "libtm_bench.so").encode()))
@@ -171,11 +173,34 @@ class Runtime:
         j = np.ascontiguousarray(j, np.int32)
         S = np.ascontiguousarray(S, np.int32)
         N, E = len(pos), len(i)
-        threads = threads or min(64, os.cpu_count() or 1, len(os.sched_getaffinity(0)))
+        threads = self._threads(threads)
         p = lambda a: a.ctypes.data
         self._check(self.L.tmg_graph_prep(N, E, p(pos), p(cell), p(i), p(j), p(S), float(h), int(n_int),
                                           int(threads), p(out["vec"]), p(out["erow"]), p(out["et"]),
                                           p(out["snd"]), p(out["rptr"]), p(out["sedge"]), p(out["sptr"])))
+
+    @staticmethod
+    def _threads(threads: int) -> int:
+        return threads or min(64, len(os.sched_getaffinity(0)))
+
+    def neighbors(self, pos, cell, pbc, cutoff: float, threads: int = 0) -> int:
+        """Threaded full neighbour list (tmg_neighbors), kept for :meth:`graph_prep_last`; returns E."""
+        pos = np.ascontiguousarray(pos, np.float64)
+        cell = np.ascontiguousarray(cell, np.float64)
+        pb = np.ascontiguousarray([int(bool(b)) for b in pbc], np.int32)
+        E = ctypes.c_int64(0)
+        self._check(self.L.tmg_neighbors(len(pos), pos.ctypes.data, cell.ctypes.data, pb.ctypes.data,
+                                         float(cutoff), self._threads(threads), ctypes.byref(E)))
+        return int(E.value)
+
+    def graph_prep_last(self, pos, cell, h: float, n_int: int, out: dict, threads: int = 0) -> None:
+        """:meth:`graph_prep` from the edges of the last :meth:`neighbors` call."""
+        pos = np.ascontiguousarray(pos, np.float64)
+        cell = np.ascontiguousarray(cell, np.float64)
+        p = lambda a: a.ctypes.data
+        self._check(self.L.tmg_graph_prep_last(len(pos), p(pos), p(cell), float(h), int(n_int), self._threads(threads),
+                                               p(out["vec"]), p(out["erow"]), p(out["et"]), p(out["snd"]),
+                                               p(out["rptr"]), p(out["sedge"]), p(out["sptr"])))
 
     def gemm(self, M: int, K: int, Nc: int, ta: bool = False, tb: bool = False) -> int:
         """Compiled fp32 GEMM C[M, Nc] = op(A) op(B) on the matrix engine (see tmg_gemm); launch (A, B, C)."""

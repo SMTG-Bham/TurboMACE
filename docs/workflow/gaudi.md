@@ -43,12 +43,18 @@ skipped without a card, the runtime or the fixtures).
   - the per-edge dE/dY and dE/dt never leave the card; built-in transposes turn them, the
     harmonics and the duplicated edge vectors into the layouts the kernels read.
 - **On the host,** in float64:
-  - the neighbour list (native). The atoms are first sorted by element. The full list comes grouped
-    by its centre atom, so it is read with receiver = centre and the reversed pair vector: the same
-    edge set, already in receiver order, so no sort is needed;
-  - `tmg_graph_prep` (threaded C in the runtime): edge vectors in float64 rounded once to float32,
-    the spline interval and offset from r in float64, the receiver CSR and a stable counting-sort
-    transpose by sender, written into pinned buffers and uploaded without staging;
+  - the neighbour list, `tmg_neighbors` (threaded C in the runtime). The atoms are first sorted by
+    element. It is the native list's algorithm (wrap, periodic images, bins of half the cutoff) and
+    gives the native list's edge set, but builds only the image points inside the search box (the
+    native list builds all 27N and discards most, serially), stores the points in bin order, and
+    keeps each thread's edges in its own padded, persistent buffer. Per-chunk vectors in one array
+    (the native layout) do not scale: their headers share cache lines and every `push_back` writes
+    one. The full list comes grouped by its centre atom, so it is read with receiver = centre and
+    the reversed pair vector: the same edge set, already in receiver order, so no sort is needed;
+  - `tmg_graph_prep_last` (threaded, reading the search's buffers in place): edge vectors in
+    float64 rounded once to float32, the spline interval and offset from r in float64, the receiver
+    CSR and a stable counting-sort transpose by sender, written into pinned buffers and uploaded
+    without staging. `TM_NL_TIMING=1` prints the neighbour search's phases;
   - values that depend only on the element (embedding, the first skip and up-projection), from the
     reference executor once per element present, then gathered to node rows on the card
     (`gen_node.generate_gather`).
@@ -87,16 +93,16 @@ Repeated calls are bitwise identical, and the host chunking does not change the 
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
 |---|---|---|---|---|
 | 108 (8,424) | 7 ms | 15k | | |
-| 864 (67,394) | 21 ms | 41k | 0.173 s | about 4 ms |
-| 10,976 (856,166) | 0.163 s | 67k | 0.813 s | about 30–45 ms |
-| 97,556 (7.6M) | 1.40 s | 70k | 8.50 s | about 0.25–0.37 s |
+| 864 (67,394) | 15 ms | 58k | 0.173 s | about 4 ms |
+| 10,976 (856,166) | 0.123 s | 89k | 0.813 s | about 30–45 ms |
+| 97,556 (7.6M) | 1.04 s | 94k | 8.50 s | about 0.25–0.37 s |
 
 The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a
 batched-relaxation fit of 3 ms + 3.75 µs/atom, and 2.57 µs/atom for one 400k-atom structure.
-**The Gaudi step is about 4–5× slower than the A100 at 10k–100k atoms** (20–35× on 6 November).
-At 97,556 atoms the step is 0.37 s of native neighbour list, 0.06 s of host graph preparation and
-uploads, and about 0.93 s of device work, of which the convs are about 0.48 s and the layer-1
-symmetric contraction about 0.39 s.
+**The Gaudi step is about 3–4× slower than the A100 at 10k–100k atoms** (20–35× on 6 November).
+At 97,556 atoms the step is about 0.1 s on the host (neighbour list, graph preparation, uploads)
+and about 0.93 s of device work, of which the convs are about 0.48 s and the layer-1 symmetric
+contraction about 0.39 s.
 
 How the 10,976-atom step came down (6 November):
 
@@ -111,6 +117,12 @@ How the 10,976-atom step came down (6 November):
 | Per-edge gradients downloaded straight into pinned memory | 0.81–0.90 s |
 | Geometry, dE/dvec, forces and virial on the card; host graph prep without sorts (7 November) | 0.41–0.52 s |
 | Linears, element linears, adds, activation and readout on the card; device backward, no torch autograd | 0.163 s |
+| Threaded neighbour list in the runtime, graph prep from its buffers | 0.123 s |
+
+Neighbour list at 97,556 atoms (7.6M edges, 18 hyperthreads = 9 cores): native 0.37–0.40 s
+(0.60 s on one thread); `tmg_neighbors` 0.6 s on one thread, 0.032 s for the search on 18, 0.051 s
+with images, bins and index. Before the per-thread buffers the same search took 0.25–0.35 s at any
+thread count.
 
 Geometry kernels at 97,556 atoms (7.6M edges, each timed alone): host graph prep 36 ms (it
 replaced about 1.5 s of sorting and gathers), harmonics 0.6 ms, their transpose 1.1 ms, transposes
@@ -154,9 +166,8 @@ layer-1 symmetric-contraction kernels for about 25 s; later loads reuse `build/g
 - The fp32 tables need the device memory for `[E, …]` buffers; nothing is tiled.
 
 **Next stages (towards G2 exit and G3):**
-1. Neighbour list (0.37 s at 97k atoms).
-2. Tune the layer-1 symmetric contraction (0.39 s at 97k atoms); R1 radial path.
-3. Batches; `turbomace.load(..., device="hpu")`, graph-change handling and a recipe disk cache
+1. Tune the layer-1 symmetric contraction (0.39 s at 97k atoms); R1 radial path.
+2. Batches; `turbomace.load(..., device="hpu")`, graph-change handling and a recipe disk cache
    (G3).
 
 ## Environment (ASU Sol)

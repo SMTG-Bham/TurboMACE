@@ -37,16 +37,6 @@ def balanced_chunks(ptr: np.ndarray, n_chunks: int) -> np.ndarray:
     return np.unique(b).astype(np.int32)
 
 
-def stable_argsort(keys: np.ndarray) -> np.ndarray:
-    """np.argsort(keys, kind="stable") for non-negative integer keys below 2^32, as two 16-bit radix
-    passes (numpy sorts 16-bit keys with a radix sort): about 5x faster on millions of edges."""
-    k = np.asarray(keys).astype(np.int64)
-    o = np.argsort((k & 0xFFFF).astype(np.uint16), kind="stable")
-    if k.size and k.max() >= 1 << 16:
-        o = o[np.argsort((k[o] >> 16).astype(np.uint16), kind="stable")]
-    return o
-
-
 def spline_table(program: Program, n_int: int):
     """(table [n_int, 4, n_out] float64, h): cubic Hermite coefficients (A, B, C, D in t) of the radial op."""
     ops = [op for op in program.ops if op.op == "radial"]
@@ -415,25 +405,21 @@ class GaudiModel:
         Returns (perm, species): the sorted order of the input atoms and their model elements. Device
         state set: CSR graph, edge vectors, spline intervals, harmonics (``dY``), duplicated edge
         vectors for the virial (``dV6``)."""
-        from .. import _core
-
         sp_in = self.species_of(atoms.numbers)
         perm = np.argsort(sp_in, kind="stable")
         species = sp_in[perm]
         pos = np.ascontiguousarray(np.asarray(atoms.positions, np.float64)[perm])
         cell = np.ascontiguousarray(atoms.cell.array, dtype=np.float64)
-        pbc = [bool(b) for b in atoms.pbc]
-        # native full list grouped by i: read as receiver = i, sender = j (see tmg_graph_prep)
-        i, j, S = _core.neighbor_list(pos, cell, pbc, float(self.r_max))
-        N, E = len(pos), len(i)
+        # threaded cell list in the runtime (same edges as the native list), grouped by receiver
+        E = self.rt.neighbors(pos, cell, atoms.pbc, self.r_max)
+        N = len(pos)
         if E == 0:
             raise NotImplementedError("structures without edges are not supported by the Gaudi backend yet")
         out = {"vec": self._pinned("vec", 3 * E, np.float32).reshape(3, E),
                "erow": self._pinned("erow", E, np.int32), "et": self._pinned("et", E, np.float32),
                "snd": self._pinned("snd", E, np.int32), "sedge": self._pinned("sedge", E, np.int32),
                "rptr": np.empty(N + 1, np.int32), "sptr": np.empty(N + 1, np.int32)}
-        self.rt.graph_prep(pos, cell, np.asarray(i), np.asarray(j), np.asarray(S).reshape(-1, 3),
-                           self.h, self.n_int, out)
+        self.rt.graph_prep_last(pos, cell, self.h, self.n_int, out)
         rptr, sptr = out["rptr"], out["sptr"]
         chunks, schunks = balanced_chunks(rptr, self.n_chunks), balanced_chunks(sptr, self.n_chunks)
         nchunks = balanced_chunks(np.arange(N + 1, dtype=np.int32), self.n_chunks)
