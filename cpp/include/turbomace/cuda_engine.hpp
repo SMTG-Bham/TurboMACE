@@ -38,6 +38,18 @@ class CudaEngine {
   // device memory, part of a forward pass more work). Off by default.
   void set_checkpointing(bool on);
   bool checkpointing() const;
+  // Untiled runs with gradients: -1 checkpoint (as set_checkpointing) for a call whose untiled plan does not fit in
+  // device memory (default), 0 never, 1 always. Results are those of checkpointing (W1). checkpoint_active: what
+  // the last call did.
+  void set_auto_checkpoint(int mode);
+  int auto_checkpoint() const;
+  bool checkpoint_active() const;
+  // Tiled runs with gradients: -1 move the tiled layers' conv inputs to pinned host memory for their backward
+  // pass only when no tile size fits in device memory without it (default), 0 never, 1 always. Same results.
+  // host_offload_active: what the last call did.
+  void set_host_offload(int mode);
+  int host_offload() const;
+  bool host_offload_active() const;
   // Run interaction layers over tiles of this many receivers (0: off, the default): only each layer's
   // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
   void set_tile_rows(int64_t rows);
@@ -182,6 +194,18 @@ class CudaEngineF32 {
   // device memory, part of a forward pass more work). Off by default.
   void set_checkpointing(bool on);
   bool checkpointing() const;
+  // Untiled runs with gradients: -1 checkpoint (as set_checkpointing) for a call whose untiled plan does not fit in
+  // device memory (default), 0 never, 1 always. Results are those of checkpointing (W1). checkpoint_active: what
+  // the last call did.
+  void set_auto_checkpoint(int mode);
+  int auto_checkpoint() const;
+  bool checkpoint_active() const;
+  // Tiled runs with gradients: -1 move the tiled layers' conv inputs to pinned host memory for their backward
+  // pass only when no tile size fits in device memory without it (default), 0 never, 1 always. Same results.
+  // host_offload_active: what the last call did.
+  void set_host_offload(int mode);
+  int host_offload() const;
+  bool host_offload_active() const;
   // Run interaction layers over tiles of this many receivers (0: off, the default): only each layer's
   // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
   void set_tile_rows(int64_t rows);
@@ -305,5 +329,14 @@ class CudaEngineF32 {
  private:
   std::unique_ptr<f32::CudaEngineImpl> impl;
 };
+
+// On-disk NVRTC cubin cache (cpp/src/cuda/cuda_kernel_cache.hpp), for tests: the directory in use ("" when
+// disabled), the key of a program (header used when `header_name` is non-empty; `extra_options` appended to the
+// engine's NVRTC options), and the process-wide hit/compile/store/reload counters.
+std::string cuda_kernel_cache_dir();
+std::string cuda_kernel_cache_key(const std::string& source, const std::string& name, const std::string& architecture,
+                                  const std::string& header_name, const std::string& header_source,
+                                  const std::vector<std::string>& extra_options);
+std::map<std::string, long> cuda_kernel_cache_stats();
 
 }  // namespace turbomace

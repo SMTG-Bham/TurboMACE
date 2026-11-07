@@ -124,6 +124,7 @@ __global__ void k_sph_edges(int64_t e0, int64_t n, const double* __restrict__ ve
 }  // namespace TM_NS
 using namespace TM_NS;
 
+static __global__ void k_narrow32(int64_t n, const int64_t* __restrict__ src, int32_t* dst);
 static __global__ void k_inv_perm(int64_t N, const int64_t* __restrict__ perm, int32_t* inv);
 static __global__ void k_map_local(int64_t n, const int32_t* __restrict__ inv, int32_t* idx);
 static __global__ void k_mark_ghost(int64_t n, const int32_t* __restrict__ idx, uint8_t* flag);
@@ -184,14 +185,23 @@ void TM_ENGINE::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr
     dst.ensure_exact(std::max<size_t>(n, 1));
     if (n) CK(cudaMemcpyAsync(dst.p, reinterpret_cast<const void*>(src), n * sizeof(*dst.p), cudaMemcpyDeviceToDevice, st));
   };
-  copy(E.cl_pos, positions, size_t(3 * N));  // kept for the record; the search used the wrapped positions
-  copy(E.cl_sys, system, size_t(N));
+  // The search's int64 indices (atoms, systems, bins and bin starts, all below 2^31) are kept as int32, and the
+  // unwrapped positions are not kept (the search and the regeneration use the wrapped ones): 36 fewer bytes per
+  // atom than copies of the search's arrays (W1)
+  if (N >= INT32_MAX || S >= INT32_MAX || n_bin_start >= INT32_MAX)
+    throw std::invalid_argument("set_cell_list: more than 2^31 atoms, systems or bins");
+  (void)positions;
+  auto narrow = [&](DBuf<int32_t>& dst, uintptr_t src, int64_t n) {
+    dst.ensure_exact(size_t(std::max<int64_t>(n, 1)));
+    if (n) k_narrow32<<<nblocks(n, 256), 256, 0, st>>>(n, reinterpret_cast<const int64_t*>(src), dst.p);
+  };
+  narrow(E.cl_sys, system, N);
   copy(E.cl_tab, tab, size_t(S) * sizeof(NlSys));
-  copy(E.cl_bin, bin_id, size_t(N));
+  narrow(E.cl_bin, bin_id, N);
   copy(E.cl_wrap, wrap, size_t(3 * N));
   copy(E.cl_xw, xw, size_t(3 * N));
-  copy(E.cl_order, order, size_t(N));
-  copy(E.cl_bstart, bin_start, size_t(n_bin_start));
+  narrow(E.cl_order, order, N);
+  narrow(E.cl_bstart, bin_start, n_bin_start);
   E.cl_inv.ensure_exact(size_t(std::max<int64_t>(N, 1)));
   if (N) k_inv_perm<<<nblocks(N, 256), 256, 0, st>>>(N, E.g.node_perm.p, E.cl_inv.p);
   CK(cudaStreamSynchronize(st));
@@ -295,23 +305,35 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   DBuf<int64_t> elem;
   key_offsets(st, N, g.species.p, n_keys, elem);
   if (split) k_mod32<<<nblocks(N, 256), 256, 0, st>>>(N, E.n_elements, g.species.p);
-  // edges: stable by internal receiver
-  k1.ensure(size_t(std::max<int64_t>(Ne, 1)));
-  v1.ensure(size_t(std::max<int64_t>(Ne, 1)));
-  g.receiver.ensure(size_t(Ne));
-  g.sender.ensure(size_t(Ne));
-  g.edge_perm.ensure(size_t(Ne));
-  if (Ne) {
-    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv.p, k1.p);
-    sort_pairs(st, Ne, N - 1, k1.p, g.receiver.p, iota.p, g.edge_perm.p);
-    CK(cudaMemcpyAsync(v1.p, g.edge_perm.p, size_t(Ne) * sizeof(int32_t), cudaMemcpyDeviceToDevice, st));
-    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, v1.p, sender, inv.p, g.sender.p);
-  }
-  key_offsets(st, Ne, g.receiver.p, N, g.row_ptr);
   // per-system node lists (the sender transpose and per-system edge lists are added on first use)
   g.sys_nodes.ensure(size_t(N));
   sort_pairs(st, N, S - 1, g.system.p, perm.p, iota.p, g.sys_nodes.p);
   key_offsets(st, N, g.system.p, S, g.sys_node_ptr);
+  // edges: stable by internal receiver. The sort ping-pongs between the key/value inputs and the outputs (CUB's
+  // double-buffer mode: no extra 8 bytes per edge of temporaries), and its inputs are freed before the senders are
+  // allocated, so the build peaks at 16 bytes per edge instead of 32 (W1 follow-up; the same stable sort).
+  k1.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  g.receiver.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  g.edge_perm.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  if (Ne) {
+    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv.p, k1.p);
+    cub::DoubleBuffer<int32_t> keys(k1.p, g.receiver.p), vals(iota.p, g.edge_perm.p);
+    size_t tb = 0;
+    CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, keys, vals, int(Ne), 0, key_bits(N - 1), st));
+    {
+      DBuf<char> tmp;
+      tmp.ensure(std::max<size_t>(tb, 1));
+      CK(cub::DeviceRadixSort::SortPairs(tmp.p, tb, keys, vals, int(Ne), 0, key_bits(N - 1), st));
+    }
+    if (keys.Current() != g.receiver.p) std::swap(k1, g.receiver);  // the sorted keys ended in the other buffer
+    if (vals.Current() != g.edge_perm.p) std::swap(iota, g.edge_perm);
+  }
+  k1 = DBuf<int32_t>();  // (cudaFree waits for the sort)
+  iota = DBuf<int32_t>();
+  (void)v1;
+  g.sender.ensure(size_t(Ne));
+  if (Ne) k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, g.edge_perm.p, sender, inv.p, g.sender.p);
+  key_offsets(st, Ne, g.receiver.p, N, g.row_ptr);
   g.has_transpose = g.has_sys_edges = false;
   g.has_receiver = true;
   // host copies: element ranges and row_ptr
@@ -486,8 +508,8 @@ static __global__ void k_set64(int64_t* p, int64_t v) { *p = v; }
 // (mirrored bin wrap, nl_pair_r2), then keyed by (i, lane, offset) as i's warp emitted it.
 template <bool WRITE>
 static __device__ int64_t regen_lane(int64_t j, int lane, const NlSys& T, int64_t bin_j, const int32_t* __restrict__ wrap,
-                                     const double* __restrict__ xw, const int64_t* __restrict__ order,
-                                     const int64_t* __restrict__ bin_start, double rc2, bool self_inter, int64_t out,
+                                     const double* __restrict__ xw, const int32_t* __restrict__ order,
+                                     const int32_t* __restrict__ bin_start, double rc2, bool self_inter, int64_t out,
                                      unsigned long long* key, int32_t* val, int32_t* osnd, int32_t* osh) {
   const int n0 = T.n[0], n1 = T.n[1], n2 = T.n[2];
   int64_t lb = bin_j - T.bin_off;
@@ -545,10 +567,10 @@ static __device__ int64_t regen_lane(int64_t j, int lane, const NlSys& T, int64_
 }
 // one warp per receiver of the tile: its edges, unsorted, into its slots of the tile (row_ptr - e0)
 static __global__ void k_regen_edges(int64_t n0, int64_t nt, const int64_t* __restrict__ row_ptr, int64_t e0,
-                                     const int64_t* __restrict__ node_perm, const int64_t* __restrict__ sys,
-                                     const NlSys* __restrict__ tab, const int64_t* __restrict__ bin_id,
+                                     const int64_t* __restrict__ node_perm, const int32_t* __restrict__ sys,
+                                     const NlSys* __restrict__ tab, const int32_t* __restrict__ bin_id,
                                      const int32_t* __restrict__ wrap, const double* __restrict__ xw,
-                                     const int64_t* __restrict__ order, const int64_t* __restrict__ bin_start, double rc2,
+                                     const int32_t* __restrict__ order, const int32_t* __restrict__ bin_start, double rc2,
                                      bool self_inter, unsigned long long* key, int32_t* val, int32_t* osnd, int32_t* osh,
                                      int* err) {
   const int lane = threadIdx.x & 31;
@@ -577,10 +599,10 @@ static __global__ void k_regen_edges(int64_t n0, int64_t nt, const int64_t* __re
 // Keys are unique per receiver, so the result does not depend on the order of the appends.
 constexpr int kRegenWarp = 256;
 static __global__ void k_regen_warp(int64_t n0, int64_t nt, const int64_t* __restrict__ row_ptr, int64_t e0,
-                                    const int64_t* __restrict__ node_perm, const int64_t* __restrict__ sys,
-                                    const NlSys* __restrict__ tab, const int64_t* __restrict__ bin_id,
+                                    const int64_t* __restrict__ node_perm, const int32_t* __restrict__ sys,
+                                    const NlSys* __restrict__ tab, const int32_t* __restrict__ bin_id,
                                     const int32_t* __restrict__ wrap, const double* __restrict__ xw,
-                                    const int64_t* __restrict__ order, const int64_t* __restrict__ bin_start, double rc2,
+                                    const int32_t* __restrict__ order, const int32_t* __restrict__ bin_start, double rc2,
                                     bool self_inter, const int32_t* __restrict__ inv, int32_t* snd_out, int32_t* sh_out,
                                     int* err) {
   __shared__ unsigned long long skey[4][kRegenWarp];
@@ -692,6 +714,10 @@ static __global__ void k_regen_gather(int64_t ne, const int32_t* __restrict__ sr
   const int32_t q = src[k];
   snd[k] = inv[osnd[q]];
   for (int c = 0; c < 3; ++c) sh[3 * k + c] = osh[3 * q + c];
+}
+static __global__ void k_narrow32(int64_t n, const int64_t* __restrict__ src, int32_t* dst) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) dst[i] = int32_t(src[i]);
 }
 static __global__ void k_inv_perm(int64_t N, const int64_t* __restrict__ perm, int32_t* inv) {
   const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -805,8 +831,10 @@ void CudaEngineImpl::halo_exchange(int v, bool reverse) {
     }
   }
 }
-void CudaEngineImpl::tile_edges(const Tile& t) {
+void CudaEngineImpl::tile_edges(const Tile& t, int b) {
   if (!regen_active) return;
+  DBuf<int32_t>& tile_snd = b ? tile_snd1 : this->tile_snd;  // (the edge set this call fills)
+  DBuf<int32_t>& tile_sh = b ? tile_sh1 : this->tile_sh;
   const int64_t n0 = t.n0, nt = t.n1 - t.n0, e0 = row_ptr_h[size_t(n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
   const size_t cap = size_t(std::max<int64_t>(tile_max_edges, 1));
   tile_snd.ensure(cap);
@@ -820,6 +848,7 @@ void CudaEngineImpl::tile_edges(const Tile& t) {
                                                         cl_xw.p, cl_order.p, cl_bstart.p, cl_cut * cl_cut, cl_self,
                                                         cl_inv.p, tile_snd.p, tile_sh.p, geometry_error.p);
     gv.sender.p = tile_snd.p - e0;
+    cur_tile_sh = tile_sh.p;
     return;
   }
   rg_key.ensure(cap);
@@ -847,6 +876,7 @@ void CudaEngineImpl::tile_edges(const Tile& t) {
     k_regen_gather<<<nblocks(ne, 256), 256, 0, stream>>>(ne, rg_val2.p, rg_snd.p, rg_sh.p, cl_inv.p, tile_snd.p, tile_sh.p);
   }
   gv.sender.p = tile_snd.p - e0;  // kernels index senders by the global edge id
+  cur_tile_sh = tile_sh.p;
 }
 
 void CudaEngineImpl::check_regen() {
@@ -875,8 +905,12 @@ void CudaEngineImpl::check_regen() {
 
 // One tile's edges stable-sorted by sender (the same order build_tiles gives), its senders and where their
 // edges start, in tile-sized buffers; costs a sort and one host sync per tile and pass (#35).
-void CudaEngineImpl::tile_lists(const Tile& t) {
+void CudaEngineImpl::tile_lists(const Tile& t, int b, const int32_t* snd) {
   if (!lazy_lists) return;
+  if (!snd) snd = gv.sender.p;
+  DBuf<int32_t>& ts_sedges = b ? ts_sedges1 : this->ts_sedges;  // (the list set this call fills)
+  DBuf<int32_t>& ts_snodes = b ? ts_snodes1 : this->ts_snodes;
+  DBuf<int64_t>& ts_sptr = b ? ts_sptr1 : this->ts_sptr;
   const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
   const size_t cap = size_t(std::max<int64_t>(tile_max_edges, 1));
   lz_keys.ensure(cap);
@@ -889,10 +923,10 @@ void CudaEngineImpl::tile_lists(const Tile& t) {
   if (ne) {
     k_iota32_from<<<nblocks(ne, 256), 256, 0, stream>>>(ne, e0, lz_vals.p);
     size_t tb = 0;
-    CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, gv.sender.p + e0, lz_keys.p, lz_vals.p, ts_sedges.p, int(ne), 0,
+    CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, snd + e0, lz_keys.p, lz_vals.p, ts_sedges.p, int(ne), 0,
                                        key_bits(g.N - 1), stream));
     lz_tmp.ensure(std::max<size_t>(tb, 1));
-    CK(cub::DeviceRadixSort::SortPairs(lz_tmp.p, tb, gv.sender.p + e0, lz_keys.p, lz_vals.p, ts_sedges.p, int(ne), 0,
+    CK(cub::DeviceRadixSort::SortPairs(lz_tmp.p, tb, snd + e0, lz_keys.p, lz_vals.p, ts_sedges.p, int(ne), 0,
                                        key_bits(g.N - 1), stream));
   }
   k_run_flags<<<nblocks(ne + 1, 256), 256, 0, stream>>>(ne, lz_keys.p, lz_flag.p);
@@ -907,10 +941,15 @@ void CudaEngineImpl::tile_lists(const Tile& t) {
   CK(cudaStreamSynchronize(stream));
   if (ne) k_runs<<<nblocks(ne, 256), 256, 0, stream>>>(ne, lz_flag.p, lz_idx.p, lz_keys.p, ts_snodes.p, ts_sptr.p);
   k_set64<<<1, 1, 0, stream>>>(ts_sptr.p + U, ne);
-  gv.snodes.p = ts_snodes.p;
-  gv.send_ptr.p = ts_sptr.p;
-  gv.send_edges32.p = ts_sedges.p;
-  gv.n_snd = U;
+  ts_n[b] = U;
+  bind_lists(b);
+}
+
+void CudaEngineImpl::bind_lists(int b) {
+  gv.snodes.p = (b ? ts_snodes1 : ts_snodes).p;
+  gv.send_ptr.p = (b ? ts_sptr1 : ts_sptr).p;
+  gv.send_edges32.p = (b ? ts_sedges1 : ts_sedges).p;
+  gv.n_snd = ts_n[b];
 }
 
 void CudaEngineImpl::tile_geom(const Tile& t, bool bwd) {
@@ -920,7 +959,7 @@ void CudaEngineImpl::tile_geom(const Tile& t, bool bwd) {
                                                       g.system.p,
                                                       g.internal_shifts && !regen_active ? g.ishp.p : nullptr,
                                                       g.internal_shifts && !regen_active ? g.ish8.p : nullptr,
-                                                      regen_active ? tile_sh.p - 3 * e0
+                                                      regen_active ? cur_tile_sh - 3 * e0
                                                                    : g.internal_shifts ? g.ish32.p : nullptr,
                                                       t.n0, t.n1 - t.n0,
                                                       g.row_ptr.p, g.node_perm.p, g.edge_perm.p,

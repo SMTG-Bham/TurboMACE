@@ -54,7 +54,7 @@ print(relaxed[0].energy, runs[0].log["temperature"][-1])
 | Interfaces | Python API, ASE calculator, torch-sim model, PyTorch autograd op, LAMMPS `pair_style turbomace` (CUDA, KOKKOS) |
 | Simulation | Batched relaxation (FIRE, L-BFGS, BFGS, line searches, preconditioned and more; fixed or variable cell), batched MD (NVE, Langevin, Bussi, Nose-Hoover chains, NPT with stochastic cell rescaling, MTK and more), basin and minima hopping, constraints |
 | Extras | D3(BJ) and D4 dispersion, long-range electrostatics of polar models (charges, spin, external field), charge and spin conditioned models, multihead models |
-| Scale | Batches over several GPUs (`MultiGPU`); one structure over many GPUs with domain decomposition; over 12 million atoms on one 80 GB GPU |
+| Scale | Batches over several GPUs (`MultiGPU`); one structure over many GPUs with domain decomposition; 25 million atoms on one 80 GB GPU (MACE-OMAT-0 medium, fp32) |
 | Models | mace-torch `MACE`, `ScaleShiftMACE` and `PolarMACE`, including MACE-MP-0, MACE-OMAT-0, MACE-MPA-0, MACE-OFF23 and MACE-POLAR-1 |
 
 ## Status

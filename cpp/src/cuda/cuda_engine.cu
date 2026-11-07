@@ -94,7 +94,7 @@ __global__ void k_tile_dvec(int64_t n, const double* __restrict__ vec, const dou
 // receivers of the tile: f[n] -= sum of dE/dvec over its edges, w[n] += sum vec (x) dE/dvec (fixed order)
 __global__ void k_tile_recv_forces(int64_t nt, int64_t n0, const int64_t* __restrict__ row_ptr, int64_t e0,
                                    const double* __restrict__ vec, const double* __restrict__ dvec, double* f,
-                                   double* w, bool set_w) {
+                                   double* w, bool set_w, const int64_t* __restrict__ fperm) {
   const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (j >= nt) return;
   const int64_t n = n0 + j;
@@ -106,13 +106,14 @@ __global__ void k_tile_recv_forces(int64_t nt, int64_t n0, const int64_t* __rest
       for (int b = 0; b < 3; ++b) W[3 * a + b] += vec[3 * i + a] * dvec[3 * i + b];
     }
   }
-  for (int a = 0; a < 3; ++a) f[3 * n + a] -= fs[a];
+  const int64_t m = fperm ? fperm[n] : n;  // fperm: straight into the caller's forces (user order, W1)
+  for (int a = 0; a < 3; ++a) f[3 * m + a] -= fs[a];
   for (int k = 0; k < 9; ++k) w[9 * n + k] = (set_w ? 0.0 : w[9 * n + k]) + W[k];
 }
 // senders of the tile's edges: f[s] += sum of dE/dvec over its edges into the tile (fixed order)
 __global__ void k_tile_send_forces(int64_t ns, const int32_t* __restrict__ snodes, const int64_t* __restrict__ sptr,
                                    const int32_t* __restrict__ sedges, int64_t e0, const double* __restrict__ dvec,
-                                   double* f) {
+                                   double* f, const int64_t* __restrict__ fperm) {
   const int64_t b = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (b >= ns) return;
   double fs[3] = {0, 0, 0};
@@ -120,7 +121,7 @@ __global__ void k_tile_send_forces(int64_t ns, const int32_t* __restrict__ snode
     const int64_t i = sedges[q] - e0;
     for (int a = 0; a < 3; ++a) fs[a] += dvec[3 * i + a];
   }
-  const int64_t s = snodes[b];
+  const int64_t s = fperm ? fperm[snodes[b]] : snodes[b];
   for (int a = 0; a < 3; ++a) f[3 * s + a] += fs[a];
 }
 // internal-order forces to user order
@@ -412,6 +413,7 @@ struct CudaProf {
   std::vector<Rec> recs;
   std::vector<size_t> open;  // nested sections (an op may mark parts of itself, e.g. the conv passes)
   fp host_graph_ms = 0;
+  fp host_ph[4] = {0, 0, 0, 0};  // of host_graph_ms: graph build, choosers, tiles and sender lists, plan
   explicit CudaProf(cudaStream_t s) : on(profile_enabled()), st(s) {}
   void begin(const std::string& name) {
     if (!on) return;
@@ -451,6 +453,8 @@ struct CudaProf {
     }
     fprintf(stderr, "cuda %-18s %8.3f ms  (device sum; host graph build %.3f ms)\n", "TOTAL", tot,
             host_graph_ms);
+    fprintf(stderr, "cuda host: graph %.3f choose %.3f tiles %.3f plan %.3f ms\n", host_ph[0], host_ph[1],
+            host_ph[2], host_ph[3]);
   }
 };
 }  // namespace
@@ -527,12 +531,32 @@ double TM_ENGINE::spline_error() const { return impl->spline_err; }
 std::vector<std::string> TM_ENGINE::notices() const { return impl->notices; }
 void TM_ENGINE::set_checkpointing(bool on) {
   impl->require_usable();
-  if (impl->checkpoint == on) return;
-  impl->checkpoint = on;
+  if (impl->ckpt_user == on) return;
+  impl->ckpt_user = on;
+  impl->checkpoint = on;  // the next compute decides again (choose_checkpoint)
   impl->plan_key[0] = -1;
   impl->drop_graph();
 }
-bool TM_ENGINE::checkpointing() const { return impl->checkpoint; }
+bool TM_ENGINE::checkpointing() const { return impl->ckpt_user; }
+void TM_ENGINE::set_auto_checkpoint(int mode) {
+  if (mode < -1 || mode > 1) throw std::invalid_argument("auto_checkpoint must be -1 (auto), 0 or 1");
+  impl->ckpt_mode = mode;
+  impl->ckpt_key[0] = -1;
+  impl->plan_key[0] = -1;
+  impl->drop_graph();
+}
+int TM_ENGINE::auto_checkpoint() const { return impl->ckpt_mode; }
+bool TM_ENGINE::checkpoint_active() const { return impl->checkpoint; }
+void TM_ENGINE::set_host_offload(int mode) {
+  if (mode < -1 || mode > 1) throw std::invalid_argument("host_offload must be -1 (auto), 0 or 1");
+  impl->h_mode = mode;
+  impl->choose_key[0] = -1;
+  impl->h_key[0] = -1;
+  impl->plan_key[0] = -1;
+  impl->drop_graph();
+}
+int TM_ENGINE::host_offload() const { return impl->h_mode; }
+bool TM_ENGINE::host_offload_active() const { return !impl->h_list.empty(); }
 void TM_ENGINE::set_tile_rows(int64_t rows) {
   impl->require_usable();
   if (rows < 0) throw std::invalid_argument("tile_rows must be non-negative (0 turns tiling off)");
@@ -689,12 +713,11 @@ void TM_ENGINE::set_regen_edges(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("regen_edges must be -1 (auto), 0 or 1");
   impl->regen_mode = mode;
   if (!mode) {  // the cell list is only kept for regeneration
-    impl->cl_pos = DBuf<double>();
     impl->cl_xw = DBuf<double>();
-    impl->cl_sys = DBuf<int64_t>();
-    impl->cl_bin = DBuf<int64_t>();
-    impl->cl_order = DBuf<int64_t>();
-    impl->cl_bstart = DBuf<int64_t>();
+    impl->cl_sys = DBuf<int32_t>();
+    impl->cl_bin = DBuf<int32_t>();
+    impl->cl_order = DBuf<int32_t>();
+    impl->cl_bstart = DBuf<int32_t>();
     impl->cl_wrap = DBuf<int32_t>();
     impl->cl_inv = DBuf<int32_t>();
     impl->cl_tab = DBuf<char>();
@@ -753,10 +776,11 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   m["n_nodes"] = g.N;
   m["n_edges"] = g.E;
   m["graph_shifts"] = bytes(g.ishp) + bytes(g.ish8) + bytes(g.ish32);
-  m["cell_list"] = bytes(E.cl_pos) + bytes(E.cl_xw) + bytes(E.cl_sys) + bytes(E.cl_bin) + bytes(E.cl_order) +
+  m["cell_list"] = bytes(E.cl_xw) + bytes(E.cl_sys) + bytes(E.cl_bin) + bytes(E.cl_order) +
                    bytes(E.cl_bstart) + bytes(E.cl_wrap) + bytes(E.cl_inv) + bytes(E.cl_tab) + bytes(E.rg_key) +
                    bytes(E.rg_key2) + bytes(E.rg_val) + bytes(E.rg_val2) + bytes(E.rg_snd) + bytes(E.rg_sh) +
-                   bytes(E.tile_snd) + bytes(E.tile_sh) + bytes(E.rg_seg) + bytes(E.rg_tmp);
+                   bytes(E.tile_snd) + bytes(E.tile_sh) + bytes(E.tile_snd1) + bytes(E.tile_sh1) + bytes(E.rg_seg) +
+                   bytes(E.rg_tmp);
   m["graph"] = bytes(g.species) + bytes(g.system) + bytes(g.sender) + bytes(g.receiver) +
                bytes(g.send_edges32) + bytes(g.row_ptr) + bytes(g.send_ptr) + bytes(g.node_perm) +
                bytes(g.edge_perm) + bytes(g.sys_node_ptr) + bytes(g.sys_edge_ptr) + bytes(g.sys_nodes) +
@@ -773,11 +797,14 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   m["radial_exact_scratch"] = bytes(E.rex_scratch);
   m["tile_arena"] = bytes(E.tile_arena);
   m["tile_lists"] = bytes(E.t_snodes) + bytes(E.t_sedges) + bytes(E.t_sptr) + bytes(E.c_snodes) + bytes(E.c_sedges) +
-                    bytes(E.c_sptr) + bytes(E.ts_snodes) + bytes(E.ts_sedges) + bytes(E.ts_sptr);
+                    bytes(E.c_sptr) + bytes(E.ts_snodes) + bytes(E.ts_sedges) + bytes(E.ts_sptr) + bytes(E.ts_snodes1) +
+                    bytes(E.ts_sedges1) + bytes(E.ts_sptr1);
   m["tile_edges"] = bytes(E.tile_y) + bytes(E.tile_gy) + bytes(E.tile_vec) + bytes(E.tile_r) + bytes(E.tile_dvec) +
                     bytes(E.tile_gr);
   m["node_forces"] = bytes(E.f_int) + bytes(E.w_node) + bytes(E.tile_w) + bytes(E.vir_acc);
   m["tile_rows_active"] = E.active_tile_rows;
+  m["host_offload_cache"] = E.h_held();                               // device: the row cache's bookkeeping
+  m["host_offload_pinned"] = int64_t(E.h_host_n * sizeof(*E.h_host));  // host memory, not device
   size_t free_b = 0, total_b = 0;
   if (cudaSetDevice(E.device) == cudaSuccess && cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
     m["device_used"] = int64_t(total_b - free_b);
@@ -931,6 +958,14 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     ++E.graph_epoch;
 
   }
+  auto host_last = t_graph0;
+  auto host_mark = [&](int k) {  // TM_PROFILE: host phases since the last mark
+    const auto now = std::chrono::steady_clock::now();
+    auto& last = host_last;
+    prof.host_ph[k] += std::chrono::duration<fp, std::milli>(now - last).count();
+    last = now;
+  };
+  host_mark(0);
   if (rebuild && detail::extend_present_elements(E.present, g.elem_ptr_h, E.n_elements)) E.prepared = false;
   if (rebuild) g.internal_shifts = false;  // rebuilt from caller arrays: the caller's shifts are read
   if (E.graph_only) {  // prepare_graph (#32): keep the image shifts in internal order, then stop
@@ -996,18 +1031,33 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }
   {
     const bool grads = need_forces || need_virial;
+    const bool ckpt_prev = E.checkpoint;
+    E.checkpoint = E.ckpt_user;  // the choices below estimate the plan the user asked for
+    E.est_f_given = forces && need_forces;  // tiled plans then keep no per-atom force buffer (tiled_need)
+    E.est_S = S;
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
-    if (rows == 0 && E.auto_tile && !E.lr) rows = E.choose_tile_rows(N, Ne, grads);
+    const bool chooser_rows = rows == 0 && E.auto_tile && !E.lr;
+    if (chooser_rows) rows = E.choose_tile_rows(N, Ne, grads);  // (also decides the host offload)
     if (E.lr && (rows > 0 || E.checkpoint || E.halo.on || E.split_rows(N)))
       throw std::invalid_argument("long-range (polar) models run untiled, without checkpointing, halo or owned rows");
     // a domain's ghosts (#40): tiled layers cover only the owned rows; untiled, one tile of them
     const bool skip_ghosts = !E.cover_full && E.tile_cover() < N;
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
     E.active_tile_rows = rows > 0 && rows < N ? rows : 0;
+    if (!E.active_tile_rows || !grads) E.h_offload = false;
+    else if (!chooser_rows || E.chosen_rows <= 0) E.h_offload = E.choose_offload(N, Ne, grads, E.active_tile_rows);
+    // untiled and the plan does not fit (tiling off, or the user's tile rows 0): checkpoint this call (W1;
+    // never polar models, which run without checkpointing)
+    // (when the tile chooser picked untiled, the same estimate already found that it fits)
+    const bool chooser_ran = E.tile_rows == 0 && E.auto_tile && !skip_ghosts;
+    if (!E.checkpoint && !E.active_tile_rows && !E.lr && (E.ckpt_mode == 1 || !chooser_ran) &&
+        E.choose_checkpoint(N, Ne, grads))
+      E.checkpoint = true;
+    if (E.checkpoint != ckpt_prev) E.stale_graph();  // a captured graph has the other schedule
     E.tile_keep = 0;
     const bool lazy = E.choose_lazy(N, Ne, grads, E.active_tile_rows);
     E.regen_want = E.regen_mode != 0 && (E.regen_mode == 1 || lazy) && E.active_tile_rows &&
-                   E.cells_version == E.version && g.internal_shifts && E.cl_pos.p;
+                   E.cells_version == E.version && g.internal_shifts && E.cl_xw.p;
     E.regen_active = false;
     E.lazy_lists = E.regen_want || lazy;  // kept lists would need the stored senders
     E.tile_keep = E.choose_keep(N, Ne, grads, E.active_tile_rows);  // keep instead of replay when it fits
@@ -1015,6 +1065,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       E.geo_off = off;  // graph-sized geometry when it fits, after keep (#39)
       E.plan_key[0] = -1;
     }
+    host_mark(1);
     if (E.active_tile_rows) E.build_tiles();  // receiver tiles of tiled layers (#25)
     if (!E.active_tile_rows && grads && E.sender_chunk > 0 && N > E.sender_chunk) {
       E.build_chunks();
@@ -1025,7 +1076,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       E.c_sptr = DBuf<int64_t>();
       E.chunk_key[0] = -1;
     }
+    host_mark(2);
     E.plan(N, grads, E.active_tile_rows);   // node values: arena offsets by lifetime (#22)
+    host_mark(3);
     if (skip_ghosts) {  // the ghosts' tiled-layer outputs are never computed: every conv must be tiled
       bool all = true;
       for (size_t i = 0; i < E.ops.size(); ++i)
@@ -1077,7 +1130,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     if (need_forces || need_virial) {
       E.tile_dvec.ensure_exact(size_t(std::max<int64_t>(3 * E.tile_max_edges, 1)));
       E.tile_gr.ensure_exact(size_t(std::max<int64_t>(E.tile_max_edges, 1)));
-      E.f_int.ensure(size_t(3 * N));
+      // forces go straight into the caller's buffer when it is given (W1: 24 bytes per atom less)
+      if (forces && need_forces) E.f_int = DBuf<double>();
+      else E.f_int.ensure(size_t(3 * N));
       E.vir_per_sys = S <= 64 && (E.node_virial == 0 || (E.node_virial < 0 && E.lazy_lists));
       if (E.vir_per_sys) {  // tile-sized receiver virials and per-system sums instead of 72 bytes per atom
         E.w_node = DBuf<double>();
@@ -1143,6 +1198,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       prof.begin("fwd " + E.ops[size_t(i)]->tag);
       E.ops[size_t(i)]->forward(E);
       prof.end();
+      if (!E.h_list.empty()) E.h_store(i);  // conv inputs to host memory (cuda_offload.cu)
       ++i;
       continue;
     }
@@ -1172,6 +1228,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     }
     E.tile_bind(ts, false);
     E.full_view();
+    if (!E.h_list.empty()) E.h_store(ts.last);
     i = ts.last + 1;
   }
   prof.begin("sys_energy");
@@ -1234,8 +1291,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       k_fill<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p);
   }
   if (!E.geo_tiled) E.g_vec.ensure(3 * Ne);
+  // tiled forces: into the caller's buffer at the user-order rows when no internal-order buffer was kept (W1);
+  // the same additions in the same order as through f_int and k_scatter3
+  const int64_t* f_perm = E.geo_tiled && need_forces && fo_p && !E.f_int.p ? g.node_perm.p : nullptr;
+  double* const f_acc = f_perm ? (double*)fo_p : E.f_int.p;
   if (E.geo_tiled) {  // tiles add forces and the per-atom virial (#29)
-    if (N) CK(cudaMemsetAsync(E.f_int.p, 0, 3 * N * sizeof(double), E.stream));
+    if (N) CK(cudaMemsetAsync(f_acc, 0, 3 * N * sizeof(double), E.stream));
     if (N && !E.vir_per_sys) CK(cudaMemsetAsync(E.w_node.p, 0, 9 * N * sizeof(double), E.stream));
     if (S && E.vir_per_sys) CK(cudaMemsetAsync(E.vir_acc.p, 0, 9 * S * sizeof(double), E.stream));
   } else if (E.y_tiled && Ne) {
@@ -1255,18 +1316,44 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       prof.begin("tile bwd zero block");
       zero(ts.zero_block);
       prof.end();
+      const int hk = E.h_seg.empty() ? -1 : E.h_seg[size_t(ti)];  // this layer's input is in host memory
+      if (hk >= 0) E.h_begin(hk);
+      // prefetch (cuda_offload.cu): tile t+1's lists and rows are prepared before tile t computes, its rows copied
+      // beside it
+      const bool pf = hk >= 0 && E.h_prefetch;
+      if (pf && !E.tiles.empty()) {
+        prof.begin("tile bwd host prefetch");
+        E.h_prepare(E.tiles[0], 0, hk);
+        prof.end();
+      }
+      int tid = 0;
       std::vector<std::pair<fp*, int64_t>> local_grads;
       for (const auto& t : E.tiles) {
         const int64_t nt = t.n1 - t.n0;
+        if (pf && size_t(tid) + 1 < E.tiles.size()) {
+          prof.begin("tile bwd host prefetch");
+          E.h_prepare(E.tiles[size_t(tid) + 1], tid + 1, hk);
+          prof.end();
+        }
         E.tile_view(t);
         tile_receiver(E, t);
-        E.tile_edges(t);
-        E.tile_lists(t);
+        if (pf) {
+          E.h_bind(t, tid, hk);  // this tile's edges, lists and cached rows, prepared above
+        } else {
+          E.tile_edges(t);
+          E.tile_lists(t);
+        }
         E.tile_bind(ts, true, true);
         prof.begin("tile bwd geometry+sph");
         if (E.geo_tiled) E.tile_geom(t, true);
         if (E.y_tiled) E.tile_sph(t, true);
         prof.end();
+        if (hk >= 0 && !pf) {
+          prof.begin("tile bwd host fetch");
+          E.h_tile(t, tid, hk);
+          prof.end();
+        }
+        ++tid;
         prof.begin("tile bwd copy in/zero");
         for (int v : ts.bwd_gather)
           E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
@@ -1311,14 +1398,14 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
                                                                 E.tile_gr.p, E.tile_dvec.p, E.sh_lmax, nY);
           if (t.n1 > t.n0)
             k_tile_recv_forces<<<nblocks(t.n1 - t.n0, 128), 128, 0, E.stream>>>(
-                t.n1 - t.n0, t.n0, g.row_ptr.p, e0, E.tile_vec.p, E.tile_dvec.p, E.f_int.p,
-                E.vir_per_sys ? E.tile_w.p - 9 * t.n0 : E.w_node.p, E.vir_per_sys);
+                t.n1 - t.n0, t.n0, g.row_ptr.p, e0, E.tile_vec.p, E.tile_dvec.p, f_acc,
+                E.vir_per_sys ? E.tile_w.p - 9 * t.n0 : E.w_node.p, E.vir_per_sys, f_perm);
           if (E.vir_per_sys && S && t.n1 > t.n0)
             k_tile_sys_virial<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(t.n1 - t.n0, t.n0, g.system.p,
                                                                                     E.tile_w.p, E.vir_acc.p);
           if (E.gv.n_snd)
             k_tile_send_forces<<<nblocks(E.gv.n_snd, 128), 128, 0, E.stream>>>(
-                E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, e0, E.tile_dvec.p, E.f_int.p);
+                E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, e0, E.tile_dvec.p, f_acc, f_perm);
         } else if (E.y_tiled && ne) {  // fold this tile's dE/dY into dE/dvec (#26)
           k_dvec_add<<<nblocks(ne, 128), 128, 0, E.stream>>>(e0, ne, g.vec.p, g.r.p, E.tile_gy.p, E.g_vec.p,
                                                              E.sh_lmax, nY);
@@ -1327,6 +1414,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       }
       E.tile_bind(ts, false);
       E.full_view();
+      E.h_bound = -1;
+      if (hk >= 0) E.h_end(hk);
       for (int hv : E.halo_values(ts.first)) {  // ghost rows' gradients to their owners (#38)
         prof.begin("halo reverse");
         E.halo_exchange(hv, true);
@@ -1359,7 +1448,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }
   prof.begin("bwd final");
   if (E.geo_tiled) {  // forces and virial were accumulated per tile (#29)
-    if (need_forces && fo_p && N)
+    if (need_forces && fo_p && N && !f_perm)
       k_scatter3<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.node_perm.p, E.f_int.p, (double*)fo_p);
     if (need_virial && vi_p && S && E.vir_per_sys)
       k_sys_virial_sym<<<nblocks(S, 64), 64, 0, E.stream>>>(S, E.vir_acc.p, (double*)vi_p);

@@ -161,7 +161,13 @@ is the same in any batch, on any GPU, and over any number of GPUs.
 
 Structures are packed into batches under an atom budget (`max_atoms`; by default from free GPU
 memory on CUDA and 4096 atoms on the CPU) and `max_systems`. `return_stats=True` also returns an
-`MDStats` with step counts, neighbour-list rebuilds and wall time.
+`MDStats` with step counts, neighbour-list rebuilds, host syncs and wall time.
+
+On CUDA the steps run ahead of the host: the neighbour-list skin and non-finite values are checked on
+the GPU and read back once every few steps (at most `TM_MD_SYNC`, default 16). When a check fails
+inside such a run of steps, the steps from the failing one on are taken again one at a time
+(`MDStats.replays` counts these), so the trajectory is exactly the one of a check after every step
+(`TM_MD_SYNC=1`). A `callback` still sees every log step.
 
 ## Constraints
 

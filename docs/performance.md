@@ -41,7 +41,10 @@ dominates). Their cost grows with the square of the atom count, as in mace-torch
 
 **First call.** Loading a model builds the spline tables and, on CUDA, compiles kernels specialised for the
 model. For MACE-OMAT-0 medium this takes about 0.5 s on 16 CPU cores and a few seconds on CUDA, once per
-process. Warm up before timing anything.
+process. Warm up before timing anything. On CUDA the compiled kernels are cached on disk (`TM_KERNEL_CACHE`),
+which takes about 2.6 s off the first call of every later process (MACE-OMAT-0 medium, fp32, A100). The
+table build runs on OpenMP threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it
+takes about 7 s for MACE-OMAT-0 medium with three elements.
 
 ## Batched relaxation and MD
 
@@ -69,6 +72,13 @@ plots below are generated from the archived results by `python -m bench.report`.
 
 Small systems on CUDA (under 256 atoms) replay a captured CUDA graph automatically, which removes kernel
 launch overhead; batching many small structures is still much faster than calling them one by one.
+`turbomace.md` on CUDA also lets steps run ahead of the host and checks the neighbour-list skin once every few
+steps (`TM_MD_SYNC`, trajectories unchanged): on an A100 a 64-atom MACE-OMAT-0 medium NVT step went from 1.30 to
+1.03 ms in fp32 (84 instead of 67 ns/day at 1 fs), 135 atoms from 2.00 to 1.72 ms.
+
+In fp64 on CUDA, convolution backward passes whose specialised kernel needs very many registers run as two
+kernels, each over part of the paths (`TM_CONV_SPLIT`): about 3% faster from 100k atoms on MACE-OMAT-0 medium,
+no change at 1000 atoms. In fp32 splitting was slower, so it is not used.
 
 ## Choosing settings for memory
 
@@ -77,10 +87,25 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
 
 - **fp32** halves the memory of the network values.
 - **Tiling** is automatic: when a system does not fit, interaction layers run over blocks of atoms.
-  MACE-OMAT-0 medium in fp32 runs about 375k atoms of SrTiO3 untiled and 12 million tiled on one 80 GB A100,
-  at some cost in speed.
+  MACE-OMAT-0 medium in fp32 runs about 1.6 million atoms of SrTiO3 untiled and 17 million tiled on one 80 GB
+  A100, at some cost in speed. Tiles are as large as memory allows (up to 32k atoms), and from 2^20 atoms `compute()` keeps the
+  engine's buffers across neighbour-list rebuilds when the new list fits beside them. MACE-OMAT-0 medium fp32,
+  SrTiO3, A100-80, a new neighbour list every call: 2.0 million atoms 5.4 s per call (3.7e5 atom-steps/s), 4.0
+  million 12.3 s with 8k-atom tiles, 10.0 million 36.4 s (2.75e5), 12.0 million 43.5 s; untiled 400k atoms 1.06 s
+  (3.8e5). Above about 2 million atoms the layers recompute their forward pass tile by tile in the backward pass
+  (about a quarter of a call).
+- **Host offload** is automatic too: when no tile size fits, each tiled layer's input features wait in pinned
+  host memory during the layer's backward pass (`model.engine.host_offload`, identical results). MACE-OMAT-0
+  medium fp32 then needs about 3.3 KB of device memory per atom instead of 4.6, so one 80 GB A100 runs 25
+  million atoms of SrTiO3; it costs 2.5 KB of host memory per atom (64 GB at 25 million atoms) and about 1% of
+  speed at the same tile size (the copies from host memory run beside the computation). Near the limit the
+  first call may use smaller tiles than later ones: the tile size grows once the free memory at the end of a
+  call is known (24 million atoms: about 96 s per call after the first). On a shared node, ask the scheduler
+  for that much host memory.
 - **`model.engine.checkpointing = True`** recomputes each layer's internals during the backward pass:
-  about 1.3x less memory per atom, about 8% slower, identical results.
+  about 1.3x less memory per atom, about 8% slower, identical results. With tiling turned off (`auto_tile = False`) a
+  call that would not fit checkpoints by itself (`model.engine.auto_checkpoint`, default automatic): MACE-OMAT-0
+  medium fp32 then needs about 54 KB per atom instead of 70.
 - **Spline tables** have a budget (by default 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 2 GiB on
   the CPU, 512 MiB on Metal; `load(..., spline_mem_budget=bytes)` changes it). Models whose radial functions
   depend on the element pair (MACE-OMAT-0, MACE-MPA-0) need tables per pair of elements present, so many

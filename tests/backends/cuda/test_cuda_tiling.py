@@ -234,3 +234,218 @@ def test_regen_edges_switch():
     assert e.regen_edges == 1
     with pytest.raises(ValueError):
         e.regen_edges = 2
+
+
+@pytest.mark.parametrize("name", ["residual", "three_layers", "agnesi_zbl"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_host_offload_is_bit_identical(name, precision):
+    """engine.host_offload: tiled layers' conv inputs go to pinned host memory for their backward pass and each tile
+    fetches its senders' rows into a device cache. At a fixed tile size the outputs are the same bits as without
+    it, with layers replaying or keeping, and repeated calls (CUDA graph replay on small systems) agree."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model(**VARIANTS[name])), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+    e = tm.engine
+    assert e.host_offload == -1 and not e.host_offload_active
+    for rows in (7, 40):
+        e.tile_rows = rows
+        for keep in (0, 1):
+            e.keep_tiles = keep
+            e.host_offload = 0
+            ref = tm.compute_graph(g, node_energy=True)
+            assert not e.host_offload_active
+            e.host_offload = 1
+            outs = [tm.compute_graph(g, node_energy=True) for _ in range(3)]
+            assert e.host_offload_active
+            assert e.memory_report()["host_offload_pinned"] > 0
+            for out in outs:
+                for k in ref:
+                    assert np.array_equal(out[k], ref[k]), (rows, keep, k)
+    e.keep_tiles = -1
+    e.host_offload = -1
+    tm.compute_graph(g, node_energy=True)
+    assert not e.host_offload_active  # automatic: the plan fits without it
+    assert e.memory_report()["host_offload_pinned"] == 0  # given back
+    e.tile_rows = 0
+    e.host_offload = 1
+    tm.compute_graph(g, node_energy=True)
+    assert not e.host_offload_active  # untiled: nothing to offload
+    with pytest.raises(ValueError):
+        e.host_offload = 2
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_host_offload_capacity_configuration(precision):
+    """The host offload together with the other switches of the capacity limit (replaying layers, per-tile
+    geometry, lazy tile lists, regenerated edges) gives the same bits as without it."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    diamond, triclinic, _ = sample_structures()
+    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
+    model = export_model(make_model(**VARIANTS["three_layers"]))
+    outs = []
+    for offload in (0, 1):
+        tm = load(model, device="cuda", precision=precision)
+        e = tm.engine
+        e.tile_rows = 128
+        e.keep_tiles = 0
+        e.tile_geometry = 1
+        e.node_virial = 0
+        e.lazy_tile_lists = 1
+        e.regen_edges = 1
+        e.host_offload = offload
+        out = tm.compute(atoms, forces=True, stress=True)
+        again = tm.compute(atoms, forces=True, stress=True)
+        assert e.host_offload_active == bool(offload) and e.tile_lists_lazy
+        for k in out:
+            assert np.array_equal(np.asarray(out[k]), np.asarray(again[k])), (offload, k)
+        outs.append(out)
+    for k in outs[0]:
+        assert np.array_equal(np.asarray(outs[0][k]), np.asarray(outs[1][k])), k
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_host_offload_prefetch_is_bit_identical(precision, monkeypatch):
+    """The host offload's prefetch (TM_H_PREFETCH, default on) prepares tile t+1's sender lists and edges in a second
+    set of tile buffers and copies its rows on a second stream while tile t computes. At a fixed tile size the outputs
+    are the same bits as the serial fetch and as no offload: kept lists with CUDA graph replay (small graph, repeated
+    calls), and lazy lists with regenerated edges, per-tile geometry and per-system virial sums."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    model = export_model(make_model(**VARIANTS["three_layers"]))
+    diamond, triclinic, _ = sample_structures()
+    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
+
+    def run(prefetch, offload):
+        monkeypatch.setenv("TM_H_PREFETCH", prefetch)  # read when the engine is made
+        tm = load(model, device="cuda", precision=precision)
+        g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+        e = tm.engine
+        e.host_offload = offload
+        small = {}
+        for rows in (7, 40):  # 66 atoms: CUDA graph replay from the second call
+            e.tile_rows = rows
+            e.keep_tiles = 0
+            outs = [tm.compute_graph(g, node_energy=True) for _ in range(3)]
+            assert e.host_offload_active == bool(offload) and not e.tile_lists_lazy
+            for out in outs[1:]:
+                for k in out:
+                    assert np.array_equal(out[k], outs[0][k]), (prefetch, offload, rows, k)
+            small[rows] = outs[0]
+        e.tile_rows = 128
+        e.tile_geometry = 1
+        e.node_virial = 0
+        e.lazy_tile_lists = 1
+        e.regen_edges = 1
+        big = [tm.compute(atoms, forces=True, stress=True) for _ in range(2)]
+        assert e.host_offload_active == bool(offload) and e.tile_lists_lazy
+        assert e.memory_report()["graph_shifts"] == 0  # edges regenerated per tile
+        for k in big[0]:
+            assert np.array_equal(np.asarray(big[0][k]), np.asarray(big[1][k])), (prefetch, offload, k)
+        return small, big[0]
+
+    ref_small, ref_big = run("1", 0)
+    for prefetch in ("0", "1"):
+        small, big = run(prefetch, 1)
+        for rows in ref_small:
+            for k in ref_small[rows]:
+                assert np.array_equal(small[rows][k], ref_small[rows][k]), (prefetch, rows, k)
+        for k in ref_big:
+            assert np.array_equal(np.asarray(big[k]), np.asarray(ref_big[k])), (prefetch, k)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_capacity_limit_configuration(precision):
+    """The switches the engine picks at the capacity limit (replaying layers, per-tile geometry, lazy tile lists,
+    regenerated edges, per-system virial sums; W1) at a fixed tile size give the same bits as the same plan with
+    stored lists and edges, agree with the untiled run, and keep no per-atom force buffer of their own (tiles add
+    forces straight into the caller's array)."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    diamond, triclinic, _ = sample_structures()
+    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
+    n = sum(len(a) for a in atoms)
+    model = export_model(make_model(**VARIANTS["three_layers"]))
+    ref = load(model, device="cuda", precision=precision).compute(atoms, forces=True, stress=True)
+    outs = []
+    for stored in (True, False):
+        tm = load(model, device="cuda", precision=precision)
+        e = tm.engine
+        e.tile_rows = 128
+        e.keep_tiles = 0
+        e.tile_geometry = 1
+        e.node_virial = 0
+        e.lazy_tile_lists = 0 if stored else 1
+        e.regen_edges = 0 if stored else 1
+        out = tm.compute(atoms, forces=True, stress=True)
+        again = tm.compute(atoms, forces=True, stress=True)
+        rep = e.memory_report()
+        assert e.geometry_tiled and e.tile_lists_lazy == (not stored)
+        assert (rep["graph_shifts"] == 0) == (not stored)
+        assert rep["node_forces"] < 8 * n, rep["node_forces"]  # no 3 doubles per atom
+        for k in out:
+            assert np.array_equal(np.asarray(out[k]), np.asarray(again[k])), (stored, k)
+        outs.append(out)
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    for k in outs[0]:
+        a, b, r = (np.asarray(x[k]) for x in (outs[0], outs[1], ref))
+        assert np.array_equal(a, b), k
+        assert np.abs(a - r).max() / (np.abs(r).max() + 1e-30) < tol, k
+
+
+def test_workspace_kept_when_the_next_list_fits(monkeypatch):
+    """compute() and the MD/relax rebuilds release a large engine's workspace before the next neighbour list only when
+    the list (64 bytes per edge, estimated from the last graph) would not fit beside it (W2); TM_NL_RELEASE=1 always
+    releases (the old rule). Below 2^20 atoms nothing is released."""
+    import torch
+    if not torch.cuda.is_available():
+        pytest.skip("needs a CUDA device")
+    from turbomace import model as tmodel
+
+    class Fake:
+        def __init__(self, edges):
+            self.edges, self.released = edges, 0
+
+        def memory_report(self):
+            return {"n_nodes": 1 << 21, "n_edges": self.edges}
+
+        def release_workspace(self):
+            self.released += 1
+
+    free, _ = torch.cuda.mem_get_info()
+    small, huge = Fake(1000), Fake(int(4 * free))  # a list of 4 x free edges cannot fit
+    for e in (small, huge):
+        tmodel._release_for_list(e, 1 << 21)
+    assert (small.released, huge.released) == (0, 1)
+    tmodel._release_for_list(huge, 1 << 10)  # small systems: never
+    assert huge.released == 1
+    monkeypatch.setenv("TM_NL_RELEASE", "1")
+    tmodel._release_for_list(small, 1 << 21)
+    assert small.released == 1

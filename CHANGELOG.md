@@ -6,6 +6,199 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Per-step overhead of batched MD and relaxation (W4)
+
+Measured on an A100-80 (MACE-OMAT-0 medium; MD: NVT Langevin, 1 fs, skin 0.5 A, log every 10 steps; relaxation:
+256 mixed 2-40-atom structures, ExpCell, fmax 0.05, refill auto). MD before -> after on the same node in one job
+(61199857), ms per MD step (ns/day at 1 fs or atom-steps/s):
+
+| case | fp32 | fp64 |
+| --- | --- | --- |
+| 64 atoms (Si) | 1.297 -> 1.030 (66.6 -> 83.9 ns/day, 1.26x) | 1.374 -> 1.152 (62.9 -> 75.0, 1.19x) |
+| 135 atoms (SrTiO3) | 1.996 -> 1.720 (43.3 -> 50.2 ns/day, 1.16x) | 2.247 -> 2.058 (38.4 -> 42.0, 1.09x) |
+| 8 x 60 atoms | 2.784 -> 2.649 (1.72e5 -> 1.81e5 atom-steps/s, 1.05x) | 4.185 -> 4.055 (1.03x) |
+| 64 x 60 atoms | 11.30 -> 11.17 (3.40e5 -> 3.44e5, 1.01x) | 21.69 -> 21.51 (1.01x) |
+
+Relaxation with L-BFGS (structure steps per second, before job 61199857, after job 61200431): ExpCell fp32 1649 -> 1897
+(1.15x), fp64 1521 -> 1699 (1.12x), NoCell fp32 2303 -> 2569 (1.12x); FIRE 1.00-1.01x (sync-bound, see TODO).
+
+- **MD steps run ahead of the host** (`TM_MD_SYNC`, default 16 on CUDA, 1 on the CPU). The skin-rule rebuild check
+  and the non-finite check stay on the GPU for up to k steps (the bound of each step, `energy.sum() +
+  forces.sum()` of each evaluation, and a device copy of the state before each step) and are read back once; if
+  step j failed, the state before step j comes back and step j runs as a single synced step. Trajectories, logs,
+  trajectories frames and callbacks are those of a sync after every step bit for bit (the golden trajectories
+  pass with chunks forced on the CPU; CUDA fp32/fp64 checked against `TM_MD_SYNC=1`). k is planned from the skin
+  margin and the bound's growth. `MDStats.replays` counts the undone chunks.
+- **One captured graph per MD batch:** on CUDA the driver asks for the virial of periodic systems on every step;
+  switching it on at log steps changed the engine's graph key and re-captured the graph twice per log interval
+  (+0.09 ms per step at 64 atoms). Forces and energies are bit-identical with and without the virial.
+- **Cheaper skin check at a fixed cell:** `skin_bound(..., fixed_cell=True)` keeps the affine reference positions and
+  the strain term (the same values) instead of recomputing them every step (MD at fixed cell, relaxation with
+  `NoCell`).
+- **The L-BFGS step replays as a CUDA graph** (`turbomace._graphed.graphed`, a small helper for pure tensor
+  functions; `TM_PY_GRAPH=0` for A/B): with 20 stored pairs the step was about 400 tiny kernel launches, 5.1 ms of host
+  time per relaxation step at ~2000 atoms. L-BFGS now keeps its history newest first instead of a rotating head (the
+  same arithmetic), so its step is the same computation every time. Same kernels, same bits (CPU golden relaxations
+  unchanged; CUDA op-by-op vs replay checked bit for bit). Each new batch shape (every refill) pays one capture.
+
+### Speed of tiled runs (W2, #34)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; `compute()` with jittered
+positions and a new neighbour list every call; switches A/B in the same job).
+
+- **The engine's workspace survives neighbour-list rebuilds when the list fits beside it.** From 2^20 atoms
+  `compute()` and the MD/relax rebuilds released the workspace before every GPU neighbour list, so every call
+  allocated the node arena again (1.2 s at 12M atoms). Now they release it only when the list (64 bytes per edge,
+  estimated from the last graph; the search peaks at 25) would not fit (`model._release_for_list`,
+  `TM_NL_RELEASE=1` for the old rule): 2.0M atoms 6.88 -> 5.40 s per call (2.95e5 -> 3.75e5 atom-steps/s),
+  4.0M atoms with 8k-row tiles 13.39 -> 12.32 s; from about 10M atoms the list does not fit and nothing changes.
+- **Larger tiles when the margin alone held them small** (`TM_TILE_GROW=0` for A/B). The tile chooser grows tiles
+  that its 15% margin held under 32k rows within half the headroom above 2 GiB, and once more from the free memory
+  measured after the first call, as it already did near the capacity limit: 12.0M atoms 4k -> 32k rows, 45.5 s
+  (later calls 48.3 s) -> 43.5 s per call. 10.0M atoms already ran 32k rows (36.4 s, 2.75e5 atom-steps/s; the
+  3.5e5 target is not reached: the replayed conv forward is about a fifth of a call there).
+- Capacity unchanged: 25.0M atoms run with the automatic plan (host offload, lazy lists, 8k-row tiles regrown to
+  16k), 118 s for the first call and 95 s for later ones.
+- `TM_PROFILE` prints a `cuda host:` line splitting the host time before the forward pass (graph, choosers,
+  tiles and sender lists, plan with the arena allocation).
+- Tried and not kept (TODO.md): keeping the conv chain's output of as many leading tiles as memory allows
+  (partial keep, 0.4% at 4.0M atoms; bit-identical but little memory is left over).
+
+### Split conv kernels for fp64 backward passes (W3)
+
+- **The NVRTC conv receiver and sender passes can run as one kernel per group of paths** (`TM_CONV_SPLIT`,
+  `cuda_conv.cu`: `path_groups`, `gen_*` with a path subset). Each kernel then holds only its paths' dE/dout,
+  weights and accumulators; the per-edge spline location, harmonics and the receiver's reduction are repeated
+  per group. Paths are grouped by output l (receiver, forward) or by input block (sender), balanced by CG
+  entries, two groups by default (`TM_CONV_SPLIT_K`). The forward pass, and the sender pass of a layer with
+  several input blocks, stay bit-identical (each
+  output component keeps one writer and its summation order); the receiver pass adds each group's dE/dY and
+  dE/dr in turn (fp64 forces within 3e-15 eV/A of the one-kernel path, energies identical).
+- **Default (auto): fp64 only**, the receiver and sender passes of layers whose one-kernel version needs 160 or
+  more registers (`TM_CONV_SPLIT_REGS`), from 4096 receiver rows per call or tile (`TM_CONV_SPLIT_MIN`).
+  MACE-OMAT-0 medium fp64 on SrTiO3 (A100-80, energy + forces + stress, steady-state `compute()`): layer 2's
+  receiver uses 255 registers with spills and its sender 174 (128 and 66 split); 102k atoms 536.8 -> 518.8 ms
+  (-3.3 to -3.6%, three runs), 1.01M atoms 5402 -> 5244 ms (-2.4 to -3.1%), 1080 atoms unchanged (not split).
+  fp32 builds no split kernels: split, every pass was slower (102k atoms 265.6 -> 297.4 ms with all passes,
+  three groups 321.9 ms), as was the fp64 forward pass (80.4 -> 94.8 ms for layer 2), although registers fell
+  (fp32 layer-2 receiver 168 -> 127/130).
+- `TM_CONV_SPLIT=0` restores the one-kernel passes, `1` splits the passes in `TM_CONV_SPLIT_PASSES` (default
+  `frs`) in both precisions (A/B). `TM_DEBUG=1` prints each conv kernel's registers and local memory.
+
+### Speed near the tiled capacity limit (host offload follow-up)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; calls with jittered
+positions, as `bench.plan.capacity` probes; before/after on the same node type).
+
+- **The host offload's row fetch overlaps the previous tile** (prefetch; `TM_H_PREFETCH=0` restores the serial
+  fetch for A/B). Before tile t computes, tile t+1's sender lists and regenerated edges are built into a second set
+  of tile buffers (about 32 bytes per tile edge), its missing rows get cache slots that tile t does not read, and
+  their copy from pinned host memory runs on the offload stream (highest priority) beside tile t; the compute
+  stream waits for it only before tile t+2's assignment and tile t+1's compute. Same host syncs per tile; the
+  first tile's copy is not overlapped. The copy kernel now runs one warp per miss over a fixed grid of 16 blocks
+  (`TM_H_COPY_BLOCKS`): with a block or two on every SM the copy overlapped but slowed the kernels sharing those
+  SMs by about as much as it took (1M atoms, torch.profiler: 3.90 s per call either way), with 8-16 blocks the
+  call took 3.63-3.64 s. Bit-identical outputs at a fixed tile size (fp32 and fp64; kept lists with CUDA graph
+  replay, lazy lists with regenerated edges).
+- Cost of the offload forced at a fixed tile size: 12.0M atoms, 8192-row tiles, 45.6 s without it, 49.2 -> 46.0 s
+  with it (+7.9% -> +0.9%); 4.0M atoms device time +6.6% -> +1.1% (TM_PROFILE).
+- **Larger tiles near the limit.** The tiled-plan estimate no longer counts the per-atom force and virial buffers
+  a fully tiled plan does not allocate (forces go into the caller's array; per-system virial sums when the tile
+  lists will be lazy and there are at most 64 systems): 96 B/atom, 2.2 GiB at 24M atoms. When a tile size fits
+  the margin only with the automatic offload, the tiles grow by the same rule as when nothing fits (half of what
+  is left above a 2 GiB reserve). Near the limit a choice now stands while Ne stays within 0.1% of the Ne it was
+  made for, so jittered calls and MD steps reach `regrow_tiles` (before, each call had a new Ne and re-chose from
+  the estimate). Arenas from 1 GiB are placed by the best of four first-fit orders: 3.07 -> 3.01 KB/atom at the
+  limit, the peak of live buffers.
+- Speed per call (calls after the first; tile rows): 22.05M atoms 88.0 s (32k) -> 82.7 s (32k); 24.1M 146.5 s
+  (1k) -> 90.3 s (32k, 267k atoms/s); 25.0M 151.8 s (1k) -> 95.2 s (16k, 263k atoms/s). First calls: 22.05M
+  107.6 -> 102.0 s; 24.1M 167.3 -> 112.8 s (16k rows); 25.0M 173.4 -> 120.7 s (8k rows). 24.1M with 32k rows
+  forced on the old build ran with 1.5 GB free; 25.0M with 16k rows forced ran out of memory there.
+- Capacity: 25.0M atoms still run (83.8 of 85.1 GB in use with 16k-row tiles); 25.59M atoms now run too (1k-row
+  tiles, 153.7 s per call; not probed further).
+- The CUDA benchmark matrix (17 cases) is within -1.1% to +1.3% of the h-offload build (medians compared by hand;
+  `compare` calls the reports incomparable over provenance). A first version placed every arena by the four orders
+  and made `cuda-e2e-64` 10% slower (small graphs re-plan every call); hence the 1 GiB threshold.
+- New test `test_host_offload_prefetch_is_bit_identical` (fp32 and fp64: serial fetch, prefetch and no offload give
+  the same bits with kept lists and graph replay, and with lazy lists, regenerated edges, per-tile geometry and
+  per-system virials).
+
+
+### Host offload of tiled layers' inputs (W1 follow-up)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; three calls with jittered
+positions, as `bench.plan.capacity` probes).
+
+- **Tiled layers' conv inputs wait in pinned host memory during their backward pass** (`engine.host_offload`,
+  default `-1`: only when no tile size fits under the tile chooser's estimate and margin and host memory has
+  room, so nothing changes below that; `0` never, `1` always; `TM_H_OFFLOAD=0/1` sets the initial mode;
+  `engine.host_offload_active` says what the last call did). A tiled layer's input is copied to host memory after
+  its last forward reader, beside the rest of the forward pass on a second stream, and its device buffer ends
+  there; each tile of the layer's backward fetches its senders' rows into a device cache whose slots persist from
+  tile to tile, so each row crosses PCIe about once per species block of tiles (3.0 rows per atom, about 24 GB/s),
+  and the conv reads them through remapped senders. Layer 1's input (the embedding projection) is offloaded
+  instead of recomputed. Bit-identical outputs at a fixed tile size, fp32 and fp64. If host memory is short or
+  the pinned allocation fails, the call plans without it (out of memory as before). Not used with a domain halo.
+- Node arena at the limit 4.57 -> 3.07 KB/atom (peak device memory 3.36 KB/atom at 25.0M atoms, everything
+  included), for 2.5 KB/atom of pinned host memory (64 GB at 25.0M atoms). Tiled capacity 17.10M -> 25.0M atoms
+  (25.0M ran with 83.9 of 85.1 GB in use; larger sizes not probed).
+  22.05M atoms take 88 s per call with 32k-row tiles (the old limit, 17.1M atoms, took 97 s with 1k-row tiles);
+  24.1M atoms 147 s and 25.0M atoms 152 s with 1k-row tiles. fp64: 12.0M atoms in 95 s (8192-row tiles, 6.6 KB/atom
+  device peak, 5 KB/atom host).
+- Cost where it is forced at a fixed tile size: 12.0M atoms with 8192-row tiles 45.7 -> 49.3 s per call
+  (+7.7%), 4.0M atoms +6.7% of device time (the row fetch, not overlapped with compute). The CUDA benchmark matrix
+  is within 1.2% of the unchanged build (no case uses the offload).
+- The device graph build peaks at 16 instead of 32 bytes per edge (the edge sort in CUB's double-buffer mode,
+  its inputs freed before the senders are allocated; the same stable sort). With the caller's neighbour list
+  (20 bytes per edge) it had limited the graphs `prepare_graph` could build to about 19M atoms of SrTiO3.
+- With the offload, the tile chooser counts the graph arrays a fully tiled plan frees before it allocates
+  (receivers, sender transpose, and the senders and image shifts when they are regenerated): 32k-row instead of
+  1k-row tiles at 18-22M atoms.
+- New tests `test_host_offload_is_bit_identical` (three variants, fp32 and fp64, replaying and keeping layers,
+  graph replay) and `test_host_offload_capacity_configuration` (with lazy tile lists and regenerated edges).
+
+### CUDA memory per atom (W1 capacity)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; slope of the peak device
+memory between two sizes).
+
+- **Untiled calls checkpoint when they do not fit** (`engine.auto_checkpoint`, default `-1`; `0` never, `1`
+  always; `TM_AUTO_CKPT=0/1` sets the initial mode; `engine.checkpoint_active` says what the last call did). A
+  call that runs untiled (for example with `auto_tile = False`) and whose plan does not fit under the same
+  estimate and margin the tile chooser uses replays layer 1's internals before its backward (#24) instead of
+  holding them: node arena 49.0 -> 33.0 KB/atom, 70.4 -> 54.0 KB/atom in total (200k-400k atoms), below
+  Symmetrix-XL's published 62 KB/atom. Untiled capacity (`bench.plan.capacity --package tm`) 1.23M -> 1.62M atoms. Results are those of `checkpointing` (bit-identical outputs at 400k
+  atoms); the call is about 8% slower, but only calls that would otherwise not fit take this path.
+- **Smaller fixed buffers of tiled runs:** the neighbour search's cell list (kept for edge regeneration) keeps
+  its int64 atom, system, bin and bin-start indices as int32 and no longer copies the unwrapped positions
+  (never read), 105 -> 68 B/atom; tiled forces go straight into the caller's array at the user-order rows
+  instead of an internal-order buffer and a scatter (same additions in the same order), 31 -> 0.6 B/atom.
+  Tiled capacity-limit plan 4.93 -> 4.88 KB/atom, outputs bit-identical at 2M and 4M atoms. Tiled
+  capacity 16.99M -> 17.10M atoms (17.33M runs out of memory). The CUDA benchmark matrix is within 3% of the
+  unchanged build.
+- New regression test `test_capacity_limit_configuration` (tiled, the switches chosen at the capacity limit)
+  and automatic checkpointing in `test_planned_buffers_are_bit_identical`.
+
+### On-disk cache of the NVRTC kernels
+
+- CUDA: the model-specialised kernels compiled with NVRTC (conv receiver/forward/sender, symmetric
+  contraction parts) are cached on disk as cubins (`cpp/src/cuda/cuda_kernel_cache.hpp`, in front of
+  `compile_nvrtc`). `TM_KERNEL_CACHE=dir` sets the directory (default `$XDG_CACHE_HOME/turbomace/kernels`,
+  else `~/.cache/turbomace/kernels`, created 0700), `TM_KERNEL_CACHE=0` disables it. Entries are named by the
+  SHA-256 of the source, header, every NVRTC option (including the architecture), the NVRTC version and a
+  cache-format version, carry a checksum of the cubin, and are written to a unique temporary file and renamed,
+  so concurrent processes, MPI ranks and the parallel symcon compiles are safe. A short, corrupt or unreadable
+  entry is a miss; a cached cubin that the driver rejects is recompiled and overwritten; the cache never fails
+  the engine. Results are bit-identical with and without it.
+- MACE-OMAT-0 medium, fp32, SrTiO3, A100, fresh processes: the first call drops from 9.8 s to 7.2 s at 40
+  atoms and from 12.4 s to 9.6 s at 975,560 atoms once the cache is warm (NVRTC was 2.6 s of wall time;
+  6 programs, 4.0 s of compile time, the symcon parts in parallel). The rest of the first call is the spline
+  table build (7.0 s), which ran on one thread because BlueBEAR jobs start with `OMP_NUM_THREADS=1`. With
+  `OMP_NUM_THREADS=16` the tables take 0.6 s and the first call is 3.4 s cold / 0.7 s warm at 40 atoms and
+  6.0 s cold / 3.4 s warm at 975,560 atoms (2.6 s of which is the steady-state call itself).
+- `TM_PROFILE=1` prints one `nvrtc` line per program (cache hit or compiled, milliseconds).
+- Tests: `tests/backends/cuda/test_cuda_kernel_cache.py`.
+
 ### Polar models: atomic charges and dipoles
 
 Polar models return mace-torch's `charges`, the atomic dipoles of its `density_coefficients` and its `dipole`

@@ -52,6 +52,10 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_ro("notices", &Engine::notices)
       .def("memory_report", &Engine::memory_report)
       .def_prop_rw("checkpointing", &Engine::checkpointing, &Engine::set_checkpointing)
+      .def_prop_rw("auto_checkpoint", &Engine::auto_checkpoint, &Engine::set_auto_checkpoint)
+      .def_prop_ro("checkpoint_active", &Engine::checkpoint_active)
+      .def_prop_rw("host_offload", &Engine::host_offload, &Engine::set_host_offload)
+      .def_prop_ro("host_offload_active", &Engine::host_offload_active)
       .def_prop_rw("tile_rows", &Engine::tile_rows, &Engine::set_tile_rows)
       .def_prop_rw("auto_tile", &Engine::auto_tile, &Engine::set_auto_tile)
       .def_prop_rw("keep_tiles", &Engine::keep_tiles, &Engine::set_keep_tiles)
@@ -315,5 +319,10 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 
   bind_cuda_engine<CudaEngine>(m, "CudaEngine");
   bind_cuda_engine<CudaEngineF32>(m, "CudaEngineF32");
+  // NVRTC cubin cache (TM_KERNEL_CACHE), for tests
+  m.def("_kernel_cache_dir", &cuda_kernel_cache_dir);
+  m.def("_kernel_cache_key", &cuda_kernel_cache_key, nb::arg("source"), nb::arg("name"), nb::arg("architecture"),
+        nb::arg("header_name"), nb::arg("header_source"), nb::arg("extra_options") = std::vector<std::string>());
+  m.def("_kernel_cache_stats", &cuda_kernel_cache_stats);
 #endif
 }

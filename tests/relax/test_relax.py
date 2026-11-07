@@ -55,6 +55,36 @@ def test_expm_matches_torch():
         assert torch.allclose(expm(a), torch.linalg.matrix_exp(a), atol=1e-12, rtol=1e-12)
 
 
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+def test_graphed_lbfgs_step_is_bit_identical():
+    """The L-BFGS step replays as a CUDA graph per batch shape (turbomace._graphed, W4): the same kernels, so the same
+    bits as running it op by op, also with other shapes captured in between and after its history wraps around."""
+    from turbomace.relax.optimizers import LBFGS, Layout, _lbfgs_core
+
+    g = torch.Generator().manual_seed(2)
+    for counts in ((3, 5), (4,), (3, 5), (2, 2, 6)):
+        dev = torch.device("cuda")
+        row_sys = torch.repeat_interleave(torch.arange(len(counts)), torch.tensor(counts)).to(dev)
+        lay = Layout(row_sys, len(counts), row_sys, max(counts))
+        opt = LBFGS(memory=3)
+        like = torch.zeros(1, dtype=torch.float64, device=dev)
+        st_graph = opt.new_state(sum(counts), len(counts), max(counts), like)
+        st_plain = {k: v.clone() for k, v in st_graph.items()}
+        x = torch.rand((sum(counts), 3), generator=g, dtype=torch.float64).to(dev)
+        live = torch.ones(len(counts), dtype=torch.bool, device=dev)
+        keys = ("s", "y", "rho", "gamma", "valid", "prev_x", "prev_g", "has_prev")
+        for _ in range(6):
+            f = (torch.rand((sum(counts), 3), generator=g, dtype=torch.float64) - 0.5).to(dev) - 0.3 * x
+            dr = opt.step(st_graph, lay, x, f, live)
+            out = _lbfgs_core(lay, tuple(st_plain[k] for k in keys), x, f, live, (opt.h0, opt.maxstep))
+            st_plain.update(zip(keys, out[:-1]))
+            assert torch.equal(dr, out[-1])
+            for k in keys:
+                assert torch.equal(st_graph[k], st_plain[k]), k
+            x = x + dr
+
+
 def test_frechet_basis_matches_finite_difference():
     g = torch.Generator().manual_seed(1)
     L = torch.rand((5, 3, 3), generator=g) - 0.5

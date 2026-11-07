@@ -33,6 +33,31 @@ _CUDA_NL_MIN_ATOMS = 128
 # PolarMACE's frame; charge-only models have column 0 alone): the columns of the charges and Cartesian dipoles
 _CHARGE_COLS, _DIPOLE_COLS = [0], [3, 1, 2]
 _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-list blocks before larger engine calls
+# The next neighbour list next to a large engine (W2): the search peaks at about 25 bytes per edge (OMAT-0 medium,
+# SrTiO3) and its 20-byte list stays alive while the engine builds its graph (24 bytes per edge at that peak), so
+# the engine's workspace is kept when this much per edge (estimated from its last graph) is free; otherwise it is
+# released (the arena is then allocated again, about 1.2 s at 12M atoms). TM_NL_RELEASE=1: always release.
+_LIST_BYTES_PER_EDGE = 64
+
+
+def _release_for_list(engine, n_atoms, device=None):
+    """Release a large CUDA engine's workspace before a neighbour-list build of ``n_atoms`` unless it fits beside it."""
+    if n_atoms < _CUDA_RELEASE_CACHE_ATOMS:
+        return
+    if os.environ.get("TM_NL_RELEASE", "") != "1":
+        try:
+            import torch
+            rep = engine.memory_report()
+            n_prev, e_prev = int(rep.get("n_nodes", 0)), int(rep.get("n_edges", 0))
+            if n_prev > 0 and e_prev > 0:
+                edges = 1.05 * e_prev * n_atoms / n_prev
+                free, _ = torch.cuda.mem_get_info(device)
+                free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+                if free >= _LIST_BYTES_PER_EDGE * edges + (1 << 30):
+                    return
+        except Exception:  # noqa: BLE001 - no estimate: release as before
+            pass
+    engine.release_workspace()
 
 
 _MiB = 1 << 20
@@ -963,8 +988,7 @@ class TurboMACE:
         cell = torch.as_tensor(np.stack([a.cell.array for a in atoms_list]), **f64)
         pbc = torch.as_tensor(np.stack([a.pbc for a in atoms_list]), dtype=torch.bool, device=dev)
         system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
-        if len(pos) >= _CUDA_RELEASE_CACHE_ATOMS:
-            self.engine.release_workspace()  # the new list must fit next to the engine's graph (#32)
+        _release_for_list(self.engine, len(pos), dev)  # the new list must fit next to the engine's graph (#32)
         mode = int(getattr(self.engine, "regen_edges", 0))
         regen = mode == 1 or (mode < 0 and len(pos) >= _CUDA_RELEASE_CACHE_ATOMS)
         cells = {} if regen else None  # the search's cell list, for edges regenerated per tile (#35)
