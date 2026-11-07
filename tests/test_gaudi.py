@@ -74,14 +74,9 @@ def test_repeated_calls_are_identical(model):
     assert np.array_equal(a["forces"], b["forces"])
 
 
-def test_host_chunking_does_not_change_results(model):
-    atoms, _ = atoms_of("mp0_ops_108")
-    a = model.compute(atoms)
-    old = model.chunk_nodes, model.direct_nodes
-    try:
-        model.chunk_nodes, model.direct_nodes = 25, 0  # force the chunked path
-        b = model.compute(atoms)
-    finally:
-        model.chunk_nodes, model.direct_nodes = old
-    assert abs(a["energy"] - b["energy"]) < 1e-9 * len(atoms)
-    assert np.abs(a["forces"] - b["forces"]).max() < 1e-9
+def test_atomic_energies_sum_to_energy(model):
+    atoms, z = atoms_of("mp0_864")
+    r = model.compute(atoms)
+    assert abs(r["energies"].sum() - r["energy"]) < 1e-9 * len(atoms)
+    ref = z["ref/cpu_fp64_spline/node_energy"]
+    assert np.abs(r["energies"] - ref).max() < 1e-5

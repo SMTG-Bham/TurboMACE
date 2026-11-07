@@ -1,14 +1,14 @@
 # Gaudi2 backend: port notes and measurements
 
-Status: **in development**. `turbomace.gaudi.GaudiModel` computes energies, forces and stress of
-MACE-MP-0-medium-class models with the edge geometry, the conv layers, the linears between conv and
-symmetric contraction, the symmetric contractions, dE/dvec, the forces and the virial on the card.
-The remaining node-local ops (the other linears, adds, readout) still run on the host (see "Energy
+Status: **in development**. `turbomace.gaudi.GaudiModel` computes energies, forces, stress and
+atomic energies of MACE-MP-0-medium-class models with the whole network on the card: geometry,
+convs, symmetric contractions, linears, adds, activation, readout, dE/dvec, forces and virial. The
+host builds the neighbour list and evaluates the element-only values once per element (see "Energy
 and forces" below). It is not yet a `device=` option of `turbomace.load`. This page also records
 the environment, the de-risking experiments (E0–E4) and the decisions they drive. Every number here
 is from physical Gaudi2 hardware unless marked otherwise.
 
-## Energy and forces (G2, stages 1–2)
+## Energy and forces (G2)
 
 ```python
 from turbomace.gaudi import GaudiModel
@@ -26,7 +26,15 @@ skipped without a card, the runtime or the fixtures).
   - both convs: forward, receiver pass and sender segment sum, with the radial functions
     evaluated from spline tables inside the kernels (the R0 path);
   - both symmetric contractions: forward, and the backward split into kernels of at most 96
-    monomials.
+    monomials;
+  - every linear as MME GEMMs, one per path; element-dependent linears as one GEMM per element
+    present over its rows (the atoms are sorted by element, so each element's rows are
+    contiguous); several paths into one output block summed by a flat TPC add;
+  - adds, the activation (which also writes its local slope for the backward), the readout
+    linears; the per-node energies are the only node values that come back to the host, where the
+    energy is assembled in float64 (`energies` holds the per-atom values);
+  - the backward pass: a reverse walk over the same device steps with gradient accumulation (flat
+    adds) and constant seeds from the energy op.
   - the geometry (`gen_geom.py`): spherical harmonics from the edge vectors (64 edges per vector,
     closed-form polynomials of the unit vector), dE/dvec from the convs' per-edge dE/dY and dE/dt
     (G = Σ dE/dY_m ∇P_m, and u·G = Σ l_m Y_m dE/dY_m by Euler's theorem), and the forces and
@@ -41,17 +49,17 @@ skipped without a card, the runtime or the fixtures).
   - `tmg_graph_prep` (threaded C in the runtime): edge vectors in float64 rounded once to float32,
     the spline interval and offset from r in float64, the receiver CSR and a stable counting-sort
     transpose by sender, written into pinned buffers and uploaded without staging;
-  - the remaining node-local ops, from the reference executor. They are grouped into segments
-    between device ops and evaluated over chunks of 2048 nodes, recomputed per chunk in the
-    backward.
-- **Glue:** torch autograd functions carry dE/dH between the host segments and the device
-  kernels; the device backward leaves the per-edge gradients on the card.
+  - values that depend only on the element (embedding, the first skip and up-projection), from the
+    reference executor once per element present, then gathered to node rows on the card
+    (`gen_node.generate_gather`).
+- **No torch autograd** is involved; each step is one sequence of device launches (89 at 97k
+  atoms) and three downloads (per-node energies, forces, per-node virial).
 - **Pieces:**
   - `cpp/src/gaudi/runtime.cpp`: a C API over libSynapse with a device, buffers, one recipe per
     kernel and shape, and an explicit shutdown;
   - `python/turbomace/gaudi/runtime.py`: ctypes, a TPC compile cache in `build/gaudi/kcache`, a
     recipe cache;
-  - `gen_conv.py`, `gen_symcon.py`: the kernel generators;
+  - `gen_conv.py`, `gen_symcon.py`, `gen_geom.py`, `gen_node.py`: the kernel generators;
   - `tune.py`: choice of the receiver-pass order by bundle count;
   - `model.py`: `GaudiModel`.
 - **Spline tables:** cubic Hermite fits of the exact radial MLP, 4096 intervals over [0, r_max],
@@ -62,28 +70,33 @@ CPU engine; G2 targets 2e-5 eV/atom and 2e-4 eV/Å):
 
 | Atoms (edges) | Energy per atom | Max force error |
 |---|---|---|
-| 108 (8,424), exact radial reference | 1.5e-8 eV | 9.0e-7 eV/Å |
-| 864 (67,394), exact radial reference | 1.6e-8 eV | 6.3e-7 eV/Å |
-| 10,976 (856,166), spline reference | 1.4e-8 eV | 1.0e-6 eV/Å |
+| 108 (8,424), exact radial reference | 4.0e-8 eV | 9.0e-7 eV/Å |
+| 864 (67,394), exact radial reference | 2.7e-8 eV | 6.8e-7 eV/Å |
+| 10,976 (856,166), spline reference | 2.7e-8 eV | 1.1e-6 eV/Å |
+| 97,556 (7.6M), spline reference | 2.5e-8 eV | 1.3e-6 eV/Å |
 
-Stress agrees to 1e-9–7e-9 eV/Å³. Since the geometry moved to the card (7 November) the edge
-vectors are float32 and the forces are summed in float32, so the force error rose from
-2–4e-7 to about 1e-6 eV/Å, still 200× inside the target.
+Stress agrees to 1e-9–6e-9 eV/Å³ and atomic energies to 1e-5 eV. Since the geometry and the
+node-local ops moved to the card (7 November) the edge vectors, the forces and the linears are
+float32: the energy error rose from 1e-8 to 2–4e-8 eV/atom and the force error from 2–4e-7 to
+about 1e-6 eV/Å, still 200× inside the targets.
 
 Repeated calls are bitwise identical, and the host chunking does not change the results (1e-9).
 
 **Speed** (best of 3 steps after warm-up, energy + forces, fp32 on the card):
 
-| Atoms (edges) | Step | Atom-steps/s | A100 fp32, same size (estimate) |
-|---|---|---|---|
-| 864 (67,394) | 0.173 s | 5.0k | about 4 ms |
-| 10,976 (856,166) | 0.813 s | 13.5k | about 30–45 ms |
-| 97,556 (7.6M) | 8.50 s | 11.5k | about 0.25–0.37 s |
+| Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
+|---|---|---|---|---|
+| 108 (8,424) | 7 ms | 15k | | |
+| 864 (67,394) | 21 ms | 41k | 0.173 s | about 4 ms |
+| 10,976 (856,166) | 0.163 s | 67k | 0.813 s | about 30–45 ms |
+| 97,556 (7.6M) | 1.40 s | 70k | 8.50 s | about 0.25–0.37 s |
 
 The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a
 batched-relaxation fit of 3 ms + 3.75 µs/atom, and 2.57 µs/atom for one 400k-atom structure.
-**The Gaudi step is about 20–35× slower than the A100 at 10k–100k atoms.** The Gaudi kernels
-alone are about 2.5–3.5× slower.
+**The Gaudi step is about 4–5× slower than the A100 at 10k–100k atoms** (20–35× on 6 November).
+At 97,556 atoms the step is 0.37 s of native neighbour list, 0.06 s of host graph preparation and
+uploads, and about 0.93 s of device work, of which the convs are about 0.48 s and the layer-1
+symmetric contraction about 0.39 s.
 
 How the 10,976-atom step came down (6 November):
 
@@ -97,12 +110,14 @@ How the 10,976-atom step came down (6 November):
 | Closed-form spherical harmonics with an analytic gradient (`harmonics.py`) | 1.18 s |
 | Per-edge gradients downloaded straight into pinned memory | 0.81–0.90 s |
 | Geometry, dE/dvec, forces and virial on the card; host graph prep without sorts (7 November) | 0.41–0.52 s |
+| Linears, element linears, adds, activation and readout on the card; device backward, no torch autograd | 0.163 s |
 
 Geometry kernels at 97,556 atoms (7.6M edges, each timed alone): host graph prep 36 ms (it
 replaced about 1.5 s of sorting and gathers), harmonics 0.6 ms, their transpose 1.1 ms, transposes
 of both convs' per-edge gradients 22.6 ms, dE/dvec 0.8 ms, forces and virial 5.8 ms.
 
-**Where the 97,556-atom step goes** (8.9 s, `build/gaudi/prof2.py`-style timers):
+**Where the 97,556-atom step went on 6 November** (8.9 s, `build/gaudi/prof2.py`-style timers; every
+row except the neighbour list and the kernels is gone now):
 
 | Part | Time | What would remove it |
 |---|---|---|
@@ -131,22 +146,18 @@ layer-1 symmetric-contraction kernels for about 25 s; later loads reuse `build/g
 
 **Limits.**
 - One structure per call.
-- Energy, forces and stress; no atomic energies yet.
+- Energy, forces, stress and atomic energies; no per-atom virials in the result yet (the kernel
+  computes them).
 - MACE-MP-0-medium-class programs only: one radial op without element-dependent transforms,
   channel counts a multiple of 64, harmonics up to l = 3, no ZBL, density, embedding or
   attention ops.
 - The fp32 tables need the device memory for `[E, …]` buffers; nothing is tiled.
 
 **Next stages (towards G2 exit and G3):**
-1. Keep the rest of the node features on the card: the remaining linears as MME GEMMs
-   (elem_linear per element via species-sorted rows), adds and the readout as small TPC kernels.
-   This removes the host segments and their transfers. The conv → linear → symcon chains are
-   already fused (`GaudiFused`).
-2. Geometry on the card (or in fused host code): edge vectors, harmonics, dE/dvec, force
-   assembly.
-3. R1 radial path (default from E4) with its hidden-layer kernels and GEMMs.
-4. Stress, atomic energies, batches. Then `turbomace.load(..., device="hpu")`, graph-change
-   handling and a recipe disk cache (G3).
+1. Neighbour list (0.37 s at 97k atoms).
+2. Tune the layer-1 symmetric contraction (0.39 s at 97k atoms); R1 radial path.
+3. Batches; `turbomace.load(..., device="hpu")`, graph-change handling and a recipe disk cache
+   (G3).
 
 ## Environment (ASU Sol)
 
