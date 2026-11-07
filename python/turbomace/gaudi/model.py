@@ -425,7 +425,7 @@ class GaudiSymcon:
         for b, key in self.fwd_parts:
             tens = [([C, N * s.rows_in], "f32"), ([N], "i32"), ([C, self.W[b][1]], "f32"), ([nn + 1], "i32"),
                     ([C, N * s.rows_out], "f32")]
-            m.launch_tpc(key, [nn], [N], tens, 4, [Xa, m.dSpc, self.W[b][0], m.dNchunks, out])
+            m.launch_tpc(key, [nn], [N], tens, 4, [Xa, m.dSpc, self.W[b][0], m.dNchunks, out], max_gemms=1)
         return out
 
     def backward_dev(self, Ga: int) -> int:
@@ -855,15 +855,17 @@ class GaudiModel:
         must not touch memory that kernel writes. ``after`` runs once the GEMM is queued."""
         self._mme.append((tuple(sig), tuple(addrs), after))
 
-    def launch_tpc(self, key, space, scalars, tensors, n_in, addrs) -> None:
+    def launch_tpc(self, key, space, scalars, tensors, n_in, addrs, max_gemms: int = 2) -> None:
+        """Launch kernel ``key`` in one recipe with up to ``max_gemms`` queued GEMMs whose buffers are
+        disjoint (a recipe's tensors must not share memory). Short kernels take one, so that the R1
+        GEMM parts spread over several kernels instead of two of them outlasting one."""
         rt = self.rt
         if not self._mme:
             rt.launch(rt.node(key, space, scalars, tensors, n_in), addrs)
             return
-        # up to two queued GEMMs whose buffers are disjoint (a recipe's tensors must not share memory)
         take, used = [], []
         for item in list(self._mme):
-            if len(take) == 2:
+            if len(take) == max_gemms:
                 break
             sg, ad, _ = item
             M, K, Nc, _, _ = sg
