@@ -827,23 +827,28 @@ using turbomace::cuda_detail::csr_row;
         "a convolution layer could not use the NVRTC-specialised kernels (see the NVRTC message on "
         "standard error, if any; check that libnvrtc is available): using the generic CUDA kernels, "
         "which are several times slower";
-    std::vector<char> cubin;
     const cuda_detail::NvrtcHeader header{"cuda_math.cuh", cuda_detail::cuda_math_source};
-    if (!cuda_detail::compile_nvrtc(src, "conv_recv.cu", arch, cubin, "receiver kernel", &header)) {
+    bool load_failed = false;  // a compile failure has already printed NVRTC's log
+    auto load = [&](const std::vector<char>& cubin) {
+      cudaFree(nullptr);  // make sure the primary context is current for the driver API
+      load_failed = !(mod.load(cubin.data()) == CUDA_SUCCESS &&
+                      cuModuleGetFunction(&f_recv, mod, ("conv_recv_jit" + sfx).c_str()) == CUDA_SUCCESS &&
+                      cuModuleGetFunction(&f_fwd, mod, ("conv_fwd_jit" + sfx).c_str()) == CUDA_SUCCESS &&
+                      cuModuleGetFunction(&f_send, mod, ("conv_send_jit" + sfx).c_str()) == CUDA_SUCCESS &&
+                      (!want_fused ||
+                       cuModuleGetFunction(&jit_recv_fused, mod, "conv_recv_fused_jit") == CUDA_SUCCESS));
+      if (load_failed) {
+        f_recv = f_fwd = f_send = nullptr;
+        if (!wm) jit_recv_fused = nullptr;
+        mod.reset();
+      }
+      return !load_failed;
+    };
+    if (!cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load)) {
+      if (load_failed)
+        fprintf(stderr, "turbomace: loading the NVRTC receiver kernel failed (using the generic kernel)\n");
       E.notify(conv_notice);
       return;
-    }
-    cudaFree(nullptr);  // make sure the primary context is current for the driver API
-    if (mod.load(cubin.data()) != CUDA_SUCCESS ||
-        cuModuleGetFunction(&f_recv, mod, ("conv_recv_jit" + sfx).c_str()) != CUDA_SUCCESS ||
-        cuModuleGetFunction(&f_fwd, mod, ("conv_fwd_jit" + sfx).c_str()) != CUDA_SUCCESS ||
-        cuModuleGetFunction(&f_send, mod, ("conv_send_jit" + sfx).c_str()) != CUDA_SUCCESS ||
-        (want_fused && cuModuleGetFunction(&jit_recv_fused, mod, "conv_recv_fused_jit") != CUDA_SUCCESS)) {
-      fprintf(stderr, "turbomace: loading the NVRTC receiver kernel failed (using the generic kernel)\n");
-      f_recv = f_fwd = f_send = nullptr;
-      if (!wm) jit_recv_fused = nullptr;
-      mod.reset();
-      E.notify(conv_notice);
     }
     if (env_flag("TM_DEBUG") && f_recv)
       fprintf(stderr, "conv: NVRTC kernels%s ready (%zu bytes of source)\n", wm ? " (materialised weights)" : "", src.size());

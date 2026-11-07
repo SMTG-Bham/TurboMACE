@@ -21,7 +21,10 @@ structure.
 
 **First call.** Loading a model builds the spline tables and, on CUDA, compiles kernels specialised for the
 model. For MACE-OMAT-0 medium this takes about 0.5 s on 16 CPU cores and a few seconds on CUDA, once per
-process. Warm up before timing anything.
+process. Warm up before timing anything. On CUDA the compiled kernels are cached on disk (`TM_KERNEL_CACHE`),
+which takes about 2.6 s off the first call of every later process (MACE-OMAT-0 medium, fp32, A100). The
+table build runs on OpenMP threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it
+takes about 7 s for MACE-OMAT-0 medium with three elements.
 
 ## Batched relaxation and MD
 

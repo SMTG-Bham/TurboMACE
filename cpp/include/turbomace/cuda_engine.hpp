@@ -298,4 +298,13 @@ class CudaEngineF32 {
   std::unique_ptr<f32::CudaEngineImpl> impl;
 };
 
+// On-disk NVRTC cubin cache (cpp/src/cuda/cuda_kernel_cache.hpp), for tests: the directory in use ("" when
+// disabled), the key of a program (header used when `header_name` is non-empty; `extra_options` appended to the
+// engine's NVRTC options), and the process-wide hit/compile/store/reload counters.
+std::string cuda_kernel_cache_dir();
+std::string cuda_kernel_cache_key(const std::string& source, const std::string& name, const std::string& architecture,
+                                  const std::string& header_name, const std::string& header_source,
+                                  const std::vector<std::string>& extra_options);
+std::map<std::string, long> cuda_kernel_cache_stats();
+
 }  // namespace turbomace

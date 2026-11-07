@@ -100,6 +100,26 @@ memory between two sizes).
 - New regression test `test_capacity_limit_configuration` (tiled, the switches chosen at the capacity limit)
   and automatic checkpointing in `test_planned_buffers_are_bit_identical`.
 
+### On-disk cache of the NVRTC kernels
+
+- CUDA: the model-specialised kernels compiled with NVRTC (conv receiver/forward/sender, symmetric
+  contraction parts) are cached on disk as cubins (`cpp/src/cuda/cuda_kernel_cache.hpp`, in front of
+  `compile_nvrtc`). `TM_KERNEL_CACHE=dir` sets the directory (default `$XDG_CACHE_HOME/turbomace/kernels`,
+  else `~/.cache/turbomace/kernels`, created 0700), `TM_KERNEL_CACHE=0` disables it. Entries are named by the
+  SHA-256 of the source, header, every NVRTC option (including the architecture), the NVRTC version and a
+  cache-format version, carry a checksum of the cubin, and are written to a unique temporary file and renamed,
+  so concurrent processes, MPI ranks and the parallel symcon compiles are safe. A short, corrupt or unreadable
+  entry is a miss; a cached cubin that the driver rejects is recompiled and overwritten; the cache never fails
+  the engine. Results are bit-identical with and without it.
+- MACE-OMAT-0 medium, fp32, SrTiO3, A100, fresh processes: the first call drops from 9.8 s to 7.2 s at 40
+  atoms and from 12.4 s to 9.6 s at 975,560 atoms once the cache is warm (NVRTC was 2.6 s of wall time;
+  6 programs, 4.0 s of compile time, the symcon parts in parallel). The rest of the first call is the spline
+  table build (7.0 s), which ran on one thread because BlueBEAR jobs start with `OMP_NUM_THREADS=1`. With
+  `OMP_NUM_THREADS=16` the tables take 0.6 s and the first call is 3.4 s cold / 0.7 s warm at 40 atoms and
+  6.0 s cold / 3.4 s warm at 975,560 atoms (2.6 s of which is the steady-state call itself).
+- `TM_PROFILE=1` prints one `nvrtc` line per program (cache hit or compiled, milliseconds).
+- Tests: `tests/backends/cuda/test_cuda_kernel_cache.py`.
+
 ### Repository layout
 
 Old experiment output and reports moved to a new, frozen `archive/` (see
