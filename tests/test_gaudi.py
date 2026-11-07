@@ -224,3 +224,24 @@ def test_r1_tiled_backward_matches_reference():
         assert abs(r["energy"] - z[f"ref/{ref}/energy"].sum()) / n < TOL_E, ref
         assert np.abs(r["forces"] - z[f"ref/{ref}/forces"]).max() < TOL_F, ref
         assert np.abs(r["stress"] - z[f"ref/{ref}/stress"].reshape(3, 3)).max() < 2e-5, ref
+
+
+def test_other_structures_against_cpu_engine(model):
+    """Beyond the fcc-metal fixtures: a non-periodic cluster and two rattled ionic crystals, against
+    the fp64 CPU engine on the same program."""
+    from ase.build import bulk, molecule
+
+    import turbomace as tm
+
+    cpu = tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="cpu")
+    nacl = bulk("NaCl", "rocksalt", a=5.64) * (3, 3, 3)
+    nacl.rattle(0.05, seed=2)
+    zno = bulk("ZnO", "wurtzite", a=3.25, c=5.2) * (4, 4, 3)
+    zno.rattle(0.05, seed=3)
+    for at in (molecule("C60"), nacl, zno):
+        periodic = bool(at.pbc.all())
+        rc, rg = cpu.compute(at, stress=periodic), model.compute(at, stress=periodic)
+        assert abs(rc["energy"] - rg["energy"]) / len(at) < TOL_E
+        assert np.abs(rc["forces"] - rg["forces"]).max() < TOL_F
+        if periodic:
+            assert np.abs(rc["stress"] - rg["stress"]).max() < 2e-5
