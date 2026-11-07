@@ -130,7 +130,9 @@ addresses (shifting every allocation in one process changes nothing) or recipe c
 Reproduce with `python bench/gaudi/ef_steps.py` (one JSON line per fixture: errors, radial path
 per conv, step times; 7 November, gaudi003, module 6, best of 6; a node shared with other jobs (load
 average about 28 on 152 CPUs), so medians are 1–3% higher (3.10, 6.70, 55.9, 462 ms); at the start
-of the day the same node gave 3.2 ms, 8.1 ms, 68.7 ms and 0.565 s).
+of the day the same node gave 3.2 ms, 8.1 ms, 68.7 ms and 0.565 s). Under this load best times
+of small systems vary by about 10% between runs (864 atoms: 6.3–7.2 ms), so compare variants by A/B
+within one process (alternate them call by call and take medians), as for the sender upload below.
 
 The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a
 batched-relaxation fit of 3 ms + 3.75 µs/atom, and 2.57 µs/atom for one 400k-atom structure.
@@ -171,6 +173,7 @@ How the 10,976-atom step came down (6 November):
 | Layer-2 R1 receiver pass split into its dE/dR+P and dE/dY halves | 0.058 s |
 | One queued GEMM per symmetric-contraction kernel (R GEMM parts spread over three kernels) | 0.055 s |
 | Receiver part A with vector harmonics | 0.0545 s |
+| R1 from 2^15 edges; sender array after the forward's first uploads (97k only) | 0.054 s |
 
 Neighbour list at 97,556 atoms (7.6M edges, 18 hyperthreads = 9 cores): native 0.37–0.40 s
 (0.60 s on one thread); `tmg_neighbors` 0.6 s on one thread, 0.032 s for the search on 18, 0.051 s
@@ -353,11 +356,15 @@ at 864 atoms). The sender sort must cover the real edges only: with the pads in,
    chains), splitting part A further, software-pipelining the reduction tail. Register
    accumulators for the forward kernels are already at their optimum (layer 1 spline 3.84 ms with
    none, 3.78 with 32; layer 2 R1 best with 4).
-2. The host before the first launch (about 62–73 ms of 0.46 s at 97,556 atoms): the neighbour
-   search (40–46 ms on a shared node), graph prep (9 ms) and the uploads the forward waits for (vec,
-   erow, et, snd, esp: 217 MB, about 23 ms at 9.4 GB/s). Ideas: prep and upload in receiver chunks
-   so they overlap; erow/et formed on the card from the edge vectors (62 MB less; t then comes from
-   float32 r, about twice the present rounding of r); esp packed into a spare field.
+2. The host before the first launch (about 62–73 ms of 0.45 s at 97,556 atoms): the neighbour
+   search (35–46 ms on a shared node), graph prep (9 ms) and the uploads the forward waits for (vec,
+   erow, et, esp, rptr: 186 MB, about 20 ms at 9.4 GB/s). Done: snd (31 MB) goes after the forward's
+   event with its own (`wait_snd`; the Z path and the R1 hidden layer do not read it), median
+   456.4 → 452.2 ms in an A/B. Ideas: prep and upload in waves of receiver chunks so they overlap
+   (needs a chunk range in `tmg_graph_prep_last` and its edge offsets); erow/et formed on the card
+   from the edge vectors (62 MB less; with h = 3/2048 exact, t = (r − k h)/h loses nothing beyond
+   float32 r, but the R1 backward's strided slots come from the host's float64 values, so both would
+   have to move to the card to stay consistent); esp packed into a spare field.
 3. The Z receiver kernel (4.8 ns/edge, 36 ms at 97k) is bound by its lane reduction (about 100 of
    150 vector ops); the layer-2 forward (364 bundles) by VLM accumulator round trips and its 16
    scalar harmonic loads (9.6 against 8.7 ns/edge without them; its CG·Y products are scalars, so the
