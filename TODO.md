@@ -67,12 +67,30 @@ notebook up to early November 2026.
 - [ ] Regression tests in `tests/` for tiled runs (tiled vs untiled across variants, NVRTC and `TM_JIT=0`,
       determinism), the GPU graph build (`TM_DEVICE_GRAPH_EDGES=1` bit identity), `prepare_graph` / `None`
       edges, int32 image shifts and auto tiling; today these checks are scripts outside the repository.
-- [ ] Speed of tiled runs (#34): the replayed layer forward costs about 25% at 400k atoms and small tiles up
-  to
-      +80%. Ideas: tiles that are spatially compact across species (fewer, denser per-tile sender lists,
-      smaller
-      tile lists), keeping the replayed values when memory allows, fewer launches per tile (CUDA graphs per
-      tile shape).
+- [ ] Speed of tiled runs (#34, W2; A100-80, MACE-OMAT-0 medium, SrTiO3 fp32, E+F+S, compute() with a new
+      neighbour list every call). Profile (TM_PROFILE, steady call): at 400k atoms untiled 1.06 s per call, 32k-row
+      tiles keeping the backward reads 1.08 s, replaying 1.38 s; the extra is the replay alone (conv 234 ms, linear
+      45, elem_linear 13, node_div 8, edge_sum 1); the conv backward costs the same per atom tiled. At 12.0M atoms
+      (automatic, both layers replayed) the replay is 8.6-9.9 s of 44-46 s, per-tile geometry and harmonics in both
+      passes 1.3-1.5 s, per-tile forces 0.9-1.2 s, small-tile GEMMs (linear, symcon) about 1.5 s more than untiled
+      per atom, and 1.7-2.1 s of host time per call (TM_PROFILE `cuda host:` line: the arena's cudaMalloc after the
+      workspace release 1.2 s, the kept tile lists' build 0.5 s). Done: the workspace is kept across neighbour-list
+      rebuilds when the list fits beside it (`model._release_for_list`, TM_NL_RELEASE=1 for the old rule: 2.0M atoms
+      6.88 -> 5.40 s, 4.0M with 8k-row tiles 13.39 -> 12.32 s), and tiles that the 15% margin held under 32k rows
+      grow (`grow_tiles`, TM_TILE_GROW=0: 12.0M atoms 4k -> 32k rows, 45.5-48.3 -> 43.7 s). Still open (10.0M atoms
+      36.4 s, 2.75e5 atom-steps/s against the 3.5e5 target): the replayed conv forward (only W3's conv work or more
+      memory removes it); the arena's cudaMalloc after each release at 10-12M atoms (the idle arena could hold the
+      neighbour search's output between calls); geometry recomputed per tile and layer in both passes.
+      Tried and not kept: partial keep (TM_TILE_PART): a replaying layer kept the end of its conv -> linear chain
+      (16 KB per atom) for as many leading tiles as memory allowed, so those tiles skipped the conv and linear in
+      their replay (bit-identical). Forced at 400k atoms with 32k-row tiles: 1.383 s replaying, 1.251 s with 6 of
+      13 tiles kept, 1.112 s with all. Automatic, it found little room: 2.0M atoms keep everything already; 4.0M
+      (8k-row tiles) 12.32 -> 12.27 s (0.4%) once it left room for the next neighbour list, 13.42 -> 14.07 s when it
+      did not (the larger arena is then reallocated every call); 12.0M 43.71 -> 43.64 s. Not attempted, for measured
+      reasons: Morton/cell-ordered receivers (untiled Morton order gave 1.5% earlier, gather locality is not the
+      limit, and the per-element linears need species-contiguous rows); replaying fewer ops (the replay is already
+      only the conv chain the backward reads); removing the lazy lists' per-tile host sync (lazy lists cost 0.4% at
+      400k atoms with 32k-row tiles, 1.388 vs 1.383 s).
 - [ ] Tiled capacity after the host offload (W1 follow-up, `engine.host_offload`): the node arena is 3.01 KB/atom
       fp32 at the limit (3.07 before the best-of-four placement), peaking in layer 1's forward (its input 0.5, layer
       2's input H 2.0 being written, the skip connection 0.5); 25.6M atoms of SrTiO3 fit on an A100-80. Done: the
@@ -92,6 +110,18 @@ notebook up to early November 2026.
       is the mantissa. Real tiled bf16 kernels matched the emulation to 4e-8 eV/A.
 - [ ] Conv backward is 61% of an untiled call (receiver pass 37%, sender pass 25%). A warp-per-edge receiver
       pass was tried and was slower (599 vs 472 ms at 400k atoms); see PERF_NOTES.
+      Split kernels per path group (W3, `TM_CONV_SPLIT`): kept for fp64 receiver/sender passes only (auto,
+      102k atoms OMAT-0 -3.3%, 1M -2.4 to -3.1%). Tried and not kept: the split in fp32 (102k atoms fp32,
+      per pass forward 58.0 -> 67.4 ms, receiver 69.9 -> 90.0, sender 63.7 -> 66.1; call 265.6 -> 297.4 ms;
+      three groups 321.9 ms; 1M atoms 2636 -> 2943 ms) and the fp64 forward pass (114.4 -> 130.8 ms), although
+      registers fell (fp32 layer-2 receiver 168 -> 127/130, forward 106 -> 66/78): the repeated per-edge work
+      (spline location, harmonics, the receiver's 17-value reduction and gY/gr update) costs more than the
+      occupancy gains; the receiver does not get under ~120 registers by output-l groups (harmonics and the
+      gY accumulators stay).
+      Follow-up (measured, not adopted here): fp64 receiver with one channel per thread (`TM_RECV_CPT=1`) beats
+      the split receiver: 102k atoms fp64 receiver 180.1 -> 167.3 ms unsplit (split: 176.4); with the split
+      sender (`TM_CONV_SPLIT=1 TM_CONV_SPLIT_PASSES=s TM_RECV_CPT=1`) the call is 536.8 -> 510.8 ms (-4.8%),
+      1M atoms 5402 -> 5191 ms (-3.9%). Needs other models (MP-0, OFF23) before changing the fp64 default.
 - [ ] Multi-system batches with tiling are covered by the variant checks only on small systems; check
       per-system virials of large tiled batches.
 

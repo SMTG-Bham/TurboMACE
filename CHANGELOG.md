@@ -41,6 +41,50 @@ Relaxation with L-BFGS (structure steps per second, before job 61199857, after j
   same arithmetic), so its step is the same computation every time. Same kernels, same bits (CPU golden relaxations
   unchanged; CUDA op-by-op vs replay checked bit for bit). Each new batch shape (every refill) pays one capture.
 
+### Speed of tiled runs (W2, #34)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; `compute()` with jittered
+positions and a new neighbour list every call; switches A/B in the same job).
+
+- **The engine's workspace survives neighbour-list rebuilds when the list fits beside it.** From 2^20 atoms
+  `compute()` and the MD/relax rebuilds released the workspace before every GPU neighbour list, so every call
+  allocated the node arena again (1.2 s at 12M atoms). Now they release it only when the list (64 bytes per edge,
+  estimated from the last graph; the search peaks at 25) would not fit (`model._release_for_list`,
+  `TM_NL_RELEASE=1` for the old rule): 2.0M atoms 6.88 -> 5.40 s per call (2.95e5 -> 3.75e5 atom-steps/s),
+  4.0M atoms with 8k-row tiles 13.39 -> 12.32 s; from about 10M atoms the list does not fit and nothing changes.
+- **Larger tiles when the margin alone held them small** (`TM_TILE_GROW=0` for A/B). The tile chooser grows tiles
+  that its 15% margin held under 32k rows within half the headroom above 2 GiB, and once more from the free memory
+  measured after the first call, as it already did near the capacity limit: 12.0M atoms 4k -> 32k rows, 45.5 s
+  (later calls 48.3 s) -> 43.5 s per call. 10.0M atoms already ran 32k rows (36.4 s, 2.75e5 atom-steps/s; the
+  3.5e5 target is not reached: the replayed conv forward is about a fifth of a call there).
+- Capacity unchanged: 25.0M atoms run with the automatic plan (host offload, lazy lists, 8k-row tiles regrown to
+  16k), 118 s for the first call and 95 s for later ones.
+- `TM_PROFILE` prints a `cuda host:` line splitting the host time before the forward pass (graph, choosers,
+  tiles and sender lists, plan with the arena allocation).
+- Tried and not kept (TODO.md): keeping the conv chain's output of as many leading tiles as memory allows
+  (partial keep, 0.4% at 4.0M atoms; bit-identical but little memory is left over).
+
+### Split conv kernels for fp64 backward passes (W3)
+
+- **The NVRTC conv receiver and sender passes can run as one kernel per group of paths** (`TM_CONV_SPLIT`,
+  `cuda_conv.cu`: `path_groups`, `gen_*` with a path subset). Each kernel then holds only its paths' dE/dout,
+  weights and accumulators; the per-edge spline location, harmonics and the receiver's reduction are repeated
+  per group. Paths are grouped by output l (receiver, forward) or by input block (sender), balanced by CG
+  entries, two groups by default (`TM_CONV_SPLIT_K`). The forward pass, and the sender pass of a layer with
+  several input blocks, stay bit-identical (each
+  output component keeps one writer and its summation order); the receiver pass adds each group's dE/dY and
+  dE/dr in turn (fp64 forces within 3e-15 eV/A of the one-kernel path, energies identical).
+- **Default (auto): fp64 only**, the receiver and sender passes of layers whose one-kernel version needs 160 or
+  more registers (`TM_CONV_SPLIT_REGS`), from 4096 receiver rows per call or tile (`TM_CONV_SPLIT_MIN`).
+  MACE-OMAT-0 medium fp64 on SrTiO3 (A100-80, energy + forces + stress, steady-state `compute()`): layer 2's
+  receiver uses 255 registers with spills and its sender 174 (128 and 66 split); 102k atoms 536.8 -> 518.8 ms
+  (-3.3 to -3.6%, three runs), 1.01M atoms 5402 -> 5244 ms (-2.4 to -3.1%), 1080 atoms unchanged (not split).
+  fp32 builds no split kernels: split, every pass was slower (102k atoms 265.6 -> 297.4 ms with all passes,
+  three groups 321.9 ms), as was the fp64 forward pass (80.4 -> 94.8 ms for layer 2), although registers fell
+  (fp32 layer-2 receiver 168 -> 127/130).
+- `TM_CONV_SPLIT=0` restores the one-kernel passes, `1` splits the passes in `TM_CONV_SPLIT_PASSES` (default
+  `frs`) in both precisions (A/B). `TM_DEBUG=1` prints each conv kernel's registers and local memory.
+
 ### Speed near the tiled capacity limit (host offload follow-up)
 
 Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; calls with jittered

@@ -475,10 +475,19 @@ struct CConv : COp {
   }  // receiver-pass edges per barrier (JIT kernel)
   // wm: the variant for materialised weights (WSrc: the Att block's edge_mlp output, or the exact radial MLP,
   // #23) reads Wm[e * ws + col] instead of evaluating the spline; prelude: emit the shared definitions
-  std::string gen_recv_src(int NY, bool wm, bool prelude, bool fused = false) const {
+  // paths: the instructions this kernel handles (empty: all of them); gname: kernel-name suffix of a path group
+  // (TM_CONV_SPLIT, W3: one kernel per group of paths, so each kernel holds only its paths' dE/dout and weights)
+  std::vector<int> all_paths() const {
+    std::vector<int> v(host.ins.size());
+    for (size_t i = 0; i < v.size(); ++i) v[i] = int(i);
+    return v;
+  }
+  std::string gen_recv_src(int NY, bool wm, bool prelude, bool fused = false, std::vector<int> sel = {},
+                           const std::string& gname = "") const {
+    if (sel.empty()) sel = all_paths();
     std::ostringstream o;
     o.precision(17);
-    const char* K = wm ? "_wm" : "";
+    const std::string K = std::string(wm ? "_wm" : "") + gname;
     int nyp = 16;
     while (nyp < NY) nyp *= 2;
     if (nyp > 32) nyp = 0;  // very large lmax: plain shuffle trees
@@ -527,8 +536,10 @@ using turbomace::cuda_detail::csr_row;
 )SRC";
     {  // dE/dout of the block's receiver, loaded once for all its edges (#34)
       std::set<std::pair<int, int>> gos;
-      for (const auto& I : host.ins)
+      for (int ii : sel) {
+        const auto& I = host.ins[size_t(ii)];
         for (size_t q = 0; q < I.cg.size(); ++q) gos.insert({I.out_block, I.M[q]});
+      }
       for (const auto& [b, m] : gos) {
         const auto& B = host.ir_out.b[b];
         o << "  fp go" << b << "_" << m << "[CPT];\n#pragma unroll\n  for (int cc = 0; cc < CPT; ++cc) go" << b << "_" << m
@@ -555,7 +566,8 @@ using turbomace::cuda_detail::csr_row;
 )SRC";
     gen_y_loads(o, NY, "      ");
     o << "#pragma unroll\n      for (int cc = 0; cc < CPT; ++cc) {\n      const int uc = u + cc * UC;\n";
-    for (const auto& I : host.ins) {
+    for (int ii : sel) {
+      const auto& I = host.ins[size_t(ii)];
       const int in_off = int(host.ir_in.b[I.in_block].off), d1 = 2 * host.ir_in.b[I.in_block].l + 1;
       std::set<int> m1s, Ms;
       std::set<std::pair<int, int>> hgs;
@@ -685,16 +697,43 @@ using turbomace::cuda_detail::csr_row;
     }
   }
   // Forward / sender-backward: a warp owns (node, 32-channel slab); every accumulator is a register, no barriers.
-  std::string gen_fwd_kernel(int NY, bool wm) const {
+  // the output blocks a path group writes in the forward pass, and each one's first accumulator: the blocks of its
+  // paths, plus (group 0, own) blocks no path writes (zeros), so the groups together write every block once
+  std::vector<std::pair<int, int>> fwd_blocks(const std::vector<int>& sel, bool own) const {
+    std::vector<char> in(host.ir_out.b.size(), 0), any(host.ir_out.b.size(), 0);
+    for (int ii : sel) in[size_t(host.ins[size_t(ii)].out_block)] = 1;
+    for (const auto& I : host.ins) any[size_t(I.out_block)] = 1;
+    std::vector<std::pair<int, int>> v;
+    int base = 0;
+    for (size_t b = 0; b < in.size(); ++b)
+      if (in[b] || (own && !any[b])) {
+        v.push_back({int(b), base});
+        base += 2 * host.ir_out.b[b].l + 1;
+      }
+    return v;
+  }
+  std::string gen_fwd_kernel(int NY, bool wm, std::vector<int> sel = {}, const std::string& gname = "",
+                             bool own = true) const {
+    const bool full = sel.empty();
+    if (full) sel = all_paths();
     std::ostringstream o;
     o.precision(17);
     const int64_t Cc = host.C;
-    const int nco = int(host.ir_out.dim / Cc);
+    // accumulators: every output component (all paths: the original layout), else this group's blocks only
+    const auto blocks = fwd_blocks(sel, own);
+    std::map<int, int> lbase;
+    int nco = 0;
+    for (const auto& [b, base] : blocks) {
+      lbase[b] = full ? int(host.ir_out.b[size_t(b)].off / Cc) : base;
+      nco = full ? int(host.ir_out.dim / Cc) : base + 2 * host.ir_out.b[size_t(b)].l + 1;
+    }
+    if (blocks.empty()) nco = full ? int(host.ir_out.dim / Cc) : 1;
     const int cpt = fwd_cpt();
+    if (!full) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
     o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n";
     o << R"SRC(
 )SRC";
-    o << "extern \"C\" __global__ void conv_fwd_jit" << (wm ? "_wm" : "") << R"SRC((long long N, long long NH, int C, DSpline sp,
+    o << "extern \"C\" __global__ void conv_fwd_jit" << (wm ? "_wm" : "") << gname << R"SRC((long long N, long long NH, int C, DSpline sp,
     WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
     const int* __restrict__ species_r, const double* __restrict__ r,
     const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O) {
@@ -718,9 +757,10 @@ using turbomace::cuda_detail::csr_row;
     if (!wm) o << "    if (!sp.locate(species[s], species_r[n], r[e], row, t, ih)) continue;\n";
     o << "    const fp* Ye = Y + e * NY;\n";
     for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
-    for (const auto& I : host.ins) {
+    for (int ii : sel) {
+      const auto& I = host.ins[size_t(ii)];
       const int in_off = int(host.ir_in.b[I.in_block].off), d1 = 2 * host.ir_in.b[I.in_block].l + 1;
-      const int cbase = int(host.ir_out.b[I.out_block].off / Cc);
+      const int cbase = lbase.at(I.out_block);
       std::set<int> m1s;
       for (size_t q = 0; q < I.cg.size(); ++q) m1s.insert(I.m1[q]);
       o << "    {\n      const fp* hb = H + NH * " << in_off << "LL + s * " << d1 << "LL * C + u;\n";
@@ -735,26 +775,32 @@ using turbomace::cuda_detail::csr_row;
       o << "    }\n";
     }
     o << "  }\n";
-    for (const auto& B : host.ir_out.b) {
+    for (const auto& [b, base] : blocks) {
+      const auto& B = host.ir_out.b[size_t(b)];
       const int d = 2 * B.l + 1;
       for (int m = 0; m < d; ++m)
         for (int cc = 0; cc < cpt; ++cc)
           o << "  O[N * " << B.off << "LL + (n * " << d << "LL + " << m << ") * C + u + " << 32 * cc << "] = acc[" << cc
-            << "][" << B.off / Cc + m << "];\n";
+            << "][" << lbase.at(b) + m << "];\n";
     }
     o << "}\n";
     return o.str();
   }
-  std::string gen_send_kernel(int NY, bool wm) const {
+  std::string gen_send_kernel(int NY, bool wm, std::vector<int> sel = {}, const std::string& gname = "") const {
+    const bool full = sel.empty();
+    if (full) sel = all_paths();
     std::ostringstream o;
     o.precision(17);
     const int64_t Cc = host.C;
     const int nci = int(host.ir_in.dim / Cc);
     const int cpt = send_cpt();  // channels per thread: u and u + 32 of a 64-channel slab (E22)
+    std::vector<char> in_used(host.ir_in.b.size(), 0);  // input blocks this group adds into
+    for (int ii : sel) in_used[size_t(host.ins[size_t(ii)].in_block)] = 1;
+    if (!full) o << "#undef NCI\n#undef SCPT\n";
     o << "#define NCI " << nci << "\n#define SCPT " << cpt << "\n";
     o << R"SRC(
 )SRC";
-    o << "extern \"C\" __global__ void conv_send_jit" << (wm ? "_wm" : "") << R"SRC((long long N, long long NH, long long n0,
+    o << "extern \"C\" __global__ void conv_send_jit" << (wm ? "_wm" : "") << gname << R"SRC((long long N, long long NH, long long n0,
     long long NS, const int* __restrict__ snodes, int C, DSpline sp, WSrc wm, const long long* __restrict__ send_ptr,
     const int* __restrict__ send_edges, const int* __restrict__ rcv, const long long* __restrict__ vrow,
     const int* __restrict__ species,
@@ -783,7 +829,8 @@ using turbomace::cuda_detail::csr_row;
     if (!wm) o << "    if (!sp.locate(species[s], species[n], r[e], row, t, ih)) continue;\n";
     o << "    const fp* Ye = Y + e * NY;\n";
     for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
-    for (const auto& I : host.ins) {
+    for (int ii : sel) {
+      const auto& I = host.ins[size_t(ii)];
       const int out_off = int(host.ir_out.b[I.out_block].off), d2 = 2 * host.ir_out.b[I.out_block].l + 1;
       const int ibase = int(host.ir_in.b[I.in_block].off / Cc);
       std::set<int> Ms;
@@ -800,7 +847,9 @@ using turbomace::cuda_detail::csr_row;
       o << "    }\n";
     }
     o << "  }\n";
-    for (const auto& B : host.ir_in.b) {
+    for (size_t b = 0; b < host.ir_in.b.size(); ++b) {
+      const auto& B = host.ir_in.b[b];
+      if (!full && !in_used[b]) continue;
       const int d = 2 * B.l + 1;
       for (int m = 0; m < d; ++m)
         for (int cc = 0; cc < cpt; ++cc)
@@ -810,17 +859,97 @@ using turbomace::cuda_detail::csr_row;
     o << "}\n";
     return o.str();
   }
+  // ---- TM_CONV_SPLIT (W3): a pass as one NVRTC kernel per group of paths instead of one kernel for all paths, so
+  // each kernel holds only its paths' dE/dout, weights and accumulators in registers; the per-edge work (spline
+  // location, harmonics, the receiver's reduction and gY/gr update) is repeated per group. 0 off; 1 on for the
+  // passes in TM_CONV_SPLIT_PASSES (default "frs": forward, receiver, sender); auto (default): the receiver and
+  // sender passes of fp64 layers whose one-kernel version needs TM_CONV_SPLIT_REGS (default 160) registers or more
+  // and at least TM_CONV_SPLIT_MIN receiver rows in the call or tile (default 4096; no gain at 1080 atoms)
+  // (OMAT-0 medium fp64: layer 2 receiver 255 + spills, sender 174; the call 2.4-3.6% faster from 100k atoms; fp32
+  // and the forward pass were slower split, see docs/performance.md).
+  static int split_env() {
+    static const int env = [] {
+      const char* v = std::getenv("TM_CONV_SPLIT");
+      if (!v || !*v || std::string(v) == "auto") return 2;
+      return std::atoi(v) ? 1 : 0;
+    }();
+    return env;
+  }
+  static int pass_index(char p) { return p == 'f' ? 0 : p == 'r' ? 1 : 2; }
+  // passes whose split kernels are compiled
+  static bool split_built(char p) {
+    static const std::string passes = [] { const char* v = std::getenv("TM_CONV_SPLIT_PASSES"); return std::string(v ? v : "frs"); }();
+    const int m = split_env();
+    if (m == 1) return passes.find(p) != std::string::npos;
+    return m == 2 && std::is_same_v<fp, double> && p != 'f';
+  }
+  // Path groups balanced by work (CG entries plus a per-path cost for the weight). Paths are keyed by output l
+  // (forward, receiver) or by input block (sender: each dE/dH component keeps one writer and its summation
+  // order, so the split sender pass is bit-identical; by output l when there is one input block); keys go whole
+  // into the currently lightest of K groups, heaviest first (K = TM_CONV_SPLIT_K, default 2).
+  std::vector<std::vector<int>> path_groups(bool sender) const {
+    static const int K_env = [] { const char* v = std::getenv("TM_CONV_SPLIT_K"); return v ? std::atoi(v) : 2; }();
+    std::set<int> in_blocks;
+    for (const auto& I : host.ins) in_blocks.insert(I.in_block);
+    const bool by_in = sender && in_blocks.size() > 1;
+    std::map<int, std::vector<int>> by_key;
+    std::map<int, int64_t> weight;
+    for (size_t i = 0; i < host.ins.size(); ++i) {
+      const auto& I = host.ins[i];
+      const int key = by_in ? I.in_block : host.ir_out.b[size_t(I.out_block)].l;
+      by_key[key].push_back(int(i));
+      weight[key] += int64_t(I.cg.size()) + 4;
+    }
+    const int K = std::max(1, std::min<int>(K_env, int(by_key.size())));
+    std::vector<std::pair<int64_t, int>> keys;
+    for (const auto& [k, w] : weight) keys.push_back({-w, k});
+    std::sort(keys.begin(), keys.end());
+    std::vector<std::vector<int>> g(static_cast<size_t>(K) + 0);
+    std::vector<int64_t> load(static_cast<size_t>(K), int64_t(0));
+    for (const auto& [nw, k] : keys) {
+      const size_t j = size_t(std::min_element(load.begin(), load.end()) - load.begin());
+      load[j] -= nw;
+      g[j].insert(g[j].end(), by_key[k].begin(), by_key[k].end());
+    }
+    for (auto& v : g) std::sort(v.begin(), v.end());
+    g.erase(std::remove_if(g.begin(), g.end(), [](const std::vector<int>& v) { return v.empty(); }), g.end());
+    return g;
+  }
+  std::vector<std::vector<int>> grp[3];   // path groups of the forward, receiver and sender passes (split built)
+  std::vector<CUfunction> gk[2][3];       // their kernels, [wm][pass]
+  bool split_auto[2][3] = {};             // auto mode: split this pass ([wm][pass])
+  // split kernels for this pass and call?
+  bool split_on(CudaEngineImpl& E, char pass) const {
+    const int m = split_env(), p = pass_index(pass);
+    if (m == 0 || !split_built(pass)) return false;
+    if (m == 1) return true;
+    static const int64_t min_rows = [] { const char* v = std::getenv("TM_CONV_SPLIT_MIN"); return v ? std::atoll(v) : int64_t(4096); }();
+    return split_auto[spline_w(E) ? 0 : 1][p] && E.gv.N >= min_rows;
+  }
   void build_jit_recv(CudaEngineImpl& E, bool wm) {
     const char* en = std::getenv("TM_JIT");
     if (en && std::string(en) == "0") return;
     const int NY = int(E.values[0].cols);
     const bool want_fused = !wm && conv_fuse_env() == 1;  // opt-in (TM_CONV_FUSE=1): only then compiled
-    const std::string src = gen_recv_src(NY, wm, true) + gen_fwd_kernel(NY, wm) + gen_send_kernel(NY, wm) +
-                            (want_fused ? gen_recv_src(NY, false, false, true) : std::string());
+    std::string src = gen_recv_src(NY, wm, true) + gen_fwd_kernel(NY, wm) + gen_send_kernel(NY, wm) +
+                      (want_fused ? gen_recv_src(NY, false, false, true) : std::string());
+    static const char* kname[3] = {"conv_fwd_jit", "conv_recv_jit", "conv_send_jit"};
+    for (int p = 0; p < 3; ++p) {
+      grp[p].clear();
+      if (!split_built("frs"[p])) continue;
+      grp[p] = path_groups(p == 2);
+      if (grp[p].size() < 2) grp[p].clear();
+      for (size_t g = 0; g < grp[p].size(); ++g) {
+        const std::string gn = "_g" + std::to_string(g);
+        src += p == 0 ? gen_fwd_kernel(NY, wm, grp[p][g], gn, g == 0)
+             : p == 1 ? gen_recv_src(NY, wm, false, false, grp[p][g], gn) : gen_send_kernel(NY, wm, grp[p][g], gn);
+      }
+    }
     cuda_detail::DriverModule& mod = wm ? jit_mod_wm : jit_mod;
     CUfunction& f_recv = wm ? jit_recv_wm : jit_recv;
     CUfunction& f_fwd = wm ? jit_fwd_wm : jit_fwd;
     CUfunction& f_send = wm ? jit_send_wm : jit_send;
+    auto& gkw = gk[wm ? 1 : 0];
     const std::string sfx = wm ? "_wm" : "";
     const std::string arch = nvrtc_architecture(E.device);
     const char* conv_notice =
@@ -837,9 +966,16 @@ using turbomace::cuda_detail::csr_row;
                       cuModuleGetFunction(&f_send, mod, ("conv_send_jit" + sfx).c_str()) == CUDA_SUCCESS &&
                       (!want_fused ||
                        cuModuleGetFunction(&jit_recv_fused, mod, "conv_recv_fused_jit") == CUDA_SUCCESS));
+      for (int p = 0; p < 3; ++p) {
+        gkw[p].assign(grp[p].size(), nullptr);
+        for (size_t g = 0; !load_failed && g < grp[p].size(); ++g)
+          load_failed = cuModuleGetFunction(&gkw[p][g], mod, (kname[p] + sfx + "_g" + std::to_string(g)).c_str()) !=
+                        CUDA_SUCCESS;
+      }
       if (load_failed) {
         f_recv = f_fwd = f_send = nullptr;
         if (!wm) jit_recv_fused = nullptr;
+        for (auto& v : gkw) v.clear();
         mod.reset();
       }
       return !load_failed;
@@ -850,8 +986,31 @@ using turbomace::cuda_detail::csr_row;
       E.notify(conv_notice);
       return;
     }
-    if (env_flag("TM_DEBUG") && f_recv)
+    auto regs_of = [](CUfunction f) {
+      int r = 0;
+      cuFuncGetAttribute(&r, CU_FUNC_ATTRIBUTE_NUM_REGS, f);
+      return r;
+    };
+    static const int min_regs = [] { const char* v = std::getenv("TM_CONV_SPLIT_REGS"); return v ? std::atoi(v) : 160; }();
+    const CUfunction one[3] = {f_fwd, f_recv, f_send};
+    for (int p = 0; p < 3; ++p) split_auto[wm ? 1 : 0][p] = !gkw[p].empty() && regs_of(one[p]) >= min_regs;
+    if (env_flag("TM_DEBUG") && f_recv) {
       fprintf(stderr, "conv: NVRTC kernels%s ready (%zu bytes of source)\n", wm ? " (materialised weights)" : "", src.size());
+      auto regs = [&](const std::string& name, CUfunction f, const std::vector<int>* sel, int p) {
+        int l = 0;
+        cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f);
+        std::string s;
+        if (sel)
+          for (int ii : *sel) s += " " + std::to_string(ii);
+        fprintf(stderr, "conv regs: %-16s %4d registers, %5d local bytes%s%s%s\n", name.c_str(), regs_of(f), l,
+                sel ? " | paths" : "", s.c_str(), !sel && p >= 0 && split_auto[wm ? 1 : 0][p] ? " | split (auto)" : "");
+      };
+      for (int p = 0; p < 3; ++p) {
+        regs(std::string(kname[p] + 5), one[p], nullptr, split_env() == 2 ? p : -1);
+        for (size_t g = 0; g < gkw[p].size(); ++g)
+          regs(std::string(kname[p] + 5) + "_g" + std::to_string(g), gkw[p][g], &grp[p][g], -1);
+      }
+    }
   }
   size_t sh_send_blk() const { return sizeof(fp) * (size_t(c.in_dim) + 2 * size_t(c.nT)); }
   size_t sh_send() const {
@@ -944,6 +1103,14 @@ using turbomace::cuda_detail::csr_row;
   CUfunction k_fwd(CudaEngineImpl& E) const { return spline_w(E) ? jit_fwd : jit_fwd_wm; }
   CUfunction k_recv(CudaEngineImpl& E) const { return spline_w(E) ? jit_recv : jit_recv_wm; }
   CUfunction k_send(CudaEngineImpl& E) const { return spline_w(E) ? jit_send : jit_send_wm; }
+  // the kernels of a pass for this call: the split group kernels (TM_CONV_SPLIT) or the one kernel f
+  std::vector<CUfunction> pass_kernels(CudaEngineImpl& E, char pass, CUfunction f) const {
+    if (f && split_on(E, pass)) {
+      const auto& g = gk[spline_w(E) ? 0 : 1][pass_index(pass)];
+      if (!g.empty()) return g;
+    }
+    return {f};
+  }
   // where the forward and the receiver pass read H: graph-sized (NH rows, senders and their species as in the view),
   // or, when H is in host memory for this layer's backward (cuda_offload.cu), the tile's row cache with each edge's
   // sender remapped to its cache slot and the slots' species
@@ -972,8 +1139,9 @@ using turbomace::cuda_detail::csr_row;
       void* a_O = E.val(out).data.p;
       void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O};
       const long long warps = Nn * ((c.C + 32 * fwd_cpt() - 1) / (32 * fwd_cpt()));
-      if (cuLaunchKernel(kf, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
-        throw cuda_detail::RuntimeError("NVRTC forward kernel launch failed");
+      for (CUfunction f : pass_kernels(E, 'f', kf))
+        if (cuLaunchKernel(f, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
+          throw cuda_detail::RuntimeError("NVRTC forward kernel launch failed");
       return;
     }
     k_conv_fwd<<<unsigned(E.gv.N * c.slabs), 128, sh_fwd(), E.stream>>>(
@@ -1035,9 +1203,10 @@ using turbomace::cuda_detail::csr_row;
                       &a_GH, &a_GHp, &a_sym};
       const int rthreads = recv_threads();
       const unsigned sh = unsigned(sizeof(long long) * 2 * kRecvBatch + sizeof(fp) * 2 * kRecvBatch * (nY + 1) * (rthreads / 32));
-      if (cuLaunchKernel(kr, unsigned(E.gv.N * J), 1, 1, unsigned(rthreads), 1, 1, sh, E.stream, args, nullptr) !=
-          CUDA_SUCCESS)
-        throw cuda_detail::RuntimeError("NVRTC receiver kernel launch failed");
+      for (CUfunction f : fz ? std::vector<CUfunction>{kr} : pass_kernels(E, 'r', kr))
+        if (cuLaunchKernel(f, unsigned(E.gv.N * J), 1, 1, unsigned(rthreads), 1, 1, sh, E.stream, args, nullptr) !=
+            CUDA_SUCCESS)
+          throw cuda_detail::RuntimeError("NVRTC receiver kernel launch failed");
       if (fz && J > 1) {
         const int64_t nn = E.gv.N * c.in_dim;
         k_add_parts<<<nblocks(nn, 256), 256, 0, E.stream>>>(nn, J, ghp.p, Hv.grad.p, symf.p);
@@ -1075,11 +1244,13 @@ using turbomace::cuda_detail::csr_row;
       void* args[] = {&Nn, &NHn, &n0, &NS, &a_sn, &Ci, &sp, &ws, &a_sptr, &a_se, &a_rcv, &a_vrow, &a_sp, &a_r, &a_Y, &a_GO,
                       &a_GH, &a_skip};
       const int slabs = int((c.C + 32 * send_cpt() - 1) / (32 * send_cpt()));
+      const std::vector<CUfunction> kss = fz ? std::vector<CUfunction>{ks} : pass_kernels(E, 's', ks);
       auto launch = [&] {
         const long long warps = NS * slabs;
-        if (warps && cuLaunchKernel(ks, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) !=
-                         CUDA_SUCCESS)
-          throw cuda_detail::RuntimeError("NVRTC sender kernel launch failed");
+        for (CUfunction f : kss)
+          if (warps && cuLaunchKernel(f, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) !=
+                           CUDA_SUCCESS)
+            throw cuda_detail::RuntimeError("NVRTC sender kernel launch failed");
       };
       if (!E.chunks.empty() && E.gv.n0 == 0 && E.gv.N == E.g.N) {  // untiled, in receiver blocks (#36)
         for (const auto& ch : E.chunks) {
