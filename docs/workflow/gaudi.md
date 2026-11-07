@@ -87,7 +87,9 @@ skipped without a card, the runtime or the fixtures).
 - **Pieces:**
   - `cpp/src/gaudi/runtime.cpp`: a C API over libSynapse with a device, buffers, one recipe per
     kernel and shape, and an explicit shutdown;
-  - `python/turbomace/gaudi/runtime.py`: ctypes, a TPC compile cache in `build/gaudi/kcache`, a
+  - `python/turbomace/gaudi/runtime.py`: ctypes, a TPC compile cache in `build/gaudi/kcache` (also
+    the tuner's bundle counts, `tune.count_source`), a recipe disk cache in `build/gaudi/rcache`
+    (see "Start-up caches" below), a
     recipe cache;
   - `gen_conv.py`, `gen_symcon.py`, `gen_geom.py`, `gen_node.py`: the kernel generators;
   - `tune.py`: choice of the receiver-pass order by bundle count;
@@ -454,6 +456,21 @@ the geometry on the card: the per-step uploads of vectors and spline locations (
 pass would become a positions upload (2.3 MB).
 
 `GaudiModel.reuse_topology = False` regroups every step.
+
+**Start-up caches (7 November).** A new process used to spend 22 s building a `GaudiModel`, 17 s of it
+in the tuner compiling about 32 receiver-pass variants with `tpc-clang -S` only to count their bundles.
+Those counts are now cached by a hash of the compiler version, flags and source next to the kernel
+objects (`TM_GAUDI_KCACHE`, default `build/gaudi/kcache`): model load 22 → 5.1 s, mostly device
+acquisition (3 s).
+
+The first step at each new graph shape compiles about 60–70 recipes (1.3–2.7 ms each; 88–188 ms per
+call at 108–864 atoms). The runtime keeps a recipe disk cache (`TM_GAUDI_RCACHE`, a directory, default
+`build/gaudi/rcache`; `0` turns it off): each recipe is stored under a hash of its creation parameters
+and the driver version, and later processes read it back with `synRecipeDeSerialize` (0.7 ms against
+about 2 ms to compile; kernel binaries travel inside recipes). For the 864-atom fixture in a fresh
+process the first step is 102 ms warm against 181 ms without the cache, with bitwise the same results.
+Writing a recipe to scratch costs about 18 ms, once per shape: the first process for a shape pays
+about 1.2 s. `Runtime.rcache_stats()` reports hits, misses and times.
 
 **Speed-up ideas.** [gaudi-ideas.md](gaudi-ideas.md) ranks the next ideas (launch plans,
 device-resident MD with live-edge lists, one recipe per step, symmetric-contraction DAGs, pair

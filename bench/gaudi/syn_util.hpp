@@ -156,6 +156,11 @@ struct Recipe {
     SYN(synWorkspaceGetSize(&workspace, r));
     if (workspace) ws_addr = d.dmalloc(workspace);
   }
+  // A recipe read back with synRecipeDeSerialize (or compiled elsewhere): takes ownership.
+  Recipe(const Device& d, synRecipeHandle h) : r(h), dev(&d) {
+    SYN(synWorkspaceGetSize(&workspace, r));
+    if (workspace) ws_addr = d.dmalloc(workspace);
+  }
   ~Recipe() {
     if (ws_addr) synDeviceFree(dev->id, ws_addr, 0);
     if (r) synRecipeDestroy(r);

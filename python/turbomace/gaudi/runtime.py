@@ -90,6 +90,15 @@ class Runtime:
         self._closed = False
         self.is_dry = False
         self.gen = 0  # allocation generation (see malloc)
+        # recipe disk cache (tmg_init reads it): compiled recipes are stored by a hash of their creation
+        # parameters and read back by later processes; TM_GAUDI_RCACHE=0 turns it off
+        rc = os.environ.get("TM_GAUDI_RCACHE")
+        if rc is None:
+            rc = os.environ["TM_GAUDI_RCACHE"] = os.path.join(d, "rcache")
+        if rc and rc != "0":
+            os.makedirs(rc, exist_ok=True)
+        L.tmg_rcache_stats.argtypes = [ctypes.POINTER(u64), ctypes.POINTER(u64), ctypes.POINTER(ctypes.c_double),
+                                       ctypes.POINTER(ctypes.c_double)]
         self._check(L.tmg_init(os.path.join(d, "libtm_bench.so").encode()))
         self.module = int(L.tmg_module())
         self.cache = os.environ.get("TM_GAUDI_KCACHE", os.path.join(d, "kcache"))
@@ -403,6 +412,13 @@ class Runtime:
         if self.is_dry:
             return
         self._check(self.L.tmg_sync_all())
+
+    def rcache_stats(self) -> dict:
+        """Recipe disk cache counters: hits, misses, seconds reading recipes, seconds compiling them."""
+        h, m = ctypes.c_uint64(), ctypes.c_uint64()
+        ls, cs = ctypes.c_double(), ctypes.c_double()
+        self.L.tmg_rcache_stats(ctypes.byref(h), ctypes.byref(m), ctypes.byref(ls), ctypes.byref(cs))
+        return {"hits": h.value, "misses": m.value, "load_s": ls.value, "compile_s": cs.value}
 
     # command recording (experiment; docs/workflow/gaudi-ideas.md, H1)
     def record_start(self) -> None:

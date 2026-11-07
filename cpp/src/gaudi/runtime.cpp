@@ -11,10 +11,14 @@
 #include <atomic>
 #include <limits>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <thread>
+
+#include <unistd.h>
 
 using namespace tmg;
 
@@ -34,6 +38,37 @@ struct Node {
   std::vector<std::string> names;  // inputs then outputs; tensorName pointers point here
   size_t n_in = 0, n_out = 0;
 };
+
+// Recipe disk cache (TM_GAUDI_RCACHE, a directory; empty or "0" disables): a recipe is stored under
+// a 64-bit FNV-1a hash of its creation parameters and the driver version, and read back with
+// synRecipeDeSerialize instead of compiling (kernel binaries travel inside recipes). Each new graph
+// shape costs about 1.3-2.7 ms of compilation per recipe, 60 recipes per model and size.
+std::string g_rcache;
+uint64_t g_rc_hits = 0, g_rc_miss = 0;
+double g_rc_load_s = 0, g_rc_compile_s = 0;
+
+uint64_t fnv1a(const std::string& s) {
+  uint64_t h = 1469598103934665603ull;
+  for (unsigned char c : s) {
+    h ^= c;
+    h *= 1099511628211ull;
+  }
+  return h;
+}
+
+template <class... T>
+std::string sig_of(const char* kind, const T&... parts) {
+  std::string s = kind;
+  ((s += "|" + std::to_string(parts)), ...);
+  return s;
+}
+
+template <class V>
+void sig_add(std::string& s, const V* p, size_t n) {
+  for (size_t i = 0; i < n; ++i) s += "," + std::to_string(p[i]);
+}
+
+std::unique_ptr<Recipe> make_recipe(Graph& g, const std::string& name, const std::string& sig);
 
 template <class F>
 int guard(F&& f) {
@@ -64,7 +99,18 @@ __attribute__((visibility("default"))) int tmg_init(const char* glue_path) {
     if (g_dev) return;
     g_glue = std::make_unique<BenchGlue>(glue_path);
     g_dev = std::make_unique<Device>();
+    const char* rc = std::getenv("TM_GAUDI_RCACHE");
+    g_rcache = rc && *rc && std::string(rc) != "0" ? rc : "";
   });
+}
+
+// Cache statistics: hits, misses, seconds reading recipes, seconds compiling them.
+__attribute__((visibility("default"))) void tmg_rcache_stats(uint64_t* hits, uint64_t* miss, double* load_s,
+                                                            double* compile_s) {
+  *hits = g_rc_hits;
+  *miss = g_rc_miss;
+  *load_s = g_rc_load_s;
+  *compile_s = g_rc_compile_s;
 }
 
 __attribute__((visibility("default"))) uint32_t tmg_module() { return g_dev ? g_dev->module : 0xffffffffu; }
@@ -158,7 +204,13 @@ __attribute__((visibility("default"))) void* tmg_node(uint64_t key, uint32_t ran
           (t < n_in ? ti : to).push_back(h);
         }
         node->graph->node("tm_bench_f32", "k", ti, to, &bp, sizeof(bp));
-        node->recipe = std::make_unique<Recipe>(*g_dev, *node->graph, "tm_node_" + std::to_string(key));
+        std::string sig = sig_of("node", key, rank, n_scalars, n_in, n_out);
+        sig_add(sig, space, rank);
+        sig_add(sig, scalars, n_scalars);
+        sig_add(sig, dims, 5 * (n_in + n_out));
+        sig_add(sig, ranks, n_in + n_out);
+        sig_add(sig, dtypes, n_in + n_out);
+        node->recipe = make_recipe(*node->graph, "tm_node_" + std::to_string(key), sig);
       }))
     return nullptr;
   g_nodes.push_back(node.get());
@@ -206,7 +258,14 @@ __attribute__((visibility("default"))) void* tmg_group(uint64_t key, uint32_t ra
           synGEMMParams gp(ta, tb);
           node->graph->node("gemm", p, {tA, tB}, {tC}, &gp, sizeof(gp));
         }
-        node->recipe = std::make_unique<Recipe>(*g_dev, *node->graph, "tm_group_" + std::to_string(key));
+        std::string sig = sig_of("group", key, rank, n_scalars, n_in, n_out, n_gemm);
+        sig_add(sig, space, rank);
+        sig_add(sig, scalars, n_scalars);
+        sig_add(sig, dims, 5 * (n_in + n_out));
+        sig_add(sig, ranks, n_in + n_out);
+        sig_add(sig, dtypes, n_in + n_out);
+        sig_add(sig, gemm, 5 * n_gemm);
+        node->recipe = make_recipe(*node->graph, "tm_group_" + std::to_string(key), sig);
       }))
     return nullptr;
   g_nodes.push_back(node.get());
@@ -230,7 +289,7 @@ __attribute__((visibility("default"))) void* tmg_gemm(uint64_t M, uint64_t K, ui
         auto tC = node->graph->tensor("out2", {Nc, M}, syn_type_single, true);
         synGEMMParams gp(ta != 0, tb != 0);
         node->graph->node("gemm", "g", {tA, tB}, {tC}, &gp, sizeof(gp));
-        node->recipe = std::make_unique<Recipe>(*g_dev, *node->graph, "tm_gemm");
+        node->recipe = make_recipe(*node->graph, "tm_gemm", sig_of("gemm", M, K, Nc, ta, tb));
       }))
     return nullptr;
   g_nodes.push_back(node.get());
@@ -285,7 +344,7 @@ __attribute__((visibility("default"))) void* tmg_gemm_dt(uint64_t M, uint64_t K,
         auto tC = node->graph->tensor("out2", {Nc, M}, dt(dtc), true);
         synGEMMParams gp(ta != 0, tb != 0);
         node->graph->node("gemm", "g", {tA, tB}, {tC}, &gp, sizeof(gp));
-        node->recipe = std::make_unique<Recipe>(*g_dev, *node->graph, "tm_gemm_dt");
+        node->recipe = make_recipe(*node->graph, "tm_gemm_dt", sig_of("gemm_dt", M, K, Nc, ta, tb, dta, dtb, dtc));
       }))
     return nullptr;
   g_nodes.push_back(node.get());
@@ -308,7 +367,7 @@ __attribute__((visibility("default"))) void* tmg_transpose(uint64_t d0, uint64_t
         for (int i = 2; i < MAX_DIMENSIONS_NUM; ++i) tp.permutation[i] = TransposePermutationDim(i);
         tp.tensorDim = 2;
         node->graph->node("transpose", "t", {ti}, {to}, &tp, sizeof(tp));
-        node->recipe = std::make_unique<Recipe>(*g_dev, *node->graph, "tm_transpose");
+        node->recipe = make_recipe(*node->graph, "tm_transpose", sig_of("transpose", d0, d1));
       }))
     return nullptr;
   g_nodes.push_back(node.get());
@@ -1147,3 +1206,40 @@ __attribute__((visibility("default"))) int tmg_shutdown() {
 }
 
 }  // extern "C"
+
+namespace {
+std::unique_ptr<Recipe> make_recipe(Graph& g, const std::string& name, const std::string& sig) {
+  if (g_rcache.empty()) {
+    const double t0 = now_s();
+    auto r = std::make_unique<Recipe>(*g_dev, g, name);
+    g_rc_compile_s += now_s() - t0;
+    return r;
+  }
+  static std::string version;
+  if (version.empty()) {
+    char v[256] = {0};
+    if (synDriverGetVersion(v, sizeof(v)) == synSuccess) version = v;
+    version += "|tmg-rcache-1";
+  }
+  char hex[17];
+  std::snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)fnv1a(version + "|" + sig));
+  const std::string path = g_rcache + "/" + hex + ".recipe";
+  if (FILE* f = std::fopen(path.c_str(), "rb")) {
+    std::fclose(f);
+    const double t0 = now_s();
+    synRecipeHandle h = nullptr;
+    if (synRecipeDeSerialize(&h, path.c_str()) == synSuccess && h) {
+      g_rc_load_s += now_s() - t0;
+      ++g_rc_hits;
+      return std::make_unique<Recipe>(*g_dev, h);
+    }
+  }
+  const double t0 = now_s();
+  auto r = std::make_unique<Recipe>(*g_dev, g, name);
+  g_rc_compile_s += now_s() - t0;
+  ++g_rc_miss;
+  const std::string tmp = path + ".tmp" + std::to_string(::getpid());
+  if (synRecipeSerialize(r->r, tmp.c_str()) == synSuccess) std::rename(tmp.c_str(), path.c_str());
+  return r;
+}
+}  // namespace

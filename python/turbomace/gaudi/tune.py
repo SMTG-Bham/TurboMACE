@@ -52,18 +52,57 @@ def stats(asm: str) -> dict:
             "add": count(r"\badd\.f32"), "predicted_ns_per_edge": round(len(b) * NS_PER_BUNDLE, 1)}
 
 
+def _count_cache() -> str:
+    from .runtime import lib_dir
+
+    return os.environ.get("TM_GAUDI_KCACHE", os.path.join(lib_dir(), "kcache"))
+
+
 def count_source(src: str, cflags: str = "-O2") -> int:
     """Static bundles of a kernel source's largest basic block (compile only); a very large number
-    if it does not compile (e.g. out of VLM spill space)."""
+    if it does not compile (e.g. out of VLM spill space). Counts are cached on disk next to the kernel
+    cache, by a hash of the compiler version, flags and source: the tuner compiles about 32 variants per
+    model, 17 s of every model load before."""
+    import hashlib
+
+    h = hashlib.sha1((_clang_version() + "\n" + cflags + "\n" + src).encode()).hexdigest()
+    path = os.path.join(_count_cache(), h + ".bundles")
+    try:
+        with open(path) as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        pass
     with tempfile.TemporaryDirectory() as tmp:
         c, s = os.path.join(tmp, "k.c"), os.path.join(tmp, "k.s")
         with open(c, "w") as f:
             f.write(src)
         r = subprocess.run(["tpc-clang", "-march=gaudi2", *cflags.split(), "-S", c, "-o", s], capture_output=True)
         if r.returncode:
-            return 1 << 30
-        with open(s) as f:
-            return len(bundles(f.read()))
+            n = 1 << 30
+        else:
+            with open(s) as f:
+                n = len(bundles(f.read()))
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + f".tmp{os.getpid()}", "w") as f:
+            f.write(str(n))
+        os.replace(path + f".tmp{os.getpid()}", path)
+    except OSError:
+        pass
+    return n
+
+
+_CLANG = None
+
+
+def _clang_version() -> str:
+    global _CLANG
+    if _CLANG is None:
+        try:
+            _CLANG = subprocess.run(["tpc-clang", "--version"], capture_output=True, text=True).stdout.strip()
+        except OSError:
+            _CLANG = "?"
+    return _CLANG
 
 
 def best_backward_recv(spec, radial: str, sender_grad: bool = True, prefetch: bool = True,
