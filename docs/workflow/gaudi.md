@@ -109,29 +109,42 @@ float32: the energy error rose from 1e-8 to 2–4e-8 eV/atom and the force error
 about 1e-6 eV/Å, still 200× inside the targets.
 
 Repeated calls are bitwise identical, and the host chunking does not change the results (1e-9).
+**Open: not bitwise reproducible across processes.** About one process in four gets a result that
+differs at float32 rounding level (864 atoms: 1e-10 relative in energy, forces 7.5e-7 → up to
+9.8e-7 eV/Å against the CPU engine), the same for every call within that process. It is older than
+7 November's changes (the session's starting commit 7f84e55 shows it too, 2 processes in 8), and it
+is not the Python hash seed (fixed seeds still vary), the tuner's kernel choices (identical), buffer
+addresses (shifting every allocation in one process changes nothing) or recipe compilation
+(recompiling every recipe in one process changes nothing). A device read of memory nothing writes
+(content random at allocation, then constant) would fit; not found yet.
 
 **Speed** (best of 3 steps after warm-up, energy + forces, fp32 on the card):
 
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
 |---|---|---|---|---|
-| 108 (8,424) | 3.1 ms | 35k | | |
-| 864 (67,394), Z path on layer 1 | 7.4 ms | 118k | 0.173 s | about 4 ms |
-| 10,976 (856,166), Z path on layer 1, R1 on layer 2 (split receiver pass) | 58 ms | 188k | 0.813 s | about 30–45 ms |
-| 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles (split) | 0.486 s | 201k | 8.50 s | about 0.25–0.37 s |
+| 108 (8,424) | 3.0 ms | 36k | | |
+| 864 (67,394), Z path on layer 1 | 7.2 ms | 119k | 0.173 s | about 4 ms |
+| 10,976 (856,166), Z path on layer 1, R1 on layer 2 (split receiver pass) | 55 ms | 199k | 0.813 s | about 30–45 ms |
+| 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles (split) | 0.463 s | 211k | 8.50 s | about 0.25–0.37 s |
 
 Reproduce with `python bench/gaudi/ef_steps.py` (one JSON line per fixture: errors, radial path
-per conv, step times; 7 November, gaudi003, module 6; before the Z path the same node gave 3.2 ms,
-8.1 ms, 68.7 ms and 0.565 s).
+per conv, step times; 7 November, gaudi003, module 6, a node shared with other jobs (load average
+about 28 on 152 CPUs); at the start of the day the same node gave 3.2 ms, 8.1 ms, 68.7 ms and
+0.565 s).
 
 The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a
 batched-relaxation fit of 3 ms + 3.75 µs/atom, and 2.57 µs/atom for one 400k-atom structure.
-**The Gaudi step is about 1.5–2.3× slower than the A100 at 10k–100k atoms** and about 1.9× at
+**The Gaudi step is about 1.2–1.85× slower than the A100 at 10k–100k atoms** and about 1.8× at
 864 atoms (20–35× on 6 November). The A100 figures are estimates from a different model and
-structure (see above), so the ratios carry roughly ±30%. At 97,556 atoms the step is about 0.045 s
-on the host (neighbour list about 33 ms, edge arrays 8.6 ms; the sender sort, the late uploads and
-the energy download overlap the card) and about 0.52 s on the card, of which the conv kernels are
-about 0.39 s (layer-2 receiver pass 0.19 s, layer-2 forward 0.07 s, layer 1 0.11 s plus the R GEMM
-it carries) and the symmetric contractions about 0.04 s. Note that timing each launch on its own
+structure (see above), so the ratios carry roughly ±30%. At 97,556 atoms (host timeline without extra
+syncs) everything is queued 97 ms into the step and the card finishes at about
+0.46 s. Before the first launch the host spends about 62–73 ms: neighbour search 40–46 ms (on this
+shared node; 32 ms on an idle one), graph prep 9 ms, and the rest of `_graph`/`_upload`; the sender
+sort and the R1 strided slots overlap the forward. Launch-synced kernel times (each inflated by about
+0.4 ms): layer-2 receiver pass 158 ms (part A 94 ms over 16 tiles, part G 64 ms with the dE/dh3
+GEMMs), layer-2 forward 73 ms, Z receiver 36 ms, Z forward 17 ms (carrying two R GEMM parts),
+symmetric contractions about 60 ms, segment sum 7 ms, forces 6 ms, R1 hidden layer 10 ms. Note that
+timing each launch on its own
 (synchronising before and after) adds about 0.4 ms per launch: pipelined, a [10976, 128] × [128,
 128] GEMM takes 11 µs, not the 0.48 ms such a profile shows.
 
@@ -156,6 +169,7 @@ How the 10,976-atom step came down (6 November):
 | Edge vectors from the neighbour search; weight rows in VLM; uploads on a second stream | 0.067 s |
 | First conv element-factorised through the radial hidden layer (Z path) | 0.062 s |
 | Layer-2 R1 receiver pass split into its dE/dR+P and dE/dY halves | 0.058 s |
+| One queued GEMM per symmetric-contraction kernel (R GEMM parts spread over three kernels) | 0.055 s |
 
 Neighbour list at 97,556 atoms (7.6M edges, 18 hyperthreads = 9 cores): native 0.37–0.40 s
 (0.60 s on one thread); `tmg_neighbors` 0.6 s on one thread, 0.032 s for the search on 18, 0.051 s
@@ -333,7 +347,15 @@ at 864 atoms). The sender sort must cover the real edges only: with the pads in,
    chains), splitting part A further, software-pipelining the reduction tail. Register
    accumulators for the forward kernels are already at their optimum (layer 1 spline 3.84 ms with
    none, 3.78 with 32; layer 2 R1 best with 4).
-2. Recipe disk cache; device-resident MD/relax drivers and torch-sim (G3).
+2. The host before the first launch (about 62–73 ms of 0.46 s at 97,556 atoms): the neighbour
+   search (40–46 ms on a shared node), graph prep (9 ms) and the uploads the forward waits for (vec,
+   erow, et, snd, esp: 217 MB, about 23 ms at 9.4 GB/s). Ideas: prep and upload in receiver chunks
+   so they overlap; erow/et formed on the card from the edge vectors (62 MB less; t then comes from
+   float32 r, about twice the present rounding of r); esp packed into a spare field.
+3. The Z receiver kernel (4.8 ns/edge, 36 ms at 97k) is bound by its lane reduction (about 100 of
+   150 vector ops); the layer-2 forward (364 bundles) by VLM accumulator round trips; splitting it by
+   output blocks saves only 8% of bundles and adds scalar harmonic loads per kernel.
+4. Recipe disk cache; device-resident MD/relax drivers and torch-sim (G3).
 
 ## Environment (ASU Sol)
 
