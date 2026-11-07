@@ -596,6 +596,45 @@ def generate_symcon_backward_wf(spec: SymconSpec, block: int, monos: List[int], 
         w(f"    co[1] = N * {out_off} + n * {d_out} + {M}; const float64 g{M} = v_f32_ld_tnsr_b(co, G);")
     w("    float64 " + ", ".join(f"dx{c}" for c in used) + ";")
     dx_set = set()
+
+    def acc(p, u, v):  # dx_p += u * v
+        w(f"      dx{p} = v_f32_mac_b({u}, {v}, dx{p}, 0, 1, 0);" if p in dx_set else f"      dx{p} = {u} * {v};")
+        dx_set.add(p)
+
+    if WF_HORNER:
+        # reverse of the Horner forward: per degree-2 prefix (a, b) and output M, s_M = sum_c cw x_c,
+        # dE/dpp = sum_M g_M s_M (pp = x_a x_b), dx_a += dE/dpp x_b, dx_b += dE/dpp x_a, and per pair
+        # dx_c += (g_M pp) cw: about 2 operations per pair plus 2|M| + 3 per prefix, against about 6 per
+        # monomial (repeated components are covered by the product rule over pp and s)
+        groups: Dict[Tuple[int, int], List[int]] = {}
+        low = []
+        for m in monos:
+            c = blk.monos[m]
+            (groups.setdefault(c[:2], []) if len(c) == 3 else low).append(m)
+        for (a, b_), ms in sorted(groups.items()):
+            byM: Dict[int, List[Tuple[int, int]]] = {}
+            for m in ms:
+                for M, mm in pairs:
+                    if mm == m:
+                        byM.setdefault(M, []).append((pj[(M, m)], blk.monos[m][2]))
+            w(f"    {{ const float64 pp = x{a} * x{b_};")
+            for M, jc in sorted(byM.items()):
+                j0, c0 = jc[0]
+                w(f"      float64 s{M} = x{c0} * cv[{j0}];")
+                for j, c in jc[1:]:
+                    w(f"      s{M} = v_f32_mac_b(x{c}, cv[{j}], s{M}, 0, 1, 0);")
+            Mk = sorted(byM)
+            w(f"      float64 dpp = g{Mk[0]} * s{Mk[0]};")
+            for M in Mk[1:]:
+                w(f"      dpp = v_f32_mac_b(g{M}, s{M}, dpp, 0, 1, 0);")
+            acc(a, "dpp", f"x{b_}")
+            acc(b_, "dpp", f"x{a}")
+            for M in Mk:
+                w(f"      const float64 h{M} = g{M} * pp;")
+                for j, c in byM[M]:
+                    acc(c, f"h{M}", f"cv[{j}]")
+            w("    }")
+        monos = low
     for m in spread_order(blk, monos):
         comps = blk.monos[m]
         Mm = [M for M, mm in pairs if mm == m]

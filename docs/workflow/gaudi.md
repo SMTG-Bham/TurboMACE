@@ -403,7 +403,11 @@ The forward emits degree-3 monomials in Horner form (`gen_symcon.WF_HORNER`): pe
 (a, b), o[M] += x_a x_b (Σ_c cw[(M, abc)] x_c), one MAC per pair instead of a product and a MAC. That
 is 1652 → 1523 bundles for layer 1 and 352 → 281 for layer 2; at 10,976 atoms the forward takes
 1.010 → 0.945 ms and 0.245 → 0.209 ms. More chains per output do not help (1600–1670 bundles from 1 to
-4 chains; 8 spill out of VLM): the remaining stalls are spills and product latency.
+4 chains; 8 spill out of VLM): the remaining stalls are spills and product latency. The backward follows the Horner form in reverse. Per prefix and output M it recomputes
+s_M = Σ_c cw x_c, then forms dE/dpp = Σ_M g_M s_M with dx_a += dE/dpp x_b and dx_b += dE/dpp x_a, and per
+pair dx_c += (g_M pp) cw. That is about 2 operations per pair plus 2|M| + 3 per prefix, against about 6
+per monomial; the product rule over pp and s covers repeated components. Layer 1: 3927 → 2909 bundles,
+2.269 → 1.757 ms at 10,976 atoms; layer 2: 723 → 643 bundles, 0.474 → 0.432 ms.
 
 **Launch plans (7 November, `GaudiModel(plans=True)`, the default below `PLAN_MAX_EDGES` = 2^17
 edges).** A step issues about 120 device commands. From Python each costs 12–18 µs (ctypes, a name

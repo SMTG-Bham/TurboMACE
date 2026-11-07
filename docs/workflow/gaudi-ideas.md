@@ -14,7 +14,7 @@ the reasoning behind each idea. The scratch scripts for the probes are in `build
 | H2 | **partly done:** stored skin-list grouping and live-edge compaction on the host | ASE MD per step 864 atoms 8.85 → 7.63 ms, 2,916 atoms 22.2 → 17.9 ms; device-side geometry and a device integrator still open |
 | H3 | **done for plan sizes** (`fuse_plans`): recorded plan segments fused greedily into 4 recipes (A: 1, B: 3) | 108 atoms 2.47 → 1.81 ms, 864 atoms 6.52 → 6.06 ms; one recipe for all of B would need concat/slice joins for row-block writes |
 | K1 | **done** (`symcon_wf=True`) | contraction −35%; step −2.7% (11k), −3.3% (97k) |
-| K2 | **partly done:** Horner form of the weights-first forward | layer-1 forward 1.010 → 0.945 ms, layer 2 0.245 → 0.209 ms at 11k; chain count does not matter; a full product DAG and node pairs remain |
+| K2 | **done (Horner forward and backward):** | at 11k, layer-1 forward 1.010 → 0.945 ms and backward 2.269 → 1.757 ms; layer 2 0.72 → 0.64 ms; node pairs per coefficient load not tried (forward not load-bound) |
 | K3 | **bounded by ablation:** the R GEMM over half the rows | 11k atoms 53.28 → 52.32 ms (−1.8%, untiled); at 97k also no R1 tiles (2–3%) and R memory 39 → 19.5 GB |
 | K4 | **bounded by ablation:** every transposing reduction replaced by one copy | 11k atoms 52.88 → 48.32 ms (−8.6%); amortising them over four edges might recover about half |
 | K5 | **not pursued** (static count) | receiver part G is VPU-bound: 353 bundles, 247 arithmetic ops plus about 60 cross-lane moves, 26 NOPs; two edges per iteration would only share loads. Part A: 444 bundles, about 284 VPU ops |
