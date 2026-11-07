@@ -608,9 +608,10 @@ __attribute__((visibility("default"))) int tmg_graph_prep(
 // from the search's per-thread buffers.
 __attribute__((visibility("default"))) int tmg_graph_prep_last(
     int64_t N, const double* pos, const double* cell, double h, int32_t n_int, int32_t n_threads, float* vec,
-    int32_t* erow, float* et, int32_t* snd, int32_t* rptr, int32_t* sedge, int32_t* sptr) {
+    int32_t* erow, float* et, int32_t* snd, int32_t* rptr, int32_t* sedge, int32_t* sptr, int32_t do_sender) {
   return guard([&] {
     if (N != g_nl.N) throw std::runtime_error("graph prep: atom count differs from the last neighbour list");
+    const double t0 = now_s();
     const int T = threads_of(n_threads);
     const int64_t E = g_nl.E, nchunk = int64_t(g_nl.loc.size());
     std::atomic<int64_t> nx{0};
@@ -641,7 +642,8 @@ __attribute__((visibility("default"))) int tmg_graph_prep_last(
       }
     });
     rptr[N] = int32_t(E);
-    sender_sort(T, N, E, snd, sedge, sptr);
+    if (std::getenv("TM_NL_TIMING")) std::fprintf(stderr, "tmg_graph_prep_last edges %.4f s\n", now_s() - t0);
+    if (do_sender) sender_sort(T, N, E, snd, sedge, sptr);
   });
 }
 
@@ -690,6 +692,23 @@ __attribute__((visibility("default"))) int tmg_strided_slots(int64_t nb, const i
         }
     });
   });
+}
+
+// The sender grouping alone (sedge, sptr from snd), for a graph prep run with do_sender = 0: the
+// forward pass needs only the receiver arrays, so the host sorts while the card runs it.
+__attribute__((visibility("default"))) int tmg_sender_sort(int64_t N, int64_t E, const int32_t* snd, int32_t* sedge,
+                                                           int32_t* sptr, int32_t n_threads) {
+  return guard([&] { sender_sort(threads_of(n_threads), N, E, snd, sedge, sptr); });
+}
+
+// Copies queued on the stream without waiting (pinned host memory, which must stay valid until the
+// stream reaches them; tmg_sync waits).
+__attribute__((visibility("default"))) int tmg_h2d_async(const void* pinned, uint64_t dev, uint64_t bytes) {
+  return guard([&] { g_dev->h2d(pinned, dev, bytes); });
+}
+
+__attribute__((visibility("default"))) int tmg_d2h_async(uint64_t dev, void* pinned, uint64_t bytes) {
+  return guard([&] { g_dev->d2h(dev, pinned, bytes); });
 }
 
 __attribute__((visibility("default"))) int tmg_launch(void* h, const uint64_t* addrs) {

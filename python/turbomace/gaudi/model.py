@@ -536,7 +536,7 @@ class GaudiModel:
         out = {"vec": self._pinned("vec", 3 * E, np.float32).reshape(3, E),
                "erow": self._pinned("erow", Ep, np.int32)[:E], "et": self._pinned("et", Ep, np.float32)[:E],
                "snd": self._pinned("snd", E, np.int32), "sedge": self._pinned("sedge", E, np.int32),
-               "rptr": np.empty(N + 1, np.int32), "sptr": np.empty(N + 1, np.int32)}
+               "rptr": self._pinned("rptr", N + 1, np.int32), "sptr": self._pinned("sptr", N + 1, np.int32)}
         if order:
             out["order"] = np.empty(E, np.int32)
         return out
@@ -553,12 +553,12 @@ class GaudiModel:
         E = self.rt.neighbors(pos, cell, atoms.pbc, self.r_max)
         N = len(pos)
         out = self._out_arrays(N, E)
-        if E:
-            self.rt.graph_prep_last(pos, cell, self.h, self.n_int, out)
+        if E:  # receiver arrays now; the sender grouping runs while the card does the forward pass
+            self.rt.graph_prep_last(pos, cell, self.h, self.n_int, out, sender=False)
         else:
             out["rptr"][:] = 0
             out["sptr"][:] = 0
-        self._upload(out, N, E, species)
+        self._upload(out, N, E, species, defer_sender=E > 0)
         return perm, species
 
     def _graph_edges(self, positions, species_in, sender, receiver, shifts):
@@ -581,29 +581,39 @@ class GaudiModel:
         self._upload(out, N, E, species)
         return perm, species
 
-    def _upload(self, out: dict, N: int, E: int, species: np.ndarray) -> None:
+    def _upload(self, out: dict, N: int, E: int, species: np.ndarray, defer_sender: bool = False) -> None:
         """Upload the graph arrays and launch the geometry kernels (harmonics ``dY``, duplicated edge
-        vectors for the virial ``dV6``)."""
-        rptr, sptr = out["rptr"], out["sptr"]
-        chunks, schunks = balanced_chunks(rptr, self.n_chunks), balanced_chunks(sptr, self.n_chunks)
+        vectors for the virial ``dV6``). Large arrays go up asynchronously from pinned memory. With
+        ``defer_sender`` the sender grouping is computed by :meth:`_sender_arrays`, called once the
+        forward pass is queued."""
+        rptr = out["rptr"]
+        chunks = balanced_chunks(rptr, self.n_chunks)
         nchunks = balanced_chunks(np.arange(N + 1, dtype=np.int32), self.n_chunks)
         b, rt = self.buf, self.rt
-        self.g = {"N": N, "E": E, "nch": len(chunks) - 1, "snch": len(schunks) - 1, "nnch": len(nchunks) - 1}
+        self.g = {"N": N, "E": E, "nch": len(chunks) - 1, "nnch": len(nchunks) - 1}
+        # small staged uploads first (each waits for the stream), then the queued large ones
         self.dNchunks = b.put("nchunks", nchunks)
         self.dSpc = b.put("spc", species.astype(np.int32))
+        self._pending = None
         if E == 0:
+            self.g["snch"] = 0
             return
+        self.dChunks = b.put("chunks", chunks)
 
         def up(name, arr):
             a = b.get(name, arr.nbytes)
-            rt.h2d_pinned(arr, a)
+            rt.h2d_async(arr, a)
             return a
 
+        self._up = up
+        self.dRptr = up("rptr", rptr)
         self.dVec = up("vec", out["vec"])
         self.dErow = up("erow", out["erow"])
         self.dEt = up("et", out["et"])
         self.dSnd = up("snd", out["snd"])
-        self.dSedge = up("sedge", out["sedge"])
+        self._pending = out
+        if not defer_sender:
+            self._sender_arrays(sorted_=True)
         # R1 path: edges padded to a multiple of 1024 (16-edge blocks, nb a multiple of 64) and the block
         # ranges per member
         E16 = -(-E // 1024) * 1024
@@ -619,11 +629,9 @@ class GaudiModel:
             ei, ef = self._pinned("erow_s", E16, np.int32), self._pinned("et_s", E16, np.float32)
             rt.strided_slots(self._pin["erow"][:E16], self._pin["et"][:E16], ei, ef)  # the strided backward's order
             self.dErowS, self.dEtS = up("erow_s", ei), up("et_s", ef)
-        self.dBlocks = b.put("blocks16", blocks)
-        self.dRptr = b.put("rptr", rptr)
-        self.dSptr = b.put("sptr", sptr)
-        self.dChunks = b.put("chunks", chunks)
-        self.dSchunks = b.put("schunks", schunks)
+        bl = self._pinned("blocks16", len(blocks), np.int32)
+        bl[:] = blocks
+        self.dBlocks = up("blocks16", bl)
         G = -(-E // 64)
         per = max(1, -(-G // (24 * 16)))
         self._eg = ([-(-G // per)], [G, per])
@@ -633,6 +641,23 @@ class GaudiModel:
                   [self.dVec, Ys, v6s])
         self._to_rows(Ys, self.dY, E, 16)
         self._to_rows(v6s, self.dV6, E, 6)
+
+    def _sender_arrays(self, sorted_: bool = False) -> None:
+        """Sender grouping (sedge, sptr, chunks) of the current graph, uploaded asynchronously: needed by
+        the backward pass only, so it is computed while the card runs the forward pass."""
+        out = self._pending
+        if out is None:
+            return
+        self._pending = None
+        if not sorted_:
+            self.rt.sender_sort(out["snd"], out["sedge"], out["sptr"])
+        schunks = balanced_chunks(out["sptr"], self.n_chunks)
+        self.g["snch"] = len(schunks) - 1
+        self.dSedge = self._up("sedge", out["sedge"])
+        self.dSptr = self._up("sptr", out["sptr"])
+        sc = self._pinned("schunks", len(schunks), np.int32)
+        sc[:] = schunks
+        self.dSchunks = self._up("schunks", sc)
 
     def _eye(self, n: int) -> int:
         a = self._eyes.get(n)
@@ -742,7 +767,10 @@ class GaudiModel:
         if self._sv_dev_key != key:
             self._sv_dev = {name: b.put(f"tab:{name}", t) for name, t in tables.items()}
             self._sv_dev_key = key
-        dl = b.put("lsp", np.searchsorted(els, species).astype(np.int32))
+        lsp = self._pinned("lsp", N, np.int32)
+        lsp[:] = np.searchsorted(els, species)
+        dl = b.get("lsp", lsp.nbytes)
+        rt.h2d_async(lsp, dl)
         out = {}
         for name in tables:
             C, ls = self.meta[name]
@@ -760,10 +788,11 @@ class GaudiModel:
         return self.g["N"] * sum(2 * l + 1 for l in ls) * C
 
     def _run(self, species: np.ndarray, need_grad: bool):
-        """Forward (and backward) on the card; returns per-node energies (float64, sorted order)."""
+        """Forward (and backward) queued on the card. Returns the per-node energies (float64, sorted order)
+        without ``need_grad``, else a function returning them once the stream is synchronised."""
         rt, b, N = self.rt, self.buf, self.g["N"]
         vals = self._species_values(species)
-        slopes, node_e = {}, None
+        slopes, e_op, e_bufs = {}, None, []
         for kind, op, obj, x in self.steps:
             if kind in ("fused", "conv", "symcon", "linear"):
                 vals[op.output] = obj.forward_dev(vals[x])
@@ -778,21 +807,27 @@ class GaudiModel:
                 dst, sl = b.get(f"v:{op.output}", L * 4), b.get(f"slope:{op.output}", L * 4)
                 rt.launch(rt.node(obj, *gen_node.flat_space(L), [([L], "f32")] * 3, 1), [vals[op.inputs[0]], dst, sl])
                 vals[op.output], slopes[op.output] = dst, sl
-            elif kind == "energy":
-                a = op.attrs
-                n_scaled = a.get("n_scaled", len(op.inputs))
-                tot = np.zeros(N)
-                uns = np.zeros(N)
-                for k, name in enumerate(op.inputs):
-                    v = rt.d2h(vals[name], np.empty(N, np.float32)).astype(np.float64)
-                    if k < n_scaled:
-                        tot += v
-                    else:
-                        uns += v
-                e0 = np.asarray(self.program.tensors[op.params["e0"]], np.float64)[species]
-                node_e = e0 + a["scale"] * tot + a["shift"] + uns
+            elif kind == "energy":  # queued download; the energy is assembled after the backward is queued
+                e_op = op
+                e_bufs = [rt.d2h_async(vals[name], self._pinned(f"e{k}", N, np.float32))
+                          for k, name in enumerate(op.inputs)]
+        self._sender_arrays()  # host work overlapping the forward pass on the card
+
+        def energies():
+            rt.sync()
+            a = e_op.attrs
+            n_scaled = a.get("n_scaled", len(e_op.inputs))
+            tot, uns = np.zeros(N), np.zeros(N)
+            for k, v in enumerate(e_bufs):
+                if k < n_scaled:
+                    tot += v
+                else:
+                    uns += v
+            e0 = np.asarray(self.program.tensors[e_op.params["e0"]], np.float64)[species]
+            return e0 + a["scale"] * tot + a["shift"] + uns
+
         if not need_grad:
-            return node_e
+            return energies()
         grads: Dict[str, int] = {}
         n_acc = [0]
 
@@ -834,7 +869,7 @@ class GaudiModel:
                 dst = b.get(f"g:{op.output}", L * 4)
                 rt.launch(rt.node(self.k_mul, *gen_node.flat_space(L), [([L], "f32")] * 3, 2), [g, slopes[op.output], dst])
                 acc(op.inputs[0], dst)
-        return node_e
+        return energies
 
     def _evaluate(self, species: np.ndarray, need_grad: bool):
         """(per-node energies float64, forces [N, 3] float32 or None, per-node virial [N, 6] float32
@@ -844,11 +879,11 @@ class GaudiModel:
         self.elem_ranges = [(int(e), int(s0), int(s1)) for e, s0, s1 in zip(els, starts, list(starts[1:]) + [N])]
         if self.g["E"] == 0:  # isolated atoms: no conv messages; evaluated with zero edge features
             raise NotImplementedError("structures without edges are not supported by the Gaudi backend yet")
-        node_e = self._run(species, need_grad)
+        res = self._run(species, need_grad)
         if not need_grad:
-            return node_e, None, None
+            return res, None, None
         F, W = self._forces()
-        return node_e, F, W
+        return res(), F, W
 
     def compute(self, atoms_list, forces: bool = True, stress: bool = True, node_energy: bool = False,
                 max_atoms: Optional[int] = None) -> dict:

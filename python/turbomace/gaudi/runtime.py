@@ -65,7 +65,10 @@ class Runtime:
         L.tmg_graph_prep_edges.argtypes = [i64, i64, vp, vp, vp, vp, ctypes.c_double, i32, i32,
                                            vp, vp, vp, vp, vp, vp, vp, vp]
         L.tmg_strided_slots.argtypes = [i64, vp, vp, vp, vp, i32]
-        L.tmg_graph_prep_last.argtypes = [i64, vp, vp, ctypes.c_double, i32, i32, vp, vp, vp, vp, vp, vp, vp]
+        L.tmg_graph_prep_last.argtypes = [i64, vp, vp, ctypes.c_double, i32, i32, vp, vp, vp, vp, vp, vp, vp, i32]
+        L.tmg_sender_sort.argtypes = [i64, i64, vp, vp, vp, i32]
+        L.tmg_h2d_async.argtypes = [vp, u64, u64]
+        L.tmg_d2h_async.argtypes = [u64, vp, u64]
         self.L = L
         self._closed = False
         self._check(L.tmg_init(os.path.join(d, "libtm_bench.so").encode()))
@@ -196,14 +199,30 @@ class Runtime:
                                          float(cutoff), self._threads(threads), ctypes.byref(E)))
         return int(E.value)
 
-    def graph_prep_last(self, pos, cell, h: float, n_int: int, out: dict, threads: int = 0) -> None:
-        """:meth:`graph_prep` from the edges of the last :meth:`neighbors` call."""
+    def graph_prep_last(self, pos, cell, h: float, n_int: int, out: dict, threads: int = 0,
+                        sender: bool = True) -> None:
+        """:meth:`graph_prep` from the edges of the last :meth:`neighbors` call; ``sender=False`` skips
+        sedge/sptr (see :meth:`sender_sort`)."""
         pos = np.ascontiguousarray(pos, np.float64)
         cell = np.ascontiguousarray(cell, np.float64)
         p = lambda a: a.ctypes.data
         self._check(self.L.tmg_graph_prep_last(len(pos), p(pos), p(cell), float(h), int(n_int), self._threads(threads),
                                                p(out["vec"]), p(out["erow"]), p(out["et"]), p(out["snd"]),
-                                               p(out["rptr"]), p(out["sedge"]), p(out["sptr"])))
+                                               p(out["rptr"]), p(out["sedge"]), p(out["sptr"]), int(sender)))
+
+    def sender_sort(self, snd: np.ndarray, sedge: np.ndarray, sptr: np.ndarray, threads: int = 0) -> None:
+        """sedge, sptr: the edges grouped by sender (stable counting sort of ``snd``)."""
+        self._check(self.L.tmg_sender_sort(len(sptr) - 1, len(snd), snd.ctypes.data, sedge.ctypes.data,
+                                           sptr.ctypes.data, self._threads(threads)))
+
+    def h2d_async(self, arr: np.ndarray, addr: int) -> None:
+        """Queue an upload from pinned memory without waiting (the array must stay valid)."""
+        self._check(self.L.tmg_h2d_async(arr.ctypes.data, addr, arr.nbytes))
+
+    def d2h_async(self, addr: int, out: np.ndarray) -> np.ndarray:
+        """Queue a download into pinned memory without waiting; valid after :meth:`sync`."""
+        self._check(self.L.tmg_d2h_async(addr, out.ctypes.data, out.nbytes))
+        return out
 
     def graph_prep_edges(self, pos, rcv, snd, shift, h: float, n_int: int, out: dict, threads: int = 0) -> None:
         """Graph arrays from arbitrary edges (vector pos[rcv] - pos[snd] + shift), grouped by receiver
