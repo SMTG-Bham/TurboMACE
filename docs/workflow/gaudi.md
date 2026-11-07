@@ -68,8 +68,9 @@ skipped without a card, the runtime or the fixtures).
     CSR and a stable counting-sort transpose by sender, written into pinned buffers and uploaded
     without staging. `TM_NL_TIMING=1` prints the neighbour search's phases;
   - values that depend only on the element (embedding, the first skip and up-projection), from the
-    reference executor once per element present, then gathered to node rows on the card
-    (`gen_node.generate_gather`).
+    reference executor once per element set (cached; uploaded again only when the set changes),
+    then gathered to node rows on the card (`gen_node.generate_gather`). Rebuilding them every call
+    cost 5 ms, half of an 864-atom step.
 - **No torch autograd** is involved; each step is one sequence of device launches (89 at 97k
   atoms) and three downloads (per-node energies, forces, per-node virial).
 - **Pieces:**
@@ -104,9 +105,9 @@ Repeated calls are bitwise identical, and the host chunking does not change the 
 
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
 |---|---|---|---|---|
-| 108 (8,424) | 7 ms | 15k | | |
-| 864 (67,394) | 10 ms | 86k | 0.173 s | about 4 ms |
-| 10,976 (856,166) | 0.082 s | 134k | 0.813 s | about 30–45 ms |
+| 108 (8,424) | 5 ms | 22k | | |
+| 864 (67,394) | 9–10 ms | 90k | 0.173 s | about 4 ms |
+| 10,976 (856,166) | 0.080 s | 137k | 0.813 s | about 30–45 ms |
 | 97,556 (7.6M) | 0.69 s | 142k | 8.50 s | about 0.25–0.37 s |
 
 The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a

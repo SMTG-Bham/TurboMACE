@@ -389,6 +389,8 @@ class GaudiModel:
         self.k_force = rt.kernel(gen_geom.generate_forces()[0])
         self.g: Optional[dict] = None
         self.device, self.radial, self.precision, self.dispersion = "hpu", "spline", "fp32", None
+        self._sv_cache: Dict[tuple, Dict[str, np.ndarray]] = {}
+        self._sv_ex, self._sv_dev_key, self._sv_dev = None, None, {}
         self.spline_tol = None
 
     def species_of(self, numbers) -> np.ndarray:
@@ -514,15 +516,17 @@ class GaudiModel:
         return rt.d2h(F, np.empty((N, 3), np.float32)), rt.d2h(V, np.empty((N, 6), np.float32))
 
     # ------------------------------------------------------------------ device program
-    def _species_values(self, species: np.ndarray) -> Dict[str, int]:
-        """Element-only values: evaluated once per element present (float64, host), then gathered to
-        node rows on the card for every one a device op reads."""
-        from ..embedding import joint_embedding
-
-        els = np.unique(species)
+    def _species_tables(self, els: np.ndarray) -> Dict[str, np.ndarray]:
+        """Element-only values for the elements ``els``: float32 tables [P*rows, C] (block b, element k,
+        component m at row P*roff_b + k*d + m), evaluated once per element set (float64, host)."""
+        key = tuple(int(e) for e in els)
+        hit = self._sv_cache.get(key)
+        if hit is not None:
+            return hit
         P = len(els)
-        ex = ReferenceExecutor(self.program, torch.float64,
-                               {"joint_embedding": joint_embedding(self.program, np.zeros(P, np.int64), 1, None)})
+        if self._sv_ex is None:
+            self._sv_ex = ReferenceExecutor(self.program, torch.float64)
+        ex = self._sv_ex
         V = {"r": torch.zeros(0, dtype=torch.float64)}
         sp = torch.as_tensor(els, dtype=torch.long)
         with torch.no_grad():
@@ -530,20 +534,37 @@ class GaudiModel:
                 V[op.output] = getattr(ex, "op_" + op.op)(op, V, species=sp, snd=None, rcv=None, N=P,
                                                           batch=torch.zeros(P, dtype=torch.long), n_systems=1)
         need = {y for kind, op, _, x in self.steps for y in ([x] if x else op.inputs) if y in self.species_vals}
-        rt, b, N = self.rt, self.buf, self.g["N"]
-        lsp = np.searchsorted(els, species).astype(np.int32)
-        dl = b.put("lsp", lsp)
         out = {}
         for name in sorted(need):
+            C, _ = self.meta[name]
+            out[name] = np.ascontiguousarray(
+                np.concatenate([blk.numpy().reshape(P * blk.shape[1], C) for blk in V[name]], 0), np.float32)
+        if len(self._sv_cache) > 64:
+            self._sv_cache.clear()
+        self._sv_cache[key] = out
+        return out
+
+    def _species_values(self, species: np.ndarray) -> Dict[str, int]:
+        """Element-only values gathered to node rows on the card for every one a device op reads (the
+        per-element tables are cached per element set and uploaded only when the set changes)."""
+        els = np.unique(species)
+        P = len(els)
+        tables = self._species_tables(els)
+        rt, b, N = self.rt, self.buf, self.g["N"]
+        key = tuple(int(e) for e in els)
+        if self._sv_dev_key != key:
+            self._sv_dev = {name: b.put(f"tab:{name}", t) for name, t in tables.items()}
+            self._sv_dev_key = key
+        dl = b.put("lsp", np.searchsorted(els, species).astype(np.int32))
+        out = {}
+        for name in tables:
             C, ls = self.meta[name]
-            table = np.concatenate([blk.numpy().reshape(P * blk.shape[1], C) for blk in V[name]], 0)
-            dt = b.put(f"tab:{name}", np.ascontiguousarray(table, np.float32))
             rows = sum(2 * l + 1 for l in ls)
             dst = b.get(f"sv:{name}", N * rows * C * 4)
             k = rt.kernel(gen_node.generate_gather(ls, C))
             rt.launch(rt.node(k, [self.g["nnch"]], [N, P], [([C, P * rows], "f32"), ([N], "i32"),
                                                            ([self.g["nnch"] + 1], "i32"), ([C, N * rows], "f32")], 3),
-                      [dt, dl, self.dNchunks, dst])
+                      [self._sv_dev[name], dl, self.dNchunks, dst])
             out[name] = dst
         return out
 
