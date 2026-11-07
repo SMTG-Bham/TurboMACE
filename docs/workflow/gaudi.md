@@ -126,13 +126,15 @@ addresses (shifting every allocation in one process changes nothing) or recipe c
 
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
 |---|---|---|---|---|
-| 108 (8,424), launch plans | 2.34 ms | 46k | | |
-| 864 (67,394), Z path on layer 1, R1 on layer 2, launch plans | 6.40 ms | 135k | 0.173 s | about 4 ms |
-| 10,976 (856,166), Z path on layer 1, R1 on layer 2 (split receiver pass), weights-first symcon | 52.6 ms | 209k | 0.813 s | about 30–45 ms |
-| 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles (split), weights-first symcon | 0.435 s | 224k | 8.50 s | about 0.25–0.37 s |
+| 108 (8,424), launch plans (fused) | 1.75 ms | 62k | | |
+| 864 (67,394), Z path on layer 1, R1 on layer 2, launch plans (fused) | 5.34 ms | 162k | 0.173 s | about 4 ms |
+| 10,976 (856,166), Z path on layer 1, R1 on layer 2 (split receiver pass), weights-first symcon (Horner) | 51.5 ms | 213k | 0.813 s | about 30–45 ms |
+| 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles (split), weights-first symcon (Horner) | 0.427 s | 229k | 8.50 s | about 0.25–0.37 s |
 
-Rows updated 7 November afternoon (job 685847, gaudi003, module 6, best of 6; medians 2.45, 6.55, 52.97,
-438.0 ms) after the weights-first contraction (Horner forward), launch plans and the start-up caches.
+Rows updated 7 November afternoon (job 685847, gaudi003, module 6, best of 7; medians 1.97, 5.70, 52.47,
+431.6 ms) after the weights-first contraction (Horner forward and backward), launch plans fused into
+recipes and the start-up caches. MD through the ASE calculator (velocity Verlet, 0.5 Å skin, live
+edges), ms per step: 108 atoms 2.39, 864 atoms 7.79, 2,916 atoms 15.6, 97,556 atoms 446–460.
 Reproduce with `python bench/gaudi/ef_steps.py` (one JSON line per fixture: errors, radial path
 per conv, step times; 7 November, gaudi003, module 6, best of 6; a node shared with other jobs (load
 average about 28 on 152 CPUs), so medians are 1–3% higher (3.10, 6.70, 55.9, 462 ms); at the start
