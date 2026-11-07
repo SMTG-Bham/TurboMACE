@@ -264,3 +264,21 @@ def test_element_factorised_conv_matches_r0(model):
         assert abs(r["energy"] - r0["energy"]) / n < 2e-7
         assert np.abs(r["forces"] - r0["forces"]).max() < 5e-6
         assert np.abs(r["stress"] - r0["stress"]).max() < 1e-7
+
+
+def test_weights_first_symcon_matches_per_term(model):
+    """Symmetric contractions with the weights folded into the coefficients per element (the default)
+    against the per-term kernels, on one element and on three."""
+    from ase.build import bulk
+
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), symcon_wf=False)
+    cu = bulk("Cu", "fcc", a=3.61, cubic=True) * (3, 3, 3)
+    cu.rattle(0.05, seed=5)
+    for at in (cu, atoms_of("mp0_864")[0]):
+        r, r0 = model.compute(at), m0.compute(at)
+        n = len(at)
+        assert abs(r["energy"] - r0["energy"]) / n < 2e-7
+        assert np.abs(r["forces"] - r0["forces"]).max() < 5e-6
+        assert np.abs(r["stress"] - r0["stress"]).max() < 1e-7

@@ -404,15 +404,25 @@ class GaudiSymcon:
         rt = model.rt
         op = model.program.ops[op_index]
         self.spec = spec = gen_symcon.symcon_spec(model.program, op_index)
-        fp = gen_symcon.forward_parts(spec)
-        self.fwd_parts = [(b, rt.kernel(gen_symcon.generate_symcon_forward_part(spec, b, ks, j == 0 or fp[j - 1][0] != b)[0]))
-                          for j, (b, ks) in enumerate(fp)]
-        self.parts = [(b, rt.kernel(gen_symcon.generate_symcon_backward(spec, b, ms, j == 0)[0]))
-                      for j, (b, ms) in enumerate(gen_symcon.backward_parts(spec))]
+        self.wf = wf = getattr(model, "symcon_wf", False)
+        if wf:  # weights folded into the U coefficients per element (gen_symcon, weights-first)
+            fp = gen_symcon.wf_parts(spec)
+            self.fwd_parts = [(b, rt.kernel(gen_symcon.generate_symcon_forward_wf(spec, b, ms, j == 0 or fp[j - 1][0] != b)[0]))
+                              for j, (b, ms) in enumerate(fp)]
+            self.parts = [(b, rt.kernel(gen_symcon.generate_symcon_backward_wf(spec, b, ms, j == 0)[0]))
+                          for j, (b, ms) in enumerate(gen_symcon.wf_bwd_parts(spec))]
+        else:
+            fp = gen_symcon.forward_parts(spec)
+            self.fwd_parts = [(b, rt.kernel(gen_symcon.generate_symcon_forward_part(spec, b, ks, j == 0 or fp[j - 1][0] != b)[0]))
+                              for j, (b, ks) in enumerate(fp)]
+            self.parts = [(b, rt.kernel(gen_symcon.generate_symcon_backward(spec, b, ms, j == 0)[0]))
+                          for j, (b, ms) in enumerate(gen_symcon.backward_parts(spec))]
         self.buf = Buffers(rt)
         self.W = []
         for b in range(len(spec.blocks)):
             w = np.asarray(model.program.tensors[op.params[f"w{b}"]], dtype=np.float32).reshape(-1, spec.C)
+            if wf:
+                w = gen_symcon.wf_table(spec, b, np.asarray(model.program.tensors[op.params[f"w{b}"]]))
             self.W.append((self.buf.put(f"W{b}", np.ascontiguousarray(w)), w.shape[0]))
 
     def _common(self):
@@ -575,6 +585,10 @@ class GaudiModel:
         Run convs whose input depends only on the element (MACE's first conv) through the 64-wide
         hidden layer of their radial MLP (gen_conv's Z path) when at most gen_conv.Z_MAX_ELEMENTS
         elements are present and the conv is not on the R1 path (default True).
+    symcon_wf : bool
+        Symmetric contractions with the weights folded into the coupling coefficients per element
+        (gen_symcon weights-first kernels: one vector MAC per (M, monomial) pair instead of one per
+        (M, monomial, k) term; default True). False runs the per-term kernels.
     """
 
     # "auto" radial path: R1 on the wide conv from this many edges. With the split receiver pass R1 wins
@@ -582,7 +596,9 @@ class GaudiModel:
     R1_MIN_EDGES = 1 << 15
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True,
-                 radial_path: str = "auto", r1_budget: int = 48 << 30, factorise: bool = True):
+                 radial_path: str = "auto", r1_budget: int = 48 << 30, factorise: bool = True,
+                 symcon_wf: bool = True):
+        self.symcon_wf = symcon_wf
         self.program = program if isinstance(program, Program) else Program.load(program)
         if self.program.meta.get("embedding"):
             raise NotImplementedError("models with a joint embedding (charge, spin, ...) are not supported "
