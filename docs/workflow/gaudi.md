@@ -123,7 +123,7 @@ addresses (shifting every allocation in one process changes nothing) or recipe c
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
 |---|---|---|---|---|
 | 108 (8,424) | 3.0 ms | 36k | | |
-| 864 (67,394), Z path on layer 1 | 7.2 ms | 119k | 0.173 s | about 4 ms |
+| 864 (67,394), Z path on layer 1, R1 on layer 2 | 6.5 ms | 133k | 0.173 s | about 4 ms |
 | 10,976 (856,166), Z path on layer 1, R1 on layer 2 (split receiver pass) | 54.5 ms | 202k | 0.813 s | about 30–45 ms |
 | 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles (split) | 0.451 s | 216k | 8.50 s | about 0.25–0.37 s |
 
@@ -134,7 +134,7 @@ about 28 on 152 CPUs); at the start of the day the same node gave 3.2 ms, 8.1 ms
 
 The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a
 batched-relaxation fit of 3 ms + 3.75 µs/atom, and 2.57 µs/atom for one 400k-atom structure.
-**The Gaudi step is about 1.2–1.85× slower than the A100 at 10k–100k atoms** and about 1.8× at
+**The Gaudi step is about 1.2–1.85× slower than the A100 at 10k–100k atoms** and about 1.6× at
 864 atoms (20–35× on 6 November). The A100 figures are estimates from a different model and
 structure (see above), so the ratios carry roughly ±30%. At 97,556 atoms (host timeline without extra
 syncs) everything is queued 97 ms into the step and the card finishes at about
@@ -222,8 +222,11 @@ Layer 2 R0 = forward 12.0 + receiver pass 28.5; R1 = forward 8.2 + receiver pass
 | 97,556 | 0.675–0.686 s | does not fit | R0 (layer 2 needs 78 GB); layer 1 alone 0.687–0.700 s |
 
 R1 accuracy matches R0 (3e-8 eV/atom, 1e-6 eV/Å). The default `radial_path="auto"` takes R1 for
-convs with at least 1024 radial columns from 2^18 edges, while R and dE/dR fit within `r1_budget`
-(24 GB): about 4% for MP-0 medium from roughly 4k to 30k atoms. **MME/TPC overlap.** Two Synapse streams do not overlap at all (a 12 ms conv kernel and a 2.9 ms
+convs with at least 1024 radial columns from `GaudiModel.R1_MIN_EDGES` edges, while R and dE/dR fit
+within `r1_budget`. That was 2^18 edges (R1 then won about 4% from roughly 4k to 30k atoms); since
+the receiver pass is split (below) R1 wins from about 20k edges, so it is 2^15 (7 November, Z path
+on layer 1: 108 atoms 3.02 ms R0 against 3.30 R1, 256 atoms 3.94 / 3.93, 500 atoms 5.45 / 5.13,
+864 atoms 7.24 / 6.50). **MME/TPC overlap.** Two Synapse streams do not overlap at all (a 12 ms conv kernel and a 2.9 ms
 GEMM: 15.0 ms on one stream or two; the device runs one recipe at a time). Inside one recipe the
 graph compiler does overlap them: `tmg_group` builds a recipe of one custom kernel and up to two
 independent GEMMs (kernel + GEMM 13.1 ms against 14.9 serial; kernel + 2 GEMMs 14.6 against 17.8,

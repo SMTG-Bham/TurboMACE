@@ -564,14 +564,19 @@ class GaudiModel:
     radial_path : str
         "R0": radial functions from spline tables inside the conv kernels. "R1": the last hidden
         layer from a spline and R = h3 W on the matrix engine, for every conv whose radial group
-        allows it. "auto" (default): R1 for convs with at least 1024 radial columns from 2^18 edges,
-        while their R and dE/dR buffers stay within ``r1_budget`` bytes; R0 otherwise (measured in
-        docs/workflow/gaudi.md, "R1 in the model": R1 pays only on the wide layer of large graphs).
+        allows it. "auto" (default): R1 for convs with at least 1024 radial columns from
+        ``R1_MIN_EDGES`` (2^15) edges, while their R and dE/dR buffers stay within ``r1_budget``
+        bytes; R0 otherwise (measured in docs/workflow/gaudi.md, "R1 in the model": R1 pays on the
+        wide layer from about 20k edges since its receiver pass is split).
     factorise : bool
         Run convs whose input depends only on the element (MACE's first conv) through the 64-wide
         hidden layer of their radial MLP (gen_conv's Z path) when at most gen_conv.Z_MAX_ELEMENTS
         elements are present and the conv is not on the R1 path (default True).
     """
+
+    # "auto" radial path: R1 on the wide conv from this many edges. With the split receiver pass R1 wins
+    # from about 20k edges (MACE-MP-0 medium, 7 November: 256 atoms equal, 500 atoms -6%, 864 -10%).
+    R1_MIN_EDGES = 1 << 15
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True,
                  radial_path: str = "auto", r1_budget: int = 48 << 30, factorise: bool = True):
@@ -935,7 +940,7 @@ class GaudiModel:
 
     def _choose_radial(self) -> None:
         """Per conv, R1 (radial weights on the matrix engine) or R0 (spline tables in the kernels):
-        "auto" takes R1 for convs with at least 1024 columns from 2^18 edges, widest first, while their
+        "auto" takes R1 for convs with at least 1024 columns from R1_MIN_EDGES edges, widest first, while their
         R and dE/dR buffers stay within ``r1_budget`` bytes."""
         E16, budget = self.g["E16"], self.r1_budget
         for c in self.conv_list:
@@ -947,7 +952,7 @@ class GaudiModel:
         for c in sorted(self.conv_list, key=lambda c: -c.spec.n_cols):
             if not c.has_r1:
                 continue
-            if not (forced or (c.spec.n_cols >= 1024 and self.g["E_real"] >= 1 << 18)):
+            if not (forced or (c.spec.n_cols >= 1024 and self.g["E_real"] >= self.R1_MIN_EDGES)):
                 continue
             if c.r1_bytes(E16) <= budget and len(self.g["r1_tiles"]) == 1:
                 need = c.r1_bytes(E16)
