@@ -21,7 +21,7 @@ the reasoning behind each idea. The scratch scripts for the probes are in `build
 | K6 | **probed, not pursued on the MME:** the R GEMM is bound by its fp32 output | [1M,64]×[64,1280]: fp32 3.40 ms, bf16 3.35 ms (2.8e-3 error), split bf16 ×3 3.55 ms (7e-6), ×6 3.62 ms (6e-7) |
 | W1 | open: needs a distilled inner model (training, outside the engine) | DMTS reports 3.7–5.6× with MACE-OFF |
 | W2 | **partly done:** batch neighbour lists on a thread pool (`build_graph`, all backends) | 16 structures of 108 atoms in one batch: 1.54 → 0.94 ms each (one at a time 1.78 ms with fused plans); pipelining host prep against the card still open |
-| W3 | **partly done:** recipe disk cache, tuner count cache | model load 22 → 5.1 s; first step at a known shape in a fresh process 181 → 102 ms (864 atoms); atom-count buckets for many sizes in one process still open (each new size compiles 58–62 recipes, 74–168 ms) |
+| W3 | **done:** recipe disk cache, tuner count cache, atom-count buckets for batches | model load 22 → 5.1 s; first step at a known shape in a fresh process 181 → 102 ms (864 atoms); new random batches 78–92 → 24.6 ms (54 recipes compiled over 6 batches instead of 318–358) |
 | W4 | open: needs halo hooks in `GaudiModel` and a transport | |
 
 ## Where the time goes now

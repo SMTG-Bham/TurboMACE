@@ -28,6 +28,10 @@ from .runtime import Buffers, runtime
 from .tune import best_backward_recv, best_backward_recv_r1
 
 
+# atom-count bucket granularity (GaudiModel.node_bucket): multiples of 2^(floor(log2 n) - this)
+NODE_BUCKET_SHIFT = 2
+
+
 def balanced_chunks(ptr: np.ndarray, n_chunks: int) -> np.ndarray:
     """Row boundaries so that each chunk holds about the same number of edges (+1 per row)."""
     n = len(ptr) - 1
@@ -610,6 +614,10 @@ class GaudiModel:
         self.symcon_wf = symcon_wf
         self.plans = plans
         self.fuse_plans = True  # plan segments fused into a few recipes once a key is reused (see _step)
+        # atom-count buckets (_pad_nodes): "batch" pads batched graphs (compute with a list), True every
+        # graph from given edges, False none; single structures and skin lists are never padded
+        self.node_buckets = "batch"
+        self._node_sel = None
         self._plans: Dict[tuple, tuple] = {}
         self._rec_split = None
         self._topo = None  # receiver/sender grouping of the last skin list (see _graph_edges_host)
@@ -737,6 +745,50 @@ class GaudiModel:
         q = max(1024, 1 << max(0, int(np.log2(E)) - 5))
         return -(-E // q) * q
 
+    @staticmethod
+    def node_bucket(n: int) -> int:
+        """Padded atom count of one element: n rounded up to a multiple of max(4, 2^(floor(log2 n) -
+        NODE_BUCKET_SHIFT)), at most 25% more with the default shift 2 (see :meth:`_pad_nodes`; 6 random
+        mixed batches of 230-490 atoms compiled 54 recipes with shift 2, 181 with 3, 318-358 unpadded)."""
+        if n <= 0:
+            return 0
+        q = max(4, 1 << max(0, int(np.log2(n)) - NODE_BUCKET_SHIFT))
+        return -(-n // q) * q
+
+    def _pad_nodes(self, out: dict, N: int, E: int, species: np.ndarray):
+        """Pad every element's block of the (element-sorted) graph to :meth:`node_bucket` atoms with
+        isolated nodes (no edges), so that recipes and launch plans are reused by graphs whose atom counts
+        fall in the same buckets (each new size otherwise compiles about 60 recipes, 70-170 ms). Rewrites
+        the receiver CSR, the senders and, if present, the sender CSR in ``out``; returns (padded
+        species, N_b) and sets ``_node_sel`` (padded index of every real node) for :meth:`_finish`."""
+        els, starts, counts = np.unique(species, return_index=True, return_counts=True)
+        padded = np.array([self.node_bucket(int(c)) for c in counts])
+        Nb = int(padded.sum())
+        if Nb == N:
+            self._node_sel = None
+            return species, N
+        shift = np.concatenate([[0], np.cumsum(padded - counts)[:-1]])  # pads before each block
+        sel = np.arange(N) + np.repeat(shift, counts)
+        species_b = np.repeat(els, padded).astype(species.dtype)
+        snd = out["snd"]
+        if E:
+            snd[:E] = sel[snd[:E]]
+        for name in ("rptr", "sptr"):
+            old = np.array(out[name][: N + 1])
+            new = self._pinned(name, Nb + 1, np.int32)
+            # real nodes keep their ranges; pads sit at the end of their element's block with empty ranges
+            nxt = np.empty(Nb + 1, np.int32)
+            nxt[sel] = old[:N]
+            block_end = old[np.concatenate([starts[1:], [N]])]
+            for b, (s0, n_real, n_pad) in enumerate(zip(np.cumsum(padded) - padded, counts, padded)):
+                nxt[s0 + n_real: s0 + n_pad] = block_end[b]
+            nxt[Nb] = old[N]
+            new[:] = nxt
+            out[name] = new
+        self._node_sel = sel
+        self._local_elements(species_b)
+        return species_b, Nb
+
     def _out_arrays(self, N: int, E: int, order: bool = False) -> dict:
         """Pinned graph arrays for E edges padded to Eb = edge_bucket(E); pad edges are filled by
         :meth:`_pad_edges`."""
@@ -775,6 +827,7 @@ class GaudiModel:
 
     def _graph_host(self, atoms):
         """Host part of :meth:`_graph`: (perm, species, arguments of :meth:`_upload`)."""
+        self._node_sel = None
         sp_in = self.species_of(atoms.numbers)
         perm = np.argsort(sp_in, kind="stable")
         species = sp_in[perm]
@@ -801,7 +854,8 @@ class GaudiModel:
         self._upload(*up)
         return perm, species
 
-    def _graph_edges_host(self, positions, species_in, sender, receiver, shifts, version: int = -1):
+    def _graph_edges_host(self, positions, species_in, sender, receiver, shifts, version: int = -1,
+                          pad_nodes: bool = False):
         """Host part of :meth:`_graph_edges`: (perm, species, arguments of :meth:`_upload`).
 
         A graph with a ``version`` >= 0 (a Verlet-skin list, which keeps its version between rebuilds)
@@ -812,6 +866,7 @@ class GaudiModel:
         kept and only vectors and spline locations are recomputed (tmg_graph_vec)."""
         sp_in = np.asarray(species_in, np.int32)
         topo = self._topo
+        self._node_sel = None
         N, E = len(sp_in), len(np.asarray(sender))
         if not (self.reuse_topology and topo is not None and version >= 0 and topo["version"] == version
                 and topo["N"] == N and topo["E"] == E and np.array_equal(topo["species_in"], sp_in)):
@@ -867,6 +922,8 @@ class GaudiModel:
             out["rptr"][:] = 0
             out["sptr"][:] = 0
         self._pad_edges(out, E)
+        if pad_nodes and E:
+            species, N = self._pad_nodes(out, N, E, species)
         return perm, species, (out, N, E, species, False)
 
     def _upload(self, out: dict, N: int, E: int, species: np.ndarray, defer_sender: bool = False) -> None:
@@ -1454,14 +1511,22 @@ class GaudiModel:
     def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):
         """Evaluate a prebuilt graph (``turbomace.model.Graph``: input atom order, any edge order,
         Cartesian shifts; e.g. from the ASE calculator's skin list) like :meth:`compute`."""
+        batch = len(cells) > 1
         perm, sp, up = self._graph_edges_host(g.positions, g.species, g.sender, g.receiver, g.shifts,
-                                              version=int(getattr(g, "version", -1)) if len(cells) == 1 else -1)
+                                              version=-1 if batch else int(getattr(g, "version", -1)),
+                                              pad_nodes=self.node_buckets is True or (self.node_buckets == "batch"
+                                                                                      and batch))
         system = np.asarray(g.system, np.int64)[perm]
         return self._finish(perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single)
 
     def _finish(self, perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single):
         B = len(cells)
         node_e, F, W = self._step(up, sp, forces or stress)
+        if self._node_sel is not None:  # padded graph (_pad_nodes): the real nodes only
+            sel = self._node_sel
+            node_e = node_e[sel]
+            F = F[sel] if F is not None else None
+            W = W[sel] if W is not None else None
         out = {"energy": np.bincount(system, node_e, minlength=B)}
         N = len(perm)
         if node_energy:

@@ -371,3 +371,33 @@ def test_skin_live_edges(model):
         assert abs(a.get_potential_energy() - b.get_potential_energy()) / n < 1e-7
         assert np.abs(a.get_stress() - b.get_stress()).max() < 1e-7
     assert model.g["E_real"] < len(model._topo["order"])  # skin edges were dropped
+
+
+def test_batch_atom_buckets(model):
+    """Batched graphs padded to atom-count buckets (isolated pad nodes, dropped from the results) give
+    the unpadded results; batches of different sizes in the same buckets reuse every recipe."""
+    from ase.build import bulk
+
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    m0.node_buckets = False
+    assert model.node_buckets == "batch"
+    batch = []
+    for k, (el, n) in enumerate((("Cu", 2), ("Ni", 3), ("Al", 2), ("Cu", 3))):
+        a = bulk(el, "fcc", a=3.6, cubic=True) * (n, n, 2)
+        if k % 2:
+            a.numbers[:5] = 13
+        a.rattle(0.03, seed=k)
+        batch.append(a)
+    r, r0 = model.compute(batch), m0.compute(batch)
+    assert model._node_sel is not None and m0._node_sel is None
+    assert np.array_equal(r["energy"], r0["energy"]) and np.array_equal(r["forces"], r0["forces"])
+    assert np.abs(r["stress"] - r0["stress"]).max() < 1e-12
+    smaller = [a.copy() for a in batch]
+    del smaller[0][[0, 1]]  # two atoms fewer: the same atom buckets
+    n0 = len(model.rt._nodes)
+    model.compute(smaller)
+    n1 = len(model.rt._nodes)
+    m0.compute(smaller)
+    assert n1 - n0 < len(model.rt._nodes) - n1  # fewer new recipes than the unpadded model needs

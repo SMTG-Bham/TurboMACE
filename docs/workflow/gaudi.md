@@ -453,6 +453,15 @@ their lists on a thread pool (`neighbors._batch_lists`; shared by every backend)
 lists, a batch of 16 in 15.2 ms, that is 0.94 ms per 108-atom structure (1.78 ms one at a time with
 fused plans, 2.49 before).
 
+**Atom-count buckets for batches (7 November, `GaudiModel.node_buckets`, default "batch").** Recipes are
+compiled per shape, so every batch with new atom counts compiled about 60 recipes. Batched graphs now
+pad each element's block to `node_bucket` atoms (a multiple of 2^(floor(log2 n) − 2), at most 25% more)
+with isolated nodes: no edges, removed from the results (`_pad_nodes`, `_node_sel`). Results are
+bitwise the same. For 6 new random mixed batches of 230–490 atoms without the disk cache, a new batch
+takes 24.6 ms against 78–92 ms, compiling 54 recipes in all against 318–358. `node_buckets=True` pads
+single graphs from given edges too; single structures and skin lists are never padded, since their
+size is fixed.
+
 **Skin lists: stored grouping and live edges (7 November).** The ASE calculator keeps a Verlet-skin list
 whose graph `version` changes only on a rebuild. `_graph_edges_host` groups a new version once (receiver
 CSR, sender grouping, element order) into private arrays (`_topo`). Every call then computes the
