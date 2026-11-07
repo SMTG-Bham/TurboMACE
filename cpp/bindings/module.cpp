@@ -289,5 +289,10 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 
   bind_cuda_engine<CudaEngine>(m, "CudaEngine");
   bind_cuda_engine<CudaEngineF32>(m, "CudaEngineF32");
+  // NVRTC cubin cache (TM_KERNEL_CACHE), for tests
+  m.def("_kernel_cache_dir", &cuda_kernel_cache_dir);
+  m.def("_kernel_cache_key", &cuda_kernel_cache_key, nb::arg("source"), nb::arg("name"), nb::arg("architecture"),
+        nb::arg("header_name"), nb::arg("header_source"), nb::arg("extra_options") = std::vector<std::string>());
+  m.def("_kernel_cache_stats", &cuda_kernel_cache_stats);
 #endif
 }
