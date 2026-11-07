@@ -53,9 +53,11 @@ plots below are generated from the archived results by `python -m bench.report`.
 Small systems on CUDA (under 256 atoms) replay a captured CUDA graph automatically, which removes kernel
 launch overhead; batching many small structures is still much faster than calling them one by one.
 
-In fp64 on CUDA, convolution backward passes whose specialised kernel needs very many registers run as two
-kernels, each over part of the paths (`TM_CONV_SPLIT`): about 3% faster from 100k atoms on MACE-OMAT-0 medium,
-no change at 1000 atoms. In fp32 splitting was slower, so it is not used.
+In fp64 on CUDA, the convolution's backward passes are tuned automatically (`TM_CONV_SPLIT`): the sender pass
+runs as two kernels, each over part of the paths, from about 4000 atoms, and the receiver pass works on one
+channel per thread where it would take two. MACE-OMAT-0, MPA-0 and MACE-OFF23 medium calls are 4-7% faster from
+10k atoms to 1M, MACE-OFF23 small 2-3%; at 1000 atoms and below the device time is the same or lower. fp32
+keeps its kernels (splitting was slower there).
 
 ## Choosing settings for memory
 
