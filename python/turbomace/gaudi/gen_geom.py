@@ -18,7 +18,8 @@ interval and offset (``runtime.graph_prep``). On the card:
 Device layouts (dims fastest first, float32 unless noted):
     vec   [E, 3]      rows x, y, z: component k of edge e at k * E + e
     Ys    [E, 16]     harmonic m of edge e at m * E + e (transposed to the convs' [16, E] on the card)
-    gT_c  [E, 64]     conv c's per-edge reduction vector, transposed: lane i of edge e at i * E + e
+    gT_c  [E, k]      the lanes of conv c's per-edge reduction vector that dE/dvec reads, as rows of
+                      edges (selected and transposed by a GEMM): row r of edge e at r * E + e
     g     [E, 3]      dE/dvec, rows x, y, z
     F     [3, N]      forces, node n at 3 n + k
     V     [6, N]      per-node virial, node n at 6 n + j
@@ -121,8 +122,9 @@ def generate_geometry(lmax: int = 3) -> Tuple[str, Dict]:
 
 def generate_dvec(lanes: Sequence[Tuple[Sequence[int], int]], inv_h: float, lmax: int = 3,
                   n_dt: int = 0) -> Tuple[str, Dict]:
-    """Kernel computing g = dE/dvec as [E, 6] (rows x, y, z, x, y, z). ``lanes``: per conv, (lane of harmonic m for m = 0..15 or
-    -1 where the conv does not read it, lane of dE/dt or -1 when it comes from a dt array). ``n_dt``
+    """Kernel computing g = dE/dvec as [E, 6] (rows x, y, z, x, y, z). ``lanes``: per conv, (row of gT_c
+    holding harmonic m for m = 0..15 or -1 where the conv does not read it, row of dE/dt or -1 when it
+    comes from a dt array). ``n_dt``
     dE/dt arrays of the R1 path are added: [nbk, 64] (gen_conv.generate_radial_hidden with strided=True,
     transposed), edges k * nbk .. (k + 1) * nbk - 1 in row 16 (k // 4) + k % 4, nbk a multiple of 64.
     Arguments: vec, gT_0..gT_{c-1}, dt_0..dt_{n_dt-1}, g, G, per, nbk."""

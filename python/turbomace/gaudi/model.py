@@ -16,7 +16,7 @@ Spline tables are cubic Hermite fits of the program's exact radial MLP on a unif
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -511,6 +511,8 @@ class GaudiModel:
         self.g: Optional[dict] = None
         self.device, self.radial, self.precision, self.dispersion = "hpu", "spline", "fp32", None
         self._sv_cache: Dict[tuple, Dict[str, np.ndarray]] = {}
+        self._eyes: Dict[int, int] = {}
+        self._sel: Dict[tuple, Tuple[int, tuple, int]] = {}
         self._sv_ex, self._sv_dev_key, self._sv_dev = None, None, {}
         self.spline_tol = None
 
@@ -629,8 +631,20 @@ class GaudiModel:
         self.dY, self.dV6 = b.get("Y", 16 * E * 4), b.get("v6", 6 * E * 4)
         rt.launch(rt.node(self.k_geo, *self._eg, [([E, 3], "f32"), ([E, 16], "f32"), ([E, 6], "f32")], 1),
                   [self.dVec, Ys, v6s])
-        rt.launch(rt.transpose(E, 16), [Ys, self.dY])
-        rt.launch(rt.transpose(E, 6), [v6s, self.dV6])
+        self._to_rows(Ys, self.dY, E, 16)
+        self._to_rows(v6s, self.dV6, E, 6)
+
+    def _eye(self, n: int) -> int:
+        a = self._eyes.get(n)
+        if a is None:
+            a = self._eyes[n] = self.buf.put(f"eye{n}", np.eye(n, dtype=np.float32))
+        return a
+
+    def _to_rows(self, src: int, dst: int, E: int, k: int) -> None:
+        """[k rows of E] (column-major per edge) -> [E rows of k]: a transpose done as the GEMM
+        src^T I on the matrix engine (exact: one nonzero term per output). The built-in transpose
+        node is 3-10x slower for these shapes (docs/workflow/gaudi.md)."""
+        self.rt.launch(self.rt.gemm(E, k, k, True, False), [src, self._eye(k), dst])
 
     def _choose_radial(self) -> None:
         """Per conv, R1 (radial weights on the matrix engine) or R0 (spline tables in the kernels):
@@ -654,20 +668,33 @@ class GaudiModel:
         per-edge gradients left on the card by the backward pass."""
         rt, b, g = self.rt, self.buf, self.g
         N, E = g["N"], g["E"]
-        gts = []
+        # per conv, the lanes dE/dvec reads (16 harmonics and dE/dt of 64), picked and transposed to rows
+        # of edges in one GEMM, S^T gyr^T, with S a 0/1 selection matrix
+        gts, rows = [], []
         for k, conv in enumerate(self.conv_list):
-            gt = b.get(f"gT{k}", 64 * E * 4)
-            rt.launch(rt.transpose(64, E), [conv.gyr, gt])
-            gts.append(gt)
+            lane, ldt = conv.harmonic_lanes()
+            key = (k, tuple(lane), ldt)
+            if key not in self._sel:
+                sel = [ln for ln in lane if ln >= 0] + ([ldt] if ldt >= 0 else [])
+                S = np.zeros((64, len(sel)), np.float32)
+                S[sel, np.arange(len(sel))] = 1.0
+                pos = {ln: r for r, ln in enumerate(sel)}
+                self._sel[key] = (b.put(f"sel{k}_{int(conv.r1)}", S),
+                                  ([pos[ln] if ln >= 0 else -1 for ln in lane], pos[ldt] if ldt >= 0 else -1), len(sel))
+            S, rw, ns = self._sel[key]
+            gt = b.get(f"gT{k}", ns * E * 4)
+            rt.launch(rt.gemm(ns, 64, E, True, True), [S, conv.gyr, gt])
+            gts.append((gt, ns))
+            rows.append(rw)
         gs, g6 = b.get("gs", 6 * E * 4), b.get("g6", 6 * E * 4)
         dts = [c.dt for c in self.conv_list if c.r1]
-        k_dvec = rt.kernel(gen_geom.generate_dvec([c.harmonic_lanes() for c in self.conv_list], 1.0 / self.h,
-                                                  self.lmax, len(dts))[0])
+        k_dvec = rt.kernel(gen_geom.generate_dvec(rows, 1.0 / self.h, self.lmax, len(dts))[0])
         nb = self.g["E16"] // 16
-        tens = [([E, 3], "f32")] + [([E, 64], "f32")] * len(gts) + [([nb, 64], "f32")] * len(dts) + [([E, 6], "f32")]
+        tens = ([([E, 3], "f32")] + [([E, ns], "f32") for _, ns in gts] + [([nb, 64], "f32")] * len(dts)
+                + [([E, 6], "f32")])
         space, sc = self._eg
-        rt.launch(rt.node(k_dvec, space, sc + [nb], tens, len(tens) - 1), [self.dVec, *gts, *dts, gs])
-        rt.launch(rt.transpose(E, 6), [gs, g6])
+        rt.launch(rt.node(k_dvec, space, sc + [nb], tens, len(tens) - 1), [self.dVec, *[a for a, _ in gts], *dts, gs])
+        self._to_rows(gs, g6, E, 6)
         F, V = b.get("F", 3 * N * 4), b.get("Vir", 6 * N * 4)
         node = rt.node(self.k_force, [g["nnch"]], [], [
             ([6, E], "f32"), ([6, E], "f32"), ([N + 1], "i32"), ([E], "i32"), ([N + 1], "i32"),
