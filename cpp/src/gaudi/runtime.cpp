@@ -675,6 +675,23 @@ __attribute__((visibility("default"))) int tmg_graph_prep_edges(
   });
 }
 
+// Slot order of the strided R1 hidden-layer backward (gen_conv.strided_slots): dst[16 b + i] =
+// src[r_i nb + b] with r_i = 4 (i % 4) + i / 4, for an int32 and a float32 array of 16 nb entries.
+__attribute__((visibility("default"))) int tmg_strided_slots(int64_t nb, const int32_t* si, const float* sf,
+                                                             int32_t* di, float* df, int32_t n_threads) {
+  return guard([&] {
+    const int T = threads_of(n_threads);
+    par_for(T, [&](int t) {
+      for (int64_t b = nb * t / T; b < nb * (t + 1) / T; ++b)
+        for (int i = 0; i < 16; ++i) {
+          const int64_t src = int64_t(4 * (i % 4) + i / 4) * nb + b;
+          di[16 * b + i] = si[src];
+          df[16 * b + i] = sf[src];
+        }
+    });
+  });
+}
+
 __attribute__((visibility("default"))) int tmg_launch(void* h, const uint64_t* addrs) {
   return guard([&] {
     Node* n = static_cast<Node*>(h);

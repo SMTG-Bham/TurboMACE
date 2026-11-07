@@ -64,6 +64,7 @@ class Runtime:
         L.tmg_neighbors.argtypes = [i64, vp, vp, vp, ctypes.c_double, i32, ctypes.POINTER(i64)]
         L.tmg_graph_prep_edges.argtypes = [i64, i64, vp, vp, vp, vp, ctypes.c_double, i32, i32,
                                            vp, vp, vp, vp, vp, vp, vp, vp]
+        L.tmg_strided_slots.argtypes = [i64, vp, vp, vp, vp, i32]
         L.tmg_graph_prep_last.argtypes = [i64, vp, vp, ctypes.c_double, i32, i32, vp, vp, vp, vp, vp, vp, vp]
         self.L = L
         self._closed = False
@@ -217,6 +218,12 @@ class Runtime:
                                                 int(n_int), self._threads(threads), p(out["vec"]), p(out["erow"]),
                                                 p(out["et"]), p(out["snd"]), p(out["rptr"]), p(out["sedge"]),
                                                 p(out["sptr"]), p(out["order"])))
+
+    def strided_slots(self, si: np.ndarray, sf: np.ndarray, di: np.ndarray, df: np.ndarray, threads: int = 0) -> None:
+        """di, df = si, sf in the strided R1 backward's slot order (gen_conv.strided_slots), threaded."""
+        nb = len(si) // 16
+        self._check(self.L.tmg_strided_slots(nb, si.ctypes.data, sf.ctypes.data, di.ctypes.data, df.ctypes.data,
+                                             self._threads(threads)))
 
     def gemm(self, M: int, K: int, Nc: int, ta: bool = False, tb: bool = False) -> int:
         """Compiled fp32 GEMM C[M, Nc] = op(A) op(B) on the matrix engine (see tmg_gemm); launch (A, B, C)."""

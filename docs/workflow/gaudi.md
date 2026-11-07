@@ -160,26 +160,33 @@ row except the neighbour list and the kernels is gone now):
 - symmetric contraction, layer 1: forward 24.7 ms, backward 19.2 ms (5 parts), about 4 µs per atom;
 - symmetric contraction, layer 2: forward 0.2 ms, backward 0.5 ms.
 
-**R1 in the model (7 November).** `GaudiModel(..., radial_path="R1")` runs the E4 R1 path: the
-last hidden layer h3(r) from a 4096-interval Hermite spline (`hidden_table`,
+**R1 in the model (7 November).** `GaudiModel(..., radial_path=...)` runs the E4 R1 path: the last
+hidden layer h3(r) from a 4096-interval Hermite spline (`hidden_table`,
 `gen_conv.generate_radial_hidden`), R = h3 W on the matrix engine, the conv kernels with
-precomputed R, dE/dR → dE/dh3 by the transposed GEMM, the hidden backward, and
-`generate_radial_dt`, which puts that kernel's dE/dt (16 edges per vector, in reduction-lane order)
-into edge order for dE/dvec. It is as accurate as R0 (3e-8 eV/atom, 1e-6 eV/Å) but slower:
+precomputed R, dE/dR → dE/dh3 by the transposed GEMM and the hidden backward. That kernel leaves
+16 edges' dE/dt per vector in reduction-lane order. With `strided=True` block b holds edges
+k·nb + b instead of 16b + k, so a built-in transpose of its [64, nb] output gives contiguous runs of
+nb edges that dE/dvec reads with vector loads (edges padded to a multiple of 1024). Its erow/et are
+passed permuted (`tmg_strided_slots`), because scalar loads from 16 scattered addresses made the
+kernel 70 ms instead of 1.2 ms at 856k edges; a first scalar kernel that reordered dE/dt cost 5 ms
+per conv for the same reason.
 
-| Atoms | R0 | R1, both convs | R1, layer 2 only |
+Kernel times at 10,976 atoms (each launch synchronised): R0 68.7 ms, R1 on both convs 64.6 ms.
+Layer 2 R0 = forward 12.0 + receiver pass 28.5; R1 = forward 8.2 + receiver pass 21.0 + GEMMs
+2.8 + 3.0 + hidden kernels about 0.9. Layer 1 gains about 1 ms. Steps:
+
+| Atoms | R0 | R1, both convs | R1, layer 2 only (`auto`) |
 |---|---|---|---|
-| 864 | 10.5–10.9 ms | 10.8–11.0 ms | 10.2–10.4 ms |
-| 10,976 | 81.2 ms | 85.8 ms | 82.7 ms |
+| 864 | 9.5–10.1 ms | 10.8–11.2 ms | R0 (under 2^18 edges) |
+| 10,976 | 80.6–81.3 ms | 77.0–78.5 ms | 77.1–77.8 ms |
+| 97,556 | 0.675–0.686 s | does not fit | R0 (layer 2 needs 78 GB); layer 1 alone 0.687–0.700 s |
 
-The E4 gain (about 25% of the conv time) assumed the R GEMMs overlap TPC work inside one graph. In
-the model every kernel and GEMM is its own recipe launch on one stream, so they run back to back
-and R1 only adds work (two GEMMs, the hidden kernels, and 2 × 5 KB per edge of R and dE/dR
-traffic for layer 2). Its buffers are also large: R and dE/dR for both convs are 14 KB per edge,
-107 GB at 97,556 atoms, more than the card (`radial_path="auto"` keeps them within `r1_budget`,
-24 GB by default). R0 therefore stays the default. R1 pays only once its GEMMs overlap other work:
-multi-node recipes (a conv kernel and the next layer's R GEMM in one graph, the dE/dR GEMM with the
-following backward kernels) or a second stream with events.
+R1 accuracy matches R0 (3e-8 eV/atom, 1e-6 eV/Å). The default `radial_path="auto"` takes R1 for
+convs with at least 1024 radial columns from 2^18 edges, while R and dE/dR fit within `r1_budget`
+(24 GB): about 4% for MP-0 medium from roughly 4k to 30k atoms. The E4 estimate (25% of the conv
+time) assumed the R GEMMs overlap TPC work inside one graph. Here every kernel and GEMM is its own
+recipe on one stream, so they run back to back. Overlap (multi-node recipes, or a second stream with
+events) is what would make R1 pay fully.
 
 **Instruction-cache limit (7 November).** The layer-1 symmetric contraction above was 26 ms
 forward and 20 ms backward, 10× its static bundle count. A TPC kernel whose per-node loop body is
@@ -215,8 +222,9 @@ layer-1 symmetric-contraction kernels for about 25 s; later loads reuse `build/g
 - The fp32 tables need the device memory for `[E, …]` buffers; nothing is tiled.
 
 **Next stages (towards G2 exit and G3):**
-1. Overlap the MME with the TPC (multi-node recipes or a second stream), which R1 needs to pay;
-   per-edge gradients without the transposes.
+1. Overlap the MME with the TPC (multi-node recipes or a second stream), which R1 needs to pay
+   fully; per-edge gradients without the transposes; R1 buffers by tiles so the wide layer fits at
+   100k atoms.
 2. Recipe disk cache; device-resident MD/relax drivers and torch-sim (G3).
 
 ## Environment (ASU Sol)

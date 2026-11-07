@@ -159,8 +159,7 @@ class GaudiConv:
         self.ys_r1 = self.bwd_meta_r1["ys"]
         self.lanes_r1 = gen_conv.reduce_lanes(len(self.ys_r1), False)
         self.k_hid_f = rt.kernel(gen_conv.generate_radial_hidden(False)[0])
-        self.k_hid_b = rt.kernel(gen_conv.generate_radial_hidden(True)[0])
-        self.k_dt = rt.kernel(gen_conv.generate_radial_dt()[0])
+        self.k_hid_b = rt.kernel(gen_conv.generate_radial_hidden(True, strided=True)[0])
         return True
 
     def r1_bytes(self, E16: int) -> int:
@@ -223,14 +222,14 @@ class GaudiConv:
             E16, nbk = g["E16"], g["nblk"]
             dh3 = self.buf.get("dh3", E16 * 64 * 4)
             rt.launch(rt.gemm(E16, s.n_cols, 64, False, True), [gR, self.Wl, dh3])
-            gt = self.buf.get("gt", (E16 // 16) * 64 * 4)
-            rt.launch(rt.node(self.k_hid_b, [nbk], [], [
+            nb = E16 // 16
+            gt = self.buf.get("gt", nb * 64 * 4)
+            rt.launch(rt.node(self.k_hid_b, [nbk], [nb], [
                 ([64, self.m.n_int * 4], "f32"), ([E16], "i32"), ([E16], "f32"), ([64, E16], "f32"), ([nbk + 1], "i32"),
-                ([64, 5], "f32"), ([64, 3], "f32"), ([64, E16 // 16], "f32")], 7),
-                [self.hid, m.dErow, m.dEt, dh3, m.dBlocks, self.masks, self.pats, gt])
-            self.dt = self.buf.get("dt", E16 * 4)
-            rt.launch(rt.node(self.k_dt, [nbk], [], [([64, E16 // 16], "f32"), ([nbk + 1], "i32"), ([E16], "f32")], 2),
-                      [gt, m.dBlocks, self.dt])
+                ([64, 5], "f32"), ([64, 3], "f32"), ([64, nb], "f32")], 7),
+                [self.hid, m.dErowS, m.dEtS, dh3, m.dBlocks, self.masks, self.pats, gt])
+            self.dt = self.buf.get("dt", nb * 64 * 4)  # [nb, 64]: edges k nb .. (k + 1) nb - 1 in one row
+            rt.launch(rt.transpose(64, nb), [gt, self.dt])
         if self.sender_grad and need_dH:
             gH = self.buf.get("gH", N * s.rows_in * C * 4)
             node = rt.node(self.k_seg, [g["snch"]], [N], [
@@ -417,16 +416,15 @@ class GaudiModel:
     n_int : int
         Spline intervals over [0, r_max] (default 4096).
     radial_path : str
-        "R0" (default): radial functions from spline tables inside the conv kernels. "R1": the last
-        hidden layer from a spline and R = h3 W on the matrix engine, for every conv whose radial
-        group allows it. "auto": R1 for the convs with most columns while their R and dE/dR buffers
-        stay within ``r1_budget`` bytes. R1 is measured 2-6% slower than R0 here, because each GEMM
-        is its own launch and cannot overlap the TPC kernels (docs/workflow/gaudi.md, "R1 in the
-        model").
+        "R0": radial functions from spline tables inside the conv kernels. "R1": the last hidden
+        layer from a spline and R = h3 W on the matrix engine, for every conv whose radial group
+        allows it. "auto" (default): R1 for convs with at least 1024 radial columns from 2^18 edges,
+        while their R and dE/dR buffers stay within ``r1_budget`` bytes; R0 otherwise (measured in
+        docs/workflow/gaudi.md, "R1 in the model": R1 pays only on the wide layer of large graphs).
     """
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True,
-                 radial_path: str = "R0", r1_budget: int = 24 << 30):
+                 radial_path: str = "auto", r1_budget: int = 24 << 30):
         self.program = program if isinstance(program, Program) else Program.load(program)
         if self.program.meta.get("embedding"):
             raise NotImplementedError("models with a joint embedding (charge, spin, ...) are not supported "
@@ -507,7 +505,8 @@ class GaudiModel:
         self.radial_path, self.r1_budget, self.lmax = radial_path, int(r1_budget), lmax
         if radial_path != "R0":
             for c in self.conv_list:
-                c.has_r1 = c.enable_r1(self.program)
+                if radial_path == "R1" or c.spec.n_cols >= 1024:
+                    c.has_r1 = c.enable_r1(self.program)
         self.k_force = rt.kernel(gen_geom.generate_forces()[0])
         self.g: Optional[dict] = None
         self.device, self.radial, self.precision, self.dispersion = "hpu", "spline", "fp32", None
@@ -531,8 +530,9 @@ class GaudiModel:
         return arr[:n]
 
     def _out_arrays(self, N: int, E: int, order: bool = False) -> dict:
+        Ep = -(-E // 1024) * 1024  # the R1 path reads intervals padded to a multiple of 1024
         out = {"vec": self._pinned("vec", 3 * E, np.float32).reshape(3, E),
-               "erow": self._pinned("erow", E, np.int32), "et": self._pinned("et", E, np.float32),
+               "erow": self._pinned("erow", Ep, np.int32)[:E], "et": self._pinned("et", Ep, np.float32)[:E],
                "snd": self._pinned("snd", E, np.int32), "sedge": self._pinned("sedge", E, np.int32),
                "rptr": np.empty(N + 1, np.int32), "sptr": np.empty(N + 1, np.int32)}
         if order:
@@ -602,18 +602,21 @@ class GaudiModel:
         self.dEt = up("et", out["et"])
         self.dSnd = up("snd", out["snd"])
         self.dSedge = up("sedge", out["sedge"])
-        # R1 path: padded spline intervals (16-edge blocks) and the block ranges per member
-        E16 = -(-E // 16) * 16
+        # R1 path: edges padded to a multiple of 1024 (16-edge blocks, nb a multiple of 64) and the block
+        # ranges per member
+        E16 = -(-E // 1024) * 1024
         nblk16 = E16 // 16
         blocks = np.unique(np.linspace(0, nblk16, self.n_chunks + 1).astype(np.int32))
         self.g.update(E16=E16, nblk=len(blocks) - 1)
         self._choose_radial()
-        if any(c.r1 for c in self.conv_list) and E16 > E:
+        if any(c.r1 for c in self.conv_list):
             for name in ("erow", "et"):
-                base = self._pin[name]
-                base[E:E16] = 0
+                self._pin[name][E:E16] = 0
             self.dErow = up("erow", self._pin["erow"][:E16])
             self.dEt = up("et", self._pin["et"][:E16])
+            ei, ef = self._pinned("erow_s", E16, np.int32), self._pinned("et_s", E16, np.float32)
+            rt.strided_slots(self._pin["erow"][:E16], self._pin["et"][:E16], ei, ef)  # the strided backward's order
+            self.dErowS, self.dEtS = up("erow_s", ei), up("et_s", ef)
         self.dBlocks = b.put("blocks16", blocks)
         self.dRptr = b.put("rptr", rptr)
         self.dSptr = b.put("sptr", sptr)
@@ -631,8 +634,8 @@ class GaudiModel:
 
     def _choose_radial(self) -> None:
         """Per conv, R1 (radial weights on the matrix engine) or R0 (spline tables in the kernels):
-        "auto" takes R1 for the convs with most columns first while their R and dE/dR buffers stay
-        within ``r1_budget`` bytes."""
+        "auto" takes R1 for convs with at least 1024 columns from 2^18 edges, widest first, while their
+        R and dE/dR buffers stay within ``r1_budget`` bytes."""
         E16, budget = self.g["E16"], self.r1_budget
         for c in self.conv_list:
             c.r1 = False
@@ -641,7 +644,8 @@ class GaudiModel:
         for c in sorted(self.conv_list, key=lambda c: -c.spec.n_cols):
             if not c.has_r1:
                 continue
-            if self.radial_path == "R1" or c.r1_bytes(E16) <= budget:
+            if self.radial_path == "R1" or (c.spec.n_cols >= 1024 and self.g["E"] >= 1 << 18
+                                            and c.r1_bytes(E16) <= budget):
                 c.r1 = True
                 budget -= c.r1_bytes(E16)
 
@@ -659,8 +663,10 @@ class GaudiModel:
         dts = [c.dt for c in self.conv_list if c.r1]
         k_dvec = rt.kernel(gen_geom.generate_dvec([c.harmonic_lanes() for c in self.conv_list], 1.0 / self.h,
                                                   self.lmax, len(dts))[0])
-        tens = [([E, 3], "f32")] + [([E, 64], "f32")] * len(gts) + [([E], "f32")] * len(dts) + [([E, 6], "f32")]
-        rt.launch(rt.node(k_dvec, *self._eg, tens, len(tens) - 1), [self.dVec, *gts, *dts, gs])
+        nb = self.g["E16"] // 16
+        tens = [([E, 3], "f32")] + [([E, 64], "f32")] * len(gts) + [([nb, 64], "f32")] * len(dts) + [([E, 6], "f32")]
+        space, sc = self._eg
+        rt.launch(rt.node(k_dvec, space, sc + [nb], tens, len(tens) - 1), [self.dVec, *gts, *dts, gs])
         rt.launch(rt.transpose(E, 6), [gs, g6])
         F, V = b.get("F", 3 * N * 4), b.get("Vir", 6 * N * 4)
         node = rt.node(self.k_force, [g["nnch"]], [], [
