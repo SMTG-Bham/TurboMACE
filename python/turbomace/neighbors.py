@@ -612,7 +612,9 @@ class SkinGraphBuilder:
         -------
         graph : Graph
             Single-system graph with the current positions and shifts. Its ``version`` is unchanged
-            while the list is reused, so the engine keeps its cached graph metadata.
+            while the list is reused, so the engine keeps its cached graph metadata. Its sender,
+            receiver and shift arrays are shared between the graphs of one list (and one cell):
+            treat them as read-only.
         cell : list of numpy.ndarray
             One float64 ``(3, 3)`` cell matrix, in a list for compatibility with :func:`build_graph`.
         pbc : list of numpy.ndarray
@@ -639,7 +641,14 @@ class SkinGraphBuilder:
             self.n_builds += 1
             self.version = next_graph_version() if self.skin > 0 else -1
         ref = self._ref
+        # The int32 index arrays and the Cartesian shifts are made once per list (the shifts again only
+        # when the cell changes) and shared by every graph of that list: per call they cost 60 ms at 8M
+        # edges. Callers must not modify them.
+        if "snd32" not in ref:
+            ref["snd32"], ref["rcv32"] = ref["i"].astype(np.int32), ref["j"].astype(np.int32)
+        if ref.get("shift_cell") is None or not np.array_equal(ref["shift_cell"], cell):
+            ref["shifts"], ref["shift_cell"] = ref["S"] @ cell, cell.copy()
         g = Graph(positions=pos, species=ref["species"], system=np.zeros(len(atoms), dtype=np.int32),
-                  sender=ref["i"].astype(np.int32), receiver=ref["j"].astype(np.int32),
-                  shifts=ref["S"] @ cell, n_systems=1, version=self.version)
+                  sender=ref["snd32"], receiver=ref["rcv32"], shifts=ref["shifts"], n_systems=1,
+                  version=self.version)
         return g, [cell], [pbc]
