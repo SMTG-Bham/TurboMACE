@@ -83,8 +83,12 @@ __attribute__((visibility("default"))) int tmg_free(uint64_t addr) {
   return guard([&] { SYN(synDeviceFree(g_dev->id, addr, 0)); });
 }
 
+void rec_bad();
+void rec_copy(int kind, uint32_t stream, uint64_t src, uint64_t dst, uint64_t bytes);
+void rec_event(int kind, uint32_t stream, uint32_t ev);
 __attribute__((visibility("default"))) int tmg_h2d(const void* host, uint64_t dev, uint64_t bytes) {
   return guard([&] {
+    rec_bad();
     ensure_stage(bytes);
     std::memcpy(g_stage, host, bytes);
     g_dev->h2d(g_stage, dev, bytes);
@@ -94,6 +98,7 @@ __attribute__((visibility("default"))) int tmg_h2d(const void* host, uint64_t de
 
 __attribute__((visibility("default"))) int tmg_d2h(uint64_t dev, void* host, uint64_t bytes) {
   return guard([&] {
+    rec_bad();
     ensure_stage(bytes);
     g_dev->d2h(dev, g_stage, bytes);
     g_dev->sync();
@@ -123,6 +128,8 @@ __attribute__((visibility("default"))) int tmg_d2h_pinned(uint64_t dev, void* pi
   return guard([&] {
     g_dev->d2h(dev, pinned, bytes);
     g_dev->sync();
+    rec_copy(2, 0, dev, uint64_t(pinned), bytes);
+    rec_event(5, 0, 0);
   });
 }
 
@@ -258,6 +265,8 @@ __attribute__((visibility("default"))) int tmg_h2d_pinned(const void* pinned, ui
   return guard([&] {
     g_dev->h2d(pinned, dev, bytes);
     g_dev->sync();
+    rec_copy(1, 0, uint64_t(pinned), dev, bytes);
+    rec_event(5, 0, 0);
   });
 }
 
@@ -767,11 +776,17 @@ __attribute__((visibility("default"))) int tmg_sender_sort(int64_t N, int64_t E,
 // Copies queued on the stream without waiting (pinned host memory, which must stay valid until the
 // stream reaches them; tmg_sync waits).
 __attribute__((visibility("default"))) int tmg_h2d_async(const void* pinned, uint64_t dev, uint64_t bytes) {
-  return guard([&] { g_dev->h2d(pinned, dev, bytes); });
+  return guard([&] {
+    g_dev->h2d(pinned, dev, bytes);
+    rec_copy(1, 0, uint64_t(pinned), dev, bytes);
+  });
 }
 
 __attribute__((visibility("default"))) int tmg_d2h_async(uint64_t dev, void* pinned, uint64_t bytes) {
-  return guard([&] { g_dev->d2h(dev, pinned, bytes); });
+  return guard([&] {
+    g_dev->d2h(dev, pinned, bytes);
+    rec_copy(2, 0, dev, uint64_t(pinned), bytes);
+  });
 }
 
 // Streams: 0 is the device's stream; 1.. are created on first use. Events order work across them
@@ -790,6 +805,21 @@ synStreamHandle stream_of(uint32_t s) {
   return g_streams[s - 1];
 }
 
+// Command recording (experiment): while g_rec is set, every queued launch, copy, event record and
+// wait is appended to g_cmds with its bound tensor infos, so tmg_replay can issue the same step
+// again from C without Python or name lookups (the CUDA-graph analogue). Host pointers and device
+// addresses are replayed as recorded, so the caller must keep them valid and stable.
+struct Cmd {
+  int kind = 0;  // 0 launch, 1 h2d, 2 d2h, 3 record, 4 wait, 5 sync
+  Node* n = nullptr;
+  std::vector<synLaunchTensorInfoExt> info;
+  uint32_t stream = 0, ev = 0;
+  uint64_t src = 0, dst = 0, bytes = 0;
+};
+bool g_rec = false;
+std::vector<Cmd> g_cmds;
+std::vector<std::vector<Cmd>*> g_plans;
+
 __attribute__((visibility("default"))) int tmg_launch_on(void* h, const uint64_t* addrs, uint32_t stream) {
   return guard([&] {
     Node* n = static_cast<Node*>(h);
@@ -798,7 +828,88 @@ __attribute__((visibility("default"))) int tmg_launch_on(void* h, const uint64_t
     auto info = n->recipe->bind(b);
     for (size_t i = 0; i < info.size(); ++i) info[i].tensorName = n->names[i].c_str();
     n->recipe->launch(info, stream_of(stream));
+    if (g_rec) {
+      Cmd c;
+      c.kind = 0;
+      c.n = n;
+      c.info = info;
+      c.stream = stream;
+      g_cmds.push_back(std::move(c));
+    }
   });
+}
+
+__attribute__((visibility("default"))) void tmg_rec_start() {
+  g_rec = true;
+  g_cmds.clear();
+}
+
+// Stop recording; returns a plan handle (or null if nothing was recorded).
+__attribute__((visibility("default"))) void* tmg_rec_stop() {
+  g_rec = false;
+  if (g_cmds.empty()) return nullptr;
+  auto* p = new std::vector<Cmd>(std::move(g_cmds));
+  g_cmds.clear();
+  g_plans.push_back(p);
+  return p;
+}
+
+__attribute__((visibility("default"))) void tmg_plan_free(void* plan) {
+  for (auto& p : g_plans)
+    if (p == plan) p = nullptr;
+  delete static_cast<std::vector<Cmd>*>(plan);
+}
+
+__attribute__((visibility("default"))) uint64_t tmg_plan_size(void* plan) {
+  return plan ? static_cast<std::vector<Cmd>*>(plan)->size() : 0;
+}
+
+// flags bit 0: skip the recorded synchronisations (timing only: host buffers are then read late).
+__attribute__((visibility("default"))) int tmg_replay_ex(void* plan, uint32_t flags) {
+  return guard([&] {
+    for (const Cmd& c : *static_cast<std::vector<Cmd>*>(plan)) {
+      if ((flags & 1) && c.kind == 5) continue;
+      switch (c.kind) {
+        case 0: c.n->recipe->launch(c.info, stream_of(c.stream)); break;
+        case 1: SYN(synMemCopyAsync(stream_of(c.stream), c.src, c.bytes, c.dst, HOST_TO_DRAM)); break;
+        case 2: SYN(synMemCopyAsync(stream_of(c.stream), c.src, c.bytes, c.dst, DRAM_TO_HOST)); break;
+        case 3: SYN(synEventRecord(g_events[c.ev], stream_of(c.stream))); break;
+        case 4: SYN(synStreamWaitEvent(stream_of(c.stream), g_events[c.ev], 0)); break;
+        case 5:
+          g_dev->sync();
+          for (auto s : g_streams) SYN(synStreamSynchronize(s));
+          break;
+      }
+    }
+  });
+}
+
+__attribute__((visibility("default"))) int tmg_replay(void* plan) { return tmg_replay_ex(plan, 0); }
+
+void rec_copy(int kind, uint32_t stream, uint64_t src, uint64_t dst, uint64_t bytes) {
+  if (!g_rec) return;
+  Cmd c;
+  c.kind = kind;
+  c.stream = stream;
+  c.src = src;
+  c.dst = dst;
+  c.bytes = bytes;
+  g_cmds.push_back(std::move(c));
+}
+
+uint64_t g_rec_bad = 0;
+void rec_bad() {
+  if (g_rec) ++g_rec_bad;
+}
+__attribute__((visibility("default"))) uint64_t tmg_rec_bad() { return g_rec_bad; }
+
+void rec_event(int kind, uint32_t stream, uint32_t ev) {
+  if (!g_rec) return;
+  Cmd c;
+  c.kind = kind;
+  c.stream = stream;
+  c.ev = ev;
+  g_cmds.push_back(std::move(c));
 }
 
 __attribute__((visibility("default"))) int tmg_launch(void* h, const uint64_t* addrs) {
@@ -808,7 +919,10 @@ __attribute__((visibility("default"))) int tmg_launch(void* h, const uint64_t* a
 // Record event ``ev`` (created on first use) on ``stream``; make ``stream`` wait for event ``ev``.
 // Queued copy on stream ``stream`` (pinned host memory; see tmg_h2d_async).
 __attribute__((visibility("default"))) int tmg_h2d_on(const void* pinned, uint64_t dev, uint64_t bytes, uint32_t stream) {
-  return guard([&] { SYN(synMemCopyAsync(stream_of(stream), uint64_t(pinned), bytes, dev, HOST_TO_DRAM)); });
+  return guard([&] {
+    SYN(synMemCopyAsync(stream_of(stream), uint64_t(pinned), bytes, dev, HOST_TO_DRAM));
+    rec_copy(1, stream, uint64_t(pinned), dev, bytes);
+  });
 }
 
 __attribute__((visibility("default"))) int tmg_record(uint32_t ev, uint32_t stream) {
@@ -819,6 +933,7 @@ __attribute__((visibility("default"))) int tmg_record(uint32_t ev, uint32_t stre
       g_events.push_back(e);
     }
     SYN(synEventRecord(g_events[ev], stream_of(stream)));
+    rec_event(3, stream, ev);
   });
 }
 
@@ -826,11 +941,13 @@ __attribute__((visibility("default"))) int tmg_wait(uint32_t stream, uint32_t ev
   return guard([&] {
     if (ev >= g_events.size()) throw std::runtime_error("tmg_wait: event never recorded");
     SYN(synStreamWaitEvent(stream_of(stream), g_events[ev], 0));
+    rec_event(4, stream, ev);
   });
 }
 
 __attribute__((visibility("default"))) int tmg_sync_all() {
   return guard([&] {
+    rec_event(5, 0, 0);
     g_dev->sync();
     for (auto s : g_streams) SYN(synStreamSynchronize(s));
   });
@@ -845,6 +962,10 @@ __attribute__((visibility("default"))) void tmg_node_free(void* h) {
 // runtime registers it with atexit). Releasing the device from static destructors can hang.
 __attribute__((visibility("default"))) int tmg_shutdown() {
   return guard([&] {
+    for (auto* p : g_plans) delete p;  // plans point at nodes
+    g_plans.clear();
+    g_cmds.clear();
+    g_rec = false;
     for (auto* p : g_nodes) delete p;
     g_nodes.clear();
     for (auto e : g_events) synEventDestroy(e);

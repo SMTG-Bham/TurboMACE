@@ -76,6 +76,12 @@ class Runtime:
         L.tmg_sender_sort.argtypes = [i64, i64, vp, vp, vp, i32]
         L.tmg_h2d_async.argtypes = [vp, u64, u64]
         L.tmg_d2h_async.argtypes = [u64, vp, u64]
+        L.tmg_rec_stop.restype = vp
+        L.tmg_replay.argtypes = [vp]
+        L.tmg_replay_ex.argtypes = [vp, u32]
+        L.tmg_plan_size.argtypes, L.tmg_plan_size.restype = [vp], u64
+        L.tmg_plan_free.argtypes = [vp]
+        L.tmg_rec_bad.restype = u64
         self.L = L
         self._closed = False
         self._check(L.tmg_init(os.path.join(d, "libtm_bench.so").encode()))
@@ -324,6 +330,32 @@ class Runtime:
     def sync(self) -> None:
         """Wait for every stream."""
         self._check(self.L.tmg_sync_all())
+
+    # command recording (experiment; docs/workflow/gaudi-ideas.md, H1)
+    def record_start(self) -> None:
+        """Record every queued launch, copy, event and synchronisation from now on (they still run)."""
+        self.L.tmg_rec_start()
+
+    def record_stop(self) -> int:
+        """Stop recording and return a plan handle (0 if nothing was recorded). Raises if a staged copy
+        (``h2d``/``d2h``, which cannot be replayed) was made while recording."""
+        bad = int(self.L.tmg_rec_bad())
+        plan = self.L.tmg_rec_stop() or 0
+        if bad != getattr(self, "_rec_bad", 0):
+            self._rec_bad = bad
+            if plan:
+                self.L.tmg_plan_free(plan)
+            raise GaudiError("staged copies were made while recording; the plan would be incomplete")
+        return plan
+
+    def replay(self, plan: int, skip_sync: bool = False) -> None:
+        """Issue a recorded plan again: same recipes, tensor addresses and host pointers, so every buffer
+        must still be allocated and every pinned input already written. ``skip_sync`` drops the recorded
+        synchronisations (timing only)."""
+        self._check(self.L.tmg_replay_ex(plan, 1 if skip_sync else 0))
+
+    def plan_free(self, plan: int) -> None:
+        self.L.tmg_plan_free(plan)
 
     def close(self) -> None:
         """Destroy the recipes and release the device (registered with atexit)."""
