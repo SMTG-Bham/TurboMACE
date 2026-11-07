@@ -96,6 +96,7 @@ Set these before starting Python (they are read once per process).
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory details. |
 | `TM_ISA=base\|v3\|v4` | x86-64 CPUs: force the baseline, AVX2 (`v3`) or AVX-512 (`v4`) build of the CPU engine. Default: the best the CPU supports. |
 | `TM_JIT=0` | CUDA and Metal: use the generic kernels instead of compiling model-specialised ones (slower; for debugging). |
+| `TM_KERNEL_CACHE=dir` | CUDA: directory of the on-disk cache of compiled model-specialised kernels. Default `$XDG_CACHE_HOME/turbomace/kernels`, else `~/.cache/turbomace/kernels`; `TM_KERNEL_CACHE=0` turns the cache off. Entries are keyed by the kernel source, GPU architecture, compiler options and NVRTC version, so the directory can be shared between models, GPUs, processes and MPI ranks; unreadable or corrupt entries are recompiled. Delete the directory to clear it. |
 | `TM_GRAPH=0` / `TM_GRAPH=1` | CUDA: force graph replay off or on. Default: on for systems under 256 atoms. |
 | `TM_SYMCON_JIT_MAX=n` | CUDA: largest symmetric contraction compiled as a specialised kernel (default 20000 terms); larger ones use the generic kernels with a warning. |
 | `TM_TILE_KEEP=0/1` | CUDA: initial value of `model.engine.keep_tiles` (replay or keep values in tiled layers; default automatic). |
