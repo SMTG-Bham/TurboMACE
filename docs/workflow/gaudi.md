@@ -438,6 +438,16 @@ ASE velocity Verlet, ms per step, with launch plans where they apply:
 | 864 | 7.63 | 8.06 | 8.85 |
 | 2,916 | 17.92 | 20.45 | 22.23 |
 
+At 97,556 atoms (8.4M listed, 7.6M live edges) an MD step took 645–773 ms at first: the skin builder
+rebuilt its int32 index arrays and Cartesian shifts every call (80 ms; now made once per list,
+`SkinGraphBuilder`, all backends) and `tmg_graph_live` read the shifts, receivers and senders through the
+stored permutation (random 24-byte gathers: 48 + 95 ms). With them stored in the grouped order (the
+shifts re-permuted only when their array changes, that is with the cell) the two phases take 8 + 29 ms.
+The MD step is now 458–463 ms (`_step` 381 ms, host graph 56 ms, skin check 3 ms), against 437 ms for
+a fresh `compute()` that pays its 62–73 ms neighbour search every call. The next gain at this size is
+the geometry on the card: the per-step uploads of vectors and spline locations (152 MB) and the host
+pass would become a positions upload (2.3 MB).
+
 `GaudiModel.reuse_topology = False` regroups every step.
 
 **Speed-up ideas.** [gaudi-ideas.md](gaudi-ideas.md) ranks the next ideas (launch plans,

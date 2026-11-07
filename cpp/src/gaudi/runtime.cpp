@@ -756,7 +756,7 @@ __attribute__((visibility("default"))) int tmg_graph_prep_edges(
     sender_sort(T, N, E, rcv, order, rptr);
     par_for(T, [&](int b) {
       for (int64_t e = E * b / T; e < E * (b + 1) / T; ++e) {
-        const int64_t o = order[e], i = rcv[o], j = sn[o];
+        const int64_t o = order ? order[e] : e, i = rcv[o], j = sn[o];
         double r2 = 0;
         for (int q = 0; q < 3; ++q) {
           const double v = pos[3 * i + q] - pos[3 * j + q] + shift[3 * o + q];
@@ -783,7 +783,7 @@ __attribute__((visibility("default"))) int tmg_graph_vec(int64_t E, const double
     const int T = threads_of(n_threads);
     par_for(T, [&](int b) {
       for (int64_t e = E * b / T; e < E * (b + 1) / T; ++e) {
-        const int64_t o = order[e], i = rcv[o], j = sn[o];
+        const int64_t o = order ? order[e] : e, i = rcv[o], j = sn[o];
         double r2 = 0;
         for (int q = 0; q < 3; ++q) {
           const double v = pos[3 * i + q] - pos[3 * j + q] + shift[3 * o + q];
@@ -800,7 +800,8 @@ __attribute__((visibility("default"))) int tmg_graph_vec(int64_t E, const double
 // receiver CSR ``rptr_f``, sender grouping ``sedge_f``/``sptr_f`` of all E_f edges): edges with
 // r < r_cut, in their stored order, with their receiver CSR, senders, sender elements, vectors and
 // spline locations, and the sender grouping filtered from the stored one (relative order kept, so it
-// equals a stable sort of the live edges). Edges at or beyond r_cut contribute exactly zero, so the
+// equals a stable sort of the live edges). A null ``order`` means rcv, sn and shift are already in
+// stored order (sequential reads). Edges at or beyond r_cut contribute exactly zero, so the
 // compacted graph gives the same sums with fewer terms. ``live`` is int32 scratch of E_f entries.
 // Two phases, because the vector layout's stride is the padded live count: phase 1 marks the live
 // edges and writes ``rptr`` and the live count ``e_live``; phase 2 writes everything else.
@@ -819,7 +820,7 @@ __attribute__((visibility("default"))) int tmg_graph_live(
       for (int64_t n = N * b / T; n < N * (b + 1) / T; ++n) {
         int32_t c = 0;
         for (int64_t e = rptr_f[n]; e < rptr_f[n + 1]; ++e) {
-          const int64_t o = order[e], i = rcv[o], j = sn[o];
+          const int64_t o = order ? order[e] : e, i = rcv[o], j = sn[o];
           double r2 = 0;
           for (int q = 0; q < 3; ++q) {
             const double v = pos[3 * i + q] - pos[3 * j + q] + shift[3 * o + q];
@@ -845,7 +846,7 @@ __attribute__((visibility("default"))) int tmg_graph_live(
             live[e] = -1;
             continue;
           }
-          const int64_t o = order[e], i = rcv[o], j = sn[o];
+          const int64_t o = order ? order[e] : e, i = rcv[o], j = sn[o];
           double r2 = 0;
           for (int q = 0; q < 3; ++q) {
             const double v = pos[3 * i + q] - pos[3 * j + q] + shift[3 * o + q];

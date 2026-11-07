@@ -324,18 +324,21 @@ class Runtime:
 
     def graph_vec(self, pos, rcv, snd, shift, order, h: float, n_int: int, out: dict, threads: int = 0) -> None:
         """Edge vectors and spline locations of a topology grouped earlier by :meth:`graph_prep_edges`
-        (``order`` from that call); writes out["vec"], out["erow"], out["et"]."""
+        (``order`` from that call, or None when rcv, snd and shift are already in that order); writes
+        out["vec"], out["erow"], out["et"]."""
         pos = np.ascontiguousarray(pos, np.float64)
         shift = np.ascontiguousarray(shift, np.float64).reshape(-1, 3)
-        p = lambda a: a.ctypes.data
-        self._check(self.L.tmg_graph_vec(len(order), p(pos), p(rcv), p(snd), p(shift), p(order), float(h), int(n_int),
-                                         self._threads(threads, len(order)), p(out["vec"]), p(out["erow"]),
+        p = lambda a: a.ctypes.data if a is not None else None
+        n = len(rcv)
+        self._check(self.L.tmg_graph_vec(n, p(pos), p(rcv), p(snd), p(shift), p(order), float(h), int(n_int),
+                                         self._threads(threads, n), p(out["vec"]), p(out["erow"]),
                                          p(out["et"]), out["vec"].shape[1]))
 
     def graph_live(self, phase: int, topo: dict, pos, shift, h: float, n_int: int, r_cut: float, out: dict,
                    threads: int = 0) -> int:
-        """Live edges (r < r_cut) of a stored skin-list topology (``topo``: rcv, snd, order, rptr_f,
-        sedge_f, sptr_f, live scratch, elem) into ``out`` (tmg_graph_live). Phase 1 marks them and writes
+        """Live edges (r < r_cut) of a stored skin-list topology (``topo``: receivers ``rs`` and senders ``ss``
+        in stored order, rptr_f, sedge_f, sptr_f, live scratch, elem; ``shift`` in stored order) into
+        ``out`` (tmg_graph_live). Phase 1 marks them and writes
         out["rptr"], returning the live count; phase 2 (``out`` laid out for that count) writes the rest."""
         pos = np.ascontiguousarray(pos, np.float64)
         shift = np.ascontiguousarray(shift, np.float64).reshape(-1, 3)
@@ -348,8 +351,8 @@ class Runtime:
             vec, erow, et, snd, sedge, sptr = (out[k] for k in ("vec", "erow", "et", "snd", "sedge", "sptr"))
             esp, stride = out.get("esp"), out["vec"].shape[1]
         el = topo["elem"] if esp is not None else None
-        self._check(self.L.tmg_graph_live(phase, len(topo["rptr_f"]) - 1, len(topo["order"]), p(pos), p(topo["rcv"]),
-                                          p(topo["snd"]), p(shift), p(topo["order"]), p(topo["rptr_f"]),
+        self._check(self.L.tmg_graph_live(phase, len(topo["rptr_f"]) - 1, len(topo["order"]), p(pos), p(topo["rs"]),
+                                          p(topo["ss"]), p(shift), None, p(topo["rptr_f"]),
                                           p(topo["sedge_f"]), p(topo["sptr_f"]), float(h), int(n_int), float(r_cut),
                                           self._threads(threads, len(topo["order"])), p(vec), p(erow), p(et), p(snd),
                                           p(out["rptr"]), p(sedge), p(sptr), stride, p(el), p(esp), p(topo["live"]),

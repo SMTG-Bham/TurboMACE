@@ -832,15 +832,20 @@ class GaudiModel:
                     "rcv": np.ascontiguousarray(rcv, np.int32), "snd": np.ascontiguousarray(snd, np.int32),
                     "order": full["order"], "rptr_f": full["rptr"], "sedge_f": full["sedge"], "sptr_f": full["sptr"],
                     "elem": np.ascontiguousarray(lsp, np.int32).copy(), "live": np.empty(E, np.int32)}
+                topo["rs"] = np.ascontiguousarray(topo["rcv"][topo["order"]])  # stored order
+                topo["ss"] = np.ascontiguousarray(topo["snd"][topo["order"]])
         if topo is not None:
             perm, species = topo["perm"], topo["species"]
             pos = np.ascontiguousarray(np.asarray(positions, np.float64)[perm])
             self._local_elements(species)
+            if topo.get("shift_src") is not shifts:  # shifts in stored order (sequential reads)
+                topo["sh"] = np.ascontiguousarray(np.asarray(shifts, np.float64).reshape(-1, 3)[topo["order"]])
+                topo["shift_src"] = shifts
             if self.live_edges:
                 rptr = self._pinned("rptr", N + 1, np.int32)
-                E = self.rt.graph_live(1, topo, pos, shifts, self.h, self.n_int, self.r_max, {"rptr": rptr})
+                E = self.rt.graph_live(1, topo, pos, topo["sh"], self.h, self.n_int, self.r_max, {"rptr": rptr})
                 out = self._out_arrays(N, E)
-                self.rt.graph_live(2, topo, pos, shifts, self.h, self.n_int, self.r_max, out)
+                self.rt.graph_live(2, topo, pos, topo["sh"], self.h, self.n_int, self.r_max, out)
             else:
                 out = self._out_arrays(N, E)
                 out["rptr"][:] = topo["rptr_f"]
@@ -849,7 +854,7 @@ class GaudiModel:
                 out["sptr"][:] = topo["sptr_f"]
                 if "esp" in out:
                     out["esp"][:E] = topo["elem"][out["snd"][:E]]
-                self.rt.graph_vec(pos, topo["rcv"], topo["snd"], shifts, topo["order"], self.h, self.n_int, out)
+                self.rt.graph_vec(pos, topo["rs"], topo["ss"], topo["sh"], None, self.h, self.n_int, out)
             self._pad_edges(out, E)
             return perm, species, (out, N, E, species, False)
         out = self._out_arrays(N, E, order=True)
