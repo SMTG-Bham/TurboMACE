@@ -67,7 +67,7 @@ def count_source(src: str, cflags: str = "-O2") -> int:
 
 
 def best_backward_recv(spec, radial: str, sender_grad: bool = True, prefetch: bool = True,
-                       orders=("chain", "ilp", "lgroup"), gr_offset: bool = False):
+                       orders=("chain", "ilp", "lgroup", "lgroup2"), gr_offset: bool = False):
     """Generate the receiver pass in every (order, interleave) combination and return
     (source, meta) of the one with the fewest static bundles; meta["candidates"] lists all counts.
     About one second of compile time per candidate."""

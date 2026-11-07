@@ -289,7 +289,7 @@ def generate_forward(spec: ConvSpec, radial: str = "spline", reg_acc: int = 0,
 # --------------------------------------------------------------------------------------------------
 
 
-ORDERS = ("chain", "ilp", "rr", "lgroup")
+ORDERS = ("chain", "ilp", "rr", "lgroup", "lgroup2")
 
 
 def backward_terms(spec: ConvSpec):
@@ -366,8 +366,8 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
       f"U terms={len(u_keys)}, h rows={len(h_rows)}")
     # "lgroup" declares U volatile: otherwise tpc-clang hoists the loop-invariant U loads out of the
     # edge loop and spills a second copy of U, which with the staging arrays overflows the 80 KB VLM.
-    w(f"{'volatile ' if order == 'lgroup' else ''}__local__ float64 U[{len(u_keys) * ncb}];")
-    if order == "lgroup":
+    w(f"{'volatile ' if order in ('lgroup', 'lgroup2') else ''}__local__ float64 U[{len(u_keys) * ncb}];")
+    if order in ("lgroup", "lgroup2"):
         w(f"__local__ float64 hs[{len(h_rows) * ncb}];  // this edge's sender rows")
         w(f"__local__ float64 pv[{max(n_p, 1)}];  // this edge's P rows")
         w("__local__ float64 gv[16];  // this edge's dE/dY partial vectors")
@@ -441,8 +441,9 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
     w("        cy[1] = ed;")
     for m in ys:
         w(f"        cy[0] = {m}; const float y{m} = s_f32_ld_g((__global__ float*)gen_addr(cy, Y));")
-    if order == "lgroup":
-        _emit_lgroup(spec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb, n_blocks, spline, sender_grad, interleave)
+    if order in ("lgroup", "lgroup2"):
+        _emit_lgroup(spec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb, n_blocks, spline, sender_grad, interleave,
+                     cb_interleave=order == "lgroup2")
     else:
         gy_set = set()
         gr_set = False
@@ -576,15 +577,21 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
 
 
 def _emit_lgroup(spec: ConvSpec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb: int, n_blocks: int, spline: bool,
-                 sender_grad: bool, interleave: bool = True) -> None:
+                 sender_grad: bool, interleave: bool = True, cb_interleave: bool = False) -> None:
     """Receiver-pass edge body grouped by harmonic block (order "lgroup").
 
     Every instruction reads one harmonic block (sh_off), so dE/dY[m] only receives terms from the
     instructions of m's block. Working through the blocks one at a time keeps at most 2l+1 dE/dY
     accumulators live (7 instead of 16); they go to VLM (gv) when the block is done. The edge's sender
     rows are staged in VLM (hs) and P accumulates in registers per (block, channel block), flushed into
-    VLM (pv) and stored to HBM at the end of the edge."""
+    VLM (pv) and stored to HBM at the end of the edge.
+
+    ``cb_interleave`` ("lgroup2"): the 64-channel blocks' statements of a harmonic block are emitted
+    interleaved line by line (their chains are independent; tpc-clang does not reorder them itself)
+    and each channel block has its own dE/dY accumulators, summed when the block is done, so the Gy
+    chains are half as long."""
     roff_in = spec.roff_in
+    w_outer = w
     for (bi, m1), i in hidx.items():
         w(f"        ch[1] = N * {roff_in[bi]} + sn * {2 * spec.in_l[bi] + 1} + {m1};")
         for cb in range(ncb):
@@ -598,8 +605,14 @@ def _emit_lgroup(spec: ConvSpec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb: int,
         ks = groups[sh]
         gms = sorted({m for (kk, _, m) in u_keys if kk in ks})
         gy_set = set()
-        w(f"        {{  // harmonic block at {sh}: instructions {ks}")
+        w_outer(f"        {{  // harmonic block at {sh}: instructions {ks}")
+        streams = []
         for cb in range(ncb):
+            lines: List[str] = []
+            w = lines.append if cb_interleave else w_outer
+            if cb_interleave:
+                gy_set = set()
+            gyn = (lambda m, cb=cb: f"Gy{m}_{cb}") if cb_interleave else (lambda m: f"Gy{m}")
             rows = sorted({hidx[(spec.instrs[k].in_block, m1)] for k in ks for (kk, m1, _) in u_keys if kk == k})
             for i in rows:
                 w(f"        const float64 hh{i}_{cb} = hs[{i * ncb + cb}];")
@@ -639,9 +652,10 @@ def _emit_lgroup(spec: ConvSpec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb: int,
                         if t < len(terms[m1]):
                             m = terms[m1][t][0]
                             if m in gy_set:
-                                w(f"        Gy{m} = v_f32_mac_b({nm('x', m1)}, {nm('u', m1, t)}, Gy{m}, 0, 1, 0);")
+                                w(f"        {gyn(m)} = v_f32_mac_b({nm('x', m1)}, {nm('u', m1, t)}, {gyn(m)}, 0, 1, 0);")
                             else:
-                                w(f"        Gy{m} = {nm('x', m1)} * {nm('u', m1, t)};")
+                                w(f"        float64 {gyn(m)} = {nm('x', m1)} * {nm('u', m1, t)};" if cb_interleave else
+                                  f"        Gy{m} = {nm('x', m1)} * {nm('u', m1, t)};")
                                 gy_set.add(m)
                 for j, m1 in enumerate(m1s):
                     h = f"hh{hidx[(bi, m1)]}_{cb}"
@@ -670,8 +684,20 @@ def _emit_lgroup(spec: ConvSpec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb: int,
                 else:
                     w(f"        pv[{slot}] = Pq{pi}_{cb};")
                     p_written.add((pi, cb))
-        for m in gms:
-            w(f"        gv[{m}] = Gy{m};")
+            if cb_interleave:
+                streams.append(lines)
+        w = w_outer
+        if cb_interleave:  # the channel blocks' statements, line by line
+            n = max(len(x) for x in streams)
+            for i in range(n):
+                for x in streams:
+                    if i < len(x):
+                        w(x[i])
+            for m in gms:
+                w(f"        gv[{m}] = " + " + ".join(f"Gy{m}_{cb}" for cb in range(ncb)) + ";")
+        else:
+            for m in gms:
+                w(f"        gv[{m}] = Gy{m};")
         w("        }")
     if sender_grad:
         for pi in range(len(h_rows)):

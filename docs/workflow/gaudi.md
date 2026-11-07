@@ -267,7 +267,12 @@ at 864 atoms). The sender sort must cover the real edges only: with the pads in,
 **Next stages (towards G2 exit and G3):**
 1. The conv receiver passes (the layer-2 one is about 40% of the device time): 30–40% of their
    bundles are stall NOPs; software-pipelining the per-edge reduction tail into the next edge is
-   the open idea. `-O3` gives the same schedules as `-O2` (checked 7 November).
+   the open idea. Checked 7 November: `-O3` gives the same schedules as `-O2`; emitting the two
+   channel blocks' independent chains interleaved (order `lgroup2`, per-block dE/dY
+   accumulators) spills in layer 2 (1868 bundles against 1013) and wins only for the layer-1 R1
+   pass (242 against 251), so it is a tuner candidate, not a default; register accumulators for
+   the forward kernels are already at their optimum (layer 1 spline 3.84 ms with none, 3.78 with
+   32; layer 2 R1 best with 4).
 2. Recipe disk cache; device-resident MD/relax drivers and torch-sim (G3).
 
 ## Environment (ASU Sol)
