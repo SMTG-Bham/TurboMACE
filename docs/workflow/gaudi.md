@@ -252,6 +252,13 @@ layer-1 symmetric-contraction kernels for about 25 s; later loads reuse `build/g
 256 MB upload on stream 1 completely hides a 12 ms kernel on stream 0. From 2^20 edges the graph
 arrays go up on stream 1 in the order the kernels need them, with events (`tmg_h2d_on`,
 `tmg_record`, `tmg_wait`); smaller graphs keep one stream, where the events cost about 0.3 ms.
+**Never free a device buffer that queued work may still use.** `Buffers.get` freed a buffer when it
+grew; at 97k atoms the R1 tile table grows within the first call (1 tile, then 16) while its first
+upload is still queued, the allocator gave its address to the next buffer, and every later copy on
+stream 1 was dropped without an error (`sync` returned; the sender arrays on the card stayed zero and
+garbage, so the segment sum looped over garbage ranges and never finished: a DFA "signal" dump with
+`compute0` stuck on that recipe). It depended on timing, so the same step had passed before. A growing
+buffer now waits for the card before it is freed (growth happens on first calls and size changes only).
 
 **Changing graphs.** Recipes are compiled per tensor shape, so an exact edge count recompiled
 about 12 of them whenever it changed (every MD step): +13 ms on a 9 ms step at 864 atoms, +4 ms

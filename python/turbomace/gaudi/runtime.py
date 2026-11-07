@@ -341,6 +341,11 @@ class Buffers:
         a, n = self.bufs.get(name, (0, 0))
         if nbytes > n:
             if a and not self.rt._closed:
+                # queued copies or kernels may still use the old buffer: freeing it under them let the
+                # allocator hand its address to the next buffer while a copy was in flight, after which
+                # later copies on stream 1 were silently dropped (the 97k-atom segment sum then read
+                # garbage sender arrays and never finished). Growth is rare, so wait for the card first.
+                self.rt.sync()
                 self.rt.free(a)
             a, n = self.rt.malloc(nbytes), nbytes
             self.bufs[name] = (a, n)
