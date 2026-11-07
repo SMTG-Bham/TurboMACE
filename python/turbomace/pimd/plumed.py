@@ -1,4 +1,4 @@
-"""PLUMED biases on the ring-polymer centroid (#60, #62).
+"""PLUMED biases on the ring-polymer centroid (#60; well-tempered metadynamics #62).
 
 :class:`PlumedBias` gives every walker its own PLUMED context (never shared, never called concurrently) fed with
 the walker's centroids, isotope masses, cell and physical ``kB T``. It returns PLUMED's bias and forces; the driver
@@ -307,7 +307,8 @@ class PlumedBias(CentroidBias):
     # ------------------------------------------------------------------ description and checks
     def _validate(self, temperatures=None):
         texts = [p.read_text() for p in self.inputs]
-        info = [validate_input(t, temperature=None if temperatures is None else float(temperatures[w]))
+        info = [validate_input(t, allow_metad=True,
+                               temperature=None if temperatures is None else float(temperatures[w]))
                 for w, t in enumerate(texts)]
         seen = {}
         for w, d in enumerate(info):

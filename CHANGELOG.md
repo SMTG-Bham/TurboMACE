@@ -6,6 +6,26 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: restricted well-tempered metadynamics with coordinated restart (#62, part of #47)
+
+- **METAD subset:** `PlumedBias` accepts `METAD` with a fixed `SIGMA`, `HEIGHT`, `PACE` and `BIASFACTOR` (> 1),
+  an absolute per-walker `FILE`, and `TEMP` only if it equals the physical temperature.
+  - Rejected: `ADAPTIVE`, grids, multiple or shared walkers, `ACCELERATION`, `CALC_WORK`, `CALC_RCT`, `INTERVAL`,
+    `TAU` and any other keyword.
+  - The run configuration records whether a METAD history is present.
+- **Coordinated checkpoints:** every checkpoint stores a snapshot of each HILLS file (flushed by `doCheckPoint`)
+  beside the atomic state. A restart replaces the live HILLS with it, so newer live history is never combined
+  with an older checkpoint. A non-propagating bootstrap update at the checkpoint step must not change the
+  HILLS file, which PLUMED 2.10.2's first-update rule guarantees; otherwise the run raises.
+- **Validation:**
+  - A fresh run deposits at steps `PACE, 2 PACE, ...` (none at step 0), with first height
+    `HEIGHT gamma/(gamma - 1)`.
+  - Checkpoints just before, on and after a deposition step (PACE = 3), and at PACE = 1, restart to the
+    uninterrupted run's hill times and counts exactly. Centres, heights, biases and trajectories agree to 1e-12,
+    because PLUMED re-reads the hills from text.
+  - Resuming an older checkpoint after the run went on deposits the same hills as the uninterrupted run.
+  - Well-tempered metadynamics widens the sampled centroid distance in a trap.
+
 ### Path-integral MD: batched umbrella windows and the centroid PMF (#61, part of #47)
 
 - **`UmbrellaWindows`:** writes one PLUMED input per window from a template (`{AT}`, `{KAPPA}`, `{DIR}`,

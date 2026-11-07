@@ -193,9 +193,11 @@ Only these actions are accepted; anything else raises before PLUMED starts:
 | `COMBINE` | `ARG`, `COEFFICIENTS`, `POWERS`, `PARAMETERS`, `PERIODIC=NO` |
 | `RESTRAINT` | `ARG`, `AT`, `KAPPA`, `SLOPE` |
 | `PRINT` | `ARG`, `STRIDE`, `FILE`, `FMT` |
+| `METAD` | `ARG`, `SIGMA`, `HEIGHT`, `PACE`, `BIASFACTOR` (> 1), `TEMP` (must equal the physical temperature), `FILE`, `FMT`: fixed-width, fixed-pace well-tempered metadynamics |
 | `ENDPLUMED` | |
 
-Rejected keywords and actions include `COMPONENTS`, grids, `INCLUDE`, `RESTART` (restarts are managed by
+Rejected keywords and actions include adaptive hills (`ADAPTIVE`), grids (`GRID_*`), multiple or shared walkers
+(`WALKERS_*`), `ACCELERATION`, `CALC_WORK`, `CALC_RCT`, `INTERVAL`, `TAU`, `COMPONENTS`, `INCLUDE`, `RESTART` (restarts are managed by
 `pimd`), charge- or energy-dependent CVs, and any other action or keyword. Every `FILE` must be an absolute path,
 and no two walkers may write the same file: a relative path would resolve against the process directory, which
 every walker shares. Inputs that need the potential energy are also refused at run time (`isEnergyNeeded`).
@@ -216,6 +218,36 @@ every walker shares. Inputs that need the potential energy are also refused at r
 PLUMED's own kernel version is read from its log and recorded in the run's configuration. A kernel other than
 2.10.2 warns, since the restart protocol depends on the release. See `build_tools/README.md` for building
 PLUMED 2.10.2 (`PLUMED_KERNEL`).
+
+## Metadynamics on the centroid
+
+Well-tempered metadynamics with a fixed hill width and pace runs through the same `PlumedBias` (one history per
+walker; shared-history walkers are out of scope):
+
+```text
+UNITS LENGTH=A ENERGY=eV TIME=fs
+pt: ...                      # a CV of the centroids, as above
+m: METAD ARG=pt SIGMA=0.05 HEIGHT=0.01 PACE=100 BIASFACTOR=10 FILE=/runs/md/walker_000/HILLS
+PRINT ARG=pt,m.bias STRIDE=100 FILE=/runs/md/walker_000/COLVAR
+```
+
+The history is checkpointed together with the ring polymers:
+
+- **Checkpoints:** at every checkpoint step PLUMED flushes its files, and a snapshot of each HILLS file goes into
+  the checkpoint with the positions, momenta, cached forces and thermostat state. A checkpoint is published only
+  once both are on disk.
+- **Restart:** the snapshot replaces the live HILLS file, so an older checkpoint is never resumed with newer
+  hills. PLUMED then restarts and reads its hills back.
+- **Bootstrap:** a non-propagating update runs at the checkpoint step. PLUMED 2.10.2's metadynamics deposits
+  nothing on its first update, and the run checks that the bootstrap added no hill (it raises otherwise). The
+  bootstrap's forces are discarded, and its PRINT record is excluded from `read_colvar`.
+- **Fresh runs:** a fresh run makes its first PLUMED update at step 0 without a hill, then deposits at steps
+  `PACE, 2 PACE, ...`.
+
+Restarts give the uninterrupted run's hill times and counts exactly. This holds with checkpoints just before, on
+and after a deposition step, and at `PACE=1`. Hill centres, heights, biases and trajectories agree to about
+1e-12, because PLUMED reads the restored hills back from text. The protocol is specific to the tested release
+and input subset; another PLUMED version warns.
 
 ## Umbrella sampling and the centroid PMF
 
