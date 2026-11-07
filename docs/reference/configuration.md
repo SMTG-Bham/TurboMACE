@@ -51,6 +51,7 @@ Set these on `model.engine` after loading; they persist for that model.
 | `checkpointing` | CUDA | `False` | Recompute layer internals in the backward pass: about 1.3x less memory, about 8% slower, identical results. |
 | `auto_checkpoint` | CUDA | `-1` (automatic) | Checkpoint (as `checkpointing`) a call that runs untiled, e.g. with `auto_tile = False`, when its plan does not fit in device memory; `0` never, `1` always. Identical results to `checkpointing`; `checkpoint_active` says what the last call did. |
 | `auto_tile` | CUDA | `True` | Run interaction layers over blocks of atoms when a system does not fit in memory. |
+| `host_offload` | CUDA | `-1` (automatic) | Tiled runs: keep each tiled layer's input features in pinned host memory during the layer's backward pass, which frees about 2.5 KB of device memory per atom (MACE-OMAT-0 medium, fp32) for as much host memory, at about 7% of speed. Automatic: only when no tile size fits without it and host memory has room; `0` never, `1` always. Identical results; `host_offload_active` says what the last call did. Not used with domain decomposition. |
 | `tile_rows` | CUDA | `0` (automatic) | Fix the tile size. |
 | `memory_report()` | CUDA, CPU | | Memory in use by category. |
 | `release_workspace()` | CUDA, CPU | | Free the per-call buffers until the next call. |
@@ -101,6 +102,7 @@ Set these before starting Python (they are read once per process).
 | `TM_SYMCON_JIT_MAX=n` | CUDA: largest symmetric contraction compiled as a specialised kernel (default 20000 terms); larger ones use the generic kernels with a warning. |
 | `TM_TILE_KEEP=0/1` | CUDA: initial value of `model.engine.keep_tiles` (replay or keep values in tiled layers; default automatic). |
 | `TM_AUTO_CKPT=0/1` | CUDA: initial value of `model.engine.auto_checkpoint` (never or always checkpoint untiled calls; default: only when the untiled plan does not fit). |
+| `TM_H_OFFLOAD=0/1` | CUDA: initial value of `model.engine.host_offload` (never or always keep tiled layers' inputs in host memory for their backward pass; default: only when no tile size fits without it). |
 | `TM_REX_MB=n` | CPU, exact radial network: largest per-edge weight store in MB (default a quarter of the physical memory); above it a slower path that stores nothing is used. |
 | `TM_EEQ_MAX_BYTES=n` | CPU D4 dispersion: largest dense charge-model matrix (default half of the physical memory); above it `RuntimeError`. |
 | `TM_TIMING=1` | Metal: one line per call with host, encoding and GPU times. |

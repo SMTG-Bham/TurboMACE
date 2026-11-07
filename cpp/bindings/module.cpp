@@ -54,6 +54,8 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_rw("checkpointing", &Engine::checkpointing, &Engine::set_checkpointing)
       .def_prop_rw("auto_checkpoint", &Engine::auto_checkpoint, &Engine::set_auto_checkpoint)
       .def_prop_ro("checkpoint_active", &Engine::checkpoint_active)
+      .def_prop_rw("host_offload", &Engine::host_offload, &Engine::set_host_offload)
+      .def_prop_ro("host_offload_active", &Engine::host_offload_active)
       .def_prop_rw("tile_rows", &Engine::tile_rows, &Engine::set_tile_rows)
       .def_prop_rw("auto_tile", &Engine::auto_tile, &Engine::set_auto_tile)
       .def_prop_rw("keep_tiles", &Engine::keep_tiles, &Engine::set_keep_tiles)

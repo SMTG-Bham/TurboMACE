@@ -73,15 +73,22 @@ notebook up to early November 2026.
       smaller
       tile lists), keeping the replayed values when memory allows, fewer launches per tile (CUDA graphs per
       tile shape).
-- [ ] Tiled capacity (W1): at the limit the node arena is 4.57 KB/atom fp32 = layer-2 conv input H (2.0),
-      its gradient (2.0, from layer 2's backward to layer 1's) and the skip connection's gradient (0.5). H and
-      dE/dH cannot share a buffer by splitting layer 2's backward into a receiver sweep and a sender sweep: the
-      sender sweep needs each tile's dE/dO, which needs the replayed conv forward (symcon's backward reads the
-      2048-wide linear(conv(H))), so H stays live to the last tile. Options needing a design decision: (a) H to
-      pinned host memory for layer 2's backward, each tile gathering its senders' rows (zero-copy) into a
-      compact buffer with remapped sender indices (about 2 KB/atom of host RAM, PCIe cost per tile); (b) spatial
-      node order across species and a rolling per-row lifetime of H/dE/dH; (c) the skip gradient recomputed in
-      layer 1's tiles from the kept 16-wide readout input (a backward replay of layer 2's readout ops).
+- [ ] Tiled capacity after the host offload (W1 follow-up, `engine.host_offload`): the node arena is 3.07 KB/atom
+      fp32 at the limit, peaking in layer 1's forward (its input 0.5, layer 2's input H 2.0 being written, the
+      skip connection 0.5); 25.0M atoms of SrTiO3 fit on an A100-80. Left: (1) the row fetch is 7-8% of a call
+      and runs on the compute stream; prefetching tile t+1's misses on the second stream while tile t computes
+      needs tile t+1's sender lists (and regenerated edges) early, i.e. double-buffered `ts_*`/`tile_snd` with lazy
+      lists; (2) near the limit the chooser falls back to 1k-row tiles (24.1M: 147 s per call, 22M with 32k rows:
+      88 s) because the estimate is conservative and `regrow_tiles` never runs when every call has a new graph
+      (jittered positions change Ne, so the choice is redone); (3) the caller's neighbour list (20 bytes per edge)
+      plus the graph build (16) is now about 36 bytes per edge at prepare_graph; (4) the earlier options (b)
+      spatial node order across species with a rolling per-row lifetime of H/dE/dH and (c) the skip gradient
+      recomputed in layer 1's tiles remain possible.
+      Tried and not kept: H and dE/dH stored in 16 bits at rest (fp32 compute), which would save 1-2 KB/atom.
+      Against fp64 on rattled SrTiO3 (1080 atoms; budget 2e-4 eV/A max force, fp32 today 5.7e-6): bf16 H and
+      dE/dH 1.6e-2 eV/A and NVE drift 7-10x fp32; fp16 2.2e-3; fp16 scaled by 2^10 on dE/dH only 4.9e-4 (passes
+      on water, 1.2e-4). Energy and stress pass in every format. No overflow (scaling changes nothing): the error
+      is the mantissa. Real tiled bf16 kernels matched the emulation to 4e-8 eV/A.
 - [ ] Conv backward is 61% of an untiled call (receiver pass 37%, sender pass 25%). A warp-per-edge receiver
       pass was tried and was slower (599 vs 472 ms at 400k atoms); see PERF_NOTES.
 - [ ] Multi-system batches with tiling are covered by the variant checks only on small systems; check

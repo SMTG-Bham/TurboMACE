@@ -6,6 +6,39 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Host offload of tiled layers' inputs (W1 follow-up)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; three calls with jittered
+positions, as `bench.plan.capacity` probes).
+
+- **Tiled layers' conv inputs wait in pinned host memory during their backward pass** (`engine.host_offload`,
+  default `-1`: only when no tile size fits under the tile chooser's estimate and margin and host memory has
+  room, so nothing changes below that; `0` never, `1` always; `TM_H_OFFLOAD=0/1` sets the initial mode;
+  `engine.host_offload_active` says what the last call did). A tiled layer's input is copied to host memory after
+  its last forward reader, beside the rest of the forward pass on a second stream, and its device buffer ends
+  there; each tile of the layer's backward fetches its senders' rows into a device cache whose slots persist from
+  tile to tile, so each row crosses PCIe about once per species block of tiles (3.0 rows per atom, about 24 GB/s),
+  and the conv reads them through remapped senders. Layer 1's input (the embedding projection) is offloaded
+  instead of recomputed. Bit-identical outputs at a fixed tile size, fp32 and fp64. If host memory is short or
+  the pinned allocation fails, the call plans without it (out of memory as before). Not used with a domain halo.
+- Node arena at the limit 4.57 -> 3.07 KB/atom (peak device memory 3.36 KB/atom at 25.0M atoms, everything
+  included), for 2.5 KB/atom of pinned host memory (64 GB at 25.0M atoms). Tiled capacity 17.10M -> 25.0M atoms
+  (25.0M ran with 83.9 of 85.1 GB in use; larger sizes not probed).
+  22.05M atoms take 88 s per call with 32k-row tiles (the old limit, 17.1M atoms, took 97 s with 1k-row tiles);
+  24.1M atoms 147 s and 25.0M atoms 152 s with 1k-row tiles. fp64: 12.0M atoms in 95 s (8192-row tiles, 6.6 KB/atom
+  device peak, 5 KB/atom host).
+- Cost where it is forced at a fixed tile size: 12.0M atoms with 8192-row tiles 45.7 -> 49.3 s per call
+  (+7.7%), 4.0M atoms +6.7% of device time (the row fetch, not overlapped with compute). The CUDA benchmark matrix
+  is within 1.2% of the unchanged build (no case uses the offload).
+- The device graph build peaks at 16 instead of 32 bytes per edge (the edge sort in CUB's double-buffer mode,
+  its inputs freed before the senders are allocated; the same stable sort). With the caller's neighbour list
+  (20 bytes per edge) it had limited the graphs `prepare_graph` could build to about 19M atoms of SrTiO3.
+- With the offload, the tile chooser counts the graph arrays a fully tiled plan frees before it allocates
+  (receivers, sender transpose, and the senders and image shifts when they are regenerated): 32k-row instead of
+  1k-row tiles at 18-22M atoms.
+- New tests `test_host_offload_is_bit_identical` (three variants, fp32 and fp64, replaying and keeping layers,
+  graph replay) and `test_host_offload_capacity_configuration` (with lazy tile lists and regenerated edges).
+
 ### CUDA memory per atom (W1 capacity)
 
 Measured on an A100-80 (MACE-OMAT-0 medium, SrTiO3, fp32, energy + forces + stress; slope of the peak device

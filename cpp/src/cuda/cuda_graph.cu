@@ -305,23 +305,35 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   DBuf<int64_t> elem;
   key_offsets(st, N, g.species.p, n_keys, elem);
   if (split) k_mod32<<<nblocks(N, 256), 256, 0, st>>>(N, E.n_elements, g.species.p);
-  // edges: stable by internal receiver
-  k1.ensure(size_t(std::max<int64_t>(Ne, 1)));
-  v1.ensure(size_t(std::max<int64_t>(Ne, 1)));
-  g.receiver.ensure(size_t(Ne));
-  g.sender.ensure(size_t(Ne));
-  g.edge_perm.ensure(size_t(Ne));
-  if (Ne) {
-    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv.p, k1.p);
-    sort_pairs(st, Ne, N - 1, k1.p, g.receiver.p, iota.p, g.edge_perm.p);
-    CK(cudaMemcpyAsync(v1.p, g.edge_perm.p, size_t(Ne) * sizeof(int32_t), cudaMemcpyDeviceToDevice, st));
-    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, v1.p, sender, inv.p, g.sender.p);
-  }
-  key_offsets(st, Ne, g.receiver.p, N, g.row_ptr);
   // per-system node lists (the sender transpose and per-system edge lists are added on first use)
   g.sys_nodes.ensure(size_t(N));
   sort_pairs(st, N, S - 1, g.system.p, perm.p, iota.p, g.sys_nodes.p);
   key_offsets(st, N, g.system.p, S, g.sys_node_ptr);
+  // edges: stable by internal receiver. The sort ping-pongs between the key/value inputs and the outputs (CUB's
+  // double-buffer mode: no extra 8 bytes per edge of temporaries), and its inputs are freed before the senders are
+  // allocated, so the build peaks at 16 bytes per edge instead of 32 (W1 follow-up; the same stable sort).
+  k1.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  g.receiver.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  g.edge_perm.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  if (Ne) {
+    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv.p, k1.p);
+    cub::DoubleBuffer<int32_t> keys(k1.p, g.receiver.p), vals(iota.p, g.edge_perm.p);
+    size_t tb = 0;
+    CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, keys, vals, int(Ne), 0, key_bits(N - 1), st));
+    {
+      DBuf<char> tmp;
+      tmp.ensure(std::max<size_t>(tb, 1));
+      CK(cub::DeviceRadixSort::SortPairs(tmp.p, tb, keys, vals, int(Ne), 0, key_bits(N - 1), st));
+    }
+    if (keys.Current() != g.receiver.p) std::swap(k1, g.receiver);  // the sorted keys ended in the other buffer
+    if (vals.Current() != g.edge_perm.p) std::swap(iota, g.edge_perm);
+  }
+  k1 = DBuf<int32_t>();  // (cudaFree waits for the sort)
+  iota = DBuf<int32_t>();
+  (void)v1;
+  g.sender.ensure(size_t(Ne));
+  if (Ne) k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, g.edge_perm.p, sender, inv.p, g.sender.p);
+  key_offsets(st, Ne, g.receiver.p, N, g.row_ptr);
   g.has_transpose = g.has_sys_edges = false;
   g.has_receiver = true;
   // host copies: element ranges and row_ptr

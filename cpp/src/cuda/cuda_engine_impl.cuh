@@ -317,7 +317,7 @@ struct CudaEngineImpl {
   // schedule, so buffers that are never live together overlap (#22). A gradient is zeroed when its
   // lifetime starts: before the backward of its first writer (zero_before) or before the backward pass.
   DBuf<fp> arena;
-  int64_t plan_key[6] = {-1, -1, -1, -1, -1, -1};
+  int64_t plan_key[7] = {-1, -1, -1, -1, -1, -1, -1};
   int64_t arena_used = 0;  // elements of the arena the current plan needs
   std::vector<std::vector<std::pair<fp*, int64_t>>> zero_before;  // per op
   std::vector<std::pair<fp*, int64_t>> zero_init;
@@ -522,6 +522,11 @@ struct CudaEngineImpl {
     tile_r = DBuf<double>();
     tile_dvec = DBuf<double>();
     tile_gr = DBuf<fp>();
+    for (auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd, &h_cnt,
+                    &h_head})
+      *b = DBuf<int32_t>();
+    h_stat = DBuf<unsigned long long>();
+    h_tmp = DBuf<char>();  // (the pinned host buffer is host memory: kept for the next call)
     plan_key[0] = -1;
     drop_graph();
   }
@@ -580,6 +585,53 @@ struct CudaEngineImpl {
   bool choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows);
   int64_t tiled_need(int64_t N, int64_t Ne, bool grads, int64_t rows);  // bytes of a tiled plan (dry run)
   int64_t choose_tile_rows(int64_t N, int64_t Ne, bool grads);
+  // Host offload of tiled layers' conv inputs (cuda_offload.cu). A tiled layer's input H (graph-sized; the
+  // replayed conv forward and the receiver pass read it at the senders of every tile) is copied to pinned host
+  // memory once its last forward reader has run, so its device buffer is free during the layer's backward; each
+  // tile then fetches the rows of its senders into a device cache (one slot per row, kept across tiles, so rows
+  // shared with the previous tile are not fetched again) and the conv reads H there through remapped senders.
+  // h_mode -1: only when no tile size fits without it (the tile chooser's estimate and margin; default),
+  // 0 never, 1 whenever tiled with gradients. Same results (bit-identical at a fixed tile size).
+  int h_mode = [] {
+    const char* e = std::getenv("TM_H_OFFLOAD");
+    return e ? (std::string(e) == "0" ? 0 : 1) : -1;
+  }();
+  bool h_offload = false;  // this call: plan with the offload (choose_tile_rows / choose_offload)
+  bool h_chosen = false;   // choose_tile_rows' offload decision for its key
+  int64_t h_key[5] = {-1, -1, -1, -1, -1};  // choose_offload (fixed tile rows)
+  bool h_key_chosen = false;
+  struct HOff {
+    int v = -1, seg = -1, from = -1, after = -1;  // value, tiled segment, op after which to copy / to join
+    int64_t host_off = 0;                         // elements into h_host
+  };
+  std::vector<HOff> h_list;          // what the current plan offloads (host_offload_active: non-empty)
+  std::vector<int> h_seg;            // per tiled segment: index into h_list, or -1
+  std::vector<fp*> h_cache_glob;     // per value: its device row cache (node arena, the layer's backward only)
+  int64_t h_cap = 0;                 // cache rows: the most distinct senders of any tile
+  int64_t h_host_need = 0, h_aux_need = 0;  // pinned host bytes; device bytes besides the arena (plan, also dry)
+  fp* h_host = nullptr;              // pinned host buffer (mapped), h_host_n elements
+  fp* h_host_dev = nullptr;          // its address on the device
+  size_t h_host_n = 0;
+  DBuf<int32_t> h_slot, h_owner, h_stamp, h_miss, h_midx, h_free, h_fidx, h_flist, h_csp, h_csnd, h_cnt, h_head;
+  DBuf<unsigned long long> h_stat;  // rows fetched in the current block (TM_DEBUG)
+  DBuf<char> h_tmp;
+  std::map<int64_t, int64_t> h_nsnd;  // tile rows -> most distinct senders of a tile (graph version h_nsnd_key)
+  int64_t h_nsnd_key[2] = {-1, -1};
+  int h_bound = -1;  // value whose cached rows the conv reads in the current tile (-1: none)
+  const fp* h_buf = nullptr;
+  const int32_t* h_snd_v = nullptr;  // cache slot of each edge's sender, indexed by the global edge id
+  cudaStream_t h_stream = nullptr;   // device-to-host copies run beside the forward pass
+  std::vector<cudaEvent_t> h_ev;     // per h_list entry: copy may start, copy done
+  int64_t h_senders(int64_t rows);   // most distinct senders of a tile of `rows` receivers
+  int64_t h_held() const;            // device bytes of the offload's own buffers
+  bool h_host_room(int64_t bytes) const;
+  bool h_ensure_host(int64_t bytes);  // false: no room or the pinned allocation failed
+  void h_free_host();
+  void h_store(int op);              // after op's forward (or its tiled block): start / join copies
+  void h_begin(int k);               // before the tiled backward block of h_list[k]: empty cache
+  void h_tile(const Tile& t, int tid, int k);  // fetch this tile's sender rows, bind them for the conv
+  void h_end(int k);                 // after that block (TM_DEBUG: rows fetched)
+  bool choose_offload(int64_t N, int64_t Ne, bool grads, int64_t rows);
   // exact radial MLP (#23): Wm/dWm are graph-sized per exact radial op whatever the tiling, plus one shared
   // forward scratch of at most CRadial::chunk_edges edges; rex_need(E, Ne) is the planned total, rex_held(E) what
   // is allocated now
@@ -600,6 +652,8 @@ struct CudaEngineImpl {
       }
       cudaStreamSynchronize(gstream);
     }
+    if (h_stream) cudaStreamSynchronize(h_stream);
+    h_bound = -1;
     cudaStreamSynchronize(user);
     drop_graph();
     version = -1;
@@ -613,7 +667,11 @@ struct CudaEngineImpl {
     cudaSetDevice(device);
     cudaStreamSynchronize(stream);
     if (gstream) cudaStreamSynchronize(gstream);
+    if (h_stream) cudaStreamSynchronize(h_stream);
     drop_graph();
+    if (h_host) cudaFreeHost(h_host);
+    for (cudaEvent_t e : h_ev) cudaEventDestroy(e);
+    if (h_stream) cudaStreamDestroy(h_stream);
     ops.clear();  // modules cannot be unloaded while kernels/graph launches are still in flight
     if (blas) cublasDestroy(blas);
     if (ev_in) cudaEventDestroy(ev_in);
