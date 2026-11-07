@@ -122,15 +122,15 @@ addresses (shifting every allocation in one process changes nothing) or recipe c
 
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
 |---|---|---|---|---|
-| 108 (8,424) | 3.0 ms | 36k | | |
-| 864 (67,394), Z path on layer 1, R1 on layer 2 | 6.5 ms | 133k | 0.173 s | about 4 ms |
-| 10,976 (856,166), Z path on layer 1, R1 on layer 2 (split receiver pass) | 54.5 ms | 202k | 0.813 s | about 30–45 ms |
-| 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles (split) | 0.451 s | 216k | 8.50 s | about 0.25–0.37 s |
+| 108 (8,424) | 3.1 ms | 35k | | |
+| 864 (67,394), Z path on layer 1, R1 on layer 2 | 6.55 ms | 132k | 0.173 s | about 4 ms |
+| 10,976 (856,166), Z path on layer 1, R1 on layer 2 (split receiver pass) | 53.6 ms | 205k | 0.813 s | about 30–45 ms |
+| 97,556 (7.6M), Z path on layer 1, R1 on layer 2 by tiles (split) | 0.449 s | 218k | 8.50 s | about 0.25–0.37 s |
 
 Reproduce with `python bench/gaudi/ef_steps.py` (one JSON line per fixture: errors, radial path
-per conv, step times; 7 November, gaudi003, module 6, a node shared with other jobs (load average
-about 28 on 152 CPUs); at the start of the day the same node gave 3.2 ms, 8.1 ms, 68.7 ms and
-0.565 s).
+per conv, step times; 7 November, gaudi003, module 6, best of 6; a node shared with other jobs (load
+average about 28 on 152 CPUs), so medians are 1–3% higher (3.10, 6.70, 55.9, 462 ms); at the start
+of the day the same node gave 3.2 ms, 8.1 ms, 68.7 ms and 0.565 s).
 
 The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a
 batched-relaxation fit of 3 ms + 3.75 µs/atom, and 2.57 µs/atom for one 400k-atom structure.
@@ -359,8 +359,14 @@ at 864 atoms). The sender sort must cover the real edges only: with the pads in,
    so they overlap; erow/et formed on the card from the edge vectors (62 MB less; t then comes from
    float32 r, about twice the present rounding of r); esp packed into a spare field.
 3. The Z receiver kernel (4.8 ns/edge, 36 ms at 97k) is bound by its lane reduction (about 100 of
-   150 vector ops); the layer-2 forward (364 bundles) by VLM accumulator round trips; splitting it by
-   output blocks saves only 8% of bundles and adds scalar harmonic loads per kernel.
+   150 vector ops); the layer-2 forward (364 bundles) by VLM accumulator round trips and its 16
+   scalar harmonic loads (9.6 against 8.7 ns/edge without them; its CG·Y products are scalars, so the
+   lane broadcast does not carry over directly).
+   Tried 7 November and not kept: splitting the forward by output blocks (8% fewer bundles, but every
+   part reloads the harmonics); splitting receiver part A further by harmonic block (529–588 bundles
+   against 490); atoms ordered spatially within each element for the neighbour search (A/B in one
+   process: 35.7 against 35.2 ms median at 97k; the fixtures are already in lattice order within an
+   element).
 4. Recipe disk cache; device-resident MD/relax drivers and torch-sim (G3).
 
 ## Environment (ASU Sol)
