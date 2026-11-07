@@ -105,10 +105,13 @@ Repeated calls are bitwise identical, and the host chunking does not change the 
 
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
 |---|---|---|---|---|
-| 108 (8,424) | 5 ms | 22k | | |
-| 864 (67,394) | 9–10 ms | 90k | 0.173 s | about 4 ms |
-| 10,976 (856,166) | 0.080 s | 137k | 0.813 s | about 30–45 ms |
-| 97,556 (7.6M) | 0.69 s | 142k | 8.50 s | about 0.25–0.37 s |
+| 108 (8,424) | 6 ms | 18k | | |
+| 864 (67,394) | 10.6 ms | 81k | 0.173 s | about 4 ms |
+| 10,976 (856,166), R1 on layer 2 | 78.3 ms | 140k | 0.813 s | about 30–45 ms |
+| 97,556 (7.6M) | 0.675 s | 144k | 8.50 s | about 0.25–0.37 s |
+
+Reproduce with `python bench/gaudi/ef_steps.py` (one JSON line per fixture: errors, radial path
+per conv, step times; 7 November, gaudi005, module 4).
 
 The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a
 batched-relaxation fit of 3 ms + 3.75 µs/atom, and 2.57 µs/atom for one 400k-atom structure.
@@ -131,6 +134,7 @@ How the 10,976-atom step came down (6 November):
 | Linears, element linears, adds, activation and readout on the card; device backward, no torch autograd | 0.163 s |
 | Threaded neighbour list in the runtime, graph prep from its buffers | 0.123 s |
 | Symmetric-contraction kernels under the instruction-cache limit | 0.082 s |
+| Element-only tables cached; R1 on the 1280-column layer (`radial_path="auto"`) | 0.078 s |
 
 Neighbour list at 97,556 atoms (7.6M edges, 18 hyperthreads = 9 cores): native 0.37–0.40 s
 (0.60 s on one thread); `tmg_neighbors` 0.6 s on one thread, 0.032 s for the search on 18, 0.051 s
