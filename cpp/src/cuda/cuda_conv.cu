@@ -463,9 +463,15 @@ struct CConv : COp {
     static const int env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return v && *v ? std::atoi(v) : 0; }();
     return env;
   }
+  // auto (TM_CONV_SPLIT unset, W3 follow-up): fp64 receivers take one channel per thread where the default is two
+  // (C a multiple of 64): fewer live registers (OMAT-0 medium layer 2: 255 + spills -> 254, layer 1 214 -> 128) and
+  // faster at every size measured (MPA-0, OMAT-0, OFF23 medium, OMAT-0 exact radial; 135 atoms to 1M); three per thread
+  // (C = 96, OFF23 small) stays, one was 35% slower there
   int recv_cpt() const {
     static const int env = [] { const char* v = std::getenv("TM_RECV_CPT"); return v ? std::atoi(v) : 0; }();
-    return pick_cpt(env > 0 ? env : 2);
+    if (env > 0) return pick_cpt(env);
+    const int k = pick_cpt(2);
+    return k == 2 && split_env() == 2 && std::is_same_v<fp, double> ? 1 : k;
   }
   // receiver-pass block size: whole warps covering C / CPT channels (threads is C rounded up to a power of two)
   int recv_threads() const {
@@ -861,12 +867,14 @@ using turbomace::cuda_detail::csr_row;
   }
   // ---- TM_CONV_SPLIT (W3): a pass as one NVRTC kernel per group of paths instead of one kernel for all paths, so
   // each kernel holds only its paths' dE/dout, weights and accumulators in registers; the per-edge work (spline
-  // location, harmonics, the receiver's reduction and gY/gr update) is repeated per group. 0 off; 1 on for the
-  // passes in TM_CONV_SPLIT_PASSES (default "frs": forward, receiver, sender); auto (default): the receiver and
-  // sender passes of fp64 layers whose one-kernel version needs TM_CONV_SPLIT_REGS (default 160) registers or more
-  // and at least TM_CONV_SPLIT_MIN receiver rows in the call or tile (default 4096; no gain at 1080 atoms)
-  // (OMAT-0 medium fp64: layer 2 receiver 255 + spills, sender 174; the call 2.4-3.6% faster from 100k atoms; fp32
-  // and the forward pass were slower split, see docs/performance.md).
+  // location, harmonics, the receiver's reduction and gY/gr update) is repeated per group. 0 off (and the
+  // receiver's previous channels per thread, see recv_cpt); 1 on for the passes in TM_CONV_SPLIT_PASSES (default
+  // "frs": forward, receiver, sender); auto (default): the sender pass of fp64 layers whose one-kernel version needs
+  // TM_CONV_SPLIT_REGS registers or more (default 0: all), from TM_CONV_SPLIT_MIN receiver rows in the call or tile
+  // (default 4096; at 135-1080 atoms the split sender was 1-46% slower). Sender split from 10k atoms: OMAT-0 / MPA-0
+  // / OFF23 medium layer 2 (174 registers) 143 -> 130 ms at 100k atoms, OFF23 small (70) 25.8 -> 22.2 ms. Split
+  // receivers lost to one channel per thread (C = 128) and to the three-channel kernel (OFF23 small, +24%); fp32
+  // and the forward pass were slower split in every case measured (see docs/performance.md).
   static int split_env() {
     static const int env = [] {
       const char* v = std::getenv("TM_CONV_SPLIT");
@@ -881,7 +889,7 @@ using turbomace::cuda_detail::csr_row;
     static const std::string passes = [] { const char* v = std::getenv("TM_CONV_SPLIT_PASSES"); return std::string(v ? v : "frs"); }();
     const int m = split_env();
     if (m == 1) return passes.find(p) != std::string::npos;
-    return m == 2 && std::is_same_v<fp, double> && p != 'f';
+    return m == 2 && std::is_same_v<fp, double> && p == 's';
   }
   // Path groups balanced by work (CG entries plus a per-path cost for the weight). Paths are keyed by output l
   // (forward, receiver) or by input block (sender: each dE/dH component keeps one writer and its summation
@@ -991,7 +999,7 @@ using turbomace::cuda_detail::csr_row;
       cuFuncGetAttribute(&r, CU_FUNC_ATTRIBUTE_NUM_REGS, f);
       return r;
     };
-    static const int min_regs = [] { const char* v = std::getenv("TM_CONV_SPLIT_REGS"); return v ? std::atoi(v) : 160; }();
+    static const int min_regs = [] { const char* v = std::getenv("TM_CONV_SPLIT_REGS"); return v ? std::atoi(v) : 0; }();
     const CUfunction one[3] = {f_fwd, f_recv, f_send};
     for (int p = 0; p < 3; ++p) split_auto[wm ? 1 : 0][p] = !gkw[p].empty() && regs_of(one[p]) >= min_regs;
     if (env_flag("TM_DEBUG") && f_recv) {

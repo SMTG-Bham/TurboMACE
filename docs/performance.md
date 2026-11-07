@@ -56,9 +56,11 @@ launch overhead; batching many small structures is still much faster than callin
 steps (`TM_MD_SYNC`, trajectories unchanged): on an A100 a 64-atom MACE-OMAT-0 medium NVT step went from 1.30 to
 1.03 ms in fp32 (84 instead of 67 ns/day at 1 fs), 135 atoms from 2.00 to 1.72 ms.
 
-In fp64 on CUDA, convolution backward passes whose specialised kernel needs very many registers run as two
-kernels, each over part of the paths (`TM_CONV_SPLIT`): about 3% faster from 100k atoms on MACE-OMAT-0 medium,
-no change at 1000 atoms. In fp32 splitting was slower, so it is not used.
+In fp64 on CUDA, the convolution's backward passes are tuned automatically (`TM_CONV_SPLIT`): the sender pass
+runs as two kernels, each over part of the paths, from about 4000 atoms, and the receiver pass works on one
+channel per thread where it would take two. MACE-OMAT-0, MPA-0 and MACE-OFF23 medium calls are 4-7% faster from
+10k atoms to 1M, MACE-OFF23 small 2-3%; at 1000 atoms and below the device time is the same or lower. fp32
+keeps its kernels (splitting was slower there).
 
 ## Choosing settings for memory
 
