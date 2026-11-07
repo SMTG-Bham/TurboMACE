@@ -154,7 +154,7 @@ class GaudiConv:
         self.Wl = self.buf.put("Wl", np.ascontiguousarray(W[:, c0: c0 + self.spec.n_cols]))
         self.hid = self.buf.put("hid", np.ascontiguousarray(table.astype(np.float32).reshape(-1, 64)))
         self.k_fwd_r1 = rt.kernel(gen_conv.generate_forward(self.spec, "input", 4, True)[0])
-        src, self.bwd_meta_r1 = best_backward_recv(self.spec, "input", self.sender_grad)
+        src, self.bwd_meta_r1 = best_backward_recv(self.spec, "input", self.sender_grad, gr_offset=True)
         self.k_recv_r1 = rt.kernel(src)
         self.ys_r1 = self.bwd_meta_r1["ys"]
         self.lanes_r1 = gen_conv.reduce_lanes(len(self.ys_r1), False)
@@ -162,9 +162,10 @@ class GaudiConv:
         self.k_hid_b = rt.kernel(gen_conv.generate_radial_hidden(True, strided=True)[0])
         return True
 
-    def r1_bytes(self, E16: int) -> int:
-        """Device bytes of the R1 buffers at E16 edges (R and dE/dR)."""
-        return 2 * E16 * self.spec.n_cols * 4
+    def r1_bytes(self, E16: int, Mt: int = None) -> int:
+        """Device bytes of the R1 buffers: R for E16 edges and dE/dR, whole (Mt None) or as two tiles of
+        Mt edges."""
+        return (E16 + (E16 if Mt is None else 2 * Mt)) * self.spec.n_cols * 4
 
     # node feature layout: device [C, N*rows] == host [N*rows, C] with blocks stacked
     def forward_dev(self, Ha: int) -> int:
@@ -209,12 +210,7 @@ class GaudiConv:
         N, E, C = g["N"], g["E"], self.C
         self.gyr = gyr = self.buf.get("gyr", E * 64 * 4)
         if self.r1:
-            gR = self.buf.get("gR", g["E16"] * s.n_cols * 4)
-            tensors = [([C, N * s.rows_in], "f32"), ([16, E], "f32"), ([64, E * self.nb], "f32"), ([E], "i32"),
-                       ([N + 1], "i32"), ([g["nch"] + 1], "i32"), ([C, N * s.rows_out], "f32"), ([64, 5], "f32"),
-                       ([64, 3], "f32"), ([64, E], "f32"), ([64, E * self.nb], "f32")]
-            addrs = [self.ha, m.dY, self.R, m.dSnd, m.dRptr, m.dChunks, Ga, self.masks, self.pats, gyr, gR]
-            n_p, k_recv, n_in = self.bwd_meta_r1["n_p"], self.k_recv_r1, 9
+            return self._backward_r1(Ga, need_dH)
         else:
             tensors = [([C, N * s.rows_in], "f32"), ([16, E], "f32"), (self.table_dims, "f32"), ([E], "i32"),
                        ([E], "f32"), ([E], "i32"), ([N + 1], "i32"), ([g["nch"] + 1], "i32"),
@@ -227,21 +223,12 @@ class GaudiConv:
             tensors.append(([64, E * n_p], "f32"))
             addrs.append(P)
         m.launch_tpc(k_recv, [g["nch"]], [N], tensors, n_in, addrs)
-        if self.r1:  # dE/dR -> dE/dh3 (MME, queued) -> dE/dt (hidden backward) -> edge order
-            E16, nbk = g["E16"], g["nblk"]
-            dh3 = self.buf.get("dh3", E16 * 64 * 4)
-            nb = E16 // 16
-            gt = self.buf.get("gt", nb * 64 * 4)
-            self.dt = self.buf.get("dt", nb * 64 * 4)  # [nb, 64]: edges k nb .. (k + 1) nb - 1 in one row
+        return self._segment_sum(n_p, need_dH)
 
-            def after():
-                rt.launch(rt.node(self.k_hid_b, [nbk], [nb], [
-                    ([64, self.m.n_int * 4], "f32"), ([E16], "i32"), ([E16], "f32"), ([64, E16], "f32"),
-                    ([nbk + 1], "i32"), ([64, 5], "f32"), ([64, 3], "f32"), ([64, nb], "f32")], 7),
-                    [self.hid, m.dErowS, m.dEtS, dh3, m.dBlocks, self.masks, self.pats, gt])
-                rt.launch(rt.transpose(64, nb), [gt, self.dt])
-
-            m.queue_gemm((E16, s.n_cols, 64, False, True), (gR, self.Wl, dh3), after)
+    def _segment_sum(self, n_p: int, need_dH: bool):
+        m, rt, s, g = self.m, self.m.rt, self.spec, self.m.g
+        N, E, C = g["N"], g["E"], self.C
+        P = self.buf.get("P", E * n_p * 64 * 4) if self.sender_grad else None
         if self.sender_grad and need_dH:
             gH = self.buf.get("gH", N * s.rows_in * C * 4)
             node = rt.node(self.k_seg, [g["snch"]], [N], [
@@ -250,6 +237,45 @@ class GaudiConv:
             rt.launch(node, [P, m.dSptr, m.dSedge, m.dSchunks, gH])
             return gH
         return None
+
+    def _backward_r1(self, Ga: int, need_dH: bool):
+        """R1 receiver pass over tiles of receivers (``m.g["r1_tiles"]``): R is kept for every edge,
+        dE/dR only for one tile at a time (two buffers of Mt edges). Each tile's dE/dh3 GEMM is queued
+        and runs inside the next tile's receiver-pass recipe (the last one inside the next conv's);
+        the hidden backward follows the last GEMM."""
+        m, rt, s, g = self.m, self.m.rt, self.spec, self.m.g
+        N, E, C = g["N"], g["E"], self.C
+        E16, nbk, Mt = g["E16"], g["nblk"], g["r1_Mt"]
+        n_p = self.bwd_meta_r1["n_p"]
+        gyr = self.gyr
+        gRb = [self.buf.get(f"gR{i}", Mt * s.n_cols * 4) for i in range(2)]
+        P = self.buf.get("P", E * n_p * 64 * 4) if self.sender_grad else None
+        dh3 = self.buf.get("dh3", (E16 + Mt) * 64 * 4)  # slack: a tile's GEMM writes Mt rows
+        nb = E16 // 16
+        gt = self.buf.get("gt", nb * 64 * 4)
+        self.dt = self.buf.get("dt", nb * 64 * 4)  # [nb, 64]: edges k nb .. (k + 1) nb - 1 in one row
+        tiles = g["r1_tiles"]
+        for t, (c0, c1, e0) in enumerate(tiles):
+            tensors = [([C, N * s.rows_in], "f32"), ([16, E], "f32"), ([64, E * self.nb], "f32"), ([E], "i32"),
+                       ([N + 1], "i32"), ([c1 - c0 + 1], "i32"), ([C, N * s.rows_out], "f32"), ([64, 5], "f32"),
+                       ([64, 3], "f32"), ([1], "i32"), ([64, E], "f32"), ([64, Mt * self.nb], "f32")]
+            addrs = [self.ha, m.dY, self.R, m.dSnd, m.dRptr, m.dTiles + 4 * t * g["r1_slot"], Ga, self.masks,
+                     self.pats, m.dEo + 128 * t, gyr, gRb[t % 2]]
+            if self.sender_grad:
+                tensors.append(([64, E * n_p], "f32"))
+                addrs.append(P)
+            m.launch_tpc(self.k_recv_r1, [c1 - c0], [N], tensors, 10, addrs)
+
+            def after():
+                rt.launch(rt.node(self.k_hid_b, [nbk], [nb], [
+                    ([64, self.m.n_int * 4], "f32"), ([E16], "i32"), ([E16], "f32"), ([64, E16], "f32"),
+                    ([nbk + 1], "i32"), ([64, 5], "f32"), ([64, 3], "f32"), ([64, nb], "f32")], 7),
+                    [self.hid, m.dErowS, m.dEtS, dh3, m.dBlocks, self.masks, self.pats, gt])
+                rt.launch(rt.transpose(64, nb), [gt, self.dt])
+
+            m.queue_gemm((Mt, s.n_cols, 64, False, True), (gRb[t % 2], self.Wl, dh3 + e0 * 64 * 4),
+                         after if t == len(tiles) - 1 else None)
+        return self._segment_sum(n_p, need_dH)
 
     def harmonic_lanes(self):
         """(lane of harmonic m for m = 0..15, or -1 where unread; lane of dE/dt, or -1 on the R1 path,
@@ -436,7 +462,7 @@ class GaudiModel:
     """
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True,
-                 radial_path: str = "auto", r1_budget: int = 24 << 30):
+                 radial_path: str = "auto", r1_budget: int = 48 << 30):
         self.program = program if isinstance(program, Program) else Program.load(program)
         if self.program.meta.get("embedding"):
             raise NotImplementedError("models with a joint embedding (charge, spin, ...) are not supported "
@@ -629,6 +655,7 @@ class GaudiModel:
         forward pass is queued."""
         rptr = out["rptr"]
         chunks = balanced_chunks(rptr, self.n_chunks)
+        self._host_chunks, self._host_rptr = chunks, rptr
         nchunks = balanced_chunks(np.arange(N + 1, dtype=np.int32), self.n_chunks)
         b, rt = self.buf, self.rt
         E_real, E = E, out["vec"].shape[1]  # tensors see the padded count (see edge_bucket)
@@ -750,15 +777,53 @@ class GaudiModel:
         E16, budget = self.g["E16"], self.r1_budget
         for c in self.conv_list:
             c.r1 = False
+        self._r1_tiles(1)
         if self.radial_path == "R0":
             return
+        forced = self.radial_path == "R1"
         for c in sorted(self.conv_list, key=lambda c: -c.spec.n_cols):
             if not c.has_r1:
                 continue
-            if self.radial_path == "R1" or (c.spec.n_cols >= 1024 and self.g["E_real"] >= 1 << 18
-                                            and c.r1_bytes(E16) <= budget):
-                c.r1 = True
-                budget -= c.r1_bytes(E16)
+            if not (forced or (c.spec.n_cols >= 1024 and self.g["E_real"] >= 1 << 18)):
+                continue
+            if c.r1_bytes(E16) <= budget and len(self.g["r1_tiles"]) == 1:
+                need = c.r1_bytes(E16)
+            else:  # dE/dR by tiles of receivers (R stays whole); the tiles are shared by all R1 convs
+                was = len(self.g["r1_tiles"])
+                if was == 1:
+                    self._r1_tiles(16)
+                need = c.r1_bytes(E16, self.g["r1_Mt"])
+                if need > budget and not forced:
+                    if was == 1 and not any(o.r1 for o in self.conv_list):
+                        self._r1_tiles(1)
+                    continue
+            c.r1 = True
+            budget -= need
+
+    def _r1_tiles(self, T: int) -> None:
+        """R1 receiver-pass tiles: T equal ranges of the receiver chunks as (first chunk, end chunk, first
+        edge), the tile buffer size Mt (edges, bucketed) and the first edges on the card (``dEo``)."""
+        chunks, rptr = self._host_chunks, self._host_rptr
+        nch = len(chunks) - 1
+        T = max(1, min(T, nch))
+        cb = np.linspace(0, nch, T + 1).astype(np.int64)
+        tiles = [(int(cb[t]), int(cb[t + 1]), int(rptr[chunks[cb[t]]])) for t in range(T)]
+        if T == 1:
+            Mt = self.g["E16"]
+        else:
+            Mt = self.edge_bucket(max(int(rptr[chunks[cb[t + 1]]]) - e0 for t, (_, _, e0) in enumerate(tiles)))
+        # per tile, its chunk boundaries and first edge in slots of ``st`` int32: tensor base addresses
+        # must be aligned (a view at chunks + 4 c0 fails Synapse's section validation)
+        st = -(-(max(c1 - c0 for c0, c1, _ in tiles) + 1) // 32) * 32
+        tc = self._pinned("tilechunks", T * st, np.int32).reshape(T, st)
+        eo = self._pinned("tileeo", T * 32, np.int32).reshape(T, 32)
+        for t, (c0, c1, e0) in enumerate(tiles):
+            tc[t, : c1 - c0 + 1] = chunks[c0: c1 + 1]
+            eo[t, 0] = e0
+        self.g.update(r1_tiles=tiles, r1_Mt=Mt, r1_slot=st)
+        self.dTiles, self.dEo = self.buf.get("tilechunks", tc.nbytes), self.buf.get("tileeo", eo.nbytes)
+        self.rt.h2d_async(tc, self.dTiles)
+        self.rt.h2d_async(eo, self.dEo)
 
     def _forces(self):
         """Forces [N, 3] and the per-node virial [N, 6] (float32, sorted order) from the convs'

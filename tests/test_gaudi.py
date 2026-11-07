@@ -209,3 +209,18 @@ def test_padded_edges_do_not_leak_between_calls():
     n = len(m.rt._nodes)
     m.compute(b)
     assert len(m.rt._nodes) == n
+
+
+def test_r1_tiled_backward_matches_reference():
+    """R1 with a tiny budget: dE/dR in tiles of receivers (offsets read from a tensor)."""
+    from turbomace.gaudi import GaudiModel
+
+    m = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), radial_path="R1", r1_budget=1)
+    atoms, z = atoms_of("mp0_864")
+    r = m.compute(atoms)
+    n = len(atoms)
+    assert all(c.r1 for c in m.conv_list) and len(m.g["r1_tiles"]) > 1
+    for ref in ("cpu_fp64_exact", "cpu_fp32_spline"):
+        assert abs(r["energy"] - z[f"ref/{ref}/energy"].sum()) / n < TOL_E, ref
+        assert np.abs(r["forces"] - z[f"ref/{ref}/forces"]).max() < TOL_F, ref
+        assert np.abs(r["stress"] - z[f"ref/{ref}/stress"].reshape(3, 3)).max() < 2e-5, ref

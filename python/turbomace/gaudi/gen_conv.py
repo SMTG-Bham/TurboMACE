@@ -305,7 +305,7 @@ def backward_terms(spec: ConvSpec):
 
 def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: bool = True,
                            prefetch: bool = True, order: str = "ilp",
-                           interleave: bool = True) -> Tuple[str, Dict]:
+                           interleave: bool = True, gr_offset: bool = False) -> Tuple[str, Dict]:
     """Return (TPC-C source, metadata) for the conv receiver pass (see the block comment above).
 
     Index space and chunks as in the forward kernel. Kernel arguments: H, Y, table, erow, et (spline)
@@ -317,6 +317,10 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
     and its consumers before the next; "ilp" (fastest for the spline path) runs the A chains of every
     m1 round-robin, then the dE/dY terms, then dE/dR and P; "rr" adds the dE/dY terms inside the
     round-robin; "lgroup" works through the harmonic blocks one at a time (_emit_lgroup).
+    ``gr_offset`` (input only) adds an int32 [1] input ``eo`` after ``pats``: gR rows are then
+    (e - eo[0]) * n_blocks + block, so dE/dR of a range of receivers can go to a buffer that holds
+    only their edges (tiles; the offset is a tensor, not a scalar, so recipes stay shape-only).
+
     ``interleave`` is the emission style of the lane reduction (transposing_reduction). The best
     combination differs by layer and radial path; bundles.best_backward_recv picks it by static
     bundle count. tpc-clang does not reorder these chains itself: in "chain" order over half of the
@@ -370,7 +374,10 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
     w("__local__ float64 mk[5];")
     w("__local__ uchar256 pt[3];")
     args = ["tensor H", "tensor Y"] + (["tensor table", "tensor erow", "tensor et"] if spline else ["tensor R"])
-    args += ["tensor snd", "tensor rptr", "tensor chunks", "tensor G", "tensor masks", "tensor pats", "tensor gyr"]
+    gr_offset = gr_offset and not spline
+    args += ["tensor snd", "tensor rptr", "tensor chunks", "tensor G", "tensor masks", "tensor pats"]
+    args += ["tensor eo"] if gr_offset else []
+    args += ["tensor gyr"]
     args += [] if spline else ["tensor gR"]
     args += ["tensor P"] if sender_grad else []
     w("void main(" + ", ".join(args) + ", int N)")
@@ -381,6 +388,7 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
     w("int5 cg = {0, 0, 0, 0, 0}, cq = {0, 0, 0, 0, 0}, cp = {0, 0, 0, 0, 0};")
     w("for (int i = 0; i < 5; i++) { cq[1] = i; mk[i] = v_f32_ld_tnsr_b(cq, masks); }")
     w("for (int i = 0; i < 3; i++) { cq[1] = i; pt[i] = v_u8_ld_tnsr_b(cq, pats); }")
+    w("const int eoff = " + ("s_i32_ld_g((__global__ int*)gen_addr(cg, eo));" if gr_offset else "0;"))
     w("for (int c = s[0]; c < e[0]; c++) {")
     w("    ci[0] = c;")
     w("    const int n0 = s_i32_ld_g((__global__ int*)gen_addr(ci, chunks));")
@@ -427,6 +435,7 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
         w("        const float t15 = 1.5f * tt; const float t2 = tt + tt;")
     else:
         w(f"        const int rb = ed * {n_blocks};")
+        w(f"        const int gb = (ed - eoff) * {n_blocks};")
     if sender_grad:
         w(f"        const int pb = ed * {n_p};")
     w("        cy[1] = ed;")
@@ -537,7 +546,7 @@ def generate_backward_recv(spec: ConvSpec, radial: str = "spline", sender_grad: 
                         w(f"        Gr = gw{k}_{cb} * dR{k}_{cb};")
                         gr_set = True
                 else:
-                    w(f"        cp[1] = rb + {b}; cp[0] = 0; v_f32_st_tnsr(cp, gR, gw{k}_{cb});")
+                    w(f"        cp[1] = gb + {b}; cp[0] = 0; v_f32_st_tnsr(cp, gR, gw{k}_{cb});")
             if sender_grad:
                 for pi in range(len(h_rows)):
                     val = f"P{pi}" if pi in p_set else "0"
@@ -653,7 +662,7 @@ def _emit_lgroup(spec: ConvSpec, w, u, u_keys, uidx, h_rows, hidx, ys, ncb: int,
                         w(f"        Gr = gw{k}_{cb} * dR{k}_{cb};")
                         gr_set = True
                 else:
-                    w(f"        cp[1] = rb + {b}; cp[0] = 0; v_f32_st_tnsr(cp, gR, gw{k}_{cb});")
+                    w(f"        cp[1] = gb + {b}; cp[0] = 0; v_f32_st_tnsr(cp, gR, gw{k}_{cb});")
             for pi in sorted(p_set):
                 slot = pi * ncb + cb
                 if (pi, cb) in p_written:

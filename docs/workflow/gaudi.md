@@ -112,10 +112,10 @@ Repeated calls are bitwise identical, and the host chunking does not change the 
 
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |
 |---|---|---|---|---|
-| 108 (8,424) | 6 ms | 18k | | |
-| 864 (67,394) | 10.6 ms | 81k | 0.173 s | about 4 ms |
+| 108 (8,424) | 3.0 ms | 35k | | |
+| 864 (67,394) | 8.1 ms | 107k | 0.173 s | about 4 ms |
 | 10,976 (856,166), R1 on layer 2 | 68.5 ms | 160k | 0.813 s | about 30–45 ms |
-| 97,556 (7.6M) | 0.675 s | 144k | 8.50 s | about 0.25–0.37 s |
+| 97,556 (7.6M), R1 on layer 2 by tiles | 0.588 s | 166k | 8.50 s | about 0.25–0.37 s |
 
 Reproduce with `python bench/gaudi/ef_steps.py` (one JSON line per fixture: errors, radial path
 per conv, step times; 7 November, gaudi005, module 4).
@@ -203,9 +203,17 @@ one recipe must not overlap in memory (Synapse rejects the launch: "Sections' va
 failure"). `GaudiModel.queue_gemm` / `launch_tpc` use this: R = h3 W of the R1 layer depends on the
 geometry only, so it is queued before the forward and runs inside the layer-1 conv forward; its
 dE/dh3 GEMM runs inside the layer-1 receiver pass, with the hidden backward queued after it. At
-10,976 atoms this takes `auto` from 72 to 68.5 ms (R0: 75.2 ms). Tiling R1 so the wide layer fits
-at 100k atoms would net only about 3% (R must be recomputed in the backward, a third GEMM pass),
-so it is not done.
+10,976 atoms this takes `auto` from 72 to 68.5 ms (R0: 75.2 ms).
+
+**R1 at 100k atoms: dE/dR by tiles.** R and dE/dR for the 1280-column layer need 78 GB at 97,556
+atoms. R is kept for every edge (39 GB) and only dE/dR is tiled: the receiver pass runs over 16
+ranges of receiver chunks, writes dE/dR into one of two tile buffers (`gen_conv` `gr_offset`: rows
+relative to the tile's first edge, read from an int32 tensor so recipes stay shape-only), and each
+tile's dE/dh3 GEMM runs inside the next tile's receiver-pass recipe. Tensor base addresses must be
+aligned: views at `chunks + 4 c0` fail Synapse's section validation, so each tile's chunk range
+and first edge sit in 128-byte slots. `radial_path="auto"` tiles when R + dE/dR exceed `r1_budget`
+(48 GB) but R + two tiles fit. 97,556 atoms: 0.584–0.594 s against 0.64–0.66 s for R0 (−9%);
+10,976 atoms with tiles forced: 69.0–69.6 ms against 67.6 untiled.
 
 **Instruction-cache limit (7 November).** The layer-1 symmetric contraction above was 26 ms
 forward and 20 ms backward, 10× its static bundle count. A TPC kernel whose per-node loop body is
@@ -251,9 +259,9 @@ at 864 atoms). The sender sort must cover the real edges only: with the pads in,
 - The fp32 tables need the device memory for `[E, …]` buffers; nothing is tiled.
 
 **Next stages (towards G2 exit and G3):**
-1. Overlap the MME with the TPC (multi-node recipes or a second stream), which R1 needs to pay
-   fully; per-edge gradients without the transposes; R1 buffers by tiles so the wide layer fits at
-   100k atoms.
+1. The conv receiver passes (the layer-2 one is about 40% of the device time): 30–40% of their
+   bundles are stall NOPs; software-pipelining the per-edge reduction tail into the next edge is
+   the open idea. `-O3` gives the same schedules as `-O2` (checked 7 November).
 2. Recipe disk cache; device-resident MD/relax drivers and torch-sim (G3).
 
 ## Environment (ASU Sol)
