@@ -6,6 +6,25 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: units, ring-polymer state and bead force adapter (#58, part of #47)
+
+- **`turbomace.units`:** one units module in ASE's convention (Angstrom, eV, amu, ASE time; CODATA 2014), with
+  `hbar` in eV x internal time and `eV_to_kJmol` for PLUMED. It equals `ase.units` (bit for bit except `ps`, 1e-16).
+  `turbomace.md` keeps importing `ase.units`, so its golden trajectories cannot change.
+- **`turbomace.pimd` contracts:** ring polymers of `P` beads stored as `q, p [P, A, 3]` (bead-major, the atoms of all
+  walkers concatenated, so walkers may differ in size); `q.view(P * A, 3)` is already in (bead, walker, atom) order,
+  so each (bead, walker) pair is one engine system and no edge joins beads or walkers. Real orthonormal normal modes
+  (`Q_0 = sqrt(P) centroid`, `omega_k = 2 omega_P sin(pi k/P)`) and the exact free ring-polymer step (checked
+  against the matrix exponential of the flow). Counter-based noise keyed by (walker id, mode, atom, step), so it does
+  not depend on packing and its state is the step counter.
+- **`BeadForces`:** energies `[P, W]`, forces `[P, A, 3]` and optional `dE_dstrain [P, W, 3, 3]` in request order;
+  microbatches of whole bead systems under the atom budget, one skin list each, the engine-owned graph when one
+  microbatch holds everything (`_driver_graph.graph_inputs(..., own=False)` passes edges explicitly otherwise).
+  Model inputs are wrapped per ring polymer (one lattice translation per atom, chosen at rebuilds), so bead paths stay
+  continuous. A CUDA out-of-memory error halves the microbatch and evaluates the same coordinates again. Batched,
+  microbatched and independent per-bead evaluation agree to 1e-10 across rebuilds, re-wrapping and reordered walkers
+  (synthetic MACE model, CPU); CUDA untiled and with 32-row receiver tiles agree with the CPU engine.
+
 ### Per-step overhead of batched MD and relaxation (W4)
 
 Measured on an A100-80 (MACE-OMAT-0 medium; MD: NVT Langevin, 1 fs, skin 0.5 A, log every 10 steps; relaxation:

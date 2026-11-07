@@ -1,0 +1,214 @@
+"""Physical forces on every bead of every walker from one model (#58).
+
+A force request is the ring-polymer positions ``q`` ``[P, A, 3]``; the reply is ``energy [P, W]``, ``forces
+[P, A, 3]`` (minus the gradient of the energy, eV/Angstrom) and, on request, ``dE_dstrain [P, W, 3, 3]`` (the
+engine's strain derivative, ``+dE/d(strain)``; the virial in the ``sum r (x) F`` convention is its negative), all
+float64 on the model's device in request order. Each (bead, walker) pair is one system of the engine (rows
+``s A + a`` of ``q.view(P * A, 3)``, system ``s W + walker[a]``), so the model never couples beads or walkers, and
+its batching, tiling and memory management are used unchanged.
+
+The systems are evaluated in microbatches: consecutive runs of whole systems under the atom budget
+(``max_atoms``, by default the device's, as :func:`turbomace.md.md` uses). Normally one microbatch holds everything
+and the engine owns its graph between rebuilds. Each microbatch keeps a Verlet-skin neighbour list; all are rebuilt
+together when any of them could have missed a pair (:func:`turbomace.neighbors.skin_bound`). An out-of-memory error
+on CUDA halves the microbatch and evaluates the same coordinates again: the retry is a pure force evaluation (no
+random numbers, no bias, no state change), so it does not change the trajectory.
+
+Model inputs are wrapped per ring polymer: at each rebuild every atom gets the lattice translation that brings its
+centroid into the cell, and all of its beads are shifted by it (``state.image``). The paths in ``q`` stay
+continuous, so springs and centroids never need a minimum image.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from .._batching import _atom_budget, _is_cuda_oom
+from .._driver_graph import build_graph, graph_inputs
+
+__all__ = ["BeadForces"]
+
+
+class BeadForces:
+    """Force adapter of a path-integral run.
+
+    Parameters
+    ----------
+    model : TurboMACE or path
+        A loaded model or a ``.tmace`` path (loaded on the CPU), or a duck-typed stand-in with ``compute_torch``.
+    state : RingPolymerState
+        The run's state (its layout, species, cells and periodicity; positions are read at each call).
+    skin : float
+        Verlet skin (Angstrom); the lists hold pairs up to ``r_max + skin``.
+    max_atoms : int, optional
+        Atoms per microbatch (default: the device's budget).
+    charges : sequence of float, optional
+        Total charge of every walker, for a dispersion-corrected (D4) model.
+    """
+
+    def __init__(self, model, state, skin: float = 0.5, max_atoms=None, charges=None):
+        import torch
+
+        from ..model import as_model
+
+        tm = model if hasattr(model, "compute_torch") else as_model(model)
+        if getattr(tm, "is_polar", False):
+            raise NotImplementedError("path-integral runs do not support polar (long-range electrostatic) models")
+        if getattr(tm, "is_metal", False):
+            raise NotImplementedError("path-integral runs need a CPU or CUDA model")
+        self.tm = tm
+        self.kind = "cuda" if tm.is_cuda else "cpu"
+        self.device = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
+        if state.device != self.device:
+            raise ValueError(f"the state is on {state.device}, the model on {self.device}")
+        if not (np.isfinite(skin) and skin >= 0):
+            raise ValueError(f"skin must be non-negative and finite, got {skin!r}")
+        self.skin = float(skin)
+        self.r_list = float(tm.r_max) + self.skin
+        P, A, W = state.P, state.A, state.W
+        self.P, self.A, self.W, self.S = P, A, W, P * W
+        dev = self.device
+        species = torch.as_tensor(tm.species_of(state.numbers), dtype=torch.int32, device=dev)
+        self.species = species.repeat(P)
+        self.system = (torch.arange(P, device=dev)[:, None] * W + state.walker[None, :]).reshape(-1)
+        self.cells = state.cells.repeat(P, 1, 1).contiguous()
+        self.pbc = torch.as_tensor(np.repeat(np.tile(state.pbc, P)[:, None], 3, axis=1), device=dev)
+        self.walker_pbc = torch.as_tensor(state.pbc, device=dev)
+        self.sys_rows = np.concatenate([[0], np.cumsum(np.tile(state.counts(), P))])
+        self.charges = None if charges is None else np.tile(np.asarray(charges, dtype=np.float64), P)
+        self.budget = _atom_budget(max_atoms, dev, self.kind, tm)
+        self.parts = [self._part(a, b) for a, b in self._partition(0, self.S)]
+        self.retries = 0
+        self.rebuilds = 0
+        elements = sorted({int(v) for v in tm.species_of(np.unique(state.numbers))})
+        tm.engine.set_present_elements(elements)
+
+    # ------------------------------------------------------------------ microbatches
+    def _partition(self, s0, s1):
+        """Consecutive runs of whole systems, each under the atom budget (at least one system each)."""
+        out, a = [], s0
+        while a < s1:
+            b = a + 1
+            while b < s1 and self.sys_rows[b + 1] - self.sys_rows[a] <= self.budget:
+                b += 1
+            out.append((a, b))
+            a = b
+        return out
+
+    def _part(self, s0, s1):
+        r0, r1 = int(self.sys_rows[s0]), int(self.sys_rows[s1])
+        sys = (self.system[r0:r1] - s0).contiguous()
+        return {"s": (s0, s1), "r": (r0, r1), "species": self.species[r0:r1].contiguous(), "system": sys,
+                "system32": sys.to(dtype=self.species.dtype), "cells": self.cells[s0:s1].contiguous(),
+                "pbc": self.pbc[s0:s1].contiguous(), "graph": None}
+
+    @property
+    def n_parts(self) -> int:
+        return len(self.parts)
+
+    # ------------------------------------------------------------------ model inputs
+    def wrap(self, state):
+        """Choose ``state.image``: the lattice translation that brings each atom's centroid into its cell."""
+        import torch
+
+        if not state.pbc.any():
+            return
+        cinv = torch.linalg.inv(state.cells)[state.walker]
+        frac = torch.einsum("ai,aij->aj", state.centroid(), cinv)
+        image = torch.floor(frac).to(torch.int64)
+        state.image = torch.where(self.walker_pbc[state.walker][:, None], image, torch.zeros_like(image))
+
+    def inputs(self, state):
+        """Model input positions ``[P A, 3]``: every bead of atom ``a`` shifted by ``-image[a] . cell``."""
+        import torch
+
+        x = state.q
+        if state.pbc.any():
+            shift = torch.einsum("ai,aij->aj", state.image.to(x.dtype), state.cells[state.walker])
+            x = x - shift[None]
+        return x.reshape(self.P * self.A, 3)
+
+    def skin_bound(self, state):
+        """Largest closing of a pair left out of any microbatch's list (0-d tensor; ``inf`` without lists).
+        The lists are complete while it is below the skin. No device synchronisation."""
+        import torch
+
+        from ..neighbors import skin_bound
+
+        if any(p["graph"] is None for p in self.parts):
+            return torch.full((), float("inf"), dtype=torch.float64, device=self.device)
+        x = self.inputs(state)
+        bounds = [skin_bound(x[p["r"][0]:p["r"][1]], p["cells"], p["graph"]["ref"], self.r_list, fixed_cell=True)
+                  for p in self.parts]
+        return torch.stack(bounds).amax()
+
+    def rebuild(self, state):
+        """Re-wrap the model inputs and rebuild every microbatch's neighbour list."""
+        self.wrap(state)
+        x = self.inputs(state)
+        for p in self.parts:
+            p["graph"] = None
+        for p in self.parts:
+            self._build(p, x)
+        self.rebuilds += 1
+
+    def _build(self, p, x):
+        (s0, s1), (r0, r1) = p["s"], p["r"]
+        p["graph"] = build_graph(self.tm, x[r0:r1].contiguous(), p["cells"], p["pbc"], p["system"], s1 - s0,
+                                 self.r_list, fixed_cell=True)
+
+    # ------------------------------------------------------------------ evaluation
+    def _call(self, p, x, virial):
+        (s0, s1), (r0, r1) = p["s"], p["r"]
+        n = s1 - s0
+        edges, kw = graph_inputs(self.tm, p["graph"], p["species"], p["system32"], p["cells"], n,
+                                 own=len(self.parts) == 1)
+        if getattr(self.tm, "dispersion", None) is not None:
+            kw.update(cells=p["cells"], pbc=p["pbc"],
+                      total_charges=None if self.charges is None else self.charges[s0:s1])
+        res = self.tm.compute_torch(x[r0:r1].contiguous(), p["species"], p["system32"], *edges, n,
+                                    p["graph"]["version"], forces=True, virial=virial, **kw)
+        if "forces" not in res or tuple(res["forces"].shape) != (r1 - r0, 3):
+            raise RuntimeError("the model returned no forces of the expected shape")
+        if virial and "dE_dstrain" not in res:
+            raise RuntimeError("the model returned no strain derivative (dE_dstrain)")
+        return res
+
+    def __call__(self, state, virial: bool = False, rebuild: bool = False):
+        """Evaluate the model on every bead; ``rebuild`` forces new neighbour lists (they are also built when
+        missing). Returns ``(energy [P, W], forces [P, A, 3], dE_dstrain [P, W, 3, 3] or None)``."""
+        import torch
+
+        if rebuild or any(p["graph"] is None for p in self.parts):
+            self.rebuild(state)
+        x = self.inputs(state)
+        f64 = dict(dtype=torch.float64, device=self.device)
+        energy = torch.empty(self.S, **f64)
+        forces = torch.empty((self.P * self.A, 3), **f64)
+        W = torch.empty((self.S, 3, 3), **f64) if virial else None
+        i = 0
+        while i < len(self.parts):
+            p = self.parts[i]
+            try:
+                res = self._call(p, x, virial)
+            except Exception as exc:  # noqa: BLE001 - only CUDA allocation failures are retried
+                (s0, s1) = p["s"]
+                if not _is_cuda_oom(self.kind, exc) or s1 - s0 == 1:
+                    raise
+                torch.cuda.empty_cache()
+                mid = (s0 + s1) // 2
+                halves = [self._part(s0, mid), self._part(mid, s1)]
+                self.parts[i:i + 1] = halves  # two or more parts pass their edges explicitly from now on
+                for h in halves:
+                    self._build(h, x)
+                self.budget = max(1, min(self.budget, int(self.sys_rows[mid] - self.sys_rows[s0])))
+                self.retries += 1
+                continue
+            (s0, s1), (r0, r1) = p["s"], p["r"]
+            energy[s0:s1] = res["energy"]
+            forces[r0:r1] = res["forces"]
+            if virial:
+                W[s0:s1] = res["dE_dstrain"]
+            i += 1
+        return (energy.view(self.P, self.W), forces.view(self.P, self.A, 3),
+                None if W is None else W.view(self.P, self.W, 3, 3))

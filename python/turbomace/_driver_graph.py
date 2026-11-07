@@ -38,9 +38,12 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
             "fixed_cell": fixed_cell}
 
 
-def graph_inputs(tm, graph, species, system, cell, n_systems):
-    """``(edges, extra kwargs)`` for ``compute_torch``, preparing engine ownership at most once per graph."""
-    if "shifts_idx" in graph and _image_shift_engine(tm, graph["shifts_idx"]):
+def graph_inputs(tm, graph, species, system, cell, n_systems, own=True):
+    """``(edges, extra kwargs)`` for ``compute_torch``, preparing engine ownership at most once per graph.
+
+    ``own=False`` keeps the edges with the caller: the engine holds one prepared graph, so a caller alternating
+    between several graphs on one model (the path-integral force microbatches) passes them explicitly."""
+    if own and "shifts_idx" in graph and _image_shift_engine(tm, graph["shifts_idx"]):
         images = graph["shifts_idx"]
         if images.dtype != torch.int32:
             images = images.to(torch.int32).contiguous()

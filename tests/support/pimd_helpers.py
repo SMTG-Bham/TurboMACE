@@ -1,0 +1,91 @@
+"""Path-integral stand-ins: a harmonic trap with no reference positions, and helpers to build states."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+
+
+class HarmonicTrap:
+    """Every atom in an isotropic trap ``k[species]/2 |r - centre|^2`` (eV/A^2) about a fixed point.
+
+    The energy depends on each atom's own position only, so any batching, ordering or bead replication gives the
+    same per-atom values (unlike ``md_helpers.HarmonicModel``, whose references follow the input order). For
+    isolated structures only: a periodic wrap would move atoms relative to the centre."""
+
+    is_cuda = False
+    is_metal = False
+    device = "cpu"
+    precision = "fp64"
+    r_max = 0.1  # no pairs
+
+    def __init__(self, k, centre=(0.0, 0.0, 0.0)):
+        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
+        self.k = {int(z): float(v) for z, v in k.items()} if isinstance(k, dict) else None
+        self.k0 = None if isinstance(k, dict) else float(k)
+        self.centre = torch.as_tensor(centre, dtype=torch.float64)
+        self.calls = 0
+        self.batch_atoms = []
+
+    def species_of(self, numbers):
+        return np.asarray(numbers, dtype=np.int32)
+
+    def _k(self, species):
+        if self.k is None:
+            return torch.full(species.shape, self.k0, dtype=torch.float64, device=species.device)
+        table = torch.zeros(int(species.max()) + 1, dtype=torch.float64, device=species.device)
+        for z, v in self.k.items():
+            if z < len(table):
+                table[z] = v
+        return table[species.long()]
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True, **kw):
+        self.calls += 1
+        self.batch_atoms.append(positions.shape[0])
+        k = self._k(species)
+        d = positions - self.centre.to(positions.device)
+        e = 0.5 * k * (d * d).sum(1)
+        out = {"energy": positions.new_zeros(n_systems).index_add(0, system.long(), e), "forces": -k[:, None] * d}
+        if virial:
+            w = (d[:, :, None] * (k[:, None] * d)[:, None, :])
+            out["dE_dstrain"] = positions.new_zeros((n_systems, 3, 3)).index_add(0, system.long(), w)
+        return out
+
+
+class CudaLikeOOM:
+    """Wrap a CPU stand-in as if it were a CUDA model that runs out of memory above ``oom_above`` atoms."""
+
+    is_cuda = True
+    is_metal = False
+    device = "cpu"
+    precision = "fp64"
+
+    def __init__(self, inner, oom_above):
+        self.inner = inner
+        self.oom_above = oom_above
+        self.engine = inner.engine
+        self.r_max = inner.r_max
+        self.batch_atoms = []
+
+    def species_of(self, numbers):
+        return self.inner.species_of(numbers)
+
+    def compute_torch(self, positions, *a, **k):
+        self.batch_atoms.append(positions.shape[0])
+        if positions.shape[0] > self.oom_above:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (injected)")
+        return self.inner.compute_torch(positions, *a, **k)
+
+
+def state_from(structures, P, temperature=300.0, masses=None, walker_ids=None, device="cpu"):
+    """A collapsed ring-polymer state of ASE structures."""
+    from turbomace.pimd import RingPolymerState, resolve_masses
+
+    W = len(structures)
+    return RingPolymerState.build(
+        [a.positions for a in structures], [a.numbers for a in structures],
+        [resolve_masses(a, masses) for a in structures],
+        np.array([a.cell.array for a in structures]), [bool(a.pbc.all()) for a in structures],
+        np.arange(W) if walker_ids is None else walker_ids, np.full(W, temperature) if np.isscalar(temperature)
+        else temperature, P, torch.device(device))
