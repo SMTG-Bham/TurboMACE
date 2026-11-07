@@ -749,6 +749,30 @@ __attribute__((visibility("default"))) int tmg_graph_prep_edges(
   });
 }
 
+// Edge vectors and spline locations only, for a topology already grouped by tmg_graph_prep_edges
+// (``order``: input edge of each output edge): a Verlet-skin list reused between rebuilds keeps its
+// receiver and sender arrays, so only the geometry changes (bitwise what tmg_graph_prep_edges writes).
+__attribute__((visibility("default"))) int tmg_graph_vec(int64_t E, const double* pos, const int32_t* rcv,
+                                                         const int32_t* sn, const double* shift, const int32_t* order,
+                                                         double h, int32_t n_int, int32_t n_threads, float* vec,
+                                                         int32_t* erow, float* et, int64_t vec_stride) {
+  return guard([&] {
+    const int T = threads_of(n_threads);
+    par_for(T, [&](int b) {
+      for (int64_t e = E * b / T; e < E * (b + 1) / T; ++e) {
+        const int64_t o = order[e], i = rcv[o], j = sn[o];
+        double r2 = 0;
+        for (int q = 0; q < 3; ++q) {
+          const double v = pos[3 * i + q] - pos[3 * j + q] + shift[3 * o + q];
+          r2 += v * v;
+          vec[q * vec_stride + e] = float(v);
+        }
+        spline_loc(std::sqrt(r2), h, n_int, &erow[e], &et[e]);
+      }
+    });
+  });
+}
+
 // Slot order of the strided R1 hidden-layer backward (gen_conv.strided_slots): dst[16 b + i] =
 // src[r_i nb + b] with r_i = 4 (i % 4) + i / 4, for an int32 and a float32 array of 16 nb entries.
 __attribute__((visibility("default"))) int tmg_strided_slots(int64_t nb, const int32_t* si, const float* sf,

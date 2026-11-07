@@ -72,6 +72,7 @@ class Runtime:
         L.tmg_graph_prep_edges.argtypes = [i64, i64, vp, vp, vp, vp, ctypes.c_double, i32, i32,
                                            vp, vp, vp, vp, vp, vp, vp, vp, i64, vp, vp]
         L.tmg_strided_slots.argtypes = [i64, vp, vp, vp, vp, i32]
+        L.tmg_graph_vec.argtypes = [i64, vp, vp, vp, vp, vp, ctypes.c_double, i32, i32, vp, vp, vp, i64]
         L.tmg_graph_prep_last.argtypes = [i64, vp, vp, ctypes.c_double, i32, i32, vp, vp, vp, vp, vp, vp, vp, i32, i64,
                                           vp, vp]
         L.tmg_sender_sort.argtypes = [i64, i64, vp, vp, vp, i32]
@@ -318,6 +319,16 @@ class Runtime:
                                                 int(n_int), self._threads(threads, len(rcv)), p(out["vec"]), p(out["erow"]),
                                                 p(out["et"]), p(out["snd"]), p(out["rptr"]), p(out["sedge"]),
                                                 p(out["sptr"]), p(out["order"]), out["vec"].shape[1], el, esp))
+
+    def graph_vec(self, pos, rcv, snd, shift, order, h: float, n_int: int, out: dict, threads: int = 0) -> None:
+        """Edge vectors and spline locations of a topology grouped earlier by :meth:`graph_prep_edges`
+        (``order`` from that call); writes out["vec"], out["erow"], out["et"]."""
+        pos = np.ascontiguousarray(pos, np.float64)
+        shift = np.ascontiguousarray(shift, np.float64).reshape(-1, 3)
+        p = lambda a: a.ctypes.data
+        self._check(self.L.tmg_graph_vec(len(order), p(pos), p(rcv), p(snd), p(shift), p(order), float(h), int(n_int),
+                                         self._threads(threads, len(order)), p(out["vec"]), p(out["erow"]),
+                                         p(out["et"]), out["vec"].shape[1]))
 
     def strided_slots(self, si: np.ndarray, sf: np.ndarray, di: np.ndarray, df: np.ndarray, threads: int = 0) -> None:
         """di, df = si, sf in the strided R1 backward's slot order (gen_conv.strided_slots), threaded."""

@@ -28,6 +28,10 @@ from .runtime import Buffers, runtime
 from .tune import best_backward_recv, best_backward_recv_r1
 
 
+# pinned graph arrays a reused skin-list topology keeps (see GaudiModel._graph_edges_host)
+_TOPO_ARRAYS = ("vec", "erow", "et", "snd", "sedge", "rptr", "sptr", "esp")
+
+
 def balanced_chunks(ptr: np.ndarray, n_chunks: int) -> np.ndarray:
     """Row boundaries so that each chunk holds about the same number of edges (+1 per row)."""
     n = len(ptr) - 1
@@ -610,6 +614,8 @@ class GaudiModel:
         self.plans = plans
         self._plans: Dict[tuple, tuple] = {}
         self._rec_split = None
+        self._topo = None  # receiver/sender grouping of the last skin list (see _graph_edges_host)
+        self.reuse_topology = True
         self.program = program if isinstance(program, Program) else Program.load(program)
         if self.program.meta.get("embedding"):
             raise NotImplementedError("models with a joint embedding (charge, spin, ...) are not supported "
@@ -770,6 +776,7 @@ class GaudiModel:
 
     def _graph_host(self, atoms):
         """Host part of :meth:`_graph`: (perm, species, arguments of :meth:`_upload`)."""
+        self._topo = None
         sp_in = self.species_of(atoms.numbers)
         perm = np.argsort(sp_in, kind="stable")
         species = sp_in[perm]
@@ -796,20 +803,41 @@ class GaudiModel:
         self._upload(*up)
         return perm, species
 
-    def _graph_edges_host(self, positions, species_in, sender, receiver, shifts):
-        """Host part of :meth:`_graph_edges`: (perm, species, arguments of :meth:`_upload`)."""
+    def _graph_edges_host(self, positions, species_in, sender, receiver, shifts, version: int = -1):
+        """Host part of :meth:`_graph_edges`: (perm, species, arguments of :meth:`_upload`). A graph whose
+        ``version`` (>= 0) matches the previous call's, as a Verlet-skin list reused between rebuilds,
+        keeps that call's receiver and sender grouping: only the edge vectors and spline locations are
+        recomputed (tmg_graph_vec), and the sorts are skipped."""
         sp_in = np.asarray(species_in, np.int32)
+        topo = self._topo
+        N, E = len(sp_in), len(np.asarray(sender))
+        if (self.reuse_topology and topo is not None and version >= 0 and topo["version"] == version and topo["N"] == N
+                and topo["E"] == E and np.array_equal(topo["species_in"], sp_in)):
+            perm, species = topo["perm"], topo["species"]
+            pos = np.ascontiguousarray(np.asarray(positions, np.float64)[perm])
+            self._local_elements(species)
+            out = self._out_arrays(N, E)
+            if all(k in out and out[k].ctypes.data == a for k, a in topo["ptrs"].items()):
+                self.rt.graph_vec(pos, topo["rcv"], topo["snd"], shifts, topo["order"], self.h, self.n_int, out)
+                self._pad_edges(out, E)
+                return perm, species, (out, N, E, species, False)
+        self._topo = None
         perm = np.argsort(sp_in, kind="stable")
         inv = np.empty_like(perm)
         inv[perm] = np.arange(len(perm))
         species = sp_in[perm]
         pos = np.ascontiguousarray(np.asarray(positions, np.float64)[perm])
-        N, E = len(pos), len(np.asarray(sender))
         lsp = self._local_elements(species)
         out = self._out_arrays(N, E, order=True)
         if E:
-            self.rt.graph_prep_edges(pos, inv[np.asarray(receiver)], inv[np.asarray(sender)], shifts,
-                                     self.h, self.n_int, out, elem=lsp if self._z_any else None)
+            rcv, snd = inv[np.asarray(receiver)], inv[np.asarray(sender)]
+            self.rt.graph_prep_edges(pos, rcv, snd, shifts, self.h, self.n_int, out,
+                                     elem=lsp if self._z_any else None)
+            if version >= 0:
+                self._topo = {"version": version, "N": N, "E": E, "species_in": sp_in.copy(), "perm": perm,
+                              "species": species, "rcv": np.ascontiguousarray(rcv, np.int32),
+                              "snd": np.ascontiguousarray(snd, np.int32), "order": out["order"],
+                              "ptrs": {k: out[k].ctypes.data for k in _TOPO_ARRAYS if k in out}}
         else:
             out["rptr"][:] = 0
             out["sptr"][:] = 0
@@ -1386,7 +1414,8 @@ class GaudiModel:
     def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):
         """Evaluate a prebuilt graph (``turbomace.model.Graph``: input atom order, any edge order,
         Cartesian shifts; e.g. from the ASE calculator's skin list) like :meth:`compute`."""
-        perm, sp, up = self._graph_edges_host(g.positions, g.species, g.sender, g.receiver, g.shifts)
+        perm, sp, up = self._graph_edges_host(g.positions, g.species, g.sender, g.receiver, g.shifts,
+                                              version=int(getattr(g, "version", -1)) if len(cells) == 1 else -1)
         system = np.asarray(g.system, np.int64)[perm]
         return self._finish(perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single)
 

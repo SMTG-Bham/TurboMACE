@@ -318,3 +318,29 @@ def test_launch_plans_bitwise(model):
             f.append(a.get_forces().copy())
         fs.append(f)
     assert all(np.array_equal(x, y) for x, y in zip(*fs))
+
+
+def test_skin_topology_reuse_bitwise(model):
+    """A Verlet-skin list reused between rebuilds keeps its receiver and sender grouping (only edge
+    vectors and spline locations are recomputed): MD gives bitwise the trajectory of a full graph prep
+    every step, across a list rebuild."""
+    from ase import units
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
+    from ase.md.verlet import VelocityVerlet
+
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    m0.reuse_topology = False
+    traj = []
+    for m in (model, m0):
+        at = atoms_of("mp0_ops_108")[0]
+        MaxwellBoltzmannDistribution(at, temperature_K=1500, rng=np.random.default_rng(3))
+        at.calc = TurboMACECalculator(m, skin=0.3)
+        dyn = VelocityVerlet(at, 2.0 * units.fs)
+        dyn.run(30)
+        assert at.calc.neighbors.n_builds >= 2  # the list was rebuilt at least once
+        traj.append((at.positions.copy(), at.get_forces().copy()))
+    assert model._topo is not None
+    assert np.array_equal(traj[0][0], traj[1][0]) and np.array_equal(traj[0][1], traj[1][1])
