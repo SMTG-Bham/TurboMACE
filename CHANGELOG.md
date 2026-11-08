@@ -4,7 +4,24 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
-## Unreleased
+$1### Tiled gH buffer in receiver blocks, one room for every chooser (`room-fp64`)
+
+- **gH buffer inside a tile.** fp64 at 1M atoms is tiled (32768 rows) and a tile's gH rows (10.75 GiB) did not fit beside
+  the plan (59.4 of 64.6 GiB), so the call ran the sender kernels (about a quarter of the call). `choose_ghbuf` now also
+  tries receiver blocks of the tile (R = rows/2 down to 2048, 64 B per tile edge for the block lists' scratch):
+  `gh_chunk` is then the block rows of every tile, the conv's backward builds the tile's per-block sender lists from the
+  tile's own sender-sorted list (`gh_sub_build`: one stable 16-bit radix pass by block, kept or lazy tile lists alike, a
+  host sync per tile and layer) and runs each block's receiver pass and sums like the untiled blocks. No new kernels.
+  1M fp64 5248 -> 4470 ms per call (blocks of 8192 rows; 4096: 4494, 16384: 4460), 2M fp64 11.01 -> 9.35 s and 2M fp32
+  5.35 -> 4.69 s against `TM_CONV_GHBUF=0` (whole tiles fit there already). `TM_CONV_GHBUF_SUB=R` forces the blocks;
+  `memory_report()["conv_gh_sub"]`; test `test_ghbuf_tile_receiver_blocks`. Results change at rounding level (sum order).
+- **One `held` for the choosers.** Checkpoint, offload, tile size, lazy lists, keep, geometry and host keep each built
+  their own sum of the buffers they may count as room (`CudaEngineImpl::room_held`, `cuda_plan.cu`). It now includes the
+  per-atom force and virial buffers, the tile lists and their build scratch, the transposes, block lists and the gH
+  scratch, so a second call sees the room of the first (free + held at call 2 against call 1: 1M fp64 75.87 vs 75.97 GiB, was 75.43 vs 75.97; 10M fp32 70.16 vs 70.65 GiB, was 65.82 vs 70.65). The choices (tile
+  rows, keep mask, geometry, host keep, gH, checkpoint) of call 1 and 2 are identical on both probes before and after;
+  1M fp32 (untiled gH blocks) chose 8192-row blocks on call 1 and 4096 on later calls before the per-edge values were counted (room 76.88 vs 76.22 GiB), now 8192 and 76.88 vs 76.79 on every call;
+  `TM_DEBUG` prints a `choices:` line per call and the room of each chooser.
 
 ### Counts-only graph for regenerating plans (round 6, `counts-graph`)
 

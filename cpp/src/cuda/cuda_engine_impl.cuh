@@ -555,6 +555,7 @@ struct CudaEngineImpl {
   void release_workspace() {
     arena = DBuf<fp>();
     gh_edge = DBuf<fp>();
+    gh_sub_free();
     gh_key[0] = -1;
     tile_arena = DBuf<fp>();
     tile_y = DBuf<fp>();
@@ -771,7 +772,31 @@ struct CudaEngineImpl {
   bool gh_active = false;  // this call
   int64_t gh_cols = 0;
   int64_t gh_rows = 0;
-  int64_t gh_chunk = 0;  // untiled: receiver blocks of this many rows (sender lists in chunks) when the whole call's rows do not fit
+  int64_t gh_chunk = 0;  // receiver blocks of this many rows when the whole call's (untiled) or tile's rows do not fit: untiled, the sender lists in chunks; tiled, per-block sender lists built inside each tile (gh_sub_build)
+  // Tiled receiver blocks (fp64 at 1M atoms: a tile's rows do not fit beside the plan): the tile's sender-sorted edge list
+  // split by receiver block, one stable radix pass by block, in tile-sized scratch kept between calls
+  struct GhSub {
+    int64_t n0, n1, ns, snode_off, sptr_off;
+  };
+  DBuf<int32_t> gs_sedges, gs_snodes, gs_keys, gs_flag;
+  DBuf<int64_t> gs_sptr, gs_idx, gs_seg, gs_off;
+  DBuf<uint16_t> gs_blk, gs_blk_s;
+  DBuf<char> gs_tmp;
+  int64_t gh_sub_held() const {
+    return int64_t(gs_sedges.n * 4 + gs_snodes.n * 4 + gs_keys.n * 4 + gs_flag.n * 4 + gs_sptr.n * 8 + gs_idx.n * 8 +
+                   gs_seg.n * 8 + gs_off.n * 8 + gs_blk.n * 2 + gs_blk_s.n * 2 + gs_tmp.n);
+  }
+  void gh_sub_free() {
+    gs_sedges = DBuf<int32_t>(); gs_snodes = DBuf<int32_t>(); gs_keys = DBuf<int32_t>(); gs_flag = DBuf<int32_t>();
+    gs_sptr = DBuf<int64_t>(); gs_idx = DBuf<int64_t>(); gs_seg = DBuf<int64_t>(); gs_off = DBuf<int64_t>();
+    gs_blk = DBuf<uint16_t>(); gs_blk_s = DBuf<uint16_t>(); gs_tmp = DBuf<char>();
+  }
+  void gh_sub_reserve(int64_t edges, int64_t blocks);  // allocate the scratch for tiles of up to `edges` edges
+  // blocks of R rows of the tile [n0, n1): sed = the tile's sender-sorted edge list (global edge ids)
+  void gh_sub_build(int64_t n0, int64_t n1, const int32_t* sed, int64_t R, std::vector<GhSub>& out);
+  // device bytes the choosers count as reclaimable: the buffers this engine holds between calls and that the estimates
+  // count (see room_held in cuda_plan.cu); `who` names the chooser for TM_DEBUG
+  int64_t room_held(const char* who, size_t free_b, bool graph_arrays = false) const;
   DBuf<fp> gh_edge;
   int64_t gh_key[7] = {-1, -1, -1, -1, -1, -1, -1};
   bool gh_chosen = false;

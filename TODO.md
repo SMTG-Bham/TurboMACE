@@ -293,18 +293,18 @@ this section; the finished parts are in `CHANGELOG.md`.
   `k_lin_small`: a two-stage register prefetch (fp32 +1-2% at 64-135 atoms, +7-8% at 480-1080: more registers),
   more k groups (`TM_LIN_SMALL_CTA=32`: +1-7%), fp64 with FMAs instead of DMMA (64 atoms 0.720 vs 0.590 ms);
 - (done, W3 round 4: `TM_CONV_GHBUF`, see CHANGELOG) a per-edge gH buffer so the conv sender pass becomes a plain
-  sum. Open: fp64 tiled calls whose tile rows do not fit beside the plan (1M atoms fp64: 10.75 GiB for a 32k-row
-  tile beside 59.3 of 64.0 GiB) could run each tile in receiver blocks too (needs per-block sender lists inside
-  a tile); near the capacity limit (fallback or grown tiles) it stays off by design. The reverse-edge fused
+  sum. Tiled calls whose tile rows do not fit run each tile in receiver blocks (done, `room-fp64`: per-block
+  sender lists inside a tile; 1M atoms fp64 5.25 -> 4.47 s); near the capacity limit (fallback or grown tiles) it
+  stays off by design. Open: the block lists are rebuilt for every layer and tile (a radix pass and one host sync, not
+  measured separately); keeping them for the second layer of a tile was not tried. The reverse-edge fused
   sender pass (`TM_CONV_FUSE`, #23) only pays with three channels per thread: with two (C = 128) the receiver
   kernel's extra registers cost more than the sender pass (OMAT-0 1080 atoms fp32 4.14 -> 4.52 ms, 8640 atoms
   21.8 -> 27.3 ms);
-- (open, found with the gH buffer fix) the other untiled/tiled choosers in `cuda_plan.cu` (`choose_checkpoint`,
-  `choose_keep`, `choose_geo`, `choose_hkeep`, tile sizing) build `avail` from `cudaMemGetInfo` plus the same `held`
-  sum, which leaves out the graph arrays and block lists a device-built graph keeps between calls, while their
-  estimates count them: near the capacity limit a second call can see 1-2 GiB less room than the first (the gH
-  buffer was the visible case, `choose_ghbuf` now adds them back). Share one `held` helper and compare the choices
-  of call 1 and call 2 on the 10M fp32 / 1M fp64 probes before changing them (tile sizes would move).
+- (done, `room-fp64`) the choosers' `held` sums are one helper, `CudaEngineImpl::room_held`; the choices of call 1 and 2
+  are identical on the 10M fp32 and 1M fp64 probes. Open: about 0.1 GiB (1M fp64) of what call 1 sees is still not
+  counted on call 2 (some buffer outside `room_held`); harmless at the margins in use. The graph arrays that exist on
+  every call (sender, receiver, edge permutation, image shifts) are counted only by the untiled gH chooser, as before:
+  counting them in the others changes no choice, and dropping them there lost the buffer at 1M fp32 (2.60 vs 2.27 s).
 - two channels per thread in the conv kernels (E22 above);
 - fusing the small elementwise kernels (add, act, bias, energy axpys) into their neighbours was not tried (W3): at
   1080 atoms they are a few us each (fwd add 0.007, act 0.007 ms) and the 70 non-GEMM, non-conv kernels together

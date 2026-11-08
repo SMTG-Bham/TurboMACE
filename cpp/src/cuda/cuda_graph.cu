@@ -1203,6 +1203,80 @@ void CudaEngineImpl::tile_lists(const Tile& t, int b, const int32_t* snd) {
   bind_lists(b);
 }
 
+// Receiver blocks inside a tile (TM_CONV_GHBUF, fp64 1M+): scratch for tiles of up to `edges` edges.
+void CudaEngineImpl::gh_sub_reserve(int64_t edges, int64_t blocks) {
+  const size_t cap = size_t(std::max<int64_t>(edges, 1));
+  gs_sedges.ensure_exact(cap);
+  gs_snodes.ensure_exact(cap);
+  gs_keys.ensure_exact(cap);
+  gs_flag.ensure_exact(cap + 1);
+  gs_sptr.ensure_exact(cap + 1);
+  gs_idx.ensure_exact(cap + 1);
+  gs_blk.ensure_exact(cap);
+  gs_blk_s.ensure_exact(cap);
+  gs_seg.ensure_exact(size_t(2 * (blocks + 2)));
+  gs_off.ensure_exact(size_t(blocks + 2));
+  size_t t1 = 0, t2 = 0;
+  CK(cub::DeviceRadixSort::SortPairs(nullptr, t1, gs_blk.p, gs_blk_s.p, gs_sedges.p, gs_sedges.p, int(cap), 0, 8, stream));
+  CK(cub::DeviceScan::ExclusiveSum(nullptr, t2, gs_flag.p, gs_idx.p, int(cap + 1), stream));
+  gs_tmp.ensure_exact(std::max<size_t>(std::max(t1, t2), 1));
+}
+
+// The tile [n0, n1)'s edges (sed: its sender-sorted list of global edge ids, each sender's ascending) split into
+// blocks of R receivers: each block's senders and their edges, in the order build_sender_lists gives (one stable
+// radix pass by block). out[k].snode_off / sptr_off index gs_snodes / gs_sptr, whose positions index gs_sedges.
+void CudaEngineImpl::gh_sub_build(int64_t n0, int64_t n1, const int32_t* sed, int64_t R, std::vector<GhSub>& out) {
+  out.clear();
+  const int64_t e0 = row_ptr_h[size_t(n0)], ne = row_ptr_h[size_t(n1)] - e0;
+  const int64_t T = (n1 - n0 + R - 1) / R;
+  std::vector<int64_t> seg(size_t(2 * (T + 1)));
+  for (int64_t t = 0; t <= T; ++t) {
+    seg[size_t(t)] = row_ptr_h[size_t(std::min(n1, n0 + t * R))];
+    seg[size_t(T + 1 + t)] = seg[size_t(t)] - e0;
+  }
+  gs_seg.ensure(seg.size());
+  gs_off.ensure(size_t(T + 1));
+  CK(cudaMemcpyAsync(gs_seg.p, seg.data(), seg.size() * 8, cudaMemcpyHostToDevice, stream));
+  const int64_t* dg = gs_seg.p;
+  const int64_t* dl = gs_seg.p + (T + 1);
+  const size_t cap = size_t(std::max<int64_t>(ne, 1));
+  gs_sedges.ensure(cap);
+  gs_snodes.ensure(cap);
+  gs_keys.ensure(cap);
+  gs_flag.ensure(cap + 1);
+  gs_sptr.ensure(cap + 1);
+  gs_idx.ensure(cap + 1);
+  gs_blk.ensure(cap);
+  gs_blk_s.ensure(cap);
+  if (ne) {
+    k_block_of<<<nblocks(ne, 256), 256, 0, stream>>>(ne, sed, dg, T, gs_blk.p);
+    size_t tb = 0;
+    const int bits = key_bits(T > 1 ? T - 1 : 1);
+    CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, gs_blk.p, gs_blk_s.p, sed, gs_sedges.p, int(ne), 0, bits, stream));
+    gs_tmp.ensure(std::max<size_t>(tb, 1));
+    CK(cub::DeviceRadixSort::SortPairs(gs_tmp.p, tb, gs_blk.p, gs_blk_s.p, sed, gs_sedges.p, int(ne), 0, bits, stream));
+    k_sender_of<<<nblocks(ne, 256), 256, 0, stream>>>(ne, gs_sedges.p, gv.sender.p, gs_keys.p);
+  }
+  k_run_flags<<<nblocks(ne + 1, 256), 256, 0, stream>>>(ne, gs_keys.p, gs_flag.p);
+  k_mark<<<nblocks(T, 256), 256, 0, stream>>>(T, dl, ne, gs_flag.p);
+  {
+    size_t tb = 0;
+    CK(cub::DeviceScan::ExclusiveSum(nullptr, tb, gs_flag.p, gs_idx.p, int(ne + 1), stream));
+    gs_tmp.ensure(std::max<size_t>(tb, 1));
+    CK(cub::DeviceScan::ExclusiveSum(gs_tmp.p, tb, gs_flag.p, gs_idx.p, int(ne + 1), stream));
+  }
+  k_gather64<<<nblocks(T + 1, 256), 256, 0, stream>>>(T + 1, dl, gs_idx.p, gs_off.p);
+  std::vector<int64_t> off(size_t(T + 1));
+  CK(cudaMemcpyAsync(off.data(), gs_off.p, off.size() * 8, cudaMemcpyDeviceToHost, stream));
+  CK(cudaStreamSynchronize(stream));
+  const int64_t U = off[size_t(T)];
+  if (ne) k_runs<<<nblocks(ne, 256), 256, 0, stream>>>(ne, gs_flag.p, gs_idx.p, gs_keys.p, gs_snodes.p, gs_sptr.p);
+  k_set64<<<1, 1, 0, stream>>>(gs_sptr.p + U, ne);
+  for (int64_t t = 0; t < T; ++t)
+    out.push_back({n0 + t * R, std::min(n1, n0 + (t + 1) * R), off[size_t(t + 1)] - off[size_t(t)], off[size_t(t)],
+                   off[size_t(t)]});
+}
+
 void CudaEngineImpl::bind_lists(int b) {
   gv.snodes.p = (b ? ts_snodes1 : ts_snodes).p;
   gv.send_ptr.p = (b ? ts_sptr1 : ts_sptr).p;

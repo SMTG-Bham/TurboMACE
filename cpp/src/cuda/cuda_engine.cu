@@ -794,6 +794,7 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   m["op_workspaces"] = ws;
   m["radial_exact_scratch"] = bytes(E.rex_scratch);
   m["conv_gh_edge"] = bytes(E.gh_edge);  // per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF)
+  m["conv_gh_sub"] = E.gh_sub_held();  // scratch of the per-tile receiver block lists (tiled TM_CONV_GHBUF)
   m["conv_gh_room"] = E.gh_room;  // free + reusable bytes at the last choose_ghbuf evaluation (stable across calls)
   m["tile_arena"] = bytes(E.tile_arena);
   m["tile_lists"] = bytes(E.t_snodes) + bytes(E.t_sedges) + bytes(E.t_sptr) + bytes(E.c_snodes) + bytes(E.c_sedges) +
@@ -1081,6 +1082,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     // lists and the arena are allocated when this call does not use it (a larger one comes after the arena)
     E.gh_active = E.choose_ghbuf(N, Ne, grads);
     const size_t gh_n = size_t(std::max<int64_t>(E.gh_rows, 1)) * size_t(E.gh_cols);
+    if (!E.gh_active || !E.gh_chunk || !E.active_tile_rows) E.gh_sub_free();  // (tiled receiver blocks only)
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "choices: tile_rows %lld offload %d checkpoint %d lazy %d keep %u geo_off %d hkeep %d gh %d chunk %lld rows %lld\n",
+              (long long)E.active_tile_rows, int(E.h_offload), int(E.checkpoint), int(E.lazy_lists), E.tile_keep,
+              int(E.geo_off), int(E.hk_plan), int(E.gh_active), (long long)E.gh_chunk, (long long)E.gh_rows);
     if (E.gh_edge.p && (!E.gh_active || E.gh_edge.n < gh_n)) {
       E.gh_edge = DBuf<fp>();
       E.stale_graph();  // a captured graph holds the old address
@@ -1108,6 +1114,17 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         E.gh_active = E.gh_chosen = false;
       }
       E.stale_graph();
+    }
+    if (E.gh_active && E.gh_chunk > 0 && E.active_tile_rows > 0 && int64_t(E.gs_sedges.n) < E.tile_max_edges) {
+      try {  // the scratch of the per-tile receiver block lists
+        E.gh_sub_reserve(E.tile_max_edges, (E.active_tile_rows + E.gh_chunk - 1) / E.gh_chunk);
+      } catch (const std::exception&) {
+        (void)cudaGetLastError();
+        E.gh_sub_free();
+        E.gh_edge = DBuf<fp>();
+        E.gh_active = E.gh_chosen = false;
+        E.stale_graph();
+      }
     }
     host_mark(3);
     if (skip_ghosts) {  // the ghosts' tiled-layer outputs are never computed: every conv must be tiled
