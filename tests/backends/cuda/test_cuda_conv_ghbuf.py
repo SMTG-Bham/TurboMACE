@@ -117,3 +117,39 @@ def test_ghbuf_graph_replay_and_fallback(precision, monkeypatch):
     tm.engine.checkpointing = False
     _close(tm.compute_graph(g, node_energy=True), ref, precision, "back on")
     assert tm.engine.memory_report()["conv_gh_edge"] > 0
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_ghbuf_choice_stable_across_calls(precision, monkeypatch):
+    """The room choose_ghbuf measures does not depend on what earlier calls left allocated.
+
+    A device-built graph keeps its arrays and (with sender_chunk_rows) the block lists between calls; free memory
+    no longer shows them, but the estimate of the plan counts them, so the chooser adds them back. Left out, the
+    second call of a near-full device saw 1-2 GiB less room than the first and dropped the buffer ("-> off") that
+    the first call used (1M atoms fp32). The room (free memory plus those buffers) must therefore be the same
+    when the lists of the previous call are held and when they are not, and the buffer must stay on."""
+    _setup()
+    from ase.build import bulk
+
+    pytest.importorskip("torch")
+    tm = _load("residual", "", precision, "auto", monkeypatch)
+    rng = np.random.default_rng(0)
+    at = bulk("C", "diamond", a=3.57, cubic=True) * (16, 16, 16)
+    at.set_atomic_numbers(rng.choice((1, 6, 8), size=len(at)))
+    at.rattle(0.05, seed=1)
+    tm.compute(at, forces=True, max_atoms=len(at))  # warm: first-use allocations (kernel modules, workspaces) come before the checks
+    e = tm.engine
+    rooms = []
+    for rows in (4096, 8192, 4096, 0):  # block lists: none held, built, rebuilt over the held ones, dropped
+        e.sender_chunk_rows = rows
+        at.positions += 1e-3 * rng.normal(size=at.positions.shape)  # a new neighbour list every call
+        tm.compute(at, forces=True, max_atoms=len(at))
+        rep = e.memory_report()
+        assert rep["conv_gh_edge"] > 0, rows
+        rooms.append((rep["conv_gh_room"], rep["tile_lists"]))
+    lists = max(r[1] for r in rooms)
+    assert lists > 6 << 20  # the lists are large enough to see in the free memory
+    base = rooms[0][0]
+    for room, _ in rooms[1:]:
+        assert abs(room - base) <= lists // 4, (rooms, lists)
+    e.sender_chunk_rows = 0

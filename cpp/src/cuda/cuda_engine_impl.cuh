@@ -770,6 +770,7 @@ struct CudaEngineImpl {
   DBuf<fp> gh_edge;
   int64_t gh_key[7] = {-1, -1, -1, -1, -1, -1, -1};
   bool gh_chosen = false;
+  int64_t gh_room = 0;  // free memory plus the buffers this call reuses, as choose_ghbuf last measured it
   int64_t gh_chunk_chosen = 0, gh_rows_chosen = 0;  // choose_ghbuf's for its key
   bool choose_ghbuf(int64_t N, int64_t Ne, bool grads);
 
