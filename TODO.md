@@ -355,8 +355,30 @@ CHANGELOG). Open:
   Si 64 fp32, -2.8% at 135). Not done, each below the 3% gate on its own at 64-135 atoms (fp32 Si 64 call, 442 us in 78
   launches, job 61231446): the 8 `k_zero_multi` + 8 `k_axpy` gradient zeroing/accumulation launches (25 us, 5.6%, only
   worth it as one fused plan step), `k_conv_loc` x4 (13 us), the five DtoD copies (10 us), k_sys_energy/k_energy_final
-  tails (4 us), `k_dvec` (6 us; mergeable with the forces launch). The 64x64-tile `k_lin_small` variant (item 3) was
-  not started: `k_lin_small` is 136 us (31%) of the Si 64 call, so a faster kernel is the largest lever left.
+  tails (4 us), `k_dvec` (6 us; mergeable with the forces launch). The 64x64-tile `k_lin_small` variant (item 3) was done in round 7 (below) as
+  a 4 x 4 register tile: `k_lin_small` was 136 us (31%) of the Si 64 call.
+- Round 7 (`lin-64`): the 64x64-tile idea of round 6 was done as a 4 x 4 register tile (`TM_LIN_SMALL_RM`) with the
+  k split re-aimed at one wave of CTAs (see CHANGELOG): `k_lin_small` is still ~100 of the ~400 us of the Si 64 fp32 call
+  because every launch has a floor of 4-6 us (4-16 CTAs: 5.4-6.6 us, one CTA's global round trip + multiply-adds +
+  reduction, plus the launch), so what is left is the number of launches (17 per call), not the tile: only fusing a
+  linear into its producer/consumer kernel removes it. Tried and not kept:
+  - fused elementwise launches (`TM_FUSE_SMALL`, patch in `scratch/2026-11/dev/lin-64/cuda_node_ops.with-fuse.cu`): the
+    energy op's memset + 3 `k_axpy` + `k_energy_final` as one kernel (sum in input order, bit-identical), its three
+    gradient axpys and the residual add's two as one multi-pointer axpy: 6 launches fewer, job 61240785 (RM 4 tile),
+    fp32 Si 64 0.4030 -> 0.3964 ms (-1.6%), SrTiO3 135 0.8155 -> 0.8082 (-0.9%), 8 x 60 -0.2%, 1080 +0.3%; fp64 Si 64
+    0.5469 -> 0.5386 (-1.5%), 135 1.1263 -> 1.1184 (-0.7%). Under the 3% gate, reverted. About 1.1 us per launch
+    removed in graph replay; reaching 3% needs ~11 launches. Not tried: the 8 `k_zero_multi` (zeroing before the
+    first writer's backward, bound to the arena's lifetime reuse, would have to move into the producing kernels),
+    `k_conv_loc` x4 (each layer has its own spline table and the buffer is shared, so one launch cannot serve both
+    layers), `k_dvec` (per-edge, the forces kernel sums per node over a different edge order).
+  - K chunk 64 alone (`KCD=2`, old 2 x 4 tile, 8 CTAs/SM): fp32 -1.4% Si 64, -1.8% SrTiO3 135, fp64 +2.8% / -0.7%;
+    only together with the CTA rule below it pays. CTA targets 1, 2, 3 (fp32 RM 4): within 1.5% of each other from 64
+    to 1080 atoms (2 best); fp64 1 and 2 equal, 3 loses 7% at 64 atoms (two waves again).
+  - Forcing the kernel above its size limits with the new tile: fp32 3840 atoms (64 x 60) 9.227 -> 9.256 ms (+0.3%),
+    fp64 1080 atoms +1.4%: the limits stay (fp64 480 -3%: moved to 512).
+  - Programmatic dependent launch (`griddepcontrol`, overlapping a kernel's launch with its predecessor's tail) would
+    hide part of the 1.1-1.5 us per launch but needs sm_90; the A100 does not have it. cp.async staging (no register
+    round trip, loads of all K chunks issued up front) was not tried: it cannot transpose the backward's W^T tile.
 - Not tried: a persistent per-layer kernel with grid-wide sync. After the edge split the conv kernels fill the GPU at
   64-135 atoms, the GEMMs are cuBLAS calls (the gemm-group work) and the remaining small kernels are ~15% of the call,
   so a cooperative layer kernel would mostly save the ~1.5 us per-kernel overhead of ~60 launches (~10%) at the cost
