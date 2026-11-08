@@ -87,7 +87,7 @@ when there is room for it beside the call's plan, and the sender pass only sums 
 (`TM_CONV_GHBUF`; 2 KB per edge in fp32 and 4 KB in fp64 on MACE-OMAT-0 medium). On an A100-80 this makes
 MACE-OMAT-0 medium calls 9-17% faster from 135 atoms to 1M in fp32 and to 400k in fp64 (MACE-OFF23 medium
 8-15%, MPA-0 medium 17%, MACE-OFF23 small 14% at 100k). Larger untiled calls run it in blocks of receivers,
-tiled ones per tile (2M atoms fp32: 13%); near the capacity limit it is off. The buffer is never counted
+tiled ones per tile, and in blocks of receivers inside a tile when a tile's rows do not fit (1M atoms fp64: 5.25 -> 4.47 s per call; 2M atoms fp32: 13%); near the capacity limit it is off. The buffer is never counted
 when the engine decides to tile or checkpoint, so the largest system that fits is unchanged.
 
 fp64 spline tables on CUDA store each row as two planes, the (a, b) coefficients of every column and then the
