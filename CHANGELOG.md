@@ -6,6 +6,16 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: umbrella analysis no longer fails on a singular matrix (#61)
+
+- **The bug:** `mbar` solved its Newton step with a plain linear solve, so `umbrella_pmf` and
+  `free_energy_profile` stopped with numpy's `LinAlgError: Singular matrix` when the windows' samples left the
+  Hessian singular. Short runs did this (`examples/pimd/umbrella_restart.py --synthetic --steps 40`).
+- **The fix:** the step now falls back to least squares.
+- **New errors:** `free_energy_profile` raises `ValueError` naming the windows when they fall into groups with no
+  overlap, whose relative free energies are then undetermined, or when a window has no samples left after the
+  equilibration is discarded. Tested with two groups of windows far apart and with an empty window.
+
 ### Path-integral MD: untested paths, memory report, docs (#58, #59, #60, #61, #67)
 
 - **Run configuration:** it records PLUMED's Python binding version beside the kernel version

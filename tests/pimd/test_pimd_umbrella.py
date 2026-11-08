@@ -74,6 +74,21 @@ def test_mbar_against_pymbar():
     np.testing.assert_allclose(f, ref, atol=1e-6)
 
 
+def test_windows_without_overlap_or_samples_raise():
+    """Windows that share no overlap leave their relative free energies undetermined: a clear error, not a
+    singular matrix; MBAR itself still returns finite values on such data."""
+    rng = np.random.default_rng(2)
+    centres = np.array([0.0, 0.1, 3.0, 3.1])
+    x_k = [rng.normal(c, 0.02, 300) for c in centres]
+    bias = harmonic_bias(centres, 40.0)
+    f, logw = mbar(bias(np.concatenate(x_k)) / KT, [300] * 4)
+    assert np.isfinite(f).all() and np.isfinite(logw).all()
+    with pytest.raises(ValueError, match=r"do not overlap.*\[\[0, 1\], \[2, 3\]\]"):
+        free_energy_profile(x_k, bias, T, bins=20)
+    with pytest.raises(ValueError, match="no samples"):
+        free_energy_profile([x_k[0], x_k[1][:0]], harmonic_bias(centres[:2], 40.0), T, bins=20)
+
+
 def test_statistical_inefficiency_of_an_ar1_series():
     rng = np.random.default_rng(0)
     phi = 0.9

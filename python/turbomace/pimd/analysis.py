@@ -107,7 +107,12 @@ def mbar(u_kn, N_k, tol: float = 1e-10, max_iter: int = 200):
             break
         H = np.diag(w.sum(1)) - w @ w.T
         step = np.zeros_like(f)
-        step[1:] = -np.linalg.solve(H[1:, 1:], grad[1:])
+        try:
+            step[1:] = -np.linalg.solve(H[1:, 1:], grad[1:])
+        except np.linalg.LinAlgError:  # windows that share no samples' weight: the least-squares step
+            step[1:] = -np.linalg.lstsq(H[1:, 1:], grad[1:], rcond=None)[0]
+        if not np.isfinite(step).all():
+            break
         a0, t = objective(f), 1.0
         while objective(f + t * step) > a0 + 1e-4 * t * np.dot(grad, step) and t > 1e-8:
             t *= 0.5
@@ -215,13 +220,35 @@ def _mbar_profile(x_k, bias, kT, edges):
     return F, f, u, N_k
 
 
+def _overlap_groups(O, tol: float = 1e-8):
+    """Windows grouped by overlap (connected components of ``O_ij > tol``), each group a sorted list."""
+    K = len(O)
+    seen, groups = set(), []
+    for k in range(K):
+        if k in seen:
+            continue
+        stack, group = [k], []
+        seen.add(k)
+        while stack:
+            i = stack.pop()
+            group.append(i)
+            for j in np.nonzero((O[i] > tol) | (O[:, i] > tol))[0]:
+                if int(j) not in seen:
+                    seen.add(int(j))
+                    stack.append(int(j))
+        groups.append(sorted(group))
+    return groups
+
+
 def free_energy_profile(x_k, bias, temperature: float, bins=50, method: str = "mbar", n_bootstrap: int = 100,
                         seed: int = 0, label: str = "PMF", decorrelate: bool = True) -> PMF:
     """Free-energy profile of samples ``x_k`` (one series per window) biased by ``bias(x) -> [K, len(x)]`` (eV).
 
     Each window's series is subsampled to roughly independent samples (stride = its statistical inefficiency) when
     ``decorrelate`` is true; the error is the standard deviation over ``n_bootstrap`` resamplings of those samples
-    (aligned at the bin of the profile's minimum)."""
+    (aligned at the bin of the profile's minimum). ``ValueError`` if a window has no samples or the windows fall
+    into groups that do not overlap at all (their relative free energies are then undetermined); weak overlap is
+    left to the caller to judge from ``PMF.overlap``."""
     from .statistics import statistical_inefficiency
     from .. import units
 
@@ -241,14 +268,17 @@ def free_energy_profile(x_k, bias, temperature: float, bins=50, method: str = "m
         _, F, f = wham(xs, bias, kT, edges)
         return F, f, None, None
 
-    F, f, u, N_k = profile(x_k)
-    if u is None:
-        x = np.concatenate(x_k)
-        u, N_k = bias(x) / kT, np.array([len(v) for v in x_k])
-        f_m, _ = mbar(u, N_k)
-    else:
-        f_m = f
-    O = overlap_matrix(u, N_k, f_m)
+    N_k = np.array([len(v) for v in x_k])
+    if (N_k == 0).any():
+        raise ValueError(f"window(s) {np.nonzero(N_k == 0)[0].tolist()} have no samples (after discarding the "
+                         "equilibration); run longer or discard less")
+    u = bias(np.concatenate(x_k)) / kT
+    O = overlap_matrix(u, N_k, mbar(u, N_k)[0])
+    groups = _overlap_groups(O)
+    if len(groups) > 1:
+        raise ValueError("the windows fall into groups that do not overlap, so their relative free energies are "
+                         f"undetermined: {groups}; run longer, add windows between the groups or soften kappa")
+    F, f, _, _ = profile(x_k)
     rng = np.random.default_rng(seed)
     ref = int(np.nanargmin(F))
     reps = []

@@ -283,7 +283,8 @@ print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~
 - **Methods:** MBAR (Shirts and Chodera 2008, solved by Newton's method) and histogram WHAM (Kumar et al. 1992)
   give the profile.
 - **Errors:** the error is a bootstrap over the thinned samples.
-- **Overlap:** the MBAR overlap matrix shows whether neighbouring windows overlap.
+- **Overlap:** the MBAR overlap matrix shows whether neighbouring windows overlap. Windows that fall into groups
+  with no overlap at all, or a window left without samples, raise `ValueError` naming them.
 - **Equilibration:** establish it, for example by comparing profiles from the first and second halves.
 - **Unbiased averages:** other observables from biased windows need reweighting with the MBAR weights.
 
