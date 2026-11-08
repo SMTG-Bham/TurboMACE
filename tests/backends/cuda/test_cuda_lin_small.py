@@ -1,0 +1,85 @@
+"""Small-row linear kernel (TM_LIN_SMALL, W3 round 5): below TM_LIN_SMALL_N graph nodes every linear/elem_linear
+whose multiplicities are multiples of the 16-byte vector width runs as one launch per op and direction (all blocks,
+element ranges and paths) instead of one cuBLAS GEMM per path and element range. Each output is a sequential sum in
+a fixed order, so it must agree with cuBLAS (TM_LIN_SMALL=0) to rounding in both precisions, be deterministic, give
+the same bits with and without CUDA-graph replay, and run on receiver tiles (views of a few nodes). Environment switches are read when the engine is made, so each configuration
+runs in a fresh subprocess."""
+
+import os
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from support.process_helpers import python_env, run_python
+
+import turbomace._core as core
+
+HAS_GPU = False
+try:
+    import torch
+
+    HAS_GPU = bool(core.has_cuda and torch.cuda.is_available())
+except ImportError:  # pragma: no cover
+    pass
+
+pytestmark = [pytest.mark.cuda, pytest.mark.skipif(not HAS_GPU, reason="needs a CUDA build and device")]
+
+_CHILD = """
+import sys, dataclasses, numpy as np
+sys.path.insert(0, {tests!r})
+from ase.build import bulk
+from support.helpers import make_model
+from support.model_cases import VARIANTS
+from turbomace import load, next_graph_version
+from turbomace.neighbors import build_graph
+from turbomace.export.mace_export import export_model
+out = []
+rng = np.random.default_rng(0)
+base = bulk("C", "diamond", a=3.57, cubic=True) * (2, 2, 2)
+base.set_atomic_numbers(rng.choice([1, 6, 8], size=len(base)))
+base.rattle(0.15, seed=1)
+for name in {variants!r}:
+    tm = load(export_model(make_model(seed=3, **VARIANTS[name])), device="cuda", precision={precision!r})
+    tm.engine.tile_rows = {tile_rows!r}
+    g, cells, pbcs = build_graph([base], tm.r_max, tm.species_of)
+    g = dataclasses.replace(g, version=next_graph_version())
+    for _ in range(3):  # direct call, then (TM_GRAPH=1) capture and replay
+        r = tm.compute_graph(g, cells=cells, pbc=pbcs)
+        out.append(np.concatenate([np.ravel(r[k]) for k in sorted(r)]))
+np.save({out!r}, np.stack(out))
+"""
+
+VARIANTS = ["residual", "corr4", "hidden_l2", "density", "bias_readout_multihead"]
+
+
+def _run(precision, env_overrides, tile_rows=0):
+    tests = str(Path(__file__).resolve().parents[2])
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "r.npy")
+        env = python_env(env_overrides, remove=("TM_PROFILE", "TM_LIN_SMALL_N"))
+        src = _CHILD.format(tests=tests, precision=precision, variants=VARIANTS, out=out, tile_rows=tile_rows)
+        run_python(src, env=env, options=("-W", "ignore"))
+        return np.load(out)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lin_small_matches_cublas(precision):
+    ref = _run(precision, {"TM_LIN_SMALL": "0", "TM_GRAPH": "0"})
+    eager = _run(precision, {"TM_LIN_SMALL": "1", "TM_GRAPH": "0"})
+    graph = _run(precision, {"TM_LIN_SMALL": "1", "TM_GRAPH": "1"})
+    again = _run(precision, {"TM_LIN_SMALL": "1", "TM_GRAPH": "1"})
+    assert np.array_equal(eager, graph) and np.array_equal(graph, again)  # deterministic, same bits in graphs
+    tol = 1e-11 if precision == "fp64" else 1e-4  # fp32: another summation order, relative to max(1, |x|)
+    rel = np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))
+    assert rel.max() <= tol, (rel.max(), np.abs(ref).max())
+    assert not np.array_equal(eager, ref)  # the kernel did run
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lin_small_tiled(precision):  # receiver tiles of 16 rows: the kernel sees views of 16 nodes
+    env = {"TM_LIN_SMALL": "1", "TM_GRAPH": "0"}
+    full, tiled = _run(precision, env), _run(precision, env, tile_rows=16)
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    assert (np.abs(tiled - full) / np.maximum(1.0, np.abs(full))).max() <= tol

@@ -199,6 +199,206 @@ __global__ void k_node_input_sys(int64_t N, int64_t D, const int32_t* system, co
   dst[i] = fp(src[int64_t(system[j]) * D + k]);
 }
 
+// ---------------------------------------------------------------- small-row linear (TM_LIN_SMALL, W3 round 5)
+// One launch per linear (forward or backward) covering every output block, element range and path: a CTA owns a
+// TM x 32 tile of one output segment (block x element range) and sums all its paths into registers, so the result
+// is written once (bias added, or added to the gradient). Operand chunks are staged through registers into shared
+// memory, the next chunk's loads issued before the current chunk's multiply-adds, so a small linear costs about one
+// global-memory round trip per chunk instead of cuBLAS's per-k-tile latency (51 sgemm launches of 6-9 us each at
+// 64 atoms). KS groups of warps split each chunk's k range (TM = 32 / KS rows per CTA, so small graphs get KS times
+// more CTAs) and their partial sums are added in group order through shared memory. fp32 uses FMAs (2 x 4 outputs
+// per thread), fp64 the DMMA m8n8k4 tensor-core instruction (IEEE fp64, like cuBLAS's dgemm kernels on sm_80).
+// Each output is a sum in a fixed order that depends only on KS, which is chosen from the whole graph's node count.
+// A two-stage register prefetch was slower (more registers, fewer CTAs per SM), and so were more k groups.
+namespace lsm {
+constexpr int TN = 32, NT = 128;
+constexpr int VW = 16 / int(sizeof(fp));   // elements per 16-byte vector
+constexpr int KC = 512 / int(sizeof(fp));  // K chunk: 128 fp32, 64 fp64 (16 KB per operand tile)
+constexpr int MAXSEG = 24, MAXTERM = 48;
+struct Term {
+  const fp* x;  // rows of K contiguous values
+  const fp* w;  // forward: [K, cols] row-major; transposed (backward): [cols, K]
+  int K, pad;
+};
+struct Seg {
+  fp* y;  // rows x cols, row-major
+  const fp* bias;
+  int rows, cols, cta0, t0, nt, pad;
+};
+struct Args {
+  int nseg, trans, acc, pad;
+  Seg s[MAXSEG];
+  Term t[MAXTERM];
+};
+template <class T> struct Vec;
+template <> struct Vec<float> { using T = float4; };
+template <> struct Vec<double> { using T = double2; };
+using V = Vec<fp>::T;
+}  // namespace lsm
+
+// one m8n8k4 fp64 tensor-core step (sm_80); the float overload is never called
+__device__ __forceinline__ void lsm_dmma(double& c0, double& c1, double a, double b) {
+  asm volatile("mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 {%0, %1}, {%2}, {%3}, {%0, %1};"
+               : "+d"(c0), "+d"(c1) : "d"(a), "d"(b));
+}
+__device__ __forceinline__ void lsm_dmma(float&, float&, float, float) {}
+
+template <int KS>
+__global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ lsm::Args a) {
+  using namespace lsm;
+  constexpr bool F64 = sizeof(fp) == 8;  // fp64: DMMA m8n8k4 tensor-core multiply-adds (exact fp64 FMAs)
+  constexpr int TM = 32 / KS;             // rows per CTA
+  constexpr int AV = TM * KC / VW / NT;   // A vectors per thread
+  constexpr int BV = KC * TN / VW / NT;   // B vectors per thread (8)
+  constexpr int KG = KC / KS;             // k per group and chunk
+  constexpr int AS = KC + (F64 ? 4 : VW);  // row strides chosen against bank conflicts of the fragment reads
+  constexpr int BS = TN + (F64 ? 4 : 0);
+  static_assert(KS * TM * TN <= KC * BS, "partials fit in the B tile");
+  __shared__ __align__(16) fp As[TM][AS];
+  __shared__ __align__(16) fp Bs[KC][BS];
+  const int b = int(blockIdx.x);
+  int si = 0;
+  while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
+  const Seg S = a.s[si];
+  const int tiles_n = (S.cols + TN - 1) / TN;
+  const int r0 = (b - S.cta0) / tiles_n * TM, c0 = (b - S.cta0) % tiles_n * TN;
+  const int tid = int(threadIdx.x), lane = tid % 32, warp = tid / 32;
+  // fp32: KS groups of NT/KS threads, each thread 2 rows x 4 columns. fp64: warp = (k group, 8-row group), each
+  // thread the m8n8k4 accumulator pairs of four 8 x 8 column tiles.
+  const int g = F64 ? warp / (4 / KS) : tid / (NT / KS);
+  const int tc = tid % (NT / KS) % 8, tr = tid % (NT / KS) / 8, rw = warp % (4 / KS);
+  auto orow = [&](int i, int j) { return F64 ? rw * 8 + lane / 4 : 2 * tr + i; };
+  auto ocol = [&](int i, int j) { return F64 ? 8 * j + 2 * (lane % 4) + i : 4 * tc + j; };
+  fp acc[2][4];
+#pragma unroll
+  for (int i = 0; i < 2; ++i)
+#pragma unroll
+    for (int j = 0; j < 4; ++j) acc[i][j] = fp(0);
+  V ra[AV], rb[BV];
+  const V vz = {};
+  auto load = [&](int ti, int k0) {
+    const Term T = a.t[ti];
+#pragma unroll
+    for (int j = 0; j < AV; ++j) {  // A: row = idx / (KC/VW), vector kv = idx % (KC/VW)
+      const int idx = tid + NT * j, row = idx / (KC / VW), k = k0 + idx % (KC / VW) * VW;
+      ra[j] = (r0 + row < S.rows && k < T.K) ? *reinterpret_cast<const V*>(T.x + int64_t(r0 + row) * T.K + k) : vz;
+    }
+    if (!a.trans) {
+#pragma unroll
+      for (int j = 0; j < BV; ++j) {  // B [K, cols]: k = idx / (TN/VW), column vector idx % (TN/VW)
+        const int idx = tid + NT * j, k = k0 + idx / (TN / VW), c = c0 + idx % (TN / VW) * VW;
+        rb[j] = (k < T.K && c < S.cols) ? *reinterpret_cast<const V*>(T.w + int64_t(k) * S.cols + c) : vz;
+      }
+    } else {
+#pragma unroll
+      for (int j = 0; j < BV; ++j) {  // B^T [cols, K]: column i = idx % TN, k vector idx / TN
+        const int idx = tid + NT * j, c = c0 + idx % TN, k = k0 + idx / TN * VW;
+        rb[j] = (k < T.K && c < S.cols) ? *reinterpret_cast<const V*>(T.w + int64_t(c) * T.K + k) : vz;
+      }
+    }
+  };
+  auto store = [&]() {
+#pragma unroll
+    for (int j = 0; j < AV; ++j) {
+      const int idx = tid + NT * j;
+      *reinterpret_cast<V*>(&As[idx / (KC / VW)][idx % (KC / VW) * VW]) = ra[j];
+    }
+    if (!a.trans) {
+#pragma unroll
+      for (int j = 0; j < BV; ++j) {
+        const int idx = tid + NT * j;
+        *reinterpret_cast<V*>(&Bs[idx / (TN / VW)][idx % (TN / VW) * VW]) = rb[j];
+      }
+    } else {
+#pragma unroll
+      for (int j = 0; j < BV; ++j) {
+        const int idx = tid + NT * j, c = idx % TN, k = idx / TN * VW;
+        const fp* v = reinterpret_cast<const fp*>(&rb[j]);
+#pragma unroll
+        for (int q = 0; q < VW; ++q) Bs[k + q][c] = v[q];
+      }
+    }
+  };
+  auto compute = [&](int kc) {  // this group's k range of the chunk; past kc the tiles hold zeros
+    const int kb = g * KG, ke = min(kb + KG, (kc + 7) & ~7);
+    for (int k8 = kb; k8 < ke; k8 += 8) {
+      if constexpr (F64) {
+#pragma unroll
+        for (int kk = 0; kk < 8; kk += 4) {
+          const int k = k8 + kk + lane % 4;
+          const fp av = As[rw * 8 + lane / 4][k];
+#pragma unroll
+          for (int j = 0; j < 4; ++j) lsm_dmma(acc[0][j], acc[1][j], av, Bs[k][8 * j + lane / 4]);
+        }
+      } else {
+#pragma unroll
+        for (int kk = 0; kk < 8; ++kk) {
+          const int k = k8 + kk;
+          const fp a0 = As[2 * tr][k], a1 = As[2 * tr + 1][k];
+          fp bv[4];
+#pragma unroll
+          for (int j = 0; j < 4; ++j) bv[j] = Bs[k][4 * tc + j];
+#pragma unroll
+          for (int j = 0; j < 4; ++j) {
+            acc[0][j] = fma(a0, bv[j], acc[0][j]);
+            acc[1][j] = fma(a1, bv[j], acc[1][j]);
+          }
+        }
+      }
+    }
+  };
+  // stages (term, k chunk) in order; the next stage's operands are loaded into registers while one is multiplied
+  const int tend = S.t0 + S.nt;
+  auto adv = [&](int& ti, int& k0) {
+    if (ti >= tend) return;
+    k0 += KC;
+    if (k0 >= a.t[ti].K) { ++ti; k0 = 0; }
+  };
+  int t0 = S.t0, k00 = 0;
+  if (t0 < tend) load(t0, k00);
+  while (t0 < tend) {
+    const int kc = min(KC, a.t[t0].K - k00);
+    __syncthreads();  // the previous chunk's multiply-adds are done
+    store();
+    __syncthreads();
+    adv(t0, k00);
+    if (t0 < tend) load(t0, k00);  // in flight during the multiply-adds below
+    compute(kc);
+  }
+  if (KS > 1) {  // partial sums of the k groups, added in group order
+    fp* red = &Bs[0][0];  // [KS][TM][TN]
+    __syncthreads();
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+      for (int j = 0; j < 4; ++j) red[(g * TM + orow(i, j)) * TN + ocol(i, j)] = acc[i][j];
+    __syncthreads();
+    if (g == 0)
+#pragma unroll
+      for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          const int o = orow(i, j) * TN + ocol(i, j);
+          fp v = red[o];
+#pragma unroll
+          for (int q = 1; q < KS; ++q) v += red[q * TM * TN + o];
+          acc[i][j] = v;
+        }
+  }
+  if (g != 0) return;
+#pragma unroll
+  for (int i = 0; i < 2; ++i)
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      const int r = r0 + orow(i, j), c = c0 + ocol(i, j);
+      if (r >= S.rows || c >= S.cols) continue;
+      fp v = acc[i][j];
+      if (S.bias) v += S.bias[c];
+      fp* yp = S.y + int64_t(r) * S.cols + c;
+      *yp = a.acc ? *yp + v : v;
+    }
+}
+
 // ============================================================================ ops
 struct CEmbed : COp {
   Irreps ir;
@@ -240,6 +440,105 @@ struct CLinear : COp {
         b.upload(p.reals("b" + std::to_string(bo)));
         bias.push_back({int(bo), std::move(b)});
       }
+    // the small-row kernel needs every multiplicity a multiple of its 16-byte vector width
+    ls_ok = true;
+    for (const Irreps* ir : {&ir_in, &ir_out})
+      for (const auto& B : ir->b) ls_ok = ls_ok && B.mul % lsm::VW == 0;
+    for (size_t b = 0; b < std::max(ir_in.b.size(), ir_out.b.size()); ++b) {  // paths per block within one launch
+      int ni = 0, no = 0;
+      for (const auto& pq : paths) ni += pq.first == int(b), no += pq.second == int(b);
+      ls_ok = ls_ok && ni <= lsm::MAXTERM && no <= lsm::MAXTERM;
+    }
+    const char* v = std::getenv("TM_LIN_SMALL");
+    ls_mode = v ? std::atoi(v) : -1;
+    const char* vn = std::getenv("TM_LIN_SMALL_N");
+    ls_max_n = vn ? int64_t(std::atoll(vn)) : int64_t(sizeof(fp) == 4 ? 1280 : 384);
+    const char* vc = std::getenv("TM_LIN_SMALL_CTA");
+    ls_cta = vc ? std::max(1, std::atoi(vc)) : 8;
+  }
+  // Small-row path (TM_LIN_SMALL, k_lin_small). TM_LIN_SMALL=0 off, 1 forced; default: while the whole graph has
+  // at most TM_LIN_SMALL_N nodes (E.g.N, so tiles and checkpoint replays take the same path as an untiled call)
+  bool ls_ok = false;
+  int ls_mode = -1;
+  int64_t ls_max_n = 1280;
+  int ls_cta = 8;  // CTAs per SM the k split aims for (TM_LIN_SMALL_CTA)
+  bool use_small(const CudaEngineImpl& E, const void* x, const void* y) const {
+    if (!ls_ok || ls_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
+    return ls_mode == 1 || E.g.N <= ls_max_n;
+  }
+  // one segment per output block (forward) or input block (backward) and element range, its terms the paths into it
+  void run_small(CudaEngineImpl& E, bool bwd, const fp* x, fp* y, bool accumulate) {
+    const int64_t N = E.gv.N;
+    std::vector<std::pair<int64_t, int64_t>> rng;  // node ranges and their element
+    std::vector<int> rel;
+    if (!per_elem) {
+      rng.push_back({0, N});
+      rel.push_back(0);
+    } else {
+      const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements (ghost ranges follow, #40)
+      for (size_t e = 0; e + 1 < ep.size(); ++e)
+        if (ep[e + 1] > ep[e]) {
+          rng.push_back({ep[e], ep[e + 1]});
+          rel.push_back(int(e % size_t(E.n_elements)));
+        }
+    }
+    lsm::Args A{};
+    A.trans = bwd ? 1 : 0;
+    A.acc = accumulate ? 1 : 0;
+    // k groups: the most (up to 4) keeping the whole graph's CTAs within ls_cta per SM (from E.g.N, like the rows)
+    int64_t c32 = 0;
+    const Irreps& ir_c = bwd ? ir_in : ir_out;
+    for (const auto& B : ir_c.b) c32 += (E.g.N * (2 * B.l + 1) + 31) / 32 * ((B.mul + lsm::TN - 1) / lsm::TN);
+    int ks = 1;
+    while (ks < 4 && c32 * ks * 2 <= int64_t(E.n_sm) * ls_cta) ks *= 2;
+    const int tm = 32 / ks;
+    int ncta = 0, nterm = 0;
+    auto flush = [&]() {
+      if (A.nseg && ncta) {
+        auto kf = ks == 4 ? k_lin_small<4> : ks == 2 ? k_lin_small<2> : k_lin_small<1>;
+        kf<<<unsigned(ncta), lsm::NT, 0, E.stream>>>(A);
+      }
+      A.nseg = 0;
+      ncta = 0;
+      nterm = 0;
+    };
+    const Irreps& ir_y = bwd ? ir_in : ir_out;
+    const Irreps& ir_x = bwd ? ir_out : ir_in;
+    for (size_t by = 0; by < ir_y.b.size(); ++by) {
+      const auto& By = ir_y.b[by];
+      const int64_t d = 2 * By.l + 1;
+      int np = 0;
+      for (const auto& pq : paths) np += (bwd ? pq.first : pq.second) == int(by);
+      if (bwd && np == 0) continue;  // the backward leaves input blocks no path reads alone
+      const fp* bp = nullptr;
+      if (!bwd)
+        for (auto& bb : bias)
+          if (bb.first == int(by)) bp = bb.second.p;
+      for (size_t r = 0; r < rng.size(); ++r) {
+        const int64_t a0 = rng[r].first, rows = (rng[r].second - a0) * d;
+        if (rows == 0) continue;
+        if (A.nseg == lsm::MAXSEG || nterm + np > lsm::MAXTERM) flush();
+        lsm::Seg& s = A.s[A.nseg++];
+        s.y = y + N * By.off + a0 * d * By.mul;
+        s.bias = bp;
+        s.rows = int(rows);
+        s.cols = By.mul;
+        s.cta0 = ncta;
+        s.t0 = nterm;
+        s.nt = np;
+        ncta += int((rows + tm - 1) / tm) * ((By.mul + lsm::TN - 1) / lsm::TN);
+        for (size_t k = 0; k < paths.size(); ++k) {
+          auto [bi, bo] = paths[k];
+          if ((bwd ? bi : bo) != int(by)) continue;
+          const auto& Bx = ir_x.b[size_t(bwd ? bo : bi)];
+          lsm::Term& t = A.t[nterm++];
+          t.x = x + N * Bx.off + a0 * d * Bx.mul;
+          t.w = W[k].p + int64_t(rel[r]) * ir_in.b[size_t(bi)].mul * ir_out.b[size_t(bo)].mul;
+          t.K = Bx.mul;
+        }
+      }
+    }
+    flush();
   }
   void declare(CudaEngineImpl& E) override {
     E.val(out).kind = Kind::NodeFeat;
@@ -249,6 +548,10 @@ struct CLinear : COp {
     const int64_t N = E.gv.N;
     const fp* x = E.val(in[0]).data.p;
     fp* y = E.val(out).data.p;
+    if (N > 0 && use_small(E, x, y)) {
+      run_small(E, false, x, y, false);
+      return;
+    }
     // the first path into an output block overwrites it (beta 0); blocks no path writes are zeroed
     std::vector<char> written(ir_out.b.size(), 0);
     for (size_t k = 0; k < paths.size(); ++k) written[size_t(paths[k].second)] = 1;  // (element ranges cover all rows)
@@ -289,6 +592,10 @@ struct CLinear : COp {
     const int64_t N = E.gv.N;
     const fp* gy = E.val(out).grad.p;
     fp* gx = X.grad.p;
+    if (N > 0 && use_small(E, gy, gx)) {
+      run_small(E, true, gy, gx, !ovw(0));
+      return;
+    }
     std::vector<char> first(ir_in.b.size(), ovw(0) ? 1 : 0);  // overwrite: the first path into a block sets it
     for (size_t k = 0; k < paths.size(); ++k) {
       auto [bi, bo] = paths[k];
