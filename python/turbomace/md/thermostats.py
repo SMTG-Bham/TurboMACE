@@ -94,7 +94,7 @@ class Bussi(Thermostat):
             alpha = integ.bussi_alpha(k, st.dof, st.kt, c, st.sum(chi_atom), r1)
             st.vel.mul_(alpha[st.system][:, None])
         else:
-            integ.bussi_rescale(st.vel, st.mass, st.system, st.S, st.dof, st.kt, c, st.chi_mask, st.gen)
+            integ.bussi_rescale(st.vel, st.mass, st.segments, st.S, st.dof, st.kt, c, st.chi_mask, st.gen)
 
 
 class Berendsen(Thermostat):

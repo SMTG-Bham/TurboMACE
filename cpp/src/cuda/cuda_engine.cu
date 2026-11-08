@@ -754,11 +754,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
                        (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built;
   if (rebuild || !E.prepared) E.stale_graph();
-  // large graphs are built on the device (#28); small ones, and any graph the device check rejects (for the
-  // host path's exact error), on the host
+  // graphs from TM_DEVICE_GRAPH_EDGES (4096; was 2^18) edges are built on the device (#28; W3: with the scratch kept
+  // between builds the device build is faster from about 60 atoms, 1080 atoms fp32 compute() 6.9 -> 5.8 ms); smaller
+  // ones, and any graph the device check rejects (for the host path's exact error), on the host
   static const int64_t device_graph_edges = [] {
     const char* v = std::getenv("TM_DEVICE_GRAPH_EDGES");
-    return v ? std::atoll(v) : int64_t(1) << 18;
+    return v ? std::atoll(v) : int64_t(1) << 12;
   }();
   bool built = false;
   if (rebuild && Ne >= device_graph_edges) {
@@ -1359,13 +1360,21 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }
   prof.end();
   };
-  // Graph replay removes per-kernel launch cost; it only pays off when the CPU cannot launch the ~200 kernels
-  // faster than the GPU runs them (small systems). TM_GRAPH=1 forces it on, TM_GRAPH=0 off; default: N < 256.
+  // Graph replay removes per-kernel launch cost; it pays off while the CPU cannot launch the ~150-200 kernels
+  // faster than the GPU runs them. TM_GRAPH=1 forces it on, TM_GRAPH=0 off; default: N < TM_GRAPH_MAX (1280; was
+  // 256: with today's kernels the host is the limit up to about a thousand atoms, W3: 320 atoms fp32 2.10 -> 1.94
+  // ms, 8 x 60 atoms 2.31 -> 2.10 fp32 and 3.50 -> 3.33 ms fp64, 1080 atoms 3.84 -> 3.71 fp32, 6.56 -> 6.39 ms
+  // fp64; no gain at 3840 atoms). A call with a new graph version runs directly and only the second call of a
+  // version captures, so compute() with a new neighbour list every call never captures.
   static const int graph_mode = [] {
     const char* v = std::getenv("TM_GRAPH");
     return v ? std::atoi(v) : -1;
   }();
-  const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < 256));  // no host callbacks in a graph
+  static const int64_t graph_max = [] {
+    const char* v = std::getenv("TM_GRAPH_MAX");
+    return v && *v ? int64_t(std::atoll(v)) : int64_t(1280);
+  }();
+  const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < graph_max));  // no host callbacks in a graph
   // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (#23;
   // TM_INPUT_GRAPH=0: no graphs with node inputs, as before, A/B)
   static const bool input_graphs = [] {

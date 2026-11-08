@@ -172,6 +172,11 @@ struct DGraph {
   DBuf<int32_t> ish32;
   bool internal_shifts = false;
   DBuf<double> vec, r;  // edge geometry is float64 (unit vectors are vec * (1 / r), recomputed)
+  // scratch of the device graph build kept between builds of graphs up to kScratchEdges edges (build_graph_device,
+  // TM_GRAPH_SCRATCH): no cudaMalloc/cudaFree per build
+  DBuf<char> scr[10];
+  DBuf<int64_t> scr_elem;
+  cudaEvent_t scr_ev = nullptr;  // recorded after the last stream-ordered use of scr (destroyed with the engine)
 };
 
 // The rows the ops work on: the whole graph, or one receiver tile of a tiled layer (#25). Ops index
@@ -544,6 +549,8 @@ struct CudaEngineImpl {
     tile_gr = DBuf<fp>();
     loc_q = DBuf<int32_t>();
     loc_t = DBuf<fp>();
+    for (auto& b : g.scr) b = DBuf<char>();
+    g.scr_elem = DBuf<int64_t>();
     for (auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd, &h_cnt,
                     &h_head, &h_mrow})
       *b = DBuf<int32_t>();
@@ -720,6 +727,7 @@ struct CudaEngineImpl {
     if (blas) cublasDestroy(blas);
     if (ev_in) cudaEventDestroy(ev_in);
     if (ev_out) cudaEventDestroy(ev_out);
+    if (g.scr_ev) cudaEventDestroy(g.scr_ev);
     if (gstream) cudaStreamDestroy(gstream);
     // Buffer members are destroyed next, while this device is still current.
   }

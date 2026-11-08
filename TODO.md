@@ -228,22 +228,40 @@ this section; the finished parts are in `CHANGELOG.md`.
 ## Performance ideas
 
 ### CUDA (each worth single-digit percent; see PERF_NOTES)
-- batch the roughly 70 small cuBLAS GEMM launches (about 0.9 ms at 1080 atoms); a grouped hand-written GEMM
-  kernel (one launch per linear, all paths) was slower than cuBLAS (#23 residual: OMAT-0 1080 atoms fp32
-  4.14 -> 4.38 ms), so batching needs cuBLAS grouped/batched calls or CUDA-graph-only gains;
+- batch the roughly 70 small cuBLAS GEMM launches (0.9 ms of GPU time at 1080 atoms fp32, 0.8 ms fp64); a grouped
+  hand-written GEMM kernel (one launch per linear, all paths) was slower than cuBLAS (#23 residual: OMAT-0 1080
+  atoms fp32 4.14 -> 4.38 ms). **cuBLAS grouped GEMM tried and not kept (W3, November):**
+  `cublas{S,D}gemmGroupedBatched` (CUDA 12.5+, fp32 and fp64) with one call per linear and wave of paths (paths
+  writing the same block in later waves; element ranges of an elem_linear as groups; device pointer table written
+  by a kernel from a by-value parameter pack so graphs carry it), 75 -> 23 GEMM calls per step. GPU time barely
+  moves (1080 atoms fp32 0.90 -> 0.86 ms, fp64 0.81 -> 0.66 ms; 135 atoms fp32 0.56 -> 0.59 ms), and every grouped
+  call costs about 0.45 ms on the host and serialises host and GPU (it behaves like a synchronous call): `compute()`
+  1080 atoms fp32 6.9 -> 17.6 ms, 135 atoms 3.4 -> 14.6 ms, 11k atoms 32.2 -> 35.0 ms; under graph replay (fixed
+  graph version) 135 atoms fp32 1.52 -> 1.69 ms, fp64 1.80 -> 1.76 ms. The launches it removes are hidden by graph
+  replay (now automatic below 1280 atoms) and by GPU work above that; what is left is GPU efficiency of the small
+  GEMMs, which a fused JIT linear (inside its producer/consumer kernels) would have to win;
 - a per-edge gH buffer so the conv sender pass becomes a plain sum (needs a size guard); the reverse-edge
   fused
   sender pass (`TM_CONV_FUSE`, #23) only pays with three channels per thread: with two (C = 128) the receiver
   kernel's extra registers cost more than the sender pass (OMAT-0 1080 atoms fp32 4.14 -> 4.52 ms, 8640 atoms
   21.8 -> 27.3 ms);
 - two channels per thread in the conv kernels (E22 above);
-- neighbour-list graph build on device with CUB, instead of the host sort on rebuild;
+- fusing the small elementwise kernels (add, act, bias, energy axpys) into their neighbours was not tried (W3): at
+  1080 atoms they are a few us each (fwd add 0.007, act 0.007 ms) and the 70 non-GEMM, non-conv kernels together
+  0.72 ms fp32 including geometry, symcon and the neighbour list; under graph replay (below 1280 atoms) their
+  launches cost nothing;
+- (done, W3: the device graph build with kept scratch is the default from 4096 edges; `compute()` 1080 atoms fp32
+  6.85 -> 5.74 ms) the remaining per-call host cost of `compute()` at small N: two host syncs per device build
+  (index check, element ranges and row_ptr), the Python neighbour-list path (~1 ms at 60-135 atoms);
 - a torch-allocator workspace callback;
 - make `libnvrtc` an optional `dlopen` dependency, falling back to the generic kernels;
 - the stored-monomial symcon kernels for L=0-only outputs (MACE-OFF23 small: walk symcon 0.17 vs 0.12 ms,
   +1.3% of the call; #23 corr follow-up);
 - CUDA exact radial (#23 follow-up): fuse the last radial layer into the conv `_wm` kernels so Wm/dWm are not
   materialised (2 GB per call in fp64 on MACE-OMAT-0 medium 6^3); needs the att/residual kernel owners.
+- the per-atom joint embedding (K6: 0.67 ms vs mace-torch 0.33 ms at 11k atoms) is the host NumPy path used only
+  with per-atom features or `TM_EMB_SYSTEM=0`; the default per-system path gathers cached `[S, D]` rows in the
+  engine (0.1-0.17 ms, faster than mace-torch at every size), so nothing was changed (W3);
 - `TurboMACE.compute` on many structures: the ~0.9 ms fixed cost per call of the GPU path, which sets the
   128-atom threshold (not addressed by W4, which worked on the md/relax drivers).
 
@@ -265,10 +283,12 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
 - L-BFGS refills still cost ~18 ms each by the driver's own estimate (FIRE ~2 ms) even with no graph capture (job
   61204438, rep 1: 0 captures, refill_cost 18.5 ms); unexplained, possibly the step-time model (``fit_b`` 11 us/atom
   for L-BFGS against 1.8 for FIRE) inflating the estimate, which makes the ski-rental rule refill later.
-- CUDA relaxations are not reproducible run to run: two identical runs of the 256-structure benchmark (TM_RELAX_PIPE
-  off, job 61202469) differ by up to 61 eV in one structure's final energy (most agree closely; same step counts). The
-  optimisers' per-system sums use ``index_add_``, whose float64 atomics on CUDA round in a varying order; chaotic
-  relaxations amplify it. A deterministic segmented sum (rows are grouped by system) would fix it, probably at no cost.
+- (done, see CHANGELOG "Reproducible batched relaxation and MD on CUDA": fixed-order per-system sums,
+  `turbomace._segsum`.) Left: `refill="auto"` decides from wall-clock step times, so on CUDA (where alone and batched
+  agree only to rounding) its batches, and a never-converging structure's end point, can differ between runs. A
+  deterministic refill rule (step counts instead of times, or times quantised and fixed per run) would make the default
+  reproducible too. The engine and `ExpCell`'s padded 3x3 algebra are deterministic but batch-composition dependent at
+  rounding; `segment_reduce`'s 1-D path for groups of ~1M rows also depends on the group's alignment.
 - ``_BYTES_PER_ATOM`` (``_memory.py``) does not limit the relaxation benchmark: its budget is ~13.8k atoms on an
   A100-80 (fp32) against ~2.1k atoms per batch from the queue; not recalibrated (round 3).
 - MD chunks still sync every 4-8 steps (0.12-0.30 syncs per step): the first sync after a rebuild and the planner's

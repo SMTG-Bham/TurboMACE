@@ -148,10 +148,12 @@ and stress.
 | `TM_TABLE_LEVEL=0` | Spline table build: search the intervals per segment with one task per segment walking its powers of two (A/B) instead of one task per (segment, element pair) at each power; same tables |
 | `TM_TABLE_PAR=0` | Spline table build: zero the host table on one thread before the fill, and on CUDA interleave the device layout serially into a host vector (A/B); default: the fill tasks first-touch the table and the CUDA interleave runs in parallel into the device-typed buffer; same tables |
 | `TM_TABLE_SIMD=0` | Spline table build: measure the stored-table error column by column instead of in one vectorised pass per sample point (A/B); same tables and error |
-| `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
+| `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under `TM_GRAPH_MAX` atoms) |
+| `TM_GRAPH_MAX=n` | CUDA: atoms below which graph replay is automatic (default 1280, was 256; W3: the second call of a graph version captures, so MD/relax with a skin list replay, `compute()` with a new list every call never captures; `256` for the old rule, A/B) |
 | `TM_MD_SYNC=n` | `turbomace.md`: most steps between host syncs (speculative chunks, undone and replayed when a check fails; bit-identical trajectories for any n; default 16 on CUDA, 1 on the CPU; read per `md` call; W4) |
 | `TM_PY_GRAPH=0` | CUDA: no CUDA-graph replay of the Python per-step functions decorated with `turbomace._graphed.graphed` (the relaxation L-BFGS step, unconstrained `ExpCell`/`FrechetCell` geometry and gradients; A/B; L-BFGS bit-identical, the padded cell algebra to rounding; W4) |
 | `TM_PY_GRAPH_PAD=0` | CUDA relaxation: graphs captured per exact batch shape instead of padded to `_graphed.bucket` sizes (rows `ROW_STEPS` = 2 buckets per octave, systems 1; padding rows in one never-live extra system, padded systems neutral; A/B; L-BFGS bit-identical, cell algebra to rounding (batch-size-dependent 3x3 reductions); W4 round 3) |
+| `TM_DET_SUM=0` | CUDA: per-system sums of the relax optimisers, MD integrators/thermostats/barostats and constraints with `index_add_` (atomics; runs not reproducible) instead of `turbomace._segsum.Segments` (stable argsort per plan, `torch.segment_reduce` over each group's contiguous rows, multi-column values as `k * n` segments of the transpose; fixed order, no host sync, graph-capturable); A/B only. The CPU always uses `index_add_` (unchanged bits) |
 | `TM_SYMCON_DFS=0` | CPU and CUDA: per-block symmetric contraction kernels with every stored monomial live instead of the depth-first walk of the union monomial forest (#23, A/B) |
 | `TM_SYMCON_CHUNK=n` | CPU: channels per chunk of the depth-first symcon walk (default 32, else the widest of 16/8/4 dividing C; 4-64); with `TM_SYMCON_DFS=0`, `n>0` selects the chunked per-block kernels (not faster) and `0` the whole-row ones (A/B) |
 | `TM_SYMCON_JIT_MAX=n`, `TM_SYMCON_JIT_PART=n` | CUDA: largest depth-first walk (monomials plus coefficient entries, default 20000) given NVRTC kernels, beyond it the generic walk kernels; lines per NVRTC part kernel (default 2000, parts compiled in parallel) |
@@ -167,7 +169,8 @@ and stress.
 | `TM_NL_FUSE=0` | CPU and CUDA: no `nl_gate` fusion of the NonLinear block's `node_div -> add -> gate` (`tmace::fuse_nl_gate` in `tmace_reader.cpp`, also used by `lowering.fuse_nl_gate`; read at load; #23, A/B) |
 | `TM_EMB_SYSTEM=0` | Joint embedding with per-system features only: per-atom rows from `joint_embedding` on every call instead of `graph_embedding`'s cached `[S, D]` rows gathered by the engine (`set_input(..., per_system=True)` / `set_input_ptr(..., per_system=True)`, `node_input` reads `g.system`) (#23, A/B) |
 | `TM_INPUT_GRAPH=0` | CUDA: no graph replay with node inputs (the old rule); by default `compute` stages each input into `st_in` and the captured graph reads it there (#23, A/B) |
-| `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
+| `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 4096, was 262144: with the kept scratch the device build is faster from about 60 atoms; `1` forces it, a huge value the host build, for testing) |
+| `TM_GRAPH_SCRATCH=0` | CUDA: the device graph build allocates and frees its scratch (sort keys, CUB temporaries, counts) per build and synchronises after the transpose and per-system edge lists, as before, instead of keeping it in engine-owned grow-only buffers (`DGraph::scr`, `GS`/`graph_scratch` in `cuda_graph.cu`) for graphs up to 2^19 nodes and edges (W3, A/B; larger graphs always allocate per build to keep the build peak, W1) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy (CUDA also: tile choice, tiled layers' kept/replayed values, each gradient's first writer) |
 | `TM_TILE_KEEP=0/1` | CUDA: initial `engine.keep_tiles` (0 replay, 1 keep tiled layers' backward reads; default automatic) |
 | `TM_AUTO_CKPT=0/1` | CUDA: initial `engine.auto_checkpoint` (0 never, 1 every untiled call with gradients checkpoints; default automatic: an untiled call whose plan does not fit checkpoints, W1) |
@@ -203,6 +206,17 @@ and stress.
   cell algebra: identity cells, zero strain, unit scale) and the outputs cut back; 256 relaxations capture ~20 graphs
   instead of ~115 (round 3, `TM_PY_GRAPH_PAD=0` for A/B). FIRE graphing was tried and not kept, nor was pipelining the
   relaxation step (see TODO).
+- `python/turbomace/_segsum.py`: `Segments`, the per-system (per-group) sums of the relax optimisers (`Layout.ssum`),
+  precon, MD (`integrators.system_sum`, `MDState.sum`/`segments`) and constraints (`index_add_`). CUDA `index_add_` uses
+  float64 atomics whose order varies, so identical runs diverged (256-structure L-BFGS/ExpCell: up to 1842 eV in a
+  structure, 100+ structures differing, job 61206655; MD 1e-7 A after 400 steps). On CUDA a plan orders the rows by group
+  (stable argsort, or none for a sorted index; the relax driver builds it on the host, `Layout.plan_from_host`; the
+  graphed L-BFGS core gets it as graph inputs, `_plan_args`, `Layout.padded_plan`) and `torch.segment_reduce` (unsafe,
+  offsets) reduces each group in a fixed order (cub segmented reduce for 1-D; multi-column values above 32768 rows are
+  transposed into `k n` segments, since the multi-column kernel loops one thread per group and column); no host sync,
+  graph-capturable, a group's sum depends only on its rows (bit-identical alone or batched for groups of ordinary size;
+  1-D groups of ~1M rows depend on alignment). The CPU keeps `index_add_` (bit for bit; goldens unchanged).
+  `TM_DET_SUM=0` restores the atomics (A/B). `bonds.py` keeps `index_add_` (indices unique within each call).
 - `python/turbomace/model.py`: the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`), `as_model`,
   `default_spline_budget`. `precision` picks `Engine`/`EngineF32` (CPU) or `CudaEngine`/`CudaEngineF32`
   (CUDA). On CUDA, `compute` uses the GPU neighbour list from 128 atoms per call (`_CUDA_NL_MIN_ATOMS`; the
@@ -335,7 +349,9 @@ and stress.
     14), Armijo line search (Appendix A), direct (per-system `splu`, host) or batched CG (device) solve. They
     set `uses_context = True`: the driver passes `step(..., ctx=StepContext(...))` (geometry and the objective
     `E` or `E + pV`). Not over domains (`NotImplementedError`). Tests: `tests/relax/test_relax_precon.py`.
-  - `driver.py`: queue, in-flight refill (`refill="auto"` is a ski-rental rule), one host sync per step.
+  - `driver.py`: queue, in-flight refill (`refill="auto"` is a ski-rental rule), one host sync per step. Its
+    `Layout` gets its sum plan from the host rows (`plan_from_host`). `"auto"` times steps, so on CUDA its batches (and
+    a never-converging structure) can differ run to run; `"eager"`/fractions repeat bit for bit.
   - Clean room: written from the papers. torch-sim and ASE are oracles in tests and benchmarks only. Do not
     read PhaseFinder's `fastrelax.py`, which was written against torch-sim internals.
   - Tests use a duck-typed Lennard-Jones model (`tests/support/relax_helpers.py`).
@@ -694,7 +710,7 @@ and stress.
   - `build_graph_device` sorts the edges in CUB's double-buffer mode and frees the sort's inputs before the
     senders are allocated: 16 instead of 32 bytes per edge at its peak (the same stable sort), which with the
     caller's neighbour list (20 bytes per edge) set the largest graph that could be prepared (W1 follow-up).
-  - Large graphs (>= `TM_DEVICE_GRAPH_EDGES`, 2^18) are built on the device with CUB stable radix sorts in the
+  - Graphs from `TM_DEVICE_GRAPH_EDGES` (4096) edges are built on the device with CUB stable radix sorts in the
     host build's order (`build_graph_device`); `prepare_graph` makes the engine own a graph with packed image
     shifts (`ish8`/`ishp`, internal order, no `edge_perm`), and `compute_torch` then takes
     `sender=receiver=shifts=None` with `cells`; int32 `shifts` with `cells` are image indices formed into
