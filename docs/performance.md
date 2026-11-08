@@ -59,9 +59,16 @@ On CUDA, `turbomace.relax` replays the L-BFGS step and the `ExpCell` cell algebr
 few bucket shapes, so refills reuse them (`TM_PY_GRAPH`, `TM_PY_GRAPH_PAD`): 256 mixed structures with L-BFGS and a
 variable cell relax at 2413 instead of 1906 structure steps per second in fp32 on an A100 (FIRE 5118 instead of 4771).
 
-In fp64 on CUDA, convolution backward passes whose specialised kernel needs very many registers run as two
-kernels, each over part of the paths (`TM_CONV_SPLIT`): about 3% faster from 100k atoms on MACE-OMAT-0 medium,
-no change at 1000 atoms. In fp32 splitting was slower, so it is not used.
+In fp64 on CUDA, the convolution's backward passes are tuned automatically (`TM_CONV_SPLIT`): the sender pass
+runs as two kernels, each over part of the paths, from about 4000 atoms, and the receiver pass works on one
+channel per thread where it would take two. MACE-OMAT-0, MPA-0 and MACE-OFF23 medium calls are 4-7% faster from
+10k atoms to 1M, MACE-OFF23 small 2-3%; at 1000 atoms and below the device time is the same or lower. fp32
+keeps its kernels (splitting was slower there).
+
+fp64 spline tables on CUDA store each row as two planes, the (a, b) coefficients of every column and then the
+(c, d) coefficients (`TM_SPLINE_PLANES=0` for the interleaved layout), so each 16-byte coefficient load of a warp
+reads one contiguous span: 2-3.5% faster per fp64 call on MACE-OMAT-0 medium from 1000 to 1M atoms, results
+bit-identical.
 
 ## Choosing settings for memory
 

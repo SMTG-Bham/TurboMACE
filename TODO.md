@@ -110,18 +110,34 @@ notebook up to early November 2026.
       is the mantissa. Real tiled bf16 kernels matched the emulation to 4e-8 eV/A.
 - [ ] Conv backward is 61% of an untiled call (receiver pass 37%, sender pass 25%). A warp-per-edge receiver
       pass was tried and was slower (599 vs 472 ms at 400k atoms); see PERF_NOTES.
-      Split kernels per path group (W3, `TM_CONV_SPLIT`): kept for fp64 receiver/sender passes only (auto,
-      102k atoms OMAT-0 -3.3%, 1M -2.4 to -3.1%). Tried and not kept: the split in fp32 (102k atoms fp32,
-      per pass forward 58.0 -> 67.4 ms, receiver 69.9 -> 90.0, sender 63.7 -> 66.1; call 265.6 -> 297.4 ms;
-      three groups 321.9 ms; 1M atoms 2636 -> 2943 ms) and the fp64 forward pass (114.4 -> 130.8 ms), although
-      registers fell (fp32 layer-2 receiver 168 -> 127/130, forward 106 -> 66/78): the repeated per-edge work
-      (spline location, harmonics, the receiver's 17-value reduction and gY/gr update) costs more than the
-      occupancy gains; the receiver does not get under ~120 registers by output-l groups (harmonics and the
-      gY accumulators stay).
-      Follow-up (measured, not adopted here): fp64 receiver with one channel per thread (`TM_RECV_CPT=1`) beats
-      the split receiver: 102k atoms fp64 receiver 180.1 -> 167.3 ms unsplit (split: 176.4); with the split
-      sender (`TM_CONV_SPLIT=1 TM_CONV_SPLIT_PASSES=s TM_RECV_CPT=1`) the call is 536.8 -> 510.8 ms (-4.8%),
-      1M atoms 5402 -> 5191 ms (-3.9%). Needs other models (MP-0, OFF23) before changing the fp64 default.
+      W3 (`TM_CONV_SPLIT`, auto in fp64): split sender pass from 4096 rows plus one receiver channel per thread
+      where the default was two; OMAT-0/MPA-0/OFF23 medium 4-7% faster from 10k atoms to 1M, OFF23 small 2-3%
+      (CHANGELOG). Tried and not kept: the split in fp32 (102k atoms fp32, per pass forward 58.0 -> 67.4 ms,
+      receiver 69.9 -> 90.0, sender 63.7 -> 66.1; call 265.6 -> 297.4 ms; three groups 321.9 ms; 1M atoms 2636
+      -> 2943 ms), the fp64 forward pass (114.4 -> 130.8 ms) and the fp64 receiver split (OMAT-0 102k layer 2
+      131.3 -> 125 ms against 118.5 with one channel per thread; OFF23 small +24%), although registers fell
+      (fp32 layer-2 receiver 168 -> 127/130, forward 106 -> 66/78): the repeated per-edge work (spline location,
+      harmonics, the receiver's 17-value reduction and gY/gr update) costs more than the occupancy gains; the
+      receiver does not get under ~120 registers by output-l groups. One receiver channel per thread on OFF23
+      small (C = 96, default three): +35%. Not measured: MP-0 medium/small, MP-0a small (not in the model
+      cache), real attention models; the fp32 receiver with one channel per thread.
+      Spline-coefficient loads (W3 round 3, OMAT-0 medium SrTiO3, A100-80, diagnostic builds): the NVRTC kernels
+      already locate the spline once per edge and load each weight column once (one float4 in fp32, two
+      double2 in fp64); no row is shared between paths (each path has its own columns). Replacing the
+      coefficient loads by constants cut the conv passes 191 -> 168 ms (fp32) and 416 -> 342 ms (fp64) at 102k
+      atoms; reading the same row for every edge (all cache hits, same instruction count) 155 / 338 ms. So the
+      remaining spline cost (12-19% of the conv) is the cache/memory side, not load issue. Kept: fp64 rows in
+      two planes (`TM_SPLINE_PLANES`, CHANGELOG; -2 to -3.5% per fp64 call, -2.1/-2.5% under PR #68's fp64
+      rule, so near the 3% gate). Tried and not kept (102k atoms, conv ms fp32 / fp64): `__ldg` (190.8 / 415.5,
+      noise); `ld.global.nc.L1::no_allocate` (212.7 / 620.3: fp64's second double2 hits the line the first
+      fetched); L2 `evict_last` policy (191.6 / 438.1), with no_allocate (192.9 / 609.8); computing the next
+      edge's spline location one iteration ahead (`TM_CONV_PIPE=1`: 193.0 / 473.2 vs 191.4 / 460.8 in that
+      job), with the index loads two ahead (`=2`: 213.0 / 468.5), and `prefetch.global.L2` of the next edge's
+      coefficient lines on top (232.2 / 505.9): the extra live registers (layer-2 fp32 forward 106, receiver
+      168, sender 138) cost more than the hidden latency. Not tried: a per-edge location buffer (row, t)
+      written once per call (a graph-sized edge value; interacts with tiling and per-tile geometry), and
+      species-pair grouping (rows are 20-40 KB, L1 holds a few, and sorting edges by row lost the gathers'
+      locality before).
 - [ ] Multi-system batches with tiling are covered by the variant checks only on small systems; check
       per-system virials of large tiled batches.
 

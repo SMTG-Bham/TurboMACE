@@ -19,6 +19,11 @@ struct DeviceSpline {
   const double2* pseg = nullptr;  // [ordered pair][segment]: {inv_h, packed int32 start/n}
   double pseg_len = 0, inv_pseg_len = 0;
   int nsp = 0;
+  // fp64 row layout: column c's (a, b) at row[c * cstride], its (c, d) at row[c * cstride + cdoff]. Interleaved
+  // [n_out][4]: cstride 4, cdoff 2; planes [2][n_out][2] (TM_SPLINE_PLANES, W3): cstride 2, cdoff 2 * n_out, so a
+  // warp's 16-byte loads of 32 columns are each one contiguous 512-byte span. fp32 keeps [n_out][4] (one float4).
+  int cstride = 4;
+  long long cdoff = 2;
 
   __device__ __forceinline__ bool locate(int s, int t, double r, const Real*& row, Real& tt, Real& ih) const {
     if (r >= r_cut) return false;
@@ -52,7 +57,8 @@ struct DeviceSpline {
       const float4 v = reinterpret_cast<const float4*>(row)[c];
       a = v.x; b = v.y; cc = v.z; d = v.w;
     } else {
-      const double2 v0 = reinterpret_cast<const double2*>(row)[2 * c], v1 = reinterpret_cast<const double2*>(row)[2 * c + 1];
+      const double2 v0 = *reinterpret_cast<const double2*>(row + c * cstride);
+      const double2 v1 = *reinterpret_cast<const double2*>(row + c * cstride + cdoff);
       a = v0.x; b = v0.y; cc = v1.x; d = v1.y;
     }
   }
