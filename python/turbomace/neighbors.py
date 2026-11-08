@@ -42,6 +42,7 @@ def _single_nl(atoms, cutoff: float, backend: str = "native"):
 
 
 # per-system search frame; the layout mirrors turbomace::NlSys (240 bytes) in cuda_neighbors.hpp
+
 _NLSYS = np.dtype([("cell", "f8", 9), ("cinv", "f8", 9), ("fmin", "f8", 3), ("fscale", "f8", 3),
                    ("bin_off", "i8"), ("n", "i4", 3), ("reach", "i4", 3), ("periodic", "i4", 3),
                    ("pad", "i4")])
@@ -399,7 +400,7 @@ def image_shifts(shifts_idx, cell, esys, chunk: int = 1 << 22):
 
 
 def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_systems: int, compact: bool = False,
-                          cells=None, receiver_limit: int = -1):
+                          cells=None, receiver_limit: int = -1, with_system: bool = True):
     """Full neighbour list of a batch of systems with TurboMACE's own lists.
 
     On CUDA tensors this is :func:`cuda_neighbor_list`; on the CPU the native C++ list is called once
@@ -424,6 +425,9 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
     receiver_limit : int, optional
         CUDA with ``compact``: keep only edges whose receiver index is below it (a domain's owned atoms
         first, ghosts after them); default all.
+    with_system : bool, optional
+        With ``compact`` on CUDA, ``False`` skips the per-edge system array (4 bytes per edge) and returns ``None``
+        in its place (callers that give the engine only senders, receivers and image indices).
     compact : bool, optional
         On CUDA, return ``edge_system`` and ``shifts_idx`` as the int32 arrays of the native search
         instead of int64 / float64 (12 instead of 32 bytes per edge, and no wide temporaries: about
@@ -448,7 +452,7 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
         if cells is not None:
             cells["positions"] = pos
         del pos
-        return snd, rcv, sysidx.to(torch.int32).index_select(0, snd), shift
+        return snd, rcv, (sysidx.to(torch.int32).index_select(0, snd) if with_system else None), shift
     if dev.type == "cuda":
         mapping, sys_map, shifts_idx = cuda_neighbor_list(positions, cell, pbc, cutoff, system_idx)
         return (mapping[0].to(torch.int32).contiguous(), mapping[1].to(torch.int32).contiguous(),

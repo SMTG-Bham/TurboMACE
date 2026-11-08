@@ -1,5 +1,7 @@
 """Neighbour-graph ownership and shift lifetime shared by MD and relaxation drivers."""
 
+import os
+
 import torch
 
 from ._graph_version import next_graph_version
@@ -24,6 +26,28 @@ def _release_for_rebuild(tm, n_atoms):
             tm.engine.release_workspace()
 
 
+def _regen_cells(tm, n_atoms):
+    """True when the skin graph keeps the search's cell list for per-tile edge regeneration (large CUDA systems,
+    as :meth:`TurboMACE.compute`). Only with ``TM_MD_REGEN=1``: at 10M atoms it measured 4% slower than storing
+    the edges."""
+    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
+
+    if os.environ.get("TM_MD_REGEN", "") != "1" or not isinstance(tm, TurboMACE) or not tm.is_cuda:
+        return False
+    mode = int(getattr(tm.engine, "regen_edges", 0))
+    return mode == 1 or (mode < 0 and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS)
+
+
+def _release_cached(tm, n_atoms):
+    """Give torch's cached neighbour-search blocks back before a large engine sizes its buffers (cudaMalloc cannot
+    use them), as :meth:`TurboMACE.compute` does; ``TM_MD_EMPTY_CACHE=0`` keeps them."""
+    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
+
+    if (n_atoms >= _CUDA_RELEASE_CACHE_ATOMS and isinstance(tm, TurboMACE) and tm.is_cuda
+            and os.environ.get("TM_MD_EMPTY_CACHE", "") != "0"):
+        torch.cuda.empty_cache()
+
+
 def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=False):
     """Build a skin graph after its caller drops the old one. Preparation stays inside the caller's OOM guard.
 
@@ -31,11 +55,20 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
     graph path releases all Python edge arrays after preparation in :func:`graph_inputs`.
     """
     _release_for_rebuild(tm, len(pos))
-    snd, rcv, esys, images = batched_neighbor_list(pos, cell, pbc, r_list, system, n_systems, compact=True)
+    cells = {} if _regen_cells(tm, len(pos)) else None
+    from .model import TurboMACE
+
+    engine_graph = isinstance(tm, TurboMACE) and tm.is_cuda  # the engine takes image indices: no per-edge system
+    snd, rcv, esys, images = batched_neighbor_list(pos, cell, pbc, r_list, system, n_systems, compact=True, cells=cells,
+                                                   with_system=not engine_graph)
     dev = pos.device
-    return {"sender": snd.to(dev), "receiver": rcv.to(dev), "esys": esys.to(dev), "shifts_idx": images.to(dev),
-            "version": next_graph_version(), "ref": skin_reference(pos, cell, pbc, system),
-            "fixed_cell": fixed_cell}
+    out = {"sender": snd.to(dev), "receiver": rcv.to(dev), "esys": None if esys is None else esys.to(dev),
+           "shifts_idx": images.to(dev),
+           "version": next_graph_version(), "ref": skin_reference(pos, cell, pbc, system),
+           "fixed_cell": fixed_cell}
+    if cells:
+        out["cells"] = cells
+    return out
 
 
 def graph_inputs(tm, graph, species, system, cell, n_systems):
@@ -45,8 +78,13 @@ def graph_inputs(tm, graph, species, system, cell, n_systems):
         if images.dtype != torch.int32:
             images = images.to(torch.int32).contiguous()
         tm.prepare_graph(species, system, graph["sender"], graph["receiver"], images, n_systems, graph["version"])
+        cells = graph.pop("cells", None)
+        if cells:  # the search's cell list: fully tiled plans regenerate each tile's edges instead of storing them
+            tm.set_cell_list(cells)
+        del cells
         for name in ("sender", "receiver", "shifts_idx", "esys"):
             del graph[name]
+        _release_cached(tm, len(species))
     if "sender" not in graph:
         return (None, None, None), {"cells": cell.contiguous()}
     if "shifts" not in graph:
