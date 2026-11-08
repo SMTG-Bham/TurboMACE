@@ -148,7 +148,8 @@ and stress.
 | `TM_TABLE_LEVEL=0` | Spline table build: search the intervals per segment with one task per segment walking its powers of two (A/B) instead of one task per (segment, element pair) at each power; same tables |
 | `TM_TABLE_PAR=0` | Spline table build: zero the host table on one thread before the fill, and on CUDA interleave the device layout serially into a host vector (A/B); default: the fill tasks first-touch the table and the CUDA interleave runs in parallel into the device-typed buffer; same tables |
 | `TM_TABLE_SIMD=0` | Spline table build: measure the stored-table error column by column instead of in one vectorised pass per sample point (A/B); same tables and error |
-| `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
+| `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under `TM_GRAPH_MAX` atoms) |
+| `TM_GRAPH_MAX=n` | CUDA: atoms below which graph replay is automatic (default 1280, was 256; W3: the second call of a graph version captures, so MD/relax with a skin list replay, `compute()` with a new list every call never captures; `256` for the old rule, A/B) |
 | `TM_SYMCON_DFS=0` | CPU and CUDA: per-block symmetric contraction kernels with every stored monomial live instead of the depth-first walk of the union monomial forest (#23, A/B) |
 | `TM_SYMCON_CHUNK=n` | CPU: channels per chunk of the depth-first symcon walk (default 32, else the widest of 16/8/4 dividing C; 4-64); with `TM_SYMCON_DFS=0`, `n>0` selects the chunked per-block kernels (not faster) and `0` the whole-row ones (A/B) |
 | `TM_SYMCON_JIT_MAX=n`, `TM_SYMCON_JIT_PART=n` | CUDA: largest depth-first walk (monomials plus coefficient entries, default 20000) given NVRTC kernels, beyond it the generic walk kernels; lines per NVRTC part kernel (default 2000, parts compiled in parallel) |
@@ -164,7 +165,8 @@ and stress.
 | `TM_NL_FUSE=0` | CPU and CUDA: no `nl_gate` fusion of the NonLinear block's `node_div -> add -> gate` (`tmace::fuse_nl_gate` in `tmace_reader.cpp`, also used by `lowering.fuse_nl_gate`; read at load; #23, A/B) |
 | `TM_EMB_SYSTEM=0` | Joint embedding with per-system features only: per-atom rows from `joint_embedding` on every call instead of `graph_embedding`'s cached `[S, D]` rows gathered by the engine (`set_input(..., per_system=True)` / `set_input_ptr(..., per_system=True)`, `node_input` reads `g.system`) (#23, A/B) |
 | `TM_INPUT_GRAPH=0` | CUDA: no graph replay with node inputs (the old rule); by default `compute` stages each input into `st_in` and the captured graph reads it there (#23, A/B) |
-| `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 262144; `1` forces it, for testing) |
+| `TM_DEVICE_GRAPH_EDGES=n` | CUDA: build the internal graph on the GPU from `n` edges up (default 4096, was 262144: with the kept scratch the device build is faster from about 60 atoms; `1` forces it, a huge value the host build, for testing) |
+| `TM_GRAPH_SCRATCH=0` | CUDA: the device graph build allocates and frees its scratch (sort keys, CUB temporaries, counts) per build and synchronises after the transpose and per-system edge lists, as before, instead of keeping it in engine-owned grow-only buffers (`DGraph::scr`, `GS`/`graph_scratch` in `cuda_graph.cu`) for graphs up to 2^19 nodes and edges (W3, A/B; larger graphs always allocate per build to keep the build peak, W1) |
 | `TM_DEBUG=1` | Print spline table sizes, conv path counts, shared-memory sizes and occupancy (CUDA also: tile choice, tiled layers' kept/replayed values, each gradient's first writer) |
 | `TM_TILE_KEEP=0/1` | CUDA: initial `engine.keep_tiles` (0 replay, 1 keep tiled layers' backward reads; default automatic) |
 | `TM_AUTO_CKPT=0/1` | CUDA: initial `engine.auto_checkpoint` (0 never, 1 every untiled call with gradients checkpoints; default automatic: an untiled call whose plan does not fit checkpoints, W1) |
@@ -668,7 +670,7 @@ and stress.
   - `build_graph_device` sorts the edges in CUB's double-buffer mode and frees the sort's inputs before the
     senders are allocated: 16 instead of 32 bytes per edge at its peak (the same stable sort), which with the
     caller's neighbour list (20 bytes per edge) set the largest graph that could be prepared (W1 follow-up).
-  - Large graphs (>= `TM_DEVICE_GRAPH_EDGES`, 2^18) are built on the device with CUB stable radix sorts in the
+  - Graphs from `TM_DEVICE_GRAPH_EDGES` (4096) edges are built on the device with CUB stable radix sorts in the
     host build's order (`build_graph_device`); `prepare_graph` makes the engine own a graph with packed image
     shifts (`ish8`/`ishp`, internal order, no `edge_perm`), and `compute_torch` then takes
     `sender=receiver=shifts=None` with `cells`; int32 `shifts` with `cells` are image indices formed into

@@ -50,8 +50,10 @@ plots below are generated from the archived results by `python -m bench.report`.
 | Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job | |
 | CPU module | automatic: the AVX2 and AVX-512 builds are 1.4-1.7x faster than baseline x86-64 | see `TM_ISA` in {doc}`reference/configuration` |
 
-Small systems on CUDA (under 256 atoms) replay a captured CUDA graph automatically, which removes kernel
-launch overhead; batching many small structures is still much faster than calling them one by one.
+Small and mid-size systems on CUDA (under 1280 atoms) replay a captured CUDA graph automatically when the
+neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small
+structures is still much faster than calling them one by one. The internal neighbour graph is built on the GPU from
+about 60 atoms per call.
 
 In fp64 on CUDA, convolution backward passes whose specialised kernel needs very many registers run as two
 kernels, each over part of the paths (`TM_CONV_SPLIT`): about 3% faster from 100k atoms on MACE-OMAT-0 medium,
