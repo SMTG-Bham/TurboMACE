@@ -11,6 +11,7 @@ from typing import Dict, List
 import numpy as np
 import torch
 
+from .._segsum import index_add_
 from .base import Constraint, _Packed, _cat, _check_range, _mic_image, _number
 from .bonds import FixBondLengths
 
@@ -283,8 +284,8 @@ class _PackedInternals(_Packed):
                 continue
             p = x[idx] + torch.einsum("tsk,tkl->tsl", img, ctx.cell[ts])
             v, g = fn(p)
-            val.index_add_(0, self.key_con[kk[:, 0]], coef * v)
-            grad.index_add_(0, kk.reshape(-1), (coef[:, None, None] * g).reshape(-1, 3))
+            index_add_(val, self.key_con[kk[:, 0]], coef * v)
+            index_add_(grad, kk.reshape(-1), (coef[:, None, None] * g).reshape(-1, 3))
         return val, grad
 
     def _residual(self, val):
@@ -296,10 +297,10 @@ class _PackedInternals(_Packed):
         prod = (a * b).sum(-1)
         if w is not None:
             prod = prod * w[self.key_atom]
-        return prod.new_zeros(self.n).index_add_(0, self.key_con, prod)
+        return index_add_(prod.new_zeros(self.n), self.key_con, prod)
 
     def _apply(self, u, grad, lam, w):
-        u.index_add_(0, self.key_atom, (lam[self.key_con] * w[self.key_atom])[:, None] * grad)
+        index_add_(u, self.key_atom, (lam[self.key_con] * w[self.key_atom])[:, None] * grad)
 
     def _warn(self, what, err):
         if not self.warned:

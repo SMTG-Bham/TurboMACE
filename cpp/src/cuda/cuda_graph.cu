@@ -234,28 +234,60 @@ int key_bits(int64_t max_key) {  // radix bits that cover keys in [0, max_key]
   while (b < 32 && (int64_t(1) << b) <= max_key) ++b;
   return b;
 }
+// Scratch of the device graph build (TM_GRAPH_SCRATCH, W3): graphs of up to kScratchEdges edges and nodes keep it in
+// engine-owned grow-only buffers (DGraph::scr), so a build makes no cudaMalloc/cudaFree (each synchronises the device)
+// and the transpose and per-system edge lists need no trailing sync; larger graphs allocate it per build and free it
+// as before (W1: the build's peak memory).
+constexpr int64_t kScratchEdges = int64_t(1) << 19;
+struct GS {
+  DGraph* g = nullptr;  // null: per-call allocations in the caller's locals
+  template <class T>
+  T* get(int slot, DBuf<T>& local, size_t n) {
+    n = std::max<size_t>(n, 1);
+    if (!g) {
+      local.ensure(n);
+      return local.p;
+    }
+    g->scr[slot].ensure(n * sizeof(T));
+    return reinterpret_cast<T*>(g->scr[slot].p);
+  }
+};
+GS graph_scratch(DGraph& g, int64_t N, int64_t Ne, cudaStream_t st) {
+  static const bool on = [] {
+    const char* v = std::getenv("TM_GRAPH_SCRATCH");
+    return !(v && v[0] == '0');
+  }();
+  if (!(on && N <= kScratchEdges && Ne <= kScratchEdges)) return GS{};
+  if (g.scr_ev) CK(cudaStreamWaitEvent(st, g.scr_ev, 0));  // its last user may have run on another stream
+  return GS{&g};
+}
+// after the last use of the kept scratch in a stream-ordered (unsynchronised) step
+void scratch_done(DGraph& g, cudaStream_t st) {
+  if (!g.scr_ev) CK(cudaEventCreateWithFlags(&g.scr_ev, cudaEventDisableTiming));
+  CK(cudaEventRecord(g.scr_ev, st));
+}
 // stable sort of (key, value) pairs by key; keys in [0, max_key]
 void sort_pairs(cudaStream_t st, int64_t n, int64_t max_key, const int32_t* kin, int32_t* kout, const int32_t* vin,
-                int32_t* vout) {
+                int32_t* vout, GS gs = {}) {
   if (n == 0) return;
   size_t tb = 0;
   CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, kin, kout, vin, vout, int(n), 0, key_bits(max_key), st));
   DBuf<char> tmp;
-  tmp.ensure(std::max<size_t>(tb, 1));
-  CK(cub::DeviceRadixSort::SortPairs(tmp.p, tb, kin, kout, vin, vout, int(n), 0, key_bits(max_key), st));
+  char* t = gs.get(7, tmp, tb);
+  CK(cub::DeviceRadixSort::SortPairs(t, tb, kin, kout, vin, vout, int(n), 0, key_bits(max_key), st));
 }
 // ptr[0..K] = exclusive prefix sum of how often each key in [0, K) occurs (CSR offsets of sorted keys)
-void key_offsets(cudaStream_t st, int64_t n, const int32_t* key, int64_t K, DBuf<int64_t>& ptr) {
-  DBuf<int32_t> cnt;
-  cnt.ensure(size_t(K + 1));
-  CK(cudaMemsetAsync(cnt.p, 0, size_t(K + 1) * sizeof(int32_t), st));
-  if (n) k_count<<<nblocks(n, 256), 256, 0, st>>>(n, key, cnt.p);
+void key_offsets(cudaStream_t st, int64_t n, const int32_t* key, int64_t K, DBuf<int64_t>& ptr, GS gs = {}) {
+  DBuf<int32_t> cnt_l;
+  int32_t* cnt = gs.get(8, cnt_l, size_t(K + 1));
+  CK(cudaMemsetAsync(cnt, 0, size_t(K + 1) * sizeof(int32_t), st));
+  if (n) k_count<<<nblocks(n, 256), 256, 0, st>>>(n, key, cnt);
   ptr.ensure(size_t(K + 1));
   size_t tb = 0;
-  CK(cub::DeviceScan::ExclusiveSum(nullptr, tb, cnt.p, ptr.p, int(K + 1), st));
+  CK(cub::DeviceScan::ExclusiveSum(nullptr, tb, cnt, ptr.p, int(K + 1), st));
   DBuf<char> tmp;
-  tmp.ensure(std::max<size_t>(tb, 1));
-  CK(cub::DeviceScan::ExclusiveSum(tmp.p, tb, cnt.p, ptr.p, int(K + 1), st));
+  char* t = gs.get(9, tmp, tb);
+  CK(cub::DeviceScan::ExclusiveSum(t, tb, cnt, ptr.p, int(K + 1), st));
 }
 }  // namespace
 
@@ -289,69 +321,78 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   if (N <= 0 || Ne < 0 || S <= 0 || N > max_index || Ne > max_index || S > max_index) return false;
   cudaStream_t st = E.stream;
   DGraph& g = E.g;
+  GS gs = graph_scratch(g, N, Ne, st);
   {
-    DBuf<int> err;
-    err.ensure(1);
-    CK(cudaMemsetAsync(err.p, 0, sizeof(int), st));
+    DBuf<int> err_l;
+    int* err = gs.get(0, err_l, 1);
+    CK(cudaMemsetAsync(err, 0, sizeof(int), st));
     k_graph_check<<<nblocks(std::max(N, Ne), 256), 256, 0, st>>>(N, Ne, S, E.n_elements, species, system, sender,
-                                                                 receiver, err.p);
+                                                                 receiver, err);
     int h = 0;
-    CK(cudaMemcpyAsync(&h, err.p, sizeof(int), cudaMemcpyDeviceToHost, st));
+    CK(cudaMemcpyAsync(&h, err, sizeof(int), cudaMemcpyDeviceToHost, st));
     CK(cudaStreamSynchronize(st));
     if (h) return false;
   }
-  DBuf<int32_t> iota, perm, inv, k1, v1;
-  iota.ensure(size_t(std::max(N, Ne)));
-  k_iota32<<<nblocks(std::max(N, Ne), 256), 256, 0, st>>>(std::max(N, Ne), iota.p);
+  DBuf<int32_t> iota_l, perm_l, inv_l, k1_l;
+  int32_t* iota = gs.get(1, iota_l, size_t(std::max(N, Ne)));
+  k_iota32<<<nblocks(std::max(N, Ne), 256), 256, 0, st>>>(std::max(N, Ne), iota);
   // nodes: stable by species; owned rows set (#40): by (ghost, species)
-  perm.ensure(size_t(N));
-  inv.ensure(size_t(N));
+  int32_t* perm = gs.get(2, perm_l, size_t(N));
+  int32_t* inv = gs.get(3, inv_l, size_t(N));
   g.species.ensure(size_t(N));
   const bool split = E.split_rows(N);
   const int n_keys = split ? 2 * E.n_elements : E.n_elements;
-  DBuf<int32_t> skey;
+  DBuf<int32_t> skey_l;
+  int32_t* skey = nullptr;
   if (split) {
-    skey.ensure(size_t(N));
-    k_split_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, skey.p);
+    skey = gs.get(5, skey_l, size_t(N));
+    k_split_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, skey);
   }
-  sort_pairs(st, N, n_keys - 1, split ? skey.p : species, g.species.p, iota.p, perm.p);
+  sort_pairs(st, N, n_keys - 1, split ? skey : species, g.species.p, iota, perm, gs);
   g.node_perm.ensure(size_t(N));
-  k_widen<<<nblocks(N, 256), 256, 0, st>>>(N, perm.p, g.node_perm.p);
-  k_scatter_inv<<<nblocks(N, 256), 256, 0, st>>>(N, perm.p, inv.p);
+  k_widen<<<nblocks(N, 256), 256, 0, st>>>(N, perm, g.node_perm.p);
+  k_scatter_inv<<<nblocks(N, 256), 256, 0, st>>>(N, perm, inv);
   g.system.ensure(size_t(N));
-  k_gather32<<<nblocks(N, 256), 256, 0, st>>>(N, perm.p, system, g.system.p);
-  DBuf<int64_t> elem;
-  key_offsets(st, N, g.species.p, n_keys, elem);
+  k_gather32<<<nblocks(N, 256), 256, 0, st>>>(N, perm, system, g.system.p);
+  DBuf<int64_t> elem_l;
+  DBuf<int64_t>& elem = gs.g ? g.scr_elem : elem_l;
+  key_offsets(st, N, g.species.p, n_keys, elem, gs);
   if (split) k_mod32<<<nblocks(N, 256), 256, 0, st>>>(N, E.n_elements, g.species.p);
   // per-system node lists (the sender transpose and per-system edge lists are added on first use)
   g.sys_nodes.ensure(size_t(N));
-  sort_pairs(st, N, S - 1, g.system.p, perm.p, iota.p, g.sys_nodes.p);
-  key_offsets(st, N, g.system.p, S, g.sys_node_ptr);
+  sort_pairs(st, N, S - 1, g.system.p, perm, iota, g.sys_nodes.p, gs);
+  key_offsets(st, N, g.system.p, S, g.sys_node_ptr, gs);
   // edges: stable by internal receiver. The sort ping-pongs between the key/value inputs and the outputs (CUB's
   // double-buffer mode: no extra 8 bytes per edge of temporaries), and its inputs are freed before the senders are
   // allocated, so the build peaks at 16 bytes per edge instead of 32 (W1 follow-up; the same stable sort).
-  k1.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  int32_t* k1 = gs.get(4, k1_l, size_t(std::max<int64_t>(Ne, 1)));
   g.receiver.ensure(size_t(std::max<int64_t>(Ne, 1)));
   g.edge_perm.ensure(size_t(std::max<int64_t>(Ne, 1)));
   if (Ne) {
-    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv.p, k1.p);
-    cub::DoubleBuffer<int32_t> keys(k1.p, g.receiver.p), vals(iota.p, g.edge_perm.p);
+    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv, k1);
+    cub::DoubleBuffer<int32_t> keys(k1, g.receiver.p), vals(iota, g.edge_perm.p);
     size_t tb = 0;
     CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, keys, vals, int(Ne), 0, key_bits(N - 1), st));
     {
-      DBuf<char> tmp;
-      tmp.ensure(std::max<size_t>(tb, 1));
-      CK(cub::DeviceRadixSort::SortPairs(tmp.p, tb, keys, vals, int(Ne), 0, key_bits(N - 1), st));
+      DBuf<char> tmp_l;
+      char* tmp = gs.get(7, tmp_l, tb);
+      CK(cub::DeviceRadixSort::SortPairs(tmp, tb, keys, vals, int(Ne), 0, key_bits(N - 1), st));
     }
-    if (keys.Current() != g.receiver.p) std::swap(k1, g.receiver);  // the sorted keys ended in the other buffer
-    if (vals.Current() != g.edge_perm.p) std::swap(iota, g.edge_perm);
+    if (gs.g) {  // the sorted arrays ended in the scratch buffers: copy them into the graph's
+      if (keys.Current() != g.receiver.p)
+        CK(cudaMemcpyAsync(g.receiver.p, keys.Current(), size_t(Ne) * 4, cudaMemcpyDeviceToDevice, st));
+      if (vals.Current() != g.edge_perm.p)
+        CK(cudaMemcpyAsync(g.edge_perm.p, vals.Current(), size_t(Ne) * 4, cudaMemcpyDeviceToDevice, st));
+    } else {
+      if (keys.Current() != g.receiver.p) std::swap(k1_l, g.receiver);  // the sorted keys ended in the other buffer
+      if (vals.Current() != g.edge_perm.p) std::swap(iota_l, g.edge_perm);
+    }
   }
-  k1 = DBuf<int32_t>();  // (cudaFree waits for the sort)
-  iota = DBuf<int32_t>();
-  (void)v1;
+  k1_l = DBuf<int32_t>();  // (cudaFree waits for the sort)
+  iota_l = DBuf<int32_t>();
   g.sender.ensure(size_t(Ne));
-  if (Ne) k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, g.edge_perm.p, sender, inv.p, g.sender.p);
-  key_offsets(st, Ne, g.receiver.p, N, g.row_ptr);
+  if (Ne) k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, g.edge_perm.p, sender, inv, g.sender.p);
+  key_offsets(st, Ne, g.receiver.p, N, g.row_ptr, gs);
   g.has_transpose = g.has_sys_edges = false;
   g.has_receiver = true;
   // host copies: element ranges and row_ptr
@@ -398,14 +439,16 @@ void ensure_transpose(CudaEngineImpl& E) {
   DGraph& g = E.g;
   if (g.has_transpose) return;
   const int64_t Ne = g.E;
-  DBuf<int32_t> iota, keys;
-  iota.ensure(size_t(std::max<int64_t>(Ne, 1)));
-  keys.ensure(size_t(std::max<int64_t>(Ne, 1)));
-  if (Ne) k_iota32<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, iota.p);
+  GS gs = graph_scratch(g, g.N, Ne, E.stream);
+  DBuf<int32_t> iota_l, keys_l;
+  int32_t* iota = gs.get(1, iota_l, size_t(std::max<int64_t>(Ne, 1)));
+  int32_t* keys = gs.get(4, keys_l, size_t(std::max<int64_t>(Ne, 1)));
+  if (Ne) k_iota32<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, iota);
   g.send_edges32.ensure(size_t(Ne));
-  sort_pairs(E.stream, Ne, g.N - 1, g.sender.p, keys.p, iota.p, g.send_edges32.p);
-  key_offsets(E.stream, Ne, g.sender.p, g.N, g.send_ptr);
-  CK(cudaStreamSynchronize(E.stream));  // scratch freed on return
+  sort_pairs(E.stream, Ne, g.N - 1, g.sender.p, keys, iota, g.send_edges32.p, gs);
+  key_offsets(E.stream, Ne, g.sender.p, g.N, g.send_ptr, gs);
+  if (!gs.g) CK(cudaStreamSynchronize(E.stream));  // scratch freed on return
+  else scratch_done(g, E.stream);
   g.has_transpose = true;
 }
 // per-system edge lists of a device-built graph (internal edge ids stable by the receiver's system) (#30)
@@ -413,18 +456,20 @@ void ensure_sys_edges(CudaEngineImpl& E) {
   DGraph& g = E.g;
   if (g.has_sys_edges) return;
   const int64_t Ne = g.E;
-  DBuf<int32_t> iota, keys, out;
-  iota.ensure(size_t(std::max<int64_t>(Ne, 1)));
-  keys.ensure(size_t(std::max<int64_t>(Ne, 1)));
-  out.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  GS gs = graph_scratch(g, g.N, Ne, E.stream);
+  DBuf<int32_t> iota_l, keys_l, out_l;
+  int32_t* iota = gs.get(1, iota_l, size_t(std::max<int64_t>(Ne, 1)));
+  int32_t* keys = gs.get(4, keys_l, size_t(std::max<int64_t>(Ne, 1)));
+  int32_t* out = gs.get(2, out_l, size_t(std::max<int64_t>(Ne, 1)));
   if (Ne) {
-    k_iota32<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, iota.p);
-    k_gather32<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, g.receiver.p, g.system.p, keys.p);
+    k_iota32<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, iota);
+    k_gather32<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, g.receiver.p, g.system.p, keys);
   }
   g.sys_edges.ensure(size_t(Ne));
-  sort_pairs(E.stream, Ne, g.S - 1, keys.p, out.p, iota.p, g.sys_edges.p);
-  key_offsets(E.stream, Ne, keys.p, g.S, g.sys_edge_ptr);
-  CK(cudaStreamSynchronize(E.stream));
+  sort_pairs(E.stream, Ne, g.S - 1, keys, out, iota, g.sys_edges.p, gs);
+  key_offsets(E.stream, Ne, keys, g.S, g.sys_edge_ptr, gs);
+  if (!gs.g) CK(cudaStreamSynchronize(E.stream));
+  else scratch_done(g, E.stream);
   g.has_sys_edges = true;
 }
 

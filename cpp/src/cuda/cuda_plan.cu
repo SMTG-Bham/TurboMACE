@@ -807,13 +807,14 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + h_held();
   const int64_t geo_held = bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                           bytes(tile_dvec) + rex_held(*this) + bytes(gh_edge);
+                           bytes(tile_dvec) + rex_held(*this) + loc_held() + bytes(gh_edge);
   double avail = 0.85 * double(int64_t(free_b) + held + geo_held);
   int64_t drop = 0;  // graph arrays the plan frees before it allocates, counted only with the host offload
   // graph-sized edge geometry (vec, r, dE/dvec, the r value and its gradient) unless the plan tiles it (#29)
   const int64_t geometry = Ne * (56 + 2 * fsz);
   const int64_t untiled =
-      plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(*this, Ne);
+      plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(*this, Ne) +
+      conv_loc_bytes(*this, Ne);
   chosen = 0;
   if (double(untiled) > avail) {
     chosen = 1024;
@@ -897,7 +898,7 @@ bool CudaEngineImpl::choose_offload(int64_t N, int64_t Ne, bool grads, int64_t r
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + rex_held(*this) + bytes(gh_edge) + h_held();
+                       bytes(tile_dvec) + rex_held(*this) + loc_held() + bytes(gh_edge) + h_held();
   const double avail = 0.85 * double(int64_t(free_b) + held);
   const uint32_t keep0 = tile_keep;
   const bool off0 = h_offload;
@@ -935,11 +936,12 @@ bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + rex_held(*this) + bytes(gh_edge);
+                       bytes(tile_dvec) + rex_held(*this) + loc_held() + bytes(gh_edge);
   const double avail = 0.85 * double(int64_t(free_b) + held);
   const bool ck0 = checkpoint;
   checkpoint = false;
-  const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne);
+  const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
+                          conv_loc_bytes(*this, Ne);
   checkpoint = ck0;
   ckpt_chosen = double(untiled) > avail;
   if (env_flag("TM_DEBUG"))
@@ -994,10 +996,11 @@ bool CudaEngineImpl::choose_ghbuf(int64_t N, int64_t Ne, bool grads) {
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + rex_held(*this) + bytes(gh_edge);
+                       bytes(tile_dvec) + rex_held(*this) + loc_held() + bytes(gh_edge);
   const double avail = 0.85 * double(int64_t(free_b) + held);
   const int64_t need = rows ? tiled_need(N, Ne, grads, rows)
-                            : plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne);
+                            : plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
+                                  conv_loc_bytes(*this, Ne);
   gh_chosen = double(need + gh_rows * gh_cols * fsz) <= avail;
   if (!gh_chosen && !rows && !user_chunk && rp) {  // receiver blocks: one block's rows at a time
     for (int64_t R = int64_t(1) << 20; R >= 4096 && !gh_chosen; R >>= 1) {
@@ -1033,7 +1036,8 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
   // the exact radial MLP's per-edge weights are graph-sized whatever the tiles (rex_need, #23)
   return arena_elems * fsz + tile_edges * (nY * fsz * (grads ? 2 : 1) + 56 + fsz) + geo +
          (y_tiled ? 0 : Ne * nY * fsz * (grads ? 2 : 1)) +
-         rex_need(*this, Ne) + h_aux_need;  // (h_aux_need: 0 without the host offload)
+         rex_need(*this, Ne) + conv_loc_bytes(*this, tile_edges) +
+         h_aux_need;  // (h_aux_need: 0 without the host offload)
 }
 
 bool CudaEngineImpl::choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows) {
@@ -1049,7 +1053,7 @@ bool CudaEngineImpl::choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows)
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + rex_held(*this) + bytes(gh_edge);
+                       bytes(tile_dvec) + rex_held(*this) + loc_held() + bytes(gh_edge);
   const double avail = 0.85 * double(int64_t(free_b) + held);
   const bool off0 = geo_off;
   geo_off = true;
@@ -1080,7 +1084,7 @@ bool CudaEngineImpl::choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + bytes(t_snodes) + bytes(t_sedges) + bytes(t_sptr) + rex_held(*this) + bytes(gh_edge);
+                       bytes(tile_dvec) + bytes(t_snodes) + bytes(t_sedges) + bytes(t_sptr) + rex_held(*this) + loc_held() + bytes(gh_edge);
   const uint32_t keep0 = tile_keep;
   tile_keep = 0;
   const double need = double(tiled_need(N, Ne, grads, rows)) + 4.0 * double(Ne) + 24.0 * double(N);
@@ -1104,7 +1108,7 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + rex_held(*this) + bytes(gh_edge);
+                       bytes(tile_dvec) + rex_held(*this) + loc_held() + bytes(gh_edge);
   // the dry-run estimate matches the real peak to about 0.1 GiB (MACE-OFF23 small, 5.18M atoms): a fixed reserve
   // of 3 GiB or 5% instead of 15%, which made 5.18M atoms replay a layer that fitted (#39)
   const double total_room = double(int64_t(free_b) + held);

@@ -49,6 +49,104 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - `TM_CONV_GHBUF=0` keeps the sender kernels, `1` uses the buffer whenever allowed without checking the room;
   `TM_CONV_GHBUF_MIN=n` only from n atoms.
 
+### Small systems: edge-split conv forward, forces and virial kernels (W3 round 4)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, rattled SrTiO3 / Si, energy + forces + virial on a prepared graph,
+GPU ms per call from 200 queued calls; MD: NVT Langevin 1 fs, skin 0.5 A, ms per step), before -> after on the same
+node (job 61210288):
+
+| case | call fp32 | call fp64 | MD step fp32 | MD step fp64 |
+| --- | --- | --- | --- | --- |
+| Si 64 | 0.799 -> 0.725 (-9.3%) | 0.864 -> 0.765 (-11.5%) | 0.997 -> 0.933 (-6.5%) | 1.149 -> 1.041 (-9.4%) |
+| SrTiO3 135 | 1.317 -> 1.180 (-10.4%) | 1.663 -> 1.497 (-10.0%) | 1.715 -> 1.567 (-8.6%) | 2.112 -> 1.926 (-8.8%) |
+| 8 x 60 SrTiO3 | 2.176 -> 2.058 (-5.4%) | 3.453 -> 3.433 (-0.6%) | 2.629 -> 2.505 (-4.7%) | 4.102 -> 4.073 (-0.7%) |
+| Si 512 | 1.659 -> 1.597 (-3.7%) | 2.574 -> 2.552 (-0.9%) | | |
+| SrTiO3 1080 | 3.758 -> 3.640 (-3.1%) | 6.416 -> 6.400 (-0.2%) | | |
+| SrTiO3 10985 | 27.31 -> 26.87 (-1.6%) | 54.45 -> 54.16 (-0.5%) | | |
+| SrTiO3 98415 | 238.7 -> 235.2 (-1.5%) | 490.8 -> 488.6 (-0.5%) | | |
+
+- **The NVRTC conv forward splits each node's edges over J warps on small graphs** (`CConv::fwd_split`; `TM_FWD_J=1|2|4`
+  forces J, `TM_FWD_JW` sets the warps per SM the graph may fill, default 40 in fp32 and 32 in fp64). The forward ran
+  one warp per (node, 32-channel slab), each walking all ~45-75 edges of its node: 256-540 warps at 64-135 atoms on
+  108 SMs, so the two forward launches were 120-220 us of a 0.8-1.3 ms call at a few warps per SM. Now J warps
+  (consecutive in one block) take every J-th edge and add their sums in warp order through shared memory; J doubles
+  while the graph's warps times 2J stay within `TM_FWD_JW` per SM (J = 4 at 64-135 atoms, 2 for 8 x 60 atoms in fp32,
+  1 from ~500 atoms in fp64 and ~1000 in fp32). J is chosen from the whole graph's node count, so tiles, checkpoint
+  replays and graph replay use the same J; J = 1 is the previous kernel's arithmetic (same bits), J > 1 sums each
+  node's edges as J partial sums (fp64 forces 1e-15 eV/A, fp32 3e-6 eV/A from J = 1). Sweep (ms per call, J = 1 / 2 /
+  4, job 61207771): Si 64 fp32 0.791 / 0.746 / 0.725, fp64 0.858 / 0.798 / 0.765; SrTiO3 135 fp32 1.284 / 1.202 /
+  1.181, fp64 1.646 / 1.525 / 1.499; 8 x 60 fp32 2.129 / 2.045 / 2.046, fp64 3.429 / 3.399 / 3.357; Si 512 fp64
+  2.552 / 2.586 / 2.558. Test: `tests/backends/cuda/test_cuda_fwd_split.py`.
+- **`k_forces` and `k_sys_virial_part` issue their loads ahead** (same bits): forces run one thread per (node,
+  component) and load 8 edges before adding them in the old order (one 128-thread block at 64 atoms took 14-44 us);
+  the virial partial sums load 4 of a thread's edges before their products. SrTiO3 1080 fp32 kernels "other"
+  318 -> 284 us per call.
+- Tried and not kept: op-level streams (see `TODO.md`).
+
+### Per-edge spline locations for the conv passes (W3 round 4)
+
+- **The NVRTC conv passes read each edge's spline location from a buffer** (`TM_CONV_LOC=0` for the old kernels):
+  `k_conv_loc` writes the row index and (t, 1/h) of every edge of the call or tile before the forward pass and
+  once before the receiver and sender passes, so the sender's species gather, the pair/segment record and the
+  interval arithmetic leave the passes' per-edge loop. One engine buffer (12 B/edge fp32, 20 B fp64), graph-sized
+  untiled and tile-sized tiled, sized before the plan and counted by the tile chooser. Bit-identical.
+  MACE-OMAT-0 medium, A100-80, call ms TM_CONV_LOC=0 -> default (job 61206853): 10k atoms fp32 30.2 -> 28.9, fp64
+  55.4 -> 52.7; 102k fp32 268.0 -> 256.0, fp64 533.6 -> 508.2; 1M (tiled) fp32 2662 -> 2533, fp64 5373 -> 5127;
+  MPA-0 102k fp32 269.0 -> 256.5, fp64 535.0 -> 509.8; OFF23 small 10k fp32 12.4 -> 12.0, fp64 18.0 -> 17.6.
+  Device time per call also lower at 135-1080 atoms (job 61207284: 1080 fp64 6.53 -> 6.19 ms, 135 fp32 1.58 ->
+  1.55 ms).
+
+### Reproducible batched relaxation and MD on CUDA
+
+- **Per-system sums have a fixed order on CUDA** (`turbomace._segsum.Segments`; `TM_DET_SUM=0` restores the old sums
+  for A/B). The optimisers (`Layout.ssum`/`sdot`, line searches, precon), the MD integrators, thermostats and barostats
+  (`integrators.system_sum`, `MDState.sum`) and the constraints summed per system with `index_add_`, whose float64
+  atomics on CUDA add in a varying order; relaxations and trajectories then drifted apart between identical runs. Two
+  identical runs of the 256-structure benchmark (MACE-OMAT-0 medium, L-BFGS, ExpCell; job 61206655) differed in 100
+  (fp32) and 151 (fp64) final energies, by up to 1842 eV in a collapsing structure, and 400 MD steps by 1e-7 A; with the
+  fixed-order sums the fp32 runs, both MD runs and the fp64 runs with `refill="eager"` are bit-identical across
+  processes. On CUDA a plan sorts the rows by system once (on the host for the relax driver's rows, from the host
+  offsets in MD; the graphed L-BFGS step takes it as graph inputs) and `torch.segment_reduce` sums each system's rows
+  without atomics; no host sync, so the L-BFGS step and cell algebra still replay as CUDA graphs. The CPU keeps
+  `index_add_`, so CPU results (and the golden trajectories) are unchanged bit for bit.
+- `refill="auto"` still decides from measured step times, so on CUDA the batches can differ between runs; a structure
+  that never converges (here F18Zn18 collapsing to -450 eV/atom) can then end elsewhere (one structure of 256 in fp64).
+  `refill="eager"` or a fraction repeats bit for bit (`docs/guide/relax.md`).
+- Cost (A100-80, MACE-OMAT-0 medium). Fixed work (128 structures in one batch, 150 steps, same rebuild counts,
+  `TM_DET_SUM=0` vs default, job 61210986), ms per step: L-BFGS ExpCell 13.31 -> 13.46 (fp32, +1.1%), 17.67 -> 17.82
+  (fp64, +0.8%); FIRE ExpCell +0.6% / +0.1%; NoCell 0 to +0.9%. MD (job 61210362, before -> after): 64 atoms fp32
+  1.044 -> 1.014 ms, fp64 1.148 -> 1.150; 8x60 atoms fp32 2.643 -> 2.647, fp64 4.112 -> 4.115. `bench.suite` cuda.json
+  within +-1.4%. The 256-structure throughput runs (same job) moved by -1.9% to +0.4% except L-BFGS ExpCell fp32
+  (2410 -> 2318 structure steps/s, -3.8%), whose now fixed trajectory needs 160 neighbour-list rebuilds instead of
+  125-134 (a different rounding path, not the cost of the sums).
+- Tests: `tests/relax/test_relax_determinism.py` (CPU plan is `index_add_`; CUDA sums fixed-order, within float64
+  rounding of exact `math.fsum` sums, graph-capturable, independent of the other systems; two CUDA relaxations
+  bit-identical) and `tests/md/test_md.py::test_cuda_trajectories_repeat_bit_for_bit`.
+
+### Small and mid-size systems on CUDA (W3/W4)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, rattled SrTiO3, energy + forces + stress, same node type, before and
+after in separate jobs; `compute()` builds a new neighbour list every call).
+
+- **The internal graph is built on the GPU from 4096 edges (was 2^18), and the device build keeps its scratch.**
+  The host build copied the edge arrays to the host, sorted them there and uploaded about 14 arrays with blocking
+  copies (about 2 ms of host time at 1080 atoms). The device build allocated and freed about 20 scratch buffers per
+  build (each `cudaFree` synchronises the device); graphs up to 2^19 nodes and edges now keep that scratch in
+  engine-owned grow-only buffers and the transpose and per-system edge lists no longer synchronise
+  (`TM_GRAPH_SCRATCH=0` and `TM_DEVICE_GRAPH_EDGES=262144` for the old behaviour; same graph, so results are
+  bit-identical). `compute()` per call: 1080 atoms fp32 6.85 -> 5.74 ms, fp64 10.22 -> 8.79 ms; 8 x 60 atoms
+  fp32 4.82 -> 4.42 ms, fp64 6.10 -> 5.81 ms; 64 x 60 atoms fp64 24.96 -> 23.93 ms (fp32 within noise);
+  135 atoms fp32 3.36 -> 3.17 ms; 60 atoms, 135 atoms fp64, 11k and 100k atoms within 2%.
+- **CUDA graph replay is automatic below 1280 atoms (was 256; `TM_GRAPH_MAX`).** With the current kernels the host
+  launches are the limit up to about a thousand atoms. A loop with a fixed graph version (MD with a skin list):
+  320 atoms fp32 2.10 -> 1.94 ms, 8 x 60 atoms fp32 2.31 -> 2.10 ms and fp64 3.50 -> 3.33 ms, 1080 atoms fp32
+  3.84 -> 3.71 ms and fp64 6.56 -> 6.39 ms; with a rebuild every 10 calls (capture included) 2-5% faster at the
+  same sizes; 3840 atoms no change. `compute()` with a new neighbour list every call never captures (the first
+  call of a graph version runs directly), so it is unaffected. Benchmark suite: `cuda-512-*`, `cuda-64-batch8*`
+  and `cuda-1000-*` 14-21% faster, the other cases within 1.1%.
+- Tried and not kept (TODO.md): cuBLAS grouped GEMM (`cublas<t>gemmGroupedBatched`) for the linear and
+  element-dependent linear layers; the per-atom embedding (already gathered from per-system rows by default).
+
 ### Batched relaxation throughput (W4 round 3)
 
 Measured on an A100-80 (MACE-OMAT-0 medium, 256 mixed 2-40-atom structures, fmax 0.05, refill auto), before -> after

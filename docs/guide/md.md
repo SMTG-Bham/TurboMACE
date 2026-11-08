@@ -159,6 +159,11 @@ trajectory depends on which structures shared the batch (its statistics do not).
 `noise="hash"` the noise comes from the seed, the atom and the step, so each structure's trajectory
 is the same in any batch, on any GPU, and over any number of GPUs.
 
+The same run repeated on the same device gives the same trajectory bit for bit, on CUDA too: the
+per-structure sums (kinetic energy, centre-of-mass momentum, thermostat and barostat terms) are
+taken in a fixed order rather than with atomic additions (`TM_DET_SUM=0` restores those for
+comparisons).
+
 Structures are packed into batches under an atom budget (`max_atoms`; by default from free GPU
 memory on CUDA and 4096 atoms on the CPU) and `max_systems`. `return_stats=True` also returns an
 `MDStats` with step counts, neighbour-list rebuilds, host syncs and wall time.
