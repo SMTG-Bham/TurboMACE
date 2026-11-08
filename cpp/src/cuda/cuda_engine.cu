@@ -188,17 +188,39 @@ __global__ void k_forces(int64_t N, const int64_t* __restrict__ row_ptr,
                          const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
                          const int64_t* __restrict__ node_perm, const double* __restrict__ gvec,
                          double* forces) {
-  const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (j >= N) return;
-  double f[3] = {0, 0, 0};
-  for (int64_t e = row_ptr[j]; e < row_ptr[j + 1]; ++e)
-    for (int k = 0; k < 3; ++k) f[k] -= gvec[3 * e + k];
-  for (int64_t q = send_ptr[j]; q < send_ptr[j + 1]; ++q) {
-    const int64_t e = send_edges[q];
-    for (int k = 0; k < 3; ++k) f[k] += gvec[3 * e + k];
+  // one thread per (node, component) (W3 small systems: few threads, each a long serial chain of loads): the same
+  // additions in the same order as one thread per node, so the same bits, with the loads of 8 edges issued before
+  // their adds
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= 3 * N) return;
+  const int64_t j = i / 3;
+  const int k = int(i % 3);
+  constexpr int B = 8;
+  double f = 0;
+  const int64_t r1 = row_ptr[j + 1];
+  int64_t e = row_ptr[j];
+  for (; e + B <= r1; e += B) {
+    double v[B];
+#pragma unroll
+    for (int b = 0; b < B; ++b) v[b] = gvec[3 * (e + b) + k];
+#pragma unroll
+    for (int b = 0; b < B; ++b) f -= v[b];
   }
-  const int64_t u = node_perm[j];
-  for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
+  for (; e < r1; ++e) f -= gvec[3 * e + k];
+  const int64_t s1 = send_ptr[j + 1];
+  int64_t q = send_ptr[j];
+  for (; q + B <= s1; q += B) {
+    int32_t ix[B];
+    double v[B];
+#pragma unroll
+    for (int b = 0; b < B; ++b) ix[b] = send_edges[q + b];
+#pragma unroll
+    for (int b = 0; b < B; ++b) v[b] = gvec[3 * int64_t(ix[b]) + k];
+#pragma unroll
+    for (int b = 0; b < B; ++b) f += v[b];
+  }
+  for (; q < s1; ++q) f += gvec[3 * int64_t(send_edges[q]) + k];
+  forces[3 * node_perm[j] + k] = f;
 }
 
 // fixed-order block reduction of NV values per thread into shared memory
@@ -271,8 +293,27 @@ __global__ void k_sys_virial_part(const int64_t* __restrict__ ptr, const int32_t
   const int64_t s = blockIdx.x / chunks;
   const int c = blockIdx.x % chunks;
   double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-  for (int64_t q = ptr[s] + int64_t(c) * blockDim.x + threadIdx.x; q < ptr[s + 1];
-       q += int64_t(chunks) * blockDim.x) {
+  // the same edges per thread in the same order (same bits); the loads of 4 edges are issued before their products
+  const int64_t step = int64_t(chunks) * blockDim.x, q1 = ptr[s + 1];
+  int64_t q = ptr[s] + int64_t(c) * blockDim.x + threadIdx.x;
+  constexpr int U = 4;
+  for (; q + (U - 1) * step < q1; q += U * step) {
+    int32_t ix[U];
+    double x[U][3], y[U][3];
+#pragma unroll
+    for (int u = 0; u < U; ++u) ix[u] = edges[q + u * step];
+#pragma unroll
+    for (int u = 0; u < U; ++u)
+      for (int a = 0; a < 3; ++a) {
+        x[u][a] = vec[3 * int64_t(ix[u]) + a];
+        y[u][a] = gvec[3 * int64_t(ix[u]) + a];
+      }
+#pragma unroll
+    for (int u = 0; u < U; ++u)
+      for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b) W[3 * a + b] += x[u][a] * y[u][b];
+  }
+  for (; q < q1; q += step) {
     const int64_t e = edges[q];
     for (int a = 0; a < 3; ++a)
       for (int b = 0; b < 3; ++b) W[3 * a + b] += vec[3 * e + a] * gvec[3 * e + b];
@@ -1348,7 +1389,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
                                                    E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY);
   if (need_forces && fo_p && N)
-    k_forces<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
+    k_forces<<<nblocks(3 * N, 64), 64, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
                                                     g.node_perm.p, E.g_vec.p, (double*)fo_p);
   if (need_virial && vi_p && S)
   {

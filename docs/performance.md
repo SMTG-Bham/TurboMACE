@@ -64,6 +64,12 @@ The per-structure sums of `turbomace.relax` and `turbomace.md` run in a fixed or
 for bit (`TM_DET_SUM=0` restores the atomic sums for comparisons); at a fixed amount of work this costs at most 1.1% per
 relaxation step (L-BFGS with `ExpCell`, fp32; FIRE and fixed cells 0-0.6%) and nothing measurable per MD step.
 
+Small graphs on CUDA split each node's edges in the convolution forward pass over up to four warps (`TM_FWD_J`,
+`TM_FWD_JW`), so the pass fills more of the GPU: on an A100 a MACE-OMAT-0 medium call is 9-11% faster at 64-135
+atoms in both precisions (64-atom NVT step 0.997 -> 0.933 ms in fp32, 1.149 -> 1.041 ms in fp64; 135 atoms 1.715 ->
+1.567 and 2.112 -> 1.926 ms) and 5% faster for 8 x 60 atoms in fp32; from about 500 atoms (fp64) or 1000 (fp32)
+the kernel is unchanged.
+
 In fp64 on CUDA, the convolution's backward passes are tuned automatically (`TM_CONV_SPLIT`): the sender pass
 runs as two kernels, each over part of the paths, from about 4000 atoms, and the receiver pass works on one
 channel per thread where it would take two. MACE-OMAT-0, MPA-0 and MACE-OFF23 medium calls are 4-7% faster from

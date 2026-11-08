@@ -265,6 +265,37 @@ this section; the finished parts are in `CHANGELOG.md`.
 - `TurboMACE.compute` on many structures: the ~0.9 ms fixed cost per call of the GPU path, which sets the
   128-atom threshold (not addressed by W4, which worked on the md/relax drivers).
 
+### Small systems: kernel structure (W3 round 4, branch `small-n`)
+Profile at 64 / 135 atoms (A100-80, MACE-OMAT-0 medium, fp32, one graph-replayed call, job 61206699): 108 / 128
+kernels, 0.80 / 1.31 ms; GEMMs 355 / 526 us (51 sgemm launches at 6-9 us each, latency-bound; the gemm-group work),
+conv 277 / 546 us, symcon 52 / 70 us, everything else 127 / 193 us. Graph replay leaves almost no gaps (busy 811 of
+a 988 us span, the rest is the staging copies), so fusing small elementwise kernels saves only their own ~1.5-2.5 us
+each (as the fused readout found). Done: edge-split conv forward (`TM_FWD_J`), forces/virial load batching (see
+CHANGELOG). Open:
+- The conv sender pass at small N: one warp per (sender, slab) over all its edges, 112 / 212 us at 64 / 135 atoms
+  (14-16% of the call) on 32 / 68 blocks. The edge split of the forward (J warps, partial sums in warp order) applies
+  as is; not done here because the per-edge gH buffer work (sender as a plain sum) replaces that kernel when the
+  buffer fits, which it always does at small N. If that does not land, split the sender like the forward.
+- symcon at small N (52-70 us, N blocks of 128 threads) and the one-block `k_sys_energy`/`k_sys_virial_fin` tails are
+  the next smallest-grid kernels; below 3% each.
+- Tried and not kept: op-level streams (`TM_STREAMS=k`, W3 round 4, code in
+  `scratch/2026-11/dev/small-n/cuda_engine.streams.cu`, test `test_cuda_streams.tried.py`): untiled calls under graph
+  replay issued each op's forward/backward on one of k streams, ordered by the device memory ranges the ops read and
+  write (last writer of each read range; last writer and readers of each written range; overlapping arena slots count
+  as one; hidden dE/dr writers listed; exact radial/edge_mlp/unknown ops as barriers), each side stream with its own
+  cuBLAS handle; captured as parallel graph branches. Bit-identical on every case checked, but MACE's op graph is
+  almost a chain: the only independent work is the second layer's skip `elem_linear`, the first readout, ZBL and
+  their backward passes (the arena's lifetime reuse adds further write-after-read edges; with `TM_PLAN=0` the
+  schedule is no wider and the call slower). Gain on top of the edge-split forward (job 61210288, ms per call,
+  1 -> 4 streams): Si 64 fp32 0.725 -> 0.715 (-1.4%), fp64 0.765 -> 0.760; SrTiO3 135 fp32 1.180 -> 1.157 (-1.9%),
+  fp64 1.497 -> 1.483 (-0.9%); 8 x 60 fp32 2.058 -> 2.048, fp64 3.433 -> 3.408. Under 3%, so reverted. Splitting the
+  conv backward into receiver and sender tasks (dE/dY, dE/dr beside the sender pass and the next layer's backward)
+  was the one larger branch (~30 us at 64 atoms), but the per-edge gH buffer makes the sender depend on the receiver.
+- Not tried: a persistent per-layer kernel with grid-wide sync. After the edge split the conv kernels fill the GPU at
+  64-135 atoms, the GEMMs are cuBLAS calls (the gemm-group work) and the remaining small kernels are ~15% of the call,
+  so a cooperative layer kernel would mostly save the ~1.5 us per-kernel overhead of ~60 launches (~10%) at the cost
+  of reimplementing the GEMMs inside it.
+
 ### Small systems and batching (W4, branch `md-graph`)
 Profile before W4 (A100-80, MACE-OMAT-0 medium, NVT Langevin 1 fs, skin 0.5 A, log every 10; ms per MD step / engine
 call alone): 64 atoms fp32 1.31 / 0.79, 135 atoms 1.99 / 1.36, 8x60 atoms 2.77 / 2.23, 64x60 atoms 11.3-12.6 / 10.3.
