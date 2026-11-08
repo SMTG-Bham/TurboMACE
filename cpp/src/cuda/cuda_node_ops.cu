@@ -210,10 +210,15 @@ __global__ void k_node_input_sys(int64_t N, int64_t D, const int32_t* system, co
 // per thread), fp64 the DMMA m8n8k4 tensor-core instruction (IEEE fp64, like cuBLAS's dgemm kernels on sm_80).
 // Each output is a sum in a fixed order that depends only on KS, which is chosen from the whole graph's node count.
 // A two-stage register prefetch was slower (more registers, fewer CTAs per SM), and so were more k groups.
+// Round 7 (lin-64): fp32 threads own 4 x 4 outputs (RM 4: A rows read as float4 along k, 8 shared-memory reads per 64
+// FMAs instead of 12 per 32; TM = 16 RM / KS rows per CTA), the K chunk is halved (KCD 2: 64 fp32 / 32 fp64, half the
+// registers and shared memory, the second half of K loads while the first is multiplied) and KS is chosen for at most
+// TM_LIN_SMALL_CTA (2) CTAs per SM: a CTA's life is ~4 us of load latency and one wave of CTAs is cheaper than two
+// (the old rule of 8 per SM ran 2 waves at 3-4 resident CTAs per SM). TM_LIN_SMALL_RM=2, _KCD=1, _CTA=8 give the old shape.
 namespace lsm {
 constexpr int TN = 32, NT = 128;
 constexpr int VW = 16 / int(sizeof(fp));   // elements per 16-byte vector
-constexpr int KC = 512 / int(sizeof(fp));  // K chunk: 128 fp32, 64 fp64 (16 KB per operand tile)
+constexpr int KC0 = 512 / int(sizeof(fp));  // largest K chunk: 128 fp32, 64 fp64 (16 KB per operand tile)
 constexpr int MAXSEG = 24, MAXTERM = 48;
 struct Term {
   const fp* x;  // rows of K contiguous values
@@ -243,17 +248,20 @@ __device__ __forceinline__ void lsm_dmma(double& c0, double& c1, double a, doubl
 }
 __device__ __forceinline__ void lsm_dmma(float&, float&, float, float) {}
 
-template <int KS>
+template <int KS, int KCD, int RM>
 __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ lsm::Args a) {
   using namespace lsm;
   constexpr bool F64 = sizeof(fp) == 8;  // fp64: DMMA m8n8k4 tensor-core multiply-adds (exact fp64 FMAs)
-  constexpr int TM = 32 / KS;             // rows per CTA
+  constexpr int RMA = F64 ? 2 : RM;      // rows per thread (fp32: 2 or 4; fp64: m8n8k4 accumulator pairs)
+  constexpr int TM = 16 * RMA / KS;       // rows per CTA
+  constexpr int KC = KC0 / KCD;         // K chunk (KCD 2: half the registers and shared memory, two stages for K = 128)
   constexpr int AV = TM * KC / VW / NT;   // A vectors per thread
   constexpr int BV = KC * TN / VW / NT;   // B vectors per thread (8)
   constexpr int KG = KC / KS;             // k per group and chunk
   constexpr int AS = KC + (F64 ? 4 : VW);  // row strides chosen against bank conflicts of the fragment reads
   constexpr int BS = TN + (F64 ? 4 : 0);
   static_assert(KS * TM * TN <= KC * BS, "partials fit in the B tile");
+  static_assert(TM * (KC + (F64 ? 4 : VW)) * sizeof(fp) + KC * BS * sizeof(fp) <= 48 * 1024, "static shared memory");
   __shared__ __align__(16) fp As[TM][AS];
   __shared__ __align__(16) fp Bs[KC][BS];
   const int b = int(blockIdx.x);
@@ -267,11 +275,11 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
   // thread the m8n8k4 accumulator pairs of four 8 x 8 column tiles.
   const int g = F64 ? warp / (4 / KS) : tid / (NT / KS);
   const int tc = tid % (NT / KS) % 8, tr = tid % (NT / KS) / 8, rw = warp % (4 / KS);
-  auto orow = [&](int i, int j) { return F64 ? rw * 8 + lane / 4 : 2 * tr + i; };
+  auto orow = [&](int i, int j) { return F64 ? rw * 8 + lane / 4 : RMA * tr + i; };
   auto ocol = [&](int i, int j) { return F64 ? 8 * j + 2 * (lane % 4) + i : 4 * tc + j; };
-  fp acc[2][4];
+  fp acc[RMA][4];
 #pragma unroll
-  for (int i = 0; i < 2; ++i)
+  for (int i = 0; i < RMA; ++i)
 #pragma unroll
     for (int j = 0; j < 4; ++j) acc[i][j] = fp(0);
   V ra[AV], rb[BV];
@@ -332,16 +340,24 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
         }
       } else {
 #pragma unroll
-        for (int kk = 0; kk < 8; ++kk) {
+        for (int kk = 0; kk < 8; kk += 4) {  // A rows and B rows as 16-byte shared-memory reads
           const int k = k8 + kk;
-          const fp a0 = As[2 * tr][k], a1 = As[2 * tr + 1][k];
-          fp bv[4];
+          float av[RMA][4];
 #pragma unroll
-          for (int j = 0; j < 4; ++j) bv[j] = Bs[k][4 * tc + j];
+          for (int i = 0; i < RMA; ++i) {
+            const float4 t = *reinterpret_cast<const float4*>(&As[RMA * tr + i][k]);
+            av[i][0] = t.x; av[i][1] = t.y; av[i][2] = t.z; av[i][3] = t.w;
+          }
 #pragma unroll
-          for (int j = 0; j < 4; ++j) {
-            acc[0][j] = fma(a0, bv[j], acc[0][j]);
-            acc[1][j] = fma(a1, bv[j], acc[1][j]);
+          for (int q = 0; q < 4; ++q) {
+            const float4 bv = *reinterpret_cast<const float4*>(&Bs[k + q][4 * tc]);
+#pragma unroll
+            for (int i = 0; i < RMA; ++i) {
+              acc[i][0] = fma(av[i][q], bv.x, acc[i][0]);
+              acc[i][1] = fma(av[i][q], bv.y, acc[i][1]);
+              acc[i][2] = fma(av[i][q], bv.z, acc[i][2]);
+              acc[i][3] = fma(av[i][q], bv.w, acc[i][3]);
+            }
           }
         }
       }
@@ -369,13 +385,13 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
     fp* red = &Bs[0][0];  // [KS][TM][TN]
     __syncthreads();
 #pragma unroll
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < RMA; ++i)
 #pragma unroll
       for (int j = 0; j < 4; ++j) red[(g * TM + orow(i, j)) * TN + ocol(i, j)] = acc[i][j];
     __syncthreads();
     if (g == 0)
 #pragma unroll
-      for (int i = 0; i < 2; ++i)
+      for (int i = 0; i < RMA; ++i)
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
           const int o = orow(i, j) * TN + ocol(i, j);
@@ -387,7 +403,7 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
   }
   if (g != 0) return;
 #pragma unroll
-  for (int i = 0; i < 2; ++i)
+  for (int i = 0; i < RMA; ++i)
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
       const int r = r0 + orow(i, j), c = c0 + ocol(i, j);
@@ -452,16 +468,22 @@ struct CLinear : COp {
     const char* v = std::getenv("TM_LIN_SMALL");
     ls_mode = v ? std::atoi(v) : -1;
     const char* vn = std::getenv("TM_LIN_SMALL_N");
-    ls_max_n = vn ? int64_t(std::atoll(vn)) : int64_t(sizeof(fp) == 4 ? 1280 : 384);
+    ls_max_n = vn ? int64_t(std::atoll(vn)) : int64_t(sizeof(fp) == 4 ? 1280 : 512);
     const char* vc = std::getenv("TM_LIN_SMALL_CTA");
-    ls_cta = vc ? std::max(1, std::atoi(vc)) : 8;
+    ls_cta = vc ? std::max(1, std::atoi(vc)) : 2;
+    const char* vk = std::getenv("TM_LIN_SMALL_KCD");
+    ls_kcd = vk && std::atoi(vk) == 1 ? 1 : 2;
+    const char* vr = std::getenv("TM_LIN_SMALL_RM");
+    ls_rm = vr && std::atoi(vr) == 2 ? 2 : 4;
   }
   // Small-row path (TM_LIN_SMALL, k_lin_small). TM_LIN_SMALL=0 off, 1 forced; default: while the whole graph has
   // at most TM_LIN_SMALL_N nodes (E.g.N, so tiles and checkpoint replays take the same path as an untiled call)
   bool ls_ok = false;
   int ls_mode = -1;
   int64_t ls_max_n = 1280;
-  int ls_cta = 8;  // CTAs per SM the k split aims for (TM_LIN_SMALL_CTA)
+  int ls_cta = 2;  // CTAs per SM the k split aims for (TM_LIN_SMALL_CTA)
+  int ls_kcd = 2;  // K chunk divisor (TM_LIN_SMALL_KCD)
+  int ls_rm = 4;   // rows per thread, fp32 (TM_LIN_SMALL_RM)
   bool use_small(const CudaEngineImpl& E, const void* x, const void* y) const {
     if (!ls_ok || ls_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
     return ls_mode == 1 || E.g.N <= ls_max_n;
@@ -490,12 +512,25 @@ struct CLinear : COp {
     const Irreps& ir_c = bwd ? ir_in : ir_out;
     for (const auto& B : ir_c.b) c32 += (E.g.N * (2 * B.l + 1) + 31) / 32 * ((B.mul + lsm::TN - 1) / lsm::TN);
     int ks = 1;
-    while (ks < 4 && c32 * ks * 2 <= int64_t(E.n_sm) * ls_cta) ks *= 2;
-    const int tm = 32 / ks;
+    int rm = sizeof(fp) == 4 && ls_rm == 4 ? 4 : 2;  // rows per thread (fp32 register tile)
+    auto pick_ks = [&] {
+      ks = 1;
+      while (ks < 4 && c32 * ks * 2 / rm <= int64_t(E.n_sm) * ls_cta) ks *= 2;
+    };
+    pick_ks();
+    // a graph too small to fill the GPU even with 4 k groups (tiny channel counts): the 2-row tile has twice the CTAs
+    if (rm == 4 && ks == 4 && c32 * ks * 2 / rm * 2 <= int64_t(E.n_sm) * ls_cta) {
+      rm = 2;
+      pick_ks();
+    }
+    const int kcd = rm == 4 ? 2 : ls_kcd;  // (the 4-row tile needs the half chunk to fit shared memory)
+    const int tm = 16 * rm / ks;
     int ncta = 0, nterm = 0;
     auto flush = [&]() {
       if (A.nseg && ncta) {
-        auto kf = ks == 4 ? k_lin_small<4> : ks == 2 ? k_lin_small<2> : k_lin_small<1>;
+        auto kf = rm == 4 ? (ks == 4 ? k_lin_small<4, 2, 4> : ks == 2 ? k_lin_small<2, 2, 4> : k_lin_small<1, 2, 4>)
+                : kcd == 2 ? (ks == 4 ? k_lin_small<4, 2, 2> : ks == 2 ? k_lin_small<2, 2, 2> : k_lin_small<1, 2, 2>)
+                           : (ks == 4 ? k_lin_small<4, 1, 2> : ks == 2 ? k_lin_small<2, 1, 2> : k_lin_small<1, 1, 2>);
         kf<<<unsigned(ncta), lsm::NT, 0, E.stream>>>(A);
       }
       A.nseg = 0;

@@ -153,3 +153,45 @@ def test_ghbuf_choice_stable_across_calls(precision, monkeypatch):
     for room, _ in rooms[1:]:
         assert abs(room - base) <= lists // 4, (rooms, lists)
     e.sender_chunk_rows = 0
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_ghbuf_tile_receiver_blocks(precision, monkeypatch):
+    """Inside a tile the buffer holds one block of receivers at a time (TM_CONV_GHBUF_SUB forces the block rows; the
+    planner picks them when a whole tile's rows do not fit): per-block sender lists built from the tile's own list,
+    each block's receiver pass followed by its sums. Same values as the sender kernels to rounding, deterministic,
+    bit-identical whether the layers are kept or replayed, and equal to rounding with lazily built tile lists."""
+    _setup()
+    from support.helpers import sample_structures
+    from turbomace.neighbors import build_graph
+
+    for name, radial in (("residual", ""), ("three_layers", ""), ("att", "")):
+        off = _load(name, radial, precision, "0", monkeypatch)
+        tm = _load(name, radial, precision, "1", monkeypatch)
+        g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+        off.engine.tile_rows = 8
+        tm.engine.tile_rows = 8
+        ref = off.compute_graph(g, node_energy=True)
+        whole = tm.compute_graph(g, node_energy=True)  # a tile's rows at once
+        for sub in ("2", "3", "5"):  # 3 and 5 do not divide the tile rows: blocks from each tile's first row
+            monkeypatch.setenv("TM_CONV_GHBUF_SUB", sub)
+            out = tm.compute_graph(g, node_energy=True)
+            assert tm.engine.memory_report()["conv_gh_sub"] > 0, (name, sub)
+            _close(out, ref, precision, (name, sub, "sender kernels"))
+            _close(out, whole, precision, (name, sub, "whole tiles"))
+            again = tm.compute_graph(g, node_energy=True)
+            for k in out:
+                assert np.array_equal(out[k], again[k]), (name, sub, k)
+            tm.engine.lazy_tile_lists = 1
+            lazy = tm.compute_graph(g, node_energy=True)
+            tm.engine.lazy_tile_lists = -1
+            tm.engine.keep_tiles = 1
+            kept = tm.compute_graph(g, node_energy=True)
+            tm.engine.keep_tiles = -1
+            _close(lazy, out, precision, (name, sub, "lazy"))  # (lazy lists also sum the virial per system: rounding)
+            for k in out:
+                assert np.array_equal(out[k], kept[k]), (name, sub, "keep", k)
+            monkeypatch.delenv("TM_CONV_GHBUF_SUB")
+        tm.engine.tile_rows = 0
+        tm.compute_graph(g, node_energy=True)
+        assert tm.engine.memory_report()["conv_gh_sub"] == 0  # untiled: the scratch is given back

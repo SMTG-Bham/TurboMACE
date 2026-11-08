@@ -97,11 +97,12 @@ notebook up to early November 2026.
       (TM_NL_BYTES_PER_EDGE 44/30): only 17.5 GiB are free beside the 47.9 GB arena and the list plus the graph build
       need about 44 B/edge = 32 GiB, so the arena is still released (29.8-30.0 s, no change; job 61231379); (b) the
       search reading bin-ordered positions instead of gathering xw[order[t]]: 10M atoms 529 -> 534 ms, 1M 57 -> 53 ms,
-      identical edges (job 61235360); (c) cell-list regeneration for MD graphs (+4%). Next step with a real gain
-      (about 2.5 s of 30, 8%): a counts-only graph for regen plans (the search's count pass gives each atom's degree,
-      which is its receiver degree for a symmetric list: row_ptr from `counts[node_perm]`, no 20 B/edge pair arrays, no
-      24 B/edge sort scratch, so the arena fits beside it and neither the fill pass nor the graph build runs; needs a
-      materialise-by-regen fallback for plans that are not fully tiled, and a malloc-free list). The pinned-memory
+      identical edges (job 61235360); (c) cell-list regeneration for MD graphs (+4%). Done (round 6, `counts-graph`, CHANGELOG): the counts-only graph for regen plans (the search's count pass gives each atom's
+      degree, its receiver degree for a symmetric list: row_ptr from `counts[node_perm]`, no pair arrays, no sort, the arena
+      stays beside the search, no fill pass or graph build; materialise-by-regen fallback for plans that are not fully
+      tiled): 10.0M atoms 29.36 -> 27.80 s (-5.3%), 4.0M 11.17 -> 9.58 s, 2.0M 4.72 -> 4.68 s (job 61240738). Still open
+      from it: the second call at 10M is 1.4 s slower in the engine than later ones (29.2 s against 27.8 s; not investigated: the baseline's second call is not slower); MD/relax rebuilds (`graph_inputs`) still build their list and graph; the counts-only graph was not tried there
+      (`TM_MD_REGEN` regenerated 4% slower than stored edges before it). The pinned-memory
       registration of the first call (item 4) was not attempted: it moves 3 s once per process.
       Tried and not kept (round 5): harmonics computed in the per-tile geometry kernel, and the receiver of each edge
       read from the tile's receiver array instead of a binary search (bit-identical): per-tile geometry 0.53/0.58 ->
@@ -292,18 +293,18 @@ this section; the finished parts are in `CHANGELOG.md`.
   `k_lin_small`: a two-stage register prefetch (fp32 +1-2% at 64-135 atoms, +7-8% at 480-1080: more registers),
   more k groups (`TM_LIN_SMALL_CTA=32`: +1-7%), fp64 with FMAs instead of DMMA (64 atoms 0.720 vs 0.590 ms);
 - (done, W3 round 4: `TM_CONV_GHBUF`, see CHANGELOG) a per-edge gH buffer so the conv sender pass becomes a plain
-  sum. Open: fp64 tiled calls whose tile rows do not fit beside the plan (1M atoms fp64: 10.75 GiB for a 32k-row
-  tile beside 59.3 of 64.0 GiB) could run each tile in receiver blocks too (needs per-block sender lists inside
-  a tile); near the capacity limit (fallback or grown tiles) it stays off by design. The reverse-edge fused
+  sum. Tiled calls whose tile rows do not fit run each tile in receiver blocks (done, `room-fp64`: per-block
+  sender lists inside a tile; 1M atoms fp64 5.25 -> 4.47 s); near the capacity limit (fallback or grown tiles) it
+  stays off by design. Open: the block lists are rebuilt for every layer and tile (a radix pass and one host sync, not
+  measured separately); keeping them for the second layer of a tile was not tried. The reverse-edge fused
   sender pass (`TM_CONV_FUSE`, #23) only pays with three channels per thread: with two (C = 128) the receiver
   kernel's extra registers cost more than the sender pass (OMAT-0 1080 atoms fp32 4.14 -> 4.52 ms, 8640 atoms
   21.8 -> 27.3 ms);
-- (open, found with the gH buffer fix) the other untiled/tiled choosers in `cuda_plan.cu` (`choose_checkpoint`,
-  `choose_keep`, `choose_geo`, `choose_hkeep`, tile sizing) build `avail` from `cudaMemGetInfo` plus the same `held`
-  sum, which leaves out the graph arrays and block lists a device-built graph keeps between calls, while their
-  estimates count them: near the capacity limit a second call can see 1-2 GiB less room than the first (the gH
-  buffer was the visible case, `choose_ghbuf` now adds them back). Share one `held` helper and compare the choices
-  of call 1 and call 2 on the 10M fp32 / 1M fp64 probes before changing them (tile sizes would move).
+- (done, `room-fp64`) the choosers' `held` sums are one helper, `CudaEngineImpl::room_held`; the choices of call 1 and 2
+  are identical on the 10M fp32 and 1M fp64 probes. Open: about 0.1 GiB (1M fp64) of what call 1 sees is still not
+  counted on call 2 (some buffer outside `room_held`); harmless at the margins in use. The graph arrays that exist on
+  every call (sender, receiver, edge permutation, image shifts) are counted only by the untiled gH chooser, as before:
+  counting them in the others changes no choice, and dropping them there lost the buffer at 1M fp32 (2.60 vs 2.27 s).
 - two channels per thread in the conv kernels (E22 above);
 - fusing the small elementwise kernels (add, act, bias, energy axpys) into their neighbours was not tried (W3): at
   1080 atoms they are a few us each (fwd add 0.007, act 0.007 ms) and the 70 non-GEMM, non-conv kernels together
@@ -355,8 +356,30 @@ CHANGELOG). Open:
   Si 64 fp32, -2.8% at 135). Not done, each below the 3% gate on its own at 64-135 atoms (fp32 Si 64 call, 442 us in 78
   launches, job 61231446): the 8 `k_zero_multi` + 8 `k_axpy` gradient zeroing/accumulation launches (25 us, 5.6%, only
   worth it as one fused plan step), `k_conv_loc` x4 (13 us), the five DtoD copies (10 us), k_sys_energy/k_energy_final
-  tails (4 us), `k_dvec` (6 us; mergeable with the forces launch). The 64x64-tile `k_lin_small` variant (item 3) was
-  not started: `k_lin_small` is 136 us (31%) of the Si 64 call, so a faster kernel is the largest lever left.
+  tails (4 us), `k_dvec` (6 us; mergeable with the forces launch). The 64x64-tile `k_lin_small` variant (item 3) was done in round 7 (below) as
+  a 4 x 4 register tile: `k_lin_small` was 136 us (31%) of the Si 64 call.
+- Round 7 (`lin-64`): the 64x64-tile idea of round 6 was done as a 4 x 4 register tile (`TM_LIN_SMALL_RM`) with the
+  k split re-aimed at one wave of CTAs (see CHANGELOG): `k_lin_small` is still ~100 of the ~400 us of the Si 64 fp32 call
+  because every launch has a floor of 4-6 us (4-16 CTAs: 5.4-6.6 us, one CTA's global round trip + multiply-adds +
+  reduction, plus the launch), so what is left is the number of launches (17 per call), not the tile: only fusing a
+  linear into its producer/consumer kernel removes it. Tried and not kept:
+  - fused elementwise launches (`TM_FUSE_SMALL`, patch in `scratch/2026-11/dev/lin-64/cuda_node_ops.with-fuse.cu`): the
+    energy op's memset + 3 `k_axpy` + `k_energy_final` as one kernel (sum in input order, bit-identical), its three
+    gradient axpys and the residual add's two as one multi-pointer axpy: 6 launches fewer, job 61240785 (RM 4 tile),
+    fp32 Si 64 0.4030 -> 0.3964 ms (-1.6%), SrTiO3 135 0.8155 -> 0.8082 (-0.9%), 8 x 60 -0.2%, 1080 +0.3%; fp64 Si 64
+    0.5469 -> 0.5386 (-1.5%), 135 1.1263 -> 1.1184 (-0.7%). Under the 3% gate, reverted. About 1.1 us per launch
+    removed in graph replay; reaching 3% needs ~11 launches. Not tried: the 8 `k_zero_multi` (zeroing before the
+    first writer's backward, bound to the arena's lifetime reuse, would have to move into the producing kernels),
+    `k_conv_loc` x4 (each layer has its own spline table and the buffer is shared, so one launch cannot serve both
+    layers), `k_dvec` (per-edge, the forces kernel sums per node over a different edge order).
+  - K chunk 64 alone (`KCD=2`, old 2 x 4 tile, 8 CTAs/SM): fp32 -1.4% Si 64, -1.8% SrTiO3 135, fp64 +2.8% / -0.7%;
+    only together with the CTA rule below it pays. CTA targets 1, 2, 3 (fp32 RM 4): within 1.5% of each other from 64
+    to 1080 atoms (2 best); fp64 1 and 2 equal, 3 loses 7% at 64 atoms (two waves again).
+  - Forcing the kernel above its size limits with the new tile: fp32 3840 atoms (64 x 60) 9.227 -> 9.256 ms (+0.3%),
+    fp64 1080 atoms +1.4%: the limits stay (fp64 480 -3%: moved to 512).
+  - Programmatic dependent launch (`griddepcontrol`, overlapping a kernel's launch with its predecessor's tail) would
+    hide part of the 1.1-1.5 us per launch but needs sm_90; the A100 does not have it. cp.async staging (no register
+    round trip, loads of all K chunks issued up front) was not tried: it cannot transpose the backward's W^T tile.
 - Not tried: a persistent per-layer kernel with grid-wide sync. After the edge split the conv kernels fill the GPU at
   64-135 atoms, the GEMMs are cuBLAS calls (the gemm-group work) and the remaining small kernels are ~15% of the call,
   so a cooperative layer kernel would mostly save the ~1.5 us per-kernel overhead of ~60 launches (~10%) at the cost

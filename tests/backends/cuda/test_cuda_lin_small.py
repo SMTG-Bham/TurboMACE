@@ -83,3 +83,23 @@ def test_lin_small_tiled(precision):  # receiver tiles of 16 rows: the kernel se
     full, tiled = _run(precision, env), _run(precision, env, tile_rows=16)
     tol = 1e-12 if precision == "fp64" else 1e-5
     assert (np.abs(tiled - full) / np.maximum(1.0, np.abs(full))).max() <= tol
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lin_small_tile_variants(precision):
+    """Row tile (fp32 4 rows per thread), K chunk and k-group choices change only the summation grouping (the CTA
+    target picks the number of k groups): every variant agrees with the cuBLAS reference to rounding."""
+    base = {"TM_LIN_SMALL": "1", "TM_GRAPH": "0"}
+    ref = _run(precision, {"TM_LIN_SMALL": "0", "TM_GRAPH": "0"})
+    tol = 1e-11 if precision == "fp64" else 1e-4
+    outs = {}
+    for name, extra in {
+        "rm2": {"TM_LIN_SMALL_RM": "2", "TM_LIN_SMALL_KCD": "1", "TM_LIN_SMALL_CTA": "8"},
+        "rm4": {"TM_LIN_SMALL_RM": "4", "TM_LIN_SMALL_KCD": "2", "TM_LIN_SMALL_CTA": "8"},
+        "kcd2": {"TM_LIN_SMALL_RM": "2", "TM_LIN_SMALL_KCD": "2", "TM_LIN_SMALL_CTA": "8"},
+        "cta1": {"TM_LIN_SMALL_RM": "4", "TM_LIN_SMALL_KCD": "2", "TM_LIN_SMALL_CTA": "1"},
+        "cta2": {"TM_LIN_SMALL_RM": "4", "TM_LIN_SMALL_KCD": "2", "TM_LIN_SMALL_CTA": "2"},
+    }.items():
+        outs[name] = _run(precision, {**base, **extra})
+        rel = np.abs(outs[name] - ref) / np.maximum(1.0, np.abs(ref))
+        assert rel.max() <= tol, (name, rel.max())

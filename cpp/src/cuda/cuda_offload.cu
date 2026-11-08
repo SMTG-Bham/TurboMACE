@@ -192,7 +192,7 @@ int64_t host_available() {
 
 // The most distinct senders of any tile of `rows` receivers (the row cache's size), counted once per graph for
 // this and every power-of-two size the tile chooser tries, from the stored senders. Without them (dropped for
-// regeneration) the largest tile's edge count bounds it.
+// regeneration) the largest tile's edge count bounds it; a counts-only graph regenerates them first.
 int64_t CudaEngineImpl::h_senders(int64_t R) {
   const int64_t NA = tile_cover(), N = g.N;
   if (h_nsnd_key[0] != version || h_nsnd_key[1] != NA) {
@@ -202,6 +202,9 @@ int64_t CudaEngineImpl::h_senders(int64_t R) {
   }
   if (auto it = h_nsnd.find(R); it != h_nsnd.end()) return it->second;
   if (R <= 0 || NA <= 0) return 0;
+  // a counts-only graph (prepare_graph_counts) has no senders to count: regenerate them once (the plan drops them again
+  // before the arena when it regenerates; only calls near the capacity limit get here)
+  if (g.counts_only && cells_version == version && cl_xw.p) materialise_edges();
   if (!g.sender.p || int64_t(row_ptr_h.size()) < NA + 1) {
     int64_t b = 0;
     for (int64_t n0 = 0; n0 < NA && int64_t(row_ptr_h.size()) > NA; n0 += R)
@@ -473,13 +476,10 @@ bool CudaEngineImpl::choose_hkeep(int64_t N, int64_t Ne, bool grads, int64_t row
   if (hk_key[0] == N && hk_key[1] == Ne && hk_key[2] == rows && hk_key[3] == int64_t(tile_keep) &&
       hk_key[4] == int64_t(checkpoint) && hk_key[5] == int64_t(geo_off))
     return hk_chosen;
-  auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
   const DValue& Yv = values[size_t(Y_id)];
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
-  const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
-                       bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + rex_held(*this) + loc_held() + bytes(gh_edge);
+  const int64_t held = room_held("hostkeep", free_b);
   const double total_room = double(int64_t(free_b) + held);
   const double avail = total_room - std::max(3.0 * 1073741824.0, 0.05 * total_room);
   const bool p0 = hk_plan;

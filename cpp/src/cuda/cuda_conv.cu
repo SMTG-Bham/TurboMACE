@@ -1380,6 +1380,16 @@ using turbomace::cuda_detail::csr_row;
       if (whole && !E.chunks.empty() && rp) {
         for (const auto& ch : E.chunks)
           ghb.push_back({ch.n0, ch.n1, ch.nsnd, E.c_snodes.p + ch.snode_off, E.c_sptr.p + ch.sptr_off, E.c_sedges.p, 0});
+      } else if (!whole && E.gh_chunk > 0 && E.active_tile_rows > 0 && rp && E.gv.N > E.gh_chunk) {
+        // a tile in receiver blocks of gh_chunk rows: the block lists come from the tile's own (kept lists: its slice
+        // of the global array, lazy: local)
+        const int64_t n0 = E.gv.n0, n1 = n0 + E.gv.N;
+        const int32_t* sed = E.gv.send_edges32.p + (E.lazy_lists ? 0 : E.row_ptr_h[size_t(n0)]);
+        std::vector<CudaEngineImpl::GhSub> subs;
+        E.gh_sub_build(n0, n1, sed, E.gh_chunk, subs);
+        for (const auto& s : subs)
+          ghb.push_back({s.n0 - n0, s.n1 - n0, s.ns, E.gs_snodes.p + s.snode_off, E.gs_sptr.p + s.sptr_off,
+                         E.gs_sedges.p, 0});
       } else {
         ghb.push_back({0, E.gv.N, E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, 0});
       }

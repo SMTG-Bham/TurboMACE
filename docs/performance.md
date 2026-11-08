@@ -73,9 +73,11 @@ atoms in both precisions (64-atom NVT step 0.997 -> 0.933 ms in fp32, 1.149 -> 1
 the kernel is unchanged.
 
 Small graphs on CUDA also run each linear layer as one kernel per pass instead of one cuBLAS GEMM per path and
-element (`TM_LIN_SMALL`, up to 1280 atoms in fp32 and 384 in fp64): on an A100 a MACE-OMAT-0 medium call is about 30%
+element (`TM_LIN_SMALL`, up to 1280 atoms in fp32 and 512 in fp64): on an A100 a MACE-OMAT-0 medium call is about 30%
 faster at 64-135 atoms in fp32 (GPU time 0.642 -> 0.435 ms at 64 atoms), 6-10% at 480-512 atoms, and 10% faster at
-64-135 atoms in fp64.
+64-135 atoms in fp64. A later tile retune (fp32 4 x 4 outputs per thread, half-size K chunks, at most two thread blocks
+per SM) took a further 4-5% off the call at 64 atoms to 1080 atoms in fp32 and 3-4% at 64-135 atoms in fp64 (Si 64
+fp32 0.420 -> 0.404 ms, fp64 0.570 -> 0.548 ms; SrTiO3 135 fp32 0.848 -> 0.816 ms, fp64 1.165 -> 1.128 ms).
 
 In fp64 on CUDA, the convolution's backward passes are tuned automatically (`TM_CONV_SPLIT`): the sender pass
 runs as two kernels, each over part of the paths, from about 4000 atoms, and the receiver pass works on one
@@ -88,7 +90,7 @@ when there is room for it beside the call's plan, and the sender pass only sums 
 (`TM_CONV_GHBUF`; 2 KB per edge in fp32 and 4 KB in fp64 on MACE-OMAT-0 medium). On an A100-80 this makes
 MACE-OMAT-0 medium calls 9-17% faster from 135 atoms to 1M in fp32 and to 400k in fp64 (MACE-OFF23 medium
 8-15%, MPA-0 medium 17%, MACE-OFF23 small 14% at 100k). Larger untiled calls run it in blocks of receivers,
-tiled ones per tile (2M atoms fp32: 13%); near the capacity limit it is off. The buffer is never counted
+tiled ones per tile, and in blocks of receivers inside a tile when a tile's rows do not fit (1M atoms fp64: 5.25 -> 4.47 s per call; 2M atoms fp32: 13%); near the capacity limit it is off. The buffer is never counted
 when the engine decides to tile or checkpoint, so the largest system that fits is unchanged.
 
 fp64 spline tables on CUDA store each row as two planes, the (a, b) coefficients of every column and then the
@@ -112,7 +114,7 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
 - **Tiling** is automatic: when a system does not fit, interaction layers run over blocks of atoms.
   MACE-OMAT-0 medium in fp32 runs about 1.6 million atoms of SrTiO3 untiled and 17 million tiled on one 80 GB
   A100, at some cost in speed. Tiles are as large as memory allows (up to 32k atoms), and from 2^20 atoms `compute()` keeps the
-  engine's buffers across neighbour-list rebuilds when the new list fits beside them. MACE-OMAT-0 medium fp32,
+  engine's buffers across neighbour-list rebuilds when the new list fits beside them. From the second tiled call the graph is built from the search's per-atom neighbour counts alone and every tile's edges are regenerated from its cell list (no pair arrays, no graph sort, the arena stays allocated; `TM_COUNTS_GRAPH`): 10.0 million atoms 29.4 -> 27.8 s per call, 4.0 million 11.2 -> 9.6 s. MACE-OMAT-0 medium fp32,
   SrTiO3, A100-80, a new neighbour list every call: 2.0 million atoms 4.6 s per call (4.4e5 atom-steps/s), 4.0
   million 9.8 s with 8k-atom tiles, 10.0 million 26-31 s (see below), 12.0 million 35.1 s with every tile kept;
   untiled 400k atoms 0.87 s (4.7e5). Above about 2 million atoms the layers cannot keep their values on the device

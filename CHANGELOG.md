@@ -4,7 +4,66 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
-## Unreleased
+$1### Tiled gH buffer in receiver blocks, one room for every chooser (`room-fp64`)
+
+- **gH buffer inside a tile.** fp64 at 1M atoms is tiled (32768 rows) and a tile's gH rows (10.75 GiB) did not fit beside
+  the plan (59.4 of 64.6 GiB), so the call ran the sender kernels (about a quarter of the call). `choose_ghbuf` now also
+  tries receiver blocks of the tile (R = rows/2 down to 2048, 64 B per tile edge for the block lists' scratch):
+  `gh_chunk` is then the block rows of every tile, the conv's backward builds the tile's per-block sender lists from the
+  tile's own sender-sorted list (`gh_sub_build`: one stable 16-bit radix pass by block, kept or lazy tile lists alike, a
+  host sync per tile and layer) and runs each block's receiver pass and sums like the untiled blocks. No new kernels.
+  1M fp64 5248 -> 4470 ms per call (blocks of 8192 rows; 4096: 4494, 16384: 4460), 2M fp64 11.01 -> 9.35 s and 2M fp32
+  5.35 -> 4.69 s against `TM_CONV_GHBUF=0` (whole tiles fit there already). `TM_CONV_GHBUF_SUB=R` forces the blocks;
+  `memory_report()["conv_gh_sub"]`; test `test_ghbuf_tile_receiver_blocks`. Results change at rounding level (sum order).
+- **One `held` for the choosers.** Checkpoint, offload, tile size, lazy lists, keep, geometry and host keep each built
+  their own sum of the buffers they may count as room (`CudaEngineImpl::room_held`, `cuda_plan.cu`). It now includes the
+  per-atom force and virial buffers, the tile lists and their build scratch, the transposes, block lists and the gH
+  scratch, so a second call sees the room of the first (free + held at call 2 against call 1: 1M fp64 75.87 vs 75.97 GiB, was 75.43 vs 75.97; 10M fp32 70.16 vs 70.65 GiB, was 65.82 vs 70.65). The choices (tile
+  rows, keep mask, geometry, host keep, gH, checkpoint) of call 1 and 2 are identical on both probes before and after;
+  1M fp32 (untiled gH blocks) chose 8192-row blocks on call 1 and 4096 on later calls before the per-edge values were counted (room 76.88 vs 76.22 GiB), now 8192 and 76.88 vs 76.79 on every call;
+  `TM_DEBUG` prints a `choices:` line per call and the room of each chooser.
+
+### Counts-only graph for regenerating plans (round 6, `counts-graph`)
+
+- A tiled plan that regenerates each tile's edges from the search's cell list (`engine.regen_edges`) never reads the
+  pair arrays, yet `compute()` built them (20 bytes per edge) and sorted them into the graph (24 bytes of scratch). At
+  10M atoms that was a 15 GB list `cudaMalloc`'d after the arena had been freed (1.6 s), a 0.17 s graph build and a 1.1 s
+  arena `cudaMalloc`, because the 47.9 GB arena could not sit beside 44 bytes per edge. Now the search's count pass
+  gives each atom's degree (its receiver degree too: the list is symmetric), the engine takes `row_ptr` from
+  `counts[node_perm]` (`CudaEngine.prepare_graph_counts`, `build_graph_counts_device`) and nothing else: no fill pass, no
+  pair arrays, no sort. The arena stays allocated beside the search (`_release_for_list(..., per_atom=300)`).
+- Taken from 2^20 atoms (`regen` as before: `regen_edges` 1, or automatic) when the last call here was tiled without the host offload and of about the
+  same size, or when the stored path's 36 bytes per edge would not fit beside the engine's workspace (beyond the
+  capacity of the stored path); a counts-only graph regenerates whenever the plan is tiled (`regen_want` also under automatic `regen_edges`).
+  A plan that is not fully tiled materialises every edge by regeneration first (`materialise_edges`: row ranges of 2^22
+  edges, senders and image indices as the build would keep them), so a wrong guess costs one pass, never correctness.
+  The host-offload chooser, which counts distinct senders per tile from the stored senders, does the same.
+  `TM_COUNTS_GRAPH=0` turns it off, `1` forces it (tests). MD/relax rebuilds are unchanged (they build their list and
+  graph as before; `graph_inputs`).
+- A100-80, OMAT-0 medium fp32, SrTiO3, `compute()` steady state: 10.0M atoms 29.36 -> 27.80 s (-5.3%; neighbour list 1.60 ->
+  0.19 s, prepare graph 0.17 -> 0.03 s, no arena `cudaMalloc`; job 61240738), 4.0M 11.17 -> 9.58 s (-14%, mostly the
+  regenerating plan with lazy lists, which `regen_edges=1` alone gives at 9.79 s), 2.0M 4.72 -> 4.68 s, 1.0M tiled
+  (`regen_edges=1`, 32k rows) 2.37 -> 2.32 s (job 61246520). 25.0M (host offload: the tile choice sits on a knife edge of free memory, so the stored path stays) 90.2 s as before, 28M runs out of memory in the engine with and without the counts-only graph; whether the 36 B/edge rule extends the stored path's capacity was not shown. Results are bit-identical to the stored graph of the same plan
+  (`test_counts_graph_matches_stored_regen`: tiled, lazy, graph-sized geometry and untiled plans, both precisions).
+- `check_geometry` now reports a regenerated receiver whose degree differs from the graph's (flag 32: a cell list that
+  is not the one the graph was built from, or an asymmetric list), which was silent before.
+
+### Small cells: larger register tile and one wave of CTAs in the small-row linear kernel (round 7, `lin-64`)
+
+- **`k_lin_small` is 4-5% faster per call at 64 atoms to 1080 atoms in fp32 and 3-4% at 64-135 atoms in fp64.** Profile
+  (Si 64 fp32, 78 launches): the 512-CTA launches of the 4-block linears took 11-20 us while a 16-CTA launch took 6 us,
+  because a CTA lives ~4 us (one global round trip per K chunk, then the multiply-adds) and the kernel used 158-195
+  registers, so 3 CTAs per SM were resident and 512-640 CTAs ran in two waves (the rule "up to 8 CTAs per SM" chose
+  the k split for a residency it never had). Changes: fp32 threads own 4 x 4 outputs with the A rows read as `float4`
+  along k (`TM_LIN_SMALL_RM`, 8 shared-memory reads per 64 FMAs instead of 12 per 32; 125 registers); the K chunk is
+  halved (`TM_LIN_SMALL_KCD`: half the registers and shared memory, the second half of K loads while the first is
+  multiplied); the k split aims for at most 2 CTAs per SM (`TM_LIN_SMALL_CTA`, was 8) so a layer runs as one wave;
+  the 2-row tile is used when even four k groups leave the GPU under half full (tiny channel counts); the fp64 size limit moves from 384 to 512 atoms (8 x 60 atoms: kernel 2.70 ms vs cuBLAS 2.78; 1080 atoms: kernel
+  +1.4%, stays cuBLAS). A100, MACE-OMAT-0 medium, GPU ms per call (job 61237877 before, 61241729 after): fp32 Si 64
+  0.420 -> 0.404 (-3.8%), SrTiO3 135 0.848 -> 0.816 (-3.8%), 8 x 60 1.667 -> 1.572 (same-job old shape), 1080 3.160 ->
+  3.003 (-5.0%); fp64 Si 64 0.570 -> 0.548 (-3.9%), 135 1.165 -> 1.128 (-3.2%), 8 x 60 2.783 -> 2.759, 1080 5.303 ->
+  5.303 (cuBLAS). Results agree to rounding (the k split changes the summation grouping; `RM=2 KCD=1 CTA=8` gives the
+  previous kernel bit for bit); tests in `test_cuda_lin_small.py` (`test_lin_small_tile_variants`). `bench.suite` cuda config (same job 61244512, old shape via env vs new): fp64 216/512 atoms -5.6/-9.0%, fp32 216/512/1000 -4.1/-8.4/-7.6%, batch of 8 -9.1% (fp64), -8.5% (fp32), 64 atoms fp32 0.0%, no case slower (att-64 +0.6%).
 
 ### Small cells: single steps, rebuilds and static IO in the MD step graphs (round 7, `md-engine-graph`)
 
