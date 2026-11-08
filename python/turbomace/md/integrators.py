@@ -117,7 +117,8 @@ def hashed_normals(keys, step: int, stream: int):
     """Standard normals ``(len(keys), 3)`` for ``keys`` at ``step`` in ``stream``."""
     from ..domain_decomposition.system import _hash_normal
 
-    return _hash_normal(keys * _STEP_MUL + int(step), int(stream))
+    # ``step`` may be a 0-d int64 device tensor (the captured MD step graphs count steps on the device)
+    return _hash_normal(keys * _STEP_MUL + (step if isinstance(step, torch.Tensor) else int(step)), int(stream))
 
 
 def langevin_stream(seed: int) -> int:

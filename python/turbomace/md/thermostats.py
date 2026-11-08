@@ -50,6 +50,7 @@ class Langevin(Thermostat):
 
     stages = (Stage.MID,)
     params = ("friction",)
+    graph_safe = True
 
     def __init__(self, friction: float = 0.01):
         self.friction = positive("friction", friction)
@@ -81,6 +82,7 @@ class Bussi(Thermostat):
 
     stages = (Stage.POST_STEP,)
     params = ("tau",)
+    graph_safe = True
 
     def __init__(self, tau: float = 100.0):
         self.tau = positive("tau", tau)
@@ -113,6 +115,7 @@ class Berendsen(Thermostat):
 
     stages = (Stage.POST_STEP,)
     params = ("tau",)
+    graph_safe = True
 
     def __init__(self, tau: float = 100.0):
         self.tau = positive("tau", tau)

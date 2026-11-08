@@ -330,6 +330,12 @@ CHANGELOG). Open:
   fp64 1.497 -> 1.483 (-0.9%); 8 x 60 fp32 2.058 -> 2.048, fp64 3.433 -> 3.408. Under 3%, so reverted. Splitting the
   conv backward into receiver and sender tasks (dE/dY, dE/dr beside the sender pass and the next layer's backward)
   was the one larger branch (~30 us at 64 atoms), but the per-edge gH buffer makes the sender depend on the receiver.
+- Round 6 (`small-md`): forces and virial partials now share one launch below 1280 atoms (`TM_TAIL_SMALL`, -3.4% at
+  Si 64 fp32, -2.8% at 135). Not done, each below the 3% gate on its own at 64-135 atoms (fp32 Si 64 call, 442 us in 78
+  launches, job 61231446): the 8 `k_zero_multi` + 8 `k_axpy` gradient zeroing/accumulation launches (25 us, 5.6%, only
+  worth it as one fused plan step), `k_conv_loc` x4 (13 us), the five DtoD copies (10 us), k_sys_energy/k_energy_final
+  tails (4 us), `k_dvec` (6 us; mergeable with the forces launch). The 64x64-tile `k_lin_small` variant (item 3) was
+  not started: `k_lin_small` is 136 us (31%) of the Si 64 call, so a faster kernel is the largest lever left.
 - Not tried: a persistent per-layer kernel with grid-wide sync. After the edge split the conv kernels fill the GPU at
   64-135 atoms, the GEMMs are cuBLAS calls (the gemm-group work) and the remaining small kernels are ~15% of the call,
   so a cooperative layer kernel would mostly save the ~1.5 us per-kernel overhead of ~60 launches (~10%) at the cost
@@ -361,11 +367,17 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
   rounding; `segment_reduce`'s 1-D path for groups of ~1M rows also depends on the group's alignment.
 - ``_BYTES_PER_ATOM`` (``_memory.py``) does not limit the relaxation benchmark: its budget is ~13.8k atoms on an
   A100-80 (fp32) against ~2.1k atoms per batch from the queue; not recalibrated (round 3).
-- MD chunks still sync every 4-8 steps (0.12-0.30 syncs per step): the first sync after a rebuild and the planner's
-  caution; each sync costs ~0.5 ms of GPU idle at 64 atoms. The integrator (~40 tiny kernels per step) could be captured
-  together with the engine graph for single small systems (bounded by the engine's 0.79 ms at 64 atoms now).
-- Graph replay for batched MD above 256 atoms: `TM_GRAPH=1` gave 8x60 fp32 2.66 -> 2.52 ms per step (+5%), fp64 +0.5%,
-  64x60 +-1% (job 61198070); the engine's default (N < 256) is unchanged.
+- (done in round 6, see CHANGELOG "Small cells: MD step graphs", `TM_MD_GRAPH`) the integrator half of a speculative
+  chunk's steps replays as two CUDA graphs around the engine call; graph replay above 256 atoms was already the default
+  (`TM_GRAPH_MAX` 1280). Si 64 fp32 0.919 -> 0.632 ms per step (engine 0.42). What is left of the MD-minus-engine gap
+  (0.24 ms at 64 atoms, 0.23 at 135): ~85-130 us per step of integrator/ring/skin kernels (about 49 tiny kernels:
+  5-6 reductions, the `segment_reduce` of the centre-of-mass removal 5-9 us, 6 adds, copies of the engine outputs;
+  a fused integrator kernel would have to reproduce `torch.randn`/`segment_reduce` bits, so only hash noise is a
+  candidate), the rebuilds (0.02-0.04 per step at 3-4 ms each: neighbour list, `prepare_graph`, a single eagerly synced
+  step) and the sync bubble of each chunk end (~0.1 syncs per step; launching chunk k + 1 before reading chunk k's
+  status and undoing both on a failure would hide it). Not graphed: stateful components (Nose-Hoover, barostats),
+  constraints, variable cells, callbacks work (chunks end at log steps). The whole step including the engine call in
+  one graph needs the engine's graph to survive a rebuild (its graph is updated in place, a nested copy is not).
 - Tried and not kept (W4, job 61199857, 256 relaxations, before -> after): CUDA-graph replay of the relaxation cell
   filter's `expm` and `cell_gradient` and of the FIRE step (host time per step 3.2 -> 1.7 ms for the cell filter,
   0.76 -> 0.51 ms for FIRE, but steps/s FIRE + ExpCell fp32 110.9 -> 112.1, fp64 84.4 -> 86.2, NoCell 153.7 -> 153.2:
