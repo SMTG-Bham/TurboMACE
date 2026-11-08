@@ -77,10 +77,21 @@ notebook up to early November 2026.
       workspace release 1.2 s, the kept tile lists' build 0.5 s). Done: the workspace is kept across neighbour-list
       rebuilds when the list fits beside it (`model._release_for_list`, TM_NL_RELEASE=1 for the old rule: 2.0M atoms
       6.88 -> 5.40 s, 4.0M with 8k-row tiles 13.39 -> 12.32 s), and tiles that the 15% margin held under 32k rows
-      grow (`grow_tiles`, TM_TILE_GROW=0: 12.0M atoms 4k -> 32k rows, 45.5-48.3 -> 43.7 s). Still open (10.0M atoms
-      36.4 s, 2.75e5 atom-steps/s against the 3.5e5 target): the replayed conv forward (only W3's conv work or more
-      memory removes it); the arena's cudaMalloc after each release at 10-12M atoms (the idle arena could hold the
+      grow (`grow_tiles`, TM_TILE_GROW=0: 12.0M atoms 4k -> 32k rows, 45.5-48.3 -> 43.7 s). Round 5 (base 10.0M atoms
+      31.4 s, 3.18e5): host keep (`TM_TILE_HOST`, CHANGELOG): replaying layers keep the linear after the conv (8 KB
+      per atom and layer) in pinned host memory, copied per tile beside the computation, so copied tiles skip the conv
+      and the linear in their replay: 10.0M atoms 26.1 s (3.84e5, target met), 12.0M 41.6 -> 35.1 s, 4.0M (8k rows)
+      10.5 -> 9.8 s, bit-identical (job 61219498). Budgeted since (TM_TILE_HOST_MB, default a quarter of the
+      available host memory, off under a quarter of the tiles): 10.0M atoms with --mem=240G keeps 39% of the tiles,
+      29.2 s (every tile 25.9 s, none 31.3 s; job 61225881). Still open: the first
+      call at 10M+ (34.7 s: the 153 GiB of pinned memory are prepared in the background, the registration probably
+      holds the driver while the call runs); the remaining replay of node_div/elem_linear (2% at 400k atoms; keeping
+      the symcon input too would double the PCIe traffic); the arena's cudaMalloc after each release at 10-12M atoms (the idle arena could hold the
       neighbour search's output between calls); geometry recomputed per tile and layer in both passes.
+      Tried and not kept (round 5): harmonics computed in the per-tile geometry kernel, and the receiver of each edge
+      read from the tile's receiver array instead of a binary search (bit-identical): per-tile geometry 0.53/0.58 ->
+      0.47/0.52 s per call at 10.0M atoms (forward/backward), 0.4% of the call (job 61219333); host keep of only half
+      the tiles (TM_TILE_HOST_FRAC=0.5) 28.8 s at 10.0M atoms against 26.1 s for all (the copies keep up).
       Tried and not kept: partial keep (TM_TILE_PART): a replaying layer kept the end of its conv -> linear chain
       (16 KB per atom) for as many leading tiles as memory allowed, so those tiles skipped the conv and linear in
       their replay (bit-identical). Forced at 400k atoms with 32k-row tiles: 1.383 s replaying, 1.251 s with 6 of

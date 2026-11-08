@@ -739,6 +739,8 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   m["tile_rows_active"] = E.active_tile_rows;
   m["host_offload_cache"] = E.h_held();                               // device: the row cache's bookkeeping
   m["host_offload_pinned"] = int64_t(E.h_host_n * sizeof(*E.h_host));  // host memory, not device
+  m["tile_host_keep_pinned"] = int64_t(E.hk_host_n * sizeof(*E.hk_host));  // host keep (W2): host memory, not device
+  m["tile_host_keep_tiles"] = E.hk_copied;  // tiles copied to host memory in the last call (all layers)
   size_t free_b = 0, total_b = 0;
   if (cudaSetDevice(E.device) == cudaSuccess && cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
     m["device_used"] = int64_t(total_b - free_b);
@@ -962,6 +964,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.checkpoint = E.ckpt_user;  // the choices below estimate the plan the user asked for
     E.est_f_given = forces && need_forces;  // tiled plans then keep no per-atom force buffer (tiled_need)
     E.est_S = S;
+    E.hk_plan = false;  // the choices below estimate plans without the host keep (choose_hkeep decides it last)
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
     const bool chooser_rows = rows == 0 && E.auto_tile;
     if (chooser_rows) rows = E.choose_tile_rows(N, Ne, grads);  // (also decides the host offload)
@@ -989,6 +992,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       E.geo_off = off;  // graph-sized geometry when it fits, after keep (#39)
       E.plan_key[0] = -1;
     }
+    E.hk_plan = E.choose_hkeep(N, Ne, grads, E.active_tile_rows);  // host keep of replaying layers (W2)
     host_mark(1);
     if (E.active_tile_rows) E.build_tiles();  // receiver tiles of tiled layers (#25)
     // per-edge dE/dH rows for the conv sender pass (TM_CONV_GHBUF, W3): decided after the tiling and checkpoint
@@ -1133,6 +1137,16 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         E.geometry_error.p);
   if (Ng) k_cvt<<<nblocks(Ng, 256), 256, 0, E.stream>>>(Ng, g.r.p, E.values[1].data.p);
   prof.end();
+  {  // host keep (W2): copies only outside stream capture (a captured graph replays every tile instead)
+    E.hk_run = false;
+    if (E.hk_need > 0 && E.hk_host) {  // (untiled calls never ask)
+      cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
+      CK(cudaStreamIsCapturing(E.stream, &cs));
+      E.hk_run = cs == cudaStreamCaptureStatusNone;
+    }
+    E.hk_copied = 0;
+    if (E.hk_run) E.hk_events();
+  }
   for (int i = 0; i < int(E.ops.size());) {
     const int ti = E.tseg_first[size_t(i)];
     for (int hv : E.halo_values(i)) {  // this layer's inputs at ghosts from their owners (#38)
@@ -1149,10 +1163,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       continue;
     }
     const auto& ts = E.tsegs[size_t(ti)];  // a tiled layer (#25): all its ops, tile by tile
+    const bool hk = E.hk_run && !ts.hkeep.empty();
     for (const auto& t : E.tiles) {
+      const size_t tid = size_t(&t - E.tiles.data());
+      E.cur_tile = int(tid);
       E.tile_view(t);
       tile_receiver(E, t);
       E.tile_edges(t);
+      // host keep: the ring slot is free once the copy of the tile two before has left it
+      if (hk) CK(cudaStreamWaitEvent(E.stream, E.hk_ev[tid & 1], 0));
       E.tile_bind(ts, true);
       prof.begin("tile fwd geometry+sph");
       if (E.geo_tiled) E.tile_geom(t, false);
@@ -1171,6 +1190,18 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       for (int v : ts.fwd_scatter)
         E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], false);
       prof.end();
+      if (hk && E.hk_tile(tid)) {  // this tile's host-kept rows to pinned memory, beside the next tiles
+        ++E.hk_copied;
+        CK(cudaEventRecord(E.hk_ev[6], E.stream));
+        CK(cudaStreamWaitEvent(E.hk_stream, E.hk_ev[6], 0));
+        for (size_t q = 0; q < ts.hkeep.size(); ++q) {
+          const int v = ts.hkeep[q];
+          const int64_t w = E.values[size_t(v)].width();
+          CK(cudaMemcpyAsync(E.hk_at(tid, ts.hk_off[q], t.n1 - t.n0), E.keep_glob[size_t(v)] + int64_t(tid & 1) * E.hk_rows * w,
+                             size_t((t.n1 - t.n0) * w) * sizeof(fp), cudaMemcpyDeviceToHost, E.hk_stream));
+        }
+        CK(cudaEventRecord(E.hk_ev[tid & 1], E.hk_stream));
+      }
     }
     E.tile_bind(ts, false);
     E.full_view();
@@ -1271,10 +1302,35 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         E.h_prepare(E.tiles[0], 0, hk);
         prof.end();
       }
+      // host keep (W2): tile u's kept rows into its ring slot on hk_stream; tile u + 1's copy runs beside tile u
+      const bool hkk = E.hk_run && !ts.hkeep.empty();
+      auto hk_fetch = [&](size_t u) {
+        const auto& tu = E.tiles[u];
+        for (size_t q = 0; q < ts.hkeep.size(); ++q) {
+          const int v = ts.hkeep[q];
+          const int64_t w = E.values[size_t(v)].width();
+          CK(cudaMemcpyAsync(E.keep_glob[size_t(v)] + int64_t(u & 1) * E.hk_rows * w,
+                             E.hk_at(u, ts.hk_off[q], tu.n1 - tu.n0), size_t((tu.n1 - tu.n0) * w) * sizeof(fp),
+                             cudaMemcpyHostToDevice, E.hk_stream));
+        }
+        CK(cudaEventRecord(E.hk_ev[2 + (u & 1)], E.hk_stream));
+      };
+      if (hkk && !E.tiles.empty()) {
+        CK(cudaEventRecord(E.hk_ev[6], E.stream));
+        CK(cudaStreamWaitEvent(E.hk_stream, E.hk_ev[6], 0));
+        if (E.hk_tile(0)) hk_fetch(0);
+      }
       int tid = 0;
       std::vector<std::pair<fp*, int64_t>> local_grads;
       for (const auto& t : E.tiles) {
         const int64_t nt = t.n1 - t.n0;
+        const size_t me = size_t(&t - E.tiles.data());
+        const bool hk_here = hkk && E.hk_tile(me);
+        if (hkk && me + 1 < E.tiles.size() && E.hk_tile(me + 1)) {
+          if (me >= 1) CK(cudaStreamWaitEvent(E.hk_stream, E.hk_ev[4 + ((me + 1) & 1)], 0));  // tile me - 1 done
+          hk_fetch(me + 1);
+        }
+        E.cur_tile = int(me);
         if (pf && size_t(tid) + 1 < E.tiles.size()) {
           prof.begin("tile bwd host prefetch");
           E.h_prepare(E.tiles[size_t(tid) + 1], tid + 1, hk);
@@ -1306,7 +1362,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
           if (ts.g_off[size_t(v)] >= 0)
             E.tile_rows_copy(v, t, E.grad_glob[size_t(v)], E.tile_arena.p + ts.g_off[size_t(v)], true);
         prof.end();
+        if (hk_here) CK(cudaStreamWaitEvent(E.stream, E.hk_ev[2 + (me & 1)], 0));
         for (int j : ts.replay) {
+          if (hk_here && std::find(ts.hk_skip.begin(), ts.hk_skip.end(), j) != ts.hk_skip.end()) continue;
           prof.begin("tile replay " + E.ops[size_t(j)]->tag);
           E.ops[size_t(j)]->forward(E);
           prof.end();
@@ -1356,6 +1414,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
                                                              E.sh_lmax, nY);
         }
         prof.end();
+        if (hkk) CK(cudaEventRecord(E.hk_ev[4 + (me & 1)], E.stream));  // its ring slot may be refilled
       }
       E.tile_bind(ts, false);
       E.full_view();

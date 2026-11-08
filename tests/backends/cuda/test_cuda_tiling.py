@@ -449,3 +449,101 @@ def test_workspace_kept_when_the_next_list_fits(monkeypatch):
     monkeypatch.setenv("TM_NL_RELEASE", "1")
     tmodel._release_for_list(small, 1 << 21)
     assert small.released == 1
+
+
+@pytest.mark.parametrize("name", ["residual", "three_layers", "agnesi_zbl", "att"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_host_keep_is_bit_identical(name, precision, monkeypatch):
+    """Host keep (W2, TM_TILE_HOST): a replaying tiled layer copies the output of its conv's consumer (the linear
+    after the conv) per tile to pinned host memory in the forward pass and back in the backward pass, so those tiles
+    skip the conv chain in their replay; with TM_TILE_HOST_FRAC only a share of the tiles does, the others replay.
+    At a fixed tile size every variant gives the same bits as replaying everything and as keeping on the device."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    prog = export_model(make_model(**VARIANTS[name]))
+    monkeypatch.setenv("TM_TILE_HOST", "0")  # read when the engine is made
+    tm0 = load(prog, device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm0.r_max, tm0.species_of)
+    e0 = tm0.engine
+    e0.tile_geometry = 1
+    for frac in ("1", "0.5"):
+        monkeypatch.setenv("TM_TILE_HOST", "1")
+        monkeypatch.setenv("TM_TILE_HOST_FRAC", frac)
+        for rows in (7, 40):
+            tm = load(prog, device="cuda", precision=precision)  # a fresh engine: its first call is not captured
+            e = tm.engine
+            e.tile_geometry = 1
+            e.tile_rows = e0.tile_rows = rows
+            refs = []
+            for keep in (0, 1):
+                e0.keep_tiles = keep
+                refs.append(tm0.compute_graph(g, node_energy=True))
+                assert e0.memory_report()["tile_host_keep_tiles"] == 0
+            e.keep_tiles = 0
+            outs = [tm.compute_graph(g, node_energy=True)]
+            rep = e.memory_report()
+            assert rep["tile_host_keep_pinned"] > 0 and rep["tile_host_keep_tiles"] > 0
+            outs += [tm.compute_graph(g, node_energy=True) for _ in range(2)]  # (graph capture: every tile replays)
+            for out in outs:
+                for ref in refs:
+                    for k in ref:
+                        assert np.array_equal(out[k], ref[k]), (frac, rows, k)
+        tm.compute_graph(g, node_energy=True)
+        e.tile_rows = 0
+        tm.compute_graph(g, node_energy=True)
+        assert e.memory_report()["tile_host_keep_pinned"] == 0  # untiled: given back
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_host_keep_budget(precision, monkeypatch):
+    """The automatic host keep copies only as many tiles as its pinned-memory budget holds (TM_TILE_HOST_MB here;
+    by default a quarter of the available host memory) and turns off under a quarter of the tiles. Partial or off,
+    the results are the same bits as replaying every tile."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    prog = export_model(make_model(**VARIANTS["three_layers"]))
+    monkeypatch.delenv("TM_TILE_HOST_FRAC", raising=False)
+    monkeypatch.delenv("TM_TILE_HOST_MB", raising=False)
+
+    def run(**env):
+        for k in ("TM_TILE_HOST", "TM_TILE_HOST_MB"):
+            monkeypatch.delenv(k, raising=False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)  # read when the engine is made
+        tm = load(prog, device="cuda", precision=precision)
+        e = tm.engine
+        e.tile_geometry = 1
+        e.tile_rows = 7
+        e.keep_tiles = 0
+        g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+        out = tm.compute_graph(g, node_energy=True)  # (a fresh engine's first call is not captured)
+        rep = e.memory_report()
+        return out, rep["tile_host_keep_pinned"], rep["tile_host_keep_tiles"]
+
+    ref, p0, t0 = run(TM_TILE_HOST="0")
+    assert p0 == 0 and t0 == 0
+    full, p_all, t_all = run(TM_TILE_HOST="1")
+    assert p_all > 0 and t_all > 0
+    half, p_half, t_half = run(TM_TILE_HOST_MB=str(0.5 * p_all / 2**20))
+    assert 0 < p_half <= 0.5 * p_all and 0 < t_half < t_all
+    off, p_off, t_off = run(TM_TILE_HOST_MB=str(0.1 * p_all / 2**20))
+    assert p_off == 0 and t_off == 0
+    auto, p_auto, t_auto = run()  # the default budget: a quarter of the host's free memory holds this easily
+    assert p_auto == p_all and t_auto == t_all
+    for out in (full, half, off, auto):
+        for k in ref:
+            assert np.array_equal(out[k], ref[k]), k
