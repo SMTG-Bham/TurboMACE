@@ -1,5 +1,10 @@
 """Path-integral MD timing (#59, #67): step time, its stages, throughput and memory.
 
+Memory: ``engine_device_bytes`` is what the CUDA engine holds in its planned buffers (graph, edge values, node
+arena, workspaces; ``memory_report()``), ``peak_torch_bytes`` torch's allocator peak (the ring-polymer state, CUDA
+graphs and the neighbour list; not the engine), and ``device_used_since_start_bytes`` the device-wide change since
+before the model was loaded (everything, including spline tables, but also other processes' changes).
+
 Times ``turbomace.pimd.pimd`` on boxes of liquid-density water (one walker per box, ``P`` beads) and, for the same
 number of bead atoms, classical ``turbomace.md`` on ``P`` replicas, so the ring-polymer overhead (normal modes,
 estimators, the two host syncs per step) is visible. ``--plumed`` adds a PLUMED restraint per walker.
@@ -48,7 +53,21 @@ def _sync(device):
         torch.cuda.synchronize()
 
 
-def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repeat=3):
+_ENGINE_DEVICE_KEYS = ("cell_list", "edge_geometry", "edge_values", "graph", "graph_replay_staging", "graph_shifts",
+                       "host_offload_cache", "long_range", "node_forces", "node_values", "op_workspaces", "outputs",
+                       "radial_exact_scratch", "tile_arena", "tile_edges", "tile_lists")
+
+
+def engine_device_bytes(model):
+    """Device bytes the CUDA engine holds in its planned buffers (``memory_report()``; spline tables and the CUDA
+    context are not included), or ``None`` on the CPU."""
+    if not getattr(model, "is_cuda", False):
+        return None
+    rep = model.engine.memory_report()
+    return int(sum(rep.get(k, 0) for k in _ENGINE_DEVICE_KEYS))
+
+
+def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repeat=3, used0=None):
     """Wall time per step (best of ``repeat`` runs without ``return_stats``, whose per-stage syncs would slow the
     run), the same atoms as classical MD, and the per-stage times of a separate ``return_stats`` run."""
     import torch
@@ -80,7 +99,12 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
         _sync(device)
         walls.append(time.perf_counter() - t0)
     wall = min(walls)
-    peak = torch.cuda.max_memory_allocated() if device.startswith("cuda") else None
+    peak = torch.cuda.max_memory_allocated() if device.startswith("cuda") else None  # torch's allocator only
+    engine_bytes = engine_device_bytes(model)
+    used = None
+    if device.startswith("cuda") and used0 is not None:  # device-wide, so other processes' changes count too
+        free, total = torch.cuda.mem_get_info()
+        used = int(total - free - used0)
     _, stats = pimd(box, model, steps=steps, return_stats=True, bias=bias(), **kw)  # counters and stage times
     md(box, model, ensemble=NVT(Langevin(friction=0.01)), timestep=0.25, steps=warmup, log_interval=steps)
     reps = [box] * beads
@@ -98,6 +122,7 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
             "ms_per_step": 1e3 * wall / steps, "bead_atom_steps_per_s": n_bead_atoms * steps / wall,
             "classical_replicas_ms_per_step": 1e3 * min(classical) / steps,
             "overhead_vs_classical": wall / min(classical), "peak_torch_bytes": peak,
+            "engine_device_bytes": engine_bytes, "device_used_since_start_bytes": used,
             "rebuilds": stats.rebuilds, "force_batches": stats.force_batches,
             "host_syncs": getattr(stats, "host_syncs", None),
             "stage_ms_per_step": {k: 1e3 * v / max(1, stats.steps) for k, v in stats.times.items()}}
@@ -122,6 +147,10 @@ def main(argv=None):
 
     import turbomace
 
+    used0 = None
+    if args.device.startswith("cuda"):
+        free, total = torch.cuda.mem_get_info()
+        used0 = int(total - free)  # before the model: the baseline of device_used_since_start_bytes
     model = turbomace.load(args.model, device=args.device, precision=args.precision)
     meta = {"model": args.model, "device": args.device, "precision": args.precision,
             "gpu": torch.cuda.get_device_name() if args.device.startswith("cuda") else None,
@@ -129,7 +158,8 @@ def main(argv=None):
     rows = []
     for n in args.molecules:
         for P in args.beads:
-            r = run_case(model, n, P, args.steps, args.device, args.plumed, args.warmup, args.skin, args.repeat)
+            r = run_case(model, n, P, args.steps, args.device, args.plumed, args.warmup, args.skin, args.repeat,
+                         used0)
             rows.append(r)
             print(json.dumps(r))
     if args.output:

@@ -31,7 +31,12 @@ baselines deliberately.
 `bench/pimd.py` times `turbomace.pimd.pimd` on liquid-density water boxes with `P` beads, against classical
 `turbomace.md` on `P` replicas of the same box (best of `--repeat` runs, without `return_stats`), and reports the
 host syncs and per-stage times of a separate `return_stats` run. `--plumed` adds a PLUMED restraint per walker,
-`--skin` sets the Verlet skin:
+`--skin` sets the Verlet skin. Memory comes in three figures:
+- `engine_device_bytes`: the CUDA engine's planned buffers, from `memory_report()`;
+- `peak_torch_bytes`: torch's allocator, which holds the ring-polymer state, the CUDA graphs and the neighbour list
+  but not the engine;
+- `device_used_since_start_bytes`: the device-wide change since before the model was loaded. It includes spline
+  tables and workspaces, and also anything other processes did.
 
 ```bash
 python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda --precision fp32 \

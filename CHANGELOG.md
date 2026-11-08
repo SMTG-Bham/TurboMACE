@@ -6,6 +6,24 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: untested paths, memory report, docs (#58, #59, #60, #61, #67)
+
+- **Run configuration:** it records PLUMED's Python binding version beside the kernel version
+  (`PlumedBias.describe()`), as the plan asks.
+- **Newly tested paths:**
+  - Dispersion-corrected models (D3, and D4 with a charged walker): batched beads match each bead evaluated alone,
+    so every bead system gets its walker's cell, periodicity and total charge.
+  - `DistanceRestraint(pbc=True)` in a triclinic cell, against a search over neighbouring images, with
+    finite-difference forces and strain derivative.
+  - `PILE(tau=None)`: centroid momenta stay put to 1e-11, and internal modes reach `3 P kB T/2` per atom.
+  - A CUDA out-of-memory error in the middle of a PLUMED-biased run is retried before PLUMED sees the step: one
+    update per step, and the trajectory and COLVAR of a run without the error.
+- **`bench/pimd.py` memory:** it reports the CUDA engine's buffers (`engine_device_bytes`, from `memory_report()`)
+  and the device-wide change since before the model was loaded, besides torch's allocator peak, which misses the
+  engine. MACE-OFF23 small fp32, 64 waters x 32 beads: engine 264 MiB, torch 61 MiB, device 664 MiB.
+- **Docs:** the guide says Metal is not supported and dispersion-corrected models are. The examples README links
+  the guide with a Markdown link instead of a Sphinx role, which GitHub does not render.
+
 ### Path-integral MD: CUDA-graph half steps, speculative chunks, one PLUMED transfer per step (#67)
 
 MACE-OFF23 small fp32 water on an RTX 4080 SUPER, best of three 200-step runs. Before: the previous commit with a
