@@ -106,10 +106,14 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   MACE-OMAT-0 medium in fp32 runs about 1.6 million atoms of SrTiO3 untiled and 17 million tiled on one 80 GB
   A100, at some cost in speed. Tiles are as large as memory allows (up to 32k atoms), and from 2^20 atoms `compute()` keeps the
   engine's buffers across neighbour-list rebuilds when the new list fits beside them. MACE-OMAT-0 medium fp32,
-  SrTiO3, A100-80, a new neighbour list every call: 2.0 million atoms 5.4 s per call (3.7e5 atom-steps/s), 4.0
-  million 12.3 s with 8k-atom tiles, 10.0 million 36.4 s (2.75e5), 12.0 million 43.5 s; untiled 400k atoms 1.06 s
-  (3.8e5). Above about 2 million atoms the layers recompute their forward pass tile by tile in the backward pass
-  (about a quarter of a call).
+  SrTiO3, A100-80, a new neighbour list every call: 2.0 million atoms 4.6 s per call (4.4e5 atom-steps/s), 4.0
+  million 9.8 s with 8k-atom tiles, 10.0 million 26.1 s (3.8e5), 12.0 million 35.1 s (3.4e5); untiled 400k atoms
+  0.87 s (4.7e5). Above about 2 million atoms the layers cannot keep their values on the device; they keep the output of
+  each conv's first consumer in pinned host memory instead of recomputing the conv tile by tile in the backward
+  pass (`TM_TILE_HOST`, automatic when host memory has room: 16 KB per atom for OMAT-0 medium, so 153 GiB at 10
+  million atoms; the copies run beside the computation and the results are identical). The pinned memory is
+  prepared in the background during the first call, which therefore still recomputes (10 million atoms: 34.6 s,
+  then 26.1 s; 12 million 46.0 s, then 35.1 s). On a shared node, ask the scheduler for that host memory or set `TM_TILE_HOST=0`.
 - **Host offload** is automatic too: when no tile size fits, each tiled layer's input features wait in pinned
   host memory during the layer's backward pass (`model.engine.host_offload`, identical results). MACE-OMAT-0
   medium fp32 then needs about 3.3 KB of device memory per atom instead of 4.6, so one 80 GB A100 runs 25

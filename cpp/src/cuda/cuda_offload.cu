@@ -17,6 +17,9 @@
 
 #include "cuda_engine_impl.cuh"
 
+#include <sys/mman.h>
+#include <vector>
+
 namespace turbomace {
 using namespace TM_NS;
 
@@ -458,6 +461,160 @@ void CudaEngineImpl::h_bind(const Tile& t, int tid, int k) {
   h_bound = h.v;
   h_buf = h_cache_glob[size_t(h.v)];
   h_snd_v = h_csnd.p - e0;
+}
+
+// ------------------------------------------------------------------ host keep of replaying tiled layers (W2)
+// After the keep/geometry choices: when a tiled layer still replays its conv, plan with that layer's conv-consumer
+// outputs in pinned host memory (TSeg::hkeep) if the dry-run plan with their two-tile device rings fits (choose_keep's
+// reserve) and host memory has room (as the offload: 4 GiB or a tenth kept free). Not with the host offload (its
+// PCIe traffic and host memory) nor a domain halo.
+bool CudaEngineImpl::choose_hkeep(int64_t N, int64_t Ne, bool grads, int64_t rows) {
+  if (!rows || !grads || hk_mode == 0 || h_offload || halo.on) return false;
+  if (hk_key[0] == N && hk_key[1] == Ne && hk_key[2] == rows && hk_key[3] == int64_t(tile_keep) &&
+      hk_key[4] == int64_t(checkpoint) && hk_key[5] == int64_t(geo_off))
+    return hk_chosen;
+  auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
+  const DValue& Yv = values[size_t(Y_id)];
+  size_t free_b = 0, total_b = 0;
+  CK(cudaMemGetInfo(&free_b, &total_b));
+  const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
+                       bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
+                       bytes(tile_dvec) + rex_held(*this) + loc_held() + bytes(gh_edge);
+  const double total_room = double(int64_t(free_b) + held);
+  const double avail = total_room - std::max(3.0 * 1073741824.0, 0.05 * total_room);
+  const bool p0 = hk_plan;
+  hk_plan = true;
+  const double need = double(tiled_need(N, Ne, grads, rows));
+  hk_plan = p0;
+  const int64_t host = hk_need_dry * int64_t(sizeof(fp));
+  bool ok = host > 0;
+  const char* why = ok ? "" : " (nothing replays its conv)";
+  if (ok && hk_mode != 1) {
+    if (need > avail) {
+      ok = false;
+      why = " (device)";
+    } else if (const int64_t ha = host_available(); ha >= 0) {
+      const int st = hk_state.load();  // (a buffer being prepared counts as held)
+      const double room = double(ha) + double(hk_host_n * sizeof(fp)) + (st == 1 || st == 2 ? double(hk_pend_n * sizeof(fp)) : 0.0);
+      if (double(host) + std::max(4.0 * 1073741824.0, 0.1 * room) > room) {
+        ok = false;
+        why = " (host memory)";
+      }
+    }
+  }
+  if (env_flag("TM_DEBUG"))
+    fprintf(stderr, "tile host keep: %.2f GiB pinned, plan needs %.2f GiB of %.2f GiB -> %s%s\n",
+            double(host) / 1073741824.0, need / 1073741824.0, avail / 1073741824.0, ok ? "on" : "off", why);
+  hk_key[0] = N;
+  hk_key[1] = Ne;
+  hk_key[2] = rows;
+  hk_key[3] = int64_t(tile_keep);
+  hk_key[4] = int64_t(checkpoint);
+  hk_key[5] = int64_t(geo_off);
+  hk_chosen = ok;
+  return ok;
+}
+
+namespace {
+// Page-locked host memory of `bytes`: aligned allocation (transparent huge pages where allowed), first touch split
+// over several threads, then cudaHostRegister on `device`; nullptr on failure.
+void* hk_pinned_alloc(size_t bytes, int device) {
+  void* p = nullptr;
+  if (posix_memalign(&p, size_t(2) << 20, bytes) != 0) return nullptr;
+#ifdef MADV_HUGEPAGE
+  madvise(p, bytes, MADV_HUGEPAGE);
+#endif
+  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+  const size_t nt = std::max<size_t>(1, std::min<size_t>({size_t(16), size_t(hw), bytes >> 28}));
+  std::vector<std::thread> th;
+  const size_t step = (bytes / nt + 4095) / 4096 * 4096;
+  for (size_t k = 0; k < nt; ++k)
+    th.emplace_back([=] {
+      const size_t a = std::min(bytes, k * step), b = std::min(bytes, a + step);
+      if (b > a) std::memset(static_cast<char*>(p) + a, 0, b - a);
+    });
+  for (auto& t : th) t.join();
+  if (cudaSetDevice(device) != cudaSuccess || cudaHostRegister(p, bytes, cudaHostRegisterDefault) != cudaSuccess) {
+    (void)cudaGetLastError();
+    std::free(p);
+    return nullptr;
+  }
+  return p;
+}
+}  // namespace
+
+void CudaEngineImpl::hk_join() {
+  if (hk_thread.joinable()) hk_thread.join();
+  if (hk_state.load() == 3) hk_fail_n = hk_pend_n;  // not retried for this size or larger
+  if (hk_state.load() == 2 && hk_pend) {
+    if (!hk_host || hk_pend_n > hk_host_n) {  // adopt the new buffer
+      hk_free_host();
+      hk_host = static_cast<fp*>(hk_pend);
+      hk_host_n = hk_pend_n;
+      stale_graph();
+    } else {
+      cudaHostUnregister(hk_pend);
+      std::free(hk_pend);
+    }
+  }
+  hk_pend = nullptr;
+  hk_pend_n = 0;
+  hk_state = 0;
+}
+
+// Pinned host memory for `elems` values of the host keep: true when it is there now. Large buffers are prepared on a
+// background thread (the calls before it is ready plan without the host keep); small ones, and forced host keep
+// (TM_TILE_HOST=1), at once.
+bool CudaEngineImpl::hk_ensure_host(int64_t elems) {
+  if (hk_state.load() == 2 || hk_state.load() == 3) hk_join();
+  if (hk_host && hk_host_n >= size_t(elems)) return true;
+  if (hk_state.load() == 1) return false;  // still being prepared
+  if (hk_fail_n && size_t(elems) >= hk_fail_n) return false;
+  const size_t bytes = std::max<size_t>(size_t(elems) * sizeof(fp), 16);
+  const bool sync = hk_mode == 1 || bytes <= (size_t(4) << 30);
+  hk_free_host();  // (too small: given back before the new one is made)
+  if (sync) {
+    void* p = hk_pinned_alloc(bytes, device);
+    if (!p) {
+      hk_fail_n = size_t(elems);
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "tile host keep: pinned allocation of %.2f GiB failed\n", double(bytes) / 1073741824.0);
+      return false;
+    }
+    hk_host = static_cast<fp*>(p);
+    hk_host_n = size_t(elems);
+    stale_graph();
+    return true;
+  }
+  hk_state = 1;
+  hk_pend_n = size_t(elems);
+  const int dev = device;
+  hk_thread = std::thread([this, bytes, dev] {
+    void* p = hk_pinned_alloc(bytes, dev);
+    hk_pend = p;
+    hk_state = p ? 2 : 3;
+  });
+  if (env_flag("TM_DEBUG"))
+    fprintf(stderr, "tile host keep: preparing %.2f GiB of pinned memory in the background\n",
+            double(bytes) / 1073741824.0);
+  return false;
+}
+
+void CudaEngineImpl::hk_free_host() {  // (no throw: also used by the destructor)
+  if (!hk_host) return;
+  if (stream) cudaStreamSynchronize(stream);
+  if (hk_stream) cudaStreamSynchronize(hk_stream);
+  cudaHostUnregister(hk_host);
+  std::free(hk_host);
+  hk_host = nullptr;
+  hk_host_n = 0;
+  stale_graph();
+}
+
+void CudaEngineImpl::hk_events() {
+  if (!hk_stream) CK(cudaStreamCreateWithFlags(&hk_stream, cudaStreamNonBlocking));
+  for (auto& e : hk_ev)
+    if (!e) CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
 }
 
 }  // namespace turbomace

@@ -6,6 +6,48 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Tiled layers keep their conv chain's output in host memory instead of replaying it (W2 round 5)
+
+- **Host keep** (`TM_TILE_HOST`, default automatic; `TM_TILE_HOST=0` for the old replay). A tiled layer whose
+  backward reads values it cannot keep on the device (from about 4M atoms of MACE-OMAT-0 medium) recomputed its
+  conv forward per tile in the backward pass: the conv, the linear after it and the row-local ops behind (a fifth
+  of a call at 10M atoms). Now the planner keeps the output of the op that reads the conv output (the linear after
+  the conv, 8 KB per atom in fp32 on OMAT-0 medium) in pinned host memory: in the forward pass that value lives in a
+  device ring of two tiles (`TSeg::hkeep`, a `keep` value bound to slot `tile & 1`) and each tile's rows are copied
+  to host memory on a side stream (`hk_stream`) while the next tiles compute; in the backward pass tile t + 1's rows
+  are copied back while tile t computes, and the tile replays only the cheap ops behind (node_div, elem_linear),
+  skipping the conv and the linear (`TSeg::hk_skip`). Two values of 8 KB per atom cross PCIe twice per call
+  (24 GB/s each way on the A100-80 nodes; the copies hide behind the conv passes). `TM_TILE_HOST_FRAC` copies only
+  that share of the tiles (spread evenly; the others replay as before). Same values, so the results are
+  bit-identical at a fixed tile size (`test_host_keep_is_bit_identical`, both precisions, with and without graph
+  capture, against replaying and against keeping on the device).
+- **When.** `choose_hkeep` (`cuda_offload.cu`) runs after the keep and geometry choices: a tiled call with
+  gradients, a layer that still replays its conv, no host offload (which needs the PCIe and host memory near the
+  capacity limit) and no domain halo; the dry-run plan with the device rings (2 tiles x 8 KB per atom and layer,
+  1 GiB at 32k-row tiles) must fit with `choose_keep`'s reserve and host memory must have room for the copies with
+  4 GiB or a tenth kept free (MemAvailable and the cgroup limits, as the offload). Otherwise the layer replays as
+  before, so the largest system that fits is unchanged (25.0M atoms still run with the host offload). Stream capture
+  (small systems' CUDA graphs) replays every tile. `memory_report()["tile_host_keep_pinned"]` (host bytes) and
+  `["tile_host_keep_tiles"]` (tiles copied in the last call).
+- **Pinned memory.** The buffer is page-locked host memory made by `posix_memalign`, first touched by up to 16
+  threads and registered with `cudaHostRegister`: 1.8 s for 32 GB against 9.7 s for `cudaHostAlloc` (job
+  61218644). Above 4 GiB it is prepared on a background thread and the calls replay until it is ready (10.0M atoms:
+  153 GiB; the first call takes 34.7 s instead of 30.7 s, the later ones 26.2 s); a failed allocation is not
+  retried for that size. It is kept across calls and given back when a plan does not use it.
+- MACE-OMAT-0 medium SrTiO3 fp32, A100-80, E+F+S, `compute()` with a new neighbour list every call, steady call
+  (job 61219498: the starting commit and this change on the same node; identical energies and force sums):
+
+  | atoms (tiles) | before | after |
+  |---|---|---|
+  | 400k, 32k-row tiles forced to replay | 1.169 s | 0.996 s (untiled 0.873, keeping on the device 0.911) |
+  | 2.0M (automatic: keeps every layer) | 4.580 s | 4.569 s |
+  | 4.0M, 8k-row tiles | 10.47 s | 9.84 s (first calls 12.1, 11.7) |
+  | 10.0M (automatic, 32k rows) | 31.59 s, 3.17e5 atom-steps/s | 26.06 s, 3.84e5 (first call 30.7 -> 34.6 s) |
+  | 12.0M (automatic, 32k rows) | 41.57 s, 2.89e5 | 35.07 s, 3.43e5 (first call 41.0 -> 46.0 s) |
+  | 25.0M (host offload, 16k rows; host keep off) | | 90.1 s (capacity unchanged) |
+
+  `TM_TILE_HOST_FRAC=0.5` at 10.0M atoms: 28.8 s (job 61218468).
+
 ### Conv sender pass from per-edge dE/dH rows (W3 round 4)
 
 - **The NVRTC conv receiver pass also writes each edge's contribution to dE/dH and the sender pass only sums

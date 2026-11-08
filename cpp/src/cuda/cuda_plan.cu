@@ -28,7 +28,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   tr = tr > 0 && tr < N ? tr : 0;
   if (!dry && plan_key[0] == N && plan_key[1] == int64_t(checkpoint) && plan_key[2] == int64_t(grads) &&
       plan_key[3] == tr && plan_key[4] == int64_t(tile_keep) && plan_key[5] == version &&
-      plan_key[6] == int64_t(h_offload))
+      plan_key[6] == int64_t(h_offload) && plan_key[7] == int64_t(hk_plan))
     return arena_used;
   static const bool enabled = [] {  // TM_PLAN=0: every value in its own buffer (A/B and debugging)
     const char* e = std::getenv("TM_PLAN");
@@ -113,6 +113,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   std::vector<char> local_any(static_cast<size_t>(n_val), 0);
   for (const TSeg& ts : tsegs)
     for (int v : ts.local) local_any[size_t(v)] = 1;
+  int64_t hk_total = 0;  // host keep: elements of pinned host memory
+
   for (TSeg& ts : tsegs) {  // per tile: replayed (or kept) values, rows copied in and out
     std::vector<char> rep(static_cast<size_t>(n_ops), 0);
     std::vector<int> stack;
@@ -127,13 +129,50 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
             if (!keep_all && values[size_t(v)].width() > narrow_keep) stack.push_back(producer[size_t(v)]);
             else if (std::find(ts.keep.begin(), ts.keep.end(), v) == ts.keep.end()) ts.keep.push_back(v);
           }
-    while (!stack.empty()) {
-      const int j = stack.back();
-      stack.pop_back();
-      if (rep[size_t(j)]) continue;
-      rep[size_t(j)] = 1;
-      for (int v : ops[size_t(j)]->in)
-        if (is_local(j, v)) stack.push_back(producer[size_t(v)]);
+    ts.hkeep.clear();
+    ts.hk_skip.clear();
+    ts.hk_off.clear();
+    const std::vector<int> stack0 = stack;
+    auto close = [&](std::vector<char>& mark, std::vector<int> st, const std::vector<int>& stop) {
+      while (!st.empty()) {
+        const int j = st.back();
+        st.pop_back();
+        if (mark[size_t(j)]) continue;
+        mark[size_t(j)] = 1;
+        for (int v : ops[size_t(j)]->in)
+          if (is_local(j, v) && std::find(stop.begin(), stop.end(), v) == stop.end()) st.push_back(producer[size_t(v)]);
+      }
+    };
+    close(rep, stack, {});
+    // host keep (W2): a replaying layer whose replay includes its conv keeps the outputs of the replayed ops that
+    // read the conv output (the linear after it) in host memory; tiles with a copy then skip the conv chain
+    if (hk_plan && grads && rep[size_t(ts.first)] && ops[size_t(ts.first)]->out >= 0) {
+      const int co = ops[size_t(ts.first)]->out;
+      for (int i = ts.first + 1; i <= ts.last; ++i) {
+        const COp& op = *ops[size_t(i)];
+        if (!rep[size_t(i)] || op.out < 0 || !is_local(i, op.out)) continue;
+        if (std::find(op.in.begin(), op.in.end(), co) == op.in.end()) continue;
+        if (values[size_t(op.out)].width() > values[size_t(co)].width()) continue;
+        ts.hkeep.push_back(op.out);
+      }
+      if (!ts.hkeep.empty()) {
+        std::vector<char> rep2(static_cast<size_t>(n_ops), 0);
+        std::vector<int> st2;
+        for (int j : stack0)  // a host-kept value read by a backward needs no producer
+          if (std::find(ts.hkeep.begin(), ts.hkeep.end(), ops[size_t(j)]->out) == ts.hkeep.end()) st2.push_back(j);
+        close(rep2, st2, ts.hkeep);
+        for (int i = ts.first; i <= ts.last; ++i)
+          if (rep[size_t(i)] && !rep2[size_t(i)]) ts.hk_skip.push_back(i);
+        if (ts.hk_skip.empty()) {
+          ts.hkeep.clear();
+        } else {
+          for (int v : ts.hkeep) {
+            ts.keep.push_back(v);
+            ts.hk_off.push_back(hk_total);
+            hk_total += N * values[size_t(v)].width();
+          }
+        }
+      }
     }
     std::set<int> bg, gp;
     for (int i = ts.first; i <= ts.last; ++i) {
@@ -166,8 +205,20 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
                 ops[size_t(producer[size_t(v)])]->tag.c_str(), (long long)values[size_t(v)].width());
       fprintf(stderr, " | replay");
       for (int j : ts.replay) fprintf(stderr, " %s", ops[size_t(j)]->tag.c_str());
+      if (!ts.hkeep.empty()) {
+        fprintf(stderr, " | host keep");
+        for (int v : ts.hkeep) fprintf(stderr, " %d", v);
+        fprintf(stderr, " skipping");
+        for (int j : ts.hk_skip) fprintf(stderr, " %s", ops[size_t(j)]->tag.c_str());
+      }
       fprintf(stderr, "\n");
     }
+  }
+  if (dry) {
+    hk_need_dry = hk_total;
+  } else {
+    hk_need = hk_total;
+    hk_rows = tr;
   }
 
   // checkpoint replay (#24) for the middle segments that are not tiled
@@ -418,7 +469,10 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       const int lo = t_fwd[size_t(ts.first)];
       int hi = lo;
       for (int i = ts.first; i <= ts.last; ++i) hi = std::max({hi, f_hi[size_t(i)], b_hi[size_t(i)]});
-      bufs.push_back({&keep_glob[size_t(v)], (N * values[size_t(v)].width() + 63) / 64 * 64, 0, lo, hi});
+      // (host keep: a ring of two tiles' rows)
+      const bool ring = std::find(ts.hkeep.begin(), ts.hkeep.end(), v) != ts.hkeep.end();
+      bufs.push_back({&keep_glob[size_t(v)], ((ring ? 2 * tr : N) * values[size_t(v)].width() + 63) / 64 * 64, 0, lo,
+                      hi});
     }
   data_fwd.assign(size_t(n_val), nullptr);
   data_rep.assign(size_t(n_val), nullptr);
@@ -513,7 +567,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       // a kept value lives in its keep buffer (tile_bind): no tile buffer beyond the forward schedule, none in
       // the backward (#39)
       tb_list.push_back({v, 0, kept ? 0 : sz, 0, tf(p), fhi});
-      if (rpos[size_t(p)] >= 0) tb_list.push_back({v, 1, sz, 0, tr_(p), std::max(tr_(p), bhi)});
+      const bool ring = std::find(ts.hkeep.begin(), ts.hkeep.end(), v) != ts.hkeep.end();  // replays into its ring slot
+      if (rpos[size_t(p)] >= 0 && !ring) tb_list.push_back({v, 1, sz, 0, tr_(p), std::max(tr_(p), bhi)});
       if (grads && values[size_t(v)].needs_grad && runs[size_t(p)]) {  // the producer's backward reads it
         glo = std::min(glo, tb(p));
         ghi = std::max(ghi, tb(p));
@@ -551,6 +606,11 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     return plan(N, grads, tr, dry);
   }
   if (h_list.empty() && (h_host || h_slot.p)) h_free_host();  // (and the device bookkeeping)
+  if (hk_need > 0 && !hk_ensure_host(hk_need)) {  // host keep: no pinned memory after all, replay as before
+    hk_plan = false;
+    return plan(N, grads, tr, dry);
+  }
+  if (hk_need == 0 && hk_host) hk_free_host();
   if (geo_tiled) {  // graph-sized edge state a fully tiled plan never reads: free it before the arena (#33)
     DGraph& gr = this->g;  // (the local g holds gradient lifetimes)
     gr.receiver = DBuf<int32_t>();
@@ -691,6 +751,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   plan_key[4] = int64_t(tile_keep);
   plan_key[5] = version;  // a new graph plans again (it frees graph-sized edge state, #33/#35)
   plan_key[6] = int64_t(h_offload);
+  plan_key[7] = int64_t(hk_plan);
   active_tile_rows = tr;
   return total;
 }
