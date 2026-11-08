@@ -89,6 +89,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def("set_cell_list", &Engine::set_cell_list, nb::call_guard<nb::gil_scoped_release>())
       .def("set_image_cells", &Engine::set_image_cells)
       .def("prepare_graph", &Engine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
+      .def("prepare_graph_counts", &Engine::prepare_graph_counts, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("graph_owned", &Engine::graph_owned)
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
       .def("set_input_ptr", &Engine::set_input_ptr, nb::arg("value_id"), nb::arg("ptr"), nb::arg("n"),

@@ -111,7 +111,7 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
 - **Tiling** is automatic: when a system does not fit, interaction layers run over blocks of atoms.
   MACE-OMAT-0 medium in fp32 runs about 1.6 million atoms of SrTiO3 untiled and 17 million tiled on one 80 GB
   A100, at some cost in speed. Tiles are as large as memory allows (up to 32k atoms), and from 2^20 atoms `compute()` keeps the
-  engine's buffers across neighbour-list rebuilds when the new list fits beside them. MACE-OMAT-0 medium fp32,
+  engine's buffers across neighbour-list rebuilds when the new list fits beside them. From the second tiled call the graph is built from the search's per-atom neighbour counts alone and every tile's edges are regenerated from its cell list (no pair arrays, no graph sort, the arena stays allocated; `TM_COUNTS_GRAPH`): 10.0 million atoms 29.4 -> 27.8 s per call, 4.0 million 11.2 -> 9.6 s. MACE-OMAT-0 medium fp32,
   SrTiO3, A100-80, a new neighbour list every call: 2.0 million atoms 4.6 s per call (4.4e5 atom-steps/s), 4.0
   million 9.8 s with 8k-atom tiles, 10.0 million 26-31 s (see below), 12.0 million 35.1 s with every tile kept;
   untiled 400k atoms 0.87 s (4.7e5). Above about 2 million atoms the layers cannot keep their values on the device

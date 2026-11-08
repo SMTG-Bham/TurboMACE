@@ -38,9 +38,26 @@ _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-
 _LIST_BYTES_PER_EDGE = int(os.environ.get("TM_NL_BYTES_PER_EDGE", "64") or 64)
 
 
-def _release_for_list(engine, n_atoms, device=None):
-    """Release a large CUDA engine's workspace before a neighbour-list build of ``n_atoms`` unless it fits beside it."""
+def _release_for_list(engine, n_atoms, device=None, per_atom=0):
+    """Release a large CUDA engine's workspace before a neighbour-list build of ``n_atoms`` unless it fits beside it.
+
+    ``per_atom``: a counts-only search (no edge arrays, see ``_counts_graph``) needs only about this many bytes per
+    atom, whatever the engine's last graph held.
+    """
     if n_atoms < _CUDA_RELEASE_CACHE_ATOMS:
+        return
+    if per_atom:  # the search needs this much, not the list estimate below
+        if os.environ.get("TM_NL_RELEASE", "") != "1":
+            try:
+                import torch
+
+                free, _ = torch.cuda.mem_get_info(device)
+                free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+                if free >= per_atom * n_atoms + (1 << 30):
+                    return
+            except Exception:  # noqa: BLE001 - no estimate: release as before
+                pass
+        engine.release_workspace()
         return
     if os.environ.get("TM_NL_RELEASE", "") != "1":
         try:
@@ -61,6 +78,12 @@ def _release_for_list(engine, n_atoms, device=None):
             pass
     engine.release_workspace()
 
+
+# The counts-only search (no edge arrays) of a regen plan peaks at about this many bytes per atom (cell list, bins, sort
+# temporaries, counts; measured 10M atoms), so the engine's workspace is kept beside it when this much is free.
+_COUNTS_SEARCH_BYTES_PER_ATOM = 300
+# The stored path's peak per edge: the search's 20-byte list plus the graph build's 16 bytes (sort ping-pong buffers).
+_STORED_GRAPH_BYTES_PER_EDGE = 36
 
 _MiB = 1 << 20
 
@@ -506,6 +529,78 @@ class TurboMACE:
                                   int(cells["bin_start"].numel()), float(cells["cutoff"]),
                                   bool(cells["self_interaction"]), stream)
 
+    def prepare_graph_counts(self, species, system, cells, n_systems: int, version: int):
+        """CUDA: build the engine's graph from the neighbour search's degrees alone (no edge arrays), then hand it the
+        cell list.
+
+        ``cells`` is the dict ``batched_neighbor_list(..., cells=cells, counts_only=True)`` filled: the per-atom
+        degree (``counts``; also the receiver degree of the symmetric list) gives ``row_ptr`` (20 bytes per edge of pair
+        arrays and 24 of sort scratch are never allocated), and every edge is regenerated per tile from the cell list
+        (``set_cell_list`` follows at once). A plan that is not fully tiled materialises the edges by regeneration
+        first. Later ``compute_torch`` calls with ``version`` pass no edge arrays, as after :meth:`prepare_graph`.
+        """
+        import torch
+
+        if not self.is_cuda:
+            raise ValueError("prepare_graph_counts needs a CUDA model")
+        dev = torch.device("cuda", int(self.device.split(":")[1]) if ":" in self.device else 0)
+        N, S, E = int(species.shape[0]), int(n_systems), int(cells["n_edges"])
+        counts = cells["counts"]
+        for name, t, shape, dt in (("species", species, (N,), torch.int32), ("system", system, (N,), torch.int32),
+                                   ("counts", counts, (N,), torch.int64)):
+            if not (isinstance(t, torch.Tensor) and t.device == dev and t.dtype == dt and t.is_contiguous()
+                    and t.shape == shape):
+                raise ValueError(f"{name} must be a contiguous {dt} tensor of shape {shape} on {dev}")
+        if int(version) < 0:
+            raise ValueError("prepare_graph_counts needs a non-negative graph version")
+        stream = torch.cuda.current_stream(dev).cuda_stream
+        try:
+            self.engine.prepare_graph_counts(N, E, S, species.data_ptr(), system.data_ptr(), counts.data_ptr(),
+                                             int(version), stream)
+        except RuntimeError as exc:
+            if _is_oom(exc):
+                raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
+            raise
+        self._prepared = (int(version), N, E, S)
+        self.set_cell_list(cells)
+
+    def _counts_graph(self, n_atoms: int, regen: bool):
+        """Whether the next large ``compute()`` builds a counts-only graph (``prepare_graph_counts``): ``True``, ``False``
+        or a callable of the search's edge count that decides after the count pass.
+
+        With ``regen`` (the plan may regenerate its tiles' edges: ``regen_edges`` 1, or automatic from 2^20 atoms) the
+        graph is counts-only when the last call here was tiled without the host offload (and about this size: a tiled plan
+        regenerates), or when
+        the list and graph build of the stored path (36 bytes per edge) would not fit beside the engine's workspace
+        (the capacity limit); a plan that is not fully tiled materialises the edges first, so a wrong guess costs one
+        regeneration pass, never correctness. ``TM_COUNTS_GRAPH=1`` always, ``0`` never (A/B).
+        """
+        mode = os.environ.get("TM_COUNTS_GRAPH", "")
+        if mode == "0" or not regen or not self.is_cuda or n_atoms <= 0:
+            return False
+        if mode == "1":
+            return True
+        import torch
+
+        dev = torch.device(self.device)
+        try:
+            rep = self.engine.memory_report()
+            n_prev = int(rep.get("n_nodes", 0))
+            # (not with the host offload: there the tile choice sits on a knife edge of free memory, 25M atoms 8k-row tiles
+            # became 4k-row ones from a few hundred MB, +3%, and the saved 2.5 s are 3% of 90 s)
+            if (int(rep.get("tile_rows_active", 0)) > 0 and n_atoms // 2 <= n_prev <= 2 * n_atoms
+                    and not getattr(self.engine, "host_offload_active", False)):
+                return True
+        except Exception:  # noqa: BLE001 - no history
+            pass
+
+        def no_room(n_edges):
+            free, _ = torch.cuda.mem_get_info(dev)
+            free += torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
+            return free < _STORED_GRAPH_BYTES_PER_EDGE * n_edges + (2 << 30)
+
+        return no_room
+
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True,
                       features=None, node_energy: bool = False, *, check_geometry: bool = False,
@@ -941,23 +1036,31 @@ class TurboMACE:
         pbc = torch.as_tensor(np.stack([a.pbc for a in atoms_list]), dtype=torch.bool, device=dev)
         system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
         marks("setup")
-        _release_for_list(self.engine, len(pos), dev)  # the new list must fit next to the engine's graph (#32)
-        marks("release")
         mode = int(getattr(self.engine, "regen_edges", 0))
         regen = mode == 1 or (mode < 0 and len(pos) >= _CUDA_RELEASE_CACHE_ATOMS)
+        # a regen plan needs no edge arrays at all: the search counts each atom's degree, the engine takes row_ptr from
+        # it and regenerates every tile's edges from the cell list (no 20 B/edge list, no graph build)
+        counts_only = self._counts_graph(len(pos), regen)  # True, False or a callable of the edge count
+        # the new list must fit next to the engine's graph (#32); a counts-only search needs little
+        _release_for_list(self.engine, len(pos), dev, _COUNTS_SEARCH_BYTES_PER_ATOM if counts_only is True else 0)
+        marks("release")
         cells = {} if regen else None  # the search's cell list, for edges regenerated per tile (#35)
         snd, rcv, _, sh = batched_neighbor_list(pos, cell, pbc, self.r_max, system, S, compact=True, cells=cells,
-                                               with_system=False)  # the engine forms the shifts from the int32 image
-        # indices and the cells (#31): no per-edge system array
+                                               with_system=False,  # the engine forms the shifts from the int32 image
+                                               counts_only=counts_only)  # indices and the cells (#31)
         marks("neighbour list")
         species_t, system32 = torch.as_tensor(species, device=dev), system.to(torch.int32)
         version = next_graph_version()
-        # the engine keeps its own copy of the graph and image indices (#32): free the list before the
-        # engine sizes its buffers
-        self.prepare_graph(species_t, system32, snd, rcv, sh, S, version)
+        counts_only = bool(cells) and cells.get("counts") is not None  # the search may have decided itself
+        if counts_only:
+            self.prepare_graph_counts(species_t, system32, cells, S, version)
+        else:
+            # the engine keeps its own copy of the graph and image indices (#32): free the list before the
+            # engine sizes its buffers
+            self.prepare_graph(species_t, system32, snd, rcv, sh, S, version)
         del snd, rcv, sh
         marks("prepare graph")
-        if cells:
+        if cells and not counts_only:
             self.set_cell_list(cells)
         del cells
         if len(pos) >= _CUDA_RELEASE_CACHE_ATOMS:

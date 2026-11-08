@@ -625,6 +625,20 @@ void TM_ENGINE::prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species
   impl->graph_only = true;
   compute(N, E, S, 0, species, system, sender, receiver, image_shifts, nl_version, false, false, 0, 0, 0, 0, stream);
 }
+void TM_ENGINE::prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system,
+                                      uintptr_t counts, int64_t nl_version, uintptr_t stream) {
+  struct Flag {
+    CudaEngineImpl& i;
+    ~Flag() {
+      i.graph_only = false;
+      i.counts_in = 0;
+    }
+  } guard{*impl};
+  if (!counts || N <= 0) throw std::invalid_argument("prepare_graph_counts needs the search's per-atom degrees");
+  impl->graph_only = true;
+  impl->counts_in = counts;
+  compute(N, E, S, 0, species, system, 0, 0, 0, nl_version, false, false, 0, 0, 0, 0, stream);
+}
 bool TM_ENGINE::graph_owned() const { return impl->g.internal_shifts; }
 void TM_ENGINE::release_workspace() {
   CK(cudaSetDevice(impl->device));
@@ -790,6 +804,8 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   m["conv_spline_loc"] = E.loc_held();  // per-edge spline locations of the conv passes (TM_CONV_LOC)
   m["node_forces"] = bytes(E.f_int) + bytes(E.w_node) + bytes(E.tile_w) + bytes(E.vir_acc);
   m["tile_rows_active"] = E.active_tile_rows;
+  m["regen_active"] = E.regen_active ? 1 : 0;       // the last call regenerated its tiles' edges
+  m["graph_counts_only"] = g.counts_only ? 1 : 0;      // the graph holds row_ptr only (prepare_graph_counts)
   m["host_offload_cache"] = E.h_held();                               // device: the row cache's bookkeeping
   m["host_offload_pinned"] = int64_t(E.h_host_n * sizeof(*E.h_host));  // host memory, not device
   m["tile_host_keep_pinned"] = int64_t(E.hk_host_n * sizeof(*E.hk_host));  // host keep (W2): host memory, not device
@@ -822,6 +838,9 @@ void TM_ENGINE::check_geometry() const {
   if (error & 1) throw std::runtime_error("geometry: nonfinite position, shift, displacement or squared distance");
   if (error & 2) throw std::runtime_error("geometry: coincident atoms on an edge");
   if (error & 4) throw std::runtime_error("geometry: edge distance is too small to evaluate safely");
+  if (error & 32)
+    throw std::runtime_error("regenerated edges do not match the graph's row degrees (regen_edges needs the cell list of the "
+                             "search that built the graph, and a symmetric list)");
 }
 
 void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, uintptr_t species,
@@ -851,6 +870,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
                        (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built;
   if (rebuild || !E.prepared) E.stale_graph();
+  if (rebuild) g.counts_only = false;
   // graphs from TM_DEVICE_GRAPH_EDGES (4096; was 2^18) edges are built on the device (#28; W3: with the scratch kept
   // between builds the device build is faster from about 60 atoms, 1080 atoms fp32 compute() 6.9 -> 5.8 ms); smaller
   // ones, and any graph the device check rejects (for the host path's exact error), on the host
@@ -859,7 +879,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     return v ? std::atoll(v) : int64_t(1) << 12;
   }();
   bool built = false;
-  if (rebuild && Ne >= device_graph_edges) {
+  const bool counts_build = rebuild && E.counts_in;  // prepare_graph_counts: no edge arrays at all
+  if (rebuild && !counts_build && Ne >= device_graph_edges) {
     // The device build needs about 20 bytes per edge of scratch (sort keys, values, CUB temporaries). The
     // node arena and the tile buffers are not used during a rebuild and are sized again by the plan, so give
     // them back first when free memory is short (large tiled systems, #30).
@@ -867,7 +888,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     CK(cudaMemGetInfo(&free_b, &total_b));
     if (double(free_b) < 1.25 * 24.0 * double(Ne)) E.release_workspace();
   }
-  if (rebuild && Ne >= device_graph_edges)
+  if (counts_build) {
+    built = build_graph_counts_device(E, N, Ne, S, reinterpret_cast<const int32_t*>(species),
+                                      reinterpret_cast<const int32_t*>(system),
+                                      reinterpret_cast<const int64_t*>(E.counts_in));
+    if (!built) throw std::invalid_argument("prepare_graph_counts: invalid species, system or atom count");
+  } else if (rebuild && Ne >= device_graph_edges)
     built = build_graph_device(E, N, Ne, S, reinterpret_cast<const int32_t*>(species),
                                reinterpret_cast<const int32_t*>(system), reinterpret_cast<const int32_t*>(sender),
                                reinterpret_cast<const int32_t*>(receiver));
@@ -949,7 +975,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   };
   host_mark(0);
   if (rebuild && detail::extend_present_elements(E.present, g.elem_ptr_h, E.n_elements)) E.prepared = false;
-  if (rebuild) g.internal_shifts = false;  // rebuilt from caller arrays: the caller's shifts are read
+  if (rebuild) g.internal_shifts = counts_build;  // rebuilt from caller arrays: the caller's shifts are read (counts-only: regenerated)
   if (E.graph_only) {  // prepare_graph (#32): keep the image shifts in internal order, then stop
     if (rebuild && shifts && Ne) {
       DBuf<int> wide;
@@ -1036,9 +1062,10 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     if (E.checkpoint != ckpt_prev) E.stale_graph();  // a captured graph has the other schedule
     E.tile_keep = 0;
     const bool lazy = E.choose_lazy(N, Ne, grads, E.active_tile_rows);
-    E.regen_want = E.regen_mode != 0 && (E.regen_mode == 1 || lazy) && E.active_tile_rows &&
+    E.regen_want = E.regen_mode != 0 && (E.regen_mode == 1 || lazy || g.counts_only) && E.active_tile_rows &&
                    E.cells_version == E.version && g.internal_shifts && E.cl_xw.p;
     E.regen_active = false;
+    if (g.counts_only && !E.regen_want) E.materialise_edges();  // no regeneration this call: the edges are needed
     E.lazy_lists = E.regen_want || lazy;  // kept lists would need the stored senders
     E.tile_keep = E.choose_keep(N, Ne, grads, E.active_tile_rows);  // keep instead of replay when it fits
     if (const bool off = E.choose_geo(N, Ne, grads, E.active_tile_rows); off != E.geo_off) {
@@ -1093,6 +1120,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       }
     }
     E.regen_active = E.regen_want && E.geo_tiled;  // plan() dropped the stored senders and shifts
+    if (!E.regen_active && g.counts_only) E.materialise_edges();  // not fully tiled after all (plan() found a reader)
     if (!E.regen_active && !g.sender.p && Ne)
       throw std::runtime_error("the graph's edges were dropped for regeneration (regen_edges) but this call's plan is "
                                "not fully tiled: prepare the graph again");
