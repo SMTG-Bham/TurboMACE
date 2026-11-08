@@ -486,25 +486,44 @@ bool CudaEngineImpl::choose_hkeep(int64_t N, int64_t Ne, bool grads, int64_t row
   hk_plan = true;
   const double need = double(tiled_need(N, Ne, grads, rows));
   hk_plan = p0;
-  const int64_t host = hk_need_dry * int64_t(sizeof(fp));
+  const int64_t host = hk_need_dry * int64_t(sizeof(fp));  // every tile copied
+  // host memory this process may still use, counting what the host keep holds or is preparing
+  const int64_t ha = host_available();
+  const int st = hk_state.load();
+  const double room = ha < 0 ? -1.0
+                             : double(ha) + double(hk_host_n * sizeof(fp)) +
+                                   (st == 1 || st == 2 ? double(hk_pend_n * sizeof(fp)) : 0.0);
+  const double floor_cap = room < 0 ? -1.0 : std::max(0.0, room - std::max(4.0 * 1073741824.0, 0.1 * room));
+  const bool fixed = hk_mode == 1 || hk_frac >= 0;  // the fraction given: no budget, only the floor
+  double budget = -1.0;
+  if (!fixed) budget = hk_budget_mb >= 0 ? hk_budget_mb * 1048576.0 : room < 0 ? -1.0 : 0.25 * room;
+  double cap = floor_cap;
+  if (budget >= 0) cap = cap < 0 ? budget : std::min(cap, budget);
+  double frac = fixed ? (hk_frac >= 0 ? hk_frac : 1.0) : 1.0;
+  if (cap >= 0 && host > 0) frac = std::min(frac, cap / double(host));
   bool ok = host > 0;
   const char* why = ok ? "" : " (nothing replays its conv)";
-  if (ok && hk_mode != 1) {
-    if (need > avail) {
-      ok = false;
-      why = " (device)";
-    } else if (const int64_t ha = host_available(); ha >= 0) {
-      const int st = hk_state.load();  // (a buffer being prepared counts as held)
-      const double room = double(ha) + double(hk_host_n * sizeof(fp)) + (st == 1 || st == 2 ? double(hk_pend_n * sizeof(fp)) : 0.0);
-      if (double(host) + std::max(4.0 * 1073741824.0, 0.1 * room) > room) {
-        ok = false;
-        why = " (host memory)";
-      }
-    }
+  if (ok && hk_mode != 1 && need > avail) {
+    ok = false;
+    why = " (device)";
+  } else if (ok && !fixed && frac < 0.25) {  // under a quarter of the tiles: not worth the pinning
+    ok = false;
+    why = " (budget: under a quarter of the tiles)";
+  } else if (ok && frac <= 0.0) {
+    ok = false;
+    why = " (host memory)";
   }
+  hk_frac_run = std::min(1.0, frac);
+  hk_cap = cap < 0 ? -1 : int64_t(cap);
   if (env_flag("TM_DEBUG"))
-    fprintf(stderr, "tile host keep: %.2f GiB pinned, plan needs %.2f GiB of %.2f GiB -> %s%s\n",
-            double(host) / 1073741824.0, need / 1073741824.0, avail / 1073741824.0, ok ? "on" : "off", why);
+    fprintf(stderr,
+            "tile host keep: all tiles %.2f GiB pinned, budget %s, floor cap %.2f GiB (host available %.2f GiB) -> "
+            "fraction %.3f%s; plan needs %.2f GiB of %.2f GiB -> %s%s\n",
+            double(host) / 1073741824.0,
+            fixed ? (hk_mode == 1 && hk_frac < 0 ? "none (TM_TILE_HOST=1)" : "none (TM_TILE_HOST_FRAC)")
+                  : (budget < 0 ? "unknown" : (std::to_string(budget / 1073741824.0) + " GiB").c_str()),
+            floor_cap / 1073741824.0, room / 1073741824.0, hk_frac_run, fixed ? " (given)" : "", need / 1073741824.0,
+            avail / 1073741824.0, ok ? "on" : "off", why);
   hk_key[0] = N;
   hk_key[1] = Ne;
   hk_key[2] = rows;
@@ -513,6 +532,28 @@ bool CudaEngineImpl::choose_hkeep(int64_t N, int64_t Ne, bool grads, int64_t row
   hk_key[5] = int64_t(geo_off);
   hk_chosen = ok;
   return ok;
+}
+
+// Which tiles copy: an even spread of hk_frac_run of them, each taken only while the copied rows stay within hk_cap
+// bytes; their blocks follow each other in the pinned buffer (hk_rowoff), so it holds only the copied tiles' rows.
+void CudaEngineImpl::hk_select() {
+  hk_sel.assign(tiles.size(), 0);
+  hk_rowoff.assign(tiles.size(), 0);
+  hk_need = 0;
+  if (hk_wtot <= 0 || tiles.empty()) return;
+  const double f = hk_frac_run;
+  int64_t rows = 0;
+  for (size_t t = 0; t < tiles.size(); ++t) {
+    const int64_t nt = tiles[t].n1 - tiles[t].n0;
+    bool on = f >= 1.0 || int64_t(double(t + 1) * f) > int64_t(double(t) * f);
+    if (on && hk_cap >= 0 && double(rows + nt) * double(hk_wtot) * sizeof(fp) > double(hk_cap)) on = false;
+    hk_rowoff[t] = rows;
+    if (on) {
+      hk_sel[t] = 1;
+      rows += nt;
+    }
+  }
+  hk_need = rows * hk_wtot;
 }
 
 namespace {

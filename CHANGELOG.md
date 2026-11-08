@@ -24,8 +24,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - **When.** `choose_hkeep` (`cuda_offload.cu`) runs after the keep and geometry choices: a tiled call with
   gradients, a layer that still replays its conv, no host offload (which needs the PCIe and host memory near the
   capacity limit) and no domain halo; the dry-run plan with the device rings (2 tiles x 8 KB per atom and layer,
-  1 GiB at 32k-row tiles) must fit with `choose_keep`'s reserve and host memory must have room for the copies with
-  4 GiB or a tenth kept free (MemAvailable and the cgroup limits, as the offload). Otherwise the layer replays as
+  1 GiB at 32k-row tiles) must fit with `choose_keep`'s reserve. Otherwise the layer replays as
   before, so the largest system that fits is unchanged (25.0M atoms still run with the host offload). Stream capture
   (small systems' CUDA graphs) replays every tile. `memory_report()["tile_host_keep_pinned"]` (host bytes) and
   `["tile_host_keep_tiles"]` (tiles copied in the last call).
@@ -34,6 +33,17 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   61218644). Above 4 GiB it is prepared on a background thread and the calls replay until it is ready (10.0M atoms:
   153 GiB; the first call takes 34.7 s instead of 30.7 s, the later ones 26.2 s); a failed allocation is not
   retried for that size. It is kept across calls and given back when a plan does not use it.
+- **Host-memory budget** (`TM_TILE_HOST_MB`). The automatic mode uses at most a quarter of the host memory available
+  to the process (MemAvailable and the job's cgroup limit minus its usage, the smaller, plus what the host keep already
+  holds; `TM_TILE_HOST_MB=n` for another budget in MiB), and keeps as many tiles as that holds: an even spread of
+  budget / (all tiles' bytes) of the tiles, each taken while the copied rows stay within the budget (`hk_select`; the
+  pinned buffer holds only the copied tiles' rows, back to back). Below a quarter of the tiles it is off (not worth
+  the first-call cost). `TM_TILE_HOST_FRAC=f` given explicitly sets the share, and `TM_TILE_HOST=1` keeps every tile;
+  both skip the budget but not a safety floor (4 GiB or a tenth of the available host memory always stays free).
+  TM_DEBUG prints the budget, the floor, the fraction and the reason. 10.0M atoms, job with `--mem=240G` (job
+  61225881, with PR #76 merged): no host keep 31.27 s per call (first 30.43 s); default budget 59.4 GiB of the
+  152.6 GiB, fraction 0.39, 29.21 s (first 32.56 s); every tile 25.89 s (first 31.99 s). Bit-identical
+  (`test_host_keep_budget`: half the full bytes give a partial keep, a tenth gives none).
 - MACE-OMAT-0 medium SrTiO3 fp32, A100-80, E+F+S, `compute()` with a new neighbour list every call, steady call
   (job 61219498: the starting commit and this change on the same node; identical energies and force sums):
 

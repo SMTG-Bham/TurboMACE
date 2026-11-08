@@ -499,3 +499,51 @@ def test_host_keep_is_bit_identical(name, precision, monkeypatch):
         e.tile_rows = 0
         tm.compute_graph(g, node_energy=True)
         assert e.memory_report()["tile_host_keep_pinned"] == 0  # untiled: given back
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_host_keep_budget(precision, monkeypatch):
+    """The automatic host keep copies only as many tiles as its pinned-memory budget holds (TM_TILE_HOST_MB here;
+    by default a quarter of the available host memory) and turns off under a quarter of the tiles. Partial or off,
+    the results are the same bits as replaying every tile."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    prog = export_model(make_model(**VARIANTS["three_layers"]))
+    monkeypatch.delenv("TM_TILE_HOST_FRAC", raising=False)
+    monkeypatch.delenv("TM_TILE_HOST_MB", raising=False)
+
+    def run(**env):
+        for k in ("TM_TILE_HOST", "TM_TILE_HOST_MB"):
+            monkeypatch.delenv(k, raising=False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)  # read when the engine is made
+        tm = load(prog, device="cuda", precision=precision)
+        e = tm.engine
+        e.tile_geometry = 1
+        e.tile_rows = 7
+        e.keep_tiles = 0
+        g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+        out = tm.compute_graph(g, node_energy=True)  # (a fresh engine's first call is not captured)
+        rep = e.memory_report()
+        return out, rep["tile_host_keep_pinned"], rep["tile_host_keep_tiles"]
+
+    ref, p0, t0 = run(TM_TILE_HOST="0")
+    assert p0 == 0 and t0 == 0
+    full, p_all, t_all = run(TM_TILE_HOST="1")
+    assert p_all > 0 and t_all > 0
+    half, p_half, t_half = run(TM_TILE_HOST_MB=str(0.5 * p_all / 2**20))
+    assert 0 < p_half <= 0.5 * p_all and 0 < t_half < t_all
+    off, p_off, t_off = run(TM_TILE_HOST_MB=str(0.1 * p_all / 2**20))
+    assert p_off == 0 and t_off == 0
+    auto, p_auto, t_auto = run()  # the default budget: a quarter of the host's free memory holds this easily
+    assert p_auto == p_all and t_auto == t_all
+    for out in (full, half, off, auto):
+        for k in ref:
+            assert np.array_equal(out[k], ref[k]), k

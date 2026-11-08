@@ -81,7 +81,9 @@ notebook up to early November 2026.
       31.4 s, 3.18e5): host keep (`TM_TILE_HOST`, CHANGELOG): replaying layers keep the linear after the conv (8 KB
       per atom and layer) in pinned host memory, copied per tile beside the computation, so copied tiles skip the conv
       and the linear in their replay: 10.0M atoms 26.1 s (3.84e5, target met), 12.0M 41.6 -> 35.1 s, 4.0M (8k rows)
-      10.5 -> 9.8 s, bit-identical (job 61219498). Still open: the first
+      10.5 -> 9.8 s, bit-identical (job 61219498). Budgeted since (TM_TILE_HOST_MB, default a quarter of the
+      available host memory, off under a quarter of the tiles): 10.0M atoms with --mem=240G keeps 39% of the tiles,
+      29.2 s (every tile 25.9 s, none 31.3 s; job 61225881). Still open: the first
       call at 10M+ (34.7 s: the 153 GiB of pinned memory are prepared in the background, the registration probably
       holds the driver while the call runs); the remaining replay of node_div/elem_linear (2% at 400k atoms; keeping
       the symcon input too would double the PCIe traffic); the arena's cudaMalloc after each release at 10-12M atoms (the idle arena could hold the

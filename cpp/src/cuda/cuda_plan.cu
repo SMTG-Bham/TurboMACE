@@ -113,7 +113,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   std::vector<char> local_any(static_cast<size_t>(n_val), 0);
   for (const TSeg& ts : tsegs)
     for (int v : ts.local) local_any[size_t(v)] = 1;
-  int64_t hk_total = 0;  // host keep: elements of pinned host memory
+  int64_t hk_total = 0;  // host keep: widths of the host-kept values summed over the layers
 
   for (TSeg& ts : tsegs) {  // per tile: replayed (or kept) values, rows copied in and out
     std::vector<char> rep(static_cast<size_t>(n_ops), 0);
@@ -169,7 +169,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
           for (int v : ts.hkeep) {
             ts.keep.push_back(v);
             ts.hk_off.push_back(hk_total);
-            hk_total += N * values[size_t(v)].width();
+            hk_total += values[size_t(v)].width();  // (width prefix: a copied row holds every value)
           }
         }
       }
@@ -215,10 +215,11 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     }
   }
   if (dry) {
-    hk_need_dry = hk_total;
+    hk_need_dry = N * hk_total;  // every tile copied
   } else {
-    hk_need = hk_total;
+    hk_wtot = hk_total;
     hk_rows = tr;
+    hk_select();  // the copied tiles and hk_need
   }
 
   // checkpoint replay (#24) for the middle segments that are not tiled

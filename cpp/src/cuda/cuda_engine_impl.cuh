@@ -623,16 +623,32 @@ struct CudaEngineImpl {
   // 8 KB/atom on OMAT-0 medium, too large for the device at 10M atoms) in pinned host memory, written per tile on
   // hk_stream beside the forward and read back on it beside the previous tile's backward; such tiles replay only
   // the cheap row-local ops after them. hk_mode -1: when a layer replays, the device ring fits and host memory has
-  // room (choose_hkeep), 0 never, 1 always (TM_TILE_HOST). hk_frac (TM_TILE_HOST_FRAC, default 1): the share of
+  // room (choose_hkeep), 0 never, 1 always (TM_TILE_HOST). hk_frac (TM_TILE_HOST_FRAC, default: from the budget): the share of
   // tiles copied, spread evenly; the others replay as before. Same values, so bit-identical at a fixed tile size.
   int hk_mode = [] {
     const char* e = std::getenv("TM_TILE_HOST");
     return e && *e ? (std::string(e) == "0" ? 0 : 1) : -1;
   }();
+  // Budget (round 5 follow-up): pinned bytes of the automatic mode, TM_TILE_HOST_MB (MiB, may be fractional) or by
+  // default a quarter of the host memory this process can still use (host_available: MemAvailable and the cgroup
+  // limits, plus what the host keep already holds). As many tiles as fit are copied (hk_frac_run, then whole tiles
+  // checked against the bytes, hk_select); under a quarter of the tiles the host keep is off. TM_TILE_HOST_FRAC
+  // given explicitly (hk_frac >= 0) and TM_TILE_HOST=1 (fraction 1) ignore the budget but not the safety floor (4 GiB
+  // or a tenth of the available host memory stays free).
   double hk_frac = [] {
     const char* e = std::getenv("TM_TILE_HOST_FRAC");
-    return e && *e ? std::min(1.0, std::max(0.0, std::atof(e))) : 1.0;
+    return e && *e ? std::min(1.0, std::max(0.0, std::atof(e))) : -1.0;
   }();
+  double hk_budget_mb = [] {
+    const char* e = std::getenv("TM_TILE_HOST_MB");
+    return e && *e ? std::max(0.0, std::atof(e)) : -1.0;
+  }();
+  double hk_frac_run = 1.0;   // fraction of the tiles to copy this call (choose_hkeep)
+  int64_t hk_cap = -1;        // most pinned bytes this call may use (-1: no cap)
+  int64_t hk_wtot = 0;        // host-kept values' widths summed over all layers (a copied row holds this many)
+  std::vector<char> hk_sel;   // per tile: copied (hk_select)
+  std::vector<int64_t> hk_rowoff;  // per tile: rows of the copied tiles before it (its host block starts there)
+  void hk_select();           // after the tiles are built: hk_sel, hk_rowoff, hk_need
   bool hk_plan = false;      // plan (and estimate) with host keep
   bool hk_run = false;       // this call copies (not under stream capture)
   int64_t hk_rows = 0;       // rows of a ring slot (the plan's tile rows)
@@ -646,11 +662,11 @@ struct CudaEngineImpl {
   int64_t hk_key[6] = {-1, -1, -1, -1, -1, -1};
   bool hk_chosen = false;
   bool choose_hkeep(int64_t N, int64_t Ne, bool grads, int64_t rows);
-  bool hk_tile(size_t t) const {  // tile t's ring slot is copied (an even spread of hk_frac of the tiles)
-    if (!hk_run) return false;
-    if (hk_frac >= 1.0) return true;
-    return int64_t(double(t + 1) * hk_frac) > int64_t(double(t) * hk_frac);
+  bool hk_tile(size_t t) const {  // tile t's rows are copied (hk_select)
+    return hk_run && t < hk_sel.size() && hk_sel[t];
   }
+  // tile t's block of value with width prefix `off` in the pinned buffer (tile rows nt; blocks follow each other)
+  fp* hk_at(size_t t, int64_t off, int64_t nt) const { return hk_host + hk_rowoff[t] * hk_wtot + nt * off; }
   // The pinned buffer is page-locked host memory (posix_memalign, first-touched by several threads, then
   // cudaHostRegister: about 5x faster than cudaHostAlloc, 0.3 s per GB). Above 4 GiB (and unless forced) it is
   // prepared on a background thread and the calls replay until it is ready.
