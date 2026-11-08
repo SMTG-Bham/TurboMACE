@@ -6,6 +6,33 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Reproducible batched relaxation and MD on CUDA
+
+- **Per-system sums have a fixed order on CUDA** (`turbomace._segsum.Segments`; `TM_DET_SUM=0` restores the old sums
+  for A/B). The optimisers (`Layout.ssum`/`sdot`, line searches, precon), the MD integrators, thermostats and barostats
+  (`integrators.system_sum`, `MDState.sum`) and the constraints summed per system with `index_add_`, whose float64
+  atomics on CUDA add in a varying order; relaxations and trajectories then drifted apart between identical runs. Two
+  identical runs of the 256-structure benchmark (MACE-OMAT-0 medium, L-BFGS, ExpCell; job 61206655) differed in 100
+  (fp32) and 151 (fp64) final energies, by up to 1842 eV in a collapsing structure, and 400 MD steps by 1e-7 A; with the
+  fixed-order sums the fp32 runs, both MD runs and the fp64 runs with `refill="eager"` are bit-identical across
+  processes. On CUDA a plan sorts the rows by system once (on the host for the relax driver's rows, from the host
+  offsets in MD; the graphed L-BFGS step takes it as graph inputs) and `torch.segment_reduce` sums each system's rows
+  without atomics; no host sync, so the L-BFGS step and cell algebra still replay as CUDA graphs. The CPU keeps
+  `index_add_`, so CPU results (and the golden trajectories) are unchanged bit for bit.
+- `refill="auto"` still decides from measured step times, so on CUDA the batches can differ between runs; a structure
+  that never converges (here F18Zn18 collapsing to -450 eV/atom) can then end elsewhere (one structure of 256 in fp64).
+  `refill="eager"` or a fraction repeats bit for bit (`docs/guide/relax.md`).
+- Cost (A100-80, MACE-OMAT-0 medium). Fixed work (128 structures in one batch, 150 steps, same rebuild counts,
+  `TM_DET_SUM=0` vs default, job 61210986), ms per step: L-BFGS ExpCell 13.31 -> 13.46 (fp32, +1.1%), 17.67 -> 17.82
+  (fp64, +0.8%); FIRE ExpCell +0.6% / +0.1%; NoCell 0 to +0.9%. MD (job 61210362, before -> after): 64 atoms fp32
+  1.044 -> 1.014 ms, fp64 1.148 -> 1.150; 8x60 atoms fp32 2.643 -> 2.647, fp64 4.112 -> 4.115. `bench.suite` cuda.json
+  within +-1.4%. The 256-structure throughput runs (same job) moved by -1.9% to +0.4% except L-BFGS ExpCell fp32
+  (2410 -> 2318 structure steps/s, -3.8%), whose now fixed trajectory needs 160 neighbour-list rebuilds instead of
+  125-134 (a different rounding path, not the cost of the sums).
+- Tests: `tests/relax/test_relax_determinism.py` (CPU plan is `index_add_`; CUDA sums fixed-order, within float64
+  rounding of exact `math.fsum` sums, graph-capturable, independent of the other systems; two CUDA relaxations
+  bit-identical) and `tests/md/test_md.py::test_cuda_trajectories_repeat_bit_for_bit`.
+
 ### Small and mid-size systems on CUDA (W3/W4)
 
 Measured on an A100-80 (MACE-OMAT-0 medium, rattled SrTiO3, energy + forces + stress, same node type, before and
@@ -29,6 +56,7 @@ after in separate jobs; `compute()` builds a new neighbour list every call).
   and `cuda-1000-*` 14-21% faster, the other cases within 1.1%.
 - Tried and not kept (TODO.md): cuBLAS grouped GEMM (`cublas<t>gemmGroupedBatched`) for the linear and
   element-dependent linear layers; the per-atom embedding (already gathered from per-system rows by default).
+
 ### Batched relaxation throughput (W4 round 3)
 
 Measured on an A100-80 (MACE-OMAT-0 medium, 256 mixed 2-40-atom structures, fmax 0.05, refill auto), before -> after

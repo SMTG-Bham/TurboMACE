@@ -32,6 +32,7 @@ import torch
 from .._batching import (_atom_budget, _dispersion_charges, _dispersion_inputs, _element_groups, _halved_budget,
                          _is_cuda_oom, _structure_list, _validate_batch_limits)
 from .._driver_graph import build_graph, graph_inputs
+from .._segsum import Segments
 from ..neighbors import skin_bound
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
@@ -168,7 +169,9 @@ class _Batch(MDState):
         self.vel = t(cat([it.velocities for it in items]))
         self.mass = t(cat([it.masses for it in items]))
         self.inv_mass = 1.0 / self.mass
-        self.total_mass = integ.system_sum(self.mass, self.system, S)
+        # atoms are sorted by system: the segments come from the host offsets (no sort)
+        self._segments = Segments(self.system, S, offsets=t(self.offsets, torch.int64))
+        self.total_mass = integ.system_sum(self.mass, self.segments, S)
         self.cell = t(np.stack([it.cell for it in items]))
         self.cell_ref = t(np.stack([it.cell if it.cell_ref is None else it.cell_ref for it in items]))
         pbc = np.stack([it.pbc for it in items])
@@ -512,7 +515,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
 
     def record(b):
         """Queue a log row (and run the callback) for the current step."""
-        k = integ.kinetic_energy(b.vel, b.mass, b.system, b.S)
+        k = integ.kinetic_energy(b.vel, b.mass, b.segments, b.S)
         temp = torch.where(b.dof > 0, 2 * k / (b.dof.clamp_min(1) * cfg["kB"]), torch.zeros_like(k))
         if b.W is not None:
             tr = b.W.diagonal(dim1=1, dim2=2).sum(1)
@@ -798,7 +801,7 @@ def _clone_state(comp_state):
 def _bad_of(b):
     """Per system: the last evaluation gave a non-finite energy or force."""
     bad_atom = (~torch.isfinite(b.forces)).any(1).to(torch.float64)
-    return ~torch.isfinite(b.energy) | (integ.system_sum(bad_atom, b.system, b.S) > 0)
+    return ~torch.isfinite(b.energy) | (integ.system_sum(bad_atom, b.segments, b.S) > 0)
 
 
 SYNC_DEFAULT = {"cuda": 16}  # most steps between host syncs (TM_MD_SYNC); 1 = every step

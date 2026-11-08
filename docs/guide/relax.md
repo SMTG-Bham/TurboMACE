@@ -143,6 +143,14 @@ step for the whole batch. When a structure converges, it is frozen and later rep
 one. The results do not depend on how structures are batched: each structure follows the same
 trajectory alone or in any batch.
 
+Runs are reproducible: the same inputs on the same device and settings give the same results bit for bit,
+on CUDA too (the per-structure sums of the optimisers have a fixed order; see `TM_DET_SUM` in
+{doc}`../reference/configuration`). On CUDA a structure alone and in a batch agree to rounding rather than bit for
+bit (the engine and the cell algebra sum in an order that depends on the batch), and `refill="auto"` decides when to
+refill from measured step times, so the batches, and with them those rounding differences, can change from run to
+run. Structures that converge are unaffected beyond rounding, but one that never settles (a structure collapsing
+under the model) can then end elsewhere; use `refill="eager"` or a fraction for bit-for-bit repeats on CUDA.
+
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `max_atoms` | auto | Atoms per batch: from free GPU memory on CUDA (halved after an out-of-memory error), 4096 on the CPU |

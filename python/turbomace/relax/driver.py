@@ -169,7 +169,7 @@ class _Batch:
             cell_sys, cell_dense = Layout.cell_index(counts, dev)
             cell_scale = self.cellf.stiffness_scale(self.ref_cell, self.cf)
         self.layout = Layout(torch.from_numpy(row_sys).to(dev), S, torch.from_numpy(local).to(dev),
-                             max_rows, cell_sys, cell_dense, cell_scale)
+                             max_rows, cell_sys, cell_dense, cell_scale).plan_from_host(row_sys)
         from ..constraints import BatchConstraints
 
         # the projections use unit weights (the optimiser's metric); cell: the reference cells (fixed cell: the cell)

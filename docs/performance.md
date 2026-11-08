@@ -60,6 +60,9 @@ steps (`TM_MD_SYNC`, trajectories unchanged): on an A100 a 64-atom MACE-OMAT-0 m
 On CUDA, `turbomace.relax` replays the L-BFGS step and the `ExpCell` cell algebra as CUDA graphs on batches padded to a
 few bucket shapes, so refills reuse them (`TM_PY_GRAPH`, `TM_PY_GRAPH_PAD`): 256 mixed structures with L-BFGS and a
 variable cell relax at 2413 instead of 1906 structure steps per second in fp32 on an A100 (FIRE 5118 instead of 4771).
+The per-structure sums of `turbomace.relax` and `turbomace.md` run in a fixed order on CUDA, so identical runs repeat bit
+for bit (`TM_DET_SUM=0` restores the atomic sums for comparisons); at a fixed amount of work this costs at most 1.1% per
+relaxation step (L-BFGS with `ExpCell`, fp32; FIRE and fixed cells 0-0.6%) and nothing measurable per MD step.
 
 In fp64 on CUDA, the convolution's backward passes are tuned automatically (`TM_CONV_SPLIT`): the sender pass
 runs as two kernels, each over part of the paths, from about 4000 atoms, and the receiver pass works on one

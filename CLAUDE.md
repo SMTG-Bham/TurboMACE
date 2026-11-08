@@ -153,6 +153,7 @@ and stress.
 | `TM_MD_SYNC=n` | `turbomace.md`: most steps between host syncs (speculative chunks, undone and replayed when a check fails; bit-identical trajectories for any n; default 16 on CUDA, 1 on the CPU; read per `md` call; W4) |
 | `TM_PY_GRAPH=0` | CUDA: no CUDA-graph replay of the Python per-step functions decorated with `turbomace._graphed.graphed` (the relaxation L-BFGS step, unconstrained `ExpCell`/`FrechetCell` geometry and gradients; A/B; L-BFGS bit-identical, the padded cell algebra to rounding; W4) |
 | `TM_PY_GRAPH_PAD=0` | CUDA relaxation: graphs captured per exact batch shape instead of padded to `_graphed.bucket` sizes (rows `ROW_STEPS` = 2 buckets per octave, systems 1; padding rows in one never-live extra system, padded systems neutral; A/B; L-BFGS bit-identical, cell algebra to rounding (batch-size-dependent 3x3 reductions); W4 round 3) |
+| `TM_DET_SUM=0` | CUDA: per-system sums of the relax optimisers, MD integrators/thermostats/barostats and constraints with `index_add_` (atomics; runs not reproducible) instead of `turbomace._segsum.Segments` (stable argsort per plan, `torch.segment_reduce` over each group's contiguous rows, multi-column values as `k * n` segments of the transpose; fixed order, no host sync, graph-capturable); A/B only. The CPU always uses `index_add_` (unchanged bits) |
 | `TM_SYMCON_DFS=0` | CPU and CUDA: per-block symmetric contraction kernels with every stored monomial live instead of the depth-first walk of the union monomial forest (#23, A/B) |
 | `TM_SYMCON_CHUNK=n` | CPU: channels per chunk of the depth-first symcon walk (default 32, else the widest of 16/8/4 dividing C; 4-64); with `TM_SYMCON_DFS=0`, `n>0` selects the chunked per-block kernels (not faster) and `0` the whole-row ones (A/B) |
 | `TM_SYMCON_JIT_MAX=n`, `TM_SYMCON_JIT_PART=n` | CUDA: largest depth-first walk (monomials plus coefficient entries, default 20000) given NVRTC kernels, beyond it the generic walk kernels; lines per NVRTC part kernel (default 2000, parts compiled in parallel) |
@@ -204,6 +205,17 @@ and stress.
   cell algebra: identity cells, zero strain, unit scale) and the outputs cut back; 256 relaxations capture ~20 graphs
   instead of ~115 (round 3, `TM_PY_GRAPH_PAD=0` for A/B). FIRE graphing was tried and not kept, nor was pipelining the
   relaxation step (see TODO).
+- `python/turbomace/_segsum.py`: `Segments`, the per-system (per-group) sums of the relax optimisers (`Layout.ssum`),
+  precon, MD (`integrators.system_sum`, `MDState.sum`/`segments`) and constraints (`index_add_`). CUDA `index_add_` uses
+  float64 atomics whose order varies, so identical runs diverged (256-structure L-BFGS/ExpCell: up to 1842 eV in a
+  structure, 100+ structures differing, job 61206655; MD 1e-7 A after 400 steps). On CUDA a plan orders the rows by group
+  (stable argsort, or none for a sorted index; the relax driver builds it on the host, `Layout.plan_from_host`; the
+  graphed L-BFGS core gets it as graph inputs, `_plan_args`, `Layout.padded_plan`) and `torch.segment_reduce` (unsafe,
+  offsets) reduces each group in a fixed order (cub segmented reduce for 1-D; multi-column values above 32768 rows are
+  transposed into `k n` segments, since the multi-column kernel loops one thread per group and column); no host sync,
+  graph-capturable, a group's sum depends only on its rows (bit-identical alone or batched for groups of ordinary size;
+  1-D groups of ~1M rows depend on alignment). The CPU keeps `index_add_` (bit for bit; goldens unchanged).
+  `TM_DET_SUM=0` restores the atomics (A/B). `bonds.py` keeps `index_add_` (indices unique within each call).
 - `python/turbomace/model.py`: the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`), `as_model`,
   `default_spline_budget`. `precision` picks `Engine`/`EngineF32` (CPU) or `CudaEngine`/`CudaEngineF32`
   (CUDA). On CUDA, `compute` uses the GPU neighbour list from 128 atoms per call (`_CUDA_NL_MIN_ATOMS`; the
@@ -336,7 +348,9 @@ and stress.
     14), Armijo line search (Appendix A), direct (per-system `splu`, host) or batched CG (device) solve. They
     set `uses_context = True`: the driver passes `step(..., ctx=StepContext(...))` (geometry and the objective
     `E` or `E + pV`). Not over domains (`NotImplementedError`). Tests: `tests/relax/test_relax_precon.py`.
-  - `driver.py`: queue, in-flight refill (`refill="auto"` is a ski-rental rule), one host sync per step.
+  - `driver.py`: queue, in-flight refill (`refill="auto"` is a ski-rental rule), one host sync per step. Its
+    `Layout` gets its sum plan from the host rows (`plan_from_host`). `"auto"` times steps, so on CUDA its batches (and
+    a never-converging structure) can differ run to run; `"eager"`/fractions repeat bit for bit.
   - Clean room: written from the papers. torch-sim and ASE are oracles in tests and benchmarks only. Do not
     read PhaseFinder's `fastrelax.py`, which was written against torch-sim internals.
   - Tests use a duck-typed Lennard-Jones model (`tests/support/relax_helpers.py`).
