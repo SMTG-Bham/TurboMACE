@@ -192,6 +192,37 @@ def test_bead_forces_match_independent_evaluation(synthetic):
         np.testing.assert_allclose(F.numpy()[:, b0:b1], F0[:, a0:a1], rtol=1e-10, atol=1e-9)
 
 
+@pytest.mark.parametrize("disp", ["d3", "d4"])
+def test_bead_forces_with_dispersion(synthetic, disp):
+    """A dispersion-corrected model gets each bead system's cell, periodicity and (D4) total charge: batched beads
+    match each bead evaluated alone, and a short run stays finite."""
+    from turbomace import Dispersion, load
+    from turbomace.pimd import pimd
+
+    cut = {"cn": 6, "disp2": 8, "disp3": 6}
+    tm = load(synthetic, dispersion=Dispersion(model=disp, method="pbe", atm=False, cutoff=cut, skin=0.0))
+    structures = _structures()
+    structures[1].info["total_charge"] = 1.0 if disp == "d4" else 0.0
+    state = state_from(structures, P=2)
+    _displace(state, 0.04, 9)
+    from turbomace._batching import _dispersion_charges
+
+    charges = _dispersion_charges(tm, structures)
+    E, F, _ = BeadForces(tm, state, skin=0.3, charges=charges)(state)
+    from ase import Atoms
+
+    for s_ in range(2):
+        for w, at0 in enumerate(structures):
+            a0, a1 = state.offsets[w], state.offsets[w + 1]
+            at = Atoms(numbers=state.numbers[a0:a1], positions=state.q[s_, a0:a1].numpy(), cell=at0.cell, pbc=at0.pbc)
+            at.info.update(at0.info)
+            ref = tm.compute([at], stress=False)
+            assert float(E[s_, w]) == pytest.approx(float(ref["energy"][0]), rel=1e-10, abs=1e-10)
+            np.testing.assert_allclose(F[s_, a0:a1].numpy(), ref["forces"], rtol=1e-9, atol=1e-9)
+    res = pimd(structures, tm, beads=2, steps=5, temperature=300.0, timestep=0.25, log_interval=5)
+    assert all(np.isfinite(r.beads).all() and not r.failed for r in res)
+
+
 def test_bead_forces_virial_matches_systems():
     """The strain derivative of each bead system is the model's own (LJ stand-in, periodic argon)."""
     from turbomace.neighbors import build_graph
