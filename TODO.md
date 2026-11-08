@@ -261,10 +261,12 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
 - L-BFGS refills still cost ~18 ms each by the driver's own estimate (FIRE ~2 ms) even with no graph capture (job
   61204438, rep 1: 0 captures, refill_cost 18.5 ms); unexplained, possibly the step-time model (``fit_b`` 11 us/atom
   for L-BFGS against 1.8 for FIRE) inflating the estimate, which makes the ski-rental rule refill later.
-- CUDA relaxations are not reproducible run to run: two identical runs of the 256-structure benchmark (TM_RELAX_PIPE
-  off, job 61202469) differ by up to 61 eV in one structure's final energy (most agree closely; same step counts). The
-  optimisers' per-system sums use ``index_add_``, whose float64 atomics on CUDA round in a varying order; chaotic
-  relaxations amplify it. A deterministic segmented sum (rows are grouped by system) would fix it, probably at no cost.
+- (done, see CHANGELOG "Reproducible batched relaxation and MD on CUDA": fixed-order per-system sums,
+  `turbomace._segsum`.) Left: `refill="auto"` decides from wall-clock step times, so on CUDA (where alone and batched
+  agree only to rounding) its batches, and a never-converging structure's end point, can differ between runs. A
+  deterministic refill rule (step counts instead of times, or times quantised and fixed per run) would make the default
+  reproducible too. The engine and `ExpCell`'s padded 3x3 algebra are deterministic but batch-composition dependent at
+  rounding; `segment_reduce`'s 1-D path for groups of ~1M rows also depends on the group's alignment.
 - ``_BYTES_PER_ATOM`` (``_memory.py``) does not limit the relaxation benchmark: its budget is ~13.8k atoms on an
   A100-80 (fp32) against ~2.1k atoms per batch from the queue; not recalibrated (round 3).
 - MD chunks still sync every 4-8 steps (0.12-0.30 syncs per step): the first sync after a rebuild and the planner's

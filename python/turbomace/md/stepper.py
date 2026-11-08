@@ -3,12 +3,14 @@ domain-decomposed one (:mod:`turbomace.domain_decomposition.md`).
 
 :class:`MDStepper` runs the skeleton and calls the ensemble's components at their stages
 (:mod:`turbomace.md.component`). The two drivers differ only in their :class:`MDState`: the single-device batch
-sums over the atoms of each system with ``index_add``; the distributed one also reduces the sums over the ranks
+sums over the atoms of each system (:class:`turbomace._segsum.Segments`: ``index_add_`` on the CPU, a fixed-order
+segmented sum on CUDA); the distributed one also reduces the sums over the ranks
 and moves the cell through the domains.
 """
 
 from __future__ import annotations
 
+from .._segsum import Segments
 from . import integrators as integ
 from .component import Stage
 
@@ -34,9 +36,17 @@ class MDState:
     constraints = None  # a turbomace.constraints.BatchConstraints (single-device batches only)
     com_mask = None     # per system: 1.0 where remove_com_velocity acts (None: everywhere)
 
+    @property
+    def segments(self):
+        """The :class:`~turbomace._segsum.Segments` plan of ``system`` (rebuilt when ``system`` is replaced)."""
+        seg = self.__dict__.get("_segments")
+        if seg is None or seg.index is not self.system or seg.n != self.S:
+            seg = self._segments = Segments(self.system, self.S)
+        return seg
+
     def sum(self, values):
-        """Per-system sum of per-atom ``values`` (over every process)."""
-        return integ.system_sum(values, self.system, self.S)
+        """Per-system sum of per-atom ``values`` (over every process; a fixed order on CUDA)."""
+        return integ.system_sum(values, self.segments, self.S)
 
     def kinetic(self):
         """Kinetic energy of every system (eV)."""
