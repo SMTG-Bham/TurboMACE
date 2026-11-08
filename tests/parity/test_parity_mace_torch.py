@@ -458,6 +458,9 @@ np.savez(out, **{k: np.asarray(v) for k, v in r.items()})
 ENV_CASES = {
     "default": {},
     "device graph build (TM_DEVICE_GRAPH_EDGES=1)": {"TM_DEVICE_GRAPH_EDGES": "1"},
+    "host graph build (TM_DEVICE_GRAPH_EDGES=2^40)": {"TM_DEVICE_GRAPH_EDGES": str(1 << 40)},
+    "device graph build, per-build scratch (TM_GRAPH_SCRATCH=0)": {"TM_DEVICE_GRAPH_EDGES": "1",
+                                                                   "TM_GRAPH_SCRATCH": "0"},
     "no CUDA graph replay (TM_GRAPH=0)": {"TM_GRAPH": "0"},
     "CUDA graph replay (TM_GRAPH=1)": {"TM_GRAPH": "1"},
     "unplanned buffers (TM_PLAN=0)": {"TM_PLAN": "0"},
@@ -482,8 +485,8 @@ def test_process_switches(synthetic, tmp_path, name, precision):
     key = f"cuda/{precision}/spline{tol:.0e}".replace("e-07", "e-7")
     outs = {}
     for label, env_add in ENV_CASES.items():
-        env = {k: v for k, v in os.environ.items() if k not in ("TM_DEVICE_GRAPH_EDGES", "TM_GRAPH", "TM_PLAN",
-                                                                "TM_JIT")}
+        env = {k: v for k, v in os.environ.items() if k not in ("TM_DEVICE_GRAPH_EDGES", "TM_GRAPH_SCRATCH", "TM_GRAPH",
+                                                                "TM_PLAN", "TM_JIT")}
         env.update(env_add)
         out = tmp_path / "out.npz"
         run = subprocess.run([sys.executable, "-c", ENV_SCRIPT, str(path), str(tmp_path / "atoms.pkl"), str(out),

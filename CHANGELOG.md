@@ -6,6 +6,29 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Small and mid-size systems on CUDA (W3/W4)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, rattled SrTiO3, energy + forces + stress, same node type, before and
+after in separate jobs; `compute()` builds a new neighbour list every call).
+
+- **The internal graph is built on the GPU from 4096 edges (was 2^18), and the device build keeps its scratch.**
+  The host build copied the edge arrays to the host, sorted them there and uploaded about 14 arrays with blocking
+  copies (about 2 ms of host time at 1080 atoms). The device build allocated and freed about 20 scratch buffers per
+  build (each `cudaFree` synchronises the device); graphs up to 2^19 nodes and edges now keep that scratch in
+  engine-owned grow-only buffers and the transpose and per-system edge lists no longer synchronise
+  (`TM_GRAPH_SCRATCH=0` and `TM_DEVICE_GRAPH_EDGES=262144` for the old behaviour; same graph, so results are
+  bit-identical). `compute()` per call: 1080 atoms fp32 6.85 -> 5.74 ms, fp64 10.22 -> 8.79 ms; 8 x 60 atoms
+  fp32 4.82 -> 4.42 ms, fp64 6.10 -> 5.81 ms; 64 x 60 atoms fp64 24.96 -> 23.93 ms (fp32 within noise);
+  135 atoms fp32 3.36 -> 3.17 ms; 60 atoms, 135 atoms fp64, 11k and 100k atoms within 2%.
+- **CUDA graph replay is automatic below 1280 atoms (was 256; `TM_GRAPH_MAX`).** With the current kernels the host
+  launches are the limit up to about a thousand atoms. A loop with a fixed graph version (MD with a skin list):
+  320 atoms fp32 2.10 -> 1.94 ms, 8 x 60 atoms fp32 2.31 -> 2.10 ms and fp64 3.50 -> 3.33 ms, 1080 atoms fp32
+  3.84 -> 3.71 ms and fp64 6.56 -> 6.39 ms; with a rebuild every 10 calls (capture included) 2-5% faster at the
+  same sizes; 3840 atoms no change. `compute()` with a new neighbour list every call never captures (the first
+  call of a graph version runs directly), so it is unaffected. Benchmark suite: `cuda-512-*`, `cuda-64-batch8*`
+  and `cuda-1000-*` 14-21% faster, the other cases within 1.1%.
+- Tried and not kept (TODO.md): cuBLAS grouped GEMM (`cublas<t>gemmGroupedBatched`) for the linear and
+  element-dependent linear layers; the per-atom embedding (already gathered from per-system rows by default).
 ### Batched relaxation throughput (W4 round 3)
 
 Measured on an A100-80 (MACE-OMAT-0 medium, 256 mixed 2-40-atom structures, fmax 0.05, refill auto), before -> after
