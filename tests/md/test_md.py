@@ -345,3 +345,38 @@ def test_foundation_model_conserves_energy():
     r = md([si], tm, ensemble=NVE(), temperature=600, timestep=1.0, steps=1000, log_interval=10, seed=1)[0]
     total = (r.log["energy"] + r.log["kinetic"]) / len(si)
     assert not r.failed and abs(total[-1] - total[0]) < 1e-4 and total.std() < 1e-4
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("name,noise", [("langevin", "torch"), ("langevin", "hash"), ("bussi", "torch"),
+                                        ("bussi", "hash"), ("nve", "torch")])
+def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, precision, name, noise):
+    """TM_MD_GRAPH (round 6): the integrator half of the steps of a speculative chunk replayed as CUDA graphs (static
+    buffers, a device step counter, the batch's generator registered with the graphs) gives the eager chunk's
+    trajectory bit for bit, with rebuilds, undone chunks, logs and frames inside the chunks."""
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    structures = [a for a in sample_structures() if a.pbc.all()]
+    import turbomace.md.driver as drv
+
+    tm = load(synthetic, device="cuda", precision=precision)
+    monkeypatch.setattr(drv, "_plan_chunk", lambda last, step, bound, vmax, cfg:
+                        ((step, bound, step if bound == 0.0 else last[2]), 1 << 20))
+    ens = {"langevin": NVT(Langevin(0.05)), "bussi": NVT(Bussi(50.0)), "nve": NVE()}[name]
+    kw = dict(ensemble=ens, timestep=1.0, steps=80, temperature=600, skin=0.3, log_interval=6,
+              trajectory_interval=10, seed=4, noise=noise, return_stats=True)
+    runs = {}
+    monkeypatch.setenv("TM_MD_SYNC", "16")
+    for g in ("0", "1"):
+        monkeypatch.setenv("TM_MD_GRAPH", g)
+        runs[g] = md(structures, tm, **kw)
+    (a, sa), (b, sb) = runs["0"], runs["1"]
+    assert sa.graph_chunks == 0 and sb.graph_chunks > 0 and sb.replays > 0 and 1 < sa.rebuilds == sb.rebuilds
+    assert sa.replays == sb.replays and sa.steps == sb.steps
+    for x, y in zip(a, b):
+        assert np.array_equal(x.atoms.positions, y.atoms.positions)
+        assert np.array_equal(x.atoms.get_velocities(), y.atoms.get_velocities())
+        assert x.log.tobytes() == y.log.tobytes() and np.array_equal(x.trajectory, y.trajectory)

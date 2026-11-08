@@ -6,6 +6,28 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Small cells: MD step graphs and one forces + virial launch (round 6, `small-md`)
+
+- **`TM_MD_GRAPH`** (default on, CUDA). A speculative MD chunk issued ~60 tiny kernels per step from Python
+  (0.4-0.6 ms of host time at 64 atoms against 0.1 ms of GPU time). The integrator half of a step now replays as two
+  CUDA graphs around the engine call (`md/_stepgraph.py`): `pre` copies the state (positions, velocities, forces,
+  energy, virial: one buffer, views for the batch) into the chunk's snapshot ring, runs `before_forces` (components,
+  half kick, drift, noise) and the skin bound and non-finite probe into a check ring; `post` is `after_forces` and the
+  step counter. The engine's outputs are copied into the static buffers in between. The step number is a device
+  counter (`hashed_normals` takes a tensor step) and the batch's generator is registered with the graphs, so the
+  trajectory is that of the eager chunk bit for bit (`test_cuda_step_graph_is_bit_identical`: Langevin, Bussi, NVE with
+  torch and hash noise, both precisions, rebuilds, undone chunks, logs and frames inside chunks). For ensembles whose
+  components are marked `graph_safe` (Langevin, Bussi, Berendsen), a fixed cell, no constraints and no stateful
+  component; anything else, and a failed capture (warning), takes the eager chunk. A100, MACE-OMAT-0 medium NVT, ms per
+  step, both changes together (job 61235435): Si 64 fp32 0.919 -> 0.632, fp64 0.896 -> 0.783; SrTiO3 135 fp32 1.128 -> 1.081,
+  fp64 1.443 -> 1.403; 1080 atoms 3.607 -> 3.571, 8 x 60 2.092 -> 2.046, 64 x 60 9.88 -> 9.84 (GPU bound; the graphs alone
+  gain only at 64 atoms: job 61231446, 61231884). `bench.suite` cuda config: no case slower (att-64 -2.5%, density-64 -3.7%).
+- **`TM_TAIL_SMALL`** (default on up to 1280 atoms): forces and the virial partials in one launch
+  (`k_forces_virial_small`, a warp per node with a fixed shuffle tree, virial chunks of ~256 edges); engine call
+  Si 64 0.436 -> 0.421 ms fp32, 0.591 -> 0.572 fp64, SrTiO3 135 0.876 -> 0.852 / 1.192 -> 1.165, 8 x 60 -2.2% / -1.4%
+  (job 61232117). Results agree with the two kernels to rounding.
+- The graph replay for batched MD above 256 atoms asked for in TODO was already the default (`TM_GRAPH_MAX` 1280).
+
 ### MD and relaxation rebuilds no longer starve the tiled plan of memory (round 6)
 
 - At 10M atoms a skin-list `md` step took 33.6 s against 30.1 s for `compute()`. Not the 27% more edges of the 0.5 A skin

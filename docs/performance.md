@@ -57,6 +57,7 @@ about 60 atoms per call.
 `turbomace.md` on CUDA also lets steps run ahead of the host and checks the neighbour-list skin once every few
 steps (`TM_MD_SYNC`, trajectories unchanged): on an A100 a 64-atom MACE-OMAT-0 medium NVT step went from 1.30 to
 1.03 ms in fp32 (84 instead of 67 ns/day at 1 fs), 135 atoms from 2.00 to 1.72 ms.
+Its integrator half then replays as CUDA graphs (`TM_MD_GRAPH`, bit-identical): 64 atoms 0.92 to 0.63 ms per step in fp32 and 0.90 to 0.78 in fp64 (with `TM_TAIL_SMALL`) (the engine call is 0.42 / 0.57 ms); larger cells are bound by the engine.
 On CUDA, `turbomace.relax` replays the L-BFGS step and the `ExpCell` cell algebra as CUDA graphs on batches padded to a
 few bucket shapes, so refills reuse them (`TM_PY_GRAPH`, `TM_PY_GRAPH_PAD`): 256 mixed structures with L-BFGS and a
 variable cell relax at 2413 instead of 1906 structure steps per second in fp32 on an A100 (FIRE 5118 instead of 4771).

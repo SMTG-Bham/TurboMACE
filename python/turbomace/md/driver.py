@@ -37,6 +37,7 @@ from ..neighbors import skin_bound
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
 from .stepper import MDState, MDStepper
+from ._stepgraph import StepGraph
 from .thermostats import Langevin
 
 LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np.float64),
@@ -98,6 +99,7 @@ class MDStats:
     host_syncs: int = 0
     oom_retries: int = 0
     replays: int = 0  # speculative chunks undone and taken again one sync per step (TM_MD_SYNC)
+    graph_chunks: int = 0  # speculative chunks run on the captured step graphs (TM_MD_GRAPH)
     batches: int = 0
     wall: float = 0.0
     max_atoms: int = 0
@@ -676,6 +678,8 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         single = True   # the next step syncs on its own (the first step, and a step that undid a chunk)
         plan_k = 1      # chunk length planned at the last sync
         last_sync = (b.step, 0.0, b.step)  # (step, bound) at the last sync, and the last rebuild step
+        sg, sg_on = None, (speculate and _step_graph_on(kind) and not varies_cell and not stateful
+                           and all(c.graph_safe for c in cfg["ensemble"].components))
         while b.step < steps:
             k = 1
             if speculate and not single:
@@ -719,6 +723,74 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 if speculate:
                     last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if status[0] else float(status[2]),
                                                     float(status[3]), cfg)
+                continue
+            if sg_on and k > 1:  # a speculative chunk on the captured step graphs (_stepgraph.StepGraph)
+                try:
+                    if sg is None:
+                        sg = StepGraph(b, stepper, sync_max, r_list)
+                    sg.begin(b)
+                except Exception as exc:  # the capture failed: this run takes the eager chunks
+                    import warnings
+
+                    warnings.warn(f"MD step graph not used ({type(exc).__name__}: {exc}); TM_MD_GRAPH=0 silences this")
+                    sg_on = False
+                    sg = None
+                    continue
+                step0 = b.step
+                stats.graph_chunks += 1
+                gst, n_logs, n_frames = [], [], []
+                fail = None
+                try:
+                    for i in range(k):
+                        gst.append(b.gen.get_state() if b.gen is not None else None)
+                        n_logs.append(len(b.logs))
+                        n_frames.append(len(b.frames))
+                        sg.pre()
+                        nxt = b.step + 1
+                        log_now = nxt % log_every == 0 or nxt == steps
+                        if i == k - 1:
+                            vmax = torch.linalg.vector_norm(b.vel, dim=1).amax()
+                            status = torch.cat([sg.checks(k), vmax[None]]).cpu().numpy()  # the chunk's one sync
+                            stats.host_syncs += 1
+                            fail = next((j for j in range(k) if not (status[2 * j] < cfg["skin"]
+                                                                      and math.isfinite(status[2 * j + 1]))), None)
+                            if fail is not None:
+                                break
+                        evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False)
+                        sg.after_eval(b)
+                        sg.post()
+                        b.step = nxt
+                        stats.steps += 1
+                        stats.atom_steps += b.n_atoms
+                        if log_now:
+                            record(b)
+                        if traj_every and nxt % traj_every == 0:
+                            b.frames.append((nxt, b.pos.to("cpu", non_blocking=True)))
+                except RuntimeError as exc:
+                    if not _is_cuda_oom(kind, exc):
+                        raise
+                    j = b.step - step0  # steps completed: back to the chunk's start
+                    fail = 0
+                    outcome = "oom"
+                if fail is not None:
+                    stats.steps -= b.step - (step0 + fail)
+                    stats.atom_steps -= (b.step - (step0 + fail)) * b.n_atoms
+                    sg.restore(b, fail)
+                    b.x0.copy_(b.pos)
+                    b.v0.copy_(b.vel)
+                    b.c0.copy_(b.cell)
+                    b.step = step0 + fail
+                    b.bad = None
+                    if gst[fail] is not None:
+                        b.gen.set_state(gst[fail])
+                    del b.logs[n_logs[fail]:]
+                    del b.frames[n_frames[fail]:]
+                    if outcome == "oom":
+                        break
+                    stats.replays += 1
+                    single = True
+                    continue
+                last_sync, plan_k = _plan_chunk(last_sync, b.step, float(status[2 * k - 2]), float(status[2 * k]), cfg)
                 continue
             # a speculative chunk of k steps
             snaps, checks = [], []
@@ -848,3 +920,11 @@ def _plan_chunk(last_sync, step, bound, vmax, cfg):
         return (step, bound, s_reb, interval), 1
     k = int(margin / (1.5 * growth)) if growth > 0 else 1 << 30
     return (step, bound, s_reb, interval), max(1, k)
+
+
+def _step_graph_on(kind):
+    """``TM_MD_GRAPH``: replay the integrator half of the steps of a speculative chunk as CUDA graphs (default on, CUDA
+    only; ``0`` for the eager chunk, A/B; trajectories are the same bit for bit)."""
+    import os
+
+    return kind == "cuda" and not os.environ.get("TM_MD_GRAPH", "").strip().startswith("0")

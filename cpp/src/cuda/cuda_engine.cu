@@ -322,6 +322,58 @@ __global__ void k_sys_virial_part(const int64_t* __restrict__ ptr, const int32_t
   if (threadIdx.x == 0)
     for (int k = 0; k < 9; ++k) part[blockIdx.x * 9 + k] = W[k];
 }
+// W3 round 6, small graphs: the per-node force sums and the per-system virial partials in ONE launch (they read the
+// same dE/dvec and write different outputs). Blocks [0, nfb) take a warp per node (the lanes stride over its receiver
+// and sender edges, the three components in registers, a fixed xor-shuffle tree: the sums change at rounding level
+// against k_forces, which walks every edge in one thread, but are deterministic); the rest are the blocks of
+// k_sys_virial_part (the same body, so the same bits for a given chunk count).
+__device__ __forceinline__ void sys_virial_part_body(int64_t vb, int chunks, const int64_t* __restrict__ ptr,
+                                                    const int32_t* __restrict__ edges, const double* __restrict__ vec,
+                                                    const double* __restrict__ gvec, double* part, double* sh) {
+  const int64_t s = vb / chunks;
+  const int c = int(vb % chunks);
+  double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  const int64_t step = int64_t(chunks) * blockDim.x, q1 = ptr[s + 1];
+  int64_t q = ptr[s] + int64_t(c) * blockDim.x + threadIdx.x;
+  for (; q < q1; q += step) {
+    const int64_t e = edges[q];
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) W[3 * a + b] += vec[3 * e + a] * gvec[3 * e + b];
+  }
+  block_reduce<9>(W, sh);
+  if (threadIdx.x == 0)
+    for (int k = 0; k < 9; ++k) part[vb * 9 + k] = W[k];
+}
+__global__ void k_forces_virial_small(int64_t N, int nfb, const int64_t* __restrict__ row_ptr,
+                                      const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
+                                      const int64_t* __restrict__ node_perm, const double* __restrict__ gvec,
+                                      double* forces, const int64_t* __restrict__ vptr,
+                                      const int32_t* __restrict__ vedges, const double* __restrict__ vec, int chunks,
+                                      double* part) {
+  extern __shared__ double sh[];
+  if (int(blockIdx.x) >= nfb) {
+    sys_virial_part_body(int64_t(blockIdx.x) - nfb, chunks, vptr, vedges, vec, gvec, part, sh);
+    return;
+  }
+  const int lane = threadIdx.x & 31;
+  const int64_t j = int64_t(blockIdx.x) * (blockDim.x >> 5) + (threadIdx.x >> 5);
+  if (j >= N) return;
+  double fr[3] = {0, 0, 0}, fs[3] = {0, 0, 0};
+  for (int64_t e = row_ptr[j] + lane, e1 = row_ptr[j + 1]; e < e1; e += 32)
+    for (int k = 0; k < 3; ++k) fr[k] += gvec[3 * e + k];
+  for (int64_t q = send_ptr[j] + lane, q1 = send_ptr[j + 1]; q < q1; q += 32) {
+    const int64_t e = send_edges[q];
+    for (int k = 0; k < 3; ++k) fs[k] += gvec[3 * e + k];
+  }
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1)
+    for (int k = 0; k < 3; ++k) {
+      fr[k] += __shfl_xor_sync(0xffffffffu, fr[k], o);
+      fs[k] += __shfl_xor_sync(0xffffffffu, fs[k], o);
+    }
+  if (lane < 3) forces[3 * node_perm[j] + lane] = (lane == 0 ? fs[0] - fr[0] : lane == 1 ? fs[1] - fr[1] : fs[2] - fr[2]);
+}
+
 __global__ void k_sys_virial_fin(int chunks, const double* __restrict__ part, double* virial) {
   const int64_t s = blockIdx.x;
   if (threadIdx.x >= 9) return;
@@ -1471,6 +1523,23 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (Ne)
     k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
                                                    E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY);
+  // small graphs: forces and virial partials in one launch (k_forces_virial_small, TM_TAIL_SMALL=0 off, 1 any size;
+  // default: N <= 1280 atoms)
+  static const int tail_mode = [] {
+    const char* v = std::getenv("TM_TAIL_SMALL");
+    return v && *v ? std::atoi(v) : -1;
+  }();
+  const bool tail_small = need_forces && fo_p && N && Ne && (tail_mode == 1 || (tail_mode < 0 && N <= 1280));
+  if (tail_small) {  // forces never depend on whether the virial is asked for (same kernel either way)
+    const bool vir = need_virial && vi_p && S;
+    const int chunks = int(std::max<int64_t>(1, std::min<int64_t>(64, (Ne / std::max<int64_t>(S, 1)) / 256)));
+    if (vir) E.vir_part.ensure(size_t(S) * chunks * 9);
+    const int nfb = int((N + 3) / 4);
+    k_forces_virial_small<<<unsigned(nfb + (vir ? S * chunks : 0)), 128, 9 * 128 * sizeof(double), E.stream>>>(
+        N, nfb, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p, g.node_perm.p, E.g_vec.p, (double*)fo_p,
+        g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, chunks, E.vir_part.p);
+    if (vir) k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p);
+  } else {
   if (need_forces && fo_p && N)
     k_forces<<<nblocks(3 * N, 64), 64, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
                                                     g.node_perm.p, E.g_vec.p, (double*)fo_p);
@@ -1481,6 +1550,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     k_sys_virial_part<<<unsigned(S * chunks), 128, 9 * 128 * sizeof(double), E.stream>>>(
         g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, E.g_vec.p, chunks, E.vir_part.p);
     k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p);
+  }
   }
   prof.end();
   };
