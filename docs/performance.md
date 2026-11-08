@@ -70,6 +70,13 @@ fp64 spline tables on CUDA store each row as two planes, the (a, b) coefficients
 reads one contiguous span: 2-3.5% faster per fp64 call on MACE-OMAT-0 medium from 1000 to 1M atoms, results
 bit-identical.
 
+The CUDA convolution finds each edge's spline row and interval once per pass group instead of in every kernel
+(`TM_CONV_LOC=0` for the old kernels): a small kernel writes the row index and the interval parameter of every
+edge of the call or tile (12 bytes per edge in fp32, 20 in fp64) before the forward pass and once before the two
+backward passes, which then read them. MACE-OMAT-0 and MPA-0 medium calls are 4-5% faster from 10k atoms to 1M
+(fp32 and fp64, tiled runs included), 2-4% at 1000 atoms; MACE-OFF23 small 2-4% at 10k atoms. Results are
+bit-identical.
+
 ## Choosing settings for memory
 
 On CUDA, `relax`, `md` and `compute` size their batches from the free device memory and halve the batch

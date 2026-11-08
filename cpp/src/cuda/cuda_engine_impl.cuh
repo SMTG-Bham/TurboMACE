@@ -520,6 +520,11 @@ struct CudaEngineImpl {
   bool vir_per_sys = false;
   DBuf<double> tile_w, vir_acc;
   DBuf<fp> tile_gr;
+  // per-edge spline locations of the NVRTC conv passes (TM_CONV_LOC, cuda_conv.cu): row index and (t, 1/h) pairs of
+  // the current view's edges; graph-sized untiled, tile-sized tiled (conv_loc_prepare)
+  DBuf<int32_t> loc_q;
+  DBuf<fp> loc_t;
+  int64_t loc_held() const { return int64_t(loc_q.n * sizeof(int32_t) + loc_t.n * sizeof(fp)); }
   const double* cur_pos = nullptr;
   const double* cur_shifts = nullptr;
   // integer image shifts (#31): set per call; shifts are then int32 indices and the vectors are
@@ -537,6 +542,8 @@ struct CudaEngineImpl {
     tile_r = DBuf<double>();
     tile_dvec = DBuf<double>();
     tile_gr = DBuf<fp>();
+    loc_q = DBuf<int32_t>();
+    loc_t = DBuf<fp>();
     for (auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd, &h_cnt,
                     &h_head, &h_mrow})
       *b = DBuf<int32_t>();
@@ -759,6 +766,11 @@ int64_t rex_held(const CudaEngineImpl& E);
 // cuda_conv.cu: the edge-weight input of a conv whose receiver pass writes every column of its gradient
 // (CConv::gw_full, the Att block), else -1
 int conv_gw_full_input(const COp& op);
+// cuda_conv.cu, per-edge spline locations (TM_CONV_LOC): on (env); bytes of the buffer for edges (0: not used by
+// this model); size it for this call before the plan (graph-sized untiled, tile-sized with tile rows)
+bool conv_loc_env();
+int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
+void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
 
 }  // namespace TM_NS
 

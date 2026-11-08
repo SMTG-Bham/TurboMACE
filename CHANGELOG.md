@@ -6,6 +6,19 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Per-edge spline locations for the conv passes (W3 round 4)
+
+- **The NVRTC conv passes read each edge's spline location from a buffer** (`TM_CONV_LOC=0` for the old kernels):
+  `k_conv_loc` writes the row index and (t, 1/h) of every edge of the call or tile before the forward pass and
+  once before the receiver and sender passes, so the sender's species gather, the pair/segment record and the
+  interval arithmetic leave the passes' per-edge loop. One engine buffer (12 B/edge fp32, 20 B fp64), graph-sized
+  untiled and tile-sized tiled, sized before the plan and counted by the tile chooser. Bit-identical.
+  MACE-OMAT-0 medium, A100-80, call ms TM_CONV_LOC=0 -> default (job 61206853): 10k atoms fp32 30.2 -> 28.9, fp64
+  55.4 -> 52.7; 102k fp32 268.0 -> 256.0, fp64 533.6 -> 508.2; 1M (tiled) fp32 2662 -> 2533, fp64 5373 -> 5127;
+  MPA-0 102k fp32 269.0 -> 256.5, fp64 535.0 -> 509.8; OFF23 small 10k fp32 12.4 -> 12.0, fp64 18.0 -> 17.6.
+  Device time per call also lower at 135-1080 atoms (job 61207284: 1080 fp64 6.53 -> 6.19 ms, 135 fp32 1.58 ->
+  1.55 ms).
+
 ### Batched relaxation throughput (W4 round 3)
 
 Measured on an A100-80 (MACE-OMAT-0 medium, 256 mixed 2-40-atom structures, fmax 0.05, refill auto), before -> after
