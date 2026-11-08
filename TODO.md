@@ -134,9 +134,13 @@ notebook up to early November 2026.
       edge's spline location one iteration ahead (`TM_CONV_PIPE=1`: 193.0 / 473.2 vs 191.4 / 460.8 in that
       job), with the index loads two ahead (`=2`: 213.0 / 468.5), and `prefetch.global.L2` of the next edge's
       coefficient lines on top (232.2 / 505.9): the extra live registers (layer-2 fp32 forward 106, receiver
-      168, sender 138) cost more than the hidden latency. Not tried: a per-edge location buffer (row, t)
-      written once per call (a graph-sized edge value; interacts with tiling and per-tile geometry), and
-      species-pair grouping (rows are 20-40 KB, L1 holds a few, and sorting edges by row lost the gathers'
+      168, sender 138) cost more than the hidden latency. Done (round 4, `TM_CONV_LOC`, CHANGELOG): a per-edge
+      location buffer (row index, t, 1/h) written by a small kernel per pass group, 4-5% per call from 10k atoms.
+      A first version where the forward kernel wrote it (graph-sized per conv, untiled only, read by the backward
+      passes) gave 2.3-4% (102k fp32 272.4 -> 266.1 ms); reading it in the forward pass too doubled the gain.
+      Left open: one location pass per call instead of per pass group (needs a graph-sized buffer per conv layer
+      from its forward to its backward), and the `edge_sum`/`node_div` locates of density blocks (their own
+      radial). Not tried: species-pair grouping (rows are 20-40 KB, L1 holds a few, and sorting edges by row lost the gathers'
       locality before).
 - [ ] Multi-system batches with tiling are covered by the variant checks only on small systems; check
       per-system virials of large tiled batches.

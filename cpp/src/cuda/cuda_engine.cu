@@ -692,6 +692,7 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
                     bytes(E.ts_sedges1) + bytes(E.ts_sptr1);
   m["tile_edges"] = bytes(E.tile_y) + bytes(E.tile_gy) + bytes(E.tile_vec) + bytes(E.tile_r) + bytes(E.tile_dvec) +
                     bytes(E.tile_gr);
+  m["conv_spline_loc"] = E.loc_held();  // per-edge spline locations of the conv passes (TM_CONV_LOC)
   m["node_forces"] = bytes(E.f_int) + bytes(E.w_node) + bytes(E.tile_w) + bytes(E.vir_acc);
   m["tile_rows_active"] = E.active_tile_rows;
   m["host_offload_cache"] = E.h_held();                               // device: the row cache's bookkeeping
@@ -958,6 +959,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       E.chunk_key[0] = -1;
     }
     host_mark(2);
+    conv_loc_prepare(E, Ne, E.active_tile_rows > 0);  // per-edge spline locations (TM_CONV_LOC), before the arena
     E.plan(N, grads, E.active_tile_rows);   // node values: arena offsets by lifetime (#22)
     host_mark(3);
     if (skip_ghosts) {  // the ghosts' tiled-layer outputs are never computed: every conv must be tiled
