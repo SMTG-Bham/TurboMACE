@@ -379,7 +379,8 @@ struct CudaEngineImpl {
   std::vector<int64_t> row_ptr_h;  // host copy of the internal row_ptr (tile edge ranges)
   void build_tiles();  // on the device: each tile's edges stable-sorted by sender (#28)
   void build_sender_lists(int64_t R, const std::vector<int64_t>& seg, std::vector<Tile>& out, DBuf<int32_t>& snodes,
-                          DBuf<int64_t>& sptr, DBuf<int32_t>& sedges, int64_t rows = -1);
+                          DBuf<int64_t>& sptr, DBuf<int32_t>& sedges, int64_t rows = -1,
+                          const int32_t* transpose = nullptr);
   // Untiled runs: the conv sender pass in blocks of this many receivers (0: one pass), each block's senders
   // over its own edges as tiles do; better cache reuse of the receivers' gradients, for 4 bytes per edge (#36)
   // Regenerated edges (#35, engine.regen_edges): with the cell list of the neighbour search that built the graph
@@ -428,15 +429,15 @@ struct CudaEngineImpl {
   DBuf<int32_t> c_snodes, c_sedges;
   DBuf<int64_t> c_sptr;
   int64_t chunk_key[2] = {-1, -1};
-  void build_chunks() {
-    if (chunk_key[0] == version && chunk_key[1] == sender_chunk && !chunks.empty()) return;
-    const int64_t R = sender_chunk, T = (g.N + R - 1) / R;
+  void build_chunks(int64_t R) {  // R: sender_chunk, or gh_chunk (TM_CONV_GHBUF)
+    if (chunk_key[0] == version && chunk_key[1] == R && !chunks.empty()) return;
+    const int64_t T = (g.N + R - 1) / R;
     std::vector<int64_t> seg(size_t(T + 1));
     for (int64_t t = 0; t < T; ++t) seg[size_t(t)] = row_ptr_h[size_t(t * R)];
     seg[size_t(T)] = g.E;
-    build_sender_lists(R, seg, chunks, c_snodes, c_sptr, c_sedges);
+    build_sender_lists(R, seg, chunks, c_snodes, c_sptr, c_sedges, -1, g.has_transpose ? g.send_edges32.p : nullptr);
     chunk_key[0] = version;
-    chunk_key[1] = sender_chunk;
+    chunk_key[1] = R;
   }
   // Memory/speed trade-offs, each on its own switch (#35):
   // lazy_mode: build each tile's sender lists in the backward pass instead of keeping them for every tile
@@ -529,6 +530,8 @@ struct CudaEngineImpl {
   // give back the node arena and tile buffers; the next plan sizes them again (#32)
   void release_workspace() {
     arena = DBuf<fp>();
+    gh_edge = DBuf<fp>();
+    gh_key[0] = -1;
     tile_arena = DBuf<fp>();
     tile_y = DBuf<fp>();
     tile_gy = DBuf<fp>();
@@ -671,6 +674,21 @@ struct CudaEngineImpl {
   // forward scratch of at most CRadial::chunk_edges edges; rex_need(E, Ne) is the planned total, rex_held(E) what
   // is allocated now
   DBuf<fp> rex_scratch;
+  // Per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF, W3): the receiver pass writes each edge's
+  // contribution to dE/dH[sender] ([E][nci * C]) and the sender pass only sums them per sender. gh_mode -1 auto
+  // (calls with gradients whose plan plus the buffer fits under the chooser's margin, untiled or, away from the capacity
+  // limit, one tile's edges: choose_ghbuf), 0 off, 1 every such call without checking the room. gh_cols: the
+  // widest conv input (nci * C) with the variant, 0 none; gh_rows: the edges the buffer holds this call.
+  int gh_mode = [] { const char* v = std::getenv("TM_CONV_GHBUF"); return v && *v && std::string(v) != "auto" ? (std::atoi(v) ? 1 : 0) : -1; }();
+  bool gh_active = false;  // this call
+  int64_t gh_cols = 0;
+  int64_t gh_rows = 0;
+  int64_t gh_chunk = 0;  // untiled: receiver blocks of this many rows (sender lists in chunks) when the whole call's rows do not fit
+  DBuf<fp> gh_edge;
+  int64_t gh_key[7] = {-1, -1, -1, -1, -1, -1, -1};
+  bool gh_chosen = false;
+  int64_t gh_chunk_chosen = 0, gh_rows_chosen = 0;  // choose_ghbuf's for its key
+  bool choose_ghbuf(int64_t N, int64_t Ne, bool grads);
 
   void require_usable() const {
     if (poisoned)

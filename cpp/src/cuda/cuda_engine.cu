@@ -686,6 +686,7 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   for (const auto& op : E.ops) ws += int64_t(op->workspace_bytes());
   m["op_workspaces"] = ws;
   m["radial_exact_scratch"] = bytes(E.rex_scratch);
+  m["conv_gh_edge"] = bytes(E.gh_edge);  // per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF)
   m["tile_arena"] = bytes(E.tile_arena);
   m["tile_lists"] = bytes(E.t_snodes) + bytes(E.t_sedges) + bytes(E.t_sptr) + bytes(E.c_snodes) + bytes(E.c_sedges) +
                     bytes(E.c_sptr) + bytes(E.ts_snodes) + bytes(E.ts_sedges) + bytes(E.ts_sptr) + bytes(E.ts_snodes1) +
@@ -947,8 +948,20 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     }
     host_mark(1);
     if (E.active_tile_rows) E.build_tiles();  // receiver tiles of tiled layers (#25)
-    if (!E.active_tile_rows && grads && E.sender_chunk > 0 && N > E.sender_chunk) {
-      E.build_chunks();
+    // per-edge dE/dH rows for the conv sender pass (TM_CONV_GHBUF, W3): decided after the tiling and checkpoint
+    // choices, which never count it, so it is used only when there is room beside the plan they chose (untiled
+    // calls whose whole rows do not fit run it in receiver blocks of gh_chunk rows); freed before the sender
+    // lists and the arena are allocated when this call does not use it (a larger one comes after the arena)
+    E.gh_active = E.choose_ghbuf(N, Ne, grads);
+    const size_t gh_n = size_t(std::max<int64_t>(E.gh_rows, 1)) * size_t(E.gh_cols);
+    if (E.gh_edge.p && (!E.gh_active || E.gh_edge.n < gh_n)) {
+      E.gh_edge = DBuf<fp>();
+      E.stale_graph();  // a captured graph holds the old address
+    }
+    const int64_t chunk_rows = E.sender_chunk > 0 ? E.sender_chunk : E.gh_active ? E.gh_chunk : 0;
+    if (!E.active_tile_rows && grads && chunk_rows > 0 && N > chunk_rows) {
+      ensure_transpose(E);  // (untiled: needed anyway) the block lists come from it
+      E.build_chunks(chunk_rows);
     } else if (!E.chunks.empty()) {
       E.chunks.clear();
       E.c_snodes = DBuf<int32_t>();
@@ -958,6 +971,16 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     }
     host_mark(2);
     E.plan(N, grads, E.active_tile_rows);   // node values: arena offsets by lifetime (#22)
+    if (E.gh_active && !E.gh_edge.p) {
+      try {
+        E.gh_edge.ensure_exact(gh_n);
+      } catch (const std::exception&) {  // no room after all: the sender kernels, as without the buffer
+        (void)cudaGetLastError();
+        E.gh_edge = DBuf<fp>();
+        E.gh_active = E.gh_chosen = false;
+      }
+      E.stale_graph();
+    }
     host_mark(3);
     if (skip_ghosts) {  // the ghosts' tiled-layer outputs are never computed: every conv must be tiled
       bool all = true;

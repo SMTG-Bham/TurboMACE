@@ -227,8 +227,10 @@ this section; the finished parts are in `CHANGELOG.md`.
 - batch the roughly 70 small cuBLAS GEMM launches (about 0.9 ms at 1080 atoms); a grouped hand-written GEMM
   kernel (one launch per linear, all paths) was slower than cuBLAS (#23 residual: OMAT-0 1080 atoms fp32
   4.14 -> 4.38 ms), so batching needs cuBLAS grouped/batched calls or CUDA-graph-only gains;
-- a per-edge gH buffer so the conv sender pass becomes a plain sum (needs a size guard); the reverse-edge
-  fused
+- (done, W3 round 4: `TM_CONV_GHBUF`, see CHANGELOG) a per-edge gH buffer so the conv sender pass becomes a plain
+  sum. Open: fp64 tiled calls whose tile rows do not fit beside the plan (1M atoms fp64: 10.75 GiB for a 32k-row
+  tile beside 59.3 of 64.0 GiB) could run each tile in receiver blocks too (needs per-block sender lists inside
+  a tile); near the capacity limit (fallback or grown tiles) it stays off by design. The reverse-edge fused
   sender pass (`TM_CONV_FUSE`, #23) only pays with three channels per thread: with two (C = 128) the receiver
   kernel's extra registers cost more than the sender pass (OMAT-0 1080 atoms fp32 4.14 -> 4.52 ms, 8640 atoms
   21.8 -> 27.3 ms);

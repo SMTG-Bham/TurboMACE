@@ -1,0 +1,119 @@
+"""Per-edge dE/dH rows for the conv sender pass (TM_CONV_GHBUF, W3).
+
+The NVRTC receiver pass writes each edge's contribution to dE/dH[sender] into an edge-sized buffer and the sender
+pass sums those rows per sender in the sender-list order, instead of re-evaluating the weights and harmonics and
+gathering dE/dout per edge. Only the summation order changes (per edge over the paths first, then over the
+edges), so results must agree with the sender kernels (TM_CONV_GHBUF=0) to rounding in both precisions, for
+spline and materialised weights (attention block, exact radial MLP), with CUDA-graph replay, with the sender
+pass in receiver blocks and per tile (one tile's rows), and be deterministic. Checkpointed calls never use it.
+The switch is read when the engine is made.
+"""
+
+import numpy as np
+import pytest
+
+pytestmark = pytest.mark.cuda
+
+NAMES = [("residual", ""), ("plain_first", ""), ("three_layers", ""), ("hidden_l2", ""), ("density", ""),
+         ("agnesi_zbl", ""), ("att", ""), ("residual", "exact")]
+
+
+def _setup():
+    import os
+
+    from turbomace import _core
+
+    if os.environ.get("TM_JIT") == "0":  # the rows come from the NVRTC receiver kernel only
+        pytest.skip("TM_CONV_GHBUF needs the NVRTC kernels")
+
+    pytest.importorskip("torch")
+    import torch
+
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+
+
+def _load(name, radial, precision, mode, monkeypatch):
+    from support.helpers import make_model
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    monkeypatch.setenv("TM_CONV_GHBUF", mode)
+    kw = dict(radial="exact") if radial else {}
+    tm = load(export_model(make_model(**dict(VARIANTS[name]))), device="cuda", precision=precision, **kw)
+    monkeypatch.delenv("TM_CONV_GHBUF")
+    return tm
+
+
+def _close(a, b, precision, what):
+    rtol = 1e-11 if precision == "fp64" else 2e-5
+    for k in b:
+        scale = max(1.0, float(np.abs(b[k]).max()))
+        assert np.abs(a[k] - b[k]).max() <= rtol * scale, (what, k, float(np.abs(a[k] - b[k]).max()))
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_ghbuf_matches_sender_kernels(precision, monkeypatch):
+    _setup()
+    from support.helpers import sample_structures
+    from turbomace.neighbors import build_graph
+
+    for name, radial in NAMES:
+        off = _load(name, radial, precision, "0", monkeypatch)
+        g, _, _ = build_graph(sample_structures(), off.r_max, off.species_of)
+        ref = off.compute_graph(g, node_energy=True)
+        assert off.engine.memory_report()["conv_gh_edge"] == 0
+        for mode in ("1", "auto"):
+            tm = _load(name, radial, precision, mode, monkeypatch)
+            out = tm.compute_graph(g, node_energy=True)
+            again = tm.compute_graph(g, node_energy=True)
+            assert tm.engine.memory_report()["conv_gh_edge"] > 0, (name, mode)  # small graph: always fits
+            for k in ref:
+                assert np.array_equal(out[k], again[k]), (name, mode, k)
+            _close(out, ref, precision, (name, radial, mode))
+            # the sender pass in receiver blocks (#36) sums the same rows over the chunks' sender lists
+            tm.engine.sender_chunk_rows = 7
+            _close(tm.compute_graph(g, node_energy=True), ref, precision, (name, radial, mode, "chunks"))
+            tm.engine.sender_chunk_rows = 0
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_ghbuf_graph_replay_and_fallback(precision, monkeypatch):
+    _setup()
+    from support.helpers import sample_structures
+    from turbomace.neighbors import build_graph
+
+    monkeypatch.setenv("TM_GRAPH", "1")
+    off = _load("residual", "", precision, "0", monkeypatch)
+    tm = _load("residual", "", precision, "1", monkeypatch)
+    g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+    ref = off.compute_graph(g, node_energy=True)
+    outs = [tm.compute_graph(g, node_energy=True) for _ in range(3)]  # captured, then replayed
+    for out in outs:
+        _close(out, ref, precision, "replay")
+        for k in ref:
+            assert np.array_equal(out[k], outs[0][k]), k
+    # tiled calls hold one tile's rows (the largest tile's edges), summed per tile into dE/dH
+    tm.engine.tile_rows = 7
+    tiled = tm.compute_graph(g, node_energy=True)
+    again = tm.compute_graph(g, node_energy=True)
+    assert tm.engine.memory_report()["conv_gh_edge"] > 0
+    off.engine.tile_rows = 7
+    ref_t = off.compute_graph(g, node_energy=True)
+    _close(tiled, ref_t, precision, "tiled")
+    for k in ref_t:
+        assert np.array_equal(tiled[k], again[k]), k
+    tm.engine.keep_tiles = 1  # keeping instead of replaying stays bit-identical with the buffer too
+    kept = tm.compute_graph(g, node_energy=True)
+    for k in ref_t:
+        assert np.array_equal(kept[k], tiled[k]), k
+    tm.engine.keep_tiles = -1
+    tm.engine.tile_rows = 0
+    # checkpointed calls run the sender kernels and give back the buffer
+    tm.engine.checkpointing = True
+    _close(tm.compute_graph(g, node_energy=True), ref, precision, "checkpoint")
+    assert tm.engine.memory_report()["conv_gh_edge"] == 0
+    tm.engine.checkpointing = False
+    _close(tm.compute_graph(g, node_energy=True), ref, precision, "back on")
+    assert tm.engine.memory_report()["conv_gh_edge"] > 0
