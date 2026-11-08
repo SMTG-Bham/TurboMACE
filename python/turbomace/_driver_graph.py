@@ -38,12 +38,12 @@ def _regen_cells(tm, n_atoms):
     return mode == 1 or (mode < 0 and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS)
 
 
-def _release_cached(tm, n_atoms):
+def _release_cached(tm, species):
     """Give torch's cached neighbour-search blocks back before a large engine sizes its buffers (cudaMalloc cannot
     use them), as :meth:`TurboMACE.compute` does; ``TM_MD_EMPTY_CACHE=0`` keeps them."""
     from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
 
-    if (n_atoms >= _CUDA_RELEASE_CACHE_ATOMS and isinstance(tm, TurboMACE) and tm.is_cuda
+    if (isinstance(tm, TurboMACE) and tm.is_cuda and len(species) >= _CUDA_RELEASE_CACHE_ATOMS
             and os.environ.get("TM_MD_EMPTY_CACHE", "") != "0"):
         torch.cuda.empty_cache()
 
@@ -84,7 +84,7 @@ def graph_inputs(tm, graph, species, system, cell, n_systems):
         del cells
         for name in ("sender", "receiver", "shifts_idx", "esys"):
             del graph[name]
-        _release_cached(tm, len(species))
+        _release_cached(tm, species)
     if "sender" not in graph:
         return (None, None, None), {"cells": cell.contiguous()}
     if "shifts" not in graph:
