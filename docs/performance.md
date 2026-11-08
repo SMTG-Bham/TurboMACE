@@ -50,8 +50,10 @@ plots below are generated from the archived results by `python -m bench.report`.
 | Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job | |
 | CPU module | automatic: the AVX2 and AVX-512 builds are 1.4-1.7x faster than baseline x86-64 | see `TM_ISA` in {doc}`reference/configuration` |
 
-Small systems on CUDA (under 256 atoms) replay a captured CUDA graph automatically, which removes kernel
-launch overhead; batching many small structures is still much faster than calling them one by one.
+Small and mid-size systems on CUDA (under 1280 atoms) replay a captured CUDA graph automatically when the
+neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small
+structures is still much faster than calling them one by one. The internal neighbour graph is built on the GPU from
+about 60 atoms per call.
 `turbomace.md` on CUDA also lets steps run ahead of the host and checks the neighbour-list skin once every few
 steps (`TM_MD_SYNC`, trajectories unchanged): on an A100 a 64-atom MACE-OMAT-0 medium NVT step went from 1.30 to
 1.03 ms in fp32 (84 instead of 67 ns/day at 1 fs), 135 atoms from 2.00 to 1.72 ms.
