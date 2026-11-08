@@ -137,3 +137,30 @@ class NaNBeyond(HarmonicTrap):
             0, system.long()[far], True)
         out["energy"] = torch.where(bad, float("nan"), out["energy"])
         return out
+
+
+class OOMOnce:
+    """Wrap a CPU stand-in as a CUDA model that runs out of memory once, on call ``at_call`` (counting from 1), for
+    batches above ``above`` atoms: a force-only retry in the middle of a run."""
+
+    is_cuda = True
+    is_metal = False
+    device = "cpu"
+    precision = "fp64"
+
+    def __init__(self, inner, at_call, above):
+        self.inner, self.at_call, self.above = inner, at_call, above
+        self.engine = inner.engine
+        self.r_max = inner.r_max
+        self.calls = 0
+        self.raised = False
+
+    def species_of(self, numbers):
+        return self.inner.species_of(numbers)
+
+    def compute_torch(self, positions, *a, **k):
+        self.calls += 1
+        if not self.raised and self.calls >= self.at_call and positions.shape[0] > self.above:
+            self.raised = True
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (injected)")
+        return self.inner.compute_torch(positions, *a, **k)

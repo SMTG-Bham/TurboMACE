@@ -13,7 +13,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap, state_from
+from support.pimd_helpers import HarmonicTrap, OOMOnce, state_from
 from turbomace import units
 from turbomace.pimd import PILE, DistanceRestraint, PlumedBias, pimd, read_colvar
 from turbomace.pimd.plumed import parse_input, plumed_kernel, validate_input
@@ -70,6 +70,53 @@ def test_distance_restraint_forces_are_minus_the_centroid_gradient():
             assert float(F[a, c]) == pytest.approx(-float(ep - em) / (2 * h), abs=1e-7)
     assert float(E[0]) == pytest.approx(0.5 * 3.0 * (float((state.centroid()[1] - state.centroid()[0]).norm()) - 1.5)
                                         ** 2, rel=1e-12)
+
+
+def test_distance_restraint_minimum_image():
+    """With ``pbc=True`` a periodic walker's restraint uses the minimum-image centroid distance (checked against a
+    search over neighbouring images in a triclinic cell); forces and the strain derivative match finite
+    differences; an isolated walker in the same call keeps the plain distance."""
+    cell = np.array([[6.0, 0.0, 0.0], [0.8, 6.2, 0.0], [0.3, -0.5, 5.9]])
+    periodic = Atoms("H2", positions=[[0.3, 0.4, 0.2], [5.7, 5.9, 5.6]], cell=cell, pbc=True)
+    isolated = Atoms("H2", positions=[[0.0, 0.0, 0.0], [1.6, 0.3, 0.0]])
+    state = state_from([periodic, isolated], P=3)
+    state.q += 0.03 * torch.randn(state.q.shape, generator=torch.Generator().manual_seed(1))
+    bias = DistanceRestraint(0, 1, at=[1.0, 1.4], kappa=2.5, pbc=True)
+    bias.setup(state, 0.5)
+    E, F, W = bias.evaluate(0, state)
+    c = state.centroid().numpy()
+    d = c[1] - c[0]
+    images = np.array([[i, j, k] for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)]) @ cell
+    r = np.linalg.norm(d[None] + images, axis=1).min()
+    assert float(E[0]) == pytest.approx(0.5 * 2.5 * (r - 1.0) ** 2, rel=1e-12)
+    assert r < np.linalg.norm(d) - 1.0  # the minimum image is far shorter than the plain distance here
+    r_iso = np.linalg.norm(c[3] - c[2])
+    assert float(E[1]) == pytest.approx(0.5 * 2.5 * (r_iso - 1.4) ** 2, rel=1e-12)
+    h = 1e-6
+    for a in range(state.A):
+        for k in range(3):
+            state.q[:, a, k] += h
+            ep = float(bias.evaluate(0, state)[0].sum())
+            state.q[:, a, k] -= 2 * h
+            em = float(bias.evaluate(0, state)[0].sum())
+            state.q[:, a, k] += h
+            assert float(F[a, k]) == pytest.approx(-(ep - em) / (2 * h), abs=1e-7)
+    q0, cells0 = state.q.clone(), state.cells.clone()
+    for mode in (torch.diag(torch.tensor([1.0, 0.0, 0.0])), torch.tensor([[0, 0.5, 0], [0.5, 0, 0], [0, 0, 0.0]]),
+                 torch.tensor([[0, 0, 0.5], [0, 0, 0], [0.5, 0, 0.0]])):  # symmetric strains x -> x (1 + h mode)
+        vals = []
+        for sign in (1, -1):
+            deform = torch.eye(3) + sign * h * mode
+            state.q.copy_(q0 @ deform)
+            state.cells.copy_(cells0 @ deform)
+            vals.append(float(bias.evaluate(0, state)[0][0]))
+        state.q.copy_(q0)
+        state.cells.copy_(cells0)
+        assert float((W[0] * mode).sum()) == pytest.approx((vals[0] - vals[1]) / (2 * h), abs=1e-6)
+    plain = DistanceRestraint(0, 1, at=[1.0, 1.4], kappa=2.5)
+    plain.setup(state, 0.5)
+    assert float(plain.evaluate(0, state)[0][0]) == pytest.approx(0.5 * 2.5 * (np.linalg.norm(d) - 1.0) ** 2,
+                                                                  rel=1e-12)
 
 
 @pytest.mark.parametrize("P", [1, 4, 8])
@@ -276,3 +323,26 @@ def test_device_restraint_restart(tmp_path):
     for a, b in zip(ref, again):
         np.testing.assert_array_equal(a.beads, b.beads)
         np.testing.assert_array_equal(a.log, b.log)
+
+
+@needs_plumed
+def test_force_retry_completes_before_plumed(tmp_path):
+    """An out-of-memory error in the middle of a PLUMED-biased run is retried as a pure force evaluation before
+    PLUMED sees the step: one PLUMED update per step, and the trajectory of a run without the error."""
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=30, seed=8, log_interval=5, init="free")
+    walkers = [pair(1.9), pair(2.2), pair(2.0)]
+    ref_dir, run_dir = tmp_path / "ref", tmp_path / "run"
+    ref_dir.mkdir()
+    run_dir.mkdir()
+    ref = pimd(walkers, HarmonicTrap(0.3), bias=PlumedBias(_write_inputs(ref_dir, [2.0, 2.1, 1.9], 4.0)), **kw)
+    model = OOMOnce(HarmonicTrap(0.3), at_call=12, above=8)
+    got, stats = pimd(walkers, model, bias=PlumedBias(_write_inputs(run_dir, [2.0, 2.1, 1.9], 4.0)),
+                      return_stats=True, **kw)
+    assert model.raised and stats.force_retries >= 1 and stats.force_batches > 1
+    for a, b in zip(ref, got):
+        np.testing.assert_array_equal(a.beads, b.beads)
+        np.testing.assert_array_equal(a.log, b.log)
+    for w in range(3):
+        col = read_colvar(run_dir / f"window_{w:03d}" / "COLVAR")
+        np.testing.assert_allclose(col["time"], 0.5 * np.arange(31), atol=1e-6)  # one update per step
+        np.testing.assert_array_equal(col, read_colvar(ref_dir / f"window_{w:03d}" / "COLVAR"))

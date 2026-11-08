@@ -356,7 +356,8 @@ class PlumedBias(CentroidBias):
                               stacklevel=3)
         return {"type": "PlumedBias", "inputs": [str(p) for p in self.inputs],
                 "input_sha256": [hashlib.sha256(t.encode()).hexdigest() for t in texts],
-                "metad": any(d["metad"] for d in info), "kernel_version": self.versions["kernel"]}
+                "metad": any(d["metad"] for d in info), "kernel_version": self.versions["kernel"],
+                "binding_version": self.versions["binding"]}
 
     # ------------------------------------------------------------------ lifecycle
     def setup(self, state, timestep_fs, restart=False):
