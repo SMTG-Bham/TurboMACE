@@ -70,6 +70,11 @@ atoms in both precisions (64-atom NVT step 0.997 -> 0.933 ms in fp32, 1.149 -> 1
 1.567 and 2.112 -> 1.926 ms) and 5% faster for 8 x 60 atoms in fp32; from about 500 atoms (fp64) or 1000 (fp32)
 the kernel is unchanged.
 
+Small graphs on CUDA also run each linear layer as one kernel per pass instead of one cuBLAS GEMM per path and
+element (`TM_LIN_SMALL`, up to 1280 atoms in fp32 and 384 in fp64): on an A100 a MACE-OMAT-0 medium call is about 30%
+faster at 64-135 atoms in fp32 (GPU time 0.642 -> 0.435 ms at 64 atoms), 6-10% at 480-512 atoms, and 10% faster at
+64-135 atoms in fp64.
+
 In fp64 on CUDA, the convolution's backward passes are tuned automatically (`TM_CONV_SPLIT`): the sender pass
 runs as two kernels, each over part of the paths, from about 4000 atoms, and the receiver pass works on one
 channel per thread where it would take two. MACE-OMAT-0, MPA-0 and MACE-OFF23 medium calls are 4-7% faster from

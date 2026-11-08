@@ -151,6 +151,21 @@ notebook up to early November 2026.
       from its forward to its backward), and the `edge_sum`/`node_div` locates of density blocks (their own
       radial). Not tried: species-pair grouping (rows are 20-40 KB, L1 holds a few, and sorting edges by row lost the gathers'
       locality before).
+      Tried and not kept (W3 round 5, factored radial, plan "Ideas taken from competitors" item 2): spline the
+      last hidden layer (64 wide) and form each edge's weights as h(r) W_last in the conv kernels. Eligible on
+      every real model checked (MACE-OMAT-0, MPA-0, OFF23 small/medium: e3nn FullyConnectedNet, last layer
+      linear, no bias), but it trades 4 coefficient loads + 3 FMAs per weight for 64 FMAs per weight, and
+      round 3 bounded the whole spline cost at 12-19% of the conv. Arithmetic: OMAT-0 102k-atom SrTiO3 has
+      7.55M edges (74/atom), layer 2 has 1280 weights per edge, so h W alone is 6.2e11 FMAs per pass: 63 ms fp32
+      / 127 ms fp64 at A100 peak, against 34.8 / 86.1 ms for today's whole layer-2 forward. Timing prototype
+      (forward NVRTC kernel only, `TM_FACT_PROTO`, lower bound: the h row from the existing table into shared
+      memory per warp, W in 64 registers shared by all paths, numbers wrong; job 61218012, A100-80) at 10k /
+      102k atoms, forward pass layer 1 + layer 2: fp32 1.32 + 3.44 -> 5.41 + 9.37 ms and 12.9 + 34.8 -> 54.2 +
+      93.8 ms (call 220.6 -> 319.5 ms); fp64 2.84 + 8.59 -> 12.97 + 22.18 ms and 28.2 + 86.1 -> 138.5 + 268.6 ms
+      (call 427.8 -> 720.7 ms); layer-1 forward registers 48 -> 168 fp32. The receiver and sender passes would
+      add the same per-edge h W work (the receiver also needs dE/dh = W gw for dE/dr). Even 3xTF32 or fp64 DMMA
+      tensor cores (floors ~24 ms fp32, ~64 ms fp64 for the layer-2 forward's h W) cannot recover more than the
+      12-19% the coefficient loads cost. Not worth pursuing on these models.
 - [ ] Multi-system batches with tiling are covered by the variant checks only on small systems; check
       per-system virials of large tiled batches.
 
@@ -249,6 +264,16 @@ this section; the finished parts are in `CHANGELOG.md`.
   graph version) 135 atoms fp32 1.52 -> 1.69 ms, fp64 1.80 -> 1.76 ms. The launches it removes are hidden by graph
   replay (now automatic below 1280 atoms) and by GPU work above that; what is left is GPU efficiency of the small
   GEMMs, which a fused JIT linear (inside its producer/consumer kernels) would have to win;
+  **(done for small graphs, W3 round 5: `TM_LIN_SMALL`, see CHANGELOG)** one kernel per linear and pass up to 1280
+  atoms (fp32) / 384 (fp64): GEMM time at 64 atoms fp32 358 -> ~150 us. Open: (i) the kernel is no faster than
+  cuBLAS from ~1000 atoms (fp32; a 64 x 64 tile, 4 x 4 per thread variant could move the threshold up), and in fp64
+  loses from ~500 atoms; (ii) the per-launch floor is now 3.5-5 us for the small layers and 10-20 us for the
+  4-block layers with several paths per block (stage latency: one global round trip per 128-wide k chunk); fusing
+  a linear into its producer or consumer (the linear after the conv, the skip `elem_linear`, the linear before
+  symcon) would remove those launches and the round trip of its input, not tried; (iii) cuBLASLt with tuned
+  algorithms was not tried, since the per-path launches it keeps are the latency floor. Tried and not kept inside
+  `k_lin_small`: a two-stage register prefetch (fp32 +1-2% at 64-135 atoms, +7-8% at 480-1080: more registers),
+  more k groups (`TM_LIN_SMALL_CTA=32`: +1-7%), fp64 with FMAs instead of DMMA (64 atoms 0.720 vs 0.590 ms);
 - (done, W3 round 4: `TM_CONV_GHBUF`, see CHANGELOG) a per-edge gH buffer so the conv sender pass becomes a plain
   sum. Open: fp64 tiled calls whose tile rows do not fit beside the plan (1M atoms fp64: 10.75 GiB for a 32k-row
   tile beside 59.3 of 64.0 GiB) could run each tile in receiver blocks too (needs per-block sender lists inside
@@ -281,7 +306,8 @@ Profile at 64 / 135 atoms (A100-80, MACE-OMAT-0 medium, fp32, one graph-replayed
 kernels, 0.80 / 1.31 ms; GEMMs 355 / 526 us (51 sgemm launches at 6-9 us each, latency-bound; the gemm-group work),
 conv 277 / 546 us, symcon 52 / 70 us, everything else 127 / 193 us. Graph replay leaves almost no gaps (busy 811 of
 a 988 us span, the rest is the staging copies), so fusing small elementwise kernels saves only their own ~1.5-2.5 us
-each (as the fused readout found). Done: edge-split conv forward (`TM_FWD_J`), forces/virial load batching (see
+each (as the fused readout found). Done: edge-split conv forward (`TM_FWD_J`), the small-row linear kernel
+(`TM_LIN_SMALL`, W3 round 5), forces/virial load batching (see
 CHANGELOG). Open:
 - The conv sender pass at small N: one warp per (sender, slab) over all its edges, 112 / 212 us at 64 / 135 atoms
   (14-16% of the call) on 32 / 68 blocks. The edge split of the forward (J warps, partial sums in warp order) applies
