@@ -388,17 +388,29 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
   rounding; `segment_reduce`'s 1-D path for groups of ~1M rows also depends on the group's alignment.
 - ``_BYTES_PER_ATOM`` (``_memory.py``) does not limit the relaxation benchmark: its budget is ~13.8k atoms on an
   A100-80 (fp32) against ~2.1k atoms per batch from the queue; not recalibrated (round 3).
-- (done in round 6, see CHANGELOG "Small cells: MD step graphs", `TM_MD_GRAPH`) the integrator half of a speculative
-  chunk's steps replays as two CUDA graphs around the engine call; graph replay above 256 atoms was already the default
-  (`TM_GRAPH_MAX` 1280). Si 64 fp32 0.919 -> 0.632 ms per step (engine 0.42). What is left of the MD-minus-engine gap
-  (0.24 ms at 64 atoms, 0.23 at 135): ~85-130 us per step of integrator/ring/skin kernels (about 49 tiny kernels:
-  5-6 reductions, the `segment_reduce` of the centre-of-mass removal 5-9 us, 6 adds, copies of the engine outputs;
-  a fused integrator kernel would have to reproduce `torch.randn`/`segment_reduce` bits, so only hash noise is a
-  candidate), the rebuilds (0.02-0.04 per step at 3-4 ms each: neighbour list, `prepare_graph`, a single eagerly synced
-  step) and the sync bubble of each chunk end (~0.1 syncs per step; launching chunk k + 1 before reading chunk k's
-  status and undoing both on a failure would hide it). Not graphed: stateful components (Nose-Hoover, barostats),
-  constraints, variable cells, callbacks work (chunks end at log steps). The whole step including the engine call in
-  one graph needs the engine's graph to survive a rebuild (its graph is updated in place, a nested copy is not).
+- (round 7, `md-engine-graph`, see CHANGELOG "Small cells: single steps, rebuilds and static IO") what is left of the
+  MD-minus-engine gap, A100, fp32 (engine call -> MD step, ms, job 61248374): Si 64 0.421 -> 0.569 (+35%),
+  SrTiO3 135 0.802 -> 0.976 (+22%), 8 x 60 1.679 -> 1.879 (+12%), 1080 3.168 -> 3.466 (+9%); fp64 +25% / +17% / +11% / +8%.
+  Wall minus GPU-busy time is 0.06 / 0.05 / 0.04 / 0.02 ms per step (fp32), the rest of the gap is integrator kernels. The rest is ~49 tiny integrator/ring/skin kernels (~95 us of GPU time per step at 64 atoms,
+  ~290 us at 1080, of which `segment_reduce` of the centre-of-mass removal is 60 us: a parallel reduction would change
+  the summation order, so trajectories), and the rebuild window (1.75 ms of host time per rebuild at 135 atoms, GPU idle:
+  search 0.45, skin reference 0.13, `prepare_graph` 0.28, the eager first engine call of the new list 0.58, its graph
+  capture 0.32). A fused integrator kernel would have to reproduce `torch.randn`/`segment_reduce` bits, so only hash
+  noise is a candidate. Not graphed: stateful components (Nose-Hoover, barostats), constraints, variable cells.
+- Tried and not kept (round 7, `md-engine-graph`, A100, same-node interleaved runs):
+  the whole step in ONE graph, engine call included (`compute_torch` queued its pipeline inside the step graph's
+  capture, no staging, no engine graph; trajectories bit-identical, tests passed): GPU busy time per step -0.02 ms at
+  Si 64 and -0.04 at 135 (copies and graph gaps), but the engine's own graph is updated in place after a rebuild
+  (`cudaGraphExecUpdate`, ~0.3 ms) while the fused graph must be captured and instantiated again with the integrator
+  halves (4.2 ms at 135 atoms), so wall time per step went 1.08 -> 1.48 at 135 atoms and 0.66 -> 0.68 at Si 64 (job
+  61241088; rebuilds every 23-50 steps). It pays only for lists that live for hundreds of steps. The static IO that
+  gives the engine's own graph the caller's buffers (kept) takes the copies without the recapture.
+  `_plan_chunk` safety factor 1.5 -> 1.0 / 1.25 / 2.0 (`TM_MD_PLAN_MARGIN`, trajectories unchanged by construction): Si 64
+  0.583 -> 0.576 / 0.574 / 0.573, 135 0.998 -> 0.989 / 0.993 / 1.005, 8 x 60 1.896 -> 1.891 / 1.891 / 1.903 (job 61247656):
+  within 1.4%. Hiding the chunk-end sync (launching chunk k + 1 before reading chunk k, undoing both on a failure):
+  not built. Wall minus GPU-busy time per step is 0.04-0.06 ms at 64-135 atoms and the rebuild windows alone account
+  for it (0.02-0.043 rebuilds per step x 1.75-2 ms), so the ~6 chunk-end bubbles per rebuild interval are below 1%
+  of the step; a speculative second chunk would also need the next chunk's length from a predicted skin bound.
 - Tried and not kept (W4, job 61199857, 256 relaxations, before -> after): CUDA-graph replay of the relaxation cell
   filter's `expm` and `cell_gradient` and of the FIRE step (host time per step 3.2 -> 1.7 ms for the cell filter,
   0.76 -> 0.51 ms for FIRE, but steps/s FIRE + ExpCell fp32 110.9 -> 112.1, fp64 84.4 -> 86.2, NoCell 153.7 -> 153.2:

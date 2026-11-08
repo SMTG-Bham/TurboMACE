@@ -137,6 +137,11 @@ class CudaEngine {
   void prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t sender,
                      uintptr_t receiver, uintptr_t image_shifts, int64_t nl_version, uintptr_t stream);
   bool graph_owned() const;  // the current graph keeps its own image shifts
+  // Static IO for the next compute() calls (until set false): the caller promises to pass the same position, output
+  // and cell buffers every call with a given graph version, so the engine's captured graph uses them directly instead of
+  // staging the positions and cells in and the outputs out (four device copies fewer per call). Results are the same.
+  // Ignored (staged as usual) with node inputs, node energies or a graph without its own image shifts.
+  void set_static_io(bool on);
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
   void release_workspace();
@@ -277,6 +282,11 @@ class CudaEngineF32 {
   void prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t sender,
                      uintptr_t receiver, uintptr_t image_shifts, int64_t nl_version, uintptr_t stream);
   bool graph_owned() const;  // the current graph keeps its own image shifts
+  // Static IO for the next compute() calls (until set false): the caller promises to pass the same position, output
+  // and cell buffers every call with a given graph version, so the engine's captured graph uses them directly instead of
+  // staging the positions and cells in and the outputs out (four device copies fewer per call). Results are the same.
+  // Ignored (staged as usual) with node inputs, node energies or a graph without its own image shifts.
+  void set_static_io(bool on);
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
   void release_workspace();

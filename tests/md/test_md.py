@@ -370,13 +370,22 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, precision, nam
               trajectory_interval=10, seed=4, noise=noise, return_stats=True)
     runs = {}
     monkeypatch.setenv("TM_MD_SYNC", "16")
-    for g in ("0", "1"):
-        monkeypatch.setenv("TM_MD_GRAPH", g)
-        runs[g] = md(structures, tm, **kw)
-    (a, sa), (b, sb) = runs["0"], runs["1"]
-    assert sa.graph_chunks == 0 and sb.graph_chunks > 0 and sb.replays > 0 and 1 < sa.rebuilds == sb.rebuilds
-    assert sa.replays == sb.replays and sa.steps == sb.steps
-    for x, y in zip(a, b):
-        assert np.array_equal(x.atoms.positions, y.atoms.positions)
-        assert np.array_equal(x.atoms.get_velocities(), y.atoms.get_velocities())
-        assert x.log.tobytes() == y.log.tobytes() and np.array_equal(x.trajectory, y.trajectory)
+    # eager chunks; the graphs; the graphs with eager single steps (TM_MD_GRAPH_SINGLE=0); without the rebuild caches
+    # (TM_MD_REBUILD_CACHE=0); without the engine's static IO (TM_STATIC_IO=0)
+    for name_, env in (("0", {"TM_MD_GRAPH": "0"}), ("1", {}), ("nosingle", {"TM_MD_GRAPH_SINGLE": "0"}),
+                       ("nocache", {"TM_MD_REBUILD_CACHE": "0"}), ("nostatic", {"TM_STATIC_IO": "0"})):
+        for k_ in ("TM_MD_GRAPH", "TM_MD_GRAPH_SINGLE", "TM_MD_REBUILD_CACHE", "TM_STATIC_IO"):
+            monkeypatch.delenv(k_, raising=False)
+        for k_, v_ in env.items():
+            monkeypatch.setenv(k_, v_)
+        runs[name_] = md(structures, tm, **kw)
+    (a, sa) = runs["0"]
+    assert sa.graph_chunks == 0
+    for key in ("1", "nosingle", "nocache", "nostatic"):
+        b, sb = runs[key]
+        assert sb.graph_chunks > 0 and sb.replays > 0 and 1 < sa.rebuilds == sb.rebuilds
+        assert sa.replays == sb.replays and sa.steps == sb.steps
+        for x, y in zip(a, b):
+            assert np.array_equal(x.atoms.positions, y.atoms.positions)
+            assert np.array_equal(x.atoms.get_velocities(), y.atoms.get_velocities())
+            assert x.log.tobytes() == y.log.tobytes() and np.array_equal(x.trajectory, y.trajectory)

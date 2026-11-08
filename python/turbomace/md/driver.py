@@ -484,20 +484,25 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
     # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph)
     virial_always = kind == "cuda"
+    rb_cache = not varies_cell and _rebuild_cache_on()
 
-    def evaluate(b, rebuild, virial, exact=True):
+    def evaluate(b, rebuild, virial, exact=True, probe=True, out=None):
         """Forces at the current positions. ``exact=False`` (inside a speculative chunk) leaves ``b.bad`` to
         :func:`_bad_of` and returns a cheap non-finite probe instead (a 0-d tensor that is non-finite if the energy
-        or a force is; it may also overflow for huge finite values, which only costs a replay)."""
+        or a force is; it may also overflow for huge finite values, which only costs a replay). ``out``: the step
+        graphs' static output buffers (energy, forces, virial), which the engine then writes directly."""
         if rebuild or b.nl is None:
             b.nl = None  # the old list is not needed while the new one is built (about 20 bytes per edge)
-            b.nl = build_graph(tm, b.pos, b.cell, b.pbc, b.system, b.S, r_list, fixed_cell=not varies_cell)
+            b.nl = build_graph(tm, b.pos, b.cell, b.pbc, b.system, b.S, r_list, fixed_cell=not varies_cell,
+                               cache=b.rb_cache if rb_cache else None)
             stats.rebuilds += 1
         nl = b.nl
         kw = _dispersion_inputs(tm, charges, b.cell, b.pbc, b.items)
         edges, graph_kw = graph_inputs(tm, nl, b.species, b.system32, b.cell, b.S)
         kw.update(graph_kw)
         virial = virial or (virial_always and b.any_periodic)
+        if out is not None:
+            kw["out"] = (out[0], out[1], out[2] if virial else None)
         res = tm.compute_torch(b.pos, b.species, b.system32, *edges, b.S, nl["version"], forces=True, virial=virial,
                                **kw)
         b.energy, b.forces = res["energy"], res["forces"]
@@ -507,7 +512,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             stepper.constrain_forces(b)
         if not exact:
             b.bad = None
-            return b.energy.sum() + b.forces.sum()
+            return b.energy.sum() + b.forces.sum() if probe else None
         b.bad = _bad_of(b)
         return None
 
@@ -648,6 +653,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         gen = torch.Generator(device=dev)
         gen.manual_seed(cfg["seed"] * 1_000_003 + stats.batches)
         b.gen = gen
+        b.rb_cache = {"nl": {}, "ref": {}}  # host preparation of the rebuilds of a fixed cell (build_graph)
         b.x0.copy_(b.pos)
         b.v0.copy_(b.vel)
         b.c0 = b.cell.clone()
@@ -678,6 +684,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         single = True   # the next step syncs on its own (the first step, and a step that undid a chunk)
         plan_k = 1      # chunk length planned at the last sync
         last_sync = (b.step, 0.0, b.step)  # (step, bound) at the last sync, and the last rebuild step
+        graph_single = _graph_single_on()
         sg, sg_on = None, (speculate and _step_graph_on(kind) and not varies_cell and not stateful
                            and all(c.graph_safe for c in cfg["ensemble"].components))
         while b.step < steps:
@@ -687,6 +694,63 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 if cfg["callback"] is not None:  # callbacks sync anyway: end chunks there, on verified steps
                     k = min(k, log_every - b.step % log_every)
             single = False
+            if k == 1 and sg_on and graph_single:
+                # one step on the captured graphs, the sync before its evaluation as in the eager single step below,
+                # but with the whole integrator half in a graph launch; a rebuild (the step's skin bound is out) is
+                # done right here from the positions the graph just produced (no undo, no second integrator half)
+                try:
+                    if sg is None:
+                        sg = StepGraph(b, stepper, sync_max, r_list)
+                    sg.begin(b)
+                except Exception as exc:  # the capture failed: this run takes the eager steps
+                    import warnings
+
+                    warnings.warn(f"MD step graph not used ({type(exc).__name__}: {exc}); TM_MD_GRAPH=0 silences this")
+                    sg_on = False
+                    sg = None
+                    continue
+                gst0 = b.gen.get_state() if b.gen is not None else None
+                sg.pre()
+                nxt = b.step + 1
+                log_now = nxt % log_every == 0 or nxt == steps
+                vmax = torch.linalg.vector_norm(b.vel, dim=1).amax()
+                status = torch.cat([sg.checks(1), vmax[None]]).cpu().numpy()  # the step's one sync
+                stats.host_syncs += 1
+                if math.isfinite(status[1]):
+                    rebuild = not status[0] < cfg["skin"]
+                    try:
+                        evaluate(b, rebuild, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
+                                 out=sg.outputs)
+                    except RuntimeError as exc:
+                        if not _is_cuda_oom(kind, exc):
+                            raise
+                        outcome = "oom"
+                    if outcome == "oom":
+                        sg.restore(b, 0)  # requeue from the state before this step
+                        b.x0.copy_(b.pos)
+                        b.v0.copy_(b.vel)
+                        b.c0.copy_(b.cell)
+                        b.bad = None
+                        if gst0 is not None:
+                            b.gen.set_state(gst0)
+                        break
+                    sg.post()
+                    b.step = nxt
+                    stats.steps += 1
+                    stats.atom_steps += b.n_atoms
+                    if log_now:
+                        record(b)
+                    if traj_every and nxt % traj_every == 0:
+                        b.frames.append((nxt, b.pos.to("cpu", non_blocking=True)))
+                    last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if rebuild else float(status[0]),
+                                                    float(status[2]), cfg)
+                    continue
+                # the evaluation before this step was not finite: back to before it, the eager step below drops
+                # the structures that went bad
+                sg.restore(b, 0)
+                if gst0 is not None:
+                    b.gen.set_state(gst0)
+                b.bad = None
             if k == 1:  # one step, one sync
                 b.x0.copy_(b.pos)
                 b.v0.copy_(b.vel)
@@ -745,9 +809,9 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                         gst.append(b.gen.get_state() if b.gen is not None else None)
                         n_logs.append(len(b.logs))
                         n_frames.append(len(b.frames))
-                        sg.pre()
                         nxt = b.step + 1
                         log_now = nxt % log_every == 0 or nxt == steps
+                        sg.pre()
                         if i == k - 1:
                             vmax = torch.linalg.vector_norm(b.vel, dim=1).amax()
                             status = torch.cat([sg.checks(k), vmax[None]]).cpu().numpy()  # the chunk's one sync
@@ -756,8 +820,8 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                                                                       and math.isfinite(status[2 * j + 1]))), None)
                             if fail is not None:
                                 break
-                        evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False)
-                        sg.after_eval(b)
+                        evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
+                                 out=sg.outputs)
                         sg.post()
                         b.step = nxt
                         stats.steps += 1
@@ -920,6 +984,23 @@ def _plan_chunk(last_sync, step, bound, vmax, cfg):
         return (step, bound, s_reb, interval), 1
     k = int(margin / (1.5 * growth)) if growth > 0 else 1 << 30
     return (step, bound, s_reb, interval), max(1, k)
+
+
+def _rebuild_cache_on():
+    """``TM_MD_REBUILD_CACHE``: a fixed-cell run keeps the host-side preparation of its neighbour searches and skin
+    references between rebuilds (default on; ``0`` for A/B; the lists and trajectories are the same bit for bit)."""
+    import os
+
+    return not os.environ.get("TM_MD_REBUILD_CACHE", "").strip().startswith("0")
+
+
+def _graph_single_on():
+    """``TM_MD_GRAPH_SINGLE``: the single steps between speculative chunks (the first step, the steps after an undone
+    chunk or a short plan, rebuild steps) also replay the step graphs (default on; ``0`` for the eager single step,
+    A/B; trajectories are the same bit for bit)."""
+    import os
+
+    return not os.environ.get("TM_MD_GRAPH_SINGLE", "").strip().startswith("0")
 
 
 def _step_graph_on(kind):

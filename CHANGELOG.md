@@ -6,6 +6,34 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Small cells: single steps, rebuilds and static IO in the MD step graphs (round 7, `md-engine-graph`)
+
+- **`TM_MD_GRAPH_SINGLE`** (default on): the single steps between speculative chunks (the first step, steps after an
+  undone chunk or a short plan, and the rebuild steps themselves) replay the step graphs. The step syncs on the graph's
+  skin bound and probe as before; if the bound is out, the neighbour list is rebuilt right there from the positions the
+  graph just produced, instead of undoing the chunk's last step and taking it again eagerly (about 50 kernels from
+  Python, a second skin check and sync).
+- **`TM_MD_REBUILD_CACHE`** (default on, fixed cell): `build_graph(cache=...)` keeps the host-side preparation of the
+  neighbour search (cell checks, inverse cells, bin tables, the clamped system index, `neighbors._cuda_nl_search(prep=...)`)
+  and of `skin_reference(cache=...)` (cell checks, inverse cell, mode; four host syncs) for the batch. A rebuild's host time
+  at 135 atoms went from 3.5 ms to 1.75 ms together with the single-step change (timeline job 61247558). Same lists.
+- **`TM_STATIC_IO`** (default on): `compute_torch(..., out=...)` takes the results into given buffers and calls the new
+  `set_static_io`: the engine's captured graph then reads the positions and cells and writes the energy, forces and
+  virial in the caller's buffers (same addresses every call, part of the graph's key) instead of staging them in and
+  out (four device copies per call; the step graph's three result copies are gone). Owned graphs without node inputs
+  only.
+- Per step, A100, interleaved on one node, median of 9 (job 61248046), main -> all three, fp32 / fp64 ms: Si 64
+  0.595 -> 0.549 / 0.748 -> 0.704; SrTiO3 135 1.034 -> 0.962 / 1.366 -> 1.291; 8 x 60 1.945 -> 1.862 / 3.150 -> 3.066;
+  SrTiO3 1080 3.518 -> 3.445 / 5.773 -> 5.692 (each switch alone: single -2.1% / -1.7% at Si 64 / 135 in fp32, cache -3.3% /
+  -3.7%, static IO -2.5% / -1.7%; single and static IO are each under 3% and are kept for what they do together). The
+  step is now 35% / 22% / 12% / 9% above the engine call in fp32 (job 61248374), no case slower, `bench.suite` cuda
+  config: no case moved more than 1.1% (att-64 +0.4%, density-64 0.0%, e2e-64 +1.1%, noise).
+- Trajectories, lists and logs are bit-identical to `TM_MD_GRAPH=0` and to each switch off (`test_cuda_step_graph_is_bit_identical`
+  now runs five variants). Tried and not kept (one graph with the engine call inside, the chunk-end safety factor, hiding
+  the chunk-end sync): `TODO.md`.
+- `tests/md/test_driver_graph.py::test_prepare_failure_keeps_edges_for_retry` fails in the full tests/md run (job 61248374): it passes `species=None` to `graph_inputs`, whose
+  unchanged round-6 line `_release_cached(tm, len(species))` raises a `TypeError`; not touched here (not run on main).
+
 ### Small cells: MD step graphs and one forces + virial launch (round 6, `small-md`)
 
 - **`TM_MD_GRAPH`** (default on, CUDA). A speculative MD chunk issued ~60 tiny kernels per step from Python

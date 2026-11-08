@@ -174,7 +174,9 @@ inside such a run of steps, the steps from the failing one on are taken again on
 (`MDStats.replays` counts these), so the trajectory is exactly the one of a check after every step
 (`TM_MD_SYNC=1`). A `callback` still sees every log step.
 For `NVE`, `Langevin`, `Bussi` and `Berendsen` at a fixed cell the integrator half of those steps is replayed as CUDA
-graphs (`TM_MD_GRAPH=0` turns it off): same trajectory bit for bit, 30% shorter steps for 64 atoms in fp32.
+graphs (`TM_MD_GRAPH=0` turns it off): same trajectory bit for bit, 30% shorter steps for 64 atoms in fp32. The single steps
+between chunks (a rebuild is one) replay them too, and a fixed-cell run keeps the host-side preparation of its neighbour
+searches between rebuilds (`TM_MD_GRAPH_SINGLE`, `TM_MD_REBUILD_CACHE`; same trajectories).
 
 ## Constraints
 

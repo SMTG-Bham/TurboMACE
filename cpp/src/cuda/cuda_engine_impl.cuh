@@ -273,6 +273,8 @@ struct CudaEngineImpl {
   cudaEvent_t ev_in = nullptr, ev_out = nullptr;
   int64_t gkey[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
   int64_t gwarm[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+  bool static_io = false;  // CudaEngine::set_static_io
+  int64_t gio[5] = {0, 0, 0, 0, 0};  // the position, energy, force, virial and cell addresses the captured graph uses (static IO)
   DBuf<double> st_pos, st_shift, st_en, st_fo, st_vi, st_ne;
   void drop_graph() {
     if (gexec) cudaGraphExecDestroy(gexec);
