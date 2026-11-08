@@ -12,6 +12,7 @@ from __future__ import annotations
 import operator
 import os
 import re
+import sys
 import warnings
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence
@@ -34,7 +35,7 @@ _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-
 # SrTiO3) and its 20-byte list stays alive while the engine builds its graph (24 bytes per edge at that peak), so
 # the engine's workspace is kept when this much per edge (estimated from its last graph) is free; otherwise it is
 # released (the arena is then allocated again, about 1.2 s at 12M atoms). TM_NL_RELEASE=1: always release.
-_LIST_BYTES_PER_EDGE = 64
+_LIST_BYTES_PER_EDGE = int(os.environ.get("TM_NL_BYTES_PER_EDGE", "64") or 64)
 
 
 def _release_for_list(engine, n_atoms, device=None):
@@ -50,6 +51,10 @@ def _release_for_list(engine, n_atoms, device=None):
                 edges = 1.05 * e_prev * n_atoms / n_prev
                 free, _ = torch.cuda.mem_get_info(device)
                 free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+                if os.environ.get("TM_DEBUG"):
+                    need = _LIST_BYTES_PER_EDGE * edges + (1 << 30)
+                    print(f"neighbour list: free {free / 2**30:.1f} GiB, estimate {need / 2**30:.1f} GiB "
+                          f"({_LIST_BYTES_PER_EDGE} B x {edges:.3g} edges)", file=sys.stderr)
                 if free >= _LIST_BYTES_PER_EDGE * edges + (1 << 30):
                     return
         except Exception:  # noqa: BLE001 - no estimate: release as before
@@ -58,6 +63,35 @@ def _release_for_list(engine, n_atoms, device=None):
 
 
 _MiB = 1 << 20
+
+
+class _StageMarks:
+    """TM_PROFILE: wall time of the host stages of :meth:`TurboMACE.compute` on CUDA (synchronised at each mark)."""
+
+    def __init__(self, device):
+        import time
+
+        self.on = os.environ.get("TM_PROFILE", "") not in ("", "0")
+        self.device, self.rows, self.time = device, [], time
+        self.t = self._now()
+
+    def _now(self):
+        if not self.on:
+            return 0.0
+        import torch
+
+        torch.cuda.synchronize(self.device)
+        return self.time.perf_counter()
+
+    def __call__(self, name):
+        if self.on:
+            now = self._now()
+            self.rows.append((name, now - self.t))
+            self.t = self._now()
+
+    def report(self):
+        if self.on:
+            print("compute stages: " + ", ".join(f"{n} {1e3 * s:.0f} ms" for n, s in self.rows), file=sys.stderr)
 
 
 def default_spline_budget(device: str = "cpu") -> int:
@@ -897,6 +931,7 @@ class TurboMACE:
         from .neighbors import batched_neighbor_list
 
         dev = torch.device(self.device)
+        marks = _StageMarks(dev)
         S = len(atoms_list)
         counts = np.fromiter((len(a) for a in atoms_list), dtype=np.int64, count=S)
         species = self.species_of(np.concatenate([a.numbers for a in atoms_list]))
@@ -905,18 +940,23 @@ class TurboMACE:
         cell = torch.as_tensor(np.stack([a.cell.array for a in atoms_list]), **f64)
         pbc = torch.as_tensor(np.stack([a.pbc for a in atoms_list]), dtype=torch.bool, device=dev)
         system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
+        marks("setup")
         _release_for_list(self.engine, len(pos), dev)  # the new list must fit next to the engine's graph (#32)
+        marks("release")
         mode = int(getattr(self.engine, "regen_edges", 0))
         regen = mode == 1 or (mode < 0 and len(pos) >= _CUDA_RELEASE_CACHE_ATOMS)
         cells = {} if regen else None  # the search's cell list, for edges regenerated per tile (#35)
-        snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, self.r_max, system, S, compact=True, cells=cells)
-        del esys  # the engine forms the shifts from the int32 image indices and the cells (#31)
+        snd, rcv, _, sh = batched_neighbor_list(pos, cell, pbc, self.r_max, system, S, compact=True, cells=cells,
+                                               with_system=False)  # the engine forms the shifts from the int32 image
+        # indices and the cells (#31): no per-edge system array
+        marks("neighbour list")
         species_t, system32 = torch.as_tensor(species, device=dev), system.to(torch.int32)
         version = next_graph_version()
         # the engine keeps its own copy of the graph and image indices (#32): free the list before the
         # engine sizes its buffers
         self.prepare_graph(species_t, system32, snd, rcv, sh, S, version)
         del snd, rcv, sh
+        marks("prepare graph")
         if cells:
             self.set_cell_list(cells)
         del cells
@@ -924,13 +964,18 @@ class TurboMACE:
             # The engine allocates with cudaMalloc, which cannot reuse blocks torch's caching allocator keeps
             # from building the neighbour list; give them back first on large systems.
             torch.cuda.empty_cache()
+        marks("cell list, cache")
         extra = dict(cells=cell.contiguous())
         if self.dispersion is not None:
             extra.update(pbc=pbc, total_charges=self.dispersion.charges_from_atoms(atoms_list))
         res = self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
                                  node_energy=node_energy, **extra)
-        return {k: v.cpu().numpy() for k, v in res.items()}
+        marks("engine")
+        out = {k: v.cpu().numpy() for k, v in res.items()}
+        marks("results")
+        marks.report()
+        return out
 
     def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):
         """Evaluate a graph built for ``atoms_list`` and convert the result like :meth:`compute`."""
