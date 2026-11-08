@@ -162,6 +162,7 @@ TurboMACE. Keep them in a venv layered on the development environment:
 ```bash
 .conda/dev/bin/python -m venv --system-site-packages .conda/ref
 .conda/ref/bin/pip install ipi pymbar     # tested: ipi 3.3.1, pymbar 4.0.3
+.conda/ref/bin/pip install -r docs/requirements.txt pyflakes   # optional: docs build, lint
 TM_IPI=$PWD/.conda/ref/bin/i-pi TM_PIMD_MODEL=~/.cache/mace/MACE-OFF23_small.tmace \
     .conda/dev/bin/python -m pytest -q -m slow tests/pimd/test_pimd_ipi.py
 ```

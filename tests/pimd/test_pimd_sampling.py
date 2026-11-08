@@ -14,7 +14,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap
+from support.pimd_helpers import HarmonicTrap, NaNLater
 from support.relax_helpers import LJCalculator, LJModel, argon_cluster
 from turbomace import units
 from turbomace.pimd import PILE, pimd, read_log
@@ -204,26 +204,10 @@ def test_periodic_restart_agrees(tmp_path):
     np.testing.assert_allclose(again.log["conserved"], ref.log["conserved"], rtol=1e-11)
 
 
-class _NaNLater(HarmonicTrap):
-    """Energies of systems holding helium become NaN after ``after`` calls."""
-
-    def __init__(self, after):
-        super().__init__(K_TRAP)
-        self.after = after
-
-    def compute_torch(self, positions, species, system, *a, **k):
-        out = super().compute_torch(positions, species, system, *a, **k)
-        if self.calls > self.after:
-            bad = torch.zeros(out["energy"].shape[0], dtype=torch.bool).index_fill_(
-                0, system.long()[species == 2], True)
-            out["energy"] = torch.where(bad, float("nan"), out["energy"])
-        return out
-
-
 def test_non_finite_walker_stops_alone():
     walkers = [Atoms("H2", positions=[[0, 0, 0], [0.5, 0, 0]]), Atoms("HeH", positions=[[0, 0, 0], [0.5, 0, 0]]),
                Atoms("H2", positions=[[0, 0, 0], [0, 0.5, 0]])]
-    res = pimd(walkers, _NaNLater(after=10), beads=3, steps=30, seed=1, log_interval=5)
+    res = pimd(walkers, NaNLater(after=10), beads=3, steps=30, seed=1, log_interval=5)
     assert [r.failed for r in res] == [False, True, False]
     assert res[1].steps == 9 and res[0].steps == res[2].steps == 30
     assert np.isfinite(res[1].beads).all()
