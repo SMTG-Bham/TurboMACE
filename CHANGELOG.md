@@ -6,6 +6,34 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Batched relaxation throughput (W4 round 3)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, 256 mixed 2-40-atom structures, fmax 0.05, refill auto), before -> after
+in one job (61205476), structure steps per second, mean of two runs (GPU utilisation from `nvidia-smi`):
+
+| case | fp32 | fp64 |
+| --- | --- | --- |
+| L-BFGS, ExpCell | 1906 -> 2413 (1.27x; GPU 63-66% -> 77-79%) | 1574 -> 1933 (1.23x; 64-78% -> 82-83%) |
+| FIRE, ExpCell | 4771 -> 5118 (1.07x) | 3694 -> 3822 (1.03x) |
+| L-BFGS, NoCell | 2620 -> 3181 (1.21x) | 2207 -> 2563 (1.16x) |
+| FIRE, NoCell (unchanged path) | 6161 -> 6128 | 4376 -> 4349 |
+| BFGS / FIRE2, ExpCell | 4201 -> 5003 (1.19x) / 4472 -> 4803 (1.07x) | |
+
+- **The unconstrained `ExpCell` (and `FrechetCell`) cell algebra replays as CUDA graphs** (`filters._exp_geometry`,
+  `_exp_forces`: the per-system `expm`, cell, Frechet-derivative gradient and volume, about 150 tiny kernels per step).
+  A strain mask or constraint runs op by op as before (its projection builds tensors from host data). The replay
+  gives the bits of the same operations on the padded batch; against the unpadded batch the cell forces agree to
+  rounding (1e-13 relative is tested), since the batch size can change the order of torch's per-system 3x3
+  reductions, as any other batch composition does (`tests/relax/test_relax_graphed.py`).
+- **Graphed relaxation calls are padded to bucket shapes** (`TM_PY_GRAPH_PAD=0` for A/B). Every refill changes the
+  batch's rows and systems, so each refill used to capture new graphs (117-125 captures per 256-structure L-BFGS run,
+  ~20 ms of host time each refill). The L-BFGS step now runs on rows padded to 2 buckets per octave and systems to a
+  power of two (`_graphed.bucket`, `pad0`; the padding rows form one extra system that is never live), the cell
+  algebra on systems padded with identity cells; outputs are cut back. A run captures ~15-20 graphs, a later run in
+  the same process almost none. The L-BFGS step is bit-identical to the unpadded call (CUDA test).
+- Tried and not kept: pipelining the relaxation step (engine call queued before the status is read, undone when a
+  rebuild was due). Correct, but slower with a variable cell, where 29% of the steps ask for a rebuild; see TODO.
+
 ### Per-step overhead of batched MD and relaxation (W4)
 
 Measured on an A100-80 (MACE-OMAT-0 medium; MD: NVT Langevin, 1 fs, skin 0.5 A, log every 10 steps; relaxation:

@@ -60,7 +60,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from .._graphed import graphed
+from .._graphed import ROW_STEPS, SYS_STEPS, bucket, graphed, pad0, padding_on
 from .._validation import number
 
 # names of make_optimizer (internal)
@@ -388,8 +388,26 @@ def _layout_call(core, lay, *args):
     (:mod:`turbomace._graphed`; the same kernels, so the same bits). Distributed layouts reduce over the ranks and
     run directly."""
     if type(lay) is Layout:
+        if padding_on(lay.row_sys):
+            return _padded_call(core, lay, *args)
         return _graphed_core(core, lay.row_sys, lay.n_sys, *args)
     return core(lay, *args)
+
+
+def _padded_call(core, lay, state, x, f, live, p):
+    """``core`` on rows and systems padded to bucket sizes, so a refill that changes the batch's shape mostly reuses a
+    captured graph instead of capturing a new one (W4). The padding rows (zeros) form one extra, never-live system,
+    so every real system sees the same values and sums as unpadded; the outputs are cut back."""
+    R, S = x.shape[0], lay.n_sys
+    Rb, Sb = bucket(R, ROW_STEPS), bucket(S + 1, SYS_STEPS)
+    row_sys = torch.cat([lay.row_sys, lay.row_sys.new_full((Rb - R,), Sb - 1)])
+    hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev = state
+    st = (pad0(hs, Rb, dim=1), pad0(hy, Rb, dim=1), pad0(hrho, Sb, dim=1), pad0(hgamma, Sb, dim=1),
+          pad0(hvalid, Sb, dim=1), pad0(prev_x, Rb), pad0(prev_g, Rb), pad0(has_prev, Sb))
+    out = _graphed_core(core, row_sys, Sb, st, pad0(x, Rb), pad0(f, Rb), pad0(live, Sb), p)
+    hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev, dr = out
+    return (hs[:, :R], hy[:, :R], hrho[:, :S], hgamma[:, :S], hvalid[:, :S], prev_x[:R], prev_g[:R], has_prev[:S],
+            dr[:R])
 
 
 def _flat(args):
