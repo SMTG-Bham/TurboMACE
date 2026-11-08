@@ -6,6 +6,18 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Fix: the gH buffer was dropped from the second `compute()` on near-full devices
+
+- At 1M atoms fp32 (A100-80) the per-edge gH buffer (`TM_CONV_GHBUF`, in receiver blocks of 4096 rows) was chosen
+  by the first `compute()` but every later call logged "142.44 GiB (74.7M edges) -> off" and ran the sender
+  kernels (`conv_send_jit`, 656 ms of 2.6 s). Not `row_ptr_h` (it is kept, `rp` was true on every call): the room.
+  `choose_ghbuf` counts the graph arrays and the block lists in its estimate of the plan but the next call finds them
+  allocated, so `cudaMemGetInfo` showed 1-2 GiB less and the margin (0.03 GiB) was gone. Those buffers
+  (`g.sender/receiver/send_edges32/edge_perm/sys_edges`, the image shifts, `c_snodes/c_sedges/c_sptr`) now count as
+  reusable room, so the decision is the same on every call (untiled plans; tiled ones use `tiled_need`, unchanged).
+  `memory_report()["conv_gh_room"]` is the room last measured. 1M fp32 `compute()` 2576 -> 2275 ms. Regression test
+  `test_ghbuf_choice_stable_across_calls` (device-built graph, block lists held and not held: same room, buffer on).
+
 ### Tiled layers keep their conv chain's output in host memory instead of replaying it (W2 round 5)
 
 - **Host keep** (`TM_TILE_HOST`, default automatic; `TM_TILE_HOST=0` for the old replay). A tiled layer whose

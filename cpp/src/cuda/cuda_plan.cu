@@ -1055,11 +1055,17 @@ bool CudaEngineImpl::choose_ghbuf(int64_t N, int64_t Ne, bool grads) {
   const DValue& Yv = values[size_t(Y_id)];
   const int64_t nY = Yv.cols, fsz = int64_t(sizeof(fp));
   size_t free_b = 0, total_b = 0;
+  auto graph_held = [&] {  // graph arrays and block lists kept from the last call: free memory does not show them, but `need` counts them
+    return bytes(g.sender) + bytes(g.receiver) + bytes(g.send_edges32) + bytes(g.edge_perm) + bytes(g.sys_edges) + bytes(g.ishp) +
+           bytes(g.ish8) + bytes(g.ish32) + bytes(c_snodes) + bytes(c_sedges) + bytes(c_sptr);
+  };
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
                        bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + rex_held(*this) + loc_held() + bytes(gh_edge);
+                       bytes(tile_dvec) + rex_held(*this) + loc_held() + bytes(gh_edge) +
+                       (rows ? 0 : graph_held());
   const double avail = 0.85 * double(int64_t(free_b) + held);
+  gh_room = int64_t(free_b) + held;  // reported (memory_report: conv_gh_room)
   const int64_t need = rows ? tiled_need(N, Ne, grads, rows)
                             : plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
                                   conv_loc_bytes(*this, Ne);

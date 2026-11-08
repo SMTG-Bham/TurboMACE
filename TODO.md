@@ -283,6 +283,12 @@ this section; the finished parts are in `CHANGELOG.md`.
   sender pass (`TM_CONV_FUSE`, #23) only pays with three channels per thread: with two (C = 128) the receiver
   kernel's extra registers cost more than the sender pass (OMAT-0 1080 atoms fp32 4.14 -> 4.52 ms, 8640 atoms
   21.8 -> 27.3 ms);
+- (open, found with the gH buffer fix) the other untiled/tiled choosers in `cuda_plan.cu` (`choose_checkpoint`,
+  `choose_keep`, `choose_geo`, `choose_hkeep`, tile sizing) build `avail` from `cudaMemGetInfo` plus the same `held`
+  sum, which leaves out the graph arrays and block lists a device-built graph keeps between calls, while their
+  estimates count them: near the capacity limit a second call can see 1-2 GiB less room than the first (the gH
+  buffer was the visible case, `choose_ghbuf` now adds them back). Share one `held` helper and compare the choices
+  of call 1 and call 2 on the 10M fp32 / 1M fp64 probes before changing them (tile sizes would move).
 - two channels per thread in the conv kernels (E22 above);
 - fusing the small elementwise kernels (add, act, bias, energy axpys) into their neighbours was not tried (W3): at
   1080 atoms they are a few us each (fwd add 0.007, act 0.007 ms) and the 70 non-GEMM, non-conv kernels together
