@@ -28,6 +28,32 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   (job 61232117). Results agree with the two kernels to rounding.
 - The graph replay for batched MD above 256 atoms asked for in TODO was already the default (`TM_GRAPH_MAX` 1280).
 
+### MD and relaxation rebuilds no longer starve the tiled plan of memory (round 6)
+
+- At 10M atoms a skin-list `md` step took 33.6 s against 30.1 s for `compute()`. Not the 27% more edges of the 0.5 A skin
+  (skin 0.1, 0.74e9 edges, took 32.8 s), but memory: `compute()` returns torch's cached neighbour-search blocks before
+  the engine sizes its buffers, the MD/relax rebuild did not, so the choosers saw 10 GB less and picked the host offload
+  of H (no host keep, replayed conv in every tile) and no per-edge dE/dH buffer. `build_graph` users now call
+  `torch.cuda.empty_cache()` once the engine owns the graph (from 2^20 atoms; `TM_MD_EMPTY_CACHE=0` for the old
+  behaviour): 33.6 -> 30.9 s per step, 238 of 306 tiles host-kept like `compute()` (jobs 61230427, 61231248).
+- The per-edge system array (4 bytes per edge) is no longer made when the engine takes the graph (`compute()`, `md`,
+  `relax` rebuilds on CUDA; `batched_neighbor_list(..., with_system=False)`).
+- `TM_MD_REGEN=1` (off): hand the cell list to MD graphs; measured 4% slower per step at 10M atoms.
+- `TM_PROFILE=1` prints the host stages of `compute()` (`compute stages:` line); `TM_NL_BYTES_PER_EDGE` and a
+  `TM_DEBUG` line for the keep-the-arena decision.
+
+### Fix: the gH buffer was dropped from the second `compute()` on near-full devices
+
+- At 1M atoms fp32 (A100-80) the per-edge gH buffer (`TM_CONV_GHBUF`, in receiver blocks of 4096 rows) was chosen
+  by the first `compute()` but every later call logged "142.44 GiB (74.7M edges) -> off" and ran the sender
+  kernels (`conv_send_jit`, 656 ms of 2.6 s). Not `row_ptr_h` (it is kept, `rp` was true on every call): the room.
+  `choose_ghbuf` counts the graph arrays and the block lists in its estimate of the plan but the next call finds them
+  allocated, so `cudaMemGetInfo` showed 1-2 GiB less and the margin (0.03 GiB) was gone. Those buffers
+  (`g.sender/receiver/send_edges32/edge_perm/sys_edges`, the image shifts, `c_snodes/c_sedges/c_sptr`) now count as
+  reusable room, so the decision is the same on every call (untiled plans; tiled ones use `tiled_need`, unchanged).
+  `memory_report()["conv_gh_room"]` is the room last measured. 1M fp32 `compute()` 2576 -> 2275 ms. Regression test
+  `test_ghbuf_choice_stable_across_calls` (device-built graph, block lists held and not held: same room, buffer on).
+
 ### Tiled layers keep their conv chain's output in host memory instead of replaying it (W2 round 5)
 
 - **Host keep** (`TM_TILE_HOST`, default automatic; `TM_TILE_HOST=0` for the old replay). A tiled layer whose

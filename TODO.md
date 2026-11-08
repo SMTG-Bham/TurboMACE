@@ -88,6 +88,21 @@ notebook up to early November 2026.
       holds the driver while the call runs); the remaining replay of node_div/elem_linear (2% at 400k atoms; keeping
       the symcon input too would double the PCIe traffic); the arena's cudaMalloc after each release at 10-12M atoms (the idle arena could hold the
       neighbour search's output between calls); geometry recomputed per tile and layer in both passes.
+      Round 6 (10.0M atoms, host keep budget default): the MD step was 12.7% slower than compute() because the
+      rebuild kept torch's cached search blocks (fixed, CHANGELOG: 33.6 -> 30.9 s per step; the 27% more skin edges
+      cost little, the conv skips past-cutoff edges: skin 0.5/0.3/0.1 = 33.6/33.1/32.8 s before the fix). Host stages of
+      a compute() call (`compute stages`, job 61231428): setup 0.14 s, neighbour list 1.6 s (the search kernels alone
+      0.53 s, job 61235360; the rest is torch's cudaMalloc of the 15 GB list after the arena was freed), prepare_graph
+      0.17 s, arena cudaMalloc 1.1 s, engine 27.3 s. Tried and not kept: (a) keeping the arena beside the list
+      (TM_NL_BYTES_PER_EDGE 44/30): only 17.5 GiB are free beside the 47.9 GB arena and the list plus the graph build
+      need about 44 B/edge = 32 GiB, so the arena is still released (29.8-30.0 s, no change; job 61231379); (b) the
+      search reading bin-ordered positions instead of gathering xw[order[t]]: 10M atoms 529 -> 534 ms, 1M 57 -> 53 ms,
+      identical edges (job 61235360); (c) cell-list regeneration for MD graphs (+4%). Next step with a real gain
+      (about 2.5 s of 30, 8%): a counts-only graph for regen plans (the search's count pass gives each atom's degree,
+      which is its receiver degree for a symmetric list: row_ptr from `counts[node_perm]`, no 20 B/edge pair arrays, no
+      24 B/edge sort scratch, so the arena fits beside it and neither the fill pass nor the graph build runs; needs a
+      materialise-by-regen fallback for plans that are not fully tiled, and a malloc-free list). The pinned-memory
+      registration of the first call (item 4) was not attempted: it moves 3 s once per process.
       Tried and not kept (round 5): harmonics computed in the per-tile geometry kernel, and the receiver of each edge
       read from the tile's receiver array instead of a binary search (bit-identical): per-tile geometry 0.53/0.58 ->
       0.47/0.52 s per call at 10.0M atoms (forward/backward), 0.4% of the call (job 61219333); host keep of only half
@@ -283,6 +298,12 @@ this section; the finished parts are in `CHANGELOG.md`.
   sender pass (`TM_CONV_FUSE`, #23) only pays with three channels per thread: with two (C = 128) the receiver
   kernel's extra registers cost more than the sender pass (OMAT-0 1080 atoms fp32 4.14 -> 4.52 ms, 8640 atoms
   21.8 -> 27.3 ms);
+- (open, found with the gH buffer fix) the other untiled/tiled choosers in `cuda_plan.cu` (`choose_checkpoint`,
+  `choose_keep`, `choose_geo`, `choose_hkeep`, tile sizing) build `avail` from `cudaMemGetInfo` plus the same `held`
+  sum, which leaves out the graph arrays and block lists a device-built graph keeps between calls, while their
+  estimates count them: near the capacity limit a second call can see 1-2 GiB less room than the first (the gH
+  buffer was the visible case, `choose_ghbuf` now adds them back). Share one `held` helper and compare the choices
+  of call 1 and call 2 on the 10M fp32 / 1M fp64 probes before changing them (tile sizes would move).
 - two channels per thread in the conv kernels (E22 above);
 - fusing the small elementwise kernels (add, act, bias, energy axpys) into their neighbours was not tried (W3): at
   1080 atoms they are a few us each (fwd add 0.007, act 0.007 ms) and the 70 non-GEMM, non-conv kernels together
