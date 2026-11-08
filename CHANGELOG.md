@@ -6,6 +6,49 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Conv sender pass from per-edge dE/dH rows (W3 round 4)
+
+- **The NVRTC conv receiver pass also writes each edge's contribution to dE/dH and the sender pass only sums
+  them** (`TM_CONV_GHBUF`, default automatic). The receiver already holds an edge's weights, harmonics and its
+  receiver's dE/dout in registers; a variant of it (`conv_recv_gh_jit[_wm]`) forms per channel
+  `sum_paths w sum_M c(m1, M) g_M` for every input component and stores the row (`nci * C` values: 2 KB per edge
+  in fp32, 4 KB in fp64 on MACE-OMAT-0 medium) to an edge buffer, and the sender pass becomes `k_conv_gh_sum`, a
+  fixed-order sum of each sender's rows over the same sender lists (deterministic, no atomics). It replaces the
+  sender kernels' second spline evaluation and the per-edge dE/dout gather (the fused reverse-edge pass of #23
+  kept its accumulators live across edges and lost on registers; here they live for one edge: OMAT-0 layer 2
+  receiver 168 -> 254 registers in fp32 with no spills, 252 -> 252 in fp64, and still faster than the two
+  passes it replaces).
+- **Memory and the planner.** `choose_ghbuf` (`cuda_plan.cu`) runs after the tile, checkpoint, keep, lazy-list
+  and geometry choices, which never count the buffer, so the largest system that fits is unchanged; it uses
+  the buffer only when the call's plan plus the buffer fit under the same 15% margin: untiled with all edges,
+  else untiled in receiver blocks (the largest power-of-two block from 2^20 down to 4096 rows whose edges fit,
+  with the block sender lists of `sender_chunk_rows`, now built from the sender transpose with one short radix
+  pass instead of a segmented sort), and tiled with the largest tile's edges unless the tile size was a
+  fallback or grown from the headroom. Never with checkpointing. Freed before the arena when unused;
+  `memory_report()["conv_gh_edge"]`.
+- Whole call, OMAT-0 medium SrTiO3, A100-80, median ms, `TM_CONV_GHBUF=0` -> default (jobs 61206687, 61206856,
+  61210246, 61211014):
+
+  | atoms | fp32 | fp64 |
+  | --- | --- | --- |
+  | 135 | 3.76 -> 3.29 (-12%) | 3.79 -> 3.44 (-9%) |
+  | 1080 | 7.23 -> 6.48 (-10%) | 9.54 -> 8.43 (-12%) |
+  | 10k | 30.3 -> 27.5 (-9%) | 54.7 -> 46.5 (-15%) |
+  | 102k | 266.9 -> 228.7 (-14%) | 527.7 -> 436.1 (-17%) |
+  | 200k | | 1041 -> 861 (-17%, blocks of 128k rows) |
+  | 407k | 1057 -> 905 (-14%, blocks of 256k rows) | 2099 -> 1857 (-12%, blocks of 32k rows) |
+  | 1.0M | 2638 -> 2268 (-14%, blocks of 8k rows) | 5295 -> 5296 (tiled; one tile's rows do not fit: off) |
+  | 2.0M (tiled) | 5434 -> 4712 (-13%) | |
+
+  MACE-OFF23 medium water 1080 / 10k / 100k: fp32 -14% / -8% / -12%, fp64 -13% / -15% / -15%; MPA-0 medium
+  fp64 1080 -17%, 102k -17%; MACE-OFF23 small fp32 100k -14%.
+- Results change at rounding level (the sum order): OMAT-0 forces 2.6-3.2e-15 eV/A in fp64 and 1.2-1.7e-6 eV/A in
+  fp32 against `TM_CONV_GHBUF=0`, energies identical. Tests: `tests/backends/cuda/test_cuda_conv_ghbuf.py`
+  (eight variants incl. attention and the exact radial MLP, both precisions, forced and automatic, receiver
+  blocks, graph replay, tiles, checkpoint fallback).
+- `TM_CONV_GHBUF=0` keeps the sender kernels, `1` uses the buffer whenever allowed without checking the room;
+  `TM_CONV_GHBUF_MIN=n` only from n atoms.
+
 ### Small systems: edge-split conv forward, forces and virial kernels (W3 round 4)
 
 Measured on an A100-80 (MACE-OMAT-0 medium, rattled SrTiO3 / Si, energy + forces + virial on a prepared graph,

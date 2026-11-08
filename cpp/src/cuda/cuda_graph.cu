@@ -86,6 +86,24 @@ __global__ void k_remap32(int64_t n, const int32_t* __restrict__ perm, const int
   if (i < n) o[i] = inv[x[perm ? perm[i] : i]];
 }
 // tile sender lists: a run starts at every change of sender and at every tile start
+// receiver block of each edge of a sender-grouped edge list (seg: the blocks' first edges, T + 1 entries)
+__global__ void k_block_of(int64_t n, const int32_t* __restrict__ edges, const int64_t* __restrict__ seg, int64_t T,
+                           uint16_t* blk) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const int64_t e = edges[i];
+  int64_t lo = 0, hi = T;  // last t with seg[t] <= e
+  while (hi - lo > 1) {
+    const int64_t mid = (lo + hi) >> 1;
+    if (seg[mid] <= e) lo = mid; else hi = mid;
+  }
+  blk[i] = uint16_t(lo);
+}
+__global__ void k_sender_of(int64_t n, const int32_t* __restrict__ edges, const int32_t* __restrict__ snd,
+                            int32_t* key) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) key[i] = snd[edges[i]];
+}
 __global__ void k_run_flags(int64_t n, const int32_t* __restrict__ key, int32_t* flag) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) flag[i] = i == 0 || key[i] != key[i - 1];
@@ -489,9 +507,12 @@ void CudaEngineImpl::build_tiles() {
 
 // Receiver blocks of R rows: each block's edges stable-sorted by sender, its senders and where their edges start
 // (CUB segmented sort on the device; the order build_tiles and tile_lists give). seg: each block's first edge.
+// transpose (TM_CONV_GHBUF's receiver blocks): the graph's edges grouped by sender in edge order (send_edges32);
+// a stable sort of it by block gives the same lists with one short radix pass instead of a segmented sort (a
+// few very long segments sort slowly: 124 ms for two blocks of 14M edges)
 void CudaEngineImpl::build_sender_lists(int64_t R, const std::vector<int64_t>& seg, std::vector<Tile>& out,
                                         DBuf<int32_t>& snodes, DBuf<int64_t>& sptr, DBuf<int32_t>& sedges,
-                                        int64_t rows) {
+                                        int64_t rows, const int32_t* transpose) {
   if (rows < 0) rows = g.N;
   const int64_t T = int64_t(seg.size()) - 1, Ne = g.E;
   out.clear();
@@ -499,10 +520,22 @@ void CudaEngineImpl::build_sender_lists(int64_t R, const std::vector<int64_t>& s
   dseg.upload(seg);
   // each tile's edges (a contiguous range) stable-sorted by sender: a fixed summation order per sender
   DBuf<int32_t> iota, keys, flag;
-  iota.ensure(size_t(std::max<int64_t>(Ne, 1)));
   keys.ensure(size_t(std::max<int64_t>(Ne, 1)));
   sedges.ensure(size_t(std::max<int64_t>(Ne, 1)));
-  if (Ne) {
+  if (Ne && transpose && T < 65536) {
+    DBuf<uint16_t> blk, blk_s;
+    blk.ensure(size_t(Ne));
+    blk_s.ensure(size_t(Ne));
+    k_block_of<<<nblocks(Ne, 256), 256, 0, stream>>>(Ne, transpose, dseg.p, T, blk.p);
+    size_t tb = 0;
+    const int bits = key_bits(T > 1 ? T - 1 : 1);
+    CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, blk.p, blk_s.p, transpose, sedges.p, Ne, 0, bits, stream));
+    DBuf<char> tmp;
+    tmp.ensure(std::max<size_t>(tb, 1));
+    CK(cub::DeviceRadixSort::SortPairs(tmp.p, tb, blk.p, blk_s.p, transpose, sedges.p, Ne, 0, bits, stream));
+    k_sender_of<<<nblocks(Ne, 256), 256, 0, stream>>>(Ne, sedges.p, g.sender.p, keys.p);
+  } else if (Ne) {
+    iota.ensure(size_t(Ne));
     k_iota32<<<nblocks(Ne, 256), 256, 0, stream>>>(Ne, iota.p);
     size_t tb = 0;
     CK(cub::DeviceSegmentedRadixSort::SortPairs(nullptr, tb, g.sender.p, keys.p, iota.p, sedges.p, int(Ne), int(T),

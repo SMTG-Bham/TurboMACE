@@ -76,6 +76,14 @@ channel per thread where it would take two. MACE-OMAT-0, MPA-0 and MACE-OFF23 me
 10k atoms to 1M, MACE-OFF23 small 2-3%; at 1000 atoms and below the device time is the same or lower. fp32
 keeps its kernels (splitting was slower there).
 
+On CUDA the convolution's receiver pass also writes each edge's contribution to dE/dH into an edge-sized buffer
+when there is room for it beside the call's plan, and the sender pass only sums those rows per sender
+(`TM_CONV_GHBUF`; 2 KB per edge in fp32 and 4 KB in fp64 on MACE-OMAT-0 medium). On an A100-80 this makes
+MACE-OMAT-0 medium calls 9-17% faster from 135 atoms to 1M in fp32 and to 400k in fp64 (MACE-OFF23 medium
+8-15%, MPA-0 medium 17%, MACE-OFF23 small 14% at 100k). Larger untiled calls run it in blocks of receivers,
+tiled ones per tile (2M atoms fp32: 13%); near the capacity limit it is off. The buffer is never counted
+when the engine decides to tile or checkpoint, so the largest system that fits is unchanged.
+
 fp64 spline tables on CUDA store each row as two planes, the (a, b) coefficients of every column and then the
 (c, d) coefficients (`TM_SPLINE_PLANES=0` for the interleaved layout), so each 16-byte coefficient load of a warp
 reads one contiguous span: 2-3.5% faster per fp64 call on MACE-OMAT-0 medium from 1000 to 1M atoms, results
