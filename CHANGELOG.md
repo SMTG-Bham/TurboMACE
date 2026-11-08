@@ -48,6 +48,23 @@ $1### Tiled gH buffer in receiver blocks, one room for every chooser (`room-fp64
 - `check_geometry` now reports a regenerated receiver whose degree differs from the graph's (flag 32: a cell list that
   is not the one the graph was built from, or an asymmetric list), which was silent before.
 
+### Small cells: larger register tile and one wave of CTAs in the small-row linear kernel (round 7, `lin-64`)
+
+- **`k_lin_small` is 4-5% faster per call at 64 atoms to 1080 atoms in fp32 and 3-4% at 64-135 atoms in fp64.** Profile
+  (Si 64 fp32, 78 launches): the 512-CTA launches of the 4-block linears took 11-20 us while a 16-CTA launch took 6 us,
+  because a CTA lives ~4 us (one global round trip per K chunk, then the multiply-adds) and the kernel used 158-195
+  registers, so 3 CTAs per SM were resident and 512-640 CTAs ran in two waves (the rule "up to 8 CTAs per SM" chose
+  the k split for a residency it never had). Changes: fp32 threads own 4 x 4 outputs with the A rows read as `float4`
+  along k (`TM_LIN_SMALL_RM`, 8 shared-memory reads per 64 FMAs instead of 12 per 32; 125 registers); the K chunk is
+  halved (`TM_LIN_SMALL_KCD`: half the registers and shared memory, the second half of K loads while the first is
+  multiplied); the k split aims for at most 2 CTAs per SM (`TM_LIN_SMALL_CTA`, was 8) so a layer runs as one wave;
+  the 2-row tile is used when even four k groups leave the GPU under half full (tiny channel counts); the fp64 size limit moves from 384 to 512 atoms (8 x 60 atoms: kernel 2.70 ms vs cuBLAS 2.78; 1080 atoms: kernel
+  +1.4%, stays cuBLAS). A100, MACE-OMAT-0 medium, GPU ms per call (job 61237877 before, 61241729 after): fp32 Si 64
+  0.420 -> 0.404 (-3.8%), SrTiO3 135 0.848 -> 0.816 (-3.8%), 8 x 60 1.667 -> 1.572 (same-job old shape), 1080 3.160 ->
+  3.003 (-5.0%); fp64 Si 64 0.570 -> 0.548 (-3.9%), 135 1.165 -> 1.128 (-3.2%), 8 x 60 2.783 -> 2.759, 1080 5.303 ->
+  5.303 (cuBLAS). Results agree to rounding (the k split changes the summation grouping; `RM=2 KCD=1 CTA=8` gives the
+  previous kernel bit for bit); tests in `test_cuda_lin_small.py` (`test_lin_small_tile_variants`). `bench.suite` cuda config (same job 61244512, old shape via env vs new): fp64 216/512 atoms -5.6/-9.0%, fp32 216/512/1000 -4.1/-8.4/-7.6%, batch of 8 -9.1% (fp64), -8.5% (fp32), 64 atoms fp32 0.0%, no case slower (att-64 +0.6%).
+
 ### Small cells: MD step graphs and one forces + virial launch (round 6, `small-md`)
 
 - **`TM_MD_GRAPH`** (default on, CUDA). A speculative MD chunk issued ~60 tiny kernels per step from Python
