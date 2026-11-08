@@ -547,3 +547,86 @@ def test_host_keep_budget(precision, monkeypatch):
     for out in (full, half, off, auto):
         for k in ref:
             assert np.array_equal(out[k], ref[k]), k
+
+
+def _counts_graph_run(model, atoms, precision, counts, monkeypatch, **opts):
+    """Two compute() calls and a gradient-free one of a model set up as ``opts``; the memory report of the first."""
+    from turbomace import load
+
+    monkeypatch.setenv("TM_COUNTS_GRAPH", counts)
+    tm = load(model, device="cuda", precision=precision)
+    e = tm.engine
+    e.regen_edges = 1
+    for k, v in opts.items():
+        setattr(e, k, v)
+    out = tm.compute(atoms, forces=True, stress=True)
+    rep = dict(e.memory_report())
+    again = tm.compute(atoms, forces=True, stress=True)
+    energy_only = tm.compute(atoms, forces=False, stress=False)
+    for k in out:
+        assert np.array_equal(np.asarray(out[k]), np.asarray(again[k])), k
+    return out, energy_only, rep
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("opts", [dict(tile_rows=128, keep_tiles=0, tile_geometry=1, node_virial=1),
+                                  dict(tile_rows=128, keep_tiles=0, tile_geometry=1, node_virial=0,
+                                       lazy_tile_lists=1),
+                                  dict(tile_rows=128, tile_geometry=0),  # graph-sized geometry: not fully tiled
+                                  dict(tile_rows=0, auto_tile=False)],  # untiled
+                         ids=["tiled", "tiled-lazy", "geometry-untiled", "untiled"])
+def test_counts_graph_matches_stored_regen(precision, opts, monkeypatch):
+    """A counts-only graph (the search's degrees give row_ptr, no pair arrays and no graph build; round 6) gives the
+    same bits as the graph built from the list with the same plan: fully tiled plans regenerate the tiles' edges,
+    any other plan materialises them by regeneration first. The gradient-free call (another plan) works too."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace.export.mace_export import export_model
+
+    diamond, triclinic, _ = sample_structures()
+    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
+    model = export_model(make_model(**VARIANTS["three_layers"]))
+    ref, ref_e, ref_rep = _counts_graph_run(model, atoms, precision, "0", monkeypatch, **opts)
+    out, out_e, rep = _counts_graph_run(model, atoms, precision, "1", monkeypatch, **opts)
+    for k in ref:
+        assert np.array_equal(np.asarray(out[k]), np.asarray(ref[k])), k
+    for k in ref_e:
+        assert np.array_equal(np.asarray(out_e[k]), np.asarray(ref_e[k])), k
+    fully_tiled = opts.get("tile_rows", 0) > 0 and opts.get("tile_geometry", 1) == 1
+    assert ref_rep["graph_counts_only"] == 0
+    assert rep["graph_counts_only"] == int(fully_tiled), rep["graph_counts_only"]
+    if fully_tiled:
+        assert rep["regen_active"] == 1 and rep["graph_shifts"] == 0
+
+
+def test_counts_graph_follows_the_last_call(monkeypatch):
+    """Without TM_COUNTS_GRAPH the first tiled regen call builds its graph from the list; the next call of about the
+    same size (its predecessor was tiled) takes the counts-only graph with the same bits; TM_COUNTS_GRAPH=0 never."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    diamond, triclinic, _ = sample_structures()
+    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
+    model = export_model(make_model())
+    flags, outs = {}, {}
+    for env in ("", "0"):
+        monkeypatch.setenv("TM_COUNTS_GRAPH", env)
+        tm = load(model, device="cuda", precision="fp32")
+        e = tm.engine
+        e.regen_edges, e.tile_rows, e.tile_geometry = 1, 128, 1
+        res = []
+        for _ in range(3):
+            res.append(tm.compute(atoms, forces=True, stress=True))
+            res[-1]["counts_only"] = e.memory_report()["graph_counts_only"]
+        flags[env], outs[env] = [r.pop("counts_only") for r in res], res
+    assert flags[""] == [0, 1, 1] and flags["0"] == [0, 0, 0], flags
+    for a, b in zip(outs[""], outs["0"]):
+        for k in a:
+            assert np.array_equal(np.asarray(a[k]), np.asarray(b[k])), k

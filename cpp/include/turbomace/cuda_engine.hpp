@@ -136,6 +136,12 @@ class CudaEngine {
   // edge arrays (pass the same N, E, S and version; set_image_cells must name the cells).
   void prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t sender,
                      uintptr_t receiver, uintptr_t image_shifts, int64_t nl_version, uintptr_t stream);
+  // Counts-only graph of a regen plan (W2 round 6): the graph without edge arrays. `counts` is the neighbour search's
+  // int64 degree of every atom in input order (its receiver degree too, the list being symmetric): row_ptr comes from
+  // counts[node_perm] with no pair arrays and no sort. Needs set_cell_list for the same version next; fully tiled
+  // plans regenerate each tile's edges from it, any other plan materialises the edges by regeneration first.
+  void prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t counts,
+                            int64_t nl_version, uintptr_t stream);
   bool graph_owned() const;  // the current graph keeps its own image shifts
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
@@ -276,6 +282,12 @@ class CudaEngineF32 {
   // edge arrays (pass the same N, E, S and version; set_image_cells must name the cells).
   void prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t sender,
                      uintptr_t receiver, uintptr_t image_shifts, int64_t nl_version, uintptr_t stream);
+  // Counts-only graph of a regen plan (W2 round 6): the graph without edge arrays. `counts` is the neighbour search's
+  // int64 degree of every atom in input order (its receiver degree too, the list being symmetric): row_ptr comes from
+  // counts[node_perm] with no pair arrays and no sort. Needs set_cell_list for the same version next; fully tiled
+  // plans regenerate each tile's edges from it, any other plan materialises the edges by regeneration first.
+  void prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t counts,
+                            int64_t nl_version, uintptr_t stream);
   bool graph_owned() const;  // the current graph keeps its own image shifts
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.

@@ -97,11 +97,12 @@ notebook up to early November 2026.
       (TM_NL_BYTES_PER_EDGE 44/30): only 17.5 GiB are free beside the 47.9 GB arena and the list plus the graph build
       need about 44 B/edge = 32 GiB, so the arena is still released (29.8-30.0 s, no change; job 61231379); (b) the
       search reading bin-ordered positions instead of gathering xw[order[t]]: 10M atoms 529 -> 534 ms, 1M 57 -> 53 ms,
-      identical edges (job 61235360); (c) cell-list regeneration for MD graphs (+4%). Next step with a real gain
-      (about 2.5 s of 30, 8%): a counts-only graph for regen plans (the search's count pass gives each atom's degree,
-      which is its receiver degree for a symmetric list: row_ptr from `counts[node_perm]`, no 20 B/edge pair arrays, no
-      24 B/edge sort scratch, so the arena fits beside it and neither the fill pass nor the graph build runs; needs a
-      materialise-by-regen fallback for plans that are not fully tiled, and a malloc-free list). The pinned-memory
+      identical edges (job 61235360); (c) cell-list regeneration for MD graphs (+4%). Done (round 6, `counts-graph`, CHANGELOG): the counts-only graph for regen plans (the search's count pass gives each atom's
+      degree, its receiver degree for a symmetric list: row_ptr from `counts[node_perm]`, no pair arrays, no sort, the arena
+      stays beside the search, no fill pass or graph build; materialise-by-regen fallback for plans that are not fully
+      tiled): 10.0M atoms 29.36 -> 27.80 s (-5.3%), 4.0M 11.17 -> 9.58 s, 2.0M 4.72 -> 4.68 s (job 61240738). Still open
+      from it: the second call at 10M is 1.4 s slower in the engine than later ones (29.2 s against 27.8 s; not investigated: the baseline's second call is not slower); MD/relax rebuilds (`graph_inputs`) still build their list and graph; the counts-only graph was not tried there
+      (`TM_MD_REGEN` regenerated 4% slower than stored edges before it). The pinned-memory
       registration of the first call (item 4) was not attempted: it moves 3 s once per process.
       Tried and not kept (round 5): harmonics computed in the per-tile geometry kernel, and the receiver of each edge
       read from the tile's receiver array instead of a binary search (bit-identical): per-tile geometry 0.53/0.58 ->

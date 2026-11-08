@@ -906,6 +906,12 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
     pick();
     if (!fit && h_mode < 0 && grads) {  // no tile size fits: with the conv inputs in host memory (cuda_offload.cu)
       h_offload = true;
+      if (g.counts_only && cells_version == version && cl_xw.p) {  // the offload counts senders per tile (h_senders): regenerate
+        materialise_edges();  // them first, so the free memory and the edge arrays dropped below are the stored path's
+        size_t f2 = 0, t2 = 0;
+        CK(cudaMemGetInfo(&f2, &t2));
+        free_b = f2;
+      }
       // and counting the graph arrays a fully tiled plan frees before it allocates (plan, #33/#35): the receivers,
       // the sender transpose and per-system edges, and the senders and image shifts when they are regenerated
       drop = bytes(g.receiver) + bytes(g.send_edges32) + bytes(g.send_ptr) + bytes(g.sys_edges) + bytes(g.sys_edge_ptr);

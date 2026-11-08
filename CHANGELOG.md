@@ -6,6 +6,31 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Counts-only graph for regenerating plans (round 6, `counts-graph`)
+
+- A tiled plan that regenerates each tile's edges from the search's cell list (`engine.regen_edges`) never reads the
+  pair arrays, yet `compute()` built them (20 bytes per edge) and sorted them into the graph (24 bytes of scratch). At
+  10M atoms that was a 15 GB list `cudaMalloc`'d after the arena had been freed (1.6 s), a 0.17 s graph build and a 1.1 s
+  arena `cudaMalloc`, because the 47.9 GB arena could not sit beside 44 bytes per edge. Now the search's count pass
+  gives each atom's degree (its receiver degree too: the list is symmetric), the engine takes `row_ptr` from
+  `counts[node_perm]` (`CudaEngine.prepare_graph_counts`, `build_graph_counts_device`) and nothing else: no fill pass, no
+  pair arrays, no sort. The arena stays allocated beside the search (`_release_for_list(..., per_atom=300)`).
+- Taken from 2^20 atoms (`regen` as before: `regen_edges` 1, or automatic) when the last call here was tiled without the host offload and of about the
+  same size, or when the stored path's 36 bytes per edge would not fit beside the engine's workspace (beyond the
+  capacity of the stored path); a counts-only graph regenerates whenever the plan is tiled (`regen_want` also under automatic `regen_edges`).
+  A plan that is not fully tiled materialises every edge by regeneration first (`materialise_edges`: row ranges of 2^22
+  edges, senders and image indices as the build would keep them), so a wrong guess costs one pass, never correctness.
+  The host-offload chooser, which counts distinct senders per tile from the stored senders, does the same.
+  `TM_COUNTS_GRAPH=0` turns it off, `1` forces it (tests). MD/relax rebuilds are unchanged (they build their list and
+  graph as before; `graph_inputs`).
+- A100-80, OMAT-0 medium fp32, SrTiO3, `compute()` steady state: 10.0M atoms 29.36 -> 27.80 s (-5.3%; neighbour list 1.60 ->
+  0.19 s, prepare graph 0.17 -> 0.03 s, no arena `cudaMalloc`; job 61240738), 4.0M 11.17 -> 9.58 s (-14%, mostly the
+  regenerating plan with lazy lists, which `regen_edges=1` alone gives at 9.79 s), 2.0M 4.72 -> 4.68 s, 1.0M tiled
+  (`regen_edges=1`, 32k rows) 2.37 -> 2.32 s (job 61246520). 25.0M (host offload: the tile choice sits on a knife edge of free memory, so the stored path stays) 90.2 s as before, 28M runs out of memory in the engine with and without the counts-only graph; whether the 36 B/edge rule extends the stored path's capacity was not shown. Results are bit-identical to the stored graph of the same plan
+  (`test_counts_graph_matches_stored_regen`: tiled, lazy, graph-sized geometry and untiled plans, both precisions).
+- `check_geometry` now reports a regenerated receiver whose degree differs from the graph's (flag 32: a cell list that
+  is not the one the graph was built from, or an asymmetric list), which was silent before.
+
 ### Small cells: MD step graphs and one forces + virial launch (round 6, `small-md`)
 
 - **`TM_MD_GRAPH`** (default on, CUDA). A speculative MD chunk issued ~60 tiny kernels per step from Python

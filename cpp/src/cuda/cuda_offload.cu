@@ -192,7 +192,7 @@ int64_t host_available() {
 
 // The most distinct senders of any tile of `rows` receivers (the row cache's size), counted once per graph for
 // this and every power-of-two size the tile chooser tries, from the stored senders. Without them (dropped for
-// regeneration) the largest tile's edge count bounds it.
+// regeneration) the largest tile's edge count bounds it; a counts-only graph regenerates them first.
 int64_t CudaEngineImpl::h_senders(int64_t R) {
   const int64_t NA = tile_cover(), N = g.N;
   if (h_nsnd_key[0] != version || h_nsnd_key[1] != NA) {
@@ -202,6 +202,9 @@ int64_t CudaEngineImpl::h_senders(int64_t R) {
   }
   if (auto it = h_nsnd.find(R); it != h_nsnd.end()) return it->second;
   if (R <= 0 || NA <= 0) return 0;
+  // a counts-only graph (prepare_graph_counts) has no senders to count: regenerate them once (the plan drops them again
+  // before the arena when it regenerates; only calls near the capacity limit get here)
+  if (g.counts_only && cells_version == version && cl_xw.p) materialise_edges();
   if (!g.sender.p || int64_t(row_ptr_h.size()) < NA + 1) {
     int64_t b = 0;
     for (int64_t n0 = 0; n0 < NA && int64_t(row_ptr_h.size()) > NA; n0 += R)

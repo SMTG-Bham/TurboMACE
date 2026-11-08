@@ -50,14 +50,14 @@ assert _NLSYS.itemsize == 240
 
 
 def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False, cells=None,
-                  receiver_limit: int = -1):
+                  receiver_limit: int = -1, counts_only: bool = False):
     """:func:`_cuda_nl_search`, with a CUDA out-of-memory error from the native code raised as
     ``torch.cuda.OutOfMemoryError`` (as ``TurboMACE.compute_torch`` does), so callers that back off on
     OOM (torch-sim's autobatchers, ``turbomace.relax``) recognise it."""
     import torch
 
     try:
-        return _cuda_nl_search(pos, cell_np, pbc_np, cutoff, sysidx, self_interaction, cells, receiver_limit)
+        return _cuda_nl_search(pos, cell_np, pbc_np, cutoff, sysidx, self_interaction, cells, receiver_limit, counts_only)
     except RuntimeError as exc:
         if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
             raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE neighbour list ({exc})") from exc
@@ -65,12 +65,17 @@ def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction:
 
 
 def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False, cells=None,
-                    receiver_limit: int = -1):
+                    receiver_limit: int = -1, counts_only: bool = False):
     """Cell-list neighbour search on the GPU. Returns ``(snd, rcv, shift)`` int32 CUDA tensors.
 
     ``cells``: a dict that receives the cell list the search used (``tab``, ``bin_id``, ``wrap``, ``xw``,
     ``order``, ``bin_start``, ``system``, ``cutoff``, ``self_interaction``), so the engine can regenerate a
     receiver's edges in the same order later (``engine.regen_edges``).
+
+    ``counts_only`` (needs ``cells``; a bool, or a callable of the edge count that returns one): skip the fill pass and the edge arrays, return ``(None, None, None)`` and put the
+    search's per-atom degree (``counts``, int64, input order: also the receiver degree of this symmetric list) and the
+    edge count (``n_edges``) in ``cells``; the engine builds its graph from them (``prepare_graph_counts``) and
+    regenerates every edge from the cell list.
 
     ``pos`` is a float64 CUDA tensor ``(N, 3)``, ``cell_np`` the row-vector cells ``(S, 3, 3)`` and
     ``pbc_np`` the periodic flags ``(S, 3)`` as host numpy arrays, ``sysidx`` the system of every atom
@@ -193,6 +198,16 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
             raise RuntimeError(f"neighbour list: coincident atoms {bad_pair // N} and {bad_pair % N}")
         if flags & 8:
             raise RuntimeError("neighbour list: image shift exceeds int32 range")
+        if callable(counts_only):  # decided from the edge count, which only the count pass knows
+            counts_only = bool(counts_only(n_edges)) and cells is not None and receiver_limit < 0
+        counts_only = bool(counts_only) and n_edges > 0
+        if counts_only:
+            if cells is None or receiver_limit >= 0:
+                raise ValueError("counts_only needs a cells dict and no receiver_limit")
+            cells.update(tab=tab_t, bin_id=bin_id, wrap=wrap, xw=xw, order=order, bin_start=bin_start, system=safe,
+                         cutoff=float(cutoff), self_interaction=bool(self_interaction), n_systems=S, counts=counts,
+                         n_edges=n_edges)
+            return None, None, None
         snd = torch.empty(n_edges, dtype=torch.int32, device=dev)
         rcv = torch.empty(n_edges, dtype=torch.int32, device=dev)
         shift = torch.empty((n_edges, 3), dtype=torch.int32, device=dev)
@@ -400,7 +415,8 @@ def image_shifts(shifts_idx, cell, esys, chunk: int = 1 << 22):
 
 
 def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_systems: int, compact: bool = False,
-                          cells=None, receiver_limit: int = -1, with_system: bool = True):
+                          cells=None, receiver_limit: int = -1, with_system: bool = True,
+                          counts_only: bool = False):
     """Full neighbour list of a batch of systems with TurboMACE's own lists.
 
     On CUDA tensors this is :func:`cuda_neighbor_list`; on the CPU the native C++ list is called once
@@ -425,6 +441,9 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
     receiver_limit : int, optional
         CUDA with ``compact``: keep only edges whose receiver index is below it (a domain's owned atoms
         first, ghosts after them); default all.
+    counts_only : bool, optional
+        CUDA with ``compact`` and ``cells``: only count each atom's neighbours (no edge arrays, no fill pass); returns
+        four ``None`` and puts the degrees in ``cells["counts"]`` (see ``_cuda_nl_search``).
     with_system : bool, optional
         With ``compact`` on CUDA, ``False`` skips the per-edge system array (4 bytes per edge) and returns ``None``
         in its place (callers that give the engine only senders, receivers and image indices).
@@ -448,10 +467,12 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
     if dev.type == "cuda" and compact:
         pos, cell_np, pbc_arr, sysidx = _cuda_nl_args(positions, cell, pbc, system_idx)
         snd, rcv, shift = _cuda_nl_core(pos, cell_np, pbc_arr, float(cutoff), sysidx, cells=cells,
-                                        receiver_limit=receiver_limit)
+                                        receiver_limit=receiver_limit, counts_only=counts_only)
         if cells is not None:
             cells["positions"] = pos
         del pos
+        if snd is None:  # counts-only: the degrees are in cells["counts"]
+            return None, None, None, None
         return snd, rcv, (sysidx.to(torch.int32).index_select(0, snd) if with_system else None), shift
     if dev.type == "cuda":
         mapping, sys_map, shifts_idx = cuda_neighbor_list(positions, cell, pbc, cutoff, system_idx)

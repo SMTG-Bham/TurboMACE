@@ -406,6 +406,87 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   return true;
 }
 
+// Counts-only graph (prepare_graph_counts): the node part of build_graph_device, then row_ptr as the prefix sum of
+// counts[node_perm] (the search's per-atom degree is the receiver degree of a symmetric list). No pair arrays and
+// no edge sort: the edges are regenerated per tile from the cell list (tile_edges) or materialised (materialise_edges).
+static __global__ void k_counts_gather(int64_t N, const int64_t* __restrict__ perm, const int64_t* __restrict__ counts,
+                                       int32_t* o) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < N) o[i] = int32_t(counts[perm[i]]);
+  else if (i == N) o[N] = 0;
+}
+bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
+                               const int32_t* system, const int64_t* counts) {
+  const int64_t max_index = std::numeric_limits<int32_t>::max();
+  if (N <= 0 || Ne < 0 || S <= 0 || N > max_index || Ne > max_index || S > max_index) return false;
+  if (E.split_rows(N)) throw std::invalid_argument("prepare_graph_counts does not support a domain's owned rows");
+  cudaStream_t st = E.stream;
+  DGraph& g = E.g;
+  GS gs = graph_scratch(g, N, Ne, st);
+  {
+    DBuf<int> err_l;
+    int* err = gs.get(0, err_l, 1);
+    CK(cudaMemsetAsync(err, 0, sizeof(int), st));
+    k_graph_check<<<nblocks(N, 256), 256, 0, st>>>(N, 0, S, E.n_elements, species, system, nullptr, nullptr, err);
+    int h = 0;
+    CK(cudaMemcpyAsync(&h, err, sizeof(int), cudaMemcpyDeviceToHost, st));
+    CK(cudaStreamSynchronize(st));
+    if (h) return false;
+  }
+  DBuf<int32_t> iota_l, perm_l, inv_l;
+  int32_t* iota = gs.get(1, iota_l, size_t(N));
+  k_iota32<<<nblocks(N, 256), 256, 0, st>>>(N, iota);
+  int32_t* perm = gs.get(2, perm_l, size_t(N));
+  g.species.ensure(size_t(N));
+  const int n_keys = E.n_elements;
+  sort_pairs(st, N, n_keys - 1, species, g.species.p, iota, perm, gs);
+  g.node_perm.ensure(size_t(N));
+  k_widen<<<nblocks(N, 256), 256, 0, st>>>(N, perm, g.node_perm.p);
+  g.system.ensure(size_t(N));
+  k_gather32<<<nblocks(N, 256), 256, 0, st>>>(N, perm, system, g.system.p);
+  DBuf<int64_t> elem_l;
+  DBuf<int64_t>& elem = gs.g ? g.scr_elem : elem_l;
+  key_offsets(st, N, g.species.p, n_keys, elem, gs);
+  g.sys_nodes.ensure(size_t(N));
+  sort_pairs(st, N, S - 1, g.system.p, perm, iota, g.sys_nodes.p, gs);
+  key_offsets(st, N, g.system.p, S, g.sys_node_ptr, gs);
+  // row_ptr: exclusive prefix sum of the degrees in internal order
+  {
+    DBuf<int32_t> cnt_l;
+    int32_t* cnt = gs.get(4, cnt_l, size_t(N + 1));
+    k_counts_gather<<<nblocks(N + 1, 256), 256, 0, st>>>(N, g.node_perm.p, counts, cnt);
+    g.row_ptr.ensure(size_t(N + 1));
+    size_t tb = 0;
+    CK(cub::DeviceScan::ExclusiveSum(nullptr, tb, cnt, g.row_ptr.p, int(N + 1), st));
+    DBuf<char> tmp_l;
+    char* tmp = gs.get(7, tmp_l, tb);
+    CK(cub::DeviceScan::ExclusiveSum(tmp, tb, cnt, g.row_ptr.p, int(N + 1), st));
+  }
+  g.receiver = DBuf<int32_t>();
+  g.sender = DBuf<int32_t>();
+  g.edge_perm = DBuf<int32_t>();
+  g.send_edges32 = DBuf<int32_t>();
+  g.send_ptr = DBuf<int64_t>();
+  g.sys_edges = DBuf<int32_t>();
+  g.sys_edge_ptr = DBuf<int64_t>();
+  g.ishp = DBuf<uint8_t>();
+  g.ish8 = DBuf<int8_t>();
+  g.ish32 = DBuf<int32_t>();
+  g.has_transpose = g.has_sys_edges = g.has_receiver = false;
+  g.elem_ptr_h.resize(size_t(n_keys + 1));
+  E.row_ptr_h.resize(size_t(N + 1));
+  CK(cudaMemcpyAsync(g.elem_ptr_h.data(), elem.p, g.elem_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
+  CK(cudaMemcpyAsync(E.row_ptr_h.data(), g.row_ptr.p, E.row_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
+  CK(cudaStreamSynchronize(st));
+  if (E.row_ptr_h[size_t(N)] != Ne)
+    throw std::invalid_argument("prepare_graph_counts: the degrees sum to " + std::to_string(E.row_ptr_h[size_t(N)]) +
+                                " edges, not " + std::to_string(Ne));
+  g.n_active = N;
+  g.owned_built = -1;
+  g.counts_only = true;
+  return true;
+}
+
 // receiver of every internal edge from row_ptr (tiled plans drop the array, #33)
 static __global__ void k_expand_rows(int64_t N, const int64_t* __restrict__ row_ptr, int32_t* rcv) {
   const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -979,6 +1060,105 @@ void CudaEngineImpl::check_regen() {
   if (nbad || (err & 32))
     throw std::runtime_error("regenerated edges differ from the stored graph in " + std::to_string(nbad) + " edges");
   if (env_flag("TM_DEBUG")) fprintf(stderr, "regen: all %zu tiles match the stored graph\n", tiles.size());
+}
+
+// Tile edges [e0, e0 + ne) (senders in internal ids, image indices) into the graph's own arrays: senders, and the
+// image indices as one byte (enc 0, every index in [-1, 1]), three int8 (1) or three int32 (2); `wide` flags an
+// index the encoding cannot hold.
+static __global__ void k_mat_pack(int64_t ne, int64_t e0, const int32_t* __restrict__ snd, const int32_t* __restrict__ sh,
+                                  int32_t* __restrict__ gsnd, int enc, uint8_t* __restrict__ p, int8_t* __restrict__ o8,
+                                  int32_t* __restrict__ o32, int* wide) {
+  const int64_t k = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (k >= ne) return;
+  const int64_t e = e0 + k;
+  gsnd[e] = snd[k];
+  const int32_t a = sh[3 * k], b = sh[3 * k + 1], c = sh[3 * k + 2];
+  if (enc == 0) {
+    if (a < -1 || a > 1 || b < -1 || b > 1 || c < -1 || c > 1) atomicOr(wide, 1);
+    else p[e] = uint8_t((a + 1) * 9 + (b + 1) * 3 + (c + 1));
+  } else if (enc == 1) {
+    if (a < -127 || a > 127 || b < -127 || b > 127 || c < -127 || c > 127) atomicOr(wide, 1);
+    else {
+      o8[3 * e] = int8_t(a);
+      o8[3 * e + 1] = int8_t(b);
+      o8[3 * e + 2] = int8_t(c);
+    }
+  } else {
+    o32[3 * e] = a;
+    o32[3 * e + 1] = b;
+    o32[3 * e + 2] = c;
+  }
+}
+
+// A counts-only graph (prepare_graph_counts) for a plan that is not fully tiled: every edge's sender and image
+// indices, regenerated from the cell list in row-range tiles (tile_edges, the same edges in the same order as the
+// stored graph would hold), kept in the graph's arrays as after prepare_graph. Costs one regeneration pass.
+void CudaEngineImpl::materialise_edges() {
+  if (!g.counts_only) return;
+  if (cells_version != version || !cl_xw.p)
+    throw std::runtime_error("the graph holds no edges (prepare_graph_counts) and its cell list is gone: prepare the "
+                             "graph again");
+  const int64_t N = g.N, Ne = g.E;
+  // row ranges of at most about 2^22 edges (one row at least)
+  std::vector<Tile> ranges;
+  const int64_t cap_edges = int64_t(1) << 22;
+  int64_t max_e = 0, max_rows = 1;
+  for (int64_t n0 = 0; n0 < N;) {
+    int64_t n1 = n0 + 1;
+    while (n1 < N && row_ptr_h[size_t(n1 + 1)] - row_ptr_h[size_t(n0)] <= cap_edges) ++n1;
+    ranges.push_back({n0, n1, 0, 0, 0});
+    max_e = std::max(max_e, row_ptr_h[size_t(n1)] - row_ptr_h[size_t(n0)]);
+    max_rows = std::max(max_rows, n1 - n0);
+    n0 = n1;
+  }
+  const int64_t save_max = tile_max_edges, save_rows = active_tile_rows;
+  const bool save_active = regen_active;
+  tile_max_edges = max_e;
+  active_tile_rows = max_rows;
+  regen_active = true;
+  struct Restore {
+    CudaEngineImpl& E;
+    int64_t a, b;
+    bool c;
+    ~Restore() {
+      E.tile_max_edges = a;
+      E.active_tile_rows = b;
+      E.regen_active = c;
+    }
+  } restore{*this, save_max, save_rows, save_active};
+  g.sender.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  geometry_error.ensure(1);
+  DBuf<int> wide;
+  wide.ensure(1);
+  int err = 0;
+  CK(cudaMemsetAsync(geometry_error.p, 0, sizeof(int), stream));
+  for (int enc = 0; enc < 3; ++enc) {
+    g.ishp = DBuf<uint8_t>();
+    g.ish8 = DBuf<int8_t>();
+    g.ish32 = DBuf<int32_t>();
+    if (enc == 0) g.ishp.ensure(size_t(std::max<int64_t>(Ne, 1)));
+    else if (enc == 1) g.ish8.ensure(size_t(std::max<int64_t>(3 * Ne, 1)));
+    else g.ish32.ensure(size_t(std::max<int64_t>(3 * Ne, 1)));
+    CK(cudaMemsetAsync(wide.p, 0, sizeof(int), stream));
+    for (const Tile& t : ranges) {
+      const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+      tile_edges(t);
+      if (ne)
+        k_mat_pack<<<nblocks(ne, 256), 256, 0, stream>>>(ne, e0, tile_snd.p, tile_sh.p, g.sender.p, enc, g.ishp.p,
+                                                         g.ish8.p, g.ish32.p, wide.p);
+    }
+    int h = 0;
+    CK(cudaMemcpyAsync(&h, wide.p, sizeof(int), cudaMemcpyDeviceToHost, stream));
+    CK(cudaStreamSynchronize(stream));
+    if (!h) break;
+  }
+  CK(cudaMemcpyAsync(&err, geometry_error.p, sizeof(int), cudaMemcpyDeviceToHost, stream));
+  CK(cudaStreamSynchronize(stream));
+  full_view();
+  if (err & 32)
+    throw std::runtime_error("regenerated edges do not match the degrees of the counts-only graph (an asymmetric list?)");
+  g.counts_only = false;
+  stale_graph();  // a captured graph holds the tile buffers' and the graph arrays' addresses
 }
 
 // One tile's edges stable-sorted by sender (the same order build_tiles gives), its senders and where their
