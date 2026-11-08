@@ -7,6 +7,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from .._segsum import index_add_
 from .base import Constraint, _Packed, _cat, _number
 
 
@@ -161,7 +162,7 @@ class _PackedSymmetry(_Packed):
     def _average(self, u):
         out = torch.zeros_like(u)
         # Q^T u in rows is u @ Q
-        out.index_add_(0, self.dst, torch.einsum("kb,kba->ka", u[self.src], self.rot[self.opi]) * self.wgt[:, None])
+        index_add_(out, self.dst, torch.einsum("kb,kba->ka", u[self.src], self.rot[self.opi]) * self.wgt[:, None])
         return out
 
     def project(self, ctx, u, pos):
@@ -177,7 +178,7 @@ class _PackedSymmetry(_Packed):
         if not len(self.cell_sys):
             return g
         q = self.rot
-        avg = torch.zeros_like(g).index_add_(0, self.osys, q.transpose(1, 2) @ g[self.osys] @ q * self.ow[:, None, None])
+        avg = index_add_(torch.zeros_like(g), self.osys, q.transpose(1, 2) @ g[self.osys] @ q * self.ow[:, None, None])
         g = g.clone()
         g[self.cell_sys] = avg[self.cell_sys]
         return g

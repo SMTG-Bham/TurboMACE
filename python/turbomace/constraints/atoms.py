@@ -7,6 +7,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from .._segsum import index_add_
 from .base import Constraint, _Packed, _cat, _check_range, _index, _indices, _mic_image, _number, _vector
 
 
@@ -225,8 +226,8 @@ class _PackedCom(_Packed):
     def project(self, ctx, u, pos):
         # the w-orthogonal projection onto sum_i m_i u_i = 0: u_i -= w_i m_i lambda, lambda = sum m u / sum m^2 w
         m, w = ctx.mass, ctx.w
-        num = torch.zeros((ctx.S, 3), dtype=u.dtype, device=u.device).index_add_(0, ctx.system, m[:, None] * u)
-        den = torch.zeros(ctx.S, dtype=u.dtype, device=u.device).index_add_(0, ctx.system, m * m * w)
+        num = index_add_(torch.zeros((ctx.S, 3), dtype=u.dtype, device=u.device), ctx.system, m[:, None] * u)
+        den = index_add_(torch.zeros(ctx.S, dtype=u.dtype, device=u.device), ctx.system, m * m * w)
         lam = num * (self.mask / den.clamp_min(1e-300))[:, None]
         u.sub_((w * m)[:, None] * lam[ctx.system])
 
@@ -320,13 +321,13 @@ class _PackedHookean(_Packed):
             i, j = self.pair[:, 0], self.pair[:, 1]
             r = pos[i] - pos[j] + torch.einsum("pk,pkl->pl", self.image, ctx.cell[self.psys])
             e, f = self._spring(r, self.k, self.rt)
-            forces.index_add_(0, i, f)
-            forces.index_add_(0, j, -f)
-            energy.index_add_(0, self.psys, e)
+            index_add_(forces, i, f)
+            index_add_(forces, j, -f)
+            index_add_(energy, self.psys, e)
         if len(self.patom):
             e, f = self._spring(pos[self.patom] - self.point, self.pk, self.prt)
-            forces.index_add_(0, self.patom, f)
-            energy.index_add_(0, self.ptsys, e)
+            index_add_(forces, self.patom, f)
+            index_add_(energy, self.ptsys, e)
 
 
 class ExternalForce(Constraint):
@@ -369,6 +370,6 @@ class _PackedExternal(_Packed):
         r = pos[j] - pos[i] + torch.einsum("pk,pkl->pl", self.image, ctx.cell[self.sys])  # from a1 to a2
         d = torch.linalg.vector_norm(r, dim=-1)
         u = r / d.clamp_min(1e-300)[:, None]
-        forces.index_add_(0, i, -self.f[:, None] * u)
-        forces.index_add_(0, j, self.f[:, None] * u)
-        energy.index_add_(0, self.sys, -self.f * d)
+        index_add_(forces, i, -self.f[:, None] * u)
+        index_add_(forces, j, self.f[:, None] * u)
+        index_add_(energy, self.sys, -self.f * d)

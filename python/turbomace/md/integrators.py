@@ -32,11 +32,15 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from .._segsum import Segments
+
 
 def system_sum(values, system, n_systems):
-    """Per-system sum of per-atom ``values`` (shape ``(N,)`` or ``(N, k)``)."""
-    out = torch.zeros((n_systems,) + tuple(values.shape[1:]), dtype=values.dtype, device=values.device)
-    return out.index_add_(0, system, values)
+    """Per-system sum of per-atom ``values`` (shape ``(N, ...)``). ``system`` is the system of every atom, or its
+    :class:`~turbomace._segsum.Segments` plan (reused; on CUDA the sum then has a fixed order, so runs repeat bit
+    for bit; with a bare index a plan is built for this call). The CPU sums sequentially (``index_add_``)."""
+    seg = system if isinstance(system, Segments) else Segments(system, n_systems)
+    return seg.sum(values)
 
 
 def kinetic_energy(vel, mass, system, n_systems):
@@ -63,13 +67,14 @@ def bussi_rescale(vel, mass, system, n_systems, dof, kt, c, chi_mask, generator)
     components of each system, whose squared normals give the chi-square variate. Systems with no
     degrees of freedom or no kinetic energy are left unchanged.
     """
-    k = kinetic_energy(vel, mass, system, n_systems)
+    seg = system if isinstance(system, Segments) else Segments(system, n_systems)
+    k = kinetic_energy(vel, mass, seg, n_systems)
     shape = vel.shape
     normals = torch.randn(shape, dtype=vel.dtype, device=vel.device, generator=generator)
-    chi = system_sum((normals * normals * chi_mask).sum(1), system, n_systems)
+    chi = system_sum((normals * normals * chi_mask).sum(1), seg, n_systems)
     r1 = torch.randn((n_systems,), dtype=vel.dtype, device=vel.device, generator=generator)
     alpha = bussi_alpha(k, dof, kt, c, chi, r1)
-    vel.mul_(alpha[system][:, None])
+    vel.mul_(alpha[seg.index][:, None])
 
 
 def chi_square_mask(counts, dof):

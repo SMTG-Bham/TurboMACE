@@ -49,7 +49,7 @@ class DistLayout(Layout):
 
 def _layout(comm, n, dev):
     return DistLayout(torch.zeros(n, dtype=torch.int64, device=dev), 1, torch.arange(n, device=dev), max(n, 1),
-                      comm=comm)
+                      comm=comm).plan_sorted()
 
 
 def split_rows(tags, st, n):
@@ -201,7 +201,7 @@ def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, ski
                 cell_sys, cell_dense = Layout.cell_index([n_total], dev)
                 cell_scale = cellf.stiffness_scale(ref_cell[None], cf)
             lay = Layout(torch.zeros(R, dtype=torch.int64, device=dev), 1, torch.arange(R, device=dev), R,
-                         cell_sys, cell_dense, cell_scale)
+                         cell_sys, cell_dense, cell_scale).plan_sorted()
             dx_all, go = move(lay, x_rows, f_rows)
             if not go:
                 break

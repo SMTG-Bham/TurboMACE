@@ -50,14 +50,19 @@ plots below are generated from the archived results by `python -m bench.report`.
 | Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job | |
 | CPU module | automatic: the AVX2 and AVX-512 builds are 1.4-1.7x faster than baseline x86-64 | see `TM_ISA` in {doc}`reference/configuration` |
 
-Small systems on CUDA (under 256 atoms) replay a captured CUDA graph automatically, which removes kernel
-launch overhead; batching many small structures is still much faster than calling them one by one.
+Small and mid-size systems on CUDA (under 1280 atoms) replay a captured CUDA graph automatically when the
+neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small
+structures is still much faster than calling them one by one. The internal neighbour graph is built on the GPU from
+about 60 atoms per call.
 `turbomace.md` on CUDA also lets steps run ahead of the host and checks the neighbour-list skin once every few
 steps (`TM_MD_SYNC`, trajectories unchanged): on an A100 a 64-atom MACE-OMAT-0 medium NVT step went from 1.30 to
 1.03 ms in fp32 (84 instead of 67 ns/day at 1 fs), 135 atoms from 2.00 to 1.72 ms.
 On CUDA, `turbomace.relax` replays the L-BFGS step and the `ExpCell` cell algebra as CUDA graphs on batches padded to a
 few bucket shapes, so refills reuse them (`TM_PY_GRAPH`, `TM_PY_GRAPH_PAD`): 256 mixed structures with L-BFGS and a
 variable cell relax at 2413 instead of 1906 structure steps per second in fp32 on an A100 (FIRE 5118 instead of 4771).
+The per-structure sums of `turbomace.relax` and `turbomace.md` run in a fixed order on CUDA, so identical runs repeat bit
+for bit (`TM_DET_SUM=0` restores the atomic sums for comparisons); at a fixed amount of work this costs at most 1.1% per
+relaxation step (L-BFGS with `ExpCell`, fp32; FIRE and fixed cells 0-0.6%) and nothing measurable per MD step.
 
 Small graphs on CUDA split each node's edges in the convolution forward pass over up to four warps (`TM_FWD_J`,
 `TM_FWD_JW`), so the pass fills more of the GPU: on an A100 a MACE-OMAT-0 medium call is 9-11% faster at 64-135
@@ -74,6 +79,13 @@ keeps its kernels (splitting was slower there).
 fp64 spline tables on CUDA store each row as two planes, the (a, b) coefficients of every column and then the
 (c, d) coefficients (`TM_SPLINE_PLANES=0` for the interleaved layout), so each 16-byte coefficient load of a warp
 reads one contiguous span: 2-3.5% faster per fp64 call on MACE-OMAT-0 medium from 1000 to 1M atoms, results
+bit-identical.
+
+The CUDA convolution finds each edge's spline row and interval once per pass group instead of in every kernel
+(`TM_CONV_LOC=0` for the old kernels): a small kernel writes the row index and the interval parameter of every
+edge of the call or tile (12 bytes per edge in fp32, 20 in fp64) before the forward pass and once before the two
+backward passes, which then read them. MACE-OMAT-0 and MPA-0 medium calls are 4-5% faster from 10k atoms to 1M
+(fp32 and fp64, tiled runs included), 2-4% at 1000 atoms; MACE-OFF23 small 2-4% at 10k atoms. Results are
 bit-identical.
 
 ## Choosing settings for memory

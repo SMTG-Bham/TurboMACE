@@ -301,6 +301,33 @@ def test_cuda_speculative_chunks_are_bit_identical(synthetic, monkeypatch, preci
         assert torch.equal(o["forces"], out[0]["forces"]) and torch.equal(o["energy"], out[0]["energy"])
 
 
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+def test_cuda_trajectories_repeat_bit_for_bit(synthetic):
+    """Two identical batched MD runs on CUDA give the same trajectory bit for bit: the per-system sums (kinetic
+    energy, centre-of-mass momentum, thermostat and barostat terms) have a fixed order (turbomace._segsum; with
+    index_add_'s atomics they changed in the last bits from run to run)."""
+    from turbomace import load
+    from turbomace.md import NPT, CRescale, NoseHooverChain
+
+    rng = np.random.default_rng(2)
+    structures = []
+    for k in range(12):
+        a = bulk("C", "diamond", a=3.6, cubic=True) * [(1, 1, 1), (2, 1, 1), (2, 2, 1)][k % 3]
+        a.set_atomic_numbers(rng.choice((1, 6, 8), size=len(a)))
+        a.rattle(0.05, seed=k)
+        structures.append(a)
+    tm = load(synthetic, device="cuda")
+    for ens in (NVT(Bussi(tau=20)), NVT(NoseHooverChain(tau=20)), NPT(Langevin(0.05), CRescale(tau=100))):
+        runs = [md([a.copy() for a in structures], tm, ensemble=ens, timestep=0.5, steps=60, temperature=800,
+                   log_interval=5, seed=7) for _ in range(2)]
+        for x, y in zip(*runs):
+            assert np.array_equal(x.atoms.positions, y.atoms.positions), repr(ens)
+            assert np.array_equal(x.atoms.get_velocities(), y.atoms.get_velocities())
+            assert np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
+            assert x.log.tobytes() == y.log.tobytes()
+
+
 @pytest.mark.slow
 def test_foundation_model_conserves_energy():
     """MACE-MP-0 medium (TM_QUAL_CHECKPOINT): NVE drift below 1e-4 eV/atom over 1 ps of hot silicon."""

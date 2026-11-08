@@ -25,7 +25,8 @@ struct DeviceSpline {
   int cstride = 4;
   long long cdoff = 2;
 
-  __device__ __forceinline__ bool locate(int s, int t, double r, const Real*& row, Real& tt, Real& ih) const {
+  // q: the row's index in the table (row = table + q * 4 * n_out)
+  __device__ __forceinline__ bool locate_q(int s, int t, double r, long long& q, Real& tt, Real& ih) const {
     if (r >= r_cut) return false;
     if (pseg) {
       int sg = int(r * inv_pseg_len);
@@ -38,7 +39,7 @@ struct DeviceSpline {
       if (i >= sn.y) i = sn.y - 1;
       tt = Real(x - double(i));
       ih = Real(inv_h);
-      row = table + ((long long)sn.x + i) * 4 * n_out;
+      q = (long long)sn.x + i;
       return true;
     }
     const int tab = pair_table[s * n_el + t];
@@ -49,7 +50,13 @@ struct DeviceSpline {
     if (i >= seg_n[sg]) i = seg_n[sg] - 1;
     tt = Real(x - double(i));
     ih = Real(seg_inv_h[sg]);
-    row = table + ((unsigned long long)tab * n_int + seg_start[sg] + i) * 4 * n_out;
+    q = (long long)((unsigned long long)tab * n_int + seg_start[sg] + i);
+    return true;
+  }
+  __device__ __forceinline__ bool locate(int s, int t, double r, const Real*& row, Real& tt, Real& ih) const {
+    long long q = 0;
+    if (!locate_q(s, t, r, q, tt, ih)) return false;
+    row = table + q * 4 * n_out;
     return true;
   }
   __device__ __forceinline__ void coef(const Real* row, long long c, Real& a, Real& b, Real& cc, Real& d) const {
