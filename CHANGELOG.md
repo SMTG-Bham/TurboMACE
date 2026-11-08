@@ -6,6 +6,40 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Small systems: edge-split conv forward, forces and virial kernels (W3 round 4)
+
+Measured on an A100-80 (MACE-OMAT-0 medium, rattled SrTiO3 / Si, energy + forces + virial on a prepared graph,
+GPU ms per call from 200 queued calls; MD: NVT Langevin 1 fs, skin 0.5 A, ms per step), before -> after on the same
+node (job 61210288):
+
+| case | call fp32 | call fp64 | MD step fp32 | MD step fp64 |
+| --- | --- | --- | --- | --- |
+| Si 64 | 0.799 -> 0.725 (-9.3%) | 0.864 -> 0.765 (-11.5%) | 0.997 -> 0.933 (-6.5%) | 1.149 -> 1.041 (-9.4%) |
+| SrTiO3 135 | 1.317 -> 1.180 (-10.4%) | 1.663 -> 1.497 (-10.0%) | 1.715 -> 1.567 (-8.6%) | 2.112 -> 1.926 (-8.8%) |
+| 8 x 60 SrTiO3 | 2.176 -> 2.058 (-5.4%) | 3.453 -> 3.433 (-0.6%) | 2.629 -> 2.505 (-4.7%) | 4.102 -> 4.073 (-0.7%) |
+| Si 512 | 1.659 -> 1.597 (-3.7%) | 2.574 -> 2.552 (-0.9%) | | |
+| SrTiO3 1080 | 3.758 -> 3.640 (-3.1%) | 6.416 -> 6.400 (-0.2%) | | |
+| SrTiO3 10985 | 27.31 -> 26.87 (-1.6%) | 54.45 -> 54.16 (-0.5%) | | |
+| SrTiO3 98415 | 238.7 -> 235.2 (-1.5%) | 490.8 -> 488.6 (-0.5%) | | |
+
+- **The NVRTC conv forward splits each node's edges over J warps on small graphs** (`CConv::fwd_split`; `TM_FWD_J=1|2|4`
+  forces J, `TM_FWD_JW` sets the warps per SM the graph may fill, default 40 in fp32 and 32 in fp64). The forward ran
+  one warp per (node, 32-channel slab), each walking all ~45-75 edges of its node: 256-540 warps at 64-135 atoms on
+  108 SMs, so the two forward launches were 120-220 us of a 0.8-1.3 ms call at a few warps per SM. Now J warps
+  (consecutive in one block) take every J-th edge and add their sums in warp order through shared memory; J doubles
+  while the graph's warps times 2J stay within `TM_FWD_JW` per SM (J = 4 at 64-135 atoms, 2 for 8 x 60 atoms in fp32,
+  1 from ~500 atoms in fp64 and ~1000 in fp32). J is chosen from the whole graph's node count, so tiles, checkpoint
+  replays and graph replay use the same J; J = 1 is the previous kernel's arithmetic (same bits), J > 1 sums each
+  node's edges as J partial sums (fp64 forces 1e-15 eV/A, fp32 3e-6 eV/A from J = 1). Sweep (ms per call, J = 1 / 2 /
+  4, job 61207771): Si 64 fp32 0.791 / 0.746 / 0.725, fp64 0.858 / 0.798 / 0.765; SrTiO3 135 fp32 1.284 / 1.202 /
+  1.181, fp64 1.646 / 1.525 / 1.499; 8 x 60 fp32 2.129 / 2.045 / 2.046, fp64 3.429 / 3.399 / 3.357; Si 512 fp64
+  2.552 / 2.586 / 2.558. Test: `tests/backends/cuda/test_cuda_fwd_split.py`.
+- **`k_forces` and `k_sys_virial_part` issue their loads ahead** (same bits): forces run one thread per (node,
+  component) and load 8 edges before adding them in the old order (one 128-thread block at 64 atoms took 14-44 us);
+  the virial partial sums load 4 of a thread's edges before their products. SrTiO3 1080 fp32 kernels "other"
+  318 -> 284 us per call.
+- Tried and not kept: op-level streams (see `TODO.md`).
+
 ### Batched relaxation throughput (W4 round 3)
 
 Measured on an A100-80 (MACE-OMAT-0 medium, 256 mixed 2-40-atom structures, fmax 0.05, refill auto), before -> after

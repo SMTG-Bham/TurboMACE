@@ -742,20 +742,25 @@ using turbomace::cuda_detail::csr_row;
     o << "extern \"C\" __global__ void conv_fwd_jit" << (wm ? "_wm" : "") << gname << R"SRC((long long N, long long NH, int C, DSpline sp,
     WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
     const int* __restrict__ species_r, const double* __restrict__ r,
-    const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O) {
+    const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, int J) {
+  // J warps share a (node, slab) on small graphs, each over every J-th edge, then add their sums in warp order
+  // through shared memory (J = 1: one warp, no barrier; J divides the 4 warps of a block)
   const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
+  const int jj = (int)(wid % J);
   const int slabs = (C + 32 * FCPT - 1) / (32 * FCPT);
-  const long long n = wid / slabs;
-  if (n >= N) return;
-  const int u = (int)(wid % slabs) * 32 * FCPT + lane;
-  if (u >= C) return;
+  const long long n = (wid / J) / slabs;
+  if (J == 1 && n >= N) return;
+  const int u = (int)((wid / J) % slabs) * 32 * FCPT + lane;
+  if (J == 1 && u >= C) return;
+  const bool valid = n < N && u < C;
   fp acc[FCPT][NCO];
 #pragma unroll
   for (int cc = 0; cc < FCPT; ++cc)
 #pragma unroll
     for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
-  for (long long e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
+  const long long e_end = valid ? row_ptr[n + 1] : 0;
+  for (long long e = valid ? row_ptr[n] + jj : 0; e < e_end; e += J) {
     const fp* row = nullptr;
     fp t = 0, ih = 0;
     const long long s = snd[e];
@@ -781,6 +786,25 @@ using turbomace::cuda_detail::csr_row;
       o << "    }\n";
     }
     o << "  }\n";
+    o << R"SRC(  if (J > 1) {
+    extern __shared__ __align__(16) unsigned char tm_fwd_red[];
+    fp* red = (fp*)tm_fwd_red;
+    const int w = threadIdx.x >> 5;
+    if (jj != 0)
+#pragma unroll
+      for (int cc = 0; cc < FCPT; ++cc)
+#pragma unroll
+        for (int k = 0; k < NCO; ++k) red[((w * FCPT + cc) * NCO + k) * 32 + lane] = acc[cc][k];
+    __syncthreads();
+    if (jj != 0) return;
+    for (int q = 1; q < J; ++q)
+#pragma unroll
+      for (int cc = 0; cc < FCPT; ++cc)
+#pragma unroll
+        for (int k = 0; k < NCO; ++k) acc[cc][k] += red[(((w + q) * FCPT + cc) * NCO + k) * 32 + lane];
+  }
+  if (!valid) return;
+)SRC";
     for (const auto& [b, base] : blocks) {
       const auto& B = host.ir_out.b[size_t(b)];
       const int d = 2 * B.l + 1;
@@ -1132,6 +1156,24 @@ using turbomace::cuda_detail::csr_row;
     if (E.h_bound == in[0]) return {E.h_buf, (long long)E.h_cap, E.h_snd_v, E.h_csp.p};
     return {E.val(in[0]).data.p, (long long)E.gv.NH, E.gv.sender.p, E.gv.species_all.p};
   }
+  // Warps per (node, slab) of the NVRTC forward kernel (TM_FWD_J=1|2|4 forces it; W3 small systems): on small graphs
+  // one warp per (node, slab) walking all its edges leaves most of the GPU idle, so J warps split the edges while the
+  // graph's warps stay under TM_FWD_JW warps per SM. Chosen from the whole graph's node count, so tiled and
+  // untiled calls and checkpoint replays use the same J; J > 1 sums each node's edges as J partial sums.
+  int fwd_split(const CudaEngineImpl& E) const {
+    static const int force = [] { const char* v = std::getenv("TM_FWD_J"); return v ? std::atoi(v) : 0; }();
+    // default warps per SM: fp32 40, fp64 32 (A100, OMAT-0 medium: J = 4 at 64-135 atoms, J = 2 for 8 x 60 atoms in
+    // fp32; 512 Si atoms in fp64 lost 1.3% with J = 2)
+    static const int per_sm = [] {
+      const char* v = std::getenv("TM_FWD_JW");
+      return v ? std::max(1, std::atoi(v)) : (sizeof(fp) == 4 ? 40 : 32);
+    }();
+    if (force == 1 || force == 2 || force == 4) return force;
+    const int64_t w = E.g.N * ((c.C + 32 * fwd_cpt() - 1) / (32 * fwd_cpt()));
+    int J = 1;
+    while (J < 4 && w * J * 2 <= int64_t(E.n_sm) * per_sm) J *= 2;  // w * J stays within per_sm warps per SM
+    return J;
+  }
   void forward(CudaEngineImpl& E) override {
     if (E.gv.N == 0) return;
     const DValue& Yv = E.val(in[1]);
@@ -1145,11 +1187,15 @@ using turbomace::cuda_detail::csr_row;
       const void* a_spr = E.gv.species.p;
       const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = hi.H;
       void* a_O = E.val(out).data.p;
-      void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O};
-      const long long warps = Nn * ((c.C + 32 * fwd_cpt() - 1) / (32 * fwd_cpt()));
-      for (CUfunction f : pass_kernels(E, 'f', kf))
-        if (cuLaunchKernel(f, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
+      int Ji = fwd_split(E);
+      void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &Ji};
+      const long long warps = Nn * ((c.C + 32 * fwd_cpt() - 1) / (32 * fwd_cpt())) * Ji;
+      const unsigned shb = Ji > 1 ? unsigned(4 * fwd_cpt() * (host.ir_out.dim / c.C) * 32 * int64_t(sizeof(fp))) : 0u;
+      for (CUfunction f : pass_kernels(E, 'f', kf)) {
+        if (shb > 48 * 1024) cuFuncSetAttribute(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(shb));
+        if (cuLaunchKernel(f, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, shb, E.stream, args, nullptr) != CUDA_SUCCESS)
           throw cuda_detail::RuntimeError("NVRTC forward kernel launch failed");
+      }
       return;
     }
     k_conv_fwd<<<unsigned(E.gv.N * c.slabs), 128, sh_fwd(), E.stream>>>(
