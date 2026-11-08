@@ -55,6 +55,9 @@ launch overhead; batching many small structures is still much faster than callin
 `turbomace.md` on CUDA also lets steps run ahead of the host and checks the neighbour-list skin once every few
 steps (`TM_MD_SYNC`, trajectories unchanged): on an A100 a 64-atom MACE-OMAT-0 medium NVT step went from 1.30 to
 1.03 ms in fp32 (84 instead of 67 ns/day at 1 fs), 135 atoms from 2.00 to 1.72 ms.
+On CUDA, `turbomace.relax` replays the L-BFGS step and the `ExpCell` cell algebra as CUDA graphs on batches padded to a
+few bucket shapes, so refills reuse them (`TM_PY_GRAPH`, `TM_PY_GRAPH_PAD`): 256 mixed structures with L-BFGS and a
+variable cell relax at 2413 instead of 1906 structure steps per second in fp32 on an A100 (FIRE 5118 instead of 4771).
 
 In fp64 on CUDA, convolution backward passes whose specialised kernel needs very many registers run as two
 kernels, each over part of the paths (`TM_CONV_SPLIT`): about 3% faster from 100k atoms on MACE-OMAT-0 medium,

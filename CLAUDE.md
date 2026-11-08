@@ -150,7 +150,8 @@ and stress.
 | `TM_TABLE_SIMD=0` | Spline table build: measure the stored-table error column by column instead of in one vectorised pass per sample point (A/B); same tables and error |
 | `TM_GRAPH=0/1` | Force CUDA graph replay off/on (default: automatic under 256 atoms) |
 | `TM_MD_SYNC=n` | `turbomace.md`: most steps between host syncs (speculative chunks, undone and replayed when a check fails; bit-identical trajectories for any n; default 16 on CUDA, 1 on the CPU; read per `md` call; W4) |
-| `TM_PY_GRAPH=0` | CUDA: no CUDA-graph replay of the Python per-step functions decorated with `turbomace._graphed.graphed` (the relaxation L-BFGS step; A/B, bit-identical; W4) |
+| `TM_PY_GRAPH=0` | CUDA: no CUDA-graph replay of the Python per-step functions decorated with `turbomace._graphed.graphed` (the relaxation L-BFGS step, unconstrained `ExpCell`/`FrechetCell` geometry and gradients; A/B; L-BFGS bit-identical, the padded cell algebra to rounding; W4) |
+| `TM_PY_GRAPH_PAD=0` | CUDA relaxation: graphs captured per exact batch shape instead of padded to `_graphed.bucket` sizes (rows `ROW_STEPS` = 2 buckets per octave, systems 1; padding rows in one never-live extra system, padded systems neutral; A/B; L-BFGS bit-identical, cell algebra to rounding (batch-size-dependent 3x3 reductions); W4 round 3) |
 | `TM_SYMCON_DFS=0` | CPU and CUDA: per-block symmetric contraction kernels with every stored monomial live instead of the depth-first walk of the union monomial forest (#23, A/B) |
 | `TM_SYMCON_CHUNK=n` | CPU: channels per chunk of the depth-first symcon walk (default 32, else the widest of 16/8/4 dividing C; 4-64); with `TM_SYMCON_DFS=0`, `n>0` selects the chunked per-block kernels (not faster) and `0` the whole-row ones (A/B) |
 | `TM_SYMCON_JIT_MAX=n`, `TM_SYMCON_JIT_PART=n` | CUDA: largest depth-first walk (monomials plus coefficient entries, default 20000) given NVRTC kernels, beyond it the generic walk kernels; lines per NVRTC part kernel (default 2000, parts compiled in parallel) |
@@ -192,9 +193,14 @@ and stress.
   (first call runs it and captures it on a per-thread side stream into a shared pool, later calls copy inputs, replay,
   clone outputs; same kernels, same bits; CPU tensors, autograd and nested captures run directly; `TM_PY_GRAPH=0`).
   Used by the L-BFGS step (`optimizers._layout_call`: the pure `_lbfgs_core` on a plain `Layout`; distributed
-  layouts run it directly; the cell algebra and FIRE were tried and not kept, see TODO).
-  L-BFGS keeps its history newest first (slot 0 is this step's pair; no head on the optimiser), the same arithmetic
-  as the old rotating head. Shapes change at every refill, so each new batch shape pays one capture.
+  layouts run it directly) and by unconstrained `ExpCell`/`FrechetCell` `geometry`/`gradients` (`filters._exp_geometry`,
+  `_exp_forces`: the per-system expm, cell and Frechet gradient; a strain mask/constraint runs eagerly, its projection
+  builds tensors from host data). L-BFGS keeps its history newest first (slot 0 is this step's pair; no head on the
+  optimiser), the same arithmetic as the old rotating head. Shapes change at every refill, so on CUDA the calls are
+  padded to `bucket` sizes (`pad0`, `padding_on`; L-BFGS: padding rows form one extra never-live system, `_padded_call`;
+  cell algebra: identity cells, zero strain, unit scale) and the outputs cut back; 256 relaxations capture ~20 graphs
+  instead of ~115 (round 3, `TM_PY_GRAPH_PAD=0` for A/B). FIRE graphing was tried and not kept, nor was pipelining the
+  relaxation step (see TODO).
 - `python/turbomace/model.py`: the `TurboMACE` API (`compute`, `compute_graph`, `compute_torch`), `as_model`,
   `default_spline_budget`. `precision` picks `Engine`/`EngineF32` (CPU) or `CudaEngine`/`CudaEngineF32`
   (CUDA). On CUDA, `compute` uses the GPU neighbour list from 128 atoms per call (`_CUDA_NL_MIN_ATOMS`; the

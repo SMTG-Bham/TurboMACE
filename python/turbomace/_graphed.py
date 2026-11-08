@@ -7,6 +7,10 @@ device and the non-tensor arguments) runs it and also captures it into a CUDA gr
 copy the inputs into the graph's buffers, replay it and return copies of its outputs. The kernels are the same, so the
 results are the same bit for bit; only the launch cost changes. CPU tensors, tensors that need gradients and calls
 made while a stream is being captured run the function directly. ``TM_PY_GRAPH=0`` turns the replay off (A/B).
+
+Callers whose shapes change often (the relaxation driver's batch after every refill) pad their arguments to
+:func:`bucket` sizes with :func:`pad0` (rows that belong to no live system, systems with neutral values) and cut
+the outputs back, so a few captured graphs serve a whole run (``TM_PY_GRAPH_PAD=0``: no padding, A/B).
 """
 
 from __future__ import annotations
@@ -99,3 +103,40 @@ def graphed(fn=None, *, max_entries: int = 64):
     if fn is None:
         return lambda f: _Graphed(f, max_entries)
     return _Graphed(fn, max_entries)
+
+
+def bucket(n: int, steps: int = 8) -> int:
+    """``n`` rounded up to ``m 2^e`` with ``m`` in ``steps .. 2 steps - 1`` (``steps`` a power of two; at most
+    ``1 / steps`` more; at least 16): the padded sizes that let calls whose shapes change (the relaxation driver's
+    batch after each refill) share a few captured graphs."""
+    if n <= 16:
+        return 16
+    e = max(n.bit_length() - steps.bit_length(), 0)
+    return -(-n >> e) << e
+
+
+def padding_on(t: torch.Tensor) -> bool:
+    """Whether to pad a call on ``t`` to :func:`bucket` sizes: only when it would be replayed as a CUDA graph
+    (``TM_PY_GRAPH_PAD=0`` turns the padding off, A/B)."""
+    return _ENABLED and _PAD and t.is_cuda
+
+
+_PAD = not os.environ.get("TM_PY_GRAPH_PAD", "").strip().startswith("0")
+
+
+def pad0(t: torch.Tensor, total: int, fill=None, dim: int = 0) -> torch.Tensor:
+    """``t`` extended along ``dim`` to ``total`` with zeros, or with copies of ``fill`` (broadcast to one slice)."""
+    n = t.shape[dim]
+    if n == total:
+        return t
+    shape = list(t.shape)
+    shape[dim] = total - n
+    extra = t.new_zeros(shape) if fill is None else fill.to(t).expand(shape).clone()
+    return torch.cat([t, extra], dim)
+
+
+# buckets per octave of the padded relaxation shapes: rows (at most 50% padding) and systems (at most 2x, tiny
+# tensors); coarse buckets need few captures per run (job 61204438: 256 relaxations with L-BFGS captured 111 graphs
+# with 8 row and system buckets per octave, 23 with 2 and 1, 3% more structure steps per second)
+ROW_STEPS = 2
+SYS_STEPS = 1

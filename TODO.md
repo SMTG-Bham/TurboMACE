@@ -233,14 +233,24 @@ call alone): 64 atoms fp32 1.31 / 0.79, 135 atoms 1.99 / 1.36, 8x60 atoms 2.77 /
 The rest was the per-step host sync serialising ~0.7 ms of Python host work (skin check 0.25 ms, integrator 0.2 ms,
 `compute_torch` 0.23 ms) with the GPU, the virial switched on at log steps re-capturing the engine graph (+0.09 ms
 per step), and rebuilds (every 18-50 steps, 3-5 ms each). Done: speculative chunks (`TM_MD_SYNC`), virial every step on
-CUDA, fixed-cell skin cache, L-BFGS step as a CUDA graph (see CHANGELOG). Open:
-- Relaxation is now sync-bound, not host-bound (FIRE + ExpCell at ~2150 atoms per batch: 8.9 ms per step, of which
-  2.8 ms the host waits at the status sync and ~2 ms the GPU waits for the host between that sync and the engine
-  launch). Pipeline it: launch the engine call before reading the status (rebuild flag, live count), redo it when a
-  skin rebuild was due (11% of steps there), and apply refill decisions one step later (per-structure results do not
-  depend on when a refill happens).
-- Relaxation rebuilds on every refill (148 rebuilds in 501 steps for 256 structures, ~3 ms each with the graph
-  preparation): splice the new structures' lists into the kept graph instead.
+CUDA, fixed-cell skin cache, L-BFGS step as a CUDA graph; round 3: ExpCell algebra as CUDA graphs and graphs padded
+to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
+- Relaxation rebuild rate with a variable cell: 29% of FIRE + ExpCell steps (147 of 501 for 256 structures) have a
+  status that asks for a rebuild, because the skin bound is the batch-wide maximum of ``2u + eps (r_max + skin)`` and the
+  strain term of the fastest-moving cell triggers it; under ``refill="auto"`` nearly every such rebuild also refills. A
+  per-system skin check with per-system list splicing (rebuild only the systems past their skin, keep the rest of the
+  graph; also for the new structures of a refill, ~3 ms per rebuild with the graph preparation) is the lever that
+  would make the pipelining below pay. Not done (round 3 ran out of time): it needs per-system skin references and a
+  spliced engine graph (``prepare_graph`` of the whole batch is ~1 ms of host time at 48k edges).
+- L-BFGS refills still cost ~18 ms each by the driver's own estimate (FIRE ~2 ms) even with no graph capture (job
+  61204438, rep 1: 0 captures, refill_cost 18.5 ms); unexplained, possibly the step-time model (``fit_b`` 11 us/atom
+  for L-BFGS against 1.8 for FIRE) inflating the estimate, which makes the ski-rental rule refill later.
+- CUDA relaxations are not reproducible run to run: two identical runs of the 256-structure benchmark (TM_RELAX_PIPE
+  off, job 61202469) differ by up to 61 eV in one structure's final energy (most agree closely; same step counts). The
+  optimisers' per-system sums use ``index_add_``, whose float64 atomics on CUDA round in a varying order; chaotic
+  relaxations amplify it. A deterministic segmented sum (rows are grouped by system) would fix it, probably at no cost.
+- ``_BYTES_PER_ATOM`` (``_memory.py``) does not limit the relaxation benchmark: its budget is ~13.8k atoms on an
+  A100-80 (fp32) against ~2.1k atoms per batch from the queue; not recalibrated (round 3).
 - MD chunks still sync every 4-8 steps (0.12-0.30 syncs per step): the first sync after a rebuild and the planner's
   caution; each sync costs ~0.5 ms of GPU idle at 64 atoms. The integrator (~40 tiny kernels per step) could be captured
   together with the engine graph for single small systems (bounded by the engine's 0.79 ms at 64 atoms now).
@@ -249,9 +259,24 @@ CUDA, fixed-cell skin cache, L-BFGS step as a CUDA graph (see CHANGELOG). Open:
 - Tried and not kept (W4, job 61199857, 256 relaxations, before -> after): CUDA-graph replay of the relaxation cell
   filter's `expm` and `cell_gradient` and of the FIRE step (host time per step 3.2 -> 1.7 ms for the cell filter,
   0.76 -> 0.51 ms for FIRE, but steps/s FIRE + ExpCell fp32 110.9 -> 112.1, fp64 84.4 -> 86.2, NoCell 153.7 -> 153.2:
-  the steps are sync-bound; revisit after the pipelining above). Device graph build for relaxation-sized graphs
+  the steps are sync-bound; the cell filter's graphs were kept in round 3 together with padded batch shapes, which
+  cut the captures per run from ~115 to ~20, see CHANGELOG). Device graph build for relaxation-sized graphs
   (`TM_DEVICE_GRAPH_EDGES=16384`: preparation 1.47 -> 0.54 ms at 48k edges, relaxation steps/s +3% FIRE, +1.6%
   L-BFGS, job 61197714; within noise, default unchanged).
+- Tried and not kept (W4 round 3, job 61204013, padded graphs on, structure steps per second, two repeats each):
+  pipelined relaxation steps (``TM_RELAX_PIPE``): the step status (skin bound, live atoms) copied to pinned memory
+  behind the queued work, the engine call and optimiser step queued before it is read, undone from references to the
+  batch and optimiser state when it asks for a rebuild (optimisers whose ``step`` never writes into its state tensors),
+  refills deferred one step, and no speculation when the bound extrapolated from the last two statuses (x1.5) reaches
+  the skin. Results were identical (CPU LJ bit for bit in one batch, and to batch-invariance rounding across refills;
+  CUDA bit for bit under deterministic algorithms), but ExpCell FIRE fp32 4962/4907 -> 4479/4646, fp64 3077/3836 ->
+  3351/3357, L-BFGS fp32 1700/2414 -> 1914/2019, fp64 1931/1900 -> 1523/1522; NoCell +1-3% (FIRE fp32 6057/6161 ->
+  6172/6253, L-BFGS fp64 2562/2565 -> 2597/2613). With a variable cell 29% of the statuses ask for a rebuild; the
+  forecast catches ~70% (a factor 3 instead of 1.5 changed nothing, 0 doubles the undone steps) and the other 43
+  (FIRE) to 80 (L-BFGS) per run waste an engine step; between rebuilds the host already keeps up with the GPU
+  (status read waits ~1 ms per step at NoCell), so little was left to hide. The code and its tests are in
+  ``scratch/2026-11/dev/relax-pipe/driver.pipelined.py`` and ``test_relax_pipe.tried.py``; revisit after per-system
+  rebuilds.
 
 ### CPU
 The conv is 55-80% of the step; spline evaluation about 20%, bound by L2 bandwidth reading ~20 KB of
