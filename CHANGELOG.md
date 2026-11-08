@@ -6,6 +6,25 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Small-row linear kernel (W3 round 5)
+
+- **Linear and element-dependent linear layers run as one kernel per pass on small graphs** (`TM_LIN_SMALL`, default
+  automatic up to `TM_LIN_SMALL_N` atoms: 1280 in fp32, 384 in fp64). Before, every path and element range was its
+  own cuBLAS GEMM: at 64 atoms 51 sgemm launches of 6-9 us each (latency-bound, 56% of the GPU time of a
+  graph-replayed MACE-OMAT-0 medium call). `k_lin_small` covers every irreps block, element range and path of a
+  layer in one launch: a thread block sums all paths into its output tile in registers and writes it once (bias
+  added, gradient accumulated), loading the next operand chunk while it multiplies the current one; small graphs
+  split the inner dimension over up to four warp groups to fill the GPU. fp32 uses FMAs, fp64 the DMMA tensor-core
+  instruction (as cuBLAS's dgemm does on A100). GPU time per call on an A100, MACE-OMAT-0 medium: fp32 64 atoms
+  0.642 -> 0.435 ms, 135 atoms 1.095 -> 0.770 ms, 8 x 60 atoms 1.788 -> 1.608 ms, 512 Si 1.394 -> 1.308 ms, 1080
+  atoms unchanged (3.049 -> 3.036 when forced); fp64 64 atoms 0.656 -> 0.590 ms, 135 atoms 1.190 -> 1.070 ms, 320
+  atoms 1.951 -> 1.869 ms. Above the thresholds cuBLAS is faster (fp32 2560 atoms +6%, fp64 1080 atoms +3% when
+  forced) and stays in use. `bench/configs/cuda.json` (synthetic models, same build A/B, job 61219324): 64-512 atoms
+  fp32 -24 to -35%, fp64 64/216 atoms -26/-19%, 1000 atoms fp32 -17%, no case slower (fp64 512/1000 and fp64 batch
+  unchanged: above the fp64 threshold). Results agree to rounding (fp32 energies within 4e-8 eV/atom, forces 4e-6 eV/A on
+  SrTiO3; fp64 1e-14). `TM_LIN_SMALL=0` restores the cuBLAS calls bit for bit, `1` forces the kernel; tests in
+  `tests/backends/cuda/test_cuda_lin_small.py`.
+
 ### Conv sender pass from per-edge dE/dH rows (W3 round 4)
 
 - **The NVRTC conv receiver pass also writes each edge's contribution to dE/dH and the sender pass only sums
