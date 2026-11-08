@@ -110,18 +110,34 @@ notebook up to early November 2026.
       is the mantissa. Real tiled bf16 kernels matched the emulation to 4e-8 eV/A.
 - [ ] Conv backward is 61% of an untiled call (receiver pass 37%, sender pass 25%). A warp-per-edge receiver
       pass was tried and was slower (599 vs 472 ms at 400k atoms); see PERF_NOTES.
-      Split kernels per path group (W3, `TM_CONV_SPLIT`): kept for fp64 receiver/sender passes only (auto,
-      102k atoms OMAT-0 -3.3%, 1M -2.4 to -3.1%). Tried and not kept: the split in fp32 (102k atoms fp32,
-      per pass forward 58.0 -> 67.4 ms, receiver 69.9 -> 90.0, sender 63.7 -> 66.1; call 265.6 -> 297.4 ms;
-      three groups 321.9 ms; 1M atoms 2636 -> 2943 ms) and the fp64 forward pass (114.4 -> 130.8 ms), although
-      registers fell (fp32 layer-2 receiver 168 -> 127/130, forward 106 -> 66/78): the repeated per-edge work
-      (spline location, harmonics, the receiver's 17-value reduction and gY/gr update) costs more than the
-      occupancy gains; the receiver does not get under ~120 registers by output-l groups (harmonics and the
-      gY accumulators stay).
-      Follow-up (measured, not adopted here): fp64 receiver with one channel per thread (`TM_RECV_CPT=1`) beats
-      the split receiver: 102k atoms fp64 receiver 180.1 -> 167.3 ms unsplit (split: 176.4); with the split
-      sender (`TM_CONV_SPLIT=1 TM_CONV_SPLIT_PASSES=s TM_RECV_CPT=1`) the call is 536.8 -> 510.8 ms (-4.8%),
-      1M atoms 5402 -> 5191 ms (-3.9%). Needs other models (MP-0, OFF23) before changing the fp64 default.
+      W3 (`TM_CONV_SPLIT`, auto in fp64): split sender pass from 4096 rows plus one receiver channel per thread
+      where the default was two; OMAT-0/MPA-0/OFF23 medium 4-7% faster from 10k atoms to 1M, OFF23 small 2-3%
+      (CHANGELOG). Tried and not kept: the split in fp32 (102k atoms fp32, per pass forward 58.0 -> 67.4 ms,
+      receiver 69.9 -> 90.0, sender 63.7 -> 66.1; call 265.6 -> 297.4 ms; three groups 321.9 ms; 1M atoms 2636
+      -> 2943 ms), the fp64 forward pass (114.4 -> 130.8 ms) and the fp64 receiver split (OMAT-0 102k layer 2
+      131.3 -> 125 ms against 118.5 with one channel per thread; OFF23 small +24%), although registers fell
+      (fp32 layer-2 receiver 168 -> 127/130, forward 106 -> 66/78): the repeated per-edge work (spline location,
+      harmonics, the receiver's 17-value reduction and gY/gr update) costs more than the occupancy gains; the
+      receiver does not get under ~120 registers by output-l groups. One receiver channel per thread on OFF23
+      small (C = 96, default three): +35%. Not measured: MP-0 medium/small, MP-0a small (not in the model
+      cache), real attention models; the fp32 receiver with one channel per thread.
+      Spline-coefficient loads (W3 round 3, OMAT-0 medium SrTiO3, A100-80, diagnostic builds): the NVRTC kernels
+      already locate the spline once per edge and load each weight column once (one float4 in fp32, two
+      double2 in fp64); no row is shared between paths (each path has its own columns). Replacing the
+      coefficient loads by constants cut the conv passes 191 -> 168 ms (fp32) and 416 -> 342 ms (fp64) at 102k
+      atoms; reading the same row for every edge (all cache hits, same instruction count) 155 / 338 ms. So the
+      remaining spline cost (12-19% of the conv) is the cache/memory side, not load issue. Kept: fp64 rows in
+      two planes (`TM_SPLINE_PLANES`, CHANGELOG; -2 to -3.5% per fp64 call, -2.1/-2.5% under PR #68's fp64
+      rule, so near the 3% gate). Tried and not kept (102k atoms, conv ms fp32 / fp64): `__ldg` (190.8 / 415.5,
+      noise); `ld.global.nc.L1::no_allocate` (212.7 / 620.3: fp64's second double2 hits the line the first
+      fetched); L2 `evict_last` policy (191.6 / 438.1), with no_allocate (192.9 / 609.8); computing the next
+      edge's spline location one iteration ahead (`TM_CONV_PIPE=1`: 193.0 / 473.2 vs 191.4 / 460.8 in that
+      job), with the index loads two ahead (`=2`: 213.0 / 468.5), and `prefetch.global.L2` of the next edge's
+      coefficient lines on top (232.2 / 505.9): the extra live registers (layer-2 fp32 forward 106, receiver
+      168, sender 138) cost more than the hidden latency. Not tried: a per-edge location buffer (row, t)
+      written once per call (a graph-sized edge value; interacts with tiling and per-tile geometry), and
+      species-pair grouping (rows are 20-40 KB, L1 holds a few, and sorting edges by row lost the gathers'
+      locality before).
 - [ ] Multi-system batches with tiling are covered by the variant checks only on small systems; check
       per-system virials of large tiled batches.
 
@@ -243,7 +259,58 @@ this section; the finished parts are in `CHANGELOG.md`.
   with per-atom features or `TM_EMB_SYSTEM=0`; the default per-system path gathers cached `[S, D]` rows in the
   engine (0.1-0.17 ms, faster than mace-torch at every size), so nothing was changed (W3);
 - `TurboMACE.compute` on many structures: the ~0.9 ms fixed cost per call of the GPU path, which sets the
-  128-atom threshold.
+  128-atom threshold (not addressed by W4, which worked on the md/relax drivers).
+
+### Small systems and batching (W4, branch `md-graph`)
+Profile before W4 (A100-80, MACE-OMAT-0 medium, NVT Langevin 1 fs, skin 0.5 A, log every 10; ms per MD step / engine
+call alone): 64 atoms fp32 1.31 / 0.79, 135 atoms 1.99 / 1.36, 8x60 atoms 2.77 / 2.23, 64x60 atoms 11.3-12.6 / 10.3.
+The rest was the per-step host sync serialising ~0.7 ms of Python host work (skin check 0.25 ms, integrator 0.2 ms,
+`compute_torch` 0.23 ms) with the GPU, the virial switched on at log steps re-capturing the engine graph (+0.09 ms
+per step), and rebuilds (every 18-50 steps, 3-5 ms each). Done: speculative chunks (`TM_MD_SYNC`), virial every step on
+CUDA, fixed-cell skin cache, L-BFGS step as a CUDA graph; round 3: ExpCell algebra as CUDA graphs and graphs padded
+to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
+- Relaxation rebuild rate with a variable cell: 29% of FIRE + ExpCell steps (147 of 501 for 256 structures) have a
+  status that asks for a rebuild, because the skin bound is the batch-wide maximum of ``2u + eps (r_max + skin)`` and the
+  strain term of the fastest-moving cell triggers it; under ``refill="auto"`` nearly every such rebuild also refills. A
+  per-system skin check with per-system list splicing (rebuild only the systems past their skin, keep the rest of the
+  graph; also for the new structures of a refill, ~3 ms per rebuild with the graph preparation) is the lever that
+  would make the pipelining below pay. Not done (round 3 ran out of time): it needs per-system skin references and a
+  spliced engine graph (``prepare_graph`` of the whole batch is ~1 ms of host time at 48k edges).
+- L-BFGS refills still cost ~18 ms each by the driver's own estimate (FIRE ~2 ms) even with no graph capture (job
+  61204438, rep 1: 0 captures, refill_cost 18.5 ms); unexplained, possibly the step-time model (``fit_b`` 11 us/atom
+  for L-BFGS against 1.8 for FIRE) inflating the estimate, which makes the ski-rental rule refill later.
+- CUDA relaxations are not reproducible run to run: two identical runs of the 256-structure benchmark (TM_RELAX_PIPE
+  off, job 61202469) differ by up to 61 eV in one structure's final energy (most agree closely; same step counts). The
+  optimisers' per-system sums use ``index_add_``, whose float64 atomics on CUDA round in a varying order; chaotic
+  relaxations amplify it. A deterministic segmented sum (rows are grouped by system) would fix it, probably at no cost.
+- ``_BYTES_PER_ATOM`` (``_memory.py``) does not limit the relaxation benchmark: its budget is ~13.8k atoms on an
+  A100-80 (fp32) against ~2.1k atoms per batch from the queue; not recalibrated (round 3).
+- MD chunks still sync every 4-8 steps (0.12-0.30 syncs per step): the first sync after a rebuild and the planner's
+  caution; each sync costs ~0.5 ms of GPU idle at 64 atoms. The integrator (~40 tiny kernels per step) could be captured
+  together with the engine graph for single small systems (bounded by the engine's 0.79 ms at 64 atoms now).
+- Graph replay for batched MD above 256 atoms: `TM_GRAPH=1` gave 8x60 fp32 2.66 -> 2.52 ms per step (+5%), fp64 +0.5%,
+  64x60 +-1% (job 61198070); the engine's default (N < 256) is unchanged.
+- Tried and not kept (W4, job 61199857, 256 relaxations, before -> after): CUDA-graph replay of the relaxation cell
+  filter's `expm` and `cell_gradient` and of the FIRE step (host time per step 3.2 -> 1.7 ms for the cell filter,
+  0.76 -> 0.51 ms for FIRE, but steps/s FIRE + ExpCell fp32 110.9 -> 112.1, fp64 84.4 -> 86.2, NoCell 153.7 -> 153.2:
+  the steps are sync-bound; the cell filter's graphs were kept in round 3 together with padded batch shapes, which
+  cut the captures per run from ~115 to ~20, see CHANGELOG). Device graph build for relaxation-sized graphs
+  (`TM_DEVICE_GRAPH_EDGES=16384`: preparation 1.47 -> 0.54 ms at 48k edges, relaxation steps/s +3% FIRE, +1.6%
+  L-BFGS, job 61197714; within noise, default unchanged).
+- Tried and not kept (W4 round 3, job 61204013, padded graphs on, structure steps per second, two repeats each):
+  pipelined relaxation steps (``TM_RELAX_PIPE``): the step status (skin bound, live atoms) copied to pinned memory
+  behind the queued work, the engine call and optimiser step queued before it is read, undone from references to the
+  batch and optimiser state when it asks for a rebuild (optimisers whose ``step`` never writes into its state tensors),
+  refills deferred one step, and no speculation when the bound extrapolated from the last two statuses (x1.5) reaches
+  the skin. Results were identical (CPU LJ bit for bit in one batch, and to batch-invariance rounding across refills;
+  CUDA bit for bit under deterministic algorithms), but ExpCell FIRE fp32 4962/4907 -> 4479/4646, fp64 3077/3836 ->
+  3351/3357, L-BFGS fp32 1700/2414 -> 1914/2019, fp64 1931/1900 -> 1523/1522; NoCell +1-3% (FIRE fp32 6057/6161 ->
+  6172/6253, L-BFGS fp64 2562/2565 -> 2597/2613). With a variable cell 29% of the statuses ask for a rebuild; the
+  forecast catches ~70% (a factor 3 instead of 1.5 changed nothing, 0 doubles the undone steps) and the other 43
+  (FIRE) to 80 (L-BFGS) per run waste an engine step; between rebuilds the host already keeps up with the GPU
+  (status read waits ~1 ms per step at NoCell), so little was left to hide. The code and its tests are in
+  ``scratch/2026-11/dev/relax-pipe/driver.pipelined.py`` and ``test_relax_pipe.tried.py``; revisit after per-system
+  rebuilds.
 
 ### CPU
 The conv is 55-80% of the step; spline evaluation about 20%, bound by L2 bandwidth reading ~20 KB of

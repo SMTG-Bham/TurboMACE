@@ -38,6 +38,7 @@ import math
 import numpy as np
 import torch
 
+from .._graphed import SYS_STEPS, bucket, graphed, pad0, padding_on
 from .._validation import as_float, plain
 from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, det33, expm, inv33
 
@@ -223,8 +224,33 @@ class ExpCell(_VariableCell):
         cell_f = self.project(-cell_gradient(log_f, f_def, dE_dstrain, volume, self.pressure) / c)
         return cell_f, f_def
 
+    def _graph_systems(self, x_cell):
+        """Whether the per-system cell algebra replays as padded CUDA graphs (W4): on CUDA with ``TM_PY_GRAPH`` and
+        without strain constraints (their projections build tensors from host data, which a capture cannot)."""
+        return not self._constrained and padding_on(x_cell)
+
+    def geometry(self, s, x_cell, ref_cell, cf, system):
+        if not self._graph_systems(x_cell):
+            return super().geometry(s, x_cell, ref_cell, cf, system)
+        S = x_cell.shape[0]
+        Sb = bucket(S, SYS_STEPS)
+        eye = torch.eye(3, dtype=x_cell.dtype, device=x_cell.device)
+        f_def, cell = _exp_geometry(pad0(x_cell, Sb), pad0(self.row_scale(cf), Sb, cf.new_ones(())),
+                                    pad0(ref_cell, Sb, eye))
+        f_def, cell = f_def[:S], cell[:S]
+        return torch.einsum("nj,nij->ni", s, f_def[system]), cell
+
     def gradients(self, x_cell, cf, cell, forces, dE_dstrain, system):
         """``(cell forces (S, 3, 3), atom forces in the reference frame, volume)``."""
+        if self._graph_systems(x_cell):
+            S = x_cell.shape[0]
+            Sb = bucket(S, SYS_STEPS)
+            eye = torch.eye(3, dtype=x_cell.dtype, device=x_cell.device)
+            cell_f, f_def, vol = _exp_forces(float(self.pressure), pad0(x_cell, Sb),
+                                             pad0(self.row_scale(cf), Sb, cf.new_ones(())), pad0(dE_dstrain, Sb),
+                                             pad0(cell, Sb, eye))
+            cell_f, f_def, vol = cell_f[:S], f_def[:S], vol[:S]
+            return cell_f, torch.einsum("ni,nij->nj", forces, f_def[system]), vol
         vol = det33(cell).abs()
         cell_f, f_def = self._cell_forces(x_cell, cf, dE_dstrain, vol)
         return cell_f, torch.einsum("ni,nij->nj", forces, f_def[system]), vol
@@ -244,6 +270,23 @@ class ExpCell(_VariableCell):
         ratio = torch.exp(torch.diagonal(x_new / c, dim1=-2, dim2=-1).sum(-1))
         runaway = live & ((ratio < VOLUME_RANGE[0]) | (ratio > VOLUME_RANGE[1]))
         return torch.where(runaway.view(-1, 1, 1), x_cell, x_new), runaway
+
+
+@graphed
+def _exp_geometry(x_cell, c, ref_cell):
+    """``(F, C0 F^T)`` per system: :meth:`ExpCell.geometry`'s cell algebra (the same operations, so the same bits)."""
+    f_def = expm(x_cell / c.view(-1, 1, 1))
+    return f_def, ref_cell @ f_def.transpose(-1, -2)
+
+
+@graphed
+def _exp_forces(pressure, x_cell, c, dE_dstrain, cell):
+    """``(cell forces, F, volume)`` per system for an unconstrained :class:`ExpCell` (as ``gradients``)."""
+    vol = det33(cell).abs()
+    c = c.view(-1, 1, 1)
+    log_f = x_cell / c
+    f_def = expm(log_f)
+    return -cell_gradient(log_f, f_def, dE_dstrain, vol, pressure) / c, f_def, vol
 
 
 class FrechetCell(ExpCell):

@@ -238,7 +238,7 @@ def test_engine_matches_ase_with_turbomace_calculator(synthetic):
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
-def test_cuda_matches_cpu_and_syncs_once_per_step(synthetic):
+def test_cuda_matches_cpu_and_syncs_at_most_once_per_step(synthetic, monkeypatch):
     from support.helpers import sample_structures
     from turbomace import load
 
@@ -246,10 +246,59 @@ def test_cuda_matches_cpu_and_syncs_once_per_step(synthetic):
     cpu = md(structures, load(synthetic), ensemble=NVE(), timestep=0.5, steps=20, temperature=300)
     gpu, st = md(structures, load(synthetic, device="cuda"), ensemble=NVE(), timestep=0.5, steps=20,
                  temperature=300, return_stats=True)
-    assert st.host_syncs == st.steps + 1
-    for x, y in zip(cpu, gpu):
+    assert st.host_syncs < st.steps  # speculative chunks (TM_MD_SYNC, default 16 on CUDA)
+    monkeypatch.setenv("TM_MD_SYNC", "1")
+    gpu1, st1 = md(structures, load(synthetic, device="cuda"), ensemble=NVE(), timestep=0.5, steps=20,
+                   temperature=300, return_stats=True)
+    assert st1.host_syncs == st1.steps + 1
+    for x, y, z in zip(cpu, gpu, gpu1):
         assert np.abs(x.atoms.positions - y.atoms.positions).max() < 1e-8
         assert abs(x.energy - y.energy) / len(x.atoms) < 1e-8
+        assert np.array_equal(y.atoms.positions, z.atoms.positions) and y.log.tobytes() == z.log.tobytes()
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_speculative_chunks_are_bit_identical(synthetic, monkeypatch, precision):
+    """TM_MD_SYNC (W4): chunks with rebuilds inside them (a small skin), undone and replayed, give the trajectory of
+    one sync per step bit for bit on the CUDA engine (graph replay included); the forces do not depend on whether the
+    virial is requested (the driver asks for it on every step on CUDA)."""
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    structures = [a for a in sample_structures() if a.pbc.all()]
+    import turbomace.md.driver as drv
+
+    tm = load(synthetic, device="cuda", precision=precision)
+    monkeypatch.setattr(drv, "_plan_chunk", lambda last, step, bound, vmax, cfg:  # every chunk as long as allowed
+                        ((step, bound, step if bound == 0.0 else last[2]), 1 << 20))
+    kw = dict(ensemble=NVT(Langevin(0.05)), timestep=1.0, steps=80, temperature=600, skin=0.3, log_interval=6,
+              trajectory_interval=10, seed=4, return_stats=True)
+    runs = {}
+    for n in (1, 16):
+        monkeypatch.setenv("TM_MD_SYNC", str(n))
+        runs[n] = md(structures, tm, **kw)
+    (a, sa), (b, sb) = runs[1], runs[16]
+    assert sb.replays > 0 and 1 < sa.rebuilds == sb.rebuilds
+    for x, y in zip(a, b):
+        assert np.array_equal(x.atoms.positions, y.atoms.positions)
+        assert np.array_equal(x.atoms.get_velocities(), y.atoms.get_velocities())
+        assert x.log.tobytes() == y.log.tobytes() and np.array_equal(x.trajectory, y.trajectory)
+    at = structures[0]
+    dev = torch.device("cuda")
+    pos = torch.as_tensor(at.positions, dtype=torch.float64, device=dev)
+    from turbomace.neighbors import batched_neighbor_list
+    cell = torch.as_tensor(at.cell.array[None], dtype=torch.float64, device=dev)
+    system = torch.zeros(len(at), dtype=torch.int64, device=dev)
+    snd, rcv, _, sh = batched_neighbor_list(pos, cell, torch.ones((1, 3), dtype=torch.bool, device=dev), tm.r_max,
+                                            system, 1, compact=True)
+    species = torch.as_tensor(tm.species_of(at.numbers), device=dev)
+    tm.prepare_graph(species, system.to(torch.int32), snd, rcv, sh.to(torch.int32).contiguous(), 1, 987654)
+    out = [tm.compute_torch(pos, species, system.to(torch.int32), None, None, None, 1, 987654, virial=v, cells=cell)
+           for v in (False, True, False, True, True, False)]  # direct calls, captures and replays
+    for o in out[1:]:
+        assert torch.equal(o["forces"], out[0]["forces"]) and torch.equal(o["energy"], out[0]["energy"])
 
 
 @pytest.mark.slow
