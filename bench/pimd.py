@@ -48,47 +48,59 @@ def _sync(device):
         torch.cuda.synchronize()
 
 
-def run_case(model, n_mol, beads, steps, device, plumed, warmup):
+def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repeat=3):
+    """Wall time per step (best of ``repeat`` runs without ``return_stats``, whose per-stage syncs would slow the
+    run), the same atoms as classical MD, and the per-stage times of a separate ``return_stats`` run."""
     import torch
 
     from turbomace.md import NVT, Langevin, md
     from turbomace.pimd import PILE, PlumedBias, pimd
 
     box = water_box(n_mol)
-    bias, tmp = None, None
-    if plumed:
-        tmp = tempfile.TemporaryDirectory()
+    tmp = tempfile.TemporaryDirectory() if plumed else None
+
+    def bias():
+        if not plumed:
+            return None
         p = Path(tmp.name) / "plumed.dat"
         p.write_text(f"UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,2 NOPBC\n"
                      f"RESTRAINT ARG=d AT=0.97 KAPPA=5.0\nPRINT ARG=d STRIDE=100 FILE={tmp.name}/COLVAR\n")
-        bias = PlumedBias([p])
-    kw = dict(beads=beads, temperature=300.0, timestep=0.25, thermostat=PILE(tau=100.0), log_interval=0)
+        return PlumedBias([p])
+
+    kw = dict(beads=beads, temperature=300.0, timestep=0.25, thermostat=PILE(tau=100.0), log_interval=0,
+              skin=skin)
     if device.startswith("cuda"):
         torch.cuda.reset_peak_memory_stats()
-    pimd(box, model, steps=warmup, **kw, bias=PlumedBias([p]) if plumed else None)  # warm-up: compile, tables
-    _sync(device)
-    t0 = time.perf_counter()
-    _, stats = pimd(box, model, steps=steps, return_stats=True, bias=bias, **kw)
-    _sync(device)
-    wall = time.perf_counter() - t0
+    pimd(box, model, steps=warmup, bias=bias(), **kw)  # warm-up: kernel compilation, spline tables, graphs
+    walls = []
+    for _ in range(repeat):
+        _sync(device)
+        t0 = time.perf_counter()
+        pimd(box, model, steps=steps, bias=bias(), **kw)
+        _sync(device)
+        walls.append(time.perf_counter() - t0)
+    wall = min(walls)
     peak = torch.cuda.max_memory_allocated() if device.startswith("cuda") else None
+    _, stats = pimd(box, model, steps=steps, return_stats=True, bias=bias(), **kw)  # counters and stage times
     md(box, model, ensemble=NVT(Langevin(friction=0.01)), timestep=0.25, steps=warmup, log_interval=steps)
     reps = [box] * beads
-    _sync(device)
-    t0 = time.perf_counter()
-    md(reps, model, ensemble=NVT(Langevin(friction=0.01)), timestep=0.25, steps=steps, log_interval=steps)
-    _sync(device)
-    classical = time.perf_counter() - t0
+    classical = []
+    for _ in range(repeat):
+        _sync(device)
+        t0 = time.perf_counter()
+        md(reps, model, ensemble=NVT(Langevin(friction=0.01)), timestep=0.25, steps=steps, log_interval=steps)
+        _sync(device)
+        classical.append(time.perf_counter() - t0)
     if tmp is not None:
         tmp.cleanup()
-    _, timed = pimd(box, model, steps=min(steps, 50), return_stats=True, **kw)  # per-stage times (with syncs)
     n_bead_atoms = beads * len(box)
-    return {"molecules": n_mol, "atoms": len(box), "beads": beads, "plumed": plumed, "steps": steps,
+    return {"molecules": n_mol, "atoms": len(box), "beads": beads, "plumed": plumed, "steps": steps, "skin": skin,
             "ms_per_step": 1e3 * wall / steps, "bead_atom_steps_per_s": n_bead_atoms * steps / wall,
-            "classical_replicas_ms_per_step": 1e3 * classical / steps,
-            "overhead_vs_classical": wall / classical, "peak_torch_bytes": peak,
+            "classical_replicas_ms_per_step": 1e3 * min(classical) / steps,
+            "overhead_vs_classical": wall / min(classical), "peak_torch_bytes": peak,
             "rebuilds": stats.rebuilds, "force_batches": stats.force_batches,
-            "stage_ms_per_step": {k: 1e3 * v / max(1, timed.steps) for k, v in timed.times.items()}}
+            "host_syncs": getattr(stats, "host_syncs", None),
+            "stage_ms_per_step": {k: 1e3 * v / max(1, stats.steps) for k, v in stats.times.items()}}
 
 
 def main(argv=None):
@@ -101,6 +113,8 @@ def main(argv=None):
     p.add_argument("--steps", type=int, default=200)
     p.add_argument("--warmup", type=int, default=20)
     p.add_argument("--plumed", action="store_true")
+    p.add_argument("--skin", type=float, default=0.5)
+    p.add_argument("--repeat", type=int, default=3)
     p.add_argument("--output")
     args = p.parse_args(argv)
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
@@ -115,7 +129,7 @@ def main(argv=None):
     rows = []
     for n in args.molecules:
         for P in args.beads:
-            r = run_case(model, n, P, args.steps, args.device, args.plumed, args.warmup)
+            r = run_case(model, n, P, args.steps, args.device, args.plumed, args.warmup, args.skin, args.repeat)
             rows.append(r)
             print(json.dumps(r))
     if args.output:

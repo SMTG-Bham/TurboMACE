@@ -7,8 +7,9 @@ temperatures. Each step is the PILE-L splitting
 
 where A is the exact free ring-polymer flow (:mod:`turbomace.pimd.normal_modes`), B the kick by the physical force
 on each bead (the springs are in A, not in B) and O the normal-mode Langevin step (:class:`PILE`). With P = 1 it is
-classical Langevin dynamics (velocity Verlet without a thermostat). All of it runs on the model's device; the host
-synchronises twice per step (the neighbour-list check and the non-finite check).
+classical Langevin dynamics (velocity Verlet without a thermostat). All of it runs on the model's device. On CUDA
+the half steps replay as CUDA graphs and, without a host-side bias, steps run in speculative chunks with one host
+synchronisation each (``TM_PIMD_SYNC``, ``TM_PIMD_GRAPH``; see :class:`_Run`).
 
 Every bead of every walker is one system of one batched force call (:class:`turbomace.pimd.forces.BeadForces`).
 Random numbers are counter-based and keyed by walker id (:mod:`turbomace.pimd.noise`), so a walker's trajectory does
@@ -31,7 +32,8 @@ from .config import PIMDConfig, array_digest, model_identity
 from .estimators import FIELDS, estimators, radius_of_gyration
 from .bias import CentroidBias
 from .forces import BeadForces
-from .noise import INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, hashed_keys, mode_keys, normals
+from .noise import (INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys, normals,
+                    normals_tagged, seed_tag)
 from .normal_modes import free_ring_coefficients, free_ring_step, from_modes, to_modes, transform
 from .state import RingPolymerState, resolve_masses
 from .thermostats import PILE, check_thermostat, mode_frequencies
@@ -63,7 +65,8 @@ class PIMDResult:
     steps : int
         Steps completed.
     failed : bool
-        A non-finite energy or force stopped this walker (its state is the one before that step).
+        A non-finite energy or force stopped this walker; ``beads`` are then the positions at which the model (or
+        the bias) returned it, ``steps`` the steps completed before.
     config : dict
         The run's configuration record.
     """
@@ -88,13 +91,21 @@ class PIMDResult:
 
 @dataclass
 class PIMDStats:
-    """Counters and wall times (s) of a run (``return_stats=True``); stage times include a device sync each."""
+    """Counters and wall times (s) of a run (``return_stats=True``).
+
+    ``host_syncs`` counts the driver's synchronisations (skin and non-finite checks, chunk ends, centroid copies for a
+    host-side bias), ``chunks`` the speculative chunks, ``replays`` those undone and ``replayed_steps`` the steps
+    taken again. Stage times sync the device at every stage, so they profile a run but slow it."""
 
     steps: int = 0
     rebuilds: int = 0
     force_retries: int = 0
     force_batches: int = 1
     restarted_from: Optional[int] = None
+    host_syncs: int = 0
+    chunks: int = 0
+    replays: int = 0
+    replayed_steps: int = 0
     times: dict = field(default_factory=lambda: {k: 0.0 for k in
                                                  ("forces", "neighbours", "propagation", "bias", "io", "total")})
 
@@ -115,7 +126,7 @@ def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpo
 
 
 def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5, steps: int = 1000,
-         thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin: float = 0.5,
+         thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin: float = 1.0,
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, walker_ids=None, bias=None,
          return_stats: bool = False):
@@ -147,7 +158,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``"classical"``: all beads on the input positions; ``"free"``: internal modes drawn from the free ring
         polymer at the walker's temperature.
     skin : float
-        Verlet skin (Angstrom).
+        Verlet skin (Angstrom). The default is twice :func:`turbomace.md.md`'s: bead momenta have variance ``m P kB T``,
+        so beads move about ``sqrt(P)`` times faster than atoms and a 0.5 A skin is used up in a few steps.
     max_atoms : int, optional
         Atoms per force call (default: every bead of every walker in one call; a CUDA out-of-memory error halves
         it); larger runs are split into microbatches of whole beads.
@@ -227,8 +239,89 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     return (out, run.stats) if return_stats else out
 
 
+class _StepGraphs:
+    """CUDA-graph replay of the propagation between force calls (#67).
+
+    The half steps before and after the force call (O, B, A; B, O) are about a hundred small kernels each. On CUDA
+    each is captured once into a graph that reads and writes the run's persistent tensors in place (positions,
+    momenta, the force buffers, the thermostat heat and the device step counter, which sets the noise), and replayed
+    every later step: the same kernels on the same memory, so the same bits, for one launch. The first call of each
+    half step runs directly and is captured for the next; a new set of tensors (walkers dropped, a restart) captures
+    again. ``TM_PIMD_GRAPH=0`` runs everything directly (A/B)."""
+
+    def __init__(self, device):
+        import os
+
+        self.enabled = device.type == "cuda" and not os.environ.get("TM_PIMD_GRAPH", "").strip().startswith("0")
+        self.entries = {}
+        self.warm = set()
+        self.side = self.pool = None
+
+    def clear(self):
+        self.entries = {}
+
+    def run(self, name, fn, tensors):
+        if not self.enabled:
+            fn(*tensors)
+            return
+        key = tuple(t.data_ptr() for t in tensors)
+        entry = self.entries.get(name)
+        if entry is not None and entry[0] == key:
+            entry[1].replay()
+            return
+        fn(*tensors)  # this step runs directly; the graph serves the next ones
+        self.entries[name] = (key, self._capture(name, fn, tensors))
+
+    def _capture(self, name, fn, tensors):
+        import torch
+
+        cur = torch.cuda.current_stream(tensors[0].device)
+        if self.side is None:
+            self.side = torch.cuda.Stream(tensors[0].device)
+            self.pool = torch.cuda.graph_pool_handle()
+        self.side.wait_stream(cur)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.stream(self.side):
+            if name not in self.warm:  # lazy per-stream state (cuBLAS workspaces) on copies, not the run's tensors
+                fn(*[t.clone() for t in tensors])
+                self.warm.add(name)
+            graph.capture_begin(pool=self.pool, capture_error_mode="thread_local")
+            try:
+                fn(*tensors)
+            finally:
+                graph.capture_end()
+        cur.wait_stream(self.side)
+        return graph
+
+
+SYNC_DEFAULT = {"cuda": 16}  # most steps between host syncs (TM_PIMD_SYNC); 1 = every step
+
+
+def _sync_interval(kind):
+    """Most steps between host syncs: ``TM_PIMD_SYNC`` if set, else 16 on CUDA and 1 on the CPU (where operations
+    finish before they return and a sync costs nothing)."""
+    import os
+
+    v = os.environ.get("TM_PIMD_SYNC", "")
+    if v.strip():
+        n = int(v)
+        if n < 1:
+            raise ValueError("TM_PIMD_SYNC must be a positive integer")
+        return n
+    return SYNC_DEFAULT.get(kind, 1)
+
+
 class _Run:
-    """One call of :func:`pimd`: the state, the force adapter and the integrator's coefficients."""
+    """One call of :func:`pimd`: the state, the force adapter and the integrator's coefficients.
+
+    Host synchronisation. A single step syncs twice: the neighbour-list check before the force call and the
+    non-finite check after it (a PLUMED bias adds its centroid copy). On CUDA, runs without a host-side bias take
+    speculative chunks of up to ``TM_PIMD_SYNC`` steps instead: every step's skin bound and a non-finite probe stay
+    on the device and are read once at the end of the chunk. A chunk keeps one copy of the state from its start;
+    if step j needed a rebuild or met a non-finite value, the state goes back to the start, steps 1 .. j-1 are taken
+    again (the same numbers: counter-based noise, the same neighbour list, a deterministic engine) and step j runs
+    as a single checked step. Trajectories are those of single steps bit for bit; the chunk length is planned from
+    the skin margin and the bound's growth."""
 
     def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
                  bias=None):
@@ -240,68 +333,114 @@ class _Run:
         self.dir = None if checkpoint_dir is None else Path(checkpoint_dir).absolute()
         self.P = state.P
         self.dt = config.timestep * units.fs
+        self.h = 0.5 * self.dt
         self.C = torch.as_tensor(transform(self.P), device=state.device)
         self.charges = _dispersion_charges(tm, items)
         self.all_ids = [int(i) for i in state.walker_ids]
-        self.failed = {}  # walker id -> (step, q [P, n, 3], p)
+        self.failed = {}  # walker id -> (steps completed, q [P, n, 3], p)
         self.logs = {i: [] for i in self.all_ids}
         self.frames = {i: [] for i in self.all_ids}
         self.rg_frames = {i: [] for i in self.all_ids}
         self.frame_steps = {i: [] for i in self.all_ids}
+        self.seedtag = seed_tag(config.seed)
+        self.n_t = torch.zeros((), dtype=torch.int64, device=state.device)  # steps completed, on the device
+        self.graphs = _StepGraphs(state.device)
+        self.kmax = _sync_interval(state.device.type)
+        self.chunks_ok = (self.kmax > 1 and skin > 0
+                          and (bias is None or getattr(bias, "on_device", False)))
+        self.plan = {"s": 0, "b": 0.0, "reb": 0, "iv": 0, "g": 0.0}
+        self.syncs = self.n_chunks = self.replays = self.replayed = 0
+        self.snap = None
         self.heat = torch.zeros(state.W, dtype=torch.float64, device=state.device)
         self.B = torch.zeros(state.W, dtype=torch.float64, device=state.device)  # physical bias per walker
-        self.Fb = torch.zeros((state.A, 3), dtype=torch.float64, device=state.device)  # its force on each centroid
         self._setup()
 
     # ------------------------------------------------------------------ derived tensors
     def _setup(self):
+        import torch
+
         st = self.state
         self.forces = BeadForces(self.tm, st, skin=self.skin, max_atoms=self.max_atoms,
                                  charges=None if self.charges is None else
                                  [self.charges[self.all_ids.index(int(i))] for i in st.walker_ids])
+        self.E = self.forces.energy.view(self.P, st.W)  # the adapter's buffers, rewritten by every force call
+        self.F = self.forces.forces.view(self.P, st.A, 3)
+        self.Fb = torch.zeros((st.A, 3), dtype=torch.float64, device=st.device)  # bias force on each centroid
         self.omega = mode_frequencies(self.P, st.temperature, st.walker)
         self.coeff = free_ring_coefficients(self.omega, st.masses, self.dt)
         self.keys = hashed_keys(mode_keys(_atom_ids(st), st.local, self.P, st.device))
         self.ocoeff = None if self.thermostat is None else self.thermostat.coefficients(
             self.omega, st.masses, st.kt_atom(), self.P, 0.5 * self.dt)
         self.half_inv_mass = 0.5 / st.masses
+        self.graphs.clear()
+        self.snap = None
 
-    def _drop(self, bad_walkers, snapshot):
-        """Stop the walkers ``bad_walkers`` (indices) at ``snapshot`` and continue with the others."""
+    def _drop(self, bad_walkers):
+        """Stop the walkers ``bad_walkers`` (indices) where the model failed and continue with the others."""
         import torch
 
         st = self.state
-        q0, p0 = snapshot
+        q, p = st.q.cpu().numpy(), st.p.cpu().numpy()
         for w in bad_walkers:
             a0, a1 = st.offsets[w], st.offsets[w + 1]
-            wid = int(st.walker_ids[w])
-            self.failed[wid] = (st.step - 1, q0[:, a0:a1].cpu().numpy(), p0[:, a0:a1].cpu().numpy())
+            self.failed[int(st.walker_ids[w])] = (st.step - 1, q[:, a0:a1], p[:, a0:a1])
         keep = [w for w in range(st.W) if w not in set(bad_walkers)]
         widx = torch.as_tensor(keep, dtype=torch.int64, device=st.device)
-        heat = self.heat[widx]
-        self.E = self.E[:, widx] if self.E is not None else None
         aidx = torch.as_tensor(np.concatenate([np.arange(st.offsets[w], st.offsets[w + 1]) for w in keep])
                                if keep else np.zeros(0, dtype=np.int64), dtype=torch.int64, device=st.device)
-        self.F = self.F[:, aidx] if self.F is not None else None
-        self.B, self.Fb = self.B[widx], self.Fb[aidx]
+        heat, E, F, Fb, B = self.heat[widx], self.E[:, widx], self.F[:, aidx], self.Fb[aidx], self.B[widx]
         if self.bias is not None:
             self.bias.drop(bad_walkers)
         self.state = st.select(keep)
         self.heat = heat
         if keep:
             self._setup()
+            self.E.copy_(E)
+            self.F.copy_(F)
+            self.Fb.copy_(Fb)
+            self.B = B
 
-    # ------------------------------------------------------------------ integrator pieces
-    def _o_step(self, counter):
-        if self.ocoeff is None:
-            return
-        st = self.state
+    # ------------------------------------------------------------------ the half steps (captured on CUDA)
+    def _o_fn(self, p, heat, counter):
         c, sigma = self.ocoeff
-        Pm = to_modes(self.C, st.p)
-        self.heat_atom.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass)  # kinetic energy before ...
-        Pm.mul_(c).addcmul_(normals(self.keys, self.config.seed, THERMOSTAT, counter, hashed=True), sigma)
-        self.heat_atom.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass, value=-1.0)  # ... minus after
-        st.p.copy_(from_modes(self.C, Pm))
+        Pm = to_modes(self.C, p)
+        heat.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass)  # kinetic energy before ...
+        tag = counter_tag(self.seedtag, counter)
+        Pm.mul_(c).addcmul_(normals_tagged(self.keys, tag, THERMOSTAT), sigma)
+        heat.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass, value=-1.0)  # ... minus after
+        p.copy_(from_modes(self.C, Pm))
+
+    def _pre_fn(self, q, p, F, Fb, heat, n_t):
+        """O(dt/2) B(dt/2) A(dt) of step ``n_t + 1``."""
+        n_t.add_(1)
+        if self.ocoeff is not None:
+            self._o_fn(p, heat, 2 * n_t)
+        p.add_(F, alpha=self.h)
+        if self.bias is not None:
+            p.add_(Fb[None], alpha=self.h)  # the full centroid force on every bead
+        free_ring_step(self.C, q, p, self.coeff)
+
+    def _post_fn(self, q, p, F, Fb, heat, n_t):
+        """B(dt/2) O(dt/2) of step ``n_t``."""
+        p.add_(F, alpha=self.h)
+        if self.bias is not None:
+            p.add_(Fb[None], alpha=self.h)
+        if self.ocoeff is not None:
+            self._o_fn(p, heat, 2 * n_t + 1)
+
+    def _tensors(self):
+        st = self.state
+        return (st.q, st.p, self.F, self.Fb, self.heat_atom, self.n_t)
+
+    def _pre(self):
+        t0 = self._tick()
+        self.graphs.run("pre", self._pre_fn, self._tensors())
+        self._tock("propagation", t0)
+
+    def _post(self):
+        t0 = self._tick()
+        self.graphs.run("post", self._post_fn, self._tensors())
+        self._tock("propagation", t0)
 
     @property
     def heat(self):
@@ -313,17 +452,13 @@ class _Run:
         self.heat_atom_base = value
         self.heat_atom = self.state.q.new_zeros(self.state.A)
 
-    def _kick(self, h):
-        self.state.p.add_(self.F, alpha=h)
-        if self.bias is not None:
-            self.state.p.add_(self.Fb[None], alpha=h)  # the full centroid force on every bead
-
-    def _bias_eval(self, step, checkpoint):
+    def _bias_eval(self, step, checkpoint, centroids=None):
         if self.bias is None:
             return
         t0 = self._tick()
-        B, Fb, _ = self.bias.evaluate(step, self.state, checkpoint)
-        self.B, self.Fb = B, Fb
+        B, Fb, _ = self.bias.evaluate(step, self.state, checkpoint, centroids=centroids)
+        self.B = B
+        self.Fb.copy_(Fb)
         self._tock("bias", t0)
 
     def _bias_commit(self, step):
@@ -339,9 +474,17 @@ class _Run:
 
     def _evaluate(self, rebuild):
         t0 = self._tick()
-        E, F, _ = self.forces(self.state, rebuild=rebuild)
-        self.E, self.F = E, F
+        if rebuild:
+            self._note_rebuild(self.state.step + 1)
+        self.forces(self.state, rebuild=rebuild)  # into self.E, self.F
         self._tock("forces", t0)
+
+    def _probe(self):
+        """0-d tensor that is non-finite when the last evaluation (model or bias) gave a non-finite value."""
+        x = self.E.sum() + self.F.sum()
+        if self.bias is not None:
+            x = x + self.B.sum() + self.Fb.sum()
+        return x
 
     # ------------------------------------------------------------------ timing
     def _tick(self):
@@ -376,11 +519,15 @@ class _Run:
             torch.sqrt(m * self.P * kt)[None, :, None]
         st.p.copy_(from_modes(self.C, Pm))
         st.step = 0
+        self.n_t.fill_(0)
         self._evaluate(rebuild=True)
         if self.bias is not None:  # startup: one evaluation and one update at step 0
             self.bias.setup(st, self.config.timestep, restart=False)
             self._bias_eval(0, checkpoint=False)
-        self._check_finite(None, startup=True)
+        bad = self._non_finite()
+        if bad:
+            raise ValueError(f"non-finite energy or forces at the start for walker ids "
+                             f"{[int(st.walker_ids[w]) for w in bad]}")
         self._bias_commit(0)
 
     def _restore(self, path):
@@ -403,53 +550,74 @@ class _Run:
         st.image = torch.as_tensor(arrays["image"], device=dev)
         st.step = int(meta["step"])
         self.state = st
+        self.n_t.fill_(st.step)
         for wid, step in failed.items():
             self.failed[wid] = (step, None, None)
         self._setup()
         self.heat_atom_base = torch.as_tensor(arrays["heat_base"], device=dev)
         self.heat_atom = torch.as_tensor(arrays["heat_atom"], device=dev)
-        self.E = torch.as_tensor(arrays["energy"], device=dev)
-        self.F = torch.as_tensor(arrays["forces"], device=dev)
+        self.E.copy_(torch.as_tensor(arrays["energy"], device=dev))
+        self.F.copy_(torch.as_tensor(arrays["forces"], device=dev))
+        self.B = torch.zeros(st.W, dtype=torch.float64, device=dev)
         ckpt.truncate_outputs({str(self.dir / k): v for k, v in meta.get("outputs", {}).items()})
         if self.bias is not None:
             files = {f.name: f for f in (path / "files").iterdir()} if (path / "files").is_dir() else {}
             self.bias.restore(files, meta.get("bias_outputs", {}), st.step, st, self.config.timestep)
             self.B = torch.as_tensor(arrays["bias_energy"], device=dev)  # the bootstrap's forces are discarded
-            self.Fb = torch.as_tensor(arrays["bias_forces"], device=dev)
+            self.Fb.copy_(torch.as_tensor(arrays["bias_forces"], device=dev))
         self.forces.rebuild(st, wrap=False)
+        self.plan = {"s": st.step, "b": 0.0, "reb": st.step, "iv": 0, "g": 0.0}
         if self.stats is not None:
             self.stats.restarted_from = st.step
 
     # ------------------------------------------------------------------ checks and output
-    def _check_finite(self, snapshot, startup=False):
+    def _non_finite(self):
+        """Indices of the walkers whose last evaluation (model or bias) was not finite (one host sync)."""
         import torch
 
         st = self.state
         bad_atom = ~torch.isfinite(self.F).all(-1).all(0) | ~torch.isfinite(self.Fb).all(-1)
         bad = st.walker_sum(bad_atom.to(torch.float64)) > 0
         bad |= ~torch.isfinite(self.E).all(0) | ~torch.isfinite(self.B)
-        if not bool(bad.any()):
-            return
-        walkers = torch.nonzero(bad).flatten().tolist()
-        if startup:
-            raise ValueError(f"non-finite energy or forces at the start for walker ids "
-                             f"{[int(st.walker_ids[w]) for w in walkers]}")
-        self._drop(walkers, snapshot)
+        self.syncs += 1
+        return torch.nonzero(bad).flatten().tolist() if bool(bad.any()) else []
 
-    def _log(self):
+    def _record(self, n):
+        """Log row and trajectory frame of step ``n`` as device tensors (no host sync), if due."""
+        cfg = self.config
+        out = []
+        if cfg.log_interval and (n % cfg.log_interval == 0 or n == cfg.steps):
+            out.append((n, "log", estimators(self.state, self.E, self.F, self.heat,
+                                             None if self.bias is None else self.B)))
+        if cfg.trajectory_interval and n % cfg.trajectory_interval == 0:
+            st = self.state
+            x = st.q.clone() if cfg.beads_in_trajectory else st.centroid()
+            out.append((n, "frame", x, radius_of_gyration(st)))
+        return out
+
+    def _emit(self, records):
+        """Copy recorded rows and frames to the host, the walkers' logs and log files."""
         st = self.state
-        est = estimators(st, self.E, self.F, self.heat, None if self.bias is None else self.B)
-        rows = np.zeros(st.W, dtype=LOG_DTYPE)
-        rows["step"] = st.step
-        rows["time"] = st.step * self.config.timestep
-        host = {k: v.detach().cpu().numpy() for k, v in est.items()}
-        for k in FIELDS:
-            rows[k] = host[k]
-        for w in range(st.W):
-            wid = int(st.walker_ids[w])
-            self.logs[wid].append(rows[w])
-            if self.dir is not None:
-                self._append_log(wid, rows[w])
+        for n, kind, *data in records:
+            if kind == "log":
+                rows = np.zeros(st.W, dtype=LOG_DTYPE)
+                rows["step"] = n
+                rows["time"] = n * self.config.timestep
+                for k, v in data[0].items():
+                    rows[k] = v.detach().cpu().numpy()
+                for w in range(st.W):
+                    wid = int(st.walker_ids[w])
+                    self.logs[wid].append(rows[w])
+                    if self.dir is not None:
+                        self._append_log(wid, rows[w])
+            else:
+                x, rg = data[0].cpu().numpy(), data[1].cpu().numpy()
+                for w in range(st.W):
+                    a0, a1 = st.offsets[w], st.offsets[w + 1]
+                    wid = int(st.walker_ids[w])
+                    self.frames[wid].append(x[:, a0:a1] if self.config.beads_in_trajectory else x[a0:a1])
+                    self.rg_frames[wid].append(rg[a0:a1])
+                    self.frame_steps[wid].append(n)
 
     def _log_path(self, wid):
         return self.dir / f"walker_{wid}" / _LOG_NAME
@@ -461,17 +629,6 @@ class _Run:
             path.write_text("# " + " ".join(LOG_DTYPE.names) + "\n")
         with open(path, "a") as f:
             f.write(" ".join(str(int(row[n])) if n == "step" else repr(float(row[n])) for n in LOG_DTYPE.names) + "\n")
-
-    def _frame(self):
-        st = self.state
-        rg = radius_of_gyration(st).cpu().numpy()
-        x = (st.q if self.config.beads_in_trajectory else st.centroid()[None]).cpu().numpy()
-        for w in range(st.W):
-            a0, a1 = st.offsets[w], st.offsets[w + 1]
-            wid = int(st.walker_ids[w])
-            self.frames[wid].append(x[:, a0:a1] if self.config.beads_in_trajectory else x[0, a0:a1])
-            self.rg_frames[wid].append(rg[a0:a1])
-            self.frame_steps[wid].append(st.step)
 
     def _checkpoint(self):
         st = self.state
@@ -495,59 +652,180 @@ class _Run:
             files = self.bias.snapshots()
         ckpt.save(self.dir, st.step, arrays, meta, files=files, keep=self.keep)
 
+    def _end_of_step(self, n, records):
+        t0 = self._tick()
+        self._emit(records)
+        if self._checkpoint_due(n):
+            self._checkpoint()
+        self._tock("io", t0)
+
+    # ------------------------------------------------------------------ steps
+    def _note_rebuild(self, n):
+        p = self.plan
+        p.update(iv=n - p["reb"], reb=n, s=n, b=0.0)  # the growth per step carries over to the new list
+
+    def _plan_k(self):
+        """Steps the next chunk may take before the skin rule is expected to ask for a rebuild (at least 1)."""
+        p, cfg, st = self.plan, self.config, self.state
+        if p["b"] == 0.0:  # just rebuilt: half the last interval between rebuilds (single steps if that is 1)
+            k = p["iv"] // 2 if p["iv"] else 2
+        elif p["g"] > 0:
+            k = int((self.skin - p["b"]) / (1.5 * p["g"]))
+        else:
+            k = self.kmax
+        k = min(k, self.kmax, cfg.steps - st.step)
+        if self.dir is not None and cfg.checkpoint_interval:  # end chunks on checkpoint steps
+            k = min(k, cfg.checkpoint_interval - st.step % cfg.checkpoint_interval)
+        return max(1, k)
+
+    def _after_sync(self, s, bound):
+        """Update the bound's growth estimate from the bound read at step ``s``."""
+        p = self.plan
+        g = (bound - p["b"]) / (s - p["s"]) if s > p["s"] else 0.0
+        if s > p["reb"]:
+            g = max(g, 0.5 * bound / (s - p["reb"]))
+        p.update(s=s, b=bound, g=g)
+
+    def _single_step(self):
+        """One step with its checks: rebuild before the force call when needed, stop failing walkers after it."""
+        st = self.state
+        n = st.step + 1
+        self._pre()
+        if self.bias is not None and not self.bias.on_device:
+            self._host_bias_checks(n)
+        else:
+            t0 = self._tick()
+            bound = float(self.forces.skin_bound(st))
+            self.syncs += 1
+            self._tock("neighbours", t0)
+            self._evaluate(bound >= self.skin)
+            if bound < self.skin:
+                self._after_sync(n, bound)
+            self._bias_eval(n, self._checkpoint_due(n))
+            st.step = n
+            bad = self._non_finite()
+            if bad:
+                self._drop(bad)
+        if not self.state.W:
+            return
+        self._post()
+        self._bias_commit(n)
+        self._end_of_step(n, self._record(n))
+
+    def _host_bias_checks(self, n):
+        """Force call and bias of step ``n`` with a host-side bias, in one transfer when the skin rule allows.
+
+        The bias needs the centroids on the host every step anyway; the non-finite probe of the model's outputs and,
+        when the bound's growth predicts no rebuild, the skin bound go to the host with them. A bound that turns out
+        too large rebuilds the list and evaluates the model again at the same positions (the bias has not run yet,
+        so nothing else changes)."""
+        import torch
+
+        st = self.state
+        p = self.plan
+        bound_t = self.forces.skin_bound(st)
+        if not (p["g"] > 0.0 and p["b"] + 2.0 * p["g"] < self.skin):  # no safe prediction: check first
+            bound = float(bound_t)
+            self.syncs += 1
+            self._evaluate(bound >= self.skin)
+            bound_t = torch.zeros_like(bound_t) if bound >= self.skin else bound_t
+        else:
+            self._evaluate(False)
+        while True:
+            x = self.E.sum() + self.F.sum()
+            host = torch.cat([st.centroid().reshape(-1), torch.stack([x, bound_t])]).cpu().numpy()
+            self.syncs += 1
+            if host[-1] < self.skin:
+                break
+            self._evaluate(True)  # the list was stale for these positions: rebuild and evaluate again
+            bound_t = torch.zeros_like(bound_t)
+        if host[-1] > 0.0:
+            self._after_sync(n, float(host[-1]))
+        self._bias_eval(n, self._checkpoint_due(n), centroids=host[:-2].reshape(st.A, 3))
+        st.step = n
+        bad = set(self.bias.bad if hasattr(self.bias, "bad") else [])
+        if not np.isfinite(host[-2]):
+            bad |= set(self._non_finite())
+        if bad:
+            self._drop(sorted(bad))
+
+    def _chunk(self, k):
+        """``k`` steps with one host sync (see the class docstring)."""
+        import math
+
+        import torch
+
+        st = self.state
+        s0 = st.step
+        if self.snap is None:
+            self.snap = (st.q.clone(), st.p.clone(), self.heat_atom.clone())
+        else:
+            for a, b in zip(self.snap, (st.q, st.p, self.heat_atom)):
+                a.copy_(b)
+        bounds, probes, records = [], [], []
+        for j in range(k):
+            n = s0 + j + 1
+            self._pre()
+            bounds.append(self.forces.skin_bound(st))
+            self._evaluate(False)
+            self._bias_eval(n, False)
+            probes.append(self._probe())
+            self._post()
+            st.step = n
+            records.extend(self._record(n))
+        vals = torch.stack(bounds + probes).tolist()
+        self.syncs += 1
+        self.n_chunks += 1
+        bad = next((j for j in range(k) if not (vals[j] < self.skin and math.isfinite(vals[k + j]))), None)
+        if bad is None:
+            self._after_sync(s0 + k, vals[k - 1])
+            self._end_of_step(s0 + k, records)
+            return
+        # back to the chunk's start; take the good steps again (the same numbers), then step bad + 1 with checks
+        for a, b in zip((st.q, st.p, self.heat_atom), self.snap):
+            a.copy_(b)
+        st.step = s0
+        self.n_t.fill_(s0)
+        self._evaluate(False)  # the forces at the start: the same list, so the same bits as before the chunk
+        self._bias_eval(s0, False)
+        for j in range(bad):
+            self._pre()
+            self._evaluate(False)
+            self._bias_eval(s0 + j + 1, False)
+            self._post()
+            st.step = s0 + j + 1
+        self.replays += 1
+        self.replayed += bad
+        self._emit([r for r in records if r[0] <= st.step])
+        self._single_step()
+
     # ------------------------------------------------------------------ main loop
     def execute(self):
         cfg = self.config
         t_start = time.perf_counter()
-        self.E = self.F = None
         path = None if self.dir is None else ckpt.latest(self.dir)
         if path is not None:
             self._restore(path)
         else:
             self._fresh_start()
-            if cfg.log_interval:
-                self._log()
-            if cfg.trajectory_interval:
-                self._frame()
-        h = 0.5 * self.dt
+            self._emit(self._record(0))
         while self.state.step < cfg.steps and self.state.W:
-            st = self.state
-            n = st.step + 1
-            snapshot = (st.q.clone(), st.p.clone())
-            t0 = self._tick()
-            self._o_step(2 * n)
-            self._kick(h)
-            free_ring_step(self.C, st.q, st.p, self.coeff)
-            self._tock("propagation", t0)
-            t0 = self._tick()
-            rebuild = bool(self.forces.skin_bound(st) >= self.skin)
-            self._tock("neighbours", t0)
-            self._evaluate(rebuild)
-            self._bias_eval(n, self._checkpoint_due(n))
-            t0 = self._tick()
-            self._kick(h)
-            self._o_step(2 * n + 1)
-            st.step = n
-            self._tock("propagation", t0)
-            self._check_finite(snapshot)
-            if not self.state.W:
-                break
-            self._bias_commit(n)
-            t0 = self._tick()
-            last = n == cfg.steps
-            if cfg.log_interval and (n % cfg.log_interval == 0 or last):
-                self._log()
-            if cfg.trajectory_interval and n % cfg.trajectory_interval == 0:
-                self._frame()
-            if self._checkpoint_due(n):
-                self._checkpoint()
-            self._tock("io", t0)
+            k = self._plan_k() if self.chunks_ok else 1
+            before = self.state.step
+            if k > 1:
+                self._chunk(k)
+            else:
+                self._single_step()
             if self.stats is not None:
-                self.stats.steps += 1
+                self.stats.steps += self.state.step - before
         if self.stats is not None:
             self.stats.rebuilds = self.forces.rebuilds
             self.stats.force_retries = self.forces.retries
             self.stats.force_batches = self.forces.n_parts
+            self.stats.host_syncs = self.syncs
+            self.stats.chunks = self.n_chunks
+            self.stats.replays = self.replays
+            self.stats.replayed_steps = self.replayed
             self.stats.times["total"] = time.perf_counter() - t_start
         return self._results()
 

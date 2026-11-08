@@ -104,3 +104,36 @@ def trap_calculator(k, centre=(0.0, 0.0, 0.0)):
             self.results = {"energy": 0.5 * k * float((d * d).sum()), "forces": -k * d}
 
     return _Trap()
+
+
+class NaNLater(HarmonicTrap):
+    """Energies of systems holding helium become NaN after ``after`` calls (k = 1 eV/A^2 trap otherwise)."""
+
+    def __init__(self, after, k=1.0):
+        super().__init__(k)
+        self.after = after
+
+    def compute_torch(self, positions, species, system, *a, **kw):
+        out = super().compute_torch(positions, species, system, *a, **kw)
+        if self.calls > self.after:
+            bad = torch.zeros(out["energy"].shape[0], dtype=torch.bool, device=positions.device).index_fill_(
+                0, system.long()[species == 2], True)
+            out["energy"] = torch.where(bad, float("nan"), out["energy"])
+        return out
+
+
+class NaNBeyond(HarmonicTrap):
+    """Energies of systems holding helium become NaN once a helium bead is farther than ``radius`` from the trap
+    centre: a failure set by the geometry, so it comes at the same step however the steps are scheduled."""
+
+    def __init__(self, radius, k=1.0):
+        super().__init__(k)
+        self.radius = radius
+
+    def compute_torch(self, positions, species, system, *a, **kw):
+        out = super().compute_torch(positions, species, system, *a, **kw)
+        far = (species == 2) & (positions.norm(dim=1) > self.radius)
+        bad = torch.zeros(out["energy"].shape[0], dtype=torch.bool, device=positions.device).index_fill_(
+            0, system.long()[far], True)
+        out["energy"] = torch.where(bad, float("nan"), out["energy"])
+        return out

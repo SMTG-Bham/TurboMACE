@@ -6,6 +6,50 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: CUDA-graph half steps, speculative chunks, one PLUMED transfer per step (#67)
+
+MACE-OFF23 small fp32 water on an RTX 4080 SUPER, best of three 200-step runs. Before: the previous commit with a
+0.5 A skin; after: these changes with the new 1.0 A default. ms per step:
+
+| Case | Before | After | Host syncs per step |
+| --- | --- | --- | --- |
+| 32 molecules x 8 beads | 2.19 | 1.52 (1.44x) | 2 -> 0.56 |
+| 32 x 32 | 5.48 | 4.19 (1.31x) | 2 -> 0.76 |
+| 64 x 8 | 2.83 | 1.97 (1.44x) | 2 -> 0.50 |
+| 64 x 32 | 7.67 | 5.66 (1.35x; classical MD on the same atoms 6.41) | 2 -> 0.72 |
+| 32 x 8, PLUMED restraint | 2.90 | 1.52 (1.91x) | 3 -> 1.17 |
+| 32 x 32, PLUMED restraint | 6.10 | 3.98 (1.53x) | 3 -> 1.25 |
+
+- **CUDA graphs.** The half steps before and after the force call (O B A, then B O; about 200 kernel launches per
+  step) are captured once as two CUDA graphs and replayed (`_StepGraphs`; `TM_PIMD_GRAPH=0` for A/B).
+  - The graphs work in place on the run's persistent tensors, including the force adapter's output buffers, which
+    every call now writes into.
+  - The thermostat's noise tag is computed on the device from a step counter (`noise.counter_tag`), with the same
+    bits as the host computation.
+- **Speculative chunks** (`TM_PIMD_SYNC`, default 16 on CUDA, 1 on the CPU) for runs without a host-side bias.
+  - Each step's skin bound and a non-finite probe stay on the device and are read once per chunk. Logs and frames
+    are kept as device tensors until then.
+  - A chunk keeps one copy of its starting state instead of copies per step. If step j needed a rebuild or met a
+    non-finite value, the run goes back to the start, retakes steps 1..j-1 (the same numbers: counter-based
+    noise, the same list, a deterministic engine) and runs step j with its checks.
+  - Chunks end on checkpoint steps, and their length is planned from the skin margin and the bound's growth.
+  - `DistanceRestraint` runs inside chunks (`CentroidBias.on_device`).
+- **PLUMED, one transfer per step.** The centroids, the non-finite probe and (when the bound's growth predicts no
+  rebuild) the skin bound reach the host in a single copy. A list found stale re-evaluates the model at the same
+  positions before PLUMED runs. Biases take `evaluate(..., centroids=)` for the host copy.
+- **No per-step snapshots.** A walker that fails now keeps the positions at which the model returned the
+  non-finite value, instead of a copy of the state before the step.
+- **Default skin 1.0 A** (was 0.5). Bead momenta have variance `m P kB T`, so beads move about `sqrt(P)` times
+  faster than atoms. A 0.5 A skin rebuilt the list every 4-6 steps; 1.0 A rebuilds every 10-15. It was 3-14% faster
+  in every case measured, and equal at 128 molecules x 32 beads.
+- **`PIMDStats`:** new `host_syncs`, `chunks`, `replays` and `replayed_steps` fields.
+- **`bench/pimd.py`:** it times the best of `--repeat` runs without `return_stats`. Before, its wall time included
+  the per-stage syncs of `return_stats`. Its stage-time run now passes the bias, and it takes `--skin`.
+- **Tests:** chunked and single-step runs agree bit for bit on the CPU (LJ crystal with many rebuilds and
+  replays, device restraint, a walker failing mid-chunk at a geometry, chunked checkpoint restart), and on CUDA
+  with graphs and chunks against neither. A CUDA PLUMED run follows the device restraint through rebuilds, using
+  about one transfer per step at a 1.0 A skin.
+
 ### Path-integral MD: one force call per step by default, faster noise, CUDA tests (#59, part of #67)
 
 - **One force call by default.** `pimd` and `BeadForces` now evaluate every bead of every walker in a single

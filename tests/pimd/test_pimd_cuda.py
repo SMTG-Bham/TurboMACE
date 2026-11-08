@@ -62,3 +62,63 @@ def test_cuda_fp32_runs_and_stays_close(synthetic):
     for a, b in zip(f64, f32):
         assert np.isfinite(b.beads).all()
         np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-4)
+
+
+def test_cuda_graphs_and_chunks_are_bit_identical(synthetic, monkeypatch):
+    """CUDA-graph replay of the half steps and speculative chunks (the defaults on CUDA) give the trajectory of
+    single, directly launched steps bit for bit, with neighbour-list rebuilds and a device restraint."""
+    from turbomace import load
+
+    model = load(synthetic, device="cuda")
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=60, seed=4, log_interval=5, trajectory_interval=10,
+              init="free", skin=0.2, thermostat=PILE(tau=50.0), bias=DistanceRestraint(0, 1, 1.5, 2.0))
+    monkeypatch.setenv("TM_PIMD_GRAPH", "0")
+    monkeypatch.setenv("TM_PIMD_SYNC", "1")
+    plain, s1 = pimd(_walkers(), model, return_stats=True, **kw)
+    monkeypatch.delenv("TM_PIMD_GRAPH")
+    monkeypatch.delenv("TM_PIMD_SYNC")
+    fast, sk = pimd(_walkers(), model, return_stats=True, **kw)
+    for a, b in zip(plain, fast):
+        np.testing.assert_array_equal(a.beads, b.beads)
+        np.testing.assert_array_equal(a.bead_momenta, b.bead_momenta)
+        np.testing.assert_array_equal(a.log, b.log)
+        np.testing.assert_array_equal(a.trajectory, b.trajectory)
+    assert sk.chunks > 0 and sk.host_syncs < s1.host_syncs and sk.rebuilds == s1.rebuilds > 2
+
+
+def test_cuda_plumed_matches_the_device_restraint(synthetic, tmp_path):
+    """On CUDA a PLUMED restraint (one host transfer per step, the skin bound read with the centroids when the
+    growth predicts no rebuild, the model evaluated again when it did need one) follows the same restraint on the
+    device, through many rebuilds."""
+    from pathlib import Path
+
+    from turbomace import load
+    from turbomace.pimd import PlumedBias
+    from turbomace.pimd.plumed import plumed_kernel
+
+    try:
+        import plumed  # noqa: F401
+    except ImportError:
+        pytest.skip("needs PLUMED's binding")
+    if not plumed_kernel() or not Path(plumed_kernel()).exists():
+        pytest.skip("needs a PLUMED kernel (PLUMED_KERNEL)")
+    inputs = []
+    for w, at in enumerate((1.5, 1.4)):
+        d = tmp_path / f"w{w}"
+        d.mkdir()
+        (d / "plumed.dat").write_text(f"UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,2 NOPBC\n"
+                                      f"RESTRAINT ARG=d AT={at} KAPPA=2.0\nPRINT ARG=d FILE={d}/COLVAR\n")
+        inputs.append(d / "plumed.dat")
+    model = load(synthetic, device="cuda")
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=60, seed=5, log_interval=5, init="free", skin=0.2)
+    dev, s_dev = pimd(_walkers(), model, bias=DistanceRestraint(0, 1, [1.5, 1.4], 2.0), return_stats=True, **kw)
+    plu, s_plu = pimd(_walkers(), model, bias=PlumedBias(inputs), return_stats=True, **kw)
+    for a, b in zip(dev, plu):
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(b.log["bias"], a.log["bias"], rtol=1e-9, atol=1e-13)
+    assert s_plu.rebuilds == s_dev.rebuilds > 2 and s_plu.host_syncs <= 2 * kw["steps"]
+    # with rebuilds rarer than the growth estimate's horizon, one transfer per step is the rule
+    for d in tmp_path.glob("w*/COLVAR*"):
+        d.unlink()
+    _, s_wide = pimd(_walkers(), model, bias=PlumedBias(inputs), return_stats=True, **dict(kw, skin=1.0))
+    assert s_wide.host_syncs < 1.3 * kw["steps"]

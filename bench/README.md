@@ -29,8 +29,9 @@ baselines deliberately.
 ## Path-integral MD
 
 `bench/pimd.py` times `turbomace.pimd.pimd` on liquid-density water boxes with `P` beads, against classical
-`turbomace.md` on `P` replicas of the same box, and reports the per-stage times of `return_stats`. Add `--plumed`
-for a PLUMED restraint per walker:
+`turbomace.md` on `P` replicas of the same box (best of `--repeat` runs, without `return_stats`), and reports the
+host syncs and per-stage times of a separate `return_stats` run. `--plumed` adds a PLUMED restraint per walker,
+`--skin` sets the Verlet skin:
 
 ```bash
 python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda --precision fp32 \

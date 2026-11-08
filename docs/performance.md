@@ -60,23 +60,35 @@ plots below are generated from the archived results by `python -m bench.report`.
 ## Path-integral MD
 
 `turbomace.pimd.pimd` ({doc}`guide/pimd`) evaluates every bead of every walker in one engine call per step, so
-its force cost is that of classical MD on `P x N` atoms. On top of that it pays a fixed cost per step for the
-ring polymer: four normal-mode products, two thermostat draws and two host synchronisations (neighbour-list check
-and non-finite check). `python -m bench.pimd` measures both against `turbomace.md` on `P` replicas of the same
-box (MACE-OFF23 small, fp32, liquid-density water, one RTX 4080 SUPER, 0.25 fs, PILE-L):
+its force cost is that of classical MD on `P x N` atoms. On CUDA the work around the force call costs little:
+- **Half steps:** the half steps before and after the force call (normal-mode products, thermostat noise, kicks,
+  free ring-polymer step) replay as two captured CUDA graphs.
+- **Host syncs:** without a host-side bias, steps run in speculative chunks of up to `TM_PIMD_SYNC` steps (default
+  16) with one host sync each. A chunk that met a rebuild or a non-finite value is undone and its good steps taken
+  again, with the same numbers.
+- **PLUMED:** a PLUMED bias needs its centroids on the host every step, and the non-finite check and, usually, the
+  neighbour-list check travel in the same copy.
 
-| Water box | Beads | ms per step | Bead-atom steps/s | Classical MD, P replicas (ms) | Ratio |
-| --- | --- | --- | --- | --- | --- |
-| 32 molecules (96 atoms) | 8 | 2.27 | 3.4e5 | 1.30 | 1.75 |
-| 32 molecules | 32 | 4.99 | 6.2e5 | 4.13 | 1.21 |
-| 64 molecules (192 atoms) | 8 | 2.80 | 5.5e5 | 1.70 | 1.65 |
-| 64 molecules | 32 | 6.59 | 9.3e5 | 6.57 | 1.00 |
+`python -m bench.pimd` measures this against `turbomace.md` on `P` replicas of the same box (MACE-OFF23 small,
+fp32, liquid-density water, one RTX 4080 SUPER, 0.25 fs, PILE-L, skin 1.0 Å, best of three 200-step runs):
 
-The ring-polymer part takes about 0.55 ms per step (propagation and noise) whatever the size. It dominates small
-cases and vanishes into the force cost from a few thousand bead atoms. Capturing it as a CUDA graph and syncing
-less often are tracked in issue #67. A PLUMED bias adds one centroid copy to the host per step, plus PLUMED's
-own time per walker. `pimd(..., return_stats=True)` times the stages separately (forces, neighbours,
-propagation, bias, output; each with a device sync, so use it for profiles, not for totals).
+| Water box | Beads | ms per step | Bead-atom steps/s | Host syncs per step | Classical MD, P replicas (ms) | Ratio |
+| --- | --- | --- | --- | --- | --- | --- |
+| 32 molecules (96 atoms) | 8 | 1.52 | 5.1e5 | 0.56 | 1.25 | 1.22 |
+| 32 molecules | 32 | 4.19 | 7.3e5 | 0.76 | 4.01 | 1.04 |
+| 64 molecules (192 atoms) | 8 | 1.97 | 7.8e5 | 0.50 | 1.71 | 1.15 |
+| 64 molecules | 32 | 5.66 | 1.1e6 | 0.72 | 6.41 | 0.88 |
+| 32 molecules, PLUMED restraint | 8 | 1.52 | 5.1e5 | 1.17 | 1.25 | 1.22 |
+| 32 molecules, PLUMED restraint | 32 | 3.98 | 7.7e5 | 1.25 | 4.00 | 1.00 |
+
+- **Remaining syncs:** they come from neighbour-list rebuilds, every 10-15 steps here. Bead momenta have
+  variance `m P kB T`, so beads move about `sqrt(P)` times faster than atoms; this is why `pimd`'s default skin is
+  1.0 Å, twice that of `turbomace.md`. In these runs a 0.5 Å skin was 3-14% slower, and equal at 128
+  molecules x 32 beads.
+- **Profiling:** `pimd(..., return_stats=True)` reports `host_syncs`, `chunks`, `replays` and per-stage times.
+  The stage times sync the device at every stage, so use them to profile, not to time a run.
+- **A/B switches:** `TM_PIMD_GRAPH=0` and `TM_PIMD_SYNC=1` turn the graphs and chunks off; the trajectories are
+  the same bit for bit.
 
 ## Choosing settings for speed
 

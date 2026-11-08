@@ -86,7 +86,7 @@ class PIMDConfig:
     n_atoms: list
     model: dict
     init: str = "classical"
-    skin: float = 0.5
+    skin: float = 1.0
     steps: int = 0
     log_interval: int = 10
     trajectory_interval: int = 0

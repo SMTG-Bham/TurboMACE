@@ -48,7 +48,7 @@ class BeadForces:
         Total charge of every walker, for a dispersion-corrected (D4) model.
     """
 
-    def __init__(self, model, state, skin: float = 0.5, max_atoms=None, charges=None):
+    def __init__(self, model, state, skin: float = 1.0, max_atoms=None, charges=None):
         import torch
 
         from ..model import as_model
@@ -82,6 +82,11 @@ class BeadForces:
         self.parts = [self._part(a, b) for a, b in self._partition(0, self.S)]
         self.retries = 0
         self.rebuilds = 0
+        f64 = dict(dtype=torch.float64, device=dev)
+        # persistent outputs: every call writes into the same buffers (captured CUDA graphs read them in place)
+        self.energy = torch.zeros(self.S, **f64)
+        self.forces = torch.zeros((P * A, 3), **f64)
+        self.strain = None
         elements = sorted({int(v) for v in tm.species_of(np.unique(state.numbers))})
         tm.engine.set_present_elements(elements)
 
@@ -182,16 +187,17 @@ class BeadForces:
 
     def __call__(self, state, virial: bool = False, rebuild: bool = False):
         """Evaluate the model on every bead; ``rebuild`` forces new neighbour lists (they are also built when
-        missing). Returns ``(energy [P, W], forces [P, A, 3], dE_dstrain [P, W, 3, 3] or None)``."""
+        missing). Returns ``(energy [P, W], forces [P, A, 3], dE_dstrain [P, W, 3, 3] or None)``: views of the
+        adapter's own buffers, overwritten by the next call."""
         import torch
 
         if rebuild or any(p["graph"] is None for p in self.parts):
             self.rebuild(state)
         x = self.inputs(state)
-        f64 = dict(dtype=torch.float64, device=self.device)
-        energy = torch.empty(self.S, **f64)
-        forces = torch.empty((self.P * self.A, 3), **f64)
-        W = torch.empty((self.S, 3, 3), **f64) if virial else None
+        energy, forces = self.energy, self.forces
+        if virial and self.strain is None:
+            self.strain = torch.zeros((self.S, 3, 3), dtype=torch.float64, device=self.device)
+        W = self.strain if virial else None
         i = 0
         while i < len(self.parts):
             p = self.parts[i]

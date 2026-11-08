@@ -15,7 +15,8 @@ about twenty kernels on a GPU.
 
 from __future__ import annotations
 
-__all__ = ["INIT_MOMENTA", "INIT_POSITIONS", "THERMOSTAT", "hashed_keys", "mode_keys", "normals"]
+__all__ = ["INIT_MOMENTA", "INIT_POSITIONS", "THERMOSTAT", "counter_tag", "hashed_keys", "mode_keys", "normals",
+           "normals_tagged", "seed_tag"]
 
 _MASK = 0x7FFFFFFFFFFFFFFF
 _STREAM = 1 << 22  # above the streams of turbomace.md (integrators.py)
@@ -71,6 +72,23 @@ def _normals6(ids, stream: int):
         x = x ^ (x >> 31)
     u = ((x >> 11).to(torch.float64) + 0.5) * (1.0 / float(1 << 52))
     return torch.sqrt(-2.0 * torch.log(u[:, :3])) * torch.cos((2.0 * math.pi) * u[:, 3:])
+
+
+def seed_tag(seed: int) -> int:
+    """The seed's part of every draw's tag (a host integer, fixed per run)."""
+    return _mix_int(int(seed) & _MASK)
+
+
+def counter_tag(seedtag: int, counter):
+    """The tag of a draw from a device counter (0-d int64 tensor): the same bits as :func:`normals` computes on the
+    host (int64 products wrap modulo 2^64, which leaves the low 63 bits the host keeps unchanged), so a captured
+    CUDA graph can draw the noise of any step without a host value."""
+    return _mix(((counter * 0x9E3779B97F4A7C1 + 0x632BE5AB) ^ seedtag) & _MASK)
+
+
+def normals_tagged(hkeys, tag, purpose: int):
+    """:func:`normals` of hashed keys with a tag tensor from :func:`counter_tag`."""
+    return _normals6(hkeys.reshape(-1) ^ tag, _STREAM + int(purpose)).view(*hkeys.shape, 3)
 
 
 def normals(keys, seed: int, purpose: int, counter: int, hashed: bool = False):

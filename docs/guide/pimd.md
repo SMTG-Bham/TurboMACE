@@ -49,7 +49,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `log_interval`, `trajectory_interval` | `10`, `0` | Log every this many steps; keep frames every this many steps (`0`: none) |
 | `checkpoint_dir`, `checkpoint_interval`, `keep` | `None`, `0`, `1` | Checkpoints and per-walker logs (below) |
 | `walker_ids` | `0 .. W-1` | Stable ids: the noise of a walker depends on its id, not on its position in the call |
-| `skin`, `max_atoms` | `0.5`, all | Verlet skin (Å); atoms per force call (default: every bead of every walker in one call, which the engine tiles if needed; an out-of-memory error halves it) |
+| `skin`, `max_atoms` | `1.0`, all | Verlet skin (Å; twice `md`'s, since beads move about `sqrt(P)` times faster than atoms); atoms per force call (default: every bead of every walker in one call, which the engine tiles if needed; an out-of-memory error halves it) |
 | `bias` | `None` | A centroid bias: `PlumedBias([...])` or `DistanceRestraint(...)` (below) |
 
 Units follow ASE (Å, eV, amu; bead momenta in ASE's momentum unit), with timesteps and relaxation times in fs.
@@ -206,8 +206,8 @@ every walker shares. Inputs that need the potential energy are also refused at r
 
 1. **Startup:** at step 0 the model and the bias are evaluated once and PLUMED makes one update.
 2. **Each step:** after the model's forces (including any out-of-memory retry), the bias is evaluated once
-   (`performCalcNoUpdate`). The step then finishes (second kick, thermostat), the device synchronises, and PLUMED
-   makes exactly one `update`. The force that was used is cached and never recomputed.
+   (`performCalcNoUpdate`). The step then finishes (second kick, thermostat) and PLUMED makes exactly one
+   `update`. The centroids reach the host in one copy per step, which also carries the non-finite check. The force that was used is cached and never recomputed.
 3. **Checkpoint steps:** PLUMED is asked to flush (`doCheckPoint`) before the calculation. The checkpoint
    records the size of every PLUMED output file.
 4. **Restart:** those files are cut back to the recorded sizes. The contexts restart (`setRestart`), and one
@@ -295,8 +295,17 @@ print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~
   split into microbatches.
 - **Batching:** splitting into microbatches leaves trajectories unchanged bit for bit. Running a walker beside
   others changes only the rounding of the normal-mode products.
-- **Failures:** a walker whose energy or forces become non-finite stops at its last finite state and is marked
-  `failed`; the other walkers continue.
+- **Failures:** a walker whose energy or forces become non-finite stops and is marked `failed`, and the other
+  walkers continue. Its `beads` are the positions at which the model (or the bias) returned the non-finite value,
+  and `steps` counts the steps completed before that.
+- **Fewer host syncs:** on CUDA the half steps replay as CUDA graphs. Without a host-side bias, steps run in
+  speculative chunks of up to `TM_PIMD_SYNC` steps (default 16 on CUDA, 1 on the CPU) with one host sync each. A
+  chunk in which a step needed a neighbour-list rebuild or met a non-finite value goes back to its start, takes
+  its good steps again and runs the failing step with its checks. Because the noise is counter-based and the
+  engine deterministic, the trajectory is the same bit for bit as with `TM_PIMD_SYNC=1` and `TM_PIMD_GRAPH=0`.
+  `DistanceRestraint` runs inside chunks; `PlumedBias` gets exactly one evaluation and one update per step, in a
+  single host transfer that also carries the non-finite check and, when the bound's growth predicts no rebuild,
+  the neighbour-list check.
 
 ## Accuracy checks
 

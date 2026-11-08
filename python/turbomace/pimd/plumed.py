@@ -300,6 +300,7 @@ class PlumedBias(CentroidBias):
         self.contexts = []
         self.files = []
         self.pending = None
+        self.bad = []
         self.last_update = None
         self.versions = None
         self._validated = None
@@ -377,12 +378,12 @@ class PlumedBias(CentroidBias):
             self.close()
             raise
 
-    def evaluate(self, step, state, checkpoint=False):
+    def evaluate(self, step, state, checkpoint=False, centroids=None):
         import torch
 
         if self.pending is not None:
             raise RuntimeError(f"PLUMED step {self.pending} was evaluated but not committed")
-        cent = state.centroid().detach().cpu().numpy()
+        cent = state.centroid().detach().cpu().numpy() if centroids is None else centroids
         energy = np.zeros(state.W)
         forces = np.zeros((state.A, 3))
         strain = np.zeros((state.W, 3, 3))
@@ -392,6 +393,8 @@ class PlumedBias(CentroidBias):
             forces[a0:a1] = ctx.forces
             strain[w] = ctx.virial  # PLUMED's virial is +dB/dstrain, the engine's convention
         self.pending = int(step)
+        self.bad = [w for w in range(state.W) if not (np.isfinite(energy[w]) and np.isfinite(
+            forces[state.offsets[w]:state.offsets[w + 1]]).all())]  # walkers whose bias is not finite
         dev = state.device
         return (torch.as_tensor(energy, device=dev), torch.as_tensor(forces, device=dev),
                 torch.as_tensor(strain, device=dev))

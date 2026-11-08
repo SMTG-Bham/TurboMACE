@@ -352,10 +352,11 @@ coefficients per edge.
       RPMD and TRPMD with specified correlation estimators, prepared from the unbiased canonical ring-polymer
       ensemble (#63); isotope free energies by mass thermodynamic integration (#64); isotropic path-integral NPT
       with a documented barostat and centroid-virial pressure, after validating the bias strain term (#65); RPMD
-      rates and ring-polymer instantons (#66). Performance (#67): the driver synchronises twice per step (skin
-      check, non-finite check; plus the centroid copy with a PLUMED bias), so unbiased runs could take the
-      speculative chunks of `turbomace.md` (`TM_MD_SYNC`); capture the propagation (4 normal-mode products and the
-      O/A/B updates per step) as a CUDA graph; distribute whole walkers over GPUs (`MultiGPU`, work = P x atoms).
+      rates and ring-polymer instantons (#66). Performance (#67): the half steps replay as CUDA graphs and unbiased runs
+      take speculative chunks (`TM_PIMD_SYNC`; done 8 November). Left: the remaining syncs are rebuilds (every 10-15
+      steps at a 1.0 A skin; `skin_reference` and the neighbour-list size cost a few syncs each, and graphs under
+      2^18 edges are prepared on the host); PLUMED contexts run one after another on the host (threads, or overlap
+      with the next step's propagation); distribute whole walkers over GPUs (`MultiGPU`, work = P x atoms).
       A Cayley free-ring step (Korol et al. 2019) for larger timesteps; PIGLET only as a separately validated
       sampler.
 - [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: spin outputs (mace-torch's `spins` and

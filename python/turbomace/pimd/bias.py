@@ -10,9 +10,10 @@ differs from the profile of the same CV evaluated bead by bead.
 The driver calls a bias at fixed points of each step (:func:`turbomace.pimd.pimd`):
 
 1. ``setup(state, timestep_fs, restart)`` once, after the walkers are known;
-2. ``evaluate(step, state, checkpoint)`` once per step, after the model's forces (including any force-only retries)
-   and before the second half kick: the bias energy ``[W]`` and the force on each centroid ``[A, 3]`` (device
-   tensors), plus ``dB/dstrain`` ``[W, 3, 3]`` or ``None``; ``checkpoint`` asks history-keeping biases to flush;
+2. ``evaluate(step, state, checkpoint, centroids=None)`` once per step, after the model's forces (including any
+   force-only retries) and before the second half kick: the bias energy ``[W]`` and the force on each centroid
+   ``[A, 3]`` (device tensors), plus ``dB/dstrain`` ``[W, 3, 3]`` or ``None``; ``checkpoint`` asks
+   history-keeping biases to flush;
 3. ``commit(step)`` exactly once per step, after the momenta and the thermostat are final: the bias may now change
    its state (deposit a hill); the force already used is never recomputed;
 4. at checkpoints, ``outputs()`` (files whose size must be restored on restart) and ``snapshots()`` (files copied
@@ -31,7 +32,14 @@ __all__ = ["CentroidBias", "DistanceRestraint"]
 
 
 class CentroidBias:
-    """Base of centroid biases (see the module docstring for the call sequence)."""
+    """Base of centroid biases (see the module docstring for the call sequence).
+
+    ``on_device``: the bias is evaluated on the model's device without host synchronisation and keeps no state
+    across steps (``commit`` does nothing), so the driver may run it inside speculative chunks and take steps
+    again; host-side or history-keeping biases (PLUMED) leave it ``False`` and get exactly one evaluation and one
+    commit per step."""
+
+    on_device = False
 
     def describe(self) -> dict:
         """JSON record for the run configuration (a restart refuses a different one)."""
@@ -40,7 +48,10 @@ class CentroidBias:
     def setup(self, state, timestep_fs: float, restart: bool = False) -> None:
         pass
 
-    def evaluate(self, step: int, state, checkpoint: bool = False):
+    def evaluate(self, step: int, state, checkpoint: bool = False, centroids=None):
+        """``(energy [W], force on each centroid [A, 3], dB/dstrain [W, 3, 3] or None)`` on the device. A host-side
+        bias may be handed the centroids already on the host (``centroids``, ``[A, 3]`` float64), which the driver
+        copies together with its own checks in one transfer."""
         raise NotImplementedError
 
     def commit(self, step: int) -> None:
@@ -91,6 +102,8 @@ class DistanceRestraint(CentroidBias):
         self.pbc = bool(pbc)
         self._at = None
 
+    on_device = True
+
     def describe(self) -> dict:
         return {"type": "DistanceRestraint", "i": self.i, "j": self.j, "at": self.at.tolist(), "kappa": self.kappa,
                 "pbc": self.pbc}
@@ -105,7 +118,7 @@ class DistanceRestraint(CentroidBias):
         at = np.ascontiguousarray(np.broadcast_to(self.at, (state.W,)))
         self._at = torch.as_tensor(at, dtype=torch.float64, device=state.device)
 
-    def evaluate(self, step, state, checkpoint=False):
+    def evaluate(self, step, state, checkpoint=False, centroids=None):
         import torch
 
         off = torch.as_tensor(state.offsets[:-1], dtype=torch.int64, device=state.device)
