@@ -115,6 +115,24 @@ def test_classical_limit_is_velocity_verlet():
     np.testing.assert_allclose(res.bead_momenta[0], ref.get_momenta(), rtol=0, atol=1e-10)
 
 
+def test_pile_without_centroid_thermostat():
+    """``PILE(tau=None)`` thermostats the internal modes only: free particles keep their centroid momenta (to
+    rounding) while each internal mode reaches its kinetic energy ``3 P kB T / 2`` per atom."""
+    from turbomace.pimd import transform
+
+    T, P, W, n = 300.0, 8, 16, 8
+    kw = dict(beads=P, temperature=T, timestep=0.5, seed=7, init="free", log_interval=0, thermostat=PILE(tau=None))
+    start = pimd(hydrogens(W, n), HarmonicTrap(0.0), steps=0, **kw)
+    end = pimd(hydrogens(W, n), HarmonicTrap(0.0), steps=3000, **kw)
+    C = transform(P)
+    p0 = np.stack([r.bead_momenta for r in start])  # [W, P, n, 3]
+    p1 = np.stack([r.bead_momenta for r in end])
+    np.testing.assert_allclose(p1.sum(1), p0.sum(1), rtol=0, atol=1e-11)  # centroid momenta untouched
+    modes = np.einsum("sk,wsni->wkni", C, p1)[:, 1:]  # internal-mode momenta
+    kinetic = 0.5 * (modes ** 2).sum(-1) / 1.008  # per (walker, mode, atom)
+    assert kinetic.mean() == pytest.approx(1.5 * P * units.kB * T, rel=0.03)
+
+
 def test_classical_langevin_kinetic_energy():
     """P = 1 with PILE is classical Langevin dynamics: the kinetic energy averages 3N kT/2."""
     T, W, n = 300.0, 16, 8
