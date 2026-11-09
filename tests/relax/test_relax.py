@@ -644,3 +644,59 @@ def test_relax_backs_off_after_oom():
     for a, b in zip(ref, res):
         assert b.converged and not b.failed
         assert abs(a.energy - b.energy) / len(a.atoms) < 1e-6
+
+
+@pytest.mark.cuda
+@needs_cuda
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_relax_counts_only_graph_matches_stored_edges(monkeypatch, precision):
+    """Relaxation (with the cell, so the virial is on and the cell moves) rebuilds with a counts-only graph under
+    ``TM_MD_REGEN=1`` (#88 follow-up: only the fixed-cell NVT MD run was tested) and follows the stored-edge list
+    (``TM_MD_REGEN=0``) bit for bit at a fixed tile size, rebuilds included."""
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    program = export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2))
+    a = [s for s in sample_structures() if s.pbc.all()][0] * (5, 5, 5)
+    a.rattle(0.05, seed=4)
+    res = {}
+    for mode in ("0", "1"):
+        monkeypatch.setenv("TM_MD_REGEN", mode)
+        tm = load(program, device="cuda", precision=precision)
+        e = tm.engine
+        e.tile_rows, e.keep_tiles, e.lazy_tile_lists, e.regen_edges, e.tile_geometry = 128, 0, 1, 1, 1
+        res[mode], st = relax([a], tm, cell=ExpCell(), fmax=1e-9, steps=25, skin=0.05, return_stats=True)
+        assert st.rebuilds > 1
+        assert bool(e.memory_report()["graph_counts_only"]) == (mode == "1"), mode
+    x, y = res["0"][0], res["1"][0]
+    assert not x.failed and not y.failed
+    assert np.array_equal(x.atoms.positions, y.atoms.positions) and np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
+    assert x.energy == y.energy
+
+
+def test_optimizer_step_out_of_memory_releases_the_engine_and_repeats_the_step(monkeypatch):
+    """The optimiser step runs out of memory beside a large engine's workspace (2.1M atoms: the L-BFGS graph capture,
+    #88 follow-up): the driver gives the workspace back once and takes the same (pure) step again."""
+    import turbomace.relax.driver as drv
+
+    released = []
+    monkeypatch.setattr(drv, "_release_for_optimizer", lambda tm, n: released.append(n) or True)
+    ref = relax(argon(), LJModel(), optimizer=LBFGS(), fmax=1e-4, steps=200)[0]
+    released.clear()
+    real, calls = LBFGS.step, []
+
+    def step(self, *args, **kw):
+        calls.append(1)
+        if len(calls) == 3:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (injected)")
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(LBFGS, "step", step)
+    got = relax(argon(), LJModel(), optimizer=LBFGS(), fmax=1e-4, steps=200)[0]
+    assert len(released) >= 2  # before the first step of each batch (the helper stubbed above), and for the failed step
+    assert got.converged and np.array_equal(got.atoms.positions, ref.atoms.positions) and got.energy == ref.energy
+    monkeypatch.setattr(drv, "_release_for_optimizer", lambda tm, n: False)  # nothing to release: the error stands
+    calls.clear()
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        relax(argon(), LJModel(), optimizer=LBFGS(), fmax=1e-4, steps=200)
