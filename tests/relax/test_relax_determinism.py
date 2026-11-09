@@ -177,3 +177,58 @@ def test_cuda_relaxations_repeat_bit_for_bit(synthetic, precision):
             assert r1.energy == r2.energy, (type(opt).__name__, r1.energy, r2.energy)
             assert np.array_equal(r1.atoms.positions, r2.atoms.positions)
             assert np.array_equal(r1.atoms.cell.array, r2.atoms.cell.array)
+
+
+@pytest.mark.cuda
+@needs_cuda
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_auto_refill_repeats_bit_for_bit(synthetic, precision):
+    """``refill="auto"`` decides from modelled costs, not step times, so on CUDA too the batches and with them the
+    results repeat bit for bit (a small atom budget makes it refill and admit)."""
+    from turbomace import load
+    from turbomace.relax import FIRE, LBFGS, ExpCell, relax
+
+    tm = load(synthetic, device="cuda", precision=precision)
+    structures = _structures()
+    for opt in (LBFGS(), FIRE()):
+        runs = [relax([a.copy() for a in structures], tm, optimizer=opt, cell=ExpCell(), fmax=1e-3, steps=150,
+                      max_atoms=120, refill="auto", return_stats=True)
+                for _ in range(2)]
+        (r1, s1), (r2, s2) = runs
+        assert s1.refills >= 1 and s1.batch_atoms == s2.batch_atoms and s1.rebuilds == s2.rebuilds
+        for a, b in zip(r1, r2):
+            assert a.steps == b.steps and a.converged == b.converged and a.failed == b.failed
+            if a.failed:
+                continue
+            assert a.energy == b.energy
+            assert np.array_equal(a.atoms.positions, b.atoms.positions)
+            assert np.array_equal(a.atoms.cell.array, b.atoms.cell.array)
+
+
+@pytest.mark.cuda
+@needs_cuda
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_fast_refill_equals_the_previous_path(synthetic, precision, monkeypatch):
+    """``TM_REFILL_FAST=0`` and the default give the same results bit for bit on CUDA (eager refills, a small
+    budget: stashed harvests, packed index tensors, a cell stiffness scale only for the optimiser that reads it)."""
+    from turbomace import load
+    from turbomace.relax import FIRE, LBFGS, CellAwareBFGS, ExpCell, NoCell, relax
+
+    tm = load(synthetic, device="cuda", precision=precision)
+    structures = _structures()
+    for opt, cell in ((LBFGS(), ExpCell()), (FIRE(), ExpCell()), (LBFGS(), NoCell()), (CellAwareBFGS(), ExpCell())):
+        out = {}
+        for fast in ("0", "1"):
+            monkeypatch.setenv("TM_REFILL_FAST", fast)
+            out[fast] = relax([a.copy() for a in structures], tm, optimizer=opt, cell=cell, fmax=1e-3, steps=100,
+                              max_atoms=100, refill="eager", return_stats=True)
+        (r0, s0), (r1, s1) = out["0"], out["1"]
+        assert s0.refills >= 1 and s0.batch_atoms == s1.batch_atoms
+        for a, b in zip(r0, r1):
+            assert a.steps == b.steps and a.converged == b.converged and a.failed == b.failed
+            if a.failed:
+                continue
+            assert a.energy == b.energy
+            assert np.array_equal(a.atoms.positions, b.atoms.positions)
+            assert np.array_equal(a.atoms.cell.array, b.atoms.cell.array)
+            assert np.array_equal(a.atoms.get_forces(), b.atoms.get_forces())

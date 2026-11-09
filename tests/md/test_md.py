@@ -416,3 +416,88 @@ def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch, 
     for x, y in zip(runs["0"], runs["1"]):
         assert np.array_equal(x.atoms.positions, y.atoms.positions)
         assert x.log.tobytes() == y.log.tobytes()
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_npt_counts_only_graph_matches_stored_edges(synthetic, monkeypatch, precision):
+    """The same for NpT (the cell moves, so the rebuilds take a moving cell and the skin rule uses the strain; #88
+    follow-up: only the fixed-cell NVT run was tested): ``TM_MD_REGEN=1`` follows ``TM_MD_REGEN=0`` bit for bit at a
+    fixed tile size, with rebuilds."""
+    from support.helpers import sample_structures
+    from turbomace import load
+    from turbomace.md import NPT, CRescale
+
+    structures = [a for a in sample_structures() if a.pbc.all()][:1]
+    structures = [structures[0] * (5, 5, 5)]
+    runs = {}
+    for mode in ("0", "1"):
+        monkeypatch.setenv("TM_MD_REGEN", mode)
+        tm = load(synthetic, device="cuda", precision=precision)
+        e = tm.engine
+        e.tile_rows, e.keep_tiles, e.lazy_tile_lists, e.regen_edges, e.tile_geometry = 128, 0, 1, 1, 1
+        runs[mode], st = md(structures, tm, ensemble=NPT(Langevin(0.05), CRescale(pressure=0.05, compressibility=0.3,
+                                                                                  tau=50.0)),
+                            timestep=1.0, steps=40, temperature=600, skin=0.2, log_interval=5, seed=2,
+                            return_stats=True)
+        assert st.rebuilds > 1
+        assert bool(e.memory_report()["graph_counts_only"]) == (mode == "1"), mode
+    for x, y in zip(runs["0"], runs["1"]):
+        assert not x.failed and not y.failed
+        assert np.array_equal(x.atoms.positions, y.atoms.positions)
+        assert np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
+        assert x.log.tobytes() == y.log.tobytes()
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+def test_cuda_md_chunks_follow_the_free_memory(synthetic, monkeypatch):
+    """A speculative chunk keeps a copy of positions, velocities and forces per step (and the step graphs a ring of
+    them): ``_snapshot_cap`` limits the chunk length to a quarter of the free memory (16.1M atoms had 1 GiB free and a
+    3-step chunk ran out of memory, W1 close-out), and a chunk that still runs out of memory is retried shorter; the
+    trajectory is the one of any chunk length."""
+    import turbomace.md.driver as drv
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    structures = [a for a in sample_structures() if a.pbc.all()][:1]
+    structures = [structures[0] * (3, 3, 3)]
+    n = len(structures[0])
+    kw = dict(ensemble=NVT(Langevin(0.05)), timestep=1.0, steps=40, temperature=300, skin=0.5, log_interval=10, seed=2,
+              return_stats=True)
+
+    def run():
+        return md(structures, load(synthetic, device="cuda", precision="fp64"), **kw)
+
+    ref, st_ref = run()
+    assert st_ref.graph_chunks > 0 and st_ref.host_syncs < st_ref.steps
+    for cap in (1, 2):  # free memory for 1 and 2 steps of snapshots
+        monkeypatch.setattr(drv, "_free_device_bytes", lambda device, cap=cap: int(72 * n * (4 * cap + 1)))
+        got, st = run()
+        if cap == 1:  # no speculation: a sync per step, no step graphs
+            assert st.graph_chunks == 0 and st.host_syncs >= st.steps
+        else:
+            assert st.host_syncs < st.steps
+        for x, y in zip(ref, got):
+            assert np.array_equal(x.atoms.positions, y.atoms.positions)
+            assert x.log.tobytes() == y.log.tobytes()
+    monkeypatch.undo()
+    monkeypatch.setenv("TM_MD_GRAPH", "0")  # the eager chunk (the step graphs' ring has its own size)
+    # a chunk that runs out of memory after its third snapshot: shorter chunks, no requeue, the same trajectory
+    calls = []
+    real = drv.MDStepper.before_forces
+
+    def before_forces(self, b):
+        calls.append(1)
+        if len(calls) == 6:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (injected)")
+        return real(self, b)
+
+    monkeypatch.setattr(drv.MDStepper, "before_forces", before_forces)
+    got, st = run()
+    assert len(calls) > 6 and st.oom_retries == 0
+    for x, y in zip(ref, got):
+        assert not y.failed
+        assert np.array_equal(x.atoms.positions, y.atoms.positions)
+        assert x.log.tobytes() == y.log.tobytes()

@@ -146,10 +146,10 @@ trajectory alone or in any batch.
 Runs are reproducible: the same inputs on the same device and settings give the same results bit for bit,
 on CUDA too (the per-structure sums of the optimisers have a fixed order; see `TM_DET_SUM` in
 {doc}`../reference/configuration`). On CUDA a structure alone and in a batch agree to rounding rather than bit for
-bit (the engine and the cell algebra sum in an order that depends on the batch), and `refill="auto"` decides when to
-refill from measured step times, so the batches, and with them those rounding differences, can change from run to
-run. Structures that converge are unaffected beyond rounding, but one that never settles (a structure collapsing
-under the model) can then end elsewhere; use `refill="eager"` or a fraction for bit-for-bit repeats on CUDA.
+bit (the engine and the cell algebra sum in an order that depends on the batch). `refill="auto"` decides when to
+refill from a cost model (`TM_REFILL_RULE`), not from measured times, so the batches repeat as well and so does
+every result on CUDA (before, a structure that never settles, such as one collapsing under the model, could end
+elsewhere from run to run); `TM_REFILL_RULE=timed` restores the measured rule.
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
@@ -157,7 +157,7 @@ under the model) can then end elsewhere; use `refill="eager"` or a fraction for 
 | `max_systems` | unlimited | Structures per batch |
 | `batching` | `"auto"` | `"auto"` and `"batched"` batch what fits; `"serial"` relaxes one structure at a time |
 | `serial_atoms` | `None` | With `"auto"`, relax structures of at least this many atoms on their own |
-| `refill` | `"auto"` | When to replace finished structures: `"auto"` (when it pays off), `"eager"` (at once), or a fraction `t` (when fewer than `t` of the batch's atoms are still live) |
+| `refill` | `"auto"` | When to replace finished structures: `"auto"` (when the time lost to finished structures that stay in the batch exceeds the modelled cost of a refill; deterministic), `"eager"` (at once), or a fraction `t` (when fewer than `t` of the batch's atoms are still live) |
 | `return_stats` | `False` | Also return a `RelaxStats` with steps, neighbour-list rebuilds, refills and wall time |
 
 The defaults are the right choice nearly always. `results, stats = relax(..., return_stats=True)`

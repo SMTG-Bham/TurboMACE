@@ -165,6 +165,28 @@ def test_comparison_allows_changed_engine_revision(successful_report):
     assert suite.compare_reports(successful_report, candidate)["status"] == "pass"
 
 
+def test_comparison_allows_other_cores_and_cmake_file_hash(successful_report):
+    base = successful_report["results"][0]["provenance"]["runtime"]
+    base["cpu_affinity"] = [4, 5, 6, 7]
+    base["build_provenance"]["settings"]["cmake_project_sha256"] = "a"
+    candidate = deepcopy(successful_report)
+    runtime = candidate["results"][0]["provenance"]["runtime"]
+    runtime["cpu_affinity"] = [54, 55, 56, 57]
+    runtime["build_provenance"]["settings"]["cmake_project_sha256"] = "b"
+    assert suite.compare_reports(successful_report, candidate)["status"] == "pass"
+    runtime["cpu_affinity"] = [54, 55]
+    assert suite.compare_reports(successful_report, candidate)["status"] == "incomparable"
+    runtime["cpu_affinity"] = [54, 55, 56, 57]
+    base["platform"] = "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28"
+    runtime["platform"] = "Linux-4.18.0-553.174.1.el8_10.x86_64-x86_64-with-glibc2.28"
+    assert suite.compare_reports(successful_report, candidate)["status"] == "pass"  # kernel patch level
+    runtime["platform"] = "Linux-4.18.0-553.174.1.el8_10.x86_64-x86_64-with-glibc2.34"
+    assert suite.compare_reports(successful_report, candidate)["status"] == "incomparable"
+    runtime["platform"] = base["platform"]
+    runtime["build_provenance"]["settings"]["cache"]["CMAKE_BUILD_TYPE:STRING"] = "Debug"
+    assert suite.compare_reports(successful_report, candidate)["status"] == "incomparable"
+
+
 def test_changed_cpu_instruction_set_is_incomparable(successful_report):
     candidate = deepcopy(successful_report)
     candidate["results"][0]["provenance"]["runtime"]["cpu_isa"] = "v4"

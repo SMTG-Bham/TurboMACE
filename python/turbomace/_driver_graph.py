@@ -26,6 +26,23 @@ def _release_for_rebuild(tm, n_atoms, per_atom=0):
             tm.engine.release_workspace()
 
 
+def _release_for_optimizer(tm, n_atoms):
+    """Free a large CUDA engine's workspace before the optimiser of a relaxation batch takes its first step. The engine
+    sizes its arena and tiles to what is free after the first evaluation (15% margin), while the L-BFGS step captures its
+    graph with temporaries of several vectors times the history (2.1M atoms fp32: out of memory at the capture, with
+    79.2 GiB in use and 15 GiB held by torch); the next evaluation plans around what the optimiser holds. From 2^20
+    atoms; `TM_OPT_RELEASE=0` keeps the workspace (A/B). Returns whether it released (the relax driver also calls it
+    when the optimiser step runs out of memory, then repeats the step).
+    """
+    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
+
+    if (isinstance(tm, TurboMACE) and tm.is_cuda and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS
+            and os.environ.get("TM_OPT_RELEASE", "") != "0"):
+        tm.engine.release_workspace()
+        return True
+    return False
+
+
 def _regen_cells(tm, n_atoms):
     """True when the skin graph keeps the search's cell list for per-tile edge regeneration (large CUDA systems,
     as :meth:`TurboMACE.compute`); ``TM_MD_REGEN=0`` never. See :func:`_counts_only` for the counts-only graph."""
