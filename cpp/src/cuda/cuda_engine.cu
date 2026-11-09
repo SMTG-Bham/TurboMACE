@@ -56,22 +56,14 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
   r[e] = len;
   if (!Y) return;  // harmonics computed per tile instead (#26)
   const double inv = 1.0 / len;
-  double Yl[kMaxY];
-  sph::eval<double>(L, v[0] * inv, v[1] * inv, v[2] * inv, Yl);
-  for (int k = 0; k < nY; ++k) Y[e * nY + k] = fp(Yl[k]);
+  const double uv[3] = {v[0] * inv, v[1] * inv, v[2] * inv};
+  sph_store(L, nY, uv, Y + e * nY);
 }
 
 // Shared angular contraction; callers retain their radial term and add/set policy.
 __device__ __forceinline__ void add_angular_dvec(int L, int nY, const double u[3], double inv_r,
                                                 const fp* gY, double out[3]) {
-  double Yb[kMaxY], G[3 * kMaxY];
-  sph::eval_grad<double>(L, u[0], u[1], u[2], inv_r, Yb, G);
-  for (int k = 0; k < nY; ++k) {
-    const double w = gY[k];
-    out[0] += w * G[3 * k];
-    out[1] += w * G[3 * k + 1];
-    out[2] += w * G[3 * k + 2];
-  }
+  sph_dvec(L, nY, u, inv_r, gY, out);
 }
 
 // dE/dvec of the tile's edges (row e - e0) from its dE/dY and dE/dr: the per-edge arithmetic of k_dvec
