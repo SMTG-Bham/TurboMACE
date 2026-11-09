@@ -639,7 +639,7 @@ coefficients per edge.
   - AIRSS-set benchmark:
     `python -m bench.compare_relax --set airss --airss-dir <directory of AIRSS .cell starts>
     --device gpu --precision fp32` (then fp64, then `--tools turbomace --refill eager,auto,0.5`).
-  - Calibrate `_BYTES_PER_ATOM` (the CUDA per-atom memory estimate behind the automatic `max_atoms`).
+  - (done) `_BYTES_PER_ATOM` calibrated (`refill-auto`).
   - Known simplifications, to revisit if a benchmark points at them: neighbour lists are rebuilt for the whole
     batch
     on a refill (not spliced per system); FIRE 2.0 does not re-evaluate forces after its half step back.

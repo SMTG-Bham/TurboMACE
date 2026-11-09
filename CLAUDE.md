@@ -160,6 +160,8 @@ and stress.
 | `TM_TAIL_SMALL=0/1` | CUDA: forces (warp per node) and virial partials in one launch `k_forces_virial_small` up to 1280 atoms (`1` any size; rounding-level differences from `k_forces`; round 6) |
 | `TM_PY_GRAPH=0` | CUDA: no CUDA-graph replay of the Python per-step functions decorated with `turbomace._graphed.graphed` (the relaxation L-BFGS step, unconstrained `ExpCell`/`FrechetCell` geometry and gradients; A/B; L-BFGS bit-identical, the padded cell algebra to rounding; W4) |
 | `TM_PY_GRAPH_PAD=0` | CUDA relaxation: graphs captured per exact batch shape instead of padded to `_graphed.bucket` sizes (rows `ROW_STEPS` = 2 buckets per octave, systems 1; padding rows in one never-live extra system, padded systems neutral; A/B; L-BFGS bit-identical, cell algebra to rounding (batch-size-dependent 3x3 reductions); W4 round 3) |
+| `TM_REFILL_FAST=0` | `turbomace.relax`: the earlier refill path (immediate harvest with ASE objects, index tensors built from one host copy each and for the discarded new batch too, cell stiffness scale always). Default: `_stash` gathers the finished systems and copies them to pinned memory without waiting (`_flush` builds the results at the end of `_run`), `_Batch._finish_packed` makes every index tensor from one host copy (system, rows, local, the `Segments` perm/offsets, cell blocks), `Optimizer.uses_cell_scale` (`CellAwareBFGS`) gates `stiffness_scale`, constraints build only when present; the new batch of a merge is built with `finish=False`; same bits (A/B; round `refill-auto`) |
+| `TM_REFILL_RULE=timed` | `turbomace.relax` `refill="auto"`: decide from measured step and refill times (the earlier rule; batches differ between runs on CUDA). Default: modelled costs `driver._REFILL_MODEL` (`(a, b, refill, rebuild)` seconds per (kind, precision); waste per step `(a + b n) r / n + b (dead - r)`, refill when waste >= refill (+ rebuild when none is due), no clock; `TM_REFILL_COST=r,b` ms overrides the last two) so runs repeat (A/B) |
 | `TM_DET_SUM=0` | CUDA: per-system sums of the relax optimisers, MD integrators/thermostats/barostats and constraints with `index_add_` (atomics; runs not reproducible) instead of `turbomace._segsum.Segments` (stable argsort per plan, `torch.segment_reduce` over each group's contiguous rows, multi-column values as `k * n` segments of the transpose; fixed order, no host sync, graph-capturable); A/B only. The CPU always uses `index_add_` (unchanged bits) |
 | `TM_SYMCON_DFS=0` | CPU and CUDA: per-block symmetric contraction kernels with every stored monomial live instead of the depth-first walk of the union monomial forest (#23, A/B) |
 | `TM_SYMCON_CHUNK=n` | CPU: channels per chunk of the depth-first symcon walk (default 32, else the widest of 16/8/4 dividing C; 4-64); with `TM_SYMCON_DFS=0`, `n>0` selects the chunked per-block kernels (not faster) and `0` the whole-row ones (A/B) |
@@ -370,9 +372,10 @@ and stress.
     14), Armijo line search (Appendix A), direct (per-system `splu`, host) or batched CG (device) solve. They
     set `uses_context = True`: the driver passes `step(..., ctx=StepContext(...))` (geometry and the objective
     `E` or `E + pV`). Not over domains (`NotImplementedError`). Tests: `tests/relax/test_relax_precon.py`.
-  - `driver.py`: queue, in-flight refill (`refill="auto"` is a ski-rental rule), one host sync per step. Its
-    `Layout` gets its sum plan from the host rows (`plan_from_host`). `"auto"` times steps, so on CUDA its batches (and
-    a never-converging structure) can differ run to run; `"eager"`/fractions repeat bit for bit.
+  - `driver.py`: queue, in-flight refill (`refill="auto"` is a ski-rental rule on modelled costs, so it repeats; `TM_REFILL_RULE=timed` measures), one host sync per step. Its
+    `Layout` gets its sum plan from the host rows. A refill stashes the finished systems (`_stash`: device gathers copied to pinned memory,
+    results built by `_flush` when the run ends; the OOM path still harvests at once with `_harvest`) and merges with host-built indices
+    (`_merge(..., idx)`). The automatic atom budget (`_memory._BYTES_PER_ATOM`: 3.0e5 fp32, 1.2e6 fp64 per atom, measured 0.205 / ~0.85 MB) also sizes `compute()` chunks.
   - Clean room: written from the papers. torch-sim and ASE are oracles in tests and benchmarks only. Do not
     read PhaseFinder's `fastrelax.py`, which was written against torch-sim internals.
   - Tests use a duck-typed Lennard-Jones model (`tests/support/relax_helpers.py`).

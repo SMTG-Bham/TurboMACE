@@ -4,6 +4,51 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Cheaper refills, a deterministic `refill="auto"` and a measured batch budget (`refill-auto`, W4)
+
+A100-80, MACE-OMAT-0 medium, 256 mixed structures (`bench.plan.drv.relax_set`), `ExpCell`, fmax 0.05, 500 steps, interleaved A/B in
+one process, median of three runs (jobs 61290364 profile, 61297667 final A/B; structure steps per second, base -> candidate).
+In that run all 256 structures fit one batch, so a refill only compacts: 81-95 refills of 12-15 ms host time against 3.4 ms for a plain
+step were 40% of the wall time (job 61290364: L-BFGS fp32 refill window 13.3 ms = harvest 1.4 + merge 1.4 (index tensors built twice,
+0.65) + second geometry 0.6 + rebuild 1.5 + 0.4 + step; the GPU is idle during all of it).
+
+- **Cheaper refill path** (`TM_REFILL_FAST=0` restores the old one; results identical bit for bit, checked with eager and 0.5 refills,
+  both optimisers, both precisions, with admission around the refills): the finished systems are gathered on the device and
+  copied to pinned host memory without waiting (their ASE objects are built when the run ends), the index arrays of the kept
+  and finished systems come from one host copy and the merged batch's index tensors (system, rows, local index, sum plan, cell blocks)
+  from another (the new batch's own `finish` was a second, discarded set), the cell stiffness scale is built only for
+  `CellAwareBFGS` (`Optimizer.uses_cell_scale`), the constraint weights only with constraints, and the harvest reuses the geometry of the step. Host time of a
+  refill window 13.3 -> 12.2 ms (L-BFGS fp32; harvest 1.4 -> stash 0.33, merge 1.36 -> 0.83); runs 1.9-2.9% faster at one batch
+  (FIRE fp32 7529 -> 7748, L-BFGS fp32 3596 -> 3674, FIRE fp64 5198 -> 5299, L-BFGS fp64 2844 -> 2924) and 3.9-6.4% faster with a 1200-atom
+  budget (refills admit queued structures: FIRE fp32 5475 -> 5744, L-BFGS fp32 2758 -> 2934).
+- **`refill="auto"` is deterministic**: the ski-rental rule uses modelled costs (`driver._REFILL_MODEL`: step `a + b n`, refill 4 ms, rebuild
+  4 ms per device kind and precision; `TM_REFILL_COST` tunes the last two) instead of the run's measured step and refill times, so the same
+  run refills at the same steps and, on CUDA, gives the same bits every time (`TM_REFILL_RULE=timed` restores the measured rule, whose
+  fp64 L-BFGS run once differed between two identical runs). A refill the skin forces anyway is no longer free (it pays the modelled
+  refill part, which is what it costs beyond the rebuild), so refills fall from 95 to 21 (FIRE) and 81 to 18 (L-BFGS) per run. Throughput is
+  flat for refill/rebuild costs from 1/1 to 16/8 ms (job 61295275: within the run-to-run noise of 3% of the default 4/4, L-BFGS fp32 +4 to +6% over a
+  low reference run; 32/16 ms loses 3-4% in FIRE fp64 and L-BFGS fp64).
+  Alone it is +4.8/+1.2/+2.6/+2.8% (FIRE fp32, L-BFGS fp32, FIRE fp64, L-BFGS fp64) at one batch and +3.2 to +9.6% with the 1200-atom budget.
+- **Both together:** one batch +5.6/+1.7/+3.0/+3.6%, with the 1200-atom budget +7.9/+11.3/+4.1/+6.1% (FIRE fp32, L-BFGS fp32, FIRE fp64, L-BFGS fp64).
+  What remains of the wall time is mostly rebuilds (150-170 per run at 3.5 ms) and the host-bound plain step of the tail.
+- **`_BYTES_PER_ATOM` recalibrated** (`_memory.py`): the engine's working set per atom in batched relaxation was measured at 0.205 MB (fp32)
+  and about 0.85 MB (fp64) on these structures (job 61295275); the constants were 2.4e6 and 4.8e6, and fp32 never used its own because
+  `TurboMACE` had no `precision` attribute (now set), so every batch was capped at ~13.5k atoms. The new 3.0e5 and 1.2e6 (45% margin for
+  denser lists; the cap of 131072 atoms is unchanged) let a queue of 2048 mixed structures relax 6-9% faster in fp32 (FIRE 14.5k -> 15.7k, L-BFGS
+  11.1k -> 11.8k) and 2-5% in fp64, and 4096 structures 16% (L-BFGS) to 68% (FIRE) faster in fp32 (job 61297027, 61297667). `compute()` of a long list
+  chunks under the same budget: 4096 structures 13% (fp32) and 7% (fp64) faster, 512 unchanged (job 61297667). The tiling and out-of-memory
+  back-off are unchanged.
+- Tried and not kept: replaying graphs above 1280 atoms (`TM_GRAPH_MAX=8192`) in batched relaxation (7831 vs 7833 FIRE, 3625 vs 3615 L-BFGS: a
+  graph version lives 2-3 calls between rebuilds, so a size-binned sampler that keeps batches inside a captured envelope cannot pay), and refilling
+  at every rebuild with finished systems (what `auto` did: 81-95 refills for 1-3 ms of waste each).
+- Tests: `test_fast_refill_equals_the_previous_path`, `test_auto_refill_does_not_read_the_clock`, `test_auto_refill_model_costs`,
+  `test_timed_rule_runs` (`tests/relax/test_relax.py`); CUDA `test_cuda_auto_refill_repeats_bit_for_bit` and
+  `test_cuda_fast_refill_equals_the_previous_path` (`tests/relax/test_relax_determinism.py`).
+- Gates (job 61298627, A100): `tests/relax tests/md tests/constraints tests/search` 831 passed / 10 skipped on the default path and on
+  `TM_JIT=0 TM_GRAPH=0`; `-m cuda tests/backends/cuda` 296 passed; `test_q1_parity.py` 103 passed; `bench.suite` cuda.json within +-0.35% of
+  the stashed baseline in 16 of 17 cases; `cuda-e2e-64` read +4.5% there (the first, cold run of that job) and 1.136 against 1.140 ms
+  over three interleaved runs of each (job 61303591). No engine or conv code changed (no racecheck).
+
 ### Merged-main verification (#81-#88), large MD/relax fixes, `bench.suite compare` across jobs (`merged-verify`)
 
 Main 6f4caaf (PRs #81-#88 merged without a merged-main test, including the hand-resolved `neighbors.py` of #85 and #82) on an A100-80,
