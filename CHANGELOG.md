@@ -16,6 +16,97 @@ mixed relaxation with refill 5.4 s for 500 structures against 16.3 s for torch-s
 the `compute()` floor at 135-1080 atoms, untiled capacity. Added `bench/plan/{capacity,probe,compete_drv,compete_report}.py`, the `mt-cueq13`/`mt-oeq`/`sx012-*` packages in `bench/plan/common.py`,
 `scripts/cluster/envs/{cueq13,sx012,_caches}.sh`. `docs/performance.md` (capacity line, A100-80 rows) and `docs/guide/large-systems.md` carry the measured numbers.
 
+### Cheaper refills, a deterministic `refill="auto"` and a measured batch budget (`refill-auto`, W4)
+
+A100-80, MACE-OMAT-0 medium, 256 mixed structures (`bench.plan.drv.relax_set`), `ExpCell`, fmax 0.05, 500 steps, interleaved A/B in
+one process, median of three runs (jobs 61290364 profile, 61297667 final A/B; structure steps per second, base -> candidate).
+In that run all 256 structures fit one batch, so a refill only compacts: 81-95 refills of 12-15 ms host time against 3.4 ms for a plain
+step were 40% of the wall time (job 61290364: L-BFGS fp32 refill window 13.3 ms = harvest 1.4 + merge 1.4 (index tensors built twice,
+0.65) + second geometry 0.6 + rebuild 1.5 + 0.4 + step; the GPU is idle during all of it).
+
+- **Cheaper refill path** (`TM_REFILL_FAST=0` restores the old one; results identical bit for bit, checked with eager and 0.5 refills,
+  both optimisers, both precisions, with admission around the refills): the finished systems are gathered on the device and
+  copied to pinned host memory without waiting (their ASE objects are built when the run ends), the index arrays of the kept
+  and finished systems come from one host copy and the merged batch's index tensors (system, rows, local index, sum plan, cell blocks)
+  from another (the new batch's own `finish` was a second, discarded set), the cell stiffness scale is built only for
+  `CellAwareBFGS` (`Optimizer.uses_cell_scale`), the constraint weights only with constraints, and the harvest reuses the geometry of the step. Host time of a
+  refill window 13.3 -> 12.2 ms (L-BFGS fp32; harvest 1.4 -> stash 0.33, merge 1.36 -> 0.83); runs 1.9-2.9% faster at one batch
+  (FIRE fp32 7529 -> 7748, L-BFGS fp32 3596 -> 3674, FIRE fp64 5198 -> 5299, L-BFGS fp64 2844 -> 2924) and 3.9-6.4% faster with a 1200-atom
+  budget (refills admit queued structures: FIRE fp32 5475 -> 5744, L-BFGS fp32 2758 -> 2934).
+- **`refill="auto"` is deterministic**: the ski-rental rule uses modelled costs (`driver._REFILL_MODEL`: step `a + b n`, refill 4 ms, rebuild
+  4 ms per device kind and precision; `TM_REFILL_COST` tunes the last two) instead of the run's measured step and refill times, so the same
+  run refills at the same steps and, on CUDA, gives the same bits every time (`TM_REFILL_RULE=timed` restores the measured rule, whose
+  fp64 L-BFGS run once differed between two identical runs). A refill the skin forces anyway is no longer free (it pays the modelled
+  refill part, which is what it costs beyond the rebuild), so refills fall from 95 to 21 (FIRE) and 81 to 18 (L-BFGS) per run. Throughput is
+  flat for refill/rebuild costs from 1/1 to 16/8 ms (job 61295275: within the run-to-run noise of 3% of the default 4/4, L-BFGS fp32 +4 to +6% over a
+  low reference run; 32/16 ms loses 3-4% in FIRE fp64 and L-BFGS fp64).
+  Alone it is +4.8/+1.2/+2.6/+2.8% (FIRE fp32, L-BFGS fp32, FIRE fp64, L-BFGS fp64) at one batch and +3.2 to +9.6% with the 1200-atom budget.
+- **Both together:** one batch +5.6/+1.7/+3.0/+3.6%, with the 1200-atom budget +7.9/+11.3/+4.1/+6.1% (FIRE fp32, L-BFGS fp32, FIRE fp64, L-BFGS fp64).
+  What remains of the wall time is mostly rebuilds (150-170 per run at 3.5 ms) and the host-bound plain step of the tail.
+- **`_BYTES_PER_ATOM` recalibrated** (`_memory.py`): the engine's working set per atom in batched relaxation was measured at 0.205 MB (fp32)
+  and about 0.85 MB (fp64) on these structures (job 61295275); the constants were 2.4e6 and 4.8e6, and fp32 never used its own because
+  `TurboMACE` had no `precision` attribute (now set), so every batch was capped at ~13.5k atoms. The new 3.0e5 and 1.2e6 (45% margin for
+  denser lists; the cap of 131072 atoms is unchanged) let a queue of 2048 mixed structures relax 6-9% faster in fp32 (FIRE 14.5k -> 15.7k, L-BFGS
+  11.1k -> 11.8k) and 2-5% in fp64, and 4096 structures 16% (L-BFGS) to 68% (FIRE) faster in fp32 (job 61297027, 61297667). `compute()` of a long list
+  chunks under the same budget: 4096 structures 13% (fp32) and 7% (fp64) faster, 512 unchanged (job 61297667). The tiling and out-of-memory
+  back-off are unchanged.
+- Tried and not kept: replaying graphs above 1280 atoms (`TM_GRAPH_MAX=8192`) in batched relaxation (7831 vs 7833 FIRE, 3625 vs 3615 L-BFGS: a
+  graph version lives 2-3 calls between rebuilds, so a size-binned sampler that keeps batches inside a captured envelope cannot pay), and refilling
+  at every rebuild with finished systems (what `auto` did: 81-95 refills for 1-3 ms of waste each).
+- Tests: `test_fast_refill_equals_the_previous_path`, `test_auto_refill_does_not_read_the_clock`, `test_auto_refill_model_costs`,
+  `test_timed_rule_runs` (`tests/relax/test_relax.py`); CUDA `test_cuda_auto_refill_repeats_bit_for_bit` and
+  `test_cuda_fast_refill_equals_the_previous_path` (`tests/relax/test_relax_determinism.py`).
+- Gates (job 61298627, A100): `tests/relax tests/md tests/constraints tests/search` 831 passed / 10 skipped on the default path and on
+  `TM_JIT=0 TM_GRAPH=0`; `-m cuda tests/backends/cuda` 296 passed; `test_q1_parity.py` 103 passed; `bench.suite` cuda.json within +-0.35% of
+  the stashed baseline in 16 of 17 cases; `cuda-e2e-64` read +4.5% there (the first, cold run of that job) and 1.136 against 1.140 ms
+  over three interleaved runs of each (job 61303591). No engine or conv code changed (no racecheck).
+
+### Merged-main verification (#81-#88), large MD/relax fixes, `bench.suite compare` across jobs (`merged-verify`)
+
+Main 6f4caaf (PRs #81-#88 merged without a merged-main test, including the hand-resolved `neighbors.py` of #85 and #82) on an A100-80,
+job 61290113: no failure. `pytest -m cuda tests/backends/cuda` 296 passed / 3 skipped (33 min); the generic path (`TM_JIT=0 TM_GRAPH=0`:
+conv split, parity, tiling, memory, ghbuf, fwd split, lin small) 137 passed / 26 skipped; `test_q1_parity.py` 103 passed / 2 skipped;
+md + relax + constraints + search + torch-sim 841 passed / 10 skipped; racecheck fp32 `corr4` and `att`: 0 hazards (the `-k` of
+the template picks the fp32 tests only); `bench/configs/cuda.json` against the pre-merge `w1w2-close` run (job 61273806, runner hash
+set equal by hand): every case within -1.9..+0.9% (jobs 61290113, 61298873). The slow 4.5M-atom indexing test passes on main (job 61297913).
+
+- **Relaxation at >= 2^21 atoms ran out of memory at the optimiser's first step** (both with the counts-only graph and with stored
+  edges): the engine sizes its arena and tiles to what is free after its first evaluation (15% margin, minus a 1 GiB reserve for tile
+  growth), the L-BFGS CUDA-graph capture needs temporaries of several vectors times the history (15 GiB held by torch at 2.1M atoms), and
+  the error was outside the driver's OOM handler. `relax` now gives a large engine's workspace back once before the optimiser's first
+  step on a batch (`_driver_graph._release_for_optimizer`, from 2^20 atoms; the next evaluation plans around what the optimiser holds),
+  and an optimiser step that still runs out of memory releases once more and repeats the (pure) step; `TM_OPT_RELEASE=0` keeps the
+  old behaviour. 2.1M atoms SrTiO3 fp32, ExpCell + L-BFGS, 10 steps with 5 rebuilds: 60 s, 78 GiB peak (job 61298847; before: out of memory
+  at step 1, job 61296574). Stored edges (`TM_MD_REGEN=0`) cannot relax 2.1M atoms at all (the structure is reported `failed` at step 4:
+  the 36 B/edge list and the optimiser state do not fit); that is what the counts-only graph is for.
+- **Counts-only graph tested at scale for relax and NpT** (the #88 follow-up only had the fixed-cell NVT test). Smallest default size:
+  2^21 = 2,097,152 atoms (a cubic SrTiO3 cell: 75^3 x 5 = 2,109,375); `TM_MD_REGEN=1` forces it at any size. NpT (Langevin +
+  CRescale, skin 0.05, 12 steps, 8 rebuilds) at 2,109,375 atoms, default (counts-only) against `TM_MD_REGEN=0`: positions agree to 1.7e-8 A,
+  cell 1.4e-9 A, every log column to 1e-10 relative (energy -1.6838e7 eV), peak device memory 67.6 against 70.6 GiB, wall 63.3 against 61.7 s
+  (job 61296574). Relax at 1,116,000 atoms (forced `TM_MD_REGEN=1` against `0`, the largest size where the stored list fits, 10 steps, 5
+  rebuilds): energy -8916323.40170 / -8916323.40176 eV (6e-5 eV in 9e6, 7e-12 relative), positions 2.7e-7 A, cell 1.3e-11 A, peak 47.4 against 64.1
+  GiB (job 61303286). Bit-identical unit tests at a fixed tile size for relax with ExpCell (virial, moving cell) and NpT:
+  `test_cuda_relax_counts_only_graph_matches_stored_edges`, `test_cuda_npt_counts_only_graph_matches_stored_edges`.
+- **The "third `md()` call at 16M atoms runs out of memory" was not a leak and not the third call**: it was the first call with
+  more than a 2-step chunk. The speculative chunks (`TM_MD_SYNC`, 16 steps) keep a copy of positions, velocities and forces per step
+  (72 B per atom: 1.15 GiB at 16.1M atoms) and the step graphs a ring of 16 of them (17.3 GiB), while the engine's workspace leaves about
+  1 GiB free; the benchmark script's third run happened to be the first with 4 steps. A single 6-step call on a fresh process fails
+  the same way (job 61297913, traceback in `snap_of`), `TM_MD_SYNC=1` passes. `md` now caps the chunk length (and the step graph ring)
+  at a quarter of the free device memory over 72 B per atom (`_snapshot_cap`; 16.1M atoms: no chunks, so also no "MD step graph not used"
+  warning from the failed 17 GiB ring), and a chunk that still runs out of memory is retried with half the steps instead of requeueing the
+  batch (a single structure was reported `failed`); trajectories do not depend on the chunk length. 16.1M atoms fp32: three successive 6-step
+  `md()` calls in one process pass (342, 340, 339 s; job 61298847), and 20.1M atoms 4 steps (354 s). Test
+  `test_cuda_md_chunks_follow_the_free_memory` (free memory patched to 1 and 2 steps, an injected out-of-memory in a chunk: bit-identical).
+  The earlier note that stored edges "fail at 16M (2 of 3 runs)" in the entry below was this snapshot failure: at 16M atoms the
+  plan uses the host offload and materialises its edges either way (`graph_counts_only` is 0 at the end of a 16M run).
+- **`bench.suite compare` said "incomparable" for every pair of GPU jobs**: the report's runtime provenance holds the cores the job was
+  given (`cpu_affinity`, 54-61 in one job, 4-11 in the next). `_comparable_provenance` now compares their number, and also ignores the
+  kernel patch level of `platform` and the CMake project file hash and build-package versions (compiler flags, compiler and BLAS
+  versions, GPU, driver, packages and environment are still compared; the 3% gate is unchanged). Checked on old reports (job 61296588):
+  `gh-block` against `counts-graph` was incomparable, now it compares (pass/regression per case). A changed runner (`bench/suite.py`)
+  is still incomparable by design. Test `test_comparison_allows_other_cores_and_cmake_file_hash`. `tests/bench/test_compare_benchmarks.py`
+  fails 8 tests on a CPU-partition node (the CUDA build does not import there) and passes on a GPU node (111 passed, job 61297913).
+
 ### W1/W2 close-out: first calls near and above 10M atoms, counts-only MD graph, regression tests (`w1w2-close`)
 
 Measured on main 9d66811 first (A100-80, MACE-OMAT-0 medium SrTiO3, `compute()` with a new list every call; jobs 61258082,

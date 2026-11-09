@@ -72,13 +72,17 @@ notebook up to early November 2026.
 - [ ] W1/W2 close-out follow-ups (`w1w2-close`, CHANGELOG): done there: fp64 capacity re-measured (13.0M atoms, 6.42 KB/atom peak: target
       6.5 met), pinned buffers allocated at once (10M first call 32.9 -> 30.8 s, second 29.2 -> 27.9 s), host offload buffer by
       register (24.1M first call 119 -> 89.9 s with the 1 GiB tile-growth reserve), counts-only MD graph (10M step 30.83 -> 28.99 s,
-      MD at 20.1M atoms), indexing audit above 2^31 elements, the tiled regression tests. Open: (1) three successive `md()` calls
-      at 16M atoms in one process: the third failed (out of memory, `failed` flag) with the counts-only graph, the same size
-      passed at 20M; memory left by earlier runs of the process is not understood; (2) relax and NpT MD at 2^21+ atoms use the counts-only
-      graph untested at scale (only the fixed-cell NVT MD test); (3) fp32 repeated-call capacity is 25.0M atoms, 25.74M runs one call
+      MD at 20.1M atoms), indexing audit above 2^31 elements, the tiled regression tests. Closed in `merged-verify` (CHANGELOG): (1) the 16M "third `md()` call" failure was the speculative chunk snapshots (72 B per atom per step beside 1 GiB free), now capped by the free memory; (2) relax and NpT at 2^21+ atoms tested against stored edges (relax needed the optimiser-step release; stored edges cannot relax 2.1M atoms). Open: (3) fp32 repeated-call capacity is 25.0M atoms, 25.74M runs one call
       (the second is out of memory: only 0.5 GB free after the first, no regrow); (4) the first call at 24-25M atoms is still 17-20 s
       above the steady call (pinned allocation of 65 GB plus kernel and table setup); (5) MD beyond about 22M atoms needs a smaller skin
       (int32 edge count).
+- [ ] Relaxation and MD above ~10M atoms (`merged-verify` follow-ups): (a) a relaxation near the memory limit has no engine reserve for the
+      optimiser: the engine's choosers know nothing of the driver's working set (L-BFGS history x vectors, cell algebra), so `relax`
+      releases the workspace at the first step and again on an out-of-memory step; an engine-side reserve (`set_reserve(bytes)` in the
+      choosers' 0.85 x free) would avoid the re-plan; unmeasured above 2.1M atoms (fp64, FIRE/BFGS, larger systems); (b) the relax
+      optimiser step is retried but later steps of `_advance` (cell algebra, constraints) are not; (c) MD at 16M atoms takes about 55 s per step
+      with no speculative chunk (each step syncs, host work is negligible against the step); (d) the counts-only graph is materialised by
+      regeneration at 16-20M atoms (host offload plans), `graph_counts_only` reads 0 there: 6.7 GiB of graph arrays at 16.1M atoms.
       Not done for measured reasons: exact-radial fusion (no per-edge weights in the default spline radial), bf16 at rest (see above).
 - [ ] Speed of tiled runs (#34, W2; A100-80, MACE-OMAT-0 medium, SrTiO3 fp32, E+F+S, compute() with a new
       neighbour list every call). Profile (TM_PROFILE, steady call): at 400k atoms untiled 1.06 s per call, 32k-row
@@ -637,7 +641,7 @@ coefficients per edge.
   - AIRSS-set benchmark:
     `python -m bench.compare_relax --set airss --airss-dir <directory of AIRSS .cell starts>
     --device gpu --precision fp32` (then fp64, then `--tools turbomace --refill eager,auto,0.5`).
-  - Calibrate `_BYTES_PER_ATOM` (the CUDA per-atom memory estimate behind the automatic `max_atoms`).
+  - (done) `_BYTES_PER_ATOM` calibrated (`refill-auto`).
   - Known simplifications, to revisit if a benchmark points at them: neighbour lists are rebuilt for the whole
     batch
     on a refill (not spliced per system); FIRE 2.0 does not re-evaluate forces after its half step back.

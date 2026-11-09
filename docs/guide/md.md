@@ -172,7 +172,7 @@ On CUDA the steps run ahead of the host: the neighbour-list skin and non-finite 
 the GPU and read back once every few steps (at most `TM_MD_SYNC`, default 16). When a check fails
 inside such a run of steps, the steps from the failing one on are taken again one at a time
 (`MDStats.replays` counts these), so the trajectory is exactly the one of a check after every step
-(`TM_MD_SYNC=1`). A `callback` still sees every log step.
+(`TM_MD_SYNC=1`). A chunk is also kept short when its per-step state copies (72 bytes per atom) would not fit in a quarter of the free device memory (16M atoms: no chunks). A `callback` still sees every log step.
 For `NVE`, `Langevin`, `Bussi` and `Berendsen` at a fixed cell the integrator half of those steps is replayed as CUDA
 graphs (`TM_MD_GRAPH=0` turns it off): same trajectory bit for bit, 30% shorter steps for 64 atoms in fp32. The single steps
 between chunks (a rebuild is one) replay them too, and a fixed-cell run keeps the host-side preparation of its neighbour

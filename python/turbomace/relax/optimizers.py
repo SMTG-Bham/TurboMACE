@@ -213,6 +213,7 @@ class Optimizer:
     tags: dict = {}
     params: tuple = ("maxstep",)
     needs_energy = False  # True: step() also takes energy= (per-system objective at x)
+    uses_cell_scale = False  # True: reads Layout.cell_scale (the driver builds it only then)
     uses_context: bool = False
 
     def __init_subclass__(cls, **kw):
@@ -716,6 +717,7 @@ class CellAwareBFGS(BFGS):
     """
 
     params = ("maxstep", "alpha", "bulk_modulus", "poisson_ratio")
+    uses_cell_scale = True
 
     def __init__(self, maxstep=0.2, alpha=70.0, bulk_modulus=145.0, poisson_ratio=0.3):
         super().__init__(maxstep, alpha)
