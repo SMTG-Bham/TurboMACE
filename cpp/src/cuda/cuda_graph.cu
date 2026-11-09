@@ -67,6 +67,16 @@ __global__ void k_count(int64_t n, const int32_t* __restrict__ key, int32_t* cnt
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) atomicAdd(&cnt[key[i]], 1);  // integer counts: order-independent
 }
+// CSR offsets of SORTED keys: ptr[k] = first index i with key[i] >= k, k in [0, K]. One thread per index i in [0, n]
+// writes the offsets of the keys between its predecessor's and its own: the values of the exclusive sum of the counts,
+// without the atomic counting that serialises on the equal keys of a sorted array (k_count)
+__global__ void k_sorted_offsets(int64_t n, int64_t K, const int32_t* __restrict__ key, int64_t* __restrict__ ptr) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i > n) return;
+  const int64_t prev = i == 0 ? -1 : key[i - 1];
+  const int64_t cur = i == n ? K : key[i];
+  for (int64_t k = prev + 1; k <= cur; ++k) ptr[k] = i;
+}
 __global__ void k_widen(int64_t n, const int32_t* __restrict__ a, int64_t* o) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) o[i] = a[i];
@@ -289,6 +299,17 @@ void key_offsets(cudaStream_t st, int64_t n, const int32_t* key, int64_t K, DBuf
   char* t = gs.get(9, tmp, tb);
   CK(cub::DeviceScan::ExclusiveSum(t, tb, cnt, ptr.p, int(K + 1), st));
 }
+// the same for keys already sorted (a sort's output): one kernel instead of memset, counting and scan.
+// TM_SORTED_OFFSETS=0 counts with key_offsets instead (A/B, same values)
+void key_offsets_sorted(cudaStream_t st, int64_t n, const int32_t* sorted_key, int64_t K, DBuf<int64_t>& ptr, GS gs = {}) {
+  static const bool on = [] {
+    const char* v = std::getenv("TM_SORTED_OFFSETS");
+    return !(v && v[0] == '0');
+  }();
+  if (!on) return key_offsets(st, n, sorted_key, K, ptr, gs);
+  ptr.ensure(size_t(K + 1));
+  k_sorted_offsets<<<nblocks(n + 1, 256), 256, 0, st>>>(n, K, sorted_key, ptr.p);
+}
 }  // namespace
 
 // The internal graph on the device (#28): the same orders as build_graph_host's stable counting sorts (nodes
@@ -356,12 +377,12 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   k_gather32<<<nblocks(N, 256), 256, 0, st>>>(N, perm, system, g.system.p);
   DBuf<int64_t> elem_l;
   DBuf<int64_t>& elem = gs.g ? g.scr_elem : elem_l;
-  key_offsets(st, N, g.species.p, n_keys, elem, gs);
+  key_offsets_sorted(st, N, g.species.p, n_keys, elem, gs);
   if (split) k_mod32<<<nblocks(N, 256), 256, 0, st>>>(N, E.n_elements, g.species.p);
   // per-system node lists (the sender transpose and per-system edge lists are added on first use)
   g.sys_nodes.ensure(size_t(N));
   sort_pairs(st, N, S - 1, g.system.p, perm, iota, g.sys_nodes.p, gs);
-  key_offsets(st, N, g.system.p, S, g.sys_node_ptr, gs);
+  key_offsets_sorted(st, N, perm, S, g.sys_node_ptr, gs);  // perm holds the sorted systems
   // edges: stable by internal receiver. The sort ping-pongs between the key/value inputs and the outputs (CUB's
   // double-buffer mode: no extra 8 bytes per edge of temporaries), and its inputs are freed before the senders are
   // allocated, so the build peaks at 16 bytes per edge instead of 32 (W1 follow-up; the same stable sort).
@@ -392,7 +413,7 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   iota_l = DBuf<int32_t>();
   g.sender.ensure(size_t(Ne));
   if (Ne) k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, g.edge_perm.p, sender, inv, g.sender.p);
-  key_offsets(st, Ne, g.receiver.p, N, g.row_ptr, gs);
+  key_offsets_sorted(st, Ne, g.receiver.p, N, g.row_ptr, gs);
   g.has_transpose = g.has_sys_edges = false;
   g.has_receiver = true;
   // host copies: element ranges and row_ptr
@@ -446,10 +467,10 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
   k_gather32<<<nblocks(N, 256), 256, 0, st>>>(N, perm, system, g.system.p);
   DBuf<int64_t> elem_l;
   DBuf<int64_t>& elem = gs.g ? g.scr_elem : elem_l;
-  key_offsets(st, N, g.species.p, n_keys, elem, gs);
+  key_offsets_sorted(st, N, g.species.p, n_keys, elem, gs);
   g.sys_nodes.ensure(size_t(N));
   sort_pairs(st, N, S - 1, g.system.p, perm, iota, g.sys_nodes.p, gs);
-  key_offsets(st, N, g.system.p, S, g.sys_node_ptr, gs);
+  key_offsets_sorted(st, N, perm, S, g.sys_node_ptr, gs);  // perm holds the sorted systems
   // row_ptr: exclusive prefix sum of the degrees in internal order
   {
     DBuf<int32_t> cnt_l;
@@ -527,7 +548,7 @@ void ensure_transpose(CudaEngineImpl& E) {
   if (Ne) k_iota32<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, iota);
   g.send_edges32.ensure(size_t(Ne));
   sort_pairs(E.stream, Ne, g.N - 1, g.sender.p, keys, iota, g.send_edges32.p, gs);
-  key_offsets(E.stream, Ne, g.sender.p, g.N, g.send_ptr, gs);
+  key_offsets_sorted(E.stream, Ne, keys, g.N, g.send_ptr, gs);  // keys: the sorted senders
   if (!gs.g) CK(cudaStreamSynchronize(E.stream));  // scratch freed on return
   else scratch_done(g, E.stream);
   g.has_transpose = true;
@@ -548,7 +569,7 @@ void ensure_sys_edges(CudaEngineImpl& E) {
   }
   g.sys_edges.ensure(size_t(Ne));
   sort_pairs(E.stream, Ne, g.S - 1, keys, out, iota, g.sys_edges.p, gs);
-  key_offsets(E.stream, Ne, keys, g.S, g.sys_edge_ptr, gs);
+  key_offsets_sorted(E.stream, Ne, out, g.S, g.sys_edge_ptr, gs);  // out: the sorted systems
   if (!gs.g) CK(cudaStreamSynchronize(E.stream));
   else scratch_done(g, E.stream);
   g.has_sys_edges = true;
