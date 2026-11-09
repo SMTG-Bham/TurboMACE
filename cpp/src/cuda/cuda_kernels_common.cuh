@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <type_traits>
+
 #include "cuda_engine_impl.cuh"
 
 namespace turbomace {
@@ -44,6 +46,71 @@ __device__ __forceinline__ void edge_unit(const double* __restrict__ vec, const 
                                           double u[3]) {
   const double inv = 1.0 / r[e];
   for (int k = 0; k < 3; ++k) u[k] = vec[3 * e + k] * inv;
+}
+
+// Real spherical harmonics with the maximum degree a compile-time constant: the generated `sph::eval` loops over a
+// runtime L and indexes its power tables and output with it, which puts them in local memory (the per-edge geometry
+// kernels were bound by that traffic). `sph_fixed_L` calls `f(std::integral_constant<int, L>)` for L in 0..kMaxL; the
+// bodies are the same expressions, so the values are those of the runtime-L code.
+template <class F>
+__device__ __forceinline__ void sph_fixed_L(int L, F&& f) {
+  switch (L) {
+    case 0: f(std::integral_constant<int, 0>()); break;
+    case 1: f(std::integral_constant<int, 1>()); break;
+    case 2: f(std::integral_constant<int, 2>()); break;
+    case 3: f(std::integral_constant<int, 3>()); break;
+    case 4: f(std::integral_constant<int, 4>()); break;
+    case 5: f(std::integral_constant<int, 5>()); break;
+    default: f(std::integral_constant<int, 6>()); break;
+  }
+}
+template <class T> struct SphVec;
+template <> struct SphVec<float> {
+  using V = float4;
+  static constexpr int W = 4;
+  __device__ static V make(const double* y) { return make_float4(float(y[0]), float(y[1]), float(y[2]), float(y[3])); }
+};
+template <> struct SphVec<double> {
+  using V = double2;
+  static constexpr int W = 2;
+  __device__ static V make(const double* y) { return make_double2(y[0], y[1]); }
+};
+// Y[k] = fp(harmonic k of the unit vector u) for k < nY (nY == (L + 1)^2)
+__device__ __forceinline__ void sph_store(int L, int nY, const double u[3], fp* __restrict__ Y) {
+  sph_fixed_L(L, [&](auto lc) {
+    constexpr int LL = decltype(lc)::value, NY = (LL + 1) * (LL + 1);
+    double Yl[NY];
+    sph::eval<double>(LL, u[0], u[1], u[2], Yl);
+using SV = SphVec<fp>;
+    if constexpr (NY % SV::W == 0) {
+      if (nY == NY && (reinterpret_cast<uintptr_t>(Y) & 15) == 0) {  // whole 16-byte stores (one row per thread)
+        typename SV::V* Yv = reinterpret_cast<typename SV::V*>(Y);
+#pragma unroll
+        for (int k = 0; k < NY / SV::W; ++k) Yv[k] = SV::make(Yl + SV::W * k);
+        return;
+      }
+    }
+#pragma unroll
+    for (int k = 0; k < NY; ++k)
+      if (k < nY) Y[k] = fp(Yl[k]);
+  });
+}
+// out += sum_k gY[k] * dY_k/dvec (the angular part of dE/dvec) for the unit vector u of an edge of length 1 / inv_r
+__device__ __forceinline__ void sph_dvec(int L, int nY, const double u[3], double inv_r, const fp* __restrict__ gY,
+                                         double out[3]) {
+  sph_fixed_L(L, [&](auto lc) {
+    constexpr int LL = decltype(lc)::value, NY = (LL + 1) * (LL + 1);
+    double Yb[NY], G[3 * NY];
+    sph::eval_grad<double>(LL, u[0], u[1], u[2], inv_r, Yb, G);
+#pragma unroll
+    for (int k = 0; k < NY; ++k)
+      if (k < nY) {
+        const double w = gY[k];
+        out[0] += w * G[3 * k];
+        out[1] += w * G[3 * k + 1];
+        out[2] += w * G[3 * k + 2];
+      }
+  });
 }
 
 __device__ __forceinline__ fp d_act(int fn, fp x) {

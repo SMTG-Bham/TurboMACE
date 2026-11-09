@@ -131,3 +131,22 @@ def test_sorted_offsets_bit_identical():
     off = {"TM_GRAPH": "0", "TM_SORTED_OFFSETS": "0", "TM_DEVICE_GRAPH_EDGES": "1"}
     for precision in ("fp64", "fp32"):
         assert np.array_equal(_run(precision, on), _run(precision, off))
+
+
+def test_lin_tc2_bit_identical():
+    """The 128 x 64 tensor-core kernel (TM_LIN_TC2) does the same arithmetic as the 64 x 64 one: same bits, also on tiles."""
+    base = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "1", "TM_GRAPH": "0"}
+    for tile_rows in (0, 16):
+        a = _run("fp32", {**base, "TM_LIN_TC2": "0"}, tile_rows=tile_rows)
+        b = _run("fp32", {**base, "TM_LIN_TC2": "1"}, tile_rows=tile_rows)
+        assert np.array_equal(a, b)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_symcon_atoms_bit_identical(precision):
+    """TM_SYMCON_ATOMS (nodes per thread of the depth-first symmetric-contraction kernels, one coefficient load for all of
+    them): the same arithmetic per node, so the same bits, also where neighbouring nodes have different elements."""
+    ref = _run(precision, {"TM_GRAPH": "0", "TM_SYMCON_ATOMS": "1"})
+    for r in ("2", "3", "4"):  # (from 0 nodes: by default graphs below 8192 nodes keep one node per thread)
+        env = {"TM_GRAPH": "0", "TM_SYMCON_ATOMS": r, "TM_SYMCON_ATOMS_BWD": r, "TM_SYMCON_ATOMS_N": "0"}
+        assert np.array_equal(ref, _run(precision, env))
