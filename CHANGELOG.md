@@ -23,6 +23,31 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - Per call, A100-80, OMAT-0 medium fp32, `large.py` compute (30 calls, median): 102k 226.5 -> 218.9 (offsets only),
   219.1 (TC only), 213.5 (both) ms; 1M 2243 -> 2139 ms (-4.7%) (jobs 61258627, 61259317). Tests: job 61260766 (cuda suite 284 passed, q1 parity 103 passed, tiling/memory 58 passed, generic path, `cuda.json` bench: no case beyond +-1.2%).
 
+### Cheaper neighbour-list rebuilds in batched relaxation (W4 round 8, `w4-rebuild`)
+
+- **The search's host preparation is stacked, and `skin_reference` reads once.** A relaxation rebuild with a variable cell
+  cannot cache the search's cell checks (the cells move), and `_cuda_nl_search` ran `np.linalg.det`/`inv` once per system
+  in a Python loop: 3.8 ms of the 4.7 ms host window (GPU idle) of a rebuild at ~2000 atoms in 126 systems. The checks are
+  now one stacked LAPACK call each (the same per-matrix results: edges bit for bit, errors unchanged), and
+  `skin_reference` takes its "periodic" and "singular cell" flags in one synchronisation instead of four
+  (`TM_NL_PREP=0` restores both for A/B). Rebuild window 4.7 -> 1.9 ms (search 3.8 -> 1.2, job 61258557).
+- 256 mixed 2-40-atom structures, fmax 0.05, refill auto, A100-80, same node, interleaved `TM_NL_PREP=0` / default, two
+  rounds of two runs each (job 61258678), structure steps per second (same rebuild and refill counts in every pair):
+
+| case | fp32 | fp64 |
+| --- | --- | --- |
+| FIRE, ExpCell | 6128 -> 6479 (+5.7%) | 4760 -> 4974 (+4.5%) |
+| L-BFGS, ExpCell | 2977 -> 3100 (+4.1%) | 2630 -> 2722 (+3.5%) |
+| FIRE, NoCell | 7827 -> 8160 (+4.3%) | 5567 -> 5773 (+3.7%) |
+| L-BFGS, NoCell | 3951 -> 4059 (+2.7%) | 3348 -> 3415 (+2.0%) |
+
+  `bench.suite` cuda.json: every case within +-1.1% of the `TM_NL_PREP=0` path in two runs (job 61259315). Test:
+  `test_stacked_host_preparation_matches_the_per_system_loop` (`tests/backends/cuda/test_cuda_neighbors.py`).
+- **Per-system skin check with per-system list splicing: measured, not built.** With a reference per system the driver
+  would rebuild more often (270 of 501 steps against 146 for the batch-wide rule in FIRE + ExpCell, 162 against 127 for
+  L-BFGS), because a batch-wide rebuild resets every system's reference; see TODO.md for the shadow-simulation numbers.
+
+
 $1### Tiled gH buffer in receiver blocks, one room for every chooser (`room-fp64`)
 
 - **gH buffer inside a tile.** fp64 at 1M atoms is tiled (32768 rows) and a tile's gH rows (10.75 GiB) did not fit beside

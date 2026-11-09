@@ -405,16 +405,30 @@ The rest was the per-step host sync serialising ~0.7 ms of Python host work (ski
 per step), and rebuilds (every 18-50 steps, 3-5 ms each). Done: speculative chunks (`TM_MD_SYNC`), virial every step on
 CUDA, fixed-cell skin cache, L-BFGS step as a CUDA graph; round 3: ExpCell algebra as CUDA graphs and graphs padded
 to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
-- Relaxation rebuild rate with a variable cell: 29% of FIRE + ExpCell steps (147 of 501 for 256 structures) have a
-  status that asks for a rebuild, because the skin bound is the batch-wide maximum of ``2u + eps (r_max + skin)`` and the
-  strain term of the fastest-moving cell triggers it; under ``refill="auto"`` nearly every such rebuild also refills. A
-  per-system skin check with per-system list splicing (rebuild only the systems past their skin, keep the rest of the
-  graph; also for the new structures of a refill, ~3 ms per rebuild with the graph preparation) is the lever that
-  would make the pipelining below pay. Not done (round 3 ran out of time): it needs per-system skin references and a
-  spliced engine graph (``prepare_graph`` of the whole batch is ~1 ms of host time at 48k edges).
-- L-BFGS refills still cost ~18 ms each by the driver's own estimate (FIRE ~2 ms) even with no graph capture (job
-  61204438, rep 1: 0 captures, refill_cost 18.5 ms); unexplained, possibly the step-time model (``fit_b`` 11 us/atom
-  for L-BFGS against 1.8 for FIRE) inflating the estimate, which makes the ski-rental rule refill later.
+- Relaxation rebuilds (W4 round 8, `w4-rebuild`, A100, MACE-OMAT-0 medium, 256 structures): a rebuild's host window was
+  4.7 ms at ~2000 atoms and 126 systems with the GPU idle (search 3.8, skin reference 0.6, `prepare_graph` 0.5), and
+  the search's 3.8 ms was mostly a Python loop of `np.linalg.det`/`inv` per system. Stacked LAPACK calls and one host
+  read in `skin_reference` (`TM_NL_PREP`, same edges bit for bit, same rebuild counts) bring the window to 1.9 ms and
+  the run up by 3.5-5.7% with a variable cell (see CHANGELOG). What is left of a rebuild: search 1.2 ms (numpy table
+  build, ~20 launches, one sync), skin reference 0.3, `prepare_graph` 0.5 (a sync for the shift width), the eager
+  first call of the new list; a refill step costs ~15 ms against 3.5 for a plain step (harvest, `_Batch`, `_merge`
+  1.6, rebuild, eager call), 85-95 refills per run: the next lever.
+- Tried and not kept (W4 round 8): per-system skin check with per-system rebuilds and list splicing. A shadow
+  simulation in the driver (trajectories unchanged; each system keeps its own reference and is rebuilt alone when
+  its own bound passes the skin; job 61258403) shows it would ask for rebuilds MORE often, not less: FIRE + ExpCell
+  270 of 501 steps against 146 for the batch-wide rule (a rebuild resets every system's reference, so the fastest
+  system sets the interval for all of them; per system each one runs out on its own), with 10 of 44 systems (13% of
+  the atoms) per event; L-BFGS 162 against 127, 17 of 19 systems (31% of the atoms) per event; total system
+  rebuilds fall to 42% (2693 against ~6400) in FIRE. The graph of the whole batch is still prepared at every event,
+  and an event's cost was mostly fixed (launches, syncs, `prepare_graph` 0.5 ms), so splicing could only pay if the
+  event cost scaled with the rebuilt atoms; it would need an engine-side graph splice and a device-side search
+  without host syncs. Not built. The cheap part (host preparation) was the real cost, see above.
+- Refill cost (W4 round 8, job 61259224, fp32, per step window between status reads, host ms): plain step 3.5
+  (L-BFGS) / 4.1 (FIRE), rebuild step 7.3 / 8.8, refill step 15.7 / 14.7 (merge 1.6, rebuild 2.0 + 0.6, optimiser 2.1);
+  so the ~18 ms L-BFGS estimate was right and a refill costs the same for both optimisers; it is FIRE's estimate
+  (2.5 ms from `dt_step - 2 (a + b n)`, with `a + b n` ~7 ms at the end of the run against a measured 3.5-4 ms plain
+  step) that is far too low. Not fixed: changing the estimate changes when `refill="auto"` refills (a deterministic rule
+  is open below), and no measurement showed which refill period pays.
 - (done, see CHANGELOG "Reproducible batched relaxation and MD on CUDA": fixed-order per-system sums,
   `turbomace._segsum`.) Left: `refill="auto"` decides from wall-clock step times, so on CUDA (where alone and batched
   agree only to rounding) its batches, and a never-converging structure's end point, can differ between runs. A

@@ -279,3 +279,41 @@ def test_ase_calculator_picks_the_backend_from_the_model_device():
     assert cpu.neighbors.backend == "native"
     assert TurboMACECalculator(load(export_model(make_model()), device="cuda"),
                                neighbor_backend="native").neighbors.backend == "native"
+
+
+def test_stacked_host_preparation_matches_the_per_system_loop(monkeypatch):
+    """The search and skin reference prepare their cells with stacked LAPACK calls and one host read (TM_NL_PREP):
+    same edges bit for bit, same reference, same errors as the per-system path (TM_NL_PREP=0)."""
+    from turbomace.neighbors import batched_neighbor_list, skin_reference
+
+    rng = np.random.default_rng(3)
+    ats = [rattled(bulk("Si", cubic=True) * (1 + k % 2, 1, 1), 0.05, k) for k in range(5)]
+    ats.append(Atoms("H4", positions=rng.uniform(0, 4, (4, 3)), pbc=False))  # nothing periodic: identity frame
+    ats[1].set_pbc([True, False, True])
+    pos = torch.as_tensor(np.concatenate([a.positions for a in ats]), device=DEV)
+    cell = torch.as_tensor(np.stack([a.cell.array for a in ats]), device=DEV)
+    pbc = torch.as_tensor(np.stack([a.pbc for a in ats]), device=DEV)
+    sysidx = torch.as_tensor(np.repeat(np.arange(len(ats)), [len(a) for a in ats]), device=DEV)
+
+    def run():
+        out = batched_neighbor_list(pos, cell, pbc, 5.0, sysidx, len(ats), compact=True, with_system=False)
+        m = sysidx < 5  # the skin reference of the periodic systems (the molecule has no invertible cell)
+        ref = skin_reference(pos[m], cell[:5], pbc[:5], sysidx[m])
+        return [t.cpu() for t in (out[0], out[1], out[3])], ref
+
+    new, ref_new = run()
+    monkeypatch.setenv("TM_NL_PREP", "0")
+    old, ref_old = run()
+    for a, b in zip(new, old):
+        assert torch.equal(a, b)
+    assert ref_new["mode"] == ref_old["mode"] == "strain"
+    assert torch.equal(ref_new["cinv"], ref_old["cinv"]) and torch.equal(ref_new["frac"], ref_old["frac"])
+    bad = cell.clone()
+    bad[2] = 0.0  # a singular periodic cell: the same error from both
+    for flag in ("1", "0"):
+        monkeypatch.setenv("TM_NL_PREP", flag)
+        with pytest.raises(RuntimeError, match="singular cell"):
+            batched_neighbor_list(pos, bad, pbc, 5.0, sysidx, len(ats), compact=True, with_system=False)
+        assert skin_reference(pos[sysidx < 5], bad[:5], pbc[:5], sysidx[sysidx < 5])["mode"] == "cell_must_match"
+    monkeypatch.setenv("TM_NL_PREP", "1")
+    assert skin_reference(pos, cell, torch.zeros_like(pbc), sysidx)["mode"] == "free"

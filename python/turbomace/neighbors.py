@@ -6,6 +6,7 @@ Lists are built with the native C++ neighbour list or, optionally, with vesin.
 from __future__ import annotations
 
 import math
+import os
 from typing import Callable, List, Sequence, Tuple
 
 import numpy as np
@@ -107,18 +108,37 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
         cached = None
     if cached is None:
         # frames: the cell itself where something is periodic (it must be invertible), else the identity
+        # (stacked LAPACK calls: the same per-matrix results as one call per system, without a Python loop that cost
+        # about 1 ms per rebuild of a relaxation batch of ~100 systems)
+        per = pbc_np.any(axis=1)
         frame, cinv = cell_np.copy(), np.empty_like(cell_np)
-        for s in range(S):
-            if pbc_np[s].any():
-                with np.errstate(over="ignore", invalid="ignore"):
-                    det = np.linalg.det(cell_np[s])
-                if not np.isfinite(det):
+        if os.environ.get("TM_NL_PREP", "") == "0":  # TM_NL_PREP=0: one LAPACK call per system (A/B)
+            for s in range(S):
+                if per[s]:
+                    with np.errstate(over="ignore", invalid="ignore"):
+                        det = np.linalg.det(cell_np[s])
+                    if not np.isfinite(det):
+                        raise RuntimeError("neighbour list: nonfinite cell determinant")
+                    if not abs(det) > 1e-12:
+                        raise RuntimeError("neighbour list: singular cell")
+                    cinv[s] = np.linalg.inv(cell_np[s])
+                else:
+                    frame[s], cinv[s] = np.eye(3), np.eye(3)
+            per = per[:0]
+        else:
+            frame[~per] = np.eye(3)
+            cinv[~per] = np.eye(3)
+        if per.any():
+            cp = cell_np[per]
+            with np.errstate(over="ignore", invalid="ignore"):
+                det = np.linalg.det(cp)
+            nonfinite = ~np.isfinite(det)
+            bad = nonfinite | ~(np.abs(det) > 1e-12)
+            if bad.any():
+                if nonfinite[int(np.argmax(bad))]:
                     raise RuntimeError("neighbour list: nonfinite cell determinant")
-                if not abs(det) > 1e-12:
-                    raise RuntimeError("neighbour list: singular cell")
-                cinv[s] = np.linalg.inv(cell_np[s])
-            else:
-                frame[s], cinv[s] = np.eye(3), np.eye(3)
+                raise RuntimeError("neighbour list: singular cell")
+            cinv[per] = np.linalg.inv(cp)
         if not np.isfinite(cinv).all():
             raise RuntimeError("neighbour list: nonfinite inverse cell")
         if N == 0:
@@ -370,15 +390,29 @@ def _skin_reference(pos, cell, pbc, system):
     import torch
 
     out = {"pos": pos.clone(), "cell": cell.clone(), "system": system, "cinv": None, "frac": None}
-    if not bool(torch.as_tensor(pbc).any()):
-        return dict(out, mode="free")
+    if os.environ.get("TM_NL_PREP", "") == "0":  # A/B: one host read per decision
+        if not bool(torch.as_tensor(pbc).any()):
+            return dict(out, mode="free")
+        det = torch.linalg.det(cell).abs()
+        cinv, info = torch.linalg.inv_ex(cell)
+        if (pos.shape[0] and (not bool((info == 0).all()) or not bool(torch.isfinite(cinv).all())
+                              or float(det.min()) <= 1e-12)):
+            return dict(out, mode="cell_must_match")
+        if not cell.shape[0]:
+            return dict(out, mode="free")
+        return dict(out, mode="strain", cinv=cinv, frac=torch.einsum("ni,nij->nj", pos, cinv[system]))
+    periodic = torch.as_tensor(pbc).any()
+    if not cell.shape[0]:
+        return dict(out, mode="free") if not bool(periodic) or not pos.shape[0] else dict(out, mode="cell_must_match")
     det = torch.linalg.det(cell).abs()
     cinv, info = torch.linalg.inv_ex(cell)
-    if (pos.shape[0] and (not bool((info == 0).all()) or not bool(torch.isfinite(cinv).all())
-                          or float(det.min()) <= 1e-12)):
-        return dict(out, mode="cell_must_match")
-    if not cell.shape[0]:
+    # one host read for both decisions (each bool() of a device tensor is a synchronisation)
+    bad = (info != 0).any() | ~torch.isfinite(cinv).all() | (det.min() <= 1e-12)
+    periodic_h, bad_h = torch.stack([periodic.to(bad.device), bad]).tolist()
+    if not periodic_h:
         return dict(out, mode="free")
+    if pos.shape[0] and bad_h:
+        return dict(out, mode="cell_must_match")
     return dict(out, mode="strain", cinv=cinv, frac=torch.einsum("ni,nij->nj", pos, cinv[system]))
 
 
