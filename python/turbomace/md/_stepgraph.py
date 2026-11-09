@@ -59,9 +59,76 @@ class StepGraph:
         self.nl_version = None
         self.pre_g = self.post_g = None
         self.pool = torch.cuda.graph_pool_handle()
+        self._init_fused(b, stepper)
+
+    def _init_fused(self, b, stepper):
+        """TM_MD_FUSED: the halves as the fused kernels of ``cuda_md.cu`` when the ensemble is plain velocity Verlet
+        (optionally with Langevin noise from the batch generator and centre-of-mass removal) on a batch without
+        constraints, systems of at most ``_FUSED_MAX_ATOMS`` atoms; a half that has components of its own (the
+        thermostats acting after the step) stays on the torch kernels."""
+        self.fused_pre = self.fused_post = False
+        self.args = None
+        if not _fused_on() or b.constraints is not None:
+            return
+        try:
+            from .. import _core
+            from .thermostats import Langevin
+            from .component import Stage
+
+            if not hasattr(_core, "md_pre"):
+                return
+            at = stepper.at
+            mid = at[Stage.MID]
+            pre_ok = not at[Stage.PRE_STEP] and not at[Stage.AFTER_KICK] and b.com_mask is None
+            lang = None
+            if mid:
+                pre_ok = (pre_ok and len(mid) == 1 and type(mid[0][1]) is Langevin and not b.hash_noise
+                          and b.gen is not None and stepper.split_drift)
+                lang = mid[0][1] if pre_ok else None
+            offs = b.segments.offsets
+            counts = b.counts
+            pre_ok = (pre_ok and offs is not None and b.segments.perm is None and len(counts) > 0
+                      and max(counts) <= _FUSED_MAX_ATOMS)
+            self.fused_post = not at[Stage.POST_STEP]
+            if not pre_ok:
+                return
+            N, S = self.pos_v.shape[0], b.S
+            a = _core.MdPreArgs()
+            a.n_atoms, a.n_systems, a.blob_numel = N, S, self.blob.numel()
+            a.has_w = int(self.Ws is not None)
+            a.langevin, a.fix_com = int(lang is not None), int(bool(b.fix_com))
+            a.half, a.dt = 0.5 * b.dt, b.dt
+            self.noise = torch.zeros((N, 3), dtype=_F64, device=b.pos.device)
+            self.scratch = torch.zeros(2 * S, dtype=_F64, device=b.pos.device)
+            self.ticket = torch.zeros(1, dtype=torch.int32, device=b.pos.device)
+            sigma = None
+            if lang is not None:
+                a.c1, sigma = lang.scales(b)
+                a.sigma = sigma.data_ptr()
+                a.noise = self.noise.data_ptr()
+            a.offsets = offs.data_ptr()
+            a.pos, a.vel, a.forces, a.energy = (t.data_ptr() for t in (self.pos_v, self.vel_v, self.Fs, self.Es))
+            a.virial = self.Ws.data_ptr() if self.Ws is not None else 0
+            a.ring, a.slot = self.ring.data_ptr(), self.slot.data_ptr()
+            a.inv_mass, a.mass, a.total_mass = b.inv_mass.data_ptr(), b.mass.data_ptr(), b.total_mass.data_ptr()
+            a.anchor, a.extra = self.anchor.data_ptr(), self.extra.data_ptr()
+            a.chk, a.scratch, a.ticket = self.chk.data_ptr(), self.scratch.data_ptr(), self.ticket.data_ptr()
+            self.args, self.lang = a, lang
+            self.fused_pre = True
+            self._keep = (offs, sigma, b.inv_mass, b.mass, b.total_mass)  # the pointers stay valid
+        except Exception:  # not available in this build: the torch kernels
+            self.fused_pre = self.fused_post = False
+            self.args = None
 
     # ------------------------------------------------------------------ the bodies
     def _pre(self):
+        if self.fused_pre:
+            b = self.b
+            b.nstep = self.nstep
+            if self.lang is not None:
+                self.noise.normal_(0.0, 1.0, generator=b.gen)
+            _core_md_pre(self.args, torch.cuda.current_stream(b.pos.device).cuda_stream)
+            return
         b, i = self.b, self.slot
         self.ring.index_copy_(0, i, self.blob[None])
         probe = self.Es.sum() + self.Fs.sum()
@@ -74,6 +141,13 @@ class StepGraph:
     def _post(self):
         b = self.b
         b.nstep = self.nstep
+        if self.fused_post:
+            from .. import _core
+
+            _core.md_post(self.pos_v.shape[0], 0.5 * b.dt, self.vel_v.data_ptr(), self.Fs.data_ptr(),
+                          b.inv_mass.data_ptr(), self.nstep.data_ptr(),
+                          torch.cuda.current_stream(b.pos.device).cuda_stream)
+            return
         self.stepper.after_forces(b)
         self.nstep += 1
 
@@ -170,3 +244,20 @@ class StepGraph:
         b.forces, b.energy = self.Fs, self.Es
         if self.Ws is not None:
             b.W = self.Ws
+
+
+_FUSED_MAX_ATOMS = 1280  # one block per system in the fused pre kernel (neutral at 1080 atoms): longer systems keep the torch kernels
+
+
+def _fused_on():
+    """``TM_MD_FUSED``: the integrator halves of the step graphs as the fused kernels of ``cuda_md.cu`` (default on;
+    ``0`` for the torch kernels, A/B; trajectories are the same bit for bit)."""
+    import os
+
+    return not os.environ.get("TM_MD_FUSED", "").strip().startswith("0")
+
+
+def _core_md_pre(args, stream):
+    from .. import _core
+
+    _core.md_pre(args, stream)
