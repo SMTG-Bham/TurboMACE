@@ -415,6 +415,184 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
     }
 }
 
+// ---------------------------------------------------------------- tensor-core linear for large graphs (TM_LIN_TC)
+// The same segments/terms as k_lin_small (one launch per linear and pass, paths summed in registers) on the TF32
+// tensor cores with 3xTF32 error compensation: each fp32 operand is split x = hi + lo (hi = x rounded to TF32, lo =
+// the exact remainder rounded to TF32) and a product is hi*hi + hi*lo + lo*hi (the lo*lo term, ~2^-22 relative, is
+// dropped), accumulated in fp32 in the order small terms first. That keeps fp32 accuracy at 3 tensor-core MMAs
+// instead of the SIMT FMAs cuBLAS sgemm uses. A CTA owns 64 x 64 outputs of one segment; 4 warps of 32 x 32;
+// K chunks of 32 through shared memory with a two-stage cp.async pipeline. Each output is one sum in a fixed order
+// (terms in order, k ascending) that depends on nothing but its row and column, so tiles and replays agree bit for bit.
+namespace lsm {
+constexpr int TCM = 64, TCN = 64, TCK = 32, TCAS = TCK + 4, TCBS = TCN + 8;
+}
+__device__ __forceinline__ void tc_cp16(void* dst, const void* src, bool ok) {
+  const unsigned d = unsigned(__cvta_generic_to_shared(dst));
+  const int sz = ok ? 16 : 0;
+  asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(d), "l"(src), "r"(sz));
+}
+__device__ __forceinline__ unsigned tc_tf32(float x) {
+  unsigned r;
+  asm("cvt.rna.tf32.f32 %0, %1;" : "=r"(r) : "f"(x));
+  return r;
+}
+__device__ __forceinline__ void tc_split(float x, unsigned& hi, unsigned& lo) {
+  hi = tc_tf32(x);
+  lo = tc_tf32(x - __uint_as_float(hi));
+}
+__device__ __forceinline__ void tc_mma(float* c, const unsigned* a, unsigned b0, unsigned b1) {
+  asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
+               : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+               : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+}
+template <bool ON, int CH>
+__global__ void __launch_bounds__(128) k_lin_tc(const __grid_constant__ lsm::Args a) {  // CH: k8 steps per fp32 add
+  if constexpr (ON) {
+    using namespace lsm;
+    __shared__ __align__(16) float As[2][TCM * TCAS];
+    __shared__ __align__(16) float Bs[2][TCK * TCBS];  // forward [k][n] stride TCBS; backward [n][k] stride TCAS (same size)
+    const int b = int(blockIdx.x);
+    int si = 0;
+    while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
+    const Seg S = a.s[si];
+    const int tiles_n = (S.cols + TCN - 1) / TCN;
+    const int r0 = (b - S.cta0) / tiles_n * TCM, c0 = (b - S.cta0) % tiles_n * TCN;
+    const int tid = int(threadIdx.x), lane = tid & 31, warp = tid >> 5;
+    const int wm = warp >> 1, wn = warp & 1, g = lane >> 2, t = lane & 3;
+    const bool tr = a.trans != 0;
+    const int tend = S.t0 + S.nt;
+    int nst = 0;
+    for (int ti = S.t0; ti < tend; ++ti) nst += (a.t[ti].K + TCK - 1) / TCK;
+    float acc[2][4][4];
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+      for (int j = 0; j < 4; ++j)
+#pragma unroll
+        for (int q = 0; q < 4; ++q) acc[i][j][q] = 0.f;
+    int lt = S.t0, lk = 0;
+    auto issue = [&](int buf) {
+      const Term T = a.t[lt];
+#pragma unroll
+      for (int j = 0; j < 4; ++j) {  // A: 64 rows x 8 vectors
+        const int idx = tid + 128 * j, row = idx >> 3, kv = (idx & 7) * 4, k = lk + kv;
+        const bool ok = r0 + row < S.rows && k < T.K;
+        tc_cp16(&As[buf][row * TCAS + kv], ok ? T.x + int64_t(r0 + row) * T.K + k : T.x, ok);
+      }
+      if (!tr) {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {  // B [k][n]: 32 k x 16 vectors
+          const int idx = tid + 128 * j, kk = idx >> 4, cv = (idx & 15) * 4, k = lk + kk, c = c0 + cv;
+          const bool ok = k < T.K && c < S.cols;
+          tc_cp16(&Bs[buf][kk * TCBS + cv], ok ? T.w + int64_t(k) * S.cols + c : T.w, ok);
+        }
+      } else {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {  // B^T [n][k]: 64 n x 8 vectors (W is [cols, K])
+          const int idx = tid + 128 * j, n = idx >> 3, kv = (idx & 7) * 4, k = lk + kv, c = c0 + n;
+          const bool ok = k < T.K && c < S.cols;
+          tc_cp16(&Bs[buf][n * TCAS + kv], ok ? T.w + int64_t(c) * T.K + k : T.w, ok);
+        }
+      }
+      lk += TCK;
+      if (lk >= T.K) { ++lt; lk = 0; }
+    };
+    if (nst > 0) {
+      issue(0);
+      asm volatile("cp.async.commit_group;");
+    }
+    for (int s = 0; s < nst; ++s) {
+      if (s + 1 < nst) {
+        issue((s + 1) & 1);
+        asm volatile("cp.async.commit_group;");
+        asm volatile("cp.async.wait_group 1;");
+      } else {
+        asm volatile("cp.async.wait_group 0;");
+      }
+      __syncthreads();
+      const float* A = As[s & 1];
+      const float* B = Bs[s & 1];
+#pragma unroll
+      for (int kb = 0; kb < TCK; kb += 8 * CH) {
+        // the tensor cores truncate when they accumulate: CH k8 steps are summed in a fresh fragment, which is then
+        // added to the running sum with a rounded fp32 add
+        float tmp[2][4][4];
+#pragma unroll
+        for (int mt = 0; mt < 2; ++mt)
+#pragma unroll
+          for (int nt = 0; nt < 4; ++nt)
+#pragma unroll
+            for (int q = 0; q < 4; ++q) tmp[mt][nt][q] = 0.f;
+#pragma unroll
+        for (int j = 0; j < CH; ++j) {
+          const int k8 = kb + 8 * j;
+          unsigned ah[2][4], al[2][4];
+#pragma unroll
+          for (int mt = 0; mt < 2; ++mt) {
+            const int rb = (wm * 32 + mt * 16 + g) * TCAS + k8 + t;
+            tc_split(A[rb], ah[mt][0], al[mt][0]);
+            tc_split(A[rb + 8 * TCAS], ah[mt][1], al[mt][1]);
+            tc_split(A[rb + 4], ah[mt][2], al[mt][2]);
+            tc_split(A[rb + 8 * TCAS + 4], ah[mt][3], al[mt][3]);
+          }
+#pragma unroll
+          for (int nt = 0; nt < 4; ++nt) {
+            float b0, b1;
+            const int n = wn * 32 + nt * 8 + g;
+            if (!tr) {
+              b0 = B[(k8 + t) * TCBS + n];
+              b1 = B[(k8 + t + 4) * TCBS + n];
+            } else {
+              b0 = B[n * TCAS + k8 + t];
+              b1 = B[n * TCAS + k8 + t + 4];
+            }
+            unsigned bh0, bl0, bh1, bl1;
+            tc_split(b0, bh0, bl0);
+            tc_split(b1, bh1, bl1);
+#pragma unroll
+            for (int mt = 0; mt < 2; ++mt) {
+              tc_mma(tmp[mt][nt], al[mt], bh0, bh1);
+              tc_mma(tmp[mt][nt], ah[mt], bl0, bl1);
+              tc_mma(tmp[mt][nt], ah[mt], bh0, bh1);
+            }
+          }
+        }
+#pragma unroll
+        for (int mt = 0; mt < 2; ++mt)
+#pragma unroll
+          for (int nt = 0; nt < 4; ++nt)
+#pragma unroll
+            for (int q = 0; q < 4; ++q) acc[mt][nt][q] += tmp[mt][nt][q];
+      }
+      __syncthreads();
+    }
+#pragma unroll
+    for (int mt = 0; mt < 2; ++mt)
+#pragma unroll
+      for (int nt = 0; nt < 4; ++nt) {
+        const int col = c0 + wn * 32 + nt * 8 + 2 * t;
+        if (col >= S.cols) continue;
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+          const int row = r0 + wm * 32 + mt * 16 + g + 8 * h;
+          if (row >= S.rows) continue;
+          float v0 = acc[mt][nt][2 * h], v1 = acc[mt][nt][2 * h + 1];
+          if (S.bias) {
+            v0 += S.bias[col];
+            v1 += S.bias[col + 1];
+          }
+          float2* yp = reinterpret_cast<float2*>(S.y + int64_t(row) * S.cols + col);
+          if (a.acc) {
+            const float2 o = *yp;
+            v0 += o.x;
+            v1 += o.y;
+          }
+          *yp = make_float2(v0, v1);
+        }
+      }
+  }
+}
+
 // ============================================================================ ops
 struct CEmbed : COp {
   Irreps ir;
@@ -475,6 +653,10 @@ struct CLinear : COp {
     ls_kcd = vk && std::atoi(vk) == 1 ? 1 : 2;
     const char* vr = std::getenv("TM_LIN_SMALL_RM");
     ls_rm = vr && std::atoi(vr) == 2 ? 2 : 4;
+    const char* vt = std::getenv("TM_LIN_TC");
+    tc_mode = vt ? std::atoi(vt) : -1;
+    const char* vh = std::getenv("TM_LIN_TC_CHAIN");
+    tc_chain = vh ? std::atoi(vh) : 1;
   }
   // Small-row path (TM_LIN_SMALL, k_lin_small). TM_LIN_SMALL=0 off, 1 forced; default: while the whole graph has
   // at most TM_LIN_SMALL_N nodes (E.g.N, so tiles and checkpoint replays take the same path as an untiled call)
@@ -484,12 +666,18 @@ struct CLinear : COp {
   int ls_cta = 2;  // CTAs per SM the k split aims for (TM_LIN_SMALL_CTA)
   int ls_kcd = 2;  // K chunk divisor (TM_LIN_SMALL_KCD)
   int ls_rm = 4;   // rows per thread, fp32 (TM_LIN_SMALL_RM)
+  int tc_chain = 1;  // TM_LIN_TC_CHAIN: k8 steps per rounded fp32 add (1, 2, 4)
+  int tc_mode = -1;  // TM_LIN_TC: 0 off, 1 forced (fp32), default: fp32 graphs above the small-row limit
+  bool use_tc(const CudaEngineImpl& E, const void* x, const void* y) const {
+    if (sizeof(fp) != 4 || !ls_ok || tc_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
+    return tc_mode == 1 || E.g.N > ls_max_n;
+  }
   bool use_small(const CudaEngineImpl& E, const void* x, const void* y) const {
     if (!ls_ok || ls_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
     return ls_mode == 1 || E.g.N <= ls_max_n;
   }
   // one segment per output block (forward) or input block (backward) and element range, its terms the paths into it
-  void run_small(CudaEngineImpl& E, bool bwd, const fp* x, fp* y, bool accumulate) {
+  void run_small(CudaEngineImpl& E, bool bwd, const fp* x, fp* y, bool accumulate, bool tc = false) {
     const int64_t N = E.gv.N;
     std::vector<std::pair<int64_t, int64_t>> rng;  // node ranges and their element
     std::vector<int> rel;
@@ -527,7 +715,11 @@ struct CLinear : COp {
     const int tm = 16 * rm / ks;
     int ncta = 0, nterm = 0;
     auto flush = [&]() {
-      if (A.nseg && ncta) {
+      if (A.nseg && ncta && tc) {
+        if (tc_chain == 4) k_lin_tc<sizeof(fp) == 4, 4><<<unsigned(ncta), 128, 0, E.stream>>>(A);
+        else if (tc_chain == 2) k_lin_tc<sizeof(fp) == 4, 2><<<unsigned(ncta), 128, 0, E.stream>>>(A);
+        else k_lin_tc<sizeof(fp) == 4, 1><<<unsigned(ncta), 128, 0, E.stream>>>(A);
+      } else if (A.nseg && ncta) {
         auto kf = rm == 4 ? (ks == 4 ? k_lin_small<4, 2, 4> : ks == 2 ? k_lin_small<2, 2, 4> : k_lin_small<1, 2, 4>)
                 : kcd == 2 ? (ks == 4 ? k_lin_small<4, 2, 2> : ks == 2 ? k_lin_small<2, 2, 2> : k_lin_small<1, 2, 2>)
                            : (ks == 4 ? k_lin_small<4, 1, 2> : ks == 2 ? k_lin_small<2, 1, 2> : k_lin_small<1, 1, 2>);
@@ -561,7 +753,8 @@ struct CLinear : COp {
         s.cta0 = ncta;
         s.t0 = nterm;
         s.nt = np;
-        ncta += int((rows + tm - 1) / tm) * ((By.mul + lsm::TN - 1) / lsm::TN);
+        ncta += tc ? int((rows + lsm::TCM - 1) / lsm::TCM) * ((By.mul + lsm::TCN - 1) / lsm::TCN)
+                   : int((rows + tm - 1) / tm) * ((By.mul + lsm::TN - 1) / lsm::TN);
         for (size_t k = 0; k < paths.size(); ++k) {
           auto [bi, bo] = paths[k];
           if ((bwd ? bi : bo) != int(by)) continue;
@@ -583,6 +776,10 @@ struct CLinear : COp {
     const int64_t N = E.gv.N;
     const fp* x = E.val(in[0]).data.p;
     fp* y = E.val(out).data.p;
+    if (N > 0 && use_tc(E, x, y)) {
+      run_small(E, false, x, y, false, true);
+      return;
+    }
     if (N > 0 && use_small(E, x, y)) {
       run_small(E, false, x, y, false);
       return;
@@ -627,6 +824,10 @@ struct CLinear : COp {
     const int64_t N = E.gv.N;
     const fp* gy = E.val(out).grad.p;
     fp* gx = X.grad.p;
+    if (N > 0 && use_tc(E, gy, gx)) {
+      run_small(E, true, gy, gx, !ovw(0), true);
+      return;
+    }
     if (N > 0 && use_small(E, gy, gx)) {
       run_small(E, true, gy, gx, !ovw(0));
       return;
