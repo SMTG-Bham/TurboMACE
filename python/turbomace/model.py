@@ -272,6 +272,7 @@ class TurboMACE:
             if not self.is_cuda and not getattr(_core, "has_host_dispersion", False):
                 raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
         self.dispersion = dispersion
+        self.precision = precision
         if self.is_cuda:
             idx = int(self.device.split(":")[1]) if ":" in self.device else 0
             self.device = f"cuda:{idx}"  # match the native engine even if the current device changes

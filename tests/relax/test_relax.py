@@ -644,3 +644,78 @@ def test_relax_backs_off_after_oom():
     for a, b in zip(ref, res):
         assert b.converged and not b.failed
         assert abs(a.energy - b.energy) / len(a.atoms) < 1e-6
+
+
+# ---------------------------------------------------------------- refill cost and the deterministic auto rule
+
+def _results_equal(r1, r2):
+    for a, b in zip(r1, r2):
+        assert a.steps == b.steps and a.converged == b.converged and a.failed == b.failed
+        assert a.energy == b.energy
+        assert np.array_equal(a.atoms.positions, b.atoms.positions)
+        assert np.array_equal(a.atoms.cell.array, b.atoms.cell.array)
+        assert np.array_equal(a.atoms.get_forces(), b.atoms.get_forces())
+        assert np.array_equal(a.atoms.get_stress(), b.atoms.get_stress())
+
+
+@pytest.mark.parametrize("opt", ["fire", "lbfgs"])
+@pytest.mark.parametrize("refill", ["eager", 0.5])
+def test_fast_refill_equals_the_previous_path(opt, refill, monkeypatch):
+    """``TM_REFILL_FAST=0`` (harvest at once, index tensors built twice) and the default path (finished systems
+    stashed beside the next steps, index tensors from one host copy) give the same results bit for bit, with
+    admission around refills (small budget) and with the cell relaxed."""
+    initial = argon(7, seed=5)
+    kw = dict(optimizer=make(opt), fmax=1e-3, steps=3000, max_atoms=12, refill=refill, return_stats=True)
+    monkeypatch.setenv("TM_REFILL_FAST", "0")
+    old, st_old = relax([a.copy() for a in initial], LJModel(), **kw)
+    monkeypatch.delenv("TM_REFILL_FAST")
+    new, st_new = relax([a.copy() for a in initial], LJModel(), **kw)
+    assert st_old.refills >= 2 and st_new.batch_atoms == st_old.batch_atoms
+    _results_equal(old, new)
+
+
+def test_auto_refill_does_not_read_the_clock(monkeypatch):
+    """``refill="auto"`` decides from modelled costs: the same batches whatever the (here wildly jumping) step
+    times are, so repeated runs agree. ``TM_REFILL_RULE=timed`` is the earlier rule that measures them."""
+    import time
+
+    import turbomace.relax.driver as drv
+
+    initial = argon(8, seed=2)
+    kw = dict(optimizer=FIRE(), fmax=1e-3, steps=3000, max_atoms=15, refill="auto", return_stats=True)
+    runs = []
+    for scale in (0.0, 1.0, 50.0):
+        t = {"now": 0.0, "k": 0}
+
+        def clock(scale=scale, t=t):
+            t["k"] += 1
+            t["now"] += scale * (1 + (t["k"] * 7919) % 13) * 1e-3
+            return t["now"]
+
+        monkeypatch.setattr(drv.time, "perf_counter", clock)
+        runs.append(relax([a.copy() for a in initial], LJModel(), **kw))
+        monkeypatch.undo()
+    (ref, st_ref) = runs[0]
+    assert st_ref.refills >= 1
+    for res, st in runs[1:]:
+        assert st.batch_atoms == st_ref.batch_atoms and st.refills == st_ref.refills
+        _results_equal(ref, res)
+
+
+def test_auto_refill_model_costs():
+    """A rebuild the skin forces anyway makes a refill cheaper, and queued structures make frozen atoms dearer."""
+    from turbomace.relax.driver import _REFILL_MODEL, _refill_model
+
+    for key in _REFILL_MODEL:
+        a, b, refill, rebuild = _refill_model(*key)
+        assert min(a, b, refill, rebuild) > 0
+    assert _refill_model("cuda", "fp32") != _refill_model("cuda", "fp64")
+    assert _refill_model("cuda", "anything") == _refill_model("cuda", "fp64")
+
+
+def test_timed_rule_runs(monkeypatch):
+    monkeypatch.setenv("TM_REFILL_RULE", "timed")
+    initial = argon(6, seed=7)
+    res, st = relax([a.copy() for a in initial], LJModel(), fmax=1e-3, steps=3000, max_atoms=12, refill="auto",
+                    return_stats=True)
+    assert all(r.converged for r in res) and len(st.batch_atoms) >= 2
