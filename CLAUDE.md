@@ -765,7 +765,9 @@ and stress.
 - `bench/`: the benchmark suite and configs. `bench/plan/` keeps the plan-2026-11 harness (`common.py`,
   `drv.py`, `kernels.py`, `records.py`; environment scripts in `scripts/cluster/envs/`), its reports are in
   `bench/baselines/plan-2026-11/`. `archive/PERF_NOTES-2026-10.md` has the profiles, results and what did not
-  work up to early November 2026.
+  work up to early November 2026. The same-hardware competitor matrix (9 Nov) adds `capacity.py` (capacity bisection),
+  `probe.py`, `compete_drv.py` (MD and mixed relaxation against torch-sim) and `compete_report.py` (tables); its records
+  and manifest are in `bench/baselines/compete-2026-11/`, environments `cueq13.sh` and `sx012.sh` in `scripts/cluster/envs/`.
 - `archive/`: frozen experiment output, one-off drivers and old reports (index in `archive/README.md`). Do not
   edit or extend it; new results go to `bench/baselines/<set>/`.
   - Published comparison numbers come from archived sets in `bench/baselines/<set>/` (JSONs + `manifest.json`)
