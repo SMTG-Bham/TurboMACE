@@ -545,6 +545,9 @@ class TurboMACE:
             raise ValueError("prepare_graph_counts needs a CUDA model")
         dev = torch.device("cuda", int(self.device.split(":")[1]) if ":" in self.device else 0)
         N, S, E = int(species.shape[0]), int(n_systems), int(cells["n_edges"])
+        if E > np.iinfo(np.int32).max:
+            raise ValueError(f"the neighbour list has {E} edges, more than the engine's int32 edge indices hold "
+                             f"({np.iinfo(np.int32).max}); use fewer atoms or, in md/relax, a smaller skin")
         counts = cells["counts"]
         for name, t, shape, dt in (("species", species, (N,), torch.int32), ("system", system, (N,), torch.int32),
                                    ("counts", counts, (N,), torch.int64)):

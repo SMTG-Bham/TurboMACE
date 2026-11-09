@@ -389,3 +389,30 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, precision, nam
             assert np.array_equal(x.atoms.positions, y.atoms.positions)
             assert np.array_equal(x.atoms.get_velocities(), y.atoms.get_velocities())
             assert x.log.tobytes() == y.log.tobytes() and np.array_equal(x.trajectory, y.trajectory)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch, precision):
+    """MD rebuilds with a counts-only graph (``TM_MD_REGEN=1``, W1: no edge arrays, the engine regenerates each tile's
+    edges from the search's cell list) follow the trajectory of the stored-edge list (``TM_MD_REGEN=0``) at a fixed
+    tile size, rebuilds included, and the engine reports the counts-only graph."""
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    structures = [a for a in sample_structures() if a.pbc.all()][:1]
+    structures = [structures[0] * (5, 5, 5)]
+    runs = {}
+    for mode in ("0", "1"):
+        monkeypatch.setenv("TM_MD_REGEN", mode)
+        tm = load(synthetic, device="cuda", precision=precision)
+        e = tm.engine
+        e.tile_rows, e.keep_tiles, e.lazy_tile_lists, e.regen_edges, e.tile_geometry = 128, 0, 1, 1, 1
+        runs[mode], st = md(structures, tm, ensemble=NVT(Langevin(0.05)), timestep=1.0, steps=40, temperature=600,
+                            skin=0.2, log_interval=5, seed=2, return_stats=True)
+        assert st.rebuilds > 1
+        assert bool(e.memory_report()["graph_counts_only"]) == (mode == "1"), mode
+    for x, y in zip(runs["0"], runs["1"]):
+        assert np.array_equal(x.atoms.positions, y.atoms.positions)
+        assert x.log.tobytes() == y.log.tobytes()

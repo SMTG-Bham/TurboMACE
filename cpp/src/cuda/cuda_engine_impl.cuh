@@ -723,6 +723,7 @@ struct CudaEngineImpl {
   int64_t h_cap = 0;                 // cache rows: the most distinct senders of any tile
   int64_t h_host_need = 0, h_aux_need = 0;  // pinned host bytes; device bytes besides the arena (plan, also dry)
   fp* h_host = nullptr;              // pinned host buffer (mapped), h_host_n elements
+  bool h_host_reg = false;           // made by posix_memalign + cudaHostRegister (hk_pinned_alloc), not cudaHostAlloc
   fp* h_host_dev = nullptr;          // its address on the device
   size_t h_host_n = 0;
   DBuf<int32_t> h_slot, h_owner, h_stamp, h_miss, h_midx, h_free, h_fidx, h_flist, h_csp, h_csnd, h_cnt, h_head;
@@ -755,6 +756,7 @@ struct CudaEngineImpl {
   bool h_host_room(int64_t bytes) const;
   bool h_ensure_host(int64_t bytes);  // false: no room or the pinned allocation failed
   void h_free_host();
+  void h_release_pinned();  // frees h_host (no throw)
   void h_make_stream();             // h_stream at the highest priority
   void h_store(int op);              // after op's forward (or its tiled block): start / join copies
   void h_begin(int k);               // before the tiled backward block of h_list[k]: empty cache
@@ -840,7 +842,7 @@ struct CudaEngineImpl {
     if (h_stream) cudaStreamSynchronize(h_stream);
     if (hk_stream) cudaStreamSynchronize(hk_stream);
     drop_graph();
-    if (h_host) cudaFreeHost(h_host);
+    if (h_host) h_release_pinned();
     hk_join();
     hk_free_host();
     for (cudaEvent_t e : hk_ev)

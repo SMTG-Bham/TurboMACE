@@ -124,9 +124,9 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   identical). That costs host memory: 16 KB per atom for OMAT-0 medium for every tile kept (153 GiB at 10 million
   atoms for all of them). By default it uses at most a quarter of the host memory available to the process
   (`TM_TILE_HOST_MB` sets another budget), keeps as many tiles as that holds and is off below a quarter of the
-  tiles. The pinned memory is prepared in the background during the first call, which is slower. 10.0 million
+  tiles. 10.0 million
   atoms in a job with 240 GB of host memory: no host keep 31.3 s per call; the default budget (59 GiB, 39% of the
-  tiles) 29.2 s, first call 32.6 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 25.9 s, first call 32.0 s. A job with
+  tiles) 29.2 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 25.9 s. The pinned buffer is allocated at once (`TM_HK_SYNC=0`: in the background while the first calls replay), so the first call keeps too: 10.0 million atoms, all tiles, first call 30.8 s (32.9 s with the background thread), second 27.9 s. A job with
   about 128 GB gets a budget under a quarter of the tiles and runs without it. Set `TM_TILE_HOST=0` to give no host
   memory to it.
 - **Host offload** is automatic too: when no tile size fits, each tiled layer's input features wait in pinned
@@ -135,7 +135,7 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   million atoms of SrTiO3; it costs 2.5 KB of host memory per atom (64 GB at 25 million atoms) and about 1% of
   speed at the same tile size (the copies from host memory run beside the computation). Near the limit the
   first call may use smaller tiles than later ones: the tile size grows once the free memory at the end of a
-  call is known (24 million atoms: about 96 s per call after the first). On a shared node, ask the scheduler
+  call is known (24.1 million atoms: first call 90 s, later calls 85 s; 25.0 million 109 s and 90 s; one call of 25.7 million fits, a second does not). In fp64 the limit is about 13.0 million atoms (6.4 KB of device memory per atom). `md` and `relax` take the same counts-only graph from 2^21 atoms (10 million atoms 29.0 s per MD step against 30.8 s with stored edges; 20 million atoms run, stored edges fail at 16 million; the skin list holds at most 2^31 edges, about 22 million atoms). On a shared node, ask the scheduler
   for that much host memory.
 - **`model.engine.checkpointing = True`** recomputes each layer's internals during the backward pass:
   about 1.3x less memory per atom, about 8% slower, identical results. With tiling turned off (`auto_tile = False`) a
