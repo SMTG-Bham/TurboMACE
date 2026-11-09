@@ -299,6 +299,29 @@ this section; the finished parts are in `CHANGELOG.md`.
   and their gradient per edge, kept in double by design).
   Tried and not kept: `TM_LIN_TC_CHAIN=2/4` (102k 213.8/212.9 vs 213.5 ms for 1, energy error 2.0e-6/4.2e-6 vs 0.9e-6 eV/atom).
   Not tried: a fp32 harmonics path for the edge geometry (accuracy), fusing the elementwise kernels (together 2.6 ms at 102k).
+- **Non-conv kernels at large N, round 2 (`nonconv-2`, 9 Nov; done: 128 x 64 tensor-core linear, several nodes per thread in symcon, geometry kernels in registers; see CHANGELOG).**
+  Remaining profile (fp32 102k, busy 197.4 ms, conv 148.3 = 75%, call 206.8 ms = 4.9e5 atom-steps/s): linears 23.5, symcon 6.9, `k_nl_pairs`
+  5.0, `k_node_div_bwd_v` 3.2 + `k_node_div_es_v` 2.3, `k_zbl` 1.5, `k_dvec` 1.15, `k_geom` 0.87, edge sorts 0.7, forces/virial 1.2. Host: of the 207 ms call,
+  setup 1 + neighbour list 6 (5 on the GPU) + graph preparation 2 + engine 193 (`TM_PROFILE` stage line).
+  **fp64 at 102k (job 61290115): call 425.7 ms, busy 416.3, conv 331.7 (79.7%), non-conv 84.6**: GEMMs 38.8 (9.3%), symcon 15.5, node_div 10.3,
+  `k_geom` 4.5 + `k_dvec` 3.0, search 5.1. fp64 linears already run on the tensor cores (cutlass `d884gemm_128x64_16x3` and `xmma` f64 `tensor8x8x4`
+  64x64 kernels, 31 + 35 launches): the analogue of the fp32 scheme (a hand-written DMMA linear with the segments/terms of `k_lin_small`, one launch per
+  layer) can only save the launch/tail overhead and the gap to cuBLAS: the fp32 launches' FLOPs (~500 GFLOP, from the standalone 20.4 TFLOP/s at 2.63 ms for
+  53.5 GFLOP) over 38.8 ms is ~13 TFLOP/s = ~66% of the 19.5 TFLOP/s DMMA peak, so even 85% would save 8 ms = 1.9% of the fp64 call, under the 3% gate,
+  and a kernel would have to beat cutlass's own tile kernel: not built (analysis only, no measurement of a DMMA kernel for these shapes).
+  Tried and not kept (standalone harness `scratch/2026-11/dev/nonconv-2/mb/lt.cu`, 1.63M rows x 128 x 128, V0 = the `k_lin_tc` of main: 2.63 ms):
+  3-stage and 4-stage pipelines 0.97x/1.02x (4 stages: occupancy 1, 0.71x); 128 x 128 tiles 4x2 warps 1.14x but 2x2 0.97x; 64 x 128 0.69x; 256 x 64 1.05x;
+  pre-split hi/lo operands in global memory (no `cvt` of the weights; the fp32 kernel would need 4 extra weight arrays): 0.97-1.06x, no better than splitting
+  in the kernel (1.04-1.10x); `cvt.rna.tf32` vs integer rounding 1.08x for the integer one; minimum 2-4 CTAs per SM (`__launch_bounds__`) 0.86-0.98x;
+  breadth-first MMA issue on the 64 x 64 tile 0.95-1.06x (on 128 x 64 1.15x; the kept kernel). Ablations of the 128 x 64 kernel (2.27 ms): no global loads 1.88, no
+  A/B fragment loads and splits 2.14-2.26, nothing but MMAs + fragment adds + a skipped epilogue 1.53 (MMA-only floor 1.2: 9.1 clk per `m16n8k8` MMA, 137 TFLOP/s of 156).
+  So the old kernel ran at 39% of the TF32 pipe, the kept one at 52-55%, and the remaining gap is the latency between dependent MMA chains, the loads and the fragment
+  adds at two CTAs per SM, not an operand-supply limit. Next step for the linears would be a persistent kernel with the weights resident in shared memory
+  (B hi+lo for K = 128 x 64 columns = 64 KB) and the A fragments read straight from global memory with a permuted k order (a thread's float4 of A feeds four MMA
+  steps), which removes the A shared-memory traffic and the per-stage barrier; estimated floor 1.5-1.7 ms of the 2.3 (another ~6 ms at 102k, 3%). Not built.
+  `TM_SYMCON_ATOMS=8` (nodes per thread): the backward spills, 23.5 ms (227.7 ms per call); fp64 backward with 4 nodes 18.5 ms vs 8.1 (R = 2 equals the unchanged 8.1).
+  Not tried: a lane-count buffer so `k_nl_pairs<true>` skips its recount pass (~1 ms; the output order must stay: the owned-graph tests need the same
+  edges as the host build), `k_node_div_*` (5.5 ms: spline locate per edge in the edge-sum part), fp32 harmonics for the edge geometry (accuracy).
 - batch the roughly 70 small cuBLAS GEMM launches (0.9 ms of GPU time at 1080 atoms fp32, 0.8 ms fp64); a grouped
   hand-written GEMM kernel (one launch per linear, all paths) was slower than cuBLAS (#23 residual: OMAT-0 1080
   atoms fp32 4.14 -> 4.38 ms). **cuBLAS grouped GEMM tried and not kept (W3, November):**

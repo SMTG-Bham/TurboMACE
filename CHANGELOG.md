@@ -16,6 +16,40 @@ mixed relaxation with refill 5.4 s for 500 structures against 16.3 s for torch-s
 the `compute()` floor at 135-1080 atoms, untiled capacity. Added `bench/plan/{capacity,probe,compete_drv,compete_report}.py`, the `mt-cueq13`/`mt-oeq`/`sx012-*` packages in `bench/plan/common.py`,
 `scripts/cluster/envs/{cueq13,sx012,_caches}.sh`. `docs/performance.md` (capacity line, A100-80 rows) and `docs/guide/large-systems.md` carry the measured numbers.
 
+### Non-conv kernels at large N, round 2 (`nonconv-2`)
+
+Profile first (A100-80, MACE-OMAT-0 medium SrTiO3, 102k atoms, `compute()` with a new list every call; job 61290115): fp32 call
+213.5 ms (busy 203.9: conv 148, linears 25.6, symcon 8.0, neighbour search 5.1, node_div 5.5, `k_geom` 2.3 + `k_dvec` 2.6);
+**fp64 call 425.7 ms (busy 416.3): conv 331.7 ms = 79.7%, non-conv 84.6 ms** of which the linears are 38.8 ms (cutlass
+`d884gemm` and `xmma` f64 `tensor8x8x4` kernels: already DMMA), symcon 15.5, node_div 10.3, `k_geom` 4.5 + `k_dvec` 3.0, search 5.1.
+
+- **The tensor-core linear in a 128 x 64 tile kernel** (`k_lin_tc2`, `TM_LIN_TC2=0` for the 64 x 64 one): 8 warps of 32 x 32, two CTAs
+  per SM, TF32 split in integer arithmetic, MMAs issued breadth first over the warp's tiles. The same arithmetic as before, bit for
+  bit (tests `test_lin_tc2_bit_identical`, tiles included). Found with a standalone harness (`scratch/2026-11/dev/nonconv-2/mb/lt.cu`:
+  the engine kernel against variants on 1.63M rows x 128 x 128, with ablations): the `mma.m16n8k8` TF32 runs at 9.1 clk per MMA per
+  sub-partition (137 TFLOP/s of the 156 peak), so three MMAs per k8 put a floor of 1.2 ms on that GEMM (1.5 ms with the fragment adds), and the
+  old kernel took 2.63 ms: removing the global loads gave 1.9, removing the shared-memory fragments and the splits changed nothing,
+  so the cost is latency between the dependent MMA chains and the loads, not an operand-supply limit. 3 stages, 4 stages, 128 x 128 tiles,
+  pre-split hi/lo operands in global memory and `cvt` vs integer split: 0.7-1.1x (the best is the kernel kept, 1.16x standalone, 1.19x with two terms,
+  1.19x at K = 1024). In the engine at 102k atoms the 17 launches take 25.6 -> 23.5 ms.
+- **Symmetric contraction, several nodes per thread** (`TM_SYMCON_ATOMS`, `_BWD`, `_N`): the one-node NVRTC kernel issues one
+  coefficient load per FMA; R consecutive nodes per thread load it once for R FMAs (same arithmetic per node: bit identical,
+  tests `test_symcon_atoms_bit_identical` incl. nodes of different elements in one group). fp32: 4 nodes, symcon 8.0 -> 6.9 ms
+  (2 and 3 nodes 6.9 and 7.0: the gain saturates at 2; 8 nodes spill, 23.5 ms backward, 227.7 ms per call); fp64: forward 4 nodes (5.5 -> 4.5), backward 2 (8.1; 4 nodes spill, 18.5).
+  Graphs below 8192 nodes keep the one-node kernels (both are compiled).
+- **Edge geometry kernels** (`k_geom`, `k_dvec`, `k_sph_edges`): `sph::eval` loops over a runtime L and indexes its power
+  tables and output with it, which puts them (and `Yl[49]`, `G[147]` doubles in `k_dvec`) in local memory. `sph_store`/`sph_dvec`
+  (`cuda_kernels_common.cuh`) dispatch to compile-time L, so the same expressions run in registers, and `Y` is written as 16-byte
+  vectors. Double arithmetic unchanged. 102k atoms fp32: `k_geom` 2.33 -> 0.87 ms, `k_dvec` 2.56 -> 1.15 ms; fp64: 4.48 -> 1.82 and 2.96 -> 1.45.
+- Per call, fp32 102k atoms: 213.5-214.0 -> 206.8 ms (4.9e5 atom-steps/s; busy 203.9 -> 197.4 ms); fp64 425.7 -> 418.3 ms (the
+  fp64 non-conv share is 20%, but 38.8 ms of it is DMMA GEMMs at ~68% of the fp64 tensor peak; see TODO). fp32 error against the fp64 engine
+  unchanged (2205 atoms: 8.5e-7 eV/atom, forces 5.6e-6 eV/A).
+- Tests (job 61304113, A100-80): new `test_cuda_lin_small.py` 11 passed (incl. `test_lin_tc2_bit_identical`, `test_symcon_atoms_bit_identical`),
+  the same tc/sorted/symcon tests on the generic path `TM_JIT=0 TM_GRAPH=0` 7 passed, tiling/memory 58 passed, `pytest -m cuda tests/backends/cuda`
+  299 passed / 3 skipped, `test_q1_parity.py` 103 passed / 2 skipped. `bench.suite` cuda.json against the baseline switches
+  (`TM_LIN_TC2=0 TM_SYMCON_ATOMS=1 TM_SYMCON_ATOMS_BWD=1`; the geometry change has no switch): no case beyond +1.0% (e2e-64) or -1.0%. 102k atoms, 20 calls
+  (same job): fp32 211.7 -> 207.9 ms, fp64 425.1 -> 421.9 ms. No conv kernel changed, so no racecheck.
+
 ### Cheaper refills, a deterministic `refill="auto"` and a measured batch budget (`refill-auto`, W4)
 
 A100-80, MACE-OMAT-0 medium, 256 mixed structures (`bench.plan.drv.relax_set`), `ExpCell`, fmax 0.05, 500 steps, interleaved A/B in

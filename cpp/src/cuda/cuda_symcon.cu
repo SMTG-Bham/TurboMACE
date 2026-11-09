@@ -212,6 +212,7 @@ struct CSymcon : COp {
   // depth-first walk split into parts (one module per kernel, launched in order)
   std::vector<std::unique_ptr<cuda_detail::DriverModule>> part_mods;
   std::vector<CUfunction> part_fwd, part_bwd;
+  std::vector<CUfunction> part_fwd_r, part_bwd_r;  // the multi-node-per-thread kernels (sym_r, sym_rb), when built
   bool jit_tried = false;
   // depth-first walk of the union monomial forest (#23): NVRTC code generation and the generic walk kernels.
   // TM_SYMCON_DFS=0 restores the per-block kernels with every stored monomial live (A/B).
@@ -220,6 +221,19 @@ struct CSymcon : COp {
     return !(e && std::string(e) == "0");
   }();
   bool walk_ok = false;  // the generic walk kernels can run this model
+  // nodes per thread of the NVRTC depth-first kernels, forward (TM_SYMCON_ATOMS) and backward (TM_SYMCON_ATOMS_BWD); 1 = one
+  // node per thread as before (A/B). Defaults 4, and 4 backward in fp32, 2 in fp64 (the 4-node fp64 backward spills: 8.1 -> 18.5 ms at 102k atoms)
+  static int env_atoms(const char* name, int dflt) {
+    const char* e = std::getenv(name);
+    return e && *e ? std::max(1, std::min(8, std::atoi(e))) : dflt;
+  }
+  const int sym_r = env_atoms("TM_SYMCON_ATOMS", 4);
+  const int sym_rb = env_atoms("TM_SYMCON_ATOMS_BWD", sizeof(fp) == 4 ? env_atoms("TM_SYMCON_ATOMS", 4) : 2);
+  // graphs below this many nodes keep one node per thread (the multi-node grid would not fill the GPU; TM_SYMCON_ATOMS_N)
+  const long long sym_min_n = [] {
+    const char* e = std::getenv("TM_SYMCON_ATOMS_N");
+    return e && *e ? std::atoll(e) : 8192LL;
+  }();
   SymWalkDev wd{};
   DBuf<int32_t> w_walk, w_pairs, w_out_d, w_out_m;
   DBuf<int64_t> w_out_off;
@@ -322,7 +336,7 @@ struct CSymcon : COp {
   // holds its value w<depth> (backward: also its gradient g<depth>), so the live state is the walk depth plus the
   // accumulators. The ancestors of i0 outside the part are reopened (values recomputed, no pairs). Part 0 writes
   // every output (and honours ovw for every input gradient); later parts add what they touch, launched in order.
-  std::string gen_part_dfs(int i0, int i1, bool fwd) const {
+  std::string gen_part_dfs(int i0, int i1, bool fwd, int R = 1) const {
     const auto& W = host.walk;
     const auto& WP = host.wpairs;
     const bool first = i0 == 0;
@@ -340,8 +354,6 @@ struct CSymcon : COp {
            "const int* __restrict__ el_slot, const fp* __restrict__ in, const fp* __restrict__ GO, "
            "fp* __restrict__ GX"
         << params << ", int ovw) {\n";
-    o << "  const long long gid = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n  if (gid >= N * C) return;\n"
-      << "  const long long n = gid / C;\n  const int u = (int)(gid % C);\n";
     // ancestors of i0 (the nearest earlier node of each smaller depth)
     std::vector<int> anc(size_t(W[size_t(i0)].depth), -1);
     for (int j = i0 - 1, need = W[size_t(i0)].depth - 1; j >= 0 && need >= 0; --j)
@@ -355,88 +367,171 @@ struct CSymcon : COp {
         blk_used[size_t(WP[size_t(p)].blk)] = 1;
       }
     }
-    for (int i = 0; i < host.n_comp; ++i) {
-      if (!comp_used[size_t(i)]) continue;
-      const auto& B = host.ir_in.b[host.comp_block[i]];
-      o << "  const fp x" << i << " = in[N * " << B.off << "LL + (n * " << 2 * B.l + 1 << "LL + " << host.comp_m[i]
-        << ") * C + u];\n";
-    }
-    o << "  const int slot = el_slot[" << (host.agnostic ? "0" : "species[n]") << "];\n";
-    for (size_t b = 0; b < host.blocks.size(); ++b)
-      if (blk_used[b])
-        o << "  const fp* c" << b << " = cf" << b << " + (long long)slot * " << host.blocks[b].pM.size()
-          << "LL * C + u;\n";
-    auto wexpr = [](const SymconOp::WalkNode& w) {
-      return w.depth == 0 ? "x" + std::to_string(w.last)
-                          : "w" + std::to_string(w.depth - 1) + " * x" + std::to_string(w.last);
+    auto wexpr = [](const SymconOp::WalkNode& w, const std::string& s) {
+      return w.depth == 0 ? "x" + std::to_string(w.last) + s
+                          : "w" + std::to_string(w.depth - 1) + s + " * x" + std::to_string(w.last) + s;
     };
-    auto out_at = [&](int b, int m, const char* arr) {
+    auto out_at = [&](int b, int m, const char* arr, const std::string& n) {
       const int dd = 2 * host.blocks[size_t(b)].L + 1;
-      return std::string(arr) + "[N * " + std::to_string(host.ir_out.b[size_t(b)].off) + "LL + (n * " +
+      return std::string(arr) + "[N * " + std::to_string(host.ir_out.b[size_t(b)].off) + "LL + (" + n + " * " +
              std::to_string(dd) + "LL + " + std::to_string(m) + ") * C + u]";
     };
-    std::vector<int32_t> lasts;  // last component of each open scope
-    if (fwd) {
-      for (int sl = 0; sl < host.n_out; ++sl)
-        if (first || slot_used[size_t(sl)]) o << "  fp a" << sl << " = 0;\n";
-      for (int a : anc) o << "{ const fp w" << W[size_t(a)].depth << " = " << wexpr(W[size_t(a)]) << ";\n";
-      int open = int(anc.size());
-      for (int i = i0; i < i1; ++i) {
-        const auto& w = W[size_t(i)];
-        for (; open > w.depth; --open) o << "}\n";
-        o << "{ const fp w" << w.depth << " = " << wexpr(w) << ";\n";
-        for (int p = w.pb; p < w.pe; ++p)
-          o << "a" << WP[size_t(p)].slot << " += c" << WP[size_t(p)].blk << "[" << WP[size_t(p)].q << "LL * C] * w"
-            << w.depth << ";\n";
-        open = w.depth + 1;
-      }
-      for (; open > 0; --open) o << "}\n";
-      for (size_t b = 0; b < host.blocks.size(); ++b)
-        for (int m = 0; m < 2 * host.blocks[b].L + 1; ++m) {
-          const int sl = host.slot_base[b] + m;
-          if (first) o << "  " << out_at(int(b), m, "O") << " = a" << sl << ";\n";
-          else if (slot_used[size_t(sl)]) o << "  " << out_at(int(b), m, "O") << " += a" << sl << ";\n";
-        }
-    } else {
-      for (int i = 0; i < host.n_comp; ++i)
-        if (comp_used[size_t(i)]) o << "  fp gx" << i << " = 0;\n";
-      for (size_t b = 0; b < host.blocks.size(); ++b)
-        for (int m = 0; m < 2 * host.blocks[b].L + 1; ++m)
-          if (slot_used[size_t(host.slot_base[b] + m)])
-            o << "  const fp go" << host.slot_base[b] + m << " = " << out_at(int(b), m, "GO") << ";\n";
-      auto close = [&]() {
-        const int k = int(lasts.size()) - 1;
-        const int l = lasts.back();
-        if (k == 0) o << "gx" << l << " += g0; }\n";
-        else
-          o << "gx" << l << " += g" << k << " * w" << k - 1 << "; g" << k - 1 << " += g" << k << " * x" << l
-            << "; }\n";
-        lasts.pop_back();
-      };
-      for (int a : anc) {
-        o << "{ const fp w" << W[size_t(a)].depth << " = " << wexpr(W[size_t(a)]) << "; fp g" << W[size_t(a)].depth
-          << " = 0;\n";
-        lasts.push_back(W[size_t(a)].last);
-      }
-      for (int i = i0; i < i1; ++i) {
-        const auto& w = W[size_t(i)];
-        while (int(lasts.size()) > w.depth) close();
-        o << "{ const fp w" << w.depth << " = " << wexpr(w) << "; fp g" << w.depth << " = 0;\n";
-        for (int p = w.pb; p < w.pe; ++p)
-          o << "g" << w.depth << " += c" << WP[size_t(p)].blk << "[" << WP[size_t(p)].q << "LL * C] * go"
-            << WP[size_t(p)].slot << ";\n";
-        lasts.push_back(w.last);
-      }
-      while (!lasts.empty()) close();
+    // the walk for K atoms n[0..K) (K == 1: node `n`, plain names; K > 1: R atoms sharing one slot, names suffixed
+    // _<r>, each coefficient loaded once for all of them). `ok` gives the store predicate of atom r ("" = none).
+    auto body = [&](int K, const std::vector<std::string>& nn, const std::vector<std::string>& ok,
+                    const std::string& slot_expr) {
+      auto sf = [&](int r) { return K == 1 ? std::string() : "_" + std::to_string(r); };
+      auto pre = [&](int r) { return ok[size_t(r)].empty() ? std::string("  ") : "  if (" + ok[size_t(r)] + ") "; };
       for (int i = 0; i < host.n_comp; ++i) {
+        if (!comp_used[size_t(i)]) continue;
         const auto& B = host.ir_in.b[host.comp_block[i]];
-        const std::string at = "GX[N * " + std::to_string(B.off) + "LL + (n * " + std::to_string(2 * B.l + 1) +
-                               "LL + " + std::to_string(host.comp_m[i]) + ") * C + u]";
-        if (first)
-          o << "  " << at << " = (ovw ? (fp)0 : " << at << ") + " << (comp_used[size_t(i)] ? "gx" + std::to_string(i) : "(fp)0")
-            << ";\n";
-        else if (comp_used[size_t(i)])
-          o << "  " << at << " += gx" << i << ";\n";
+        for (int r = 0; r < K; ++r)
+          o << "  const fp x" << i << sf(r) << " = in[N * " << B.off << "LL + (" << nn[size_t(r)] << " * "
+            << 2 * B.l + 1 << "LL + " << host.comp_m[i] << ") * C + u];\n";
+      }
+      o << "  const int slot = " << slot_expr << ";\n";
+      for (size_t b = 0; b < host.blocks.size(); ++b)
+        if (blk_used[b])
+          o << "  const fp* c" << b << " = cf" << b << " + (long long)slot * " << host.blocks[b].pM.size()
+            << "LL * C + u;\n";
+      std::vector<int32_t> lasts;  // last component of each open scope
+      if (fwd) {
+        for (int sl = 0; sl < host.n_out; ++sl)
+          if (first || slot_used[size_t(sl)])
+            for (int r = 0; r < K; ++r) o << "  fp a" << sl << sf(r) << " = 0;\n";
+        auto openw = [&](const SymconOp::WalkNode& w) {
+          for (int r = 0; r < K; ++r)
+            o << "const fp w" << w.depth << sf(r) << " = " << wexpr(w, sf(r)) << ";\n";
+        };
+        for (int a : anc) {
+          o << "{ ";
+          openw(W[size_t(a)]);
+        }
+        int open = int(anc.size());
+        for (int i = i0; i < i1; ++i) {
+          const auto& w = W[size_t(i)];
+          for (; open > w.depth; --open) o << "}\n";
+          o << "{ ";
+          openw(w);
+          for (int p = w.pb; p < w.pe; ++p) {
+            const std::string cq = "c" + std::to_string(WP[size_t(p)].blk) + "[" + std::to_string(WP[size_t(p)].q) + "LL * C]";
+            if (K == 1) {
+              o << "a" << WP[size_t(p)].slot << " += " << cq << " * w" << w.depth << ";\n";
+            } else {
+              o << "{ const fp cq = " << cq << ";";
+              for (int r = 0; r < K; ++r)
+                o << " a" << WP[size_t(p)].slot << sf(r) << " += cq * w" << w.depth << sf(r) << ";";
+              o << " }\n";
+            }
+          }
+          open = w.depth + 1;
+        }
+        for (; open > 0; --open) o << "}\n";
+        for (size_t b = 0; b < host.blocks.size(); ++b)
+          for (int m = 0; m < 2 * host.blocks[b].L + 1; ++m) {
+            const int sl = host.slot_base[b] + m;
+            for (int r = 0; r < K; ++r) {
+              if (first) o << pre(r) << out_at(int(b), m, "O", nn[size_t(r)]) << " = a" << sl << sf(r) << ";\n";
+              else if (slot_used[size_t(sl)])
+                o << pre(r) << out_at(int(b), m, "O", nn[size_t(r)]) << " += a" << sl << sf(r) << ";\n";
+            }
+          }
+      } else {
+        for (int i = 0; i < host.n_comp; ++i)
+          if (comp_used[size_t(i)])
+            for (int r = 0; r < K; ++r) o << "  fp gx" << i << sf(r) << " = 0;\n";
+        for (size_t b = 0; b < host.blocks.size(); ++b)
+          for (int m = 0; m < 2 * host.blocks[b].L + 1; ++m)
+            if (slot_used[size_t(host.slot_base[b] + m)])
+              for (int r = 0; r < K; ++r)
+                o << "  const fp go" << host.slot_base[b] + m << sf(r) << " = "
+                  << out_at(int(b), m, "GO", nn[size_t(r)]) << ";\n";
+        auto close = [&]() {
+          const int k = int(lasts.size()) - 1;
+          const int l = lasts.back();
+          for (int r = 0; r < K; ++r) {
+            if (k == 0) o << "gx" << l << sf(r) << " += g0" << sf(r) << "; ";
+            else
+              o << "gx" << l << sf(r) << " += g" << k << sf(r) << " * w" << k - 1 << sf(r) << "; g" << k - 1 << sf(r)
+                << " += g" << k << sf(r) << " * x" << l << sf(r) << "; ";
+          }
+          o << "}\n";
+          lasts.pop_back();
+        };
+        auto openw = [&](const SymconOp::WalkNode& w) {
+          for (int r = 0; r < K; ++r)
+            o << "const fp w" << w.depth << sf(r) << " = " << wexpr(w, sf(r)) << "; fp g" << w.depth << sf(r) << " = 0;\n";
+        };
+        for (int a : anc) {
+          o << "{ ";
+          openw(W[size_t(a)]);
+          lasts.push_back(W[size_t(a)].last);
+        }
+        for (int i = i0; i < i1; ++i) {
+          const auto& w = W[size_t(i)];
+          while (int(lasts.size()) > w.depth) close();
+          o << "{ ";
+          openw(w);
+          for (int p = w.pb; p < w.pe; ++p) {
+            const std::string cq = "c" + std::to_string(WP[size_t(p)].blk) + "[" + std::to_string(WP[size_t(p)].q) + "LL * C]";
+            if (K == 1) {
+              o << "g" << w.depth << " += " << cq << " * go" << WP[size_t(p)].slot << ";\n";
+            } else {
+              o << "{ const fp cq = " << cq << ";";
+              for (int r = 0; r < K; ++r)
+                o << " g" << w.depth << sf(r) << " += cq * go" << WP[size_t(p)].slot << sf(r) << ";";
+              o << " }\n";
+            }
+          }
+          lasts.push_back(w.last);
+        }
+        while (!lasts.empty()) close();
+        for (int i = 0; i < host.n_comp; ++i) {
+          const auto& B = host.ir_in.b[host.comp_block[i]];
+          for (int r = 0; r < K; ++r) {
+            const std::string at = "GX[N * " + std::to_string(B.off) + "LL + (" + nn[size_t(r)] + " * " +
+                                   std::to_string(2 * B.l + 1) + "LL + " + std::to_string(host.comp_m[i]) + ") * C + u]";
+            if (first)
+              o << pre(r) << at << " = (ovw ? (fp)0 : " << at << ") + "
+                << (comp_used[size_t(i)] ? "gx" + std::to_string(i) + sf(r) : "(fp)0") << ";\n";
+            else if (comp_used[size_t(i)])
+              o << pre(r) << at << " += gx" << i << sf(r) << ";\n";
+          }
+        }
+      }
+    };
+    if (R <= 1) {
+      o << "  const long long gid = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n  if (gid >= N * C) return;\n"
+        << "  const long long n = gid / C;\n  const int u = (int)(gid % C);\n";
+      body(1, {"n"}, {""}, std::string("el_slot[") + (host.agnostic ? "0" : "species[n]") + "]");
+    } else {
+      // R consecutive nodes per thread (consecutive nodes mostly share an element, so one coefficient load serves R
+      // multiply-adds: the one-node kernel issues one load per FMA). A node past the end or of another element than
+      // the first is not stored by the group; those of another element are run alone afterwards.
+      o << "  const long long gid = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n"
+        << "  const long long n0 = (gid / C) * " << R << "LL;\n  if (n0 >= N) return;\n  const int u = (int)(gid % C);\n";
+      std::vector<std::string> nn, ok;
+      o << "  const int sl0 = " << (host.agnostic ? "el_slot[0]" : "el_slot[species[n0]]") << ";\n";
+      for (int r = 0; r < R; ++r) {
+        o << "  const long long m" << r << " = n0 + " << r << "LL < N ? n0 + " << r << "LL : N - 1;\n";
+        o << "  const bool ok" << r << " = n0 + " << r << "LL < N" << (host.agnostic || r == 0 ? "" : " && el_slot[species[m" + std::to_string(r) + "]] == sl0")
+          << ";\n";
+        nn.push_back("m" + std::to_string(r));
+        ok.push_back("ok" + std::to_string(r));
+      }
+      o << "  {\n";
+      body(R, nn, ok, "sl0");
+      o << "  }\n";
+      if (!host.agnostic) {
+        o << "  if (";
+        for (int r = 1; r < R; ++r) o << (r > 1 ? " || " : "") << "(n0 + " << r << "LL < N && !ok" << r << ")";
+        o << ") {\n";
+        for (int r = 1; r < R; ++r) {
+          o << "  if (n0 + " << r << "LL < N && !ok" << r << ") {\n  const long long n = n0 + " << r << "LL;\n";
+          body(1, {"n"}, {""}, "el_slot[species[n]]");
+          o << "  }\n";
+        }
+        o << "  }\n";
       }
     }
     o << "}\n";
@@ -565,10 +660,15 @@ struct CSymcon : COp {
     const size_t budget = pe && *pe ? std::max<size_t>(1, size_t(std::atoll(pe))) : size_t(2000);
     const auto parts = dfs_parts(budget);
     const size_t np = parts.size();
-    std::vector<std::string> srcs(2 * np);
+    const bool multi = sym_r > 1 || sym_rb > 1;  // second set: several nodes per thread, for graphs of at least sym_min_n nodes
+    std::vector<std::string> srcs((multi ? 4 : 2) * np);
     for (size_t k = 0; k < np; ++k) {
-      srcs[2 * k] = gen_part_dfs(parts[k].first, parts[k].second, true);
-      srcs[2 * k + 1] = gen_part_dfs(parts[k].first, parts[k].second, false);
+      srcs[2 * k] = gen_part_dfs(parts[k].first, parts[k].second, true, 1);
+      srcs[2 * k + 1] = gen_part_dfs(parts[k].first, parts[k].second, false, 1);
+      if (multi) {
+        srcs[2 * np + 2 * k] = gen_part_dfs(parts[k].first, parts[k].second, true, sym_r);
+        srcs[2 * np + 2 * k + 1] = gen_part_dfs(parts[k].first, parts[k].second, false, sym_rb);
+      }
     }
     std::vector<std::vector<char>> cubins(srcs.size());
     std::vector<char> ok(srcs.size(), 0), cached(srcs.size(), 0);
@@ -594,7 +694,7 @@ struct CSymcon : COp {
       if (!c) return false;
     cudaFree(nullptr);  // make sure the primary context is current for the driver API
     std::vector<std::unique_ptr<cuda_detail::DriverModule>> mods;
-    std::vector<CUfunction> fw, bw;
+    std::vector<CUfunction> fw, bw, fwr, bwr;
     for (size_t j = 0; j < srcs.size(); ++j) {
       mods.push_back(std::make_unique<cuda_detail::DriverModule>());
       CUfunction f = nullptr;
@@ -610,11 +710,13 @@ struct CSymcon : COp {
             !load())
           return false;
       }
-      (j % 2 ? bw : fw).push_back(f);
+      (j < 2 * np ? (j % 2 ? bw : fw) : (j % 2 ? bwr : fwr)).push_back(f);
     }
     part_mods = std::move(mods);
     part_fwd = std::move(fw);
     part_bwd = std::move(bw);
+    part_fwd_r = std::move(fwr);
+    part_bwd_r = std::move(bwr);
     jit_fwd = part_fwd[0];
     jit_bwd = part_bwd[0];
     return true;
@@ -701,8 +803,9 @@ struct CSymcon : COp {
       for (auto& K : blks) cfs.push_back(K.coef.p);
       std::vector<void*> args = {&Nn, &Ci, &a_sp, &a_el, &a_in, &a_O};
       for (auto& c_ : cfs) args.push_back(&c_);
-      const long long thr = Nn * Ci;
-      for (CUfunction f : part_fwd)
+      const bool rr = !part_fwd_r.empty() && Nn >= sym_min_n;
+      const long long thr = (rr ? (Nn + sym_r - 1) / sym_r : Nn) * Ci;
+      for (CUfunction f : rr ? part_fwd_r : part_fwd)
         if (cuLaunchKernel(f, unsigned((thr + 127) / 128), 1, 1, 128, 1, 1, 0, E.stream, args.data(), nullptr) != CUDA_SUCCESS)
           throw cuda_detail::RuntimeError("NVRTC symcon forward launch failed");
       return;
@@ -731,8 +834,9 @@ struct CSymcon : COp {
       for (auto& c_ : cfs) args.push_back(&c_);
       int ovw_i = ovw(0) ? 1 : 0;  // every (node, channel) thread writes every input component
       args.push_back(&ovw_i);
-      const long long thr = Nn * Ci;
-      for (CUfunction f : part_bwd)
+      const bool rr = !part_bwd_r.empty() && Nn >= sym_min_n;
+      const long long thr = (rr ? (Nn + sym_rb - 1) / sym_rb : Nn) * Ci;
+      for (CUfunction f : rr ? part_bwd_r : part_bwd)
         if (cuLaunchKernel(f, unsigned((thr + 127) / 128), 1, 1, 128, 1, 1, 0, E.stream, args.data(), nullptr) != CUDA_SUCCESS)
           throw cuda_detail::RuntimeError("NVRTC symcon backward launch failed");
       return;
