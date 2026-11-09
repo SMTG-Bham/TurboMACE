@@ -640,6 +640,7 @@ void TM_ENGINE::prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t 
   compute(N, E, S, 0, species, system, 0, 0, 0, nl_version, false, false, 0, 0, 0, 0, stream);
 }
 bool TM_ENGINE::graph_owned() const { return impl->g.internal_shifts; }
+void TM_ENGINE::set_static_io(bool on) { impl->static_io = on; }
 void TM_ENGINE::release_workspace() {
   CK(cudaSetDevice(impl->device));
   if (impl->stream) CK(cudaStreamSynchronize(impl->stream));  // no kernel may still use the buffers
@@ -1642,7 +1643,14 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     auto c = E.st_in_cap.find(id);
     inputs_same = inputs_same && c != E.st_in_cap.end() && c->second == CudaEngineImpl::Input{b.p, in.n, in.per_system};
   }
-  const bool replay = E.gexec && same(E.gkey) && inputs_same;
+  // Static IO (set_static_io, the MD step graphs): the caller keeps its position, output and cell buffers at the same
+  // addresses from call to call, so the captured graph reads and writes them directly (no staging copy of the positions
+  // and cells, no copies of the outputs) and replays only while the addresses are those it captured. Not with node
+  // inputs, node energies or a graph without its own image shifts (those are staged anyway).
+  const bool sio = E.static_io && E.inputs.empty() && g.internal_shifts && node_energy == 0 && positions && energy;
+  const int64_t io[5] = {sio ? int64_t(positions) : 0, sio ? int64_t(energy) : 0, sio ? int64_t(forces) : 0,
+                         sio ? int64_t(virial) : 0, sio ? int64_t(uintptr_t(E.image_cells)) : 0};
+  const bool replay = E.gexec && same(E.gkey) && inputs_same && std::equal(io, io + 5, E.gio);
   if (!replay && !same(E.gwarm)) {  // first call for this key: run directly (warms cuBLAS etc.)
     pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, node_energy);
     CK(cudaGetLastError());
@@ -1659,12 +1667,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   CK(cudaStreamWaitEvent(E.gstream, E.ev_in, 0));
   E.stream = E.gstream;
   CB(cublasSetStream(E.blas, E.stream));
-  CK(cudaMemcpyAsync(E.st_pos.p, (const void*)positions, 3 * N * 8, cudaMemcpyDeviceToDevice, E.stream));
+  if (!sio) CK(cudaMemcpyAsync(E.st_pos.p, (const void*)positions, 3 * N * 8, cudaMemcpyDeviceToDevice, E.stream));
   // integer image indices are 4 bytes each and come with the cells, which are staged too (#31)
   if (Ne && !g.internal_shifts)
     CK(cudaMemcpyAsync(E.st_shift.p, (const void*)shifts, 3 * Ne * (ishift ? 4 : 8), cudaMemcpyDeviceToDevice,
                        E.stream));
-  if (ishift && S) {
+  if (ishift && S && !sio) {
     E.st_cells.ensure(9 * size_t(S));
     CK(cudaMemcpyAsync(E.st_cells.p, E.image_cells, 9 * S * 8, cudaMemcpyDeviceToDevice, E.stream));
   }
@@ -1685,9 +1693,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       ~CapturedGraph() { if (handle) cudaGraphDestroy(handle); }
     } gr;
     CK(cudaStreamBeginCapture(E.stream, cudaStreamCaptureModeRelaxed));
-    pipeline(uintptr_t(E.st_pos.p), uintptr_t(E.st_shift.p), uintptr_t(E.st_cells.p), uintptr_t(E.st_en.p),
-             uintptr_t(E.st_fo.p),
-             uintptr_t(E.st_vi.p), uintptr_t(E.st_ne.p));
+    if (sio)
+      pipeline(positions, uintptr_t(E.st_shift.p), uintptr_t(E.image_cells), energy, forces, virial, 0);
+    else
+      pipeline(uintptr_t(E.st_pos.p), uintptr_t(E.st_shift.p), uintptr_t(E.st_cells.p), uintptr_t(E.st_en.p),
+               uintptr_t(E.st_fo.p), uintptr_t(E.st_vi.p), uintptr_t(E.st_ne.p));
     CK(cudaStreamEndCapture(E.stream, &gr.handle));
     bool updated = false;
     int why = -1;
@@ -1703,6 +1713,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     if (!updated) CK(cudaGraphInstantiate(&E.gexec, gr.handle, 0));
     if (env_flag("TM_DEBUG")) fprintf(stderr, "cuda graph: %s (update result %d)\n", updated ? "updated in place" : "instantiated", why);
     std::copy(key, key + 8, E.gkey);
+    std::copy(io, io + 5, E.gio);
     std::copy(key, key + 8, E.gwarm);
     // what the executable graph now reads (set after it is instantiated or updated in place, whichever path
     // made it; a stale st_in_cap would recapture every call, #23)
@@ -1710,10 +1721,10 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     if (env_flag("TM_DEBUG") && !E.inputs.empty()) fprintf(stderr, "cuda graph: captured with node inputs\n");
   }
   CK(cudaGraphLaunch(E.gexec, E.stream));
-  if (S) CK(cudaMemcpyAsync((void*)energy, E.st_en.p, S * 8, cudaMemcpyDeviceToDevice, E.stream));
+  if (S && !sio) CK(cudaMemcpyAsync((void*)energy, E.st_en.p, S * 8, cudaMemcpyDeviceToDevice, E.stream));
   if (node_energy && N) CK(cudaMemcpyAsync((void*)node_energy, E.st_ne.p, N * 8, cudaMemcpyDeviceToDevice, E.stream));
-  if (need_forces && forces && N) CK(cudaMemcpyAsync((void*)forces, E.st_fo.p, 3 * N * 8, cudaMemcpyDeviceToDevice, E.stream));
-  if (need_virial && virial && S) CK(cudaMemcpyAsync((void*)virial, E.st_vi.p, 9 * S * 8, cudaMemcpyDeviceToDevice, E.stream));
+  if (need_forces && forces && N && !sio) CK(cudaMemcpyAsync((void*)forces, E.st_fo.p, 3 * N * 8, cudaMemcpyDeviceToDevice, E.stream));
+  if (need_virial && virial && S && !sio) CK(cudaMemcpyAsync((void*)virial, E.st_vi.p, 9 * S * 8, cudaMemcpyDeviceToDevice, E.stream));
   CK(cudaEventRecord(E.ev_out, E.gstream));
   CK(cudaStreamWaitEvent(user, E.ev_out, 0));
   E.stream = user;

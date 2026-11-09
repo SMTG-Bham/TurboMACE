@@ -13,7 +13,8 @@ are the ones the eager step launches, in the same order, on the same values (the
 instead of a Python integer, ``torch.randn`` draws from the batch's generator registered with the graphs), so the
 trajectory is that of ``TM_MD_GRAPH=0``, bit for bit; only the host launches change. A run keeps the graphs per
 batch. Anything the capture cannot take (a component not marked ``graph_safe``, an error while capturing) leaves the
-driver on the eager chunk.
+driver on the eager chunk. A step alone (``k = 1``) uses the same graphs (``TM_MD_GRAPH_SINGLE``) and the engine writes its results straight into the
+static buffers (``TM_STATIC_IO``).
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ class StepGraph:
             o += n
         self.pos_v, self.vel_v, self.Fs, self.Es = views[:4]
         self.Ws = views[4] if nW else None
+        self.outputs = (self.Es, self.Fs, self.Ws)  # the engine writes its results here directly (static IO)
         self.pos_v.copy_(b.pos)
         self.vel_v.copy_(b.vel)
         b.pos, b.vel = self.pos_v, self.vel_v
@@ -147,8 +149,7 @@ class StepGraph:
         ref = b.nl["ref"]
         if ref["mode"] == "strain":
             self.anchor.copy_(torch.einsum("ni,nij->nj", ref["frac"], b.cell[ref["system"]]))
-            eps = torch.linalg.matrix_norm(torch.matmul(ref["cinv"], b.cell - ref["cell"])).amax()
-            self.extra.copy_(eps * self.r_list)
+            self.extra.zero_()  # the cell is the one of the reference (a fixed cell, see skin_bound): no strain term
         else:
             self.anchor.copy_(ref["pos"])
             self.extra.zero_()
@@ -158,15 +159,6 @@ class StepGraph:
 
     def post(self):
         self.post_g.replay()
-
-    def after_eval(self, b):
-        """Copy the engine's outputs into the static buffers the graphs read."""
-        self.Es.copy_(b.energy)
-        self.Fs.copy_(b.forces)
-        b.energy, b.forces = self.Es, self.Fs
-        if self.Ws is not None:
-            self.Ws.copy_(b.W)
-            b.W = self.Ws
 
     def checks(self, k):
         """The chunk's ``(bound, probe)`` pairs of its first ``k`` steps, flattened (device)."""

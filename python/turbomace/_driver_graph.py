@@ -48,11 +48,14 @@ def _release_cached(tm, species):
         torch.cuda.empty_cache()
 
 
-def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=False):
+def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=False, cache=None):
     """Build a skin graph after its caller drops the old one. Preparation stays inside the caller's OOM guard.
 
     A fixed cell can cache Cartesian shift vectors; a moving one retains integer images. The engine-owned
     graph path releases all Python edge arrays after preparation in :func:`graph_inputs`.
+
+    ``cache`` (``{"nl": {}, "ref": {}}``, only with ``fixed_cell`` and the same cells, periodicity and ``system`` at every
+    call, as in one MD batch) keeps the host-side preparation of the search and of the skin reference between rebuilds.
     """
     _release_for_rebuild(tm, len(pos))
     cells = {} if _regen_cells(tm, len(pos)) else None
@@ -60,11 +63,13 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
 
     engine_graph = isinstance(tm, TurboMACE) and tm.is_cuda  # the engine takes image indices: no per-edge system
     snd, rcv, esys, images = batched_neighbor_list(pos, cell, pbc, r_list, system, n_systems, compact=True, cells=cells,
-                                                   with_system=not engine_graph)
+                                                   with_system=not engine_graph,
+                                                   prep=cache["nl"] if cache is not None else None)
     dev = pos.device
     out = {"sender": snd.to(dev), "receiver": rcv.to(dev), "esys": None if esys is None else esys.to(dev),
            "shifts_idx": images.to(dev),
-           "version": next_graph_version(), "ref": skin_reference(pos, cell, pbc, system),
+           "version": next_graph_version(),
+           "ref": skin_reference(pos, cell, pbc, system, cache["ref"] if cache is not None else None),
            "fixed_cell": fixed_cell}
     if cells:
         out["cells"] = cells

@@ -604,7 +604,7 @@ class TurboMACE:
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True,
                       features=None, node_energy: bool = False, *, check_geometry: bool = False,
-                      cells=None, pbc=None, atomic_numbers=None, total_charges=None):
+                      cells=None, pbc=None, atomic_numbers=None, total_charges=None, out=None):
         """Evaluate the model on torch tensors without copying (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
@@ -664,6 +664,11 @@ class TurboMACE:
             species table on graph rebuild. Explicit values must agree with that table.
         total_charges : array_like, optional
             D4 total charge per system; defaults to the configured charge or zero.
+        out : tuple of torch.Tensor, keyword-only, optional
+            CUDA: ``(energy, forces, virial)`` float64 tensors to write the results into instead of fresh ones
+            (``forces`` and ``virial`` are ``None`` for outputs not asked for), returned in the result dict. The
+            MD step graphs pass buffers that keep their addresses, together with the same ``positions`` and
+            ``cells`` tensors every call: the engine's captured graph then uses them directly (no staging copies).
 
         Returns
         -------
@@ -766,9 +771,18 @@ class TurboMACE:
                                  f"on {expected_device}")
         dev = positions.device
         _keep = self._set_features(system, S, features)  # noqa: F841
-        energy = torch.empty(S, dtype=real, device=dev)
-        F = torch.empty((N, 3), dtype=real, device=dev) if forces else None
-        W = torch.empty((S, 3, 3), dtype=real, device=dev) if virial else None
+        if out is not None:
+            energy, F, W = out
+            if not (self.is_cuda and energy.shape == (S,) and (F is None) == (not forces) and (W is None) == (not virial)
+                    and (F is None or F.shape == (N, 3)) and (W is None or W.shape == (S, 3, 3))
+                    and all(t.dtype == torch.float64 and t.device == dev and t.is_contiguous()
+                            for t in (energy, F, W) if t is not None)):
+                raise ValueError("out must be CUDA float64 contiguous tensors (energy (S,), forces (N, 3), virial "
+                                 "(S, 3, 3), None for outputs not asked for) on the positions' device")
+        else:
+            energy = torch.empty(S, dtype=real, device=dev)
+            F = torch.empty((N, 3), dtype=real, device=dev) if forces else None
+            W = torch.empty((S, 3, 3), dtype=real, device=dev) if virial else None
         NE = torch.empty(N, dtype=real, device=dev) if node_energy else None
         if on_mps:
             torch.mps.synchronize()  # the producers of the inputs must have finished before the engine reads them
@@ -784,6 +798,8 @@ class TurboMACE:
                     ptr(receiver), ptr(shifts), int(version), forces, virial,
                     ptr(energy), ptr(F), ptr(W), ptr(NE), stream)
             self.engine.set_image_cells(cells.data_ptr() if image_shifts else 0)
+            self.engine.set_static_io(out is not None and self.dispersion is None
+                                      and os.environ.get("TM_STATIC_IO", "").strip() != "0")
             try:
                 if self.dispersion is not None:
                     contexts, host_cells, host_pbc = self._dispersion_state.prepare(
@@ -799,6 +815,7 @@ class TurboMACE:
                 raise
             finally:
                 self.engine.set_image_cells(0)
+                self.engine.set_static_io(False)
             if check_geometry:
                 self.engine.check_geometry()
         else:
