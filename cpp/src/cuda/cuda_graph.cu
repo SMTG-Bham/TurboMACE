@@ -142,10 +142,9 @@ __global__ void k_sph_edges(int64_t e0, int64_t n, const double* __restrict__ ve
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= n) return;
   const int64_t e = e0 + i;
-  double Yl[kMaxY], u[3];
+  double u[3];
   edge_unit(vec, r, e, u);
-  sph::eval<double>(L, u[0], u[1], u[2], Yl);
-  for (int k = 0; k < nY; ++k) Y[i * nY + k] = fp(Yl[k]);
+  sph_store(L, nY, u, Y + i * nY);
 }
 
 }  // namespace
