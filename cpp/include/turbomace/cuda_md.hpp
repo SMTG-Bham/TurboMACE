@@ -1,0 +1,38 @@
+#pragma once
+// Fused integrator halves of a velocity-Verlet MD step on the GPU (plain C++ interface; implementation in
+// cpp/src/cuda/cuda_md.cu). Used by the step graphs of turbomace.md (md/_stepgraph.py, TM_MD_FUSED): the ~35
+// tiny torch kernels of the two halves of a step become one launch each. Every operation is rounded like the
+// torch kernel it replaces (explicit FMAs where torch contracts, separate roundings elsewhere, the per-system
+// sums sequential in row order like torch.segment_reduce), so trajectories are bit-identical to the unfused
+// graphs. All pointers are device pointers, ``stream`` is a cudaStream_t.
+#include <cstdint>
+
+namespace turbomace {
+
+struct MdPreArgs {
+  int64_t n_atoms;     // atoms, sorted by system
+  int64_t n_systems;
+  int64_t blob_numel;  // elements of one state snapshot (9 N + S [+ 9 S])
+  int32_t has_w;       // the snapshot holds the virial (S, 3, 3) after the energies
+  int32_t langevin;    // MID: v <- c1 v + sigma xi (noise already drawn); else one drift of dt
+  int32_t fix_com;     // remove each system's centre-of-mass velocity after the noise
+  int32_t pad;
+  double half;         // half a time step (half kick, half drift)
+  double dt;           // drift of the unsplit step
+  double c1;
+  uintptr_t offsets;   // int64[S + 1], first atom of each system
+  uintptr_t pos, vel, forces, energy, virial;  // the state (views of the snapshot blob)
+  uintptr_t ring, slot;  // snapshot ring (K, blob_numel) and its int64 write slot (incremented here)
+  uintptr_t inv_mass, mass, total_mass, sigma, noise;
+  uintptr_t anchor, extra;  // skin reference (N, 3) and the strain term (0-d)
+  uintptr_t chk;            // (K, 2): skin bound and probe of the evaluation before this step
+  uintptr_t scratch;        // double[2 S]
+  uintptr_t ticket;         // uint32[1], zero between launches
+};
+
+void cuda_md_pre(const MdPreArgs& a, uintptr_t stream);
+// v += half f / m on every atom and the step counter (int64[1]) += 1
+void cuda_md_post(int64_t n_atoms, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass,
+                  uintptr_t nstep, uintptr_t stream);
+
+}  // namespace turbomace

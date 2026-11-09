@@ -4,6 +4,37 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Fused integrator kernels in the MD step graphs (`small-cells`, W3/W4)
+
+A100-80, MACE-OMAT-0 medium, NVT Langevin 1 fs, skin 0.5 A, interleaved A/B in one job (`TM_MD_FUSED=0` against the default; ms per MD step,
+median of three 300-step differences; job 61314731, profile of the base in job 61310372). Profile of an MD step at Si 64 fp32 (0.554 ms; the
+bare engine call is 0.403): the engine graph is 0.41 ms of kernels, the two integrator halves were ~34 launches of 1-11 us (~80 us of GPU
+time per step: 6.3 elementwise adds, 3.4 reductions, 3 addcmul, 2 ring/check `index_copy_`, `segment_reduce` of the centre of mass 5 us,
+`randn`, the stack/cat/long-counter kernels), the rebuild windows (0.02-0.043 rebuilds per step x 1.75-2 ms) ~35-85 us, the rest chunk-end syncs
+and graph switches; host time per step is not the limit (the host waits ~0.27 ms per step in the chunk sync).
+
+- **`TM_MD_FUSED`** (default on; `0` = the torch kernels inside the step graphs): `cuda_md.cu` has two kernels, `k_md_pre` (one block per
+  system: snapshot of the state into the ring, half kick, first drift, Langevin `v = c1 v + sigma xi` from the generator's draw,
+  centre-of-mass removal, second drift, skin bound and non-finite probe; the last block to finish reduces the bound and writes the check ring and
+  slot counter) and `k_md_post` (second half kick, step counter). Every rounding is that of the torch kernel it replaces (measured with
+  `scratch/2026-11/dev/small-cells/formula.py`: `addcmul(value=h)` is `fma(h, t1 t2, v)`, `add(alpha)` an fma, `addcmul` with value 1 a separately rounded sum, the
+  centre-of-mass sum a sequential row-order sum of rounded products), so trajectories are bit-identical to the torch kernels and to the eager chunk
+  (`test_cuda_step_graph_is_bit_identical` now also runs `TM_MD_FUSED=0`; langevin torch/hash noise, bussi, nve, fp32/fp64, all 10 pass); the
+  non-finite probe is 0 or NaN instead of `sum E + sum F` and the skin bound can differ from `vector_norm` in the last bit (one value in
+  ten in `tests/backends/cuda/test_cuda_md_fused.py`), which matters only within one ulp of the skin. Used for `NVE`, `Langevin` with torch noise and the pre half of
+  `Bussi`/`Berendsen` (their post half keeps the torch kernels), systems up to 1280 atoms, no constraints.
+- Per MD step, ms (base -> fused): fp32 Si 64 0.5605 -> 0.5205 (-7.1%), SrTiO3 135 0.9495 -> 0.9098 (-4.2%), 8 x 60 atoms 2.536 -> 1.739
+  (-31%: the torch kernels' MD-minus-engine gap with eight systems was 0.96 ms in this run, 0.17 ms fused), 1080 3.267 ->
+  3.261 (0%); fp64 Si 64 0.7031 -> 0.6565 (-6.6%), SrTiO3 135 1.2783 -> 1.2393 (-3.1%). MD minus engine call: Si 64 0.159 -> 0.118 ms, 135
+  0.183 -> 0.145, 8 x 60 0.965 -> 0.166. Launch-to-launch step period under the profiler at Si 64: 564.7 -> 511.6 us.
+- Gates (A100-80): `tests/backends/cuda/test_cuda_md_fused.py` (the kernels against the torch ops, stage by stage, 4 systems of 64/60/7/135 atoms) 0 differing bits except the
+  skin bound once in three trials; `tests/md/test_md.py::test_cuda_step_graph_is_bit_identical` 10 passed (fused, `TM_MD_FUSED=0`, eager,
+  single/cache/static-IO variants); `compute-sanitizer` racecheck and memcheck on the kernels 0 errors; `tests/md` 400 passed / 3 skipped,
+  generic path `TM_JIT=0 TM_GRAPH=0` md tests 65 passed / 1 skipped, `pytest -m cuda tests/backends/cuda` 296 passed / 3 skipped / 2 deselected,
+  q1 parity 103 passed / 2 skipped (job 61315388); the engine is unchanged, `bench.suite` cuda config repeats within 0.9% and is within
+  +-0.7% of the last main run on this node type (job 61244512; ASE -2.4%, e2e -1.3%, no case slower).
+
+
 ### Cheaper refills, a deterministic `refill="auto"` and a measured batch budget (`refill-auto`, W4)
 
 A100-80, MACE-OMAT-0 medium, 256 mixed structures (`bench.plan.drv.relax_set`), `ExpCell`, fmax 0.05, 500 steps, interleaved A/B in

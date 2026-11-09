@@ -55,10 +55,16 @@ class Langevin(Thermostat):
     def __init__(self, friction: float = 0.01):
         self.friction = positive("friction", friction)
 
-    def apply(self, st, stage):
+    def scales(self, st):
+        """``(c1, sigma)`` of the Ornstein-Uhlenbeck step: ``c1 = exp(-friction dt)`` and the per-atom ``(N, 1)``
+        ``sigma = sqrt((1 - c1^2) kT / m)`` (cached per batch)."""
         c1 = math.exp(-self.friction * st.timestep)
         sigma = st.cached(("langevin_sigma", c1),
                           lambda: torch.sqrt((1 - c1 ** 2) * st.kt[st.system] * st.inv_mass)[:, None])
+        return c1, sigma
+
+    def apply(self, st, stage):
+        c1, sigma = self.scales(st)
         if st.hash_noise:
             integ.langevin_o_hash(st.vel, c1, sigma, st.keys, st.nstep, st.seed)
         else:

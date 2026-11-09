@@ -371,17 +371,18 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, precision, nam
     runs = {}
     monkeypatch.setenv("TM_MD_SYNC", "16")
     # eager chunks; the graphs; the graphs with eager single steps (TM_MD_GRAPH_SINGLE=0); without the rebuild caches
-    # (TM_MD_REBUILD_CACHE=0); without the engine's static IO (TM_STATIC_IO=0)
+    # (TM_MD_REBUILD_CACHE=0); without the engine's static IO (TM_STATIC_IO=0); with the torch kernels instead of the fused
+    # integrator kernels (TM_MD_FUSED=0)
     for name_, env in (("0", {"TM_MD_GRAPH": "0"}), ("1", {}), ("nosingle", {"TM_MD_GRAPH_SINGLE": "0"}),
-                       ("nocache", {"TM_MD_REBUILD_CACHE": "0"}), ("nostatic", {"TM_STATIC_IO": "0"})):
-        for k_ in ("TM_MD_GRAPH", "TM_MD_GRAPH_SINGLE", "TM_MD_REBUILD_CACHE", "TM_STATIC_IO"):
+                       ("nocache", {"TM_MD_REBUILD_CACHE": "0"}), ("nostatic", {"TM_STATIC_IO": "0"}), ("nofused", {"TM_MD_FUSED": "0"})):
+        for k_ in ("TM_MD_GRAPH", "TM_MD_GRAPH_SINGLE", "TM_MD_REBUILD_CACHE", "TM_STATIC_IO", "TM_MD_FUSED"):
             monkeypatch.delenv(k_, raising=False)
         for k_, v_ in env.items():
             monkeypatch.setenv(k_, v_)
         runs[name_] = md(structures, tm, **kw)
     (a, sa) = runs["0"]
     assert sa.graph_chunks == 0
-    for key in ("1", "nosingle", "nocache", "nostatic"):
+    for key in ("1", "nosingle", "nocache", "nostatic", "nofused"):
         b, sb = runs[key]
         assert sb.graph_chunks > 0 and sb.replays > 0 and 1 < sa.rebuilds == sb.rebuilds
         assert sa.replays == sb.replays and sa.steps == sb.steps

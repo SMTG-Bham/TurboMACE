@@ -496,6 +496,33 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
   (status read waits ~1 ms per step at NoCell), so little was left to hide. The code and its tests are in
   ``scratch/2026-11/dev/relax-pipe/driver.pipelined.py`` and ``test_relax_pipe.tried.py``; revisit after per-system
   rebuilds.
+- Round 8 (`small-cells`, jobs 61310372, 61314731; A100, fp32 unless noted): the integrator halves of the step graphs are now two fused
+  kernels (`TM_MD_FUSED`, see CHANGELOG: Si 64 -7.1%, SrTiO3 135 -4.2%, 8 x 60 -31%, 1080 0%; fp64 -6.6% / -3.1%). What is left of the
+  MD-minus-engine gap (Si 64 0.118 ms, SrTiO3 135 0.145, 8 x 60 0.166, 1080 0.316): the rebuild windows are now the largest part at 64-135
+  atoms (0.02 / 0.043 rebuilds per step x 1.75-2 ms of host time with the GPU idle = 35 / 85 us, 7-9%), then chunk-end syncs (0.12-0.25 per
+  step; the host waits ~0.27 ms per step in them, so the loop is GPU-bound and host speed-ups do not show) and the three graph launches per
+  step (pre graph = `randn` + `k_md_pre`, engine graph, post graph; a few us of switch each; merging post with the next pre saves one, ~1%).
+  Next lever (not built): the host is idle during a chunk, so the search of the next list could be queued behind the chunk's last step before
+  the status is read (the positions at the chunk end are the ones the rebuild uses, so the list would be the same bits; discard it when the
+  chunk fails or no rebuild is due; the search needs one host read of the counts to size the edge arrays, which can wait inside the
+  chunk-end sync). The `randn` launch (3 us) could join `k_md_pre` only by reproducing torch's Philox/Box-Muller draw bit for bit.
+- Tried and not kept (round 8): device copies of the topology arrays of a versioned graph kept across `compute_graph` calls (species, system,
+  sender, receiver: 4 of the 6 host-to-device copies per call, 404 instead of 1200 `as_tensor` calls per 200 ASE calls): ASE calculator Si 64 fp32
+  0.9363 -> 0.9327 ms per call (-0.4%), `compute_graph` 1.036 -> 1.014 (-2.1%), job 61314731. The call is GPU-bound once launched (the three
+  `.cpu()` of the outputs wait ~0.4 ms for the engine per call), so the ~55 us of host copies hides behind the host work that follows; the rest of
+  the ~0.45 ms around the engine is ASE/Python (atoms copy 0.1, skin builder 0.13, `_finish`, the `check_geometry` sync). Reverted.
+  `compute(atoms)` below 128 atoms (1.63 ms fp32, 1.73 fp64: host neighbour list 0.39, eager engine launch ~0.5 ms of host time for ~110
+  kernels, three output syncs, six pageable copies) never replays a graph because every call builds a new version; giving equal lists the same
+  version would replay (the engine's graph costs 0.4 ms against ~1.0), but a list that lives two calls would pay the capture and update
+  (~0.3 ms) for one replay: not done, no realistic loop calls `compute()` on unchanged lists.
+- Conv at 40-135 atoms (not changed, profile only; job 61310372 `raw-small-sto135-fp32.json`): SrTiO3 135 fp32 is 0.765 ms of kernels per call;
+  the conv kernels are 313 us (41%: `conv_recv_gh_jit` 117, `conv_fwd_jit` 2 x 51, `conv_recv_jit` 61, `k_conv_gh_sum` 34), `k_lin_small` 17
+  launches 165 us, symcon 96 us, ZBL 37 us (two launches of 18.6 us: `k_zbl` is one warp per node with ~100 edges per lane group, so at 135 atoms
+  it is 34 blocks of dependent loads (sender, sender species, radii) and double-precision math: 4.9% of the call, 1.7% at Si 64; an edge-parallel
+  backward and a forward that evaluates V per edge into a buffer and sums it in the same lane order, bit-identical, would give up to ~3.5% at 135
+  atoms: not built), the rest tiny kernels. The edge split, gH buffer and tile retunes of the earlier rounds leave the conv as one
+  wave over the SMs; a persistent fused conv could save at most the 4-6 us launch floor of its ~4 launches (< 3%). No variant that could clear the
+  3% gate was identified, so the conv is unchanged.
 
 ### CPU
 The conv is 55-80% of the step; spline evaluation about 20%, bound by L2 bandwidth reading ~20 KB of

@@ -4,6 +4,7 @@
 #include "turbomace/neighbors.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
+#include "turbomace/cuda_md.hpp"
 #include "turbomace/cuda_neighbors.hpp"
 #endif
 #include "turbomace/tmace_reader.hpp"
@@ -292,6 +293,40 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
         nb::arg("wrap"), nb::arg("xw"), nb::arg("order"), nb::arg("bin_start"), nb::arg("cutoff"),
         nb::arg("self_interaction"), nb::arg("counts_or_offsets"), nb::arg("snd"), nb::arg("rcv"), nb::arg("shift"),
         nb::arg("err"), nb::arg("bad_pair"), nb::arg("stream"), nb::arg("receiver_limit") = -1);
+
+  // fused integrator halves of the MD step graphs (turbomace.md._stepgraph, TM_MD_FUSED)
+  nb::class_<MdPreArgs>(m, "MdPreArgs")
+      .def("__init__", [](MdPreArgs* p) { new (p) MdPreArgs{}; })
+      .def_rw("n_atoms", &MdPreArgs::n_atoms)
+      .def_rw("n_systems", &MdPreArgs::n_systems)
+      .def_rw("blob_numel", &MdPreArgs::blob_numel)
+      .def_rw("has_w", &MdPreArgs::has_w)
+      .def_rw("langevin", &MdPreArgs::langevin)
+      .def_rw("fix_com", &MdPreArgs::fix_com)
+      .def_rw("half", &MdPreArgs::half)
+      .def_rw("dt", &MdPreArgs::dt)
+      .def_rw("c1", &MdPreArgs::c1)
+      .def_rw("offsets", &MdPreArgs::offsets)
+      .def_rw("pos", &MdPreArgs::pos)
+      .def_rw("vel", &MdPreArgs::vel)
+      .def_rw("forces", &MdPreArgs::forces)
+      .def_rw("energy", &MdPreArgs::energy)
+      .def_rw("virial", &MdPreArgs::virial)
+      .def_rw("ring", &MdPreArgs::ring)
+      .def_rw("slot", &MdPreArgs::slot)
+      .def_rw("inv_mass", &MdPreArgs::inv_mass)
+      .def_rw("mass", &MdPreArgs::mass)
+      .def_rw("total_mass", &MdPreArgs::total_mass)
+      .def_rw("sigma", &MdPreArgs::sigma)
+      .def_rw("noise", &MdPreArgs::noise)
+      .def_rw("anchor", &MdPreArgs::anchor)
+      .def_rw("extra", &MdPreArgs::extra)
+      .def_rw("chk", &MdPreArgs::chk)
+      .def_rw("scratch", &MdPreArgs::scratch)
+      .def_rw("ticket", &MdPreArgs::ticket);
+  m.def("md_pre", [](const MdPreArgs& a, uintptr_t stream) { cuda_md_pre(a, stream); });
+  m.def("md_post", [](int64_t n, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass, uintptr_t nstep,
+                      uintptr_t stream) { cuda_md_post(n, half, vel, forces, inv_mass, nstep, stream); });
 
   bind_cuda_engine<CudaEngine>(m, "CudaEngine");
   bind_cuda_engine<CudaEngineF32>(m, "CudaEngineF32");
