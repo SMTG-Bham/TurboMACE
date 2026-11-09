@@ -270,6 +270,18 @@ this section; the finished parts are in `CHANGELOG.md`.
 ## Performance ideas
 
 ### CUDA (each worth single-digit percent; see PERF_NOTES)
+- **Non-conv kernels at large N (`nonconv-large`, 9 Nov; done: sorted-key offsets, 3xTF32 linear, see CHANGELOG).**
+  Profile before (102k fp32, job 61258627, device busy 216 ms; conv 147 ms = 68%): cuBLAS sgemm 31.5 (14.5%), `k_count`
+  8.1, symcon 8.0 (bwd 5.0, fwd 3.0), `k_nl_pairs` 5.1, `k_node_div_bwd_v` 3.2 + `k_node_div_es_v` 2.3, `k_dvec` 2.6, `k_geom`
+  2.3, `k_zbl` 1.5, edge radix sorts 0.7, forces/virial 1.3, memsets/copies 0.5. 1M (job 61259317, after the changes, busy 2061 ms): conv 1499 ms
+  (73%), k_lin_tc 0.27 s total, symcon 0.08, `k_nl_pairs` 0.05, node_div 0.05, k_dvec 0.025, k_geom 0.021. Tables:
+  `scratch/2026-11/dev/nonconv-large/kernel-tables.md`. What is left outside the conv is ~56 ms at 102k, none above 12%: the
+  linears (25 ms; the tensor-core kernel runs at ~36% of the TF32 pipe, no gain from chaining, a 3-stage pipeline or a
+  128-row tile was not tried), symcon (8 ms; NVRTC kernels, one thread per (atom, channel), coefficient loads), the
+  neighbour search (5 ms), the double-precision edge geometry and harmonics (k_geom + k_dvec, 5 ms: fp64 spherical harmonics
+  and their gradient per edge, kept in double by design).
+  Tried and not kept: `TM_LIN_TC_CHAIN=2/4` (102k 213.8/212.9 vs 213.5 ms for 1, energy error 2.0e-6/4.2e-6 vs 0.9e-6 eV/atom).
+  Not tried: a fp32 harmonics path for the edge geometry (accuracy), fusing the elementwise kernels (together 2.6 ms at 102k).
 - batch the roughly 70 small cuBLAS GEMM launches (0.9 ms of GPU time at 1080 atoms fp32, 0.8 ms fp64); a grouped
   hand-written GEMM kernel (one launch per linear, all paths) was slower than cuBLAS (#23 residual: OMAT-0 1080
   atoms fp32 4.14 -> 4.38 ms). **cuBLAS grouped GEMM tried and not kept (W3, November):**

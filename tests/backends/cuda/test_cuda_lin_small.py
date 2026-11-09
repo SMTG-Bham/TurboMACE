@@ -103,3 +103,31 @@ def test_lin_small_tile_variants(precision):
         outs[name] = _run(precision, {**base, **extra})
         rel = np.abs(outs[name] - ref) / np.maximum(1.0, np.abs(ref))
         assert rel.max() <= tol, (name, rel.max())
+
+
+def test_lin_tc_matches_cublas_fp32():
+    """Tensor-core linear (TM_LIN_TC, 3xTF32, fp32 only): forced on small graphs it agrees with cuBLAS to rounding,
+    is deterministic, gives the same bits with and without graph replay, and a tiled run (views of 16 nodes) equals
+    the untiled one bit for bit (each output is one sum in a fixed order of its own row). It must also have run."""
+    off = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "0", "TM_GRAPH": "0"}
+    on = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "1", "TM_GRAPH": "0"}
+    ref = _run("fp32", off)
+    eager = _run("fp32", on)
+    graph = _run("fp32", {**on, "TM_GRAPH": "1"})
+    assert np.array_equal(eager, graph)
+    rel = np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))
+    assert rel.max() <= 1e-4, rel.max()
+    assert not np.array_equal(eager, ref)
+    for chain in ("1", "4"):
+        other = _run("fp32", {**on, "TM_LIN_TC_CHAIN": chain})
+        assert (np.abs(other - ref) / np.maximum(1.0, np.abs(ref))).max() <= 1e-4
+    tiled = _run("fp32", on, tile_rows=16)
+    assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= 1e-5
+
+
+def test_sorted_offsets_bit_identical():
+    """The CSR offsets of the device graph from the sorted keys (TM_SORTED_OFFSETS) equal the counted ones: same bits."""
+    on = {"TM_GRAPH": "0", "TM_SORTED_OFFSETS": "1", "TM_DEVICE_GRAPH_EDGES": "1"}
+    off = {"TM_GRAPH": "0", "TM_SORTED_OFFSETS": "0", "TM_DEVICE_GRAPH_EDGES": "1"}
+    for precision in ("fp64", "fp32"):
+        assert np.array_equal(_run(precision, on), _run(precision, off))

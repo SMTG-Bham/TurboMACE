@@ -4,6 +4,25 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Non-conv kernels at large N (`nonconv-large`)
+
+- **Sorted-key CSR offsets.** `build_graph_device` counted the offsets of keys it had just sorted with `k_count`
+  (one `atomicAdd` per element): on the equal receivers of a sorted edge list that serialises (3 launches, 8.1 ms at
+  102k atoms, 78 ms at 1M, 3.6% and 3.1% of a fp32 call). `k_sorted_offsets` writes `ptr[k]` = first index with key >= k
+  from each index and its predecessor, one kernel instead of memset + count + scan; same values (the transpose, the
+  per-system edge lists and the node lists use the sort's key output). `TM_SORTED_OFFSETS=0` for A/B.
+- **Tensor-core linear (3xTF32, fp32).** The linear/elem_linear GEMMs of graphs above 1280 atoms (31.5 ms of a 226 ms call
+  at 102k atoms, 74 cuBLAS launches) run as `k_lin_tc`: the small-row kernel's segments/terms (one launch per layer and
+  pass, paths summed in registers), 64 x 64 output tiles, `cp.async` double buffering, `mma.m16n8k8` TF32 with the
+  operands split into a TF32 high part and remainder (`hi*hi + hi*lo + lo*hi`), each k8 step summed in a fresh fragment
+  and added in fp32 (the tensor cores truncate when they accumulate: chaining all of K in the MMA gave 2e-5 eV/atom error,
+  1e-6 now). GEMM 31.5 -> 25.4 ms at 102k. fp32 error against the fp64 engine on 3200 atoms: 1.0e-7 -> 9.1e-7 eV/atom,
+  forces 4.2e-6 -> 4.0e-6 eV/A, stress 6e-9 -> 3e-8. `TM_LIN_TC=0` is cuBLAS bit for bit, `TM_LIN_TC_CHAIN` the k8 steps
+  per fragment (1 default; 2 and 4 no faster, less accurate). Tests `test_lin_tc_matches_cublas_fp32`,
+  `test_sorted_offsets_bit_identical`.
+- Per call, A100-80, OMAT-0 medium fp32, `large.py` compute (30 calls, median): 102k 226.5 -> 218.9 (offsets only),
+  219.1 (TC only), 213.5 (both) ms; 1M 2243 -> 2139 ms (-4.7%) (jobs 61258627, 61259317). Tests: job 61260766 (cuda suite 284 passed, q1 parity 103 passed, tiling/memory 58 passed, generic path, `cuda.json` bench: no case beyond +-1.2%).
+
 $1### Tiled gH buffer in receiver blocks, one room for every chooser (`room-fp64`)
 
 - **gH buffer inside a tile.** fp64 at 1M atoms is tiled (32768 rows) and a tile's gH rows (10.75 GiB) did not fit beside
