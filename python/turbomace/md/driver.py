@@ -684,13 +684,17 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         single = True   # the next step syncs on its own (the first step, and a step that undid a chunk)
         plan_k = 1      # chunk length planned at the last sync
         last_sync = (b.step, 0.0, b.step)  # (step, bound) at the last sync, and the last rebuild step
+        # chunk length limited by the device memory its snapshots need (large systems: 16M atoms had 1 GiB free)
+        kcap = _snapshot_cap(b, sync_max) if speculate else 1
         graph_single = _graph_single_on()
         sg, sg_on = None, (speculate and _step_graph_on(kind) and not varies_cell and not stateful
                            and all(c.graph_safe for c in cfg["ensemble"].components))
+        sg_on = sg_on and kcap > 1
         while b.step < steps:
             k = 1
             if speculate and not single:
                 k = min(plan_k, sync_max, steps - b.step)
+                k = min(k, kcap)
                 if cfg["callback"] is not None:  # callbacks sync anyway: end chunks there, on verified steps
                     k = min(k, log_every - b.step % log_every)
             single = False
@@ -700,7 +704,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 # done right here from the positions the graph just produced (no undo, no second integrator half)
                 try:
                     if sg is None:
-                        sg = StepGraph(b, stepper, sync_max, r_list)
+                        sg = StepGraph(b, stepper, kcap, r_list)
                     sg.begin(b)
                 except Exception as exc:  # the capture failed: this run takes the eager steps
                     import warnings
@@ -882,6 +886,12 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 if not _is_cuda_oom(kind, exc):
                     raise
                 undo(b, snaps[0])  # requeue from the chunk's start
+                if len(snaps) > 1 or k > 1:  # the snapshots did not fit: shorter chunks from here, the same trajectory
+                    kcap = max(1, len(snaps) // 2)
+                    sg_on = sg_on and kcap > 1
+                    single = True
+                    torch.cuda.empty_cache()
+                    continue
                 outcome = "oom"
                 break
             if fail is not None:  # step `fail` needs a rebuild or met a non-finite value: back to before it
@@ -1009,3 +1019,20 @@ def _step_graph_on(kind):
     import os
 
     return kind == "cuda" and not os.environ.get("TM_MD_GRAPH", "").strip().startswith("0")
+
+
+def _snapshot_cap(b, sync_max):
+    """Most steps a speculative chunk (and the step graphs' snapshot ring) may take for batch ``b``: each step keeps a
+    copy of positions, velocities and forces (9 float64 per atom), and a quarter of the device's free memory (counting
+    torch's cached blocks) is what the copies may use. 16.1M atoms had 1 GiB free beside the engine's workspace: a
+    chunk of 3 steps ran out of memory (the 'third md() call' of the W1 close-out was the first call with more than 2
+    steps), where the chunk length makes no difference to the trajectory (``TM_MD_SYNC``)."""
+    if b.pos.device.type != "cuda":
+        return sync_max
+    return max(1, min(sync_max, int(0.25 * _free_device_bytes(b.pos.device) // (72 * b.n_atoms))))
+
+
+def _free_device_bytes(device):
+    """Free device memory, counting torch's cached blocks."""
+    free, _ = torch.cuda.mem_get_info(device)
+    return free + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)

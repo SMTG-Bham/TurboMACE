@@ -53,7 +53,7 @@ import torch
 
 from .._batching import (_atom_budget, _dispersion_charges, _dispersion_inputs, _element_groups, _halved_budget,
                          _is_cuda_oom, _structure_list, _validate_batch_limits)
-from .._driver_graph import build_graph, graph_inputs
+from .._driver_graph import _release_for_optimizer, build_graph, graph_inputs
 from .._segsum import Segments
 from ..neighbors import skin_bound
 from .filters import ExpCell, as_cell_filter
@@ -643,6 +643,7 @@ def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atom
     bfgs = any(tag == "dense" for tag in opt.tags.values())
     r_list = tm.r_max + skin
     batch: Optional[_Batch] = None
+    warm = None          # the batch whose optimiser has taken its first step (_release_for_optimizer)
     model = _StepModel(_STEP_OVERHEAD[kind])  # step time a + b n
     queued_atoms = 0     # atoms waiting in the queue (changes only at refills)
     waste = 0.0
@@ -811,7 +812,10 @@ def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atom
             continue
         stats.steps += 1
         rebuilt_last = rebuild
-        _advance(b, res, pos, cell, opt, lay, fmax, max_steps)
+        if warm is not b:  # the optimiser's first step on this batch captures its graph and needs working memory
+            warm = b
+            _release_for_optimizer(tm, b.n_atoms)
+        _advance(b, res, pos, cell, opt, lay, fmax, max_steps, on_oom=lambda: _release_for_optimizer(tm, b.n_atoms))
     _flush(pending, structures, results, relax_cell, dev)
     return results
 
@@ -859,7 +863,7 @@ def _geometry(b: _Batch):
     return b.cellf.geometry(b.s, b.x_cell, b.ref_cell, b.cf, b.system)
 
 
-def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps):
+def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None):
     """Convergence bookkeeping and one optimiser step for every live structure."""
     S = len(b.counts)
     energy, forces = res["energy"], res["forces"]
@@ -914,7 +918,14 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps):
     if opt.uses_context:  # geometry and objective (the same E or E + pV the line searches get as energy=)
         objective = b.cellf.objective(energy, vol if relax_cell else None)
         kw["ctx"] = StepContext(pos, cell, b.pbc, b.system, b.n_atoms, objective)
-    dx = opt.step(b.opt_state, lay, x_rows, f_rows, live, **kw)
+    try:
+        dx = opt.step(b.opt_state, lay, x_rows, f_rows, live, **kw)
+    except RuntimeError as exc:
+        # a large engine holds what the neighbour-list rebuild (empty_cache) left free; give its workspace back once
+        # and take the (pure: the state is updated after it returns) step again
+        if on_oom is None or not _is_cuda_oom("cuda", exc) or not on_oom():
+            raise
+        dx = opt.step(b.opt_state, lay, x_rows, f_rows, live, **kw)
     b.steps = b.steps + live.to(torch.int64)
     if dx_back is not None:
         dx = dx + dx_back
