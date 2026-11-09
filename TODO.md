@@ -625,7 +625,7 @@ coefficients per edge.
 - cheaper spline evaluation (fewer bytes per column); a cache of the weights does not pay at one thread;
 - software prefetch of the next edge's spline row and node rows in the conv loops was tried (#23 residual,
   `TM_CONV_PF`): 5-8% slower at 16 threads (spline-row-only not measured); the conv node-loop chunk is now
-  4 nodes (`TM_CONV_CHUNK`, was 16: 5-7% faster at 1080 atoms);
+  1 node (`TM_CONV_CHUNK`, was 16: 5-7% faster at 1080 atoms, then 4: 15-24% faster at 40 atoms on 8-16 threads);
 - Verlet-skin reuse for the plain `compute(atoms)` path (ASE and torch-sim already reuse skin lists).
 - Tried and rejected: storing only non-leaf monomials in `symcon` and 4-node coefficient blocks (#23: 5-15%
   slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower

@@ -4,6 +4,28 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU conv node-loop chunk 4 -> 1 (`cpu-opt-conv-chunk`)
+
+The three conv node loops (forward, receiver pass, sender pass) take one node per dynamic-schedule grab instead
+of four (`TM_CONV_CHUNK`, default 1). At 40 atoms there were only 10 chunks of 4 nodes for 16 threads; a node is
+~74 edges of a few microseconds each, so one node per grab costs nothing measurable. Results are bit-identical
+(every node's sums are its own). Ice Lake Xeon 8360Y, one socket pinned, MACE-OMAT-0 medium, SrTiO3, graph-only
+with forces and virial, median ms of two interleaved rounds (job 61324156, base = main at 6f4caaf):
+- 40 atoms: fp32 16 threads 5.90-6.40 -> 4.61-4.67 (-24%), 8 threads 7.14-7.21 -> 6.04-6.12 (-15%), 4 threads
+  9.26-9.84 -> 9.17-9.21 (-3%); fp64 16 threads 9.71-9.78 -> 8.00-8.37 (-16%), 8 threads 12.2-13.0 -> 10.3-10.9 (-16%).
+- 320 atoms, 16 threads: fp32 19.60-19.69 -> 19.20-19.44 (-1.5%), fp64 33.96-35.24 -> 33.78-34.02 (-1.5%).
+- 1080 and 10985 atoms (4-16 threads) and every size at one thread: within run-to-run noise (-0.8% to +0.6%).
+- Re-check with three interleaved rounds (job 61330463, also `TM_CONV_CHUNK=4` on the same build): 40 atoms 16 threads
+  fp32 6.01-6.41 -> 4.51-4.60 (-28%; chunk 4 of the same build 5.82-6.34), fp64 9.94-10.59 -> 8.22-8.34 (-21%);
+  320 atoms 16 threads -1.6% (fp32) / -3.1% (fp64); one thread: chunk 1 and chunk 4 of the same build within 0.5%
+  at 40 and 320 atoms (the base's 47.3-52.7 ms at 40 atoms fp64 is process-to-process variance). `bench.suite`
+  cpu.json (one thread except graph-64-4threads): within +-2.4% except graph-64-rebuild +4.6% (one-thread case,
+  where the chunk does not matter; that case measured 7.43-7.50 ms on main in job 61329957) and wide-64 -6.6%.
+- Gates: CPU suite (`-m "not cuda and not slow"`) under the default ISA (v4), `TM_ISA=base` and `TM_ISA=v3`: 2358
+  passed, 96 skipped, 2 failed each (`tests/native/test_cuda_compile.py`, `tests/native/test_cuda_math.py`, which
+  compile `cpp/src/cuda` headers and do not include the CPU conv); `tests/qualification/test_q1_parity.py` 73
+  passed, 2 skipped.
+
 ### Fused integrator kernels in the MD step graphs (`small-cells`, W3/W4)
 
 A100-80, MACE-OMAT-0 medium, NVT Langevin 1 fs, skin 0.5 A, interleaved A/B in one job (`TM_MD_FUSED=0` against the default; ms per MD step,

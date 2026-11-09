@@ -66,9 +66,9 @@ struct WeightSource {
   }
 };
 
-// Chunk of nodes per dynamic-schedule grab in the conv node loops (TM_CONV_CHUNK, #23 residual; was 16).
-// Smaller chunks shorten the tail when a thread has only a few chunks of work (1080 atoms / 16 threads = 4
-// chunks of 16).
+// Chunk of nodes per dynamic-schedule grab in the conv node loops (TM_CONV_CHUNK, #23 residual; was 16, then 4).
+// Smaller chunks shorten the tail when a thread has only a few chunks of work (40 atoms / 16 threads = 10
+// chunks of 4); a node is ~74 edges of several microseconds each, so one node per grab costs nothing.
 #ifdef TURBOMACE_OPENMP
 #define TM_CONV_FOR(c) TM_PRAGMA(omp parallel for schedule(dynamic, c))
 #else
@@ -78,7 +78,7 @@ inline int conv_chunk() {
   static const int c = [] {
     const char* v = std::getenv("TM_CONV_CHUNK");
     const int x = v ? std::atoi(v) : 0;
-    return x > 0 ? x : 4;
+    return x > 0 ? x : 1;
   }();
   return c;
 }

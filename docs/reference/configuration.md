@@ -145,6 +145,7 @@ Set these before starting Python (they are read once per process).
 | `TM_H_ALLOC=1` | CUDA, host offload: the pinned buffer from `cudaHostAlloc` (the earlier rule) instead of `posix_memalign` + parallel first touch + `cudaHostRegister(Mapped)` (`hk_pinned_alloc`; `h_host_reg`, `h_release_pinned`). 24.1M atoms fp32 first call 119 -> 89.9 s with this and the next row (A/B) |
 | `TM_TILE_RESERVE_GB=x` | CUDA: reserve kept free by the first-call tile growth near the limit (`choose_tile_rows`, default 1, was 2: the estimate was 0.3 GiB off the measured free memory at 24.1M atoms, and the 2 GiB kept the first call at 16k-row tiles; the growth takes half of what is left above the reserve; A/B) |
 | `TM_NL_BYTES_PER_EDGE=n` | CUDA `compute()`, `md` rebuilds from 2^20 atoms: bytes per edge assumed for the next neighbour list when deciding whether the engine's workspace fits beside it (default 64; tuning only, see `TM_NL_RELEASE`). |
+| `TM_CONV_CHUNK=n` | CPU: nodes per dynamically scheduled chunk of the convolution's node loops (default 1). Larger chunks only make the last threads wait longer on small systems; tuning only. |
 | `TM_REX_MB=n` | CPU, exact radial network: largest per-edge weight store in MB (default a quarter of the physical memory); above it a slower path that stores nothing is used. |
 | `TM_EEQ_MAX_BYTES=n` | CPU D4 dispersion: largest dense charge-model matrix (default half of the physical memory); above it `RuntimeError`. |
 | `TM_TIMING=1` | Metal: one line per call with host, encoding and GPU times. |
