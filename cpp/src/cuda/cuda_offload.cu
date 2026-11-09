@@ -257,6 +257,21 @@ int64_t CudaEngineImpl::h_held() const {
   return s + int64_t(h_tmp.n);
 }
 
+namespace {
+void* hk_pinned_alloc(size_t bytes, int device, unsigned flags = cudaHostRegisterDefault);
+}  // namespace
+
+void CudaEngineImpl::h_release_pinned() {
+  if (h_host_reg) {
+    cudaHostUnregister(h_host);
+    std::free(h_host);
+  } else {
+    cudaFreeHost(h_host);
+  }
+  h_host = nullptr;
+  h_host_reg = false;
+}
+
 // Room for `bytes` of pinned host memory (counting what the offload already holds), keeping 4 GiB or a tenth free.
 bool CudaEngineImpl::h_host_room(int64_t bytes) const {
   const int64_t avail = host_available();
@@ -271,7 +286,16 @@ bool CudaEngineImpl::h_ensure_host(int64_t bytes) {
   if (!h_host_room(bytes)) return false;
   h_free_host();
   void* p = nullptr;
-  if (cudaHostAlloc(&p, std::max<size_t>(size_t(bytes), 16), cudaHostAllocMapped) != cudaSuccess) {
+  // posix_memalign + parallel first touch + cudaHostRegister (as the host keep): the 64 GB at 24M atoms took about 10 s of
+  // the first call with cudaHostAlloc; TM_H_ALLOC=1 keeps cudaHostAlloc (A/B)
+  static const bool old_alloc = env_flag("TM_H_ALLOC");
+  const size_t abytes = std::max<size_t>(size_t(bytes), 16);
+  bool reg = false;
+  if (!old_alloc) {
+    p = hk_pinned_alloc(abytes, device, cudaHostRegisterMapped);
+    reg = p != nullptr;
+  }
+  if (!p && cudaHostAlloc(&p, abytes, cudaHostAllocMapped) != cudaSuccess) {
     (void)cudaGetLastError();  // not sticky: the call plans without the offload
     if (env_flag("TM_DEBUG"))
       fprintf(stderr, "host offload: pinned allocation of %.2f GiB failed\n", double(bytes) / 1073741824.0);
@@ -280,9 +304,15 @@ bool CudaEngineImpl::h_ensure_host(int64_t bytes) {
   void* d = nullptr;
   if (cudaHostGetDevicePointer(&d, p, 0) != cudaSuccess) {
     (void)cudaGetLastError();
-    cudaFreeHost(p);
+    if (reg) {
+      cudaHostUnregister(p);
+      std::free(p);
+    } else {
+      cudaFreeHost(p);
+    }
     return false;
   }
+  h_host_reg = reg;
   h_host = static_cast<fp*>(p);
   h_host_dev = static_cast<fp*>(d);
   h_host_n = n;
@@ -293,7 +323,7 @@ bool CudaEngineImpl::h_ensure_host(int64_t bytes) {
 void CudaEngineImpl::h_free_host() {
   if (stream) CK(cudaStreamSynchronize(stream));  // nothing may still read or fill these
   if (h_stream) CK(cudaStreamSynchronize(h_stream));
-  if (h_host) CK(cudaFreeHost(h_host));
+  if (h_host) h_release_pinned();
   h_host = h_host_dev = nullptr;
   h_host_n = 0;
   for (auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd,
@@ -559,7 +589,7 @@ void CudaEngineImpl::hk_select() {
 namespace {
 // Page-locked host memory of `bytes`: aligned allocation (transparent huge pages where allowed), first touch split
 // over several threads, then cudaHostRegister on `device`; nullptr on failure.
-void* hk_pinned_alloc(size_t bytes, int device) {
+void* hk_pinned_alloc(size_t bytes, int device, unsigned flags) {
   void* p = nullptr;
   if (posix_memalign(&p, size_t(2) << 20, bytes) != 0) return nullptr;
 #ifdef MADV_HUGEPAGE
@@ -575,7 +605,7 @@ void* hk_pinned_alloc(size_t bytes, int device) {
       if (b > a) std::memset(static_cast<char*>(p) + a, 0, b - a);
     });
   for (auto& t : th) t.join();
-  if (cudaSetDevice(device) != cudaSuccess || cudaHostRegister(p, bytes, cudaHostRegisterDefault) != cudaSuccess) {
+  if (cudaSetDevice(device) != cudaSuccess || cudaHostRegister(p, bytes, flags) != cudaSuccess) {
     (void)cudaGetLastError();
     std::free(p);
     return nullptr;
@@ -612,7 +642,13 @@ bool CudaEngineImpl::hk_ensure_host(int64_t elems) {
   if (hk_state.load() == 1) return false;  // still being prepared
   if (hk_fail_n && size_t(elems) >= hk_fail_n) return false;
   const size_t bytes = std::max<size_t>(size_t(elems) * sizeof(fp), 16);
-  const bool sync = hk_mode == 1 || bytes <= (size_t(4) << 30);
+  // The pinned buffer is allocated at once, so the first call keeps (W2 close-out: 10.0M atoms first call 32.9 -> 30.8 s,
+  // second call 29.2 -> 27.9 s, no replay while a background thread prepares it); TM_HK_SYNC=0: the background thread
+  static const bool hk_sync_env = [] {
+    const char* v = std::getenv("TM_HK_SYNC");
+    return !(v && v[0] == '0');
+  }();
+  const bool sync = hk_mode == 1 || bytes <= (size_t(4) << 30) || hk_sync_env;
   hk_free_host();  // (too small: given back before the new one is made)
   if (sync) {
     void* p = hk_pinned_alloc(bytes, device);

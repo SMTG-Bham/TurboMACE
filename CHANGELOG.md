@@ -4,6 +4,38 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### W1/W2 close-out: first calls near and above 10M atoms, counts-only MD graph, regression tests (`w1w2-close`)
+
+Measured on main 9d66811 first (A100-80, MACE-OMAT-0 medium SrTiO3, `compute()` with a new list every call; jobs 61258082,
+61258823, 61259292): fp64 runs 13.0M atoms (arena 80.4 GB with 1k-row tiles, 6.42 KB/atom of device peak including
+everything, 6.49 at 12.5M, 6.74 at 12.0M; 13.5M is out of memory), below the 6.5 KB/atom target; fp32 25.0M atoms for any number of calls
+(3.33 KB/atom peak, 3.0 arena), 25.74M atoms one call only (the second is out of memory, before and after this change).
+Speed at 0.5 and 0.95 of capacity: fp32 12.86M 3.11e5, 24.42M 2.78e5 atom-steps/s; fp64 6.53M 1.79e5, 12.39M 1.41e5.
+
+- **Pinned buffers are allocated at once** (`TM_HK_SYNC=0` restores the background thread). The host keep's buffer above 4 GiB was
+  prepared on a thread while the first calls replayed, and the call after it was adopted re-planned with a larger arena (plan
+  1.45 s). 10.0M atoms fp32: first call 32.9 -> 30.8 s, second 29.2 -> 27.9 s (jobs 61262379, 61265682).
+- **The host offload's buffer uses `posix_memalign` + parallel first touch + `cudaHostRegister(Mapped)`** like the host keep, not
+  `cudaHostAlloc` (`TM_H_ALLOC=1` restores it). With the next item, the first call at 24.1M atoms 119 -> 89.9 s (steady 84.9 s;
+  25.0M 127 -> 109 s, steady 90.3 s; 25.74M 160.7 -> 151.0 s; job 61267295).
+- **First-call tile growth near the limit keeps a 1 GiB reserve, not 2** (`TM_TILE_RESERVE_GB`): at 24.1M atoms the estimate was 0.3 GiB off the
+  measured free memory, and the 2 GiB left the first call at 16k-row tiles where the regrow chose 32k.
+- **Counts-only graph for MD/relax rebuilds** (`graph_inputs`, `build_graph` in `_driver_graph.py`): from 2^21 atoms (always tiled)
+  the skin search only counts degrees and the engine regenerates every tile's edges (`TM_MD_REGEN=1` always, `0` never; from
+  2^20 atoms as `compute()` decides). It is also faster per step: 10.0M atoms fp32 30.83 -> 28.99 s per MD step (+6.4%; the
+  "4% slower" of `TM_MD_REGEN` was against the stored path before the counts-only graph, and rebuilds are rare: none in the
+  timed steps). MD capacity: stored edges fail at 16M atoms (2 of 3 runs), counts-only runs 20.1M atoms (70.5 s per step;
+  jobs 61267873, 61269934). Beyond about 22M atoms the skin list has more edges than int32 holds (2.2e9 at 22M): a clear error now
+  names the edge count (it said "invalid species, system or atom count"). Test `test_cuda_md_counts_only_graph_matches_stored_edges`.
+- **Indexing audit above 2^31 flat feature elements** (dynamic): a perfect SrTiO3 crystal gives every atom of a species the same
+  energy and zero forces: 4.5M fp32 atoms (2.3e9 elements; energies equal to 3e-6 eV, forces below 6e-6 eV/A), 25.0M fp32 (1.3e10 elements; 2.2e-6,
+  5e-6), 12.5M fp64 (6.4e9; 2e-13, 1e-12; job 61259292). Test `test_indexing_above_two_to_the_31_flat_feature_elements` (slow).
+- **Tests** (`tests/backends/cuda/test_cuda_owned_graph.py`): engine-owned graph and int32 image shifts against Cartesian shifts
+  (int8 and int32 packing, strained cell, contract errors), `TM_DEVICE_GRAPH_EDGES=1` against the host build (bit identical,
+  tiled and untiled), tiled runs under NVRTC and `TM_JIT=0` (agree, deterministic), automatic tiling under a memory hog.
+- Not kept / not needed: exact-radial fusion (the default spline radial has no per-edge weights; the exact path only exists for
+  models over the spline budget), bf16 at rest (earlier negative result stands). The fp32 capacity on A100-80 stays 25.0M atoms for repeated calls.
+
 $1### Tiled gH buffer in receiver blocks, one room for every chooser (`room-fp64`)
 
 - **gH buffer inside a tile.** fp64 at 1M atoms is tiled (32768 rows) and a tile's gH rows (10.75 GiB) did not fit beside
