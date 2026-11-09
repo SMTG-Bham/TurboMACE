@@ -11,7 +11,14 @@ Packages (key -> environment script in ``scripts/cluster/envs/``):
   mt       mace-torch (e3nn); scope ``graph`` (model forward on a prebuilt batch) or ``ase`` (MACECalculator)
   mt-cueq  mace-torch + cuEquivariance (enable_cueq); same scopes as mt
   sx-cap, sx-thr  Symmetrix-XL 0.1.1, execution_profile capacity / speed; scope ``ase`` only (no graph entry point)
+  mt-cueq13, mt-oeq  mace-torch 0.3.17 + cuEquivariance 0.13 / OpenEquivariance 0.8 (pip torch, env ``cueq13``)
+  sx012-cap, sx012-thr  Symmetrix-XL 0.1.2 (env ``sx012``), as sx-cap / sx-thr
   ref      mace-torch fp64 reference (not timed): writes the fidelity reference arrays
+
+Output: ``bench/baselines/plan-2026-11`` unless ``TM_BENCH_OUT`` names another directory (the competitor matrix
+uses ``bench/baselines/compete-2026-11``); ``TM_BENCH_DEVICE`` labels the device (default ``A100-80``).
+Every record also has ``setup_s`` (building the calculator/model) and ``first_call_s`` (the first evaluation,
+including JIT compilation and table builds).
 
 Fidelity: before timing, energy, forces and stress of the SAME structure are compared with the mace-torch fp64
 reference (cached in ``bench/plan/cache``). Gate (``fidelity.ok``): energy/atom <= 1e-3 eV (fp32) / 1e-6 (fp64),
@@ -38,7 +45,8 @@ os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]  # worktree root
-OUT_DIR = ROOT / "bench" / "baselines" / "plan-2026-11"
+OUT_DIR = Path(os.environ.get("TM_BENCH_OUT") or ROOT / "bench" / "baselines" / "plan-2026-11")
+DEVICE = os.environ.get("TM_BENCH_DEVICE", "A100-80")
 ENVS = ROOT / "scripts" / "cluster" / "envs"
 CACHE = HERE / "cache"
 TM = Path("/rds/projects/s/scanlodo-sse-workflows/TurboMACE")
@@ -48,7 +56,7 @@ TOL = {"fp32": (1e-3, 5e-3, 5e-4), "fp64": (1e-6, 1e-6, 1e-6)}
 MODELS = {
     "omat0": dict(mt=TM / "models/mace-omat-0-medium.model", tm=TM / "omat.tmace", sx=TM / "sxl/omat.json",
                   elements=(38, 22, 8)),
-    "mpa0": dict(mt=TM / "models/mace-mpa-0-medium.model", tm="program", sx=CACHE / "sxjson/mpa0.json",
+    "mpa0": dict(mt=TM / "models/mace-mpa-0-medium.model", tm=TM / "models/mpa0.tmace", sx=CACHE / "sxjson/mpa0.json",
                  elements=(38, 22, 8)),
     "mp0b3": dict(mt=Path("/rds/projects/s/scanlodo-sse-workflows/Li-S-N/mace/foundation_models/mace-mp-0b3-medium.model"),
                   tm="program", sx=CACHE / "sxjson/mp0b3.json", elements=(38, 22, 8)),
@@ -56,7 +64,10 @@ MODELS = {
     "off23m": dict(mt=TM / "models/MACE-OFF23_medium.model", tm=TM / "models/off_medium.tmace", sx=CACHE / "sxjson/off23m.json", elements=(1, 6, 8)),
 }
 ENV = {"tm": "tm", "mt": "tm", "ref": "tm", "mt-cueq": "cueq", "sx-cap": "sx", "sx-thr": "sx",
-       "ase-tm": "tm", "ase-mt": "tm", "ts-tm": "tm", "ts-mt": "tm"}
+       "ase-tm": "tm", "ase-mt": "tm", "ts-tm": "tm", "ts-mt": "tm",
+       "mt-cueq13": "cueq13", "mt-oeq": "cueq13", "sx012-cap": "sx012", "sx012-thr": "sx012"}
+SX_PACKAGES = ("sx-cap", "sx-thr", "sx012-cap", "sx012-thr")
+MT_PACKAGES = ("mt", "mt-cueq", "mt-cueq13", "mt-oeq")
 KEYS = ("row", "package", "model", "device", "precision", "structure", "spec", "atoms", "batch", "outputs", "scope",
         "threads", "variant")
 
@@ -151,7 +162,7 @@ def provenance(pkg):
     if torch.cuda.is_available():
         p["gpu"] = torch.cuda.get_device_name(0)
         p["driver"] = sh("nvidia-smi --query-gpu=driver_version,clocks.sm,clocks.mem --format=csv,noheader | head -1")
-    for name in ("mace-torch", "symmetrix-xl", "cuequivariance", "cuequivariance-torch", "e3nn"):
+    for name in ("mace-torch", "symmetrix-xl", "cuequivariance", "cuequivariance-torch", "openequivariance", "e3nn"):
         try:
             p[name] = md.version(name)
         except Exception:
@@ -333,7 +344,7 @@ def build_tm(case):
     return call, "cuda", result
 
 
-def _mace_calc(case, cueq):
+def _mace_calc(case, cueq, oeq=False):
     import torch
     from mace.calculators import MACECalculator
 
@@ -342,7 +353,8 @@ def _mace_calc(case, cueq):
     if (case.get("variant") or {}).get("tf32"):
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
-    return MACECalculator(model_paths=str(m["mt"]), device="cuda", default_dtype=dt, enable_cueq=cueq)
+    kw = dict(enable_oeq=True) if oeq else {}
+    return MACECalculator(model_paths=str(m["mt"]), device="cuda", default_dtype=dt, enable_cueq=cueq, **kw)
 
 
 def ase_runner(at, calc, want_f, want_s):
@@ -365,7 +377,7 @@ def ase_runner(at, calc, want_f, want_s):
     return call, "wall", result
 
 
-def build_mt(case, cueq=False, force_dtype=None):
+def build_mt(case, cueq=False, force_dtype=None, oeq=False):
     import numpy as np
     import torch
     from mace import data as mace_data
@@ -373,7 +385,7 @@ def build_mt(case, cueq=False, force_dtype=None):
 
     if force_dtype:
         case = {**case, "precision": force_dtype}
-    calc = _mace_calc(case, cueq)
+    calc = _mace_calc(case, cueq, oeq)
     ats = structure_batch(case)
     want_f, want_s = outputs_flags(case)
     if case["scope"] == "ase":
@@ -407,12 +419,15 @@ def build_sx(case, profile):
     import numpy as np
 
     m = resolve(case["model"])
-    if m["sx"] is None or not Path(m["sx"]).exists():
-        raise Unsupported("Symmetrix JSON not available for this model (symmetrix_extract_mace produced none)")
+    # each Symmetrix release extracts its own JSON (sxjson012/<model>.json for 0.1.2, see bench/plan/sx_extract.sh)
+    sx = CACHE / "sxjson012" / f"{case['model']}.json" if case["package"].startswith("sx012") else m["sx"]
+    if sx is None or not Path(sx).exists():
+        raise Unsupported(f"Symmetrix JSON not available for this model ({sx})")
     from symmetrix import Symmetrix
 
-    calc = Symmetrix(str(m["sx"]), dtype="float32" if case["precision"] == "fp32" else "float64", use_kokkos=True,
-                     execution_profile=profile)
+    kw = (case.get("variant") or {}).get("sx_kw") or {}
+    calc = Symmetrix(str(sx), dtype="float32" if case["precision"] == "fp32" else "float64", use_kokkos=True,
+                     execution_profile=profile, **kw)
     ats = structure_batch(case)
     want_f, want_s = outputs_flags(case)
     if case["scope"] != "ase":
@@ -521,12 +536,14 @@ def build(case):
         return build_ts_tm(case)
     if pkg == "ts-mt":
         return build_ts_mt(case)
-    if pkg == "mt-cueq":
+    if pkg in ("mt-cueq", "mt-cueq13"):
         return build_mt(case, cueq=True)
+    if pkg == "mt-oeq":
+        return build_mt(case, oeq=True)
     if pkg == "ref":
         return build_mt({**case, "scope": "graph", "precision": "fp64", "batch": 1}, force_dtype="fp64")
-    if pkg in ("sx-cap", "sx-thr"):
-        return build_sx(case, "capacity" if pkg == "sx-cap" else "speed")
+    if pkg in SX_PACKAGES:
+        return build_sx(case, "capacity" if pkg.endswith("-cap") else "speed")
     raise ValueError(pkg)
 
 
@@ -559,7 +576,15 @@ def worker(case):
     print("affinity cpus:", len(os.sched_getaffinity(0)), flush=True)
     try:
         resolve(case["model"])
+        t0 = time.perf_counter()
         call, kind, result = build(case)
+        rec["setup_s"] = time.perf_counter() - t0
+        if case["package"] != "ref":
+            t0 = time.perf_counter()
+            call()
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            rec["first_call_s"] = time.perf_counter() - t0
         if case["package"] == "ref":
             e, f, s = result()
             CACHE.mkdir(parents=True, exist_ok=True)
@@ -646,16 +671,14 @@ def driver(a):
                 for batch in batches:
                     for pkg in pkgs:
                         if pkg.startswith("sx") and prec == "fp64" and a.skip_sx_fp64:
-                            pass
+                            continue
                         scope = a.scope if not pkg.startswith("sx") else "ase"
-                        if pkg.startswith("sx") and scope != "ase":
-                            scope = "ase"
                         if pkg in a.skip_after_fail:  # package already failed/oom at a smaller size
                             continue
-                        case = dict(row=a.row, package=pkg, model=a.model, device="A100-80", precision=prec,
+                        case = dict(row=a.row, package=pkg, model=a.model, device=DEVICE, precision=prec,
                                     structure=a.structure, spec=spec, atoms=n, batch=batch, outputs=out,
                                     scope=scope, threads=None)
-                        if pkg in ("tm", "mt", "mt-cueq") and scope == "ase":
+                        if (pkg == "tm" or pkg in MT_PACKAGES) and scope == "ase":
                             case["scope"] = "ase" if pkg != "tm" else "e2e"
                         if pkg == "ase-tm":
                             case["scope"] = "ase"

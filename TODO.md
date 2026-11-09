@@ -22,6 +22,8 @@ notebook up to early November 2026.
 - [ ] Tag a first release (0.1.0) and turn the "Unreleased" section of `CHANGELOG.md` into its entry.
 
 ## Needed to back the accuracy and speed claims
+- [ ] **Competitor matrix follow-ups** (`bench/baselines/compete-2026-11`, 9 Nov): multi-GPU scaling (`domains=`, LAMMPS) and MP-0a on a polycrystal against
+      Symmetrix-XL; capacity sustained over 100 MD steps; ALCHEMI on the same GPU (needs an NGC NIM container); Symmetrix-XL tiled mode (aborts on our install: check flags with its authors' docs); ML-IAP + cuEquivariance row (1e3-3e3 atom-steps/s, probably misconfigured); cold first call (4.2 s against Symmetrix 3.2 s at 40,000 atoms: NVRTC); `compute()` floor at 135-1080 atoms (1.4-1.5x Symmetrix); 64-bit edge indices (water stops at 27.9M atoms).
 - [ ] Run real trained models, not only synthetic ones: MACE-MP-0 small, OFF23, a
       real multihead model, a real embedding-spec model (OMOL) or NonLinear block. Check accuracy against
       mace-torch and speed on CPU, CUDA and Metal. (MPA-0 medium: `tests/parity/test_mace_mpa.py` on CPU/CUDA
@@ -180,10 +182,35 @@ notebook up to early November 2026.
       location buffer (row index, t, 1/h) written by a small kernel per pass group, 4-5% per call from 10k atoms.
       A first version where the forward kernel wrote it (graph-sized per conv, untiled only, read by the backward
       passes) gave 2.3-4% (102k fp32 272.4 -> 266.1 ms); reading it in the forward pass too doubled the gain.
-      Left open: one location pass per call instead of per pass group (needs a graph-sized buffer per conv layer
+      Dropped (0.3% of the call, see below): one location pass per call instead of per pass group (needs a graph-sized buffer per conv layer
       from its forward to its backward), and the `edge_sum`/`node_div` locates of density blocks (their own
       radial). Not tried: species-pair grouping (rows are 20-40 KB, L1 holds a few, and sorting edges by row lost the gathers'
       locality before).
+      Tried and not kept (round 6, `conv-knots`, A100-80, OMAT-0 medium SrTiO3 102k atoms, compute() with a new
+      neighbour list per call, error against fp64 `radial="exact"` on 1080 atoms rattled 0.15 A; scripts in
+      `scratch/2026-11/dev/conv-knots`, jobs 61231165/61231250/61231404/61231576). (1) Coarser tables: the
+      default `spline_tol=1e-7` builds 1413 intervals per pair table on average (6 pair tables x 1794 columns,
+      about 232 MB in fp32). fp32 ms per call / max force error eV/A /
+      max stress error eV/A^3 by `spline_tol`: 1e-7 226.1 / 8.7e-6 / 1.8e-8; 3e-7 223.1 / 8.1e-6 / 2.7e-8; 1e-6
+      221.7 / 1.0e-5 / 2.3e-8; 3e-6 218.7 / 2.2e-5 / 3.7e-8; 1e-5 217.7 / 8.3e-5 / 5.7e-8; 1e-4 216.8 / 7.7e-4 /
+      5.4e-7; 1e-3 222.8 / 9.2e-3. fp64 (ms / dF / dS): 1e-7 429.8 / 1.4e-6 /
+      1.7e-9; 1e-6 427.0 / 7.3e-6 / 4.6e-9; 1e-5 422.9 / 8.4e-5 / 3.7e-8; 1e-4 423.0 / 7.7e-4 / 5.6e-7. A table
+      1000x coarser (about Symmetrix-XL's knot count) buys 4.1% (fp32) / 1.5% (fp64) at 100x the accuracy target;
+      the in-target 1e-6 buys 1.9% (fp32; its force error already sits at the 1e-5 fp32 test limit)
+      and 0.6% (fp64, 7x over the fp64 force limit). `TM_PAIR_SEGS` 32/64/256 and `TM_PAIR_GRID=0`
+      move the call by under 0.3% (224.3 / 223.3 / 224.3 vs 223.7 at 128 segments; shared grid 224.9). So the
+      cost is the coefficient bytes read per edge (about 20 KB, independent of the interval count), not table
+      residency; the default tolerance stays. (2) E22: two channels per thread already is the default in the
+      receiver and sender passes (the fp64 receiver takes one, PR #68);
+      the forward with `TM_FWD_CPT=2`: fp32 224.2 -> 229.3 ms (+2.3%), fp64 429.4 -> 423.2 (-1.4%): below the 5%
+      bar. fp64 `TM_RECV_CPT=2` 477.2 (+11%), `TM_SEND_CPT=2` 430.0, `TM_CONV_SPLIT=0` 476.6, `=1` 527.9,
+      `TM_CONV_SPLIT_K=3` 430.7, `TM_CONV_SPLIT_PASSES=rs` 430.4. (3) Register caps (`__maxnreg__` injected in the
+      NVRTC source of one pass, layer-2 fp64 forward/receiver/sender 174/252/176 registers, fp32 108/168/139):
+      fp64 receiver 168 / 128 / 192: 438.4 / 493.8 / 444.7 ms vs 429.4; forward 128 / 96: 432.4 / 489.5; sender 96:
+      429.3. fp32 receiver 128 / 144: 248.1 / 248.5 vs 224.3; forward 80: 226.6; sender 96 / 112: 224.9 / 224.3.
+      Spilling costs more than the occupancy buys, so the register allocation stays at the compiler's choice
+      (code reverted). (4) One spline-location pass per call: `k_conv_loc` is 0.56 ms of 216.6 ms (0.3%) at
+      102k fp32 (profile-r5), so removing three of its four launches cannot reach 1%: dropped from the open list.
       Tried and not kept (W3 round 5, factored radial, plan "Ideas taken from competitors" item 2): spline the
       last hidden layer (64 wide) and form each edge's weights as h(r) W_last in the conv kernels. Eligible on
       every real model checked (MACE-OMAT-0, MPA-0, OFF23 small/medium: e3nn FullyConnectedNet, last layer
@@ -199,6 +226,29 @@ notebook up to early November 2026.
       add the same per-edge h W work (the receiver also needs dE/dh = W gw for dE/dr). Even 3xTF32 or fp64 DMMA
       tensor cores (floors ~24 ms fp32, ~64 ms fp64 for the layer-2 forward's h W) cannot recover more than the
       12-19% the coefficient loads cost. Not worth pursuing on these models.
+      Tried and not kept (W3 round 7, `fp64-dmma`, fp64 DMMA `mma.sync.m8n8k4.f64` in the conv; analysis plus
+      upper-bound timing, no kernel written). Structure (OMAT-0 medium, A100-80, 102k atoms, 7.55M edges, call
+      430 ms, conv 78%): layer 2 has 10 paths, 86 CG entries, 76 (path, m1, M) pairs, 22 (path, m1) rows and 40
+      (path, M) outputs per edge and channel (layer 1: 4 paths, 16 entries); weights are channel-diagonal
+      (out[u,M] = sum w[p,u] A[M,(p,m1)] h[u,m1], A = CG.Y per edge), so a tensor-core tile needs K = (p, m1) <= 22
+      and M <= 16 with 76/352 = 22% of the dense A nonzero (block-dense per path, 8x4 tiles of path blocks 1x1..7x3),
+      i.e. 6 to 12 DMMAs per 8 channels per edge, 12-24 SMSP clocks per channel: no better than the 27-29 clocks
+      of the FMA code for the whole contraction (the 2x DMMA rate is lost to padding). The receiver's channel
+      reductions (gY, gr) as tensor products with K = channels need a second GEMM for dw and come to about the
+      time of the whole kernel with the contraction removed. Bound experiment (temporary `TM_DMMA_X` modes in the
+      NVRTC generators, wrong results, contraction taken as free but B-build w*h, spline evaluation, loads and
+      reductions kept; jobs 61258317 base, 61258666): 102k fp64 kernel ms base -> contraction free: forward (2 layers)
+      113.7 -> 86.7, receiver+gh (layer 2) 138.9 -> 90.4, receiver (layer 1) 56.3 -> 25.9, whole call 430.4 -> 324.6
+      (-24%, the ceiling for any tensor-core scheme); C=256 (synthetic, 20k atoms) 178.1 -> 134.5. But removing only
+      the per-thread c(m1,M) = sum cg*y multiplies (86 redundant FP64 multiplies per edge and channel, same for
+      all lanes; `TM_DMMA_X=1`) already gives the whole forward gain (113.7 -> 87.1; the z/acc FMAs cost nothing
+      visible, hidden under the loads), and in the receiver it gives 2 ms. So the forward's remaining cost is the
+      spline loads and evaluation, which DMMA cannot touch, and the DMMA-recoverable part is the c multiplies,
+      at most 26 ms = 6% of the call. Delivering c from shared memory or a per-edge buffer (38 LDS.128 per warp
+      and edge instead of 76 DMULs, 608 B/edge of buffer, 4.6 GB at 102k atoms) is expected to keep half of
+      that (about 2-3% of the call, under the gate), E22 (two channels per thread, which halves the c cost)
+      was measured no faster before. Nsight counters are not permitted on BlueBEAR (ERR_NVGPUCTRPERM, job
+      61258483), so pipe utilisation was not measured directly. No DMMA kernel built; code reverted.
 - [ ] Multi-system batches with tiling are covered by the variant checks only on small systems; check
       per-system virials of large tiled batches.
 
@@ -355,7 +405,7 @@ this section; the finished parts are in `CHANGELOG.md`.
   counted on call 2 (some buffer outside `room_held`); harmless at the margins in use. The graph arrays that exist on
   every call (sender, receiver, edge permutation, image shifts) are counted only by the untiled gH chooser, as before:
   counting them in the others changes no choice, and dropping them there lost the buffer at 1M fp32 (2.60 vs 2.27 s).
-- two channels per thread in the conv kernels (E22 above);
+- (measured, round 6: already the default in the receiver and sender passes; forward 2 channels is -1.4% fp64 / +2.3% fp32; see the conv-knots entry above) two channels per thread in the conv kernels (E22 above);
 - fusing the small elementwise kernels (add, act, bias, energy axpys) into their neighbours was not tried (W3): at
   1080 atoms they are a few us each (fwd add 0.007, act 0.007 ms) and the 70 non-GEMM, non-conv kernels together
   0.72 ms fp32 including geometry, symcon and the neighbour list; under graph replay (below 1280 atoms) their
@@ -461,6 +511,25 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
   and an event's cost was mostly fixed (launches, syncs, `prepare_graph` 0.5 ms), so splicing could only pay if the
   event cost scaled with the rebuilt atoms; it would need an engine-side graph splice and a device-side search
   without host syncs. Not built. The cheap part (host preparation) was the real cost, see above.
+- Tried and not kept (W4 round 9, `skin-bound`, A100, MACE-OMAT-0 medium, 256 structures, ExpCell/NoCell, interleaved A/B in one process after a full
+  warm-up run, median of 3-4 runs; jobs 61314510, 61316597 on fast nodes): a tighter, rigorous skin bound. (a) Strain term `max(0, 1 - sigma_min(C0^-1 C))`
+  instead of the Frobenius `||C0^-1 C - I||_F` (proof: `|d| >= sigma_min |d0| - 2u` for a pair left out of the list; closed-form smallest eigenvalue of
+  `M M^T`, ~25 elementwise launches, run as a `_graphed` CUDA graph to cost +5 us per check, rounding margin 1e-7 on the eigenvalue; it also lets any
+  expansion pass without a rebuild). (b) `u1 + u2` (the two largest displacements) instead of `2 u1`. Randomised adversarial tests (strained cells, worst
+  pair pushed to the maximum, checked by brute force; strain term against LAPACK) passed; patch kept in
+  `scratch/2026-11/dev/skin-bound/skin-bound-rejected.patch`. Rebuilds per 500 steps with ExpCell: FIRE 149 -> 129 (a), 122 (a+b); L-BFGS fp32 168 -> 127 / 136, fp64
+  126 -> 120 / 113; NoCell unchanged by (a), 120 -> 112 and 145 -> 115 (fp32 L-BFGS) by (b). Throughput: (a) +1.2% FIRE fp32, +1.4% L-BFGS fp32 with ExpCell, 0
+  in fp64 and NoCell; (a+b) 0.6-0.8% with ExpCell, +0.8% and +2.8% NoCell FIRE/L-BFGS fp32, 0 in fp64; MD (SrTiO3 135/320/1080 atoms, 600 K, 2 fs, 1000 steps):
+  NVT unchanged (the fixed-cell path is untouched, ~135-156 rebuilds per 1000 steps, 150 -> 140 with (b)), NpT 1-4% SLOWER (the strain term per step) with the
+  same rebuild counts, because the displacement term, not the strain, sets the interval. Each rebuild costs ~7 ms in all (2.5 ms host with the GPU idle:
+  search 1.6, `prepare_graph` 0.4, eager first call 0.5; then ~5 ms more GPU/host overlap-less time on the next step, visible as `since1` steps of 5.5 ms against
+  3 ms), so 20-40 fewer rebuilds should give 5-10%, yet only ~1 ms per avoided rebuild showed (trajectories and refill decisions change with timing).
+  Not kept (<3%, and slower NpT). Other findings: (1) job node matters: `bear-pg0102u16a` ran this benchmark at 4000-4700 structure steps/s against 7900-8000 on
+  `u10a`/`u15a` (FIRE fp32 ExpCell), so A/B numbers from different nodes are not comparable (the sbatch template excludes it now, print `hostname`);
+  (2) Python's cyclic GC is not a cost here (disabled, frozen or high thresholds: same throughput, job 61313869), though a per-step `dict`-recording
+  profiler hook made it look like 130-300 ms pauses; keep profiling hooks allocation-free; (3) the rebuild window is now 2.5 ms of host time (search 1.6 = numpy
+  table build and ~20 launches with one sync, skin reference and `prepare_graph` 0.4, eager call 0.5), nothing cheap is left in it; a device-side bin table
+  (no numpy, no sync) and overlapping the search with the previous step's status read would be the next levers.
 - Refill cost (W4 round 8, job 61259224, fp32, per step window between status reads, host ms): plain step 3.5
   (L-BFGS) / 4.1 (FIRE), rebuild step 7.3 / 8.8, refill step 15.7 / 14.7 (merge 1.6, rebuild 2.0 + 0.6, optimiser 2.1);
   so the ~18 ms L-BFGS estimate was right and a refill costs the same for both optimisers; it is FIRE's estimate

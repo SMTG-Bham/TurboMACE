@@ -1,0 +1,47 @@
+{
+  "title": "Same-hardware competitor matrix (phase 0 of the TurboMACE plan)",
+  "date": "2026-11-09",
+  "turbomace": {"git_rev": "6f4caaf", "branch": "compete-matrix", "contains": "#71-#88", "env": "wt/compete-matrix/.venv-cluster, CUDA 12.6, torch 2.7.1 (BEAR), mace-torch 0.3.16"},
+  "hardware": {"gpu": "NVIDIA A100-SXM4-80GB", "driver": "580.95.05", "partition": "icelake-gpua100_80-shared", "cpus_per_job": 16, "nodes": ["bear-pg0102u29a", "bear-pg0102u30a", "bear-pg0102u10a", "bear-pg0208u11a", "bear-pg0102u15a (competitor T1/T2/B1 of 6-7 Nov)", "bear-pg0102u05a (competitor C1)"]},
+  "model": {"omat0": "MACE-OMAT-0 medium on rattled SrTiO3 (5 n^3 atoms)", "mpa0": "MACE-MPA-0 medium on water (3 k^3 atoms)"},
+  "competitors": {
+    "mt-cueq13": "mace-torch 0.3.17 + cuEquivariance 0.13.0, pip torch 2.15.0+cu132 (venvs/cueq13)",
+    "mt-oeq": "mace-torch 0.3.17 + OpenEquivariance 0.8.0 (venvs/cueq13)",
+    "sx012": "Symmetrix-XL 0.1.2, CUDA 12 sm80 backend, ASE calculator and LAMMPS pair styles (venvs/sx012, sxl/install-cuda-sm80-012)",
+    "torch-sim": "0.6.2 (MaceModel and TorchSimModel)",
+    "mliap": "LAMMPS develop 5c6749b (Kokkos CUDA sm80) + torch 2.5.1 + mace-torch 0.3.15 + cuEquivariance 0.9.1 (venvs/mliap, competitors/lammps-mliap)",
+    "mace-million": "mace-million d07cbda in venvs/mliap, patched LAMMPS (competitors/lammps-mmillion)",
+    "alchemi": "not run (NGC NIM container needs an account and key); published numbers only"
+  },
+  "jobs": {
+    "turbomace_now": {
+      "61290448": "cm-t1: T1 throughput (graph, e2e, fp32/fp64), T2 water graph, B1 batching, X1 control re-runs of the competitors",
+      "61307968": "cm-t2e: T2 water e2e",
+      "61293895": "cm-s1: first call, cold and warm kernel cache",
+      "61293896": "cm-d4: D1 MD and D4 mixed relaxation against torch-sim",
+      "61293897": "cm-l1: LAMMPS tm and Symmetrix at 40k, 975k, 10M atoms",
+      "61293898": "cm-l2: mace-million capacity, chunk 16384",
+      "61298172": "cm-l3: Symmetrix LAMMPS 1.7M-6.7M atoms (no_domain_decomposition)",
+      "61298173": "cm-l4: mace-million chunk 4096",
+      "61298695": "cm-l5: Symmetrix LAMMPS mpi_message_passing + allow_fixed_workspace",
+      "61299707": "cm-l6: mace-million chunk 1024",
+      "61293899": "cm-c1: capacity C1 (tm untiled, tm tiled fp32/fp64) and C2 (water)",
+      "61290391": "cm-plugin: KOKKOS LAMMPS plugin build (CPU)"
+    },
+    "competitors_earlier": {
+      "61139618": "cmp-t1: T1/T2/B1 of mt-cueq13, mt-oeq, sx012 (and the TurboMACE build of 6 Nov, kept in prev-tm-2026-11-06/)",
+      "61139619": "cmp-c1: C1/C2 capacity",
+      "61176574": "cmp-c1t: Symmetrix tiled capacity attempts (C1T)",
+      "61181295": "cmp-s1: Symmetrix first call",
+      "61178004": "cmp-l1: LAMMPS tm/sx (6 Nov build)", "61179277": "cmp-l1b: mace-million, ML-IAP", "61179717": "cmp-l1c: ML-IAP 1080 and 5000 atoms", "61179718": "cmp-l1d: mace-million 10M"
+    }
+  },
+  "files": {
+    "records": "<row>-<package>.jsonl (rows T1 T2 B1 X1 C1 C1T C2 D1 D4)",
+    "tables": "tables.md (python -m bench.plan.compete_report)",
+    "lammps": "L1.txt", "first_call": "S1.txt", "scripts": "jobs/", "previous_turbomace": "prev-tm-2026-11-06/"
+  },
+  "harness": ["bench/plan/common.py", "bench/plan/capacity.py", "bench/plan/probe.py", "bench/plan/compete_drv.py", "bench/plan/compete_report.py", "bench/plan/sx_extract.sh", "scripts/cluster/envs/{tm,sx,cueq,cueq13,sx012,_caches}.sh"],
+  "gates": {"fidelity": "E/atom, max F, max stress against mace-torch fp64 before timing (<= 3000 atoms); fp32 1e-3/5e-3/5e-4, fp64 1e-6/1e-6/1e-6", "capacity": "3 consecutive jittered E+F+S calls, bisected to 3% (tm) / 5%"},
+  "not_done": ["ALCHEMI", "multi-GPU", "MP-0a polycrystal", "capacity over 100 MD steps", "mace-million fp64 and water", "Symmetrix tiled mode (aborts)"]
+}
