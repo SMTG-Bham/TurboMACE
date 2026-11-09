@@ -4,6 +4,18 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Phase 0: same-hardware competitor matrix (`compete-matrix`)
+
+`bench/baselines/compete-2026-11/` (A100-SXM4-80GB, TurboMACE main 6f4caaf with #71-#88; jobs in `manifest.json`): TurboMACE against
+mace-torch + cuEquivariance 0.13, mace-torch + OpenEquivariance 0.8, Symmetrix-XL 0.1.2 (ASE and LAMMPS), mace-million and ML-IAP + cuEquivariance (LAMMPS) and torch-sim
+(competitor builds from the 6-7 Nov run, controls within 7%; ALCHEMI is published numbers only). OMAT-0 medium SrTiO3 fp32: 5.1-5.2e5 atom-steps/s on a prepared graph
+from 5000 atoms (4.1e5 on 6 Nov), 4.9e5 end to end from 200k atoms, 2.2-2.4x Symmetrix (ASE scope) from 5000 atoms and 1.4-1.5x at 135-1080 atoms, 5.7x mace-torch + cuEquivariance
+at 40,000; LAMMPS 4.7-4.8e5 (Symmetrix 2.2e5, mace-million 1.0-1.15e5); capacity 25.3M atoms fp32 and 13.0M fp64 tiled (water 25.7M), untiled 1.6M / 0.85M, against
+Symmetrix 1.04M / 0.73M untiled (its tiled mode aborts on our install), mace-million 4.4-5.3M, mace-torch + cuEquivariance 61k / 29k; batching 5.6x cuEquivariance at 1024 x 60 atoms;
+mixed relaxation with refill 5.4 s for 500 structures against 16.3 s for torch-sim driving TurboMACE. Losses and narrow leads: cold first call at 40,000 atoms 4.2 s against 3.2 s,
+the `compute()` floor at 135-1080 atoms, untiled capacity. Added `bench/plan/{capacity,probe,compete_drv,compete_report}.py`, the `mt-cueq13`/`mt-oeq`/`sx012-*` packages in `bench/plan/common.py`,
+`scripts/cluster/envs/{cueq13,sx012,_caches}.sh`. `docs/performance.md` (capacity line, A100-80 rows) and `docs/guide/large-systems.md` carry the measured numbers.
+
 ### Non-conv kernels at large N, round 2 (`nonconv-2`)
 
 Profile first (A100-80, MACE-OMAT-0 medium SrTiO3, 102k atoms, `compute()` with a new list every call; job 61290115): fp32 call

@@ -22,6 +22,8 @@ notebook up to early November 2026.
 - [ ] Tag a first release (0.1.0) and turn the "Unreleased" section of `CHANGELOG.md` into its entry.
 
 ## Needed to back the accuracy and speed claims
+- [ ] **Competitor matrix follow-ups** (`bench/baselines/compete-2026-11`, 9 Nov): multi-GPU scaling (`domains=`, LAMMPS) and MP-0a on a polycrystal against
+      Symmetrix-XL; capacity sustained over 100 MD steps; ALCHEMI on the same GPU (needs an NGC NIM container); Symmetrix-XL tiled mode (aborts on our install: check flags with its authors' docs); ML-IAP + cuEquivariance row (1e3-3e3 atom-steps/s, probably misconfigured); cold first call (4.2 s against Symmetrix 3.2 s at 40,000 atoms: NVRTC); `compute()` floor at 135-1080 atoms (1.4-1.5x Symmetrix); 64-bit edge indices (water stops at 27.9M atoms).
 - [ ] Run real trained models, not only synthetic ones: MACE-MP-0 small, OFF23, a
       real multihead model, a real embedding-spec model (OMOL) or NonLinear block. Check accuracy against
       mace-torch and speed on CPU, CUDA and Metal. (MPA-0 medium: `tests/parity/test_mace_mpa.py` on CPU/CUDA
