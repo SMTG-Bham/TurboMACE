@@ -38,6 +38,7 @@ chunks for 16 threads. Large systems keep 4. Results are bit-identical, because 
   and `tests/native/test_cuda_math.py`, which compile `cpp/src/cuda` headers with the host compiler and fail the same
   way on main. `tests/qualification/test_q1_parity.py`: 73 passed, 2 skipped. The fixed-1 version passed the same
   gates (jobs 61330463, 61366781).
+
 ### Cold first call: NVRTC programs compiled in parallel from the start of the call, multi-node symcon kernels compiled late (`cold-start`, W3/W4)
 
 Same-hardware matrix of the competitor report (A100-80, MACE-OMAT-0 medium SrTiO3, fresh process, empty kernel cache = cold, first
