@@ -17,7 +17,9 @@ one thread, and `blas::gemm_rows` splits rows only from 128, so the 40-atom forw
   path, then the bias; a backward task keeps the first-writer beta 0. The task lists are kept while the graph's rows and the thread
   count stay the same. One thread takes the earlier loop. Results are bit-identical to `TM_LIN_TASKS=0` (checked at 1 and 16
   threads in the v4, v3 and base modules on SrTiO3 40/320 in both precisions): OpenBLAS 0.3.27 rounds GEMMs of 16 rows and more as it
-  does the whole block.
+  does the whole block. Another BLAS or version may differ at rounding level; `tests/backends/cpu/test_cpu_linear_tasks.py`
+  compares the two loops at 4 threads (periodic elem_linear, l = 2 and bias-readout variants, and the CPU halo case) at a
+  rounding-level tolerance.
 - SrTiO3 graph-only calls, median of three alternating rounds in one exclusive job (61346580), base c125714 -> this branch, ms:
   16 threads fp32 40 atoms 6.22 -> 4.75 (-24%), 135 11.46 -> 8.93 (-22%), 320 19.74 -> 17.91 (-9%), 1080 56.11 -> 53.51 (-5%),
   10985 550.8 -> 531.9 (-3%); fp64 10.05 -> 7.82 (-22%), 19.34 -> 15.37 (-21%), 35.37 -> 32.01 (-10%), 102.49 -> 96.81 (-6%),
