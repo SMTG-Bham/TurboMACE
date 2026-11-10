@@ -6,6 +6,28 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: RPMD rate constants (#66, part)
+
+- **`turbomace.pimd.rpmd_rate`:** Bennett-Chandler RPMD rates along one Cartesian component of one atom's centroid.
+  - `k_QTST` comes from the centroid free-energy profile, integrating the mean centroid force with the coordinate
+    frozen over Gauss-Legendre nodes. It assumes a reactant unbound along the coordinate.
+  - The transmission coefficient comes from RPMD shooting trajectories released from the constrained dividing
+    surface.
+  - Returns `RPMDRate`.
+- **`pimd(..., freeze_centroid=...)`:** keeps selected centroid coordinates fixed by removing their centroid
+  momentum after every kick and thermostat step, so the internal modes and the other coordinates sample the
+  constrained ensemble. Not combined with checkpoints yet.
+- **`PIMDResult.centroid_forces`:** bead-averaged potential forces at the trajectory frames.
+- **Tested on the symmetric Eckart barrier** (H, V0 = 0.425 eV, a = 0.388 A, crossover 283 K), against the exact
+  quantum rate from the analytic transmission probability:
+  - One bead reproduces classical TST.
+  - RPMD/exact is 0.97 at 600 K (P = 16) and 0.77 at 200 K (P = 48), where the exact rate is 113 times the
+    classical one.
+  - In a harmonic trap, frozen coordinates stay fixed to 1e-12 with the exact mean force.
+- **Docs:** restores the guide's "Checkpoints and restarts" heading, which the RPMD section had replaced.
+- **Left (#66):** bound reactants (the reactant partition function from the profile over the well), general
+  collective-variable dividing surfaces, and ring-polymer instantons.
+
 ### Path-integral MD: RPMD and TRPMD (#63)
 
 - **`turbomace.pimd.rpmd`:** Kubo-transformed centroid position and velocity autocorrelations from RPMD (constant

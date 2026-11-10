@@ -68,6 +68,10 @@ class PIMDResult:
     centroid_momenta : numpy.ndarray
         Centroid momenta ``[frames, n, 3]`` (ASE units, as ``atoms.get_momenta()``) at the trajectory frames: the
         bead average of the momenta, so the centroid velocity is ``centroid_momenta / mass``.
+    centroid_forces : numpy.ndarray
+        Bead average of the potential's forces ``[frames, n, 3]`` (eV/A, no bias) at the trajectory frames: the
+        force on the centroid (its mean along a frozen centroid coordinate is minus the centroid free-energy
+        gradient).
     steps : int
         Steps completed.
     failed : bool
@@ -86,6 +90,7 @@ class PIMDResult:
     rgyr: np.ndarray
     kinetic_cv_atoms: np.ndarray
     centroid_momenta: np.ndarray
+    centroid_forces: np.ndarray
     steps: int
     failed: bool
     config: dict
@@ -137,7 +142,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin: float = 1.0,
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, walker_ids=None, bias=None,
-         return_stats: bool = False, initial_beads=None):
+         return_stats: bool = False, initial_beads=None, freeze_centroid=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -195,6 +200,13 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``beads`` of a thermostatted run (RPMD starting points). They replace ``init``; the momenta are drawn fresh
         from the Maxwell-Boltzmann distribution at ``P T`` with the physical masses, keyed by ``seed``. A run that
         resumes from a checkpoint ignores them.
+    freeze_centroid : sequence of arrays, optional
+        One boolean ``[n, 3]`` mask per walker: these centroid coordinates stay at their initial values. The centroid
+        momentum along them is removed after every kick and thermostat step, so the ring polymer samples (or moves
+        in) the ensemble constrained to that centroid position, with the internal modes free (an RPMD dividing
+        surface, or a point of a centroid free-energy profile by thermodynamic integration of
+        ``centroid_forces``). The thermostat's ``heat`` and the conserved quantity then include the removed
+        centroid kinetic energy. Not combined with ``checkpoint_dir``.
 
     Returns
     -------
@@ -253,8 +265,21 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         model=model_identity(tm), init=init, skin=float(skin), steps=int(steps), log_interval=int(log_interval),
         trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
         checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe())
+    freeze = None
+    if freeze_centroid is not None:
+        if checkpoint_dir is not None:
+            raise ValueError("freeze_centroid cannot be combined with checkpoint_dir")
+        if len(freeze_centroid) != W:
+            raise ValueError(f"freeze_centroid needs one [n, 3] mask per structure ({W}), got {len(freeze_centroid)}")
+        freeze = {}
+        for i, (mk, at) in enumerate(zip(freeze_centroid, items)):
+            mk = np.asarray(mk, dtype=bool)
+            if mk.shape != (len(at), 3):
+                raise ValueError(f"freeze_centroid[{i}] must have shape ({len(at)}, 3), got {mk.shape}")
+            freeze[int(ids[i])] = mk
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
-               checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias)
+               checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
+               freeze=freeze)
     try:
         results = run.execute()
     finally:
@@ -349,8 +374,10 @@ class _Run:
     the skin margin and the bound's growth."""
 
     def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
-                 bias=None):
+                 bias=None, freeze=None):
         import torch
+
+        self.freeze = freeze  # walker id -> [n, 3] bool, or None
 
         self.tm, self.state, self.config, self.thermostat, self.items = tm, state, config, thermostat, items
         self.masses, self.bias = masses, bias
@@ -368,6 +395,7 @@ class _Run:
         self.rg_frames = {i: [] for i in self.all_ids}
         self.kcv_frames = {i: [] for i in self.all_ids}
         self.pc_frames = {i: [] for i in self.all_ids}
+        self.fc_frames = {i: [] for i in self.all_ids}
         self.frame_steps = {i: [] for i in self.all_ids}
         self.seedtag = seed_tag(config.seed)
         self.n_t = torch.zeros((), dtype=torch.int64, device=state.device)  # steps completed, on the device
@@ -393,6 +421,8 @@ class _Run:
         self.E = self.forces.energy.view(self.P, st.W)  # the adapter's buffers, rewritten by every force call
         self.F = self.forces.forces.view(self.P, st.A, 3)
         self.Fb = torch.zeros((st.A, 3), dtype=torch.float64, device=st.device)  # bias force on each centroid
+        self.fmask = None if self.freeze is None else torch.as_tensor(
+            np.concatenate([self.freeze[int(i)] for i in st.walker_ids]).astype(np.float64), device=st.device)
         self.omega = mode_frequencies(self.P, st.temperature, st.walker)
         self.coeff = free_ring_coefficients(self.omega, st.masses, self.dt)
         self.keys = hashed_keys(mode_keys(_atom_ids(st), st.local, self.P, st.device))
@@ -445,6 +475,8 @@ class _Run:
         p.add_(F, alpha=self.h)
         if self.bias is not None:
             p.add_(Fb[None], alpha=self.h)  # the full centroid force on every bead
+        if self.fmask is not None:
+            p.sub_(self.fmask * p.mean(0))  # no centroid momentum along frozen coordinates
         free_ring_step(self.C, q, p, self.coeff)
 
     def _post_fn(self, q, p, F, Fb, heat, n_t):
@@ -454,6 +486,8 @@ class _Run:
             p.add_(Fb[None], alpha=self.h)
         if self.ocoeff is not None:
             self._o_fn(p, heat, 2 * n_t + 1)
+        if self.fmask is not None:
+            p.sub_(self.fmask * p.mean(0))
 
     def _tensors(self):
         st = self.state
@@ -545,6 +579,8 @@ class _Run:
         Pm = normals(self.keys, self.config.seed, INIT_MOMENTA, 0, hashed=True) * \
             torch.sqrt(m * self.P * kt)[None, :, None]
         st.p.copy_(from_modes(self.C, Pm))
+        if self.fmask is not None:
+            st.p.sub_(self.fmask * st.p.mean(0))
         st.step = 0
         self.n_t.fill_(0)
         self._evaluate(rebuild=True)
@@ -619,7 +655,8 @@ class _Run:
         if cfg.trajectory_interval and n % cfg.trajectory_interval == 0:
             st = self.state
             x = st.q.clone() if cfg.beads_in_trajectory else st.centroid()
-            out.append((n, "frame", x, radius_of_gyration(st), kinetic_cv_atoms(st, self.F), st.centroid(st.p)))
+            out.append((n, "frame", x, radius_of_gyration(st), kinetic_cv_atoms(st, self.F), st.centroid(st.p),
+                        st.centroid(self.F)))
         return out
 
     def _emit(self, records):
@@ -638,7 +675,7 @@ class _Run:
                     if self.dir is not None:
                         self._append_log(wid, rows[w])
             else:
-                x, rg, kcv, pc = (d.cpu().numpy() for d in data)
+                x, rg, kcv, pc, fc = (d.cpu().numpy() for d in data)
                 for w in range(st.W):
                     a0, a1 = st.offsets[w], st.offsets[w + 1]
                     wid = int(st.walker_ids[w])
@@ -646,6 +683,7 @@ class _Run:
                     self.rg_frames[wid].append(rg[a0:a1])
                     self.kcv_frames[wid].append(kcv[a0:a1])
                     self.pc_frames[wid].append(pc[a0:a1])
+                    self.fc_frames[wid].append(fc[a0:a1])
                     self.frame_steps[wid].append(n)
 
     def _log_path(self, wid):
@@ -891,6 +929,7 @@ class _Run:
                 rgyr=np.array(self.rg_frames[wid]) if self.rg_frames[wid] else np.zeros((0, n)),
                 kinetic_cv_atoms=np.array(self.kcv_frames[wid]) if self.kcv_frames[wid] else np.zeros((0, n)),
                 centroid_momenta=np.array(self.pc_frames[wid]) if self.pc_frames[wid] else np.zeros((0, n, 3)),
+                centroid_forces=np.array(self.fc_frames[wid]) if self.fc_frames[wid] else np.zeros((0, n, 3)),
                 steps=int(step), failed=failed, config=self.config.to_dict()))
         return out
 

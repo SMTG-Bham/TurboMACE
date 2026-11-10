@@ -348,17 +348,19 @@ coefficients per edge.
   (`tests/backends/test_fallback_warnings.py`, a 16-component correlation-4 model).
 
 ## Features and scope
-- [ ] Path-integral MD follow-ups (#47; stages 0-3 done in `turbomace.pimd`):
-      RPMD and TRPMD (#63; done 10 November: `rpmd` with centroid position and velocity autocorrelations; left:
-      other operators such as dipoles, spectra, and multi-GPU batches); isotope free energies by mass thermodynamic integration (#64; done 10 November: `isotope_free_energy`; left: restarts of a TI run and a molecular example); isotropic path-integral NPT
-      with a documented barostat and centroid-virial pressure, after validating the bias strain term (#65); RPMD
-      rates and ring-polymer instantons (#66). Performance (#67): the half steps replay as CUDA graphs and unbiased runs
-      take speculative chunks (`TM_PIMD_SYNC`; done 8 November). Left: the remaining syncs are rebuilds (every 10-15
-      steps at a 1.0 A skin; `skin_reference` and the neighbour-list size cost a few syncs each, and graphs under
-      2^18 edges are prepared on the host); PLUMED contexts run one after another on the host (threads, or overlap
-      with the next step's propagation); distribute whole walkers over GPUs (`MultiGPU`, work = P x atoms).
-      A Cayley free-ring step (Korol et al. 2019) for larger timesteps; PIGLET only as a separately validated
-      sampler.
+- [ ] Path-integral MD follow-ups (#47; stages 0-3 done in `turbomace.pimd`): RPMD and TRPMD (#63; done 10 November:
+      `rpmd` with centroid position and velocity autocorrelations; left: other operators such as dipoles, spectra,
+      and multi-GPU batches); isotope free energies by mass thermodynamic integration (#64; done 10 November:
+      `isotope_free_energy`; left: restarts of a TI run and a molecular example); isotropic path-integral NPT with a
+      documented barostat and centroid-virial pressure, after validating the bias strain term (#65); RPMD rates and
+      ring-polymer instantons (#66; RPMD rates along a Cartesian centroid coordinate for an unbound reactant done 10
+      November; left: bound reactants, general dividing surfaces, instantons). Performance (#67): the half steps
+      replay as CUDA graphs and unbiased runs take speculative chunks (`TM_PIMD_SYNC`; done 8 November). Left: the
+      remaining syncs are rebuilds (every 10-15 steps at a 1.0 A skin; `skin_reference` and the neighbour-list size
+      cost a few syncs each, and graphs under 2^18 edges are prepared on the host); PLUMED contexts run one after
+      another on the host (threads, or overlap with the next step's propagation); distribute whole walkers over GPUs
+      (`MultiGPU`, work = P x atoms). A Cayley free-ring step (Korol et al. 2019) for larger timesteps; PIGLET only
+      as a separately validated sampler.
 - [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: spin outputs (mace-torch's `spins` and
       `spin_charge_density`: the spin-resolved multipoles `meta["polar"]["charges"]` would need an `add_output`
       too), charges/dipoles from the torch-sim model, and an end-to-end A/B of the charge/dipole outputs on an idle

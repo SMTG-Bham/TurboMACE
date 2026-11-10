@@ -143,6 +143,36 @@ def test_initial_beads_and_centroid_momenta():
         pimd(hydrogens(1, n), HarmonicTrap(K_TRAP), beads=P, steps=1, initial_beads=[starts[0][:4]])
 
 
+def test_frozen_centroid_coordinates():
+    """``freeze_centroid`` keeps the frozen centroid coordinates fixed while the internal modes and the other
+    coordinates are sampled; in a harmonic trap the bead-averaged force along a frozen coordinate is exactly
+    ``-k x0`` at every frame (the centroid free-energy gradient), and the free components keep the classical centroid
+    variance (#66)."""
+    T, P, W, n, x0 = 300.0, 8, 16, 4, 0.3
+    starts = []
+    for w in range(W):
+        q = np.repeat(hydrogens(1, n)[0].positions[None], P, 0)  # distinct atoms (no coincident pairs)
+        q[:, :, 0] = x0
+        starts.append(q)
+    mask = np.zeros((n, 3), dtype=bool)
+    mask[:, 0] = True
+    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=4000,
+               thermostat=PILE(tau=20.0), seed=6, initial_beads=starts, freeze_centroid=[mask] * W,
+               trajectory_interval=10, log_interval=0)
+    for r in res:
+        np.testing.assert_allclose(r.trajectory[:, :, 0], x0, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(r.centroid_momenta[:, :, 0], 0.0, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(r.centroid_forces[:, :, 0], -K_TRAP * x0, rtol=0, atol=1e-10)
+        assert r.beads[:, :, 0].std() > 0.01  # the internal modes along x still move
+    yz = np.concatenate([r.trajectory[50:, :, 1:] for r in res])
+    assert np.mean(yz ** 2) == pytest.approx(units.kB * T / K_TRAP, rel=0.06)
+    with pytest.raises(ValueError, match="checkpoint_dir"):
+        pimd(hydrogens(1, n)[0], HarmonicTrap(K_TRAP), beads=P, steps=1, freeze_centroid=[mask],
+             checkpoint_dir="unused")
+    with pytest.raises(ValueError, match="shape"):
+        pimd(hydrogens(1, n), HarmonicTrap(K_TRAP), beads=P, steps=1, freeze_centroid=[mask[:2]])
+
+
 def test_classical_limit_is_velocity_verlet():
     """P = 1 without a thermostat is velocity Verlet: it follows ASE's VelocityVerlet to 1e-10."""
     from ase.md.verlet import VelocityVerlet

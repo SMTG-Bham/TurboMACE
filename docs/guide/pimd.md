@@ -32,6 +32,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `rgyr` | Radius of gyration of every atom's ring polymer `(frames, N)` (Å), at the trajectory frames |
 | `kinetic_cv_atoms` | Centroid-virial kinetic energy of every atom `(frames, N)` (eV), at the trajectory frames; each row sums to the log's `kinetic_cv` at that step |
 | `centroid_momenta` | Centroid momenta `(frames, N, 3)` (ASE units) at the trajectory frames; the centroid velocity is `centroid_momenta / mass` |
+| `centroid_forces` | Bead average of the potential's forces `(frames, N, 3)` (eV/Å, no bias) at the trajectory frames |
 | `steps`, `failed` | Steps completed; whether a non-finite energy or force stopped this walker (the others continue) |
 | `config` | The run's configuration record (versioned; see Checkpoints) |
 | `mean(field, discard)` | Mean of a log field with its correlation-aware standard error |
@@ -48,6 +49,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `masses` | `None` | Isotope masses: `{"H": 2.014}` (by symbol or atomic number), one array per walker, or `None` for `atoms.get_masses()` |
 | `init` | `"classical"` | `"classical"` starts every bead at the input positions; `"free"` draws the internal modes from the free ring polymer |
 | `initial_beads` | `None` | One `(P, N, 3)` array of bead positions per walker to start from (replaces `init`); the momenta are drawn fresh at `P T`. Used by `rpmd` |
+| `freeze_centroid` | `None` | One boolean `(N, 3)` mask per walker: those centroid coordinates stay fixed (their centroid momentum is removed); for dividing surfaces and centroid free-energy profiles |
 | `seed` | `0` | Seed of the initial momenta and the thermostat noise |
 | `log_interval`, `trajectory_interval` | `10`, `0` | Log every this many steps; keep frames every this many steps (`0`: none) |
 | `checkpoint_dir`, `checkpoint_interval`, `keep` | `None`, `0`, `1` | Checkpoints and per-walker logs (below) |
@@ -187,6 +189,35 @@ c.position                              # <dq_c(0) dq_c(t)> (A^2), deviations fr
 - **Building blocks:** `pimd(..., initial_beads=...)` starts from given paths with fresh momenta, and
   `PIMDResult.centroid_momenta` records the centroid momenta at the trajectory frames, for other estimators.
 
+## RPMD rate constants
+
+`rpmd_rate` gives `k = k_QTST kappa` (Craig and Manolopoulos 2005) along one Cartesian component of one atom's
+centroid, `xi = q_c[atom, axis]`, with the dividing surface at `x_barrier`:
+
+```python
+from turbomace.pimd import rpmd_rate
+
+r = rpmd_rate(atoms, model, atom=0, axis=0, x_reactant=-2.3, x_barrier=0.0, beads=48, temperature=200,
+              points=12, replicas=4, sampling_steps=4000, discard=1000, shooting=512, shooting_steps=240)
+r.k, r.k_error              # A/fs: flux per unit reactant density along xi
+r.k_qtst, r.kappa_plateau   # the two factors
+r.nodes, r.mean_force       # the integrand of the centroid free-energy profile; r.delta_f = F(x_b) - F(x_r)
+r.times, r.kappa            # the transmission coefficient against time
+```
+
+- **QTST:** the coordinate's centroid is frozen (`pimd(..., freeze_centroid=...)`) at Gauss-Legendre nodes
+  between `x_reactant` and `x_barrier`; the internal modes and every other coordinate are thermostatted. The mean
+  centroid force (`PIMDResult.centroid_forces`) integrates to the centroid free-energy difference (a Cartesian
+  coordinate needs no Jacobian term). `k_QTST = (2 pi beta m)^(-1/2) exp(-beta (F(x_b) - F(x_r)))`, so
+  `x_reactant` must be where the reactant is unbound along the coordinate (a scattering problem). A bound reactant
+  needs the profile integrated over its well, which is not implemented yet.
+- **Transmission coefficient:** ring polymers sampled on the dividing surface are released with fresh momenta at
+  `P T` and run as RPMD. `kappa(t) = <v0 h(xi(t) - x_b)> / <v0 h(v0)>`, towards the product side; the plateau is the
+  value at the last time, so check that `r.kappa` is flat at the end.
+- **The constrained ensemble:** the frozen coordinate's centroid momentum is removed after every kick and thermostat
+  step, so the centroid stays exactly on the surface. A stiff umbrella would only approximate this.
+
+## Checkpoints and restarts
 
 With `checkpoint_dir`, the run writes a checkpoint every `checkpoint_interval` steps and at the end. Each walker
 also gets a log file, `walker_<id>/log.csv`. Calling `pimd` again with the same arguments and directory resumes
@@ -394,6 +425,11 @@ The tests check the following (see {doc}`../accuracy`):
   Craig and Manolopoulos (2004), `V = x^4/4` at `beta = 1` and 8 (`slow` tests), RPMD's `C_xx` matches an exact
   DVR calculation at `t = 0`, stays within 5% of `C(0)` up to `t = 1.5`, and at `beta = 1` loses amplitude at long
   times, as in the paper.
+- **RPMD rates:** with one bead, `rpmd_rate` reproduces classical TST on an Eckart barrier (the frozen-coordinate
+  mean force is the exact force, `kappa = 1`). For a hydrogen atom on the symmetric Eckart barrier of Craig and
+  Manolopoulos (2005) (`slow` tests), RPMD is within 10% of the exact quantum rate at 600 K, above the 283 K
+  crossover, and within 40% at 200 K, where tunnelling raises the exact rate about 110-fold over classical TST.
+  `freeze_centroid` keeps frozen coordinates fixed to 1e-12, with the exact harmonic mean force `-k x0`.
 - **Isotope free energies:** the exact harmonic substitution free energy at finite `P`
   (`(kB T/2) sum_k ln((k/m1 + omega_k^2)/(k/m0 + omega_k^2))` per component). It reduces to the classical value at
   `P = 1`, tends to the quantum value as `P` grows, and has the derivative `-<K>/m`. The quadrature on the

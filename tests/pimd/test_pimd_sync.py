@@ -30,6 +30,7 @@ def same(a, b):
         np.testing.assert_array_equal(x.rgyr, y.rgyr)
         np.testing.assert_array_equal(x.kinetic_cv_atoms, y.kinetic_cv_atoms)
         np.testing.assert_array_equal(x.centroid_momenta, y.centroid_momenta)
+        np.testing.assert_array_equal(x.centroid_forces, y.centroid_forces)
         assert x.steps == y.steps and x.failed == y.failed
 
 
