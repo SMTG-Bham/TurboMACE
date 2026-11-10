@@ -4,6 +4,34 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Small-cell engine and chunk planning (`small-md-2`, W3/W4)
+
+A100-80, MACE-OMAT-0 medium, NVT Langevin 1 fs, skin 0.5 A. Base = the three switches below off (same build, same node), candidate = defaults,
+alternating processes in one job (job 61350565, three repeats fp32, two fp64, medians; ms per MD step; the engine call is GPU time from queued events).
+
+- **`TM_ZBL_BLOCK`** (default on up to 4096 nodes; `0` = the warp-per-node `k_zbl`): `k_zbl_blk` runs one block of 128 threads per node, thread t
+  taking the node's edges t, t + 128, ...; the forward adds the values in the order of the warp kernel (lane l: edges l, l + 32, ... in sequence, the
+  same shuffle tree) through shared memory, the backward writes each edge's gradient once. A ZBL evaluation is ~2 us of double-precision exp/pow, so
+  the warp kernel's 3-4 serial rounds (each as slow as its slowest lane) took 18 us per call at 135 atoms; the block kernel takes 7 us. Bit-identical.
+- **`TM_ENERGY_FUSE`** (default on; `0` = separate launches): the node-energy op is one forward kernel (`k_energy_fwd`: the readouts' sum,
+  `k_energy_final` and the further `k_energy_add` terms) and one backward kernel (`k_energy_bwd`) instead of memset + 3 `k_axpy` +
+  `k_energy_final` and 3 `k_axpy`; the same per-element arithmetic, bit-identical. (Fusing the residual add's backward the same way made
+  the symcon kernels 8-36% slower in the same graph at 1000 atoms fp32 and was dropped; TODO.)
+- **`TM_MD_PLAN_SAFETY`** (default 1.0 up to 256 atoms per batch, else 1.5; `_plan_chunk`): a speculative chunk stops where the bound's
+  extrapolated growth times the factor reaches the skin; 1.0 ends the one-step chunks before a rebuild sooner (syncs per 400 steps 44 -> 33 at Si 64,
+  87 -> 61 at SrTiO3 135) at the price of more undone steps; trajectories are the same bit for bit (A/B in one process, job 61340670: Si 64 fp32
+  -2.7% / fp64 -2.1%, 135 -0.9% / -0.6%, 8 x 60 0 / -0.1%; 0.8 is worse).
+- Per MD step, ms (base -> candidate): fp32 Si 64 0.4991 -> 0.4775 (-4.3%), SrTiO3 135 0.8862 -> 0.8492 (-4.2%), 8 x 60 atoms 1.695 -> 1.669 (-1.6%);
+  fp64 Si 64 0.6410 -> 0.6186 (-3.5%), 135 1.2146 -> 1.1773 (-3.1%), 8 x 60 2.916 -> 2.889 (-0.9%). Engine call: fp32 0.3982 -> 0.3899, 0.7539 -> 0.7243,
+  1.5416 -> 1.5152; fp64 0.5436 -> 0.5354, 1.0652 -> 1.0356, 2.6644 -> 2.6368 (ZBL alone: 135 fp32 -2.9%; energy alone: Si 64 -1.3%, 135 -0.7%).
+- Gates (A100-80, job 61350829): `tests/backends/cuda/test_cuda_small_kernels.py` (new: ZBL block and energy fusion against the switches at `0`,
+  five variants incl. `agnesi_zbl`, an ordinary and a compressed cell with more than 128 edges per node, fp32/fp64, graph off/on, defaults: 0 differing
+  bits) and `test_cuda_step_graph_is_bit_identical` 12 passed; `tests/md` 400 passed / 3 skipped; generic path `TM_JIT=0 TM_GRAPH=0` md tests 65 passed /
+  1 skipped; `pytest -m cuda tests/backends/cuda` 304 passed / 3 skipped / 2 deselected; q1 parity 103 passed / 2 skipped; `compute-sanitizer` racecheck
+  (0 hazards) and memcheck (0 errors) on the q1 `agnesi_zbl` cases, graph off and on; `bench.suite` cuda config, base (switches off) against candidate, twice:
+  every case -0.6% to -3.2% against the repeat of the base run (e.g. 64 fp32 -2.4%, 64 energy -3.2%, 216 fp64 -2.2%, 1000 fp32 -1.7%), the one flagged
+  case (512 fp64 +9.6%) is a slow first base run (0.382 ms, its own repeat 0.422 ms; candidate 0.419 / 0.416), and the base runs differ from each other by
+  up to 3.7% at ASE 64.
 ### Host-array `compute()` and the ASE calculator on CUDA: packed transfers, one-block search, owned skin list (`e2e-small`, W4)
 
 A100-80, MACE-OMAT-0 medium (SrTiO3 40/135/320/1080 atoms, Si 64), energy + forces + stress, interleaved variants in one process
