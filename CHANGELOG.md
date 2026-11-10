@@ -6,6 +6,22 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: isotope free energies by mass thermodynamic integration (#64)
+
+- **`turbomace.pimd.isotope_free_energy`:** integrates `dF/dm_i = -<K_i>/m_i` (Ceriotti and Markland 2013) from the
+  initial to the target masses with Gauss-Legendre quadrature. The path is linear in `m^(-1/2)`, which makes the
+  integrand `2 <K_i> sqrt(m_i) (m1_i^(-1/2) - m0_i^(-1/2))` nearly constant. Every (point, replica) is a walker of
+  one batched `pimd` call.
+- **`IsotopeTI`:** `delta_f` and its standard error, the exact classical term `delta_f_classical`,
+  `quantum_excess`, and the integrand per node with errors. The target is the substitution free energy of one system;
+  exchange and fractionation are differences of two substitutions (documented in the guide).
+- **`mass_path`:** the masses along the path.
+- **Tested against the exact harmonic result:**
+  - The finite-P formula is classical at P = 1, converges to the quantum limit and has the derivative `-<K>/m`.
+  - The quadrature errors are 6e-5 with 2 points and 5e-7 with 3.
+  - Sampled H -> D at P = 8 and 16 matches within 4 standard errors (about 0.1% here); P = 1 is exactly classical.
+- **Rejected:** a bias and a checkpoint directory.
+
 ### Path-integral MD: per-atom centroid-virial kinetic energy (#64)
 
 - **`PIMDResult.kinetic_cv_atoms`:** the centroid-virial kinetic energy of every atom `(frames, N)` (eV) at the

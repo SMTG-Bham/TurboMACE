@@ -127,6 +127,34 @@ res = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000, 
 k_h = res.kinetic_cv_atoms[200:, 1:].mean()  # the two hydrogens, after equilibration
 ```
 
+### Isotope free energies
+
+`isotope_free_energy` integrates `dF/dm_i = -<K_i>/m_i` from the initial masses to the target masses. The path is
+linear in `m^(-1/2)`, on which `dF/dlambda = sum_i 2 <K_i> sqrt(m_i) (m1_i^(-1/2) - m0_i^(-1/2))`. Quantum kinetic
+energies scale roughly as `m^(-1/2)`, so the integrand changes little along the path. For a harmonic oscillator,
+three Gauss-Legendre points are within 5e-7 of the exact result. Every point and replica is one walker of a single
+batched run:
+
+```python
+from turbomace.pimd import isotope_free_energy
+
+ti = isotope_free_energy(water, model, {"H": 2.01410178}, beads=32, temperature=300, points=3, replicas=4,
+                         steps=20000, discard=2000, timestep=0.25)
+print(ti.delta_f, ti.error)            # F(D2O) - F(H2O), eV, with its sampling error
+print(ti.delta_f_classical)            # -(3/2) kB T sum ln(m1/m0), exact
+print(ti.quantum_excess)               # the nuclear quantum part
+```
+
+- **What it computes:** the substitution free energy `F(m1) - F(m0)` of one system at fixed temperature,
+  including the classical kinetic term `delta_f_classical`, which depends only on the masses.
+- **Exchange and fractionation:** these are differences of two substitutions with the same atoms changed. For D in
+  site A against site B, `Delta Delta F = Delta F_A - Delta F_B`; the classical terms cancel and the fractionation
+  factor is `exp(-Delta Delta F / (kB T))`.
+- **Convergence:** converge the result in `beads` (the quantum free energy is the large-`P` limit), in `points`
+  (compare 2 and 3) and in sampling (`error` is the correlation-aware standard error; it does not include the
+  quadrature error).
+- **Not supported:** a `bias` (it changes the ensemble) and `checkpoint_dir` (the per-atom samples are kept per call).
+
 ## Checkpoints and restarts
 
 With `checkpoint_dir`, the run writes a checkpoint every `checkpoint_interval` steps and at the end. Each walker
@@ -329,6 +357,12 @@ The tests check the following (see {doc}`../accuracy`):
   the total energy, the centroid variance and the radius of gyration (P = 1, 4, 16, and an isotope). The
   per-atom kinetic energy of H and D in the same walker matches each mass's exact value, and its atoms sum to the
   logged `kinetic_cv`.
+- **Isotope free energies:** the exact harmonic substitution free energy at finite `P`
+  (`(kB T/2) sum_k ln((k/m1 + omega_k^2)/(k/m0 + omega_k^2))` per component). It reduces to the classical value at
+  `P = 1`, tends to the quantum value as `P` grows, and has the derivative `-<K>/m`. The quadrature on the
+  `m^(-1/2)` path converges (errors 7e-3, 6e-5, 5e-7, 3e-9 for 1-4 points). Sampled H -> D runs at `P = 8` and 16
+  match it within four standard errors at each node and in total (about 0.1%), and `P = 1` gives the classical
+  value with no sampling error.
 - **Classical limit:** `P = 1` without a thermostat follows ASE's velocity Verlet to 1e-10, and `P = 1` with PILE
   gives the classical kinetic energy.
 - **Timestep:** without a thermostat the fluctuation of `H_P` scales with `dt^2`.

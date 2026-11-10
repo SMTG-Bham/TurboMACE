@@ -3,7 +3,8 @@
 Each atom is a ring polymer of ``P`` beads coupled by harmonic springs; every bead of every walker is one system of
 the engine's batched force call. :func:`pimd` samples the quantum canonical ensemble with the PILE-L thermostat and
 reports the centroid-virial estimators; :class:`PlumedBias` and :class:`DistanceRestraint` bias the centroids;
-:func:`umbrella` and :func:`umbrella_pmf` run batched umbrella windows and reconstruct the centroid PMF. See
+:func:`umbrella` and :func:`umbrella_pmf` run batched umbrella windows and reconstruct the centroid PMF;
+:func:`isotope_free_energy` integrates isotope substitution free energies over the masses. See
 ``docs/guide/pimd.md``.
 """
 
@@ -14,6 +15,7 @@ from .config import PIMDConfig
 from .driver import LOG_DTYPE, PIMDResult, PIMDStats, pimd, read_log
 from .estimators import FIELDS
 from .forces import BeadForces
+from .isotopes import IsotopeTI, isotope_free_energy, mass_path
 from .normal_modes import free_ring_coefficients, free_ring_step, frequencies, transform
 from .plumed import PlumedBias
 from .state import RingPolymerState, resolve_masses
@@ -21,9 +23,9 @@ from .statistics import mean_and_error, statistical_inefficiency
 from .thermostats import PILE, thermostat_from_dict
 from .umbrella import PROTON_TRANSFER_TEMPLATE, UmbrellaWindows, umbrella, umbrella_pmf
 
-__all__ = ["BeadForces", "CentroidBias", "DistanceRestraint", "FIELDS", "LOG_DTYPE", "PILE", "PIMDConfig",
+__all__ = ["BeadForces", "CentroidBias", "DistanceRestraint", "FIELDS", "IsotopeTI", "LOG_DTYPE", "PILE", "PIMDConfig",
            "PIMDResult", "PIMDStats", "PMF", "PROTON_TRANSFER_TEMPLATE", "PlumedBias", "RingPolymerState",
            "UmbrellaWindows", "free_energy_profile", "free_ring_coefficients", "free_ring_step", "frequencies",
-           "harmonic_bias", "latest_checkpoint", "mbar", "mean_and_error", "overlap_matrix", "pimd", "read_colvar",
-           "read_log", "resolve_masses", "statistical_inefficiency", "thermostat_from_dict", "transform", "umbrella",
-           "umbrella_pmf", "wham"]
+           "harmonic_bias", "isotope_free_energy", "latest_checkpoint", "mass_path", "mbar", "mean_and_error",
+           "overlap_matrix", "pimd", "read_colvar", "read_log", "resolve_masses", "statistical_inefficiency",
+           "thermostat_from_dict", "transform", "umbrella", "umbrella_pmf", "wham"]

@@ -82,6 +82,8 @@ exact results and against i-PI:
 | --- | --- |
 | Harmonic trap, P = 1, 4, 16 (128 hydrogens at 300 K, `beta hbar omega = 2.5`) | Exact finite-P bead variance, potential, centroid-virial and primitive kinetic energies, total energy, centroid variance and radius of gyration within the 2-4% test tolerances |
 | Deuterium by `masses={"H": 2.014}` | Exact finite-P kinetic energy of mass 2.014 within 2.5% |
+| H and D in one walker (`kinetic_cv_atoms`), P = 8 | Each isotope's exact finite-P kinetic energy within 2.5% |
+| Isotope TI (`isotope_free_energy`), trap, 4 of 8 H -> D, P = 8, 3 points x 6 replicas, 8000 steps | F(m1) - F(m0) = -0.14344 +- 0.00009 eV (exact -0.14360; classical term -0.10737), quantum excess -0.03608 eV (exact -0.03623) |
 | P = 1, no thermostat | ASE `VelocityVerlet` to 1e-10 Å |
 | Constant `H_P` | Fluctuation of `H_P` scales with `dt^2` |
 | i-PI 3.3.1, trap, P = 8 | K_cv 0.22572 +- 0.00024 eV (exact 0.22575; i-PI 0.22430 +- 0.00069), potential 0.2240 +- 0.0016 eV (i-PI 0.2246 +- 0.0065) |

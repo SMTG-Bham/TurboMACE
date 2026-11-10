@@ -1,0 +1,160 @@
+"""Isotope free energies by mass thermodynamic integration (#64).
+
+The free energy of the quantum canonical ensemble depends on the nuclear masses through
+``dF/dm_i = -<K_i>/m_i``, with ``K_i`` the centroid-virial kinetic energy of atom ``i`` (Ceriotti and Markland,
+J. Chem. Phys. 138, 014112 (2013)). :func:`isotope_free_energy` integrates it from the initial masses ``m0`` to the
+target masses ``m1`` along the path
+
+    ``m_i(lambda)^(-1/2) = (1 - lambda) m0_i^(-1/2) + lambda m1_i^(-1/2)``,
+
+on which ``dF/dlambda = sum_i 2 <K_i> sqrt(m_i) (m1_i^(-1/2) - m0_i^(-1/2))``. Quantum kinetic energies scale
+roughly as ``m^(-1/2)``, so the integrand is nearly constant where nuclear quantum effects are large and stays smooth
+in the classical limit (``K_i = 3/(2 beta)``); a few Gauss-Legendre points converge it. Every (point, replica) is
+one walker of a single batched :func:`~turbomace.pimd.pimd` call.
+
+**Target.** The result is the substitution free energy ``F(m1) - F(m0)`` of one system at fixed temperature,
+including the classical kinetic part ``-(3/2) kB T sum_i ln(m1_i/m0_i)`` (which depends only on the masses and is
+reported separately as ``delta_f_classical``). The quantum part is ``quantum_excess``. An exchange or fractionation
+equilibrium is a difference of two substitutions, for example D in site A versus site B:
+``Delta Delta F = Delta F_A - Delta F_B`` (the classical parts cancel when the same atoms change), and the
+fractionation factor is ``alpha = exp(-Delta Delta F / (kB T))``. Each substitution is one call.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .. import units
+from .state import resolve_masses
+from .statistics import mean_and_error
+
+__all__ = ["IsotopeTI", "isotope_free_energy", "mass_path"]
+
+
+def mass_path(m0, m1, lam):
+    """Masses at ``lambda`` (linear in ``m^(-1/2)``); ``m0``, ``m1`` arrays of amu, ``lambda`` in ``[0, 1]``."""
+    m0, m1 = np.asarray(m0, dtype=np.float64), np.asarray(m1, dtype=np.float64)
+    return ((1.0 - lam) / np.sqrt(m0) + lam / np.sqrt(m1)) ** -2
+
+
+def gauss_legendre(points: int):
+    """Nodes and weights of ``points``-point Gauss-Legendre quadrature on ``[0, 1]``."""
+    x, w = np.polynomial.legendre.leggauss(int(points))
+    return 0.5 * (x + 1.0), 0.5 * w
+
+
+@dataclass
+class IsotopeTI:
+    """Result of :func:`isotope_free_energy` (energies in eV).
+
+    Attributes
+    ----------
+    delta_f, error : float
+        ``F(m1) - F(m0)`` and its standard error (sampling only; the quadrature error is not included).
+    delta_f_classical : float
+        The exact classical value ``-(3/2) kB T sum_i ln(m1_i/m0_i)``.
+    lambdas, weights : numpy.ndarray
+        Quadrature nodes and weights on ``[0, 1]``.
+    integrand, integrand_error : numpy.ndarray
+        ``dF/dlambda`` at each node and its standard error (replicas combined).
+    masses : numpy.ndarray
+        Masses along the path ``[points, n]`` (amu).
+    m0, m1 : numpy.ndarray
+        Initial and target masses ``[n]``.
+    results : list of PIMDResult
+        The walkers, point-major (``points x replicas``).
+    """
+
+    delta_f: float
+    error: float
+    delta_f_classical: float
+    lambdas: np.ndarray
+    weights: np.ndarray
+    integrand: np.ndarray
+    integrand_error: np.ndarray
+    masses: np.ndarray
+    m0: np.ndarray
+    m1: np.ndarray
+    results: list
+
+    @property
+    def quantum_excess(self) -> float:
+        """``delta_f - delta_f_classical``: the nuclear quantum contribution (eV)."""
+        return self.delta_f - self.delta_f_classical
+
+
+def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 300.0, points: int = 4,
+                        replicas: int = 1, steps: int = 20000, discard: int = 2000, trajectory_interval: int = 10,
+                        initial_masses=None, init: str = "free", **pimd_kwargs) -> IsotopeTI:
+    """Isotope substitution free energy ``F(m1) - F(m0)`` of ``atoms`` by mass thermodynamic integration.
+
+    Parameters
+    ----------
+    atoms : ase.Atoms
+        The system (isolated or fully periodic, fixed cell).
+    model : TurboMACE or path
+        The potential.
+    masses : dict or array
+        Target masses ``m1``, as in :func:`~turbomace.pimd.pimd` (``{"H": 2.01410178}`` or one mass per atom).
+    beads : int
+        ``P``; converge the result in it (the quantum free energy is the ``P -> infinity`` limit).
+    temperature : float
+        K.
+    points : int
+        Gauss-Legendre points on the mass path.
+    replicas : int
+        Independent walkers per point (different noise), averaged.
+    steps, discard : int
+        Steps per walker, and the leading steps left out of the averages.
+    trajectory_interval : int
+        Steps between the samples of the per-atom kinetic energy.
+    initial_masses : None, dict or array
+        ``m0`` (default: ``atoms.get_masses()``).
+    init : str
+        Initial bead positions, as in :func:`~turbomace.pimd.pimd` (default ``"free"``).
+    **pimd_kwargs
+        Passed to :func:`~turbomace.pimd.pimd` (``timestep``, ``thermostat``, ``seed``, ``max_atoms``, ...).
+        ``bias`` and ``checkpoint_dir`` are not accepted: a bias changes the ensemble, and the per-atom samples are
+        kept per call, not across restarts.
+    """
+    from .driver import pimd
+
+    for key in ("bias", "checkpoint_dir", "walker_ids", "structures"):
+        if key in pimd_kwargs:
+            raise ValueError(f"isotope_free_energy does not accept {key!r}")
+    if int(points) < 1 or int(replicas) < 1:
+        raise ValueError("points and replicas must be positive")
+    if trajectory_interval < 1 or discard < 0 or discard >= steps:
+        raise ValueError("need trajectory_interval >= 1 and 0 <= discard < steps")
+    try:
+        temperature = float(temperature)
+    except TypeError:
+        raise ValueError("isotope_free_energy takes one temperature") from None
+    m0 = resolve_masses(atoms, initial_masses)
+    m1 = resolve_masses(atoms, masses)
+    lam, wts = gauss_legendre(points)
+    path = np.stack([mass_path(m0, m1, x) for x in lam])  # [points, n]
+    dmu = 1.0 / np.sqrt(m1) - 1.0 / np.sqrt(m0)  # d(m^-1/2)/dlambda, zero for unchanged atoms
+    walkers = [atoms.copy() for _ in range(points * replicas)]
+    walker_masses = [path[j] for j in range(points) for _ in range(replicas)]
+    results = pimd(walkers, model, beads=beads, temperature=temperature, steps=steps, masses=walker_masses,
+                   trajectory_interval=trajectory_interval, init=init, **pimd_kwargs)
+    if any(r.failed for r in results):
+        raise RuntimeError("a walker stopped on a non-finite energy or force; the integrand is incomplete")
+    skip = discard // trajectory_interval
+    integrand, error = np.zeros(points), np.zeros(points)
+    for j in range(points):
+        coeff = 2.0 * np.sqrt(path[j]) * dmu  # [n]
+        means, errs = [], []
+        for r in results[j * replicas:(j + 1) * replicas]:
+            mean, err, _ = mean_and_error(r.kinetic_cv_atoms @ coeff, skip)
+            means.append(mean)
+            errs.append(err)
+        integrand[j] = np.mean(means)
+        error[j] = np.sqrt(np.sum(np.square(errs))) / replicas
+    kt = units.kB * temperature
+    return IsotopeTI(delta_f=float(wts @ integrand), error=float(np.sqrt(wts ** 2 @ error ** 2)),
+                     delta_f_classical=float(-1.5 * kt * np.log(m1 / m0).sum()), lambdas=lam, weights=wts,
+                     integrand=integrand, integrand_error=error, masses=path, m0=m0, m1=m1, results=results)
