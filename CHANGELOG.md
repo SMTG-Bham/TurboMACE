@@ -11,6 +11,8 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 only explicit MD checkpoint paths resume saved state. Batched and distributed runs share evaluation and setup
 infrastructure while retaining their existing stepping, capture, refill and migration algorithms. MultiGPU
 convenience methods remain available. See the MD and relaxation guides for constructor versus run options.
+Packed CUDA uploads record their completion event on the model's device stream, so a single-structure
+`MultiGPU.compute` call can reuse staging after calls on another device without an event-device error.
 
 ### Engine memory reservation for the relax and MD drivers; MD retries a single structure that runs out of memory (`cuda-reserve-114`, #114)
 
