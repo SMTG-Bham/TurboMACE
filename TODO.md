@@ -633,7 +633,7 @@ coefficients per edge.
   ~6% less than the 1080-atom call, so the kernels are bound by instruction overhead of the short per-group
   channel loops (C = 128: 8-16 iterations), not by memory. Kept: explicit-SIMD sender groups and one horizontal
   sum per receiver pair (`TM_CONV_SIMD`; it clears 3% only in fp64, 3-4% per call at 320-1080 atoms; fp32 gains
-  1-2%; 4 and 8 threads not timed). Tried and not kept (same job): instruction-outer receiver and forward
+  1-2%; 8 threads fp64 -4 to -5% in the combined tree; 4 threads not timed). Tried and not kept (same job): instruction-outer receiver and forward
   loops (per node, each instruction over all the node's edges, only its weight columns evaluated;
   `TM_CONV_IO` in the exploration build): 1080 atoms fp32 t1 +0-4%, t16 +1-3%, fp64 0 to +1.5%.
   Next: an instruction-level receiver kernel (all groups of an instruction in one channel loop, dE/dweights in

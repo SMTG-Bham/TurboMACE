@@ -20,7 +20,9 @@ interleaved rounds against main (job 61329957; `TM_CONV_SIMD=0` of the same buil
 - fp32: 320 atoms -0.8% (1 thread) / -1.8% (16); 1080 atoms 769.1 -> 760.4 (-1.1%), 55.8 -> 54.9 (-1.6%);
   10985 atoms 16 threads -0.9 to -1.5%. 40 atoms: within the run-to-run spread.
 - The 3% bar is cleared only in fp64 (320 atoms and more; at 320 atoms on 16 threads only just, -1.6% against
-  `TM_CONV_SIMD=0` of the same build); fp32 gains 1-2%. 4 and 8 threads were not timed.
+  `TM_CONV_SIMD=0` of the same build); fp32 gains 1-2%. With the other three CPU branches merged (job 61366781,
+  three rounds), fp64 on 8 threads: `TM_CONV_SIMD=0` 55.44 -> 53.15 ms at 320 atoms (-4.1%), 182.86 -> 174.51 at 1080
+  (-4.6%); 16 threads 1080 atoms fp64 -3.4%, fp32 -1.9%. 4 threads not timed.
 - `bench.suite` cpu.json (synthetic models, one thread, by hand: the runner differs between the two commits):
   -0.2 to -8.8% on the conv-bound cases (graph-512-spline -6.5%, graph-1000-spline -3.1%), energy-only and
   neighbour cases (which do not run the backward) within +-3.3%.
