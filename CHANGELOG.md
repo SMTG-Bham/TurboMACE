@@ -29,6 +29,92 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   key reads (the test now also sets `TM_KERNEL_CACHE=0`, so no run hits or writes the user's cache), and
   `test_cuda_math`'s reference layout of `DeviceSpline` lacked `cstride`/`cdoff` from the fp64 plane layout
   (752 vs 744 bytes).
+### CPU conv node-loop chunk from the graph size (`cpu-opt-conv-chunk`)
+
+The three conv node loops (forward, receiver pass, sender pass) size their dynamic-schedule chunk from the node
+count: n / (16 threads), clamped to 1-4 nodes (`conv_chunk(N)`; `TM_CONV_CHUNK=n` forces n, the earlier default
+was a fixed 4). Small systems take one node per grab: at 40 atoms on 16 threads, 4 nodes per grab left only 10
+chunks for 16 threads. Large systems keep 4. Results are bit-identical, because every node's sums are its own.
+
+- Final version, job 61368967 (exclusive bear-pg0105u33b, one socket pinned, MACE-OMAT-0 medium SrTiO3, graph-only
+  with forces and virial, three interleaved rounds, median of round medians, ms; base main 6f4caaf):
+  - 16 threads: 40 atoms fp32 6.30 -> 4.60 (-27%), fp64 10.55 -> 8.35 (-21%); 135 atoms 11.59 -> 10.44 (-10%),
+    20.36 -> 18.47 (-9%); 320 atoms 19.61 -> 19.39 (-1.1%), 35.40 -> 34.10 (-3.7%).
+  - 1080 and 10985 atoms: the same chunk as before (4), within noise (-0.6% to +0.7%).
+  - 8 threads, 40 atoms: -16% (fp32) / -18% (fp64); 4 threads -7% / -9%; 320 atoms at 4-8 threads within ±1.6%.
+- Water box, 10125 atoms, MACE-OFF23 small/medium, 41/54 edges per atom, 16 threads (review follow-up; jobs 61366781
+  and 61368967):
+  - One node per grab against 4: off_small +1.1 to +1.9% (fp32 and fp64, both jobs); off_medium fp32 ±0.2%.
+  - off_medium fp64: +3.5% in job 61366781 but -1.0% in job 61368967.
+  - That is why large graphs keep 4. The adaptive default takes 4 there and matched the fixed 4 within 0.3%.
+- The earlier fixed chunk 1, against main (job 61324156, two rounds, and 61330463, three rounds):
+- 40 atoms: fp32 16 threads 5.90-6.40 -> 4.61-4.67 (-24%), 8 threads 7.14-7.21 -> 6.04-6.12 (-15%), 4 threads
+  9.26-9.84 -> 9.17-9.21 (-3%); fp64 16 threads 9.71-9.78 -> 8.00-8.37 (-16%), 8 threads 12.2-13.0 -> 10.3-10.9 (-16%).
+- 320 atoms, 16 threads: fp32 19.60-19.69 -> 19.20-19.44 (-1.5%), fp64 33.96-35.24 -> 33.78-34.02 (-1.5%).
+- 1080 and 10985 atoms (4-16 threads) and every size at one thread: within run-to-run noise (-0.8% to +0.6%).
+- Re-check with three interleaved rounds (job 61330463, also `TM_CONV_CHUNK=4` on the same build): 40 atoms 16 threads
+  fp32 6.01-6.41 -> 4.51-4.60 (-28%; chunk 4 of the same build 5.82-6.34), fp64 9.94-10.59 -> 8.22-8.34 (-21%);
+  320 atoms 16 threads -1.6% (fp32) / -3.1% (fp64); one thread: chunk 1 and chunk 4 of the same build within 0.5%
+  at 40 and 320 atoms (the base's 47.3-52.7 ms at 40 atoms fp64 is process-to-process variance). `bench.suite`
+  cpu.json (one thread except graph-64-4threads): within +-2.4% except graph-64-rebuild +4.6% (one-thread case,
+  where the chunk does not matter; that case measured 7.43-7.50 ms on main in job 61329957) and wide-64 -6.6%.
+- Gates, final version (job 61368967): CPU suite (`-m "not cuda and not slow"`) under the default ISA (v4), `TM_ISA=base`
+  and `TM_ISA=v3`: 2358 passed, 96 skipped, 2 failed each. The two failures are `tests/native/test_cuda_compile.py`
+  and `tests/native/test_cuda_math.py`, which compile `cpp/src/cuda` headers with the host compiler and fail the same
+  way on main. `tests/qualification/test_q1_parity.py`: 73 passed, 2 skipped. The fixed-1 version passed the same
+  gates (jobs 61330463, 61366781).
+
+### Small-N schedule of the CPU symmetric contraction (`cpu-opt-symcon-sched`, A3)
+
+Ice Lake Xeon 8360Y, one socket pinned (`numactl --cpunodebind=0 --membind=0`, `OMP_PLACES=cores OMP_PROC_BIND=close`),
+MACE-OMAT-0 medium, SrTiO3, graph-only energy + forces + virial, v4 module. Base c125714 and candidate built in the
+same job and timed interleaved, three rounds (job 61348591; median of the round medians, ms per call).
+
+- **`TM_SYMCON_TASKS=n`** (default 8; `0` = the previous schedule; any value that is not a whole non-negative number keeps 8): the symcon node loops used `schedule(dynamic, 16)`,
+  so 40 nodes were 3 chunks for 16 threads (fwd symcon 2.0x on 16 threads). Now every symcon node loop sizes its grain
+  from the node count (`tm_dyn_grain`: about four chunks per thread, at most 16 nodes), and below n nodes per thread
+  the depth-first walk runs (node, channel chunk) tasks (40 nodes x 4 chunks of 32 channels). Each chunk's arithmetic
+  is unchanged, so the results are the same bits (`test_cpu_symcon_task_split_is_bit_identical`).
+- 16 threads: 40 atoms fp32 6.09 -> 5.41 ms (-11.2%), fp64 9.95 -> 8.12 (-18.4%); 320 atoms fp32 19.84 -> 19.11
+  (-3.6%), fp64 35.36 -> 34.81 (-1.6%); 1080 and 10985 atoms within +-0.6%. One thread: within -0.6..+0.5% (40-10985
+  atoms). Profile, 40 atoms 16 threads: symcon forward + backward 0.90 -> 0.20 ms (fp32), 1.74 -> 0.36 ms (fp64).
+- With the other three CPU branches merged (linear tasks, conv chunk, conv SIMD; job 61366781, three rounds, 16 threads),
+  `TM_SYMCON_TASKS=0` -> default: 40 atoms fp32 3.52 -> 2.89 ms (-18%), fp64 6.06 -> 4.60 (-24%); 135 atoms -4.0% / -7.1%;
+  320 atoms -2.7% / -1.7%. So the gain does not vanish once the other ops fill the threads. At 1080 atoms both settings
+  run the same schedule and code (grain 16, no split), so their 0.2% (fp32) and 2.2% (fp64, default slower) gap cannot come
+  from the setting (reasoned from the code, not measured further).
+- Tried on the way: (node, chunk) tasks at every size cost ~1% at one thread (job 61324566); a separate small-N
+  loop beside the old per-node loop gave the recursive walk two call sites, so GCC no longer inlined it (called
+  once) and symcon at one thread was 8-15% slower (jobs 61333998, 61342343). One task loop with whole-node tasks
+  for large graphs keeps one call site.
+
+### CPU conv backward: explicit-SIMD sender groups (`cpu-opt-conv-recv`)
+
+The fused sender part of the conv receiver pass (dE/dH of node n through the reverse edges) forms, per input
+component, `gm += w * sum_i t_i g_i` over the pairs that share it. Groups of 1-3 pairs used auto-vectorised
+loops and groups of 4+ (the l = 1 input block of the second layer has 4-7) a scratch row with one pass per pair;
+`send_group<NP>` now does every group of up to 8 pairs in one explicit-SIMD pass. The receiver's dot products
+(`recv_group`) add their two accumulator chains lane by lane and take one horizontal sum instead of two.
+`TM_CONV_SIMD=0` restores the previous kernels; results agree to rounding (every model variant, spline, exact
+and asymmetric lists, ISAs default/base/v3: fp64 within 1.2e-15, fp32 within 1.7e-7 relative). Ice Lake Xeon
+8360Y, one socket pinned, MACE-OMAT-0 medium SrTiO3, graph-only with forces and virial, median of three
+interleaved rounds against main (job 61329957; `TM_CONV_SIMD=0` of the same build matches main):
+- fp64: 320 atoms 409.2 -> 391.1 ms at 1 thread (-4.4%), 34.86 -> 33.82 at 16 (-3.0%); 1080 atoms 1413.7 ->
+  1351.9 (-4.4%), 101.9 -> 98.4 (-3.4%); 10985 atoms 16 threads 1011-1014 -> 986-987 (-2.6%).
+- fp32: 320 atoms -0.8% (1 thread) / -1.8% (16); 1080 atoms 769.1 -> 760.4 (-1.1%), 55.8 -> 54.9 (-1.6%);
+  10985 atoms 16 threads -0.9 to -1.5%. 40 atoms: within the run-to-run spread.
+- The 3% bar is cleared only in fp64 (320 atoms and more; at 320 atoms on 16 threads only just, -1.6% against
+  `TM_CONV_SIMD=0` of the same build); fp32 gains 1-2%. With the other three CPU branches merged (job 61366781,
+  three rounds), fp64 on 8 threads: `TM_CONV_SIMD=0` 55.44 -> 53.15 ms at 320 atoms (-4.1%), 182.86 -> 174.51 at 1080
+  (-4.6%); 16 threads 1080 atoms fp64 -3.4%, fp32 -1.9%. 4 threads not timed.
+- `bench.suite` cpu.json (synthetic models, one thread, by hand: the runner differs between the two commits):
+  -0.2 to -8.8% on the conv-bound cases (graph-512-spline -6.5%, graph-1000-spline -3.1%), energy-only and
+  neighbour cases (which do not run the backward) within +-3.3%.
+- Gates (job 61335170): CPU suite (`-m "not cuda and not slow"`) under the default ISA (v4), `TM_ISA=base` and
+  `TM_ISA=v3`: 2358 passed, 96 skipped, 2 failed each (`tests/backends/test_kernel_conv_fuse.py` now compares the
+  two kernels under each ISA module, both precisions, one and four threads) (`tests/native/test_cuda_compile.py`,
+  `tests/native/test_cuda_math.py`: they compile `cpp/src/cuda` headers with the host compiler and fail the same way
+  on main, job 61336227); `tests/qualification/test_q1_parity.py` 73 passed, 2 skipped.
 
 ### CPU linear layers on every thread (`cpu-opt-linear-threads`, A1)
 
