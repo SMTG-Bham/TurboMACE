@@ -671,6 +671,25 @@ coefficients per edge.
   N / (16 threads) clamped to 1-4 nodes (`TM_CONV_CHUNK`, was 16, then 4; 1-4 is 16-27% faster at 40 atoms on 8-16
   threads; a fixed 1 was 1-3.5% slower on a 10k-atom water box, hence the clamp);
 - Verlet-skin reuse for the plain `compute(atoms)` path (ASE and torch-sim already reuse skin lists).
+- symcon kernels themselves (5-7% of the call at one thread); the small-N schedule is done (`TM_SYMCON_TASKS`,
+  CHANGELOG). ZBL still uses the fixed 16-node grain (`TM_PARALLEL_FOR_DYN`; below 1% of the call).
+- Conv backward (`cpu-opt-conv-recv`, job 61324156, timing-only ablation at SrTiO3 1080 atoms, one thread, fp32 /
+  fp64 share of the call): receiver groups 25 / 25%, fused sender 21 / 22%, spline evaluation in the backward
+  12 / 10% (forward 9 / 11%), dE/dY scatter 2 / 4%. Per atom the 40-atom call (everything in L2) costs only
+  ~6% less than the 1080-atom call, so the kernels are bound by instruction overhead of the short per-group
+  channel loops (C = 128: 8-16 iterations), not by memory. Kept: explicit-SIMD sender groups and one horizontal
+  sum per receiver pair (`TM_CONV_SIMD`; it clears 3% only in fp64, 3-4% per call at 320-1080 atoms; fp32 gains
+  1-2%; 8 threads fp64 -4 to -5% in the combined tree; 4 threads not timed). Tried and not kept (same job): instruction-outer receiver and forward
+  loops (per node, each instruction over all the node's edges, only its weight columns evaluated;
+  `TM_CONV_IO` in the exploration build): 1080 atoms fp32 t1 +0-4%, t16 +1-3%, fp64 0 to +1.5%.
+  Next: an instruction-level receiver kernel (all groups of an instruction in one channel loop, dE/dweights in
+  registers), skipping the dE/dweights zero fill when the instructions cover every column.
+- Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
+  Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
+  results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the
+  thread count, 40-320 atoms within 2% of 16-row chunks); 64-row chunks (40 atoms only -7%, once +62% in one job); building the task
+  lists on every call (+5% on the 0.13-0.5 ms synthetic suite cases at one thread, hence the cache and the one-thread fallback).
+  After A1 the conv backward at 40 atoms grew 1.99 -> 2.21 ms (its inputs now come from other cores' caches); not followed up.
 - Tried and rejected: storing only non-leaf monomials in `symcon` and 4-node coefficient blocks (#23: 5-15%
   slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower
   on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples),
