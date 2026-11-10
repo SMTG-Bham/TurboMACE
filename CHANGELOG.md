@@ -27,6 +27,7 @@ same job and timed interleaved, three rounds (job 61348591; median of the round 
   loop beside the old per-node loop gave the recursive walk two call sites, so GCC no longer inlined it (called
   once) and symcon at one thread was 8-15% slower (jobs 61333998, 61342343). One task loop with whole-node tasks
   for large graphs keeps one call site.
+
 ### Cold first call: NVRTC programs compiled in parallel from the start of the call, multi-node symcon kernels compiled late (`cold-start`, W3/W4)
 
 Same-hardware matrix of the competitor report (A100-80, MACE-OMAT-0 medium SrTiO3, fresh process, empty kernel cache = cold, first
