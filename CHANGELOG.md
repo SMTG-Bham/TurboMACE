@@ -4,6 +4,25 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Small-N schedule of the CPU symmetric contraction (`cpu-opt-symcon-sched`, A3)
+
+Ice Lake Xeon 8360Y, one socket pinned (`numactl --cpunodebind=0 --membind=0`, `OMP_PLACES=cores OMP_PROC_BIND=close`),
+MACE-OMAT-0 medium, SrTiO3, graph-only energy + forces + virial, v4 module. Base c125714 and candidate built in the
+same job and timed interleaved, three rounds (job 61348591; median of the round medians, ms per call).
+
+- **`TM_SYMCON_TASKS=n`** (default 8; `0` = the previous schedule): the symcon node loops used `schedule(dynamic, 16)`,
+  so 40 nodes were 3 chunks for 16 threads (fwd symcon 2.0x on 16 threads). Now every symcon node loop sizes its grain
+  from the node count (`tm_dyn_grain`: about four chunks per thread, at most 16 nodes), and below n nodes per thread
+  the depth-first walk runs (node, channel chunk) tasks (40 nodes x 4 chunks of 32 channels). Each chunk's arithmetic
+  is unchanged, so the results are the same bits (`test_cpu_symcon_task_split_is_bit_identical`).
+- 16 threads: 40 atoms fp32 6.09 -> 5.41 ms (-11.2%), fp64 9.95 -> 8.12 (-18.4%); 320 atoms fp32 19.84 -> 19.11
+  (-3.6%), fp64 35.36 -> 34.81 (-1.6%); 1080 and 10985 atoms within +-0.6%. One thread: within -0.6..+0.5% (40-10985
+  atoms). Profile, 40 atoms 16 threads: symcon forward + backward 0.90 -> 0.20 ms (fp32), 1.74 -> 0.36 ms (fp64).
+- Tried on the way: (node, chunk) tasks at every size cost ~1% at one thread (job 61324566); a separate small-N
+  loop beside the old per-node loop gave the recursive walk two call sites, so GCC no longer inlined it (called
+  once) and symcon at one thread was 8-15% slower (jobs 61333998, 61342343). One task loop with whole-node tasks
+  for large graphs keeps one call site.
+
 ### Fused integrator kernels in the MD step graphs (`small-cells`, W3/W4)
 
 A100-80, MACE-OMAT-0 medium, NVT Langevin 1 fs, skin 0.5 A, interleaved A/B in one job (`TM_MD_FUSED=0` against the default; ms per MD step,

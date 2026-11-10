@@ -43,6 +43,26 @@ inline bool symcon_dfs_env() {
   const char* e = std::getenv("TM_SYMCON_DFS");
   return !(e && std::string(e) == "0");
 }
+// Small-N threading of the CPU symmetric contraction (TM_SYMCON_TASKS=n): every node loop sizes its dynamic grain
+// from the node count (about four chunks per thread, at most the previous 16 nodes), and the depth-first walk,
+// when the graph has fewer than n nodes per thread (default 8), runs (node, channel chunk) tasks instead of
+// whole nodes (40 nodes on 16 threads: 160 tasks). 0 = the previous schedule (whole nodes, 16 per chunk; 40
+// nodes kept 3 of 16 threads busy). Each node's and chunk's arithmetic is unchanged: the same bits either way.
+inline int64_t symcon_tasks_env() {
+  const char* e = std::getenv("TM_SYMCON_TASKS");
+  if (!e || !*e) return 8;
+  const long v = std::atol(e);
+  return v < 0 ? 8 : v;
+}
+inline int64_t symcon_node_grain(int64_t n_nodes) {
+  static const bool on = symcon_tasks_env() != 0;
+  return on ? tm_dyn_grain(n_nodes, 16) : 16;
+}
+// true: run the walk over (node, channel chunk) tasks
+inline bool symcon_split_tasks(int64_t n_nodes) {
+  static const int64_t per_thread = symcon_tasks_env();
+  return n_nodes < per_thread * int64_t(tm_max_threads());
+}
 inline int symcon_chunk_env() {
   const char* e = std::getenv("TM_SYMCON_CHUNK");
   if (!e || !*e) return -1;  // default
@@ -338,7 +358,8 @@ struct SymconOp : Op {
     const int64_t N = g.N;
     int64_t max_mono = 0;
     for (auto& B : blocks) max_mono = std::max(max_mono, B.n_mono);
-    TM_PARALLEL_FOR_DYN
+    const int64_t grain = symcon_node_grain(g.NA);
+    TM_PARALLEL_FOR_DYN_GRAIN(grain)
     for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> Xs, Vs;
       Xs.resize(size_t(n_comp * W));
@@ -380,7 +401,8 @@ struct SymconOp : Op {
     const int64_t N = g.N;
     int64_t max_mono = 0;
     for (auto& B : blocks) max_mono = std::max(max_mono, B.n_mono);
-    TM_PARALLEL_FOR_DYN
+    const int64_t grain = symcon_node_grain(g.NA);
+    TM_PARALLEL_FOR_DYN_GRAIN(grain)
     for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> Xs, Vs, GVs, GXs;
       Xs.resize(size_t(n_comp * W));
@@ -503,18 +525,36 @@ struct SymconOp : Op {
     }
   }
 
+  // The walk's loop runs over tasks: whole nodes (every channel chunk), or below TM_SYMCON_TASKS nodes per thread
+  // (node, channel chunk) pairs. One loop and one call of the walk, so the compiler still inlines the walk
+  // (a second call site, for a separate small-N loop, cost 8-15% of the forward symcon at one thread).
+  struct WalkTasks {
+    int64_t T, nch, per, grain;  // tasks, chunks per node, chunks per task (nch or 1), dynamic grain in tasks
+  };
+  template <int W>
+  WalkTasks walk_tasks(const Graph& g) const {
+    const int64_t nch = C / W;
+    if (symcon_split_tasks(g.NA)) {
+      const int64_t T = g.NA * nch;
+      return {T, nch, 1, tm_dyn_grain(T, 16 * nch)};
+    }
+    return {g.NA, nch, nch, symcon_node_grain(g.NA)};
+  }
+
   template <int W>
   void forward_walk(const Graph& g, const real* in_, real* O) const {
     if constexpr (W % simd::Vec<real>::W != 0) return;  // walk_w() only selects whole vectors
     const int64_t N = g.N;
-    TM_PARALLEL_FOR_DYN
-    for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
+    const WalkTasks k = walk_tasks<W>(g);
+    TM_PARALLEL_FOR_DYN_GRAIN(k.grain)
+    for (int64_t t = 0; t < k.T; ++t) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> Xs, As;
       Xs.resize(size_t(n_comp * W));
       As.resize(size_t(n_out * W));
+      const int64_t q0 = t * k.per, n = q0 / k.nch, u_begin = (q0 - n * k.nch) * W, u_end = u_begin + k.per * W;
       const int slot = el_slot[agnostic ? 0 : g.species[n]];
       WalkCtx<W> c{walk.data(), wpairs.data(), Xs.data(), nullptr, C, As.data(), nullptr};
-      for (int64_t u0 = 0; u0 < C; u0 += W) {
+      for (int64_t u0 = u_begin; u0 < u_end; u0 += W) {
         gather_chunk<W>(in_, N, n, u0, Xs.data());
         std::fill(As.begin(), As.end(), real(0));
         c.cf = coef_all.data() + int64_t(slot) * P_total * C + u0;
@@ -533,16 +573,18 @@ struct SymconOp : Op {
   void backward_walk(const Graph& g, const real* in_, const real* GO, real* GX, bool set) const {
     if constexpr (W % simd::Vec<real>::W != 0) return;
     const int64_t N = g.N;
-    TM_PARALLEL_FOR_DYN
-    for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
+    const WalkTasks k = walk_tasks<W>(g);
+    TM_PARALLEL_FOR_DYN_GRAIN(k.grain)
+    for (int64_t t = 0; t < k.T; ++t) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> Xs, GXs;
       thread_local std::vector<const real*> gop;
       Xs.resize(size_t(n_comp * W));
       GXs.resize(size_t(n_comp * W));
       gop.resize(size_t(n_out));
+      const int64_t q0 = t * k.per, n = q0 / k.nch, u_begin = (q0 - n * k.nch) * W, u_end = u_begin + k.per * W;
       const int slot = el_slot[agnostic ? 0 : g.species[n]];
       WalkCtx<W> c{walk.data(), wpairs.data(), Xs.data(), nullptr, C, GXs.data(), gop.data()};
-      for (int64_t u0 = 0; u0 < C; u0 += W) {
+      for (int64_t u0 = u_begin; u0 < u_end; u0 += W) {
         gather_chunk<W>(in_, N, n, u0, Xs.data());
         std::fill(GXs.begin(), GXs.end(), real(0));
         for (size_t b = 0; b < blocks.size(); ++b) {
@@ -632,7 +674,8 @@ struct SymconOp : Op {
     real* O = eng.val(out).data.data();
     int64_t max_mono = 0;
     for (auto& B : blocks) max_mono = std::max(max_mono, B.n_mono);
-    TM_PARALLEL_FOR_DYN
+    const int64_t grain = symcon_node_grain(g.NA);
+    TM_PARALLEL_FOR_DYN_GRAIN(grain)
     for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> X, V;
       X.resize(size_t(n_comp * C));
@@ -666,7 +709,8 @@ struct SymconOp : Op {
     const bool set = ovw(0);
     int64_t max_mono = 0;
     for (auto& B : blocks) max_mono = std::max(max_mono, B.n_mono);
-    TM_PARALLEL_FOR_DYN
+    const int64_t grain = symcon_node_grain(g.NA);
+    TM_PARALLEL_FOR_DYN_GRAIN(grain)
     for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> X, V, GV, GXl;
       X.resize(size_t(n_comp * C));

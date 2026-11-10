@@ -43,7 +43,7 @@ VARIANTS = {
 
 
 def _run(kw, env_add, isa=None):
-    env = python_env(env_add, remove=("TM_SYMCON_DFS", "TM_SYMCON_CHUNK", "TM_PROFILE"))
+    env = python_env(env_add, remove=("TM_SYMCON_DFS", "TM_SYMCON_CHUNK", "TM_SYMCON_TASKS", "TM_PROFILE"))
     if isa:
         env["TM_ISA"] = isa
     r = run_python(SCRIPT, json.dumps(kw), env=env)
@@ -58,3 +58,18 @@ def test_cpu_symcon_kernels_agree(case):
             for key in ("energy", "forces", "stress"):
                 x, y = np.asarray(out[v][p][key]), np.asarray(out["rows"][p][key])
                 assert np.abs(x - y).max() <= rel * max(1.0, np.abs(y).max()), (v, p, key, np.abs(x - y).max())
+
+
+@pytest.mark.parametrize("variant", ["default", "rows"])
+def test_cpu_symcon_task_split_is_bit_identical(variant):
+    """TM_SYMCON_TASKS=n (default 8) sizes the dynamic grain from the node count and, below n nodes per thread, runs
+    the walk over (node, channel chunk) tasks; 0 is the previous 16-node schedule, a huge n forces the task form.
+    Each node's and chunk's arithmetic is unchanged, so all three give the same bits, here on several threads."""
+    kw = CASES["c96"]
+    base = dict(VARIANTS[variant], OMP_NUM_THREADS="4")
+    ref = _run(kw, dict(base, TM_SYMCON_TASKS="0"))
+    for tasks in (None, "1000000"):
+        out = _run(kw, base if tasks is None else dict(base, TM_SYMCON_TASKS=tasks))
+        for p in ("fp64", "fp32"):
+            for key in ("energy", "forces", "stress"):
+                assert np.array_equal(np.asarray(out[p][key]), np.asarray(ref[p][key])), (variant, tasks, p, key)
