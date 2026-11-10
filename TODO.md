@@ -616,6 +616,18 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
   wave over the SMs; a persistent fused conv could save at most the 4-6 us launch floor of its ~4 launches (< 3%). No variant that could clear the
   3% gate was identified, so the conv is unchanged.
 
+- Round 9 (`e2e-small`, host-array `compute()` and the ASE path; see CHANGELOG): what is left of the gap to the engine call at fp32, OMAT-0 medium: `compute(atoms)` 3.1-3.5x
+  at 40-135 atoms (1.9x at 320, 1.4x at 1080), ASE 1.9x at 40-64 atoms (1.2x at 1080). Per call at 135 atoms (1.68 ms, engine 0.71): host setup 0.20 ms (atoms to arrays, `species_of`, the packed copy), search 0.21, `prepare_graph` 0.22 (its first
+  sync waits for the fill pass: `k_graph_check` validates species/system/edges on the device and the host reads the result before the build goes on, then a second read of the element and row pointers), eager launch of ~110 kernels 0.36 ms, the engine's GPU time 0.7 and the
+  result copy. Ideas not built: (1) skip or defer `k_graph_check` for graphs the search made itself (a trusted `prepare_graph` flag; ~0.05-0.1 ms of host stall behind the fill kernel), (2) a graph replay of the engine for `compute()` of a list the same
+  call has seen (the plain call has no state; the ASE calculator already replays), (3) the host neighbour list below 128 atoms is 0.29 ms at Si 64 and 0.8 ms at SrTiO3 135 (`_core.neighbor_list`, ~100 ns per edge) and a small
+  model's e2e call is host-bound there, so the GPU list cannot take over before ~56 atoms (OMAT-0 medium) and not at all for small models: a faster host list, or the one-block search with a CPU fallback decided from the engine's measured time, would move the
+  threshold; (4) the ASE path spends ~0.25 ms of host time before the launch (`Atoms.copy` 0.08, `reusable` 0.036, staging 0.05, views): a snapshot cheaper than `Atoms.copy` is possible only by replacing `Calculator.calculate`, which ASE's caching reads;
+  (5) non-periodic structures take the search's extra host read of the position extent and cannot reuse the host preparation, so molecules and clusters pay ~0.1 ms more than crystals.
+- Tried and not kept / not done (round 9): (a) device copies of the topology for the plain `compute_graph` path (new list every call: no reuse); (b) Verlet-skin list reuse inside `compute(atoms)` (a stateless API: the list would have to be built at r_max + skin, ~+27% edges
+  and engine time, and consecutive calls on unrelated structures never reuse it; the ASE calculator already reuses: an unchanged and a 1e-3 A rattled structure cost the same, 1.11 and 1.15 ms at 135 atoms fp32); (c) `_CUDA_NL_MIN_ATOMS` 56: at Si 64 OMAT-0 medium
+  fp32 1.33 ms against 1.39 (-4%), fp64 1.48 against 1.52, and the bench's `cuda-e2e-64` (synthetic model, 0.28 ms engine) is even, +0.5% (job 61341032): kept at 128 until non-periodic structures are measured on the GPU search; lowering it is a 3-4% gain at 64-127 atoms.
+
 ### CPU
 The conv is 55-80% of the step; spline evaluation about 20%, bound by L2 bandwidth reading ~20 KB of
 coefficients per edge.

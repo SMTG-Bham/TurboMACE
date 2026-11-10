@@ -22,15 +22,20 @@ import numpy as np
 from . import _core
 from . import _isa
 from ._warn import TurboMACEWarning
+from . import _cuda_io
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
 from .lowering import _f64, lower
 from .program import Program
 
-# compute() on CUDA builds the neighbour list on the GPU from this many atoms per call; below it the host
-# list is faster (fixed cost about 0.9 ms per call; crossover 100-140 atoms, fp32 and fp64, A100, PERF_NOTES.md)
+# compute() on CUDA builds the neighbour list on the GPU from this many atoms per call; below it the host list is
+# faster. The GPU search (one-block prep, count, scan, fill; host preparation cached for repeated cells) costs about
+# 0.23 ms of host time per call, the host list 0.3-0.9 ms from 40 to 135 atoms, so with MACE-OMAT-0 medium the GPU list wins
+# from about 56 atoms (1.33 against 1.39 ms at Si 64 fp32) and the bench's small synthetic model is even (+0.5%, engine 0.28 ms);
+# the threshold stays at 128 until non-periodic structures (an extra host read) are measured there (W4 e2e-small, was ~0.9 ms of search)
 _CUDA_NL_MIN_ATOMS = 128
 _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-list blocks before larger engine calls
+_PACKED_IO_MAX_ATOMS = 1 << 18  # packed host transfers (_cuda_io) up to this many atoms per call; larger calls copy per array
 # The next neighbour list next to a large engine (W2): the search peaks at about 25 bytes per edge (OMAT-0 medium,
 # SrTiO3) and its 20-byte list stays alive while the engine builds its graph (24 bytes per edge at that peak), so
 # the engine's workspace is kept when this much per edge (estimated from its last graph) is free; otherwise it is
@@ -898,6 +903,18 @@ class TurboMACE:
             import torch
 
             dev = torch.device(self.device)
+            if _cuda_io.enabled() and self.dispersion is None and not node_energy:
+                # packed transfers: one host-to-device copy of every input, one device-to-host copy of the outputs
+                io = self._io()
+                pos, sp, sy, sn, rc, sh = io.stage([
+                    np.ascontiguousarray(g.positions, dtype=np.float64),
+                    np.ascontiguousarray(g.species, dtype=np.int32), np.ascontiguousarray(g.system, dtype=np.int32),
+                    np.ascontiguousarray(g.sender, dtype=np.int32), np.ascontiguousarray(g.receiver, dtype=np.int32),
+                    np.ascontiguousarray(g.shifts, dtype=np.float64).reshape(-1, 3)])
+                views = io.outputs(len(g.positions), int(g.n_systems), forces, virial)
+                self.compute_torch(pos, sp, sy, sn, rc, sh, g.n_systems, g.version, forces, virial, features,
+                                   out=(views["e"], views.get("f"), views.get("w")))
+                return self._fetch_io()
             t = lambda a, dt: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)  # noqa
             res = self.compute_torch(
                 t(g.positions, torch.float64), t(g.species, torch.int32),
@@ -931,6 +948,53 @@ class TurboMACE:
         if node_energy:
             out["node_energy"] = NE
         return out
+
+    def _io(self):
+        """The model's packed-transfer helper (:mod:`._cuda_io`), made on first use."""
+        io = getattr(self, "_cuda_io", None)
+        if io is None:
+            io = self._cuda_io = _cuda_io.CudaIO(self.device)
+        return io
+
+    def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy):
+        """ASE calculator fast path on CUDA: one structure on a Verlet-skin list kept by the engine.
+
+        ``ref`` is :meth:`SkinGraphBuilder.topology`'s record. The list (species, system, edges, int32 image shifts) is
+        copied to the device and handed to ``prepare_graph`` once per version; every call then stages only the
+        positions and the cell (one copy), passes ``sender=receiver=shifts=None`` (the engine forms the shifts from the
+        cell, so no per-call shift update or Cartesian-shift copy) with persistent buffers so that the engine's
+        captured graph reads and writes them directly (static IO), and reads energy, forces and virial back in one
+        copy. Returns the dict of :meth:`_finish`, or ``None`` when the fast path does not apply.
+        """
+        import torch
+
+        N, E, ver = len(atoms), len(ref["i32"]), int(ref["version"])
+        if (not _cuda_io.enabled() or E == 0 or ver < 0 or self.dispersion is not None or node_energy
+                or N > _PACKED_IO_MAX_ATOMS):
+            return None
+        io = self._io()
+        td = getattr(self, "_topo_dev", None)
+        if td is None or td[0] != ver or self._prepared != (ver, N, E, 1):
+            sp, sy, sn, rc, sh = io.stage([ref["species"], ref["system"], ref["i32"], ref["j32"], ref["S32"]])
+            sp, sy = sp.clone(), sy.clone()
+            self.prepare_graph(sp, sy, sn, rc, sh, 1, ver)
+            self._topo_dev = td = (ver, sp, sy)
+        pos_t, cell_t = io.stage([np.ascontiguousarray(pos), np.ascontiguousarray(cell).reshape(1, 3, 3)])
+        views = io.outputs(N, 1, True, stress)
+        from .embedding import features_from_atoms
+
+        self.compute_torch(pos_t, td[1], td[2], None, None, None, 1, ver, forces=True, virial=stress,
+                           features=features_from_atoms(self.program, [atoms]), cells=cell_t,
+                           out=(views["e"], views["f"], views.get("w")))
+        res = self._fetch_io()
+        return self._finish(res, [cell], [pbc], True, stress, False, True)
+
+    def _fetch_io(self):
+        """Outputs of the last packed call as the dict of :meth:`compute_graph` (one copy, geometry checked)."""
+        res = self._io().fetch()
+        self.engine.check_geometry()
+        names = {"e": "energy", "f": "forces", "w": "dE_dstrain"}
+        return {names[k]: v for k, v in res.items()}
 
     def _add_host_dispersion(self, positions, species, system, S, version, cells, pbc, atomic_numbers,
                              total_charges, energy, F, W, NE):
@@ -1018,7 +1082,12 @@ class TurboMACE:
         from ._memory import _auto_max_atoms
 
         dev = torch.device(self.device)
-        budget = int(max_atoms) if max_atoms else _auto_max_atoms(dev, "cuda", self)
+        if max_atoms:
+            budget = int(max_atoms)
+        elif len(atoms_list) == 1:  # one structure is one chunk whatever the budget: skip the (synchronising) query
+            budget = 1 << 62
+        else:
+            budget = _auto_max_atoms(dev, "cuda", self)
         parts, start = [], 0
         while start < len(atoms_list):
             stop, n = start + 1, len(atoms_list[start])
@@ -1051,11 +1120,22 @@ class TurboMACE:
         S = len(atoms_list)
         counts = np.fromiter((len(a) for a in atoms_list), dtype=np.int64, count=S)
         species = self.species_of(np.concatenate([a.numbers for a in atoms_list]))
-        f64 = dict(dtype=torch.float64, device=dev)
-        pos = torch.as_tensor(np.concatenate([a.positions for a in atoms_list]), **f64).contiguous()
-        cell = torch.as_tensor(np.stack([a.cell.array for a in atoms_list]), **f64)
-        pbc = torch.as_tensor(np.stack([a.pbc for a in atoms_list]), dtype=torch.bool, device=dev)
-        system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
+        pos_np = np.ascontiguousarray(np.concatenate([a.positions for a in atoms_list]), dtype=np.float64)
+        cell_np = np.ascontiguousarray(np.stack([a.cell.array for a in atoms_list]), dtype=np.float64)
+        pbc_np = np.stack([a.pbc for a in atoms_list]).astype(bool)
+        sys_np = np.repeat(np.arange(S, dtype=np.int64), counts)
+        packed = _cuda_io.enabled() and len(pos_np) <= _PACKED_IO_MAX_ATOMS
+        if packed:  # one host-to-device copy; the search takes the cells and flags from the host arrays
+            io = self._io()
+            pos, cell, species_t, system32, system = io.stage(
+                [pos_np, cell_np, species, sys_np.astype(np.int32), sys_np])
+            pbc = pbc_np
+        else:
+            f64 = dict(dtype=torch.float64, device=dev)
+            pos = torch.as_tensor(pos_np, **f64).contiguous()
+            cell = torch.as_tensor(cell_np, **f64)
+            pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
+            system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
         marks("setup")
         mode = int(getattr(self.engine, "regen_edges", 0))
         regen = mode == 1 or (mode < 0 and len(pos) >= _CUDA_RELEASE_CACHE_ATOMS)
@@ -1066,11 +1146,20 @@ class TurboMACE:
         _release_for_list(self.engine, len(pos), dev, _COUNTS_SEARCH_BYTES_PER_ATOM if counts_only is True else 0)
         marks("release")
         cells = {} if regen else None  # the search's cell list, for edges regenerated per tile (#35)
-        snd, rcv, _, sh = batched_neighbor_list(pos, cell, pbc, self.r_max, system, S, compact=True, cells=cells,
+        prep = None
+        if packed and cells is None and not counts_only:  # same cells, flags and counts as the last call: keep the host-side search preparation
+            key = (cell_np.tobytes(), pbc_np.tobytes(), counts.tobytes(), float(self.r_max))
+            held = getattr(self, "_nl_prep", None)
+            if held is None or held[0] != key:
+                held = self._nl_prep = (key, {})
+            prep = held[1]
+        snd, rcv, _, sh = batched_neighbor_list(pos, cell_np if packed else cell, pbc, self.r_max, system, S,
+                                               compact=True, cells=cells, prep=prep, trusted_system=True,
                                                with_system=False,  # the engine forms the shifts from the int32 image
                                                counts_only=counts_only)  # indices and the cells (#31)
         marks("neighbour list")
-        species_t, system32 = torch.as_tensor(species, device=dev), system.to(torch.int32)
+        if not packed:
+            species_t, system32 = torch.as_tensor(species, device=dev), system.to(torch.int32)
         version = next_graph_version()
         counts_only = bool(cells) and cells.get("counts") is not None  # the search may have decided itself
         if counts_only:
@@ -1091,7 +1180,21 @@ class TurboMACE:
         marks("cell list, cache")
         extra = dict(cells=cell.contiguous())
         if self.dispersion is not None:
+            if packed:
+                pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
             extra.update(pbc=pbc, total_charges=self.dispersion.charges_from_atoms(atoms_list))
+        if packed and not node_energy and self.dispersion is None:
+            views = io.outputs(len(pos_np), S, forces, stress)
+            self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
+                               features=features_from_atoms(self.program, atoms_list),
+                               out=(views["e"], views.get("f"), views.get("w")), **extra)
+            marks("engine")
+            out = io.fetch()
+            out = {"energy": out["e"], **({"forces": out["f"]} if forces else {}),
+                   **({"dE_dstrain": out["w"]} if stress else {})}
+            marks("results")
+            marks.report()
+            return out
         res = self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
                                  node_energy=node_energy, **extra)
