@@ -628,6 +628,7 @@ struct RadialOp : Op, RadialFn {
     const bool prof = turbomace::env_flag("TM_PROFILE");
     using clk = std::chrono::steady_clock;
     const auto t_start = clk::now();
+    if (prof) turbomace::prof_mark("spline tables begin");
     auto ms_since = [](clk::time_point a) { return std::chrono::duration<double, std::milli>(clk::now() - a).count(); };
     seg_len = cut_rmax / kSeg;
     inv_seg_len = 1 / seg_len;
@@ -1043,6 +1044,7 @@ struct RadialOp : Op, RadialFn {
         }
       }
     }
+    if (prof) turbomace::prof_mark("spline tables end");
     if (prof)
       fprintf(stderr, "spline tables: %lld pair(s), %lld intervals, %lld columns: colmax %.1f ms, search %.1f ms, "
               "fill %.1f ms (MLP %.1f thread-ms)\n", (long long)P, (long long)n_int, (long long)n_out, t_colmax,

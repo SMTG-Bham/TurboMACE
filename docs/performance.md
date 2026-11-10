@@ -25,9 +25,13 @@ structure.
 The three A100 80 GB rows come from the same-hardware competitor matrix (9 November 2026, TurboMACE main at #88, one A100-SXM4-80GB node type for every package, fidelity checked against mace-torch fp64 before timing where a reference exists). `bench/baselines/compete-2026-11/REPORT.md` has every table, the scope of each number (graph, end to end, ASE or LAMMPS), the competitors that could not be run, and what is not verified.
 
 **First call.** Loading a model builds the spline tables and, on CUDA, compiles kernels specialised for the
-model. For MACE-OMAT-0 medium this takes about 0.5 s on 16 CPU cores and a few seconds on CUDA, once per
-process. Warm up before timing anything. On CUDA the compiled kernels are cached on disk (`TM_KERNEL_CACHE`),
-which takes about 2.6 s off the first call of every later process (MACE-OMAT-0 medium, fp32, A100). The
+model. For MACE-OMAT-0 medium this takes about 0.5 s on 16 CPU cores and about 1.4 s on CUDA (fp32, A100,
+empty kernel cache; the NVRTC programs are compiled in parallel from the start of the first call, beside the
+table build, `TM_NVRTC_THREADS`), once per process. Warm up before timing anything. On CUDA the compiled kernels
+are cached on disk (`TM_KERNEL_CACHE`), which takes the compile off the first call of every later process (0.6 s
+instead of 1.4 s at 40 atoms; 12 s before the programs were compiled in parallel). The multi-node kernels used
+from 8192 atoms are compiled in the background after the first large call, so a process that makes several large
+calls waits for that compile (about 9 s) when it exits. The
 table build runs on OpenMP threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it
 takes about 7 s for MACE-OMAT-0 medium with three elements.
 
