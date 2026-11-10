@@ -19,8 +19,8 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 from support.relax_helpers import LJCalculator, LJModel, cluster13
 from turbomace.constraints import Constraint, FixInternals, constraints_from_ase, internal_coordinate
 from turbomace.constraints.internals import _ic_angle, _ic_bond, _ic_dihedral
-from turbomace.md import NVE, NVT, Langevin, md
-from turbomace.relax import FixAtoms, NoCell, relax
+from turbomace.md import NVE, NVT, Langevin, MD
+from turbomace.relax import FixAtoms, NoCell, Relaxation
 
 torch.set_default_dtype(torch.float64)
 
@@ -83,7 +83,7 @@ def test_invalid_arguments_raise(kw):
 
 def test_indices_checked_against_the_structure():
     with pytest.raises(ValueError, match="out of range"):
-        relax(cluster13(), LJModel(), cell=NoCell(), constraints=[FixInternals(angles_deg=[(None, (0, 1, 20))])])
+        Relaxation(LJModel(), cell=NoCell(), constraints=[FixInternals(angles_deg=[(None, (0, 1, 20))])]).run(cluster13())
 
 
 def _cluster_constraints(at):
@@ -120,7 +120,7 @@ def test_relax_matches_ase_fix_internals():
                                        bondcombos=[[v0[3], [[7, 8, 1.0], [8, 9, 1.0]]]]))
     ref.calc = LJCalculator()
     AseLBFGS(ref, logfile=None).run(fmax=1e-5, steps=5000)
-    r = relax(at, LJModel(), cell=NoCell(), fmax=1e-5, steps=5000, constraints=[c])
+    r = Relaxation(LJModel(), cell=NoCell(), constraints=[c]).run(at, fmax=1e-5, steps=5000)
     assert r.converged
     assert np.abs(_dvals(_values(r.atoms, c), v0)).max() < 1e-7
     print(f"energy: turbomace {r.energy:.10f}, ASE {ref.get_potential_energy():.10f}")
@@ -145,7 +145,7 @@ def test_relax_moves_to_new_targets_and_works_with_fixed_atoms():
     at = cluster13(seed=4)
     a0 = internal_coordinate(at, "angle", (2, 0, 3))
     c = FixInternals(angles_deg=[(a0 + 5.0, (2, 0, 3))], bonds=[(4.0, (5, 6))])
-    r = relax(at, LJModel(), cell=NoCell(), fmax=1e-4, steps=3000, constraints=[c, FixAtoms([0])])
+    r = Relaxation(LJModel(), cell=NoCell(), constraints=[c, FixAtoms([0])]).run(at, fmax=1e-4, steps=3000)
     assert r.converged
     assert abs(internal_coordinate(r.atoms, "angle", (2, 0, 3)) - (a0 + 5.0)) < 1e-6
     assert abs(r.atoms.get_distance(5, 6) - 4.0) < 1e-8
@@ -159,8 +159,7 @@ def test_md_keeps_the_coordinates_and_conserves_energy():
     MaxwellBoltzmannDistribution(at, temperature_K=30, rng=np.random.default_rng(1))
     c = _cluster_constraints(at)
     v0 = _values(at, c)
-    r = md(at, LJModel(), ensemble=NVE(), constraints=[c], timestep=4.0, steps=200, trajectory_interval=1,
-           log_interval=1, fix_com=False)
+    r = MD(LJModel(), ensemble=NVE(), constraints=[c], timestep=4.0, trajectory_interval=1, log_interval=1, fix_com=False).run(at, steps=200)
     assert not r.failed
     frame = at.copy()
     for pos in r.trajectory:
@@ -183,8 +182,7 @@ def test_md_keeps_the_coordinates_and_conserves_energy():
 def test_md_thermostat_temperature_counts_the_constraints():
     structures = [cluster13(seed=s, rattle=0.05) for s in range(3)]
     c = FixInternals(angles_deg=[(None, (1, 0, 2)), (None, (3, 0, 4))], bonds=[(None, (5, 6)), (None, (7, 8))])
-    rs = md(structures, LJModel(), ensemble=NVT(Langevin(friction=0.05)), temperature=20.0, timestep=5.0, steps=1500,
-            constraints=[c], log_interval=5, seed=2)
+    rs = MD(LJModel(), ensemble=NVT(Langevin(friction=0.05)), timestep=5.0, constraints=[c], log_interval=5, seed=2).run(structures, temperature=20.0, steps=1500)
     t = np.concatenate([r.log["temperature"][len(r.log) // 3:] for r in rs])
     print(f"<T> {t.mean():.2f} K")
     assert abs(t.mean() / 20.0 - 1) < 0.06
@@ -202,7 +200,7 @@ def test_periodic_molecule_across_the_boundary():
     ref = Atoms("Ar3", positions=pos[:3])
     assert abs(a0 - ref.get_angle(0, 1, 2)) < 1e-9
     c = FixInternals(angles_deg=[(None, (0, 1, 2))], bonds=[(None, (0, 1)), (None, (1, 2))])
-    r = md(at, LJModel(), ensemble=NVE(), constraints=[c], timestep=4.0, steps=200, trajectory_interval=10)
+    r = MD(LJModel(), ensemble=NVE(), constraints=[c], timestep=4.0, trajectory_interval=10).run(at, steps=200)
     frame = at.copy()
     for p in r.trajectory:
         frame.positions = p
@@ -218,11 +216,11 @@ def test_batches_like_single_runs():
         MaxwellBoltzmannDistribution(s, temperature_K=30, rng=np.random.default_rng(3))
     per = [[_cluster_constraints(a)], None, [FixInternals(dihedrals_deg=[(None, (1, 2, 3, 4))]), FixAtoms([0])]]
     kw = dict(ensemble=NVE(), timestep=4.0, steps=60)
-    batched = md([a, b, d], LJModel(), constraints=per, **kw)
+    batched = MD._run_with_options([a, b, d], LJModel(), constraints=per, **kw)
     for at, c, rb in zip([a, b, d], per, batched):
-        alone = md(at, LJModel(), constraints=c or [], **kw)
+        alone = MD._run_with_options(at, LJModel(), constraints=c or [], **kw)
         assert np.abs(alone.atoms.positions - rb.atoms.positions).max() < 1e-8
-    rel_b = relax([a, b, d], LJModel(), cell=NoCell(), fmax=1e-4, constraints=per, steps=2000)
+    rel_b = Relaxation(LJModel(), cell=NoCell(), constraints=per).run([a, b, d], fmax=1e-4, steps=2000)
     for at, c, rb in zip([a, b, d], per, rel_b):
-        alone = relax(at, LJModel(), cell=NoCell(), fmax=1e-4, constraints=c or [], steps=2000)
+        alone = Relaxation(LJModel(), cell=NoCell(), constraints=c or []).run(at, fmax=1e-4, steps=2000)
         assert alone.converged and rb.converged and abs(alone.energy - rb.energy) < 1e-8

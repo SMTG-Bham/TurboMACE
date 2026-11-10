@@ -15,8 +15,8 @@ from ase.build import bulk
 
 from support.relax_helpers import LJModel, thermal_argon as argon
 from turbomace.md import (NPT, NVE, NVT, Berendsen, Bussi, CRescale, Ensemble, Langevin, Stage, Thermostat,
-                          ensemble_from_dict, md)
-from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, CellFilter, ExpCell, NoCell, Optimizer, relax
+                          ensemble_from_dict, MD)
+from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, CellFilter, ExpCell, NoCell, Optimizer, Relaxation
 
 torch.set_default_dtype(torch.float64)
 
@@ -54,7 +54,7 @@ def test_npt_rejects_a_non_periodic_structure():
     at = argon()
     at.pbc = (True, True, False)
     with pytest.raises(ValueError, match="periodic"):
-        md([argon(), at], LJModel(), ensemble=NPT(Bussi(), CRescale()), steps=1)
+        MD(LJModel(), ensemble=NPT(Bussi(), CRescale())).run([argon(), at], steps=1)
 
 
 def test_berendsen_scaling_factor():
@@ -62,9 +62,8 @@ def test_berendsen_scaling_factor():
     at = argon(temperature=40.0, seed=3)
     dof = 3 * len(at) - 3
     for tau, temp in ((4.0, 80.0), (40.0, 80.0), (40.0, 10.0)):
-        r = md([at], LJModel(), ensemble=NVT(Berendsen(tau=tau)), temperature=temp, timestep=4.0, steps=1,
-               log_interval=1)[0]
-        nve = md([at], LJModel(), ensemble=NVE(), timestep=4.0, steps=1, log_interval=1)[0]
+        r = MD(LJModel(), ensemble=NVT(Berendsen(tau=tau)), timestep=4.0, log_interval=1).run([at], temperature=temp, steps=1)[0]
+        nve = MD(LJModel(), ensemble=NVE(), timestep=4.0, log_interval=1).run([at], steps=1)[0]
         k_nve = nve.log["kinetic"][-1]
         lam2 = 1 + 4.0 / tau * (0.5 * dof * units.kB * temp / k_nve - 1)
         assert np.allclose(r.atoms.get_velocities(), nve.atoms.get_velocities() * math.sqrt(lam2), rtol=0, atol=1e-14)
@@ -74,8 +73,7 @@ def test_berendsen_scaling_factor():
 
 
 def test_berendsen_relaxes_to_the_target_temperature():
-    res = md([argon(temperature=20.0, seed=s) for s in range(4)], LJModel(), ensemble=NVT(Berendsen(tau=100.0)),
-             temperature=60.0, timestep=4.0, steps=1500, log_interval=10)
+    res = MD(LJModel(), ensemble=NVT(Berendsen(tau=100.0)), timestep=4.0, log_interval=10).run([argon(temperature=20.0, seed=s) for s in range(4)], temperature=60.0, steps=1500)
     t = np.concatenate([r.log["temperature"][r.log["step"] >= 800] for r in res])
     assert abs(t.mean() / 60.0 - 1) < 0.05
 
@@ -118,17 +116,17 @@ def test_a_new_thermostat_is_one_class_and_its_state_survives_requeueing(monkeyp
     monkeypatch.setattr(driver._Batch, "save_comp_state", spy)
     bad = argon(seed=3)
     bad.numbers[0] = 36  # the model returns NaN for systems containing Kr
-    out = md([argon(seed=1), bad, argon(seed=2)], LJModel(nan_element=36), ensemble=ens, steps=12)
+    out = MD(LJModel(nan_element=36), ensemble=ens).run([argon(seed=1), bad, argon(seed=2)], steps=12)
     assert out[1].failed and not out[0].failed and out[0].steps == 12
     assert seen[0] == [0, 12]  # requeued before any step completed, then 12 counted steps
-    ref = md([argon(seed=1)], LJModel(), ensemble=NVE(), steps=12)[0]
+    ref = MD(LJModel(), ensemble=NVE()).run([argon(seed=1)], steps=12)[0]
     assert np.array_equal(out[0].atoms.positions, ref.atoms.positions)  # the toy changes nothing
 
 
 def test_shared_component_object_is_not_modified():
     ens = NPT(Langevin(friction=0.02), CRescale(pressure=0.1, compressibility=0.3, tau=200.0))
     before = repr(ens), ens.to_dict()
-    md([argon()], LJModel(), ensemble=ens, steps=3)
+    MD(LJModel(), ensemble=ens).run([argon()], steps=3)
     assert (repr(ens), ens.to_dict()) == before
     assert vars(ens.thermostat) == {"friction": 0.02}
 
@@ -167,9 +165,9 @@ def test_optimizer_object_is_not_modified_by_a_run():
     for s in structures:
         s.rattle(0.05, seed=1)
     before = dict(vars(opt))
-    a = relax(structures, LJModel(), optimizer=opt, fmax=1e-4)
+    a = Relaxation(LJModel(), optimizer=opt).run(structures, fmax=1e-4)
     assert vars(opt) == before
-    b = relax(structures, LJModel(), optimizer=opt, fmax=1e-4)
+    b = Relaxation(LJModel(), optimizer=opt).run(structures, fmax=1e-4)
     assert [r.steps for r in a] == [r.steps for r in b]
     assert np.array_equal(a[0].atoms.positions, b[0].atoms.positions)
 
@@ -186,16 +184,16 @@ def test_exp_cell_constraints():
     """hydrostatic_strain keeps the shape, constant_volume the volume, a mask the masked strain components."""
     a = _strained()
     c0 = a.cell.array
-    r = relax(a, LJModel(), cell=ExpCell(hydrostatic_strain=True), fmax=1e-4, steps=3000)
+    r = Relaxation(LJModel(), cell=ExpCell(hydrostatic_strain=True)).run(a, fmax=1e-4, steps=3000)
     f = np.linalg.solve(c0, r.atoms.cell.array)
     assert r.converged and abs(np.linalg.det(f) - 1) > 1e-3
     assert np.allclose(f, np.eye(3) * np.cbrt(np.linalg.det(f)), atol=1e-12)
-    r = relax(a, LJModel(), cell=ExpCell(constant_volume=True), fmax=1e-4, steps=3000)
+    r = Relaxation(LJModel(), cell=ExpCell(constant_volume=True)).run(a, fmax=1e-4, steps=3000)
     assert r.converged and abs(r.atoms.get_volume() / a.get_volume() - 1) < 1e-12
     assert np.abs(r.atoms.cell.array - c0).max() > 1e-3
-    r = relax(a, LJModel(), cell=ExpCell(mask=[1, 1, 0, 0, 0, 0]), fmax=1e-4, steps=3000)
+    r = Relaxation(LJModel(), cell=ExpCell(mask=[1, 1, 0, 0, 0, 0])).run(a, fmax=1e-4, steps=3000)
     f = np.linalg.solve(c0, r.atoms.cell.array)  # F^T in row convention: the c axis and the shears stay
     assert r.converged and np.allclose(f[2], [0, 0, 1], atol=1e-12) and np.allclose(f[:, 2], [0, 0, 1], atol=1e-12)
     assert np.allclose(f[0, 1], f[1, 0], atol=1e-12) and abs(f[0, 1]) < 1e-12
-    free = relax(a, LJModel(), fmax=1e-4, steps=3000)
+    free = Relaxation(LJModel()).run(a, fmax=1e-4, steps=3000)
     assert free.energy < r.energy - 1e-6  # the full relaxation goes lower

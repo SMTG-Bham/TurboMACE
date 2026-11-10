@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from support.relax_helpers import LJModel, thermal_argon
-from turbomace.md import Bussi, CRescale, GJF, Langevin, NPT, NVE, NVT, md
+from turbomace.md import MD, Bussi, CRescale, GJF, Langevin, NPT, NVE, NVT
 
 
 driver = importlib.import_module("turbomace.md.driver")
@@ -46,9 +46,9 @@ def test_oom_retry_preserves_the_trajectory(monkeypatch, injected_oom, ensemble,
     a = thermal_argon((1, 1, 1))
     model = LJModel()
     kw = dict(ensemble=ensemble, noise=noise, steps=12, seed=2, log_interval=1, trajectory_interval=1)
-    ref = md([a], model, **kw)[0]
+    ref = MD._run_with_options([a], model, **kw)[0]
     injected_oom(model, at_call)
-    got, stats = md([a], model, return_stats=True, **kw)
+    got, stats = MD._run_with_options([a], model, return_stats=True, **kw)
     got = got[0]
     assert not got.failed and got.steps == ref.steps == 12
     if sync == 1 or at_call == 1:
@@ -68,7 +68,7 @@ def test_second_oom_at_the_same_step_stops(monkeypatch, injected_oom, at_call):
     monkeypatch.setenv("TM_MD_SYNC", "1")
     model = LJModel()
     injected_oom(model, at_call, repeat=True)
-    got, stats = md([thermal_argon((1, 1, 1))], model, steps=12, return_stats=True)
+    got, stats = MD(model).run([thermal_argon((1, 1, 1))], steps=12, return_stats=True)
     assert got[0].failed and stats.oom_retries == 2
 
 
@@ -111,7 +111,7 @@ def test_retry_releases_the_old_batch_before_allocating_the_next(monkeypatch, in
         structures.append(structures[0].copy())
     else:
         injected_oom(model, at_call)
-    got, stats = md(structures, model, ensemble=NVE(), steps=12, max_systems=1, return_stats=True)
+    got, stats = MD(model, ensemble=NVE(), max_systems=1).run(structures, steps=12, return_stats=True)
     assert all(not r.failed for r in got)
     assert stats.oom_retries == (0 if at_call is None else 1) and len(batches) == 2
     assert all(ref() is None for ref in batches)

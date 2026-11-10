@@ -162,13 +162,12 @@ def test_cuda_relaxations_repeat_bit_for_bit(synthetic, precision):
     same energies, positions, cells and step counts bit for bit. ``refill="eager"``: ``"auto"`` times the steps, so
     its refills (and with them the batches, whose composition changes the engine's rounding on CUDA) can differ."""
     from turbomace import load
-    from turbomace.relax import FIRE, LBFGS, ExpCell, NoCell, relax
+    from turbomace.relax import FIRE, LBFGS, ExpCell, NoCell, Relaxation
 
     tm = load(synthetic, device="cuda", precision=precision)
     structures = _structures()
     for opt, cell in ((LBFGS(), ExpCell()), (FIRE(), ExpCell()), (LBFGS(), NoCell())):
-        runs = [relax([a.copy() for a in structures], tm, optimizer=opt, cell=cell, fmax=1e-3, steps=150,
-                      refill="eager")
+        runs = [Relaxation(tm, optimizer=opt, cell=cell, refill="eager").run([a.copy() for a in structures], fmax=1e-3, steps=150)
                 for _ in range(2)]
         for r1, r2 in zip(*runs):
             assert r1.steps == r2.steps and r1.converged == r2.converged and r1.failed == r2.failed
@@ -186,13 +185,12 @@ def test_cuda_auto_refill_repeats_bit_for_bit(synthetic, precision):
     """``refill="auto"`` decides from modelled costs, not step times, so on CUDA too the batches and with them the
     results repeat bit for bit (a small atom budget makes it refill and admit)."""
     from turbomace import load
-    from turbomace.relax import FIRE, LBFGS, ExpCell, relax
+    from turbomace.relax import FIRE, LBFGS, ExpCell, Relaxation
 
     tm = load(synthetic, device="cuda", precision=precision)
     structures = _structures()
     for opt in (LBFGS(), FIRE()):
-        runs = [relax([a.copy() for a in structures], tm, optimizer=opt, cell=ExpCell(), fmax=1e-3, steps=150,
-                      max_atoms=120, refill="auto", return_stats=True)
+        runs = [Relaxation(tm, optimizer=opt, cell=ExpCell(), max_atoms=120, refill="auto").run([a.copy() for a in structures], fmax=1e-3, steps=150, return_stats=True)
                 for _ in range(2)]
         (r1, s1), (r2, s2) = runs
         assert s1.refills >= 1 and s1.batch_atoms == s2.batch_atoms and s1.rebuilds == s2.rebuilds
@@ -212,7 +210,7 @@ def test_cuda_fast_refill_equals_the_previous_path(synthetic, precision, monkeyp
     """``TM_REFILL_FAST=0`` and the default give the same results bit for bit on CUDA (eager refills, a small
     budget: stashed harvests, packed index tensors, a cell stiffness scale only for the optimiser that reads it)."""
     from turbomace import load
-    from turbomace.relax import FIRE, LBFGS, CellAwareBFGS, ExpCell, NoCell, relax
+    from turbomace.relax import FIRE, LBFGS, CellAwareBFGS, ExpCell, NoCell, Relaxation
 
     tm = load(synthetic, device="cuda", precision=precision)
     structures = _structures()
@@ -220,8 +218,7 @@ def test_cuda_fast_refill_equals_the_previous_path(synthetic, precision, monkeyp
         out = {}
         for fast in ("0", "1"):
             monkeypatch.setenv("TM_REFILL_FAST", fast)
-            out[fast] = relax([a.copy() for a in structures], tm, optimizer=opt, cell=cell, fmax=1e-3, steps=100,
-                              max_atoms=100, refill="eager", return_stats=True)
+            out[fast] = Relaxation(tm, optimizer=opt, cell=cell, max_atoms=100, refill="eager").run([a.copy() for a in structures], fmax=1e-3, steps=100, return_stats=True)
         (r0, s0), (r1, s1) = out["0"], out["1"]
         assert s0.refills >= 1 and s0.batch_atoms == s1.batch_atoms
         for a, b in zip(r0, r1):

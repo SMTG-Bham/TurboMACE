@@ -73,7 +73,7 @@ def main(argv=None):
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from bench.compare_relax import model_factory, strained_set
-    from turbomace.md import md
+    from turbomace.md import MD
 
     make_model, elements = model_factory(args)
     tm = make_model()
@@ -83,7 +83,7 @@ def main(argv=None):
           f"target {args.temperature} K")
     from turbomace.md import NVE, NVT, Bussi, Langevin
 
-    md(structures, tm, ensemble=NVE(), steps=2)  # warm-up: spline tables for every element
+    MD(tm, ensemble=NVE()).run(structures, steps=2)  # warm-up: spline tables for every element
     b100, b20, lang = NVT(Bussi(tau=100.0)), NVT(Bussi(tau=20.0)), NVT(Langevin(friction=0.01))
     runs = [  # label, structures, ensemble, timestep (fs), steps, extra
         ("bussi tau100 dt1 1ps", structures, b100, 1.0, 1000, {}),
@@ -99,8 +99,7 @@ def main(argv=None):
     ]
     for label, structs, ens, dt, steps, extra in runs:
         kw = {"seed": args.seed, **extra}
-        res = md(structs, tm, ensemble=ens, temperature=args.temperature, timestep=dt, steps=steps,
-                 log_interval=5, **kw)
+        res = MD._run_with_options(structs, tm, ensemble=ens, temperature=args.temperature, timestep=dt, steps=steps, log_interval=5, **kw)
         analyse(label, structs, res, steps, args.temperature)
 
 

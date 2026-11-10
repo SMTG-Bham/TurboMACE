@@ -1,0 +1,77 @@
+"""Force evaluation adapters; scheduling and algorithm state belong to the runs."""
+
+import numpy as np
+
+from ._batching import _dispersion_charges, _dispersion_inputs
+from ._driver_graph import build_graph, graph_inputs
+
+
+class BatchedEvaluator:
+    """Evaluate one packed batch, with its graph invalidated by refill or replay.
+
+    The batch owns the graph slot because captured MD steps and relaxation
+    compaction also inspect it. This adapter owns its construction and preparation.
+    Calls must stay inside the run's memory-recovery boundary.
+    """
+
+    def __init__(self, model, structures, r_list, stats, *, fixed_cell=False):
+        self.model, self.r_list, self.stats = model, r_list, stats
+        self.fixed_cell = fixed_cell
+        self.charges = _dispersion_charges(model, structures)
+
+    def evaluate(self, batch, positions, cell, *, rebuild, virial, cache=None, out=None,
+                 reserve=None, reserve_bytes=0):
+        tm = self.model
+        if rebuild or batch.nl is None:
+            batch.nl = None
+            batch.nl = build_graph(
+                tm,
+                positions,
+                cell,
+                batch.pbc,
+                batch.system,
+                len(batch.counts),
+                self.r_list,
+                fixed_cell=self.fixed_cell,
+                cache=cache,
+            )
+            self.stats.rebuilds += 1
+        graph = batch.nl
+        kw = _dispersion_inputs(tm, self.charges, cell, batch.pbc, batch.items)
+        edges, extra = graph_inputs(tm, graph, batch.species, batch.system32, cell, len(batch.counts))
+        kw.update(extra)
+        if out is not None:
+            kw["out"] = (out[0], out[1], out[2] if virial else None)
+        if reserve is not None:
+            reserve.update(batch, batch.n_atoms, reserve_bytes)
+        return tm.compute_torch(
+            positions.contiguous(),
+            batch.species,
+            batch.system32,
+            *edges,
+            len(batch.counts),
+            graph["version"],
+            forces=True,
+            virial=virial,
+            **kw,
+        )
+
+
+class DistributedEvaluator:
+    """Evaluate owned rows without gathering; retain the already-reduced host energy."""
+
+    def __init__(self, domain):
+        self.domain = domain
+
+    def evaluate(self, positions=None, cell=None, *, rebuild=False, virial=False):
+        # The domain owns geometry, migration and ghost updates. Energy is already
+        # reduced to a host scalar: keep it there rather than round-tripping it
+        # through a device tensor to imitate a packed batch.
+        if rebuild:
+            self.domain.build()
+        out = self.domain.compute(forces=True, stress=virial)
+        if virial:
+            volume = abs(float(np.linalg.det(self.domain.grid.cell)))
+            out["volume"] = volume
+            out["dE_dstrain"] = (out["stress"] * volume).reshape(1, 3, 3)
+        return out

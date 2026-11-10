@@ -102,7 +102,7 @@ class Constraint:
     Subclasses set ``params`` (constructor argument names, also attributes: ``repr``, ``to_dict``), ``order`` (the
     position in the sequence of projections), and the capability flags
 
-    * ``in_md`` / ``in_relax``: usable in :func:`turbomace.md.md` / :func:`turbomace.relax.relax`;
+    * ``in_md`` / ``in_relax``: usable in :class:`turbomace.md.MD` / :class:`turbomace.relax.Relaxation`;
     * ``variable_cell``: usable in a variable-cell relaxation (it then acts in the reference frame of the cell);
     * ``anchors``: the structure's centre of mass is not free (fixed atoms, lines, a spring to a point, ...), so
       ``md(..., fix_com=True)`` does not remove its centre-of-mass motion or count those 3 degrees of freedom.

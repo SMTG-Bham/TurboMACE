@@ -68,10 +68,10 @@ def _compare(got, ref, name):
 
 @pytest.mark.parametrize("name", sorted(MD_CASES))
 def test_md_matches_the_string_api_bit_for_bit(name):
-    from turbomace.md import md
+    from turbomace.md import MD
 
     ref = np.load(os.path.join(HERE, "md.npz"))
-    res = md(md_structures(), LJModel(), **MD_CASES[name], **_md_new()[name])
+    res = MD._run_with_options(md_structures(), LJModel(), **MD_CASES[name], **_md_new()[name])
     _compare(md_record(name, res), ref, name)
     for r in res:  # no extended variables: the logged conserved quantity is E + K (#45)
         assert np.array_equal(r.log["conserved"], r.log["energy"] + r.log["kinetic"], equal_nan=True)
@@ -87,10 +87,10 @@ CHANGED_IN_45 = ("fire_", "fire2_", "abc_fire_")
 
 @pytest.mark.parametrize("name", sorted(RELAX_CASES))
 def test_relax_matches_the_recorded_trajectories_bit_for_bit(name):
-    from turbomace.relax import NoCell, relax
+    from turbomace.relax import NoCell, Relaxation
 
     fixture = "relax_45.npz" if name.startswith(CHANGED_IN_45) else "relax.npz"
     ref = np.load(os.path.join(HERE, fixture))
     kw = _relax_new()[name]
-    res = relax(relax_structures(not isinstance(kw.get("cell"), NoCell)), LJModel(), **RELAX_CASES[name], **kw)
+    res = Relaxation._run_with_options(relax_structures(not isinstance(kw.get("cell"), NoCell)), LJModel(), **RELAX_CASES[name], **kw)
     _compare(relax_record(name, res), ref, name)

@@ -1,6 +1,6 @@
 # Molecular dynamics
 
-`turbomace.md.md` runs molecular dynamics for one structure or many at once on the model's device:
+`turbomace.md.MD` runs molecular dynamics for one structure or many at once on the model's device:
 NVE, NVT with a choice of thermostats, and NPT with a choice of barostats. Like {doc}`relax`, it
 drives the engine directly and needs PyTorch. All structures in a batch advance together, one engine
 call per step, so independent replicas or different structures cost little more than one on a GPU.
@@ -8,17 +8,33 @@ call per step, so independent replicas or different structures cost little more 
 ```python
 import turbomace as tm
 from ase.build import bulk
-from turbomace.md import md, NVT, Langevin
+from turbomace.md import MD, NVT, Langevin
 
 model = tm.load("model.tmace", device="cpu")          # "cuda" for a GPU
 atoms = bulk("Cu", cubic=True) * (3, 3, 3)
 
 replicas = [atoms.copy() for _ in range(4)]           # four independent replicas
-results = md(replicas, model, ensemble=NVT(Langevin(friction=0.01)),
-             temperature=300, timestep=2.0, steps=500, log_interval=50, seed=1)
+results = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=2.0, log_interval=50, seed=1).run(replicas, temperature=300, steps=500)
 for r in results:
     print(r.log["temperature"][-1], r.energy)
 ```
+
+`MD` stores reusable configuration. Ensemble, timestep, seed, constraints, logging intervals and
+backend settings belong in its constructor. Pass structures, temperature, step count, callback,
+structure IDs and `return_stats` to `run()`; checkpoint and trajectory directories also belong to
+that call. Each call creates fresh dynamics, random streams, graphs and statistics:
+
+```python
+simulation = MD(model, ensemble=NVT(Langevin()), seed=1)
+first = simulation.run(replicas, temperature=300, steps=500)
+second = simulation.run(other_structures, temperature=600, steps=200)
+```
+
+Configuration attributes are read-only; construct another object to change settings. Native
+models retain workspaces, so calls sharing a model must run sequentially. Model paths load lazily
+once per configuration. An explicit existing checkpoint directory resumes saved state; merely
+reusing the configuration never resumes the preceding call. The module-level `md()` function has
+been removed in this alpha API change.
 
 The inputs are not modified. You get one {class}`~turbomace.md.MDResult` per structure, in input
 order (one for a single `ase.Atoms`):
@@ -123,8 +139,7 @@ To write a trajectory file, keep frames and turn them into `ase.Atoms`:
 ```python
 from ase.io import write
 
-r = md(atoms, model, ensemble=NVT(Bussi(tau=100)), temperature=600, timestep=2.0,
-       steps=1000, trajectory_interval=100)
+r = MD(model, ensemble=NVT(Bussi(tau=100)), timestep=2.0, trajectory_interval=100).run(atoms, temperature=600, steps=1000)
 frames = []
 for pos in r.trajectory:
     frame = atoms.copy()
@@ -142,8 +157,8 @@ step and the energies, temperatures and pressures of the structures in the curre
 `result.atoms` carries positions and velocities, so a run continues by passing the results back in:
 
 ```python
-first = md(replicas, model, ensemble=NVT(Langevin()), steps=500)
-second = md([r.atoms for r in first], model, ensemble=NVT(Langevin()), steps=500, seed=2)
+first = MD(model, ensemble=NVT(Langevin())).run(replicas, steps=500)
+second = MD(model, ensemble=NVT(Langevin()), seed=2).run([r.atoms for r in first], steps=500)
 ```
 
 Give the continuation a new `seed`, or it repeats the thermostat noise of the first part. Extended
@@ -187,11 +202,11 @@ the free degrees of freedom. They cannot be combined with a barostat. See {doc}`
 ```python
 from turbomace.md import FixAtoms
 
-r = md(atoms, model, ensemble=NVT(Langevin()), steps=100, constraints=[FixAtoms(indices=[0, 1])])
+r = MD(model, ensemble=NVT(Langevin()), constraints=[FixAtoms(indices=[0, 1])]).run(atoms, steps=100)
 ```
 
 ## More GPUs and larger systems
 
 For many structures over several GPUs, use `turbomace.MultiGPU` ({doc}`multi-gpu`). For one
-structure too large for one GPU, `md(atoms, model, domains="auto")` runs it over several GPUs with
+structure too large for one GPU, `MD(model, domains="auto").run(atoms)` runs it over several GPUs with
 the same ensembles and logs; see {doc}`large-systems`.

@@ -12,7 +12,7 @@ from ase.filters import FrechetCellFilter
 from ase.optimize import BFGS as ASE_BFGS
 
 from support.relax_helpers import LJCalculator, LJModel
-from turbomace.relax import BFGS, FIRE, FIRE2, CellAwareBFGS, ExpCell, NoCell, Optimizer, relax
+from turbomace.relax import BFGS, FIRE, FIRE2, CellAwareBFGS, ExpCell, NoCell, Optimizer, Relaxation
 from turbomace.relax.optimizers import GPA_PER_EV_A3, Layout
 
 torch.set_default_dtype(torch.float64)
@@ -171,8 +171,8 @@ def test_cell_aware_step_has_no_host_sync():
 @pytest.fixture(scope="module")
 def strained_runs():
     structures = [strained(seed) for seed in range(3)]
-    plain = relax(structures, LJModel(), optimizer=BFGS(), fmax=1e-4, steps=3000)
-    aware = relax(structures, LJModel(), optimizer=CellAwareBFGS(bulk_modulus=K_LJ), fmax=1e-4, steps=3000)
+    plain = Relaxation(LJModel(), optimizer=BFGS()).run(structures, fmax=1e-4, steps=3000)
+    aware = Relaxation(LJModel(), optimizer=CellAwareBFGS(bulk_modulus=K_LJ)).run(structures, fmax=1e-4, steps=3000)
     return structures, plain, aware
 
 
@@ -187,7 +187,7 @@ def test_cell_aware_bfgs_needs_fewer_steps_than_bfgs(strained_runs):
 def test_cell_aware_bfgs_reaches_the_ase_minimum():
     """Same minimum as ASE's BFGS with FrechetCellFilter (soft argon: compare at fmax 1e-5, as test_relax.py)."""
     a = strained(1)
-    r = relax(a, LJModel(), optimizer=CellAwareBFGS(bulk_modulus=K_LJ), fmax=1e-5, steps=3000)
+    r = Relaxation(LJModel(), optimizer=CellAwareBFGS(bulk_modulus=K_LJ)).run(a, fmax=1e-5, steps=3000)
     ref = a.copy()
     ref.calc = LJCalculator()
     ASE_BFGS(FrechetCellFilter(ref), logfile=None).run(fmax=1e-5, steps=5000)
@@ -209,7 +209,7 @@ def test_cell_aware_bfgs_matches_ase_cell_aware_bfgs_minimum():
     ref.calc = LJCalculator()
     ase_cab.CellAwareBFGS(FrechetCellFilter(ref, exp_cell_factor=1.0), bulk_modulus=K_LJ * GPa,
                           logfile=None).run(fmax=1e-5, steps=5000)
-    r = relax(a, LJModel(), optimizer=CellAwareBFGS(bulk_modulus=K_LJ), fmax=1e-5, steps=3000)
+    r = Relaxation(LJModel(), optimizer=CellAwareBFGS(bulk_modulus=K_LJ)).run(a, fmax=1e-5, steps=3000)
     assert r.converged
     assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-8
     assert np.allclose(r.atoms.cell.cellpar()[:3], ref.cell.cellpar()[:3], atol=1e-3)
@@ -218,22 +218,21 @@ def test_cell_aware_bfgs_matches_ase_cell_aware_bfgs_minimum():
 def test_batched_equals_one_at_a_time_and_fixed_cell_is_bfgs():
     structures = [strained(seed, reps=(1, 1, 1 + seed % 2)) for seed in range(3)]
     opt = CellAwareBFGS(bulk_modulus=K_LJ)
-    batch = relax(structures, LJModel(), optimizer=opt, fmax=1e-4, steps=3000, max_atoms=12)
-    alone = [relax(a, LJModel(), optimizer=opt, fmax=1e-4, steps=3000) for a in structures]
+    batch = Relaxation(LJModel(), optimizer=opt, max_atoms=12).run(structures, fmax=1e-4, steps=3000)
+    alone = [Relaxation(LJModel(), optimizer=opt).run(a, fmax=1e-4, steps=3000) for a in structures]
     for b, a in zip(batch, alone):
         assert b.converged and b.steps == a.steps
         assert np.allclose(b.atoms.positions, a.atoms.positions, atol=1e-10)
     # Bitwise equality needs the same batch shapes: automatic refilling depends on measured wall time.
-    fixed = relax(structures, LJModel(), optimizer=opt, cell=NoCell(), fmax=1e-4, steps=3000, refill="eager")
-    plain = relax(structures, LJModel(), optimizer=BFGS(), cell=NoCell(), fmax=1e-4, steps=3000, refill="eager")
+    fixed = Relaxation(LJModel(), optimizer=opt, cell=NoCell(), refill="eager").run(structures, fmax=1e-4, steps=3000)
+    plain = Relaxation(LJModel(), optimizer=BFGS(), cell=NoCell(), refill="eager").run(structures, fmax=1e-4, steps=3000)
     for f, p in zip(fixed, plain):
         assert f.steps == p.steps and np.array_equal(f.atoms.positions, p.atoms.positions)
 
 
 def test_cell_aware_bfgs_with_cell_constraints():
     a = strained(7)
-    r = relax(a, LJModel(), optimizer=CellAwareBFGS(bulk_modulus=K_LJ), cell=ExpCell(hydrostatic_strain=True),
-              fmax=1e-4, steps=3000)
+    r = Relaxation(LJModel(), optimizer=CellAwareBFGS(bulk_modulus=K_LJ), cell=ExpCell(hydrostatic_strain=True)).run(a, fmax=1e-4, steps=3000)
     f = np.linalg.solve(a.cell.array, r.atoms.cell.array)
     assert r.converged and np.allclose(f, np.eye(3) * np.cbrt(np.linalg.det(f)), atol=1e-12)
 
