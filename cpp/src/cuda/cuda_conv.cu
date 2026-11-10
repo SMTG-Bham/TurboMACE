@@ -1044,17 +1044,14 @@ using turbomace::cuda_detail::csr_row;
     static const int64_t min_rows = [] { const char* v = std::getenv("TM_CONV_SPLIT_MIN"); return v ? std::atoll(v) : int64_t(4096); }();
     return split_auto[spline_w(E) ? 0 : 1][p] && E.gv.N >= min_rows;
   }
-  void build_jit_recv(CudaEngineImpl& E, bool wm) {
-    const char* en = std::getenv("TM_JIT");
-    if (en && std::string(en) == "0") return;
+  // the NVRTC program of the conv passes for materialised (wm) or spline weights (sets `grp`, the path groups)
+  std::string jit_src(CudaEngineImpl& E, bool wm) {
     const int NY = int(E.values[0].cols);
     const bool want_fused = !wm && conv_fuse_env() == 1;  // opt-in (TM_CONV_FUSE=1): only then compiled
     const bool want_gh = E.gh_mode != 0;                // per-edge dE/dH receiver variant (TM_CONV_GHBUF)
     std::string src = gen_recv_src(NY, wm, true) + gen_fwd_kernel(NY, wm) + gen_send_kernel(NY, wm) +
                       (want_fused ? gen_recv_src(NY, false, false, true) : std::string()) +
                       (want_gh ? gen_recv_src(NY, wm, false, false, {}, "", true) : std::string());
-    CUfunction& f_gh = wm ? jit_recv_gh_wm : jit_recv_gh;
-    static const char* kname[3] = {"conv_fwd_jit", "conv_recv_jit", "conv_send_jit"};
     for (int p = 0; p < 3; ++p) {
       grp[p].clear();
       if (!split_built("frs"[p])) continue;
@@ -1066,6 +1063,29 @@ using turbomace::cuda_detail::csr_row;
              : p == 1 ? gen_recv_src(NY, wm, false, false, grp[p][g], gn) : gen_send_kernel(NY, wm, grp[p][g], gn);
       }
     }
+    return src;
+  }
+  // first call: queue this layer's program for background compilation before the radial tables exist, guessing
+  // that the weights come from spline tables when the radial function has a table provider and splines are on
+  // (a wrong guess costs a background compile; the op then builds its own program as before)
+  void prefetch_jit(CudaEngineImpl& E, int64_t) override {
+    const char* en = std::getenv("TM_JIT");
+    if (en && std::string(en) == "0") return;
+    const bool wm = !(E.val(in[2]).provider && E.opt.spline);
+    if (wm ? (jit_wm_tried || !jit_materialised()) : jit_tried) return;
+    const std::string src = jit_src(E, wm);
+    const cuda_detail::NvrtcHeader header{"cuda_math.cuh", cuda_detail::cuda_math_source};
+    cuda_detail::NvrtcPrefetch::get().submit(&E, src, "conv_recv.cu", nvrtc_architecture(E.device), &header,
+                                             "receiver kernel");
+  }
+  void build_jit_recv(CudaEngineImpl& E, bool wm) {
+    const char* en = std::getenv("TM_JIT");
+    if (en && std::string(en) == "0") return;
+    const bool want_fused = !wm && conv_fuse_env() == 1;
+    const bool want_gh = E.gh_mode != 0;
+    std::string src = jit_src(E, wm);
+    CUfunction& f_gh = wm ? jit_recv_gh_wm : jit_recv_gh;
+    static const char* kname[3] = {"conv_fwd_jit", "conv_recv_jit", "conv_send_jit"};
     cuda_detail::DriverModule& mod = wm ? jit_mod_wm : jit_mod;
     CUfunction& f_recv = wm ? jit_recv_wm : jit_recv;
     CUfunction& f_fwd = wm ? jit_fwd_wm : jit_fwd;

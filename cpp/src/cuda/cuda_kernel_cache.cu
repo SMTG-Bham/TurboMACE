@@ -20,6 +20,8 @@ std::string cuda_kernel_cache_key(const std::string& source, const std::string& 
       .hex();
 }
 
+void cuda_nvrtc_drain() { cuda_detail::NvrtcPrefetch::get().drain(); }
+
 std::map<std::string, long> cuda_kernel_cache_stats() {
   using namespace cuda_detail;
   return {{"hits", kernel_cache_counter(kc_hits).load()},
