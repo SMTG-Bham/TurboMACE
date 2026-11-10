@@ -68,7 +68,8 @@ struct WeightSource {
 
 // Chunk of nodes per dynamic-schedule grab in the conv node loops (TM_CONV_CHUNK, #23 residual; was 16, then 4).
 // Smaller chunks shorten the tail when a thread has only a few chunks of work (40 atoms / 16 threads = 10
-// chunks of 4); a node is ~74 edges of several microseconds each, so one node per grab costs nothing.
+// chunks of 4). A node's edges (tens of them, each several microseconds of work) outweigh one dynamic-schedule
+// grab, so one node per grab was neutral from 1080 atoms on and on a sparse water box (CHANGELOG, cpu-opt-conv-chunk).
 #ifdef TURBOMACE_OPENMP
 #define TM_CONV_FOR(c) TM_PRAGMA(omp parallel for schedule(dynamic, c))
 #else

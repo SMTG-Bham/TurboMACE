@@ -7,8 +7,8 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 ### CPU conv node-loop chunk 4 -> 1 (`cpu-opt-conv-chunk`)
 
 The three conv node loops (forward, receiver pass, sender pass) take one node per dynamic-schedule grab instead
-of four (`TM_CONV_CHUNK`, default 1). At 40 atoms there were only 10 chunks of 4 nodes for 16 threads; a node is
-~74 edges of a few microseconds each, so one node per grab costs nothing measurable. Results are bit-identical
+of four (`TM_CONV_CHUNK`, default 1). At 40 atoms there were only 10 chunks of 4 nodes for 16 threads; a node's
+edges (about 74 on SrTiO3 with MACE-OMAT-0, tens on sparser systems) outweigh one dynamic-schedule grab. Results are bit-identical
 (every node's sums are its own). Ice Lake Xeon 8360Y, one socket pinned, MACE-OMAT-0 medium, SrTiO3, graph-only
 with forces and virial, median ms of two interleaved rounds (job 61324156, base = main at 6f4caaf):
 - 40 atoms: fp32 16 threads 5.90-6.40 -> 4.61-4.67 (-24%), 8 threads 7.14-7.21 -> 6.04-6.12 (-15%), 4 threads
