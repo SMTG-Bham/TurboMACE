@@ -4,13 +4,25 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
-### CPU conv node-loop chunk 4 -> 1 (`cpu-opt-conv-chunk`)
+### CPU conv node-loop chunk from the graph size (`cpu-opt-conv-chunk`)
 
-The three conv node loops (forward, receiver pass, sender pass) take one node per dynamic-schedule grab instead
-of four (`TM_CONV_CHUNK`, default 1). At 40 atoms there were only 10 chunks of 4 nodes for 16 threads; a node's
-edges (about 74 on SrTiO3 with MACE-OMAT-0, tens on sparser systems) outweigh one dynamic-schedule grab. Results are bit-identical
-(every node's sums are its own). Ice Lake Xeon 8360Y, one socket pinned, MACE-OMAT-0 medium, SrTiO3, graph-only
-with forces and virial, median ms of two interleaved rounds (job 61324156, base = main at 6f4caaf):
+The three conv node loops (forward, receiver pass, sender pass) size their dynamic-schedule chunk from the node
+count: n / (16 threads), clamped to 1-4 nodes (`conv_chunk(N)`; `TM_CONV_CHUNK=n` forces n, the earlier default
+was a fixed 4). Small systems take one node per grab: at 40 atoms on 16 threads, 4 nodes per grab left only 10
+chunks for 16 threads. Large systems keep 4. Results are bit-identical, because every node's sums are its own.
+
+- Final version, job 61368967 (exclusive bear-pg0105u33b, one socket pinned, MACE-OMAT-0 medium SrTiO3, graph-only
+  with forces and virial, three interleaved rounds, median of round medians, ms; base main 6f4caaf):
+  - 16 threads: 40 atoms fp32 6.30 -> 4.60 (-27%), fp64 10.55 -> 8.35 (-21%); 135 atoms 11.59 -> 10.44 (-10%),
+    20.36 -> 18.47 (-9%); 320 atoms 19.61 -> 19.39 (-1.1%), 35.40 -> 34.10 (-3.7%).
+  - 1080 and 10985 atoms: the same chunk as before (4), within noise (-0.6% to +0.7%).
+  - 8 threads, 40 atoms: -16% (fp32) / -18% (fp64); 4 threads -7% / -9%; 320 atoms at 4-8 threads within ±1.6%.
+- Water box, 10125 atoms, MACE-OFF23 small/medium, 41/54 edges per atom, 16 threads (review follow-up; jobs 61366781
+  and 61368967):
+  - One node per grab against 4: off_small +1.1 to +1.9% (fp32 and fp64, both jobs); off_medium fp32 ±0.2%.
+  - off_medium fp64: +3.5% in job 61366781 but -1.0% in job 61368967.
+  - That is why large graphs keep 4. The adaptive default takes 4 there and matched the fixed 4 within 0.3%.
+- The earlier fixed chunk 1, against main (job 61324156, two rounds, and 61330463, three rounds):
 - 40 atoms: fp32 16 threads 5.90-6.40 -> 4.61-4.67 (-24%), 8 threads 7.14-7.21 -> 6.04-6.12 (-15%), 4 threads
   9.26-9.84 -> 9.17-9.21 (-3%); fp64 16 threads 9.71-9.78 -> 8.00-8.37 (-16%), 8 threads 12.2-13.0 -> 10.3-10.9 (-16%).
 - 320 atoms, 16 threads: fp32 19.60-19.69 -> 19.20-19.44 (-1.5%), fp64 33.96-35.24 -> 33.78-34.02 (-1.5%).
@@ -21,10 +33,11 @@ with forces and virial, median ms of two interleaved rounds (job 61324156, base 
   at 40 and 320 atoms (the base's 47.3-52.7 ms at 40 atoms fp64 is process-to-process variance). `bench.suite`
   cpu.json (one thread except graph-64-4threads): within +-2.4% except graph-64-rebuild +4.6% (one-thread case,
   where the chunk does not matter; that case measured 7.43-7.50 ms on main in job 61329957) and wide-64 -6.6%.
-- Gates: CPU suite (`-m "not cuda and not slow"`) under the default ISA (v4), `TM_ISA=base` and `TM_ISA=v3`: 2358
-  passed, 96 skipped, 2 failed each (`tests/native/test_cuda_compile.py`, `tests/native/test_cuda_math.py`, which
-  compile `cpp/src/cuda` headers and do not include the CPU conv); `tests/qualification/test_q1_parity.py` 73
-  passed, 2 skipped.
+- Gates, final version (job 61368967): CPU suite (`-m "not cuda and not slow"`) under the default ISA (v4), `TM_ISA=base`
+  and `TM_ISA=v3`: 2358 passed, 96 skipped, 2 failed each. The two failures are `tests/native/test_cuda_compile.py`
+  and `tests/native/test_cuda_math.py`, which compile `cpp/src/cuda` headers with the host compiler and fail the same
+  way on main. `tests/qualification/test_q1_parity.py`: 73 passed, 2 skipped. The fixed-1 version passed the same
+  gates (jobs 61330463, 61366781).
 
 ### Fused integrator kernels in the MD step graphs (`small-cells`, W3/W4)
 

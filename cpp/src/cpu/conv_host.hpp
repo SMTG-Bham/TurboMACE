@@ -69,8 +69,8 @@ struct WeightSource {
 // Chunk of nodes per dynamic-schedule grab in the conv node loops (TM_CONV_CHUNK, #23 residual; was 16, then 4).
 // Default: about 16 chunks per thread, between 1 and 4 nodes (n / (16 threads)). Small graphs (40-320 atoms on
 // 16 threads) take one node per grab, so no thread waits on a short tail (chunks of 4 left 40 nodes as 10 chunks
-// for 16 threads); large graphs keep 4, since one node per grab was up to 3.5% slower on a 10k-atom water box
-// (MACE-OFF23 medium fp64, 16 threads). TM_CONV_CHUNK=n > 0 forces n nodes. The schedule never changes results.
+// for 16 threads); large graphs keep 4, since one node per grab was 1-3.5% slower on a 10k-atom water box
+// (MACE-OFF23, 16 threads; not in every run). TM_CONV_CHUNK=n > 0 forces n nodes. The schedule never changes results.
 #ifdef TURBOMACE_OPENMP
 #define TM_CONV_FOR(c) TM_PRAGMA(omp parallel for schedule(dynamic, c))
 #else
