@@ -19,7 +19,16 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   with the benchmark against a baseline built and run in the same job instead of an older job's report. `BASE`
   (default `origin/main`) is checked out in `build/gate-base` and installed into the same venv for the benchmark;
   both runs use the candidate's `bench/` harness, so `bench.suite compare` sees the same runner and compares the
-  engines alone; the candidate is reinstalled afterwards.
+  engines alone; the candidate is reinstalled afterwards. Each install removes the tree's `CMakeCache.txt` first: the
+  first run (job 61395808) found every case incomparable because the candidate's older cache spelled
+  `CUDAToolkit_CUPTI_INCLUDE_DIR` without the `../` of a fresh configure (same directory, same timings).
+  That run's other stages passed on an A100: CUDA 315, generic kernels 140, q1 103, drivers 854, five sanitizer runs
+  with 0 hazards/errors.
+- Two native tests failed on `main` wherever the CUDA headers are found (job 61395457, CPU node with the stub):
+  `test_cuda_compile` lacked the `cpp/include` include path and an `nvrtcVersion` stub that the on-disk kernel cache
+  key reads (the test now also sets `TM_KERNEL_CACHE=0`, so no run hits or writes the user's cache), and
+  `test_cuda_math`'s reference layout of `DeviceSpline` lacked `cstride`/`cdoff` from the fp64 plane layout
+  (752 vs 744 bytes).
 
 ### CPU linear layers on every thread (`cpu-opt-linear-threads`, A1)
 

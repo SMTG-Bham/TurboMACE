@@ -31,6 +31,9 @@ has() { [[ " $STAGES " == *" $1 "* ]]; }
 note() { echo "[$(date +%T)] $*"; }
 fail() { echo "FAILED: $*"; status=1; }
 install() {  # install <tree>: editable CUDA build of <tree> into the venv, with its build record
+  # configured afresh, so both trees record the same CMake cache (an older cache spells some toolkit paths
+  # differently, e.g. CUDAToolkit_CUPTI_INCLUDE_DIR, and bench.suite compare then calls every case incomparable)
+  rm -f "$1/build/cuda/CMakeCache.txt"
   (cd "$1" && TURBOMACE_CUDA=ON CMAKE_BUILD_PARALLEL_LEVEL=${SLURM_CPUS_PER_TASK:-8} pip install -q --no-build-isolation -e . \
     -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=$ARCH -Ccmake.define.BLAS_LIBRARIES="$EBROOTOPENBLAS/lib/libopenblas.so" \
     -Cbuild-dir="$1/build/cuda" && python build_tools/record_build.py --build-dir "$1/build/cuda" >/dev/null)
