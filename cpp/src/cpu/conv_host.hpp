@@ -66,21 +66,25 @@ struct WeightSource {
   }
 };
 
-// Chunk of nodes per dynamic-schedule grab in the conv node loops (TM_CONV_CHUNK, #23 residual; was 16).
-// Smaller chunks shorten the tail when a thread has only a few chunks of work (1080 atoms / 16 threads = 4
-// chunks of 16).
+// Chunk of nodes per dynamic-schedule grab in the conv node loops (TM_CONV_CHUNK, #23 residual; was 16, then 4).
+// Default: about 16 chunks per thread, between 1 and 4 nodes (n / (16 threads)). Small graphs (40-320 atoms on
+// 16 threads) take one node per grab, so no thread waits on a short tail (chunks of 4 left 40 nodes as 10 chunks
+// for 16 threads); large graphs keep 4, since one node per grab was 1-3.5% slower on a 10k-atom water box
+// (MACE-OFF23, 16 threads; not in every run). TM_CONV_CHUNK=n > 0 forces n nodes. The schedule never changes results.
 #ifdef TURBOMACE_OPENMP
 #define TM_CONV_FOR(c) TM_PRAGMA(omp parallel for schedule(dynamic, c))
 #else
 #define TM_CONV_FOR(c)
 #endif
-inline int conv_chunk() {
-  static const int c = [] {
+inline int conv_chunk(int64_t n_nodes) {
+  static const int forced = [] {
     const char* v = std::getenv("TM_CONV_CHUNK");
     const int x = v ? std::atoi(v) : 0;
-    return x > 0 ? x : 4;
+    return x > 0 ? x : 0;
   }();
-  return c;
+  if (forced) return forced;
+  const int64_t c = n_nodes / (16 * int64_t(tm_max_threads()));
+  return int(c < 1 ? 1 : c > 4 ? 4 : c);
 }
 
 // Explicit-SIMD conv kernels (TM_CONV_SIMD=0: the previous auto-vectorised sender loops and two horizontal sums
@@ -454,7 +458,7 @@ struct ConvOp : Op {
     real* O = eng.val(out).data.data();
     const int64_t nY = Yv.cols;
     const int64_t odim = ir_out.dim;
-    [[maybe_unused]] const int chunk = conv_chunk();
+    [[maybe_unused]] const int chunk = conv_chunk(N);
     TM_CONV_FOR(chunk)
     for (int64_t n = 0; n < N; ++n) {
       thread_local ScratchBuf acc, w, hw, Tb;
@@ -540,7 +544,7 @@ struct ConvOp : Op {
     const int64_t idim = ir_in.dim;
 
     // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
-    [[maybe_unused]] const int chunk = conv_chunk();
+    [[maybe_unused]] const int chunk = conv_chunk(N);
     TM_CONV_FOR(chunk)
     for (int64_t n = 0; n < N; ++n) {
       thread_local ScratchBuf w, dw, gw, Tb, gT, Tr, gacc, tmp;
