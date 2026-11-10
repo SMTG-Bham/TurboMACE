@@ -328,5 +328,7 @@ std::string cuda_kernel_cache_key(const std::string& source, const std::string& 
                                   const std::string& header_name, const std::string& header_source,
                                   const std::vector<std::string>& extra_options);
 std::map<std::string, long> cuda_kernel_cache_stats();
+// Wait for NVRTC compiles running on background threads and drop the queued ones (call before the process exits).
+void cuda_nvrtc_drain();
 
 }  // namespace turbomace

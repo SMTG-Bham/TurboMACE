@@ -4,6 +4,7 @@ disables it, and different sources, architectures or options never share an entr
 
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -207,3 +208,68 @@ def test_concurrent_processes_share_one_cache(tmp_path):
     # a further process hits every entry and agrees bit for bit
     subprocess.run([sys.executable, str(script), str(tmp_path / "warm.npy")], env=env, check=True, timeout=600)
     assert np.array_equal(np.load(tmp_path / "warm.npy"), outs[0])
+
+
+_PREFETCH_WORKER = textwrap.dedent("""
+    import os, sys, time, numpy as np
+    sys.path.insert(0, {tests!r})
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    import torch
+    torch.manual_seed(0)
+    tm = load(export_model(make_model()), device="cuda", precision=sys.argv[2])
+    def call():
+        r = tm.compute(sample_structures())
+        return np.concatenate([np.ravel(np.asarray(r[k])) for k in ("energy", "forces", "stress")])
+    cache = os.environ["TM_KERNEL_CACHE"]
+    def entries():
+        return len([p for p in os.listdir(cache) if p.endswith(".cubin")]) if os.path.isdir(cache) else 0
+    first = call()
+    deadline = time.time() + float(sys.argv[3])
+    while time.time() < deadline and entries() < int(sys.argv[4]):  # wait for the background compiles
+        time.sleep(0.5)
+        call()
+    time.sleep(1.0)
+    last = call()  # takes up the multi-node kernels, when they are finished
+    np.save(sys.argv[1] + ".first.npy", first)
+    np.save(sys.argv[1] + ".last.npy", last)
+""")
+
+
+def _worker(tmp_path, name, cache, precision, wait_entries=0, **env):
+    script = tmp_path / "prefetch_worker.py"
+    script.write_text(_PREFETCH_WORKER.format(tests=os.path.join(os.path.dirname(__file__), "..", "..")))
+    e = dict(os.environ, TM_KERNEL_CACHE=str(cache), **env)
+    p = subprocess.run([sys.executable, str(script), str(tmp_path / name), precision, "300", str(wait_entries)],
+                       env=e, capture_output=True, text=True, timeout=900)
+    assert p.returncode == 0, p.stderr
+    return np.load(tmp_path / f"{name}.first.npy"), np.load(tmp_path / f"{name}.last.npy"), p.stderr
+
+
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_prefetched_compiles_give_the_same_cache_and_bits(tmp_path, precision):
+    """The programs compiled ahead on several threads (default) are the ones the ops would compile themselves:
+    cache entries with the same keys and the same results as TM_NVRTC_THREADS=1 (everything in order, as before)."""
+    ref_dir, new_dir = tmp_path / "ref", tmp_path / "new"
+    ref, _, _ = _worker(tmp_path, "ref", ref_dir, precision, TM_NVRTC_THREADS="1")
+    new, _, err = _worker(tmp_path, "new", new_dir, precision, TM_NVRTC_THREADS="4", TM_PROFILE="1")
+    assert np.array_equal(ref, new)
+    # (the multi-node symcon kernels are only compiled when a call needs them, the eager build has them too)
+    assert set(_entries(new_dir)) < set(_entries(ref_dir)) and _entries(new_dir)
+    # every program was taken from the prefetch: none was compiled a second time by the op
+    assert "waited for the prefetch" in err
+    assert len(re.findall(r"ms  compiled \(", err)) == len(_entries(new_dir))
+
+
+def test_multi_node_kernels_are_compiled_late_and_agree(tmp_path):
+    """A call of at least TM_SYMCON_ATOMS_N nodes runs the one-node kernels while the multi-node set compiles on
+    background threads; a later call takes them up. Same bits before and after, and the same cache entries as the
+    eager TM_NVRTC_THREADS=1 build."""
+    ref_dir, new_dir = tmp_path / "ref", tmp_path / "new"
+    ref, _, _ = _worker(tmp_path, "ref", ref_dir, "fp32", TM_NVRTC_THREADS="1", TM_SYMCON_ATOMS_N="1")
+    first, last, err = _worker(tmp_path, "new", new_dir, "fp32", len(_entries(ref_dir)), TM_NVRTC_THREADS="4",
+                               TM_SYMCON_ATOMS_N="1", TM_PROFILE="1")
+    assert np.array_equal(ref, first) and np.array_equal(first, last)
+    assert _entries(ref_dir) == _entries(new_dir)
+    assert "multi-node kernels adopted" in err

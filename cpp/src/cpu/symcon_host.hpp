@@ -214,35 +214,47 @@ struct SymconOp : Op {
   void prepare(Engine& eng, const Graph&) override { prepare_coefs(eng.n_elements, eng.present); }
 
   // per-element coefficient tables for the present elements (host)
+  // the unique (M, mono) pairs of a block, ordered by mono then M (`pid` maps each to its index), and the index
+  // tables over them: they do not depend on the elements present, so the NVRTC sources, which are built from
+  // them, can be made before the coefficients (`prepare_structure`)
+  static void block_pairs(Block& B, std::map<std::pair<int32_t, int32_t>, int32_t>& pid) {
+    for (size_t q = 0; q < B.uval.size(); ++q) pid[{B.umono[q], B.uM[q]}] = 0;
+    B.pM.clear();
+    B.pmono.clear();
+    for (auto& [k, v] : pid) {
+      v = int32_t(B.pM.size());
+      B.pmono.push_back(k.first);
+      B.pM.push_back(k.second);
+    }
+    const int64_t P = int64_t(B.pM.size());
+    const int dd = 2 * B.L + 1;
+    B.fM_off.assign(size_t(dd + 1), 0);
+    for (int64_t q = 0; q < P; ++q) ++B.fM_off[size_t(B.pM[q] + 1)];
+    for (int m = 0; m < dd; ++m) B.fM_off[size_t(m + 1)] += B.fM_off[size_t(m)];
+    B.fM_q.assign(size_t(P), 0);
+    {
+      std::vector<int32_t> fill(B.fM_off.begin(), B.fM_off.end() - 1);
+      for (int64_t q = 0; q < P; ++q) B.fM_q[size_t(fill[size_t(B.pM[q])]++)] = int32_t(q);
+    }
+    B.mono_poff.assign(size_t(B.n_mono + 1), 0);
+    for (int64_t q = 0; q < P; ++q) ++B.mono_poff[size_t(B.pmono[q] + 1)];
+    for (int64_t i = 0; i < B.n_mono; ++i) B.mono_poff[size_t(i + 1)] += B.mono_poff[size_t(i)];
+  }
+  void prepare_structure() {
+    for (Block& B : blocks) {
+      std::map<std::pair<int32_t, int32_t>, int32_t> pid;
+      block_pairs(B, pid);
+    }
+  }
   void prepare_coefs(int n_elements, const std::vector<int32_t>& present) {
     std::vector<int32_t> els = agnostic ? std::vector<int32_t>{0} : present;
     n_slots = int(els.size());
     el_slot.assign(std::max(n_el_model, n_elements), -1);
     for (size_t i = 0; i < els.size(); ++i) el_slot[els[i]] = int32_t(i);
     for (Block& B : blocks) {
-      // unique (M, mono) pairs, ordered by mono then M
       std::map<std::pair<int32_t, int32_t>, int32_t> pid;
-      for (size_t q = 0; q < B.uval.size(); ++q) pid[{B.umono[q], B.uM[q]}] = 0;
-      B.pM.clear();
-      B.pmono.clear();
-      for (auto& [k, v] : pid) {
-        v = int32_t(B.pM.size());
-        B.pmono.push_back(k.first);
-        B.pM.push_back(k.second);
-      }
+      block_pairs(B, pid);
       const int64_t P = int64_t(B.pM.size());
-      const int dd = 2 * B.L + 1;
-      B.fM_off.assign(size_t(dd + 1), 0);
-      for (int64_t q = 0; q < P; ++q) ++B.fM_off[size_t(B.pM[q] + 1)];
-      for (int m = 0; m < dd; ++m) B.fM_off[size_t(m + 1)] += B.fM_off[size_t(m)];
-      B.fM_q.assign(size_t(P), 0);
-      {
-        std::vector<int32_t> fill(B.fM_off.begin(), B.fM_off.end() - 1);
-        for (int64_t q = 0; q < P; ++q) B.fM_q[size_t(fill[size_t(B.pM[q])]++)] = int32_t(q);
-      }
-      B.mono_poff.assign(size_t(B.n_mono + 1), 0);
-      for (int64_t q = 0; q < P; ++q) ++B.mono_poff[size_t(B.pmono[q] + 1)];
-      for (int64_t i = 0; i < B.n_mono; ++i) B.mono_poff[size_t(i + 1)] += B.mono_poff[size_t(i)];
       B.coef.assign(size_t(els.size() * P * C), real(0));
       std::vector<double> cf64(size_t(P * C));  // accumulate in float64, store in the feature type
       for (size_t ei = 0; ei < els.size(); ++ei) {

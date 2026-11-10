@@ -285,6 +285,19 @@ inline bool load(const Key& key, std::vector<char>& cubin) {
 #endif
 }
 
+// Is there a file for `key` (not validated: load decides)?
+inline bool exists(const Key& key) {
+#if defined(TM_KERNEL_CACHE_POSIX)
+  const std::string dir = directory();
+  if (dir.empty()) return false;
+  struct stat st;
+  return ::stat((dir + "/" + key.hex() + ".cubin").c_str(), &st) == 0;
+#else
+  (void)key;
+  return false;
+#endif
+}
+
 // Store `cubin` under `key` (atomically: unique temporary file, then rename); false on any error (ignored by
 // the caller).
 inline bool store(const Key& key, const std::vector<char>& cubin) {

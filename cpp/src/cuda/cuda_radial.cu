@@ -273,6 +273,45 @@ __global__ void k_zbl(int64_t N, ZblParams z, const int64_t* row_ptr, const int3
   }
 }
 
+// One block of ZB threads per node (TM_ZBL_BLOCK, small graphs): thread t evaluates edges row_ptr[n] + t, + ZB, ... at once, the
+// warp-per-node kernel above walks them 32 at a time (a ZBL evaluation is ~2 us of double-precision exp/pow, so its 3-4 serial
+// rounds, each as slow as its slowest lane, were ~18 us at 135 atoms). The forward adds the values in the order of the
+// warp kernel (lane l: its edges l, l + 32, ... in sequence, then the same shuffle tree), through shared memory: same bits.
+constexpr int ZB = 128;
+__global__ void __launch_bounds__(ZB) k_zbl_blk(int64_t N, ZblParams z, const int64_t* row_ptr, const int32_t* snd,
+                                                const int32_t* species, const int32_t* species_r, const double* r,
+                                                const fp* go, fp* o, fp* gr) {
+  const int64_t n = blockIdx.x;
+  const int t = threadIdx.x;
+  const int64_t e0 = row_ptr[n], e1 = row_ptr[n + 1];
+  if (go) {
+    for (int64_t e = e0 + t; e < e1; e += ZB) {
+      double V, dV;
+      d_zbl(z, species[snd[e]], species_r[n], r[e], V, dV);
+      if (!z.skip || dV != 0) gr[e] += go[n] * dV;
+    }
+    return;
+  }
+  __shared__ double sv[ZB];
+  fp s = 0;
+  for (int64_t c = e0; c < e1; c += ZB) {
+    double V = 0, dV;
+    if (c + t < e1) d_zbl(z, species[snd[c + t]], species_r[n], r[c + t], V, dV);
+    sv[t] = V;
+    __syncthreads();
+    if (t < 32) {
+#pragma unroll
+      for (int j = 0; j < ZB / 32; ++j)
+        if (c + 32 * j + t < e1) s += sv[32 * j + t];
+    }
+    __syncthreads();
+  }
+  if (t < 32) {
+    s = warp_sum(s);
+    if (t == 0) o[n] = s;
+  }
+}
+
 // ---------------------------------------------------------------- edge MLP (Att block)
 struct BasisDev {
   int basis, n_basis, cut_p, transform, apply_cutoff;
@@ -1011,12 +1050,31 @@ struct CZbl : COp {
     E.val(out).cols = 1;
     z.r_cut = E.r_max;
   }
+  // TM_ZBL_BLOCK: 0 the warp-per-node kernel, 1 the block-per-node kernel always, default it up to 4096 nodes (A/B, bit-identical)
+  static bool use_block(int64_t N) {
+    static const int mode = [] {
+      const char* v = std::getenv("TM_ZBL_BLOCK");
+      return v && *v ? std::atoi(v) : -1;
+    }();
+    return mode == 1 || (mode < 0 && N <= 4096);
+  }
   void forward(CudaEngineImpl& E) override {
+    if (E.gv.N > 0 && use_block(E.gv.N)) {
+      k_zbl_blk<<<unsigned(E.gv.N), ZB, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+                                                       E.gv.species.p, E.gv.r.p, nullptr, E.val(out).data.p, nullptr);
+      return;
+    }
     k_zbl<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
                                                      E.gv.species_all.p, E.gv.species.p, E.gv.r.p, nullptr,
                                                      E.val(out).data.p, nullptr);
   }
   void backward(CudaEngineImpl& E) override {
+    if (E.gv.N > 0 && use_block(E.gv.N)) {
+      k_zbl_blk<<<unsigned(E.gv.N), ZB, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+                                                       E.gv.species.p, E.gv.r.p, E.val(out).grad.p, nullptr,
+                                                       E.val(E.r_id).grad.p);
+      return;
+    }
     k_zbl<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
                                                      E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
                                                      E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p);
