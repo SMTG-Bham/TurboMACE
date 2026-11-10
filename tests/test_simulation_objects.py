@@ -72,6 +72,24 @@ def test_distributed_controls_fail_before_loading_a_model(monkeypatch):
         Relaxation("missing.tmace", optimizer=PreconLBFGS(), domains="auto").run(atoms)
 
 
+def test_distributed_grid_metadata_is_independent_of_each_run():
+    from turbomace.domain_decomposition.execution import _grid
+    from turbomace.domain_decomposition.grid import Grid
+
+    cell = np.eye(3) * 100
+    supplied = Grid(cell, 2, 1.0, dims=(2, 1, 1))
+    config = MD(LJModel(), domains=supplied)
+    first = _grid(config.domains, cell, 2, 1.0)
+    first.set_cell(cell * 1.01)
+    first.cuts[0][1] = 0.6
+    second = _grid(config.domains, cell, 2, 1.0)
+    assert first is not second and config.domains is not supplied
+    np.testing.assert_array_equal(second.cell, cell)
+    np.testing.assert_array_equal(config.domains.cell, cell)
+    np.testing.assert_array_equal(supplied.cell, cell)
+    np.testing.assert_array_equal(second.cuts[0], config.domains.cuts[0])
+
+
 def test_relaxation_recovers_from_rebuild_oom(monkeypatch):
     from turbomace import _evaluation
 

@@ -75,6 +75,11 @@ Options that only apply with `domains`:
 `result.domain` is this rank's {class}`~turbomace.domain_decomposition.DomainSystem` (its atoms are in
 `result.domain.atoms`).
 
+A reusable configuration keeps its own grid settings, and each run has independent cell and cut-plane
+metadata. `DistributedAtoms` supplies the run's owned buffers directly, retaining the existing in-place
+behaviour; the configuration does not copy large per-rank atom tensors. Supply fresh distributed input
+buffers when starting an independent run from the same initial state.
+
 ## Relaxation over many GPUs with `Relaxation(..., domains=...).run(...)`
 
 ```python

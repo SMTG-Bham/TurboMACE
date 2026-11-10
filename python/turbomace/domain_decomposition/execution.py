@@ -50,7 +50,11 @@ def _grid(domains, cell, P, cutoff):
             raise ValueError(
                 f"the grid's halo ({domains.cutoff} A) is below the cutoff plus skin ({cutoff} A)"
             )
-        return domains
+        # Rebalancing and cell moves belong to this execution, not its reusable
+        # configuration. Only small grid metadata is copied, never atom tensors.
+        from copy import deepcopy
+
+        return deepcopy(domains)
     if domains is True or domains == "auto":
         return Grid(cell, P, cutoff)
     dims = tuple(int(x) for x in domains)

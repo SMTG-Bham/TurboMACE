@@ -557,7 +557,8 @@ class Relaxation(_SimulationConfig):
         """Run relaxation on fresh inputs using this configuration.
 
         Every call creates independent optimiser history,
-        graphs, logs and statistics; input structures are never modified.
+        graphs and statistics. ASE inputs are never modified; distributed owned
+        buffers retain their existing in-place execution semantics.
 
         Parameters
         ----------

@@ -405,7 +405,8 @@ class MD(_SimulationConfig):
         """Run dynamics on fresh inputs using this configuration.
 
         Every call creates independent velocities, component state, random streams,
-        graphs, logs and statistics; input structures are never modified.
+        graphs and statistics. ASE inputs are never modified; distributed owned
+        buffers retain their existing in-place execution semantics.
         An explicit existing checkpoint directory resumes saved state. Reusing the object
         never resumes the preceding call implicitly.
 

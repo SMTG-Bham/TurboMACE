@@ -16,9 +16,16 @@ class _SimulationConfig:
     _run_options = frozenset()
 
     def _configure(self, model, options):
+        options = dict(options)
+        if options.get("domains") is not None:
+            from copy import deepcopy
+            from .domain_decomposition.grid import Grid
+
+            if isinstance(options["domains"], Grid):
+                options["domains"] = deepcopy(options["domains"])
         object.__setattr__(self, "_model_source", model)
         object.__setattr__(self, "_resolved_model", None)
-        object.__setattr__(self, "_options", MappingProxyType(dict(options)))
+        object.__setattr__(self, "_options", MappingProxyType(options))
 
     def __setattr__(self, name, value):
         raise AttributeError("simulation configuration is read-only; construct a new object")
