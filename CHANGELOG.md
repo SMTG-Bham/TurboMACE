@@ -15,6 +15,11 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - fp64 racecheck: `racecheck.slurm`'s `-k "fp32_against_mace and corr4"` (and `att`) selects
   `test_cuda_fp64_against_cpu_and_fp32_against_mace`, which runs the CUDA fp64 engine before fp32, so fp64 `corr4`
   and `att` were already under the sanitizer; the script and `CLAUDE.md` now say so.
+- `scripts/cluster/merged_gate.slurm`: the merged-main gate as one committed job (it lived as a scratch script),
+  with the benchmark against a baseline built and run in the same job instead of an older job's report. `BASE`
+  (default `origin/main`) is checked out in `build/gate-base` and installed into the same venv for the benchmark;
+  both runs use the candidate's `bench/` harness, so `bench.suite compare` sees the same runner and compares the
+  engines alone; the candidate is reinstalled afterwards.
 
 ### CPU linear layers on every thread (`cpu-opt-linear-threads`, A1)
 

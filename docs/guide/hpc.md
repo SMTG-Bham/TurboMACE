@@ -143,6 +143,8 @@ scancel <id>                                         # when done
 | --- | --- |
 | `env.sh`, `build.sh` | Modules and the build above |
 | `test.slurm` | The test suite on one GPU |
+| `merged_gate.slurm` | The checks before a merge in one job: build, CUDA suite, generic kernels, q1 parity, MD/relax/torch-sim tests, compute-sanitizer, and the CUDA benchmark matrix against `BASE` (default `origin/main`) built and run in the same job; `STAGES=` selects stages, logs in `build/gate/<job>` |
+| `racecheck.slurm` | compute-sanitizer alone over the specialised and generic kernels |
 | `relax_gpu.slurm`, `md_gpu.slurm`, `relax_sweep*.slurm` | The relaxation and MD benchmarks of {doc}`../performance` (pass the Python environment with `--export=ALL,TM_ENV=<env>`) |
 | `dd_md.slurm` | Domain-decomposed MD across nodes |
 | `build_lammps_plugin.sh`, `lammps_env.sh` | The LAMMPS plugin ({doc}`lammps`) |

@@ -60,6 +60,12 @@ and stress.
     and MD scripts (`relax_*.slurm`, `md_gpu.slurm`) also need the Python environment:
     `sbatch --account=<project> --export=ALL,TM_ENV=<python env> ...` (BlueBEAR does not copy the shell's
     variables into a job, so pass them with `--export`; see the script headers).
+  - Merged-main gate (#122): `sbatch --account=<project> --qos=bbgpu [--export=ALL,BASE=<ref>,STAGES="..."]
+    scripts/cluster/merged_gate.slurm` from the checkout to test: build, `-m cuda` suite, generic kernels
+    (`TM_JIT=0 TM_GRAPH=0`), q1 parity, md/relax/constraints/search/torch-sim, compute-sanitizer (racecheck fp32+fp64
+    `corr4`/`att`, graph replay, memcheck, generic path), and `bench/configs/cuda.json` against `BASE` (default
+    `origin/main`) built in `build/gate-base` and run in the same job with this checkout's harness, then
+    `bench.suite compare` (3% gate). Logs under `build/gate/<job>/`; exit 1 if any stage failed.
   - Dev loop: reserve once with `sbatch --wrap "sleep 14400"`, then run each step with
     `srun --jobid=<id> --overlap <script>`. Cancel the reservation when done.
   - Scripts must live on RDS, not node-local `/tmp`, or compute nodes will not see them.
