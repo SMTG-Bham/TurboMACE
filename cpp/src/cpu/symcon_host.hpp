@@ -51,8 +51,10 @@ inline bool symcon_dfs_env() {
 inline int64_t symcon_tasks_env() {
   const char* e = std::getenv("TM_SYMCON_TASKS");
   if (!e || !*e) return 8;
-  const long v = std::atol(e);
-  return v < 0 ? 8 : v;
+  char* end = nullptr;
+  const long v = std::strtol(e, &end, 10);
+  // only a whole non-negative integer counts; anything else ("on", "-1", "4x") keeps the default 8
+  return (end == e || *end != '\0' || v < 0) ? 8 : v;
 }
 inline int64_t symcon_node_grain(int64_t n_nodes) {
   static const bool on = symcon_tasks_env() != 0;

@@ -10,7 +10,7 @@ Ice Lake Xeon 8360Y, one socket pinned (`numactl --cpunodebind=0 --membind=0`, `
 MACE-OMAT-0 medium, SrTiO3, graph-only energy + forces + virial, v4 module. Base c125714 and candidate built in the
 same job and timed interleaved, three rounds (job 61348591; median of the round medians, ms per call).
 
-- **`TM_SYMCON_TASKS=n`** (default 8; `0` = the previous schedule): the symcon node loops used `schedule(dynamic, 16)`,
+- **`TM_SYMCON_TASKS=n`** (default 8; `0` = the previous schedule; any value that is not a whole non-negative number keeps 8): the symcon node loops used `schedule(dynamic, 16)`,
   so 40 nodes were 3 chunks for 16 threads (fwd symcon 2.0x on 16 threads). Now every symcon node loop sizes its grain
   from the node count (`tm_dyn_grain`: about four chunks per thread, at most 16 nodes), and below n nodes per thread
   the depth-first walk runs (node, channel chunk) tasks (40 nodes x 4 chunks of 32 channels). Each chunk's arithmetic

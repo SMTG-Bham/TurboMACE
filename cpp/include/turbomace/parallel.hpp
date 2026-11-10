@@ -21,8 +21,8 @@ inline int tm_max_threads() { return 1; }
 
 // Grain of a dynamic schedule over n independent items: about four chunks per thread, at least 1 and at most
 // cap items, so small loops (40 atoms on 16 threads) keep every thread busy while large ones keep the cap's
-// chunk (the earlier fixed grain when cap is that grain).
-inline int64_t tm_dyn_grain(int64_t n, int64_t cap) {
+// chunk (the earlier fixed grain when cap is that grain). static: one private copy per ISA module and TU.
+static inline int64_t tm_dyn_grain(int64_t n, int64_t cap) {
   const int64_t g = n / (4 * int64_t(tm_max_threads()));
   return g < 1 ? 1 : g > cap ? cap : g;
 }
