@@ -142,9 +142,9 @@ struct LinearOp : Op {
     }
     for (const auto& G : grp) total += double(G.b - G.a) * G.w;
     tasks_.clear();
-    // about three tasks per thread (none split at one thread), at least kMinRows rows each: OpenBLAS rounds
-    // GEMMs of 16 rows and more as it does the whole block (measured on SrTiO3, Ice Lake, v4/base modules), so
-    // the results are those of TM_LIN_TASKS=0 bit for bit; 8-row chunks change the last bits and were no faster
+    // about three tasks per thread (none split at one thread), at least kMinRows rows each: with OpenBLAS 0.3.27
+    // GEMMs of 16 rows and more mostly round as the whole block (SrTiO3 40/320 atoms bit for bit; the last fp32
+    // bits differ at 135/1080 atoms), so results match TM_LIN_TASKS=0 to rounding; 8-row chunks were no faster
     constexpr int64_t kMinRows = 16;
     const double target = nt > 1 ? total / (3.0 * nt) : total + 1.0;
     for (const auto& G : grp) {
