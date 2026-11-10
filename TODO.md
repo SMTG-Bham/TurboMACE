@@ -348,19 +348,32 @@ coefficients per edge.
   (`tests/backends/test_fallback_warnings.py`, a 16-component correlation-4 model).
 
 ## Features and scope
-- [ ] Path-integral MD follow-ups (#47; stages 0-3 done in `turbomace.pimd`): RPMD and TRPMD (#63; done 10 November:
-      `rpmd` with centroid position and velocity autocorrelations; left: other operators such as dipoles, spectra,
-      and multi-GPU batches); isotope free energies by mass thermodynamic integration (#64; done 10 November:
-      `isotope_free_energy`; left: restarts of a TI run and a molecular example); isotropic path-integral NPT with a
-      documented barostat and centroid-virial pressure, after validating the bias strain term (#65); RPMD rates and
-      ring-polymer instantons (#66; RPMD rates along a Cartesian centroid coordinate, unbound and bound reactants,
-      done 10 November; left: general collective-variable dividing surfaces and instantons). Performance (#67): the
-      half steps replay as CUDA graphs and unbiased runs take speculative chunks (`TM_PIMD_SYNC`; done 8 November).
-      Left: the remaining syncs are rebuilds (every 10-15 steps at a 1.0 A skin; `skin_reference` and the
-      neighbour-list size cost a few syncs each, and graphs under 2^18 edges are prepared on the host); PLUMED
-      contexts run one after another on the host (threads, or overlap with the next step's propagation); distribute
-      whole walkers over GPUs (`MultiGPU`, work = P x atoms). A Cayley free-ring step (Korol et al. 2019) for larger
-      timesteps; PIGLET only as a separately validated sampler.
+- [ ] Path-integral MD (#47). Closed: stages 0-3 (#58-#62), isotope free energies (#64), RPMD and TRPMD (#63).
+      Open issues, as of 10 November, in the suggested order:
+  - [ ] Interface audit, before merging (renames need no shims while `pimd` is unmerged): conventions (#95; now
+        also the stage 4 additions: `rpmd(method=)`, `discard` in steps, `initial_beads`, `freeze_centroid`),
+        namespace (#101; eight stage 4 names added), trajectories on disk, callback and replica averages (#102),
+        umbrella resume from the run directory (#99), `PlumedBias` log-file collisions (#100), argument checks (#98),
+        ASE constraints and input momenta (#97), restarts after a failed walker (#96).
+  - [ ] Merge `main` into `pimd` and open the pull request (#147; `pimd` was 33 ahead and 116 behind `origin/main`).
+  - [ ] Stage 4 left: isotropic path-integral NPT with a documented barostat and centroid-virial pressure, after
+        validating the bias strain term (#65); general collective-variable dividing surfaces for RPMD rates (#66;
+        Cartesian-coordinate rates for unbound and bound reactants done 10 November); ring-polymer instantons
+        (#143); restartable `rpmd`, `rpmd_rate`, `isotope_free_energy` and `freeze_centroid` (#144, needs #102).
+  - [ ] Performance (#67): the half steps replay as CUDA graphs and unbiased runs take speculative chunks
+        (`TM_PIMD_SYNC`; done 8 November). Left: the remaining syncs are rebuilds (every 10-15 steps at a 1.0 A
+        skin; `skin_reference` and the neighbour-list size cost a few syncs each, and graphs under 2^18 edges are
+        prepared on the host); PLUMED contexts run one after another on the host (threads, or overlap with the next
+        step's propagation); distribute whole walkers over GPUs (`MultiGPU`, work = P x atoms); a whole-step CUDA
+        graph for small systems (a 192-atom force call is 2.1 ms on an A100). Related: one centroid-based
+        neighbour list shared by all beads (#138), the Cayley free-ring step for larger timesteps (#139),
+        ring-polymer contraction for dispersion and long-range terms (#137).
+  - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); Takahashi-Imada reweighted estimators,
+        with their effective sample size measured against system size (#136).
+  - [ ] Features: polar models in PIMD (#140); TRPMD power and infrared spectra (#141, infrared needs #140);
+        isotope FEP estimator, TI restarts and a molecular example (#142); an i-PI socket client backed by
+        TurboMACE (#145).
+  - [ ] Validation: liquid-water qualification (kinetic energies, RDFs, D2O isotope effect, throughput) (#146).
 - [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: spin outputs (mace-torch's `spins` and
       `spin_charge_density`: the spin-resolved multipoles `meta["polar"]["charges"]` would need an `add_output`
       too), charges/dipoles from the torch-sim model, and an end-to-end A/B of the charge/dipole outputs on an idle
