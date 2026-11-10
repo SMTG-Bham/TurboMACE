@@ -132,6 +132,20 @@ BlueBEAR is the University of Birmingham's HPC cluster. Follow HPC computing eti
 - **Models:** MACE-MP-0 medium is fetched into `~/.cache/mace/` by `mace_mp(model='medium')`. The GPU
   benchmarks use a MACE-OMAT-0 medium model.
 
+## Simulation code ownership
+
+- Public configuration: `MD(model, ...).run(structures, ...)` and
+  `Relaxation(model, ...).run(structures, ...)`. Module-level `md`/`relax` functions were removed in alpha.
+  Constructor settings are read-only; each call has fresh state. Explicit MD checkpoint paths may resume.
+- `_simulation.py`: shared configuration/model resolution, MultiGPU dispatch and initial geometry packing.
+- `_evaluation.py`: batched graph preparation, dispersion and force calls; distributed evaluation keeps local
+  rows and the already-reduced host energy. `_driver_graph.py` still owns graph representation/lifetime rules.
+- `md/driver.py` and `relax/driver.py`: separate scheduling and recovery. Preserve MD capture/speculation,
+  packed relaxation refills, async harvesting and the existing sync counts when changing shared helpers.
+- `domain_decomposition/execution.py`: setup, skin, gathering and checkpoint utilities shared by distributed
+  runs. Copy grid metadata between independent runs, never large owned atom tensors. Algorithms still use
+  `MDStepper`, optimisers and cell filters; backend adapters must not gather atoms to imitate a batch.
+
 ## Commands
 - **Audit contracts (30 October):** `species_of` and `elements=` require integer atomic numbers in `[0, 118]`
   supported by the model. MD/relax batch limits are positive integers or `None`; relaxation additionally
