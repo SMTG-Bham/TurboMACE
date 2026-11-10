@@ -4,6 +4,18 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Validation gaps, part 1: CUDA builds on CPU nodes, fp64 racecheck coverage (`cuda-gaps-122`, #122)
+
+- A CUDA build links `libcuda.so.1`, so `turbomace` cannot be imported on a node without the NVIDIA driver. On a
+  BlueBEAR CPU node the CPU suite (`-m "not cuda and not slow"`) then stopped with 93 collection errors, and the
+  8 `tests/bench` failures reported in #122 (`test_compare_benchmarks.py`, two in `test_benchmark_suite.py`) were
+  the tests that import `turbomace` inside the test (job 61394744). `tests/conftest.py` now stops such a session
+  at once with one line naming the fixes: the toolkit's stub on the library path (`$EBROOTCUDA/lib64/stubs`), a CPU
+  build, or a GPU node. Other import errors are left to the tests. No test is marked or skipped.
+- fp64 racecheck: `racecheck.slurm`'s `-k "fp32_against_mace and corr4"` (and `att`) selects
+  `test_cuda_fp64_against_cpu_and_fp32_against_mace`, which runs the CUDA fp64 engine before fp32, so fp64 `corr4`
+  and `att` were already under the sanitizer; the script and `CLAUDE.md` now say so.
+
 ### CPU linear layers on every thread (`cpu-opt-linear-threads`, A1)
 
 Profile (MACE-OMAT-0 medium, SrTiO3, 16 Ice Lake cores, job 61307737): linear and element-dependent linear layers took 30% / 21% /
