@@ -18,6 +18,11 @@ same job and timed interleaved, three rounds (job 61348591; median of the round 
 - 16 threads: 40 atoms fp32 6.09 -> 5.41 ms (-11.2%), fp64 9.95 -> 8.12 (-18.4%); 320 atoms fp32 19.84 -> 19.11
   (-3.6%), fp64 35.36 -> 34.81 (-1.6%); 1080 and 10985 atoms within +-0.6%. One thread: within -0.6..+0.5% (40-10985
   atoms). Profile, 40 atoms 16 threads: symcon forward + backward 0.90 -> 0.20 ms (fp32), 1.74 -> 0.36 ms (fp64).
+- With the other three CPU branches merged (linear tasks, conv chunk, conv SIMD; job 61366781, three rounds, 16 threads),
+  `TM_SYMCON_TASKS=0` -> default: 40 atoms fp32 3.52 -> 2.89 ms (-18%), fp64 6.06 -> 4.60 (-24%); 135 atoms -4.0% / -7.1%;
+  320 atoms -2.7% / -1.7%. So the gain does not vanish once the other ops fill the threads. At 1080 atoms both settings
+  run the same schedule and code (grain 16, no split), so their 0.2% (fp32) and 2.2% (fp64, default slower) gap cannot come
+  from the setting (reasoned from the code, not measured further).
 - Tried on the way: (node, chunk) tasks at every size cost ~1% at one thread (job 61324566); a separate small-N
   loop beside the old per-node loop gave the recursive walk two call sites, so GCC no longer inlined it (called
   once) and symcon at one thread was 8-15% slower (jobs 61333998, 61342343). One task loop with whole-node tasks
