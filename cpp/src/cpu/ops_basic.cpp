@@ -59,7 +59,17 @@ struct LinearOp : Op {
     std::vector<char> src(ir_in.b.size(), 0);
     for (auto& pq : paths) src[size_t(pq.first)] = 1;
     covers_input = std::all_of(src.begin(), src.end(), [](char c) { return c != 0; });
+    by_out.resize(ir_out.b.size());
+    by_in.resize(ir_in.b.size());
+    for (size_t k = 0; k < paths.size(); ++k) {
+      by_out[size_t(paths[k].second)].push_back(int(k));
+      by_in[size_t(paths[k].first)].push_back(int(k));
+    }
+    bias_of.assign(ir_out.b.size(), -1);
+    for (size_t i = 0; i < bias.size(); ++i) bias_of[size_t(bias[i].first)] = int(i);
   }
+  std::vector<std::vector<int>> by_out, by_in;  // path ids writing each output block / reading each input block
+  std::vector<int> bias_of;                     // output block -> index into bias, or -1
   bool covers_input = false;  // every input block is the source of a path: backward can write all of dE/dx
   bool may_overwrite(int q) const override { return q == 0 && covers_input; }
   std::string name() const override { return per_elem ? "elem_linear" : "linear"; }
@@ -69,8 +79,156 @@ struct LinearOp : Op {
     v.kind = Kind::NodeFeat;
     v.ir = ir_out;
   }
-  // rows of block b for nodes [a, b): contiguous
+  // Task-parallel path (TM_LIN_TASKS, default on, more than one thread). One task = rows [r0, r1) of one written block (output block in
+  // the forward pass, input block of dE/dx in the backward) within one element range: it runs every path into that
+  // block in path order (forward: on its zeroed rows; backward: beta 0 on the first path when the gradient may be
+  // overwritten, as before), then the bias. Each row is owned by one task and the split depends only on the
+  // row layout and the thread count, so results repeat bit for bit at a fixed thread count. All tasks of an op run in one dynamically
+  // scheduled region, so small row counts (40-320 atoms, per-element ranges) use every thread and the output
+  // is not zero-filled on one thread first. The task lists are kept until N, NA, elem_ptr or the thread count change.
+  struct LinTask {
+    int blk, e;
+    int64_t r0, r1;
+  };
+  struct TaskList {  // kept while the graph's row layout and the thread count stay the same
+    std::vector<LinTask> t;
+    int64_t N = -1, NA = -1;
+    int nt = -1;
+    std::vector<int64_t> elem_ptr;
+  };
+  TaskList tl_[2];  // [0] backward, [1] forward
+  static bool tasks_on() {
+    static const bool on = [] { const char* v = std::getenv("TM_LIN_TASKS"); return !(v && std::string(v) == "0"); }();
+    return on;
+  }
+  const std::vector<LinTask>& tasks(const Graph& g, bool fwd) {
+    TaskList& L = tl_[fwd ? 1 : 0];
+    const int nt = tm_max_threads();
+    if (L.N != g.N || L.NA != g.NA || L.nt != nt || L.elem_ptr != g.elem_ptr) {
+      make_tasks(g, fwd, nt, L.t);
+      L.N = g.N; L.NA = g.NA; L.nt = nt; L.elem_ptr = g.elem_ptr;
+    }
+    return L.t;
+  }
+  // fwd: blocks of ir_out (blocks without a path get a zero/bias task); bwd: blocks of ir_in with a path
+  void make_tasks(const Graph& g, bool fwd, int nt, std::vector<LinTask>& tasks_) {
+    const Irreps& ir = fwd ? ir_out : ir_in;
+    const auto& by = fwd ? by_out : by_in;
+    const int64_t NA = g.NA;
+    struct Grp {
+      int blk, e;
+      int64_t a, b;  // block rows
+      double w;      // cost per row
+    };
+    std::vector<Grp> grp;
+    double total = 0;
+    for (size_t bk = 0; bk < ir.b.size(); ++bk) {
+      const int64_t d = 2 * ir.b[bk].l + 1;
+      double w = 0;
+      for (int k : by[bk]) w += double(ir_in.b[size_t(paths[size_t(k)].first)].mul) * ir_out.b[size_t(paths[size_t(k)].second)].mul;
+      if (by[bk].empty()) {
+        if (!fwd) continue;  // dE/dx block no path reads: untouched, as before
+        w = ir.b[bk].mul;    // zero fill (+ bias)
+      }
+      if (!per_elem || by[bk].empty()) {
+        if (NA > 0) grp.push_back({int(bk), 0, 0, NA * d, w});
+      } else {
+        for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r) {  // range r: element r % n_el
+          const int64_t a = g.elem_ptr[r], b = std::min(g.elem_ptr[r + 1], NA);
+          if (b <= a) continue;
+          grp.push_back({int(bk), int(r % size_t(g.n_el)), a * d, b * d, w});
+        }
+      }
+    }
+    for (const auto& G : grp) total += double(G.b - G.a) * G.w;
+    tasks_.clear();
+    // about three tasks per thread (none split at one thread), at least kMinRows rows each: OpenBLAS rounds
+    // GEMMs of 16 rows and more as it does the whole block (measured on SrTiO3, Ice Lake, v4/base modules), so
+    // the results are those of TM_LIN_TASKS=0 bit for bit; 8-row chunks change the last bits and were no faster
+    constexpr int64_t kMinRows = 16;
+    const double target = nt > 1 ? total / (3.0 * nt) : total + 1.0;
+    for (const auto& G : grp) {
+      const int64_t rows = G.b - G.a;
+      int64_t nc = target > 0 ? int64_t(std::ceil(rows * G.w / target)) : 1;
+      nc = std::max<int64_t>(1, std::min(nc, rows / kMinRows));
+      for (int64_t c = 0; c < nc; ++c)
+        tasks_.push_back({G.blk, G.e, G.a + rows * c / nc, G.a + rows * (c + 1) / nc});
+    }
+  }
+  template <class F>
+  static void for_tasks(int64_t n, const F& f) {  // plain loop when one thread or one task (no region)
+#ifdef TURBOMACE_OPENMP
+    if (n > 1 && tm_max_threads() > 1) {
+#pragma omp parallel for schedule(dynamic, 1)
+      for (int64_t i = 0; i < n; ++i) f(i);
+      return;
+    }
+#endif
+    for (int64_t i = 0; i < n; ++i) f(i);
+  }
+  void run_tasks_fwd(const std::vector<LinTask>& tasks_, const real* x, real* y, int64_t N, int64_t NA) {
+    for_tasks(int64_t(tasks_.size()), [&](int64_t i) {
+      const LinTask& t = tasks_[size_t(i)];
+      const auto& Bo = ir_out.b[size_t(t.blk)];
+      const int64_t m = t.r1 - t.r0;
+      real* Yb = y + N * Bo.off + t.r0 * Bo.mul;
+      // the task's own rows zeroed, then every path added with beta 1: the same GEMM calls as one gemm_rows
+      // call per path on a zeroed block (bit-identical where the row chunks are the same)
+      std::fill(Yb, Yb + m * Bo.mul, real(0));
+      for (int k : by_out[size_t(t.blk)]) {
+        const auto& Bi = ir_in.b[size_t(paths[size_t(k)].first)];
+        const real* Wk = W[size_t(k)].data() + (per_elem ? int64_t(t.e) * Bi.mul * Bo.mul : 0);
+        blas::gemm(false, false, m, Bo.mul, Bi.mul, 1.0, x + N * Bi.off + t.r0 * Bi.mul, Bi.mul, Wk, Bo.mul,
+                   1.0, Yb, Bo.mul);
+      }
+      const int bx = bias_of[size_t(t.blk)];
+      if (bx >= 0) {  // as before: the first NA rows of the block
+        const real* bv = bias[size_t(bx)].second.data();
+        for (int64_t r = t.r0; r < std::min(t.r1, NA); ++r) {
+          real* yr = y + N * Bo.off + r * Bo.mul;
+          for (int u = 0; u < Bo.mul; ++u) yr[u] += bv[u];
+        }
+      }
+    });
+  }
+  void run_tasks_bwd(const std::vector<LinTask>& tasks_, const real* gy, real* gx, int64_t N, bool overwrite) {
+    for_tasks(int64_t(tasks_.size()), [&](int64_t i) {
+      const LinTask& t = tasks_[size_t(i)];
+      const auto& Bi = ir_in.b[size_t(t.blk)];
+      const int64_t m = t.r1 - t.r0;
+      bool first = true;
+      for (int k : by_in[size_t(t.blk)]) {
+        const auto& Bo = ir_out.b[size_t(paths[size_t(k)].second)];
+        const real* Wk = W[size_t(k)].data() + (per_elem ? int64_t(t.e) * Bi.mul * Bo.mul : 0);
+        blas::gemm(false, true, m, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off + t.r0 * Bo.mul, Bo.mul, Wk, Bo.mul,
+                   overwrite && first ? 0.0 : 1.0, gx + N * Bi.off + t.r0 * Bi.mul, Bi.mul);
+        first = false;
+      }
+    });
+  }
+  static void blas_serial() {  // OpenBLAS single-threaded: gemm_rows sets this on first use (as radial_host.hpp)
+    static const bool once = [] {
+      blas::gemm_rows(false, 0, 0, 0, 1.0, static_cast<const double*>(nullptr), 1, nullptr, 1, 0.0,
+                      static_cast<double*>(nullptr), 1);
+      return true;
+    }();
+    (void)once;
+  }
+  // one thread: the per-path loop below (the same GEMM calls, nothing to split)
   void forward(Engine& eng, const Graph& g) override {
+    if (!tasks_on() || tm_max_threads() == 1) return forward_rows(eng, g);
+    blas_serial();
+    run_tasks_fwd(tasks(g, true), eng.val(in[0]).data.data(), eng.val(out).data.data(), g.N, g.NA);
+  }
+  void backward(Engine& eng, const Graph& g) override {
+    if (!tasks_on() || tm_max_threads() == 1) return backward_rows(eng, g);
+    Value& X = eng.val(in[0]);
+    if (!X.needs_grad) return;
+    blas_serial();
+    run_tasks_bwd(tasks(g, false), eng.val(out).grad.data(), X.grad.data(), g.N, ovw(0));
+  }
+  // one thread or TM_LIN_TASKS=0: one gemm_rows call per path (and element range), output zero-filled first
+  void forward_rows(Engine& eng, const Graph& g) {
     const real* x = eng.val(in[0]).data.data();
     Value& Yv = eng.val(out);
     real* y = Yv.data.data();
@@ -106,7 +264,7 @@ struct LinearOp : Op {
         for (int u = 0; u < Bo.mul; ++u) Yb[n * Bo.mul + u] += bv[u];
     }
   }
-  void backward(Engine& eng, const Graph& g) override {
+  void backward_rows(Engine& eng, const Graph& g) {
     Value& X = eng.val(in[0]);
     if (!X.needs_grad) return;
     const real* gy = eng.val(out).grad.data();

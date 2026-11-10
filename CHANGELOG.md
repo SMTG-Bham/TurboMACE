@@ -4,6 +4,32 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU linear layers on every thread (`cpu-opt-linear-threads`, A1)
+
+Profile (MACE-OMAT-0 medium, SrTiO3, 16 Ice Lake cores, job 61307737): linear and element-dependent linear layers took 30% / 21% /
+15% / 13% of a 40 / 320 / 1080 / 10985-atom fp32 call, most of it above perfect scaling. The forward pass zero-filled its output on
+one thread, and `blas::gemm_rows` splits rows only from 128, so the 40-atom forward linear ran at the speed of one thread
+(0.538 ms on 16 threads, 0.536 on one), and each element range of `elem_linear` was its own serial call.
+
+- **`TM_LIN_TASKS`** (default on; `0` = the earlier loop): with more than one thread `LinearOp` cuts every written block (output
+  blocks forward, dE/dx blocks backward) per element range into row chunks of at least 16 rows, about three tasks per thread weighted
+  by the paths' cost, and runs all of a layer's tasks in one dynamically scheduled loop; a forward task zeroes its own rows and adds every
+  path, then the bias; a backward task keeps the first-writer beta 0. The task lists are kept while the graph's rows and the thread
+  count stay the same. One thread takes the earlier loop. Results are bit-identical to `TM_LIN_TASKS=0` (checked at 1 and 16
+  threads in the v4, v3 and base modules on SrTiO3 40/320 in both precisions): OpenBLAS 0.3.27 rounds GEMMs of 16 rows and more as it
+  does the whole block.
+- SrTiO3 graph-only calls, median of three alternating rounds in one exclusive job (61346580), base c125714 -> this branch, ms:
+  16 threads fp32 40 atoms 6.22 -> 4.75 (-24%), 135 11.46 -> 8.93 (-22%), 320 19.74 -> 17.91 (-9%), 1080 56.11 -> 53.51 (-5%),
+  10985 550.8 -> 531.9 (-3%); fp64 10.05 -> 7.82 (-22%), 19.34 -> 15.37 (-21%), 35.37 -> 32.01 (-10%), 102.49 -> 96.81 (-6%),
+  1012.7 -> 980.5 (-3%); `compute()` 40/320 atoms fp32 -23/-9%, fp64 -16/-8%. 8 threads (job 61339555) fp32 40/320/1080 -13/-4/-1%,
+  fp64 -12/-3/-1.5%; 4 threads 40 atoms -7/-8%, larger within 1%. One thread runs the same code as before (bench.suite cpu.json,
+  three alternating rounds, job 61350165: every case within the run-to-run noise of identical code, -3.6% to +4.1%).
+- Gates: CPU suite (`-m "not cuda and not slow"`) at 16 threads under v4, base and v3 (job 61346580) and at one thread under v4
+  (61350165): 2358 passed, 96 skipped, 2 failed each; the two failures (`tests/native/test_cuda_compile.py`,
+  `tests/native/test_cuda_math.py`, a static assertion in `cuda_math_test.cpp`) fail the same way on c125714 (job 61351151).
+  `tests/backends/cpu` at one thread under base and v3: 159 passed. `test_q1_parity.py`: 73 passed, 2 skipped (v4 and base, 16
+  threads; v4, one thread).
+
 ### Fused integrator kernels in the MD step graphs (`small-cells`, W3/W4)
 
 A100-80, MACE-OMAT-0 medium, NVT Langevin 1 fs, skin 0.5 A, interleaved A/B in one job (`TM_MD_FUSED=0` against the default; ms per MD step,
