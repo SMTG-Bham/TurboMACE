@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import dataclass
 
 import numpy as np
 import torch
@@ -125,60 +126,34 @@ class _DomainState(MDState):
         self.clear_cache()
 
 
+@dataclass(eq=False, repr=False)
 class _DomainMDRun:
     """State of one execution; never retained by its configuration object."""
 
-    def __init__(
-        self,
-        structures,
-        model,
-        ensemble,
-        temperature=300.0,
-        timestep=1.0,
-        steps=1000,
-        seed=0,
-        fix_com=True,
-        skin=0.5,
-        log_interval=10,
-        trajectory_interval=0,
-        callback=None,
-        return_stats=False,
-        structure_ids=None,
-        noise="hash",
-        domains="auto",
-        gather="auto",
-        halo_buffer_mb=256.0,
-        max_atoms=None,
-        max_systems=None,
-        checkpoint_dir=None,
-        checkpoint_interval=0,
-        trajectory_dir=None,
-        balance=None,
-    ):
-        self.structures = structures
-        self.model = model
-        self.ensemble = ensemble
-        self.temperature = temperature
-        self.timestep = timestep
-        self.steps = steps
-        self.seed = seed
-        self.fix_com = fix_com
-        self.skin = skin
-        self.log_interval = log_interval
-        self.trajectory_interval = trajectory_interval
-        self.callback = callback
-        self.return_stats = return_stats
-        self.structure_ids = structure_ids
-        self.noise = noise
-        self.domains = domains
-        self.gather = gather
-        self.halo_buffer_mb = halo_buffer_mb
-        self.max_atoms = max_atoms
-        self.max_systems = max_systems
-        self.checkpoint_dir = checkpoint_dir
-        self.checkpoint_interval = checkpoint_interval
-        self.trajectory_dir = trajectory_dir
-        self.balance = balance
+    structures: object
+    model: object
+    ensemble: object
+    temperature: object = 300.0
+    timestep: float = 1.0
+    steps: int = 1000
+    seed: int = 0
+    fix_com: bool = True
+    skin: float = 0.5
+    log_interval: int = 10
+    trajectory_interval: int = 0
+    callback: object = None
+    return_stats: bool = False
+    structure_ids: object = None
+    noise: str = "hash"
+    domains: object = "auto"
+    gather: object = "auto"
+    halo_buffer_mb: float = 256.0
+    max_atoms: int | None = None
+    max_systems: int | None = None
+    checkpoint_dir: object = None
+    checkpoint_interval: int = 0
+    trajectory_dir: object = None
+    balance: object = None
 
     def run(self):
         """:class:`turbomace.md.MD` with ``domains``; see there."""

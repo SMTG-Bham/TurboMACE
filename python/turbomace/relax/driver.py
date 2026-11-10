@@ -739,42 +739,25 @@ def _refill_model(kind, precision):
     return a, b, refill, rebuild
 
 
+@dataclass(eq=False, repr=False)
 class _BatchedRelaxRun:
     """State of one execution; never retained by its configuration object."""
 
-    def __init__(
-        self,
-        items,
-        tm,
-        dev,
-        kind,
-        optimizer,
-        fmax,
-        max_steps,
-        cellf,
-        skin,
-        max_atoms,
-        max_systems,
-        refill,
-        structures,
-        results,
-        stats,
-    ):
-        self.items = items
-        self.tm = tm
-        self.dev = dev
-        self.kind = kind
-        self.optimizer = optimizer
-        self.fmax = fmax
-        self.max_steps = max_steps
-        self.cellf = cellf
-        self.skin = skin
-        self.max_atoms = max_atoms
-        self.max_systems = max_systems
-        self.refill = refill
-        self.structures = structures
-        self.results = results
-        self.stats = stats
+    items: list
+    tm: object
+    dev: torch.device
+    kind: str
+    optimizer: object
+    fmax: float
+    max_steps: int
+    cellf: object
+    skin: float
+    max_atoms: int | None
+    max_systems: int | None
+    refill: object
+    structures: object
+    results: list
+    stats: RelaxStats
 
     def run(self):
         opt = self.optimizer.fresh()

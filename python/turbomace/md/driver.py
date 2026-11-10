@@ -631,20 +631,20 @@ def _admit(queue, budget, max_systems):
     return taken
 
 
+@dataclass(eq=False, repr=False)
 class _BatchedMDRun:
     """State of one execution; never retained by its configuration object."""
 
-    def __init__(self, items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats):
-        self.items = items
-        self.tm = tm
-        self.dev = dev
-        self.kind = kind
-        self.cfg = cfg
-        self.max_atoms = max_atoms
-        self.max_systems = max_systems
-        self.structures = structures
-        self.results = results
-        self.stats = stats
+    items: list
+    tm: object
+    dev: torch.device
+    kind: str
+    cfg: dict
+    max_atoms: int | None
+    max_systems: int | None
+    structures: object
+    results: list
+    stats: MDStats
 
     def run(self):
         self.queue = deque(self.items)

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import dataclass
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -73,36 +74,22 @@ def join_rows(tags, st, mine, keep):
             st[k] = torch.cat([mine[k].transpose(0, 1), keep[k]], 1).contiguous()
 
 
+@dataclass(eq=False, repr=False)
 class _DomainRelaxRun:
     """State of one execution; never retained by its configuration object."""
 
-    def __init__(
-        self,
-        structures,
-        model,
-        optimizer,
-        cell,
-        fmax=0.01,
-        steps=1500,
-        skin=0.5,
-        return_stats=False,
-        domains="auto",
-        gather="auto",
-        halo_buffer_mb=256.0,
-        balance=None,
-    ):
-        self.structures = structures
-        self.model = model
-        self.optimizer = optimizer
-        self.cell = cell
-        self.fmax = fmax
-        self.steps = steps
-        self.skin = skin
-        self.return_stats = return_stats
-        self.domains = domains
-        self.gather = gather
-        self.halo_buffer_mb = halo_buffer_mb
-        self.balance = balance
+    structures: object
+    model: object
+    optimizer: object
+    cell: object
+    fmax: float = 0.01
+    steps: int = 1500
+    skin: float = 0.5
+    return_stats: bool = False
+    domains: object = "auto"
+    gather: object = "auto"
+    halo_buffer_mb: float = 256.0
+    balance: object = None
 
     def run(self):
         """:class:`turbomace.relax.Relaxation` with ``domains``; see there (``optimizer`` and ``cell`` are objects)."""
