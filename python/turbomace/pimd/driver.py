@@ -65,6 +65,9 @@ class PIMDResult:
     kinetic_cv_atoms : numpy.ndarray
         Per-atom centroid-virial kinetic energy ``[frames, n]`` (eV) at the trajectory frames; a frame's row sums
         to the walker's ``kinetic_cv`` at that step. Its mean gives ``dF/dm_i = -<K_i>/m_i`` (isotope effects).
+    centroid_momenta : numpy.ndarray
+        Centroid momenta ``[frames, n, 3]`` (ASE units, as ``atoms.get_momenta()``) at the trajectory frames: the
+        bead average of the momenta, so the centroid velocity is ``centroid_momenta / mass``.
     steps : int
         Steps completed.
     failed : bool
@@ -82,6 +85,7 @@ class PIMDResult:
     trajectory_steps: np.ndarray
     rgyr: np.ndarray
     kinetic_cv_atoms: np.ndarray
+    centroid_momenta: np.ndarray
     steps: int
     failed: bool
     config: dict
@@ -133,7 +137,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin: float = 1.0,
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, walker_ids=None, bias=None,
-         return_stats: bool = False):
+         return_stats: bool = False, initial_beads=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -186,6 +190,11 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         bead. It is evaluated once per step after the model and committed once the step is complete.
     return_stats : bool
         Also return :class:`PIMDStats`.
+    initial_beads : sequence of arrays, optional
+        Bead positions ``[P, n, 3]`` (Angstrom, continuous paths) to start each walker from, for example the final
+        ``beads`` of a thermostatted run (RPMD starting points). They replace ``init``; the momenta are drawn fresh
+        from the Maxwell-Boltzmann distribution at ``P T`` with the physical masses, keyed by ``seed``. A run that
+        resumes from a checkpoint ignores them.
 
     Returns
     -------
@@ -223,6 +232,18 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
              for i, at in enumerate(items)]
     state = RingPolymerState.build([at.positions for at in items], [at.numbers for at in items], mlist,
                                    np.array([at.cell.array for at in items]), pbc, ids, temps, int(beads), dev)
+    if initial_beads is not None:
+        if len(initial_beads) != W:
+            raise ValueError(f"initial_beads needs one [P, n, 3] array per structure ({W}), got {len(initial_beads)}")
+        q0 = []
+        for i, (x, at) in enumerate(zip(initial_beads, items)):
+            x = np.asarray(x, dtype=np.float64)
+            if x.shape != (int(beads), len(at), 3) or not np.isfinite(x).all():
+                raise ValueError(f"initial_beads[{i}] must be finite with shape ({int(beads)}, {len(at)}, 3), "
+                                 f"got {x.shape}")
+            q0.append(x)
+        state.q.copy_(torch.as_tensor(np.concatenate(q0, axis=1), device=dev))
+        init = "beads"
     config = PIMDConfig(
         beads=int(beads), temperature=temps.tolist(), timestep=float(timestep),
         thermostat=None if thermostat is None else thermostat.to_dict(), seed=int(seed),
@@ -346,6 +367,7 @@ class _Run:
         self.frames = {i: [] for i in self.all_ids}
         self.rg_frames = {i: [] for i in self.all_ids}
         self.kcv_frames = {i: [] for i in self.all_ids}
+        self.pc_frames = {i: [] for i in self.all_ids}
         self.frame_steps = {i: [] for i in self.all_ids}
         self.seedtag = seed_tag(config.seed)
         self.n_t = torch.zeros((), dtype=torch.int64, device=state.device)  # steps completed, on the device
@@ -597,7 +619,7 @@ class _Run:
         if cfg.trajectory_interval and n % cfg.trajectory_interval == 0:
             st = self.state
             x = st.q.clone() if cfg.beads_in_trajectory else st.centroid()
-            out.append((n, "frame", x, radius_of_gyration(st), kinetic_cv_atoms(st, self.F)))
+            out.append((n, "frame", x, radius_of_gyration(st), kinetic_cv_atoms(st, self.F), st.centroid(st.p)))
         return out
 
     def _emit(self, records):
@@ -616,13 +638,14 @@ class _Run:
                     if self.dir is not None:
                         self._append_log(wid, rows[w])
             else:
-                x, rg, kcv = (d.cpu().numpy() for d in data)
+                x, rg, kcv, pc = (d.cpu().numpy() for d in data)
                 for w in range(st.W):
                     a0, a1 = st.offsets[w], st.offsets[w + 1]
                     wid = int(st.walker_ids[w])
                     self.frames[wid].append(x[:, a0:a1] if self.config.beads_in_trajectory else x[a0:a1])
                     self.rg_frames[wid].append(rg[a0:a1])
                     self.kcv_frames[wid].append(kcv[a0:a1])
+                    self.pc_frames[wid].append(pc[a0:a1])
                     self.frame_steps[wid].append(n)
 
     def _log_path(self, wid):
@@ -867,6 +890,7 @@ class _Run:
                 trajectory_steps=np.array(self.frame_steps[wid], dtype=np.int64),
                 rgyr=np.array(self.rg_frames[wid]) if self.rg_frames[wid] else np.zeros((0, n)),
                 kinetic_cv_atoms=np.array(self.kcv_frames[wid]) if self.kcv_frames[wid] else np.zeros((0, n)),
+                centroid_momenta=np.array(self.pc_frames[wid]) if self.pc_frames[wid] else np.zeros((0, n, 3)),
                 steps=int(step), failed=failed, config=self.config.to_dict()))
         return out
 

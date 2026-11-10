@@ -119,6 +119,30 @@ def test_per_atom_kinetic_energy_of_mixed_isotopes():
     assert k[:, 0::2].mean() > 1.1 * k[:, 1::2].mean()  # the lighter isotope has the larger kinetic energy
 
 
+def test_initial_beads_and_centroid_momenta():
+    """``initial_beads`` starts every walker on the given paths (frame 0 is their centroid, bead for bead with
+    ``beads_in_trajectory``) with fresh momenta: the centroid momenta at step 0 have the classical variance ``m kB T``
+    per component (#63). Wrong shapes are rejected."""
+    T, P, W, n = 300.0, 8, 32, 8
+    prep = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=200,
+                thermostat=PILE(tau=20.0), seed=1, init="free", log_interval=0)
+    starts = [r.beads for r in prep]
+    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=4, seed=2,
+               thermostat=None, initial_beads=starts, trajectory_interval=1, beads_in_trajectory=True,
+               log_interval=0)
+    for r, q0 in zip(res, starts):
+        np.testing.assert_array_equal(r.trajectory[0], q0)
+        assert r.centroid_momenta.shape == (5, n, 3)
+        np.testing.assert_allclose(r.centroid_momenta[-1], r.bead_momenta.mean(0), rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(r.atoms.get_momenta(), r.centroid_momenta[-1], rtol=1e-13, atol=1e-13)
+    p0 = np.concatenate([r.centroid_momenta[0] for r in res])
+    assert np.mean(p0 ** 2) == pytest.approx(1.008 * units.kB * T, rel=0.1)
+    with pytest.raises(ValueError, match="initial_beads"):
+        pimd(hydrogens(2, n), HarmonicTrap(K_TRAP), beads=P, steps=1, initial_beads=starts[:1])
+    with pytest.raises(ValueError, match="shape"):
+        pimd(hydrogens(1, n), HarmonicTrap(K_TRAP), beads=P, steps=1, initial_beads=[starts[0][:4]])
+
+
 def test_classical_limit_is_velocity_verlet():
     """P = 1 without a thermostat is velocity Verlet: it follows ASE's VelocityVerlet to 1e-10."""
     from ase.md.verlet import VelocityVerlet

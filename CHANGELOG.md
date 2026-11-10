@@ -6,6 +6,23 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: RPMD and TRPMD (#63)
+
+- **`turbomace.pimd.rpmd`:** Kubo-transformed centroid position and velocity autocorrelations from RPMD (constant
+  `H_P`) or TRPMD (`PILE(tau=None, pile_lambda=0.5)`). Two batched `pimd` calls: thermostatted equilibration of
+  every trajectory's walker from free ring-polymer paths, then the dynamics from those paths with momenta drawn
+  fresh at `P T` with the physical masses. Each trajectory averages over its time origins; the errors are standard
+  errors over trajectories. Returns `RPMDCorrelation`.
+- **`pimd(..., initial_beads=...)`:** start every walker from given bead paths with fresh momenta.
+- **`PIMDResult.centroid_momenta`:** centroid momenta `(frames, N, 3)` at the trajectory frames.
+- **`autocorrelation`:** the time-origin averaged autocorrelation (FFT).
+- **Tested:**
+  - In a harmonic trap, RPMD follows the exact `cos(omega t)` correlations within four standard errors at every
+    lag, and TRPMD gives the same centroid trajectories.
+  - For the quartic oscillator of Craig and Manolopoulos (2004) at `beta = 1` and 8, against an exact DVR Kubo
+    correlation: exact at `t = 0`, within 5% of `C(0)` up to `t = 1.5`, and damped at long times at `beta = 1`.
+- **Docs:** the FAQ now points to `rpmd` for quantum dynamics.
+
 ### Path-integral MD: isotope free energies by mass thermodynamic integration (#64)
 
 - **`turbomace.pimd.isotope_free_energy`:** integrates `dF/dm_i = -<K_i>/m_i` (Ceriotti and Markland 2013) from the

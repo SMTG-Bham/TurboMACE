@@ -31,6 +31,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `trajectory`, `trajectory_steps` | Centroids `(frames, N, 3)`, or every bead `(frames, P, N, 3)` with `beads_in_trajectory=True` |
 | `rgyr` | Radius of gyration of every atom's ring polymer `(frames, N)` (Å), at the trajectory frames |
 | `kinetic_cv_atoms` | Centroid-virial kinetic energy of every atom `(frames, N)` (eV), at the trajectory frames; each row sums to the log's `kinetic_cv` at that step |
+| `centroid_momenta` | Centroid momenta `(frames, N, 3)` (ASE units) at the trajectory frames; the centroid velocity is `centroid_momenta / mass` |
 | `steps`, `failed` | Steps completed; whether a non-finite energy or force stopped this walker (the others continue) |
 | `config` | The run's configuration record (versioned; see Checkpoints) |
 | `mean(field, discard)` | Mean of a log field with its correlation-aware standard error |
@@ -46,6 +47,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `thermostat` | `PILE(tau=100)` | PILE-L with a centroid relaxation time `tau` (fs), or `None` for constant `H_P` |
 | `masses` | `None` | Isotope masses: `{"H": 2.014}` (by symbol or atomic number), one array per walker, or `None` for `atoms.get_masses()` |
 | `init` | `"classical"` | `"classical"` starts every bead at the input positions; `"free"` draws the internal modes from the free ring polymer |
+| `initial_beads` | `None` | One `(P, N, 3)` array of bead positions per walker to start from (replaces `init`); the momenta are drawn fresh at `P T`. Used by `rpmd` |
 | `seed` | `0` | Seed of the initial momenta and the thermostat noise |
 | `log_interval`, `trajectory_interval` | `10`, `0` | Log every this many steps; keep frames every this many steps (`0`: none) |
 | `checkpoint_dir`, `checkpoint_interval`, `keep` | `None`, `0`, `1` | Checkpoints and per-walker logs (below) |
@@ -155,7 +157,36 @@ print(ti.quantum_excess)               # the nuclear quantum part
   quadrature error).
 - **Not supported:** a `bias` (it changes the ensemble) and `checkpoint_dir` (the per-atom samples are kept per call).
 
-## Checkpoints and restarts
+## RPMD and TRPMD
+
+PIMD sampling time is not physical. `rpmd` approximates quantum dynamics with ring-polymer molecular dynamics
+(Craig and Manolopoulos 2004): Kubo-transformed correlation functions of the centroid, `<A(q_c(0)) B(q_c(t))>`. RPMD
+is exact at `t = 0`, exact at all times in a harmonic potential (for linear operators) and exact in the classical
+limit; elsewhere it is an approximation that is accurate at short times. TRPMD (Rossi, Ceriotti and Manolopoulos
+2014) also thermostats the internal modes, `gamma_k = 2 lambda omega_k` with `lambda = 0.5`, and leaves the
+centroid free; it removes the spurious internal-mode peaks of RPMD spectra.
+
+```python
+from turbomace.pimd import rpmd
+
+c = rpmd(water, model, beads=32, temperature=300, trajectories=64, steps=4000, timestep=0.25,
+         method="trpmd", sample_interval=4, equilibration=4000)
+c.times, c.velocity, c.velocity_error   # fs, centroid <v(0) v(t)> per component ((A/fs)^2), standard errors
+c.position                              # <dq_c(0) dq_c(t)> (A^2), deviations from the average centroid
+```
+
+- **Starting points:** every trajectory is a walker, equilibrated for `equilibration` steps with PILE-L
+  (`prep_thermostat`, default `PILE(tau=100)`) from free ring-polymer paths. Walkers have independent noise, so
+  their final paths are independent canonical samples. A run with a bias, or a thermostat that was simply switched
+  off, does not prepare this ensemble.
+- **Dynamics:** from those paths (`pimd(..., initial_beads=...)`), with momenta drawn fresh at `P T` with the
+  physical masses: constant `H_P` (`method="rpmd"`) or `PILE(tau=None, pile_lambda=trpmd_lambda)` (`"trpmd"`).
+- **Averages:** each trajectory averages over all its time origins (the dynamics is stationary); the errors are
+  standard errors over trajectories. `select` restricts the averages to some atoms; the correlation functions are
+  per Cartesian component.
+- **Building blocks:** `pimd(..., initial_beads=...)` starts from given paths with fresh momenta, and
+  `PIMDResult.centroid_momenta` records the centroid momenta at the trajectory frames, for other estimators.
+
 
 With `checkpoint_dir`, the run writes a checkpoint every `checkpoint_interval` steps and at the end. Each walker
 also gets a log file, `walker_<id>/log.csv`. Calling `pimd` again with the same arguments and directory resumes
@@ -357,6 +388,12 @@ The tests check the following (see {doc}`../accuracy`):
   the total energy, the centroid variance and the radius of gyration (P = 1, 4, 16, and an isotope). The
   per-atom kinetic energy of H and D in the same walker matches each mass's exact value, and its atoms sum to the
   logged `kinetic_cv`.
+- **RPMD and TRPMD:** in a harmonic trap, the centroid position and velocity autocorrelations follow
+  `kB T/k cos(omega t)` and `kB T/m cos(omega t)` within four standard errors at every lag; TRPMD gives the same
+  centroid trajectories (the harmonic centroid is decoupled from the internal modes). For the quartic oscillator of
+  Craig and Manolopoulos (2004), `V = x^4/4` at `beta = 1` and 8 (`slow` tests), RPMD's `C_xx` matches an exact
+  DVR calculation at `t = 0`, stays within 5% of `C(0)` up to `t = 1.5`, and at `beta = 1` loses amplitude at long
+  times, as in the paper.
 - **Isotope free energies:** the exact harmonic substitution free energy at finite `P`
   (`(kB T/2) sum_k ln((k/m1 + omega_k^2)/(k/m0 + omega_k^2))` per component). It reduces to the classical value at
   `P = 1`, tends to the quantum value as `P` grows, and has the derivative `-<K>/m`. The quadrature on the

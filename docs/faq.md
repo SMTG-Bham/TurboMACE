@@ -39,8 +39,10 @@ ring-polymer step is exact, but the splitting still has resonances, so 0.25-0.5 
 
 No. `turbomace.pimd.pimd` samples the quantum canonical ensemble: averages are exact as the number of beads
 grows, but the bead dynamics (and its thermostat) is a sampling device. Use it for static properties such as
-energies, radii of gyration, structure and free energies, not for time correlation functions. RPMD and TRPMD,
-which approximate quantum dynamics, are tracked in issue #63. A free-energy profile along a CV of the centroid
+energies, radii of gyration, structure and free energies, not for time correlation functions. For approximate
+quantum dynamics use `turbomace.pimd.rpmd` (RPMD or TRPMD, {doc}`guide/pimd`): it starts from canonical samples,
+runs the ring polymer with the physical masses and no thermostat on the centroid, and returns Kubo-transformed
+centroid correlation functions in fs. A free-energy profile along a CV of the centroid
 (an umbrella window, metadynamics) is a centroid PMF. It is in general not the free energy of the same CV
 evaluated on the beads.
 
