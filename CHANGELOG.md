@@ -31,6 +31,7 @@ interleaved rounds against main (job 61329957; `TM_CONV_SIMD=0` of the same buil
   two kernels under each ISA module, both precisions, one and four threads) (`tests/native/test_cuda_compile.py`,
   `tests/native/test_cuda_math.py`: they compile `cpp/src/cuda` headers with the host compiler and fail the same way
   on main, job 61336227); `tests/qualification/test_q1_parity.py` 73 passed, 2 skipped.
+
 ### Cold first call: NVRTC programs compiled in parallel from the start of the call, multi-node symcon kernels compiled late (`cold-start`, W3/W4)
 
 Same-hardware matrix of the competitor report (A100-80, MACE-OMAT-0 medium SrTiO3, fresh process, empty kernel cache = cold, first
