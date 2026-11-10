@@ -878,9 +878,13 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     // The device build needs about 20 bytes per edge of scratch (sort keys, values, CUB temporaries). The
     // node arena and the tile buffers are not used during a rebuild and are sized again by the plan, so give
     // them back first when free memory is short (large tiled systems, #30).
-    size_t free_b = 0, total_b = 0;
-    CK(cudaMemGetInfo(&free_b, &total_b));
-    if (double(free_b) < 1.25 * 24.0 * double(Ne)) E.release_workspace();
+    // (cudaMemGetInfo synchronises the device, which stalls a small call behind its own queue: only ask for lists
+    // whose scratch could matter, 2^20 edges = 30 MB)
+    if (Ne >= (int64_t(1) << 20)) {
+      size_t free_b = 0, total_b = 0;
+      CK(cudaMemGetInfo(&free_b, &total_b));
+      if (double(free_b) < 1.25 * 24.0 * double(Ne)) E.release_workspace();
+    }
   }
   if (counts_build) {
     built = build_graph_counts_device(E, N, Ne, S, reinterpret_cast<const int32_t*>(species),
