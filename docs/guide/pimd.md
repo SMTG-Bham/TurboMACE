@@ -209,8 +209,12 @@ r.times, r.kappa            # the transmission coefficient against time
   between `x_reactant` and `x_barrier`; the internal modes and every other coordinate are thermostatted. The mean
   centroid force (`PIMDResult.centroid_forces`) integrates to the centroid free-energy difference (a Cartesian
   coordinate needs no Jacobian term). `k_QTST = (2 pi beta m)^(-1/2) exp(-beta (F(x_b) - F(x_r)))`, so
-  `x_reactant` must be where the reactant is unbound along the coordinate (a scattering problem). A bound reactant
-  needs the profile integrated over its well, which is not implemented yet.
+  `x_reactant` must be where the reactant is unbound along the coordinate (a scattering problem).
+- **Bound reactant** (`reactant="bound"`): the nodes are a uniform grid from `x_reactant`, inside the reactant's
+  wall where the centroid density is negligible, to `x_barrier`. `r.profile` is the centroid free energy on it
+  (cumulative trapezoid, relative to its minimum), `r.delta_f` the centroid barrier and
+  `k_QTST = (2 pi beta m)^(-1/2) / int exp(-beta (F(x) - F(x_b))) dx` a rate in 1/fs. Use enough points to
+  resolve the well (compare two grids).
 - **Transmission coefficient:** ring polymers sampled on the dividing surface are released with fresh momenta at
   `P T` and run as RPMD. `kappa(t) = <v0 h(xi(t) - x_b)> / <v0 h(v0)>`, towards the product side; the plateau is the
   value at the last time, so check that `r.kappa` is flat at the end.
@@ -430,6 +434,9 @@ The tests check the following (see {doc}`../accuracy`):
   Manolopoulos (2005) (`slow` tests), RPMD is within 10% of the exact quantum rate at 600 K, above the 283 K
   crossover, and within 40% at 200 K, where tunnelling raises the exact rate about 110-fold over classical TST.
   `freeze_centroid` keeps frozen coordinates fixed to 1e-12, with the exact harmonic mean force `-k x0`.
+  For a bound reactant in a double well, one bead gives the classical profile and the classical TST rate; with
+  P = 32 at 300 K (well `hbar omega` about 7 kB T), the centroid barrier drops from 0.25 to 0.17 eV and the QTST
+  rate rises about 15-fold.
 - **Isotope free energies:** the exact harmonic substitution free energy at finite `P`
   (`(kB T/2) sum_k ln((k/m1 + omega_k^2)/(k/m0 + omega_k^2))` per component). It reduces to the classical value at
   `P = 1`, tends to the quantum value as `P` grows, and has the derivative `-<K>/m`. The quadrature on the

@@ -100,9 +100,66 @@ def test_eckart_rpmd_rate(T, P, low, high):
         assert r.k > 50 * classical_rate(T)
 
 
+DW_V0, DW_B = 0.25, 0.5  # double well V0 ((x/b)^2 - 1)^2: minima at +-b, barrier V0 at 0
+
+
+class DoubleWell(HarmonicTrap):
+    """``V0 ((x/b)^2 - 1)^2`` along x, a weak trap ``k/2 (y^2 + z^2)`` across."""
+
+    def __init__(self):
+        super().__init__(1.0)
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True, **kw):
+        x = positions[:, 0] / DW_B
+        e = DW_V0 * (x * x - 1) ** 2 + 0.5 * (positions[:, 1:] ** 2).sum(1)
+        f = -positions.clone()
+        f[:, 0] = -4 * DW_V0 / DW_B * x * (x * x - 1)
+        out = {"energy": positions.new_zeros(n_systems).index_add(0, system.long(), e), "forces": f}
+        if virial:
+            out["dE_dstrain"] = positions.new_zeros((n_systems, 3, 3)).index_add(
+                0, system.long(), positions[:, :, None] * (-f)[:, None, :])
+        return out
+
+
+def double_well_tst(T, x_r=-1.2):
+    """Classical TST rate (1/fs) out of the left well: (2 pi beta m)^(-1/2) / int exp(-beta (V - V0)) dx."""
+    beta = 1.0 / (units.kB * T)
+    x = np.linspace(x_r, 0.0, 200001)
+    v = DW_V0 * ((x / DW_B) ** 2 - 1) ** 2
+    return np.sqrt(1.0 / (2 * np.pi * beta * MH)) * units.fs / np.trapezoid(np.exp(-beta * (v - DW_V0)), x)
+
+
+def test_bound_reactant_classical_limit():
+    """With one bead and a bound reactant, the frozen-coordinate profile is V(x) - min V on the grid, the barrier is
+    V0, and k_QTST is the classical TST integral (to the trapezoid error of 121 points); kappa starts at 1."""
+    r = rpmd_rate(hydrogen(), DoubleWell(), atom=0, axis=0, x_reactant=-1.2, x_barrier=0.0, beads=1,
+                  temperature=600.0, points=121, replicas=1, sampling_steps=20, discard=0, shooting=64,
+                  shooting_steps=4, seed=3, reactant="bound")
+    v = DW_V0 * ((r.nodes / DW_B) ** 2 - 1) ** 2
+    np.testing.assert_allclose(r.profile, v - v.min(), atol=2e-3 * DW_V0)
+    assert r.delta_f == pytest.approx(DW_V0, rel=1e-3)
+    assert r.delta_f_error < 1e-12 and r.k_qtst_error < 1e-9 * r.k_qtst  # no sampling error with one bead
+    assert r.k_qtst == pytest.approx(double_well_tst(600.0), rel=2e-3)
+    np.testing.assert_allclose(r.kappa, 1.0)
+
+
+@pytest.mark.slow
+def test_bound_reactant_quantum_rate_exceeds_classical():
+    """In the double well at 300 K (hbar omega of the well 0.18 eV, about 7 kB T), zero-point energy and tunnelling
+    raise the RPMD QTST rate (P = 32) far above the classical one."""
+    kw = dict(atom=0, axis=0, x_reactant=-1.0, x_barrier=0.0, temperature=300.0, points=21, replicas=2,
+              sampling_steps=3000, discard=1000, shooting=32, shooting_steps=40, seed=4, reactant="bound")
+    quantum = rpmd_rate(hydrogen(), DoubleWell(), beads=32, **kw)
+    assert quantum.k_qtst > 10 * double_well_tst(300.0, x_r=-1.0)
+    assert quantum.k_qtst_error < 0.3 * quantum.k_qtst
+    assert quantum.delta_f < DW_V0  # the centroid barrier is lower than the classical one
+
+
 def test_argument_checks():
     for kw in ({"axis": 3}, {"atom": 1}, {"x_barrier": -1.0}, {"bias": object()}, {"freeze_centroid": []},
-               {"points": 0}, {"discard": 10, "sampling_steps": 10}, {"temperature": [300.0, 310.0]}):
+               {"points": 0}, {"discard": 10, "sampling_steps": 10}, {"temperature": [300.0, 310.0]},
+               {"reactant": "well"}, {"reactant": "bound", "points": 2}):
         args = dict(atom=0, axis=0, x_reactant=-1.0, x_barrier=0.0, beads=1, sampling_steps=10, discard=0,
                     shooting=2, shooting_steps=2)
         args.update(kw)

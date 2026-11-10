@@ -88,6 +88,7 @@ exact results and against i-PI:
 | RPMD and TRPMD, harmonic trap, P = 8, 48 trajectories | Centroid `<x x(t)>` and `<v v(t)>` follow `cos(omega t)` within 4 standard errors at every lag (about 4% at `t = 0`); TRPMD centroids equal RPMD's |
 | RPMD, quartic `x^4/4` (Craig and Manolopoulos 2004), beta = 1 (P = 8) and 8 (P = 32), 64 trajectories | `C_xx(0)` 0.608 +- 0.010 and 0.1057 +- 0.0020 (exact DVR 0.6160 and 0.1047); within 3% of `C(0)` up to `t = 1.5`; at beta = 1 the amplitude decays after `t ~ 4` (exact does not) |
 | RPMD rate, symmetric Eckart barrier (H, V0 = 0.425 eV, a = 0.388 Å, crossover 283 K) | k_RPMD / k_exact = 0.97 at 600 K (P = 16) and 0.77 at 200 K (P = 48); exact / classical TST = 1.5 and 113; one bead gives classical TST |
+| RPMD QTST, bound reactant, double well (H, V0 = 0.25 eV, 300 K) | One bead: classical TST; P = 32: centroid barrier 0.175 eV (classical 0.25), k_QTST 15.6 +- 0.8 times classical TST |
 | Constant `H_P` | Fluctuation of `H_P` scales with `dt^2` |
 | i-PI 3.3.1, trap, P = 8 | K_cv 0.22572 +- 0.00024 eV (exact 0.22575; i-PI 0.22430 +- 0.00069), potential 0.2240 +- 0.0016 eV (i-PI 0.2246 +- 0.0065) |
 | i-PI 3.3.1, water, MACE-OFF23 small, P = 16, 300 K | K_cv 0.3288 +- 0.0008 eV (i-PI 0.3281 +- 0.0022; classical 3N kT/2 = 0.116), potential -2080.8612 +- 0.0012 eV (i-PI -2080.8608 +- 0.0028) |

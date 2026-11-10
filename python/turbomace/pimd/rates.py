@@ -10,7 +10,10 @@ The rate is ``k = k_QTST kappa``:
   coordinate). For a reactant that is unbound along ``xi`` (scattering, flux per unit reactant density at ``x_r``),
   ``k_QTST = (2 pi beta m)^(-1/2) exp(-beta (F(x_b) - F(x_r)))``, a velocity (A/fs). A sampling thermostat on the
   frozen coordinate's centroid would be wrong, so the coordinate's centroid momentum is removed instead (the issue's
-  "a stiff umbrella alone is not the constrained ensemble").
+  "a stiff umbrella alone is not the constrained ensemble"). For a reactant bound in a well
+  (``reactant="bound"``), the nodes are a uniform grid from ``x_r`` (inside the reactant's wall, where the centroid
+  density is negligible) to ``x_b``, the profile ``F(x)`` is the cumulative trapezoid integral, and
+  ``k_QTST = (2 pi beta m)^(-1/2) / int_{x_r}^{x_b} exp(-beta (F(x) - F(x_b))) dx``, a rate (1/fs).
 * **Transmission coefficient** from shooting trajectories: ring polymers sampled with the centroid on the dividing
   surface (the internal modes and every other coordinate thermostatted), then released with fresh Maxwell-Boltzmann
   momenta at ``P T`` and run as RPMD (constant ``H_P``). ``kappa(t) = <v0 h(xi(t) - x_b)> / <v0 h(v0)>`` (signs taken
@@ -20,6 +23,7 @@ The rate is ``k = k_QTST kappa``:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Optional
 
 import numpy as np
 
@@ -36,11 +40,14 @@ class RPMDRate:
     Attributes
     ----------
     k, k_error : float
-        ``k_QTST kappa`` and its standard error (A/fs: flux per unit reactant density along the coordinate).
+        ``k_QTST kappa`` and its standard error: A/fs (flux per unit reactant density along the coordinate) for an
+        unbound reactant, 1/fs for a bound one.
     k_qtst, k_qtst_error : float
         The centroid QTST rate and its error.
     delta_f, delta_f_error : float
-        ``F(x_b) - F(x_r)`` of the centroid (eV).
+        ``F(x_b) - F(x_r)`` of the centroid for an unbound reactant, ``F(x_b) - min F`` for a bound one (eV).
+    profile : numpy.ndarray or None
+        For a bound reactant, the centroid free energy at the nodes relative to its minimum (eV).
     nodes, mean_force, mean_force_error : numpy.ndarray
         The integration nodes (A) and the mean centroid force along the coordinate there (eV/A).
     times, kappa, kappa_error : numpy.ndarray
@@ -63,6 +70,7 @@ class RPMDRate:
     kappa_error: np.ndarray
     kappa_plateau: float
     kappa_plateau_error: float
+    profile: Optional[np.ndarray] = None
 
 
 def _set_coordinate(atoms, atom, axis, value):
@@ -76,7 +84,7 @@ def _set_coordinate(atoms, atom, axis, value):
 def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: float, beads: int,
               temperature: float = 300.0, points: int = 12, replicas: int = 4, sampling_steps: int = 4000,
               discard: int = 1000, shooting: int = 256, shooting_steps: int = 400, timestep: float = 0.25,
-              thermostat=None, seed: int = 0, **pimd_kwargs) -> RPMDRate:
+              thermostat=None, seed: int = 0, reactant: str = "unbound", **pimd_kwargs) -> RPMDRate:
     """RPMD rate along ``xi = q_c[atom, axis]`` from ``x_reactant`` over the dividing surface ``x_barrier``.
 
     Parameters
@@ -88,14 +96,15 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
     atom, axis : int
         The reaction coordinate: Cartesian component ``axis`` (0, 1, 2) of atom ``atom``'s centroid.
     x_reactant, x_barrier : float
-        The reactant reference point (where the reactant is unbound along the coordinate and its density is taken)
-        and the dividing surface (A).
+        The reactant point and the dividing surface (A). For an unbound reactant, where the reactant's density is
+        taken; for a bound one, the far end of the profile, inside the reactant's wall.
     beads : int
         ``P``.
     temperature : float
         K.
     points, replicas : int
-        Gauss-Legendre nodes between ``x_reactant`` and ``x_barrier``, and walkers per node.
+        Nodes between ``x_reactant`` and ``x_barrier`` (Gauss-Legendre for an unbound reactant, a uniform grid
+        including both ends for a bound one), and walkers per node.
     sampling_steps, discard : int
         Steps of every constrained sampling run (nodes and dividing surface) and the steps left out of the averages.
     shooting, shooting_steps : int
@@ -106,6 +115,8 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
         Sampling thermostat (default ``PILE(tau=50)``).
     seed : int
         Seeds ``seed``, ``seed + 1`` and ``seed + 2`` go to the profile, the dividing surface and the shooting.
+    reactant : str
+        ``"unbound"`` (scattering along the coordinate) or ``"bound"`` (a well; see the module docstring).
     **pimd_kwargs
         Passed to every :func:`~turbomace.pimd.pimd` call (``masses``, ``max_atoms``, ...).
     """
@@ -120,6 +131,10 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
         raise ValueError("rpmd_rate needs an isolated structure")
     if not (0 <= int(atom) < len(atoms) and int(axis) in (0, 1, 2)):
         raise ValueError("atom must index the structure and axis must be 0, 1 or 2")
+    if reactant not in ("unbound", "bound"):
+        raise ValueError(f"reactant must be 'unbound' or 'bound', got {reactant!r}")
+    if reactant == "bound" and int(points) < 3:
+        raise ValueError("a bound reactant needs at least 3 grid points")
     if x_barrier == x_reactant:
         raise ValueError("x_barrier must differ from x_reactant")
     if min(int(points), int(replicas), int(shooting), int(shooting_steps)) < 1 or not 0 <= discard < sampling_steps:
@@ -148,9 +163,12 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
         return res
 
     # QTST: thermodynamic integration of the mean centroid force
-    x, w = np.polynomial.legendre.leggauss(int(points))
-    nodes = x_reactant + 0.5 * (x + 1.0) * (x_barrier - x_reactant)
-    wts = 0.5 * w * (x_barrier - x_reactant)
+    if reactant == "unbound":
+        x, w = np.polynomial.legendre.leggauss(int(points))
+        nodes = x_reactant + 0.5 * (x + 1.0) * (x_barrier - x_reactant)
+        wts = 0.5 * w * (x_barrier - x_reactant)
+    else:
+        nodes = np.linspace(x_reactant, x_barrier, int(points))
     prof = constrained(nodes, int(replicas), int(seed))
     skip = int(discard) // 10
     force, force_err = np.zeros(len(nodes)), np.zeros(len(nodes))
@@ -158,10 +176,33 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
         stats = [mean_and_error(r.centroid_forces[:, atom, axis], skip) for r in prof[j * replicas:(j + 1) * replicas]]
         force[j] = np.mean([m for m, _, _ in stats])
         force_err[j] = np.sqrt(np.sum([e * e for _, e, _ in stats])) / replicas
-    delta_f = float(-(wts @ force))
-    delta_f_err = float(np.sqrt((wts ** 2) @ force_err ** 2))
-    k_qtst = float(np.sqrt(1.0 / (2 * np.pi * beta * mass)) * units.fs * np.exp(-beta * delta_f))
-    k_qtst_err = k_qtst * beta * delta_f_err
+    profile = None
+    prefactor = np.sqrt(1.0 / (2 * np.pi * beta * mass)) * units.fs  # A/fs
+    if reactant == "unbound":
+        delta_f = float(-(wts @ force))
+        delta_f_err = float(np.sqrt((wts ** 2) @ force_err ** 2))
+        k_qtst = float(prefactor * np.exp(-beta * delta_f))
+        k_qtst_err = k_qtst * beta * delta_f_err
+    else:
+        # G_i = F(x_i) - F(x_b) = int_{x_i}^{x_b} <f> dx (trapezoid): G = T @ force with T[i, j] the weight of node j
+        n_nodes = len(nodes)
+        h = (x_barrier - x_reactant) / (n_nodes - 1)
+        T = np.zeros((n_nodes, n_nodes))
+        for i in range(n_nodes - 1):
+            T[i, i:] = h
+            T[i, i] = T[i, -1] = 0.5 * h
+        G = T @ force
+        boltz = np.exp(-beta * (G - G.min()))
+        c = np.full(n_nodes, abs(h))
+        c[0] = c[-1] = 0.5 * abs(h)
+        Z = c @ boltz  # int exp(-beta (F - F_b)) dx, scaled by exp(beta G.min())
+        k_qtst = float(prefactor / Z * np.exp(beta * G.min()))  # 1/int exp(-beta G) = exp(beta G.min()) / Z
+        dlnk = beta * (c * boltz) @ T / Z  # d ln k / d force_j
+        k_qtst_err = k_qtst * float(np.sqrt(dlnk ** 2 @ force_err ** 2))
+        profile = G - G.min()
+        delta_f = float(profile[-1])
+        jmin = int(np.argmin(G))
+        delta_f_err = float(np.sqrt(((T[jmin] - T[-1]) ** 2) @ force_err ** 2))
 
     # transmission coefficient: shooting from the dividing surface
     surface = constrained([x_barrier], int(shooting), int(seed) + 1)
@@ -185,4 +226,4 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
     return RPMDRate(k=k, k_error=k_err, k_qtst=k_qtst, k_qtst_error=k_qtst_err, delta_f=delta_f,
                     delta_f_error=delta_f_err, nodes=nodes, mean_force=force, mean_force_error=force_err,
                     times=np.arange(1, xi.shape[1] + 1) * float(timestep), kappa=kappa, kappa_error=kappa_err,
-                    kappa_plateau=kp, kappa_plateau_error=kp_err)
+                    kappa_plateau=kp, kappa_plateau_error=kp_err, profile=profile)

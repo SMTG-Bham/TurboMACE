@@ -6,6 +6,16 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: RPMD rates for bound reactants (#66, part)
+
+- **`rpmd_rate(..., reactant="bound")`:** the constrained runs cover a uniform grid from inside the reactant's wall
+  to the dividing surface. The centroid free-energy profile is their cumulative trapezoid integral (`RPMDRate.profile`),
+  and `k_QTST = (2 pi beta m)^(-1/2) / int exp(-beta (F - F_b)) dx` (1/fs), with errors propagated through the
+  integral.
+- **Tested** on a double well `V0 ((x/b)^2 - 1)^2`:
+  - One bead reproduces the classical profile and TST rate (to the grid's trapezoid error).
+  - With P = 32 at 300 K the centroid barrier drops from 0.25 to 0.17 eV and the rate rises about 15-fold (slow test).
+
 ### Path-integral MD: RPMD rate constants (#66, part)
 
 - **`turbomace.pimd.rpmd_rate`:** Bennett-Chandler RPMD rates along one Cartesian component of one atom's centroid.
