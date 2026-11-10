@@ -184,6 +184,48 @@ __global__ void k_energy_add(int64_t N, const fp* x, fp* o, double* final) {
     o[n] = fp(final[n]);
   }
 }
+// TM_ENERGY_FUSE: the energy op in one kernel each way (the same per-element arithmetic as the launches it replaces:
+// memset 0, one axpy (y += 1 * x, an fma with an exact product) per scaled input in order, k_energy_final, one
+// k_energy_add per further input; backward: all inputs' axpy). The residual add's backward (two axpy) is not fused: fusing it
+// made the NVRTC symcon kernels 8-36% slower at 1000 atoms fp32 for a reason not found (call +4.5%), so those stay.
+constexpr int kEnergyMaxIn = 8;
+// TM_ENERGY_FUSE=0: the separate axpy / energy launches (A/B, bit-identical)
+inline int energy_fuse_mask() {  // bit 0 forward, 1 the energy op's backward
+  static const int mask = [] {
+    const char* v = std::getenv("TM_ENERGY_FUSE");
+    return v && *v ? std::atoi(v) : 3;
+  }();
+  return mask;
+}
+struct EnergyFwdArgs {
+  const fp* x[kEnergyMaxIn];
+  int n_in, n_scaled;
+};
+__global__ void k_energy_fwd(int64_t N, EnergyFwdArgs a, double scale, double shift, const double* e0,
+                             const int32_t* species, fp* o, double* final) {
+  const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (n >= N) return;
+  fp acc = 0;
+  for (int k = 0; k < a.n_scaled; ++k) acc += fp(1) * a.x[k][n];
+  double f = e0[species[n]] + scale * double(acc) + shift;
+  fp ov = fp(f);
+  for (int k = a.n_scaled; k < a.n_in; ++k) {
+    f += double(a.x[k][n]);
+    ov = fp(f);
+  }
+  final[n] = f;
+  o[n] = ov;
+}
+struct EnergyBwdArgs {
+  fp* y[kEnergyMaxIn];
+  fp a[kEnergyMaxIn];
+  int n;
+};
+__global__ void k_energy_bwd(int64_t N, EnergyBwdArgs a, const fp* x) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N) return;
+  for (int k = 0; k < a.n; ++k) a.y[k][i] += a.a[k] * x[i];
+}
 __global__ void k_node_input(int64_t N, int64_t D, const int64_t* node_perm, const double* src,
                              fp* dst) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -1198,6 +1240,15 @@ struct CEnergy : COp {
   void forward(CudaEngineImpl& E) override {
     const int64_t N = E.gv.N;
     fp* o = E.val(out).data.p;
+    if ((energy_fuse_mask() & 1) && N && in.size() <= size_t(kEnergyMaxIn)) {
+      EnergyFwdArgs a{};
+      a.n_in = int(in.size());
+      a.n_scaled = int(n_scaled);
+      for (size_t k = 0; k < in.size(); ++k) a.x[k] = E.val(in[k]).data.p;
+      k_energy_fwd<<<nblocks(N, 256), 256, 0, E.stream>>>(N, a, scale, shift, e0.p, E.gv.species.p, o,
+                                                          E.final_node_energy.p + E.gv.n0);
+      return;
+    }
     CK(cudaMemsetAsync(o, 0, sizeof(fp) * N, E.stream));
     for (int64_t k = 0; k < n_scaled; ++k)
       k_axpy<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.val(in[k]).data.p, o);
@@ -1209,6 +1260,18 @@ struct CEnergy : COp {
   }
   void backward(CudaEngineImpl& E) override {
     const int64_t N = E.gv.N;
+    if ((energy_fuse_mask() & 2) && N) {
+      for (size_t k0 = 0; k0 < in.size(); k0 += kEnergyMaxIn) {
+        EnergyBwdArgs a{};
+        for (size_t k = k0; k < std::min(in.size(), k0 + size_t(kEnergyMaxIn)); ++k)
+          if (E.val(in[k]).needs_grad) {
+            a.y[a.n] = E.val(in[k]).grad.p;
+            a.a[a.n++] = fp(int64_t(k) < n_scaled ? scale : 1.0);
+          }
+        if (a.n) k_energy_bwd<<<nblocks(N, 256), 256, 0, E.stream>>>(N, a, E.val(out).grad.p);
+      }
+      return;
+    }
     for (size_t k = 0; k < in.size(); ++k)
       if (E.val(in[k]).needs_grad)
         k_axpy<<<nblocks(N, 256), 256, 0, E.stream>>>(

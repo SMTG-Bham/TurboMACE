@@ -210,6 +210,10 @@ struct COp {
   virtual ~COp() = default;
   virtual void declare(CudaEngineImpl&) = 0;
   virtual void prepare(CudaEngineImpl&) {}
+  // first call, before the radial tables are built: queue NVRTC programs this op will need in prepare (cuda_compile.hpp)
+  virtual void prefetch_jit(CudaEngineImpl&, int64_t /*nodes*/) {}
+  // every call, after the first preparation and outside graph capture: adopt background-compiled kernels
+  virtual void poll_jit(CudaEngineImpl&, int64_t /*nodes*/) {}
   virtual void forward(CudaEngineImpl&) = 0;
   virtual void backward(CudaEngineImpl&) {}
   virtual size_t workspace_bytes() const { return 0; }  // buffers that grow with the graph (memory_report)
@@ -225,6 +229,7 @@ struct COp {
 };
 
 struct CudaEngineImpl {
+  const int live_tick_ = ++cuda_detail::NvrtcPrefetch::live_engines();  // (~CudaEngineImpl: the last engine drains NVRTC)
   int device = 0;
   int sh_lmax = 0, n_elements = 0;
   fp r_max = 0;
@@ -836,6 +841,8 @@ struct CudaEngineImpl {
   }
   ~CudaEngineImpl() {
     // Also runs if the public constructor throws after acquiring only some of these resources.
+    cuda_detail::NvrtcPrefetch::get().drop(this);
+    if (--cuda_detail::NvrtcPrefetch::live_engines() == 0) cuda_detail::NvrtcPrefetch::get().drain();
     cudaSetDevice(device);
     cudaStreamSynchronize(stream);
     if (gstream) cudaStreamSynchronize(gstream);

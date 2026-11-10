@@ -294,6 +294,17 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
         nb::arg("self_interaction"), nb::arg("counts_or_offsets"), nb::arg("snd"), nb::arg("rcv"), nb::arg("shift"),
         nb::arg("err"), nb::arg("bad_pair"), nb::arg("stream"), nb::arg("receiver_limit") = -1);
 
+  m.def("nl_prep_small",
+        [](int64_t n, uintptr_t pos, uintptr_t system, uintptr_t tab, int64_t total_bins, uintptr_t bin_id,
+           uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, uintptr_t status, uintptr_t stream) {
+          nb::gil_scoped_release release;
+          cuda_nl_prep_small(n, pos, system, tab, total_bins, bin_id, wrap, xw, order, bin_start, status, stream);
+        });
+  m.def("nl_scan", [](int64_t n, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream) {
+    nb::gil_scoped_release release;
+    cuda_nl_scan(n, counts, starts, status, stream);
+  });
+
   // fused integrator halves of the MD step graphs (turbomace.md._stepgraph, TM_MD_FUSED)
   nb::class_<MdPreArgs>(m, "MdPreArgs")
       .def("__init__", [](MdPreArgs* p) { new (p) MdPreArgs{}; })
@@ -335,5 +346,6 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("_kernel_cache_key", &cuda_kernel_cache_key, nb::arg("source"), nb::arg("name"), nb::arg("architecture"),
         nb::arg("header_name"), nb::arg("header_source"), nb::arg("extra_options") = std::vector<std::string>());
   m.def("_kernel_cache_stats", &cuda_kernel_cache_stats);
+  m.def("_nvrtc_drain", &cuda_nvrtc_drain, nb::call_guard<nb::gil_scoped_release>());
 #endif
 }
