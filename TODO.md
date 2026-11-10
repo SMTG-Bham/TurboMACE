@@ -598,6 +598,37 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
   the status is read (the positions at the chunk end are the ones the rebuild uses, so the list would be the same bits; discard it when the
   chunk fails or no rebuild is due; the search needs one host read of the counts to size the edge arrays, which can wait inside the
   chunk-end sync). The `randn` launch (3 us) could join `k_md_pre` only by reproducing torch's Philox/Box-Muller draw bit for bit.
+- Round 9 (`small-md-2`, jobs 61335277, 61336779, 61337753, 61337014, 61340670, 61350565; A100, fp32 unless noted): kept `TM_ZBL_BLOCK`,
+  `TM_ENERGY_FUSE` and the chunk safety factor 1.0 up to 256 atoms (`TM_MD_PLAN_SAFETY`; see CHANGELOG). Measurements that change the
+  picture of round 8's list:
+  - Where an MD step's idle GPU time goes (Si 64, CUPTI, 400 steps, 8 rebuilds, 49 syncs: wall 241 ms, kernels 186, gaps 51 = 0.127 ms per
+    step): `Memcpy DtoH -> first engine kernel` (the sync bubble: status read, host launch of the engine graph) 47 x 183 us = 8.6 ms (under the
+    profiler, ~100 us without), `k_md_pre -> engine` 3.4 ms, the rebuild windows (torch ops of the search, `prepare_graph`, the eager first call
+    and the capture of the second call of a new graph version) ~15 ms = 1.9 ms each. SrTiO3 135: 102 syncs, 11.9 ms of bubbles, 18 rebuilds.
+    The step structure itself is cheap: pre graph + engine + post graph is +7.6 us over the engine call alone at Si 64 (+9.8 us at 135), a
+    merged post/pre graph +6.1 / +7.4 us (`gaps.py`, event-timed, job 61336779), so merging post with the next pre is worth 1.5-2.4 us (0.3-0.5%): not
+    done; `randn` + `k_md_pre` + `k_md_post` are 4.5 + 10.4 + 3 us of kernels, the Philox port could save at most the 4.5 us launch (not built).
+  - The end game before a rebuild is a run of single steps (SrTiO3 135: 5.7 syncs per rebuild, 3-4 of them one-step chunks planned at bound
+    0.43-0.49 of the 0.5 skin: `seq.py`, job 61335277), each with a sync bubble. Planning with factor 1.0 instead of 1.5 removes some of them
+    (syncs per 400 steps 44 -> 33 at Si 64, 87 -> 61 at 135): Si 64 -2.7% / fp64 -2.1%, 135 -0.9% / -0.6%, 8 x 60 0 / -0.1% (job 61340670);
+    0.8 is worse (8 x 60 -1.4%, 135 -0.4%: undone steps cost more than the syncs they save). Speculating the last step's evaluation before the
+    status read (no bubble when the chunk passes) was costed, not built: a failing step then queues the garbage engine call (0.4-1.5 ms) in
+    front of the search, which costs as much as the bubbles save at 135 atoms (the steps that fail are the end-game singles, which cannot be
+    predicted); worth it only with a predictor or with the search on a second stream.
+  - Tried and not kept: (1) rebuilding directly from the pre half's positions when the failing step is the last of a chunk (no restore, no
+    second pre, no second sync; `TM_MD_DIRECT`): Si 64 fp32 +0.05%, fp64 +0.5%, 135 and 8 x 60 0 (job 61340670; the failing step is
+    almost always a single step, and the replays are 1-4 per run); (2) the count phase of the fixed-cell neighbour search replayed as a CUDA
+    graph from the third search on (`prep["graph"]`; assign, argsort, searchsorted, count, cumsum and the status stack as one graph: `batched_nl`
+    host time 0.445 -> 0.246 ms per rebuild, 1 sync as before): MD step Si 64 +0.04%, 135 +0.34%, 8 x 60 +0.28% (job 61337014) because a rebuild
+    window is 1.8-2.2 ms of which this is 0.2; (3) the engine's CAdd backward as one kernel (two `k_axpy` -> one): bit-identical, but the NVRTC
+    symcon kernels then ran 8-36% slower in the same graph at 1000 atoms fp32 (call 0.402 -> 0.425 ms; job 61350193: forward only 0.397, energy
+    backward only 0.402, add backward only 0.425), cause not found (not a rounding or aliasing difference: the bits are the same); reverted.
+  - Still open (each 1-2% of a small-cell step): the rest of the rebuild window (capturing a new graph version on its first call instead of
+    running it eagerly and capturing the second: ~0.4 ms of 1.8 per rebuild; `prepare_graph` 0.3 ms, `skin_reference` 0.13 ms, `set_ref` 0.15 ms of
+    host time on the critical path, all with the GPU idle); the width-1 readout linears going through cuBLAS (`dot_kernel` + `reduce_1Block`,
+    `gemv`, two `gemmk1`: ~12 us of 400 at 64 atoms; `k_lin_small` needs vector-width multiplicities); 8 `k_zero_multi` launches (13 us at 64
+    atoms: node gradients are zeroed just before their first writer because the arena is reused); `k_zbl_blk` still takes 7 us per call, of which
+    the two `pow` per active edge could come from a per-pair table (~1 us, needs the device `pow` bits for the table).
 - Tried and not kept (round 8): device copies of the topology arrays of a versioned graph kept across `compute_graph` calls (species, system,
   sender, receiver: 4 of the 6 host-to-device copies per call, 404 instead of 1200 `as_tensor` calls per 200 ASE calls): ASE calculator Si 64 fp32
   0.9363 -> 0.9327 ms per call (-0.4%), `compute_graph` 1.036 -> 1.014 (-2.1%), job 61314731. The call is GPU-bound once launched (the three
@@ -615,6 +646,18 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
   atoms: not built), the rest tiny kernels. The edge split, gH buffer and tile retunes of the earlier rounds leave the conv as one
   wave over the SMs; a persistent fused conv could save at most the 4-6 us launch floor of its ~4 launches (< 3%). No variant that could clear the
   3% gate was identified, so the conv is unchanged.
+
+- Round 9 (`e2e-small`, host-array `compute()` and the ASE path; see CHANGELOG): what is left of the gap to the engine call at fp32, OMAT-0 medium: `compute(atoms)` 3.1-3.5x
+  at 40-135 atoms (1.9x at 320, 1.4x at 1080), ASE 1.9x at 40-64 atoms (1.2x at 1080). Per call at 135 atoms (1.68 ms, engine 0.71): host setup 0.20 ms (atoms to arrays, `species_of`, the packed copy), search 0.21, `prepare_graph` 0.22 (its first
+  sync waits for the fill pass: `k_graph_check` validates species/system/edges on the device and the host reads the result before the build goes on, then a second read of the element and row pointers), eager launch of ~110 kernels 0.36 ms, the engine's GPU time 0.7 and the
+  result copy. Ideas not built: (1) skip or defer `k_graph_check` for graphs the search made itself (a trusted `prepare_graph` flag; ~0.05-0.1 ms of host stall behind the fill kernel), (2) a graph replay of the engine for `compute()` of a list the same
+  call has seen (the plain call has no state; the ASE calculator already replays), (3) the host neighbour list below 128 atoms is 0.29 ms at Si 64 and 0.8 ms at SrTiO3 135 (`_core.neighbor_list`, ~100 ns per edge) and a small
+  model's e2e call is host-bound there, so the GPU list cannot take over before ~56 atoms (OMAT-0 medium) and not at all for small models: a faster host list, or the one-block search with a CPU fallback decided from the engine's measured time, would move the
+  threshold; (4) the ASE path spends ~0.25 ms of host time before the launch (`Atoms.copy` 0.08, `reusable` 0.036, staging 0.05, views): a snapshot cheaper than `Atoms.copy` is possible only by replacing `Calculator.calculate`, which ASE's caching reads;
+  (5) non-periodic structures take the search's extra host read of the position extent and cannot reuse the host preparation, so molecules and clusters pay ~0.1 ms more than crystals.
+- Tried and not kept / not done (round 9): (a) device copies of the topology for the plain `compute_graph` path (new list every call: no reuse); (b) Verlet-skin list reuse inside `compute(atoms)` (a stateless API: the list would have to be built at r_max + skin, ~+27% edges
+  and engine time, and consecutive calls on unrelated structures never reuse it; the ASE calculator already reuses: an unchanged and a 1e-3 A rattled structure cost the same, 1.11 and 1.15 ms at 135 atoms fp32); (c) `_CUDA_NL_MIN_ATOMS` 56: at Si 64 OMAT-0 medium
+  fp32 1.33 ms against 1.39 (-4%), fp64 1.48 against 1.52, and the bench's `cuda-e2e-64` (synthetic model, 0.28 ms engine) is even, +0.5% (job 61341032): kept at 128 until non-periodic structures are measured on the GPU search; lowering it is a 3-4% gain at 64-127 atoms.
 
 ### CPU
 The conv is 55-80% of the step; spline evaluation about 20%, bound by L2 bandwidth reading ~20 KB of

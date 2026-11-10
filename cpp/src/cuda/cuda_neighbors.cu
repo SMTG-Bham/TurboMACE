@@ -17,12 +17,10 @@ __device__ __forceinline__ int floor_div(int a, int n) {
   return q;
 }
 
-// wrap atoms into the cell along periodic axes, remember the integer wrap, and assign a bin
-__global__ void k_nl_assign(int64_t N, const double* __restrict__ pos, const int64_t* __restrict__ sys,
-                            const NlSys* __restrict__ tab, int64_t* __restrict__ bin_id,
-                            int32_t* __restrict__ wrap, double* __restrict__ xw, int32_t* err) {
-  const int64_t i = blockIdx.x * int64_t(blockDim.x) + threadIdx.x;
-  if (i >= N) return;
+// wrap atom i into the cell along periodic axes, remember the integer wrap, and assign a bin
+__device__ __forceinline__ void assign_one(int64_t i, const double* __restrict__ pos, const int64_t* __restrict__ sys,
+                                           const NlSys* __restrict__ tab, int64_t* __restrict__ bin_id,
+                                           int32_t* __restrict__ wrap, double* __restrict__ xw, int32_t* err) {
   const NlSys& T = tab[sys[i]];
   const double p[3] = {pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]};
   if (!(isfinite(p[0]) && isfinite(p[1]) && isfinite(p[2]))) {
@@ -70,6 +68,107 @@ __global__ void k_nl_assign(int64_t N, const double* __restrict__ pos, const int
     }
   }
   bin_id[i] = T.bin_off + (int64_t(b[0]) * T.n[1] + b[1]) * T.n[2] + b[2];
+}
+
+__global__ void k_nl_assign(int64_t N, const double* __restrict__ pos, const int64_t* __restrict__ sys,
+                            const NlSys* __restrict__ tab, int64_t* __restrict__ bin_id,
+                            int32_t* __restrict__ wrap, double* __restrict__ xw, int32_t* err) {
+  const int64_t i = blockIdx.x * int64_t(blockDim.x) + threadIdx.x;
+  if (i >= N) return;
+  assign_one(i, pos, sys, tab, bin_id, wrap, xw, err);
+}
+
+// Small systems (N <= kSmallN): assignment, the stable sort of the atoms by bin and the bin offsets in ONE block, in
+// place of assign + torch's stable argsort + arange + searchsorted (~15 launches). ``order`` is the stable argsort of
+// ``bin_id`` (the atom's rank among the atoms of its bin is counted directly: O(N^2 / threads)), ``bin_start[k]`` the
+// number of atoms in bins below k (searchsorted, side left). ``status`` (int64[4]) is initialised here: [0] the
+// error bits (int32 in its low half), [1] the edge total (written by k_nl_scan), [2] the smallest coincident pair,
+// [3] unused.
+constexpr int kSmallN = 4096;
+constexpr int kSmallBlock = 1024;
+
+__global__ void __launch_bounds__(kSmallBlock)
+    k_nl_prep_small(int64_t N, const double* __restrict__ pos, const int64_t* __restrict__ sys,
+                    const NlSys* __restrict__ tab, int64_t total_bins, int64_t* __restrict__ bin_id,
+                    int32_t* __restrict__ wrap, double* __restrict__ xw, int64_t* __restrict__ order,
+                    int64_t* __restrict__ bin_start, int64_t* __restrict__ status) {
+  __shared__ int sb[kSmallN];
+  __shared__ int rk[kSmallN];
+  __shared__ long long tsum[kSmallBlock];
+  const int tid = threadIdx.x, bd = blockDim.x;
+  if (tid == 0) {
+    status[0] = 0;
+    status[1] = 0;
+    status[2] = int64_t(1) << 62;
+    status[3] = 0;
+  }
+  for (int64_t k = tid; k <= total_bins; k += bd) bin_start[k] = 0;
+  __syncthreads();
+  int32_t* err = reinterpret_cast<int32_t*>(status);
+  for (int64_t i = tid; i < N; i += bd) {
+    assign_one(i, pos, sys, tab, bin_id, wrap, xw, err);
+    sb[i] = int(bin_id[i]);
+  }
+  __syncthreads();
+  for (int64_t i = tid; i < N; i += bd) {
+    const int b = sb[i];
+    int r = 0;
+    for (int64_t j = 0; j < i; ++j) r += (sb[j] == b);
+    rk[i] = r;
+    atomicAdd(reinterpret_cast<unsigned long long*>(bin_start) + b + 1, 1ull);
+  }
+  __syncthreads();
+  // inclusive scan of bin_start[0..total_bins]: a chunk per thread, thread 0 scans the chunk sums
+  const int64_t len = total_bins + 1, chunk = (len + bd - 1) / bd;
+  const int64_t lo = min(int64_t(tid) * chunk, len), hi = min(lo + chunk, len);
+  long long s = 0;
+  for (int64_t k = lo; k < hi; ++k) s += bin_start[k];
+  tsum[tid] = s;
+  __syncthreads();
+  if (tid == 0) {
+    long long run = 0;
+    for (int t = 0; t < bd; ++t) {
+      const long long v = tsum[t];
+      tsum[t] = run;
+      run += v;
+    }
+  }
+  __syncthreads();
+  s = tsum[tid];
+  for (int64_t k = lo; k < hi; ++k) {
+    s += bin_start[k];
+    bin_start[k] = s;
+  }
+  __syncthreads();
+  for (int64_t i = tid; i < N; i += bd) order[bin_start[sb[i]] + rk[i]] = i;
+}
+
+// exclusive scan of the counts (one block) into ``starts`` and the total into status[1]
+__global__ void __launch_bounds__(kSmallBlock) k_nl_scan(int64_t N, const int64_t* __restrict__ counts,
+                                                         int64_t* __restrict__ starts, int64_t* __restrict__ status) {
+  __shared__ long long tsum[kSmallBlock];
+  const int tid = threadIdx.x, bd = blockDim.x;
+  const int64_t chunk = (N + bd - 1) / bd;
+  const int64_t lo = min(int64_t(tid) * chunk, N), hi = min(lo + chunk, N);
+  long long s = 0;
+  for (int64_t k = lo; k < hi; ++k) s += counts[k];
+  tsum[tid] = s;
+  __syncthreads();
+  if (tid == 0) {
+    long long run = 0;
+    for (int t = 0; t < bd; ++t) {
+      const long long v = tsum[t];
+      tsum[t] = run;
+      run += v;
+    }
+    status[1] = run;
+  }
+  __syncthreads();
+  s = tsum[tid];
+  for (int64_t k = lo; k < hi; ++k) {
+    starts[k] = s;
+    s += counts[k];
+  }
 }
 
 // One warp handles one atom: the lanes share the (2 reach + 1)^3 neighbouring bins round-robin. The
@@ -234,6 +333,25 @@ void cuda_nl_pairs(bool fill, int64_t n_atoms, uintptr_t pos, uintptr_t system, 
   if (fill) args(k_nl_pairs<true>);
   else args(k_nl_pairs<false>);
   check_launch("pairs");
+}
+
+
+void cuda_nl_prep_small(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t tab, int64_t total_bins,
+                        uintptr_t bin_id, uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start,
+                        uintptr_t status, uintptr_t stream) {
+  if (n_atoms <= 0 || n_atoms > kSmallN) throw std::runtime_error("neighbour list: small-system prep needs 1..4096 atoms");
+  k_nl_prep_small<<<1, kSmallBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+      n_atoms, ptr<const double>(pos), ptr<const int64_t>(system), ptr<const NlSys>(tab), total_bins,
+      ptr<int64_t>(bin_id), ptr<int32_t>(wrap), ptr<double>(xw), ptr<int64_t>(order), ptr<int64_t>(bin_start),
+      ptr<int64_t>(status));
+  check_launch("prep");
+}
+
+void cuda_nl_scan(int64_t n_atoms, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream) {
+  if (n_atoms <= 0) return;
+  k_nl_scan<<<1, kSmallBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+      n_atoms, ptr<const int64_t>(counts), ptr<int64_t>(starts), ptr<int64_t>(status));
+  check_launch("scan");
 }
 
 }  // namespace turbomace

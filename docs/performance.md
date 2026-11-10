@@ -35,6 +35,8 @@ calls waits for that compile (about 9 s) when it exits. The
 table build runs on OpenMP threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it
 takes about 7 s for MACE-OMAT-0 medium with three elements.
 
+**Host-array calls at 40-1080 atoms.** `compute(atoms)` and the ASE calculator add the neighbour list, host transfers and the Python layer to the engine call. MACE-OMAT-0 medium on an A100-80, fp32, per call (engine call alone in brackets): 135 atoms `compute` 1.68 ms and ASE 1.11 ms (0.71), 320 atoms 2.11 and 1.54 ms (1.11), 1080 atoms 3.85 and 3.28 ms (2.76); fp64 1080 atoms 6.17 and 5.64 ms (4.98). Transfers are packed into one copy each way (`TM_PACKED_IO`), the GPU list of `compute()` is one block for up to 4096 atoms (`TM_NL_FUSE_SMALL`) and the ASE calculator keeps its skin list in the engine, so a step stages only positions and cell. An unchanged and a slightly moved structure cost the same in the ASE calculator (the list is reused); `skin=0` rebuilds the list every call (2.5 ms at 135 atoms). `turbomace.md` avoids the host layer altogether.
+
 ## Batched relaxation and MD
 
 `turbomace.relax` and `turbomace.md` (see {doc}`guide/relax` and {doc}`guide/md`) against the same work done
@@ -69,6 +71,7 @@ steps (`TM_MD_SYNC`, trajectories unchanged): on an A100 a 64-atom MACE-OMAT-0 m
 Its integrator half then replays as CUDA graphs (`TM_MD_GRAPH`, bit-identical): 64 atoms 0.92 to 0.63 ms per step in fp32 and 0.90 to 0.78 in fp64 (with `TM_TAIL_SMALL`) (the engine call is 0.42 / 0.57 ms); larger cells are bound by the engine.
 Single steps, rebuilds and the engine's input and output buffers join the graphs (`TM_MD_GRAPH_SINGLE`, `TM_MD_REBUILD_CACHE`, `TM_STATIC_IO`, all bit-identical; interleaved A/B on one A100 node): 64 atoms 0.595 to 0.549 ms per step in fp32 and 0.748 to 0.704 in fp64, 135 atoms 1.034 to 0.962 and 1.366 to 1.291, 8 x 60 atoms 1.945 to 1.862 and 3.150 to 3.066, 1080 atoms 3.518 to 3.445 and 5.773 to 5.692.
 The two integrator halves of those step graphs are two fused kernels instead of about 35 small ones (`TM_MD_FUSED`, bit-identical; interleaved A/B on one A100 node): per step 64 atoms 0.561 to 0.521 ms in fp32 and 0.703 to 0.657 in fp64, 135 atoms 0.950 to 0.910 and 1.278 to 1.239, eight 60-atom systems 2.54 to 1.74, 1080 atoms unchanged (the engine call is 0.40 / 0.55 ms at 64 atoms, 0.77 / 1.08 at 135).
+Small-cell engine and chunk planning (round small-md-2, bit-identical, interleaved A/B on one A100 node): the ZBL repulsion runs one block per node up to 4096 nodes (`TM_ZBL_BLOCK`), the node-energy op is two kernels (`TM_ENERGY_FUSE`) and `md` plans its speculative chunks with factor 1.0 up to 256 atoms (`TM_MD_PLAN_SAFETY`); per MD step in fp32 64 atoms 0.499 to 0.478 ms, 135 atoms 0.886 to 0.849, eight 60-atom systems 1.695 to 1.669 (fp64 0.641 to 0.619, 1.215 to 1.177, 2.916 to 2.889); the engine call is 0.398 to 0.390 ms at 64 atoms and 0.754 to 0.724 at 135 in fp32.
 On CUDA, `turbomace.relax` replays the L-BFGS step and the `ExpCell` cell algebra as CUDA graphs on batches padded to a
 few bucket shapes, so refills reuse them (`TM_PY_GRAPH`, `TM_PY_GRAPH_PAD`): 256 mixed structures with L-BFGS and a
 variable cell relax at 2413 instead of 1906 structure steps per second in fp32 on an A100 (FIRE 5118 instead of 4771).

@@ -176,7 +176,7 @@ inside such a run of steps, the steps from the failing one on are taken again on
 For `NVE`, `Langevin`, `Bussi` and `Berendsen` at a fixed cell the integrator half of those steps is replayed as CUDA
 graphs (`TM_MD_GRAPH=0` turns it off): same trajectory bit for bit, 30% shorter steps for 64 atoms in fp32. The single steps
 between chunks (a rebuild is one) replay them too, and a fixed-cell run keeps the host-side preparation of its neighbour
-searches between rebuilds (`TM_MD_GRAPH_SINGLE`, `TM_MD_REBUILD_CACHE`; same trajectories). The two halves are fused CUDA kernels for `NVE`, `Langevin` and the pre-step half of `Bussi`/`Berendsen` (`TM_MD_FUSED=0` keeps the torch kernels; same trajectories): 4-7% shorter steps at 64-135 atoms.
+searches between rebuilds (`TM_MD_GRAPH_SINGLE`, `TM_MD_REBUILD_CACHE`; same trajectories). The two halves are fused CUDA kernels for `NVE`, `Langevin` and the pre-step half of `Bussi`/`Berendsen` (`TM_MD_FUSED=0` keeps the torch kernels; same trajectories): 4-7% shorter steps at 64-135 atoms. Chunks of batches up to 256 atoms are planned with a smaller safety factor (`TM_MD_PLAN_SAFETY`; fewer host synchronisations, same trajectories bit for bit).
 
 ## Constraints
 
