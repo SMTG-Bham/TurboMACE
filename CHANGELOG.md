@@ -4,6 +4,34 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU conv backward: explicit-SIMD sender groups (`cpu-opt-conv-recv`)
+
+The fused sender part of the conv receiver pass (dE/dH of node n through the reverse edges) forms, per input
+component, `gm += w * sum_i t_i g_i` over the pairs that share it. Groups of 1-3 pairs used auto-vectorised
+loops and groups of 4+ (the l = 1 input block of the second layer has 4-7) a scratch row with one pass per pair;
+`send_group<NP>` now does every group of up to 8 pairs in one explicit-SIMD pass. The receiver's dot products
+(`recv_group`) add their two accumulator chains lane by lane and take one horizontal sum instead of two.
+`TM_CONV_SIMD=0` restores the previous kernels; results agree to rounding (every model variant, spline, exact
+and asymmetric lists, ISAs default/base/v3: fp64 within 1.2e-15, fp32 within 1.7e-7 relative). Ice Lake Xeon
+8360Y, one socket pinned, MACE-OMAT-0 medium SrTiO3, graph-only with forces and virial, median of three
+interleaved rounds against main (job 61329957; `TM_CONV_SIMD=0` of the same build matches main):
+- fp64: 320 atoms 409.2 -> 391.1 ms at 1 thread (-4.4%), 34.86 -> 33.82 at 16 (-3.0%); 1080 atoms 1413.7 ->
+  1351.9 (-4.4%), 101.9 -> 98.4 (-3.4%); 10985 atoms 16 threads 1011-1014 -> 986-987 (-2.6%).
+- fp32: 320 atoms -0.8% (1 thread) / -1.8% (16); 1080 atoms 769.1 -> 760.4 (-1.1%), 55.8 -> 54.9 (-1.6%);
+  10985 atoms 16 threads -0.9 to -1.5%. 40 atoms: within the run-to-run spread.
+- The 3% bar is cleared only in fp64 (320 atoms and more; at 320 atoms on 16 threads only just, -1.6% against
+  `TM_CONV_SIMD=0` of the same build); fp32 gains 1-2%. With the other three CPU branches merged (job 61366781,
+  three rounds), fp64 on 8 threads: `TM_CONV_SIMD=0` 55.44 -> 53.15 ms at 320 atoms (-4.1%), 182.86 -> 174.51 at 1080
+  (-4.6%); 16 threads 1080 atoms fp64 -3.4%, fp32 -1.9%. 4 threads not timed.
+- `bench.suite` cpu.json (synthetic models, one thread, by hand: the runner differs between the two commits):
+  -0.2 to -8.8% on the conv-bound cases (graph-512-spline -6.5%, graph-1000-spline -3.1%), energy-only and
+  neighbour cases (which do not run the backward) within +-3.3%.
+- Gates (job 61335170): CPU suite (`-m "not cuda and not slow"`) under the default ISA (v4), `TM_ISA=base` and
+  `TM_ISA=v3`: 2358 passed, 96 skipped, 2 failed each (`tests/backends/test_kernel_conv_fuse.py` now compares the
+  two kernels under each ISA module, both precisions, one and four threads) (`tests/native/test_cuda_compile.py`,
+  `tests/native/test_cuda_math.py`: they compile `cpp/src/cuda` headers with the host compiler and fail the same way
+  on main, job 61336227); `tests/qualification/test_q1_parity.py` 73 passed, 2 skipped.
+
 ### CPU linear layers on every thread (`cpu-opt-linear-threads`, A1)
 
 Profile (MACE-OMAT-0 medium, SrTiO3, 16 Ice Lake cores, job 61307737): linear and element-dependent linear layers took 30% / 21% /

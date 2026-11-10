@@ -83,6 +83,36 @@ inline int conv_chunk() {
   return c;
 }
 
+// Explicit-SIMD conv kernels (TM_CONV_SIMD=0: the previous auto-vectorised sender loops and two horizontal sums
+// per receiver dot product, A/B; results differ at rounding level)
+inline bool conv_simd() {
+  static const bool v = !env_flag_zero("TM_CONV_SIMD");
+  return v;
+}
+
+// Sender kernel for one input component m1: NP pairs (g[i] = dE/dout row of the pair's M, t[i]) give
+//   gm += wb * sum_i t[i] g[i]
+// in one pass over the channels (the sum in pair order); before, groups of 4+ pairs went through a scratch row.
+template <int NP>
+inline void send_group(const real* const* gq, const real* t, const real* __restrict wb, real* __restrict gm,
+                       int64_t Cn) {
+  using V = simd::Vec<real>;
+  constexpr int W = V::W;
+  typename V::v tv[NP];
+  for (int i = 0; i < NP; ++i) tv[i] = simd::splat<real>(t[i]);
+  int64_t u = 0;
+  for (; u + W <= Cn; u += W) {
+    auto sum = tv[0] * simd::load(gq[0] + u);
+    for (int i = 1; i < NP; ++i) sum += tv[i] * simd::load(gq[i] + u);
+    simd::store(gm + u, simd::load(gm + u) + simd::load(wb + u) * sum);
+  }
+  for (; u < Cn; ++u) {
+    real sum = t[0] * gq[0][u];
+    for (int i = 1; i < NP; ++i) sum += t[i] * gq[i][u];
+    gm[u] += wb[u] * sum;
+  }
+}
+
 // 64-byte aligned per-thread scratch memory
 struct ScratchBuf {
   std::vector<real> v;
@@ -99,7 +129,7 @@ struct ScratchBuf {
 // Explicit SIMD with two accumulator chains per dot product and fixed-order reductions.
 template <int NP>
 inline void recv_group(const real* __restrict go, const real* const* h, const real* t,
-                       const real* __restrict wb, real* __restrict gwb, real* gt, int64_t Cn) {
+                       const real* __restrict wb, real* __restrict gwb, real* gt, int64_t Cn, bool one_hsum) {
   using V = simd::Vec<real>;
   constexpr int W = V::W;
   typename V::v tv[NP], d[NP][2];
@@ -131,7 +161,10 @@ inline void recv_group(const real* __restrict go, const real* const* h, const re
     for (int i = 0; i < NP; ++i) d[i][0] += wg * hv[i];
   }
   real r[NP];
-  for (int i = 0; i < NP; ++i) r[i] = simd::hsum<real>(d[i][0]) + simd::hsum<real>(d[i][1]);
+  if (one_hsum)  // one horizontal sum per pair (the two chains added lane by lane first)
+    for (int i = 0; i < NP; ++i) r[i] = simd::hsum<real>(d[i][0] + d[i][1]);
+  else
+    for (int i = 0; i < NP; ++i) r[i] = simd::hsum<real>(d[i][0]) + simd::hsum<real>(d[i][1]);
   for (; u < Cn; ++u) {
     const real gl = go[u], wg = wb[u] * gl;
     real sum = t[0] * h[0][u];
@@ -341,12 +374,30 @@ struct ConvOp : Op {
   static inline void send_instr(const Instr& I, const real* T, const real* gob, const real* __restrict wb,
                                 real* gh, real* tmpp, int64_t Cn_) {
     const int64_t Cn = CC ? CC : Cn_;
+    const bool simd_on = conv_simd();
     for (int m1 = 0; m1 < I.d1; ++m1) {
       const int a0 = I.mm_ptr[m1], np = I.mm_ptr[m1 + 1] - a0;
       if (np == 0) continue;
       real* __restrict gm = gh + m1 * Cn;
       const int32_t* pp = I.mm_pairs.data() + a0;
-      if (np == 1) {
+      if (np <= 8 && simd_on) {
+        const real* gq[8];
+        real tq[8];
+        for (int q = 0; q < np; ++q) {
+          gq[q] = gob + int64_t(I.pM[pp[q]]) * Cn;
+          tq[q] = T[pp[q]];
+        }
+        switch (np) {
+          case 1: send_group<1>(gq, tq, wb, gm, Cn); break;
+          case 2: send_group<2>(gq, tq, wb, gm, Cn); break;
+          case 3: send_group<3>(gq, tq, wb, gm, Cn); break;
+          case 4: send_group<4>(gq, tq, wb, gm, Cn); break;
+          case 5: send_group<5>(gq, tq, wb, gm, Cn); break;
+          case 6: send_group<6>(gq, tq, wb, gm, Cn); break;
+          case 7: send_group<7>(gq, tq, wb, gm, Cn); break;
+          default: send_group<8>(gq, tq, wb, gm, Cn); break;
+        }
+      } else if (np == 1) {
         const real t0 = T[pp[0]];
         const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
         for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * (t0 * g0[u]);
@@ -485,6 +536,7 @@ struct ConvOp : Op {
     const bool fuse = fuse_env && Hv.needs_grad && reverse_map(g, R);
     real* GHf = fuse ? Hv.grad.data() : nullptr;
     const bool setf = ovw(0);
+    const bool simd_on = conv_simd();
     const int64_t idim = ir_in.dim;
 
     // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
@@ -533,19 +585,19 @@ struct ConvOp : Op {
               tp[q] = T[p0 + q];
             }
             switch (np) {
-              case 1: recv_group<1>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
-              case 2: recv_group<2>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
-              case 3: recv_group<3>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
-              case 4: recv_group<4>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
-              case 5: recv_group<5>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
-              case 6: recv_group<6>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
-              case 7: recv_group<7>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
-              case 8: recv_group<8>(go, hp, tp, wb, gwb, gt + p0, Cn); break;
+              case 1: recv_group<1>(go, hp, tp, wb, gwb, gt + p0, Cn, simd_on); break;
+              case 2: recv_group<2>(go, hp, tp, wb, gwb, gt + p0, Cn, simd_on); break;
+              case 3: recv_group<3>(go, hp, tp, wb, gwb, gt + p0, Cn, simd_on); break;
+              case 4: recv_group<4>(go, hp, tp, wb, gwb, gt + p0, Cn, simd_on); break;
+              case 5: recv_group<5>(go, hp, tp, wb, gwb, gt + p0, Cn, simd_on); break;
+              case 6: recv_group<6>(go, hp, tp, wb, gwb, gt + p0, Cn, simd_on); break;
+              case 7: recv_group<7>(go, hp, tp, wb, gwb, gt + p0, Cn, simd_on); break;
+              case 8: recv_group<8>(go, hp, tp, wb, gwb, gt + p0, Cn, simd_on); break;
               default:
                 for (int q = 0; q < np; ++q) {
                   const real* h1p = hb + I.pm1[p0 + q] * Cn;
                   const real t1p = T[p0 + q];
-                  recv_group<1>(go, &h1p, &t1p, wb, gwb, gt + p0 + q, Cn);
+                  recv_group<1>(go, &h1p, &t1p, wb, gwb, gt + p0 + q, Cn, simd_on);
                 }
             }
           }
