@@ -32,6 +32,7 @@ one thread, and `blas::gemm_rows` splits rows only from 128, so the 40-atom forw
   `tests/native/test_cuda_math.py`, a static assertion in `cuda_math_test.cpp`) fail the same way on c125714 (job 61351151).
   `tests/backends/cpu` at one thread under base and v3: 159 passed. `test_q1_parity.py`: 73 passed, 2 skipped (v4 and base, 16
   threads; v4, one thread).
+
 ### Cold first call: NVRTC programs compiled in parallel from the start of the call, multi-node symcon kernels compiled late (`cold-start`, W3/W4)
 
 Same-hardware matrix of the competitor report (A100-80, MACE-OMAT-0 medium SrTiO3, fresh process, empty kernel cache = cold, first
