@@ -19,11 +19,14 @@ interleaved rounds against main (job 61329957; `TM_CONV_SIMD=0` of the same buil
   1351.9 (-4.4%), 101.9 -> 98.4 (-3.4%); 10985 atoms 16 threads 1011-1014 -> 986-987 (-2.6%).
 - fp32: 320 atoms -0.8% (1 thread) / -1.8% (16); 1080 atoms 769.1 -> 760.4 (-1.1%), 55.8 -> 54.9 (-1.6%);
   10985 atoms 16 threads -0.9 to -1.5%. 40 atoms: within the run-to-run spread.
+- The 3% bar is cleared only in fp64 (320 atoms and more; at 320 atoms on 16 threads only just, -1.6% against
+  `TM_CONV_SIMD=0` of the same build); fp32 gains 1-2%. 4 and 8 threads were not timed.
 - `bench.suite` cpu.json (synthetic models, one thread, by hand: the runner differs between the two commits):
   -0.2 to -8.8% on the conv-bound cases (graph-512-spline -6.5%, graph-1000-spline -3.1%), energy-only and
   neighbour cases (which do not run the backward) within +-3.3%.
 - Gates (job 61335170): CPU suite (`-m "not cuda and not slow"`) under the default ISA (v4), `TM_ISA=base` and
-  `TM_ISA=v3`: 2358 passed, 96 skipped, 2 failed each (`tests/native/test_cuda_compile.py`,
+  `TM_ISA=v3`: 2358 passed, 96 skipped, 2 failed each (`tests/backends/test_kernel_conv_fuse.py` now compares the
+  two kernels under each ISA module, both precisions, one and four threads) (`tests/native/test_cuda_compile.py`,
   `tests/native/test_cuda_math.py`: they compile `cpp/src/cuda` headers with the host compiler and fail the same way
   on main, job 61336227); `tests/qualification/test_q1_parity.py` 73 passed, 2 skipped.
 
