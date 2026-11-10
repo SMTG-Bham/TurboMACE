@@ -214,6 +214,17 @@ struct CSymcon : COp {
   std::vector<CUfunction> part_fwd, part_bwd;
   std::vector<CUfunction> part_fwd_r, part_bwd_r;  // the multi-node-per-thread kernels (sym_r, sym_rb), when built
   bool jit_tried = false;
+  // the multi-node kernels (sym_r nodes per thread, used from sym_min_n nodes) are the largest programs (4 to 6 times
+  // the source of the one-node set, several seconds of NVRTC each when the cache is cold) and give the same bits as
+  // the one-node kernels, so they are compiled on background threads when a call first reaches sym_min_n nodes,
+  // and taken up by a later call (`poll_jit`) once finished; until then the one-node kernels run.
+  // multi_state: 0 not asked for, 1 compiling, 2 in use, 3 given up
+  std::vector<std::string> multi_srcs;
+  std::vector<cuda_detail::kernel_cache::Key> multi_keys;
+  bool multi_on_disk = false;
+  int multi_calls = 0;
+  int multi_state = 0;
+  ~CSymcon() override { cuda_detail::NvrtcPrefetch::get().drop(this); }
   // depth-first walk of the union monomial forest (#23): NVRTC code generation and the generic walk kernels.
   // TM_SYMCON_DFS=0 restores the per-block kernels with every stored monomial live (A/B).
   const bool dfs = [] {
@@ -655,12 +666,14 @@ struct CSymcon : COp {
     return o.str();
   }
   // compile every part's forward and backward kernel (NVRTC programs in parallel threads), then load them
-  bool build_parts(CudaEngineImpl& E) {
+  // the sources of every part's forward and backward kernel, then (several nodes per thread: for graphs of at
+  // least sym_min_n nodes) the same for the multi-node kernels; `np` = number of parts
+  std::vector<std::string> part_sources(size_t& np) const {
     const char* pe = std::getenv("TM_SYMCON_JIT_PART");
     const size_t budget = pe && *pe ? std::max<size_t>(1, size_t(std::atoll(pe))) : size_t(2000);
     const auto parts = dfs_parts(budget);
-    const size_t np = parts.size();
-    const bool multi = sym_r > 1 || sym_rb > 1;  // second set: several nodes per thread, for graphs of at least sym_min_n nodes
+    np = parts.size();
+    const bool multi = sym_r > 1 || sym_rb > 1;
     std::vector<std::string> srcs((multi ? 4 : 2) * np);
     for (size_t k = 0; k < np; ++k) {
       srcs[2 * k] = gen_part_dfs(parts[k].first, parts[k].second, true, 1);
@@ -670,12 +683,86 @@ struct CSymcon : COp {
         srcs[2 * np + 2 * k + 1] = gen_part_dfs(parts[k].first, parts[k].second, false, sym_rb);
       }
     }
+    return srcs;
+  }
+  // first call: queue the programs build_jit will compile (the limits of its depth-first branch)
+  void prefetch_jit(CudaEngineImpl& E, int64_t) override {
+    const char* en = std::getenv("TM_JIT");
+    if ((en && std::string(en) == "0") || jit_tried || !dfs) return;
+    const char* lim_env = std::getenv("TM_SYMCON_JIT_MAX");
+    const size_t lim = lim_env && *lim_env ? size_t(std::atoll(lim_env)) : size_t(20000);
+    if (host.n_comp > 64 || host.n_out > 64 || host.walk.size() + host.wpairs.size() > lim) return;
+    host.prepare_structure();  // the sources are built from the (element-independent) pair tables
+    size_t np = 0;
+    const auto srcs = part_sources(np);
+    const std::string arch = nvrtc_architecture(E.device);
+    for (size_t j = 0; j < 2 * np; ++j)
+      cuda_detail::NvrtcPrefetch::get().submit(&E, srcs[j], "symcon.cu", arch, nullptr, "symcon.cu");
+  }
+  void poll_jit(CudaEngineImpl& E, int64_t nodes) override {
+    if (!jit_fwd || multi_state >= 2 || multi_srcs.empty() || nodes < sym_min_n) return;
+    auto& pf = cuda_detail::NvrtcPrefetch::get();
+    const std::string arch = nvrtc_architecture(E.device);
+    if (multi_keys.empty()) {  // the hashes of the large sources once
+      for (const auto& s : multi_srcs) multi_keys.push_back(cuda_detail::nvrtc_cache_key(s, "symcon.cu", arch, nullptr));
+      multi_on_disk = true;
+      for (const auto& k : multi_keys) multi_on_disk = multi_on_disk && cuda_detail::kernel_cache::exists(k);
+    }
+    const auto& keys = multi_keys;
+    // a process that makes one large call (a script computing a single structure) does not start the compile; the
+    // second large call does (a compile still running when the process exits has to be waited for)
+    if (multi_state == 0 && !multi_on_disk && ++multi_calls < 2) return;
+    if (multi_state == 0) {  // (only now, after the first preparation: they would compete with the table build; a program
+                             // already on disk is not queued: it is read below)
+      for (const auto& s : multi_srcs) pf.submit(this, s, "symcon.cu", arch, nullptr, "symcon.cu", 1);
+      pf.flush();
+      multi_state = 1;
+    }
+    for (const auto& k : keys)
+      if (pf.busy(this, k)) return;  // still compiling: the one-node kernels run
+    // finished, or on disk (a read of milliseconds, so a warm cache does not depend on timing)
+    std::vector<std::vector<char>> cubins(keys.size());
+    for (size_t j = 0; j < keys.size(); ++j) {
+      if (!cuda_detail::compile_nvrtc(multi_srcs[j], "symcon.cu", arch, cubins[j], "symcon.cu", nullptr, nullptr, false,
+                                      this)) {
+        multi_state = 3;
+        return;
+      }
+    }
+    cudaFree(nullptr);
+    std::vector<std::unique_ptr<cuda_detail::DriverModule>> mods;
+    std::vector<CUfunction> fwr, bwr;
+    for (size_t j = 0; j < cubins.size(); ++j) {
+      mods.push_back(std::make_unique<cuda_detail::DriverModule>());
+      CUfunction f = nullptr;
+      if (mods.back()->load(cubins[j].data()) != CUDA_SUCCESS ||
+          cuModuleGetFunction(&f, *mods.back(), j % 2 ? "symcon_bwd_jit" : "symcon_fwd_jit") != CUDA_SUCCESS) {
+        multi_state = 3;  // keep the one-node kernels
+        return;
+      }
+      (j % 2 ? bwr : fwr).push_back(f);
+    }
+    for (auto& m : mods) part_mods.push_back(std::move(m));
+    part_fwd_r = std::move(fwr);
+    part_bwd_r = std::move(bwr);
+    multi_state = 2;
+    prof_mark("symcon: multi-node kernels adopted");
+    E.stale_graph();  // a captured graph holds the one-node kernels
+  }
+  bool build_parts(CudaEngineImpl& E) {
+    size_t np = 0;
+    std::vector<std::string> srcs = part_sources(np);
+    if (srcs.size() > 2 * np && cuda_detail::NvrtcPrefetch::threads() > 1) {  // TM_NVRTC_THREADS<=1: all at once, as before
+      multi_srcs.assign(srcs.begin() + 2 * np, srcs.end());
+      srcs.resize(2 * np);
+    }
+    const void* owner = cuda_detail::NvrtcPrefetch::current_owner();  // the compile threads below have none set
     std::vector<std::vector<char>> cubins(srcs.size());
     std::vector<char> ok(srcs.size(), 0), cached(srcs.size(), 0);
     const std::string arch = nvrtc_architecture(E.device);
     auto compile = [&](size_t j) {
       bool hit = false;
-      ok[j] = cuda_detail::compile_nvrtc(srcs[j], "symcon.cu", arch, cubins[j], "symcon.cu", nullptr, &hit) ? 1 : 0;
+      ok[j] = cuda_detail::compile_nvrtc(srcs[j], "symcon.cu", arch, cubins[j], "symcon.cu", nullptr, &hit, false, owner) ? 1 : 0;
       cached[j] = hit ? 1 : 0;
     };
     const size_t nthr = std::min<size_t>(srcs.size(), std::max(1u, std::min(8u, std::thread::hardware_concurrency())));

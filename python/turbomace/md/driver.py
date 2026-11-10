@@ -654,6 +654,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         gen.manual_seed(cfg["seed"] * 1_000_003 + stats.batches)
         b.gen = gen
         b.rb_cache = {"nl": {}, "ref": {}}  # host preparation of the rebuilds of a fixed cell (build_graph)
+        cfg["plan_safety"] = _plan_safety(b.n_atoms)
         b.x0.copy_(b.pos)
         b.v0.copy_(b.vel)
         b.c0 = b.cell.clone()
@@ -972,8 +973,9 @@ def _plan_chunk(last_sync, step, bound, vmax, cfg):
     skin rule is expected to ask for a rebuild.
 
     The bound's growth per step is extrapolated linearly from the larger of its growth since the last sync and half
-    its mean growth since the last rebuild, times 1.5 (``2 vmax dt``, twice the largest displacement per step, when
-    no growth is seen). After a rebuild (``bound`` 0) the chunk is half the last rebuild interval, or the margin
+    its mean growth since the last rebuild, times the safety factor (``cfg["plan_safety"]``, see :func:`_plan_safety`:
+    1.0 for small batches, else 1.5; ``2 vmax dt``, twice the largest displacement per step, when no growth is
+    seen). After a rebuild (``bound`` 0) the chunk is half the last rebuild interval, or the margin
     over ``2 vmax dt`` if larger. A wrong guess costs the steps after the failing one and a sync, not the
     trajectory: those steps are taken again."""
     s0, b0, s_reb = last_sync[:3]
@@ -992,7 +994,7 @@ def _plan_chunk(last_sync, step, bound, vmax, cfg):
     margin = cfg["skin"] - bound
     if not (math.isfinite(growth) and math.isfinite(margin)) or margin <= 0:
         return (step, bound, s_reb, interval), 1
-    k = int(margin / (1.5 * growth)) if growth > 0 else 1 << 30
+    k = int(margin / (cfg.get("plan_safety", 1.5) * growth)) if growth > 0 else 1 << 30
     return (step, bound, s_reb, interval), max(1, k)
 
 
@@ -1036,3 +1038,20 @@ def _free_device_bytes(device):
     """Free device memory, counting torch's cached blocks."""
     free, _ = torch.cuda.mem_get_info(device)
     return free + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+
+
+_SMALL_PLAN_ATOMS = 256  # batches up to this many atoms plan chunks with the small-batch safety factor
+
+
+def _plan_safety(n_atoms):
+    """The factor of :func:`_plan_chunk`: the chunk stops where the bound's extrapolated growth (times the factor) reaches the
+    skin. A chunk cut short costs a synchronisation (the GPU idles ~0.1 ms while the host reads the status and launches the
+    next step), an undone step costs a whole step of the engine; up to ``_SMALL_PLAN_ATOMS`` atoms a step is 0.4-0.8 ms,
+    so the factor is 1.0 there (Si 64 -2.5%, SrTiO3 135 -1.1%, 8 x 60 atoms 0; trajectories are the same bit for bit) and
+    1.5 beyond. ``TM_MD_PLAN_SAFETY=f`` sets it (A/B)."""
+    import os
+
+    v = os.environ.get("TM_MD_PLAN_SAFETY", "").strip()
+    if v:
+        return float(v)
+    return 1.0 if n_atoms <= _SMALL_PLAN_ATOMS else 1.5

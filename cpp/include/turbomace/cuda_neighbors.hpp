@@ -39,6 +39,14 @@ void cuda_nl_pairs(bool fill, int64_t n_atoms, uintptr_t pos, uintptr_t system, 
                    uintptr_t rcv, uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream,
                    int64_t receiver_limit = -1);  // >= 0: only pairs whose receiver index is below it
 
+// Systems of up to 4096 atoms: assignment, stable sort by bin and bin offsets in one block (``status`` int64[4] is set up
+// here: [0] error bits, [2] smallest coincident pair; see cuda_nl_pairs for ``err`` = (int32*)status, ``bad_pair`` =
+// status + 2), then ``cuda_nl_scan``: exclusive scan of the counts into ``starts`` and the edge total into status[1].
+void cuda_nl_prep_small(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t tab, int64_t total_bins,
+                        uintptr_t bin_id, uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start,
+                        uintptr_t status, uintptr_t stream);
+void cuda_nl_scan(int64_t n_atoms, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream);
+
 #ifdef __CUDACC__
 // The pair test of the search, shared with the engine's per-tile edge regeneration (#35): explicit rounding
 // (no contraction into FMAs), so both evaluate it bit for bit alike. ``q`` is the bin wrap seen from the
