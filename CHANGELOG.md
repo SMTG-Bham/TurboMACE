@@ -32,6 +32,46 @@ alternating processes in one job (job 61350565, three repeats fp32, two fp64, me
   every case -0.6% to -3.2% against the repeat of the base run (e.g. 64 fp32 -2.4%, 64 energy -3.2%, 216 fp64 -2.2%, 1000 fp32 -1.7%), the one flagged
   case (512 fp64 +9.6%) is a slow first base run (0.382 ms, its own repeat 0.422 ms; candidate 0.419 / 0.416), and the base runs differ from each other by
   up to 3.7% at ASE 64.
+### Host-array `compute()` and the ASE calculator on CUDA: packed transfers, one-block search, owned skin list (`e2e-small`, W4)
+
+A100-80, MACE-OMAT-0 medium (SrTiO3 40/135/320/1080 atoms, Si 64), energy + forces + stress, interleaved variants in one process
+(median of nine 60-call rounds), jobs 61335259 (before) and 61337072 / 61340050 (after). Timeline of a `compute(atoms)` call at 135 atoms fp32 (2.46 ms,
+engine 0.71): ~0.20 ms host setup, **0.69 ms neighbour search** (0.42 ms of it numpy host preparation of the bin tables - determinants, inverse cells, a
+structured array and its device copy, repeated every call - and ~25 torch launches with 8 tiny dependent kernels), 0.22 ms `prepare_graph`, 0.4 ms eager launch of
+~110 engine kernels, the engine's 0.7 ms, three output syncs; 22 H2D/D2H copies, 17 `cudaStreamSynchronize` and two `cudaMemGetInfo`
+(each a device sync) per call. The ASE step (replay of a captured graph, 1.41 ms) sent six pageable arrays (the 24 B/edge Cartesian shifts
+rebuilt by a host matmul every call, 2.6 MB at 1080 atoms), read three outputs and the geometry flag back with four synchronising copies.
+
+- **Packed transfers (`TM_PACKED_IO`, default on; `turbomace/_cuda_io.py`).** All inputs of a call go into one pinned staging buffer and one
+  host-to-device copy; the outputs are written into one persistent device buffer (`compute_torch(out=...)`) and read back with one copy. `compute_graph`
+  and `compute()` use it (up to 262144 atoms per call). `compute()` hands the search its cells and flags from the host arrays (they were copied to the device
+  and straight back with two syncs), skips the free-memory query for a single structure (`_auto_max_atoms` is irrelevant for one chunk), and keeps the search's host
+  preparation (`prep`) while cells, flags and counts repeat.
+- **ASE calculator, engine-owned skin list.** On a CUDA model (no dispersion, `skin > 0`) the skin list's int32 species, system, edges and image shifts are
+  copied once per version into `prepare_graph`; a call stages only positions and cell (one copy), passes `sender=receiver=shifts=None` with `cells` (the engine forms the
+  shifts, no host `S @ cell`, no 24 B/edge copy) and persistent buffers, so the captured graph reads and writes them directly (static IO), and reads the results back with one copy.
+  `SkinGraphBuilder.reusable` decides with the Frobenius norm first (it bounds the spectral norm: when it passes, so does the exact rule; no 3x3 SVD per call).
+- **One-block small-system search (`TM_NL_FUSE_SMALL`, default on).** For the searches `compute()` makes itself (system index trusted, up to 4096 atoms) `k_nl_prep_small` does
+  the cell assignment, the stable sort by bin (each atom counts the earlier atoms of its bin) and the bin offsets in one block, then the count pass, `k_nl_scan` (exclusive scan, edge total, error
+  flags in one status array), one read of it, and the fill pass: 4 launches instead of ~25, the same edges bit for bit. Search host time at 135 atoms 0.69 -> 0.21 ms.
+- `prepare_graph` asks `cudaMemGetInfo` (a device sync) only from 2^20 edges (30 MB of scratch); below it the question cannot change the answer.
+- Per call, ms (before -> after; fp32 / fp64; engine call in the last column of each precision; the two numbers of a pair come from different jobs, engine times within 2%; fp64 `compute` at 40 and 64 atoms is the unchanged host-list path, +1.6% and +1.6% is noise):
+
+  | atoms | `compute(atoms)` fp32 | `compute(atoms)` fp64 | ASE fp32 | ASE fp64 | engine fp32 / fp64 |
+  | --- | --- | --- | --- | --- | --- |
+  | 40 | 1.532 -> 1.371 | 1.483 -> 1.507 | 1.109 -> 0.836 | 1.160 -> 0.968 | 0.447 / 0.580 |
+  | 64 | 1.376 -> 1.388 | 1.500 -> 1.524 | 0.949 -> 0.751 | 1.099 -> 0.892 | 0.397 / 0.535 |
+  | 135 | 2.459 -> 1.679 | 2.760 -> 1.980 | 1.408 -> 1.114 | 1.724 -> 1.418 | 0.708 / 1.003 |
+  | 320 | 2.893 -> 2.112 | 3.572 -> 2.802 | 1.918 -> 1.536 | 2.697 -> 2.248 | 1.109 / 1.785 |
+  | 1080 | 4.598 -> 3.846 | 6.909 -> 6.168 | 4.312 -> 3.284 | 6.504 -> 5.639 | 2.762 / 4.982 |
+
+  (`compute` below 128 atoms: the host list, same path as before with packed transfers, within noise.) Gap to the engine, fp32: `compute` 3.4x -> 3.1x (40), 3.3 -> 3.5 (64), 3.3 -> 2.4 (135), 2.6 -> 1.9 (320),
+  1.6 -> 1.4 (1080); ASE 2.5 -> 1.9 (40), 2.3 -> 1.9 (64), 1.9 -> 1.6 (135), 1.7 -> 1.4 (320), 1.5 -> 1.2 (1080). An unchanged structure and one moved by 1e-3 A per coordinate cost the same in the ASE path (skin list reused:
+  1.408 / 1.424 at 135 atoms before, 1.114 / 1.146 after). With `skin=0` (a list every call) ASE is 2.5 ms at 135 atoms.
+- Results are bit-identical to `TM_PACKED_IO=0` (energies, forces, stress; fp32/fp64; GPU and host lists; batches; ASE with rebuilds and a strain step:
+  `scratch/2026-11/dev/e2e-small/check.py`, 102 comparisons, all 0.0; new `tests/backends/cuda/test_cuda_host_io.py`, 8 tests, also under `TM_JIT=0 TM_GRAPH=0`).
+- Not changed: `_CUDA_NL_MIN_ATOMS` stays 128. With the one-block search the GPU list wins from ~56 atoms for OMAT-0 medium (Si 64 fp32 1.33 against 1.39 ms, fp64 1.48 against 1.52),
+  the bench's small synthetic model (engine 0.28 ms, `cuda-e2e-64`) is even (GPU list 1.203 against host list 1.197 ms, fp64, paired; job 61341032), but molecules and clusters (an extra host read in the search) were not measured there. Paired, packed transfers on the host-list path cost +0.5% (fp32) and +1.0% (fp64) in that case (1.185 -> 1.197 ms); the bench's `cuda-e2e-64` read 1.168 ms against 1.130 for the small-cells baseline taken on another node (graph-scope cases moved -1 to -2% between those nodes), so it is within the 3% gate only after that correction.
 
 ### Fused integrator kernels in the MD step graphs (`small-cells`, W3/W4)
 

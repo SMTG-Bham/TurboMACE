@@ -31,6 +31,8 @@ which takes about 2.6 s off the first call of every later process (MACE-OMAT-0 m
 table build runs on OpenMP threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it
 takes about 7 s for MACE-OMAT-0 medium with three elements.
 
+**Host-array calls at 40-1080 atoms.** `compute(atoms)` and the ASE calculator add the neighbour list, host transfers and the Python layer to the engine call. MACE-OMAT-0 medium on an A100-80, fp32, per call (engine call alone in brackets): 135 atoms `compute` 1.68 ms and ASE 1.11 ms (0.71), 320 atoms 2.11 and 1.54 ms (1.11), 1080 atoms 3.85 and 3.28 ms (2.76); fp64 1080 atoms 6.17 and 5.64 ms (4.98). Transfers are packed into one copy each way (`TM_PACKED_IO`), the GPU list of `compute()` is one block for up to 4096 atoms (`TM_NL_FUSE_SMALL`) and the ASE calculator keeps its skin list in the engine, so a step stages only positions and cell. An unchanged and a slightly moved structure cost the same in the ASE calculator (the list is reused); `skin=0` rebuilds the list every call (2.5 ms at 135 atoms). `turbomace.md` avoids the host layer altogether.
+
 ## Batched relaxation and MD
 
 `turbomace.relax` and `turbomace.md` (see {doc}`guide/relax` and {doc}`guide/md`) against the same work done
