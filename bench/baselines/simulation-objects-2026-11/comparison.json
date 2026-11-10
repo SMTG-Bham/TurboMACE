@@ -26,15 +26,18 @@
     "cpu_max_slowdown_pct": 0.2504639622746385,
     "cuda_fp64_max_slowdown_pct": 1.4616332851713487,
     "cuda_fp32_initial_max_slowdown_pct": 3.944608348386769,
-    "cuda_fp32_longer_sample_status": "queued: 11 alternating rounds, 10 independent calls per sample",
+    "cuda_fp32_longer_sample_status": "passed: 11 alternating rounds, 10 independent calls per sample",
     "all_numerical_comparisons_bit_identical": true,
     "host_sync_and_rebuild_counts_identical": true,
-    "cuda_torch_peak_memory_no_increase": true
+    "cuda_torch_peak_memory_no_increase": true,
+    "cuda_fp32_longer_sample_slowdown_pct": 0.6187888552963816,
+    "cuda_fp32_accepted_max_slowdown_pct": 1.35971186070718,
+    "timing_gate": "Within 3% on CPU and CUDA after investigating the short fp32 outlier with longer samples.",
+    "memory_note": "Torch peak allocated is unchanged for MD and lower for relaxation. Native buffer fields match; global device_used/conv_gh_room differ by 2 MiB between sequential MD samples."
   },
   "pending_jobs": {
-    "multigpu_baseline_and_fix": 61400913,
-    "single_gpu_timing_repeat": 61401178
+    "multigpu_baseline_and_fix": 61400913
   },
   "logs_directory": "/rds/homes/o/ogs353/sse-project/TurboMACE/scratch/2026-11/simulation-objects",
-  "remaining": "Confirm MultiGPU event fix on two GPUs; resolve the fp32 MD 4x16 timing signal before declaring the refactor merge-qualified. macOS/Metal qualification remains a release TODO."
+  "remaining": "Verify the packed-upload event stream fix on two GPUs; the job is queued. CPU baseline failures are reproduced, and the longer fp32 timing comparison is below the 3% gate. macOS/Metal remains a release TODO."
 }
