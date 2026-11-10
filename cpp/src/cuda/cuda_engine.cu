@@ -859,6 +859,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.prof_end = nullptr;
   }
 
+  prof_mark("compute: begin");
+  if (!E.prepared && cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the graph build and the spline tables
+    for (auto& op : E.ops) op->prefetch_jit(E, N);
+    cuda_detail::NvrtcPrefetch::get().flush();
+  }
   // ------------------------------------------------ graph (host sort on NL change)
   const auto t_graph0 = std::chrono::steady_clock::now();
   const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
@@ -968,6 +973,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     last = now;
   };
   host_mark(0);
+  prof_mark("compute: graph built");
   if (rebuild && detail::extend_present_elements(E.present, g.elem_ptr_h, E.n_elements)) E.prepared = false;
   if (rebuild) g.internal_shifts = counts_build;  // rebuilt from caller arrays: the caller's shifts are read (counts-only: regenerated)
   if (E.graph_only) {  // prepare_graph (#32): keep the image shifts in internal order, then stop
@@ -1008,10 +1014,22 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     throw std::invalid_argument("a graph prepared with image shifts needs the cells of every call (#32)");
   E.full_view();
   if (!E.prepared) {
+    prof_mark("compute: prepare ops begin");
     E.spline_err = 0.0;
-    for (auto& op : E.ops) op->prepare(E);
+    cuda_detail::NvrtcPrefetch::current_owner() = &E;  // compile_nvrtc takes this engine's prefetched programs
+    try {
+      for (auto& op : E.ops) op->prepare(E);
+    } catch (...) {
+      cuda_detail::NvrtcPrefetch::current_owner() = nullptr;
+      cuda_detail::NvrtcPrefetch::get().drop(&E);
+      throw;
+    }
+    cuda_detail::NvrtcPrefetch::current_owner() = nullptr;
+    cuda_detail::NvrtcPrefetch::get().drop(&E);
+    prof_mark("compute: prepare ops end");
     E.prepared = true;
   }
+  for (auto& op : E.ops) op->poll_jit(E, N);
   if (const int64_t rex = rex_need(E, Ne); rex > 0) {
     // The exact radial MLP (radial="exact" or the spline-budget fallback) keeps its weights for every edge, and
     // tiling cannot reduce that: say so up front instead of failing inside its forward (#23)

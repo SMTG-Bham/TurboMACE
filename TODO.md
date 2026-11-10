@@ -23,7 +23,7 @@ notebook up to early November 2026.
 
 ## Needed to back the accuracy and speed claims
 - [ ] **Competitor matrix follow-ups** (`bench/baselines/compete-2026-11`, 9 Nov): multi-GPU scaling (`domains=`, LAMMPS) and MP-0a on a polycrystal against
-      Symmetrix-XL; capacity sustained over 100 MD steps; ALCHEMI on the same GPU (needs an NGC NIM container); Symmetrix-XL tiled mode (aborts on our install: check flags with its authors' docs); ML-IAP + cuEquivariance row (1e3-3e3 atom-steps/s, probably misconfigured); cold first call (4.2 s against Symmetrix 3.2 s at 40,000 atoms: NVRTC); `compute()` floor at 135-1080 atoms (1.4-1.5x Symmetrix); 64-bit edge indices (water stops at 27.9M atoms).
+      Symmetrix-XL; capacity sustained over 100 MD steps; ALCHEMI on the same GPU (needs an NGC NIM container); Symmetrix-XL tiled mode (aborts on our install: check flags with its authors' docs); ML-IAP + cuEquivariance row (1e3-3e3 atom-steps/s, probably misconfigured); (cold first call: done, `cold-start` round, 1.5 s at 40,000 atoms against Symmetrix 3.2 s); `compute()` floor at 135-1080 atoms (1.4-1.5x Symmetrix); 64-bit edge indices (water stops at 27.9M atoms).
 - [ ] Run real trained models, not only synthetic ones: MACE-MP-0 small, OFF23, a
       real multihead model, a real embedding-spec model (OMOL) or NonLinear block. Check accuracy against
       mace-torch and speed on CPU, CUDA and Metal. (MPA-0 medium: `tests/parity/test_mace_mpa.py` on CPU/CUDA
@@ -638,6 +638,16 @@ coefficients per edge.
   rows); on CUDA, evaluate the table MLP on the GPU with the exact-path kernels and write the interleaved
   coefficients on the device. A predicted power-of-two search gave no gain (reverted, see PERF_NOTES "Kernel
   optimisation: radial").
+- Cold first call (`cold-start` round; CHANGELOG has the numbers: 12 -> 1.4 s at 40 atoms). Open: the cold call is now the longest single NVRTC
+  program (symcon backward of layer 1, 50 KB, or conv layer 2, 86 KB, 1.3-1.5 s with everything running) beside the 0.55 s table build, so
+  the next gains need smaller programs: splitting a part adds partial sums in another order (not bit-identical unless the parts are
+  independent), a cheaper NVRTC option set changes the code (needs its own accuracy and speed run). Not tried: shipping precompiled cubins for
+  the common model shapes (the cache key would have to stay exact, and a cubin is per architecture and CUDA version); the first-call graph
+  build is 0.02 s at 40,000 atoms and the neighbour list 0.13 s, so there is nothing to take there. A process that makes a second large
+  call waits at exit for the multi-node compile (9 s cold): a way to abandon an NVRTC compile safely (it cannot be cancelled; the
+  process-exit crash was the reason for the drain) would remove it. Warm first calls from 8192 nodes are about 0.02-0.03 s (3%) slower than
+  before (the multi-node sources are generated and hashed twice, once for the prefetch and once in `build_parts`): keep the sources from
+  `prefetch_jit`.
 - Neighbour list: the native list is chunked over OpenMP threads and returns numpy arrays; the GPU cell list
   is `turbomace.neighbors.cuda_neighbor_list` (`cpp/src/cuda/cuda_neighbors.cu`, warp per atom, deterministic
   order; torch-sim signature, ASE `neighbor_backend="cuda"`), the `TorchSimModel` default on CUDA models. Not

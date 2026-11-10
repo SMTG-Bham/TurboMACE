@@ -335,5 +335,6 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("_kernel_cache_key", &cuda_kernel_cache_key, nb::arg("source"), nb::arg("name"), nb::arg("architecture"),
         nb::arg("header_name"), nb::arg("header_source"), nb::arg("extra_options") = std::vector<std::string>());
   m.def("_kernel_cache_stats", &cuda_kernel_cache_stats);
+  m.def("_nvrtc_drain", &cuda_nvrtc_drain, nb::call_guard<nb::gil_scoped_release>());
 #endif
 }

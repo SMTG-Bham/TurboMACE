@@ -4,6 +4,47 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Cold first call: NVRTC programs compiled in parallel from the start of the call, multi-node symcon kernels compiled late (`cold-start`, W3/W4)
+
+Same-hardware matrix of the competitor report (A100-80, MACE-OMAT-0 medium SrTiO3, fresh process, empty kernel cache = cold, first
+E+F+S call, load not included; job 61353307, two repetitions, the same binary with `TM_NVRTC_THREADS=1` as the "before", which is the
+previous compile order: every program of a layer compiled one op after the other during `prepare`, after the spline tables). The phases
+were measured with the new `TM_PROFILE` `mark` lines (CLOCK_MONOTONIC seconds, the clock of Python's `time.monotonic()`): the
+S1 figure of 4.2-4.9 s was already out of date on `c125714`. The multi-node symmetric-contraction kernels (`TM_SYMCON_ATOMS`, four nodes
+per thread, used from 8192 nodes) had been added since, and they are 4 to 6 times the source of the one-node set (189 KB and 386 KB of
+source for layer 1, 59 KB and 130 KB for layer 2): a cold first call at 40 atoms was 12-14 s, of which 9.2 s was the larger of those two
+programs alone, compiled in `prepare` although no call of that process could use it. Per phase, cold 40 atoms before: tables 0.55 s,
+conv layer 1 0.77 s, conv layer 2 1.35 s, symcon layer 1 9.2 s (four parallel compiles), symcon layer 2 1.8 s, in sequence.
+
+- **Everything compiled at once, first.** `compute` calls `COp::prefetch_jit` on every op at the start of a first call (before the graph
+  build and the spline tables); the conv layers (`CConv::jit_src`) and the symmetric-contraction parts (`CSymcon::part_sources`, after
+  `SymconOp::prepare_structure`, the element-independent pair tables the generated code is made from) queue their NVRTC programs in
+  `NvrtcPrefetch` (`cuda_compile.hpp`: up to `TM_NVRTC_THREADS` threads, default min(8, cores), largest source first). `compile_nvrtc`
+  takes the finished (or running) program of the same engine, cache key and cache directory instead of compiling, so the kernels, the
+  cache keys and the cache files are the same as before. A program that is already in the kernel cache is not queued (a worker thread
+  that reads and checks several MB of cubins beside the OpenMP table build slowed the tables by 0.2 s).
+- **Multi-node symcon kernels on demand.** They give the same bits as the one-node kernels, so they are no longer part of the first
+  preparation: from the second call of at least `TM_SYMCON_ATOMS_N` nodes (the first when they are all in the cache) `CSymcon::poll_jit`
+  queues them, the one-node kernels run until they are compiled, and a later call loads them (`multi_state`, `stale_graph` on adoption).
+  A warm cache loads them in the first call as before, so warm first calls do not depend on timing.
+- **Exit.** A compile still running when the process exits crashed (exit code 139) or spun in libnvrtc, whose statics are destroyed
+  before the extension's (found by a stress loop of cold 40,000-atom processes: 7 of 8 exits crashed, one hung). The Python package drains the compiles in an `atexit` hook
+  (`_core._nvrtc_drain`), and the last live `CudaEngineImpl` does it too, for hosts without Python (LAMMPS). A process that makes a
+  second large call therefore waits up to the compile time (about 9 s cold) at exit; one-call processes do not.
+- First call, load not included, seconds (before -> after, mean of two): fp32 40 atoms **12.02 -> 1.36**, 40,000 atoms **12.22 -> 1.53**,
+  975,560 atoms 14.05 -> 3.55 (one repetition); fp64 40 atoms 10.60 -> 1.52, 40,000 atoms 10.90 -> 1.84; MPA-0 medium fp32 40,000 atoms
+  12.20 -> 1.52; MACE-OFF23 small fp32 600 atoms 3.05 -> 0.97, 40,000 atoms 3.15 -> 1.00. With load (0.1-0.3 s) the cold process is
+  about 1.5 s at 40 atoms and 1.7 s at 40,000 atoms; the warm first call is the same as before (fp32 0.60 / 0.79 s before, 0.60 / 0.82 s
+  after at 40 / 40,000 atoms; the 40,000-atom figure includes about 0.02 s of source generation and hashing for the multi-node set).
+  What remains of the cold call is the longest single program (symcon backward of layer 1, 50 KB, or conv layer 2, 86 KB: 1.3-1.5 s with
+  everything running at once) beside the spline tables (0.55 s on 16 cores).
+- Results are bit-identical: the energies of every configuration above agree to all printed digits between the two orders
+  (`test_prefetched_compiles_give_the_same_cache_and_bits`: same entries as the eager build, same bits;
+  `test_multi_node_kernels_are_compiled_late_and_agree`: one-node and multi-node results equal bit for bit, the cache ends with the
+  same entries). Peak process memory is 1.7-2.3 GB with and without the threads.
+- `TM_NVRTC_THREADS=0|1` restores the old order (A/B). Kernels are unchanged, so no racecheck; the CUDA benchmark matrix is within noise
+  (largest change +0.7%, same binary with and without the threads).
+
 ### Fused integrator kernels in the MD step graphs (`small-cells`, W3/W4)
 
 A100-80, MACE-OMAT-0 medium, NVT Langevin 1 fs, skin 0.5 A, interleaved A/B in one job (`TM_MD_FUSED=0` against the default; ms per MD step,
