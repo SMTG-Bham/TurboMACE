@@ -627,6 +627,16 @@ coefficients per edge.
   `TM_CONV_PF`): 5-8% slower at 16 threads (spline-row-only not measured); the conv node-loop chunk is now
   4 nodes (`TM_CONV_CHUNK`, was 16: 5-7% faster at 1080 atoms);
 - Verlet-skin reuse for the plain `compute(atoms)` path (ASE and torch-sim already reuse skin lists).
+- Conv backward (`cpu-opt-conv-recv`, job 61324156, timing-only ablation at SrTiO3 1080 atoms, one thread, fp32 /
+  fp64 share of the call): receiver groups 25 / 25%, fused sender 21 / 22%, spline evaluation in the backward
+  12 / 10% (forward 9 / 11%), dE/dY scatter 2 / 4%. Per atom the 40-atom call (everything in L2) costs only
+  ~6% less than the 1080-atom call, so the kernels are bound by instruction overhead of the short per-group
+  channel loops (C = 128: 8-16 iterations), not by memory. Kept: explicit-SIMD sender groups and one horizontal
+  sum per receiver pair (`TM_CONV_SIMD`). Tried and not kept (same job): instruction-outer receiver and forward
+  loops (per node, each instruction over all the node's edges, only its weight columns evaluated;
+  `TM_CONV_IO` in the exploration build): 1080 atoms fp32 t1 +0-4%, t16 +1-3%, fp64 0 to +1.5%.
+  Next: an instruction-level receiver kernel (all groups of an instruction in one channel loop, dE/dweights in
+  registers), skipping the dE/dweights zero fill when the instructions cover every column.
 - Tried and rejected: storing only non-leaf monomials in `symcon` and 4-node coefficient blocks (#23: 5-15%
   slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower
   on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples),
