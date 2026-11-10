@@ -100,6 +100,25 @@ def test_isotope_masses():
     np.testing.assert_array_equal(by_array.beads, by_dict.beads)
 
 
+def test_per_atom_kinetic_energy_of_mixed_isotopes():
+    """The per-atom centroid-virial kinetic energy at the trajectory frames separates H from D in the same walker
+    (each at its exact finite-P value), and every frame's atoms sum to the logged ``kinetic_cv`` of that step (#64)."""
+    T, P, W, n = 300.0, 8, 16, 8
+    md = 2.01410178
+    masses = np.where(np.arange(n) % 2 == 0, 1.008, md)  # H, D, H, D, ...
+    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=10000,
+               thermostat=PILE(tau=20.0), seed=5, init="free", masses=[masses] * W, log_interval=10,
+               trajectory_interval=10)
+    for r in res:
+        assert r.kinetic_cv_atoms.shape == (len(r.trajectory_steps), n)
+        log = r.log[np.isin(r.log["step"], r.trajectory_steps)]
+        np.testing.assert_allclose(r.kinetic_cv_atoms.sum(1), log["kinetic_cv"], rtol=1e-12, atol=1e-12)
+    k = np.concatenate([r.kinetic_cv_atoms[100:] for r in res])
+    for m, cols in ((1.008, k[:, 0::2]), (md, k[:, 1::2])):
+        assert cols.mean() == pytest.approx(1.5 * K_TRAP * exact_q2(P, m, K_TRAP, T)[0], rel=0.025)
+    assert k[:, 0::2].mean() > 1.1 * k[:, 1::2].mean()  # the lighter isotope has the larger kinetic energy
+
+
 def test_classical_limit_is_velocity_verlet():
     """P = 1 without a thermostat is velocity Verlet: it follows ASE's VelocityVerlet to 1e-10."""
     from ase.md.verlet import VelocityVerlet

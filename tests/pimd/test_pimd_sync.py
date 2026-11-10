@@ -28,6 +28,7 @@ def same(a, b):
         np.testing.assert_array_equal(x.log, y.log)
         np.testing.assert_array_equal(x.trajectory, y.trajectory)
         np.testing.assert_array_equal(x.rgyr, y.rgyr)
+        np.testing.assert_array_equal(x.kinetic_cv_atoms, y.kinetic_cv_atoms)
         assert x.steps == y.steps and x.failed == y.failed
 
 

@@ -6,6 +6,16 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: per-atom centroid-virial kinetic energy (#64)
+
+- **`PIMDResult.kinetic_cv_atoms`:** the centroid-virial kinetic energy of every atom `(frames, N)` (eV) at the
+  trajectory frames, from the potential's own forces. Each frame's atoms sum to the log's `kinetic_cv` at that step
+  (`kinetic_cv` is now computed as that sum). It is the integrand of isotope free energies by mass thermodynamic
+  integration, `dF/dm_i = -<K_i>/m_i`, and tells isotopes in one walker apart.
+- **`turbomace.pimd.estimators.kinetic_cv_atoms`:** the per-atom estimator on the device.
+- **Tested:** H and D alternating in the same walkers of a harmonic trap (P = 8) each match the exact finite-P kinetic
+  energy of their mass within 2.5%.
+
 ### Path-integral MD: umbrella analysis no longer fails on a singular matrix (#61)
 
 - **The bug:** `mbar` solved its Newton step with a plain linear solve, so `umbrella_pmf` and

@@ -18,6 +18,10 @@ With ``P`` beads, physical masses and ``beta = 1/(kB T)``, sampled at ``exp(-bet
 * ``bias``, ``bias_ext``: the physical bias ``B(qbar)`` and ``P B`` in ``H_P``;
 * ``rgyr``: the mean over atoms of the radius of gyration ``sqrt((1/P) sum_s |q_si - qbar_i|^2)``.
 
+:func:`kinetic_cv_atoms` splits ``kinetic_cv`` by atom, ``K_i = 3/(2 beta) - 1/(2P) sum_s (q_si - qbar_i) . F^V_si``
+(the per-atom terms sum to ``kinetic_cv``); with the mass derivative ``dF/dm_i = -<K_i>/m_i`` it gives isotope free
+energies by thermodynamic integration (Ceriotti and Markland, J. Chem. Phys. 138, 014112 (2013)).
+
 All estimators are per walker and computed on the device. Unconstrained three-dimensional nuclei are assumed (``3N``
 degrees of freedom); a biased run's averages are biased-ensemble averages and need reweighting.
 """
@@ -26,7 +30,7 @@ from __future__ import annotations
 
 from .. import units
 
-__all__ = ["FIELDS", "estimators", "radius_of_gyration"]
+__all__ = ["FIELDS", "estimators", "kinetic_cv_atoms", "radius_of_gyration"]
 
 FIELDS = ("potential", "kinetic_cv", "kinetic_prim", "energy", "spring", "kinetic_md", "temperature", "conserved",
           "bias", "bias_ext", "rgyr")
@@ -36,6 +40,12 @@ def radius_of_gyration(state):
     """Per-atom radius of gyration ``[A]`` (Angstrom)."""
     d = state.q - state.centroid()[None]
     return (d * d).sum(-1).mean(0).sqrt()
+
+
+def kinetic_cv_atoms(state, forces):
+    """Per-atom centroid-virial kinetic energy ``[A]`` (eV), from the potential's own forces ``[P, A, 3]``."""
+    virial_atom = ((state.q - state.centroid()[None]) * forces).sum(-1).sum(0)
+    return 1.5 * state.kt_atom() - virial_atom / (2 * state.P)
 
 
 def estimators(state, energy, forces, heat, bias=None):
@@ -49,13 +59,11 @@ def estimators(state, energy, forces, heat, bias=None):
     n = torch.as_tensor(state.counts(), dtype=torch.float64, device=state.device)
     kt = state.kt()
     m = state.masses
-    qbar = state.centroid()
     wP = P * kt / units.hbar  # omega_P per walker
     dq = state.q - state.q.roll(-1, 0)
     spring_atom = 0.5 * m * wP[state.walker] ** 2 * (dq * dq).sum(-1).sum(0)  # [A]
     spring = state.walker_sum(spring_atom)
-    virial_atom = ((state.q - qbar[None]) * forces).sum(-1).sum(0)  # [A]
-    kinetic_cv = 1.5 * n * kt - state.walker_sum(virial_atom) / (2 * P)
+    kinetic_cv = state.walker_sum(kinetic_cv_atoms(state, forces))
     kinetic_prim = 1.5 * n * P * kt - spring / P
     potential = energy.mean(0)
     kinetic_md = state.walker_sum(0.5 * (state.p * state.p).sum(-1).sum(0) / m)

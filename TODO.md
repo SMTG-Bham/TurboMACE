@@ -350,7 +350,7 @@ coefficients per edge.
 ## Features and scope
 - [ ] Path-integral MD follow-ups (#47; stages 0-3 done in `turbomace.pimd`):
       RPMD and TRPMD with specified correlation estimators, prepared from the unbiased canonical ring-polymer
-      ensemble (#63); isotope free energies by mass thermodynamic integration (#64); isotropic path-integral NPT
+      ensemble (#63); isotope free energies by mass thermodynamic integration (#64; the per-atom kinetic energy is recorded, the mass path and quadrature are left); isotropic path-integral NPT
       with a documented barostat and centroid-virial pressure, after validating the bias strain term (#65); RPMD
       rates and ring-polymer instantons (#66). Performance (#67): the half steps replay as CUDA graphs and unbiased runs
       take speculative chunks (`TM_PIMD_SYNC`; done 8 November). Left: the remaining syncs are rebuilds (every 10-15

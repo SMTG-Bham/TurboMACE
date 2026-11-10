@@ -29,7 +29,7 @@ from .. import units
 from .._batching import _dispersion_charges, _structure_list
 from . import checkpoint as ckpt
 from .config import PIMDConfig, array_digest, model_identity
-from .estimators import FIELDS, estimators, radius_of_gyration
+from .estimators import FIELDS, estimators, kinetic_cv_atoms, radius_of_gyration
 from .bias import CentroidBias
 from .forces import BeadForces
 from .noise import (INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys, normals,
@@ -62,6 +62,9 @@ class PIMDResult:
         and their steps, every ``trajectory_interval`` steps of this call.
     rgyr : numpy.ndarray
         Per-atom radius of gyration ``[frames, n]`` (Angstrom) at the trajectory frames.
+    kinetic_cv_atoms : numpy.ndarray
+        Per-atom centroid-virial kinetic energy ``[frames, n]`` (eV) at the trajectory frames; a frame's row sums
+        to the walker's ``kinetic_cv`` at that step. Its mean gives ``dF/dm_i = -<K_i>/m_i`` (isotope effects).
     steps : int
         Steps completed.
     failed : bool
@@ -78,6 +81,7 @@ class PIMDResult:
     trajectory: np.ndarray
     trajectory_steps: np.ndarray
     rgyr: np.ndarray
+    kinetic_cv_atoms: np.ndarray
     steps: int
     failed: bool
     config: dict
@@ -341,6 +345,7 @@ class _Run:
         self.logs = {i: [] for i in self.all_ids}
         self.frames = {i: [] for i in self.all_ids}
         self.rg_frames = {i: [] for i in self.all_ids}
+        self.kcv_frames = {i: [] for i in self.all_ids}
         self.frame_steps = {i: [] for i in self.all_ids}
         self.seedtag = seed_tag(config.seed)
         self.n_t = torch.zeros((), dtype=torch.int64, device=state.device)  # steps completed, on the device
@@ -592,7 +597,7 @@ class _Run:
         if cfg.trajectory_interval and n % cfg.trajectory_interval == 0:
             st = self.state
             x = st.q.clone() if cfg.beads_in_trajectory else st.centroid()
-            out.append((n, "frame", x, radius_of_gyration(st)))
+            out.append((n, "frame", x, radius_of_gyration(st), kinetic_cv_atoms(st, self.F)))
         return out
 
     def _emit(self, records):
@@ -611,12 +616,13 @@ class _Run:
                     if self.dir is not None:
                         self._append_log(wid, rows[w])
             else:
-                x, rg = data[0].cpu().numpy(), data[1].cpu().numpy()
+                x, rg, kcv = (d.cpu().numpy() for d in data)
                 for w in range(st.W):
                     a0, a1 = st.offsets[w], st.offsets[w + 1]
                     wid = int(st.walker_ids[w])
                     self.frames[wid].append(x[:, a0:a1] if self.config.beads_in_trajectory else x[a0:a1])
                     self.rg_frames[wid].append(rg[a0:a1])
+                    self.kcv_frames[wid].append(kcv[a0:a1])
                     self.frame_steps[wid].append(n)
 
     def _log_path(self, wid):
@@ -860,6 +866,7 @@ class _Run:
                 trajectory=np.array(self.frames[wid]) if self.frames[wid] else np.zeros(shape),
                 trajectory_steps=np.array(self.frame_steps[wid], dtype=np.int64),
                 rgyr=np.array(self.rg_frames[wid]) if self.rg_frames[wid] else np.zeros((0, n)),
+                kinetic_cv_atoms=np.array(self.kcv_frames[wid]) if self.kcv_frames[wid] else np.zeros((0, n)),
                 steps=int(step), failed=failed, config=self.config.to_dict()))
         return out
 

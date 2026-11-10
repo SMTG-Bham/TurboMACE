@@ -30,6 +30,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `log` | One row per log step (below); with a checkpoint directory, the whole run across restarts |
 | `trajectory`, `trajectory_steps` | Centroids `(frames, N, 3)`, or every bead `(frames, P, N, 3)` with `beads_in_trajectory=True` |
 | `rgyr` | Radius of gyration of every atom's ring polymer `(frames, N)` (Å), at the trajectory frames |
+| `kinetic_cv_atoms` | Centroid-virial kinetic energy of every atom `(frames, N)` (eV), at the trajectory frames; each row sums to the log's `kinetic_cv` at that step |
 | `steps`, `failed` | Steps completed; whether a non-finite energy or force stopped this walker (the others continue) |
 | `config` | The run's configuration record (versioned; see Checkpoints) |
 | `mean(field, discard)` | Mean of a log field with its correlation-aware standard error |
@@ -114,6 +115,16 @@ Masses change the springs, the propagation, the momentum distribution and the th
 ```python
 h2o = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000)
 d2o = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000, masses={"H": 2.01410178})
+```
+
+With `trajectory_interval`, `kinetic_cv_atoms` gives the quantum kinetic energy `<K_i>` of each atom, so the
+isotopes in one walker are told apart (masses may differ atom by atom). It is the integrand of isotope free energies
+by mass thermodynamic integration, `dF/dm_i = -<K_i>/m_i` (Ceriotti and Markland, J. Chem. Phys. 138, 014112
+(2013)):
+
+```python
+res = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000, trajectory_interval=10)
+k_h = res.kinetic_cv_atoms[200:, 1:].mean()  # the two hydrogens, after equilibration
 ```
 
 ## Checkpoints and restarts
@@ -315,7 +326,9 @@ print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~
 The tests check the following (see {doc}`../accuracy`):
 
 - **Harmonic trap:** exact finite-`P` results for the bead variance, the potential and both kinetic estimators,
-  the total energy, the centroid variance and the radius of gyration (P = 1, 4, 16, and an isotope).
+  the total energy, the centroid variance and the radius of gyration (P = 1, 4, 16, and an isotope). The
+  per-atom kinetic energy of H and D in the same walker matches each mass's exact value, and its atoms sum to the
+  logged `kinetic_cv`.
 - **Classical limit:** `P = 1` without a thermostat follows ASE's velocity Verlet to 1e-10, and `P = 1` with PILE
   gives the classical kinetic energy.
 - **Timestep:** without a thermostat the fluctuation of `H_P` scales with `dt^2`.
