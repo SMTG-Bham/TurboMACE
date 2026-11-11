@@ -11,6 +11,10 @@ sender uses block barriers. The synthetic-model numerical suite passed on MI210 
 ROCm 6.3.4). Compiler/host checks are not inference benchmarks, and CUDA-versus-AMD timings on
 different hardware do not satisfy the 3% regression gate.
 
+A [controlled MI210 baseline](../bench/baselines/hip-mi210-controlled-2026-11/REPORT.md) now records
+124 graph/e2e/ASE cases and 12 per-op profiles on an exclusive ARCHER2 node. These reference
+measurements support matched candidate comparisons; they do not yet establish a candidate's 3% result.
+
 ## Initial MI210 measurements
 
 On 11 November 2026, one ARCHER2 MI210 in a shared `gpu-shd` allocation ran a synthetic residual

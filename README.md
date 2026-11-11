@@ -19,6 +19,8 @@ See the [installation guide](docs/getting-started/installation.md) for CUDA, Met
 Experimental AMD HIP host-array inference passed numerical qualification on ARCHER2's MI210 (`gfx90a`);
 Radeon/wave32 execution and performance acceptance remain pending.
 See the [HIP development guide](build_tools/README.md#amd-hip-development) for build and validation status.
+The [controlled MI210 baseline](bench/baselines/hip-mi210-controlled-2026-11/REPORT.md) records 124 cases
+and 12 per-op profiles for subsequent regression comparisons.
 
 ## Quick example
 

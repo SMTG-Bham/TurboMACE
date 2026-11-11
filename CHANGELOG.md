@@ -4,6 +4,15 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Controlled MI210 baseline (#203)
+
+- Archived 124 graph/e2e/ASE benchmark cases, including homogeneous and mixed-size batches, on an
+  exclusive ARCHER2 MI210. Every case passes independent MACE accuracy and bitwise repeat checks;
+  12 per-op profiles and exact build/library/source metadata accompany the reports.
+- The archive provides the reference for candidate 3% comparisons. Radeon profiling and candidate
+  acceptance remain open; owned device peaks retain their documented runtime/hipBLAS exclusions.
+  See `bench/baselines/hip-mi210-controlled-2026-11/REPORT.md`.
+
 ### CPU planner and historical trajectory regression checks (#198 prerequisites)
 
 - The CPU NonLinear gate now reduces its density gradient independently of

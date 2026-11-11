@@ -37,6 +37,10 @@ The [CPU NonLinear planner fix](baselines/cpu-nl-gate-2026-11/REPORT.md) include
 baseline/candidate JSON reports, the four-case comparison, profiles and exact
 build hashes. Its CPU timings are separate from AMD qualification.
 
+The [controlled MI210 baseline](baselines/hip-mi210-controlled-2026-11/REPORT.md) contains 124
+standard and mixed-size cases, 12 profiles, native build provenance and original run helpers.
+Candidate regression acceptance and the Radeon portion of #203 remain separate.
+
 ## Experimental HIP host calls
 
 After installing a HIP build on a supported AMD allocation, record its exact build directory, run

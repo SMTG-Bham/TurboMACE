@@ -1,0 +1,13 @@
+{
+  "source": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/baseline-2cf975b/python/turbomace/__init__.py",
+  "extensions": {
+    "_core": {
+      "path": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/baseline-2cf975b/python/turbomace/_core.cpython-311-x86_64-linux-gnu.so",
+      "sha256": "fc2934b9003c4cd72d56d14e963a9196a17a55d78d09f9e095d0cd0156d18ac7"
+    },
+    "_hip": {
+      "path": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/baseline-2cf975b/python/turbomace/_hip.cpython-311-x86_64-linux-gnu.so",
+      "sha256": "18ea56ccb79bb9ff535a6721d0330b7a8f65e9dd886a976e489e3f7b5b1bf4c1"
+    }
+  }
+}

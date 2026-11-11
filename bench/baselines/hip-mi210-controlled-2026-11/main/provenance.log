@@ -1,0 +1,22 @@
+
+Lmod is automatically replacing "cce/20.0.0" with "gcc-native/14".
+
+
+Lmod is automatically replacing "PrgEnv-cray/8.6.0" with "PrgEnv-gnu/8.6.0".
+
+
+Lmod is automatically replacing "craype-x86-rome" with "craype-x86-milan".
+
+
+Due to MODULEPATH changes, the following have been reloaded:
+  1) cray-libsci/25.09.0     2) cray-mpich/9.0.1
+
+
+Inactive Modules:
+  1) cray-hdf5-parallel
+
+Due to MODULEPATH changes, the following have been reloaded:
+  1) pytorch/2.9.1-gpu
+
+Recorded native build provenance: /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/provenance/fc2934b9003c4cd72d56d14e963a9196a17a55d78d09f9e095d0cd0156d18ac7.json
+Recorded native build provenance: /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/provenance/18ea56ccb79bb9ff535a6721d0330b7a8f65e9dd886a976e489e3f7b5b1bf4c1.json
