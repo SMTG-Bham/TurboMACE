@@ -15,6 +15,8 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - Explicit checkpoint directories retain completed force records with calculation provenance. Independent
   runs preserve input structures and return separate results; analysis remains usable after temporary files
   are removed. See `docs/guide/vibrations.md` for examples, supported constraints and convergence checks.
+- ASE's numerical readers consume native force records through one bounded, read-only cache adapter,
+  avoiding temporary ASE JSON files, repeated geometry hashing and a second displacement traversal.
 - Finite-displacement availability does not close the E19 qualification of spline/precision errors in
   Hessians. Displacement, supercell and DOS convergence remain model-specific checks.
 

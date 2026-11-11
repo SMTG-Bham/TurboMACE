@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from support.vibration_helpers import HarmonicModel, molecule
-from turbomace._displacement_store import ForceStore, geometry_key, stored_force_calculator
+from turbomace._displacement_store import ForceStore, geometry_key
 from turbomace.vibrations import Vibrations
 
 
@@ -59,20 +59,18 @@ def test_overwriting_an_evicted_record_does_not_replay_stale_forces(tmp_path):
     assert store._resident_bytes <= 48
 
 
-def test_replay_calculator_validates_features_and_returns_raw_force_copies(tmp_path):
+def test_force_store_validates_features_and_returns_raw_force_copies(tmp_path):
     atoms = molecule()
     atoms.info["total_charge"] = 0.0
     energy, forces = HarmonicModel().evaluate(atoms)
     store = ForceStore(tmp_path, memory_budget=1)
     store.put(atoms, energy, forces)
-    atoms.calc = stored_force_calculator(store)
-    actual = atoms.get_forces()
+    actual = store.get(atoms)[1]
     np.testing.assert_array_equal(actual, forces)
     actual[:] = 0
-    np.testing.assert_array_equal(atoms.get_forces(), forces)
+    np.testing.assert_array_equal(store.get(atoms)[1], forces)
     atoms.info["total_charge"] = 1.0
-    with pytest.raises(RuntimeError, match="missing or mismatched"):
-        atoms.get_forces()
+    assert store.get(atoms) is None
 
 
 def test_result_remains_usable_after_spill_storage_cleanup(tmp_path, monkeypatch):

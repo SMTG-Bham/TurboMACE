@@ -3,15 +3,13 @@
 from copy import deepcopy
 import inspect
 import math
-from pathlib import Path
-import tempfile
 
 import numpy as np
 
 from ._batching import _structure_list, _validate_batch_limits
 from ._displacement_evaluation import DisplacementJob, _check_model_features, evaluate_displacements
 from ._displacement_store import (
-    atoms_identity, checkpoint_store, geometry_key, model_identity, stored_force_calculator,
+    ASEForceCache, atoms_identity, checkpoint_store, geometry_key, model_identity,
 )
 
 
@@ -120,7 +118,7 @@ def _phonon_geometries(atoms, repeats, delta):
             for sign in (-1, 1):
                 displaced = supercell.copy()
                 displaced.positions[atom, axis] += sign * delta
-                yield f"{atom}:{axis}:{sign}", displaced
+                yield f"{atom}{'xyz'[axis]}{'+' if sign > 0 else '-'}", displaced
 
 
 def run_displacements(config, structures, *, kind, indices=None, return_stats=False, checkpoint_dir=None):
@@ -150,27 +148,27 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
     if checkpoint_dir is not None:
         manifest["model"] = model_identity(model)
 
-    with checkpoint_store(checkpoint_dir, manifest) as store, \
-            tempfile.TemporaryDirectory(prefix="tm-ase-analysis-") as ase_directory:
-        calculator = stored_force_calculator(store)
-        analyses = []
+    with checkpoint_store(checkpoint_dir, manifest) as store:
+        analyses, records = [], []
         for i, (atoms, selected) in enumerate(zip(atoms_list, selections)):
             working = atoms.copy()
             working.info = deepcopy(atoms.info)
-            name = str(Path(ase_directory) / str(i))
+            # ASE uses this name for its cache identity; the read-only adapter
+            # below supplies force records without creating an ASE cache tree.
+            name = str(store.directory / "analysis" / str(i))
             if kind == "vibrations":
                 from ase.vibrations import Vibrations as ASEVibrations
 
-                working.calc = calculator
                 analysis = ASEVibrations(working, indices=selected, name=name,
                                          delta=config.delta, nfree=config.nfree)
             else:
                 from ase.phonons import Phonons as ASEPhonons
 
-                analysis = ASEPhonons(working, calc=calculator, supercell=config.supercell,
+                analysis = ASEPhonons(working, supercell=config.supercell,
                                       delta=config.delta, center_refcell=False, name=name,
                                       comm=DummyMPI(), **extra)
             analyses.append(analysis)
+            records.append({})
 
         failed = {}
         seen = set()
@@ -187,6 +185,9 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
                     if parent in failed:
                         break
                     key = geometry_key(image)
+                    # Record every ASE label, including cache hits and images
+                    # deduplicated across inputs. Only keys/counts are retained.
+                    records[parent][label] = (key, len(image))
                     if key in seen:
                         continue
                     seen.add(key)
@@ -201,11 +202,12 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
                 failed[job.parent] = ("nonfinite energy/forces or insufficient CUDA memory for "
                                       f"displacement {job.key}")
                 continue
-            store.put(job.atoms, energy, forces)
+            store.put(job.atoms, energy, forces, key=records[job.parent][job.key][0])
 
         results = []
         for parent, (atoms, analysis) in enumerate(zip(atoms_list, analyses)):
-            reference = store.get(atoms)
+            reference_label = "eq" if kind == "vibrations" else "reference"
+            reference = store.get_by_key(*records[parent][reference_label])
             error = failed.get(parent)
             if reference is None:
                 error = error or "incomplete equilibrium force evaluation"
@@ -213,23 +215,29 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
                 results.append(config._result_type(atoms=atoms, energy=float("nan"), failed=True, error=error))
                 continue
             energy, forces = reference
-            # Any missing shared job is a failed result, never a partial Hessian.
+            # This is the single ASE cache compatibility boundary. Its numerical
+            # readers consume fresh force copies directly from bounded storage;
+            # no second displacement pass or per-displacement JSON is needed.
+            analysis.cache = ASEForceCache(store, records[parent], store.directory)
+            atoms.calc = SinglePointCalculator(atoms, energy=energy, forces=forces)
             try:
-                analysis.run()
+                if kind == "vibrations":
+                    data = analysis.get_vibrations(method=config.method, direction="central")
+                    result = config._result_type(atoms=atoms, energy=energy, _data=data)
+                else:
+                    analysis.read(method=config.method, symmetrize=config.symmetrize, acoustic=config.acoustic)
+                    analysis.calc = None
+                    analysis.atoms.calc = None
+                    result = config._result_type(atoms=atoms, energy=energy, _analysis=analysis)
             except RuntimeError as exc:
                 if "missing or mismatched displacement force record" not in str(exc):
                     raise
                 results.append(config._result_type(atoms=atoms, energy=float("nan"), failed=True, error=str(exc)))
                 continue
-            atoms.calc = SinglePointCalculator(atoms, energy=energy, forces=forces)
-            if kind == "vibrations":
-                data = analysis.get_vibrations(method=config.method, direction="central")
-                result = config._result_type(atoms=atoms, energy=energy, _data=data)
-            else:
-                analysis.read(method=config.method, symmetrize=config.symmetrize, acoustic=config.acoustic)
-                analysis.calc = None
-                analysis.atoms.calc = None
-                result = config._result_type(atoms=atoms, energy=energy, _analysis=analysis)
+            finally:
+                # Results own their assembled arrays, never the raw force store
+                # or its temporary spill files (also when analysis fails).
+                analysis.cache = {}
             results.append(result)
     result = results[0] if single else results
     return (result, stats) if return_stats else result

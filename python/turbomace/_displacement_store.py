@@ -1,7 +1,7 @@
-"""Validated force records for ASE finite-displacement replay.
+"""Validated force records and a read-only ASE finite-displacement cache.
 
-ASE owns its own temporary cache. Persistent records here contain only native
-energies and raw forces, so resuming never depends on ASE's cache layout.
+Persistent records contain only native energies and raw forces, so resuming
+never depends on ASE's cache layout. ASE reads copies through a bounded adapter.
 """
 
 from collections import OrderedDict
@@ -166,8 +166,8 @@ def _atomic_write(path, write, *, durable=True):
 class ForceStore:
     """Bounded host records with disk spill; persistent entries are written at once.
 
-    Keeping small runs in memory avoids a second set of per-displacement file
-    writes alongside ASE's own cache. Large runs spill beyond 64 MiB, independent
+    Keeping small runs in memory avoids per-displacement file writes.
+    Large runs spill beyond 64 MiB, independent
     of the number of displacement geometries. Incomplete/corrupt disk entries
     are recomputed on resume.
     """
@@ -183,10 +183,16 @@ class ForceStore:
 
     def get(self, atoms, key=None):
         key = geometry_key(atoms) if key is None else key
+        return self.get_by_key(key, len(atoms))
+
+    def get_by_key(self, key, natoms):
+        """Read one validated record without reconstructing its input geometry."""
         if key in self._resident:
             self._resident.move_to_end(key)
             energy, forces = self._resident[key]
-            return energy, forces.copy()
+            valid = (forces.shape == (natoms, 3) and np.isfinite(energy)
+                     and np.isfinite(forces).all())
+            return (energy, forces.copy()) if valid else None
         if not self.persistent and key not in self._spilled:
             return None
         path = self.directory / f"{key}.npz"
@@ -194,7 +200,7 @@ class ForceStore:
             with np.load(path, allow_pickle=False) as record:
                 energy = float(record["energy"])
                 forces = np.array(record["forces"], dtype=np.float64, copy=True)
-                valid = (str(record["key"]) == key and forces.shape == (len(atoms), 3)
+                valid = (str(record["key"]) == key and forces.shape == (natoms, 3)
                          and np.isfinite(energy) and np.isfinite(forces).all())
                 return (energy, forces) if valid else None
         except (OSError, ValueError, TypeError, OverflowError, KeyError, EOFError, zipfile.BadZipFile):
@@ -227,24 +233,32 @@ class ForceStore:
         self._spilled.add(key)
 
 
-def stored_force_calculator(store):
-    """Build the small ASE adapter without importing ASE on package import."""
-    from ase.calculators.calculator import Calculator, all_changes
+class ASEForceCache(Mapping):
+    """Expose bounded force records to ASE's read-only numerical analysis.
 
-    class StoredForces(Calculator):
-        implemented_properties = ["energy", "forces"]
+    ``entries`` maps ASE displacement names to ``(geometry_key, atom_count)``.
+    Only that small index is retained here; arrays stay in the bounded store
+    and are copied on each read because ASE's force corrections mutate them.
+    The adapter deliberately has no write/lock interface: native evaluation
+    must finish before ASE's ``read`` or ``get_vibrations`` is called.
+    """
 
-        def check_state(self, atoms, tol=1e-15):
-            # ASE's standard state check does not compare arbitrary atoms.info
-            # features. Always validate the complete request against our store.
-            return all_changes
+    writable = False
 
-        def calculate(self, atoms=None, properties=("forces",), system_changes=all_changes):
-            super().calculate(atoms, properties, system_changes)
-            record = store.get(atoms)
-            if record is None:
-                raise RuntimeError("ASE requested a missing or mismatched displacement force record")
-            energy, forces = record
-            self.results = {"energy": energy, "forces": forces.copy()}
+    def __init__(self, store, entries, directory):
+        self._store = store
+        self._entries = dict(entries)
+        self.directory = Path(directory)
 
-    return StoredForces()
+    def __getitem__(self, label):
+        key, natoms = self._entries[label]
+        record = self._store.get_by_key(key, natoms)
+        if record is None:
+            raise RuntimeError("ASE requested a missing or mismatched displacement force record")
+        return {"forces": record[1]}
+
+    def __iter__(self):
+        return iter(self._entries)
+
+    def __len__(self):
+        return len(self._entries)

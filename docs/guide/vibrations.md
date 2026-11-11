@@ -188,12 +188,12 @@ combined atom target; a geometry larger than that target runs alone. Both are po
 submissions. There is no separate `skin` setting: the native `compute` path manages its neighbour
 lists. Batching changes scheduling, not the displacement stencil or ASE analysis.
 
-The two passes are explicit: native batches first save the forces, then an ASE calculator serves
-copies of those forces to ASE's normal calculation flow. The second pass does not evaluate the
-model. A bounded 64 MiB host cache retains recently used records, with larger runs spilling to
-temporary disk storage. Persistent checkpoints always write completed records to disk. The returned
-analysis remains usable after temporary files are removed. Disk traffic and the second geometry
-traversal also cost time, so a speedup over ASE is workload-dependent and must be measured.
+Native batches first save the forces. ASE then reads copies directly through a read-only cache
+adapter and performs its usual numerical analysis, without another displacement traversal or
+temporary ASE JSON files. A bounded 64 MiB host cache retains recently used records, with larger
+runs spilling to temporary disk storage. Persistent checkpoints always write completed records to
+disk. Results retain the assembled analysis, independently of the raw force store and temporary
+files. Speedup over ASE remains workload-dependent and must be measured with matching force settings.
 
 A single `ase.Atoms` gives one result; an iterable gives a list in input order. Inputs are not
 modified. Each result has `atoms`, `energy` (eV), `failed` and `error`. A non-finite force or energy,
@@ -216,8 +216,9 @@ not the number of original inputs.
 
 Checkpoints record model identity, input geometries and calculation settings alongside completed
 forces. Restart requires compatible provenance; an incompatible checkpoint is rejected rather than
-silently reused. ASE's analysis cache is regenerated from the force records through ASE's public
-methods. Batch limits may change between invocations; physical settings, masses, active atoms and the
+silently reused. The read-only adapter exposes those records to ASE's numerical readers; checkpoint
+files do not depend on ASE's on-disk cache format. Batch limits may change between invocations;
+physical settings, masses, active atoms and the
 ASE version must match. Native model weights, load settings, live TF32 state, and backend/dispersion
 configuration are fingerprinted;
 custom models need a `checkpoint_fingerprint()` method returning a stable JSON-compatible identity to
