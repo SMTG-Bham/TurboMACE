@@ -798,9 +798,9 @@ coefficients per edge.
       #101; umbrella resume #99; PLUMED log names #100; argument checks #98; constraints and momenta #97; restarts
       after a failed walker #96; frames on disk, callback and replica averages #102) and restartable stage 4
       drivers (#144) and RPMD rates (#66, 11 November). Open issues, as of 11 November, in the suggested order:
-  - [ ] Merge `main` into `pimd` and open the pull request (#147). Pull request #193 open 11 November: `main` merged
-        up to 7c91f93; the CUDA and CPU 3% gates pass against origin/main on the same idle A100 node; the suites fail
-        only where `main` built on the same node fails. Left: review.
+  - Merge `main` into `pimd` and open the pull request (#147): closed 11 November. Pull request #193 is open (`main`
+    merged up to 7c91f93; the CUDA and CPU 3% gates pass; the suites fail only where `main` built on the same node
+    fails); its review continues there.
   - [ ] Stage 4 left: isotropic path-integral NPT with a documented barostat and centroid-virial pressure, after
         validating the bias strain term (#65); ring-polymer instantons (#143). RPMD rates (#66) closed 11 November:
         Cartesian coordinates for unbound and bound reactants, and `DistanceCV` collective variables with RATTLE on
