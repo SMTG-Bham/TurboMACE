@@ -119,6 +119,8 @@ def _colour(pairs):
 
 
 class _PackedBonds(_Packed):
+    internal = True  # internal constraint forces (sum and torque zero per bond): in a barostat's virial
+
     def __init__(self, pairs, image, d2, psys, colours, tol, maxiter):
         self.i, self.j = pairs[:, 0].contiguous(), pairs[:, 1].contiguous()
         self.image, self.d2, self.psys, self.colours = image, d2, psys, colours

@@ -20,6 +20,23 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - Finite-displacement availability does not close the E19 qualification of spline/precision errors in
   Hessians. Displacement, supercell and DOS convergence remain model-specific checks.
 
+### First call of very large systems: pinned host keep prepared beside the call (`cuda-first-115`, #115)
+
+- The host keep's pinned buffer (59 GiB at 10.0M atoms) used to be allocated, first-touched and registered before the
+  first call started (about 3.3 s). It is now allocated at once but touched and registered with `cudaHostRegister` in
+  1 GiB chunks (`TM_HK_CHUNK_MB`) on a background thread (`hk_prog`, up to 16 touch threads, touching chunk k + 1
+  while chunk k registers) while the call runs; each copy to or from the buffer first waits for its slice
+  (`hk_wait`). A chunk that cannot be registered leaves the rest pageable (the copies still work). `TM_DEBUG` prints
+  the touch and register times and how long copies waited. `TM_HK_PROGRESSIVE=0` restores the whole-buffer
+  preparation (A/B). Results are bit-identical (`test_host_keep_prepared_beside_the_call_is_bit_identical`).
+- MACE-OMAT-0 medium fp32 on an A100 80 GB, three calls in one process: 10.0M atoms first call 29.19 -> 28.24 s
+  against 25.7 s for later calls (+13.6% -> +10%; copies waited 0.00 s, registration 3.33 s beside the call). 24.1M
+  atoms was already within the issue's 10% (85.2 s against 80.0 s).
+- What is left of the first call at 10.0M atoms (28.9 s against 25.6 s, job 61476011) is per-process work, not
+  planning: the choosers take 4 ms; model preparation (spline tables 0.55 s, kernel loading) 0.9 s, the arena's
+  `cudaMalloc` (47 GiB) 0.62 s, the first GPU neighbour list 0.5 s more than later ones, Python setup 0.3 s. The
+  issue's 5% at 10M needs those off the first call (open in `TODO.md`).
+
 ### Monte-Carlo barostat without a virial (`md-mcbarostat-117`, #117)
 
 - `turbomace.md.MonteCarloBarostat(pressure, interval=25, max_dv=0.01, adapt=True)` (`md/montecarlo.py`):
@@ -1015,6 +1032,28 @@ in one job (61205476), structure steps per second, mean of two runs (GPU utilisa
   the same process almost none. The L-BFGS step is bit-identical to the unpadded call (CUDA test).
 - Tried and not kept: pipelining the relaxation step (engine call queued before the status is read, undone when a
   rebuild was due). Correct, but slower with a variable cell, where 29% of the steps ask for a rebuild; see TODO.
+
+### Constraints: FixSymmetry in MD, constraints with supported barostats and with `domains=` (all opt-in)
+
+- `FixSymmetry` works in `md`: velocities are averaged over the group after every kick and thermostat stage
+  (equal masses within each orbit are required, `ValueError` otherwise); the temperature counts `3n` less the
+  rank of the group average and, with `fix_com`, only the translations every rotation keeps
+  (`Constraint.free_translations`). New options `angle_tolerance` and supplied fractional
+  `rotations`/`translations`; `repr`/`to_dict` are unchanged when they are not set.
+- `turbomace.constraints.symmetrize` (onto the exact symmetric structure: group-averaged metric, nearest lattice,
+  Reynolds-averaged positions) and `space_group` (moyopy, optional extra `turbomace[symmetry]`). `MDResult` and
+  `RelaxResult` get `symmetry_kept`, `space_group_start`, `space_group_end`, filled only for runs with
+  `FixSymmetry`.
+- Position and bond constraints with supported barostats: after a barostat stage `MDStepper` averages the cell deformation over
+  `FixSymmetry`'s group and moves the positions back onto the constraints from the old ones carried affinely
+  (position constraints in the cell frame, bonds by SHAKE); bond constraints add their virial to the pressure
+  the barostat sees. `CRescale(anisotropic=True)` noise is symmetrised under `FixSymmetry`.
+- Every constraint with `domains=`: `domain_decomposition.md.DomainConstraints` gathers the field by atom id on
+  every rank and applies the single-device constraints (an `N x 3` all-reduce per call), in MD and relax.
+- `MD(model, log_stress=True).run(...)`: the stress tensor in the log (`LOG_STRESS_DTYPE`), off by default.
+- Ported onto the reusable `MD`/`Relaxation` configuration API, retaining deterministic CUDA sums and Monte Carlo
+  retries. Constraints with `MonteCarloBarostat`, restraints with barostats and symmetry with incompatible
+  per-axis barostat state still raise `NotImplementedError`. Runs without these options are unchanged.
 
 ### Per-step overhead of batched MD and relaxation (W4)
 

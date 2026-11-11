@@ -56,7 +56,7 @@ from .._batching import (_atom_budget, _element_groups, _halved_budget,
 from .._driver_graph import EngineReserve, _release_for_optimizer, optimizer_work_bytes
 from .._evaluation import BatchedEvaluator
 from .._segsum import Segments
-from .._simulation import BatchGeometry, _SimulationConfig, has_constraints
+from .._simulation import BatchGeometry, _SimulationConfig
 from ..neighbors import skin_bound
 from .filters import ExpCell, as_cell_filter
 from .optimizers import BFGS, LBFGS, Layout, Optimizer, StepContext
@@ -88,6 +88,12 @@ class RelaxResult:
         that line and evaluated there once more; that move is not counted (``Optimizer.retreat``).
     domain : turbomace.domain_decomposition.DomainSystem or None
         With ``domains``: this rank's part of the run (its atoms in ``domain.atoms``).
+    symmetry_kept : bool or None
+        Only for a structure run with :class:`turbomace.constraints.FixSymmetry`: whether its operations still map
+        the final structure within ``symprec`` (``None`` otherwise, or for a failed structure).
+    space_group_start, space_group_end : tuple or None
+        Only with ``FixSymmetry`` and moyopy installed: ``(number, symbol)`` of the start and the final structure
+        (:func:`turbomace.constraints.space_group`).
     """
 
     atoms: object
@@ -96,6 +102,9 @@ class RelaxResult:
     failed: bool
     steps: int
     domain: Optional[object] = None
+    symmetry_kept: Optional[bool] = None
+    space_group_start: Optional[tuple] = None
+    space_group_end: Optional[tuple] = None
 
 
 @dataclass
@@ -501,7 +510,7 @@ class Relaxation(_SimulationConfig):
         structure) gives each its own. Forces are projected before the convergence test (a fixed atom's force does
         not count) and every step is moved back onto the constraints. With a variable cell only ``FixAtoms``,
         ``FixCom`` and ``FixSymmetry`` (which also symmetrises the cell) are implemented, acting in the reference
-        frame of the cell; with ``domains`` none (``NotImplementedError``).
+        frame of the cell. With ``domains``, constraint fields are gathered on every rank.
     """
 
     def __init__(
@@ -618,12 +627,6 @@ class Relaxation(_SimulationConfig):
         if domains is not None:
             from ..domain_decomposition.relax import _DomainRelaxRun
 
-            if has_constraints(constraints, structures):
-                raise NotImplementedError(
-                    "constraints with domains= are not implemented (one structure over many GPUs); "
-                    "pass constraints=[] to ignore the structure's ASE constraints"
-                )
-
             if max_atoms is not None or max_systems is not None or serial_atoms is not None:
                 raise ValueError(
                     "max_atoms / max_systems / serial_atoms are batch limits; domains= runs one structure"
@@ -641,6 +644,7 @@ class Relaxation(_SimulationConfig):
                 gather=gather,
                 halo_buffer_mb=halo_buffer_mb,
                 balance=True if balance else None,
+                constraints=constraints,
             ).run()
         structures, single = _structure_list(structures)
         # anything with the TurboMACE evaluation interface (compute_torch, species_of, r_max) is accepted
@@ -708,6 +712,7 @@ class Relaxation(_SimulationConfig):
         finally:
             EngineReserve(tm, dev).close()
         stats.wall = time.perf_counter() - t0
+        cons_mod.annotate_symmetry(results, structures, bound)
         out = results[0] if single else results
         return (out, stats) if return_stats else out
 
@@ -800,6 +805,7 @@ class _BatchedRelaxRun:
                     ):  # the finished systems are gathered and copied beside the next steps (no sync, no ASE yet)
                         which = [k for k, d in enumerate(done) if d]
                         keep = [k for k, d in enumerate(done) if not d]
+                        pos, cell = _geometry(batch)
                         idx = _stash(batch, which, keep, pos, cell, pending, self.dev)
                     else:
                         self.harvest(batch, [k for k, d in enumerate(done) if d])

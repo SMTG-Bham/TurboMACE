@@ -15,6 +15,7 @@ dependencies = ["numpy>=1.24", "safetensors>=0.4"]
 export = ["torch>=2.3", "mace-torch>=0.3.10"]
 ase = ["ase>=3.23"]
 torchsim = ["torch>=2.3", "torch-sim-atomistic>=0.5"]
+symmetry = ["moyopy>=0.4"]
 test = ["pytest", "ase>=3.23", "vesin>=0.3", "torch>=2.3", "mace-torch>=0.3.10"]
 
 [project.scripts]
