@@ -140,6 +140,8 @@ class _Item:
     cell_ref: Optional[np.ndarray] = None  # the input cell (anisotropic NpT keeps the box's orientation to it)
     steps_done: int = 0
     comp_state: Optional[list] = None  # per ensemble component: {name: this structure's rows} (state_tags)
+    rng_state: Optional[torch.Tensor] = None  # generator state before an interrupted single-structure step
+    eval_state: Optional[tuple] = None  # host energy/forces/virial/volume retained across an NpT retry
     cons: list = field(default_factory=list)  # [(constraint, data)] (turbomace.constraints)
     com: bool = True  # fix_com applies (no constraint anchors the structure)
     log: list = field(default_factory=list)
@@ -490,7 +492,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     reserve, res_steps = EngineReserve(tm, dev), _reserve_steps(sync_max)
     oom_at = {}  # structure index -> completed step of its last out-of-memory retry
 
-    def retry_alone(it):
+    def retry_alone(it, rng_state, eval_state=None):
         """A batch of one structure ran out of memory: free the engine's workspace and torch's cache and take the
         structure again from its last completed step, once per step (#114: 15.9M atoms fp32 ran out of memory at the
         first skin rebuild, with 3 GiB free beside the workspace, and the structure was reported failed). The retry
@@ -498,9 +500,11 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         if oom_at.get(it.index) == it.steps_done:
             return False
         oom_at[it.index] = it.steps_done
+        it.rng_state = rng_state
+        if eval_state is not None:
+            it.eval_state = tuple(None if t is None else t.cpu().numpy().copy() for t in eval_state)
         if hasattr(tm, "engine") and hasattr(tm.engine, "release_workspace"):
             tm.engine.release_workspace()
-        torch.cuda.empty_cache()
         queue.appendleft(it)
         return True
     # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
@@ -669,13 +673,18 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         del b.logs[n_logs:]
         del b.frames[n_frames:]
 
-    while queue:
-        b = _Batch(_admit(queue, budget, max_systems), dev, tm.species_of, cfg)
+    def run_batch(items):
+        # A separate frame releases the batch, step graphs and snapshots before the next batch is allocated.
+        b = _Batch(items, dev, tm.species_of, cfg)
         stats.batches += 1
         stats.batch_atoms.append(b.n_atoms)
         gen = torch.Generator(device=dev)
         gen.manual_seed(cfg["seed"] * 1_000_003 + stats.batches)
+        if b.S == 1 and b.items[0].rng_state is not None:
+            gen.set_state(b.items[0].rng_state)
+            b.items[0].rng_state = None
         b.gen = gen
+        rng_before_step, eval_before_step = gen.get_state(), None
         b.rb_cache = {"nl": {}, "ref": {}}  # host preparation of the rebuilds of a fixed cell (build_graph)
         cfg["plan_safety"] = _plan_safety(b.n_atoms)
         b.x0.copy_(b.pos)
@@ -690,12 +699,19 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             stats.oom_retries += 1
             if b.S == 1:
                 it0 = to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
-                if not retry_alone(it0):
+                if not retry_alone(it0, rng_before_step):
                     finish(it0, True)
-                continue
+                return True
             requeue(b, _halved_budget(b.n_atoms))
-            torch.cuda.empty_cache()
-            continue
+            return True
+        if b.S == 1 and b.items[0].eval_state is not None:
+            # Post-step barostats rescale the cell without recomputing forces. Rebuilding the graph must not replace
+            # those retained outputs, which the next half kick uses, or round the saved volume differently.
+            for dst, src in zip((b.energy, b.forces, b.W, b.volume), b.items[0].eval_state):
+                if dst is not None and src is not None:
+                    dst.copy_(torch.from_numpy(src))
+            b.bad = _bad_of(b)
+            b.items[0].eval_state = None
         if b.step == 0 and not any(it.log for it in b.items):  # a fresh start (not a requeued batch)
             record(b)
         outcome = "done"
@@ -739,7 +755,8 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                     sg_on = False
                     sg = None
                     continue
-                gst0 = b.gen.get_state() if b.gen is not None else None
+                rng_before_step = b.gen.get_state()
+                gst0 = rng_before_step
                 sg.pre()
                 nxt = b.step + 1
                 log_now = nxt % log_every == 0 or nxt == steps
@@ -782,6 +799,8 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                     b.gen.set_state(gst0)
                 b.bad = None
             if k == 1:  # one step, one sync
+                rng_before_step = b.gen.get_state()
+                eval_before_step = (b.energy, b.forces, b.W, b.volume) if varies_cell else None
                 b.x0.copy_(b.pos)
                 b.v0.copy_(b.vel)
                 b.c0.copy_(b.cell)
@@ -813,6 +832,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                         raise
                     outcome = "oom"
                     break
+                eval_before_step = None
                 finish_step(b, nxt, log_now)
                 if speculate:
                     last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if status[0] else float(status[2]),
@@ -880,6 +900,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                     del b.logs[n_logs[fail]:]
                     del b.frames[n_frames[fail]:]
                     if outcome == "oom":
+                        rng_before_step = b.gen.get_state()
                         break
                     stats.replays += 1
                     single = True
@@ -944,10 +965,15 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             stats.oom_retries += 1
             if b.S == 1:
                 it0 = to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
-                if not retry_alone(it0):
+                if not retry_alone(it0, rng_before_step, eval_before_step):
                     finish(it0, True)
             else:
                 requeue(b, _halved_budget(b.n_atoms))
+        return outcome == "oom"
+
+    while queue:
+        if run_batch(_admit(queue, budget, max_systems)):
+            # The failed batch's live allocations are gone; return cached blocks before rebuilding.
             torch.cuda.empty_cache()
 
 

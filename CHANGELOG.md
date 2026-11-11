@@ -24,6 +24,11 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   engine's workspace and takes the structure again from its last completed step, once per step
   (`retry_alone`; same trajectory, NVE bit for bit in `test_cuda_md_single_structure_retries_an_out_of_memory_call`);
   15.9M atoms then ran 16 steps with 3 rebuilds (job 61450638).
+- MD OOM recovery releases the old batch, CUDA step graphs and snapshots before allocating the replacement batch;
+  engine reservations hold a weak batch reference. The retry restores the pre-step torch generator state, including
+  stochastic thermostats; NpT also keeps its retained pre-rescaling forces, virial, energy and volume. CPU regression
+  tests cover NVE, Langevin, Bussi, GJF and NpT, initial and mid-run failures,
+  torch/hash noise, speculative chunks, batch lifetimes and repeated failure. The CUDA recovery test also checks Langevin and NpT.
 - MD chunk reservation (`TM_MD_RESERVE_STEPS`, default 0): 4 reserved steps at 15.9M atoms gave chunks of 4 instead of 1
   but cost about 10% per step (smaller tiles), and the first rebuild then ran out of memory even after the retry. At
   ~45 s per step a speculative chunk saves nothing, so it stays off; #114's "chunks of at least 4 steps at 16M atoms"

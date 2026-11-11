@@ -14,7 +14,7 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from ase.md.verlet import VelocityVerlet
 
 from support.relax_helpers import LJCalculator, LJModel, thermal_argon as argon
-from turbomace.md import LOG_DTYPE, NVE, NVT, Bussi, Langevin, md
+from turbomace.md import LOG_DTYPE, NPT, NVE, NVT, Bussi, CRescale, Langevin, md
 
 torch.set_default_dtype(torch.float64)
 
@@ -507,10 +507,12 @@ def test_cuda_md_chunks_follow_the_free_memory(synthetic, monkeypatch):
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
 @pytest.mark.parametrize("at_call", [1, 6])
-def test_cuda_md_single_structure_retries_an_out_of_memory_call(synthetic, monkeypatch, at_call):
+@pytest.mark.parametrize("ensemble", [NVE(), NVT(Langevin()), NPT(Langevin(), CRescale())],
+                         ids=["nve", "langevin", "npt"])
+def test_cuda_md_single_structure_retries_an_out_of_memory_call(synthetic, monkeypatch, at_call, ensemble):
     """A batch of one structure that runs out of memory (#114: 15.9M atoms fp32 at its first skin rebuild, 3 GiB free
     beside the engine's workspace) is not reported failed: the driver frees the workspace and takes the structure again
-    from its last completed step, so the run ends with the trajectory of an uninterrupted one (NVE: bit for bit). A
+    from its last completed step, so NVE, Langevin and NpT end bit for bit with an uninterrupted run. A
     second out-of-memory error at the same step still fails it."""
     from support.helpers import sample_structures
     from turbomace import load
@@ -518,7 +520,7 @@ def test_cuda_md_single_structure_retries_an_out_of_memory_call(synthetic, monke
     monkeypatch.setenv("TM_MD_SYNC", "1")  # one evaluation per step (an OOM inside a chunk only shortens the chunks)
     a = [s for s in sample_structures() if s.pbc.all()][0] * (3, 3, 3)
     tm = load(synthetic, device="cuda", precision="fp64")
-    ref = md([a], tm, ensemble=NVE(), timestep=1.0, steps=12, temperature=600, skin=0.1, log_interval=3, seed=2)[0]
+    ref = md([a], tm, ensemble=ensemble, timestep=1.0, steps=12, temperature=600, skin=0.1, log_interval=3, seed=2)[0]
     orig = tm.compute_torch
     calls = {"n": 0, "failing": {at_call}}
 
@@ -529,13 +531,14 @@ def test_cuda_md_single_structure_retries_an_out_of_memory_call(synthetic, monke
         return orig(*args, **kw)
 
     monkeypatch.setattr(tm, "compute_torch", flaky)
-    got, st = md([a], tm, ensemble=NVE(), timestep=1.0, steps=12, temperature=600, skin=0.1, log_interval=3, seed=2,
+    got, st = md([a], tm, ensemble=ensemble, timestep=1.0, steps=12, temperature=600, skin=0.1, log_interval=3, seed=2,
                  return_stats=True)
     got = got[0]
     assert st.oom_retries == 1 and not got.failed and got.steps == 12
     assert np.array_equal(got.atoms.positions, ref.atoms.positions)
     assert np.array_equal(got.atoms.get_velocities(), ref.atoms.get_velocities())
+    assert np.array_equal(got.atoms.cell.array, ref.atoms.cell.array)
     assert got.log.tobytes() == ref.log.tobytes()
     calls["n"], calls["failing"] = 0, {at_call, at_call + 1}  # the retry of the same step runs out of memory too
-    got = md([a], tm, ensemble=NVE(), timestep=1.0, steps=12, temperature=600, skin=0.1, log_interval=3, seed=2)[0]
+    got = md([a], tm, ensemble=ensemble, timestep=1.0, steps=12, temperature=600, skin=0.1, log_interval=3, seed=2)[0]
     assert got.failed

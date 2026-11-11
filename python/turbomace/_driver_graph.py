@@ -1,6 +1,7 @@
 """Neighbour-graph ownership and shift lifetime shared by MD and relaxation drivers."""
 
 import os
+import weakref
 
 import torch
 
@@ -84,8 +85,9 @@ class EngineReserve:
         if not self.active(n_atoms):
             self.set(0)
             return
-        if key is not self.key:
-            self.key, self.need, self.base = key, int(need), torch.cuda.memory_reserved(self.device)
+        # Bookkeeping must not keep the old batch's device tensors alive through a retry or refill.
+        if self.key is None or self.key() is not key:
+            self.key, self.need, self.base = weakref.ref(key), int(need), torch.cuda.memory_reserved(self.device)
         taken = torch.cuda.memory_reserved(self.device) - self.base
         self.set(max(0, self.need - taken))
 
