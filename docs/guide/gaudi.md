@@ -82,12 +82,15 @@ normalisation, ZBL and element-pair radial tables are evaluated on the host in f
 - Programs: one radial op (Bessel, Gaussian or Chebyshev basis; no distance transform, Agnesi or Soft;
   element-pair radial inputs), harmonics up to l = 3, any correlation order, hidden irreps up to l = 2, any
   number of layers, element-dependent or agnostic contractions, density normalisation, ZBL, NonLinear (gate)
-  blocks with scalar and gate counts that are multiples of 64, linear biases. `check_program()` lists what a
-  program needs that is missing.
+  blocks with scalar and gate counts that are multiples of 64, linear biases, joint (charge/spin) embeddings
+  (features from `atoms.info`, or `features=` in `compute_graph`/`compute_torch`), convs of up to 512 channels
+  (symmetric contractions and linears may be wider). `check_program()` lists what a program needs that is
+  missing.
 - Channel counts that are not a multiple of 64 run zero-padded to the next multiple (exact; MACE-OFF23 small
   computes 128 channels for its 96), except in gates.
-- Not yet: attention blocks, joint (charge/spin) embeddings (MACE-OMOL), polar models, element-dependent
-  linears with a bias. Element-pair radials run on the R0 path only (no factorised hidden layers).
+- Not yet: attention blocks, convs wider than 512 channels (MACE-OMOL-0 extra large), polar models,
+  element-dependent linears with a bias. Element-pair radials run on the R0 path only (no factorised hidden
+  layers).
 - No dispersion and no polar or charge/spin inputs. The torch-sim wrapper accepts the model but has not been
   run on a card yet.
 - One card per process. No per-atom virials yet. `memory_report()` lists the device buffers and

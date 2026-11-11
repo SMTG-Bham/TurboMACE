@@ -639,7 +639,7 @@ def zbl_edges(a: dict, r: np.ndarray, el_s: np.ndarray, el_r: np.ndarray):
 
 # op kinds GaudiModel runs (on the card, or on the host once per element set for element-only values)
 SUPPORTED_OPS = {"embed", "linear", "elem_linear", "add", "act", "radial", "conv", "symcon", "energy", "zbl",
-                 "edge_sum", "node_div", "gate"}
+                 "edge_sum", "node_div", "gate", "node_input"}
 SUPPORTED_ACTS = {"silu", "sigmoid", "tanh", "identity", "none", None}
 
 
@@ -694,7 +694,7 @@ def pad_channels(program: Program) -> Program:
                 P.update((op.inputs[0], op.output))
                 changed = True
     ok_read = {"linear", "elem_linear", "conv", "symcon", "add", "act", "node_div"}
-    ok_write = {"embed", "linear", "elem_linear", "conv", "symcon", "add", "act", "node_div"}
+    ok_write = {"embed", "linear", "elem_linear", "conv", "symcon", "add", "act", "node_div", "node_input"}
     for op in ops:
         if (op.output in P and op.op not in ok_write) or (op.op not in ok_read and any(x in P for x in op.inputs)):
             return program
@@ -781,6 +781,8 @@ def pad_channels(program: Program) -> Program:
                 if f"w{b}" in op.params:
                     w = np.asarray(T[op.params[f"w{b}"]])
                     put(op2, f"w{b}", np.pad(w, [(0, 0)] * (w.ndim - 1) + [(0, _up64(w.shape[-1]) - w.shape[-1])]))
+        elif op.op == "node_input" and op.output in P:  # the host writes the real columns (_node_input_host)
+            a["irreps_out"] = pad_irreps(a["irreps_out"])
         elif op.op == "embed" and op.output in P:
             a["irreps_out"] = pad_irreps(a["irreps_out"])
             t = np.asarray(T[op.params["table"]])
@@ -812,8 +814,9 @@ def check_program(program) -> List[str]:
         program = Program.load(program)
     program = pad_channels(program)  # channel counts not a multiple of 64 run zero-padded (#158)
     why = []
-    if program.meta.get("embedding"):
-        why.append("joint embedding (charge, spin, ...)")
+    for op in program.ops:
+        if op.op == "node_input" and op.attrs.get("slot") != "joint_embedding":
+            why.append(f"{op.output}: node_input slot {op.attrs.get('slot')}")
     if int(program.meta.get("sh_lmax", 0)) > 3:
         why.append(f"harmonics above l = 3 (sh_lmax {program.meta['sh_lmax']})")
     kinds = sorted({op.op for op in program.ops} - SUPPORTED_OPS)
@@ -850,6 +853,8 @@ def check_program(program) -> List[str]:
                 why.append(f"{op.output}: symmetric-contraction blocks of several multiplicities {sorted(muls)}")
             if any(m % 64 for m in muls):
                 why.append(f"{op.output}: {op.op} channel count {sorted(muls)} is not a multiple of 64")
+            if op.op == "conv" and max(muls) > 512:  # the receiver pass's per-channel state exceeds the TPC's VLM
+                why.append(f"{op.output}: conv with {max(muls)} channels (at most 512, #189)")
     return list(dict.fromkeys(why))
 
 
@@ -967,6 +972,8 @@ class GaudiModel:
         self.host_ops: Dict[str, object] = {}  # outputs computed on the host (ZBL), see _host_terms
         self.edge_sums: Dict[str, object] = {}  # density sums (edge_sum) evaluated on the host for node_div
         self._nd: Dict[str, tuple] = {}  # per node_div of the current call: host data for its rho gradient
+        self.node_inputs: Dict[str, object] = {}  # node_input ops (joint embedding), fed by set_features
+        self._feats, self._feat_sys = None, None  # this call's model features and system index per sorted node
         self.convs: Dict[str, GaudiConv] = {}
         dev = [op for op in ops if op.output not in self.species_vals]
         i = 0
@@ -1006,6 +1013,9 @@ class GaudiModel:
                 self.edge_sums[op.output] = op
             elif op.op == "node_div":
                 self.steps.append(("node_div", op, None, op.inputs[0]))
+            elif op.op == "node_input":  # per-node features from the host (joint embedding, _node_input_host)
+                self.node_inputs[op.output] = op
+                self.steps.append(("node_input", op, None, None))
             elif op.op == "gate":
                 a, src = op.attrs, bmeta[op.inputs[0]]
                 gated = [(src[bi][0], 2 * src[bi][1] + 1, goff) for bi, _, goff in a["gated"]]
@@ -1267,6 +1277,8 @@ class GaudiModel:
         self.g = {"N": N, "E": E, "E_real": E_real, "nch": len(chunks) - 1, "nnch": len(nchunks) - 1}
         if self.edge_sums:
             self._node_div_host(out, N, E_real)  # needs self.g (row layout)
+        if self.node_inputs:
+            self._node_input_host(N)
         # small uploads from pinned copies (queued on stream 0, so a step can be recorded), then the large ones
         self.dNchunks = self._put_async("nchunks", nchunks)
         self.dSpc = self._put_async("spc", species.astype(np.int32))
@@ -1681,6 +1693,8 @@ class GaudiModel:
                 vals[op.output], slopes[op.output] = dst, sl
             elif kind == "node_div":
                 vals[op.output] = self._node_div_fwd(op, obj, vals[op.inputs[0]])
+            elif kind == "node_input":
+                vals[op.output] = self._put_async(f"nin:{op.output}", self._nin_host[op.output])
             elif kind == "gate":
                 vals[op.output] = self._gate_fwd(op, obj, vals[op.inputs[0]])
             elif kind == "energy":  # queued download; the energy is assembled after the backward is queued
@@ -1707,7 +1721,7 @@ class GaudiModel:
         n_acc = [0]
 
         def acc(name, addr):
-            if addr is None or name in self.species_vals:
+            if addr is None or name in self.species_vals or name in self.node_inputs:
                 return
             if name not in grads:
                 grads[name] = addr
@@ -1851,6 +1865,36 @@ class GaudiModel:
             off = self._boff(name, b) * 4
             self.rt.launch(self.rt.node(self._row_scale_kernel(C), sp, sc,
                                         [([C, R], "f32"), ([R], "f32"), ([C, R], "f32")], 2), [x + off, sa + st * 4, dst + off])
+
+    def set_features(self, system: Optional[np.ndarray], n_systems: int, features=None) -> None:
+        """Model features (charge, spin, ...; see turbomace.embedding.joint_embedding) of the next call, with
+        ``system`` the system index of each node in the device graph's element-sorted order (real nodes)."""
+        self._feats = ({k: (v.detach().cpu().numpy() if hasattr(v, "detach") else np.asarray(v))
+                        for k, v in (features or {}).items()}, int(n_systems))
+        self._feat_sys = None if system is None else np.asarray(system, np.int64)
+
+    def _node_input_host(self, N: int) -> None:
+        """Per-node features of every node_input (the joint embedding) into the pinned buffer its device copy
+        reads, in _upload (replayed plans rerun it): device order, padded nodes zero, padded channels zero."""
+        from ..embedding import joint_embedding
+
+        feats, S = self._feats if self._feats is not None else ({}, 1)
+        sys_ = self._feat_sys
+        sel = self._node_sel
+        n_real = len(sel) if sel is not None else N
+        if sys_ is None or len(sys_) != n_real:
+            sys_ = np.zeros(n_real, np.int64)
+        self._nin_host = {}
+        for name, op in self.node_inputs.items():
+            if op.attrs.get("slot") != "joint_embedding":
+                raise NotImplementedError(f"node_input slot {op.attrs.get('slot')}")
+            hx = joint_embedding(self.program, sys_, S, feats)
+            C = self.bmeta[name][0][0]
+            buf = self._pinned(f"put:nin:{name}", N * C, np.float32).reshape(N, C)
+            buf[:] = 0.0
+            rows = sel if sel is not None else slice(None)
+            buf[rows, : hx.shape[1]] = hx
+            self._nin_host[name] = buf
 
     def _node_div_host(self, out: dict, N: int, E: int) -> None:
         """Host part of every node_div of this call: rho (sum over the node's edges of a radial column), den = a rho + b
@@ -2093,6 +2137,10 @@ class GaudiModel:
         from ..model import _atoms_sequence
 
         atoms_list, single = _atoms_sequence(atoms_list)
+        if self.node_inputs:
+            from ..embedding import features_from_atoms
+
+            self.set_features(None, len(atoms_list), features_from_atoms(self.program, atoms_list))
         cells = [np.asarray(a.cell.array, np.float64) for a in atoms_list]
         pbcs = [np.asarray(a.pbc, bool) for a in atoms_list]
         if len(atoms_list) == 1:
@@ -2211,8 +2259,10 @@ class GaudiModel:
         (``check_geometry`` is accepted for compatibility)."""
         import torch
 
-        if features is not None or total_spins is not None or external_fields is not None:
-            raise NotImplementedError("model features and polar inputs are not supported by the Gaudi backend")
+        if total_spins is not None or external_fields is not None:
+            raise NotImplementedError("polar inputs are not supported by the Gaudi backend")
+        if features is not None and not self.node_inputs:
+            raise ValueError("features given to a model without a joint embedding")
         if sender is None or receiver is None or shifts is None:
             raise NotImplementedError("engine-owned graphs (sender=receiver=shifts=None) are not supported on hpu")
 
@@ -2241,7 +2291,7 @@ class GaudiModel:
                 c = host(cells, np.float64).reshape(-1, 3, 3)
                 sh = np.einsum("ei,eij->ej", sh.astype(np.float64), c[sys_[rcv]])
             self._shift_cache = (key, shifts, sh)
-        res = self._compute_arrays(pos, sp, sys_, snd, rcv, sh, S, int(version), forces, virial, node_energy)
+        res = self._compute_arrays(pos, sp, sys_, snd, rcv, sh, S, int(version), forces, virial, node_energy, features)
         return {k: torch.from_numpy(v) for k, v in res.items()}
 
     def compute_graph(self, g, forces: bool = True, virial: bool = True, node_energy: bool = False,
@@ -2249,21 +2299,24 @@ class GaudiModel:
         """:meth:`turbomace.TurboMACE.compute_graph` on the card: a prebuilt ``turbomace.model.Graph``
         (input atom order, any edge order, Cartesian shifts) to float64 arrays ``energy`` (S,),
         ``forces`` (N, 3), ``dE_dstrain`` (S, 3, 3) and ``node_energy`` (N,) as requested."""
-        if features is not None:
-            raise NotImplementedError("model features are not supported by the Gaudi backend")
+        if features is not None and not self.node_inputs:
+            raise ValueError("features given to a model without a joint embedding")
         f64, i32 = np.float64, np.int32
         return self._compute_arrays(np.ascontiguousarray(g.positions, f64).reshape(-1, 3),
                                     np.ascontiguousarray(g.species, i32), np.ascontiguousarray(g.system, np.int64),
                                     np.ascontiguousarray(g.sender, i32), np.ascontiguousarray(g.receiver, i32),
                                     np.ascontiguousarray(g.shifts, f64).reshape(-1, 3), int(g.n_systems),
-                                    int(getattr(g, "version", -1)), forces, virial, node_energy)
+                                    int(getattr(g, "version", -1)), forces, virial, node_energy, features)
 
-    def _compute_arrays(self, pos, sp, sys_, snd, rcv, sh, S, version, forces, virial, node_energy) -> dict:
+    def _compute_arrays(self, pos, sp, sys_, snd, rcv, sh, S, version, forces, virial, node_energy,
+                        features=None) -> dict:
         """compute_torch / compute_graph on host arrays (model species, Cartesian shifts)."""
         N = len(pos)
         if not (len(sp) == N and len(sys_) == N and len(snd) == len(rcv) == len(sh)):
             raise ValueError("inconsistent positions, species, system or edge array lengths")
         perm, sp_sorted, up = self._graph_edges_host(pos, sp, snd, rcv, sh, version=version)
+        if self.node_inputs:
+            self.set_features(sys_[perm], S, features)
         node_e, F, W = self._step(up, sp_sorted, forces or virial)
         if self._node_sel is not None:
             node_e, F, W = (x[self._node_sel] if x is not None else None for x in (node_e, F, W))
@@ -2300,6 +2353,7 @@ class GaudiModel:
 
     def _finish(self, perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single):
         B = len(cells)
+        self._feat_sys = system  # sorted order, real nodes (joint embedding)
         node_e, F, W = self._step(up, sp, forces or stress)
         if self._node_sel is not None:  # padded graph (_pad_nodes): the real nodes only
             sel = self._node_sel

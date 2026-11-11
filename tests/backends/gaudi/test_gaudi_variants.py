@@ -28,9 +28,7 @@ TOL_E, TOL_F = 2e-5, 2e-4  # eV/atom, eV/A (G2 targets, fp32 on the card against
 # Chebyshev: |E| ~ 1e31 eV), so the gate is the larger of the targets and 3x the CPU fp32 engine's own error.
 FP32_FACTOR = 3.0
 # not supported yet, with the issue that adds each (the reasons come from check_program)
-REJECTED = {
-    "att": "edge_mlp (attention)", "att_mixed": "edge_mlp (attention)", "embedding": "#162", "embedding_density": "#162",
-}
+REJECTED = {"att": "edge_mlp (attention)", "att_mixed": "edge_mlp (attention)"}
 # at their own width (gates are not padded: scalar and gate counts must be multiples of 64)
 REJECTED_NARROW = {"nonlinear": "gate of 16 scalars", "nonlinear_mixed": "gate of 16 scalars"}
 
@@ -103,6 +101,34 @@ def test_plan_replay_new_geometry(name):
         assert abs(r["energy"] - c["energy"]) < TOL_E * len(at)
         assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
         assert np.abs(r["stress"] - c["stress"]).max() < TOL_E
+
+
+@pytest.mark.parametrize("name", ["embedding", "embedding_density"])
+def test_joint_embedding_features(name):
+    """Joint (charge/spin) embeddings: per-structure features from atoms.info, batches of different charges, and
+    replayed launch plans whose features change between calls of the same geometry (#162)."""
+    import turbomace as tm
+    from support.helpers import sample_structures
+    from turbomace.gaudi.model import GaudiModel
+
+    prog = _program(name)
+    cpu, g = tm.load(prog, device="cpu"), GaudiModel(prog)
+    for at in sample_structures():
+        energies = []
+        for info in ({}, {"total_charge": 1.0, "total_spin": 2.0}, {"total_charge": -1.0}, {}):
+            a = at.copy()
+            a.info.update(info)
+            r, c = g.compute(a), cpu.compute(a)
+            assert abs(r["energy"] - c["energy"]) < TOL_E * len(a)
+            assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
+            energies.append(c["energy"])
+        assert len({round(e, 6) for e in energies}) == 3  # the features change the energy
+    ats = [at.copy() for at in sample_structures()]
+    for k, a in enumerate(ats):
+        a.info["total_charge"] = float(k - 1)
+    r, c = g.compute(ats), cpu.compute(ats)
+    assert np.abs(np.asarray(r["energy"]) - np.asarray(c["energy"])).max() < TOL_E * min(len(a) for a in ats)
+    assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
 
 
 def test_mp_family_combination():

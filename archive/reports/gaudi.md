@@ -580,6 +580,15 @@ bytes) while 96 channels happen to stay aligned. The test matrix (`tests/backend
 runs every synthetic variant at its own width and at 64 channels against the fp64 CPU engine, with a gate of
 3x the CPU fp32 engine's error for random-weight models that are themselves float32-sensitive.
 
+Joint (charge/spin) embeddings (`node_input`): the host evaluates `turbomace.embedding.joint_embedding` per call
+in `_upload` into a pinned buffer that the forward pass copies to the card (so replayed plans see new features),
+padded nodes and channels zero. Wide convs: the receiver pass keeps 16 U vectors per 64-channel block in VLM,
+so a 1024-channel conv (MACE-OMOL-0 extra large, first layer) needs 64 KB and fails to compile ("Too many vector
+spills"); 512 channels pass (1.6e-8 eV/atom on a synthetic 512x0e model).
+
+MACE-OFF23 small speed (water boxes, warm calls): 192 atoms 1.35 ms, 1,536 atoms 5.05 ms, 12,288 atoms 21.0 ms,
+98,304 atoms 150 ms (655k atom-steps/s; r_max 4.5 Å, so fewer neighbours than MP-0 at 6 Å).
+
 MACE-MH-1 (omat_pbe): 2e-7 eV/atom and 3e-6 eV/Å; 404 atoms 8.1 ms, 1,812 atoms 30.1 ms, 7,212 atoms 117 ms
 per call (62k atom-steps/s, against 306k for MP-0 medium). The host terms are the rest of the gap: rho
 (about 22 ms at 7,212 atoms), the per-pair spline gathers and ZBL. MACE-OFF23 small (96 channels run as 128):
