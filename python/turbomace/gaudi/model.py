@@ -489,8 +489,6 @@ class GaudiLinear:
         self.m = model
         rt = model.rt
         a = op.attrs
-        if a.get("bias_blocks"):
-            raise NotImplementedError("linear with bias on the card")
         self.per_elem = op.op == "elem_linear"
         self.in_l = list(in_l) if in_l is not None else [l for _, l, _ in a["irreps_in"]]
         self.out_l = [l for _, l, _ in a["irreps_out"]]
@@ -515,6 +513,10 @@ class GaudiLinear:
         self.eoff_out = np.concatenate([[0], np.cumsum([(2 * l + 1) * c for l, c in zip(self.out_l, self.Co)])]).astype(int)
         self.k_add = rt.kernel(gen_node.generate_add(2))
         self.k_zero = rt.kernel(gen_node.generate_fill(0.0))
+        # bias of output blocks (forward only: a bias does not change the input gradient)
+        self.bias = [(bo, self.buf.put(f"bias{bo}", np.asarray(model.program.tensors[op.params[f"b{bo}"]], np.float32)
+                                       .reshape(-1)), rt.kernel(gen_node.generate_bias_add(self.Co[bo])))
+                     for bo in a.get("bias_blocks", [])]
 
     def _gemm(self, x: int, W: int, dst: int, l: int, K: int, Nc: int, tb: bool) -> None:
         """dst rows = x rows @ op(W) over the rows of one irreps block (per element if needed)."""
@@ -554,6 +556,11 @@ class GaudiLinear:
                 parts.append(ta)
             if len(js) > 1:
                 self._sum(parts, dst, M * Co)
+        for bo, ba, kb in self.bias:
+            R, Co = N * (2 * self.out_l[bo] + 1), self.Co[bo]
+            sp, sc = gen_node.row_space(R)
+            self.m.rt.launch(self.m.rt.node(kb, sp, sc, [([Co, R], "f32"), ([Co], "f32")], 2),
+                             [out + N * int(self.eoff_out[bo]) * 4, ba])
         return out
 
     def backward_dev(self, ga: int) -> int:
@@ -659,8 +666,8 @@ def check_program(program) -> List[str]:
     for op in program.ops:
         if op.output in species:
             continue  # evaluated on the host once per element set
-        if op.op in ("linear", "elem_linear") and op.attrs.get("bias_blocks"):
-            why.append(f"{op.output}: linear with bias")
+        if op.op == "elem_linear" and op.attrs.get("bias_blocks"):
+            why.append(f"{op.output}: element-dependent linear with bias")
         if op.op == "act" and op.attrs.get("fn") not in SUPPORTED_ACTS:
             why.append(f"{op.output}: activation {op.attrs.get('fn')}")
         if op.op == "gate":

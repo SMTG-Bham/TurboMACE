@@ -29,9 +29,7 @@ TOL_E, TOL_F = 2e-5, 2e-4  # eV/atom, eV/A (G2 targets, fp32 on the card against
 FP32_FACTOR = 3.0
 # not supported yet, with the issue that adds each (the reasons come from check_program)
 REJECTED = {
-    "bias_readout_multihead": "#162",
-    "nonlinear_mixed": "#162", "att": "edge_mlp (attention)", "att_mixed": "edge_mlp (attention)",
-    "embedding": "#162", "embedding_density": "#162",
+    "att": "edge_mlp (attention)", "att_mixed": "edge_mlp (attention)", "embedding": "#162", "embedding_density": "#162",
 }
 
 
