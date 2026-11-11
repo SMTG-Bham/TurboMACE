@@ -668,8 +668,10 @@ class _BatchedMDRun:
         self.traj_every = self.cfg["traj_interval"]
         sync_max = _sync_interval(self.kind)
         # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
-        # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph)
-        self.virial_always = self.kind == "cuda"
+        # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph).
+        # Trial-evaluating components already switch to energy-only calls; honour their virial requirement so the
+        # Monte-Carlo barostat only computes stress for logging and the final result.
+        self.virial_always = self.kind == "cuda" and not self.evaluates
         self.rb_cache = not self.varies_cell and _rebuild_cache_on()
         self.evaluator = BatchedEvaluator(
             self.tm, self.structures, self.r_list, self.stats, fixed_cell=not self.varies_cell
@@ -859,6 +861,9 @@ class _BatchedMDRun:
                 log_now = nxt % log_every == 0 or nxt == steps
                 try:
                     self.evaluate(b, bool(status[0]), b.any_periodic and (log_now or needs_virial))
+                    # Include trial moves and their accepted-force evaluations in the same retry boundary. Keep
+                    # the pre-step outputs until these finish; a retry must replay the entire step, including RNG.
+                    self.after_forces(b, log_now)
                 except RuntimeError as exc:
                     if not _is_cuda_oom(self.kind, exc):
                         raise
@@ -960,6 +965,7 @@ class _BatchedMDRun:
                         if fail is not None:
                             break
                     probe = self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False)
+                    self.after_forces(b, log_now)
                     self.finish_step(b, nxt, log_now)
             except RuntimeError as exc:
                 if not _is_cuda_oom(self.kind, exc):
@@ -1153,8 +1159,8 @@ class _BatchedMDRun:
             self.queue.appendleft(it)
         self.budget = budget_now
 
-    def finish_step(self, b, nxt, log_now):
-        """Second half kick and post-step components, counters, log row and trajectory frame of step ``nxt``."""
+    def after_forces(self, b, log_now):
+        """Second half kick and post-step components, including any evaluations they request."""
         self.stepper.after_forces(b)
         pend = getattr(b, "forces_pending", None)
         if pend is not None:  # a component moved some systems (an accepted Monte-Carlo volume move): new forces
@@ -1162,6 +1168,9 @@ class _BatchedMDRun:
             if bool(pend.any()):
                 rebuild = self.cfg["skin"] <= 0 or not bool(self.bound_of(b) < self.cfg["skin"])
                 self.evaluate(b, rebuild, b.any_periodic and (log_now or self.stepper.needs_virial))
+
+    def finish_step(self, b, nxt, log_now):
+        """Commit the completed step's counters, log row and trajectory frame."""
         b.step = nxt
         self.stats.steps += 1
         self.stats.atom_steps += b.n_atoms

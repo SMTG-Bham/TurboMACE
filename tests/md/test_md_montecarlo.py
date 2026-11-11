@@ -155,7 +155,7 @@ def test_montecarlo_barostat_on_a_real_model():
 
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_moves_that_need_a_new_list(precision):
+def test_cuda_moves_that_need_a_new_list(precision, monkeypatch):
     """On CUDA the engine owns the neighbour graph: a trial geometry beyond the skin rebuilds the batch's list (a
     temporary list would leave the batch's graph unprepared, ValueError at the next evaluation). Large moves every
     step on the synthetic model force such rebuilds; the run completes and its volume changes."""
@@ -167,10 +167,25 @@ def test_cuda_moves_that_need_a_new_list(precision):
 
     tm = load(export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)), device="cuda",
               precision=precision)
+    original = tm.compute_torch
+    flags = []
+
+    def compute(*args, forces=True, virial=True, **kw):
+        flags.append((forces, virial))
+        return original(*args, forces=forces, virial=virial, **kw)
+
+    monkeypatch.setattr(tm, "compute_torch", compute)
     a = [s for s in sample_structures() if s.pbc.all()][0] * (3, 3, 3)
     r, st = md([a], tm, ensemble=NPT(Langevin(0.05), MonteCarloBarostat(0.5, interval=1, max_dv=0.2, adapt=False)),
-               temperature=300.0, timestep=1.0, steps=30, log_interval=1, skin=0.1, seed=1, noise="hash",
+               temperature=300.0, timestep=1.0, steps=30, log_interval=5, skin=0.1, seed=1, noise="hash",
                return_stats=True)
     r = r[0]
     assert not r.failed and r.steps == 30 and st.rebuilds > 3
     assert np.count_nonzero(np.diff(r.log["volume"])) > 0
+    assert np.isfinite(r.log["pressure"]).all()
+    assert np.isfinite(r.atoms.get_stress()).all()
+    force_flags = [virial for forces, virial in flags if forces]
+    assert force_flags[0] and force_flags[-1]  # a rejected final trial leaves the last force/stress outputs intact
+    assert (True, False) in flags  # ordinary force evaluations omit the virial between logs
+    assert sum(not forces for forces, _ in flags) == 30
+    assert all(not virial for forces, virial in flags if not forces)

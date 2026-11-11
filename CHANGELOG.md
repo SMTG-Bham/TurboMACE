@@ -16,6 +16,10 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   trial rebuilds the batch's list when the trial geometry leaves the skin (on CUDA the engine owns one graph; a list
   for the trial alone broke the next evaluation). An ensemble with such a component syncs once per step. Not with
   `domains=`.
+- Allocation failures in trial moves and accepted-force evaluations now retry the entire step with its previous
+  geometry, forces, random stream and barostat state. CUDA honours `needs_virial=False` between logs; pressure logs
+  and final stress still request the virial. Regression coverage includes both noise modes, retries after step-size
+  adaptation, repeated allocation failure, and fp32/fp64 GPU force/virial flags.
 - Tests `tests/md/test_md_montecarlo.py`:
   - **Ideal gas:** zero potential, against the exact Gamma distribution of V, mean and variance. With the Jacobian
     mutated to N the mean is off by 11% and the test fails.
@@ -26,7 +30,8 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - MACE-OMAT-0 medium fp32, SrTiO3 135 atoms, 2 GPa, 300 K, four seeds of 6,000 steps (job 61464113): mean volume
   1654.3 +- 0.4 A^3 (CRescale 1653.4 +- 1.4), volume fluctuation 7.3 (6.9) A^3, mean virial pressure 1.99 +- 0.03 GPa
   (2.07 +- 0.12), though the barostat never reads the virial.
-- Speed, ms per step (A100-80, fp32, Bussi thermostat; NVT / CRescale / MC every 10, 25, 100 steps):
+- Speed, ms per step (A100-80, fp32, Bussi thermostat; NVT / CRescale / MC every 10, 25, 100 steps; measured before
+  omitting the CUDA virial between logs):
 
   | atoms | NVT | CRescale | MC 10 | MC 25 | MC 100 |
   | --- | --- | --- | --- | --- | --- |

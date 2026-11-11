@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from support.relax_helpers import LJModel, thermal_argon
-from turbomace.md import MD, Bussi, CRescale, GJF, Langevin, NPT, NVE, NVT
+from turbomace.md import MD, Bussi, CRescale, GJF, Langevin, MonteCarloBarostat, NPT, NVE, NVT
 
 
 driver = importlib.import_module("turbomace.md.driver")
@@ -70,6 +70,38 @@ def test_second_oom_at_the_same_step_stops(monkeypatch, injected_oom, at_call):
     injected_oom(model, at_call, repeat=True)
     got, stats = MD(model).run([thermal_argon((1, 1, 1))], steps=12, return_stats=True)
     assert got[0].failed and stats.oom_retries == 2
+
+
+@pytest.mark.parametrize("noise", ["torch", "hash"])
+@pytest.mark.parametrize("at_call", [3, 4, 39, 40],
+                         ids=["first-trial", "first-accepted-forces", "adapted-trial", "adapted-accepted-forces"])
+def test_montecarlo_oom_retry_preserves_the_whole_step(injected_oom, noise, at_call):
+    # Tiny moves are accepted: initial forces, then forces/trial/accepted-forces per step. Calls 39/40 follow
+    # the first adaptation window, so the retry must retain component state as well as the random stream.
+    model = LJModel()
+    ensemble = NPT(Langevin(), MonteCarloBarostat(interval=1, max_dv=1e-8))
+    sim = MD(model, ensemble=ensemble, noise=noise, seed=2, log_interval=5, trajectory_interval=1)
+    atoms = thermal_argon((1, 1, 1))
+    ref = sim.run(atoms, steps=20)
+    injected_oom(model, at_call)
+    got, stats = sim.run(atoms, steps=20, return_stats=True)
+    assert not got.failed and got.steps == 20 and stats.oom_retries == 1
+    for actual, expected in [(got.atoms.positions, ref.atoms.positions),
+                             (got.atoms.get_velocities(), ref.atoms.get_velocities()),
+                             (got.atoms.cell.array, ref.atoms.cell.array), (got.trajectory, ref.trajectory)]:
+        np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+    for name in got.log.dtype.names:
+        np.testing.assert_allclose(got.log[name], ref.log[name], rtol=1e-12, atol=1e-12)
+    assert np.array_equal(got.trajectory_steps, ref.trajectory_steps)
+
+
+@pytest.mark.parametrize("at_call", [3, 4], ids=["trial", "accepted-forces"])
+def test_montecarlo_repeated_oom_stops(injected_oom, at_call):
+    model = LJModel()
+    injected_oom(model, at_call, repeat=True)
+    sim = MD(model, ensemble=NPT(Langevin(), MonteCarloBarostat(interval=1, max_dv=1e-8)), noise="hash")
+    got, stats = sim.run(thermal_argon((1, 1, 1)), steps=5, return_stats=True)
+    assert got.failed and got.steps == 0 and stats.oom_retries == 2
 
 
 @pytest.mark.parametrize("at_call", [None, 1, 6], ids=["next-batch-after-chunks", "initial-oom", "step-oom"])
