@@ -5,7 +5,13 @@ Open work only, in the order to work through it. Finished items are in `CHANGELO
 several items. "PERF_NOTES" below is `archive/PERF_NOTES-2026-10.md`, the performance
 notebook up to early November 2026.
 
-## AMD engine (#125)
+## AMD engine (#198, initial implementation #125)
+
+The [AMD optimisation and feature-parity parent issue](https://github.com/SMTG-Bham/TurboMACE/issues/198)
+tracks the individual acceptance criteria and dependencies. The current ARCHER2 work starts with a
+controlled MI210 baseline (#203), trained-checkpoint qualification (#202), recoverable host batches
+(#219), vibrations (#235) and phonons (#236). Each completed issue needs its own correctness evidence;
+engine changes also need the same-hardware 3% comparison before acceptance.
 
 - [ ] Execute `scripts/hip/validate.py` on a Radeon/wave32 target; `gfx1100` has compile/link coverage only.
       The MI210 (`gfx90a`, ROCm 6.3.4) synthetic-model numerical suite passed on 11 November.
