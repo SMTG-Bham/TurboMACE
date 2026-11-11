@@ -24,6 +24,12 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   `CUDAToolkit_CUPTI_INCLUDE_DIR` without the `../` of a fresh configure (same directory, same timings).
   That run's other stages passed on an A100: CUDA 315, generic kernels 140, q1 103, drivers 854, five sanitizer runs
   with 0 hazards/errors.
+- Dynamics-level checks of the 3xTF32 linears (`TM_LIN_TC`, #122 comment; job 61440783, A100, forced with
+  `TM_LIN_TC=1` against `TM_LIN_TC=0`, fp64 as reference; scripts `scratch/2026-11/cuda-issues/lintc/`): O2 and
+  SrTiO3 bond scans in 0.002 A steps show the same jitter as cuBLAS fp32 (5.6e-7 vs 5.7e-7 eV on the dimer, 9e-6 vs
+  1.5e-5 eV on SrTiO3); 30 ps NVE of three SrTiO3 135-atom replicas drifts at most 2e-5 meV/atom/ps with the same
+  0.002 meV/atom fluctuation as cuBLAS fp32 and fp64; FIRE takes the same steps to fmax 1e-3 eV/A on five 320-atom
+  cells and L-BFGS within one step (fp64 differs from fp32 by up to 10). Table in `docs/accuracy.md`.
 - Fused MD kernel timings by ensemble (job 61440653, A100, `TM_MD_FUSED=0` vs default, median of three interleaved
   repeats, script `scratch/2026-11/cuda-issues/mdfused/time_md.py`): faster for every ensemble, size and precision;
   fp32 64 atoms NVE -4.1%, Bussi -3.6%, Berendsen -3.2%, Langevin -6.5%; 135 atoms -2.0 to -4.0%; eight 60-atom
