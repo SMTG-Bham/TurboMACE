@@ -70,6 +70,11 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
   every size from 1.1M atoms, the atoms farthest from the origin no worse than the nearest (fp64: 1.9e-12 eV/Å at
   10.7M atoms).
 - **LAMMPS** (`pair_style turbomace`) matches the Python API to the same level on 1, 2 and 4 MPI ranks.
+- **Intel Gaudi2** (`device="hpu"`, float32, {doc}`guide/gaudi`) against the fp64 CPU engine: MACE-MP-0 medium
+  3-5e-8 eV/atom and at most 1.3e-6 eV/Å; MACE-MH-1, MACE-OFF23 small and MACE-OMOL-0 extra large at most
+  6e-7 eV/atom and 4e-6 eV/Å. An NVE run follows the CPU trajectory to 5e-8 Å over 200 steps (MP-0) and 1e-5 Å
+  over 40 steps (MH-1). Results are bitwise repeatable within a process; about one process in four differs at
+  float32 rounding level when its device recipes are compiled cold (#164).
 - **Determinism.** Repeating a call gives identical bits on the CPU and on CUDA, including tiled runs.
 - **Invariances.** Translation, rotation, permutation and splitting a batch agree to 1e-11; wrapped and
   unwrapped coordinates give the same result.
@@ -109,7 +114,8 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
   Keep coordinates wrapped in long runs.
 - **Coverage.** Multihead models, charge/spin embeddings, the NonLinear block and attention models are
   validated on synthetic models; trained checkpoints of these kinds have not all been run. Metal is validated
-  on synthetic models in fp32.
+  on synthetic models in fp32. Gaudi2 is validated on every synthetic variant except attention, and on the four
+  trained checkpoints above.
 
 ## Inputs that raise an error
 

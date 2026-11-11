@@ -22,6 +22,13 @@ device with one host synchronisation per step and are several times faster than 
 engine ({doc}`performance`). Use the ASE calculator when you need an ASE workflow (phonons, NEB, ASE's own
 optimisers or MD), and the torch-sim model inside torch-sim pipelines. See {doc}`guide/interfaces`.
 
+### Can I run on an Intel Gaudi2 card?
+
+Yes, in development: `tm.load(path, device="hpu", precision="fp32")` returns a `turbomace.gaudi.GaudiModel` that
+runs the whole network on one card and works with `compute`, the ASE calculator, `turbomace.md` and
+`turbomace.relax`. `turbomace.gaudi.model.check_program(path)` lists anything a model needs that the backend does
+not run yet (attention blocks and polar models today). Setup, limits and timings are in {doc}`guide/gaudi`.
+
 ### How do I use several GPUs?
 
 For many independent structures, {doc}`guide/multi-gpu` (one process). For one structure too large for a GPU,
@@ -118,6 +125,10 @@ are kept on disk (`TM_KERNEL_CACHE`, default `~/.cache/turbomace/kernels`), so o
 that runs a model on a GPU type pays for the compilation. The spline tables are built with OpenMP
 threads: check that `OMP_NUM_THREADS` (or your scheduler's CPU allocation) gives the process more than
 one core.
+
+On a Gaudi2 card the first call at each new structure size compiles about 60 device recipes, and the fourth call
+fuses them into a few larger ones. Both are cached on disk (`TM_GAUDI_RCACHE`), so a later process mostly reads
+them back.
 
 ### How often is the neighbour list rebuilt?
 

@@ -18,9 +18,14 @@ structure.
 | 16 Ice Lake cores, fp32 | MACE-OMAT-0 medium | SrTiO3, 320 atoms | 27 ms per step | 1.7x symmetrix-xl, about 75x mace-torch (fp64) |
 | M1 Max, 10 threads, fp64 | MACE-MP-0 medium | 64-1000 atoms | | 20-33x mace-torch |
 | M1 Max GPU (Metal), fp32 | synthetic 128-channel model | diamond, 1728 atoms | 84k atom-steps/s | 6x symmetrix-xl on the CPU |
+| Gaudi2 (one card), fp32 | MACE-MP-0 medium | 97,556 atoms | 0.42 s per call (233k atom-steps/s); 7,212 atoms 306k | |
+| Gaudi2 (one card), fp32 | MACE-OFF23 small | water, 98,304 atoms | 150 ms per call (655k atom-steps/s) | |
+| Gaudi2 (one card), fp32 | MACE-MH-1 | 7,212 atoms | 110 ms per call (66k atom-steps/s) | |
 
 "Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch. On the CPU fp32 is about
-1.9 times as fast as fp64.
+1.9 times as fast as fp64. The Gaudi2 rows are warm `compute()` calls on ASU Sol
+(gaudi001, November 2026); the first call at a new size compiles device recipes (cached on disk), see
+{doc}`guide/gaudi`.
 
 **Polar models** (MACE-POLAR-1-S, energy, forces and stress through the ASE calculators, `bench/polar.py`; a
 workstation shared with other jobs, so indicative). k-space: rattled NaCl; real space: a cluster of 64 water
