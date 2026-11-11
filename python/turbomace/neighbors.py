@@ -66,7 +66,7 @@ def _nl_raise(flags: int, bad_pair: int, N: int) -> None:
 
 def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False, cells=None,
                   receiver_limit: int = -1, counts_only: bool = False, prep=None,
-                  trusted_system: bool = False):
+                  trusted_system: bool = False, lin=None):
     """:func:`_cuda_nl_search`, with a CUDA out-of-memory error from the native code raised as
     ``torch.cuda.OutOfMemoryError`` (as ``TurboMACE.compute_torch`` does), so callers that back off on
     OOM (torch-sim's autobatchers, ``turbomace.relax``) recognise it."""
@@ -74,7 +74,7 @@ def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction:
 
     try:
         return _cuda_nl_search(pos, cell_np, pbc_np, cutoff, sysidx, self_interaction, cells, receiver_limit, counts_only,
-                               prep, trusted_system)
+                               prep, trusted_system, lin)
     except RuntimeError as exc:
         if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
             raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE neighbour list ({exc})") from exc
@@ -82,7 +82,8 @@ def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction:
 
 
 def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False, cells=None,
-                    receiver_limit: int = -1, counts_only: bool = False, prep=None, trusted_system: bool = False):
+                    receiver_limit: int = -1, counts_only: bool = False, prep=None, trusted_system: bool = False,
+                    lin=None):
     """Cell-list neighbour search on the GPU. Returns ``(snd, rcv, shift)`` int32 CUDA tensors.
 
     ``cells``: a dict that receives the cell list the search used (``tab``, ``bin_id``, ``wrap``, ``xw``,
@@ -93,6 +94,10 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
     search's per-atom degree (``counts``, int64, input order: also the receiver degree of this symmetric list) and the
     edge count (``n_edges``) in ``cells``; the engine builds its graph from them (``prepare_graph_counts``) and
     regenerates every edge from the cell list.
+
+    ``lin``: ``(det, cinv)``, the caller's stacked ``np.linalg.det`` and ``np.linalg.inv`` of every cell in ``cell_np``
+    (#118: the drivers' rebuilds share them with the skin reference); LAPACK gives each matrix the same result in any
+    stack, so the edges are those of a search without it.
 
     ``pos`` is a float64 CUDA tensor ``(N, 3)``, ``cell_np`` the row-vector cells ``(S, 3, 3)`` and
     ``pbc_np`` the periodic flags ``(S, 3)`` as host numpy arrays, ``sysidx`` the system of every atom
@@ -145,15 +150,18 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
             cinv[~per] = np.eye(3)
         if per.any():
             cp = cell_np[per]
-            with np.errstate(over="ignore", invalid="ignore"):
-                det = np.linalg.det(cp)
+            if lin is not None:  # the caller's stacked LAPACK results of every cell (the same per-matrix values)
+                det = lin[0][per]
+            else:
+                with np.errstate(over="ignore", invalid="ignore"):
+                    det = np.linalg.det(cp)
             nonfinite = ~np.isfinite(det)
             bad = nonfinite | ~(np.abs(det) > 1e-12)
             if bad.any():
                 if nonfinite[int(np.argmax(bad))]:
                     raise RuntimeError("neighbour list: nonfinite cell determinant")
                 raise RuntimeError("neighbour list: singular cell")
-            cinv[per] = np.linalg.inv(cp)
+            cinv[per] = lin[1][per] if lin is not None else np.linalg.inv(cp)
         if not np.isfinite(cinv).all():
             raise RuntimeError("neighbour list: nonfinite inverse cell")
         if N == 0:
@@ -421,12 +429,12 @@ def skin_reference(pos, cell, pbc, system, cache=None, host=None):
         the inverse cells and ``frac`` the fractional positions (``None`` unless ``"strain"``).
         Building it synchronises with the device a few times; it is meant for rebuild steps only.
 
-    ``host``: ``(cell, pbc)`` as float64 ``(S, 3, 3)`` and bool ``(S, 3)`` numpy copies of ``cell`` and ``pbc``, which
+    ``host``: ``(cell, pbc[, lin])``: float64 ``(S, 3, 3)`` and bool ``(S, 3)`` numpy copies of ``cell`` and ``pbc``, which
     the caller already holds (the drivers' rebuilds, #118). The determinants and inverses are then taken on the host
     with stacked LAPACK calls (as the neighbour search does) and uploaded: no device synchronisation and two copies and
     one ``einsum`` instead of about 37 small launches. The inverses round differently from ``torch.linalg.inv_ex``,
     so the skin bound (and a rebuild decision at an exact tie) can differ at rounding level; ``TM_SKIN_HOST=0`` keeps
-    the device path (A/B).
+    the device path (A/B). ``lin`` (``_host_cell_lin`` of the cells) is shared with the search when given.
     """
     import torch
 
@@ -445,8 +453,21 @@ def skin_reference(pos, cell, pbc, system, cache=None, host=None):
     return out
 
 
-def _skin_reference_host(pos, cell, system, cell_h, pbc_h):
-    """:func:`_skin_reference` with the decisions and inverses taken from host copies of the cells (same modes)."""
+def _host_cell_lin(cell_h):
+    """``(det, cinv)`` of host cells ``(S, 3, 3)`` with stacked LAPACK calls; ``cinv`` is ``None`` when one is exactly
+    singular. Shared by the search and the skin reference of a rebuild (#118)."""
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        det = np.linalg.det(cell_h)
+        try:
+            cinv = np.linalg.inv(cell_h)
+        except np.linalg.LinAlgError:
+            cinv = None
+    return det, cinv
+
+
+def _skin_reference_host(pos, cell, system, cell_h, pbc_h, lin=None):
+    """:func:`_skin_reference` with the decisions and inverses taken from host copies of the cells (same modes);
+    ``lin``: :func:`_host_cell_lin` of ``cell_h`` when the caller has it."""
     import torch
 
     out = {"pos": pos.clone(), "cell": cell.clone(), "system": system, "cinv": None, "frac": None}
@@ -456,13 +477,9 @@ def _skin_reference_host(pos, cell, system, cell_h, pbc_h):
         return dict(out, mode="free") if not periodic or not pos.shape[0] else dict(out, mode="cell_must_match")
     if not periodic:
         return dict(out, mode="free")
-    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        det = np.abs(np.linalg.det(cell_h))
-        try:
-            cinv = np.linalg.inv(cell_h)
-            bad = not (np.isfinite(cinv).all() and det.min() > 1e-12)
-        except np.linalg.LinAlgError:  # an exactly singular cell
-            cinv, bad = None, True
+    det, cinv = lin if lin is not None else _host_cell_lin(cell_h)
+    with np.errstate(invalid="ignore"):
+        bad = cinv is None or not (np.isfinite(cinv).all() and np.abs(det).min() > 1e-12)
     if pos.shape[0] and bad:
         return dict(out, mode="cell_must_match")
     if cinv is None:  # no atoms and a singular cell: the device path's result (rare)
@@ -562,7 +579,7 @@ def image_shifts(shifts_idx, cell, esys, chunk: int = 1 << 22):
 
 def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_systems: int, compact: bool = False,
                           cells=None, receiver_limit: int = -1, with_system: bool = True,
-                          counts_only: bool = False, prep=None, trusted_system: bool = False):
+                          counts_only: bool = False, prep=None, trusted_system: bool = False, lin=None):
     """Full neighbour list of a batch of systems with TurboMACE's own lists.
 
     On CUDA tensors this is :func:`cuda_neighbor_list`; on the CPU the native C++ list is called once
@@ -625,7 +642,7 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
                 prep["args"] = (pos, cell_np, pbc_arr, sysidx)
         snd, rcv, shift = _cuda_nl_core(pos, cell_np, pbc_arr, float(cutoff), sysidx, cells=cells,
                                         receiver_limit=receiver_limit, counts_only=counts_only, prep=prep,
-                                        trusted_system=trusted_system)
+                                        trusted_system=trusted_system, lin=lin)
         if cells is not None:
             cells["positions"] = pos
         del pos
