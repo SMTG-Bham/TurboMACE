@@ -19,16 +19,16 @@ This namespace holds the user API (#101). The building blocks stay in their subm
 
 from .analysis import PMF, free_energy_profile, read_colvar
 from .bias import CentroidBias, DistanceRestraint
-from .driver import LOG_DTYPE, PIMDResult, PIMDStats, pimd, read_log
+from .driver import LOG_DTYPE, PIMDFrame, PIMDResult, PIMDStats, pimd, read_log, read_trajectory
 from .isotopes import IsotopeTI, isotope_free_energy
 from .plumed import PlumedBias
 from .rates import RPMDRate, rpmd_rate
 from .rpmd import RPMDCorrelation, rpmd
-from .statistics import mean_and_error, statistical_inefficiency, subsample
+from .statistics import mean_and_error, replica_mean, statistical_inefficiency, subsample
 from .thermostats import PILE
 from .umbrella import UmbrellaWindows, umbrella, umbrella_pmf
 
-__all__ = ["CentroidBias", "DistanceRestraint", "IsotopeTI", "LOG_DTYPE", "PILE", "PIMDResult", "PIMDStats", "PMF",
-           "PlumedBias", "RPMDCorrelation", "RPMDRate", "UmbrellaWindows", "free_energy_profile",
-           "isotope_free_energy", "mean_and_error", "pimd", "read_colvar", "read_log", "rpmd", "rpmd_rate",
-           "statistical_inefficiency", "subsample", "umbrella", "umbrella_pmf"]
+__all__ = ["CentroidBias", "DistanceRestraint", "IsotopeTI", "LOG_DTYPE", "PILE", "PIMDFrame", "PIMDResult",
+           "PIMDStats", "PMF", "PlumedBias", "RPMDCorrelation", "RPMDRate", "UmbrellaWindows", "free_energy_profile",
+           "isotope_free_energy", "mean_and_error", "pimd", "read_colvar", "read_log", "read_trajectory",
+           "replica_mean", "rpmd", "rpmd_rate", "statistical_inefficiency", "subsample", "umbrella", "umbrella_pmf"]

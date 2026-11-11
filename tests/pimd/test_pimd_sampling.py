@@ -408,3 +408,46 @@ def test_mean_discards_by_time_and_stage_seeds_differ():
     assert res.mean("potential", 10.0) == mean_and_error(res.log["potential"], skip=4)
     seeds = {stage_seed(s, k) for s in range(4) for k in range(3)}
     assert len(seeds) == 12 and stage_seed(5, 0) == 5 and all(0 <= x < 2 ** 63 for x in seeds)
+
+
+def test_trajectories_survive_restarts_on_disk(tmp_path):
+    """With a checkpoint directory the frames go to per-walker files, cut back to the checkpoint on restart, so the
+    result holds the whole run's frames as the uninterrupted run does (#102)."""
+    from turbomace.pimd import read_trajectory
+
+    walkers = hydrogens(2, 3, spacing=0.4)
+    kw = dict(beads=4, temperature=250.0, timestep=0.5, seed=4, log_interval=5, init="free", trajectory_interval=5)
+    ref = pimd(walkers, HarmonicTrap(K_TRAP), steps=40, **kw)
+    first = pimd(walkers, HarmonicTrap(K_TRAP), steps=25, checkpoint_dir=tmp_path, checkpoint_interval=10, **kw)
+    assert first[0].trajectory_steps.tolist() == [0, 5, 10, 15, 20, 25]
+    again = pimd(walkers, HarmonicTrap(K_TRAP), steps=40, checkpoint_dir=tmp_path, **kw)  # resumes at 25
+    for a, b in zip(ref, again):
+        np.testing.assert_array_equal(b.trajectory_steps, np.arange(0, 41, 5))
+        for name in ("trajectory", "rgyr", "kinetic_cv_atoms", "centroid_momenta", "centroid_forces"):
+            np.testing.assert_array_equal(getattr(a, name), getattr(b, name))
+    disk = read_trajectory(tmp_path, 1)
+    np.testing.assert_array_equal(disk["positions"], ref[1].trajectory)
+    mapped = read_trajectory(tmp_path, 1, mmap=True)
+    assert isinstance(mapped["positions"], np.memmap)
+    np.testing.assert_array_equal(mapped["centroid_forces"], ref[1].centroid_forces)
+    assert read_trajectory(tmp_path, 7) is None
+    with pytest.raises(ValueError, match="beads_in_trajectory"):
+        pimd(walkers, HarmonicTrap(K_TRAP), steps=50, checkpoint_dir=tmp_path, beads_in_trajectory=True, **kw)
+
+
+def test_callback_at_log_steps_and_replica_mean():
+    """The callback gets every log step in order with the walkers' log rows and centroids (#102); ``replica_mean``
+    averages walkers with their errors in quadrature."""
+    from turbomace.pimd import replica_mean
+
+    frames = []
+    res = pimd(hydrogens(3, 2), HarmonicTrap(K_TRAP), beads=2, steps=23, log_interval=5, seed=2, callback=frames.append)
+    assert [f.step for f in frames] == [0, 5, 10, 15, 20, 23]
+    assert frames[0].indices == [0, 1, 2] and frames[0].structure_ids == [0, 1, 2]
+    for w, r in enumerate(res):
+        np.testing.assert_array_equal(np.array([f.log[w] for f in frames]), r.log)
+    np.testing.assert_allclose(frames[-1].centroids[1], res[1].atoms.positions, rtol=0, atol=1e-13)
+    mean, err = replica_mean(res, "potential", 2.5)
+    stats = [r.mean("potential", 2.5) for r in res]
+    assert mean == pytest.approx(np.mean([s[0] for s in stats]), rel=1e-14)
+    assert err == pytest.approx(np.sqrt(sum(s[1] ** 2 for s in stats)) / 3, rel=1e-14)

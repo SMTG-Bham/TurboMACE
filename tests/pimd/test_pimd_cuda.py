@@ -122,3 +122,22 @@ def test_cuda_plumed_matches_the_device_restraint(synthetic, tmp_path):
         d.unlink()
     _, s_wide = pimd(_walkers(), model, bias=PlumedBias(inputs), return_stats=True, **dict(kw, skin=1.0))
     assert s_wide.host_syncs < 1.3 * kw["steps"]
+
+
+def test_cuda_callback_and_disk_frames_under_chunks(synthetic, tmp_path):
+    """With speculative chunks the callback still gets every log step once, in order, with the logged rows, and
+    the on-disk frames of a checkpointed run match the in-memory frames (#102)."""
+    from turbomace import load
+
+    model = load(synthetic, device="cuda")
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=37, seed=4, log_interval=4, init="free",
+              trajectory_interval=3, thermostat=PILE(tau=50.0))
+    frames = []
+    mem = pimd(_walkers(), model, callback=frames.append, **kw)
+    assert [f.step for f in frames] == list(range(0, 37, 4)) + [37]
+    for w, r in enumerate(mem):
+        np.testing.assert_array_equal(np.array([f.log[w] for f in frames]), r.log)
+    disk = pimd(_walkers(), model, checkpoint_dir=tmp_path, checkpoint_interval=10, **kw)
+    for a, b in zip(mem, disk):
+        np.testing.assert_array_equal(b.trajectory_steps, a.trajectory_steps)
+        np.testing.assert_allclose(b.trajectory, a.trajectory, rtol=0, atol=1e-12)

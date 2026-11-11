@@ -23,7 +23,7 @@ CONFIG_VERSION = 1
 
 # fields a restart must keep: they define the ensemble, the dynamics or the noise
 _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "structure_ids", "numbers", "masses",
-          "cells", "pbc", "model", "bias")
+          "cells", "pbc", "model", "bias", "beads_in_trajectory")  # the last: the frame files' layout (#102)
 
 
 def array_digest(*arrays) -> str:

@@ -12,7 +12,7 @@ from ase.build import molecule
 
 from _common import load_model, parser
 from turbomace import units
-from turbomace.pimd import PILE, pimd
+from turbomace.pimd import PILE, pimd, replica_mean
 
 args = parser(__doc__.splitlines()[0], steps=8000).parse_args()
 model = load_model(args)
@@ -24,8 +24,7 @@ for beads, dt in ((1, 0.5), (32, 0.25)):
                thermostat=PILE(tau=50.0), init="free", log_interval=10, trajectory_interval=10, seed=1)
     discard = args.steps / 8 * dt  # fs: the first eighth of the run (equilibration)
     field = "kinetic_md" if beads == 1 else "kinetic_cv"  # at P = 1 the virial estimator is 3N kT/2 by construction
-    k = np.mean([r.mean(field, discard)[0] for r in res])
-    err = np.sqrt(np.sum([r.mean(field, discard)[1] ** 2 for r in res])) / len(res)
+    k, err = replica_mean(res, field, discard)  # the replicas' means, errors added in quadrature
     rg_h = np.mean([r.rgyr[len(r.rgyr) // 8:, 1:].mean() for r in res])
     print(f"P = {beads:2d}: kinetic energy {k:.4f} +- {err:.4f} eV (classical 3N kT/2 = {4.5 * units.kB * T:.4f}), "
           f"H radius of gyration {rg_h:.3f} A")

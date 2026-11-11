@@ -21,7 +21,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+import json
+from typing import Callable, List, Optional
 
 import numpy as np
 
@@ -38,11 +39,16 @@ from .normal_modes import free_ring_coefficients, free_ring_step, from_modes, to
 from .state import RingPolymerState, resolve_masses
 from .thermostats import PILE, check_thermostat, mode_frequencies
 
-__all__ = ["LOG_DTYPE", "PIMDResult", "PIMDStats", "pimd", "read_log"]
+__all__ = ["LOG_DTYPE", "PIMDFrame", "PIMDResult", "PIMDStats", "pimd", "read_log", "read_trajectory"]
 
 LOG_DTYPE = np.dtype([("step", "i8"), ("time", "f8")] + [(f, "f8") for f in FIELDS])
 _DEFAULT_THERMOSTAT = PILE(tau=100.0)
 _LOG_NAME = "log.csv"
+_TRAJ_DIR = "trajectory"
+_TRAJ_SHAPE = "shape.json"
+# per-frame fields on disk (#102): raw little-endian arrays appended frame by frame
+_TRAJ_FIELDS = (("steps", "<i8"), ("positions", "<f8"), ("rgyr", "<f8"), ("kinetic_cv_atoms", "<f8"),
+                ("centroid_momenta", "<f8"), ("centroid_forces", "<f8"))
 
 
 @dataclass
@@ -64,8 +70,10 @@ class PIMDResult:
         One row per log step (:data:`LOG_DTYPE`); with a checkpoint directory, the whole run's log across restarts.
     trajectory, trajectory_steps : numpy.ndarray or None
         Centroid positions ``[frames, n, 3]`` (bead positions ``[frames, P, n, 3]`` with ``beads_in_trajectory``)
-        and their steps, every ``trajectory_interval`` steps of this call; ``None`` without frames, as in
-        :class:`turbomace.md.MDResult`. The per-frame arrays below are ``None`` then as well.
+        and their steps, every ``trajectory_interval`` steps; ``None`` without frames, as in
+        :class:`turbomace.md.MDResult`. The per-frame arrays below are ``None`` then as well. With a checkpoint
+        directory the frames cover the whole run across restarts: they are kept on disk during the run and read
+        at the end (:func:`read_trajectory` with ``mmap=True`` reads them without loading).
     rgyr : numpy.ndarray or None
         Per-atom radius of gyration ``[frames, n]`` (Angstrom) at the trajectory frames.
     kinetic_cv_atoms : numpy.ndarray or None
@@ -108,6 +116,20 @@ class PIMDResult:
         from .statistics import mean_and_error
 
         return mean_and_error(self.log[name][self.log["time"] >= discard])
+
+
+@dataclass
+class PIMDFrame:
+    """What ``callback`` receives at a log step (#102): host arrays over the walkers still running.
+
+    ``indices`` are their positions in the input, ``structure_ids`` their ids, ``log`` their log rows
+    (:data:`LOG_DTYPE`) and ``centroids`` their centroid positions ``[n, 3]`` (Angstrom)."""
+
+    step: int
+    indices: List[int]
+    structure_ids: List[int]
+    log: np.ndarray
+    centroids: List[np.ndarray]
 
 
 @dataclass
@@ -205,7 +227,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin: float = 1.0,
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, structure_ids=None, bias=None,
-         return_stats: bool = False, initial_beads=None, freeze_centroid=None):
+         return_stats: bool = False, initial_beads=None, freeze_centroid=None,
+         callback: Optional[Callable[[PIMDFrame], None]] = None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -263,6 +286,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         bead. It is evaluated once per step after the model and committed once the step is complete.
     return_stats : bool
         Also return :class:`PIMDStats`.
+    callback : callable, optional
+        Called with a :class:`PIMDFrame` at every log step, in step order, as :func:`turbomace.md.md`'s
+        ``callback``. It adds no host synchronisation: on CUDA the frames of a speculative chunk arrive when the
+        chunk is verified.
     initial_beads : sequence of arrays, optional
         Bead positions ``[P, n, 3]`` (Angstrom, continuous paths) to start each walker from, for example the final
         ``beads`` of a thermostatted run (RPMD starting points). They replace ``init``; the momenta are drawn fresh
@@ -364,7 +391,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
             freeze[int(ids[i])] = mk
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
-               freeze=freeze)
+               freeze=freeze, callback=callback)
     try:
         results = run.execute()
     finally:
@@ -459,10 +486,11 @@ class _Run:
     the skin margin and the bound's growth."""
 
     def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
-                 bias=None, freeze=None):
+                 bias=None, freeze=None, callback=None):
         import torch
 
         self.freeze = freeze  # walker id -> [n, 3] bool, or None
+        self.callback = callback
 
         self.tm, self.state, self.config, self.thermostat, self.items = tm, state, config, thermostat, items
         self.masses, self.bias = masses, bias
@@ -711,6 +739,9 @@ class _Run:
         self.F.copy_(torch.as_tensor(arrays["forces"], device=dev))
         self.B = torch.zeros(st.W, dtype=torch.float64, device=dev)
         ckpt.truncate_outputs({str(self.dir / k): v for k, v in meta.get("outputs", {}).items()})
+        for p in self._traj_files():  # frames written after the checkpoint, in files it did not know (#102)
+            if str(p.relative_to(self.dir)) not in meta.get("outputs", {}):
+                p.unlink()
         if self.bias is not None:
             files = {f.name: f for f in (path / "files").iterdir()} if (path / "files").is_dir() else {}
             self.bias.restore(files, meta.get("bias_outputs", {}), st.step, st, self.config.timestep,
@@ -739,8 +770,8 @@ class _Run:
         cfg = self.config
         out = []
         if n % cfg.log_interval == 0 or n == cfg.steps:
-            out.append((n, "log", estimators(self.state, self.E, self.F, self.heat,
-                                             None if self.bias is None else self.B)))
+            est = estimators(self.state, self.E, self.F, self.heat, None if self.bias is None else self.B)
+            out.append((n, "log", est) + ((self.state.centroid(),) if self.callback is not None else ()))
         if cfg.trajectory_interval and n % cfg.trajectory_interval == 0:
             st = self.state
             x = st.q.clone() if cfg.beads_in_trajectory else st.centroid()
@@ -763,20 +794,49 @@ class _Run:
                     self.logs[wid].append(rows[w])
                     if self.dir is not None:
                         self._append_log(wid, rows[w])
+                if self.callback is not None:
+                    c = data[1].detach().cpu().numpy()
+                    ids = [int(i) for i in st.walker_ids]
+                    self.callback(PIMDFrame(step=int(n), indices=[self.all_ids.index(i) for i in ids],
+                                            structure_ids=ids, log=rows.copy(),
+                                            centroids=[c[st.offsets[w]:st.offsets[w + 1]].copy()
+                                                       for w in range(st.W)]))
             else:
                 x, rg, kcv, pc, fc = (d.cpu().numpy() for d in data)
                 for w in range(st.W):
                     a0, a1 = st.offsets[w], st.offsets[w + 1]
                     wid = int(st.walker_ids[w])
-                    self.frames[wid].append(x[:, a0:a1] if self.config.beads_in_trajectory else x[a0:a1])
-                    self.rg_frames[wid].append(rg[a0:a1])
-                    self.kcv_frames[wid].append(kcv[a0:a1])
-                    self.pc_frames[wid].append(pc[a0:a1])
-                    self.fc_frames[wid].append(fc[a0:a1])
+                    frame = (x[:, a0:a1] if self.config.beads_in_trajectory else x[a0:a1], rg[a0:a1], kcv[a0:a1],
+                             pc[a0:a1], fc[a0:a1])
+                    if self.dir is not None:  # on disk, not in memory (#102)
+                        self._append_frame(wid, n, *frame)
+                        continue
+                    self.frames[wid].append(frame[0])
+                    self.rg_frames[wid].append(frame[1])
+                    self.kcv_frames[wid].append(frame[2])
+                    self.pc_frames[wid].append(frame[3])
+                    self.fc_frames[wid].append(frame[4])
                     self.frame_steps[wid].append(n)
 
     def _log_path(self, wid):
         return self.dir / f"walker_{wid}" / _LOG_NAME
+
+    def _traj_dir(self, wid):
+        return self.dir / f"walker_{wid}" / _TRAJ_DIR
+
+    def _append_frame(self, wid, n, *fields):
+        d = self._traj_dir(wid)
+        if not (d / _TRAJ_SHAPE).exists():
+            d.mkdir(parents=True, exist_ok=True)
+            (d / _TRAJ_SHAPE).write_text(json.dumps({"atoms": int(fields[1].shape[0]), "beads":
+                                                     self.P if self.config.beads_in_trajectory else None}))
+        for (name, dtype), value in zip(_TRAJ_FIELDS, (np.int64(n),) + fields):
+            with open(d / f"{name}.bin", "ab") as f:
+                f.write(np.ascontiguousarray(value, dtype=dtype).tobytes())
+
+    def _traj_files(self):
+        """The trajectory files on disk (paths)."""
+        return [p for wid in self.all_ids if self._traj_dir(wid).is_dir() for p in self._traj_dir(wid).glob("*.bin")]
 
     def _append_log(self, wid, row):
         path = self._log_path(wid)
@@ -793,6 +853,8 @@ class _Run:
             p = self._log_path(wid)
             if p.exists():
                 outputs[str(p.relative_to(self.dir))] = p.stat().st_size
+        for p in self._traj_files():
+            outputs[str(p.relative_to(self.dir))] = p.stat().st_size
         arrays = {"q": st.q, "p": st.p, "masses": st.masses, "image": st.image, "cells": st.cells,
                   "temperature": st.temperature, "energy": self.E, "forces": self.F, "heat": self.heat,
                   "heat_base": self.heat_atom_base, "heat_atom": self.heat_atom,
@@ -1014,16 +1076,20 @@ class _Run:
             if self.dir is not None and self._log_path(wid).exists():
                 log = read_log(self.dir, wid)
             n = len(at)
-            has = bool(self.frames[wid])
+            fr = read_trajectory(self.dir, wid) if self.dir is not None else None  # across restarts (#102)
+            if fr is None and self.frames[wid]:
+                fr = {"positions": np.array(self.frames[wid]), "steps": np.array(self.frame_steps[wid], dtype=np.int64),
+                      "rgyr": np.array(self.rg_frames[wid]), "kinetic_cv_atoms": np.array(self.kcv_frames[wid]),
+                      "centroid_momenta": np.array(self.pc_frames[wid]),
+                      "centroid_forces": np.array(self.fc_frames[wid])}
+            fr = fr or dict.fromkeys(("positions", "steps", "rgyr", "kinetic_cv_atoms", "centroid_momenta",
+                                      "centroid_forces"))
             out.append(PIMDResult(
                 atoms=a, energy=energy, beads=qb if qb is not None else np.repeat(at.positions[None], self.P, 0),
                 bead_momenta=pb if pb is not None else np.zeros((self.P, n, 3)), log=log,
-                trajectory=np.array(self.frames[wid]) if has else None,
-                trajectory_steps=np.array(self.frame_steps[wid], dtype=np.int64) if has else None,
-                rgyr=np.array(self.rg_frames[wid]) if has else None,
-                kinetic_cv_atoms=np.array(self.kcv_frames[wid]) if has else None,
-                centroid_momenta=np.array(self.pc_frames[wid]) if has else None,
-                centroid_forces=np.array(self.fc_frames[wid]) if has else None,
+                trajectory=fr["positions"], trajectory_steps=fr["steps"], rgyr=fr["rgyr"],
+                kinetic_cv_atoms=fr["kinetic_cv_atoms"], centroid_momenta=fr["centroid_momenta"],
+                centroid_forces=fr["centroid_forces"],
                 steps=int(step), failed=failed, config=self.config.to_dict()))
         return out
 
@@ -1044,4 +1110,25 @@ def read_log(checkpoint_dir, structure_id) -> np.ndarray:
     for j, r in enumerate(rows):
         out[j] = tuple(int(r[0]) if k == 0 else float(r[k]) for k in range(len(LOG_DTYPE.names)))
     return out
+
+
+def read_trajectory(checkpoint_dir, structure_id, mmap: bool = False):
+    """The frames of the walker with id ``structure_id`` of a checkpointed run, across restarts (#102), or ``None``
+    if it kept none: a dict of arrays ``steps [frames]``, ``positions`` (centroids ``[frames, n, 3]``, or beads
+    ``[frames, P, n, 3]`` with ``beads_in_trajectory``), ``rgyr [frames, n]``, ``kinetic_cv_atoms [frames, n]``,
+    ``centroid_momenta [frames, n, 3]`` and ``centroid_forces [frames, n, 3]``. With ``mmap``, read-only memory
+    maps instead, for trajectories larger than memory (each map holds a file descriptor)."""
+    d = Path(checkpoint_dir) / f"walker_{int(structure_id)}" / _TRAJ_DIR
+    if not (d / _TRAJ_SHAPE).exists() or not (d / "steps.bin").exists() or (d / "steps.bin").stat().st_size == 0:
+        return None
+    shape = json.loads((d / _TRAJ_SHAPE).read_text())
+    n, P = shape["atoms"], shape["beads"]
+    per = {"steps": (), "positions": (n, 3) if P is None else (P, n, 3), "rgyr": (n,), "kinetic_cv_atoms": (n,),
+           "centroid_momenta": (n, 3), "centroid_forces": (n, 3)}
+    frames = (d / "steps.bin").stat().st_size // 8
+    if mmap:
+        return {name: np.memmap(d / f"{name}.bin", dtype=dtype, mode="r", shape=(frames,) + per[name])
+                for name, dtype in _TRAJ_FIELDS}
+    return {name: np.fromfile(d / f"{name}.bin", dtype=dtype, count=frames * int(np.prod(per[name], dtype=np.int64)))
+            .reshape((frames,) + per[name]) for name, dtype in _TRAJ_FIELDS}
 

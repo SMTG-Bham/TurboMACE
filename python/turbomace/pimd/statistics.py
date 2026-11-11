@@ -54,3 +54,15 @@ def subsample(x, g=None):
     g = statistical_inefficiency(x) if g is None else g
     stride = max(1, int(np.ceil(g)))
     return np.arange(0, n, stride)
+
+
+def replica_mean(results, name: str, discard: float = 0.0):
+    """``(mean, standard error)`` of log field ``name`` over independent replica walkers (#102): the average of
+    the walkers' means (:meth:`~turbomace.pimd.PIMDResult.mean`, rows at times of at least ``discard`` fs), with
+    their correlation-aware errors added in quadrature. Replicas must sample the same ensemble."""
+    stats = [r.mean(name, discard) for r in results]
+    if not stats:
+        raise ValueError("no results")
+    R = len(stats)
+    return float(np.mean([m for m, _, _ in stats])), float(np.sqrt(np.sum([e * e for _, e, _ in stats])) / R)
+

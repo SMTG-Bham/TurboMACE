@@ -6,6 +6,25 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: frames on disk across restarts, a callback, replica averages (#102)
+
+- **Frames on disk:** with `checkpoint_dir` and `trajectory_interval`, every walker's frames go to raw files under
+  `walker_<id>/trajectory/` (positions, `rgyr`, `kinetic_cv_atoms`, `centroid_momenta`, `centroid_forces`,
+  steps) instead of host memory. The checkpoint records their sizes, and a restart cuts them back, as for
+  `log.csv`. `PIMDResult`'s per-frame arrays then cover the whole run across restarts (they held only the last
+  call's frames), read from disk at the end. `read_trajectory(checkpoint_dir, structure_id)` reads them, and with
+  `mmap=True` maps them without loading.
+  `beads_in_trajectory` is now a field a restart must keep.
+- **`pimd(callback=)`** is called with a `PIMDFrame` (step, input indices, structure ids, log rows, centroids) at
+  every log step, as `md`'s callback. It adds no host sync; on CUDA a speculative chunk's frames arrive when it is
+  verified.
+- **`replica_mean(results, field, discard)`** combines a log field over replica walkers, adding their
+  correlation-aware errors in quadrature. The examples use it.
+- **Guide:** the options table lists `beads_in_trajectory`, `callback` and `return_stats`.
+- **Tested:** a checkpointed run interrupted at step 25 returns the uninterrupted run's frames bit for bit, the
+  callback cadence and rows match the log, and on an A100 the chunked CUDA path gives the same callback steps and
+  on-disk frames.
+
 ### Path-integral MD: umbrella runs resume and analyse from the run directory (#99)
 
 - **`windows.json` stores the template**, so `UmbrellaWindows.load(run_dir)` returns windows that `umbrella` can

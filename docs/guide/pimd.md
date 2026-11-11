@@ -29,14 +29,14 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `energy` | Final potential energy estimator `(1/P) sum_s V(q_s)` (eV; the log's `potential`), NaN if `failed` |
 | `beads`, `bead_momenta` | Final bead positions and momenta `(P, N, 3)`; the paths are continuous, never wrapped bead by bead. For a failed walker, the positions at which the model returned the non-finite value |
 | `log` | One row per log step (below); with a checkpoint directory, the whole run across restarts |
-| `trajectory`, `trajectory_steps` | Centroids `(frames, N, 3)`, or every bead `(frames, P, N, 3)` with `beads_in_trajectory=True`; `None` without frames, like the per-frame arrays below |
+| `trajectory`, `trajectory_steps` | Centroids `(frames, N, 3)`, or every bead `(frames, P, N, 3)` with `beads_in_trajectory=True`; `None` without frames, like the per-frame arrays below. With a checkpoint directory, the whole run's frames across restarts, read from disk |
 | `rgyr` | Radius of gyration of every atom's ring polymer `(frames, N)` (Å), at the trajectory frames |
 | `kinetic_cv_atoms` | Centroid-virial kinetic energy of every atom `(frames, N)` (eV), at the trajectory frames; each row sums to the log's `kinetic_cv` at that step |
 | `centroid_momenta` | Centroid momenta `(frames, N, 3)` (ASE units) at the trajectory frames; the centroid velocity is `centroid_momenta / mass` |
 | `centroid_forces` | Bead average of the potential's forces `(frames, N, 3)` (eV/Å, no bias) at the trajectory frames |
 | `steps`, `failed` | Steps completed; whether a non-finite energy or force stopped this walker (the others continue) |
 | `config` | The run's configuration record (versioned; see Checkpoints) |
-| `mean(field, discard)` | Mean of a log field over the rows at times of at least `discard` fs, with its correlation-aware standard error |
+| `mean(field, discard)` | Mean of a log field over the rows at times of at least `discard` fs, with its correlation-aware standard error; `turbomace.pimd.replica_mean(results, field, discard)` combines replica walkers |
 
 ## Main options
 
@@ -53,7 +53,10 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `freeze_centroid` | `None` | One boolean `(N, 3)` mask per walker: those centroid coordinates stay fixed (their centroid momentum is removed); for dividing surfaces and centroid free-energy profiles |
 | `seed` | `0` | Seed of the initial momenta and the thermostat noise |
 | `log_interval`, `trajectory_interval` | `10`, `0` | Log every this many steps (at least 1; the first and last steps are always logged); keep frames every this many steps (`0`: none) |
-| `checkpoint_dir`, `checkpoint_interval`, `keep` | `None`, `0`, `1` | Checkpoints and per-walker logs (below) |
+| `beads_in_trajectory` | `False` | Keep every bead in the frames instead of the centroids |
+| `checkpoint_dir`, `checkpoint_interval`, `keep` | `None`, `0`, `1` | Checkpoints, per-walker logs and frame files (below) |
+| `callback` | `None` | Called with a `PIMDFrame` (step, input indices, structure ids, log rows, centroids) at every log step, as `md`'s |
+| `return_stats` | `False` | Also return `PIMDStats`: steps, rebuilds, host syncs, speculative chunks and replays, and stage times |
 | `structure_ids` | `0 .. W-1` | Stable ids, as in `md`: the noise of a walker depends on its id, not on its position in the call |
 | `skin`, `max_atoms` | `1.0`, all | Verlet skin (Å; twice `md`'s, since beads move about `sqrt(P)` times faster than atoms); atoms per force call (default: every bead of every walker in one call, which the engine tiles if needed; an out-of-memory error halves it) |
 | `bias` | `None` | A centroid bias: `PlumedBias([...])` or `DistanceRestraint(...)` (below) |
@@ -260,8 +263,15 @@ from the newest checkpoint and continues to `steps`. Pass a larger `steps` to ex
   noise (for example another temperature, thermostat or model). The run length and output intervals may change.
 - **Crash safety:** checkpoints are written atomically. A step directory is complete before `latest` points to
   it, so a crash leaves the previous checkpoint in force.
-- **Truncated output:** a restart cuts every walker's log back to its size at the checkpoint, so rows written
-  after the checkpoint are not repeated. `turbomace.pimd.read_log(checkpoint_dir, structure_id)` reads a whole log.
+- **Frames on disk:** with `trajectory_interval`, each walker's frames (positions, radii of gyration, per-atom
+  kinetic energies, centroid momenta and forces, steps) are appended to raw files in `walker_<id>/trajectory/`
+  instead of being held in memory. The result's per-frame arrays are read from them at the end and cover the whole
+  run across restarts. `turbomace.pimd.read_trajectory(checkpoint_dir, structure_id)` reads them later, and with
+  `mmap=True` maps them without loading them.
+  `beads_in_trajectory` cannot change on a restart.
+- **Truncated output:** a restart cuts every walker's log and frame files back to their sizes at the checkpoint,
+  so rows and frames written after the checkpoint are not repeated. `turbomace.pimd.read_log(checkpoint_dir,
+  structure_id)` reads a whole log.
 - **Same trajectory:** the noise is counter-based, so a restarted run follows the uninterrupted one. It is
   identical bit for bit when no neighbour list is involved, and agrees to rounding otherwise.
 
