@@ -21,7 +21,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import torch
 
-from ..program import Program
+from ..program import Op, Program
 from ..reference.executor import ReferenceExecutor
 from . import gen_conv, gen_geom, gen_node, gen_symcon
 from .runtime import Buffers, GaudiOutOfMemory, runtime
@@ -807,12 +807,145 @@ def pad_channels(program: Program) -> Program:
     return out
 
 
+CONV_U_BUDGET = 192  # U vectors (256 B each) the conv receiver pass may keep in VLM; 256 (1024 channels x 16) spills
+
+
+def conv_max_channels(program: Program, idx: int, max_c: int = 512) -> int:
+    """Widest channel group conv op ``idx`` can run as on the card: the receiver pass keeps one U vector per term and
+    64-channel block in the TPC's VLM (16 terms for l = 0 inputs, 187 for l <= 2 inputs up to lmax 3); 0 if not even
+    one block fits."""
+    _, u = gen_conv.backward_terms(gen_conv.spec_from_program(program, idx))
+    return min(max_c, 64 * (CONV_U_BUDGET // len(u)))
+
+
+def split_wide_convs(program: Program, max_c: int = 512) -> Program:
+    """``program`` with every conv wider than it can run (conv_max_channels) split into channel groups (#189), or
+    ``program`` itself when no conv is too wide or one cannot be split.
+
+    A conv is channel-wise, so group g is the same conv on channels [g Cg, (g + 1) Cg): its input comes from a copy of
+    the producing linear restricted to those output columns, its radial weights are the matching columns (the radial
+    group's last layer is permuted so that each group's columns are contiguous), and each consuming linear becomes
+    one linear per group on those input rows, summed by an add (bias in the first group only). Exact up to the
+    order of the sums. The producer must be a linear and every consumer a linear or elem_linear; the radial group
+    must hold exactly the conv's columns, with no layer norm or post-map on its last layer."""
+    import copy
+
+    ops = program.ops
+    limit = {}
+    for idx, op in enumerate(ops):
+        if op.op == "conv" and not any(m % 64 for m, _, _ in op.attrs["irreps_in"]):
+            cap = conv_max_channels(program, idx, max_c)
+            if max(m for m, _, _ in op.attrs["irreps_in"]) > cap:
+                limit[op.output] = cap
+    wide = [op for op in ops if op.output in limit]
+    if not wide or not all(limit.values()):
+        return program
+    prod = {op.output: op for op in ops}
+    cons: Dict[str, list] = {}
+    for op in ops:
+        for x in op.inputs:
+            cons.setdefault(x, []).append(op)
+    radial = [op for op in ops if op.op == "radial"]
+    if len(radial) != 1:
+        return program
+    out = Program(meta=copy.deepcopy(program.meta), ops=[], tensors=dict(program.tensors))
+    out._counter = program._counter
+    T = out.tensors
+    rop = copy.deepcopy(radial[0])
+    after, replace = {}, {}  # op output -> new ops placed after it, or replacing it
+    for X in wide:
+        a = X.attrs
+        muls = {m for m, _, _ in a["irreps_in"]} | {m for m, _, _ in a["irreps_out"]}
+        C = muls.pop()
+        G = next((G for G in range(2, C // 64 + 1) if C % G == 0 and (C // G) % 64 == 0
+                  and C // G <= limit[X.output]), None)
+        if muls or G is None or X.inputs[2] != rop.output:
+            return program
+        Cg = C // G
+        P = prod.get(X.inputs[0])
+        Ls = cons.get(X.output, [])
+        if P is None or P.op != "linear" or not Ls or any(L.op not in ("linear", "elem_linear") for L in Ls):
+            return program
+        ins = a["instructions"]
+        cols = sorted(i["w_off"] for i in ins)
+        gi = next((k for k, g in enumerate(rop.attrs["groups"]) if g["col"] == cols[0]), None)
+        if gi is None:
+            return program
+        grp = rop.attrs["groups"][gi]
+        last = len(grp["acts"]) - 1
+        if (grp["ncol"] != len(ins) * C or cols != [cols[0] + k * C for k in range(len(ins))]
+                or (grp.get("ln_eps") or [None] * (last + 1))[last] is not None or str(grp.get("post") or "none") != "none"):
+            return program
+        col0 = grp["col"]
+        order = sorted(range(len(ins)), key=lambda k: ins[k]["w_off"])  # instruction slot in the group
+        slot = {k: j for j, k in enumerate(order)}
+        perm = np.concatenate([np.arange(Cg) + (ins[k]["w_off"] - col0) + g * Cg for g in range(G) for k in order])
+
+        def permute(role):
+            name = rop.params[role]
+            arr = np.asarray(T[name])
+            T[f"{name}~split"] = np.ascontiguousarray(arr[..., perm])
+            rop.params[role] = f"{name}~split"
+
+        permute(f"g{gi}_w{last}")
+        if f"g{gi}_b{last}" in rop.params:
+            permute(f"g{gi}_b{last}")
+        new_p, new_x = [], []
+        for g in range(G):
+            Pg = copy.deepcopy(P)
+            Pg.output = f"{P.output}~g{g}"
+            Pg.attrs["irreps_out"] = [[Cg, l, par] for _, l, par in P.attrs["irreps_out"]]
+            for k in range(len(P.attrs["paths"])):
+                w = np.asarray(T[P.params[f"w{k}"]])
+                T[f"{P.params[f'w{k}']}~g{g}"] = np.ascontiguousarray(w[..., g * Cg:(g + 1) * Cg])
+                Pg.params[f"w{k}"] = f"{P.params[f'w{k}']}~g{g}"
+            for bo in P.attrs.get("bias_blocks", []):
+                bvec = np.asarray(T[P.params[f"b{bo}"]])
+                T[f"{P.params[f'b{bo}']}~g{g}"] = np.ascontiguousarray(bvec[..., g * Cg:(g + 1) * Cg])
+                Pg.params[f"b{bo}"] = f"{P.params[f'b{bo}']}~g{g}"
+            new_p.append(Pg)
+            Xg = copy.deepcopy(X)
+            Xg.inputs = [Pg.output] + list(X.inputs[1:])
+            Xg.output = f"{X.output}~g{g}"
+            Xg.attrs["irreps_in"] = [[Cg, l, par] for _, l, par in a["irreps_in"]]
+            Xg.attrs["irreps_out"] = [[Cg, l, par] for _, l, par in a["irreps_out"]]
+            for k, i2 in enumerate(Xg.attrs["instructions"]):
+                i2["w_off"] = col0 + (g * len(ins) + slot[k]) * Cg
+            new_x.append(Xg)
+        after.setdefault(P.output, []).extend(new_p)
+        replace[X.output] = new_x
+        for L in Ls:
+            parts = []
+            for g in range(G):
+                Lg = copy.deepcopy(L)
+                Lg.inputs = [f"{X.output}~g{g}"] + list(L.inputs[1:])
+                Lg.output = f"{L.output}~g{g}"
+                Lg.attrs["irreps_in"] = [[Cg, l, par] for _, l, par in L.attrs["irreps_in"]]
+                for k in range(len(L.attrs["paths"])):
+                    w = np.asarray(T[L.params[f"w{k}"]])
+                    T[f"{L.params[f'w{k}']}~g{g}"] = np.ascontiguousarray(w[..., g * Cg:(g + 1) * Cg, :])
+                    Lg.params[f"w{k}"] = f"{L.params[f'w{k}']}~g{g}"
+                if g:
+                    Lg.attrs.pop("bias_blocks", None)
+                    for bo in L.attrs.get("bias_blocks", []):
+                        Lg.params.pop(f"b{bo}", None)
+                parts.append(Lg)
+            replace[L.output] = parts + [Op("add", [q.output for q in parts], L.output)]
+    for op in ops:
+        if op is radial[0]:
+            out.ops.append(rop)
+            continue
+        out.ops.extend(replace.get(op.output, [op]))
+        out.ops.extend(after.get(op.output, []))
+    return out
+
+
 def check_program(program) -> List[str]:
     """Reasons why GaudiModel cannot run ``program`` (an empty list when it can). GaudiModel raises
     NotImplementedError with them before it touches the card; bench/op_inventory.py prints them."""
     if not isinstance(program, Program):
         program = Program.load(program)
-    program = pad_channels(program)  # channel counts not a multiple of 64 run zero-padded (#158)
+    program = split_wide_convs(pad_channels(program))  # padded channels (#158), wide convs split (#189)
     why = []
     for op in program.ops:
         if op.op == "node_input" and op.attrs.get("slot") != "joint_embedding":
@@ -853,8 +986,10 @@ def check_program(program) -> List[str]:
                 why.append(f"{op.output}: symmetric-contraction blocks of several multiplicities {sorted(muls)}")
             if any(m % 64 for m in muls):
                 why.append(f"{op.output}: {op.op} channel count {sorted(muls)} is not a multiple of 64")
-            if op.op == "conv" and max(muls) > 512:  # the receiver pass's per-channel state exceeds the TPC's VLM
-                why.append(f"{op.output}: conv with {max(muls)} channels (at most 512, #189)")
+            if op.op == "conv" and not any(m % 64 for m in muls):
+                cap = conv_max_channels(program, program.ops.index(op))
+                if max(muls) > cap:  # the receiver pass's per-channel state exceeds the TPC's VLM
+                    why.append(f"{op.output}: conv with {max(muls)} channels (at most {cap} for its terms, #189)")
     return list(dict.fromkeys(why))
 
 
@@ -921,7 +1056,7 @@ class GaudiModel:
         self._shift_cache = None  # (key, shift tensor, host array) of the last compute_torch call
         self.reuse_topology = True
         self.live_edges = True  # skin lists: only edges inside r_max reach the card (_graph_edges_host)
-        self.program = pad_channels(program if isinstance(program, Program) else Program.load(program))
+        self.program = split_wide_convs(pad_channels(program if isinstance(program, Program) else Program.load(program)))
         why = check_program(self.program)
         if why:
             raise NotImplementedError("the Gaudi backend cannot run this program yet: " + "; ".join(why))

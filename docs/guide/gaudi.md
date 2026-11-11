@@ -3,7 +3,7 @@
 TurboMACE has a native backend for Intel Gaudi2 cards (HPUs). The whole network, the edge geometry, the
 forces and the virial run on one card as model-specialised TPC kernels and MME GEMMs, in float32; the host
 builds the neighbour list and assembles energies in float64. It is in development: it runs MACE-MP-0 medium,
-MACE-MH-1 and MACE-OFF23 small, and the open work is tracked in GitHub issues #150 (backend) and #187 (models).
+MACE-MH-1, MACE-OFF23 small and MACE-OMOL-0 extra large, and the open work is tracked in GitHub issues #150 (backend) and #187 (models).
 
 ## Using it
 
@@ -73,8 +73,8 @@ Warm `compute()` calls (gaudi001, 11 November 2026): 108 atoms 1.76 ms, 864 atom
 49.4 ms, 97,556 atoms 0.42 s (233k atom-steps/s). The first call at a new structure size compiles about 60
 device recipes (cached on disk for later processes).
 
-MACE-MH-1 (omat_pbe head) and MACE-OFF23 small agree with the fp64 CPU engine to at most 6e-7 eV/atom and
-4e-6 eV/Å. MH-1 runs 404 atoms in 8.1 ms and 7,212 atoms in 117 ms per call (62k atom-steps/s): its density
+MACE-MH-1 (omat_pbe head), MACE-OFF23 small and MACE-OMOL-0 extra large (neutral, charged and open-shell
+molecules) agree with the fp64 CPU engine to at most 6e-7 eV/atom and 4e-6 eV/Å. MH-1 runs 404 atoms in 8.1 ms and 7,212 atoms in 117 ms per call (62k atom-steps/s): its density
 normalisation, ZBL and element-pair radial tables are evaluated on the host in float64.
 
 ## Limits
@@ -83,13 +83,12 @@ normalisation, ZBL and element-pair radial tables are evaluated on the host in f
   element-pair radial inputs), harmonics up to l = 3, any correlation order, hidden irreps up to l = 2, any
   number of layers, element-dependent or agnostic contractions, density normalisation, ZBL, NonLinear (gate)
   blocks with scalar and gate counts that are multiples of 64, linear biases, joint (charge/spin) embeddings
-  (features from `atoms.info`, or `features=` in `compute_graph`/`compute_torch`), convs of up to 512 channels
-  (symmetric contractions and linears may be wider). `check_program()` lists what a program needs that is
-  missing.
+  (features from `atoms.info`, or `features=` in `compute_graph`/`compute_torch`). Convs wider than their
+  kernel's on-chip budget (512 channels for l = 0 inputs, 64 for l <= 2 inputs) run as channel groups.
+  `check_program()` lists what a program needs that is missing.
 - Channel counts that are not a multiple of 64 run zero-padded to the next multiple (exact; MACE-OFF23 small
   computes 128 channels for its 96), except in gates.
-- Not yet: attention blocks, convs wider than 512 channels (MACE-OMOL-0 extra large), polar models,
-  element-dependent linears with a bias. Element-pair radials run on the R0 path only (no factorised hidden
+- Not yet: attention blocks, polar models, dispersion, element-dependent linears with a bias. Element-pair radials run on the R0 path only (no factorised hidden
   layers).
 - No dispersion and no polar or charge/spin inputs. The torch-sim wrapper accepts the model but has not been
   run on a card yet.

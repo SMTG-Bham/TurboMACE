@@ -229,3 +229,47 @@ def test_mace_off23_small_on_card():
         assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
         if st:
             assert np.abs(r["stress"] - c["stress"]).max() < TOL_E
+
+
+@pytest.mark.parametrize("hidden", ["1024x0e", "128x0e+128x1o+128x2e"])
+def test_wide_conv_split(hidden):
+    """Convs wider than the receiver pass's VLM budget run as channel groups (#189): 1024 channels with l = 0 inputs
+    (two groups of 512) and 128 channels with l <= 2 inputs at lmax 3 (187 U terms per block: two groups of 64)."""
+    import turbomace as tm
+    from support.helpers import make_model, sample_structures
+    from turbomace.export.mace_export import export_model
+    from turbomace.gaudi.model import GaudiModel, check_program, split_wide_convs
+
+    prog = export_model(make_model(hidden=hidden, max_ell=3, seed=1))
+    assert split_wide_convs(prog) is not prog and not check_program(prog)
+    cpu, cpu32, g = tm.load(prog, device="cpu"), tm.load(prog, device="cpu", precision="fp32"), GaudiModel(prog)
+    for at in sample_structures():
+        r, c, d = g.compute(at), cpu.compute(at), cpu32.compute(at)
+        assert abs(r["energy"] - c["energy"]) <= max(TOL_E * len(at), FP32_FACTOR * abs(d["energy"] - c["energy"]))
+        assert np.abs(r["forces"] - c["forces"]).max() <= max(TOL_F, FP32_FACTOR * np.abs(d["forces"] - c["forces"]).max())
+
+
+OMOL = os.environ.get("TM_OMOL_TMACE", os.path.join(os.path.dirname(__file__), "..", "..", "..", "build", "gaudi", "inv",
+                                                    "MACE-omol-0-extra-large-1024.tmace"))
+
+
+@pytest.mark.skipif(not os.path.exists(OMOL), reason="no MACE-OMOL-0 export (TM_OMOL_TMACE)")
+def test_mace_omol_on_card():
+    """MACE-OMOL-0 extra large (joint charge/spin embedding, 1024-channel first conv split in two, l <= 2 convs split
+    into 64-channel groups, density, gates) against the fp64 CPU engine on neutral, charged and open-shell molecules."""
+    import turbomace as tm
+    from ase.build import molecule
+    from turbomace.gaudi.model import GaudiModel, check_program
+    from turbomace.program import Program
+
+    prog = Program.load(OMOL)
+    assert not check_program(prog)
+    g, cpu = GaudiModel(prog), tm.load(prog, device="cpu")
+    for name, info in (("CH3CH2OH", {}), ("C6H6", {"total_charge": 1.0, "total_spin": 2.0}),
+                       ("H2O", {"total_charge": -1.0, "total_spin": 2.0})):
+        at = molecule(name)
+        at.center(6.0)
+        at.info.update(info)
+        r, c = g.compute(at, stress=False), cpu.compute(at, stress=False)
+        assert abs(r["energy"] - c["energy"]) < TOL_E * len(at)
+        assert np.abs(r["forces"] - c["forces"]).max() < TOL_F

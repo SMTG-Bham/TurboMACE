@@ -582,9 +582,14 @@ runs every synthetic variant at its own width and at 64 channels against the fp6
 
 Joint (charge/spin) embeddings (`node_input`): the host evaluates `turbomace.embedding.joint_embedding` per call
 in `_upload` into a pinned buffer that the forward pass copies to the card (so replayed plans see new features),
-padded nodes and channels zero. Wide convs: the receiver pass keeps 16 U vectors per 64-channel block in VLM,
-so a 1024-channel conv (MACE-OMOL-0 extra large, first layer) needs 64 KB and fails to compile ("Too many vector
-spills"); 512 channels pass (1.6e-8 eV/atom on a synthetic 512x0e model).
+padded nodes and channels zero. Wide convs: the receiver pass keeps one U vector (256 B) per term and 64-channel
+block in VLM: 16 terms for l = 0 inputs, 187 for l <= 2 inputs up to lmax 3. A 1024-channel conv (MACE-OMOL-0
+extra large, first layer) needs 256 of them (64 KB) and fails to compile ("Too many vector spills"), and its
+128-channel l <= 2 convs need 374. `split_wide_convs` runs such a conv as channel groups (the budget is 192
+vectors): the producing linear is sliced by output columns, each group's radial columns are made contiguous by
+permuting the radial group's last layer, and the consuming linear is sliced by input rows and summed with an
+add. Exact up to summation order (1e-15 on the CPU engine). MACE-OMOL-0 extra large then runs on the card:
+2e-7 eV/atom and 3e-6 eV/Å on neutral, charged and open-shell molecules.
 
 MACE-OFF23 small speed (water boxes, warm calls): 192 atoms 1.35 ms, 1,536 atoms 5.05 ms, 12,288 atoms 21.0 ms,
 98,304 atoms 150 ms (655k atom-steps/s; r_max 4.5 Å, so fewer neighbours than MP-0 at 6 Å).
