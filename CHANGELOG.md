@@ -4,7 +4,7 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
-### Validation gaps, part 1: CUDA builds on CPU nodes, fp64 racecheck coverage (`cuda-gaps-122`, #122)
+### Validation gaps of the merged-main gate: CPU nodes, sanitizer coverage, same-job benchmark, tensor-core dynamics, relax/NpT above 2^21 atoms (`cuda-gaps-122`, #122)
 
 - A CUDA build links `libcuda.so.1`, so `turbomace` cannot be imported on a node without the NVIDIA driver. On a
   BlueBEAR CPU node the CPU suite (`-m "not cuda and not slow"`) then stopped with 93 collection errors, and the
