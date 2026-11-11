@@ -1108,7 +1108,7 @@ class TurboMACE:
             Return per-atom energies (default ``False``).
         max_atoms : int, optional
             Atoms per engine call on a CUDA model (default: chosen from the free GPU memory, as
-            in :func:`turbomace.relax.relax`). A structure larger than this is evaluated on its
+            in :class:`turbomace.relax.Relaxation`). A structure larger than this is evaluated on its
             own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for calls
             under 128 atoms.
 

@@ -15,7 +15,7 @@ from ase.build import bulk
 
 from support.mtk_helpers import ChainNVTForTests, FastLJ, FastLJCalculator, NoThermostatForTests
 from support.relax_helpers import LJModel
-from turbomace.md import (MTK, NPT, Barostat, Bussi, IsotropicMTK, Langevin, MaskedMTK, ensemble_from_dict, md)
+from turbomace.md import (MTK, NPT, Barostat, Bussi, IsotropicMTK, Langevin, MaskedMTK, ensemble_from_dict, MD)
 from turbomace.md.component import Stage
 from turbomace.md.stepper import MDStepper
 
@@ -62,9 +62,9 @@ def test_invalid_arguments(make):
 def test_masked_rejects_an_oblique_active_axis_and_zero_temperature():
     at = bulk("Ar", "fcc", a=5.3)  # primitive cell: no axis orthogonal to the others
     with pytest.raises(ValueError, match="orthogonal"):
-        md([at * (3, 3, 3)], LJModel(), ensemble=NPT(Bussi(), MaskedMTK()), steps=1)
+        MD(LJModel(), ensemble=NPT(Bussi(), MaskedMTK())).run([at * (3, 3, 3)], steps=1)
     with pytest.raises(ValueError, match="positive temperature"):
-        md([argon()], LJModel(), ensemble=NPT(Bussi(), IsotropicMTK()), temperature=0.0, steps=1)
+        MD(LJModel(), ensemble=NPT(Bussi(), IsotropicMTK())).run([argon()], temperature=0.0, steps=1)
 
 
 def test_inner_barostat_acts_before_the_thermostat_at_post_step():
@@ -75,8 +75,7 @@ def test_inner_barostat_acts_before_the_thermostat_at_post_step():
 
 def _drift(baro, dt, steps, thermostat=None):
     ens = NPT(thermostat or ChainNVTForTests(tau=100.0), baro)
-    r = md([argon(temperature=40.0)], FastLJ(), ensemble=ens, temperature=40.0, timestep=dt, steps=steps,
-           log_interval=5)[0]
+    r = MD(FastLJ(), ensemble=ens, timestep=dt, log_interval=5).run([argon(temperature=40.0)], temperature=40.0, steps=steps)[0]
     c = r.log["conserved"]
     return np.abs(c - c[0]).max(), r
 
@@ -101,9 +100,8 @@ def test_nph_conserves_the_mtk_energy():
 
 def test_masked_keeps_the_inactive_axes():
     at = argon(cells=(2, 2, 3))
-    r = md([at], LJModel(), ensemble=NPT(Langevin(friction=0.02), MaskedMTK(mask=(False, False, True), pressure=0.3,
-                                                                            tau=200.0)),
-           temperature=60.0, timestep=5.0, steps=200, log_interval=50)[0]
+    r = MD(LJModel(), ensemble=NPT(Langevin(friction=0.02), MaskedMTK(mask=(False, False, True), pressure=0.3,
+                                                                            tau=200.0)), timestep=5.0, log_interval=50).run([at], temperature=60.0, steps=200)[0]
     c0, c1 = at.cell.array, r.atoms.cell.array
     assert np.array_equal(c1[:2], c0[:2])  # exactly: the inactive rows never move
     assert abs(c1[2, 2] - c0[2, 2]) > 1e-3 and np.allclose(c1[2, :2], 0.0, atol=1e-14)
@@ -111,8 +109,7 @@ def test_masked_keeps_the_inactive_axes():
 
 def test_full_cell_does_not_rotate():
     at = argon()
-    r = md([at], LJModel(), ensemble=NPT(Bussi(tau=50.0), MTK(pressure=0.2, tau=200.0)), temperature=60.0,
-           timestep=5.0, steps=200, log_interval=50)[0]
+    r = MD(LJModel(), ensemble=NPT(Bussi(tau=50.0), MTK(pressure=0.2, tau=200.0)), timestep=5.0, log_interval=50).run([at], temperature=60.0, steps=200)[0]
     c = r.atoms.cell.array
     g = np.linalg.solve(at.cell.array, c)
     assert np.allclose(g, g.T, atol=1e-10)  # the deformation from the input cell is a pure strain
@@ -122,8 +119,8 @@ def test_full_cell_does_not_rotate():
 def test_batched_equals_one_at_a_time():
     ats = [argon(seed=s) for s in range(3)]
     ens = NPT(ChainNVTForTests(), MTK(pressure=0.1, tau=300.0))
-    together = md(ats, FastLJ(), ensemble=ens, timestep=5.0, steps=40)
-    alone = [md([a], FastLJ(), ensemble=ens, timestep=5.0, steps=40)[0] for a in ats]
+    together = MD(FastLJ(), ensemble=ens, timestep=5.0).run(ats, steps=40)
+    alone = [MD(FastLJ(), ensemble=ens, timestep=5.0).run([a], steps=40)[0] for a in ats]
     for x, y in zip(together, alone):
         assert np.allclose(x.atoms.positions, y.atoms.positions, atol=1e-10)
         assert np.allclose(x.atoms.cell.array, y.atoms.cell.array, atol=1e-12)
@@ -131,8 +128,7 @@ def test_batched_equals_one_at_a_time():
 
 
 def _sample(baro, steps=4000, burn=1000, seed=0, p=0.2):
-    r = md([argon(temperature=40.0, seed=seed)], FastLJ(), ensemble=NPT(Langevin(friction=0.02), baro),
-           temperature=40.0, timestep=5.0, steps=steps, log_interval=2, seed=seed)[0]
+    r = MD(FastLJ(), ensemble=NPT(Langevin(friction=0.02), baro), timestep=5.0, log_interval=2, seed=seed).run([argon(temperature=40.0, seed=seed)], temperature=40.0, steps=steps)[0]
     k = burn // 2
     return r.log["pressure"][k:], r.log["volume"][k:], r.log["temperature"][k:]
 
@@ -169,8 +165,8 @@ def test_mean_volume_against_ase_isotropic_mtk():
 def test_batched_mixed_sizes_equal_single(baro):
     ats = [argon(seed=1), argon(cells=(2, 2, 3), seed=2), argon(cells=(3, 2, 2), seed=3)]
     ens = NPT(ChainNVTForTests(), baro)
-    together = md(ats, FastLJ(), ensemble=ens, timestep=5.0, steps=30)
-    alone = [md([a], FastLJ(), ensemble=ens, timestep=5.0, steps=30)[0] for a in ats]
+    together = MD(FastLJ(), ensemble=ens, timestep=5.0).run(ats, steps=30)
+    alone = [MD(FastLJ(), ensemble=ens, timestep=5.0).run([a], steps=30)[0] for a in ats]
     for x, y in zip(together, alone):
         assert np.allclose(x.atoms.positions, y.atoms.positions, atol=1e-10)
         assert np.allclose(x.atoms.cell.array, y.atoms.cell.array, atol=1e-12)

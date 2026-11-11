@@ -51,11 +51,12 @@ from typing import List, Optional, Sequence
 import numpy as np
 import torch
 
-from .._batching import (_atom_budget, _dispersion_charges, _dispersion_inputs, _element_groups, _halved_budget,
-                         _polar_inputs,
+from .._batching import (_atom_budget, _element_groups, _halved_budget,
                          _is_cuda_oom, _structure_list, _validate_batch_limits)
-from .._driver_graph import _release_for_optimizer, build_graph, graph_inputs
+from .._driver_graph import EngineReserve, _release_for_optimizer, optimizer_work_bytes
+from .._evaluation import BatchedEvaluator
 from .._segsum import Segments
+from .._simulation import BatchGeometry, _SimulationConfig, has_constraints
 from ..neighbors import skin_bound
 from .filters import ExpCell, as_cell_filter
 from .optimizers import BFGS, LBFGS, Layout, Optimizer, StepContext
@@ -106,6 +107,7 @@ class RelaxStats:
     refills: int = 0
     host_syncs: int = 0
     oom_retries: int = 0
+    workspace_releases: int = 0  # fallback workspace releases for the optimiser
     wall: float = 0.0
     max_atoms: int = 0
     batch_atoms: List[int] = field(default_factory=list)
@@ -136,18 +138,16 @@ class _Batch:
 
     def __init__(self, items, dev, cellf, species_of, opt, max_rows, fast=False, finish=True):
         relax_cell = cellf.variable_cell
-        self.items = list(items)
-        self.counts = [it.n for it in items]
-        self.n_atoms = sum(self.counts)
-        S = len(items)
+        geometry = BatchGeometry(items, dev, species_of)
+        self.items, self.counts = geometry.items, geometry.counts
+        self.n_atoms = geometry.n_atoms
+        S = geometry.S
         cat = np.concatenate
         self.numbers = torch.from_numpy(cat([it.numbers for it in items]).astype(np.int64)).to(dev)
-        self.species = torch.from_numpy(
-            np.asarray(species_of(cat([it.numbers for it in items])), dtype=np.int32)).to(dev)
-        self.s = torch.from_numpy(cat([it.positions for it in items])).to(dev)
+        self.species, self.s = geometry.species, geometry.pos
         self.masses = torch.from_numpy(cat([it.masses for it in items]).astype(np.float64)).to(dev)
-        self.ref_cell = torch.from_numpy(np.stack([it.cell for it in items])).to(dev)
-        self.pbc = torch.from_numpy(np.stack([it.pbc for it in items])).to(dev)
+        self.ref_cell = geometry.cell
+        self.pbc = geometry.pbc
         self.cf = torch.tensor(self.counts, dtype=torch.float64, device=dev)
         self.x_cell = torch.zeros((S, 3, 3), dtype=torch.float64, device=dev)
         self.steps = torch.tensor([it.steps_done for it in items], dtype=torch.int64, device=dev)
@@ -172,8 +172,7 @@ class _Batch:
         S, counts = len(self.counts), np.asarray(self.counts, dtype=np.int64)
         self.n_atoms = int(counts.sum())
         sysi = np.repeat(np.arange(S), counts)
-        self.system = torch.from_numpy(sysi).to(dev)
-        self.system32 = self.system.to(torch.int32)
+        self.system, self.system32 = BatchGeometry.system_indices(counts, dev, sysi)
         local = np.arange(self.n_atoms) - np.repeat(np.cumsum(counts) - counts, counts)
         if self.relax_cell:
             row_sys = np.concatenate([sysi, np.repeat(np.arange(S), 3)])
@@ -439,19 +438,14 @@ DEFAULT_OPTIMIZER = LBFGS()
 DEFAULT_CELL = ExpCell()
 
 
-def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER, cell=DEFAULT_CELL,
-          fmax: float = 0.01, steps: int = 1500, skin: float = 0.5,
-          max_atoms: Optional[int] = None, max_systems: Optional[int] = None,
-          batching: str = "auto", serial_atoms: Optional[int] = None, refill="auto",
-          return_stats: bool = False, domains=None, gather="auto",
-          halo_buffer_mb: float = 256.0, balance=None, constraints="auto"):
-    """Relax a list of structures in batches on the model's device.
+class Relaxation(_SimulationConfig):
+    """Reusable relaxation configuration for batched or distributed execution.
+
+    Construct once and call ``run`` for independent inputs. Options are read-only;
+    model paths load lazily once. Calls sharing a native model run sequentially.
 
     Parameters
     ----------
-    structures : ase.Atoms or sequence of ase.Atoms
-        Structures to relax (not modified). Results come back in the same order; a single
-        ``ase.Atoms`` gives a single result.
     model : TurboMACE or str or path-like
         A loaded model or a ``.tmace`` path (loaded on the CPU).
     optimizer : turbomace.relax.Optimizer, optional
@@ -467,14 +461,6 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
         cell; molecules and slabs). ``FrechetCell`` (``ExpCell`` with a ``cell_factor``), ``UnitCell`` (the
         deformation gradient as a linear variable) and ``StrainCell`` (symmetric strain, atoms at fixed
         fractional coordinates) take the same options. See :mod:`turbomace.relax.filters`.
-    fmax : float, optional
-        Convergence threshold in eV/Angstrom on the largest atomic force and, for a variable cell,
-        on the largest row of the cell force (default 0.01).
-    steps : int, optional
-        Maximum optimiser steps per structure (default 1500). A step is one evaluation, so the trial points of a
-        line search (``LBFGSLineSearch``, ``BFGSLineSearch``) count as steps. A structure that reaches the limit
-        in the middle of a line search is moved back to the lowest point of that line it has evaluated and
-        evaluated there once more (not counted), so it never ends at a rejected trial.
     skin : float, optional
         Verlet skin in Angstrom (default 0.5).
     max_atoms : int, optional
@@ -493,8 +479,6 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
     refill : str or float, optional
         Refill policy: ``"auto"`` (default), ``"eager"`` or a live-atom fraction (see the module
         docstring).
-    return_stats : bool, optional
-        Also return a :class:`RelaxStats`.
     domains : None, "auto", tuple or turbomace.domain_decomposition.Grid, optional
         Relax one fully periodic structure over the ranks of a ``torch.distributed`` job with
         :mod:`turbomace.domain_decomposition` (one GPU per rank, the model loaded on it; every rank calls
@@ -518,89 +502,214 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
         not count) and every step is moved back onto the constraints. With a variable cell only ``FixAtoms``,
         ``FixCom`` and ``FixSymmetry`` (which also symmetrises the cell) are implemented, acting in the reference
         frame of the cell; with ``domains`` none (``NotImplementedError``).
-
-    Returns
-    -------
-    list of RelaxResult or RelaxResult
-        One per input structure, in input order, or one for a single ``ase.Atoms`` (and the stats if
-        ``return_stats``). The final structure of each is ``result.atoms``.
-
-    Raises
-    ------
-    ValueError
-        For an optimiser or cell that is not an :class:`Optimizer` or :class:`CellFilter` (the old strings
-        included), an unknown batching mode or refill policy, a non-positive or non-finite ``fmax``,
-        non-positive or non-integer ``steps``, invalid batch limits, a negative or non-finite ``skin``, or
-        a variable-cell filter (``ExpCell``, ``FrechetCell``, ``UnitCell``, ``StrainCell``) with a structure that
-        is not periodic in all three directions. Batch limits must be
-        positive integers or ``None``.
     """
-    from ..model import as_model
 
-    optimizer = _as_optimizer(optimizer)
-    cell = as_cell_filter(cell)
-    if domains is not None:
-        from ..md.driver import _has_constraints
-        from ..domain_decomposition.relax import relax_domains
+    def __init__(
+        self,
+        model,
+        *,
+        optimizer=DEFAULT_OPTIMIZER,
+        cell=DEFAULT_CELL,
+        skin=0.5,
+        max_atoms=None,
+        max_systems=None,
+        batching="auto",
+        serial_atoms=None,
+        refill="auto",
+        domains=None,
+        gather="auto",
+        halo_buffer_mb=256.0,
+        balance=None,
+        constraints="auto"
+    ):
+        optimizer = _as_optimizer(optimizer)
+        cell = as_cell_filter(cell)
+        if batching not in ("auto", "batched", "serial"):
+            raise ValueError("batching must be 'auto', 'batched' or 'serial'")
+        if not (
+            refill in ("auto", "eager")
+            or (isinstance(refill, (int, float)) and not isinstance(refill, bool) and 0 < refill <= 1)
+        ):
+            raise ValueError("refill must be 'auto', 'eager' or a fraction in (0, 1]")
+        _validate_batch_limits(max_atoms=max_atoms, max_systems=max_systems, serial_atoms=serial_atoms)
+        if not math.isfinite(skin) or skin < 0:
+            raise ValueError("skin must be finite and non-negative")
+        options = dict(
+            optimizer=optimizer,
+            cell=cell,
+            skin=skin,
+            max_atoms=max_atoms,
+            max_systems=max_systems,
+            batching=batching,
+            serial_atoms=serial_atoms,
+            refill=refill,
+            domains=domains,
+            gather=gather,
+            halo_buffer_mb=halo_buffer_mb,
+            balance=balance,
+            constraints=constraints,
+        )
+        self._configure(model, options)
 
-        if _has_constraints(constraints, structures):
-            raise NotImplementedError("constraints with domains= are not implemented (one structure over many GPUs); "
-                                      "pass constraints=[] to ignore the structure's ASE constraints")
+    _run_options = frozenset(("fmax", "steps", "return_stats"))
 
-        if max_atoms is not None or max_systems is not None or serial_atoms is not None:
-            raise ValueError("max_atoms / max_systems / serial_atoms are batch limits; domains= runs one structure")
-        return relax_domains(structures, model, optimizer=optimizer, cell=cell, fmax=fmax, steps=steps, skin=skin,
-                             return_stats=return_stats, domains=domains, gather=gather, halo_buffer_mb=halo_buffer_mb,
-                             balance=True if balance else None)
-    if batching not in ("auto", "batched", "serial"):
-        raise ValueError("batching must be 'auto', 'batched' or 'serial'")
-    if not (refill in ("auto", "eager") or (isinstance(refill, (int, float))
-                                            and not isinstance(refill, bool) and 0 < refill <= 1)):
-        raise ValueError("refill must be 'auto', 'eager' or a fraction in (0, 1]")
-    if not math.isfinite(fmax) or fmax <= 0:
-        raise ValueError("fmax must be positive and finite")
-    if not math.isfinite(steps) or steps <= 0 or int(steps) != steps:
-        raise ValueError("steps must be a positive integer")
-    _validate_batch_limits(max_atoms=max_atoms, max_systems=max_systems, serial_atoms=serial_atoms)
-    if not math.isfinite(skin) or skin < 0:
-        raise ValueError("skin must be finite and non-negative")
-    structures, single = _structure_list(structures)
-    # anything with the TurboMACE evaluation interface (compute_torch, species_of, r_max) is accepted
-    tm = model if hasattr(model, "compute_torch") else as_model(model)
-    from .. import constraints as cons_mod
+    def run(self, structures, *, fmax=0.01, steps=1500, return_stats=False):
+        """Run relaxation on fresh inputs using this configuration.
 
-    for i, at in enumerate(structures):
-        cell.check_structure(i, np.asarray(at.pbc, dtype=bool).reshape(3))
-    bound = cons_mod.bind_all(cons_mod.per_structure(constraints, structures), structures, "relax",
-                              variable_cell=cell.variable_cell)
-    items = []
-    for i, at in enumerate(structures):
-        pbc = np.asarray(at.pbc, dtype=bool).reshape(3)
-        items.append(_Item(i, np.asarray(at.numbers, dtype=np.int64),
-                           np.ascontiguousarray(at.positions, dtype=np.float64),
-                           np.ascontiguousarray(at.cell.array, dtype=np.float64), pbc,
-                           masses=np.asarray(at.get_masses(), dtype=np.float64), cons=bound[i]))
-    dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
-    kind = "cuda" if dev.type == "cuda" else "cpu"
-    stats = RelaxStats()
-    t0 = time.perf_counter()
-    results: list = [None] * len(items)
-    for elements, part in _element_groups(tm, dev, items):
-        tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
-        if batching == "serial":
-            groups = [(part, 1)]
-        elif batching == "batched" or serial_atoms is None:
-            groups = [(part, max_systems)]
-        else:
-            groups = [([it for it in part if it.n < serial_atoms], max_systems),
-                      ([it for it in part if it.n >= serial_atoms], 1)]
-        for group, cap in groups:
-            if group:
-                _run(group, tm, dev, kind, optimizer, fmax, steps, cell, skin, max_atoms, cap, refill, structures,
-                     results, stats)
-    stats.wall = time.perf_counter() - t0
-    out = results[0] if single else results
-    return (out, stats) if return_stats else out
+        Every call creates independent optimiser history,
+        graphs and statistics. ASE inputs are never modified; distributed owned
+        buffers retain their existing in-place execution semantics.
+
+        Parameters
+        ----------
+        structures : ase.Atoms or sequence of ase.Atoms
+            Structures to relax (not modified). Results come back in the same order; a single
+            ``ase.Atoms`` gives a single result.
+        fmax : float, optional
+            Convergence threshold in eV/Angstrom on the largest atomic force and, for a variable cell,
+            on the largest row of the cell force (default 0.01).
+        steps : int, optional
+            Maximum optimiser steps per structure (default 1500). A step is one evaluation, so the trial points of a
+            line search (``LBFGSLineSearch``, ``BFGSLineSearch``) count as steps. A structure that reaches the limit
+            in the middle of a line search is moved back to the lowest point of that line it has evaluated and
+            evaluated there once more (not counted), so it never ends at a rejected trial.
+        return_stats : bool, optional
+            Also return a :class:`RelaxStats`.
+
+        Returns
+        -------
+        list of RelaxResult or RelaxResult
+            One per input structure, in input order, or one for a single ``ase.Atoms`` (and the stats if
+            ``return_stats``). The final structure of each is ``result.atoms``.
+
+        Raises
+        ------
+        ValueError
+            For an optimiser or cell that is not an :class:`Optimizer` or :class:`CellFilter` (the old strings
+            included), an unknown batching mode or refill policy, a non-positive or non-finite ``fmax``,
+            non-positive or non-integer ``steps``, invalid batch limits, a negative or non-finite ``skin``, or
+            a variable-cell filter (``ExpCell``, ``FrechetCell``, ``UnitCell``, ``StrainCell``) with a structure that
+            is not periodic in all three directions. Batch limits must be
+            positive integers or ``None``.
+        """
+        if not math.isfinite(fmax) or fmax <= 0:
+            raise ValueError("fmax must be positive and finite")
+        if not math.isfinite(steps) or steps <= 0 or int(steps) != steps:
+            raise ValueError("steps must be a positive integer")
+        dispatched, result = self._multi_gpu(
+            structures, dict(fmax=fmax, steps=steps, return_stats=return_stats)
+        )
+        if dispatched:
+            return result
+        optimizer = self.optimizer
+        cell = self.cell
+        skin = self.skin
+        max_atoms = self.max_atoms
+        max_systems = self.max_systems
+        batching = self.batching
+        serial_atoms = self.serial_atoms
+        refill = self.refill
+        domains = self.domains
+        gather = self.gather
+        halo_buffer_mb = self.halo_buffer_mb
+        balance = self.balance
+        constraints = self.constraints
+
+        if domains is not None:
+            from ..domain_decomposition.relax import _DomainRelaxRun
+
+            if has_constraints(constraints, structures):
+                raise NotImplementedError(
+                    "constraints with domains= are not implemented (one structure over many GPUs); "
+                    "pass constraints=[] to ignore the structure's ASE constraints"
+                )
+
+            if max_atoms is not None or max_systems is not None or serial_atoms is not None:
+                raise ValueError(
+                    "max_atoms / max_systems / serial_atoms are batch limits; domains= runs one structure"
+                )
+            return _DomainRelaxRun(
+                structures,
+                self,
+                optimizer=optimizer,
+                cell=cell,
+                fmax=fmax,
+                steps=steps,
+                skin=skin,
+                return_stats=return_stats,
+                domains=domains,
+                gather=gather,
+                halo_buffer_mb=halo_buffer_mb,
+                balance=True if balance else None,
+            ).run()
+        structures, single = _structure_list(structures)
+        # anything with the TurboMACE evaluation interface (compute_torch, species_of, r_max) is accepted
+        tm = self._resolve_model()
+        from .. import constraints as cons_mod
+
+        for i, at in enumerate(structures):
+            cell.check_structure(i, np.asarray(at.pbc, dtype=bool).reshape(3))
+        bound = cons_mod.bind_all(
+            cons_mod.per_structure(constraints, structures),
+            structures,
+            "relax",
+            variable_cell=cell.variable_cell,
+        )
+        items = []
+        for i, at in enumerate(structures):
+            pbc = np.asarray(at.pbc, dtype=bool).reshape(3)
+            items.append(
+                _Item(
+                    i,
+                    np.asarray(at.numbers, dtype=np.int64),
+                    np.ascontiguousarray(at.positions, dtype=np.float64),
+                    np.ascontiguousarray(at.cell.array, dtype=np.float64),
+                    pbc,
+                    masses=np.asarray(at.get_masses(), dtype=np.float64),
+                    cons=bound[i],
+                )
+            )
+        dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
+        kind = "cuda" if dev.type == "cuda" else "cpu"
+        stats = RelaxStats()
+        t0 = time.perf_counter()
+        results: list = [None] * len(items)
+        try:
+            for elements, part in _element_groups(tm, dev, items):
+                tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
+                if batching == "serial":
+                    groups = [(part, 1)]
+                elif batching == "batched" or serial_atoms is None:
+                    groups = [(part, max_systems)]
+                else:
+                    groups = [
+                        ([it for it in part if it.n < serial_atoms], max_systems),
+                        ([it for it in part if it.n >= serial_atoms], 1),
+                    ]
+                for group, cap in groups:
+                    if group:
+                        _BatchedRelaxRun(
+                            group,
+                            tm,
+                            dev,
+                            kind,
+                            optimizer,
+                            fmax,
+                            steps,
+                            cell,
+                            skin,
+                            max_atoms,
+                            cap,
+                            refill,
+                            structures,
+                            results,
+                            stats,
+                        ).run()
+        finally:
+            EngineReserve(tm, dev).close()
+        stats.wall = time.perf_counter() - t0
+        out = results[0] if single else results
+        return (out, stats) if return_stats else out
 
 
 def _as_optimizer(optimizer) -> Optimizer:
@@ -630,47 +739,258 @@ def _refill_model(kind, precision):
     return a, b, refill, rebuild
 
 
-def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atoms, max_systems, refill, structures,
-         results, stats):
-    opt = optimizer.fresh()
-    relax_cell = cellf.variable_cell
-    queue = deque(items)
-    fast = os.environ.get("TM_REFILL_FAST", "") != "0"  # cheaper refills (A/B)
-    pending: list = []  # finished systems copied to the host but not yet turned into results (fast refills)
-    rmodel = _refill_model(kind, getattr(tm, "precision", "fp64")) if os.environ.get("TM_REFILL_RULE", "") != "timed" else None
-    budget = _atom_budget(max_atoms, dev, kind, tm)
-    stats.max_atoms = budget
-    charges = _dispersion_charges(tm, structures)
-    polar = _polar_inputs(tm, structures)
-    bfgs = any(tag == "dense" for tag in opt.tags.values())
-    r_list = tm.r_max + skin
-    batch: Optional[_Batch] = None
-    warm = None          # the batch whose optimiser has taken its first step (_release_for_optimizer)
-    model = _StepModel(_STEP_OVERHEAD[kind])  # step time a + b n
-    queued_atoms = 0     # atoms waiting in the queue (changes only at refills)
-    waste = 0.0
-    need_refill = True
-    t_prev = time.perf_counter()
-    refilled_last = rebuilt_last = False
+@dataclass(eq=False, repr=False)
+class _BatchedRelaxRun:
+    """State of one execution; never retained by its configuration object."""
 
-    def admit(kept_counts):
+    items: list
+    tm: object
+    dev: torch.device
+    kind: str
+    optimizer: object
+    fmax: float
+    max_steps: int
+    cellf: object
+    skin: float
+    max_atoms: int | None
+    max_systems: int | None
+    refill: object
+    structures: object
+    results: list
+    stats: RelaxStats
+
+    def run(self):
+        opt = self.optimizer.fresh()
+        reserve = EngineReserve(self.tm, self.dev)
+        self.relax_cell = self.cellf.variable_cell
+        self.queue = deque(self.items)
+        fast = os.environ.get("TM_REFILL_FAST", "") != "0"  # cheaper refills (A/B)
+        pending: list = (
+            []
+        )  # finished systems copied to the host but not yet turned into results (fast refills)
+        rmodel = (
+            _refill_model(self.kind, getattr(self.tm, "precision", "fp64"))
+            if os.environ.get("TM_REFILL_RULE", "") != "timed"
+            else None
+        )
+        self.budget = _atom_budget(self.max_atoms, self.dev, self.kind, self.tm)
+        self.stats.max_atoms = self.budget
+        self.bfgs = any(tag == "dense" for tag in opt.tags.values())
+        r_list = self.tm.r_max + self.skin
+        evaluator = BatchedEvaluator(self.tm, self.structures, r_list, self.stats)
+        batch: Optional[_Batch] = None
+        warm = None  # the batch whose optimiser has taken its first step (_release_for_optimizer)
+        model = _StepModel(_STEP_OVERHEAD[self.kind])  # step time a + b n
+        queued_atoms = 0  # atoms waiting in the queue (changes only at refills)
+        waste = 0.0
+        need_refill = True
+        t_prev = time.perf_counter()
+        refilled_last = rebuilt_last = False
+
+        while self.queue or batch is not None:
+            # ---- refill: return finished structures, compact, admit queued ones
+            if need_refill:
+                t_fill = time.perf_counter()
+                idx = None
+                if batch is not None:
+                    done = batch.done.cpu().tolist()
+                    self.stats.host_syncs += 1
+                    if (
+                        fast
+                    ):  # the finished systems are gathered and copied beside the next steps (no sync, no ASE yet)
+                        which = [k for k, d in enumerate(done) if d]
+                        keep = [k for k, d in enumerate(done) if not d]
+                        idx = _stash(batch, which, keep, pos, cell, pending, self.dev)
+                    else:
+                        self.harvest(batch, [k for k, d in enumerate(done) if d])
+                        keep = [k for k, d in enumerate(done) if not d]
+                    kept_counts = [batch.counts[k] for k in keep]
+                else:
+                    keep, kept_counts = [], []
+                new_items = self.admit(kept_counts)
+                max_rows = max(kept_counts + [it.n for it in new_items], default=0) + (
+                    3 if self.relax_cell else 0
+                )
+                new = (
+                    _Batch(
+                        new_items,
+                        self.dev,
+                        self.cellf,
+                        self.tm.species_of,
+                        opt,
+                        max_rows,
+                        fast=fast,
+                        finish=not fast,
+                    )
+                    if new_items
+                    else None
+                )
+                first_fill = batch is None
+                if batch is not None and not keep:
+                    batch = None
+                batch = _merge(batch, keep, new, opt, self.dev, idx)
+                if batch is None:
+                    break
+                queued_atoms = sum(it.n for it in self.queue)
+                if not first_fill:  # the first fill also prepares the engine: not a refill cost
+                    self.stats.refills += 1
+                self.stats.batch_atoms.append(batch.n_atoms)
+                need_refill, waste, refilled_last = False, 0.0, not first_fill
+                host_refill = time.perf_counter() - t_fill  # harvest, admission, merge: the GPU is idle then
+
+            b = batch
+            lay = b.layout
+            pos, cell = _geometry(b)
+            if b.nl is None:
+                rebuild = True
+            else:
+                bound = skin_bound(pos, cell, b.nl["ref"], r_list, fixed_cell=not self.relax_cell)
+                flag = (
+                    ~(bound < self.skin)
+                    if self.skin > 0
+                    else torch.ones((), dtype=torch.bool, device=self.dev)
+                )
+                live_atoms = (~b.done).to(torch.float64)[b.system].sum()
+                status = torch.stack([flag.to(torch.float64), live_atoms]).cpu()  # the one sync per step
+                self.stats.host_syncs += 1
+                rebuild = bool(status[0])
+                live_frac = float(status[1]) / max(b.n_atoms, 1)
+                now = time.perf_counter()
+                dt_step = now - t_prev
+                t_prev = now
+                # dt_step spans everything since the previous sync. After a refill that is the refill, the
+                # first step of the new batch (which has no status read: its neighbour list is new) and
+                # this step; otherwise one step, with a skin rebuild if the previous step needed one.
+                fit = model.coef()
+                if refilled_last:
+                    t_two = 2 * (fit[0] + fit[1] * b.n_atoms) if fit else 0.0
+                    # the timing window can hide the refill in the noise of two steps; the host part is a floor
+                    self.stats.refill_costs.append(max(dt_step - t_two, host_refill))
+                    refilled_last = False
+                elif not rebuilt_last:
+                    model.add(b.n_atoms, dt_step)
+                    fit = model.coef()
+                    self.stats.step_overhead, self.stats.step_time_per_atom = fit
+                if live_frac == 0.0:
+                    need_refill = True
+                    continue
+                if live_frac < 1.0:
+                    if self.refill == "eager":
+                        need_refill = True
+                    elif self.refill == "auto" and rmodel is not None:
+                        # modelled costs only (no clock): the same decisions in every run. Frozen atoms that queued
+                        # structures can replace waste their share of a step, the others only b per step; refilling
+                        # costs the model's refill part, plus a rebuild when the skin does not force one anyway
+                        a_m, b_m, c_refill, c_rebuild = rmodel
+                        dead = (1.0 - live_frac) * b.n_atoms
+                        r = min(dead, queued_atoms)
+                        waste += (a_m + b_m * b.n_atoms) * r / b.n_atoms + b_m * (dead - r)
+                        need_refill = waste >= c_refill + (0.0 if rebuild else c_rebuild)
+                    elif self.refill == "auto":
+                        dead = (1.0 - live_frac) * b.n_atoms
+                        if fit is None:
+                            waste += (1.0 - live_frac) * dt_step
+                        else:  # replaceable frozen atoms waste their share of the step, the rest only b
+                            a, per_atom = fit
+                            r = min(dead, queued_atoms)
+                            waste += (a + per_atom * b.n_atoms) * r / b.n_atoms + per_atom * (dead - r)
+                        # median of the recent refills: robust to a one-off (an allocation, a new shape)
+                        costs = self.stats.refill_costs[-8:]
+                        t_refill = (
+                            float(np.median(costs))
+                            if costs
+                            else (fit[0] + fit[1] * b.n_atoms if fit else dt_step)
+                        )
+                        need_refill = rebuild or waste >= t_refill
+                    else:
+                        need_refill = live_frac < float(self.refill)
+                    if need_refill:
+                        continue
+            try:
+                rows = b.n_atoms + (3 * len(b.counts) if self.relax_cell else 0)
+                res = evaluator.evaluate(
+                    b, pos, cell, rebuild=rebuild, virial=self.relax_cell, reserve=reserve,
+                    reserve_bytes=optimizer_work_bytes(opt, rows, len(b.counts), max(b.counts) + 3),
+                )
+            except RuntimeError as exc:
+                if not _is_cuda_oom(self.kind, exc):
+                    raise
+                self.stats.oom_retries += 1
+                if len(b.counts) == 1:  # a single structure that does not fit: report it as failed
+                    b.failed[:] = True
+                    b.done[:] = True
+                    self.harvest(b, [0])
+                    batch, need_refill = None, True
+                    continue
+                self.budget = _halved_budget(b.n_atoms)
+                done = b.done.cpu().tolist()
+                self.harvest(b, [k for k, d in enumerate(done) if d])
+                p_host, c_host = (t.cpu().numpy() for t in _geometry(b))
+                offs = np.concatenate([[0], np.cumsum(b.counts)])
+                steps_h = b.steps.cpu().tolist()
+                for k in reversed([k for k, d in enumerate(done) if not d]):
+                    it = b.items[k]
+                    self.queue.appendleft(
+                        _Item(
+                            it.index,
+                            it.numbers,
+                            p_host[offs[k] : offs[k + 1]].copy(),
+                            c_host[k].copy(),
+                            it.pbc,
+                            steps_h[k],
+                            masses=it.masses,
+                            cons=it.cons,
+                        )
+                    )
+                batch, need_refill = None, True
+                torch.cuda.empty_cache()
+                continue
+            self.stats.steps += 1
+            rebuilt_last = rebuild
+            if (
+                warm is not b
+            ):  # the optimiser's first step on this batch captures its graph and needs working memory
+                warm = b
+                if not reserve.active(b.n_atoms):
+                    self.release(b.n_atoms)
+            _advance(
+                b,
+                res,
+                pos,
+                cell,
+                opt,
+                lay,
+                self.fmax,
+                self.max_steps,
+                on_oom=lambda: self.release(b.n_atoms),
+            )
+        _flush(pending, self.structures, self.results, self.relax_cell, self.dev)
+        return self.results
+
+    def release(self, n_atoms):
+        if _release_for_optimizer(self.tm, n_atoms):
+            self.stats.workspace_releases += 1
+            return True
+        return False
+
+    def admit(self, kept_counts):
         """Pop the queued items that fit next to ``kept_counts``."""
         taken, atoms, n_sys = [], sum(kept_counts), len(kept_counts)
         biggest = max(kept_counts, default=0)
         looked = 0
         i = 0
-        while i < len(queue) and looked < LOOKAHEAD:
-            it = queue[i]
-            if max_systems is not None and n_sys >= max_systems:
+        while i < len(self.queue) and looked < LOOKAHEAD:
+            it = self.queue[i]
+            if self.max_systems is not None and n_sys >= self.max_systems:
                 break
-            rows = it.n + (3 if relax_cell else 0)
+            rows = it.n + (3 if self.relax_cell else 0)
             big = max(biggest, rows)
-            fits = atoms + it.n <= budget
-            if bfgs:
+            fits = atoms + it.n <= self.budget
+            if self.bfgs:
                 fits = fits and (n_sys + 1) * (3 * big) ** 2 * 8 <= BFGS_BUDGET
             if fits or (n_sys == 0 and not taken):
                 taken.append(it)
-                del queue[i]
+                del self.queue[i]
                 atoms += it.n
                 n_sys += 1
                 biggest = big
@@ -679,147 +999,8 @@ def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atom
             i += 1
         return taken
 
-    def harvest(b: _Batch, which: List[int]):
-        _harvest(b, which, dev, structures, results, relax_cell)
-
-    while queue or batch is not None:
-        # ---- refill: return finished structures, compact, admit queued ones
-        if need_refill:
-            t_fill = time.perf_counter()
-            idx = None
-            if batch is not None:
-                done = batch.done.cpu().tolist()
-                stats.host_syncs += 1
-                if fast:  # the finished systems are gathered and copied beside the next steps (no sync, no ASE yet)
-                    which = [k for k, d in enumerate(done) if d]
-                    keep = [k for k, d in enumerate(done) if not d]
-                    idx = _stash(batch, which, keep, pos, cell, pending, dev)
-                else:
-                    harvest(batch, [k for k, d in enumerate(done) if d])
-                    keep = [k for k, d in enumerate(done) if not d]
-                kept_counts = [batch.counts[k] for k in keep]
-            else:
-                keep, kept_counts = [], []
-            new_items = admit(kept_counts)
-            max_rows = max(kept_counts + [it.n for it in new_items], default=0) + (3 if relax_cell else 0)
-            new = (_Batch(new_items, dev, cellf, tm.species_of, opt, max_rows, fast=fast, finish=not fast)
-                   if new_items else None)
-            first_fill = batch is None
-            if batch is not None and not keep:
-                batch = None
-            batch = _merge(batch, keep, new, opt, dev, idx)
-            if batch is None:
-                break
-            queued_atoms = sum(it.n for it in queue)
-            if not first_fill:  # the first fill also prepares the engine: not a refill cost
-                stats.refills += 1
-            stats.batch_atoms.append(batch.n_atoms)
-            need_refill, waste, refilled_last = False, 0.0, not first_fill
-            host_refill = time.perf_counter() - t_fill  # harvest, admission, merge: the GPU is idle then
-
-        b = batch
-        lay = b.layout
-        pos, cell = _geometry(b)
-        if b.nl is None:
-            rebuild = True
-        else:
-            bound = skin_bound(pos, cell, b.nl["ref"], r_list, fixed_cell=not relax_cell)
-            flag = ~(bound < skin) if skin > 0 else torch.ones((), dtype=torch.bool, device=dev)
-            live_atoms = (~b.done).to(torch.float64)[b.system].sum()
-            status = torch.stack([flag.to(torch.float64), live_atoms]).cpu()  # the one sync per step
-            stats.host_syncs += 1
-            rebuild = bool(status[0])
-            live_frac = float(status[1]) / max(b.n_atoms, 1)
-            now = time.perf_counter()
-            dt_step = now - t_prev
-            t_prev = now
-            # dt_step spans everything since the previous sync. After a refill that is the refill, the
-            # first step of the new batch (which has no status read: its neighbour list is new) and
-            # this step; otherwise one step, with a skin rebuild if the previous step needed one.
-            fit = model.coef()
-            if refilled_last:
-                t_two = 2 * (fit[0] + fit[1] * b.n_atoms) if fit else 0.0
-                # the timing window can hide the refill in the noise of two steps; the host part is a floor
-                stats.refill_costs.append(max(dt_step - t_two, host_refill))
-                refilled_last = False
-            elif not rebuilt_last:
-                model.add(b.n_atoms, dt_step)
-                fit = model.coef()
-                stats.step_overhead, stats.step_time_per_atom = fit
-            if live_frac == 0.0:
-                need_refill = True
-                continue
-            if live_frac < 1.0:
-                if refill == "eager":
-                    need_refill = True
-                elif refill == "auto" and rmodel is not None:
-                    # modelled costs only (no clock): the same decisions in every run. Frozen atoms that queued
-                    # structures can replace waste their share of a step, the others only b per step; refilling
-                    # costs the model's refill part, plus a rebuild when the skin does not force one anyway
-                    a_m, b_m, c_refill, c_rebuild = rmodel
-                    dead = (1.0 - live_frac) * b.n_atoms
-                    r = min(dead, queued_atoms)
-                    waste += (a_m + b_m * b.n_atoms) * r / b.n_atoms + b_m * (dead - r)
-                    need_refill = waste >= c_refill + (0.0 if rebuild else c_rebuild)
-                elif refill == "auto":
-                    dead = (1.0 - live_frac) * b.n_atoms
-                    if fit is None:
-                        waste += (1.0 - live_frac) * dt_step
-                    else:  # replaceable frozen atoms waste their share of the step, the rest only b
-                        a, per_atom = fit
-                        r = min(dead, queued_atoms)
-                        waste += (a + per_atom * b.n_atoms) * r / b.n_atoms + per_atom * (dead - r)
-                    # median of the recent refills: robust to a one-off (an allocation, a new shape)
-                    costs = stats.refill_costs[-8:]
-                    t_refill = float(np.median(costs)) if costs else (
-                        fit[0] + fit[1] * b.n_atoms if fit else dt_step)
-                    need_refill = rebuild or waste >= t_refill
-                else:
-                    need_refill = live_frac < float(refill)
-                if need_refill:
-                    continue
-        if rebuild:
-            b.nl = None  # the old list is not needed while the new one is built (about 20 bytes per edge)
-            b.nl = build_graph(tm, pos, cell, b.pbc, b.system, len(b.counts), r_list)
-            stats.rebuilds += 1
-        nl = b.nl
-        kw = _dispersion_inputs(tm, charges, cell, b.pbc, b.items, polar)
-        try:
-            edges, graph_kw = graph_inputs(tm, nl, b.species, b.system32, cell, len(b.counts))
-            kw.update(graph_kw)
-            res = tm.compute_torch(pos.contiguous(), b.species, b.system32, *edges, len(b.counts), nl["version"],
-                                   forces=True, virial=relax_cell, **kw)
-        except RuntimeError as exc:
-            if not _is_cuda_oom(kind, exc):
-                raise
-            stats.oom_retries += 1
-            if len(b.counts) == 1:  # a single structure that does not fit: report it as failed
-                b.failed[:] = True
-                b.done[:] = True
-                harvest(b, [0])
-                batch, need_refill = None, True
-                continue
-            budget = _halved_budget(b.n_atoms)
-            done = b.done.cpu().tolist()
-            harvest(b, [k for k, d in enumerate(done) if d])
-            p_host, c_host = (t.cpu().numpy() for t in _geometry(b))
-            offs = np.concatenate([[0], np.cumsum(b.counts)])
-            steps_h = b.steps.cpu().tolist()
-            for k in reversed([k for k, d in enumerate(done) if not d]):
-                it = b.items[k]
-                queue.appendleft(_Item(it.index, it.numbers, p_host[offs[k]:offs[k + 1]].copy(),
-                                       c_host[k].copy(), it.pbc, steps_h[k], masses=it.masses, cons=it.cons))
-            batch, need_refill = None, True
-            torch.cuda.empty_cache()
-            continue
-        stats.steps += 1
-        rebuilt_last = rebuild
-        if warm is not b:  # the optimiser's first step on this batch captures its graph and needs working memory
-            warm = b
-            _release_for_optimizer(tm, b.n_atoms)
-        _advance(b, res, pos, cell, opt, lay, fmax, max_steps, on_oom=lambda: _release_for_optimizer(tm, b.n_atoms))
-    _flush(pending, structures, results, relax_cell, dev)
-    return results
+    def harvest(self, b: _Batch, which: List[int]):
+        _harvest(b, which, self.dev, self.structures, self.results, self.relax_cell)
 
 
 class _StepModel:

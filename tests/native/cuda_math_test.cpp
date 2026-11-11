@@ -12,10 +12,10 @@ inline double2 __ldg(const double2* p) { return *p; }
 #include "cuda_math.cuh"
 
 namespace {
-// The former native layout is an independent ABI reference for the objects
-// passed by value to NVRTC kernels. Keep it separate from the production type.
+// Independent ABI reference for the objects passed by value to NVRTC kernels.
+// Include both interleaved and planar spline coefficient addressing fields.
 template <class Real>
-struct PreviousSplineLayout {
+struct SplineLayoutReference {
   const Real* table;
   const int32_t* pair_table;
   int64_t n_int, n_out;
@@ -41,7 +41,7 @@ struct PreviousWeightsLayout {
 template <class Real>
 void check() {
   using Spline = turbomace::cuda_detail::DeviceSpline<Real, 32>;
-  using Old = PreviousSplineLayout<Real>;
+  using Old = SplineLayoutReference<Real>;
   static_assert(std::is_standard_layout_v<Spline> && sizeof(Spline) == sizeof(Old) && alignof(Spline) == alignof(Old));
 #define SAME_FIELD(field) static_assert(offsetof(Spline, field) == offsetof(Old, field))
   SAME_FIELD(table); SAME_FIELD(pair_table); SAME_FIELD(n_int); SAME_FIELD(n_out); SAME_FIELD(n_el);
@@ -60,6 +60,17 @@ void check() {
   assert(spline.val(coefficients, Real(0.5), 0) == Real(3.25));
   assert(spline.der(coefficients, Real(0.5), Real(2), 0) == Real(16));
   assert(spline.val(coefficients, Real(0.5), 1) == Real(10.75));
+  if constexpr (std::is_same_v<Real, double>) {
+    // TM_SPLINE_PLANES stores all (a, b) pairs before the (c, d) pairs.
+    alignas(16) const Real planes[]{1, 2, 5, 6, 3, 4, 7, 8};
+    Spline planar{};
+    planar.cstride = 2;
+    planar.cdoff = 4;
+    for (int c = 0; c < 2; ++c) {
+      assert(planar.val(planes, Real(0.5), c) == spline.val(coefficients, Real(0.5), c));
+      assert(planar.der(planes, Real(0.5), Real(2), c) == spline.der(coefficients, Real(0.5), Real(2), c));
+    }
+  }
 }
 template <class Index>
 void check_rows() {

@@ -1,8 +1,8 @@
 """The extension point of :func:`turbomace.search.search`: global-search methods over many independent walkers.
 
-A walker is one structure. :func:`search` relaxes every walker's start with :func:`turbomace.relax.relax`, then runs
+A walker is one structure. :func:`search` relaxes every walker's start with :class:`turbomace.relax.Relaxation`, then runs
 ``steps`` trials: in each trial every live walker proposes a new local minimum (:meth:`GlobalSearch.propose`, which
-calls :func:`turbomace.relax.relax` and, for minima hopping, :func:`turbomace.md.md` once for all live walkers, so the
+calls :class:`turbomace.relax.Relaxation` and, for minima hopping, :class:`turbomace.md.MD` once for all live walkers, so the
 walkers share the batched engine calls), and the method decides per walker whether to move there
 (:meth:`GlobalSearch.decide`). The driver keeps the archive of distinct minima each walker visited, the log and the
 best minimum.
@@ -13,9 +13,9 @@ A new method is one subclass of :class:`GlobalSearch` with ``params`` (construct
 configuration only: a run keeps nothing on ``self``, so one object can drive several runs.
 
 The per-walker state of a search is a few numbers per walker (step size, kinetic energy, energy threshold) held on
-the host: every decision depends on the energies of minima that :func:`~turbomace.relax.relax` returns to the host
+the host: every decision depends on the energies of minima that :func:`~turbomace.relax.Relaxation` returns to the host
 anyway, and all the per-atom work (the relaxations and the MD escapes) runs batched on the model's device inside
-:func:`~turbomace.relax.relax` and :func:`~turbomace.md.md`.
+:func:`~turbomace.relax.Relaxation` and :func:`~turbomace.md.MD`.
 """
 
 from __future__ import annotations
@@ -214,7 +214,7 @@ def same(a: _Minimum, b: _Minimum, energy_tol, distance_tol) -> bool:
 
 class Walkers:
     """One run of :func:`search`: the walkers' current minima, archives and per-walker method state, and the batched
-    calls of :func:`turbomace.relax.relax` and :func:`turbomace.md.md` that methods use."""
+    calls of :class:`turbomace.relax.Relaxation` and :class:`turbomace.md.MD` that methods use."""
 
     def __init__(self, method, model, structures, ids, seed, relax_kw, md_kw):
         self.method = method
@@ -235,19 +235,18 @@ class Walkers:
         self.calls = 0
 
     def relax(self, structures: Sequence) -> list:
-        """Relax ``structures`` in one batched :func:`turbomace.relax.relax` call with the method's settings."""
-        from ..relax import relax
+        """Relax ``structures`` in one batched :class:`turbomace.relax.Relaxation` call with the method's settings."""
+        from ..relax import Relaxation
 
         m = self.method
         self.calls += 1
-        return relax(list(structures), self.model, optimizer=m.optimizer, cell=m.cell, fmax=m.fmax,
-                     steps=m.relax_steps, **self.relax_kw)
+        return Relaxation._run_with_options(list(structures), self.model, optimizer=m.optimizer, cell=m.cell, fmax=m.fmax, steps=m.relax_steps, **self.relax_kw)
 
     def md(self, structures: Sequence, **kw) -> list:
-        """Run :func:`turbomace.md.md` on ``structures`` in one batched call (the run's batch limits and skin)."""
-        from ..md import md
+        """Run :class:`turbomace.md.MD` on ``structures`` in one batched call (the run's batch limits and skin)."""
+        from ..md import MD
 
-        return md(list(structures), self.model, **self.md_kw, **kw)
+        return MD._run_with_options(list(structures), self.model, **self.md_kw, **kw)
 
     def minimum(self, result) -> _Minimum:
         return _Minimum(float(result.energy),
@@ -278,7 +277,7 @@ def search(structures, model, method: GlobalSearch, steps: int = 100, seed: int 
         own arguments; not changed by the run).
     steps : int
         Trials per walker (default 100). Each trial relaxes one trial structure per live walker, all walkers in
-        one batched :func:`turbomace.relax.relax` call.
+        one batched :class:`turbomace.relax.Relaxation` call.
     seed : int
         Seed. Walker ``w`` draws from ``numpy.random.default_rng([seed, walker_ids[w]])``, so its trajectory does
         not depend on the other walkers or on the batching.
@@ -287,7 +286,7 @@ def search(structures, model, method: GlobalSearch, steps: int = 100, seed: int 
     stop_energy : float or sequence of float, optional
         A walker stops once its best energy is at most this (eV), one value or one per walker.
     skin, max_atoms, max_systems :
-        Passed to :func:`turbomace.relax.relax` and :func:`turbomace.md.md` (Verlet skin in Angstrom, batch
+        Passed to :class:`turbomace.relax.Relaxation` and :class:`turbomace.md.MD` (Verlet skin in Angstrom, batch
         limits).
     callback : callable, optional
         Called after every trial as ``callback(step, results)`` with the current :class:`SearchResult` of every

@@ -21,7 +21,7 @@ from ase.optimize import BFGS as ASE_BFGS
 from support.relax_helpers import (LJCalculator, LJModel, argon_cluster as cluster, expanded_cluster, rosenbrock_rows,
                                   strained_argon as argon)
 from turbomace.relax import (RFO, ConjugateGradient, ExpCell, GPMin, GradientDescent, NoCell, Optimizer,
-                             TrustRegionQuasiNewton, relax)
+                             TrustRegionQuasiNewton, Relaxation)
 from turbomace.relax.linesearch import BRACKET, IDLE
 from turbomace.relax.optimizers import Layout
 
@@ -244,7 +244,7 @@ def test_fixed_cell_reaches_ase_minimum(cls):
         pytest.skip(f"ASE has no {FIXED_REF[cls]}")
     fmax = 1e-3 if cls is GradientDescent else 1e-4
     opt = GradientDescent(lr=0.05) if cls is GradientDescent else cls()
-    res = relax([a.copy() for a in structures], LJModel(), optimizer=opt, cell=NoCell(), fmax=fmax, steps=20000)
+    res = Relaxation(LJModel(), optimizer=opt, cell=NoCell()).run([a.copy() for a in structures], fmax=fmax, steps=20000)
     for a, r in zip(structures, res):
         ref = ase_minimum(a, ref_cls, cell=False, fmax=fmax)
         assert r.converged and not r.failed, (cls.__name__, r.steps)
@@ -258,8 +258,7 @@ def test_variable_cell_reaches_ase_minimum(cls, pressure):
     """GPMin's surrogate carries a gradient noise of 0.005 eV/A, so it is run to 1e-4 eV/A, the others to 1e-5."""
     structures = argon(2, seed=5)
     fmax, tol, ctol = (1e-4, 1e-7, 2e-3) if cls is GPMin else (1e-5, 1e-8, 5e-4)
-    res = relax([a.copy() for a in structures], LJModel(), optimizer=cls(), cell=ExpCell(pressure=pressure),
-                fmax=fmax, steps=3000)
+    res = Relaxation(LJModel(), optimizer=cls(), cell=ExpCell(pressure=pressure)).run([a.copy() for a in structures], fmax=fmax, steps=3000)
     for a, r in zip(structures, res):
         ref = ase_minimum(a, ASE_BFGS, cell=True, fmax=1e-5, pressure=pressure)
         assert r.converged and not r.failed, (cls.__name__, r.steps)
@@ -271,8 +270,7 @@ def test_variable_cell_reaches_ase_minimum(cls, pressure):
 def test_gradient_descent_cell_rate():
     """``cell_lr`` acts on the cell rows only: with a tiny one the atoms relax but the cell hardly moves."""
     a = argon(1, seed=3)
-    slow = relax([a[0].copy()], LJModel(), optimizer=GradientDescent(lr=0.05, cell_lr=1e-9), cell=ExpCell(),
-                 fmax=1e-3, steps=50)[0]
+    slow = Relaxation(LJModel(), optimizer=GradientDescent(lr=0.05, cell_lr=1e-9), cell=ExpCell()).run([a[0].copy()], fmax=1e-3, steps=50)[0]
     assert np.allclose(slow.atoms.cell.array, a[0].cell.array, atol=1e-6)
     assert np.abs(slow.atoms.positions - a[0].positions).max() > 1e-3
 
@@ -286,11 +284,11 @@ def test_hessian_methods_converge_where_lbfgs_oscillates():
 
     c = [expanded_cluster(1.15)]
     plain_model = LJModel()
-    plain = relax([a.copy() for a in c], plain_model, optimizer=LBFGS(), cell=NoCell(), fmax=1e-3, steps=3000)
+    plain = Relaxation(plain_model, optimizer=LBFGS(), cell=NoCell()).run([a.copy() for a in c], fmax=1e-3, steps=3000)
     calls = {}
     for opt in (RFO(), TrustRegionQuasiNewton()):
         model = LJModel()
-        r = relax([a.copy() for a in c], model, optimizer=opt, cell=NoCell(), fmax=1e-3, steps=3000)[0]
+        r = Relaxation(model, optimizer=opt, cell=NoCell()).run([a.copy() for a in c], fmax=1e-3, steps=3000)[0]
         calls[type(opt).__name__] = model.calls
         assert r.converged and abs(r.energy - plain[0].energy) < 1e-4
     print(f"force calls: LBFGS {plain_model.calls}, {calls}")
@@ -302,8 +300,7 @@ def test_trust_region_step_limit_reports_an_accepted_point():
     energy never rises with the step limit."""
     best = None
     for k in range(1, 30):
-        r = relax([expanded_cluster(1.15)], LJModel(), optimizer=TrustRegionQuasiNewton(radius=1.0), cell=NoCell(),
-                  fmax=1e-6, steps=k)[0]
+        r = Relaxation(LJModel(), optimizer=TrustRegionQuasiNewton(radius=1.0), cell=NoCell()).run([expanded_cluster(1.15)], fmax=1e-6, steps=k)[0]
         assert not r.failed and r.steps <= k
         assert abs(r.atoms.get_potential_energy() - r.energy) < 1e-12
         if best is not None:
@@ -323,10 +320,9 @@ def test_batch_invariance(cls):
     for cell in (ExpCell(), NoCell()):
         group = structures[:4] if cell.variable_cell else structures
         kw = dict(optimizer=make(), cell=cell, fmax=1e-3, steps=400 if cls is GPMin else 3000)
-        alone = [relax([a.copy()], LJModel(), **kw)[0] for a in group]
-        batched = relax([a.copy() for a in group], LJModel(), max_atoms=10_000, **kw)
-        refilled, st = relax([a.copy() for a in group], LJModel(), max_atoms=13, refill="eager", return_stats=True,
-                             **kw)
+        alone = [Relaxation._run_with_options([a.copy()], LJModel(), **kw)[0] for a in group]
+        batched = Relaxation._run_with_options([a.copy() for a in group], LJModel(), max_atoms=10_000, **kw)
+        refilled, st = Relaxation._run_with_options([a.copy() for a in group], LJModel(), max_atoms=13, refill="eager", return_stats=True, **kw)
         assert st.refills >= 2
         for a, b, c in zip(alone, batched, refilled):
             assert a.steps == b.steps == c.steps, (cls.__name__, a.steps, b.steps, c.steps)
@@ -339,4 +335,4 @@ def test_batch_invariance(cls):
 @pytest.mark.parametrize("cls", ALL)
 def test_domains_are_refused(cls):
     with pytest.raises((ValueError, NotImplementedError), match="domains="):
-        relax(argon(1), LJModel(), optimizer=cls(), domains=object())
+        Relaxation(LJModel(), optimizer=cls(), domains=object()).run(argon(1))

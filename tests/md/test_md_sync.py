@@ -13,7 +13,7 @@ import torch
 
 from support.golden_cases import MD_CASES, md_record, md_structures
 from support.relax_helpers import LJModel, thermal_argon as argon
-from turbomace.md import NPT, NVE, NVT, Bussi, CRescale, Langevin, NoseHooverChain, md
+from turbomace.md import NPT, NVE, NVT, Bussi, CRescale, Langevin, NoseHooverChain, MD
 
 torch.set_default_dtype(torch.float64)
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "ensembles_golden")
@@ -21,7 +21,7 @@ HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures"
 
 def _run(monkeypatch, n, *args, **kw):
     monkeypatch.setenv("TM_MD_SYNC", str(n))
-    return md(*args, return_stats=True, **kw)
+    return MD._run_with_options(*args, return_stats=True, **kw)
 
 
 def _same(a, b):
@@ -105,4 +105,4 @@ def test_callbacks_only_at_verified_steps(monkeypatch):
 def test_sync_interval_must_be_positive(monkeypatch):
     monkeypatch.setenv("TM_MD_SYNC", "0")
     with pytest.raises(ValueError, match="TM_MD_SYNC"):
-        md([argon()], LJModel(), steps=2)
+        MD(LJModel()).run([argon()], steps=2)

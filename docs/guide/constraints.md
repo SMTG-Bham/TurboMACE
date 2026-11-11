@@ -1,6 +1,6 @@
 # Constraints and restraints
 
-Both batched drivers, {func}`turbomace.relax.relax` and {func}`turbomace.md.md`, take a `constraints=`
+Both batched drivers, {class}`turbomace.relax.Relaxation` and {class}`turbomace.md.MD`, take a `constraints=`
 argument. Use it to fix atoms, keep atoms on lines or planes, hold bond lengths, angles and dihedrals, keep
 the space group in a relaxation, or add springs and constant pulling forces. Constraints that ASE structures
 already carry are converted for you.
@@ -15,7 +15,7 @@ from ase.build import add_adsorbate, fcc111
 from ase.constraints import FixAtoms as AseFixAtoms
 
 import turbomace as tm
-from turbomace.relax import FIRE, NoCell, relax
+from turbomace.relax import FIRE, NoCell, Relaxation
 
 model = tm.load("model.tmace")                      # or device="cuda"
 slab = fcc111("Cu", size=(3, 3, 3), vacuum=10.0)
@@ -23,7 +23,7 @@ add_adsorbate(slab, "O", height=1.5, position="fcc")
 bottom = [a.index for a in slab if a.tag == 3]      # the lowest layer
 slab.set_constraint(AseFixAtoms(indices=bottom))    # an ordinary ASE constraint
 
-r = relax(slab, model, optimizer=FIRE(), cell=NoCell(), fmax=0.02)
+r = Relaxation(model, optimizer=FIRE(), cell=NoCell()).run(slab, fmax=0.02)
 print(r.converged, r.energy)
 print(abs(r.atoms.positions[bottom] - slab.positions[bottom]).max())   # 0.0
 ```
@@ -36,7 +36,7 @@ untouched:
 from turbomace.constraints import FixAtoms
 
 slab.set_constraint()                                # no ASE constraint
-r = relax(slab, model, cell=NoCell(), constraints=[FixAtoms(indices=bottom)])
+r = Relaxation(model, cell=NoCell(), constraints=[FixAtoms(indices=bottom)]).run(slab)
 ```
 
 ## How the argument works
@@ -91,15 +91,14 @@ from ase.build import molecule
 
 import turbomace as tm
 from turbomace.constraints import FixBondLengths
-from turbomace.md import NVT, Langevin, md
+from turbomace.md import NVT, Langevin, MD
 
 model = tm.load("model.tmace")
 water = molecule("H2O")
 water.center(vacuum=5.0)
 water.pbc = True
 
-r = md(water, model, ensemble=NVT(Langevin(friction=0.01)), temperature=300, timestep=1.0, steps=500,
-       constraints=[FixBondLengths([(0, 1), (0, 2), (1, 2)])])
+r = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, constraints=[FixBondLengths([(0, 1), (0, 2), (1, 2)])]).run(water, temperature=300, steps=500)
 pos = r.atoms.positions
 print(np.linalg.norm(pos[1] - pos[0]), np.linalg.norm(water.positions[1] - water.positions[0]))
 ```
@@ -113,13 +112,13 @@ The temperature and the thermostats count `3n` minus the constrained degrees of 
 from ase.build import molecule
 
 from turbomace.constraints import FixInternals
-from turbomace.relax import LBFGS, NoCell, relax
+from turbomace.relax import LBFGS, NoCell, Relaxation
 
 butane = molecule("trans-butane")
 butane.center(vacuum=6.0)
 # (value, (a, b, c, d)); None keeps the starting value
 fix = FixInternals(dihedrals_deg=[(None, (0, 1, 2, 3))])
-r = relax(butane, model, optimizer=LBFGS(), cell=NoCell(), constraints=[fix])
+r = Relaxation(model, optimizer=LBFGS(), cell=NoCell(), constraints=[fix]).run(butane)
 print(r.atoms.get_dihedral(0, 1, 2, 3), butane.get_dihedral(0, 1, 2, 3))
 ```
 
@@ -129,10 +128,10 @@ print(r.atoms.get_dihedral(0, 1, 2, 3), butane.get_dihedral(0, 1, 2, 3))
 from ase.build import bulk
 
 from turbomace.constraints import FixSymmetry
-from turbomace.relax import ExpCell, relax
+from turbomace.relax import ExpCell, Relaxation
 
 atoms = bulk("Si", "diamond", a=5.5, cubic=True)
-r = relax(atoms, model, cell=ExpCell(), constraints=[FixSymmetry(symprec=1e-3)])
+r = Relaxation(model, cell=ExpCell(), constraints=[FixSymmetry(symprec=1e-3)]).run(atoms)
 print(r.atoms.cell.cellpar())
 ```
 
@@ -152,7 +151,7 @@ per_structure = [
     [FixAtoms(indices=bottom), Hookean(a1=len(slab) - 1, a2=[4.0, 4.0, 14.0], k=5.0)],
     None,                                            # this one is unconstrained
 ]
-results = relax(structures, model, cell=NoCell(), constraints=per_structure)
+results = Relaxation(model, cell=NoCell(), constraints=per_structure).run(structures)
 ```
 
 `turbomace.MultiGPU` splits per-structure lists together with the structures ({doc}`multi-gpu`).
@@ -175,7 +174,7 @@ These combinations raise `NotImplementedError` before a run starts:
 
 | Combination | What to do instead |
 | --- | --- |
-| Any constraint with a barostat (`md(..., ensemble=NPT(...))`) | Equilibrate the cell first, then run NVT with the constraints. |
+| Any constraint with a barostat (`MD(..., ensemble=NPT(...)).run(...)`) | Equilibrate the cell first, then run NVT with the constraints. |
 | Any constraint with `domains=` (one structure over many GPUs) | Pass `constraints=[]` if the structure carries ASE constraints you do not need. |
 | `FixSymmetry` in `md` | Use it in `relax` only. |
 | A variable-cell relaxation (`ExpCell`, `FrechetCell`, ...) with anything other than `FixAtoms`, `FixCom` or `FixSymmetry` | Use `cell=NoCell()`. |

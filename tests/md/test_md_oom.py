@@ -1,0 +1,117 @@
+"""Recovery from allocation failures, using a CPU model to exercise the driver independently of GPU capacity."""
+
+import importlib
+import weakref
+
+import numpy as np
+import pytest
+import torch
+
+from support.relax_helpers import LJModel, thermal_argon
+from turbomace.md import MD, Bussi, CRescale, GJF, Langevin, NPT, NVE, NVT
+
+
+driver = importlib.import_module("turbomace.md.driver")
+
+
+@pytest.fixture
+def injected_oom(monkeypatch):
+    # The model remains on the CPU; only the error classification uses the CUDA recovery path.
+    monkeypatch.setattr(driver, "_is_cuda_oom", lambda kind, exc: isinstance(exc, torch.cuda.OutOfMemoryError))
+
+    def inject(model, at_call, repeat=False):
+        original = model.compute_torch
+        calls = 0
+
+        def compute(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == at_call or (repeat and calls == at_call + 1):
+                raise torch.cuda.OutOfMemoryError("injected")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(model, "compute_torch", compute)
+
+    return inject
+
+
+@pytest.mark.parametrize("ensemble", [NVE(), NVT(Langevin()), NVT(Bussi()), NVT(GJF()),
+                                     NPT(Langevin(), CRescale())],
+                         ids=["nve", "langevin", "bussi", "gjf", "npt"])
+@pytest.mark.parametrize("noise", ["torch", "hash"])
+@pytest.mark.parametrize("at_call", [1, 6])
+@pytest.mark.parametrize("sync", [1, 4])
+def test_oom_retry_preserves_the_trajectory(monkeypatch, injected_oom, ensemble, noise, at_call, sync):
+    monkeypatch.setenv("TM_MD_SYNC", str(sync))
+    a = thermal_argon((1, 1, 1))
+    model = LJModel()
+    kw = dict(ensemble=ensemble, noise=noise, steps=12, seed=2, log_interval=1, trajectory_interval=1)
+    ref = MD._run_with_options([a], model, **kw)[0]
+    injected_oom(model, at_call)
+    got, stats = MD._run_with_options([a], model, return_stats=True, **kw)
+    got = got[0]
+    assert not got.failed and got.steps == ref.steps == 12
+    if sync == 1 or at_call == 1:
+        assert stats.oom_retries == 1
+    # Rebuilding the CPU LJ graph may change the reduction order; the native CUDA test checks exact bits.
+    for actual, expected in [(got.atoms.positions, ref.atoms.positions),
+                             (got.atoms.get_velocities(), ref.atoms.get_velocities()),
+                             (got.atoms.cell.array, ref.atoms.cell.array), (got.trajectory, ref.trajectory)]:
+        np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+    for name in got.log.dtype.names:
+        np.testing.assert_allclose(got.log[name], ref.log[name], rtol=1e-12, atol=1e-12)
+    assert np.array_equal(got.trajectory_steps, ref.trajectory_steps)
+
+
+@pytest.mark.parametrize("at_call", [1, 6])
+def test_second_oom_at_the_same_step_stops(monkeypatch, injected_oom, at_call):
+    monkeypatch.setenv("TM_MD_SYNC", "1")
+    model = LJModel()
+    injected_oom(model, at_call, repeat=True)
+    got, stats = MD(model).run([thermal_argon((1, 1, 1))], steps=12, return_stats=True)
+    assert got[0].failed and stats.oom_retries == 2
+
+
+@pytest.mark.parametrize("at_call", [None, 1, 6], ids=["next-batch-after-chunks", "initial-oom", "step-oom"])
+def test_retry_releases_the_old_batch_before_allocating_the_next(monkeypatch, injected_oom, at_call):
+    from turbomace import _driver_graph, model as model_module
+
+    monkeypatch.setenv("TM_MD_SYNC", "4" if at_call is None else "1")
+    # Enable the real reservation bookkeeping on the CPU stand-in, without allocating on CUDA.
+    reserve_type = _driver_graph.EngineReserve
+    original_init = reserve_type.__init__
+
+    def enable_reserve(self, tm, device):
+        original_init(self, tm, device)
+        self.on = True
+
+    monkeypatch.setattr(reserve_type, "__init__", enable_reserve)
+    monkeypatch.setattr(model_module, "_CUDA_RELEASE_CACHE_ATOMS", 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: 0)
+    batches = []
+
+    def empty_cache():
+        assert all(ref() is None for ref in batches)
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
+    original_batch = driver._Batch
+
+    class TrackedBatch(original_batch):
+        def __init__(self, *args, **kwargs):
+            # A retry must not allocate alongside the previous batch's live tensors or graph owners.
+            assert all(ref() is None for ref in batches)
+            super().__init__(*args, **kwargs)
+            batches.append(weakref.ref(self))
+
+    monkeypatch.setattr(driver, "_Batch", TrackedBatch)
+    model = LJModel()
+    model.engine.reserve_external = 0
+    structures = [thermal_argon((1, 1, 1))]
+    if at_call is None:
+        structures.append(structures[0].copy())
+    else:
+        injected_oom(model, at_call)
+    got, stats = MD(model, ensemble=NVE(), max_systems=1).run(structures, steps=12, return_stats=True)
+    assert all(not r.failed for r in got)
+    assert stats.oom_retries == (0 if at_call is None else 1) and len(batches) == 2
+    assert all(ref() is None for ref in batches)

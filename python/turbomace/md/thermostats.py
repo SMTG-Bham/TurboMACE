@@ -1,4 +1,4 @@
-"""Thermostats for :func:`turbomace.md.md` (components of :class:`turbomace.md.NVT` and :class:`turbomace.md.NPT`).
+"""Thermostats for :class:`turbomace.md.MD` (components of :class:`turbomace.md.NVT` and :class:`turbomace.md.NPT`).
 
 Written from the papers (see :mod:`turbomace.md.integrators` for the formulas):
 

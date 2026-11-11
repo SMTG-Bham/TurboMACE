@@ -149,18 +149,15 @@ def main(argv=None):
         base = {"atoms": n, "count": count}
         print(f"\n== {n} atoms x {count} structures")
         if "turbomace" in tools:
-            from turbomace.relax import relax
+            from turbomace.relax import Relaxation
 
-            relax(structs[:2], tm, **turbomace_relax_args(args.optimizer, cell), fmax=args.fmax, steps=5)  # warm-up
+            Relaxation._run_with_options(structs[:2], tm, **turbomace_relax_args(args.optimizer, cell), fmax=args.fmax, steps=5)  # warm-up
             for batching in args.batching.split(","):
                 mode, _, serial_atoms = batching.partition("@")
                 for refill in refills:
                     sync()
                     t = time.perf_counter()
-                    res, st = relax(structs, tm, **turbomace_relax_args(args.optimizer, cell), fmax=args.fmax,
-                                    steps=args.steps, refill=refill, batching=mode, return_stats=True,
-                                    max_atoms=args.max_atoms,
-                                    serial_atoms=int(serial_atoms) if serial_atoms else None)
+                    res, st = Relaxation._run_with_options(structs, tm, **turbomace_relax_args(args.optimizer, cell), fmax=args.fmax, steps=args.steps, refill=refill, batching=mode, return_stats=True, max_atoms=args.max_atoms, serial_atoms=int(serial_atoms) if serial_atoms else None)
                     sync()
                     wall = time.perf_counter() - t
                     atom_steps = sum(r.steps * len(r.atoms) for r in res)

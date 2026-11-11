@@ -20,7 +20,7 @@ from ase import units
 
 from support.relax_helpers import LJCalculator, LJModel
 from support.md_helpers import HarmonicModel, argon
-from turbomace.md import NVT, Ensemble, VECLangevin, ensemble_from_dict, md
+from turbomace.md import NVT, Ensemble, VECLangevin, ensemble_from_dict, MD
 from turbomace.md import integrators as integ
 
 torch.set_default_dtype(torch.float64)
@@ -35,7 +35,7 @@ def test_round_trip_repr_and_validation():
         with pytest.raises(ValueError):
             VECLangevin(friction=bad)
     with pytest.raises(ValueError, match="below 1"):
-        md([argon()], LJModel(), ensemble=NVT(VECLangevin(friction=0.2)), timestep=5.0, steps=1)
+        MD(LJModel(), ensemble=NVT(VECLangevin(friction=0.2)), timestep=5.0).run([argon()], steps=1)
 
 
 def _lj_forces(atoms):
@@ -49,8 +49,7 @@ def test_step_is_the_papers_scheme():
     stream) that noise="hash" draws for the atom and the step."""
     at = argon(seed=4)
     gamma_fs, dt_fs, temp, seed = 0.05, 8.0, 60.0, 7
-    r = md([at], LJModel(), ensemble=NVT(VECLangevin(friction=gamma_fs)), temperature=temp, timestep=dt_fs,
-           steps=1, seed=seed, noise="hash", fix_com=False)[0]
+    r = MD(LJModel(), ensemble=NVT(VECLangevin(friction=gamma_fs)), timestep=dt_fs, seed=seed, noise="hash", fix_com=False).run([at], temperature=temp, steps=1)[0]
     m = at.get_masses()[:, None]
     h, kt = dt_fs * units.fs, units.kB * temp
     gamma = gamma_fs / units.fs
@@ -87,13 +86,11 @@ def test_zero_temperature_agrees_with_ase_langevin_to_third_order():
     gamma_fs = 0.02
     one = []
     for dt_fs in (2.0, 4.0):
-        ours = md([at], LJModel(), ensemble=NVT(VECLangevin(friction=gamma_fs)), temperature=0.0, timestep=dt_fs,
-                  steps=1, fix_com=False)[0]
+        ours = MD(LJModel(), ensemble=NVT(VECLangevin(friction=gamma_fs)), timestep=dt_fs, fix_com=False).run([at], temperature=0.0, steps=1)[0]
         one.append(np.abs(ours.atoms.positions - _ase_langevin(at, dt_fs, gamma_fs, 1).positions).max())
     print(f"one-step position differences {one}")
     assert 7.5 < one[1] / one[0] < 8.5
-    ours = md([at], LJModel(), ensemble=NVT(VECLangevin(friction=gamma_fs)), temperature=0.0, timestep=5.0,
-              steps=40, fix_com=False)[0]
+    ours = MD(LJModel(), ensemble=NVT(VECLangevin(friction=gamma_fs)), timestep=5.0, fix_com=False).run([at], temperature=0.0, steps=40)[0]
     ref = _ase_langevin(at, 5.0, gamma_fs, 40)
     dx = np.abs(ours.atoms.positions - ref.positions).max()
     dv = np.abs(ours.atoms.get_velocities() - ref.get_velocities()).max()
@@ -110,8 +107,7 @@ def test_harmonic_sampling():
     mass = structures[0].get_masses()[0]
     k = mass * (0.2 / (dt_fs * units.fs)) ** 2
     model = HarmonicModel(structures, k)
-    res = md(structures, model, ensemble=NVT(VECLangevin(friction=0.01)), temperature=temp, timestep=dt_fs,
-             steps=4000, fix_com=False, log_interval=5, seed=1)
+    res = MD(model, ensemble=NVT(VECLangevin(friction=0.01)), timestep=dt_fs, fix_com=False, log_interval=5, seed=1).run(structures, temperature=temp, steps=4000)
     half_kt = 0.5 * units.kB * temp
     rows = np.concatenate([r.log[r.log["step"] >= 800] for r in res])
     dof = 3 * len(structures[0])
@@ -124,8 +120,7 @@ def test_harmonic_sampling():
 def test_lennard_jones_temperature_with_fix_com():
     """Argon at 60 K: the mean kinetic temperature (3n - 3 degrees of freedom with fix_com) is the target."""
     temp, dt = 60.0, 5.0
-    res = md([argon(seed=s) for s in range(4)], LJModel(), ensemble=NVT(VECLangevin(friction=0.02)),
-             temperature=temp, timestep=dt, steps=1600, log_interval=4, seed=5)
+    res = MD(LJModel(), ensemble=NVT(VECLangevin(friction=0.02)), timestep=dt, log_interval=4, seed=5).run([argon(seed=s) for s in range(4)], temperature=temp, steps=1600)
     t = np.concatenate([r.log["temperature"][r.log["step"] >= 400] for r in res])
     print(f"LJ argon: <T> {t.mean():.2f} K")
     assert abs(t.mean() / temp - 1) < 0.03
@@ -137,7 +132,7 @@ def test_lennard_jones_temperature_with_fix_com():
 def test_trajectory_does_not_depend_on_batching():
     kw = dict(ensemble=NVT(VECLangevin(friction=0.02)), temperature=80.0, timestep=8.0, steps=30, seed=4,
               noise="hash")
-    alone = md([argon(seed=1)], LJModel(), **kw)[0]
-    both = md([argon(seed=2, cells=(3, 2, 2)), argon(seed=1)], LJModel(), structure_ids=[1, 0], **kw)[1]
+    alone = MD._run_with_options([argon(seed=1)], LJModel(), **kw)[0]
+    both = MD._run_with_options([argon(seed=2, cells=(3, 2, 2)), argon(seed=1)], LJModel(), structure_ids=[1, 0], **kw)[1]
     assert np.abs(alone.atoms.positions - both.atoms.positions).max() < 1e-10
     assert np.abs(alone.atoms.get_velocities() - both.atoms.get_velocities()).max() < 1e-10

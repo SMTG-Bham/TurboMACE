@@ -1,0 +1,54 @@
+{
+  "baseline_commit": "8818f7aa80206c461b67b18be22a4cc1dabdebe6",
+  "branch": "refactor/simulation-objects",
+  "merge_qualified": true,
+  "native_build": "Fresh Release build of the merged native sources, CUDA sm_80, CPU base/v3/v4; no native source changes in this refactor.",
+  "cpu_suite": {
+    "passed": 2381,
+    "skipped": 96,
+    "failed": 2,
+    "failures": [
+      "tests/native/test_cuda_compile.py::test_nvrtc_compilation_and_cleanup",
+      "tests/native/test_cuda_math.py::test_shared_cuda_layout_and_arithmetic"
+    ],
+    "baseline_failures_reproduced": true,
+    "native_test_followup": {
+      "passed": 7,
+      "failed": 0,
+      "selection": "tests/native",
+      "fixes": [
+        "Supply cpp/include and the NVRTC version stub; disable the persistent cache for the compilation/cleanup test.",
+        "Update the independent spline ABI reference for cstride/cdoff and check planar/interleaved values and derivatives."
+      ],
+      "scope": "Test-only changes; original full-suite counts above retained as historical results."
+    }
+  },
+  "cuda_suite": {
+    "passed": 36,
+    "failed": 0,
+    "qualification_note": "Original targeted run passed 34 tests; the two compute failures reproduced on baseline and now pass after the packed-upload stream fix. The final two-GPU run passed all four MultiGPU tests (including overlapping coverage).",
+    "multigpu_followup": {
+      "job": 61400913,
+      "passed": 4,
+      "failed": 0,
+      "baseline_compute_failures_reproduced": true
+    },
+    "cause": "Packed CUDA input event now records on the model device stream; verified on two A100 GPUs."
+  },
+  "performance": {
+    "cpu_max_slowdown_pct": 0.2504639622746385,
+    "cuda_fp64_max_slowdown_pct": 1.4616332851713487,
+    "cuda_fp32_initial_max_slowdown_pct": 3.944608348386769,
+    "cuda_fp32_longer_sample_status": "passed: 11 alternating rounds, 10 independent calls per sample",
+    "all_numerical_comparisons_bit_identical": true,
+    "host_sync_and_rebuild_counts_identical": true,
+    "cuda_torch_peak_memory_no_increase": true,
+    "cuda_fp32_longer_sample_slowdown_pct": 0.16684847045522755,
+    "cuda_fp32_accepted_max_slowdown_pct": 1.35971186070718,
+    "timing_gate": "Within 3% on CPU and CUDA after investigating the short fp32 outlier with longer samples.",
+    "memory_note": "Torch peak allocated is unchanged for MD and lower for relaxation. Native buffer fields match; global device_used/conv_gh_room differ by 2 MiB between sequential MD samples."
+  },
+  "pending_jobs": {},
+  "logs_directory": "/rds/homes/o/ogs353/sse-project/TurboMACE/scratch/2026-11/simulation-objects",
+  "remaining": "No pending CPU/CUDA refactor qualification. Both original native-test failures are fixed; all seven native tests pass. macOS/Metal remains a release TODO."
+}

@@ -170,9 +170,9 @@ def test_release_workspace_and_memory_report(variant_cases, precision):
 def test_md_and_relax_use_owned_graph_on_cpu(variant_cases, monkeypatch):
     """The md (NpT: the cell changes every step) and relax drivers take the engine-owned path on a CPU model
     and agree with the path that recomputes Cartesian shifts in Python."""
-    from turbomace.md import NPT, CRescale, Langevin, md
+    from turbomace.md import NPT, CRescale, Langevin, MD
     from turbomace.model import TurboMACE
-    from turbomace.relax import relax
+    from turbomace.relax import Relaxation
 
     (prog, _), = variant_cases()
     tm = load(prog)
@@ -185,9 +185,8 @@ def test_md_and_relax_use_owned_graph_on_cpu(variant_cases, monkeypatch):
         return orig(self, *a, **k)
 
     def run():
-        dyn = md(atoms, tm, ensemble=NPT(Langevin(), CRescale()), timestep=0.5, steps=8, temperature=300.0, seed=3,
-                 log_interval=4)
-        rel = relax([a.copy() for a in atoms], tm, steps=5)
+        dyn = MD(tm, ensemble=NPT(Langevin(), CRescale()), timestep=0.5, seed=3, log_interval=4).run(atoms, steps=8, temperature=300.0)
+        rel = Relaxation(tm).run([a.copy() for a in atoms], steps=5)
         return dyn, rel
 
     monkeypatch.setattr(TurboMACE, "prepare_graph", spy)

@@ -336,6 +336,12 @@ python -m bench.compare_batched --sizes 8,64,216 --batches 1,2,4,8,16,32
 python -m bench.compare_batched --device gpu --sizes 64 --batches 1,8,64,256 --metric atom-steps --plot bench/results/batched.png
 ```
 
+The simulation benchmarks use `MD(model, ...).run(structures, ...)` and
+`Relaxation(model, ...).run(structures, ...)`; their CLI options are unchanged. Configuration settings belong
+in the constructor, while temperature, steps, relaxation tolerance and result/statistics controls belong in
+`run()`. Reusing a configuration starts independent dynamics or optimiser history. Refactor qualification
+reports are under `bench/baselines/simulation-objects-2026-11/`.
+
 **Relaxation** (`bench/compare_relax.py`): `turbomace.relax` against torch-sim's `optimize` driving `TorchSimModel`, using
 torch-sim's public API only. Both use the same model, optimiser (FIRE, L-BFGS and BFGS; torch-sim has no FIRE 2.0 or
 ABC-FIRE), cell treatment and `fmax`.

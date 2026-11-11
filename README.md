@@ -29,8 +29,8 @@ from ase.build import bulk
 
 import turbomace as tm
 from turbomace.ase import TurboMACECalculator
-from turbomace.md import NVT, Langevin, md
-from turbomace.relax import relax
+from turbomace.md import NVT, Langevin, MD
+from turbomace.relax import Relaxation
 
 model = tm.load("model.tmace", device="cuda", precision="fp32")   # or device="cpu"
 
@@ -41,8 +41,8 @@ atoms.calc = TurboMACECalculator(model)        # or as an ASE calculator
 structures = [atoms.copy() for _ in range(64)]
 for i, s in enumerate(structures):
     s.rattle(0.05, seed=i)
-relaxed = relax(structures, model, fmax=0.01)             # all 64 relaxed together
-runs = md(structures, model, ensemble=NVT(Langevin(friction=0.01)), temperature=300, steps=1000)
+relaxed = Relaxation(model).run(structures, fmax=0.01)             # all 64 relaxed together
+runs = MD(model, ensemble=NVT(Langevin(friction=0.01))).run(structures, temperature=300, steps=1000)
 print(relaxed[0].energy, runs[0].log["temperature"][-1])
 ```
 
