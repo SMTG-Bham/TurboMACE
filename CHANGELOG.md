@@ -962,6 +962,17 @@ in one job (61205476), structure steps per second, mean of two runs (GPU utilisa
 - Tried and not kept: pipelining the relaxation step (engine call queued before the status is read, undone when a
   rebuild was due). Correct, but slower with a variable cell, where 29% of the steps ask for a rebuild; see TODO.
 
+### Path-integral MD: isotope free energies by free-energy perturbation (#142, part)
+
+- **`turbomace.pimd.isotope_fep`** (and `IsotopeFEP`): `F(m1) - F(m0)` from one run at `m0` by the
+  scaled-coordinate estimator of Ceriotti and Markland (2013): the changed atoms' beads are scaled about their
+  centroids by `sqrt(m0/m1)` and `-kB T ln <exp(-beta dV)>` is added to the classical
+  `-(3/2) kB T sum ln(m1/m0)`; the same target as `isotope_free_energy`. `run_dir` restarts as in #144.
+  `isotope_free_energy`'s module gains `bead_energies` (energies of bead frames through `BeadForces`).
+- **Tested:** two trapped H -> D at P = 8 within four standard errors of the exact finite-P value and of TI; P = 1
+  exact; bit-for-bit resume.
+- **Left (#142):** the H/D fractionation example with MACE-OFF23 small.
+
 ### Path-integral MD: power spectra from RPMD and TRPMD correlations (#141, part)
 
 - **`turbomace.pimd.spectrum(times, correlation, temperature=None, window="hann")`:** the windowed cosine transform

@@ -199,6 +199,27 @@ print(ti.quantum_excess)               # the nuclear quantum part
   the same arguments resumes and gives the uninterrupted result. See "Restartable drivers" below.
 - **Not supported:** a `bias` (it changes the ensemble).
 
+### Free-energy perturbation
+
+`isotope_fep` gives the same `F(m1) - F(m0)` from one run at the initial masses, with no mass path:
+
+```python
+from turbomace.pimd import isotope_fep
+
+r = isotope_fep(atoms, model, {"H": 2.01410178}, beads=32, temperature=300, replicas=8, steps=20000)
+r.delta_f, r.error, r.quantum_excess
+```
+
+- **Estimator** (Ceriotti and Markland 2013): every frame's beads of the changed atoms are scaled about their
+  centroid by `sqrt(m0/m1)`, which keeps the spring energy, and
+  `F(m1) - F(m0) = -(3/2) kB T sum ln(m1/m0) - kB T ln <exp(-beta dV)>` with `dV` the bead-averaged change of
+  the potential. Each frame costs two energy evaluations of all beads (frames every `trajectory_interval` steps
+  after `discard`; the run keeps its beads, `beads_in_trajectory=True`).
+- **When to use it:** small mass changes (H -> D of a few atoms). The exponential average's variance grows with the
+  mass ratio and the number of changed atoms; compare with `isotope_free_energy`, or chain smaller changes. At
+  `P = 1` it is the classical value exactly.
+- **Restarts:** `run_dir`, as for `isotope_free_energy`.
+
 ## RPMD and TRPMD
 
 PIMD sampling time is not physical. `rpmd` approximates quantum dynamics with ring-polymer molecular dynamics

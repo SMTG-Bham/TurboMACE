@@ -14,7 +14,7 @@ from ase import Atoms
 
 from support.pimd_helpers import Crash, HarmonicTrap, crash_after
 from turbomace import units
-from turbomace.pimd import PILE, isotope_free_energy
+from turbomace.pimd import PILE, isotope_fep, isotope_free_energy
 from turbomace.pimd.isotopes import gauss_legendre, mass_path
 
 torch.set_default_dtype(torch.float64)
@@ -128,3 +128,38 @@ def test_isotope_free_energy_resumes_from_its_run_directory(tmp_path):
     assert again.delta_f == ref.delta_f and again.error == ref.error
     np.testing.assert_array_equal(again.integrand, ref.integrand)
 
+
+
+def test_isotope_fep_matches_the_exact_harmonic_result_and_ti():
+    """Free-energy perturbation (#142): at P = 1 there are no internal modes, so ``dV = 0`` and FEP is the classical
+    value exactly; at P = 8 one run at the H mass gives the H -> D substitution of two trapped atoms within four
+    standard errors of the exact finite-P value, and agrees with mass TI."""
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    kw = dict(temperature=T, replicas=8, steps=4000, discard=200.0, trajectory_interval=5, timestep=0.5, seed=1)
+    one = isotope_fep(atoms, HarmonicTrap(K_TRAP), {"H": MD}, beads=1, **kw)
+    assert one.delta_f == pytest.approx(6 * exact_delta_f(1, MH, MD), rel=1e-12)
+    assert one.delta_f == one.delta_f_classical and one.error == 0.0
+    fep = isotope_fep(atoms, HarmonicTrap(K_TRAP), {"H": MD}, beads=8, **kw)
+    exact = 6 * exact_delta_f(8, MH, MD)
+    assert 0 < fep.error < 0.01 * abs(fep.quantum_excess)
+    assert abs(fep.delta_f - exact) < 4 * fep.error
+    ti = isotope_free_energy(atoms, HarmonicTrap(K_TRAP), {"H": MD}, beads=8, points=3, replicas=4, steps=4000,
+                             discard=200.0, trajectory_interval=5, timestep=0.5, temperature=T, seed=2)
+    assert abs(fep.delta_f - ti.delta_f) < 4 * np.hypot(fep.error, ti.error)
+
+
+def test_isotope_fep_resumes_and_checks_arguments(tmp_path):
+    """Interrupted and called again with the same ``run_dir``, ``isotope_fep`` gives the uninterrupted result bit for
+    bit; arguments that would change the sampled ensemble are refused."""
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    kw = dict(beads=4, temperature=T, replicas=2, steps=60, discard=5.0, trajectory_interval=5, seed=3)
+    ref = isotope_fep(atoms, HarmonicTrap(K_TRAP), {"H": MD}, **kw)
+    with pytest.raises(Crash):
+        isotope_fep(atoms, crash_after(HarmonicTrap(K_TRAP), 33), {"H": MD}, run_dir=tmp_path,
+                    checkpoint_interval=10, **kw)
+    again = isotope_fep(atoms, HarmonicTrap(K_TRAP), {"H": MD}, run_dir=tmp_path, checkpoint_interval=10, **kw)
+    assert again.delta_f == ref.delta_f and again.error == ref.error
+    for bad in ({"replicas": 0}, {"discard": 1e6}, {"bias": object()}, {"beads_in_trajectory": False},
+                {"temperature": [300.0, 310.0]}):
+        with pytest.raises(ValueError):
+            isotope_fep(atoms, HarmonicTrap(K_TRAP), {"H": MD}, **{**kw, **bad})
