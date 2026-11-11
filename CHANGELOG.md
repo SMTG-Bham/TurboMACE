@@ -981,6 +981,14 @@ in one job (61205476), structure steps per second, mean of two runs (GPU utilisa
   the forces stayed finite the run failed in the neighbour list instead of marking the walker. The guide says to use
   `init="classical"` there; the example does.
 
+### Path-integral MD: liquid-water qualification (#146)
+
+- **`examples/pimd/liquid_water.py`** and a "Liquid water" section of `docs/accuracy.md` (raw results in
+  `bench/baselines/pimd-water-2026-11/`): 32 molecules, 300 K, MACE-OFF23 small fp64, classical and P = 32, 64,
+  P = 32 at 0.5 fs, D2O. K_cv per H 155.0 (P = 32) and 157.8 meV (P = 64) against 143 +- 3 meV from neutron
+  scattering and 148 meV from q-TIP4P/F PIMD; per O 55 meV; quantum nuclei soften the O-O and H-bond peaks, D2O is
+  more structured; 0.84 M atom-steps/s at P = 32 on an A100, about 55 times i-PI with `turbomace-ipi` clients.
+
 ### Path-integral MD: runaway walkers stop as failed (#47)
 
 - A walker whose largest bead force passes 1e4 eV/A (`turbomace.pimd.driver.RUNAWAY_FORCE`) now stops and is marked

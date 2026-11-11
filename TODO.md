@@ -817,7 +817,8 @@ coefficients per edge.
         i-PI socket client `turbomace-ipi` (#145); isotope FEP, TI restarts and water fractionation (#142); TRPMD
         power spectra and the water O-H stretch red shift (#141). A walker that runs away with finite forces is
         now marked failed (`RUNAWAY_FORCE`, 11 November).
-  - [ ] Validation: liquid-water qualification (kinetic energies, RDFs, D2O isotope effect, throughput) (#146).
+  - Validation: the liquid-water qualification (#146) closed 11 November (`docs/accuracy.md`, "Liquid water"; MACE-MP
+    and P > 64 not run).
 - [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: spin outputs (mace-torch's `spins` and
       `spin_charge_density`: the spin-resolved multipoles `meta["polar"]["charges"]` would need an `add_output`
       too), charges/dipoles from the torch-sim model, and an end-to-end A/B of the charge/dipole outputs on an idle
