@@ -108,6 +108,7 @@ exact results and against i-PI:
 | Deuterium by `masses={"H": 2.014}` | Exact finite-P kinetic energy of mass 2.014 within 2.5% |
 | H and D in one walker (`kinetic_cv_atoms`), P = 8 | Each isotope's exact finite-P kinetic energy within 2.5% |
 | Isotope FEP (`isotope_fep`), trap, 2 H -> D, P = 8, 8 replicas of 2 ps | Within 4 standard errors (0.1%) of the exact finite-P value and of TI; P = 1 classical exactly |
+| Liquid-vapour D/H fractionation of water (`examples/pimd/water_fractionation.py`, MACE-OFF23 small, P = 32, 32 molecules, 298 K, FEP per site) | `1000 ln alpha` = 95 +- 10 against 76 from experiment (Horita and Wesolowski 1994): sign and magnitude; P and box-size convergence not checked |
 | Isotope TI (`isotope_free_energy`), trap, 4 of 8 H -> D, P = 8, 3 points x 6 replicas, 8000 steps | F(m1) - F(m0) = -0.14344 +- 0.00009 eV (exact -0.14360; classical term -0.10737), quantum excess -0.03608 eV (exact -0.03623) |
 | P = 1, no thermostat | ASE `VelocityVerlet` to 1e-10 Å |
 | RPMD and TRPMD, harmonic trap, P = 8, 48 trajectories | Centroid `<x x(t)>` and `<v v(t)>` follow `cos(omega t)` within 4 standard errors at every lag (about 4% at `t = 0`); TRPMD centroids equal RPMD's |

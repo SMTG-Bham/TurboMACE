@@ -814,8 +814,10 @@ coefficients per edge.
   - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); Takahashi-Imada reweighted estimators,
         with their effective sample size measured against system size (#136).
   - [ ] Features: polar models in PIMD (#140); TRPMD power and infrared spectra (#141; `spectrum` and harmonic
-        power spectra done 11 November, the water O-H stretch and infrared left, infrared needs #140); the H/D
-        fractionation example (#142; FEP and TI restarts done); an i-PI socket client backed by TurboMACE (#145).
+        power spectra done 11 November, the water O-H stretch and infrared left, infrared needs #140); an i-PI
+        socket client backed by TurboMACE (#145). Isotope FEP, TI restarts and water fractionation (#142) closed
+        11 November. Driver robustness: a walker that runs away with finite forces fails the whole run in the
+        neighbour list instead of being marked failed (seen with `init="free"` in liquid water).
   - [ ] Validation: liquid-water qualification (kinetic energies, RDFs, D2O isotope effect, throughput) (#146).
 - [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: spin outputs (mace-torch's `spins` and
       `spin_charge_density`: the spin-resolved multipoles `meta["polar"]["charges"]` would need an `add_output`

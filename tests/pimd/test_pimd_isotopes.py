@@ -133,14 +133,17 @@ def test_isotope_free_energy_resumes_from_its_run_directory(tmp_path):
 def test_isotope_fep_matches_the_exact_harmonic_result_and_ti():
     """Free-energy perturbation (#142): at P = 1 there are no internal modes, so ``dV = 0`` and FEP is the classical
     value exactly; at P = 8 one run at the H mass gives the H -> D substitution of two trapped atoms within four
-    standard errors of the exact finite-P value, and agrees with mass TI."""
+    standard errors of the exact finite-P value, and agrees with mass TI; ``per_atom`` gives each atom's own
+    substitution (half of it, the traps being independent)."""
     atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
     kw = dict(temperature=T, replicas=8, steps=4000, discard=200.0, trajectory_interval=5, timestep=0.5, seed=1)
     one = isotope_fep(atoms, HarmonicTrap(K_TRAP), {"H": MD}, beads=1, **kw)
     assert one.delta_f == pytest.approx(6 * exact_delta_f(1, MH, MD), rel=1e-12)
     assert one.delta_f == one.delta_f_classical and one.error == 0.0
-    fep = isotope_fep(atoms, HarmonicTrap(K_TRAP), {"H": MD}, beads=8, **kw)
+    fep = isotope_fep(atoms, HarmonicTrap(K_TRAP), {"H": MD}, beads=8, per_atom=True, **kw)
     exact = 6 * exact_delta_f(8, MH, MD)
+    # each atom alone: half of the joint value in independent traps
+    assert np.all(np.abs(fep.delta_f_atoms - exact / 2) < 4 * fep.error_atoms)
     assert 0 < fep.error < 0.01 * abs(fep.quantum_excess)
     assert abs(fep.delta_f - exact) < 4 * fep.error
     ti = isotope_free_energy(atoms, HarmonicTrap(K_TRAP), {"H": MD}, beads=8, points=3, replicas=4, steps=4000,

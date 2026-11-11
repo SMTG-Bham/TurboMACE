@@ -218,6 +218,14 @@ r.delta_f, r.error, r.quantum_excess
 - **When to use it:** small mass changes (H -> D of a few atoms). The exponential average's variance grows with the
   mass ratio and the number of changed atoms; compare with `isotope_free_energy`, or chain smaller changes. At
   `P = 1` it is the classical value exactly.
+- **Site by site:** `per_atom=True` also substitutes every changed atom on its own (one more evaluation of the beads
+  per atom and frame): `r.delta_f_atoms` holds each site's `F(D) - F(H)`, and `r.delta_v_atoms` the per-replica
+  series for errors of site averages. One run then gives every site of a liquid or a molecule, which is what
+  fractionation needs (`examples/pimd/water_fractionation.py`).
+- **Starting paths:** both isotope drivers default to `init="free"`, which draws the internal modes of the free ring
+  polymer. In a dense system with an ML potential a light atom's bead can land on another atom and the walker blows
+  up in a few steps (seen for liquid water with MACE-OFF23 small at P = 32); pass `init="classical"` there and leave
+  the thermostat to spread the beads during `discard`.
 - **Restarts:** `run_dir`, as for `isotope_free_energy`.
 
 ## RPMD and TRPMD

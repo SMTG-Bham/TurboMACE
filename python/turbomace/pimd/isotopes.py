@@ -34,6 +34,7 @@ chain several small changes).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Optional
 
 import numpy as np
 
@@ -205,6 +206,13 @@ class IsotopeFEP:
         Initial and target masses ``[n]``.
     results : list of PIMDResult
         The sampling walkers at ``m0`` (their frames hold every bead).
+    delta_f_atoms, error_atoms : numpy.ndarray or None
+        With ``per_atom=True``: ``F`` of substituting each changed atom alone (the others at ``m0``) minus
+        ``F(m0)``, and its standard error, ``[n]`` (NaN for unchanged atoms). Site-resolved values for
+        fractionation; their errors are correlated (the same frames).
+    delta_v_atoms : list of numpy.ndarray or None
+        With ``per_atom=True``: ``dV`` of each changed atom alone, one ``[frames, changed atoms]`` array per replica
+        (for errors of site averages from the spread over replicas).
     """
 
     delta_f: float
@@ -214,6 +222,9 @@ class IsotopeFEP:
     m0: np.ndarray
     m1: np.ndarray
     results: list
+    delta_f_atoms: Optional[np.ndarray] = None
+    error_atoms: Optional[np.ndarray] = None
+    delta_v_atoms: Optional[list] = None
 
     @property
     def quantum_excess(self) -> float:
@@ -249,13 +260,15 @@ def bead_energies(model, atoms, beads, max_atoms=None, chunk: int = 256):
 
 def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, replicas: int = 1,
                 steps: int = 20000, discard: float = 1000.0, trajectory_interval: int = 10, initial_masses=None,
-                init: str = "free", run_dir=None, **pimd_kwargs) -> IsotopeFEP:
+                init: str = "free", run_dir=None, per_atom: bool = False, **pimd_kwargs) -> IsotopeFEP:
     """Isotope substitution free energy ``F(m1) - F(m0)`` of ``atoms`` by free-energy perturbation from one
     run at ``m0`` (see the module docstring).
 
     Parameters are those of :func:`isotope_free_energy` without ``points``: ``replicas`` independent walkers at
     ``m0``; every ``trajectory_interval`` steps after ``discard`` (fs) a frame's beads are scaled and evaluated.
     ``run_dir`` checkpoints the sampling under ``run_dir/sampling`` and resumes it (#144 conventions).
+    ``per_atom=True`` also substitutes every changed atom on its own (one more evaluation of the beads per changed
+    atom and frame) and fills ``delta_f_atoms``.
     """
     import inspect
 
@@ -289,20 +302,41 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
                    beads_in_trajectory=True, init=init, checkpoint_dir=stage("sampling"), **pimd_kwargs)
     if any(r.failed for r in results):
         raise RuntimeError("a walker stopped on a non-finite energy or force")
-    scale = np.sqrt(m0 / m1)[None, None, :, None]
+    ratio = np.sqrt(m0 / m1)
+    changed = np.flatnonzero(m1 != m0)
     beta = 1.0 / (units.kB * temperature)
-    dvs = []
+    kt = 1.0 / beta
+    max_atoms = pimd_kwargs.get("max_atoms")
+    dvs, dv_atoms = [], []  # per replica: [F]; [F, changed]
     for r in results:
         q = r.trajectory[r.trajectory_steps * timestep >= discard]  # [F, P, n, 3]
         qc = q.mean(1, keepdims=True)
-        e0 = bead_energies(model, atoms, q, pimd_kwargs.get("max_atoms"))
-        e1 = bead_energies(model, atoms, qc + scale * (q - qc), pimd_kwargs.get("max_atoms"))
-        dvs.append((e1 - e0).mean(1))
-    shift = min(float(d.min()) for d in dvs)
-    stats = [mean_and_error(np.exp(-beta * (d - shift))) for d in dvs]
-    mean = float(np.mean([m for m, _, _ in stats]))
-    err = float(np.sqrt(np.sum([e * e for _, e, _ in stats])) / len(stats))
-    kt = 1.0 / beta
-    classical = float(-1.5 * kt * np.log(m1 / m0).sum())
-    return IsotopeFEP(delta_f=classical + shift - kt * np.log(mean), error=kt * err / mean,
-                      delta_f_classical=classical, delta_v=dvs, m0=m0, m1=m1, results=results)
+        e0 = bead_energies(model, atoms, q, max_atoms).mean(1)
+        dvs.append(bead_energies(model, atoms, qc + ratio[None, None, :, None] * (q - qc), max_atoms).mean(1) - e0)
+        if per_atom:
+            cols = []
+            for i in changed:
+                qi = q.copy()
+                qi[:, :, i] = qc[:, :, i] + ratio[i] * (q[:, :, i] - qc[:, :, i])
+                cols.append(bead_energies(model, atoms, qi, max_atoms).mean(1) - e0)
+            dv_atoms.append(np.stack(cols, axis=1))
+
+    def perturb(series):  # -kT ln <exp(-beta dV)> over the replicas' series, and its error
+        shift = min(float(d.min()) for d in series)
+        stats = [mean_and_error(np.exp(-beta * (d - shift))) for d in series]
+        mean = float(np.mean([m for m, _, _ in stats]))
+        err = float(np.sqrt(np.sum([e * e for _, e, _ in stats])) / len(stats))
+        return shift - kt * np.log(mean), kt * err / mean
+
+    classical_atoms = -1.5 * kt * np.log(m1 / m0)
+    excess, error = perturb(dvs)
+    f_atoms = e_atoms = None
+    if per_atom:
+        f_atoms, e_atoms = np.full(len(m0), np.nan), np.full(len(m0), np.nan)
+        for k, i in enumerate(changed):
+            f, e = perturb([d[:, k] for d in dv_atoms])
+            f_atoms[i], e_atoms[i] = classical_atoms[i] + f, e
+    classical = float(classical_atoms.sum())
+    return IsotopeFEP(delta_f=classical + excess, error=error, delta_f_classical=classical, delta_v=dvs, m0=m0,
+                      m1=m1, results=results, delta_f_atoms=f_atoms, error_atoms=e_atoms,
+                      delta_v_atoms=dv_atoms if per_atom else None)
