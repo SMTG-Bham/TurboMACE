@@ -78,10 +78,21 @@ class RPMDCorrelation:
     runs: list
 
 
+def _stages(run_dir, driver, args):
+    """``stage(name)``: the checkpoint directory of a stage under ``run_dir`` (``None`` without one), after
+    recording or checking the driver's arguments (#144)."""
+    if run_dir is None:
+        return lambda name: None
+    from .checkpoint import driver_record
+
+    root = driver_record(run_dir, driver, args)
+    return lambda name: root / name
+
+
 def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int = 16, steps: int = 2000,
          timestep: float = 0.5, method: str = "rpmd", trpmd_lambda: float = 0.5, sample_interval: int = 1,
          max_lag=None, equilibration: int = 2000, prep_thermostat=None, select=None, seed: int = 0,
-         **pimd_kwargs) -> RPMDCorrelation:
+         run_dir=None, **pimd_kwargs) -> RPMDCorrelation:
     """RPMD or TRPMD centroid correlation functions of ``atoms``, batched over ``trajectories`` walkers.
 
     Parameters
@@ -115,9 +126,15 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     seed : int
         Seed of the equilibration; the dynamics uses a seed hashed from it
         (:func:`turbomace.pimd.noise.stage_seed`).
+    run_dir : path, optional
+        Checkpoint the two stages under ``run_dir/equilibration`` and ``run_dir/dynamics`` (#144). Called again
+        with the same arguments, ``rpmd`` restores a finished stage, resumes an unfinished one and gives the
+        uninterrupted result; ``run_dir/driver.json`` refuses other arguments (``max_lag`` and ``select`` may
+        change, since they only shape the analysis). Pass ``checkpoint_interval`` for checkpoints within a stage.
     **pimd_kwargs
-        Passed to both :func:`~turbomace.pimd.pimd` calls (``masses``, ``max_atoms``, ``skin``, ...). ``bias``,
-        ``checkpoint_dir`` and ``thermostat`` are not accepted.
+        Passed to both :func:`~turbomace.pimd.pimd` calls (``masses``, ``max_atoms``, ``skin``,
+        ``checkpoint_interval``, ...). ``bias``, ``checkpoint_dir`` (use ``run_dir``) and ``thermostat`` are not
+        accepted.
     """
     from .driver import pimd
     from .state import resolve_masses
@@ -146,15 +163,21 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     masses = resolve_masses(atoms, pimd_kwargs.get("masses"))[idx]
 
     walkers = [atoms.copy() for _ in range(int(trajectories))]
+    stage = _stages(run_dir, "rpmd", dict(atoms=atoms, beads=beads, temperature=temperature,
+                                          trajectories=trajectories, steps=steps, timestep=timestep, method=method,
+                                          trpmd_lambda=trpmd_lambda, sample_interval=sample_interval,
+                                          equilibration=equilibration, prep_thermostat=prep_thermostat, seed=seed,
+                                          **pimd_kwargs))
     common = dict(beads=beads, temperature=temperature, timestep=timestep, **pimd_kwargs)
     starts = pimd(walkers, model, steps=int(equilibration), seed=int(seed), init="free",
+                  checkpoint_dir=stage("equilibration"),
                   log_interval=max(1, int(equilibration)),
                   thermostat=PILE(tau=100.0) if prep_thermostat is None else prep_thermostat, **common)
     if any(r.failed for r in starts):
         raise RuntimeError("an equilibration walker stopped on a non-finite energy or force")
     dynamics = None if method == "rpmd" else PILE(tau=None, pile_lambda=trpmd_lambda)
     runs = pimd(walkers, model, steps=int(steps), seed=stage_seed(seed, 1), thermostat=dynamics,
-                log_interval=int(steps),
+                log_interval=int(steps), checkpoint_dir=stage("dynamics"),
                 initial_beads=[r.beads for r in starts], trajectory_interval=int(sample_interval), **common)
     if any(r.failed for r in runs):
         raise RuntimeError("a trajectory stopped on a non-finite energy or force")

@@ -6,6 +6,18 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: restartable stage 4 drivers (#144)
+
+- **`isotope_free_energy`, `rpmd` and `rpmd_rate` take `run_dir`:** every stage checkpoints in its own
+  subdirectory (`sampling`; `equilibration`, `dynamics`; `profile`, `surface`, `shooting`). Called again, a driver
+  restores finished stages and resumes the unfinished one. `run_dir/driver.json` refuses other arguments, except
+  the analysis-only `discard`, `max_lag` and `select`. Tests crash each driver in every stage (a model that raises
+  after N force calls) and get the uninterrupted result bit for bit.
+- **`pimd(freeze_centroid=..., checkpoint_dir=...)`** is allowed. The configuration records digests of the masks
+  and of `initial_beads`, so a restart refuses other ones.
+- **Fix:** a run that died before its first checkpoint left `log.csv` rows (and, since #102, frames) that the
+  fresh restart appended to. A fresh start in a checkpoint directory now clears them.
+
 ### Path-integral MD: frames on disk across restarts, a callback, replica averages (#102)
 
 - **Frames on disk:** with `checkpoint_dir` and `trajectory_interval`, every walker's frames go to raw files under

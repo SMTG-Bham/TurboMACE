@@ -185,7 +185,9 @@ print(ti.quantum_excess)               # the nuclear quantum part
 - **Convergence:** converge the result in `beads` (the quantum free energy is the large-`P` limit), in `points`
   (compare 2 and 3) and in sampling (`error` is the correlation-aware standard error; it does not include the
   quadrature error).
-- **Not supported:** a `bias` (it changes the ensemble) and `checkpoint_dir` (the per-atom samples are kept per call).
+- **Restarts:** pass `run_dir` (and `checkpoint_interval` for checkpoints within the run); calling again with
+  the same arguments resumes and gives the uninterrupted result. See "Restartable drivers" below.
+- **Not supported:** a `bias` (it changes the ensemble).
 
 ## RPMD and TRPMD
 
@@ -248,6 +250,25 @@ r.times, r.kappa            # the transmission coefficient against time
   value at the last time, so check that `r.kappa` is flat at the end.
 - **The constrained ensemble:** the frozen coordinate's centroid momentum is removed after every kick and thermostat
   step, so the centroid stays exactly on the surface. A stiff umbrella would only approximate this.
+
+## Restartable drivers
+
+`isotope_free_energy`, `rpmd` and `rpmd_rate` take `run_dir` (#144). Every stage is a `pimd` run that checkpoints
+in its own subdirectory: `sampling` for the isotope integration; `equilibration` and `dynamics` for `rpmd`;
+`profile`, `surface` and `shooting` for `rpmd_rate`. Its frames go to disk with it. Calling the driver again with
+the same arguments restores the finished stages, resumes the unfinished one from its last checkpoint and returns
+the result of an uninterrupted run (bit for bit where `pimd` restarts are). Pass `checkpoint_interval` to
+checkpoint within a stage; without it a stage checkpoints only at its end.
+
+```python
+r = rpmd_rate(atoms, model, atom=0, axis=0, x_reactant=-2.3, x_barrier=0.0, beads=48, temperature=200,
+              run_dir="/runs/rate-200K", checkpoint_interval=500)   # run the same call in the next job to resume
+```
+
+`run_dir/driver.json` records the driver's arguments, and a call with other ones raises. Arguments that only shape
+the analysis may change: `discard`, and `rpmd`'s `max_lag` and `select`. The stages' `pimd` configurations also
+record the frozen-coordinate masks and a digest of the starting paths (`initial_beads`), so a restart cannot
+continue from other ones.
 
 ## Checkpoints and restarts
 

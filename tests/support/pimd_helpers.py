@@ -164,3 +164,23 @@ class OOMOnce:
             self.raised = True
             raise torch.cuda.OutOfMemoryError("CUDA out of memory (injected)")
         return self.inner.compute_torch(positions, *a, **k)
+
+
+class Crash(Exception):
+    """A simulated crash (a job killed mid-run)."""
+
+
+def crash_after(model, calls):
+    """``model`` with its force calls raising :class:`Crash` after ``calls`` of them; its class, and so its identity
+    in a checkpoint's configuration, is unchanged, so a fresh model resumes the run."""
+    original = model.compute_torch
+    count = [0]
+
+    def compute_torch(*args, **kwargs):
+        count[0] += 1
+        if count[0] > calls:
+            raise Crash(f"simulated crash at force call {count[0]}")
+        return original(*args, **kwargs)
+
+    model.compute_torch = compute_torch
+    return model

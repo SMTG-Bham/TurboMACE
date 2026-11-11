@@ -13,7 +13,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap
+from support.pimd_helpers import Crash, HarmonicTrap, crash_after
 from turbomace import units
 from turbomace.pimd import rpmd_rate
 
@@ -168,3 +168,20 @@ def test_argument_checks():
     periodic = Atoms("H", positions=[[0, 0, 0]], cell=[5, 5, 5], pbc=True)
     with pytest.raises(ValueError, match="isolated"):
         rpmd_rate(periodic, Eckart(), atom=0, axis=0, x_reactant=-1.0, x_barrier=0.0, beads=1)
+
+
+@pytest.mark.parametrize("crash", [20, 60, 88])  # in the profile, on the dividing surface, while shooting
+def test_rpmd_rate_resumes_from_its_run_directory(tmp_path, crash):
+    """Interrupted in any of its three stages and called again, rpmd_rate gives the uninterrupted result bit for
+    bit (#144); the constrained stages restart with their frozen-coordinate masks."""
+    kw = dict(atom=0, axis=0, x_reactant=-6 * A, x_barrier=0.0, beads=2, temperature=600.0, points=3, replicas=1,
+              sampling_steps=40, discard=2.5, shooting=4, shooting_steps=10, seed=2)
+    ref = rpmd_rate(hydrogen(), Eckart(), **kw)
+    with pytest.raises(Crash):
+        rpmd_rate(hydrogen(), crash_after(Eckart(), crash), run_dir=tmp_path, checkpoint_interval=10, **kw)
+    again = rpmd_rate(hydrogen(), Eckart(), run_dir=tmp_path, checkpoint_interval=10, **kw)
+    for name in ("k", "k_qtst", "delta_f"):
+        assert getattr(again, name) == getattr(ref, name)
+    np.testing.assert_array_equal(again.mean_force, ref.mean_force)
+    np.testing.assert_array_equal(again.kappa, ref.kappa)
+

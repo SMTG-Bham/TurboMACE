@@ -12,7 +12,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap
+from support.pimd_helpers import Crash, HarmonicTrap, crash_after
 from turbomace import units
 from turbomace.pimd import PILE, isotope_free_energy
 from turbomace.pimd.isotopes import gauss_legendre, mass_path
@@ -113,3 +113,18 @@ def test_argument_checks():
         args.update(kw)
         with pytest.raises(ValueError):
             isotope_free_energy(atoms, model, {"H": MD}, **args)
+
+
+def test_isotope_free_energy_resumes_from_its_run_directory(tmp_path):
+    """Interrupted and called again, isotope_free_energy gives the uninterrupted result bit for bit (#144)."""
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    kw = dict(beads=4, temperature=T, points=2, replicas=2, steps=60, discard=5.0, trajectory_interval=5, seed=3)
+    ref = isotope_free_energy(atoms, HarmonicTrap(K_TRAP), {"H": MD}, **kw)
+    with pytest.raises(Crash):
+        isotope_free_energy(atoms, crash_after(HarmonicTrap(K_TRAP), 33), {"H": MD}, run_dir=tmp_path,
+                            checkpoint_interval=10, **kw)
+    again = isotope_free_energy(atoms, HarmonicTrap(K_TRAP), {"H": MD}, run_dir=tmp_path, checkpoint_interval=10,
+                                **kw)
+    assert again.delta_f == ref.delta_f and again.error == ref.error
+    np.testing.assert_array_equal(again.integrand, ref.integrand)
+

@@ -18,7 +18,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap
+from support.pimd_helpers import Crash, HarmonicTrap, crash_after
 from turbomace import units
 from turbomace.pimd import rpmd
 from turbomace.pimd.rpmd import autocorrelation
@@ -142,3 +142,24 @@ def test_argument_checks():
         args.update(kw)
         with pytest.raises(ValueError):
             rpmd(atoms, model, **args)
+
+
+@pytest.mark.parametrize("crash", [12, 45])  # in the equilibration (31 force calls), in the dynamics
+def test_rpmd_resumes_from_its_run_directory(tmp_path, crash):
+    """Interrupted in either stage and called again, rpmd gives the uninterrupted result bit for bit; other
+    arguments are refused (#144)."""
+    kw = dict(beads=4, temperature=T, trajectories=4, steps=24, timestep=0.5, sample_interval=2, equilibration=30,
+              seed=1, method="trpmd")
+    ref = rpmd(atoms_at_origin(2), HarmonicTrap(K_TRAP), **kw)
+    with pytest.raises(Crash):
+        rpmd(atoms_at_origin(2), crash_after(HarmonicTrap(K_TRAP), crash), run_dir=tmp_path, checkpoint_interval=5,
+             **kw)
+    again = rpmd(atoms_at_origin(2), HarmonicTrap(K_TRAP), run_dir=tmp_path, checkpoint_interval=5, **kw)
+    np.testing.assert_array_equal(again.position, ref.position)
+    np.testing.assert_array_equal(again.velocity, ref.velocity)
+    done = rpmd(atoms_at_origin(2), crash_after(HarmonicTrap(K_TRAP), 2), run_dir=tmp_path, checkpoint_interval=5,
+                **dict(kw, max_lag=3))  # finished stages are restored: only the first evaluation of each runs
+    np.testing.assert_array_equal(done.velocity, ref.velocity[:4])
+    with pytest.raises(ValueError, match="other seed"):
+        rpmd(atoms_at_origin(2), HarmonicTrap(K_TRAP), run_dir=tmp_path, checkpoint_interval=5, **dict(kw, seed=2))
+

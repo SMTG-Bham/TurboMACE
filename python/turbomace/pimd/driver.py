@@ -294,14 +294,15 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         Bead positions ``[P, n, 3]`` (Angstrom, continuous paths) to start each walker from, for example the final
         ``beads`` of a thermostatted run (RPMD starting points). They replace ``init``; the momenta are drawn fresh
         from the Maxwell-Boltzmann distribution at ``P T`` with the physical masses, keyed by ``seed``. A run that
-        resumes from a checkpoint ignores them.
+        resumes from a checkpoint continues from it instead, after checking (by a digest in the configuration) that
+        these are the paths it started from.
     freeze_centroid : sequence of arrays, optional
         One boolean ``[n, 3]`` mask per walker: these centroid coordinates stay at their initial values. The centroid
         momentum along them is removed after every kick and thermostat step, so the ring polymer samples (or moves
         in) the ensemble constrained to that centroid position, with the internal modes free (an RPMD dividing
         surface, or a point of a centroid free-energy profile by thermodynamic integration of
         ``centroid_forces``). The thermostat's ``heat`` and the conserved quantity then include the removed
-        centroid kinetic energy. Not combined with ``checkpoint_dir``.
+        centroid kinetic energy. The configuration records the masks, so a restart refuses other ones.
 
     Returns
     -------
@@ -368,19 +369,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
             q0.append(x)
         state.q.copy_(torch.as_tensor(np.concatenate(q0, axis=1), device=dev))
         init = "beads"
-    config = PIMDConfig(
-        beads=int(beads), temperature=temps.tolist(), timestep=float(timestep),
-        thermostat=None if thermostat is None else thermostat.to_dict(), seed=int(seed),
-        structure_ids=[int(i) for i in ids], numbers=array_digest(state.numbers),
-        masses=array_digest(np.concatenate(mlist)),
-        cells=array_digest(np.array([at.cell.array for at in items])), pbc=pbc, n_atoms=[len(at) for at in items],
-        model=model_identity(tm), init=init, skin=float(skin), steps=int(steps), log_interval=int(log_interval),
-        trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
-        checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe())
     freeze = None
     if freeze_centroid is not None:
-        if checkpoint_dir is not None:
-            raise ValueError("freeze_centroid cannot be combined with checkpoint_dir")
         if len(freeze_centroid) != W:
             raise ValueError(f"freeze_centroid needs one [n, 3] mask per structure ({W}), got {len(freeze_centroid)}")
         freeze = {}
@@ -389,6 +379,17 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
             if mk.shape != (len(at), 3):
                 raise ValueError(f"freeze_centroid[{i}] must have shape ({len(at)}, 3), got {mk.shape}")
             freeze[int(ids[i])] = mk
+    config = PIMDConfig(
+        beads=int(beads), temperature=temps.tolist(), timestep=float(timestep),
+        thermostat=None if thermostat is None else thermostat.to_dict(), seed=int(seed),
+        structure_ids=[int(i) for i in ids], numbers=array_digest(state.numbers),
+        masses=array_digest(np.concatenate(mlist)),
+        cells=array_digest(np.array([at.cell.array for at in items])), pbc=pbc, n_atoms=[len(at) for at in items],
+        model=model_identity(tm), init=init, skin=float(skin), steps=int(steps), log_interval=int(log_interval),
+        trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
+        checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe(),
+        initial_beads=None if initial_beads is None else array_digest(*q0),
+        freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]))
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
                freeze=freeze, callback=callback)
@@ -1028,6 +1029,9 @@ class _Run:
         if path is not None:
             self._restore(path)
         else:
+            if self.dir is not None:  # a run that crashed before its first checkpoint left these: start them anew
+                for p in self._traj_files() + [self._log_path(w) for w in self.all_ids]:
+                    p.unlink(missing_ok=True)
             self._fresh_start()
             self._emit(self._record(0))
         while self.state.step < cfg.steps and self.state.W:

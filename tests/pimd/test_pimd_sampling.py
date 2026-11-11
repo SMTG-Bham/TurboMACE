@@ -14,7 +14,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap, NaNLater
+from support.pimd_helpers import Crash, HarmonicTrap, NaNLater, crash_after
 from support.relax_helpers import LJCalculator, LJModel, argon_cluster
 from turbomace import units
 from turbomace.pimd import PILE, pimd, read_log
@@ -142,7 +142,7 @@ def test_initial_beads_and_centroid_momenta():
         pimd(hydrogens(1, n), HarmonicTrap(K_TRAP), beads=P, steps=1, initial_beads=[starts[0][:4]])
 
 
-def test_frozen_centroid_coordinates():
+def test_frozen_centroid_coordinates(tmp_path):
     """``freeze_centroid`` keeps the frozen centroid coordinates fixed while the internal modes and the other
     coordinates are sampled; in a harmonic trap the bead-averaged force along a frozen coordinate is exactly
     ``-k x0`` at every frame (the centroid free-energy gradient), and the free components keep the classical centroid
@@ -165,9 +165,12 @@ def test_frozen_centroid_coordinates():
         assert r.beads[:, :, 0].std() > 0.01  # the internal modes along x still move
     yz = np.concatenate([r.trajectory[50:, :, 1:] for r in res])
     assert np.mean(yz ** 2) == pytest.approx(units.kB * T / K_TRAP, rel=0.06)
-    with pytest.raises(ValueError, match="checkpoint_dir"):
-        pimd(hydrogens(1, n)[0], HarmonicTrap(K_TRAP), beads=P, steps=1, freeze_centroid=[mask],
-             checkpoint_dir="unused")
+    pimd(hydrogens(1, n)[0], HarmonicTrap(K_TRAP), beads=P, steps=2, freeze_centroid=[mask], checkpoint_dir=tmp_path)
+    other = mask.copy()
+    other[0, 1] = True
+    with pytest.raises(ValueError, match="freeze_centroid"):  # the masks are part of the configuration (#144)
+        pimd(hydrogens(1, n)[0], HarmonicTrap(K_TRAP), beads=P, steps=4, freeze_centroid=[other],
+             checkpoint_dir=tmp_path)
     with pytest.raises(ValueError, match="shape"):
         pimd(hydrogens(1, n), HarmonicTrap(K_TRAP), beads=P, steps=1, freeze_centroid=[mask[:2]])
 
@@ -451,3 +454,18 @@ def test_callback_at_log_steps_and_replica_mean():
     stats = [r.mean("potential", 2.5) for r in res]
     assert mean == pytest.approx(np.mean([s[0] for s in stats]), rel=1e-14)
     assert err == pytest.approx(np.sqrt(sum(s[1] ** 2 for s in stats)) / 3, rel=1e-14)
+
+
+def test_crash_before_the_first_checkpoint_starts_anew(tmp_path):
+    """Logs and frames left by a run that died before its first checkpoint are not appended to (#144)."""
+    walkers = hydrogens(2, 3, spacing=0.4)
+    kw = dict(beads=3, temperature=250.0, steps=20, seed=4, log_interval=2, trajectory_interval=2,
+              checkpoint_interval=15)
+    ref = pimd(walkers, HarmonicTrap(K_TRAP), checkpoint_dir=tmp_path / "ref", **kw)
+    with pytest.raises(Crash):
+        pimd(walkers, crash_after(HarmonicTrap(K_TRAP), 9), checkpoint_dir=tmp_path / "run", **kw)
+    again = pimd(walkers, HarmonicTrap(K_TRAP), checkpoint_dir=tmp_path / "run", **kw)
+    for a, b in zip(ref, again):
+        np.testing.assert_array_equal(b.log, a.log)
+        np.testing.assert_array_equal(b.trajectory, a.trajectory)
+

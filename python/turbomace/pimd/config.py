@@ -23,7 +23,8 @@ CONFIG_VERSION = 1
 
 # fields a restart must keep: they define the ensemble, the dynamics or the noise
 _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "structure_ids", "numbers", "masses",
-          "cells", "pbc", "model", "bias", "beads_in_trajectory")  # the last: the frame files' layout (#102)
+          "cells", "pbc", "model", "bias", "beads_in_trajectory",  # the frame files' layout (#102)
+          "initial_beads", "freeze_centroid")  # digests of the starting paths and the frozen-coordinate masks (#144)
 
 
 def array_digest(*arrays) -> str:
@@ -93,6 +94,8 @@ class PIMDConfig:
     beads_in_trajectory: bool = False
     checkpoint_interval: int = 0
     bias: Optional[dict] = None
+    initial_beads: Optional[str] = None
+    freeze_centroid: Optional[str] = None
     noise: str = "counter-based (structure id, mode, atom, step)"
     units: str = "Angstrom, eV, amu, fs (timestep), K"
     versions: dict = field(default_factory=_versions)

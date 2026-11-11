@@ -87,7 +87,7 @@ class IsotopeTI:
 
 def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 300.0, points: int = 4,
                         replicas: int = 1, steps: int = 20000, discard: float = 1000.0, trajectory_interval: int = 10,
-                        initial_masses=None, init: str = "free", **pimd_kwargs) -> IsotopeTI:
+                        initial_masses=None, init: str = "free", run_dir=None, **pimd_kwargs) -> IsotopeTI:
     """Isotope substitution free energy ``F(m1) - F(m0)`` of ``atoms`` by mass thermodynamic integration.
 
     Parameters
@@ -116,10 +116,14 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
         ``m0`` (default: ``atoms.get_masses()``).
     init : str
         Initial bead positions, as in :func:`~turbomace.pimd.pimd` (default ``"free"``).
+    run_dir : path, optional
+        Checkpoint the batched run under ``run_dir/sampling`` (#144); called again with the same arguments, the
+        run resumes and gives the uninterrupted result. ``run_dir/driver.json`` refuses other arguments
+        (``discard`` may change). Pass ``checkpoint_interval`` for checkpoints within the run.
     **pimd_kwargs
-        Passed to :func:`~turbomace.pimd.pimd` (``timestep``, ``thermostat``, ``seed``, ``max_atoms``, ...).
-        ``bias`` and ``checkpoint_dir`` are not accepted: a bias changes the ensemble, and the per-atom samples are
-        kept per call, not across restarts.
+        Passed to :func:`~turbomace.pimd.pimd` (``timestep``, ``thermostat``, ``seed``, ``max_atoms``,
+        ``checkpoint_interval``, ...). ``bias`` (it changes the ensemble) and ``checkpoint_dir`` (use ``run_dir``)
+        are not accepted.
     """
     import inspect
 
@@ -147,8 +151,15 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
     dmu = 1.0 / np.sqrt(m1) - 1.0 / np.sqrt(m0)  # d(m^-1/2)/dlambda, zero for unchanged atoms
     walkers = [atoms.copy() for _ in range(points * replicas)]
     walker_masses = [path[j] for j in range(points) for _ in range(replicas)]
+    from .rpmd import _stages
+
+    stage = _stages(run_dir, "isotope_free_energy", dict(atoms=atoms, masses=masses, beads=beads,
+                                                         temperature=temperature, points=points, replicas=replicas,
+                                                         steps=steps, trajectory_interval=trajectory_interval,
+                                                         initial_masses=initial_masses, init=init, **pimd_kwargs))
     results = pimd(walkers, model, beads=beads, temperature=temperature, steps=steps, masses=walker_masses,
-                   trajectory_interval=trajectory_interval, init=init, **pimd_kwargs)
+                   trajectory_interval=trajectory_interval, init=init, checkpoint_dir=stage("sampling"),
+                   **pimd_kwargs)
     if any(r.failed for r in results):
         raise RuntimeError("a walker stopped on a non-finite energy or force; the integrand is incomplete")
     integrand, error = np.zeros(points), np.zeros(points)

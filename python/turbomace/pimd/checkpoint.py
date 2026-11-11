@@ -129,3 +129,46 @@ def truncate_outputs(sizes: dict):
             raise ValueError(f"{p} is shorter ({p.stat().st_size} bytes) than at the checkpoint ({size} bytes)")
         with open(p, "r+b") as f:
             f.truncate(size)
+
+
+def _plain_record(v):
+    """A JSON form of a driver argument: arrays and structures as digests, objects by their ``to_dict``."""
+    from .config import array_digest
+
+    if v is None or isinstance(v, (bool, int, float, str)):
+        return v
+    if isinstance(v, (np.integer, np.floating, np.bool_)):
+        return v.item()
+    if isinstance(v, dict):
+        return {str(k): _plain_record(x) for k, x in v.items()}
+    if hasattr(v, "to_dict"):
+        return _plain_record(v.to_dict())
+    if hasattr(v, "get_positions") and hasattr(v, "numbers"):  # ase.Atoms
+        return {"atoms": array_digest(np.asarray(v.numbers, dtype=np.int64), np.asarray(v.positions, dtype=np.float64),
+                                      np.asarray(v.cell.array, dtype=np.float64), np.asarray(v.pbc),
+                                      np.asarray(v.get_masses(), dtype=np.float64))}
+    if isinstance(v, (list, tuple)) and all(np.ndim(x) == 0 for x in v):
+        return [_plain_record(x) for x in v]
+    return {"array": array_digest(np.asarray(v, dtype=np.float64))}
+
+
+def driver_record(run_dir, driver: str, args: dict):
+    """Write ``run_dir/driver.json`` for a multi-stage driver (#144), or check that a resumed call has the same
+    arguments (``ValueError`` naming the ones that differ). Returns ``run_dir`` as a path."""
+    run_dir = Path(run_dir).absolute()
+    run_dir.mkdir(parents=True, exist_ok=True)
+    record = json.loads(json.dumps({"driver": driver, "args": _plain_record(args)}))  # as read back
+    path = run_dir / "driver.json"
+    if path.exists():
+        old = json.loads(path.read_text())
+        if old.get("driver") != driver:
+            raise ValueError(f"{run_dir} holds a {old.get('driver')} run, not {driver}; use a new run_dir")
+        bad = sorted(k for k in set(old["args"]) | set(record["args"])
+                     if old["args"].get(k) != record["args"].get(k))
+        if bad:
+            raise ValueError(f"{run_dir} was run with other {', '.join(bad)}; resume with the same arguments or "
+                             "use a new run_dir")
+    else:
+        path.write_text(json.dumps(record, indent=1, sort_keys=True))
+    return run_dir
+
