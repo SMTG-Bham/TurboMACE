@@ -124,7 +124,10 @@ notebook up to early November 2026.
       tiled): 10.0M atoms 29.36 -> 27.80 s (-5.3%), 4.0M 11.17 -> 9.58 s, 2.0M 4.72 -> 4.68 s (job 61240738). Still open
       from it: the second call at 10M is 1.4 s slower in the engine than later ones (29.2 s against 27.8 s; not investigated: the baseline's second call is not slower); MD/relax rebuilds (`graph_inputs`) still build their list and graph; the counts-only graph was not tried there
       (`TM_MD_REGEN` regenerated 4% slower than stored edges before it). The pinned-memory
-      registration of the first call (item 4) was not attempted: it moves 3 s once per process.
+      registration of the first call (item 4) now runs beside the call (#115: 10M first call 29.19 -> 28.24 s). Left at 10M
+      (28.9 s against 25.6 s, job 61476011): model preparation 0.9 s (spline tables 0.55 s), the arena cudaMalloc 0.62 s, the
+      first GPU neighbour list +0.5 s, Python setup +0.3 s; ideas: build the spline tables and compile at load when the
+      elements are given, allocate the arena in chunks beside the forward pass.
       Tried and not kept (round 5): harmonics computed in the per-tile geometry kernel, and the receiver of each edge
       read from the tile's receiver array instead of a binary search (bit-identical): per-tile geometry 0.53/0.58 ->
       0.47/0.52 s per call at 10.0M atoms (forward/backward), 0.4% of the call (job 61219333); host keep of only half

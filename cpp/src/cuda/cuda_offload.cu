@@ -18,6 +18,10 @@
 #include "cuda_engine_impl.cuh"
 
 #include <sys/mman.h>
+
+#include <chrono>
+#include <cstring>
+#include <thread>
 #include <vector>
 
 namespace turbomace {
@@ -650,6 +654,87 @@ bool CudaEngineImpl::hk_ensure_host(int64_t elems) {
   }();
   const bool sync = hk_mode == 1 || bytes <= (size_t(4) << 30) || hk_sync_env;
   hk_free_host();  // (too small: given back before the new one is made)
+  static const size_t chunk = [] {
+    const char* v = std::getenv("TM_HK_CHUNK_MB");
+    const long mb = v && *v ? std::atol(v) : 1024;
+    return size_t(std::max(1L, mb)) << 20;
+  }();
+  static const bool progressive = [] {
+    const char* v = std::getenv("TM_HK_PROGRESSIVE");
+    return !(v && v[0] == '0');
+  }();
+  if (sync && progressive && bytes > 2 * chunk) {  // #115: prepared beside the call, chunk by chunk
+    void* p = nullptr;
+    if (posix_memalign(&p, size_t(2) << 20, bytes) != 0) {
+      hk_fail_n = size_t(elems);
+      return false;
+    }
+#ifdef MADV_HUGEPAGE
+    madvise(p, bytes, MADV_HUGEPAGE);
+#endif
+    hk_host = static_cast<fp*>(p);
+    hk_host_n = size_t(elems);
+    hk_chunked = true;
+    hk_regs.clear();
+    hk_ready = 0;
+    hk_prog_stop = false;
+    const int dev = device;
+    hk_prog = std::thread([this, p, bytes, dev] {
+      (void)cudaSetDevice(dev);
+      // touch chunk k + 1 on nt threads while chunk k is registered (the first run was 8 threads, touch then
+      // register: 5.45 s for 59 GiB against 2.3 s for the whole buffer on 16 threads, and the copies waited 4.3 s)
+      const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+      const size_t nt = std::max<size_t>(1, std::min<size_t>(16, hw > 1 ? hw - 1 : 1));
+      using clk = std::chrono::steady_clock;
+      auto touch = [&](size_t off) {
+        char* const c = static_cast<char*>(p) + off;
+        const size_t n = std::min(chunk, bytes - off);
+        const size_t step = (n / nt + 4095) / 4096 * 4096;
+        std::vector<std::thread> th;
+        for (size_t k = 0; k < nt; ++k)
+          th.emplace_back([=] {
+            const size_t a = std::min(n, k * step), b = std::min(n, a + step);
+            if (b > a) std::memset(c + a, 0, b - a);
+          });
+        return th;
+      };
+      auto join = [&](std::vector<std::thread>& th) {
+        const auto t0 = clk::now();
+        for (auto& t : th) t.join();
+        th.clear();
+        hk_touch_s += std::chrono::duration<double>(clk::now() - t0).count();  // (the part not hidden by registration)
+      };
+      std::vector<std::thread> th = touch(0);
+      size_t off = 0;
+      while (off < bytes) {
+        const size_t n = std::min(chunk, bytes - off);
+        join(th);
+        if (hk_prog_stop.load()) break;
+        if (off + n < bytes) th = touch(off + n);
+        const auto t1 = clk::now();
+        char* const c = static_cast<char*>(p) + off;
+        const bool ok = cudaHostRegister(c, n, cudaHostRegisterDefault) == cudaSuccess;
+        hk_reg_s += std::chrono::duration<double>(clk::now() - t1).count();
+        if (!ok) {
+          (void)cudaGetLastError();  // the rest stays pageable: the copies remain correct, only slower
+          break;
+        }
+        hk_regs.emplace_back(c, n);
+        off += n;
+        hk_ready.store(off);
+      }
+      join(th);
+      hk_ready.store(bytes);
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "tile host keep: prepared %.2f GiB (touch %.2f s, register %.2f s; copies had waited %.2f s)\n",
+                double(bytes) / 1073741824.0, hk_touch_s, hk_reg_s, hk_wait_s);
+    });
+    stale_graph();
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "tile host keep: %.2f GiB of pinned memory prepared beside the call in %.2f GiB chunks\n",
+              double(bytes) / 1073741824.0, double(chunk) / 1073741824.0);
+    return true;
+  }
   if (sync) {
     void* p = hk_pinned_alloc(bytes, device);
     if (!p) {
@@ -677,11 +762,35 @@ bool CudaEngineImpl::hk_ensure_host(int64_t elems) {
   return false;
 }
 
+void CudaEngineImpl::hk_wait(const void* end) const {
+  if (!hk_chunked) return;
+  const size_t need = size_t(static_cast<const char*>(end) - reinterpret_cast<const char*>(hk_host));
+  if (hk_ready.load() >= need) return;
+  const auto t0 = std::chrono::steady_clock::now();
+  while (hk_ready.load() < need) std::this_thread::sleep_for(std::chrono::microseconds(50));
+  hk_wait_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
 void CudaEngineImpl::hk_free_host() {  // (no throw: also used by the destructor)
+  if (hk_prog.joinable()) {
+    hk_prog_stop = true;
+    hk_prog.join();
+  }
+  if (hk_chunked && env_flag("TM_DEBUG"))
+    fprintf(stderr, "tile host keep: chunks touched in %.2f s, registered in %.2f s; copies waited %.2f s\n", hk_touch_s,
+            hk_reg_s, hk_wait_s);
   if (!hk_host) return;
   if (stream) cudaStreamSynchronize(stream);
   if (hk_stream) cudaStreamSynchronize(hk_stream);
-  cudaHostUnregister(hk_host);
+  if (hk_chunked) {
+    for (const auto& r : hk_regs) cudaHostUnregister(r.first);
+    hk_regs.clear();
+    hk_chunked = false;
+    hk_ready = 0;
+  } else {
+    cudaHostUnregister(hk_host);
+  }
+  (void)cudaGetLastError();
   std::free(hk_host);
   hk_host = nullptr;
   hk_host_n = 0;
