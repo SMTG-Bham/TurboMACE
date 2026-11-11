@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import tempfile
+from .runtime import tpc_clang
 
 NS_PER_BUNDLE = 0.0243  # measured: ns per edge per static bundle of the edge loop, 24 TPCs
 
@@ -76,7 +77,7 @@ def count_source(src: str, cflags: str = "-O2") -> int:
         c, s = os.path.join(tmp, "k.c"), os.path.join(tmp, "k.s")
         with open(c, "w") as f:
             f.write(src)
-        r = subprocess.run(["tpc-clang", "-march=gaudi2", *cflags.split(), "-S", c, "-o", s], capture_output=True)
+        r = subprocess.run([tpc_clang(), "-march=gaudi2", *cflags.split(), "-S", c, "-o", s], capture_output=True)
         if r.returncode:
             n = 1 << 30
         else:
@@ -99,7 +100,7 @@ def _clang_version() -> str:
     global _CLANG
     if _CLANG is None:
         try:
-            _CLANG = subprocess.run(["tpc-clang", "--version"], capture_output=True, text=True).stdout.strip()
+            _CLANG = subprocess.run([tpc_clang(), "--version"], capture_output=True, text=True).stdout.strip()
         except OSError:
             _CLANG = "?"
     return _CLANG

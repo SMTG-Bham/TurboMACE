@@ -24,7 +24,46 @@ _RT = None
 
 
 def lib_dir() -> str:
-    return os.environ.get("TM_GAUDI_LIB_DIR", os.path.join(_ROOT, "build", "gaudi"))
+    """Directory of ``libtm_gaudi_rt.so`` and the glue ``libtm_bench.so``: ``TM_GAUDI_LIB_DIR``, else the
+    most recently built of the installed package's ``turbomace/gaudi/lib`` (``TURBOMACE_GAUDI=ON``) and the
+    checkout's ``build/gaudi`` (``bench/gaudi/build.sh``)."""
+    env = os.environ.get("TM_GAUDI_LIB_DIR")
+    if env:
+        return env
+    dirs = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")]
+    try:  # editable installs keep compiled files next to the extension module, not the sources
+        from .. import _core
+
+        dirs.insert(0, os.path.join(os.path.dirname(os.path.abspath(_core.__file__)), "gaudi", "lib"))
+    except ImportError:
+        pass
+    dirs.append(os.path.join(_ROOT, "build", "gaudi"))
+    # the most recently built copy wins, so a checkout rebuilt with bench/gaudi/build.sh (the development loop)
+    # and a package rebuilt with pip both take effect
+    found = [d for d in dirs if os.path.exists(os.path.join(d, "libtm_gaudi_rt.so"))]
+    if not found:
+        return dirs[-1]
+    return max(found, key=lambda d: os.path.getmtime(os.path.join(d, "libtm_gaudi_rt.so")))
+
+
+def cache_dir() -> str:
+    """Default parent of the kernel and recipe caches: next to the libraries for a checkout build
+    (``build/gaudi``), else ``$XDG_CACHE_HOME/turbomace/gaudi`` (``~/.cache/turbomace/gaudi``)."""
+    d = lib_dir()
+    if os.path.abspath(d).startswith(os.path.join(_ROOT, "build") + os.sep):
+        return d
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "turbomace", "gaudi")
+
+
+def tpc_clang() -> str:
+    """The TPC compiler (``TM_TPC_CLANG`` or ``tpc-clang`` on PATH, from the habanalabs-tools package)."""
+    import shutil
+
+    exe = os.environ.get("TM_TPC_CLANG") or shutil.which("tpc-clang")
+    if not exe:
+        raise GaudiError("tpc-clang not found: the Gaudi backend compiles the model's kernels with it (package "
+                         "habanalabs-tools); put it on PATH or set TM_TPC_CLANG")
+    return exe
 
 
 # TM_GAUDI_POISON=<float> (debugging, e.g. nan): fill every new device buffer with that value, to find
@@ -109,7 +148,7 @@ class Runtime:
         # parameters and read back by later processes; TM_GAUDI_RCACHE=0 turns it off
         rc = os.environ.get("TM_GAUDI_RCACHE")
         if rc is None:
-            rc = os.environ["TM_GAUDI_RCACHE"] = os.path.join(d, "rcache")
+            rc = os.environ["TM_GAUDI_RCACHE"] = os.path.join(cache_dir(), "rcache")
         if rc and rc != "0":
             os.makedirs(rc, exist_ok=True)
         L.tmg_rcache_stats.argtypes = [ctypes.POINTER(u64), ctypes.POINTER(u64), ctypes.POINTER(ctypes.c_double),
@@ -117,7 +156,8 @@ class Runtime:
         self._check(L.tmg_init(os.path.join(d, "libtm_bench.so").encode()))
         self.module = int(L.tmg_module())
         self.card = int(os.environ.get("TM_GAUDI_CARD") or 0)
-        self.cache = os.environ.get("TM_GAUDI_KCACHE", os.path.join(d, "kcache"))
+        self.cache = os.environ.get("TM_GAUDI_KCACHE", os.path.join(cache_dir(), "kcache"))
+        self.tpc_clang = tpc_clang()
         os.makedirs(self.cache, exist_ok=True)
         self._kernels: Dict[str, int] = {}
         self._nodes: Dict[tuple, int] = {}
@@ -179,7 +219,7 @@ class Runtime:
             c = os.path.join(self.cache, h + ".c")
             with open(c, "w") as f:
                 f.write(src)
-            subprocess.run(["tpc-clang", "-march=gaudi2", *cflags.split(), "-c", c, "-o", obj + ".tmp"], check=True)
+            subprocess.run([self.tpc_clang, "-march=gaudi2", *cflags.split(), "-c", c, "-o", obj + ".tmp"], check=True)
             os.replace(obj + ".tmp", obj)
         key = int(h[:15], 16)
         self._check(self.L.tmg_register(key, obj.encode()))

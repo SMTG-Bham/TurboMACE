@@ -29,7 +29,7 @@ jobs:
       - run: pip install --no-build-isolation -e . -Cbuild-dir=build/ci -Ccmake.define.OpenMP_ROOT=$(brew --prefix libomp 2>/dev/null || echo /usr)
       - run: python build_tools/record_build.py --build-dir build/ci
       # CUDA tests need a GPU, slow tests download foundation models, Metal tests run in their own job below
-      - run: python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal" --durations=20
+      - run: python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal and not gaudi" --durations=20
       - name: Benchmark smoke and accuracy checks
         run: python -m bench.suite run --config bench/configs/smoke.json --output bench/results/ci-smoke.json
       - uses: actions/upload-artifact@v4

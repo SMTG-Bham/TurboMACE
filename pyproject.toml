@@ -34,6 +34,7 @@ build-dir = "build/{wheel_tag}"
 TURBOMACE_CUDA = { env = "TURBOMACE_CUDA", default = "AUTO" }
 TURBOMACE_OPENMP = { env = "TURBOMACE_OPENMP", default = "ON" }
 TURBOMACE_NATIVE = { env = "TURBOMACE_NATIVE", default = "OFF" }
+TURBOMACE_GAUDI = { env = "TURBOMACE_GAUDI", default = "OFF" }
 TURBOMACE_DISPERSION = { env = "TURBOMACE_DISPERSION", default = "ON" }
 
 [tool.pytest.ini_options]

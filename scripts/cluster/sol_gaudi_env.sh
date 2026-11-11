@@ -19,6 +19,10 @@ export PATH=$TM_ENV/bin:$PATH
 export LD_LIBRARY_PATH=$TM_ENV/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 # Habana runtime logs default to ~/.habana_logs, which counts against the home quota.
 export HABANA_LOGS=${TM_HABANA_LOGS:-/scratch/$USER/habana_logs}
+# kernel and recipe caches on scratch, next to the checkout's runtime build (an installed package would
+# otherwise use ~/.cache/turbomace/gaudi, which counts against the home quota)
+export TM_GAUDI_KCACHE=${TM_GAUDI_KCACHE:-$_tm_root/build/gaudi/kcache}
+export TM_GAUDI_RCACHE=${TM_GAUDI_RCACHE:-$_tm_root/build/gaudi/rcache}
 mkdir -p "$HABANA_LOGS"
 export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
 export CONDA_PKGS_DIRS=${CONDA_PKGS_DIRS:-/scratch/$USER/conda_pkgs}

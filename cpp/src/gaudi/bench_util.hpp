@@ -1,4 +1,4 @@
-// Host side of the tm_bench_f32 pass-through glue (see tm_bench_glue.cpp).
+// Host side of the tm_bench_f32 pass-through glue (see glue.cpp).
 #pragma once
 
 #include "syn_util.hpp"
@@ -9,7 +9,7 @@
 
 namespace tmg {
 
-struct BenchParams {  // must match tm_bench_glue.cpp
+struct BenchParams {  // must match glue.cpp
   uint64_t variant = 0;
   uint32_t rank = 1;
   uint32_t n_scalars = 0;

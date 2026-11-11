@@ -1622,7 +1622,7 @@ std::string rcache_path(const std::string& sig) {
   if (version.empty()) {
     char v[256] = {0};
     if (synDriverGetVersion(v, sizeof(v)) == synSuccess) version = v;
-    // bump this salt whenever the glue library (tm_bench_glue.cpp) or BenchParams change: the key holds
+    // bump this salt whenever the glue library (glue.cpp) or BenchParams change: the key holds
     // their values, not their meaning, and a stale recipe would run the old kernel binding
     version += "|tmg-rcache-2";  // 2: deterministic fp32 GEMMs (#164)
   }

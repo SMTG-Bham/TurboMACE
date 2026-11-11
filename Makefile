@@ -18,7 +18,7 @@ build:
 	$(RUN) bash build_tools/build.sh
 
 test:
-	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 $(RUN) python -m pytest -q -m "not cuda and not slow" tests/
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 $(RUN) python -m pytest -q -m "not cuda and not slow and not gaudi" tests/
 
 bench-smoke:
 	$(RUN) python -m bench.suite run --config bench/configs/smoke.json --output bench/results/smoke.json

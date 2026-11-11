@@ -12,7 +12,9 @@ import pytest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 FIX = os.environ.get("TM_GAUDI_FIXTURES", os.path.join(ROOT, "build", "gaudi", "fixtures"))
-LIB = os.environ.get("TM_GAUDI_LIB_DIR", os.path.join(ROOT, "build", "gaudi"))
+from turbomace.gaudi.runtime import lib_dir  # noqa: E402
+
+LIB = lib_dir()
 
 pytestmark = [
     pytest.mark.gaudi,

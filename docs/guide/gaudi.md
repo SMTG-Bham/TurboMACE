@@ -36,8 +36,9 @@ run yet, with the reason.
   in `/usr/include/habanalabs/`, and `tpc-clang` (the `habanalabs-tools` package), which compiles the
   model's kernels when it is loaded.
 - No PyTorch-HPU bridge is needed; the backend uses the Synapse C API directly.
-- The runtime library is built with `bash bench/gaudi/build.sh` (system g++) into `build/gaudi/`, or into
-  `$TM_GAUDI_LIB_DIR`.
+- The runtime libraries: `TURBOMACE_GAUDI=ON pip install .` installs them in `turbomace/gaudi/lib`; in a
+  checkout, `bash bench/gaudi/build.sh` builds them into `build/gaudi/` (the most recently built copy is
+  used, or `$TM_GAUDI_LIB_DIR`).
 
 On ASU Sol, inside a `gaudi` allocation:
 
@@ -57,9 +58,10 @@ process serves one card, so use one process per card.
 
 | Variable | Effect |
 |---|---|
-| `TM_GAUDI_LIB_DIR` | Directory of `libtm_gaudi_rt.so` and the kernel glue library (default `build/gaudi` in the checkout) |
-| `TM_GAUDI_KCACHE` | Compiled-kernel and bundle-count cache (default `build/gaudi/kcache`) |
-| `TM_GAUDI_RCACHE` | Recipe disk cache directory; `0` turns it off (default `build/gaudi/rcache`) |
+| `TM_GAUDI_LIB_DIR` | Directory of `libtm_gaudi_rt.so` and the kernel glue library (default: the newest of `turbomace/gaudi/lib` and the checkout's `build/gaudi`) |
+| `TM_TPC_CLANG` | The TPC compiler (default `tpc-clang` on `PATH`) |
+| `TM_GAUDI_KCACHE` | Compiled-kernel and bundle-count cache (default `build/gaudi/kcache` for a checkout build, else `~/.cache/turbomace/gaudi/kcache`) |
+| `TM_GAUDI_RCACHE` | Recipe disk cache directory; `0` turns it off (default next to the kernel cache) |
 | `TM_NL_TIMING=1` | Print the phases of the host neighbour search |
 | `TM_GAUDI_CARD` | Index of the job's card to use (what `device="hpu:N"` sets; default 0) |
 | `TM_GAUDI_POISON`, `TM_GAUDI_POISON_ONLY`, `TM_GAUDI_RCACHE_LOG` | Debugging: fill new device buffers with a value (all, or the named ones); print each recipe's cache key |

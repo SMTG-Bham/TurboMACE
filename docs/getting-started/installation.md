@@ -69,9 +69,22 @@ import turbomace as tm
 model = tm.load("model.tmace", device="metal", precision="fp32")
 ```
 
+## Intel Gaudi2 (in development)
+
+On a machine with the Habana driver and SDK (`libSynapse.so`, the headers in `/usr/include/habanalabs/`)
+and `tpc-clang` (package `habanalabs-tools`), build the Gaudi2 runtime libraries with the package:
+
+```bash
+TURBOMACE_GAUDI=ON pip install .
+```
+
+They are installed in `turbomace/gaudi/lib`. The model's TPC kernels are compiled with `tpc-clang` when a
+model is loaded and cached (`~/.cache/turbomace/gaudi`, or `TM_GAUDI_KCACHE` / `TM_GAUDI_RCACHE`). See
+{doc}`../guide/gaudi`.
+
 ## Build options
 
-Pass build options as `-Ccmake.define.<NAME>=<VALUE>`. The first four also accept an environment
+Pass build options as `-Ccmake.define.<NAME>=<VALUE>`. The first five also accept an environment
 variable of the same name, as in `TURBOMACE_CUDA=OFF pip install .`.
 
 | Option | Values | Effect |
@@ -80,6 +93,7 @@ variable of the same name, as in `TURBOMACE_CUDA=OFF pip install .`.
 | `TURBOMACE_OPENMP` | `ON` (default), `OFF` | OpenMP threads on the CPU |
 | `TURBOMACE_DISPERSION` | `ON` (default), `OFF` | Include D3/D4 dispersion ({doc}`../guide/dispersion`) |
 | `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native` (not portable to other machines) |
+| `TURBOMACE_GAUDI` | `OFF` (default), `AUTO`, `ON` | Build the Intel Gaudi2 runtime libraries (`TURBOMACE_SYNAPSE_INCLUDE`, `TURBOMACE_SYNAPSE_LIB` locate the SDK) |
 | `TURBOMACE_METAL` | `AUTO` (default), `ON`, `OFF` | Build the Metal backend (macOS) |
 | `TURBOMACE_LAMMPS_LIB` | `ON` (default), `OFF` | Build the library the LAMMPS plugin links ({doc}`../guide/lammps`) |
 
