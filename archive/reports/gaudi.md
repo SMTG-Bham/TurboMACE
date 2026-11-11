@@ -598,9 +598,9 @@ rows cached per element set) and the joint embedding (cached by feature values) 
 MACE-OFF23 small speed (water boxes, warm calls): 192 atoms 1.35 ms, 1,536 atoms 5.05 ms, 12,288 atoms 21.0 ms,
 98,304 atoms 150 ms (655k atom-steps/s; r_max 4.5 Å, so fewer neighbours than MP-0 at 6 Å).
 
-MACE-MH-1 (omat_pbe): 2e-7 eV/atom and 3e-6 eV/Å; 404 atoms 8.1 ms, 1,812 atoms 30.1 ms, 7,212 atoms 117 ms
-per call (62k atom-steps/s, against 306k for MP-0 medium). The host terms are the rest of the gap: rho
-(about 22 ms at 7,212 atoms), the per-pair spline gathers and ZBL. MACE-OFF23 small (96 channels run as 128):
+MACE-MH-1 (omat_pbe): 2e-7 eV/atom and 3e-6 eV/Å; 404 atoms 8.1 ms, 1,812 atoms 28.2 ms, 7,212 atoms 110 ms
+per call (66k atom-steps/s, against 306k for MP-0 medium; 117 ms before the density columns were shared within a
+call). The host terms are the rest of the gap: rho, the per-pair spline gathers and ZBL. MACE-OFF23 small (96 channels run as 128):
 4e-8 eV/atom and 4e-6 eV/Å.
 
 Two launch-plan rules came out of this:
