@@ -10,7 +10,7 @@ import os
 import numpy as np
 import pytest
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 FIX = os.environ.get("TM_GAUDI_FIXTURES", os.path.join(ROOT, "build", "gaudi", "fixtures"))
 LIB = os.environ.get("TM_GAUDI_LIB_DIR", os.path.join(ROOT, "build", "gaudi"))
 
