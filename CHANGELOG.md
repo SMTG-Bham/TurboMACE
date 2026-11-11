@@ -4,6 +4,37 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Engine memory reservation for the relax and MD drivers; MD retries a single structure that runs out of memory (`cuda-reserve-114`, #114)
+
+- `engine.reserve_external` (CUDA, bytes): what the caller will still allocate beside the engine. `room_held` subtracts
+  it, so every memory chooser (tile size, checkpointing, offload, keep, geometry, host keep, gH buffer) and the
+  near-limit tile growth plan around it; a change resets the choosers' keys. Test: `test_cuda_memory.py::
+  test_reserve_external_makes_the_choosers_leave_room` (a reservation of the whole device tiles or checkpoints the call,
+  0 returns the untiled bits).
+- `relax` from 2^20 atoms reserves the optimiser's memory (`_driver_graph.EngineReserve`, `optimizer_work_bytes`)
+  instead of releasing the engine's workspace before the first step. Measured first (job 61445982, 2.16M atoms):
+  L-BFGS with `memory=20` grows torch's pool by about 400 row vectors (17.6 GB) over its first two steps, ~130 of them
+  temporaries of the captured step that come back every step; FIRE 8, FIRE 2.0 6. The fp32 L-BFGS run without a cell
+  had 0.2 GB free before its third step with the old release. MACE-OMAT-0 medium, L-BFGS + ExpCell, 7 steps (job
+  61447377): 4.0M atoms fp32 0 releases 71.4 s (release: 77.4 s), 2.1M fp64 0 releases 75.1 s (83.0 s).
+  `RelaxStats.workspace_releases` counts the fallback releases; `TM_ENGINE_RESERVE=0` restores the old behaviour.
+- MD at 15.9M atoms fp32 on `main` ended "failed" after 11 steps (jobs 61447377, 61448802, 61449854): not a
+  non-finite value (every evaluation was finite) but an out-of-memory error at the first skin rebuild (3 GiB free
+  beside the workspace), which the driver reports as a failed structure for a batch of one. It now frees the
+  engine's workspace and takes the structure again from its last completed step, once per step
+  (`retry_alone`; same trajectory, NVE bit for bit in `test_cuda_md_single_structure_retries_an_out_of_memory_call`);
+  15.9M atoms then ran 16 steps with 3 rebuilds (job 61450638).
+- MD OOM recovery releases the old batch, CUDA step graphs and snapshots before allocating the replacement batch;
+  engine reservations hold a weak batch reference. The retry restores the pre-step torch generator state, including
+  stochastic thermostats; NpT also keeps its retained pre-rescaling forces, virial, energy and volume. CPU regression
+  tests cover NVE, Langevin, Bussi, GJF and NpT, initial and mid-run failures,
+  torch/hash noise, speculative chunks, batch lifetimes and repeated failure. The CUDA recovery test also checks Langevin and NpT.
+- MD chunk reservation (`TM_MD_RESERVE_STEPS`, default 0): 4 reserved steps at 15.9M atoms gave chunks of 4 instead of 1
+  but cost about 10% per step (smaller tiles), and the first rebuild then ran out of memory even after the retry. At
+  ~45 s per step a speculative chunk saves nothing, so it stays off; #114's "chunks of at least 4 steps at 16M atoms"
+  is available but not the default.
+- Tests: CUDA `tests/relax` + `tests/md` 700 passed (before the MD retry), `tests/md` 402 passed after it.
+
 ### Coordinates far from the origin at 10^7+ atoms: measured, no change needed (`cuda-coords-111`, #111)
 
 - A rattled SrTiO3 3x3x3 cell (135 atoms, MACE-OMAT-0 medium) replicated R^3 times must give every replica atom

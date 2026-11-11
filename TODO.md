@@ -76,12 +76,12 @@ notebook up to early November 2026.
       (the second is out of memory: only 0.5 GB free after the first, no regrow); (4) the first call at 24-25M atoms is still 17-20 s
       above the steady call (pinned allocation of 65 GB plus kernel and table setup); (5) MD beyond about 22M atoms needs a smaller skin
       (int32 edge count).
-- [ ] Relaxation and MD above ~10M atoms (`merged-verify` follow-ups): (a) a relaxation near the memory limit has no engine reserve for the
-      optimiser: the engine's choosers know nothing of the driver's working set (L-BFGS history x vectors, cell algebra), so `relax`
-      releases the workspace at the first step and again on an out-of-memory step; an engine-side reserve (`set_reserve(bytes)` in the
-      choosers' 0.85 x free) would avoid the re-plan; unmeasured above 2.1M atoms (fp64, FIRE/BFGS, larger systems) near the
-      memory limit (#122 added correctness at 2.16M atoms: counts-only relax with FIRE/L-BFGS in fp64/fp32 and fp64 NpT
-      against stored edges, `tests/relax/test_relax_large.py`, slow; BFGS only small, its Hessian is dense); (b) the relax
+- [ ] Relaxation and MD above ~10M atoms (`merged-verify` follow-ups): (a) done in #114 (`engine.reserve_external`, the relax
+      driver reserves the optimiser's memory, no release at 4.0M fp32 / 2.1M fp64; MD retries a single structure that runs out of
+      memory). #122 also covers correctness at 2.16M atoms: counts-only FIRE/L-BFGS relaxation in fp64/fp32 and fp64 NpT
+      against stored edges (`tests/relax/test_relax_large.py`, slow; BFGS only small because its Hessian is dense). Left: L-BFGS's captured step keeps ~130 row vectors of temporaries per step (6.75 GB at 2.16M atoms, beside 40
+      vectors of history), which a leaner two-loop recursion could cut; the MD chunk reservation (`TM_MD_RESERVE_STEPS`) starves
+      the 15.9M-atom rebuild, so MD near the limit runs one step per sync; (b) the relax
       optimiser step is retried but later steps of `_advance` (cell algebra, constraints) are not; (c) MD at 16M atoms takes about 55 s per step
       with no speculative chunk (each step syncs, host work is negligible against the step); (d) the counts-only graph is materialised by
       regeneration at 16-20M atoms (host offload plans), `graph_counts_only` reads 0 there: 6.7 GiB of graph arrays at 16.1M atoms.

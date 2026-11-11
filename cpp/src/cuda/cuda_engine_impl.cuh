@@ -338,6 +338,8 @@ struct CudaEngineImpl {
   std::vector<std::pair<fp*, int64_t>> zero_init;
   bool checkpoint = false;                  // replay each layer's internals before its backward (#24); this call
   bool ckpt_user = false;                   // engine.checkpointing
+  int64_t reserve_ext = 0;  // engine.reserve_external (#114): device bytes the caller keeps beside the engine, which
+                            // room_held (so every chooser) and the regrow subtract
   // Untiled calls with gradients whose plan does not fit checkpoint automatically (W1): -1 when the untiled plan
   // does not fit (default), 0 never, 1 always (TM_AUTO_CKPT=0/1 sets the initial mode)
   int ckpt_mode = [] {
