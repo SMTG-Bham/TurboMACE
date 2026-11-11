@@ -809,7 +809,7 @@ class _BatchedMDRun:
                     self.stats.atom_steps += b.n_atoms
                     if log_now:
                         self.record(b)
-                    if traj_every and nxt % traj_every == 0:
+                    if self.traj_every and nxt % self.traj_every == 0:
                         b.frames.append((nxt, b.pos.to("cpu", non_blocking=True)))
                     last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if rebuild else float(status[0]),
                                                     float(status[2]), self.cfg)
@@ -900,7 +900,7 @@ class _BatchedMDRun:
                         self.stats.atom_steps += b.n_atoms
                         if log_now:
                             self.record(b)
-                        if traj_every and nxt % traj_every == 0:
+                        if self.traj_every and nxt % self.traj_every == 0:
                             b.frames.append((nxt, b.pos.to("cpu", non_blocking=True)))
                 except RuntimeError as exc:
                     if not _is_cuda_oom(self.kind, exc):
