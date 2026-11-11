@@ -290,3 +290,44 @@ def test_indexing_above_two_to_the_31_flat_feature_elements():
     for z in np.unique(at.numbers):
         v = ne[at.numbers == z]
         assert v.max() - v.min() < 1e-4, z
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("precision,reps,tol_f,tol_e", [("fp32", 32, 2e-5, 2e-5), ("fp64", 20, 1e-10, 1e-10)])
+def test_rattled_replica_matches_the_small_cell(precision, reps, tol_f, tol_e):
+    """Coordinates far from the origin (#111): a rattled SrTiO3 cell of 135 atoms replicated reps^3 times (fp32 4.4M
+    atoms in a 375 A cube, fp64 1.1M in 234 A) gives every replica atom the environment of its original, so its
+    per-atom energy and force must equal the small cell's to rounding, and the atoms farthest from the origin must be
+    no worse than the nearest. A precision loss of absolute coordinates (fp32 positions or edge vectors formed from
+    them) would grow with |r|. Measured to 25.0M fp32 atoms (668 A): largest force deviation 4.0e-6 eV/A at 1.1M,
+    4.4M, 10.7M and 25.0M atoms, per-atom energy 3.7e-6 eV, nearest and farthest 1% alike; fp64 1e-13 -> 1.9e-12
+    eV/A from 1k to 10.7M atoms (the rounding of the float64 positions)."""
+    import os
+
+    import torch
+
+    _need_cuda()
+    model = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+    if not os.path.exists(model):
+        pytest.skip("needs MACE-OMAT-0 medium")
+    free, _ = torch.cuda.mem_get_info()
+    if free < 40 << 30:
+        pytest.skip("needs a GPU with 40 GB free")
+    from ase.spacegroup import crystal
+    from turbomace import load
+
+    small = crystal(["Sr", "Ti", "O", "O", "O"], [(0, 0, 0), (.5, .5, .5), (.5, .5, 0), (.5, 0, .5), (0, .5, .5)],
+                    spacegroup=221, cellpar=[3.905] * 3 + [90] * 3).repeat((3, 3, 3))
+    small.rattle(0.05, seed=11)
+    tm = load(model, device="cuda", precision=precision)
+    ref = tm.compute(small, forces=True, stress=False, node_energy=True)
+    big = small.repeat((reps, reps, reps))
+    res = tm.compute(big, forces=True, stress=False, node_energy=True)
+    n0 = len(small)
+    df = np.abs(np.asarray(res["forces"]).reshape(-1, n0, 3) - np.asarray(ref["forces"])[None]).max(axis=2).ravel()
+    de = np.abs(np.asarray(res["node_energy"]).reshape(-1, n0) - np.asarray(ref["node_energy"])[None]).ravel()
+    assert df.max() < tol_f and de.max() < tol_e, (df.max(), de.max())
+    order = np.argsort(np.linalg.norm(big.positions, axis=1))
+    k = len(big) // 100
+    near, far = df[order[:k]].max(), df[order[-k:]].max()
+    assert far <= 2 * near + tol_f / 10, (near, far)
