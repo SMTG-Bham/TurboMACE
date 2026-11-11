@@ -1,4 +1,4 @@
-"""Isolated, reproducible CPU/CUDA benchmark runner (see bench/README.md).
+"""Isolated, reproducible CPU/CUDA/Metal/HIP benchmark runner (see bench/README.md).
 
 The controller deliberately imports only the standard library. Each case gets a
 fresh interpreter with its thread environment set before NumPy, Torch or the
@@ -50,7 +50,9 @@ THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"
 TRACKED_ENV = THREAD_VARIABLES + ("OMP_PROC_BIND", "OMP_PLACES", "TM_JIT", "TM_GRAPH", "TM_ISA", "TM_PLAN",
                                  "TM_PROFILE", "TM_DEBUG", "CUDA_VISIBLE_DEVICES", "TM_FASTMATH",
                                  "TM_FUSE", "TM_GPU_FORCES", "TM_RECV_J",
-                                 "TURBOMACE_CUDA", "TURBOMACE_NATIVE", "TURBOMACE_OPENMP")
+                                 "TURBOMACE_CUDA", "TURBOMACE_NATIVE", "TURBOMACE_OPENMP",
+                                 "TURBOMACE_HIP", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES",
+                                 "HSA_OVERRIDE_GFX_VERSION")
 
 
 def _digest(value):
@@ -116,8 +118,8 @@ def load_config(path, model_override=None):
         for key, allowed in choices.items():
             if case[key] not in allowed:
                 raise ValueError(f"{name}: invalid {key}: {case[key]}")
-        if not isinstance(case["device"], str) or not re.fullmatch(r"cpu|metal|cuda(?::[0-9]+)?", case["device"]):
-            raise ValueError(f"{name}: device must be cpu, metal or cuda[:index]")
+        if not isinstance(case["device"], str) or not re.fullmatch(r"cpu|metal|(?:cuda|hip)(?::[0-9]+)?", case["device"]):
+            raise ValueError(f"{name}: device must be cpu, metal, cuda[:index] or hip[:index]")
         if type(case["cache"]) is not bool:
             raise ValueError(f"{name}: cache must be boolean")
         if not isinstance(case["spline_tol"], (int, float)) or not math.isfinite(case["spline_tol"]) or case["spline_tol"] <= 0:
@@ -199,7 +201,20 @@ def _source_metadata():
             "config_environment": {k: os.environ.get(k) for k in TRACKED_ENV}}
 
 
-def _runtime_metadata(torch, core, device):
+def _build_provenance(extension_sha):
+    manifest_path = ROOT / "build" / "provenance" / f"{extension_sha}.json"
+    try:
+        manifest = json.loads(manifest_path.read_text())
+        settings = manifest.get("settings", {})
+        if (manifest.get("schema_version") == 1 and manifest.get("extension_sha256") == extension_sha
+                and isinstance(settings, dict) and {"cache", "compiler_versions", "blas_libraries"} <= settings.keys()):
+            return {"status": "recorded", "settings": settings}
+    except (OSError, ValueError):
+        pass
+    return {"status": "unrecorded"}
+
+
+def _runtime_metadata(torch, core, device, hip_backend=None):
     packages = {}
     for name in ("numpy", "torch", "mace-torch", "e3nn", "ase", "vesin", "safetensors", "torch-sim-atomistic", "turbomace"):
         try:
@@ -237,18 +252,19 @@ def _runtime_metadata(torch, core, device):
         names = core.metal_devices()
         metadata["gpu"] = {"name": names[0] if names else None, "backend": "metal", "devices": names,
                            "unified_memory": True}
+    if device.startswith("hip"):
+        if hip_backend is None:
+            from turbomace._hip_backend import load_backend
+            hip_backend = load_backend()
+        index = int(device.split(":")[1]) if ":" in device else 0
+        metadata["gpu"] = {"backend": "hip", **hip_backend.device_info(index)}
+        metadata["hip_build_info"] = hip_backend.build_info()
+        metadata["hip_runtime_version"] = hip_backend.runtime_version()
+        metadata["hip_extension_sha256"] = _file_hash(hip_backend.__file__)
+        metadata["hip_build_provenance"] = _build_provenance(metadata["hip_extension_sha256"])
     extension_sha = _file_hash(core.__file__)
     metadata["extension_sha256"] = extension_sha
-    manifest_path = ROOT / "build" / "provenance" / f"{extension_sha}.json"
-    metadata["build_provenance"] = {"status": "unrecorded"}
-    try:
-        manifest = json.loads(manifest_path.read_text())
-        settings = manifest.get("settings", {})
-        if (manifest.get("schema_version") == 1 and manifest.get("extension_sha256") == extension_sha
-                and isinstance(settings, dict) and {"cache", "compiler_versions", "blas_libraries"} <= settings.keys()):
-            metadata["build_provenance"] = {"status": "recorded", "settings": settings}
-    except (OSError, ValueError):
-        pass
+    metadata["build_provenance"] = _build_provenance(extension_sha)
     return metadata
 
 
@@ -388,6 +404,23 @@ def _worker(case):
     device = case["device"]
     cuda = device.startswith("cuda")
     metal = device == "metal"
+    hip = device.startswith("hip")
+    hip_backend = None
+    hip_index = int(device.split(":")[1]) if hip and ":" in device else 0
+    if hip:
+        if case["scope"] not in {"graph", "e2e", "ase"}:
+            raise UnsupportedCase("HIP benchmarks support host graph, e2e and ASE scopes only")
+        from turbomace._hip_backend import load_backend
+        try:
+            hip_backend = load_backend()
+        except NotImplementedError as exc:
+            raise UnsupportedCase(str(exc)) from exc
+        except RuntimeError as exc:
+            if isinstance(exc.__cause__, ModuleNotFoundError) and exc.__cause__.name == "turbomace._hip":
+                raise UnsupportedCase(str(exc)) from exc
+            raise
+        if hip_backend.device_count() <= hip_index:
+            raise UnsupportedCase(f"HIP device {hip_index} is unavailable")
     if cuda and (not core.has_cuda or not torch.cuda.is_available()):
         raise UnsupportedCase("CUDA build and usable CUDA device are required")
     if metal and (not getattr(core, "has_metal", False) or not core.metal_devices()):
@@ -427,7 +460,7 @@ def _worker(case):
         fixture_arrays.update({f"{i}.positions": at.positions, f"{i}.numbers": at.numbers,
                                f"{i}.cell": at.cell.array, f"{i}.pbc": at.pbc})
     provenance = {"fixture_sha256": _array_hash(fixture_arrays), "program_sha256": _program_hash(program),
-                  "model_source": model_source, "runtime": _runtime_metadata(torch, core, device)}
+                  "model_source": model_source, "runtime": _runtime_metadata(torch, core, device, hip_backend)}
     force, stress = case["outputs"] != "e", case["outputs"] == "efs"
     scope = case["scope"]
     scope_description = ""
@@ -451,6 +484,8 @@ def _worker(case):
         else:
             run = lambda: model.compute_graph(graph, forces=force, virial=stress)
             scope_description = "prebuilt NumPy graph; output allocation included; neighbor construction excluded"
+            if hip:
+                scope_description += "; HIP host/device transfers and device completion included"
         scope_description += "; graph metadata " + ("cached" if case["cache"] else "rebuilt per call")
     elif scope == "e2e":
         if case["neighbor_backend"] != "native":
@@ -528,6 +563,12 @@ def _worker(case):
         memory.update({"cuda_device_used_after_timing_bytes": total - free,
                        "torch_peak_allocated_bytes": torch.cuda.max_memory_allocated(device),
                        "torch_peak_reserved_bytes": torch.cuda.max_memory_reserved(device)})
+    if hip:
+        memory["hip_engine_memory_report"] = model.engine.memory_report()
+        memory["hip_owned_device"] = hip_backend.memory_stats(hip_index)
+        memory["hip_memory_note"] = ("owned DeviceBuffer allocations in this isolated worker on the selected device; "
+                                     "peak includes setup, cold call and timing, before the accuracy oracle; "
+                                     "excludes hipBLAS workspace, runtime/driver, pinned host and external allocations")
     memory["process_peak_rss_before_validation_bytes"] = _peak_rss_bytes()
     # Validation happens after timings so the oracle cannot inflate warmed caches,
     # allocator state or the timed GPU memory snapshots.
@@ -570,7 +611,8 @@ def _worker(case):
                    "warmup_calls": case["warmup"], "first_call_seconds": first_call_seconds,
                    "setup_seconds": setup_seconds, "scope_description": scope_description,
                    "clock": "perf_counter_ns; CUDA synchronized before/after each sample" if cuda else
-                            "perf_counter_ns; each Metal call waits for its command buffer" if metal else "perf_counter_ns"})
+                            "perf_counter_ns; each Metal call waits for its command buffer" if metal else
+                            "perf_counter_ns; each HIP host call waits for device completion" if hip else "perf_counter_ns"})
     return {"status": "success" if accuracy["passed"] else "error",
             "error": None if accuracy["passed"] else "accuracy tolerance exceeded",
             "atoms": sum(map(len, atoms)), "systems": len(atoms), "edges_at_cutoff": len(graph.sender),
@@ -584,6 +626,7 @@ def _comparable_provenance(row):
     # Extension code is expected to change when measuring an optimization.
     runtime.pop("extension_sha256", None)
     runtime.pop("cpu_extension_sha256", None)
+    runtime.pop("hip_extension_sha256", None)
     # Which cores a job was given differs from job to job on a shared node; the count is what matters.
     if isinstance(runtime.get("cpu_affinity"), list):
         runtime["cpu_affinity"] = len(runtime["cpu_affinity"])
@@ -593,10 +636,11 @@ def _comparable_provenance(row):
         runtime["platform"] = platform_name.split("-", 1)[0] + "-with-" + platform_name.rsplit("-with-", 1)[1]
     # A different build of the same engine has its own CMakeLists hash when the build files changed; the compiler
     # flags (cache), compiler versions and BLAS libraries stay compared.
-    build = runtime.get("build_provenance")
-    if isinstance(build, dict) and isinstance(build.get("settings"), dict):
-        settings = {k: v for k, v in build["settings"].items() if k not in ("cmake_project_sha256", "build_packages")}
-        runtime["build_provenance"] = {**build, "settings": settings}
+    for field in ("build_provenance", "hip_build_provenance"):
+        build = runtime.get(field)
+        if isinstance(build, dict) and isinstance(build.get("settings"), dict):
+            settings = {k: v for k, v in build["settings"].items() if k not in ("cmake_project_sha256", "build_packages")}
+            runtime[field] = {**build, "settings": settings}
     provenance["runtime"] = runtime
     return provenance
 
@@ -623,8 +667,30 @@ def _provenance_problem(row):
     build = runtime["build_provenance"]
     if not isinstance(build, dict) or build.get("status") != "recorded" or not build.get("settings"):
         return "build provenance unrecorded; rebuild with build_tools/build.sh or record the exact build with build_tools/record_build.py"
-    if row.get("case", {}).get("device", "").startswith(("cuda", "metal")) and not runtime.get("gpu"):
+    device = row.get("case", {}).get("device", "")
+    if device.startswith(("cuda", "metal", "hip")) and not runtime.get("gpu"):
         return "benchmark GPU provenance missing"
+    if device.startswith("hip"):
+        build, info, gpu = (runtime.get(key) for key in ("hip_build_provenance", "hip_build_info", "gpu"))
+        settings = build.get("settings") if isinstance(build, dict) else None
+        if (not all(isinstance(value, dict) for value in (build, settings, info, gpu))
+                or not all(isinstance(settings.get(key), dict) for key in ("cache", "compiler_versions", "hip_libraries"))):
+            return "HIP build/compiler/runtime/device provenance incomplete; record the exact HIP build"
+        if (build.get("status") != "recorded" or not settings["compiler_versions"].get("CMAKE_HIP_COMPILER")
+                or not settings["cache"].get("CMAKE_HIP_ARCHITECTURES") or not settings["hip_libraries"]
+                or not info.get("compiled_hip_version") or not info.get("architectures")
+                or not runtime.get("hip_runtime_version") or not gpu.get("architecture")
+                or not isinstance(runtime.get("hip_extension_sha256"), str) or not runtime["hip_extension_sha256"]):
+            return "HIP build/compiler/runtime/device provenance incomplete; record the exact HIP build"
+        memory = row.get("memory")
+        owned = memory.get("hip_owned_device") if isinstance(memory, dict) else None
+        if not isinstance(owned, dict):
+            return "HIP owned-device allocation peak or host RSS peak missing/incomplete"
+        current, peak = owned.get("current_bytes"), owned.get("peak_bytes")
+        rss = memory.get("process_peak_rss_before_validation_bytes")
+        if (type(current) is not int or type(peak) is not int or not 0 <= current <= peak or peak <= 0
+                or not owned.get("scope") or type(rss) is not int or rss <= 0):
+            return "HIP owned-device allocation peak or host RSS peak missing/incomplete"
     return None
 
 

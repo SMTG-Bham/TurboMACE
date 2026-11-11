@@ -5,6 +5,13 @@ environment described in [build_tools/README.md](../build_tools/README.md). The
 suite uses seeded synthetic MACE models by default, so the standard cases do not
 need a foundation-model download.
 
+The experimental HIP backend has a host-array benchmark route. Its synthetic-model numerical suite
+passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Initial shared-allocation
+[measurements](../docs/performance.md#initial-mi210-measurements) are recorded; controlled performance
+acceptance and Radeon/wave32 execution remain pending. Record a controlled same-device baseline for the 3% gate.
+HIP reports include their own native build/runtime metadata;
+CUDA timings are not HIP results.
+
 ```bash
 conda activate "$PWD/.conda/dev"
 python -m bench.suite list --config bench/configs/smoke.json
@@ -25,6 +32,49 @@ Activation is optional when using the environment's Python directly:
 configurations.
 Reports under `bench/results/` are ignored by Git; retain or archive useful
 baselines deliberately.
+
+## Experimental HIP host calls
+
+After installing a HIP build on a supported AMD allocation, record its exact build directory, run
+the hardware qualification, then use the standard report and comparison formats:
+
+```bash
+python build_tools/record_build.py --build-dir build/hip
+python scripts/hip/validate.py
+python -m bench.hip --list
+python -m bench.hip --output bench/results/hip-baseline.json
+# Rebuild the candidate with the same compiler, architectures and libraries; record its build too.
+python -m bench.hip --output bench/results/hip-candidate.json
+python -m bench.suite compare bench/results/hip-baseline.json bench/results/hip-candidate.json
+```
+
+The default HIP matrix has eight graph cases: fp64/fp32, spline/exact, and two bulk sizes. Each case
+runs 35 steady-state calls after warm-up. `--scopes graph e2e ase`, `--variants`, `--repeats`,
+`--no-cache`, and `--model /trusted/local/model.tmace` change the matrix. All requested cases must
+run successfully. A normal suite JSON can also select `device: "hip"` or `"hip:0"` for these three
+scopes. Resident tensors, torch-sim, device neighbour lists, JIT and graph replay are not measured.
+CPU-only PyTorch is sufficient for fixture export and the untimed numerical oracle.
+
+HIP graph timing includes host-to-device geometry staging, GPU execution, device-to-host outputs,
+output allocation and device completion. The e2e and ASE scopes also include host neighbour work.
+No Torch CUDA synchronization, device query or allocator counter is used for HIP timing.
+
+Reports record `_hip`'s artifact hash, compiled HIP version, runtime version, target architectures,
+device architecture/wave size, and the exact build's HIP compiler flags/version and resolved AMD
+runtime/BLAS library hashes. `record_build.py` writes manifests for both `_core` and `_hip` on HIP
+builds; ordinary builds do not import `_hip`. A report with missing HIP provenance is ineligible
+for the 3% comparison gate. Shared-library hashes do not cover separately installed rocBLAS kernel
+data; preserve the matching ROCm installation/package manifest alongside the reports.
+
+`memory.hip_owned_device` reports retained bytes and the peak allocated capacity of native
+`DeviceBuffer` allocations in the isolated worker on the selected device, including host-array
+staging buffers. The peak covers setup, cold execution and timing, before the accuracy oracle.
+It excludes hipBLAS workspace, runtime/driver allocations, pinned host memory, external buffers
+and allocation padding; **it is not a complete device-memory peak**. The raw engine breakdown
+is retained separately and includes overlapping categories and counts, so its values must not
+be summed. Host peak RSS is also recorded. Missing or inconsistent owned-allocation peaks or
+host RSS make HIP reports ineligible for comparison. Full device-memory qualification still
+requires hardware measurements with those exclusions accounted for.
 
 ## Combined MACE and dispersion
 

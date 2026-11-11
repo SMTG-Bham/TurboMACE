@@ -90,6 +90,9 @@ class TurboMACECalculator(Calculator):
                               dispersion=dispersion, device=device)
         if neighbor_backend is None:
             neighbor_backend = "cuda" if str(self.model.device).startswith("cuda") else "native"
+        if getattr(self.model, "is_hip", False) and neighbor_backend == "cuda":
+            raise NotImplementedError("HIP models use host neighbour lists; neighbor_backend='cuda' "
+                                      "selects the NVIDIA implementation")
         self.neighbors = SkinGraphBuilder(self.model.r_max, self.model.species_of, skin=skin,
                                           backend=neighbor_backend)
         self._feature_state = None

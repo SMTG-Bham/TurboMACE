@@ -1,0 +1,199 @@
+"""Select the portable generic operations from TurboMACE's CUDA implementation.
+
+This runs before API/name translation. Source markers are checked, so a CUDA
+refactor requires reviewing its HIP counterpart instead of silently selecting a
+different region. No runtime compiler, generated CUDA strings or driver handles
+are emitted. The numerical kernels and their model tables remain canonical.
+"""
+
+from __future__ import annotations
+
+import re
+
+
+def _index(source: str, marker: str) -> int:
+    count = source.count(marker)
+    if count != 1:
+        raise ValueError(f"HIP generic port expected one {marker!r}, found {count}")
+    return source.index(marker)
+
+
+def _span(source: str, start: str, end: str) -> str:
+    a, b = _index(source, start), _index(source, end)
+    if a >= b:
+        raise ValueError(f"HIP generic port markers out of order: {start!r}, {end!r}")
+    return source[a:b]
+
+
+def _replace(source: str, old: str, new: str) -> str:
+    _index(source, old)
+    return source.replace(old, new, 1)
+
+
+def _braced_end(source: str, start: int) -> int:
+    """Find a C++ scope end, ignoring comments and ordinary/raw string literals."""
+    depth = 0
+    i = source.index("{", start)
+    while i < len(source):
+        if source.startswith("//", i):
+            end = source.find("\n", i + 2)
+            i = len(source) if end < 0 else end + 1
+            continue
+        if source.startswith("/*", i):
+            end = source.find("*/", i + 2)
+            if end < 0:
+                raise ValueError("Unterminated C++ comment")
+            i = end + 2
+            continue
+        if source.startswith('R"', i):
+            begin = source.index("(", i + 2)
+            closing = ")" + source[i + 2:begin] + '"'
+            end = source.find(closing, begin + 1)
+            if end < 0:
+                raise ValueError("Unterminated C++ raw string")
+            i = end + len(closing)
+            continue
+        if source[i] in "\"'":
+            quote = source[i]
+            i += 1
+            while i < len(source):
+                if source[i] == "\\":
+                    i += 2
+                elif source[i] == quote:
+                    i += 1
+                    break
+                else:
+                    i += 1
+            continue
+        if source[i] == "{":
+            depth += 1
+        elif source[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    raise ValueError("Unterminated C++ scope")
+
+
+def _function(source: str, signature: str) -> str:
+    start = _index(source, signature)
+    return source[start:_braced_end(source, start)] + "\n"
+
+
+def _remove_scope(source: str, signature: str) -> str:
+    start = _index(source, signature)
+    return source[:start] + source[_braced_end(source, start):]
+
+
+def _conv(source: str) -> str:
+    # The slab sender has divergent 32-lane edge loops and shared-memory warp
+    # barriers. Use the already-existing block sender on AMD; its barriers are
+    # uniform even when two logical 32-lane groups share a physical wave64.
+    kernels = source[:_index(source, "// sender pass of the backward: dE/dH (gather over edges grouped by sender).")]
+    kernels = _replace(kernels, _span(kernels, "// Fused conv sender pass", "// ---------------------------------------------------------------- convolution"), "")
+    kernels = _replace(kernels, _span(kernels, "// Sender pass from the per-edge", "__device__ __forceinline__ void conv_stage_T("), "")
+    kernels = kernels[kernels.index('#include "cuda_engine_impl.cuh"'):]
+    fields = _span(source, "struct CConv : COp {", "  explicit CConv(")
+    fields = _replace(fields, _span(fields, "  cuda_detail::DriverModule jit_mod;", "  DBuf<int32_t> comp_ptr"), "")
+    members = "".join(_function(source, sig) for sig in (
+        "  explicit CConv(", "  void build_T_tables()", "  void declare(",
+        "  size_t sh_fwd()", "  size_t sh_send_blk()",
+    ))
+    prepare = _function(source, "  void prepare(")
+    prepare = prepare[:_index(prepare, "    const size_t sh_f = sh_fwd();")] + """    const size_t sh_f = sh_fwd(), sh_b = sh_send_blk();
+    const size_t sh_r = sizeof(fp) * size_t(E.values[0].cols + 1) * (threads + 2 * (threads / 32));
+    if (std::max({sh_f, sh_b, sh_r}) > E.max_shared)
+      throw std::runtime_error("conv: generic kernel exceeds shared memory");
+  }
+"""
+    forward = _function(source, "  void forward(")
+    forward = _remove_scope(forward, "    if (CUfunction kf = k_fwd(E))")
+    backward = _function(source, "  void backward(")
+    recv = _span(backward, "    const int Jp = J >= 8", "#undef TM_RECV") + "#undef TM_RECV\n"
+    sender = _span(backward, "        k_conv_bwd_send_blk<<<", "    }\n  }")
+    backward = backward[:_index(backward, "    const bool fz = fused_ok(E, Hv);")] + """    const HIn hi = h_in(E);
+""" + recv + """    E.unmark();
+    if (!Hv.needs_grad || E.gv.n_snd == 0) return;
+    E.mark("  conv send pass");
+    struct Unmark {
+      CudaEngineImpl& e;
+      ~Unmark() { e.unmark(); }
+    } unmark_send{E};
+    // TODO(perf): benchmark a native wave-aware sender against this block
+    // implementation on both AMD families before enabling slab parallelism.
+""" + sender + "  }\n"
+    helpers = "".join(_function(source, sig) for sig in ("  WSrc wsrc(", "  DSpline spl("))
+    helpers += _span(source, "  struct HIn {", "  // Warps per (node, slab)")
+    footer = """
+};
+
+}  // namespace
+
+""" + _function(source, "int conv_gw_full_input(") + """
+// The generic kernels locate splines directly. These planner hooks reserve no
+// location cache, which is consumed only by runtime-specialised CUDA kernels.
+bool conv_loc_env() { return false; }
+int64_t conv_loc_bytes(const CudaEngineImpl&, int64_t) { return 0; }
+void conv_loc_prepare(CudaEngineImpl&, int64_t, bool) {}
+
+""" + _function(source, "std::unique_ptr<COp> make_cuda_conv_op(") + """
+}  // namespace TM_NS
+}  // namespace turbomace
+"""
+    return kernels + fields + members + "  bool gw_full = false;\n" + prepare + helpers + forward + backward + footer
+
+
+def _symcon(source: str) -> str:
+    kernels = source[:_index(source, "// Compile `src` with NVRTC")]
+    kernels = kernels[kernels.index('#include "cuda_engine_impl.cuh"'):]
+    fields = _span(source, "struct CSymcon : COp {", "  explicit CSymcon(")
+    fields = _replace(fields, _span(fields, "  cuda_detail::DriverModule jit_mod;", "  // depth-first walk of the union"), "")
+    fields = _replace(fields, _span(fields, "  // nodes per thread of the NVRTC", "  SymWalkDev wd{};"), "")
+    fields = _replace(fields, "NVRTC code generation and the generic walk kernels.", "generic walk kernels.")
+    prepare = _function(source, "  void prepare(")
+    prepare = _remove_scope(prepare, "    if (!jit_tried)")
+    prepare = _replace(prepare, "if (dfs && walk_ok && !jit_fwd)", "if (dfs && walk_ok)")
+    forward = _remove_scope(_function(source, "  void forward("), "    if (jit_fwd)")
+    backward = _remove_scope(_function(source, "  void backward("), "    if (jit_bwd)")
+    members = "".join(_function(source, sig) for sig in (
+        "  explicit CSymcon(", "  void declare(", "  void build_walk()", "  void upload_walk()",
+    ))
+    return kernels + fields + members + prepare + forward + """
+  bool use_walk() const { return dfs && walk_ok; }
+""" + backward + """
+  // The walk overwrites all inputs; the per-block fallback accumulates them.
+  bool may_overwrite(int q) const override { return q == 0 && use_walk(); }
+};
+
+}  // namespace
+
+""" + _function(source, "std::unique_ptr<COp> make_cuda_symcon_op(") + """
+}  // namespace TM_NS
+}  // namespace turbomace
+"""
+
+
+def _graph(source: str) -> str:
+    # ROCm 6.3 has no public __syncwarp. This optional edge-regeneration fast
+    # path uses divergent logical-warp shared-memory barriers; retain the
+    # existing scan/sort path instead of emulating a warp fence incorrectly.
+    source = _replace(source, _span(source, "// Faster path (receivers with up to kRegenWarp edges)",
+                                    "static __global__ void k_regen_seg("), "")
+    return _replace(source, _span(source, "  int64_t maxdeg = 0;  // host row_ptr:",
+                                 "  rg_key.ensure(cap);"), "")
+
+
+def transform(name: str, source: str) -> str:
+    """Return generic source for conv/symcon, leave all other files unchanged."""
+    name = name.replace("\\", "/").rsplit("/", 1)[-1]
+    operation = {"cuda_conv.cu": _conv, "cuda_symcon.cu": _symcon, "cuda_graph.cu": _graph}.get(name)
+    if operation is None:
+        return source
+    result = operation(source)
+    # Fail closed if an upstream edit reintroduces a runtime compiler or a
+    # driver-dispatched path into a region retained by the generic selection.
+    forbidden = r"\b(?:CUfunction|DriverModule|NvrtcPrefetch|compile_nvrtc|compile_and_load|cuLaunchKernel|jit_\w+)\b|__syncwarp"
+    found = re.search(forbidden, result)
+    if found:
+        raise ValueError(f"HIP generic {name} retained unsupported token {found.group()!r}")
+    return result

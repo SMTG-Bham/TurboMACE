@@ -42,6 +42,8 @@ class DomainSystem:
     """
 
     def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0):
+        if getattr(model, "is_hip", False):
+            raise NotImplementedError("HIP domain decomposition and halo exchange are not implemented")
         self.tm, self.atoms, self.comm = model, atoms, comm
         self.grid: Grid = atoms.grid
         self.skin = float(skin)

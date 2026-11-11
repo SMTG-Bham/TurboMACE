@@ -4,6 +4,35 @@ This page gives typical speeds, the published comparison with other tools, and h
 speed and memory. All numbers are indicative: each comes from one machine, one model and one kind of
 structure.
 
+Initial HIP measurements are recorded below; controlled performance acceptance remains pending.
+The generic engine uses eager execution, host-built graphs, strict hipBLAS and GPU kernels adapted
+from the existing CUDA implementation. JIT, graph replay and tiling are disabled; the convolution
+sender uses block barriers. The synthetic-model numerical suite passed on MI210 (`gfx90a`,
+ROCm 6.3.4). Compiler/host checks are not inference benchmarks, and CUDA-versus-AMD timings on
+different hardware do not satisfy the 3% regression gate.
+
+## Initial MI210 measurements
+
+On 11 November 2026, one ARCHER2 MI210 in a shared `gpu-shd` allocation ran a synthetic residual
+model with 512 atoms and 11,166 edges. These are graph-scope energy/force/stress measurements:
+host transfers and output allocation are included, neighbour construction is excluded, and the
+graph cache is enabled. Each case used one host thread, three warm-up calls and seven samples
+of five iterations. All four cases passed their accuracy checks and bitwise-repeat checks.
+
+| Precision / radial | Median wall time (ms/call) | Atom-steps/s | Owned device peak (MiB) | Process RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| fp64 / spline | 5.590493 | 91,584 | 20.428 | 1,991.988 |
+| fp64 / exact | 6.137866 | 83,417 | 67.655 | 1,992.176 |
+| fp32 / spline | 4.688341 | 109,207 | 10.984 | 1,996.961 |
+| fp32 / exact | 5.181005 | 98,823 | 34.598 | 1,995.691 |
+
+Owned device peak counts native `DeviceBuffer` capacities; it excludes hipBLAS, runtime/driver,
+pinned and external allocations. Process RSS was sampled before oracle evaluation and includes
+Python/PyTorch imports and setup. The result, native build provenance, numerical-test log and
+profile are retained in `bench/baselines/hip-mi210-2026-11/`.
+The shared-node run establishes an initial measurement, not the idle, controlled baseline/candidate
+comparison required by the 3% gate. It does not qualify Radeon/wave32 performance.
+
 ## Typical speed
 
 **Single-point evaluations** (energy, forces and stress, steady state):

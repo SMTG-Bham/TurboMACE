@@ -50,6 +50,8 @@ class MultiGPU:
         if not models:
             raise ValueError("MultiGPU needs at least one model")
         self.models = list(models)
+        if any(getattr(model, "is_hip", False) for model in self.models):
+            raise NotImplementedError("HIP MultiGPU execution is not implemented; use one HIP model")
         devs = [str(m.device) for m in self.models]
         if len(set(devs)) != len(devs):
             raise ValueError(f"MultiGPU needs one model per device, got {devs}")

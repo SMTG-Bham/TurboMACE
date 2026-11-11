@@ -53,6 +53,9 @@ class _SimulationConfig:
                     from .model import as_model
 
                     model = as_model(model)
+            if getattr(model, "is_hip", False):
+                raise NotImplementedError("HIP MD/relaxation drivers are not implemented; use the ASE "
+                                          "calculator for host-driven simulations")
             object.__setattr__(self, "_resolved_model", model)
         return self._resolved_model
 

@@ -2,6 +2,17 @@
 
 ## Choosing settings
 
+### Can I run on AMD GPUs or native Windows?
+
+`TURBOMACE_HIP=ON` builds experimental Linux HIP inference. `device="hip"` supports host arrays and
+the default ASE path, in fp64/fp32 with exact or spline radial evaluation. Its synthetic-model numerical
+suite passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution and
+performance acceptance remain pending. Resident tensors, GPU neighbour search, MD/relax, torch-sim, dispersion,
+multi-GPU and domain decomposition are explicitly rejected for now.
+CPU/CUDA builds currently contain Unix/GNU assumptions and have no native Windows qualification;
+Metal requires macOS. Windows can be used for authoring and WSL for Linux host builds/tests, which does
+not qualify AMD execution. See {doc}`getting-started/installation`.
+
 ### fp64 or fp32?
 
 fp64 (the default) agrees with mace-torch to about 1e-10 eV/atom. fp32 is 1.3-2 times faster and agrees to

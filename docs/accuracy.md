@@ -4,11 +4,24 @@ TurboMACE computes the same model as mace-torch. This page says how close the re
 what the settings that trade accuracy for speed do, and which inputs are rejected with an error rather than
 answered with a number.
 
+The experimental HIP engine passed 30 native acceptance tests on ARCHER2's MI210 (`gfx90a`, wave64)
+on 11 November 2026. The run used ROCm 6.3.4 (HIP compile/runtime 60342134), Python 3.11.7,
+PyTorch 2.9.1+rocm6.3 and mace-torch 0.3.16. It covers all 24 synthetic model variants and their heads
+in fp64/fp32 with exact/spline radial evaluation, optional outputs and ASE, finite-difference
+force/stress checks, deterministic repeats/workspace release and empty/invalid graphs. The existing
+acceptance tolerances were unchanged. This run does not qualify trained foundation models on HIP,
+Radeon/wave32 execution or performance.
+
+Run `python scripts/hip/validate.py` to repeat the HIP acceptance suite. The script requires a working
+HIP extension, device and `mace.modules` import, so missing prerequisites cannot produce a passing
+result through skipped tests. Compiler and host-only checks remain separate from GPU correctness.
+
 ## How close to mace-torch
 
-mace-torch in float64 is the reference. The test suite compares TurboMACE with it on every backend, precision
-and radial mode, on trained foundation models (MACE-MP-0 medium, MACE-OMAT-0 medium, MACE-OFF23 small and
-medium) and on synthetic models covering every supported architecture (see {doc}`guide/export`). Energies,
+mace-torch in float64 is the reference. Backend qualification covers supported precisions and radial modes,
+with the HIP scope recorded above. The wider suite includes trained foundation models (MACE-MP-0 medium,
+MACE-OMAT-0 medium, MACE-OFF23 small and medium) and synthetic models covering every supported
+architecture (see {doc}`guide/export`). Energies,
 forces, stresses and per-atom energies are compared on periodic cells, triclinic cells shorter than the cutoff,
 and molecules.
 

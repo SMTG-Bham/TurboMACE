@@ -18,9 +18,9 @@ print(model.r_max, model.atomic_numbers)                         # cutoff (Å), 
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `device` | `"cpu"` | `"cpu"`, `"cuda"`, `"cuda:N"` or `"metal"` |
+| `device` | `"cpu"` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"`, or experimental `"hip"` / `"hip:N"` |
 | `precision` | `"fp64"` | `"fp64"` or `"fp32"` (Metal: `"fp32"` only) |
-| `radial` | `"spline"` | `"spline"` (tables) or `"exact"` (the radial network itself; CPU and CUDA) |
+| `radial` | `"spline"` | `"spline"` (tables) or `"exact"` (the radial network itself; CPU, CUDA and HIP) |
 | `spline_tol` | `1e-7` | Accuracy target of the spline tables, relative to each radial function's maximum |
 | `elements` | `None` | Atomic numbers to prepare for in advance (see below) |
 | `spline_mem_budget` | per device | Largest size of the spline tables in bytes |
@@ -28,6 +28,14 @@ print(model.r_max, model.atomic_numbers)                         # cutoff (Å), 
 
 Invalid values raise `ValueError`; asking for a backend that is not in your build raises
 `RuntimeError`. All options are listed in {doc}`../reference/configuration`.
+
+Experimental AMD evaluation uses `device="hip"` / `"hip:N"` in a Linux HIP build. The host `compute`
+and `compute_graph` paths support energies, forces, stress/virial and per-atom energies in fp64/fp32,
+with exact or spline radial evaluation. They stage arrays into native HIP buffers; neighbour lists are
+built on the host. Default ASE evaluation uses this path. CPU tensors with Cartesian shifts can also
+use `compute_torch`; resident GPU tensors, prepared/image graphs and output reuse are rejected.
+Synthetic-model numerical qualification passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4).
+Radeon/wave32 execution and performance acceptance remain pending; see {doc}`../accuracy`.
 
 ### Devices
 

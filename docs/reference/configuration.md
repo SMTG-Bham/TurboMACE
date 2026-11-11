@@ -15,15 +15,27 @@ precision="fp64", dispersion=None, spline_mem_budget=None)`
 
 | Option | Values | Default | Effect |
 | --- | --- | --- | --- |
-| `device` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"` | `"cpu"` | Backend. `"cuda"` means `"cuda:0"`. Metal needs a macOS build and `precision="fp32"`; `"mps"` is not accepted (use `"metal"`). |
+| `device` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"`, `"hip"`, `"hip:N"` | `"cpu"` | Backend. `"cuda"` / `"hip"` mean index 0; HIP is experimental. Metal needs a macOS build and `precision="fp32"`; `"mps"` is not accepted (use `"metal"`). |
 | `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Precision of the network values and spline tables. Positions and outputs stay float64 (except resident Metal tensors). |
-| `radial` | `"spline"`, `"exact"` | `"spline"` | Splined radial functions, or the radial network evaluated directly (CPU and CUDA). |
+| `radial` | `"spline"`, `"exact"` | `"spline"` | Splined radial functions, or the radial network evaluated directly (CPU, CUDA and HIP). |
 | `spline_tol` | float | `1e-7` | Target error of the spline tables relative to each column's maximum. Ignored with `"exact"`. |
-| `spline_mem_budget` | bytes | per device | Largest size of the spline tables: CUDA 1/16 of GPU memory, between 512 MiB and 4 GiB; CPU 2 GiB; Metal 512 MiB. |
+| `spline_mem_budget` | bytes | per device | Largest size of the spline tables: CUDA/HIP 1/16 of GPU memory, between 512 MiB and 4 GiB; CPU 2 GiB; Metal 512 MiB. |
 | `elements` | atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements present, so this only avoids a rebuild when a new element appears later; extra elements cost table memory. |
 | `dispersion` | `None`, `turbomace.Dispersion(...)` | `None` | D3(BJ) or D4 correction on CPU and CUDA models ({doc}`../guide/dispersion`). |
 
 Invalid values raise `ValueError`; a CUDA device in a build without CUDA raises `RuntimeError`.
+
+`"hip"` / `"hip:N"` selects experimental AMD inference through the separate `_hip` extension, in
+fp64/fp32 with exact or spline radial evaluation. Missing/broken extensions raise `RuntimeError`;
+older foundation-only extensions raise `NotImplementedError`. There is no CPU/CUDA inference fallback.
+The build option/environment variable `TURBOMACE_HIP=ON` defaults to `OFF` and requires Linux,
+ROCm/hipBLAS/hipCUB and explicit `CMAKE_HIP_ARCHITECTURES`. Host arrays and CPU tensors with explicit
+Cartesian-shift graphs are supported; resident tensors and prepared/image graphs are rejected.
+HIP currently uses eager, untiled execution without checkpointing, JIT, TF32 or graph replay.
+CUDA-specific engine options are not exposed by the HIP binding. Portable fusion/spline controls and
+`TM_PLAN`/`TM_PROFILE` apply. See {doc}`../getting-started/installation`.
+Numerical qualification currently covers the synthetic-model suite on ARCHER2 MI210 (`gfx90a`,
+ROCm 6.3.4); Radeon/wave32 execution and performance acceptance remain pending.
 
 ## Per call
 

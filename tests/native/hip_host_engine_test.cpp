@@ -1,0 +1,112 @@
+// Exercise only host staging/lifetime contracts, not HIP execution or inference.
+#include <hip/hip_runtime.h>
+
+#include <functional>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+std::vector<std::function<void()>> pending;
+bool fail_compute = false;
+}
+
+// Deliberately defer host-pointer access until synchronization, so this test can
+// detect a boundary returning while a host transfer still owns the user's array.
+hipError_t hipMemcpyAsync(void* dst, const void* src, size_t bytes, hipMemcpyKind direction, hipStream_t stream) {
+  assert(stream && stream->device == hip_test::current_device);
+  pending.push_back([=] { assert(hipMemcpy(dst, src, bytes, direction) == hipSuccess); });
+  return hipSuccess;
+}
+hipError_t hipStreamSynchronize(hipStream_t stream) {
+  assert(stream && stream->device == hip_test::current_device);
+  for (auto& copy : pending) copy();
+  pending.clear();
+  return hipSuccess;
+}
+
+#include "hip_host_engine.hpp"
+
+struct BoundaryNative {
+  uintptr_t input = 0;
+  int64_t input_size = -1;
+  int compute_calls = 0;
+  BoundaryNative(int, int, int, double, int) {}
+  void set_input_ptr(int, uintptr_t pointer, int64_t size, bool) { input = pointer; input_size = size; }
+  void add_op(const std::string&, std::vector<int>, int, const turbomace::Params&) {}
+  void check_geometry() {}
+  void compute(int64_t n, int64_t, int64_t s, uintptr_t x, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+               uintptr_t, int64_t, bool want_forces, bool want_virial, uintptr_t en, uintptr_t fo,
+               uintptr_t vi, uintptr_t ne, uintptr_t stream) {
+    ++compute_calls;
+    if (fail_compute) throw std::runtime_error("injected compute failure before input synchronization");
+    assert(hipStreamSynchronize(reinterpret_cast<hipStream_t>(stream)) == hipSuccess);
+    for (int64_t i = 0; i < s; ++i) reinterpret_cast<double*>(en)[i] = 7;
+    if (want_forces)
+      for (int64_t i = 0; i < 3 * n; ++i) reinterpret_cast<double*>(fo)[i] = reinterpret_cast<double*>(x)[i];
+    if (want_virial)
+      for (int64_t i = 0; i < 9 * s; ++i) reinterpret_cast<double*>(vi)[i] = 8;
+    if (ne)
+      for (int64_t i = 0; i < n; ++i) reinterpret_cast<double*>(ne)[i] = 9;
+  }
+};
+
+int main() {
+  using turbomace::hip_detail::HostEngine;
+  using turbomace::hip_detail::OutOfMemory;
+  hip_test::current_device = 1;
+  {
+    HostEngine<BoundaryNative> engine(5, 1, 1, 4.0, 0);
+    assert(hip_test::current_device == 1);
+    const double input[] = {1, 2};
+    engine.set_input(3, input, 2, false);
+    assert(engine.native->input != 0 && engine.native->input_size == 2);
+    hip_test::inject("hipMalloc", hipErrorOutOfMemory);
+    try { engine.set_input(3, input, 100, false); assert(false); } catch (const OutOfMemory&) {}
+    assert(engine.native->input == 0 && engine.native->input_size == 0);
+    assert(hip_test::current_device == 1);
+    engine.set_input(3, input, 2, false);
+    assert(engine.native->input != 0);
+    for (int invalid : {-1, 5}) {
+      try { engine.set_input(invalid, input, 2, false); assert(false); } catch (const std::out_of_range&) {}
+      try { engine.add_op("unused", {invalid}, 3, {}); assert(false); } catch (const std::out_of_range&) {}
+    }
+    const double x[] = {1, 2, 3}, shifts[] = {0, 0, 0};
+    const int32_t indices[] = {0};
+    double energy = 0, force[3]{}, virial[9]{}, node = 0;
+    engine.compute(1, 1, 1, x, indices, indices, indices, indices, shifts, -1, true, true,
+                   &energy, force, virial, &node);
+    assert(pending.empty() && energy == 7 && node == 9);
+    for (int i = 0; i < 3; ++i) assert(force[i] == x[i]);
+    for (double v : virial) assert(v == 8);
+    assert(hip_test::current_device == 1);
+    fail_compute = true;
+    try {
+      engine.compute(1, 1, 1, x, indices, indices, indices, indices, shifts, -1, true, true,
+                     &energy, force, virial, &node);
+      assert(false);
+    } catch (const std::runtime_error&) {}
+    assert(pending.empty() && hip_test::current_device == 1);
+    const int before_empty = engine.native->compute_calls;
+    energy = 17;
+    for (double& v : virial) v = 18;
+    engine.compute(0, 0, 1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 4, true, true,
+                   &energy, nullptr, virial, nullptr);
+    assert(energy == 0);
+    for (double v : virial) assert(v == 0);
+    engine.compute(0, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 4, true, true,
+                   nullptr, nullptr, nullptr, nullptr);
+    assert(engine.native->compute_calls == before_empty && pending.empty() && hip_test::current_device == 1);
+    try {
+      engine.compute(0, 1, 1, nullptr, nullptr, nullptr, indices, indices, shifts, 4, false, false,
+                     &energy, nullptr, nullptr, nullptr);
+      assert(false);
+    } catch (const std::invalid_argument&) {}
+    try {
+      engine.compute(-1, 1, 1, x, indices, indices, indices, indices, shifts, -1, true, true,
+                     &energy, force, virial, &node);
+      assert(false);
+    } catch (const std::invalid_argument&) {}
+  }
+  assert(hip_test::allocations.empty() && hip_test::streams.empty());
+  assert(hip_test::current_device == 1);
+}
