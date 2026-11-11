@@ -348,19 +348,17 @@ coefficients per edge.
   (`tests/backends/test_fallback_warnings.py`, a 16-component correlation-4 model).
 
 ## Features and scope
-- [ ] Path-integral MD (#47). Closed: stages 0-3 (#58-#62), isotope free energies (#64), RPMD and TRPMD (#63).
-      Open issues, as of 10 November, in the suggested order:
-  - [x] Interface audit, before merging. Done 11 November and committed on `pimd` (close the issues once
-        pushed): conventions (#95, recorded in the guide's "Conventions" section), namespace (#101), umbrella resume
-        from the run directory (#99), `PlumedBias` log-file collisions (#100), argument checks (#98), ASE
-        constraints and input momenta (#97), restarts after a failed walker (#96), frames on disk across restarts,
-        a callback and replica averages (#102).
-  - [ ] Merge `main` into `pimd` and open the pull request (#147; `pimd` was 33 ahead and 116 behind `origin/main`).
+- [ ] Path-integral MD (#47). Closed: stages 0-3 (#58-#62), isotope free energies (#64), RPMD and TRPMD (#63),
+      the interface audit (11 November: conventions #95, recorded in the guide's "Conventions" section; namespace
+      #101; umbrella resume #99; PLUMED log names #100; argument checks #98; constraints and momenta #97; restarts
+      after a failed walker #96; frames on disk, callback and replica averages #102) and restartable stage 4
+      drivers (#144). Open issues, as of 11 November, in the suggested order:
+  - [ ] Merge `main` into `pimd` and open the pull request (#147; `pimd` was 44 ahead and 116 behind `origin/main`
+        on 11 November; a trial merge conflicts in 7 files, including the CUDA engine's polar-model code).
   - [ ] Stage 4 left: isotropic path-integral NPT with a documented barostat and centroid-virial pressure, after
         validating the bias strain term (#65); general collective-variable dividing surfaces for RPMD rates (#66;
         Cartesian-coordinate rates for unbound and bound reactants done 10 November); ring-polymer instantons
-        (#143); restartable `rpmd`, `rpmd_rate`, `isotope_free_energy` and `freeze_centroid` (#144; done
-        11 November).
+        (#143).
   - [ ] Performance (#67): the half steps replay as CUDA graphs and unbiased runs take speculative chunks
         (`TM_PIMD_SYNC`; done 8 November). Left: the remaining syncs are rebuilds (every 10-15 steps at a 1.0 A
         skin; `skin_reference` and the neighbour-list size cost a few syncs each, and graphs under 2^18 edges are
