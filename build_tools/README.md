@@ -150,6 +150,9 @@ Cartesian `compute_graph`, CPU-tensor staging and default ASE evaluation are
 implemented. The synthetic-model numerical suite passed on ARCHER2 MI210
 (`gfx90a`, wave64, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution and
 performance acceptance remain pending.
+The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) passes the selected
+OFF23-small cases but leaves MP-0/OMAT spline and fp32 failures open. Its offline runner requires a trusted
+checkpoint, verified SHA256, native HIP hardware and the float64 MACE oracle; it never accepts skipped prerequisites.
 
 The native foundation supplies device-owned grow-only buffers, nonblocking
 streams, hipBLAS handles with atomics disabled, float/double GEMM wrappers and

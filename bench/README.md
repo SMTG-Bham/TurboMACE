@@ -41,6 +41,11 @@ The [controlled MI210 baseline](baselines/hip-mi210-controlled-2026-11/REPORT.md
 standard and mixed-size cases, 12 profiles, native build provenance and original run helpers.
 Candidate regression acceptance and the Radeon portion of #203 remain separate.
 
+The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) records separate
+correctness results for MP-0, OMAT and OFF23 small, including unresolved strict failures. Reproduce it with
+`python scripts/hip/qualify_foundation.py --checkpoint /path/to/trusted.model --checkpoint-sha256 <sha256> --device hip:0 --output <new-directory>`.
+This run is independent of timing and fails on missing native hardware, oracle dependencies or accuracy.
+
 ## Experimental HIP host calls
 
 After installing a HIP build on a supported AMD allocation, record its exact build directory, run

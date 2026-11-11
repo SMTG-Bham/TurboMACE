@@ -16,8 +16,10 @@ pip install ".[ase,export]"      # builds the C++ engine; CUDA if nvcc is found,
 
 See the [installation guide](docs/getting-started/installation.md) for CUDA, Metal, Conda and cluster builds.
 
-Experimental AMD HIP host-array inference passed numerical qualification on ARCHER2's MI210 (`gfx90a`);
+Experimental AMD HIP host-array inference passed synthetic-model qualification on ARCHER2's MI210 (`gfx90a`);
 Radeon/wave32 execution and performance acceptance remain pending.
+[Trained-model checks](archive/reports/hip-foundation-2026-11.md) pass the selected OFF23-small cases;
+MP-0/OMAT spline and fp32 accuracy findings remain open under the existing limits.
 See the [HIP development guide](build_tools/README.md#amd-hip-development) for build and validation status.
 The [controlled MI210 baseline](bench/baselines/hip-mi210-controlled-2026-11/REPORT.md) records 124 cases
 and 12 per-op profiles for subsequent regression comparisons.

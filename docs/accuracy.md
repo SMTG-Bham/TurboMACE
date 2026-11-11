@@ -16,6 +16,14 @@ Run `python scripts/hip/validate.py` to repeat the HIP acceptance suite. The scr
 HIP extension, device and `mace.modules` import, so missing prerequisites cannot produce a passing
 result through skipped tests. Compiler and host-only checks remain separate from GPU correctness.
 
+The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) records 60 geometry/mode
+cases on the same MI210 environment. OFF23 small passes all 20 selected cases; MP-0 and OMAT medium
+pass fp64/exact but each fail seven spline/fp32 cases under the unchanged absolute limits below.
+Five representative failures reproduce the same recorded error maxima on the original main HIP build;
+four also exceed limits on CPU. The report retains every failure and the exact scope. #202 remains open.
+Run `scripts/hip/qualify_foundation.py` with a trusted checkpoint and its SHA256 to reproduce these checks;
+missing hardware and exact-radial fallback cannot produce a passing qualification.
+
 ## How close to mace-torch
 
 mace-torch in float64 is the reference. Backend qualification covers supported precisions and radial modes,
@@ -25,7 +33,7 @@ architecture (see {doc}`guide/export`). Energies,
 forces, stresses and per-atom energies are compared on periodic cells, triclinic cells shorter than the cutoff,
 and molecules.
 
-Largest errors measured on the trained models (absolute; E per atom):
+Earlier trained-model measurements (absolute; E per atom), not worst-case guarantees; the newer ARCHER2 exceptions are recorded above:
 
 | Setting | Energy (eV/atom) | Forces (eV/Å) | Stress (eV/Å³) | Source of the difference |
 | --- | --- | --- | --- | --- |
@@ -34,7 +42,7 @@ Largest errors measured on the trained models (absolute; E per atom):
 | fp32 (CPU, CUDA, Metal) | 1e-7 | 3e-6 | 1e-8 | float32 rounding through the network |
 | fp32 with `model.engine.tf32 = True` (CUDA) | 5e-4 | 3e-3 | 4e-5 | TF32 tensor cores round matrix inputs to 10 bits |
 
-The tests pass with these tolerances (the measured errors above sit well inside them):
+The regression tests use these absolute tolerances. The unresolved ARCHER2 cases above exceed them; the limits remain unchanged:
 
 | Precision | Energy (eV/atom) | Forces (eV/Å) | Stress (eV/Å³) | Per-atom energy (eV) |
 | --- | --- | --- | --- | --- |

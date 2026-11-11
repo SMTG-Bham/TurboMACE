@@ -4,6 +4,14 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### HIP trained-model qualification investigation (#202)
+
+- Added a strict offline checkpoint runner with checksum/source provenance, all heads and precision/radial
+  combinations, independent float64 MACE checks, repeated/workspace-release checks and derivative sweeps.
+- Archived 60 MI210 geometry/mode cases: OFF23 small passes 20/20; MP-0 and OMAT medium each pass 13/20.
+  Existing accuracy limits remain unchanged. Five selected failures reproduce the same error maxima on
+  original main HIP; four also fail on CPU. #202 remains open; see `archive/reports/hip-foundation-2026-11.md`.
+
 ### Controlled MI210 baseline (#203)
 
 - Archived 124 graph/e2e/ASE benchmark cases, including homogeneous and mixed-size batches, on an
