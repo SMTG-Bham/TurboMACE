@@ -24,6 +24,11 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   `CUDAToolkit_CUPTI_INCLUDE_DIR` without the `../` of a fresh configure (same directory, same timings).
   That run's other stages passed on an A100: CUDA 315, generic kernels 140, q1 103, drivers 854, five sanitizer runs
   with 0 hazards/errors.
+- Fused MD kernel timings by ensemble (job 61440653, A100, `TM_MD_FUSED=0` vs default, median of three interleaved
+  repeats, script `scratch/2026-11/cuda-issues/mdfused/time_md.py`): faster for every ensemble, size and precision;
+  fp32 64 atoms NVE -4.1%, Bussi -3.6%, Berendsen -3.2%, Langevin -6.5%; 135 atoms -2.0 to -4.0%; eight 60-atom
+  systems -1.1 to -2.4%; fp64 -0.7 to -5.6%. Full numbers in `docs/performance.md`. The unfused eight-system step is
+  1.72 ms now against 2.54 ms when the kernels were added, so their gain there is 1-2%, not 31%.
 - Sanitizer coverage of kernels the q1 cases never reach (job 61439995, A100): racecheck and memcheck report 0
   hazards/errors for the tensor-core linears `k_lin_tc` and `k_lin_tc2` (fp32, forced with `TM_LIN_TC=1`, untiled and
   16-row tiles), the multi-node symmetric contraction (`TM_SYMCON_ATOMS` 4 in fp64/fp32 and 3 in fp32 from 0 nodes),
