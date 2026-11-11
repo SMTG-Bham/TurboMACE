@@ -494,8 +494,10 @@ class GaudiLinear:
         self.per_elem = op.op == "elem_linear"
         self.in_l = list(in_l) if in_l is not None else [l for _, l, _ in a["irreps_in"]]
         self.out_l = [l for _, l, _ in a["irreps_out"]]
-        self.C_out = {mul for mul, _, _ in a["irreps_out"]}.pop()
-        self.C_in = {mul for mul, _, _ in a["irreps_in"]}.pop()
+        # per-block multiplicities (they differ in gate inputs, e.g. 2048x0e+512x1o+512x2e+512x3o)
+        self.Ci = [mul for mul, _, _ in a["irreps_in"]]
+        self.Co = [mul for mul, _, _ in a["irreps_out"]]
+        self.C_out, self.C_in = self.Co[0], self.Ci[0]
         self.buf = Buffers(rt)
         self.paths = []
         for k, (bi, bo) in enumerate(a["paths"]):
@@ -508,6 +510,9 @@ class GaudiLinear:
         self.unfed = len(self.by_in) < len(self.in_l)
         self.roff_in = np.concatenate([[0], np.cumsum([2 * l + 1 for l in self.in_l])]).astype(int)
         self.roff_out = np.concatenate([[0], np.cumsum([2 * l + 1 for l in self.out_l])]).astype(int)
+        # element offsets per node row count: block b starts at N * eoff[b] (back to back, [C_b, N * d_b] each)
+        self.eoff_in = np.concatenate([[0], np.cumsum([(2 * l + 1) * c for l, c in zip(self.in_l, self.Ci)])]).astype(int)
+        self.eoff_out = np.concatenate([[0], np.cumsum([(2 * l + 1) * c for l, c in zip(self.out_l, self.Co)])]).astype(int)
         self.k_add = rt.kernel(gen_node.generate_add(2))
         self.k_zero = rt.kernel(gen_node.generate_fill(0.0))
 
@@ -519,7 +524,7 @@ class GaudiLinear:
             return
         for el, n0, n1 in self.m.elem_ranges:
             rt.launch(rt.gemm((n1 - n0) * d, K, Nc, False, tb),
-                      [x + n0 * d * K * 4, W + el * self.C_in * self.C_out * 4, dst + n0 * d * Nc * 4])
+                      [x + n0 * d * K * 4, W + el * K * Nc * 4, dst + n0 * d * Nc * 4])
 
     def _sum(self, parts: List[int], dst: int, L: int) -> None:
         rt = self.m.rt
@@ -530,37 +535,42 @@ class GaudiLinear:
             acc = out
 
     def forward_dev(self, xa: int) -> int:
-        N, Ci, Co = self.m.g["N"], self.C_in, self.C_out
-        out = self.buf.get("out", N * self.roff_out[-1] * Co * 4)
+        N = self.m.g["N"]
+        out = self.buf.get("out", N * int(self.eoff_out[-1]) * 4)
+        for bo in range(len(self.out_l)):  # output blocks no path feeds are zero (e.g. 2e, 3o from 0e+1o inputs)
+            if bo not in self.by_out:
+                Lz = N * (2 * self.out_l[bo] + 1) * self.Co[bo]
+                self.m.rt.launch(self.m.rt.node(self.k_zero, *gen_node.flat_space(Lz), [([Lz], "f32")], 0),
+                                 [out + N * int(self.eoff_out[bo]) * 4])
         for bo, js in self.by_out.items():
-            l = self.out_l[bo]
+            l, Co = self.out_l[bo], self.Co[bo]
             M = N * (2 * l + 1)
-            dst = out + N * int(self.roff_out[bo]) * Co * 4
+            dst = out + N * int(self.eoff_out[bo]) * 4
             parts = []
             for t, j in enumerate(js):
                 bi, _, W = self.paths[j]
                 ta = dst if len(js) == 1 else self.buf.get(f"t{t}", M * Co * 4)
-                self._gemm(xa + N * int(self.roff_in[bi]) * Ci * 4, W, ta, l, Ci, Co, False)
+                self._gemm(xa + N * int(self.eoff_in[bi]) * 4, W, ta, l, self.Ci[bi], Co, False)
                 parts.append(ta)
             if len(js) > 1:
                 self._sum(parts, dst, M * Co)
         return out
 
     def backward_dev(self, ga: int) -> int:
-        rt, N, Ci, Co = self.m.rt, self.m.g["N"], self.C_in, self.C_out
-        L = N * self.roff_in[-1] * Ci
+        rt, N = self.m.rt, self.m.g["N"]
+        L = N * int(self.eoff_in[-1])
         dx = self.buf.get("dx", L * 4)
         if self.unfed:
             rt.launch(rt.node(self.k_zero, *gen_node.flat_space(L), [([L], "f32")], 0), [dx])
         for bi, js in self.by_in.items():
-            l = self.in_l[bi]
+            l, Ci = self.in_l[bi], self.Ci[bi]
             M = N * (2 * l + 1)
-            dst = dx + N * int(self.roff_in[bi]) * Ci * 4
+            dst = dx + N * int(self.eoff_in[bi]) * 4
             parts = []
             for t, j in enumerate(js):
                 _, bo, W = self.paths[j]
                 ta = dst if len(js) == 1 else self.buf.get(f"b{t}", M * Ci * 4)
-                self._gemm(ga + N * int(self.roff_out[bo]) * Co * 4, W, ta, l, Co, Ci, True)
+                self._gemm(ga + N * int(self.eoff_out[bo]) * 4, W, ta, l, self.Co[bo], Ci, True)
                 parts.append(ta)
             if len(js) > 1:
                 self._sum(parts, dst, M * Ci)
@@ -618,7 +628,7 @@ def zbl_edges(a: dict, r: np.ndarray, el_s: np.ndarray, el_r: np.ndarray):
 
 # op kinds GaudiModel runs (on the card, or on the host once per element set for element-only values)
 SUPPORTED_OPS = {"embed", "linear", "elem_linear", "add", "act", "radial", "conv", "symcon", "energy", "zbl",
-                 "edge_sum", "node_div"}
+                 "edge_sum", "node_div", "gate"}
 SUPPORTED_ACTS = {"silu", "sigmoid", "tanh", "identity", "none", None}
 
 
@@ -653,6 +663,13 @@ def check_program(program) -> List[str]:
             why.append(f"{op.output}: linear with bias")
         if op.op == "act" and op.attrs.get("fn") not in SUPPORTED_ACTS:
             why.append(f"{op.output}: activation {op.attrs.get('fn')}")
+        if op.op == "gate":
+            ga = op.attrs
+            if not ga["n_scalars"] or ga["n_scalars"] % 64 or any(goff % 64 for _, _, goff in ga["gated"]):
+                why.append(f"{op.output}: gate with scalar or gate counts not a multiple of 64")
+            for k in ("act_scalars", "act_gates"):
+                if ga[k]["fn"] not in SUPPORTED_ACTS:
+                    why.append(f"{op.output}: gate activation {ga[k]['fn']}")
         if op.op in ("conv", "symcon"):
             muls = {mul for mul, _, _ in op.attrs["irreps_in"]} | {mul for mul, _, _ in op.attrs["irreps_out"]}
             if len(muls) > 1 and op.op == "symcon":
@@ -755,14 +772,19 @@ class GaudiModel:
             if op.op in _SPECIES_OPS and all(x in self.species_vals for x in op.inputs):
                 self.species_vals.add(op.output)
                 self.species_ops.append(op)
-        meta = {}  # value -> (C, [l per block])
+        meta = {}  # value -> (C of the first block, [l per block])
+        bmeta = {}  # value -> [(C, l) per block]: blocks may differ in multiplicity (gate inputs: 2048x0e+512x1o...)
         for op in ops:
             if op.op in ("add", "act", "node_div"):
-                meta[op.output] = meta[op.inputs[0]]
+                bmeta[op.output] = bmeta[op.inputs[0]]
+            elif op.op == "gate":
+                a, src = op.attrs, bmeta[op.inputs[0]]
+                bmeta[op.output] = ([(a["n_scalars"], 0)] if a["n_scalars"] else []) + [src[bi] for bi, _, _ in a["gated"]]
             elif op.op not in ("energy", "zbl", "edge_sum"):
-                irr = _irreps(op)
-                meta[op.output] = (irr[0][0], [l for _, l in irr])
-        self.meta = meta
+                bmeta[op.output] = [(mul, l) for mul, l in _irreps(op)]
+            if op.output in bmeta:
+                meta[op.output] = (bmeta[op.output][0][0], [l for _, l in bmeta[op.output]])
+        self.meta, self.bmeta = meta, bmeta
         used = {}
         for o in ops:
             for x in o.inputs:
@@ -809,8 +831,13 @@ class GaudiModel:
             elif op.op == "edge_sum":  # density: per-node sums of a radial column, on the host (_density)
                 self.edge_sums[op.output] = op
             elif op.op == "node_div":
-                Cd = meta[op.inputs[0]][0]
-                self.steps.append(("node_div", op, rt.kernel(gen_node.generate_row_scale(Cd)), op.inputs[0]))
+                self.steps.append(("node_div", op, None, op.inputs[0]))
+            elif op.op == "gate":
+                a, src = op.attrs, bmeta[op.inputs[0]]
+                gated = [(src[bi][0], 2 * src[bi][1] + 1, goff) for bi, _, goff in a["gated"]]
+                kf = rt.kernel(gen_node.generate_gate(a["n_scalars"], gated, a["act_scalars"], a["act_gates"]))
+                kb = rt.kernel(gen_node.generate_gate_backward(a["n_scalars"], gated))
+                self.steps.append(("gate", op, (kf, kb, gated), op.inputs[0]))
             else:
                 raise NotImplementedError(f"op {op.op} is not supported by the Gaudi backend yet")
             i += 1
@@ -1349,6 +1376,10 @@ class GaudiModel:
         need = {y for kind, op, _, x in self.steps for y in ([x] if x else op.inputs) if y in self.species_vals}
         out = {}
         for name in sorted(need):
+            if self._mixed(name):  # one table per block (multiplicities differ)
+                out[name] = [np.ascontiguousarray(blk.numpy().reshape(P * blk.shape[1], blk.shape[2]), np.float32)
+                             for blk in V[name]]
+                continue
             C, _ = self.meta[name]
             out[name] = np.ascontiguousarray(
                 np.concatenate([blk.numpy().reshape(P * blk.shape[1], C) for blk in V[name]], 0), np.float32)
@@ -1366,13 +1397,26 @@ class GaudiModel:
         rt, b, N = self.rt, self.buf, self.g["N"]
         key = tuple(int(e) for e in els)
         if self._sv_dev_key != key:
-            self._sv_dev = {name: b.put(f"tab:{name}", t) for name, t in tables.items()}
+            self._sv_dev = {name: ([b.put(f"tab:{name}:{j}", tj) for j, tj in enumerate(t)] if isinstance(t, list)
+                                   else b.put(f"tab:{name}", t)) for name, t in tables.items()}
             self._sv_dev_key = key
         dl = b.get("lsp", lsp.nbytes)
         rt.h2d_async(lsp, dl)
         self._sv_tables, self._sv_P = tables, P
         out = {}
         for name in tables:
+            if isinstance(tables[name], list):  # mixed multiplicities: one gather per block
+                dst = b.get(f"sv:{name}", self._size(name) * 4)
+                for j, (C, l) in enumerate(self.bmeta[name]):
+                    k = self._kcache.get(("gather", (l,), C))
+                    if k is None:
+                        k = self._kcache[("gather", (l,), C)] = rt.kernel(gen_node.generate_gather([l], C))
+                    d = 2 * l + 1
+                    rt.launch(rt.node(k, [self.g["nnch"]], [N, P], [([C, P * d], "f32"), ([N], "i32"),
+                                                                   ([self.g["nnch"] + 1], "i32"), ([C, N * d], "f32")], 3),
+                              [self._sv_dev[name][j], dl, self.dNchunks, dst + self._boff(name, j) * 4])
+                out[name] = dst
+                continue
             C, ls = self.meta[name]
             rows = sum(2 * l + 1 for l in ls)
             dst = b.get(f"sv:{name}", N * rows * C * 4)
@@ -1423,8 +1467,14 @@ class GaudiModel:
         return lsp
 
     def _size(self, name: str) -> int:
-        C, ls = self.meta[name]
-        return self.g["N"] * sum(2 * l + 1 for l in ls) * C
+        return self.g["N"] * sum((2 * l + 1) * C for C, l in self.bmeta[name])
+
+    def _boff(self, name: str, b: int) -> int:
+        """Element offset of block ``b`` of a node value (blocks back to back, block b as [C_b, N * (2 l_b + 1)])."""
+        return self.g["N"] * sum((2 * l + 1) * C for C, l in self.bmeta[name][:b])
+
+    def _mixed(self, name: str) -> bool:
+        return len({C for C, _ in self.bmeta[name]}) > 1
 
     def _run(self, species: np.ndarray, need_grad: bool):
         """Forward (and backward) queued on the card. Returns the per-node energies (float64, sorted order)
@@ -1455,6 +1505,8 @@ class GaudiModel:
                 vals[op.output], slopes[op.output] = dst, sl
             elif kind == "node_div":
                 vals[op.output] = self._node_div_fwd(op, obj, vals[op.inputs[0]])
+            elif kind == "gate":
+                vals[op.output] = self._gate_fwd(op, obj, vals[op.inputs[0]])
             elif kind == "energy":  # queued download; the energy is assembled after the backward is queued
                 e_op = op
                 e_bufs = [np.zeros(N, np.float32) if name in self.host_ops
@@ -1518,6 +1570,8 @@ class GaudiModel:
                     acc(name, g)
             elif kind == "node_div":
                 acc(op.inputs[0], self._node_div_bwd(op, obj, g))
+            elif kind == "gate":
+                acc(op.inputs[0], self._gate_bwd(op, obj, g))
             elif kind == "act":
                 L = self._size(op.output)
                 dst = b.get(f"g:{op.output}", L * 4)
@@ -1597,39 +1651,102 @@ class GaudiModel:
         rownode = np.concatenate([np.repeat(np.arange(N), d) for d in ds])
         return ds, rownode
 
+    def _row_scale_kernel(self, C: int):
+        k = self._kcache.get(("row_scale", C))
+        if k is None:
+            k = self._kcache[("row_scale", C)] = self.rt.kernel(gen_node.generate_row_scale(C))
+        return k
+
+    def _row_blocks(self, name: str):
+        """[(start, rows)] of a node value's per-row arrays (scales, row sums): one slice per block, each starting at
+        a multiple of 64 elements (tensor bases must be aligned), and the padded total."""
+        N, out, at = self.g["N"], [], 0
+        for C, l in self.bmeta[name]:
+            R = N * (2 * l + 1)
+            out.append((at, R))
+            at += -(-R // 64) * 64
+        return out, at
+
+    def _row_scale(self, name: str, x: int, sa: int, dst: int) -> None:
+        """dst = x scaled per node row by s (device, laid out by _row_blocks), block by block."""
+        blocks, _ = self._row_blocks(name)
+        for b, ((C, l), (st, R)) in enumerate(zip(self.bmeta[name], blocks)):
+            sp, sc = gen_node.row_space(R)
+            off = self._boff(name, b) * 4
+            self.rt.launch(self.rt.node(self._row_scale_kernel(C), sp, sc,
+                                        [([C, R], "f32"), ([R], "f32"), ([C, R], "f32")], 2), [x + off, sa + st * 4, dst + off])
+
     def _node_div_fwd(self, op, k, x: int) -> int:
         """out = x / (a rho + b) per node, rho = sum over the node's edges of a radial column (edge_sum, host)."""
         out, N, E = self._hg
+        name = op.inputs[0]
         es = self.edge_sums[op.inputs[1]]
         rcv = np.repeat(np.arange(N), np.diff(out["rptr"][: N + 1]))
         rv, _ = self._radial_col(es.attrs["col"], E) if E else (np.zeros(0), None)
         rho = np.bincount(rcv[:E], rv, minlength=N)
         den = op.attrs["a"] * rho + op.attrs["b"]
-        ds, rownode = self._rows_of(op.inputs[0], N)
-        srow = (1.0 / den)[rownode].astype(np.float32)
-        R, C = len(srow), self.meta[op.inputs[0]][0]
+        _, rownode = self._rows_of(name, N)
+        blocks, tot = self._row_blocks(name)
+        inv = (1.0 / den).astype(np.float32)
+        srow = np.zeros(tot, np.float32)
+        for (C, l), (st, R) in zip(self.bmeta[name], blocks):
+            srow[st: st + R] = np.repeat(inv, 2 * l + 1)
         sa = self._put_async(f"nds:{op.output}", srow)
-        dst = self.buf.get(f"v:{op.output}", R * C * 4)
-        sp, sc = gen_node.row_space(R)
-        self.rt.launch(self.rt.node(k, sp, sc, [([C, R], "f32"), ([R], "f32"), ([C, R], "f32")], 2), [x, sa, dst])
-        self._nd[op.output] = [op, den, sa, x, R, C, rownode, es.attrs["col"], None]
+        dst = self.buf.get(f"v:{op.output}", self._size(name) * 4)
+        self._row_scale(name, x, sa, dst)
+        self._nd[op.output] = [op, den, sa, x, len(srow), None, rownode, es.attrs["col"], None]
         return dst
 
     def _node_div_bwd(self, op, k, g: int) -> int:
         """dE/dx = g / den (row scale) and, for the host, per-row sums of g * x (dE/drho, see _host_terms)."""
-        rt, b = self.rt, self.buf
+        rt, b, N = self.rt, self.buf, self.g["N"]
+        name = op.inputs[0]
         ctx = self._nd[op.output]
-        _, den, sa, x, R, C, rownode, col, _ = ctx
-        gx = b.get(f"g:{op.output}", R * C * 4)
-        sp, sc = gen_node.row_space(R)
-        rt.launch(rt.node(k, sp, sc, [([C, R], "f32"), ([R], "f32"), ([C, R], "f32")], 2), [g, sa, gx])
-        L = R * C
+        _, den, sa, x, R, _, rownode, col, _ = ctx
+        L = self._size(name)
+        gx = b.get(f"g:{op.output}", L * 4)
+        self._row_scale(name, g, sa, gx)
         prod = b.get(f"ndp:{op.output}", L * 4)
         rt.launch(rt.node(self.k_mul, *gen_node.flat_space(L), [([L], "f32")] * 3, 2), [g, x, prod])
-        ones = self._ones(C)
-        rs = b.get(f"ndr:{op.output}", R * 4)
-        rt.launch(rt.gemm(R, C, 1, False, False), [prod, ones, rs])
-        ctx[8] = rt.d2h_async(rs, self._pinned(f"ndr:{op.output}", R, np.float32))
+        blocks, tot = self._row_blocks(name)
+        rs = b.get(f"ndr:{op.output}", tot * 4)
+        for j, ((C, l), (st, Rb)) in enumerate(zip(self.bmeta[name], blocks)):
+            rt.launch(rt.gemm(Rb, C, 1, False, False), [prod + self._boff(name, j) * 4, self._ones(C), rs + st * 4])
+        ctx[8] = (rt.d2h_async(rs, self._pinned(f"ndr:{op.output}", tot, np.float32)), blocks)
+        return gx
+
+    def _gate_fwd(self, op, obj, x: int) -> int:
+        """Gated nonlinearity (MACE NonLinear block): see gen_node.generate_gate."""
+        kf, _, gated = obj
+        a, b, N, name = op.attrs, self.buf, self.g["N"], op.inputs[0]
+        ns = a["n_scalars"]
+        ng = self.bmeta[name][0][0] - ns
+        out = b.get(f"v:{op.output}", self._size(op.output) * 4)
+        ds, gv, dg = b.get(f"gds:{op.output}", N * ns * 4), b.get(f"ggv:{op.output}", N * ng * 4), b.get(f"gdg:{op.output}", N * ng * 4)
+        xs = [x + self._boff(name, bi) * 4 for bi, _, _ in a["gated"]]
+        os_ = [out + self._boff(op.output, bo) * 4 for _, bo, _ in a["gated"]]
+        T = ([([self.g["nnch"] + 1], "i32"), ([ns + ng, N], "f32")] + [([C, N * d], "f32") for C, d, _ in gated]
+             + [([ns, N], "f32")] + [([C, N * d], "f32") for C, d, _ in gated]
+             + [([ns, N], "f32"), ([ng, N], "f32"), ([ng, N], "f32")])
+        self.rt.launch(self.rt.node(kf, [self.g["nnch"]], [N], T, 2 + len(gated)),
+                       [self.dNchunks, x + self._boff(name, 0) * 4, *xs, out + self._boff(op.output, 0) * 4, *os_, ds, gv, dg])
+        self._gate_ctx = getattr(self, "_gate_ctx", {})
+        self._gate_ctx[op.output] = (x, xs, ds, gv, dg, ns, ng)
+        return out
+
+    def _gate_bwd(self, op, obj, g: int) -> int:
+        _, kb, gated = obj
+        a, b, N, name = op.attrs, self.buf, self.g["N"], op.inputs[0]
+        x, xs, ds, gv, dg, ns, ng = self._gate_ctx[op.output]
+        gx = b.get(f"g:{op.output}", self._size(name) * 4)
+        gos = g + self._boff(op.output, 0) * 4
+        gos_k = [g + self._boff(op.output, bo) * 4 for _, bo, _ in a["gated"]]
+        gxs = [gx + self._boff(name, bi) * 4 for bi, _, _ in a["gated"]]
+        T = ([([self.g["nnch"] + 1], "i32"), ([ns, N], "f32")] + [([C, N * d], "f32") for C, d, _ in gated] * 2
+             + [([ns, N], "f32"), ([ng, N], "f32"), ([ng, N], "f32"), ([ns + ng, N], "f32")]
+             + [([C, N * d], "f32") for C, d, _ in gated])
+        self.rt.launch(self.rt.node(kb, [self.g["nnch"]], [N], T, 4 + 2 * len(gated)),
+                       [self.dNchunks, gos, *gos_k, *xs, ds, gv, dg, gx + self._boff(name, 0) * 4, *gxs])
         return gx
 
     def _ones(self, C: int) -> int:
@@ -1679,7 +1796,9 @@ class GaudiModel:
                 for name, (op, den, sa, x, R, C, rownode, col, rsum) in self._nd.items():
                     if rsum is None:
                         continue
-                    dden = -np.bincount(rownode, np.asarray(rsum, np.float64), minlength=N) / den**2
+                    rbuf, blocks = rsum
+                    rows = np.concatenate([np.asarray(rbuf[st: st + Rb], np.float64) for st, Rb in blocks])
+                    dden = -np.bincount(rownode, rows, minlength=N) / den**2
                     drho = op.attrs["a"] * dden
                     _, dv = self._radial_col(col, E)
                     g = (drho[rcv] * dv / r)[:, None] * vec  # dE/dvec through rho = sum of the column

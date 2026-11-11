@@ -29,8 +29,8 @@ TOL_E, TOL_F = 2e-5, 2e-4  # eV/atom, eV/A (G2 targets, fp32 on the card against
 FP32_FACTOR = 3.0
 # not supported yet, with the issue that adds each (the reasons come from check_program)
 REJECTED = {
-    "bias_readout_multihead": "#162", "nonlinear": "#161",
-    "nonlinear_mixed": "#159 #161 #162", "att": "edge_mlp (attention)", "att_mixed": "edge_mlp (attention)",
+    "bias_readout_multihead": "#162",
+    "nonlinear_mixed": "#162", "att": "edge_mlp (attention)", "att_mixed": "edge_mlp (attention)",
     "embedding": "#162", "embedding_density": "#162",
 }
 
@@ -86,3 +86,35 @@ def test_mp_family_combination():
         assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
         if at.pbc.all():
             assert np.abs(r["stress"] - c["stress"]).max() < TOL_E
+
+
+MH1 = os.environ.get("TM_MH1_TMACE", os.path.join(os.path.dirname(__file__), "..", "..", "..", "build", "gaudi", "inv",
+                                                  "mh1.tmace"))
+
+
+@pytest.mark.skipif(not os.path.exists(MH1), reason="no MACE-MH-1 export (TM_MH1_TMACE, turbomace-export with a head)")
+def test_mace_mh1_on_card():
+    """The trained MACE-MH-1 (Agnesi, pair inputs, density, ZBL, gates, 512-channel contractions) against the fp64
+    CPU engine on a molecule on graphene, Ni and h-BN."""
+    import turbomace as tm
+    from ase.build import bulk, graphene, molecule
+    from turbomace.gaudi.model import GaudiModel, check_program
+    from turbomace.program import Program
+
+    prog = Program.load(MH1)
+    assert not check_program(prog)
+    g, cpu = GaudiModel(prog), tm.load(prog, device="cpu")
+    gr = graphene(a=2.46, vacuum=8.0) * (4, 4, 1)
+    gr.pbc = True
+    benz = molecule("C6H6")
+    benz.translate(gr.get_center_of_mass() - benz.get_center_of_mass() + [0, 0, 3.4])
+    ni = bulk("Ni", "fcc", a=3.52, cubic=True) * (2, 2, 2)
+    ni.rattle(0.05, seed=1)
+    hbn = graphene(formula="BN", a=2.50, vacuum=8.0) * (4, 4, 1)
+    hbn.pbc = True
+    hbn.rattle(0.03, seed=2)
+    for at in (gr + benz, ni, hbn):
+        r, c = g.compute(at), cpu.compute(at)
+        assert abs(r["energy"] - c["energy"]) < TOL_E * len(at)
+        assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
+        assert np.abs(r["stress"] - c["stress"]).max() < TOL_E
