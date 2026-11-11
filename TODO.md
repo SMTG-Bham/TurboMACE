@@ -798,11 +798,9 @@ coefficients per edge.
       #101; umbrella resume #99; PLUMED log names #100; argument checks #98; constraints and momenta #97; restarts
       after a failed walker #96; frames on disk, callback and replica averages #102) and restartable stage 4
       drivers (#144) and RPMD rates (#66, 11 November). Open issues, as of 11 November, in the suggested order:
-  - [ ] Merge `main` into `pimd` and open the pull request (#147). `main` merged up to #181 on 11 November (0680501,
-        2390758, then #181's driver refactor with the polar inputs moved into `BatchedEvaluator`). The full CPU and
-        CUDA suites fail only where `origin/main` built on the same node fails (`tests/md` golden bit-for-bit
-        comparisons; five CUDA bit-identity checks between two paths on the `residual` and `three_layers` models).
-        Left: the 3% benchmark gate (the branch adds polar engine code), then the pull request.
+  - [ ] Merge `main` into `pimd` and open the pull request (#147). Pull request #193 open 11 November: `main` merged
+        up to 7c91f93; the CUDA and CPU 3% gates pass against origin/main on the same idle A100 node; the suites fail
+        only where `main` built on the same node fails. Left: review.
   - [ ] Stage 4 left: isotropic path-integral NPT with a documented barostat and centroid-virial pressure, after
         validating the bias strain term (#65); ring-polymer instantons (#143). RPMD rates (#66) closed 11 November:
         Cartesian coordinates for unbound and bound reactants, and `DistanceCV` collective variables with RATTLE on
