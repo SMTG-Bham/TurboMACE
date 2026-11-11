@@ -5,6 +5,15 @@ Open work only, in the order to work through it. Finished items are in `CHANGELO
 several items. "PERF_NOTES" below is `archive/PERF_NOTES-2026-10.md`, the performance
 notebook up to early November 2026.
 
+## AMD engine (#125)
+
+- [ ] Execute `scripts/hip/validate.py` on a Radeon/wave32 target; `gfx1100` has compile/link coverage only.
+      The MI210 (`gfx90a`, ROCm 6.3.4) synthetic-model numerical suite passed on 11 November.
+- [ ] Record native allocation peaks and a controlled AMD timing baseline for the 3% gate.
+      Measure block-sender convolution, eager launches, host graph/staging and mixed-compiler serial spline setup.
+- [ ] Continue [the AMD development plan](build_tools/AMD_PLAN.md): resident tensors/neighbour search,
+      HIPRTC, graph replay, checkpointing and tiling, then distributed workflows and integration extensions.
+
 ## Blocking any release
 - [ ] Qualify the reusable `MD` / `Relaxation` API on macOS/Metal when a host is available; Linux qualification
       reports live in `bench/baselines/simulation-objects-2026-11/`.

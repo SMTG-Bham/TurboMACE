@@ -37,6 +37,30 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   `cudaMalloc` (47 GiB) 0.62 s, the first GPU neighbour list 0.5 s more than later ones, Python setup 0.3 s. The
   issue's 5% at 10M needs those off the first call (open in `TODO.md`).
 
+### Experimental generic AMD HIP engine (#125)
+
+- Opt-in `TURBOMACE_HIP=ON` Linux build for an isolated `_hip` extension with build/device discovery;
+  disabled by default, with no ROCm discovery or linkage for existing builds. Explicit gfx targets required.
+- Device-owned grow-only buffers, nonblocking streams, hipBLAS handles with atomics disabled and
+  fp32/fp64 GEMM wrappers; logical-32 lane/mask arithmetic for wave32/wave64. Host stand-ins test overflow,
+  failed allocation/cleanup, device restoration and discovery errors.
+- `device="hip"` / `"hip:N"` selects host-array inference in fp64/fp32, exact/spline radial modes, with
+  energies, forces, virials and per-atom energies. Default ASE and CPU-tensor Cartesian graphs use native
+  staging. Resident tensors, MD/relax, torch-sim, dispersion and distributed workflows are rejected.
+- A checked build-time adaptation reuses the canonical generic GPU kernels/planner, excludes NVIDIA PTX,
+  JIT and replay, and uses logical-32 shuffles plus the block-based convolution sender. Shared host graph
+  construction moved unchanged into `common/graph.cpp`; CPU/CUDA/Metal numerical kernels are unchanged.
+- On 11 November, ARCHER2 MI210 (`gfx90a`, wave64, ROCm 6.3.4) passed all 30 native HIP acceptance tests:
+  24 synthetic model variants/all heads in fp64/fp32 and exact/spline modes, optional outputs/ASE,
+  force/stress derivatives, deterministic repeats/workspace release and empty/invalid graphs. The oracle
+  used PyTorch 2.9.1+rocm6.3 and mace-torch 0.3.16 with Python 3.11.7; HIP compile/runtime was 60342134.
+- ARCHER2 builds use direct GCC 14 `g++` and explicit CPU LibSci headers/library. The Cray `CC` wrapper
+  injected HIP/MPI into `_core`, breaking import-order initialization; the corrected CPU extension has
+  neither dependency. Radeon/wave32 remains compile-only.
+- Initial MI210 graph-scope measurements for a 512-atom synthetic residual model passed accuracy and
+  bitwise-repeat checks in all four precision/radial combinations; see `docs/performance.md`. The shared
+  allocation measurements do not satisfy the controlled 3% regression gate, which remains open.
+
 ### Monte-Carlo barostat without a virial (`md-mcbarostat-117`, #117)
 
 - `turbomace.md.MonteCarloBarostat(pressure, interval=25, max_dv=0.01, adapt=True)` (`md/montecarlo.py`):

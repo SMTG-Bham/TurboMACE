@@ -11,6 +11,11 @@ build configuration with `python -m bench.suite compare bench/baselines/<file> <
 
 ## Published result sets
 
+`hip-mi210-2026-11/` retains the initial 11 November MI210 qualification (30 native tests),
+four synthetic 512-atom graph benchmarks, build provenance and a `TM_PROFILE=1` trace.
+The `gpu-shd` allocation was shared: these measurements are not a controlled 3% gate baseline.
+See [the performance page](../../docs/performance.md#initial-mi210-measurements) for scope and memory exclusions.
+
 A directory per set of comparison runs (`bench/compare_*.py`, `bench/sweep_*.py`), with the raw JSONs and a
 `manifest.json` that gives every file its kind, Slurm job, commit and hardware. `python -m bench.report --set <dir>`
 turns a set into the tables and plots of `docs/performance.md` and the README summary; nothing is copied by hand.

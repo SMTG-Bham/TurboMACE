@@ -1,0 +1,216 @@
+"""AMD hardware acceptance for generic HIP inference; never emulated on the CPU."""
+
+from importlib import import_module
+
+import numpy as np
+import pytest
+
+
+pytestmark = pytest.mark.hip
+
+
+@pytest.fixture(scope="module")
+def hip_native():
+    try:
+        backend = import_module("turbomace._hip")
+    except ModuleNotFoundError as error:
+        if error.name == "turbomace._hip":
+            pytest.skip("the optional HIP extension was not built")
+        raise
+    assert backend.has_inference, "rebuild the HIP extension to include inference"
+    if backend.device_count() == 0:
+        pytest.skip("an AMD HIP device is required")
+    return backend
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("radial", ["exact", "spline"])
+def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precision, radial):
+    # Imports stay after the HIP fixture so CPU-only discovery needs neither
+    # mace-torch nor a numerical stand-in for the native AMD implementation.
+    from support.helpers import assert_spline_tables_used, load_spline_for_accuracy
+    from support.model_cases import VARIANTS, check, engine_on_oracle_graph
+    from turbomace import load
+
+    for name in VARIANTS:
+        for program, oracle in variant_cases(name, reference_forces=True):
+            if radial == "spline" and precision == "fp64":
+                model = load_spline_for_accuracy(program, device="hip")
+                cpu = load_spline_for_accuracy(program)
+            else:
+                model = load(program, device="hip", radial=radial, precision=precision)
+                cpu = load(program, radial=radial)
+            actual = engine_on_oracle_graph(model, oracle, version=19)
+            if radial == "spline":
+                assert_spline_tables_used(model)
+            try:
+                if precision == "fp64":
+                    reference = engine_on_oracle_graph(cpu, oracle)
+                    for key in ("energy", "forces", "stress"):
+                        relative = np.abs(actual[key] - reference[key]).max() / max(1.0, np.abs(reference[key]).max())
+                        assert relative <= 1e-9, (key, relative)
+                    check(oracle, actual, *((1e-10, 1e-9, 1e-10) if radial == "exact" else (1e-6, 1e-5, 1e-6)))
+                else:
+                    check(oracle, actual, 2e-5, 2e-4, 2e-5)
+                repeated = engine_on_oracle_graph(model, oracle, version=19)
+                model.engine.release_workspace()
+                released = engine_on_oracle_graph(model, oracle, version=19)
+                for key in ("energy", "forces", "stress"):
+                    np.testing.assert_array_equal(actual[key], repeated[key])
+                    np.testing.assert_array_equal(actual[key], released[key])
+            except AssertionError as error:
+                raise AssertionError(f"HIP {precision}/{radial}/{name}: {error}") from error
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("radial", ["exact", "spline"])
+@pytest.mark.parametrize("forces,virial", [(False, False), (True, False), (False, True), (True, True)])
+def test_optional_outputs_and_host_apis(hip_native, variant_cases, precision, radial, forces, virial):
+    from support.helpers import sample_structures
+    from turbomace import load
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.neighbors import build_graph
+
+    program, _ = variant_cases("residual")[0]
+    model = load(program, device="hip", precision=precision, radial=radial)
+    cpu = load(program, precision=precision, radial=radial)
+    structures = sample_structures()[::-1]
+    graph, _, _ = build_graph(structures, model.r_max, model.species_of)
+    actual = model.compute_graph(graph, forces=forces, virial=virial, node_energy=True)
+    expected = cpu.compute_graph(graph, forces=forces, virial=virial, node_energy=True)
+    tolerance = 1e-9 if precision == "fp64" else 2e-5
+    assert actual.keys() == expected.keys()
+    for key in actual:
+        np.testing.assert_allclose(actual[key], expected[key], rtol=tolerance, atol=tolerance)
+    sums = np.bincount(graph.system, weights=actual["node_energy"], minlength=graph.n_systems)
+    np.testing.assert_allclose(sums, actual["energy"], rtol=1e-12, atol=1e-12)
+    result = model.compute(structures, forces=forces, stress=virial, node_energy=True)
+    np.testing.assert_allclose(result["energy"], actual["energy"], rtol=tolerance, atol=tolerance)
+    np.testing.assert_allclose(result["node_energy"], actual["node_energy"], rtol=tolerance, atol=tolerance)
+    atoms = structures[0].copy()
+    atoms.calc = TurboMACECalculator(model)
+    one = model.compute(atoms, node_energy=True)
+    np.testing.assert_allclose(atoms.get_potential_energy(), one["energy"], rtol=tolerance, atol=tolerance)
+    np.testing.assert_allclose(atoms.get_forces(), one["forces"], rtol=tolerance, atol=tolerance)
+    np.testing.assert_allclose(atoms.get_potential_energies(), one["node_energy"], rtol=tolerance, atol=tolerance)
+
+
+@pytest.mark.parametrize("radial", ["exact", "spline"])
+def test_forces_and_stress_are_energy_derivatives(hip_native, variant_cases, radial):
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    program, _ = variant_cases("residual")[0]
+    model = load(program, device="hip", radial=radial)
+    atoms = sample_structures(seed=5)[0]
+    result = model.compute(atoms)
+    errors = []
+    for step in (1e-3, 1e-4, 1e-5):
+        plus, minus = atoms.copy(), atoms.copy()
+        plus.positions[0, 0] += step
+        minus.positions[0, 0] -= step
+        finite_difference = -(model.compute(plus, forces=False, stress=False)["energy"]
+                              - model.compute(minus, forces=False, stress=False)["energy"]) / (2 * step)
+        errors.append(abs(finite_difference - result["forces"][0, 0]))
+    assert min(errors) <= (1e-6 if radial == "exact" else 1e-4), errors
+    step = 1e-4
+    energies = []
+    for sign in (1, -1):
+        strain = np.eye(3)
+        strain[0, 0] += sign * step
+        trial = atoms.copy()
+        trial.set_cell(atoms.cell.array @ strain, scale_atoms=True)
+        energies.append(model.compute(trial, forces=False, stress=False)["energy"])
+    finite_difference = (energies[0] - energies[1]) / (2 * step * atoms.get_volume())
+    assert abs(finite_difference - result["stress"][0, 0]) <= (1e-6 if radial == "exact" else 1e-5)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_zero_edges_empty_graphs_and_rejected_rebuild_recovery(hip_native, variant_cases, precision):
+    from copy import deepcopy
+    from turbomace import Graph, load
+
+    program, _ = variant_cases("residual")[0]
+    model = load(program, device="hip", precision=precision)
+    cpu = load(program, precision=precision)
+    tolerance = 1e-9 if precision == "fp64" else 2e-5
+    graph = Graph(positions=np.array([[0., 0., 0.], [1., 0., 0.]]),
+                  species=np.zeros(2, dtype=np.int32), system=np.zeros(2, dtype=np.int32),
+                  sender=np.array([0, 1], dtype=np.int32), receiver=np.array([1, 0], dtype=np.int32),
+                  shifts=np.zeros((2, 3)), n_systems=1, version=1)
+
+    def compare(candidate):
+        actual = model.compute_graph(candidate, node_energy=True)
+        expected = cpu.compute_graph(candidate, node_energy=True)
+        for key in expected:
+            np.testing.assert_allclose(actual[key], expected[key], rtol=tolerance, atol=tolerance)
+        return actual
+
+    baseline = compare(graph)
+    bad = deepcopy(graph)
+    bad.version = 2
+    bad.sender[0] = len(bad.positions)
+    with pytest.raises((ValueError, RuntimeError), match="sender|index|range"):
+        model.compute_graph(bad)
+    recovered = compare(graph)
+    for key in baseline:
+        np.testing.assert_array_equal(recovered[key], baseline[key])
+    isolated = deepcopy(graph)
+    isolated.sender = isolated.receiver = np.zeros(0, dtype=np.int32)
+    isolated.shifts = np.zeros((0, 3))
+    isolated.version = 3
+    isolated_result = compare(isolated)
+    np.testing.assert_array_equal(isolated_result["forces"], np.zeros((2, 3)))
+    empty = Graph(positions=np.zeros((0, 3)), species=np.zeros(0, dtype=np.int32),
+                  system=np.zeros(0, dtype=np.int32), sender=np.zeros(0, dtype=np.int32),
+                  receiver=np.zeros(0, dtype=np.int32), shifts=np.zeros((0, 3)), n_systems=0, version=4)
+    compare(empty)
+    compare(graph)
+
+
+@pytest.mark.parametrize("bad_geometry", ["coincident", "nonfinite_position", "nonfinite_shift"])
+def test_invalid_geometry_is_rejected_synchronously(hip_native, variant_cases, bad_geometry):
+    from turbomace import Graph, load
+
+    program, _ = variant_cases("residual")[0]
+    model = load(program, device="hip")
+    graph = Graph(positions=np.array([[0., 0., 0.], [1., 0., 0.]]),
+                  species=np.zeros(2, dtype=np.int32), system=np.zeros(2, dtype=np.int32),
+                  sender=np.array([0, 1], dtype=np.int32), receiver=np.array([1, 0], dtype=np.int32),
+                  shifts=np.zeros((2, 3)), n_systems=1)
+    if bad_geometry == "coincident":
+        graph.positions[1] = graph.positions[0]
+    elif bad_geometry == "nonfinite_position":
+        graph.positions[1, 0] = np.nan
+    else:
+        graph.shifts[0, 0] = np.inf
+    with pytest.raises((ValueError, RuntimeError), match="coincid|finite|distance|geometry"):
+        model.compute_graph(graph)
+
+
+@pytest.mark.parametrize("engine_class", ["HipEngine", "HipEngineF32"])
+def test_native_binding_rejects_invalid_in_place_outputs(hip_native, engine_class):
+    # Exercise the real binding before execution; output conversion must never
+    # silently replace the user's writable buffers with temporary copies.
+    engine = getattr(hip_native, engine_class)(3, 1, 1, 5.0, device=0)
+    positions = np.array([[0., 0., 0.], [1., 0., 0.]])
+    species = system = np.zeros(2, dtype=np.int32)
+    sender = np.array([0, 1], dtype=np.int32)
+    receiver = sender[::-1].copy()
+    inputs = (positions, species, system, sender, receiver, np.zeros((2, 3)), 1, -1, True, True)
+    readonly = np.zeros((2, 3))
+    readonly.setflags(write=False)
+    for field, value, message in (
+        ("energy", np.zeros(2), "energy.*shape"),
+        ("forces", np.zeros((2, 3), dtype=np.float32), "forces.*float64"),
+        ("forces", np.zeros((2, 6))[:, ::2], "forces.*contiguous"),
+        ("forces", readonly, "forces.*writable"),
+        ("forces", None, "need_forces"),
+        ("virial", None, "need_virial"),
+        ("node_energy", np.zeros((2, 1)), "node_energy.*shape"),
+    ):
+        outputs = dict(energy=np.zeros(1), forces=np.zeros((2, 3)),
+                       virial=np.zeros((1, 3, 3)), node_energy=None)
+        outputs[field] = value
+        with pytest.raises(ValueError, match=message):
+            engine.compute(*inputs, **outputs)

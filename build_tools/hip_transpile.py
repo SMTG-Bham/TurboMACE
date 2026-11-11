@@ -1,0 +1,151 @@
+"""Build the generic HIP engine from TurboMACE's canonical GPU implementation.
+
+Only this repository's own CUDA sources are inputs. This is a deliberately small,
+checked adaptation, not a general CUDA translator. Structural edits fail closed
+when their anchors change. Generated files live in the build directory; changes
+to canonical GPU algorithms are therefore shared rather than copied indefinitely.
+NVIDIA-only linear kernels and runtime compilation/replay are excluded.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+
+
+STAGES = ("engine", "plan", "graph", "offload", "node_ops", "radial", "conv", "symcon")
+
+
+def once(source: str, old: str, new: str) -> str:
+    count = source.count(old)
+    if count != 1:
+        raise ValueError(f"HIP adaptation expected one occurrence of {old[:100]!r}, found {count}")
+    return source.replace(old, new)
+
+
+def region(source: str, begin: str, end: str, replacement: str) -> str:
+    if source.count(begin) != 1 or source.count(end) != 1:
+        raise ValueError(f"HIP adaptation anchors changed: {begin[:80]!r}, {end[:80]!r}")
+    a, b = source.index(begin), source.index(end)
+    if b <= a:
+        raise ValueError("HIP adaptation region is reversed")
+    return source[:a] + replacement + source[b:]
+
+
+def adapt(name: str, source: str) -> str:
+    # These edits are intentionally before API/name translation so their anchors
+    # are directly reviewable against the canonical CUDA files.
+    from hip_generic_ops import transform
+    source = transform(name, source)
+    if name == "cuda_node_ops.cu":
+        source = region(source, "// ---------------------------------------------------------------- small-row linear",
+                        "// ============================================================================ ops",
+                        "// HIP generic linear uses strict hipBLAS S/Dgemm; no NVIDIA PTX.\n\n")
+        a, b = source.index("struct CLinear : COp {"), source.index("struct CAdd : COp {")
+        linear = source[a:b]
+        linear = region(linear, "    // the small-row kernel needs every multiplicity",
+                        "  void declare(CudaEngineImpl& E) override {", "  }\n")
+        source = source[:a] + linear + source[b:]
+        for backward in (False, True):
+            x, y, acc = ("gy", "gx", "!ovw(0)") if backward else ("x", "y", "false")
+            for path, extra in (("tc", ", true"), ("small", "")):
+                source = once(source,
+                    f"    if (N > 0 && use_{path}(E, {x}, {y})) {{\n"
+                    f"      run_small(E, {'true' if backward else 'false'}, {x}, {y}, {acc}{extra});\n"
+                    "      return;\n    }\n", "")
+    if name == "cuda_engine.cu":
+        source = region(source, "  // Graph replay removes per-kernel launch cost;",
+                        "  } catch (const cuda_detail::OutOfMemory&)",
+                        "  // Generic HIP execution is eager; capture/replay has a separate acceptance gate.\n"
+                        "  pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, node_energy);\n"
+                        "  CK(cudaGetLastError());\n")
+        source = once(source, "  CB(cublasCreate(&E.blas));",
+                      "  CB(cublasCreate(&E.blas));\n"
+                      "  CB(hipblasSetPointerMode(E.blas, HIPBLAS_POINTER_MODE_HOST));\n"
+                      "  CB(hipblasSetAtomicsMode(E.blas, HIPBLAS_ATOMICS_NOT_ALLOWED));\n"
+                      "  E.auto_tile = false; E.ckpt_mode = 0; E.h_mode = 0; E.gh_mode = 0;\n"
+                      "  E.regen_mode = 0; E.hk_mode = 0; E.geo_mode = 0;\n")
+        source = region(source, "  static const int64_t device_graph_edges = [] {",
+                        "  bool built = false;",
+                        "  const int64_t device_graph_edges = std::numeric_limits<int64_t>::max();\n")
+        source = once(source, "  CB(cublasSetMathMode(E.blas, on ? CUBLAS_TF32_TENSOR_OP_MATH : CUBLAS_DEFAULT_MATH));",
+                      '  if (on) throw std::invalid_argument("HIP TF32 is not implemented");')
+    if name == "cuda_engine_impl.cuh":
+        source = region(source, "inline std::string nvrtc_architecture(int device)",
+                        "using DSpline =", 'inline std::string nvrtc_architecture(int) { return "disabled"; }\n\n')
+        source = source.replace('#include <cuda.h>\n', '').replace('#include <nvrtc.h>\n', '')
+        source = once(source, '#include "cuda_resources.hpp"', '#include "hip_nojit.hpp"')
+        source = once(source, '#include "cuda_compile.hpp"', '#include "hip_subgroup.hpp"')
+        source = once(source, '#include "cuda_math_source.hpp"',
+                      '')
+        # hipCUB supplies the same public algorithms; it does not expose CUDA's
+        # device/*.cuh implementation header paths.
+        source = re.sub(r'#include <cub/device/[^>]+>\n', '', source)
+        source = '#include <hipcub/hipcub.hpp>\n' + source
+    # Preserve logical groups of 32 on wave32 and wave64. Never replace a
+    # subgroup barrier by a block barrier: divergent edge loops would deadlock.
+    for intrinsic, helper in (("__shfl_down_sync", "shuffle_down32"),
+                               ("__shfl_up_sync", "shuffle_up32"),
+                               ("__shfl_xor_sync", "shuffle_xor32"),
+                               ("__shfl_sync", "shuffle32"),
+                               ("__ballot_sync", "ballot32")):
+        source = source.replace(intrinsic + "(0xffffffffu, ", "hip_detail::subgroup::" + helper + "(")
+    if "__syncwarp(" in source:
+        raise ValueError(f"Unreviewed subgroup memory barrier in {name}")
+    source = source.replace("#ifdef __CUDACC__", "#if defined(__HIP__) || defined(__HIPCC__)")
+    source = source.replace("cub::", "hipcub::")
+    source = source.replace("CudaEngine", "HipNativeEngine").replace("Cuda", "Hip")
+    source = source.replace("cuda_detail", "hip_detail")
+    source = source.replace("throw_cuda_error", "throw_hip_error")
+    # Filename replacements precede runtime identifiers.
+    source = source.replace('"turbomace/cuda_engine.hpp"', '"turbomace/hip_native_engine.hpp"')
+    source = source.replace('"turbomace/cuda_neighbors.hpp"', '"turbomace/hip_native_neighbors.hpp"')
+    source = re.sub(r'"cuda_([^"/]+)"', r'"hip_\1"', source)
+    source = source.replace(".cu\"", ".hip\"")
+    source = source.replace("<cublas_v2.h>", "<hipblas/hipblas.h>")
+    source = source.replace("<cuda_runtime.h>", "<hip/hip_runtime.h>")
+    source = source.replace("cudaErrorMemoryAllocation", "hipErrorOutOfMemory")
+    source = source.replace("cudaDevAttrMaxSharedMemoryPerBlockOptin", "hipDeviceAttributeMaxSharedMemoryPerBlock")
+    source = source.replace("cudaDevAttrMultiProcessorCount", "hipDeviceAttributeMultiprocessorCount")
+    source = re.sub(r'\bcublas([A-Za-z0-9_]+)', r'hipblas\1', source)
+    source = source.replace("CUBLAS_", "HIPBLAS_")
+    source = re.sub(r'\bcuda([A-Z][A-Za-z0-9_]*)', r'hip\1', source)
+    # Diagnostics describe the executing backend; lowercase internal identifiers
+    # are retained where they are neither API calls nor filenames.
+    source = source.replace("CUDA", "HIP").replace("cuBLAS", "hipBLAS")
+    source = source.replace('"cuda ', '"hip ')
+    if re.search(r'\basm\s*(?:volatile\s*)?\(', source):
+        raise ValueError(f"NVIDIA assembly remains in {name}")
+    return source
+
+
+def generate(root: Path, output: Path) -> None:
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "turbomace").mkdir(exist_ok=True)
+    inputs: dict[str, str] = {}
+    def emit(src: Path, dest: str) -> None:
+        raw = src.read_text(encoding="utf-8")
+        inputs[src.relative_to(root).as_posix()] = hashlib.sha256(raw.encode()).hexdigest()
+        body = adapt(src.name, raw)
+        text = "// Build-generated from " + src.relative_to(root).as_posix() + "; see hip_transpile.py.\n" + body
+        target = output / dest
+        if not target.exists() or target.read_text(encoding="utf-8") != text:
+            target.write_text(text, encoding="utf-8", newline="\n")
+    for stage in STAGES:
+        for suffix in ("", "_f32"):
+            emit(root / f"cpp/src/cuda/cuda_{stage}{suffix}.cu", f"hip_{stage}{suffix}.hip")
+    for name in ("engine_impl.cuh", "kernels_common.cuh", "math.cuh"):
+        emit(root / f"cpp/src/cuda/cuda_{name}", f"hip_{name}")
+    emit(root / "cpp/include/turbomace/cuda_engine.hpp", "turbomace/hip_native_engine.hpp")
+    emit(root / "cpp/include/turbomace/cuda_neighbors.hpp", "turbomace/hip_native_neighbors.hpp")
+    (output / "source-manifest.json").write_text(json.dumps(inputs, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    generate(args.root.resolve(), args.output.resolve())

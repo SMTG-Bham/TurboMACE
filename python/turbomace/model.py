@@ -1,7 +1,7 @@
 """Python front-end of the TurboMACE engine.
 
 Loads a :class:`~turbomace.program.Program` into the C++ engine and evaluates it. Geometry
-(positions, cell, shifts) and outputs are float64 on CPU/CUDA and the Metal host-array path;
+(positions, cell, shifts) and outputs are float64 on CPU/CUDA/HIP and the Metal host-array path;
 resident Metal tensors use float32. Energies are in eV, forces in eV/Angstrom, stresses in
 eV/Angstrom^3 and the virial ``dE_dstrain`` in eV. The program-to-engine lowering is in
 :mod:`turbomace.lowering`.
@@ -125,7 +125,7 @@ class _StageMarks:
 def default_spline_budget(device: str = "cpu") -> int:
     """Default spline-table memory budget (bytes) for a device (#21).
 
-    CUDA: 1/16 of the GPU's memory, between 512 MiB and 4 GiB (4 GiB on an 80 GB A100, 1 GiB on a 16 GB card);
+    CUDA/HIP: 1/16 of the GPU's memory, between 512 MiB and 4 GiB (4 GiB on an 80 GB A100, 1 GiB on a 16 GB card);
     MACE-OMAT-0 medium needs 232 MiB (fp32) and 464 MiB (fp64) for three elements with per-pair grids
     (TM_PAIR_GRID=0, the shared grid: 871 / 1742 MiB) and 1979 MiB in fp64 for eight
     ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, pairs with equal radii sums sharing tables). CPU: 2 GiB (host memory is
@@ -138,6 +138,12 @@ def default_spline_budget(device: str = "cpu") -> int:
             total = int(torch.cuda.get_device_properties(idx).total_memory)
         except Exception:  # no torch or no device information: a middle value
             total = 32 << 30
+        return int(min(4096 * _MiB, max(512 * _MiB, total // 16)))
+    if device.startswith("hip"):
+        from ._hip_backend import load_backend
+
+        idx = int(device.split(":")[1]) if ":" in device else 0
+        total = int(load_backend().device_info(idx)["total_memory"])
         return int(min(4096 * _MiB, max(512 * _MiB, total // 16)))
     if device == "metal":
         return 512 * _MiB
@@ -195,16 +201,18 @@ class TurboMACE:
     device : str, optional
         ``"cpu"`` (default), ``"cuda"``, ``"cuda:<index>"`` or ``"metal"`` (Apple GPU; needs
         ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
+        ``"hip"`` / ``"hip:<index>"`` selects the experimental AMD backend. Its host-array
+        path uploads inputs and returns float64 outputs; resident GPU tensors are not supported.
     radial : str, optional
         ``"spline"`` (default) evaluates the radial functions from splines; ``"exact"`` evaluates
-        the radial MLP directly (CPU and CUDA). Metal only supports ``"spline"``.
+        the radial MLP directly (CPU, CUDA and HIP). Metal only supports ``"spline"``.
     spline_tol : float, optional
         Spline accuracy relative to the column maximum (default ``1e-7``). Ignored for
         ``radial="exact"``.
     spline_mem_budget : int, optional
         Largest size in bytes of the spline tables. Default (``None``): :func:`default_spline_budget`
-        for the device (CUDA: 1/16 of GPU memory between 512 MiB and 4 GiB; CPU: 2 GiB; Metal: 512 MiB).
-        Above it the CPU and CUDA fall back to the exact MLP (with a warning) and Metal raises an error.
+        for the device (CUDA/HIP: 1/16 of GPU memory between 512 MiB and 4 GiB; CPU: 2 GiB; Metal: 512 MiB).
+        Above it the CPU, CUDA and HIP fall back to the exact MLP (with a warning) and Metal raises an error.
     elements : sequence of int, optional
         Atomic numbers of the elements to prepare the engine for in advance. Elements that
         appear in a graph are always added automatically, so this only avoids re-preparing the
@@ -213,7 +221,7 @@ class TurboMACE:
     precision : str, optional
         ``"fp64"`` (default) or ``"fp32"``. ``"fp32"`` uses the single-precision engine
         (float32 node features and spline tables). Positions, shifts and outputs remain
-        float64 on CPU/CUDA and the Metal host-array path; resident MPS tensors are float32.
+        float64 on CPU/CUDA/HIP and the Metal host-array path; resident MPS tensors are float32.
     dispersion : Dispersion, optional
         Optional D3(BJ) or D4 correction (CUDA, or float64 OpenMP on the CPU; not Metal).
         Geometry and outputs remain in Angstrom/eV;
@@ -222,9 +230,11 @@ class TurboMACE:
     Attributes
     ----------
     device : str
-        Normalised device name, ``"cpu"``, ``"cuda:<index>"`` or ``"metal"``.
+        Normalised device name, ``"cpu"``, ``"cuda:<index>"``, ``"hip:<index>"`` or ``"metal"``.
     is_cuda : bool
         Whether the model runs on a CUDA device.
+    is_hip : bool
+        Whether the model runs on an AMD HIP device through host-array staging.
     radial : str
         Radial mode, ``"spline"`` or ``"exact"``.
     spline_tol : float
@@ -248,22 +258,35 @@ class TurboMACE:
         If ``device``, ``radial`` or ``precision`` is invalid, or ``radial="exact"`` is requested
         on Metal.
     RuntimeError
-        If a CUDA device is requested but the package was built without CUDA support.
+        If a CUDA device is requested but the package was built without CUDA support,
+        or the optional HIP extension is missing or cannot be loaded.
+    NotImplementedError
+        If HIP is requested with an older development-only extension, or with dispersion.
     """
 
     is_metal = False  # set per instance; a class default keeps partially built test doubles valid
+    is_hip = False
     dispersion = None
 
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
                  precision: str = "fp64", dispersion=None, spline_mem_budget: Optional[int] = None):
         self.device = str(device)
-        if self.device not in ("cpu", "metal") and re.fullmatch(r"cuda(?::[0-9]+)?", self.device) is None:
-            raise ValueError("device must be 'cpu', 'cuda', 'cuda:<nonnegative index>' or 'metal'")
+        if self.device not in ("cpu", "metal") and re.fullmatch(r"(?:cuda|hip)(?::[0-9]+)?", self.device) is None:
+            raise ValueError("device must be 'cpu', 'cuda', 'cuda:<nonnegative index>', 'metal', "
+                             "'hip' or 'hip:<nonnegative index>'")
         if radial not in ("exact", "spline"):
             raise ValueError("radial must be 'exact' or 'spline'")
         if precision not in ("fp64", "fp32"):
             raise ValueError("precision must be 'fp64' or 'fp32'")
+        self.is_hip = self.device.startswith("hip")
+        hip_backend = None
+        if self.is_hip:
+            if dispersion is not None:
+                raise NotImplementedError("dispersion is not implemented on the HIP backend")
+            from ._hip_backend import load_backend
+
+            hip_backend = load_backend()
         self.is_cuda = self.device.startswith("cuda")
         if dispersion is not None:
             from .dispersion import Dispersion
@@ -278,9 +301,9 @@ class TurboMACE:
                 raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
         self.dispersion = dispersion
         self.precision = precision
-        if self.is_cuda:
+        if self.is_cuda or self.is_hip:
             idx = int(self.device.split(":")[1]) if ":" in self.device else 0
-            self.device = f"cuda:{idx}"  # match the native engine even if the current device changes
+            self.device = f"{'hip' if self.is_hip else 'cuda'}:{idx}"  # pin the native engine's device
         if self.is_cuda and not _core.has_cuda:
             raise RuntimeError("turbomace was built without CUDA support (no nvcc at build time)")
         self.is_metal = self.device == "metal"
@@ -308,6 +331,11 @@ class TurboMACE:
 
             cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[precision]
             engine_cls = functools.partial(getattr(_core, cls), device=idx)
+        elif self.is_hip:
+            import functools
+
+            cls = {"fp64": "HipEngine", "fp32": "HipEngineF32"}[precision]
+            engine_cls = functools.partial(getattr(hip_backend, cls), device=idx)
         elif self.is_metal:
             engine_cls = _core.MetalEngine
         elif precision == "fp32":
@@ -480,6 +508,8 @@ class TurboMACE:
         version : int
             Graph version (``next_graph_version()``), non-negative.
         """
+        if self.is_hip:
+            raise NotImplementedError("HIP prepare_graph is not implemented; pass a host Graph to compute_graph")
         import torch
 
         if self.is_metal:
@@ -522,6 +552,8 @@ class TurboMACE:
         ``cells`` dict filled by :func:`turbomace.neighbors.batched_neighbor_list`), so that with
         ``engine.regen_edges = 1`` fully tiled plans can drop the stored senders and image shifts and rebuild
         each tile's in the same order (#35)."""
+        if self.is_hip:
+            raise NotImplementedError("HIP device cell lists are not implemented; use host neighbour lists")
         import torch
 
         if self._prepared is None:
@@ -545,6 +577,8 @@ class TurboMACE:
         (``set_cell_list`` follows at once). A plan that is not fully tiled materialises the edges by regeneration
         first. Later ``compute_torch`` calls with ``version`` pass no edge arrays, as after :meth:`prepare_graph`.
         """
+        if self.is_hip:
+            raise NotImplementedError("HIP counts-only graphs are not implemented; use compute_graph")
         import torch
 
         if not self.is_cuda:
@@ -714,6 +748,17 @@ class TurboMACE:
         """
         import torch
 
+        if self.is_hip:
+            if any(isinstance(t, torch.Tensor) and t.device.type != "cpu"
+                   for t in (positions, species, system, sender, receiver, shifts, cells)):
+                raise NotImplementedError("HIP resident tensor execution is not implemented; pass CPU tensors "
+                                          "or use compute_graph with host arrays")
+            if sender is None or receiver is None or shifts is None or out is not None:
+                raise NotImplementedError("HIP compute_torch needs explicit host edge arrays and allocates "
+                                          "its outputs; prepared graphs and out= are not implemented")
+            if isinstance(shifts, torch.Tensor) and shifts.dtype == torch.int32:
+                raise NotImplementedError("HIP compute_torch requires float64 Cartesian shifts; integer image "
+                                          "shifts are not implemented")
         if isinstance(n_systems, torch.Tensor):
             raise TypeError("n_systems must be a host integer, not a tensor")
         try:
@@ -829,7 +874,7 @@ class TurboMACE:
                 self.engine.check_geometry()
         else:
             np_ = lambda t: None if t is None else t.numpy()  # noqa: E731
-            if self.is_metal:
+            if self.is_metal or self.is_hip:
                 self.engine.compute(positions.numpy(), species.numpy(), system.numpy(),
                                     sender.numpy(), receiver.numpy(), shifts.numpy(), S, int(version),
                                     forces, virial, energy.numpy(), np_(F), np_(W), np_(NE))
@@ -1306,6 +1351,8 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     device : str, optional
         ``"cpu"`` (default), ``"cuda"``, ``"cuda:<index>"`` or ``"metal"`` (Apple GPU; needs
         ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
+        ``"hip"`` / ``"hip:<index>"`` selects experimental AMD inference with host-array
+        inputs and outputs. Resident GPU tensors are not supported.
     radial : str, optional
         ``"spline"`` (default) or ``"exact"``.
     spline_tol : float, optional
@@ -1332,7 +1379,10 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         If the file uses a newer format version, or the options are invalid (see
         :class:`TurboMACE`).
     RuntimeError
-        If CUDA is requested but not available in this build.
+        If CUDA is requested but not available in this build, or the optional HIP extension
+        is missing or cannot be loaded.
+    NotImplementedError
+        If HIP is requested with an older development-only extension, or with dispersion.
     """
     prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
         str(path_or_program))
