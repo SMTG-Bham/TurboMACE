@@ -24,7 +24,7 @@ import torch
 from ..program import Program
 from ..reference.executor import ReferenceExecutor
 from . import gen_conv, gen_geom, gen_node, gen_symcon
-from .runtime import Buffers, runtime
+from .runtime import Buffers, GaudiOutOfMemory, runtime
 from .tune import best_backward_recv, best_backward_recv_r1
 
 
@@ -1459,6 +1459,15 @@ class GaudiModel:
                 self._sv_dev_key)
 
     def _step(self, up: tuple, species: np.ndarray, need_grad: bool):
+        try:
+            return self._step_impl(up, species, need_grad)
+        except GaudiOutOfMemory:
+            # the buffers grown for the failed graph would crowd out the next one: free them (and everything
+            # tied to that graph); the model stays usable
+            self.release_workspace()
+            raise
+
+    def _step_impl(self, up: tuple, species: np.ndarray, need_grad: bool):
         """Upload the graph (``up``: arguments of :meth:`_upload`) and evaluate it, as :meth:`_evaluate`.
 
         Launch plans (``plans``, from 1 to PLAN_MAX_EDGES edges): a step is recorded once per plan key as
@@ -1632,6 +1641,27 @@ class GaudiModel:
             scale = np.maximum(np.abs(exact).max(0), 1e-30)
             self._spline_err = float((np.abs(approx - exact) / scale).max())
         return self._spline_err
+
+    def _all_buffers(self):
+        seen, out = set(), []
+        for b in [self.buf] + [getattr(o, "buf", None) for _, _, obj, _ in self.steps
+                               for o in [obj] + [getattr(obj, k) for k in ("conv", "lin", "sym") if hasattr(obj, k)]]:
+            if b is not None and id(b) not in seen:
+                seen.add(id(b))
+                out.append(b)
+        return out
+
+    def release_workspace(self) -> int:
+        """Free the device workspaces and per-graph arrays (they are allocated again by the next call), after
+        waiting for the card; weights and tables stay. Also drops launch plans and the stored skin-list
+        grouping. Returns the bytes freed. Called automatically after a device out-of-memory error."""
+        self.rt.sync()
+        freed = sum(b.release() for b in self._all_buffers())
+        self._plans.clear()
+        self._topo = None
+        self._shift_cache = None
+        self.g = None
+        return freed
 
     def set_present_elements(self, elements) -> None:
         """No-op: the element-only values are evaluated (and cached) per element set when first needed."""

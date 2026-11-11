@@ -77,6 +77,16 @@ class GaudiError(RuntimeError):
     pass
 
 
+class GaudiOutOfMemory(GaudiError, MemoryError):
+    """A device allocation failed (the card's memory is full). The model stays usable: GaudiModel syncs the card
+    and drops its graph state; the batched drivers back off to smaller batches."""
+
+    device_oom = True  # the batched drivers back off from it (turbomace._batching._is_cuda_oom)
+
+    def __init__(self, msg: str):
+        super().__init__(f"Gaudi device out of memory: {msg}")
+
+
 class Runtime:
     """The process's Gaudi device (see :func:`runtime`)."""
 
@@ -185,7 +195,10 @@ class Runtime:
     def malloc(self, nbytes: int) -> int:
         a = self.L.tmg_malloc(int(nbytes))
         if not a:
-            raise GaudiError(self.L.tmg_error().decode())
+            msg = self.L.tmg_error().decode()
+            if "synDeviceMalloc" in msg:
+                raise GaudiOutOfMemory(f"{int(nbytes) / 2**30:.2f} GiB requested ({msg})")
+            raise GaudiError(msg)
         with self._lock:
             self.gen += 1
         if _POISON is not None and nbytes >= 4 and _POISON_ONLY is None:  # debugging: see _POISON
@@ -687,6 +700,7 @@ class Buffers:
     def __init__(self, rt: Runtime):
         self.rt = rt
         self.bufs: Dict[str, Tuple[int, int]] = {}
+        self.const: set = set()  # names uploaded with put (weights, tables): kept by release()
 
     def get(self, name: str, nbytes: int) -> int:
         a, n = self.bufs.get(name, (0, 0))
@@ -698,13 +712,26 @@ class Buffers:
                 # garbage sender arrays and never finished). Growth is rare, so wait for the card first.
                 self.rt.sync()
                 self.rt.free(a)
+            self.bufs.pop(name, None)  # freed: a failed allocation below must not leave its address behind
             a, n = self.rt.malloc(nbytes), nbytes
             self.bufs[name] = (a, n)
             if _POISON is not None and _POISON_ONLY is not None and name in _POISON_ONLY and nbytes >= 4:
                 self.rt.h2d(np.full(int(nbytes) // 4, _POISON, np.float32), a)
         return a
 
+    def release(self) -> int:
+        """Free every buffer not uploaded with :meth:`put` (workspaces and per-graph arrays, which the next
+        call allocates again); the caller has synchronised the card. Returns the bytes freed."""
+        freed = 0
+        for name in [n for n in self.bufs if n not in self.const]:
+            a, n = self.bufs.pop(name)
+            if a and not self.rt._closed:
+                self.rt.free(a)
+            freed += int(n)
+        return freed
+
     def put(self, name: str, arr: np.ndarray) -> int:
+        self.const.add(name)
         a = self.get(name, arr.nbytes)
         self.rt.h2d(arr, a)
         return a

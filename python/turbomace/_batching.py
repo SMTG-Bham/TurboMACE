@@ -41,6 +41,8 @@ def _atom_budget(max_atoms, dev, kind, tm) -> int:
 def _is_cuda_oom(kind, exc: BaseException) -> bool:
     """Whether ``exc`` is an allocation failure the drivers back off from (CUDA only: the CUDA engine
     stays usable after one, and the CPU engine has no device memory to free)."""
+    if getattr(exc, "device_oom", False):  # e.g. turbomace.gaudi.GaudiOutOfMemory (host-tensor models)
+        return True
     return kind == "cuda" and _is_oom(exc)
 
 

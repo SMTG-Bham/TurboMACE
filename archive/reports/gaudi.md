@@ -376,11 +376,14 @@ at 864 atoms). The sender sort must cover the real edges only: with the pads in,
   attention ops.
 - The fp32 tables need the device memory for `[E, …]` buffers; only R1's gradient buffers are tiled.
   *Measured 11 November (issue #176, `memory_report`, named buffers only):* 10,976 atoms (856k edges)
-  17.2 GiB, 97,556 atoms (7.6M edges, 16 R1 tiles) 84.8 GiB of the card's 96 GB: layer-2 conv R 36.9 GiB
-  (5 KB per edge), P 14.8 GiB (2 KB per edge), gR0/gR1 4.1 GiB each, everything else under 5 GiB per owner.
-  At about 11.1 KB per edge the single-card limit is therefore near 105–110k atoms of this density, not
-  150k. Levers: R once per undirected pair (K3, #175: −18 GiB), P per R1 tile instead of graph-sized, R0
-  (no stored R) beyond that.
+  17.2 GiB; 97,556 atoms (7.6M edges, R1 with 16 tiles) 84.8 GiB, mostly the layer-2 conv's R
+  (36.9 GiB, 5 KB per edge) and P (14.8 GiB). Beyond R1's budget the automatic choice runs R0 (no stored
+  R): 195,112 atoms (15.2M edges) take 70.9 GiB and 1.06 s per step (184k atom-steps/s); 390,224 atoms
+  fail with `GaudiOutOfMemory`. So R1 serves up to about 110k atoms of this density and R0 up to an
+  estimated 250k. A failed allocation now raises `GaudiOutOfMemory` (a `MemoryError`, which the batched
+  drivers back off from); the model frees its workspaces (`release_workspace`) and later calls give
+  bitwise the same results. Levers for larger systems: R once per undirected pair (K3, #175), P per R1
+  tile, receiver tiles for R0's edge-sized buffers, several cards (#178).
 
 **Next stages (towards G2 exit and G3):**
 1. The conv receiver passes (the layer-2 one is still about 35% of the device time). Checked 7

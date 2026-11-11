@@ -80,8 +80,11 @@ device recipes (cached on disk for later processes).
   joint (charge/spin) embeddings.
 - No dispersion and no polar or charge/spin inputs. The torch-sim wrapper accepts the model but has not been
   run on a card yet.
-- One card per process. No `release_workspace()` and no per-atom virials yet; `memory_report()` lists the
-  device buffers.
+- One card per process. No per-atom virials yet. `memory_report()` lists the device buffers and
+  `release_workspace()` frees the workspaces.
+- Size: MACE-MP-0 medium fits up to roughly 250k atoms of a dense solid on one 96 GB card (195k atoms:
+  71 GiB, 1.06 s per step). A structure that does not fit raises `turbomace.gaudi.runtime.GaudiOutOfMemory`
+  (a `MemoryError`); the model stays usable, and the batched drivers retry with smaller batches.
 
 Design notes, measurements and the experiments behind the kernels are in `archive/reports/gaudi.md`; the
 ranked speed-up ideas in `archive/reports/gaudi-ideas.md`.

@@ -590,3 +590,30 @@ def test_near_cutoff_dimer(model, cpu_model):
         assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
         es.append(r["energy"])
     assert abs(es[1] - es[2]) < 1e-5  # no jump at the cutoff
+
+
+def test_release_workspace_keeps_results(model):
+    at, z = atoms_of("mp0_ops_108")
+    before = model.compute(at)
+    held = model.memory_report()["total"]
+    freed = model.release_workspace()
+    assert 0 < freed <= held and model.memory_report()["total"] == held - freed
+    after = model.compute(at)
+    assert after["energy"] == before["energy"] and np.array_equal(after["forces"], before["forces"])
+
+
+@pytest.mark.slow
+def test_out_of_memory_leaves_model_usable(model):
+    """A structure too large for the card raises GaudiOutOfMemory (a MemoryError); the buffers grown for it are
+    freed and later calls give the same results."""
+    from turbomace.gaudi.runtime import GaudiOutOfMemory
+
+    at, _ = atoms_of("mp0_ops_108")
+    ref = model.compute(at)
+    big, _ = atoms_of("mp0_97556")
+    with pytest.raises(GaudiOutOfMemory) as err:
+        model.compute(big.repeat((2, 2, 1)))
+    assert isinstance(err.value, MemoryError) and err.value.device_oom
+    out = model.compute(at)
+    assert out["energy"] == ref["energy"] and np.array_equal(out["forces"], ref["forces"])
+    model.release_workspace()
