@@ -47,7 +47,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `timestep` | `0.5` | Time step (fs) |
 | `steps` | `1000` | Total steps (a restart continues up to this step) |
 | `thermostat` | `PILE(tau=100)` | PILE-L with a centroid relaxation time `tau` (fs), or `None` for constant `H_P` |
-| `masses` | `None` | Isotope masses: `{"H": 2.014}` (by symbol or atomic number), one array per walker, or `None` for `atoms.get_masses()` |
+| `masses` | `None` | Isotope masses: `{"H": 2.014}` (by symbol or atomic number; every element must occur in some walker), one array per walker (one array for a single `Atoms`), or `None` for `atoms.get_masses()` |
 | `init` | `"classical"` | `"classical"` starts every bead at the input positions; `"free"` draws the internal modes from the free ring polymer |
 | `initial_beads` | `None` | One `(P, N, 3)` array of bead positions per walker to start from (replaces `init`); the momenta are drawn fresh at `P T`. Used by `rpmd` |
 | `freeze_centroid` | `None` | One boolean `(N, 3)` mask per walker: those centroid coordinates stay fixed (their centroid momentum is removed); for dividing surfaces and centroid free-energy profiles |

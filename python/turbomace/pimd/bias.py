@@ -92,12 +92,19 @@ class DistanceRestraint(CentroidBias):
     """
 
     def __init__(self, i: int, j: int, at, kappa: float, pbc: bool = False):
+        import numbers
+
         from .._validation import positive
 
+        for v in (i, j):
+            if isinstance(v, (bool, np.bool_)) or not isinstance(v, numbers.Integral):
+                raise ValueError(f"i and j must be integer atom indices, got {v!r}")
         if int(i) == int(j) or int(i) < 0 or int(j) < 0:
             raise ValueError("i and j must be two different non-negative atom indices")
         self.i, self.j = int(i), int(j)
         self.at = np.atleast_1d(np.asarray(at, dtype=np.float64))
+        if self.at.ndim != 1 or not (np.isfinite(self.at).all() and (self.at > 0).all()):
+            raise ValueError(f"at must be positive and finite distances (Angstrom), one or one per walker, got {at!r}")
         self.kappa = positive("kappa", kappa)
         self.pbc = bool(pbc)
         self._at = None

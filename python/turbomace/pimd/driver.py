@@ -130,7 +130,9 @@ class PIMDStats:
                                                  ("forces", "neighbours", "propagation", "bias", "io", "total")})
 
 
-def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed):
+def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed,
+              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats):
+    from .._batching import _validate_batch_limits
     from .._validation import count, number
 
     count("beads", beads)
@@ -143,6 +145,43 @@ def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpo
     number("seed", seed, positive=False, integer=True, minimum=0, bool_error="an integer")
     if init not in ("classical", "free"):
         raise ValueError(f"init must be 'classical' or 'free', got {init!r}")
+    _validate_batch_limits(max_atoms=max_atoms)
+    if checkpoint_dir is None and (checkpoint_interval or keep != 1):
+        raise ValueError("checkpoint_interval and keep need checkpoint_dir")
+    for name, v in (("beads_in_trajectory", beads_in_trajectory), ("return_stats", return_stats)):
+        if not isinstance(v, (bool, np.bool_)):
+            raise TypeError(f"{name} must be a boolean, got {v!r}")
+
+
+def _temperatures(temperature, W):
+    """One temperature (K) per structure, as :func:`turbomace.md.md` checks them (positive here)."""
+    temps = np.asarray(temperature, dtype=np.float64)
+    if temps.ndim == 0:
+        temps = np.full(W, float(temps))
+    if temps.shape != (W,):
+        raise ValueError("temperature must be one value or one per structure")
+    if not (np.isfinite(temps).all() and (temps > 0).all()):
+        raise ValueError("temperature must be positive and finite")
+    return temps
+
+
+def _per_structure_masses(masses, items, single):
+    """``masses`` as one entry per structure: ``None``, a dict (its elements checked against the structures), or one
+    array per structure (one array alone is accepted for a single ``ase.Atoms``) (#98)."""
+    from .state import check_mass_elements
+
+    W = len(items)
+    if masses is None:
+        return [None] * W
+    if isinstance(masses, dict):
+        check_mass_elements(masses, items)
+        return [masses] * W
+    if single and np.ndim(masses) == 1 and not isinstance(masses[0], (list, tuple, np.ndarray)):
+        return [masses]
+    if isinstance(masses, (str, bytes)) or not hasattr(masses, "__len__") or len(masses) != W or \
+            any(np.ndim(m) != 1 for m in masses):
+        raise ValueError(f"masses must be None, a dict, or one array of atom masses per structure ({W})")
+    return list(masses)
 
 
 def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5, steps: int = 1000,
@@ -170,7 +209,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         PILE-L (default ``PILE(tau=100)``, tau in fs) or ``None`` for constant ``H_P``.
     masses : None, dict or sequence of arrays
         ``None``: ``atoms.get_masses()`` (honours ``atoms.set_masses``); ``{symbol or Z: amu}``: isotope masses by
-        element (for every walker); one array per walker: every atom's mass. The atomic numbers, and so the
+        element (for every walker; every element must occur in some walker); one array per walker (or one array
+        for a single ``ase.Atoms``): every atom's mass. The atomic numbers, and so the
         potential, are unchanged.
     seed : int
         Seed of the initial momenta and the thermostat noise.
@@ -192,9 +232,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     checkpoint_dir : path, optional
         Write checkpoints and per-walker logs here; if it holds a checkpoint the run resumes from it.
     checkpoint_interval : int
-        Checkpoint every this many steps (and at the end) when ``checkpoint_dir`` is set.
+        Checkpoint every this many steps (and at the end); needs ``checkpoint_dir``.
     keep : int
-        Checkpoints kept.
+        Checkpoints kept; a value other than 1 needs ``checkpoint_dir``.
     structure_ids : sequence of int, optional
         Stable ids, one per structure (default ``0 .. W-1``), as in :func:`turbomace.md.md`: the noise of a walker
         depends on its id, not on its position in the call, and checkpoint logs are filed under it.
@@ -222,6 +262,24 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     PIMDResult or list of PIMDResult
         One per structure, in input order (one for a single ``ase.Atoms``); with ``return_stats``, ``(results,
         stats)``.
+
+    Raises
+    ------
+    ValueError
+        For no structures, a structure periodic along some directions only or with a singular cell, a ``beads``,
+        ``keep`` or ``max_atoms`` that is not a positive integer, negative or non-integer ``steps``, a ``timestep``
+        that is not positive and finite, a ``log_interval`` below 1, negative intervals, a ``temperature`` that is
+        not positive and finite or not one value or one per structure, ``masses`` that are not ``None``, a dict of
+        element symbols or atomic numbers present in the structures, or one positive array per structure,
+        ``checkpoint_interval`` or ``keep`` without ``checkpoint_dir``, a checkpoint beyond ``steps`` or written
+        with a different configuration, repeated ``structure_ids``, or malformed ``initial_beads`` or
+        ``freeze_centroid``.
+    TypeError
+        For a ``thermostat`` that is not :class:`PILE` or ``None``, a ``bias`` that is not a
+        :class:`~turbomace.pimd.bias.CentroidBias`, or a ``beads_in_trajectory`` or ``return_stats`` that is not a
+        boolean.
+    NotImplementedError
+        For a polar model or a model on the Metal backend.
     """
     import torch
 
@@ -230,16 +288,15 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     items, single = _structure_list(structures)
     if not items:
         raise ValueError("no structures")
-    _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed)
+    _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed,
+              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats)
     thermostat = check_thermostat(thermostat)
     if bias is not None and not isinstance(bias, CentroidBias):
         raise TypeError(f"bias must be a turbomace.pimd CentroidBias, got {bias!r}")
     tm = model if hasattr(model, "compute_torch") else as_model(model)
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     W = len(items)
-    temps = np.broadcast_to(np.asarray(temperature, dtype=np.float64), (W,)).copy()
-    if not (np.isfinite(temps).all() and (temps > 0).all()):
-        raise ValueError("temperature must be positive and finite")
+    temps = _temperatures(temperature, W)
     ids = np.arange(W) if structure_ids is None else np.asarray(structure_ids, dtype=np.int64)
     pbc = []
     for i, at in enumerate(items):
@@ -249,8 +306,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         if at.pbc.all() and abs(np.linalg.det(at.cell.array)) < 1e-12:
             raise ValueError(f"structure {i} is periodic with a singular cell")
         pbc.append(bool(at.pbc.all()))
-    mlist = [resolve_masses(at, masses if isinstance(masses, dict) or masses is None else masses[i])
-             for i, at in enumerate(items)]
+    mlist = [resolve_masses(at, m) for at, m in zip(items, _per_structure_masses(masses, items, single))]
     state = RingPolymerState.build([at.positions for at in items], [at.numbers for at in items], mlist,
                                    np.array([at.cell.array for at in items]), pbc, ids, temps, int(beads), dev)
     if initial_beads is not None:
@@ -621,6 +677,9 @@ class _Run:
             getattr(st, name).copy_(torch.as_tensor(arrays[name], device=dev))
         st.image = torch.as_tensor(arrays["image"], device=dev)
         st.step = int(meta["step"])
+        if st.step > self.config.steps:
+            raise ValueError(f"the checkpoint in {path.parent} is at step {st.step}, beyond steps={self.config.steps}; "
+                             "pass at least that many steps to continue, or use a new checkpoint_dir")
         self.state = st
         self.n_t.fill_(st.step)
         for wid, step in failed.items():

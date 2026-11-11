@@ -6,6 +6,20 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: argument checks (#98)
+
+- **`masses`:** one array is accepted for a single `ase.Atoms`. A wrong number of arrays raises a `ValueError`
+  naming the expected count (it was an `IndexError`, or extra entries were ignored). An unknown dict key raises a
+  `ValueError` naming the valid keys (it was a `KeyError` for `"D"`). An element that no structure contains raises
+  too, since a typo would silently keep the light isotope. `isotope_free_energy` checks its dicts the same way.
+- **`pimd`:** `temperature` must be one value or one per structure, as in `md`. `max_atoms` must be a positive
+  integer or `None` (the md/relax contract). `checkpoint_interval` and `keep` need `checkpoint_dir`. A checkpoint
+  beyond `steps` raises, instead of returning more steps than asked. `beads_in_trajectory` and `return_stats` must
+  be booleans. The docstring has a Raises section, like `md`'s.
+- **`DistanceRestraint`** takes integer atom indices only (`1.5` was truncated), and positive, finite `at`.
+- **`UmbrellaWindows`** needs a positive integer `stride` and finite centres. `write()` checks that `cv` is one of
+  the `ARG` of the template's `PRINT` to `{DIR}/COLVAR`, instead of failing in `umbrella_pmf` after the run.
+
 ### Path-integral MD: the top-level namespace is the user API (#101)
 
 - **`turbomace.pimd.__all__`** keeps 24 names: the drivers (`pimd`, `umbrella`, `isotope_free_energy`, `rpmd`,

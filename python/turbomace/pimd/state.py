@@ -163,6 +163,31 @@ class RingPolymerState:
                    image=torch.zeros((int(offsets[-1]), 3), dtype=torch.int64, device=device))
 
 
+def mass_key(key) -> int:
+    """Atomic number of a ``masses`` dict key: an element symbol or an atomic number (``ValueError`` otherwise)."""
+    from ase.data import atomic_numbers, chemical_symbols
+
+    if isinstance(key, str):
+        if key not in atomic_numbers or key == "X":
+            raise ValueError(f"masses keys are element symbols or atomic numbers ({{'H': 2.014}} for deuterium), "
+                             f"got {key!r}")
+        return atomic_numbers[key]
+    if isinstance(key, (bool, np.bool_)) or not isinstance(key, (int, np.integer)) or \
+            not 0 < int(key) < len(chemical_symbols):
+        raise ValueError(f"masses keys are element symbols or atomic numbers ({{'H': 2.014}} for deuterium), "
+                         f"got {key!r}")
+    return int(key)
+
+
+def check_mass_elements(masses: dict, structures):
+    """``ValueError`` if an isotope-mass dict names an element that none of ``structures`` contains (a typo would
+    silently keep the light isotope)."""
+    present = set(np.concatenate([np.asarray(at.numbers) for at in structures]).tolist())
+    for key in masses:
+        if mass_key(key) not in present:
+            raise ValueError(f"masses has an entry for {key!r}, an element no structure contains")
+
+
 def resolve_masses(atoms, masses):
     """Masses (amu) of one structure: ``None`` takes ``atoms.get_masses()`` (which honours ``atoms.set_masses``), a
     ``{symbol or atomic number: mass}`` dict replaces the masses of those elements (isotope substitution), and an
@@ -171,13 +196,10 @@ def resolve_masses(atoms, masses):
     if masses is None:
         out = base
     elif isinstance(masses, dict):
-        from ase.data import atomic_numbers
-
         out = base.copy()
         z = atoms.numbers
         for key, m in masses.items():
-            zk = atomic_numbers[key] if isinstance(key, str) else int(key)
-            out[z == zk] = float(m)
+            out[z == mass_key(key)] = float(m)
     else:
         out = np.asarray(masses, dtype=np.float64)
         if out.shape != base.shape:

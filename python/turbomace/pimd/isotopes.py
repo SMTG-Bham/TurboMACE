@@ -27,7 +27,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .. import units
-from .state import resolve_masses
+from .state import check_mass_elements, resolve_masses
 from .statistics import mean_and_error
 
 __all__ = ["IsotopeTI", "isotope_free_energy", "mass_path"]
@@ -137,6 +137,9 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
         temperature = float(temperature)
     except TypeError:
         raise ValueError("isotope_free_energy takes one temperature") from None
+    for m in (masses, initial_masses):
+        if isinstance(m, dict):
+            check_mass_elements(m, [atoms])
     m0 = resolve_masses(atoms, initial_masses)
     m1 = resolve_masses(atoms, masses)
     lam, wts = gauss_legendre(points)

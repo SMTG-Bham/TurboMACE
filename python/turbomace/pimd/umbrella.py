@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from .analysis import free_energy_profile, harmonic_bias, read_colvar
-from .plumed import PlumedBias, validate_input
+from .plumed import PlumedBias, parse_input, validate_input
 
 __all__ = ["PROTON_TRANSFER_TEMPLATE", "UmbrellaWindows", "umbrella", "umbrella_pmf"]
 
@@ -63,11 +63,15 @@ class UmbrellaWindows:
         self.kappa = np.broadcast_to(np.asarray(kappa, dtype=np.float64), self.centres.shape).copy()
         if self.centres.ndim != 1 or len(self.centres) == 0:
             raise ValueError("centres must be a non-empty sequence")
-        if not (self.kappa > 0).all():
-            raise ValueError("kappa must be positive")
+        if not np.isfinite(self.centres).all():
+            raise ValueError("centres must be finite")
+        if not (np.isfinite(self.kappa).all() and (self.kappa > 0).all()):
+            raise ValueError("kappa must be positive and finite")
+        from .._validation import count
+
         self.run_dir = Path(run_dir).absolute()
         self.cv = cv
-        self.stride = int(stride)
+        self.stride = count("stride", stride)
         for key in ("{AT}", "{KAPPA}", "{DIR}"):
             if key not in template:
                 raise ValueError(f"the template has no {key} placeholder")
@@ -109,6 +113,11 @@ class UmbrellaWindows:
             info = validate_input(text)
             if str(self.colvar(k)) not in info["prints"]:
                 raise ValueError("the template must PRINT the CV to {DIR}/COLVAR")
+            args = [a for name, _, keys, _, _ in parse_input(text)
+                    if name == "PRINT" and keys.get("FILE") == str(self.colvar(k)) for a in keys["ARG"].split(",")]
+            if self.cv not in args:
+                raise ValueError(f"cv={self.cv!r} is not among the ARG of the template's PRINT to {{DIR}}/COLVAR "
+                                 f"({', '.join(args)})")
             p = d / "plumed.dat"
             if p.exists() and p.read_text() != text:
                 raise ValueError(f"{p} differs from the template's window; use a new run_dir")

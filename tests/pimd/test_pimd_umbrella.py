@@ -123,6 +123,14 @@ def test_windows_write_absolute_inputs(tmp_path):
         other.write()
     with pytest.raises(ValueError, match="placeholder"):
         UmbrellaWindows("RESTRAINT ARG=x AT=1 KAPPA=1", [0.0], 1.0, tmp_path)
+    # argument checks (#98)
+    with pytest.raises(ValueError, match="stride"):
+        UmbrellaWindows.proton_transfer(0, 1, 2, [0.0], 4.0, tmp_path / "s", stride=0)
+    with pytest.raises(ValueError, match="finite"):
+        UmbrellaWindows.proton_transfer(0, 1, 2, [0.0, np.nan], 4.0, tmp_path / "n")
+    template = UmbrellaWindows.proton_transfer(0, 1, 2, [0.0], 4.0, tmp_path / "t").template
+    with pytest.raises(ValueError, match="cv='x'"):
+        UmbrellaWindows(template, [0.0], 4.0, tmp_path / "cv", cv="x").write()
 
 
 def _has_plumed():

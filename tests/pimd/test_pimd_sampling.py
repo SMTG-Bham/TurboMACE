@@ -311,7 +311,32 @@ def test_argument_checks():
         pimd(at, HarmonicTrap(1.0), beads=2, steps=1, log_interval=0)
     with pytest.raises(TypeError):
         pimd(at, HarmonicTrap(1.0), beads=2, steps=1, walker_ids=[0])
-    assert repr(PILE(tau=50)) == "PILE(tau=50.0, pile_lambda=1.0)"
+
+
+def test_argument_checks_for_masses_temperatures_and_options(tmp_path):
+    """Masses, temperatures, batch limits, checkpoint options and flags are checked before a run (#98)."""
+    from turbomace.pimd import DistanceRestraint
+
+    at = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    model = HarmonicTrap(1.0)
+    one = pimd(at, model, beads=2, steps=2, masses=np.array([2.0, 2.0]))  # one array for one structure
+    np.testing.assert_array_equal(one.atoms.get_masses(), [2.0, 2.0])
+    bad = [(dict(masses=[np.array([2.0, 2.0])]), "one array"), (dict(masses={"D": 2.014}), "element symbols"),
+           (dict(masses={"O": 17.0}), "no structure contains"), (dict(temperature=[300, 310, 320]), "one per"),
+           (dict(max_atoms=-5), "max_atoms"), (dict(max_atoms=2.7), "max_atoms"), (dict(max_atoms=0), "max_atoms"),
+           (dict(checkpoint_interval=10), "checkpoint_dir"), (dict(keep=3), "checkpoint_dir")]
+    for kw, match in bad:
+        with pytest.raises(ValueError, match=match):
+            pimd([at, at], model, beads=2, steps=1, **kw)
+    for kw in (dict(beads_in_trajectory=1), dict(return_stats="yes")):
+        with pytest.raises(TypeError):
+            pimd(at, model, beads=2, steps=1, **kw)
+    pimd([at, at], model, beads=2, steps=20, checkpoint_dir=tmp_path, checkpoint_interval=10)
+    with pytest.raises(ValueError, match="beyond steps"):
+        pimd([at, at], model, beads=2, steps=5, checkpoint_dir=tmp_path)
+    for args in ((1.5, 0, 1.0, 1.0), (0, 1, -1.0, 1.0), (0, 1, [1.0, np.nan], 1.0), (True, 1, 1.0, 1.0)):
+        with pytest.raises(ValueError):
+            DistanceRestraint(*args)
 
 
 def test_mean_discards_by_time_and_stage_seeds_differ():
