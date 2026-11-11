@@ -48,6 +48,27 @@ and stress.
   runtime issues.
 
 ### BlueBEAR (Linux, A100)
+BlueBEAR is the University of Birmingham's HPC cluster. Follow HPC computing etiquette there.
+- **Login nodes: keep computation low.** Use a login node only for Slurm commands (`sbatch`, `squeue`, `sacct`,
+  `scancel`, `sinfo`, `sacctmgr`), reading and editing small files, and light local git.
+  - **Nothing there may run longer than 15 minutes.**
+  - **Not on a login node:** builds, `pip`, `pytest`, Python scripts, compilers, recursive `grep`/`find` over large
+    trees, network git and `gh`.
+  - **Polling:** check a job's state at most every 2 minutes, and leave no watcher loops running on a login node.
+  - **Why:** the admins suspend processes that use significant login-node resources; this happened to a Claude Code
+    session in November 2026.
+- **Heavy compute goes to the right queue**, as an `sbatch` script, with several checks batched into one job.
+  Explore the options with `sacctmgr show assoc user=$USER format=account,qos` and
+  `sacctmgr show qos format=name,maxwall,maxtrespu`. For a typical project account (November 2026):
+
+  | QOS | Time limit | Per-user limit | Use |
+  | --- | --- | --- | --- |
+  | `bbshort` | 10 min | — | Quick checks (give no `--partition`: it rejects `icelake-shared`) |
+  | `bbdefault` | 10 days | 1,344 CPUs, 6 TB | CPU work (`--partition=icelake-shared`) |
+  | `bbgpu` | 2 days | 2 GPUs, 36 CPUs | GPU work (`--partition=icelake-gpua100_80-shared`, an A100 80 GB) |
+  | `bbondemand` | 10 h | — | Interactive / Open OnDemand |
+
+  Request only the memory a job needs: large requests wait much longer to start.
 - **Modules:** `source scripts/cluster/env.sh` (bear-apps 2024a: CUDA 12.6.0, CMake, OpenBLAS, PyTorch 2.7.1
   CUDA). Torch, CUDA and OpenBLAS must come from BEAR Apps, not pip. Do not `module purge` without reloading
   `bear-apps/2024a/live`.
