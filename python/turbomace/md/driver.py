@@ -21,6 +21,7 @@ The dynamics is an ensemble object (:mod:`turbomace.md.ensembles`: ``NVE()``, ``
 from __future__ import annotations
 
 import math
+import os
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -31,7 +32,7 @@ import torch
 
 from .._batching import (_atom_budget, _dispersion_charges, _dispersion_inputs, _element_groups, _halved_budget,
                          _is_cuda_oom, _structure_list, _validate_batch_limits)
-from .._driver_graph import build_graph, graph_inputs
+from .._driver_graph import EngineReserve, build_graph, graph_inputs
 from .._segsum import Segments
 from ..neighbors import skin_bound
 from . import integrators as integ
@@ -446,9 +447,12 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
     stats = MDStats()
     results: list = [None] * len(items)
     t0 = time.perf_counter()
-    for elements, part in _element_groups(tm, dev, items):
-        tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
-        _run(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats)
+    try:
+        for elements, part in _element_groups(tm, dev, items):
+            tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
+            _run(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats)
+    finally:
+        EngineReserve(tm, dev).close()  # later calls of the model plan without the snapshots' reservation
     stats.wall = time.perf_counter() - t0
     out = results[0] if single else results
     return (out, stats) if return_stats else out
@@ -481,6 +485,9 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     log_every, traj_every = cfg["log_interval"], cfg["traj_interval"]
     f64 = torch.float64
     sync_max = _sync_interval(kind)
+    # #114: large batches keep room for the snapshots of speculative chunks of at least this many steps (the engine
+    # plans around it instead of filling the device; 16M atoms had 1 GiB free beside the workspace, chunks of 1-2 steps)
+    reserve, res_steps = EngineReserve(tm, dev), _reserve_steps(sync_max)
     # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
     # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph)
     virial_always = kind == "cuda"
@@ -503,6 +510,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         virial = virial or (virial_always and b.any_periodic)
         if out is not None:
             kw["out"] = (out[0], out[1], out[2] if virial else None)
+        reserve.update(b, b.n_atoms, _SNAP_BYTES * b.n_atoms * res_steps)
         res = tm.compute_torch(b.pos, b.species, b.system32, *edges, b.S, nl["version"], forces=True, virial=virial,
                                **kw)
         b.energy, b.forces = res["energy"], res["forces"]
@@ -686,7 +694,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         plan_k = 1      # chunk length planned at the last sync
         last_sync = (b.step, 0.0, b.step)  # (step, bound) at the last sync, and the last rebuild step
         # chunk length limited by the device memory its snapshots need (large systems: 16M atoms had 1 GiB free)
-        kcap = _snapshot_cap(b, sync_max) if speculate else 1
+        kcap = _snapshot_cap(b, sync_max, res_steps if reserve.active(b.n_atoms) else 0) if speculate else 1
         graph_single = _graph_single_on()
         sg, sg_on = None, (speculate and _step_graph_on(kind) and not varies_cell and not stateful
                            and all(c.graph_safe for c in cfg["ensemble"].components))
@@ -1023,15 +1031,31 @@ def _step_graph_on(kind):
     return kind == "cuda" and not os.environ.get("TM_MD_GRAPH", "").strip().startswith("0")
 
 
-def _snapshot_cap(b, sync_max):
+def _snapshot_cap(b, sync_max, reserved=0):
     """Most steps a speculative chunk (and the step graphs' snapshot ring) may take for batch ``b``: each step keeps a
     copy of positions, velocities and forces (9 float64 per atom), and a quarter of the device's free memory (counting
     torch's cached blocks) is what the copies may use. 16.1M atoms had 1 GiB free beside the engine's workspace: a
     chunk of 3 steps ran out of memory (the 'third md() call' of the W1 close-out was the first call with more than 2
-    steps), where the chunk length makes no difference to the trajectory (``TM_MD_SYNC``)."""
+    steps), where the chunk length makes no difference to the trajectory (``TM_MD_SYNC``). With an engine reservation
+    (#114, ``reserved`` steps) the chunk may also use what the engine left free for it, less 512 MiB."""
     if b.pos.device.type != "cuda":
         return sync_max
-    return max(1, min(sync_max, int(0.25 * _free_device_bytes(b.pos.device) // (72 * b.n_atoms))))
+    free = _free_device_bytes(b.pos.device)
+    k = int(0.25 * free // (_SNAP_BYTES * b.n_atoms))
+    if reserved:
+        k = max(k, min(reserved, int((free - (512 << 20)) // (_SNAP_BYTES * b.n_atoms))))
+    return max(1, min(sync_max, k))
+
+
+_SNAP_BYTES = 72  # device bytes per atom and step of a speculative chunk's snapshots (positions, velocities, forces)
+
+
+def _reserve_steps(sync_max):
+    """Chunk length the engine keeps room for on large batches (#114): 4 steps, at most ``sync_max``;
+    ``TM_MD_RESERVE_STEPS=n`` sets it (0: no reservation, the chunk takes what the engine leaves, as before)."""
+    v = os.environ.get("TM_MD_RESERVE_STEPS", "").strip()
+    n = int(v) if v else 4
+    return max(0, min(n, sync_max)) if sync_max > 1 else 0
 
 
 def _free_device_bytes(device):
