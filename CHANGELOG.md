@@ -4,6 +4,23 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### First call of very large systems: pinned host keep prepared beside the call (`cuda-first-115`, #115)
+
+- The host keep's pinned buffer (59 GiB at 10.0M atoms) used to be allocated, first-touched and registered before the
+  first call started (about 3.3 s). It is now allocated at once but touched and registered with `cudaHostRegister` in
+  1 GiB chunks (`TM_HK_CHUNK_MB`) on a background thread (`hk_prog`, up to 16 touch threads, touching chunk k + 1
+  while chunk k registers) while the call runs; each copy to or from the buffer first waits for its slice
+  (`hk_wait`). A chunk that cannot be registered leaves the rest pageable (the copies still work). `TM_DEBUG` prints
+  the touch and register times and how long copies waited. `TM_HK_PROGRESSIVE=0` restores the whole-buffer
+  preparation (A/B). Results are bit-identical (`test_host_keep_prepared_beside_the_call_is_bit_identical`).
+- MACE-OMAT-0 medium fp32 on an A100 80 GB, three calls in one process: 10.0M atoms first call 29.19 -> 28.24 s
+  against 25.7 s for later calls (+13.6% -> +10%; copies waited 0.00 s, registration 3.33 s beside the call). 24.1M
+  atoms was already within the issue's 10% (85.2 s against 80.0 s).
+- What is left of the first call at 10.0M atoms (28.9 s against 25.6 s, job 61476011) is per-process work, not
+  planning: the choosers take 4 ms; model preparation (spline tables 0.55 s, kernel loading) 0.9 s, the arena's
+  `cudaMalloc` (47 GiB) 0.62 s, the first GPU neighbour list 0.5 s more than later ones, Python setup 0.3 s. The
+  issue's 5% at 10M needs those off the first call (open in `TODO.md`).
+
 ### Monte-Carlo barostat without a virial (`md-mcbarostat-117`, #117)
 
 - `turbomace.md.MonteCarloBarostat(pressure, interval=25, max_dv=0.01, adapt=True)` (`md/montecarlo.py`):
