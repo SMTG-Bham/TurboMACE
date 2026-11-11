@@ -355,7 +355,7 @@ coefficients per edge.
         namespace (#101; done 11 November), trajectories on disk, callback and replica averages (#102),
         umbrella resume from the run directory (#99), `PlumedBias` log-file collisions (#100; done 11 November),
         argument checks (#98; done 11 November), ASE constraints and input momenta (#97; done 11 November),
-        restarts after a failed walker (#96).
+        restarts after a failed walker (#96; done 11 November).
   - [ ] Merge `main` into `pimd` and open the pull request (#147; `pimd` was 33 ahead and 116 behind `origin/main`).
   - [ ] Stage 4 left: isotropic path-integral NPT with a documented barostat and centroid-virial pressure, after
         validating the bias strain term (#65); general collective-variable dividing surfaces for RPMD rates (#66;

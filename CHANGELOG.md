@@ -6,6 +6,18 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: restarts after a failed walker (#96)
+
+- **Per-walker biases after a failure:** a restart told the bias only the surviving walkers, so per-walker data
+  were matched by position. A `DistanceRestraint` with one `at` per walker raised `ValueError`, and `PlumedBias`
+  raised `IndexError`. Biases now get an `alive` mask over the call's walkers on `setup` and `restore`, so every
+  survivor keeps its own value or input.
+- **Reusable `PlumedBias`:** `drop` changed the caller's `inputs` and `logs`, so a `PlumedBias` could not drive
+  another call after a walker failed. It now keeps per-run copies.
+- **Failed walkers across restarts:** the checkpoint stores a failed walker's last bead positions and momenta. After
+  a restart its `beads` and `bead_momenta` are the failure state, not the input positions and zeros. Its `atoms`
+  carry the masses used, with or without a restart.
+
 ### Path-integral MD: argument checks (#98)
 
 - **`masses`:** one array is accepted for a single `ase.Atoms`. A wrong number of arrays raises a `ValueError`

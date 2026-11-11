@@ -45,8 +45,11 @@ class CentroidBias:
         """JSON record for the run configuration (a restart refuses a different one)."""
         return {"type": type(self).__name__}
 
-    def setup(self, state, timestep_fs: float, restart: bool = False) -> None:
-        pass
+    def setup(self, state, timestep_fs: float, restart: bool = False, alive=None) -> None:
+        """Prepare a run over ``state``'s walkers. ``alive`` (a restart after failures) is a boolean mask over the
+        call's original walkers, whose ``True`` entries are ``state``'s walkers in order; per-walker data given to
+        the constructor are indexed by the original walkers (#96). The constructor's arguments are not changed,
+        so one bias can drive several calls."""
 
     def evaluate(self, step: int, state, checkpoint: bool = False, centroids=None):
         """``(energy [W], force on each centroid [A, 3], dB/dstrain [W, 3, 3] or None)`` on the device. A host-side
@@ -63,15 +66,31 @@ class CentroidBias:
     def snapshots(self) -> dict:
         return {}
 
-    def restore(self, files: dict, sizes: dict, step: int, state, timestep_fs: float = None) -> None:
-        """Resume at checkpoint ``step``: a stateless bias only sets itself up again."""
-        self.setup(state, timestep_fs, restart=True)
+    def restore(self, files: dict, sizes: dict, step: int, state, timestep_fs: float = None, alive=None) -> None:
+        """Resume at checkpoint ``step`` (``alive`` as in :meth:`setup`): a stateless bias only sets itself up
+        again."""
+        self.setup(state, timestep_fs, restart=True, alive=alive)
 
     def drop(self, walkers) -> None:
-        pass
+        """Stop the walkers at positions ``walkers`` of the current run."""
 
     def close(self) -> None:
         pass
+
+
+def original_walkers(n: int, state, alive, what: str):
+    """``(number of original walkers, indices of state's walkers among them)`` for per-walker data of length ``n``
+    (1 means shared); ``ValueError`` naming ``what`` if ``n`` matches neither."""
+    if alive is None:
+        total, idx = state.W, np.arange(state.W)
+    else:
+        alive = np.asarray(alive, dtype=bool)
+        total, idx = len(alive), np.nonzero(alive)[0]
+        if len(idx) != state.W:
+            raise ValueError(f"alive marks {len(idx)} walkers for a state of {state.W}")
+    if n not in (1, total):
+        raise ValueError(f"{what} must have one value or one per walker ({total}), got {n}")
+    return total, idx
 
 
 class DistanceRestraint(CentroidBias):
@@ -115,14 +134,13 @@ class DistanceRestraint(CentroidBias):
         return {"type": "DistanceRestraint", "i": self.i, "j": self.j, "at": self.at.tolist(), "kappa": self.kappa,
                 "pbc": self.pbc}
 
-    def setup(self, state, timestep_fs, restart=False):
+    def setup(self, state, timestep_fs, restart=False, alive=None):
         import torch
 
         if (state.counts() <= max(self.i, self.j)).any():
             raise ValueError("a walker has fewer atoms than the restraint's indices")
-        if len(self.at) not in (1, state.W):
-            raise ValueError(f"at must have one value or one per walker ({state.W}), got {len(self.at)}")
-        at = np.ascontiguousarray(np.broadcast_to(self.at, (state.W,)))
+        total, idx = original_walkers(len(self.at), state, alive, "at")
+        at = np.ascontiguousarray(np.broadcast_to(self.at, (total,))[idx])
         self._at = torch.as_tensor(at, dtype=torch.float64, device=state.device)
 
     def evaluate(self, step, state, checkpoint=False, centroids=None):

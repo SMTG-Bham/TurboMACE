@@ -432,9 +432,11 @@ print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~
 - **Batching:** splitting into microbatches leaves trajectories unchanged bit for bit. Running a walker beside
   others changes only the rounding of the normal-mode products.
 - **Failures:** a walker whose energy or forces become non-finite stops and is marked `failed`, and the other
-  walkers continue. Its `atoms` are the input structure (as in `md`), its `beads` the positions at which the model
-  (or the bias) returned the non-finite value, its `energy` NaN, and `steps` counts the steps completed before
-  that.
+  walkers continue. Its `atoms` are the input structure (as in `md`) with the masses used, its `beads` and
+  `bead_momenta` the state at which the model (or the bias) returned the non-finite value, its `energy` NaN, and
+  `steps` counts the steps completed before that. The checkpoint keeps these, so a restarted run returns the same
+  result for the failed walker, and a per-walker bias (one `at` per walker, or one PLUMED input per walker) keeps
+  each surviving walker's own value. A bias object is not changed by a run, so one can drive several calls.
 - **Fewer host syncs:** on CUDA the half steps replay as CUDA graphs. Without a host-side bias, steps run in
   speculative chunks of up to `TM_PIMD_SYNC` steps (default 16 on CUDA, 1 on the CPU) with one host sync each. A
   chunk in which a step needed a neighbour-list rebuild or met a non-finite value goes back to its start, takes

@@ -13,7 +13,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap, OOMOnce, state_from
+from support.pimd_helpers import HarmonicTrap, NaNLater, OOMOnce, state_from
 from turbomace import units
 from turbomace.pimd import PILE, DistanceRestraint, PlumedBias, pimd, read_colvar
 from turbomace.pimd.plumed import parse_input, plumed_kernel, validate_input
@@ -256,6 +256,29 @@ PRINT ARG=d1 FILE={tmp_path}/COLVAR
             x[a, c] -= 2 * h
             em = energy_forces(x, cell)[0]
             assert F[a, c] == pytest.approx(-(ep - em) / (2 * h), abs=1e-6)
+
+
+@needs_plumed
+def test_plumed_restart_after_a_failed_walker_and_reuse(tmp_path):
+    """After a walker fails, a restart gives PLUMED the surviving walkers' own inputs, and one PlumedBias drives
+    several calls: dropping a failed walker leaves the inputs it was given unchanged (#96)."""
+    walkers = [Atoms("H2", positions=[[0, 0, 0], [0.5, 0, 0]]), Atoms("HeH", positions=[[0, 0, 0], [0.5, 0, 0]]),
+               Atoms("H2", positions=[[0, 0, 0], [0, 0.5, 0]])]
+    kw = dict(beads=3, seed=1, log_interval=5)
+    for d in ("a", "b"):
+        (tmp_path / d).mkdir()
+    ref_bias = PlumedBias(_write_inputs(tmp_path / "a", [0.5, 0.6, 0.7], 1.0))
+    ref = pimd(walkers, NaNLater(after=10), steps=40, bias=ref_bias, **kw)
+    bias = PlumedBias(_write_inputs(tmp_path / "b", [0.5, 0.6, 0.7], 1.0))
+    inputs = list(bias.inputs)
+    first = pimd(walkers, NaNLater(after=10), steps=30, bias=bias, checkpoint_dir=tmp_path / "ck",
+                 checkpoint_interval=10, **kw)
+    assert [r.failed for r in first] == [False, True, False] and bias.inputs == inputs
+    again = pimd(walkers, NaNLater(after=10 ** 9), steps=40, bias=bias, checkpoint_dir=tmp_path / "ck", **kw)
+    assert [r.failed for r in again] == [False, True, False]
+    np.testing.assert_array_equal(again[1].beads, ref[1].beads)
+    for w in (0, 2):
+        np.testing.assert_allclose(again[w].beads, ref[w].beads, rtol=0, atol=1e-10)
 
 
 @needs_plumed

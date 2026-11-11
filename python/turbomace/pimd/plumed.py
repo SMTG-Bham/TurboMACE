@@ -54,7 +54,7 @@ from pathlib import Path
 import numpy as np
 
 from .._warn import TurboMACEWarning
-from .bias import CentroidBias
+from .bias import CentroidBias, original_walkers
 
 __all__ = ["PLUMED_EV_KJMOL", "PLUMED_TESTED", "PlumedBias", "parse_input", "plumed_kernel", "validate_input"]
 
@@ -305,6 +305,7 @@ class PlumedBias(CentroidBias):
         self.kernel_path = kernel or plumed_kernel()
         self.contexts = []
         self.files = []
+        self._inputs, self._logs = [], []  # this run's walkers; drop() leaves inputs and logs as given (#96)
         self.pending = None
         self.bad = []
         self.last_update = None
@@ -312,11 +313,12 @@ class PlumedBias(CentroidBias):
         self._validated = None
 
     # ------------------------------------------------------------------ description and checks
-    def _validate(self, temperatures=None):
+    def _validate(self, temperatures=None, walkers=None):
+        """Check every input (``temperatures``: of the original walkers ``walkers``, default all)."""
+        walkers = range(len(self.inputs)) if walkers is None else walkers
+        temp = {} if temperatures is None else {int(w): float(t) for w, t in zip(walkers, temperatures)}
         texts = [p.read_text() for p in self.inputs]
-        info = [validate_input(t, allow_metad=True,
-                               temperature=None if temperatures is None else float(temperatures[w]))
-                for w, t in enumerate(texts)]
+        info = [validate_input(t, allow_metad=True, temperature=temp.get(w)) for w, t in enumerate(texts)]
         seen = {}
         for w, d in enumerate(info):
             for f in d["files"] + [str(self.logs[w])]:
@@ -366,11 +368,19 @@ class PlumedBias(CentroidBias):
                 "binding_version": self.versions["binding"]}
 
     # ------------------------------------------------------------------ lifecycle
-    def setup(self, state, timestep_fs, restart=False):
-        if len(self.inputs) != state.W:
-            raise ValueError(f"PlumedBias has {len(self.inputs)} inputs for {state.W} walkers")
-        _, info = self._validate(state.temperature.cpu().numpy())
-        self.files = info
+    def _walkers(self, state, alive):
+        total = state.W if alive is None else len(alive)
+        if len(self.inputs) != total:
+            raise ValueError(f"PlumedBias has {len(self.inputs)} inputs for {total} walkers")
+        return original_walkers(len(self.inputs), state, alive, "inputs")[1]
+
+    def setup(self, state, timestep_fs, restart=False, alive=None):
+        walkers = self._walkers(state, alive)
+        _, info = self._validate(state.temperature.cpu().numpy(), walkers)
+        self.files = [info[w] for w in walkers]
+        self._inputs = [self.inputs[w] for w in walkers]
+        self._logs = [self.logs[w] for w in walkers]
+        self.pending, self.bad = None, []
         masses = state.masses.cpu().numpy()
         cells = state.cells.cpu().numpy()
         kts = state.kt().cpu().numpy()
@@ -380,7 +390,7 @@ class PlumedBias(CentroidBias):
             for w in range(state.W):
                 a0, a1 = state.offsets[w], state.offsets[w + 1]
                 self.contexts.append(_Context(a1 - a0, masses[a0:a1], cells[w] if state.pbc[w] else None, kts[w],
-                                              timestep_fs, self.inputs[w], self.logs[w], restart, self.kernel_path))
+                                              timestep_fs, self._inputs[w], self._logs[w], restart, self.kernel_path))
         except Exception:
             self.close()
             raise
@@ -429,13 +439,15 @@ class PlumedBias(CentroidBias):
                     out[f"walker{w}_metad{j}"] = f
         return out
 
-    def restore(self, files, sizes, step, state, timestep_fs=None):
+    def restore(self, files, sizes, step, state, timestep_fs=None, alive=None):
         """Restore the output files of checkpoint ``step`` and restart PLUMED from them (module docstring)."""
         import shutil
 
         from .checkpoint import truncate_outputs
 
-        _, info = self._validate(state.temperature.cpu().numpy())
+        walkers = self._walkers(state, alive)
+        _, info = self._validate(state.temperature.cpu().numpy(), walkers)
+        info = [info[w] for w in walkers]  # positions as in the checkpoint's snapshot names
         hills = {}
         for w, d in enumerate(info):
             for j, f in enumerate(d["metad"]):
@@ -446,7 +458,7 @@ class PlumedBias(CentroidBias):
                     raise FileNotFoundError(f"the checkpoint has no snapshot of {f}")
                 hills[f] = os.path.getsize(f) if os.path.exists(f) else 0
         truncate_outputs({f: s for f, s in sizes.items() if f not in hills})
-        self.setup(state, timestep_fs, restart=True)
+        self.setup(state, timestep_fs, restart=True, alive=alive)
         before = {f: (os.path.getsize(f) if os.path.exists(f) else 0) for d in info for f in d["prints"]}
         self.evaluate(step, state, checkpoint=True)  # bootstrap: forces discarded
         self.commit(step)
@@ -464,8 +476,8 @@ class PlumedBias(CentroidBias):
         for w in sorted(drop):
             self.contexts[w].close()
         self.contexts = [c for w, c in enumerate(self.contexts) if w not in drop]
-        self.inputs = [p for w, p in enumerate(self.inputs) if w not in drop]
-        self.logs = [p for w, p in enumerate(self.logs) if w not in drop]
+        self._inputs = [p for w, p in enumerate(self._inputs) if w not in drop]
+        self._logs = [p for w, p in enumerate(self._logs) if w not in drop]
         self.files = [d for w, d in enumerate(self.files) if w not in drop]
 
     def close(self):

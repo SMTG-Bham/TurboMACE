@@ -294,6 +294,35 @@ def test_non_finite_walker_stops_alone():
     np.testing.assert_array_equal(res[2].beads, ok[1].beads)
 
 
+def _failing_walkers():
+    return [Atoms("H2", positions=[[0, 0, 0], [0.5, 0, 0]]), Atoms("HeH", positions=[[0, 0, 0], [0.5, 0, 0]]),
+            Atoms("H2", positions=[[0, 0, 0], [0, 0.5, 0]])]
+
+
+def test_restart_after_a_failed_walker(tmp_path):
+    """A walker that failed before a checkpoint stays failed with its failure paths after a restart, and a
+    per-walker bias keeps its values on the surviving walkers: the run then follows the uninterrupted one (#96)."""
+    from turbomace.pimd import DistanceRestraint
+
+    walkers = _failing_walkers()
+    kw = dict(beads=3, seed=1, log_interval=5)
+
+    def bias():
+        return DistanceRestraint(0, 1, at=[0.5, 0.6, 0.7], kappa=1.0)
+
+    ref = pimd(walkers, NaNLater(after=10), steps=40, bias=bias(), **kw)
+    first = pimd(walkers, NaNLater(after=10), steps=30, bias=bias(), checkpoint_dir=tmp_path, checkpoint_interval=10,
+                 **kw)
+    assert [r.failed for r in first] == [False, True, False]
+    again = pimd(walkers, NaNLater(after=10 ** 9), steps=40, bias=bias(), checkpoint_dir=tmp_path, **kw)
+    assert [r.failed for r in again] == [False, True, False] and again[1].steps == 9
+    np.testing.assert_array_equal(again[1].beads, ref[1].beads)  # the failure paths, not the input positions
+    np.testing.assert_array_equal(again[1].bead_momenta, ref[1].bead_momenta)
+    np.testing.assert_array_equal(again[1].atoms.get_masses(), walkers[1].get_masses())
+    for w in (0, 2):
+        np.testing.assert_array_equal(again[w].beads, ref[w].beads)
+
+
 def test_argument_checks():
     at = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]], cell=np.eye(3) * 5, pbc=[True, True, False])
     with pytest.raises(ValueError, match="some directions"):

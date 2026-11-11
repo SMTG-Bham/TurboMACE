@@ -81,7 +81,8 @@ class PIMDResult:
     steps : int
         Steps completed.
     failed : bool
-        A non-finite energy or force stopped this walker; ``steps`` are the steps completed before.
+        A non-finite energy or force stopped this walker; ``steps`` are the steps completed before. A restart
+        from a checkpoint returns the same result for it.
     config : dict
         The run's configuration record.
     """
@@ -701,8 +702,8 @@ class _Run:
                              "pass at least that many steps to continue, or use a new checkpoint_dir")
         self.state = st
         self.n_t.fill_(st.step)
-        for wid, step in failed.items():
-            self.failed[wid] = (step, None, None)
+        for wid, step in failed.items():  # their last paths, if the checkpoint has them (#96)
+            self.failed[wid] = (step, arrays.get(f"failed_q_{wid}"), arrays.get(f"failed_p_{wid}"))
         self._setup()
         self.heat_atom_base = torch.as_tensor(arrays["heat_base"], device=dev)
         self.heat_atom = torch.as_tensor(arrays["heat_atom"], device=dev)
@@ -712,7 +713,8 @@ class _Run:
         ckpt.truncate_outputs({str(self.dir / k): v for k, v in meta.get("outputs", {}).items()})
         if self.bias is not None:
             files = {f.name: f for f in (path / "files").iterdir()} if (path / "files").is_dir() else {}
-            self.bias.restore(files, meta.get("bias_outputs", {}), st.step, st, self.config.timestep)
+            self.bias.restore(files, meta.get("bias_outputs", {}), st.step, st, self.config.timestep,
+                              alive=np.array([i not in failed for i in self.all_ids]))
             self.B = torch.as_tensor(arrays["bias_energy"], device=dev)  # the bootstrap's forces are discarded
             self.Fb.copy_(torch.as_tensor(arrays["bias_forces"], device=dev))
         self.forces.rebuild(st, wrap=False)
@@ -797,6 +799,9 @@ class _Run:
                   "bias_energy": self.B, "bias_forces": self.Fb}
         arrays = {k: v.detach().cpu().numpy() for k, v in arrays.items()}
         arrays.update(numbers=st.numbers, pbc=st.pbc, walker_ids=st.walker_ids, offsets=st.offsets)
+        for wid, (_, qf, pf) in self.failed.items():  # a failed walker's last paths survive a restart (#96)
+            if qf is not None:
+                arrays[f"failed_q_{wid}"], arrays[f"failed_p_{wid}"] = qf, pf
         meta = {"config": self.config.to_dict(), "outputs": outputs,
                 "failed": {str(k): int(v[0]) for k, v in self.failed.items()}}
         files = None
@@ -995,6 +1000,7 @@ class _Run:
             a.calc = None
             failed = wid in self.failed
             energy = float("nan")
+            a.set_masses(self.masses[i])
             if failed:  # MDResult convention: the input geometry; the beads keep the failure positions
                 step, qb, pb = self.failed[wid]
             else:
@@ -1002,7 +1008,6 @@ class _Run:
                 a0, a1 = st.offsets[w], st.offsets[w + 1]
                 step, qb, pb = st.step, q[:, a0:a1], p[:, a0:a1]
                 energy = float(e[w])
-                a.set_masses(self.masses[i])
                 a.positions = qb.mean(0)
                 a.set_momenta(pb.mean(0))
             log = np.array(self.logs[wid], dtype=LOG_DTYPE)
