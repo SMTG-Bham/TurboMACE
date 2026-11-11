@@ -89,8 +89,8 @@ notebook up to early November 2026.
       register (24.1M first call 119 -> 89.9 s with the 1 GiB tile-growth reserve), counts-only MD graph (10M step 30.83 -> 28.99 s,
       MD at 20.1M atoms), indexing audit above 2^31 elements, the tiled regression tests. Closed in `merged-verify` (CHANGELOG): (1) the 16M "third `md()` call" failure was the speculative chunk snapshots (72 B per atom per step beside 1 GiB free), now capped by the free memory; (2) relax and NpT at 2^21+ atoms tested against stored edges (relax needed the optimiser-step release; stored edges cannot relax 2.1M atoms). Open: (3) fp32 repeated-call capacity is 25.0M atoms, 25.74M runs one call
       (the second is out of memory: only 0.5 GB free after the first, no regrow); (4) the first call at 24-25M atoms is still 17-20 s
-      above the steady call (pinned allocation of 65 GB plus kernel and table setup); (5) MD beyond about 22M atoms needs a smaller skin
-      (int32 edge count).
+      above the steady call (pinned allocation of 65 GB plus kernel and table setup); (5) done in #112: MD and compute() beyond 2^31 edges run on
+      the counts-only graph (tile-local ids in the lazy tile lists); a real-model MD run beyond 22M atoms is still to be timed.
 - [ ] Relaxation and MD above ~10M atoms (`merged-verify` follow-ups): (a) done in #114 (`engine.reserve_external`, the relax
       driver reserves the optimiser's memory, no release at 4.0M fp32 / 2.1M fp64; MD retries a single structure that runs out of
       memory). #122 also covers correctness at 2.16M atoms: counts-only FIRE/L-BFGS relaxation in fp64/fp32 and fp64 NpT
