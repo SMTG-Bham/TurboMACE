@@ -11,3 +11,4 @@ nvrtcResult nvrtcGetProgramLog(nvrtcProgram, char*);
 nvrtcResult nvrtcGetCUBINSize(nvrtcProgram, std::size_t*);
 nvrtcResult nvrtcGetCUBIN(nvrtcProgram, char*);
 nvrtcResult nvrtcDestroyProgram(nvrtcProgram*);
+nvrtcResult nvrtcVersion(int*, int*);

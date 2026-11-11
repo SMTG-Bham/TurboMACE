@@ -1,6 +1,7 @@
 #include "cuda_compile.hpp"
 
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -57,7 +58,14 @@ nvrtcResult nvrtcDestroyProgram(nvrtcProgram* p) {
   return NVRTC_SUCCESS;
 }
 
+nvrtcResult nvrtcVersion(int* major, int* minor) {  // part of the on-disk cache key (cuda_kernel_cache.hpp)
+  *major = 12;
+  *minor = 6;
+  return NVRTC_SUCCESS;
+}
+
 int main() {
+  setenv("TM_KERNEL_CACHE", "0", 1);  // every call must reach NVRTC: no hits from (or writes to) the user's cache
   using namespace turbomace::cuda_detail;
   std::vector<char> cubin;
   auto compile = [&] { return compile_nvrtc("kernel source", "kernel.cu", "--gpu-architecture=sm_80",

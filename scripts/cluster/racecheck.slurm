@@ -27,7 +27,10 @@ run() {  # run <tool> <TM_JIT> <TM_GRAPH> <pytest -k expression>
   [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "FAILED: $tool TM_JIT=$jit TM_GRAPH=$graph '$k'"; status=1; }
 }
 # specialised kernels (default path), eager and with CUDA-graph replay; each case runs fp64 against the CPU
-# engine and fp32 against mace-torch (tests/qualification/test_q1_parity.py)
+# engine and fp32 against mace-torch (tests/qualification/test_q1_parity.py). The selector
+# "fp32_against_mace and <variant>" matches test_cuda_fp64_against_cpu_and_fp32_against_mace[<variant>], which runs
+# the CUDA fp64 engine first and then fp32, so every case covers both precisions: fp64 corr4 and att included, as
+# CLAUDE.md asks after a conv-kernel change ("att" also matches att_mixed; #122).
 run racecheck 1 0 "fp32_against_mace and corr4"
 run racecheck 1 0 "fp32_against_mace and residual"
 run racecheck 1 0 "fp32_against_mace and att"
