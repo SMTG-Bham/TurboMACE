@@ -112,6 +112,15 @@ node-local ops moved to the card (7 November) the edge vectors, the forces and t
 float32: the energy error rose from 1e-8 to 2–4e-8 eV/atom and the force error from 2–4e-7 to
 about 1e-6 eV/Å, still 200× inside the targets.
 
+**Qualification on the card (11 November, issue #163, gaudi001 module 4).** Rotation (cluster, forces rotate
+within 2e-5 eV/Å), periodic translation, a sheared triclinic Si cell and Si–O pairs at r_max ± 1e-3 and
+± 1e-6 Å against the fp64 CPU engine (no jump at the cutoff) are tests in `tests/backends/gaudi`. NVE
+through `turbomace.md` on the 864-atom fixture, 2 ps (velocity Verlet, 0.5 Å skin, 300 K start, about 330 K
+mean): the conserved energy spans 1.13e-2 eV at 1 fs and 2.82e-3 eV at 0.5 fs (4.0×, the dt² of Verlet),
+with linear drifts of 4.3e-4 and 1.2e-4 meV/atom/ps; 18.6 and 16.6 ms per step including about 95 skin
+rebuilds (one every ~21 steps at 1 fs). Not yet run: the qualification set in `tests/qualification/`
+(no HPU entry) and NVE beyond 2 ps.
+
 Repeated calls are bitwise identical, and the host chunking does not change the results (1e-9).
 **Open: not bitwise reproducible across processes.** About one process in four gets a result that
 differs at float32 rounding level (864 atoms: 1e-10 relative in energy, forces 7.5e-7 → up to

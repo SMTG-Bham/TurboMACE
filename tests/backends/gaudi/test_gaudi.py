@@ -519,3 +519,72 @@ def test_card_index(model):
                                                             precision="fp32").rt.module
     with pytest.raises(GaudiError, match="one card per process"):
         tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="hpu:1", precision="fp32")
+
+
+@pytest.fixture(scope="module")
+def cpu_model():
+    import turbomace as tm
+
+    return tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="cpu")
+
+
+def _cluster():
+    """A 30-atom non-periodic cluster cut from the 108-atom fixture."""
+    at, _ = atoms_of("mp0_ops_108")
+    c = at[np.argsort(np.linalg.norm(at.positions - at.positions.mean(0), axis=1))[:30]]
+    c.pbc = False
+    c.cell = [40, 40, 40]
+    c.center()
+    return c
+
+
+def test_rotation_translation_invariance(model):
+    from scipy.spatial.transform import Rotation
+
+    c = _cluster()
+    ref = model.compute(c)
+    R = Rotation.from_euler("xyz", [0.3, -1.1, 2.0]).as_matrix()
+    r = c.copy()
+    r.positions = (c.positions - c.positions.mean(0)) @ R.T + c.positions.mean(0) + [1.7, -0.4, 2.2]
+    out = model.compute(r)
+    assert abs(out["energy"] - ref["energy"]) < 1e-6 * len(c)
+    assert np.abs(out["forces"] - ref["forces"] @ R.T).max() < 2e-5
+
+
+def test_periodic_translation_invariance(model):
+    at, _ = atoms_of("mp0_ops_108")
+    ref = model.compute(at)
+    t = at.copy()
+    t.positions += [3.3, -7.1, 0.9]
+    t.wrap()
+    out = model.compute(t)
+    assert abs(out["energy"] - ref["energy"]) < 1e-6 * len(at)
+    assert np.abs(out["forces"] - ref["forces"]).max() < 2e-5
+    assert np.abs(out["stress"] - ref["stress"]).max() < 1e-7
+
+
+def test_triclinic_cell_against_cpu(model, cpu_model):
+    from ase.build import bulk
+
+    at = bulk("Si", "diamond", a=5.43) * (3, 3, 3)  # fcc primitive cell: non-orthogonal
+    at.rattle(0.05, seed=4)
+    at.set_cell(at.cell.array @ np.array([[1, 0.04, 0], [0, 1, -0.03], [0.02, 0, 1]]), scale_atoms=True)
+    r, c = model.compute(at), cpu_model.compute(at)
+    assert abs(r["energy"] - c["energy"]) < TOL_E * len(at)
+    assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
+    assert np.abs(r["stress"] - c["stress"]).max() < 2e-5
+
+
+def test_near_cutoff_dimer(model, cpu_model):
+    """Pairs just inside and outside r_max: energies follow the CPU engine and are continuous at r_max."""
+    from ase import Atoms
+
+    rc = model.r_max
+    es = []
+    for d in (rc - 1e-3, rc - 1e-6, rc + 1e-6, rc + 1e-3):
+        at = Atoms("SiO", positions=[[0, 0, 0], [d, 0, 0]], cell=[30, 30, 30], pbc=False)
+        r, c = model.compute(at), cpu_model.compute(at)
+        assert abs(r["energy"] - c["energy"]) < TOL_E * 2
+        assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
+        es.append(r["energy"])
+    assert abs(es[1] - es[2]) < 1e-5  # no jump at the cutoff
