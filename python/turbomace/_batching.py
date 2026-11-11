@@ -1,4 +1,4 @@
-"""Batch handling shared by the batched workflow drivers (:func:`turbomace.md.md`, :func:`turbomace.relax.relax`).
+"""Batch handling shared by the batched workflow drivers (:class:`turbomace.md.MD`, :class:`turbomace.relax.Relaxation`).
 
 Both drivers take a list of structures, check their queue limits, split the run into element groups whose
 radial spline tables fit the engine's budget, fill batches up to an atom budget and, on a CUDA out-of-memory

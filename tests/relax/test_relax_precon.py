@@ -19,7 +19,7 @@ from ase.optimize.precon import PreconLBFGS as ASE_PreconLBFGS
 
 from support.relax_helpers import LJCalculator, LJModel
 from turbomace.relax import (FIRE, LBFGS, Exp, ExpCell, NoCell, Optimizer, PreconFIRE, PreconLBFGS,
-                             Preconditioner, StepContext, relax)
+                             Preconditioner, StepContext, Relaxation)
 from turbomace.relax.optimizers import Layout
 
 torch.set_default_dtype(torch.float64)
@@ -118,11 +118,11 @@ def test_repr_and_round_trip(obj):
 
 
 def test_domains_not_implemented():
-    from turbomace.domain_decomposition.relax import relax_domains
+    from turbomace.domain_decomposition.relax import _DomainRelaxRun
 
     for opt in (PreconLBFGS(), PreconFIRE()):
         with pytest.raises(NotImplementedError, match="domains"):
-            relax_domains(vacancy(), LJModel(), optimizer=opt, cell=NoCell())
+            _DomainRelaxRun(vacancy(), LJModel(), optimizer=opt, cell=NoCell()).run()
 
 
 # ---------------------------------------------------------------- the metric
@@ -224,7 +224,7 @@ def test_fixed_cell_minimum_matches_ase(ours, theirs):
     a = vacancy((3, 2, 2), rattle=0.05)
     ref, _ = ase_min(a, theirs)
     for solver in ("direct", "cg"):
-        r = relax(a, LJModel(), optimizer=ours(precon=Exp(solver=solver)), cell=NoCell(), fmax=1e-4, steps=2000)
+        r = Relaxation(LJModel(), optimizer=ours(precon=Exp(solver=solver)), cell=NoCell()).run(a, fmax=1e-4, steps=2000)
         assert r.converged
         assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-8
         assert np.abs(unshift(ref.positions, r.atoms.positions)).max() < 2e-3
@@ -238,7 +238,7 @@ def test_cluster_minimum_matches_ase():
     a = Atoms("Ar13", positions=pos, cell=np.eye(3) * 30, pbc=False)
     a.rattle(0.05, seed=1)
     ref, _ = ase_min(a, ASE_PreconLBFGS)
-    r = relax(a, LJModel(), optimizer=PreconLBFGS(), cell=NoCell(), fmax=1e-4)
+    r = Relaxation(LJModel(), optimizer=PreconLBFGS(), cell=NoCell()).run(a, fmax=1e-4)
     assert r.converged and abs(r.energy - ref.get_potential_energy()) < 1e-6
 
 
@@ -257,12 +257,12 @@ def ase_variable_cell():
 def test_variable_cell_minimum_matches_ase(ours):
     a = strained_vacancy()
     ref = ase_variable_cell()
-    r = relax(a, LJModel(), optimizer=ours(), cell=ExpCell(), fmax=1e-5, steps=3000)
+    r = Relaxation(LJModel(), optimizer=ours(), cell=ExpCell()).run(a, fmax=1e-5, steps=3000)
     assert r.converged
     assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-8
     assert np.abs(r.atoms.cell.lengths() - ref.cell.lengths()).max() < 2e-3
     # and the plain optimiser's minimum
-    r2 = relax(a, LJModel(), optimizer=LBFGS(), cell=ExpCell(), fmax=1e-5)
+    r2 = Relaxation(LJModel(), optimizer=LBFGS(), cell=ExpCell()).run(a, fmax=1e-5)
     assert abs(r.energy - r2.energy) / len(a) < 1e-8
 
 
@@ -274,7 +274,7 @@ def test_fewer_steps_on_a_long_cell():
     a = long_cell(48)
     steps, energy = {}, {}
     for opt in (LBFGS(), PreconLBFGS(), FIRE(), PreconFIRE()):
-        r = relax(a, LJModel(), optimizer=opt, cell=NoCell(), fmax=1e-4, steps=3000)
+        r = Relaxation(LJModel(), optimizer=opt, cell=NoCell()).run(a, fmax=1e-4, steps=3000)
         assert r.converged
         steps[type(opt).__name__], energy[type(opt).__name__] = r.steps, r.energy
     assert steps["PreconLBFGS"] <= 0.5 * steps["LBFGS"], steps
@@ -292,9 +292,9 @@ def test_batch_and_refill_invariance(opt, variable):
     structs = [vacancy((2, 2, 2), rattle=0.04, seed=1), vacancy((3, 2, 2), rattle=0.06, seed=2),
                vacancy((2, 2, 2), a=5.4, rattle=0.05, seed=3)]
     cell = ExpCell() if variable else NoCell()
-    alone = [relax(s, LJModel(), optimizer=opt, cell=cell, fmax=1e-4, steps=500) for s in structs]
+    alone = [Relaxation(LJModel(), optimizer=opt, cell=cell).run(s, fmax=1e-4, steps=500) for s in structs]
     for kw in ({}, {"max_systems": 2, "refill": "eager"}):
-        together = relax(structs, LJModel(), optimizer=opt, cell=cell, fmax=1e-4, steps=500, **kw)
+        together = Relaxation._run_with_options(structs, LJModel(), optimizer=opt, cell=cell, fmax=1e-4, steps=500, **kw)
         for x, y in zip(alone, together):
             assert x.converged and y.converged
             assert x.steps == y.steps
@@ -311,9 +311,9 @@ def test_constrained_cells_match_lbfgs(cell):
     a = strained_vacancy()
     a.set_cell(a.cell.array @ (np.eye(3) + 0.01 * np.array([[1, 0.3, 0], [0.3, -1, 0], [0, 0, 0.5]])),
                scale_atoms=True)
-    ref = relax(a, LJModel(), optimizer=LBFGS(), cell=cell, fmax=1e-5, steps=3000)
+    ref = Relaxation(LJModel(), optimizer=LBFGS(), cell=cell).run(a, fmax=1e-5, steps=3000)
     for opt in (PreconLBFGS(), PreconFIRE()):
-        r = relax(a, LJModel(), optimizer=opt, cell=cell, fmax=1e-5, steps=3000)
+        r = Relaxation(LJModel(), optimizer=opt, cell=cell).run(a, fmax=1e-5, steps=3000)
         assert r.converged
         # the enthalpy is the objective (E alone moves with the volume inside the force threshold); the cell is
         # defined up to a rotation

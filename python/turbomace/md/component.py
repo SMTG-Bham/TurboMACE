@@ -1,4 +1,4 @@
-"""The extension point of :func:`turbomace.md.md`: thermostats and barostats as components of an ensemble.
+"""The extension point of :class:`turbomace.md.MD`: thermostats and barostats as components of an ensemble.
 
 The driver runs one velocity-Verlet skeleton per step and calls every component of the ensemble at the named
 stages it declares (:class:`Stage`), in the order thermostat, barostat (at ``PRE_STEP`` the reverse order, barostat,

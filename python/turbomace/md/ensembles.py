@@ -1,16 +1,16 @@
-"""Statistical ensembles for :func:`turbomace.md.md`: :class:`NVE`, :class:`NVT` and :class:`NPT`.
+"""Statistical ensembles for :class:`turbomace.md.MD`: :class:`NVE`, :class:`NVT` and :class:`NPT`.
 
 An ensemble is a velocity-Verlet integrator plus the components that act on it: a thermostat
 (:mod:`turbomace.md.thermostats`) and a barostat (:mod:`turbomace.md.barostats`), each configured with its own
 arguments::
 
-    from turbomace.md import md, NVE, NVT, NPT, Langevin, Bussi, CRescale
+    from turbomace.md import MD, NVE, NVT, NPT, Langevin, Bussi, CRescale
 
-    md(structures, model, ensemble=NVT(Langevin(friction=0.01)))
-    md(structures, model, ensemble=NPT(Bussi(tau=100), CRescale(pressure=0, compressibility=0.006, tau=500)))
+    MD(model, ensemble=NVT(Langevin(friction=0.01))).run(structures)
+    MD(model, ensemble=NPT(Bussi(tau=100), CRescale(pressure=0, compressibility=0.006, tau=500))).run(structures)
 
 Ensembles validate their combination and the structures (``NPT`` needs fully periodic ones) and round-trip through
-:meth:`Ensemble.to_dict` / :func:`ensemble_from_dict`, which checkpoints of ``md(..., domains=...)`` store.
+:meth:`Ensemble.to_dict` / :func:`ensemble_from_dict`, which checkpoints of ``MD(..., domains=...).run(...)`` store.
 """
 
 from __future__ import annotations

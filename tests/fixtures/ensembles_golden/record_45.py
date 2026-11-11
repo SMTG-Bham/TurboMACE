@@ -26,14 +26,14 @@ torch.set_default_dtype(torch.float64)
 
 
 def main():
-    from turbomace.relax import NoCell, relax
+    from turbomace.relax import NoCell, Relaxation
 
     out = {}
     for name in sorted(RELAX_CASES):
         if not name.startswith(CHANGED_IN_45):
             continue
         kw = _relax_new()[name]
-        res = relax(relax_structures(not isinstance(kw.get("cell"), NoCell)), LJModel(), **RELAX_CASES[name], **kw)
+        res = Relaxation._run_with_options(relax_structures(not isinstance(kw.get("cell"), NoCell)), LJModel(), **RELAX_CASES[name], **kw)
         out.update(relax_record(name, res))
     np.savez(os.path.join(HERE, "relax_45.npz"), **out)
     print(f"wrote {len({k.split('.')[0] for k in out})} cases")

@@ -18,7 +18,7 @@ from ase.optimize.fire2 import FIRE2 as ASE_FIRE2
 
 from support.relax_helpers import LJCalculator, LJModel, RC, argon_cluster as cluster, strained_argon as argon
 from turbomace.neighbors import batched_neighbor_list, skin_bound, skin_reference
-from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, ExpCell, NoCell, relax
+from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, ExpCell, NoCell, Relaxation
 from turbomace.relax.cell import cell_gradient, det33, expm, frechet_basis, inv33
 
 torch.set_default_dtype(torch.float64)
@@ -183,7 +183,7 @@ def test_variable_cell_reaches_ase_minimum(opt, variable_cell_reference):
     # (the gap shrinks ~10x per decade of fmax), so compare at 1e-5.
     initial, minima = variable_cell_reference
     structures = [atoms.copy() for atoms in initial]
-    res = relax(structures, LJModel(), optimizer=make(opt), fmax=1e-5, steps=20000)
+    res = Relaxation(LJModel(), optimizer=make(opt)).run(structures, fmax=1e-5, steps=20000)
     for ref, r in zip(minima, res):
         assert r.converged and not r.failed
         assert abs(r.energy - ref.get_potential_energy()) / len(ref) < 1e-8
@@ -198,7 +198,7 @@ def test_variable_cell_reaches_ase_minimum(opt, variable_cell_reference):
 def test_step_counts_follow_ase(opt, ase_cls, kw):
     """Same algorithm, same parameters: the step counts are comparable to ASE's."""
     a = argon(1)[0]
-    r = relax([a], LJModel(), optimizer=make(opt), fmax=1e-3, steps=5000)[0]
+    r = Relaxation(LJModel(), optimizer=make(opt)).run([a], fmax=1e-3, steps=5000)[0]
     _, n_ase = ase_minimum(a, ase_cls, fmax=1e-3, **kw)
     assert r.converged and 0.3 * n_ase <= r.steps <= 3 * n_ase + 5, (r.steps, n_ase)
 
@@ -211,7 +211,7 @@ def test_fixed_cell_reaches_ase_minimum(opt, fixed_cell_reference):
     flags = []
     orig = model.compute_torch
     model.compute_torch = lambda *a, **k: (flags.append(k.get("virial")), orig(*a, **k))[1]
-    res = relax(structures, model, optimizer=make(opt), fmax=1e-4, steps=5000, cell=NoCell())
+    res = Relaxation(model, optimizer=make(opt), cell=NoCell()).run(structures, fmax=1e-4, steps=5000)
     assert not any(flags)  # positions only: no virial work
     for a, ref, r in zip(structures, minima, res):
         assert r.converged
@@ -221,7 +221,7 @@ def test_fixed_cell_reaches_ase_minimum(opt, fixed_cell_reference):
 
 def test_relax_cell_needs_full_periodicity():
     with pytest.raises(ValueError, match="periodic"):
-        relax([cluster()], LJModel())
+        Relaxation(LJModel()).run([cluster()])
 
 
 # ---------------------------------------------------------------- batching and refill
@@ -233,8 +233,7 @@ def one_batch_reference():
 
     @lru_cache(maxsize=3)
     def reference(opt):
-        return relax([atoms.copy() for atoms in initial], LJModel(), optimizer=make(opt),
-                     fmax=1e-3, steps=3000, max_atoms=10_000)
+        return Relaxation(LJModel(), optimizer=make(opt), max_atoms=10_000).run([atoms.copy() for atoms in initial], fmax=1e-3, steps=3000)
 
     return initial, reference
 
@@ -252,7 +251,7 @@ def mixed_size_reference():
 
     @lru_cache(maxsize=3)
     def reference(opt):
-        return [relax([atoms.copy()], LJModel(), optimizer=make(opt), fmax=1e-3, steps=3000)[0]
+        return [Relaxation(LJModel(), optimizer=make(opt)).run([atoms.copy()], fmax=1e-3, steps=3000)[0]
                 for atoms in initial]
 
     return initial, reference
@@ -265,8 +264,7 @@ def test_refill_matches_one_batch(opt, refill, one_batch_reference):
     initial, reference = one_batch_reference
     structures = [atoms.copy() for atoms in initial]
     ref = reference(opt)
-    res, st = relax(structures, LJModel(), optimizer=make(opt), fmax=1e-3, steps=3000, max_atoms=12,
-                    refill=refill, return_stats=True)
+    res, st = Relaxation(LJModel(), optimizer=make(opt), max_atoms=12, refill=refill).run(structures, fmax=1e-3, steps=3000, return_stats=True)
     assert len(st.batch_atoms) >= 3  # the first fill and at least two refills
     for a, b in zip(ref, res):
         assert b.converged and a.steps == b.steps
@@ -283,8 +281,7 @@ def test_refill_with_mixed_sizes(opt, refill, mixed_size_reference):
     initial, reference = mixed_size_reference
     structures = [atoms.copy() for atoms in initial]
     alone = reference(opt)
-    res, st = relax(structures, LJModel(), optimizer=make(opt), fmax=1e-3, steps=3000, max_atoms=120,
-                    refill=refill, batching="batched", return_stats=True)
+    res, st = Relaxation(LJModel(), optimizer=make(opt), max_atoms=120, refill=refill, batching="batched").run(structures, fmax=1e-3, steps=3000, return_stats=True)
     assert len(st.batch_atoms) >= 2 and max(st.batch_atoms) <= 120
     for s, a, b in zip(structures, alone, res):
         assert len(b.atoms) == len(s)
@@ -301,7 +298,7 @@ def test_auto_batching_runs_large_structures_alone():
     sizes = []
     orig = model.compute_torch
     model.compute_torch = lambda *a, **k: (sizes.append((a[0].shape[0], a[6])), orig(*a, **k))[1]
-    relax(small + [big], model, fmax=1e-2, serial_atoms=100)
+    Relaxation(model, serial_atoms=100).run(small + [big], fmax=1e-2)
     assert all(n_sys == 1 for n, n_sys in sizes if n >= 100)  # the 108-atom cell never shares a batch
     assert any(n_sys > 1 for n, n_sys in sizes)                # the small ones do
 
@@ -316,7 +313,7 @@ def test_auto_batching_shares_large_structures_that_fit():
     sizes = []
     orig = model.compute_torch
     model.compute_torch = lambda *a, **k: (sizes.append((a[0].shape[0], a[6])), orig(*a, **k))[1]
-    relax(small + [big], model, fmax=1e-2, max_atoms=1000)
+    Relaxation(model, max_atoms=1000).run(small + [big], fmax=1e-2)
     assert any(n >= 108 and n_sys > 1 for n, n_sys in sizes)
 
 
@@ -345,17 +342,17 @@ def test_single_structure_gives_a_single_result():
     from turbomace.relax import RelaxResult
 
     at = argon(4)[0]
-    one, st = relax(at, LJModel(), fmax=1e-3, return_stats=True)
-    listed = relax([at], LJModel(), fmax=1e-3)
+    one, st = Relaxation(LJModel()).run(at, fmax=1e-3, return_stats=True)
+    listed = Relaxation(LJModel()).run([at], fmax=1e-3)
     assert isinstance(one, RelaxResult) and one.converged and st.steps > 0
     assert np.array_equal(one.atoms.positions, listed[0].atoms.positions) and one.energy == listed[0].energy
 
 
 def test_serial_matches_batched_and_keeps_order():
     structures = argon(4, seed=9)
-    a = relax(structures, LJModel(), fmax=1e-3, batching="batched")
-    b = relax(structures, LJModel(), fmax=1e-3, batching="serial")
-    c = relax(structures, LJModel(), fmax=1e-3, serial_atoms=6)  # the 8-atom cells alone
+    a = Relaxation(LJModel(), batching="batched").run(structures, fmax=1e-3)
+    b = Relaxation(LJModel(), batching="serial").run(structures, fmax=1e-3)
+    c = Relaxation(LJModel(), serial_atoms=6).run(structures, fmax=1e-3)  # the 8-atom cells alone
     for x, y, z, s in zip(a, b, c, structures):
         assert len(x.atoms) == len(s) and x.atoms.numbers.tolist() == s.numbers.tolist()
         assert abs(x.energy - y.energy) < 1e-9 and abs(x.energy - z.energy) < 1e-9
@@ -371,14 +368,14 @@ def test_element_groups_when_spline_tables_do_not_fit(monkeypatch):
     for i, s in enumerate(structures):  # element sets {18}, {18, 10}, {18, 36}, ... (LJ ignores species)
         if i % 3:
             s.numbers[0] = (10, 36)[i % 3 - 1]
-    ref = relax(structures, LJModel(), fmax=1e-3)
+    ref = Relaxation(LJModel()).run(structures, fmax=1e-3)
     probed = []
     monkeypatch.setattr(_batching, "_tables_fit", lambda tm, dev, els: probed.append(list(els)) or len(els) <= 2)
     model = LJModel()
     present = []
     model.engine.set_present_elements = present.append
     with pytest.warns(TurboMACEWarning, match="2 groups"):
-        out = relax(structures, model, fmax=1e-3)
+        out = Relaxation(model).run(structures, fmax=1e-3)
     assert probed[0] == [10, 18, 36]
     assert sorted(map(tuple, present)) == [(10, 18), (18, 36)]
     for x, y, s in zip(out, ref, structures):
@@ -416,7 +413,7 @@ def test_same_element_set_keeps_spline_tables(monkeypatch, capfd):
 
 
 def test_one_sync_per_step():
-    res, st = relax(argon(4), LJModel(), fmax=1e-4, return_stats=True, refill="auto")
+    res, st = Relaxation(LJModel(), refill="auto").run(argon(4), fmax=1e-4, return_stats=True)
     # one status read per step, plus one harvest per refill and the final harvest; the first step needs none
     assert st.host_syncs <= st.steps + st.refills + 1
 
@@ -425,14 +422,14 @@ def test_one_sync_per_step():
 
 @pytest.mark.parametrize("opt", OPTIMIZERS)
 def test_step_limit_reports_unconverged(opt):
-    r = relax(argon(1), LJModel(), optimizer=make(opt), fmax=1e-6, steps=3)[0]
+    r = Relaxation(LJModel(), optimizer=make(opt)).run(argon(1), fmax=1e-6, steps=3)[0]
     assert not r.converged and not r.failed and r.steps == 3
 
 
 def test_non_finite_energy_fails_only_that_structure():
     structures = argon(3)
     structures[1].numbers[0] = 36  # krypton marks the structure whose energy the model makes NaN
-    res = relax(structures, LJModel(nan_element=36), fmax=1e-3, max_atoms=10_000)
+    res = Relaxation(LJModel(nan_element=36), max_atoms=10_000).run(structures, fmax=1e-3)
     assert res[1].failed and not res[1].converged and np.isnan(res[1].energy)
     assert np.allclose(res[1].atoms.positions, structures[1].positions)
     assert res[0].converged and res[2].converged
@@ -440,25 +437,25 @@ def test_non_finite_energy_fails_only_that_structure():
 
 @pytest.mark.parametrize("opt", OPTIMIZERS)
 def test_volume_guard_stops_runaway_cell(opt):
-    r = relax(argon(1), LJModel(), optimizer=make(opt), cell=ExpCell(pressure=-0.05), fmax=1e-4, steps=5000)[0]
+    r = Relaxation(LJModel(), optimizer=make(opt), cell=ExpCell(pressure=-0.05)).run(argon(1), fmax=1e-4, steps=5000)[0]
     assert r.failed and not r.converged and 0 < r.steps < 5000
 
 
 def test_invalid_arguments():
     with pytest.raises(ValueError, match="optimizer"):
-        relax(argon(1), LJModel(), optimizer="lbfgs")
+        Relaxation(LJModel(), optimizer="lbfgs").run(argon(1))
     with pytest.raises(ValueError, match="cell"):
-        relax(argon(1), LJModel(), cell=True)
+        Relaxation(LJModel(), cell=True).run(argon(1))
     with pytest.raises(TypeError):
-        relax(argon(1), LJModel(), relax_cell=False)
+        Relaxation(LJModel(), relax_cell=False).run(argon(1))
     with pytest.raises(TypeError):
-        relax(argon(1), LJModel(), optimizer_kwargs={"maxstep": 0.1})
+        Relaxation(LJModel(), optimizer_kwargs={"maxstep": 0.1}).run(argon(1))
     with pytest.raises(ValueError, match="refill"):
-        relax(argon(1), LJModel(), refill=2.0)
+        Relaxation(LJModel(), refill=2.0).run(argon(1))
     with pytest.raises(ValueError, match="batching"):
-        relax(argon(1), LJModel(), batching="sometimes")
+        Relaxation(LJModel(), batching="sometimes").run(argon(1))
     with pytest.raises(ValueError, match="skin"):
-        relax(argon(1), LJModel(), skin=-1.0)
+        Relaxation(LJModel(), skin=-1.0).run(argon(1))
 
 
 # ---------------------------------------------------------------- the real engine (synthetic MACE)
@@ -488,7 +485,7 @@ def test_engine_results_match_fresh_calculators(synthetic, relax_cell):
     if relax_cell:
         structures = [a for a in structures if a.pbc.all()]
     fmax = 0.02
-    res = relax(structures, tm, fmax=fmax, steps=1000, cell=cell_of(relax_cell))
+    res = Relaxation(tm, cell=cell_of(relax_cell)).run(structures, fmax=fmax, steps=1000)
     calc = TurboMACECalculator(tm)
     for r in res:
         b = r.atoms.copy()
@@ -547,7 +544,7 @@ def test_foundation_model_matches_ase_with_mace_torch(foundation, relax_cell, op
     tm, mace_calc = foundation
     structures = _foundation_structures()
     fmax = 1e-3
-    res = relax(structures, tm, optimizer=make(opt), fmax=fmax, steps=3000, cell=cell_of(relax_cell))
+    res = Relaxation(tm, optimizer=make(opt), cell=cell_of(relax_cell)).run(structures, fmax=fmax, steps=3000)
     for a, r in zip(structures, res):
         assert r.converged, (a.get_chemical_formula(), r.steps)
         ref = a.copy()
@@ -636,9 +633,9 @@ def test_relax_backs_off_after_oom():
     """An OOM halves the atom budget and requeues the batch from its current geometry; every structure
     still reaches its minimum (the same as without the OOM)."""
     structures = argon(8, seed=13)
-    ref = relax(structures, _CudaLJ(), fmax=1e-4, steps=5000, max_atoms=1000)
+    ref = Relaxation(_CudaLJ(), max_atoms=1000).run(structures, fmax=1e-4, steps=5000)
     model = _CudaLJ(oom_above=20)
-    res, st = relax(structures, model, fmax=1e-4, steps=5000, max_atoms=1000, return_stats=True)
+    res, st = Relaxation(model, max_atoms=1000).run(structures, fmax=1e-4, steps=5000, return_stats=True)
     assert st.oom_retries >= 1 and st.max_atoms == 1000
     assert max(model.batch_atoms[-3:]) <= 20  # the budget halves until a batch fits
     for a, b in zip(ref, res):
@@ -667,9 +664,9 @@ def test_fast_refill_equals_the_previous_path(opt, refill, monkeypatch):
     initial = argon(7, seed=5)
     kw = dict(optimizer=make(opt), fmax=1e-3, steps=3000, max_atoms=12, refill=refill, return_stats=True)
     monkeypatch.setenv("TM_REFILL_FAST", "0")
-    old, st_old = relax([a.copy() for a in initial], LJModel(), **kw)
+    old, st_old = Relaxation._run_with_options([a.copy() for a in initial], LJModel(), **kw)
     monkeypatch.delenv("TM_REFILL_FAST")
-    new, st_new = relax([a.copy() for a in initial], LJModel(), **kw)
+    new, st_new = Relaxation._run_with_options([a.copy() for a in initial], LJModel(), **kw)
     assert st_old.refills >= 2 and st_new.batch_atoms == st_old.batch_atoms
     _results_equal(old, new)
 
@@ -693,7 +690,7 @@ def test_auto_refill_does_not_read_the_clock(monkeypatch):
             return t["now"]
 
         monkeypatch.setattr(drv.time, "perf_counter", clock)
-        runs.append(relax([a.copy() for a in initial], LJModel(), **kw))
+        runs.append(Relaxation._run_with_options([a.copy() for a in initial], LJModel(), **kw))
         monkeypatch.undo()
     (ref, st_ref) = runs[0]
     assert st_ref.refills >= 1
@@ -716,8 +713,7 @@ def test_auto_refill_model_costs():
 def test_timed_rule_runs(monkeypatch):
     monkeypatch.setenv("TM_REFILL_RULE", "timed")
     initial = argon(6, seed=7)
-    res, st = relax([a.copy() for a in initial], LJModel(), fmax=1e-3, steps=3000, max_atoms=12, refill="auto",
-                    return_stats=True)
+    res, st = Relaxation(LJModel(), max_atoms=12, refill="auto").run([a.copy() for a in initial], fmax=1e-3, steps=3000, return_stats=True)
     assert all(r.converged for r in res) and len(st.batch_atoms) >= 2
 
 @pytest.mark.cuda
@@ -743,7 +739,8 @@ def test_cuda_relax_counts_only_graph_matches_stored_edges(monkeypatch, precisio
         e = tm.engine
         e.tile_rows, e.keep_tiles, e.lazy_tile_lists, e.regen_edges, e.tile_geometry = 128, 0, 1, 1, 1
         opt = {"lbfgs": LBFGS, "fire": FIRE, "bfgs": BFGS}[optimizer]()
-        res[mode], st = relax([a], tm, optimizer=opt, cell=ExpCell(), fmax=1e-9, steps=25, skin=0.05, return_stats=True)
+        res[mode], st = Relaxation(tm, optimizer=opt, cell=ExpCell(), skin=0.05).run(
+            [a], fmax=1e-9, steps=25, return_stats=True)
         assert st.rebuilds > 1
         assert bool(e.memory_report()["graph_counts_only"]) == (mode == "1"), mode
     x, y = res["0"][0], res["1"][0]
@@ -759,7 +756,7 @@ def test_optimizer_step_out_of_memory_releases_the_engine_and_repeats_the_step(m
 
     released = []
     monkeypatch.setattr(drv, "_release_for_optimizer", lambda tm, n: released.append(n) or True)
-    ref = relax(argon(), LJModel(), optimizer=LBFGS(), fmax=1e-4, steps=200)[0]
+    ref = Relaxation(LJModel(), optimizer=LBFGS()).run(argon(), fmax=1e-4, steps=200)[0]
     released.clear()
     real, calls = LBFGS.step, []
 
@@ -770,10 +767,10 @@ def test_optimizer_step_out_of_memory_releases_the_engine_and_repeats_the_step(m
         return real(self, *args, **kw)
 
     monkeypatch.setattr(LBFGS, "step", step)
-    got = relax(argon(), LJModel(), optimizer=LBFGS(), fmax=1e-4, steps=200)[0]
+    got = Relaxation(LJModel(), optimizer=LBFGS()).run(argon(), fmax=1e-4, steps=200)[0]
     assert len(released) >= 2  # before the first step of each batch (the helper stubbed above), and for the failed step
     assert got.converged and np.array_equal(got.atoms.positions, ref.atoms.positions) and got.energy == ref.energy
     monkeypatch.setattr(drv, "_release_for_optimizer", lambda tm, n: False)  # nothing to release: the error stands
     calls.clear()
     with pytest.raises(torch.cuda.OutOfMemoryError):
-        relax(argon(), LJModel(), optimizer=LBFGS(), fmax=1e-4, steps=200)
+        Relaxation(LJModel(), optimizer=LBFGS()).run(argon(), fmax=1e-4, steps=200)

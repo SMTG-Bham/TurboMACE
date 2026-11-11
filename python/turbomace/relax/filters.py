@@ -1,4 +1,4 @@
-"""Cell filters for :func:`turbomace.relax.relax`: which cell degrees of freedom are relaxed, and how.
+"""Cell filters for :class:`turbomace.relax.Relaxation`: which cell degrees of freedom are relaxed, and how.
 
 A filter owns the cell variable of every system, its gradient (with the external pressure) and its update. The
 optimiser sees its variable as extra rows after the atom rows (``n_rows`` per system) with forces of comparable

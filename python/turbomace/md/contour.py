@@ -23,7 +23,7 @@ previous step ``dr_old``, every structure (all its atoms as one ``3n`` vector) t
    normalised.
 
 ``dr`` is applied as the drift of the MD skeleton (so constraints, the neighbour list, trajectories and the log work as
-in :func:`turbomace.md.md`), and becomes the direction ``T`` is taken from on the next step. With ``fix_com`` the
+in :class:`turbomace.md.MD`), and becomes the direction ``T`` is taken from on the next step. With ``fix_com`` the
 tangent and the random direction have no net translation. The logged ``kinetic`` energy and ``temperature`` are those of
 the step ``dr`` per unit MD time and carry no physical meaning; the logged ``energy`` is the potential energy, which
 the potentiostat keeps at ``U_target``.

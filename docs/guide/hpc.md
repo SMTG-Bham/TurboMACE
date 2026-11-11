@@ -64,11 +64,11 @@ with, for example:
 from ase.io import read, write
 
 import turbomace as tm
-from turbomace.relax import FIRE, ExpCell, relax
+from turbomace.relax import FIRE, ExpCell, Relaxation
 
 model = tm.load("model.tmace", device="cuda", precision="fp32")
 structures = read("candidates.extxyz", index=":")
-results = relax(structures, model, optimizer=FIRE(), cell=ExpCell(), fmax=0.02)
+results = Relaxation(model, optimizer=FIRE(), cell=ExpCell()).run(structures, fmax=0.02)
 write("relaxed.extxyz", [r.atoms for r in results])
 print(sum(r.converged for r in results), "of", len(results), "converged")
 ```

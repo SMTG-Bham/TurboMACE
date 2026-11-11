@@ -1,4 +1,4 @@
-"""Martyna-Tobias-Klein (MTK) barostats for :func:`turbomace.md.md` (components of :class:`turbomace.md.NPT`).
+"""Martyna-Tobias-Klein (MTK) barostats for :class:`turbomace.md.MD` (components of :class:`turbomace.md.NPT`).
 
 Written from the papers:
 

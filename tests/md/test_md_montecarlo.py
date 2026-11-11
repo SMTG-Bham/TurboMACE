@@ -14,7 +14,15 @@ import torch
 from ase import Atoms, units
 
 from support.relax_helpers import LJModel, thermal_argon
-from turbomace.md import NPT, CRescale, Langevin, MonteCarloBarostat, ensemble_from_dict, md
+from turbomace.md import MD, NPT, CRescale, Langevin, MonteCarloBarostat, ensemble_from_dict
+
+
+def md(structures, model, *, ensemble, temperature=300.0, timestep=1.0, steps=1000, log_interval=10, seed=0, skin=0.5,
+       noise="auto", structure_ids=None, return_stats=False):
+    """The tests' shorthand for ``MD(model, ...).run(structures, ...)``."""
+    sim = MD(model, ensemble=ensemble, timestep=timestep, seed=seed, skin=skin, log_interval=log_interval, noise=noise)
+    return sim.run(structures, steps=steps, temperature=temperature, structure_ids=structure_ids,
+                   return_stats=return_stats)
 
 
 class ZeroModel(LJModel):

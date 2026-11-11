@@ -24,7 +24,7 @@ def main():
 
     from memory_breakdown import perovskite
     from turbomace import MultiGPU, load
-    from turbomace.relax import NoCell, relax
+    from turbomace.relax import NoCell, Relaxation
 
     sizes = [10 + (k * 7) % 11 for k in range(args.count)]  # 5k to 40k atoms each
     atoms = [perovskite(n, seed=k) for k, n in enumerate(sizes)]
@@ -54,7 +54,7 @@ def main():
           f"({n_atoms / t1 / 1e6:.2f} vs {n_atoms / t2 / 1e6:.2f} M atoms/s)", flush=True)
     if args.relax_steps:
         kw = dict(steps=args.relax_steps, fmax=1e-6, cell=NoCell())
-        t1 = timed(lambda: relax(atoms, one, **kw), reps=1)
+        t1 = timed(lambda: Relaxation._run_with_options(atoms, one, **kw), reps=1)
         t2 = timed(lambda: multi.relax(atoms, **kw), reps=1)
         print(f"relax {args.relax_steps} steps: 1 GPU {t1:.2f} s, {len(multi)} GPUs {t2:.2f} s, "
               f"speed-up {t1 / t2:.2f}x", flush=True)

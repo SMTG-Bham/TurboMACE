@@ -1,13 +1,13 @@
 # Structure relaxation
 
-`turbomace.relax.relax` relaxes many structures at once on the model's device: positions only, or
+`turbomace.relax.Relaxation` relaxes many structures at once on the model's device: positions only, or
 positions and cell. It drives the engine directly, without ASE or torch-sim in the loop, and needs
 PyTorch. On a GPU, hundreds of small structures relax in about the time one takes.
 
 ```python
 import turbomace as tm
 from ase.build import bulk
-from turbomace.relax import relax, LBFGS, ExpCell
+from turbomace.relax import Relaxation, LBFGS, ExpCell
 
 model = tm.load("model.tmace", device="cpu")          # "cuda" for a GPU
 
@@ -17,10 +17,24 @@ for i, a0 in enumerate((3.5, 3.6, 3.7, 3.8)):
     atoms.rattle(0.05, seed=i)
     structures.append(atoms)
 
-results = relax(structures, model, optimizer=LBFGS(), cell=ExpCell(), fmax=0.01)
+results = Relaxation(model, optimizer=LBFGS(), cell=ExpCell()).run(structures, fmax=0.01)
 for r in results:
     print(r.converged, r.steps, r.energy, r.atoms.cell.lengths())
 ```
+
+`Relaxation` stores the model, optimiser, cell filter, constraints, batching and backend settings.
+`run(structures, fmax=0.01, steps=1500, return_stats=False)` starts a fresh relaxation with its own
+optimiser history and statistics. Reuse the configuration for independent inputs:
+
+```python
+relaxation = Relaxation(model, optimizer=LBFGS(), cell=ExpCell())
+first = relaxation.run(structures, fmax=0.01)
+second = relaxation.run(other_structures, fmax=0.005)
+```
+
+Configuration attributes are read-only, model paths load lazily once, and calls sharing a native
+model must run sequentially. The module-level `relax()` function has been removed in this alpha
+API change. Returned result types and default algorithms are unchanged.
 
 The input structures are not modified. You get one {class}`~turbomace.relax.RelaxResult` per input,
 in input order (a single `ase.Atoms` gives a single result):
@@ -58,11 +72,11 @@ Continuing the example above (`structures` are four periodic copper cells):
 from ase import units
 from turbomace.relax import NoCell, ExpCell
 
-fixed = relax(structures, model, cell=NoCell())                              # positions only
-free = relax(structures, model, cell=ExpCell())                              # positions and cell, zero pressure
-gpa10 = relax(structures, model, cell=ExpCell(pressure=10 * units.GPa))      # at 10 GPa (in eV/Å³)
-shape = relax(structures, model, cell=ExpCell(hydrostatic_strain=True))      # keep the cell shape
-inplane = relax(structures, model, cell=ExpCell(mask=[1, 1, 0, 0, 0, 1]))   # only xx, yy and xy change
+fixed = Relaxation(model, cell=NoCell()).run(structures)                              # positions only
+free = Relaxation(model, cell=ExpCell()).run(structures)                              # positions and cell, zero pressure
+gpa10 = Relaxation(model, cell=ExpCell(pressure=10 * units.GPa)).run(structures)      # at 10 GPa (in eV/Å³)
+shape = Relaxation(model, cell=ExpCell(hydrostatic_strain=True)).run(structures)      # keep the cell shape
+inplane = Relaxation(model, cell=ExpCell(mask=[1, 1, 0, 0, 0, 1])).run(structures)   # only xx, yy and xy change
 ```
 
 Use `NoCell()` for molecules, clusters and slabs (no stress is computed). A variable cell needs a
@@ -120,15 +134,15 @@ number for any size.
 
 ```python
 from ase.build import fcc111
-from turbomace.relax import relax, PreconLBFGS, PreconFIRE, Exp, ExpCell, NoCell
+from turbomace.relax import Relaxation, PreconLBFGS, PreconFIRE, Exp, ExpCell, NoCell
 
 long_cell = bulk("Cu", cubic=True) * (12, 1, 1)
 long_cell.rattle(0.05, seed=0)
 slab = fcc111("Cu", size=(4, 4, 6), vacuum=10.0)
 slab.rattle(0.05, seed=1)
 
-r1 = relax(long_cell, model, optimizer=PreconLBFGS(), cell=ExpCell())
-r2 = relax(slab, model, optimizer=PreconFIRE(precon=Exp(A=3.0)), cell=NoCell())
+r1 = Relaxation(model, optimizer=PreconLBFGS(), cell=ExpCell()).run(long_cell)
+r2 = Relaxation(model, optimizer=PreconFIRE(precon=Exp(A=3.0)), cell=NoCell()).run(slab)
 print(r1.steps, r2.steps)
 ```
 
@@ -160,7 +174,7 @@ elsewhere from run to run); `TM_REFILL_RULE=timed` restores the measured rule.
 | `refill` | `"auto"` | When to replace finished structures: `"auto"` (when the time lost to finished structures that stay in the batch exceeds the modelled cost of a refill; deterministic), `"eager"` (at once), or a fraction `t` (when fewer than `t` of the batch's atoms are still live) |
 | `return_stats` | `False` | Also return a `RelaxStats` with steps, neighbour-list rebuilds, refills and wall time |
 
-The defaults are the right choice nearly always. `results, stats = relax(..., return_stats=True)`
+The defaults are the right choice nearly always. `results, stats = relaxation.run(structures, return_stats=True)`
 shows what happened.
 
 ## Constraints
@@ -173,8 +187,8 @@ automatically, or you can pass TurboMACE's own constraint objects:
 from turbomace.relax import FixAtoms, FixSymmetry
 
 bottom = [a.index for a in slab if a.tag >= 5]                  # fcc111 tags layers from the top: 5 and 6 are the bottom two
-r3 = relax(slab, model, cell=NoCell(), constraints=[FixAtoms(indices=bottom)])
-r4 = relax(bulk("Cu", cubic=True, a=3.7), model, cell=ExpCell(), constraints=[FixSymmetry()])  # keep the space group
+r3 = Relaxation(model, cell=NoCell(), constraints=[FixAtoms(indices=bottom)]).run(slab)
+r4 = Relaxation(model, cell=ExpCell(), constraints=[FixSymmetry()]).run(bulk("Cu", cubic=True, a=3.7))  # keep the space group
 ```
 
 Fixed atoms do not count towards the force criterion. With a variable cell, only `FixAtoms`,
@@ -182,7 +196,7 @@ Fixed atoms do not count towards the force criterion. With a variable cell, only
 
 ## One very large structure
 
-`relax(atoms, model, domains="auto")` relaxes one large periodic structure over several GPUs, one
+`Relaxation(model, domains="auto").run(atoms)` relaxes one large periodic structure over several GPUs, one
 process per GPU; see {doc}`large-systems`. For many structures over several GPUs, use
 `turbomace.MultiGPU` ({doc}`multi-gpu`).
 

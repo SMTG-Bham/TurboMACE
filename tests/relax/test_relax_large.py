@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import torch
 
-from turbomace.relax import FIRE, LBFGS, ExpCell, relax
+from turbomace.relax import FIRE, LBFGS, ExpCell, Relaxation
 
 LARGE = 1 << 21
 
@@ -65,8 +65,9 @@ def test_cuda_relax_above_2m_counts_only_matches_stored_edges(monkeypatch, preci
         tm = load(program, device="cuda", precision=precision)
         e = _engine(tm)
         opt = {"fire": FIRE, "lbfgs": LBFGS}[optimizer]()
-        res[mode], st = relax([a], tm, optimizer=opt, cell=ExpCell(), fmax=1e-9, steps=30 if optimizer == "fire" else 8,
-                                   skin=0.02, return_stats=True)  # FIRE starts with small steps: rebuilds come later
+        res[mode], st = Relaxation(tm, optimizer=opt, cell=ExpCell(), skin=0.02).run(
+            [a], fmax=1e-9, steps=30 if optimizer == "fire" else 8,
+            return_stats=True)  # FIRE starts with small steps: rebuilds come later
         assert st.rebuilds > 1, mode
         assert bool(e.memory_report()["graph_counts_only"]) == (mode is None), mode
         del tm, e
@@ -81,7 +82,7 @@ def test_cuda_relax_above_2m_counts_only_matches_stored_edges(monkeypatch, preci
 @pytest.mark.parametrize("precision", ["fp64"])
 def test_cuda_npt_above_2m_counts_only_matches_stored_edges(monkeypatch, precision):
     from turbomace import load
-    from turbomace.md import NPT, CRescale, Langevin, md
+    from turbomace.md import MD, NPT, CRescale, Langevin
 
     _needs_memory()
     program = _program()
@@ -95,8 +96,8 @@ def test_cuda_npt_above_2m_counts_only_matches_stored_edges(monkeypatch, precisi
         tm = load(program, device="cuda", precision=precision)
         e = _engine(tm)
         ens = NPT(Langevin(0.05), CRescale(pressure=0.05, compressibility=0.3, tau=50.0))
-        runs[mode], st = md([a], tm, ensemble=ens, timestep=1.0, steps=8, temperature=600, skin=0.02, log_interval=2,
-                            seed=2, return_stats=True)
+        runs[mode], st = MD(tm, ensemble=ens, timestep=1.0, skin=0.02, log_interval=2, seed=2).run(
+            [a], steps=8, temperature=600, return_stats=True)
         assert st.rebuilds > 1, mode
         assert bool(e.memory_report()["graph_counts_only"]) == (mode is None), mode
         del tm, e

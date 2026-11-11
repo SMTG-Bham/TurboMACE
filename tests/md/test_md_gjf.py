@@ -24,7 +24,7 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from support.md_helpers import HarmonicModel, argon
 from support.relax_helpers import RC, LJModel, pair_energy
 from turbomace.md import (GJF, NPT, NVE, NVT, Bussi, CRescale, Ensemble, Langevin, LangevinPiston,
-                          ensemble_from_dict, md)
+                          ensemble_from_dict, MD)
 from turbomace.md import integrators as integ
 from turbomace.neighbors import batched_neighbor_list
 
@@ -68,14 +68,14 @@ def test_invalid_arguments_are_rejected(make):
 @pytest.mark.parametrize("ens", [NVT(GJF(friction=0.5)), NPT(GJF(0.01), LangevinPiston(friction=0.5))], ids=repr)
 def test_friction_times_timestep_must_be_below_two(ens):
     with pytest.raises(ValueError, match="below 2"):
-        md([argon()], LJModel(), ensemble=ens, timestep=4.0, steps=1)
+        MD(LJModel(), ensemble=ens, timestep=4.0).run([argon()], steps=1)
 
 
 def test_langevin_piston_needs_a_periodic_structure():
     at = argon()
     at.pbc = (True, False, True)
     with pytest.raises(ValueError, match="periodic"):
-        md([at], LJModel(), ensemble=NPT(GJF(), LangevinPiston()), steps=1)
+        MD(LJModel(), ensemble=NPT(GJF(), LangevinPiston())).run([at], steps=1)
 
 
 # ---------------------------------------------------------------- G-JF: the paper's equations
@@ -93,8 +93,7 @@ def test_gjf_step_is_the_papers_equations():
     gives it from the seed, the atom and the step)."""
     at = argon(seed=4)
     gamma, dt_fs, temp, seed = 0.05, 8.0, 60.0, 7
-    r = md([at], LJModel(), ensemble=NVT(GJF(friction=gamma)), temperature=temp, timestep=dt_fs, steps=1,
-           seed=seed, noise="hash", fix_com=False)[0]
+    r = MD(LJModel(), ensemble=NVT(GJF(friction=gamma)), timestep=dt_fs, seed=seed, noise="hash", fix_com=False).run([at], temperature=temp, steps=1)[0]
     m = at.get_masses()[:, None]
     dt, kt = dt_fs * units.fs, units.kB * temp
     alpha = m * gamma / units.fs  # friction coefficient (force per velocity)
@@ -121,8 +120,8 @@ def test_gjf_is_baoab_with_the_pade_friction_factor():
     a = (1 - 0.5 * gamma * dt) / (1 + 0.5 * gamma * dt)
     kw = dict(temperature=70.0, timestep=dt, steps=60, seed=9, noise="hash")
     starts = [argon(seed=5), argon(seed=6)]
-    gjf = md(starts, LJModel(), ensemble=NVT(GJF(friction=gamma)), **kw)
-    baoab = md(starts, LJModel(), ensemble=NVT(Langevin(friction=-math.log(a) / dt)), **kw)
+    gjf = MD._run_with_options(starts, LJModel(), ensemble=NVT(GJF(friction=gamma)), **kw)
+    baoab = MD._run_with_options(starts, LJModel(), ensemble=NVT(Langevin(friction=-math.log(a) / dt)), **kw)
     for g, b in zip(gjf, baoab):
         assert np.abs(g.atoms.positions - b.atoms.positions).max() < 1e-9
         assert np.abs(g.atoms.get_velocities() - b.atoms.get_velocities()).max() < 1e-9
@@ -138,8 +137,7 @@ def test_gjf_harmonic_sampling_at_a_large_time_step():
     k = mass / (dt_fs * units.fs) ** 2  # Omega dt = 1
     omega_dt = math.sqrt(k / mass) * dt_fs * units.fs
     model = HarmonicModel(structures, k)
-    res = md(structures, model, ensemble=NVT(GJF(friction=0.05)), temperature=temp, timestep=dt_fs, steps=3000,
-             fix_com=False, log_interval=5, seed=1)
+    res = MD(model, ensemble=NVT(GJF(friction=0.05)), timestep=dt_fs, fix_com=False, log_interval=5, seed=1).run(structures, temperature=temp, steps=3000)
     half_kt = 0.5 * units.kB * temp
     rows = np.concatenate([r.log[r.log["step"] >= 500] for r in res])
     dof = 3 * len(structures[0])
@@ -178,8 +176,7 @@ def test_gjf_configurational_temperature_does_not_depend_on_the_time_step():
     temp, out = 60.0, {}
     for dt in (5.0, 20.0):
         steps = int(8000 / dt)
-        res = md([argon(seed=s) for s in range(4)], LJModel(), ensemble=NVT(GJF(friction=0.01)), temperature=temp,
-                 timestep=dt, steps=steps, trajectory_interval=int(100 / dt), log_interval=int(100 / dt), seed=2)
+        res = MD(LJModel(), ensemble=NVT(GJF(friction=0.01)), timestep=dt, trajectory_interval=int(100 / dt), log_interval=int(100 / dt), seed=2).run([argon(seed=s) for s in range(4)], temperature=temp, steps=steps)
         keep = slice(len(res[0].trajectory) // 4, None)
         tconf = np.mean([_configurational_temperature(r.trajectory[keep], r.atoms.cell.array) for r in res])
         tkin = np.mean([r.log["temperature"][r.log["step"] >= steps // 4].mean() for r in res])
@@ -225,8 +222,7 @@ def test_langevin_piston_samples_the_ideal_gas_volume(dt):
         gases.append(at)
     ens = NPT(GJF(friction=0.01), LangevinPiston(pressure=p_gpa, compressibility=1 / p_gpa, tau=400.0, friction=0.01))
     steps = int(48000 / dt)
-    res = md(gases, IdealGasModel(), ensemble=ens, temperature=temp, timestep=dt, steps=steps,
-             log_interval=max(1, int(40 / dt)), seed=2, skin=0.0)
+    res = MD(IdealGasModel(), ensemble=ens, timestep=dt, log_interval=max(1, int(40 / dt)), seed=2, skin=0.0).run(gases, temperature=temp, steps=steps)
     v = np.concatenate([r.log["volume"][r.log["step"] >= steps // 6] for r in res])
     print(f"ideal gas dt={dt}: <V>/exact {v.mean() / mean:.4f}, var/exact {v.var() / (mean * kt / p):.4f}")
     assert abs(v.mean() / mean - 1) < 0.01
@@ -236,8 +232,7 @@ def test_langevin_piston_samples_the_ideal_gas_volume(dt):
 def _npt_volumes(ens, dt, steps, n=6, seed=3, temperature=60.0, **kw):
     """Per-atom volume samples (the last three quarters of each run) of ``n`` argon replicas at 0.2 GPa's
     lattice constant."""
-    res = md([argon(seed=s, temperature=temperature, a=5.335) for s in range(n)], LJModel(), ensemble=ens,
-             temperature=temperature, timestep=dt, steps=steps, log_interval=max(1, int(20 / dt)), seed=seed, **kw)
+    res = MD._run_with_options([argon(seed=s, temperature=temperature, a=5.335) for s in range(n)], LJModel(), ensemble=ens, temperature=temperature, timestep=dt, steps=steps, log_interval=max(1, int(20 / dt)), seed=seed, **kw)
     assert not any(r.failed for r in res)
     n_at = len(res[0].atoms)
     return np.stack([r.log["volume"][r.log["step"] >= steps // 4] / n_at for r in res]), res
@@ -358,11 +353,11 @@ def test_npt_trajectory_does_not_depend_on_batching_or_requeueing():
     ens = NPT(GJF(friction=0.02), LangevinPiston(pressure=0.2, compressibility=0.03, tau=200.0, friction=0.01,
                                                  anisotropic=True))
     kw = dict(ensemble=ens, temperature=80.0, timestep=10.0, steps=40, seed=4, noise="hash")
-    alone = md([argon(seed=1)], LJModel(), **kw)[0]
-    both = md([argon(seed=1), argon(seed=2, cells=(3, 2, 2))], LJModel(), **kw)[0]
+    alone = MD._run_with_options([argon(seed=1)], LJModel(), **kw)[0]
+    both = MD._run_with_options([argon(seed=1), argon(seed=2, cells=(3, 2, 2))], LJModel(), **kw)[0]
     bad = argon(seed=3)
     bad.numbers[0] = 36  # NaN energy: the batch is requeued without it
-    requeued = md([argon(seed=1), bad], LJModel(nan_element=36), **kw)
+    requeued = MD._run_with_options([argon(seed=1), bad], LJModel(nan_element=36), **kw)
     assert requeued[1].failed and not requeued[0].failed
     for r in (both, requeued[0]):
         assert np.abs(r.atoms.positions - alone.atoms.positions).max() < 1e-10
@@ -374,5 +369,5 @@ def test_npt_trajectory_does_not_depend_on_batching_or_requeueing():
 def test_shared_objects_are_not_modified():
     ens = NPT(GJF(friction=0.02), LangevinPiston(pressure=0.1, compressibility=0.03, tau=300.0))
     before = repr(ens), ens.to_dict()
-    md([argon()], LJModel(), ensemble=ens, steps=3)
+    MD(LJModel(), ensemble=ens).run([argon()], steps=3)
     assert (repr(ens), ens.to_dict()) == before

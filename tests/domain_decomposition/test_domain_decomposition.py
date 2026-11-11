@@ -67,7 +67,7 @@ def test_domain_grid_matches_one_gpu(tmp_path):
     from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
-    from turbomace.md import md
+    from turbomace.md import MD
 
     prog = export_model(make_model())
     path = str(tmp_path / "model.tmace")
@@ -81,7 +81,7 @@ def test_domain_grid_matches_one_gpu(tmp_path):
     assert abs(float(got["energy"]) - float(ref["energy"])) <= 1e-11 * abs(float(ref["energy"]))
     for k in ("forces", "stress"):
         assert np.abs(got[k] - ref[k]).max() <= 1e-11 * (np.abs(ref[k]).max() + 1e-12), k
-    traj = md(at, one, ensemble=NVE(), steps=30, timestep=2.0, fix_com=False, skin=SKIN, log_interval=30)
+    traj = MD(one, ensemble=NVE(), timestep=2.0, fix_com=False, skin=SKIN, log_interval=30).run(at, steps=30)
     assert int(got["rebuilds"]) >= 1  # atoms migrated between domains on the way
     assert np.abs(got["x"] - traj.atoms.positions).max() < 1e-8
     assert np.abs(got["v"] - traj.atoms.get_velocities()).max() < 1e-8
@@ -329,7 +329,7 @@ def test_load_balance_moves_cuts_and_keeps_results(tmp_path):
     from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
-    from turbomace.md import md
+    from turbomace.md import MD
 
     path = str(tmp_path / "model.tmace")
     export_model(make_model()).save(path)
@@ -350,7 +350,6 @@ def test_load_balance_moves_cuts_and_keeps_results(tmp_path):
     assert np.array_equal(got["owned"], np.ones(len(at)))
     assert int(got["n_back"]) == len(at)
     assert int(got["rebuilds"]) >= 1 and int(got["rebalances"]) >= 1
-    traj = md(at, load(path, device="cuda:0", precision="fp64"), ensemble=NVE(), steps=30, timestep=2.0,
-              fix_com=False, skin=SKIN, log_interval=30)
+    traj = MD(load(path, device="cuda:0", precision="fp64"), ensemble=NVE(), timestep=2.0, fix_com=False, skin=SKIN, log_interval=30).run(at, steps=30)
     assert np.abs(got["x"] - traj.atoms.positions).max() < 1e-8
     assert np.abs(got["v"] - traj.atoms.get_velocities()).max() < 1e-8

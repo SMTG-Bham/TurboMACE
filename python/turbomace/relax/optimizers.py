@@ -1,4 +1,4 @@
-"""Batched optimisers for :func:`turbomace.relax.relax`.
+"""Batched optimisers for :class:`turbomace.relax.Relaxation`.
 
 Every optimiser works on *rows*: one 3-vector per atom and, for a variable cell, three rows per
 system for the cell variable (see :mod:`turbomace.relax.cell`). ``row_sys`` maps rows to systems.
