@@ -62,6 +62,25 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
   unwrapped coordinates give the same result.
 - **Derivatives.** Forces and stresses are checked against finite differences of the energy, and MD runs
   conserve energy in NVE.
+- **Tensor-core linears in fp32 (CUDA, `TM_LIN_TC`).** On graphs above 1280 atoms the linear layers use
+  3xTF32 tensor-core products (not the opt-in `tf32` above). In dynamics they cannot be told apart from the
+  cuBLAS fp32 path (#122; MACE-OMAT-0 medium, A100, job 61440783, forced on small systems with `TM_LIN_TC=1`
+  against `TM_LIN_TC=0`, fp64 as the reference):
+
+  | Check | cuBLAS fp32 | Tensor cores | fp64 |
+  | --- | --- | --- | --- |
+  | O2 dimer pulled 0.9-3.0 Å in 0.002 Å steps: largest deviation from fp64 | 3.3e-6 eV | 6.0e-6 eV | — |
+  | same scan: point-to-point jitter of that deviation (std) | 5.7e-7 eV | 5.6e-7 eV | — |
+  | One O of SrTiO3 (135 atoms) moved ±0.3 Å: largest deviation from fp64 | 1.0e-4 eV | 1.8e-4 eV | — |
+  | same scan: jitter (std) | 1.5e-5 eV | 9.0e-6 eV | — |
+  | NVE 30 ps, SrTiO3 135 atoms, 300 K, 1 fs, three replicas: drift (meV/atom/ps) | ≤1e-5 | ≤2e-5 | ≤1e-5 |
+  | same runs: fluctuation of the conserved energy (std, meV/atom) | 0.0021-0.0025 | 0.0021-0.0025 | 0.0019-0.0027 |
+  | Relaxation of SrTiO3 (320 atoms, rattled 0.05 Å, five seeds) to fmax 1e-3 eV/Å: FIRE steps | 338/248/241/317/469 | same | same |
+  | same, L-BFGS steps | 131/101/114/128/119 | 130/102/115/128/118 | 133/103/124/131/118 |
+
+  The tensor-core runs used the default kernel choice and `TM_LIN_TC2=1`, which gave the same bits; `k_lin_tc` does
+  the same arithmetic as `k_lin_tc2` bit for bit (`test_lin_tc2_bit_identical`). The scans' jitter is the float32
+  rounding of the total energy, which is the same size on both paths.
 
 ## Known limits
 
