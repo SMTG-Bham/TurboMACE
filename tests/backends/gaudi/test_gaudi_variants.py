@@ -24,12 +24,12 @@ pytestmark = [
 ]
 
 TOL_E, TOL_F = 2e-5, 2e-4  # eV/atom, eV/A (G2 targets, fp32 on the card against the fp64 CPU engine)
-# random-weight Chebyshev models reach |E| ~ 1e31 eV: compare relatively, as the CPU fp32 engine would fare
-RELATIVE = {"chebyshev_basis": 1e-5}
+# Random-weight models can be far more sensitive to float32 than trained ones (Agnesi: CPU fp32 engine 2.6e-4 eV/A;
+# Chebyshev: |E| ~ 1e31 eV), so the gate is the larger of the targets and 3x the CPU fp32 engine's own error.
+FP32_FACTOR = 3.0
 # not supported yet, with the issue that adds each (the reasons come from check_program)
 REJECTED = {
-    "density": "#159", "no_apply_cutoff": "#159", "agnesi_zbl": "#159 #160", "soft_transform": "#159",
-    "plain_mace": "#160", "bias_readout_multihead": "#162", "nonlinear": "#159 #161",
+    "density": "#159", "no_apply_cutoff": "#159", "bias_readout_multihead": "#162", "nonlinear": "#159 #161",
     "nonlinear_mixed": "#159 #161 #162", "att": "edge_mlp (attention)", "att_mixed": "edge_mlp (attention)",
     "embedding": "#162", "embedding_density": "#159 #162",
 }
@@ -56,13 +56,12 @@ def test_variant_on_card(name):
         assert why, f"{name} is now accepted by check_program: test it and remove it from REJECTED"
         pytest.skip(f"not supported yet ({REJECTED[name]}): {'; '.join(why)}")
     assert not why, why
-    cpu, g = tm.load(prog, device="cpu"), GaudiModel(prog)
+    cpu, cpu32, g = tm.load(prog, device="cpu"), tm.load(prog, device="cpu", precision="fp32"), GaudiModel(prog)
     for at in sample_structures():
-        r, c = g.compute(at), cpu.compute(at)
-        if name in RELATIVE:
-            assert abs(r["energy"] - c["energy"]) <= RELATIVE[name] * abs(c["energy"])
-            continue
-        assert abs(r["energy"] - c["energy"]) < TOL_E * len(at)
-        assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
+        r, c, d = g.compute(at), cpu.compute(at), cpu32.compute(at)
+        tol_e = max(TOL_E * len(at), FP32_FACTOR * abs(d["energy"] - c["energy"]), 1e-5 * abs(c["energy"]))
+        tol_f = max(TOL_F, FP32_FACTOR * np.abs(d["forces"] - c["forces"]).max(), 1e-5 * np.abs(c["forces"]).max())
+        assert abs(r["energy"] - c["energy"]) <= tol_e
+        assert np.abs(r["forces"] - c["forces"]).max() <= tol_f
         if at.pbc.all():
-            assert np.abs(r["stress"] - c["stress"]).max() < TOL_E
+            assert np.abs(r["stress"] - c["stress"]).max() <= max(TOL_E, FP32_FACTOR * np.abs(d["stress"] - c["stress"]).max())

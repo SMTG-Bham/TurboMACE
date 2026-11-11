@@ -41,15 +41,24 @@ def balanced_chunks(ptr: np.ndarray, n_chunks: int) -> np.ndarray:
     return np.unique(b).astype(np.int32)
 
 
-def spline_table(program: Program, n_int: int):
-    """(table [n_int, 4, n_out] float64, h): cubic Hermite coefficients (A, B, C, D in t) of the radial op."""
+def is_pair_radial(program: Program) -> bool:
+    """Whether the radial functions depend on the element pair (a distance transform such as Agnesi, or
+    element-pair inputs to the radial MLP): then each ordered pair of elements gets its own table."""
+    op = [o for o in program.ops if o.op == "radial"][0]
+    a = op.attrs
+    return a["transform"]["type"] != "none" or any(g.get("pair_inputs") for g in a["groups"])
+
+
+def spline_table(program: Program, n_int: int, pair=None):
+    """(table [n_int, 4, n_out] float64, h): cubic Hermite coefficients (A, B, C, D in t) of the radial op,
+    for the (sender, receiver) model elements ``pair`` when the radial functions depend on the pair."""
     ops = [op for op in program.ops if op.op == "radial"]
     if len(ops) != 1:
         raise NotImplementedError("exactly one radial op is supported")
     op = ops[0]
     a = op.attrs
-    if a["transform"]["type"] != "none" or any(g.get("pair_inputs") for g in a["groups"]):
-        raise NotImplementedError("element-dependent radial functions are not supported yet")
+    if pair is None and is_pair_radial(program):
+        pair = (0, 0)
     r_max = float(a["cutoff"]["r_max"])
     h = r_max / n_int
     ex = ReferenceExecutor(program)
@@ -59,8 +68,9 @@ def spline_table(program: Program, n_int: int):
     def f(r):
         rt = torch.as_tensor(r, dtype=torch.float64)
         z = torch.zeros(len(r), dtype=torch.long)
+        sp = z if pair is None else torch.tensor([int(pair[0]), int(pair[1])])
         with torch.no_grad():
-            return ex.op_radial(op, {"r": rt}, species=z, snd=z, rcv=z).numpy()
+            return ex.op_radial(op, {"r": rt}, species=sp, snd=z, rcv=z if pair is None else z + 1).numpy()
 
     d = 1e-6
     val = f(knots)
@@ -141,15 +151,19 @@ class GaudiConv:
         if sender_grad:
             src, _ = gen_conv.generate_segment_sum(spec)
             self.k_seg = rt.kernel(src)
-        n_int = table_cols.shape[0]
-        dev_table = table_cols.astype(np.float32).reshape(n_int, 4, self.nb, 64).transpose(0, 2, 1, 3)
         self.buf = Buffers(rt)
-        self.table = self.buf.put("table", np.ascontiguousarray(dev_table))
-        self.table_dims = [64, n_int * self.nb * 4]
+        self.set_table(table_cols)
         self.masks = self.buf.put("masks", gen_conv.reduce_masks())
         self.pats = self.buf.put("pats", gen_conv.shuffle_patterns())
         self.r1, self.has_r1, self.r_queued = False, False, False
         self.z, self.has_z = False, False
+
+    def set_table(self, table_cols: np.ndarray) -> None:
+        """Spline rows [rows, 4, n_cols] (rows = n_int, or n_pairs * n_int stacked by element pair) on the card."""
+        rows = table_cols.shape[0]
+        dev_table = table_cols.astype(np.float32).reshape(rows, 4, self.nb, 64).transpose(0, 2, 1, 3)
+        self.table = self.buf.put("table", np.ascontiguousarray(dev_table))
+        self.table_dims = [64, rows * self.nb * 4]
 
     def _hidden(self, program: Program):
         """(h3 spline table, W_last columns of this conv [64, n_cols] float32) of the conv's radial group;
@@ -577,8 +591,33 @@ def _irreps(op):
     return [(mul, l) for mul, l, _ in a["irreps_out"]]
 
 
+def zbl_edges(a: dict, r: np.ndarray, el_s: np.ndarray, el_r: np.ndarray):
+    """ZBL pair repulsion per directed edge (half the pair energy, as the program's zbl op) and its derivative
+    dv/dr, float64; ``el_s``/``el_r`` are the model elements of sender and receiver."""
+    Z, radii, c = np.asarray(a["Z"], np.float64), np.asarray(a["radii"], np.float64), a["c"]
+    Zu, Zv = Z[el_s], Z[el_r]
+    aa = a["a_prefactor"] * 0.529 / (Zu ** a["a_exp"] + Zv ** a["a_exp"])
+    phi, dphi = np.zeros_like(r), np.zeros_like(r)
+    for ci, k in zip(c, (3.2, 0.9423, 0.4028, 0.2016)):
+        t = ci * np.exp(-k * r / aa)
+        phi += t
+        dphi -= k / aa * t
+    v0 = 14.3996 * Zu * Zv / r
+    rm = radii[el_s] + radii[el_r]
+    p = a["p"]
+    u = r / rm
+    inside = r < rm
+    env = (1.0 - (p + 1.0) * (p + 2.0) / 2.0 * u**p + p * (p + 2.0) * u ** (p + 1) - p * (p + 1.0) / 2.0 * u ** (p + 2))
+    denv = (-(p + 1.0) * (p + 2.0) / 2.0 * p * u ** (p - 1) + p * (p + 2.0) * (p + 1) * u**p
+            - p * (p + 1.0) / 2.0 * (p + 2) * u ** (p + 1)) / rm
+    env, denv = np.where(inside, env, 0.0), np.where(inside, denv, 0.0)
+    v = 0.5 * v0 * phi * env
+    dv = 0.5 * (-v0 / r * phi * env + v0 * dphi * env + v0 * phi * denv)
+    return v, dv
+
+
 # op kinds GaudiModel runs (on the card, or on the host once per element set for element-only values)
-SUPPORTED_OPS = {"embed", "linear", "elem_linear", "add", "act", "radial", "conv", "symcon", "energy"}
+SUPPORTED_OPS = {"embed", "linear", "elem_linear", "add", "act", "radial", "conv", "symcon", "energy", "zbl"}
 SUPPORTED_ACTS = {"silu", "sigmoid", "tanh", "identity", "none", None}
 
 
@@ -600,10 +639,8 @@ def check_program(program) -> List[str]:
         why.append(f"{len(radial)} radial ops (exactly one is supported)")
     for op in radial:
         a = op.attrs
-        if a["transform"]["type"] != "none":
-            why.append(f"radial distance transform {a['transform']['type']} (element-pair radial functions)")
-        if any(g.get("pair_inputs") for g in a["groups"]):
-            why.append("radial groups with element-pair inputs")
+        if a["transform"]["type"] not in ("none", "agnesi", "soft"):
+            why.append(f"radial distance transform {a['transform']['type']}")
     species = set()
     for op in program.ops:
         if op.op in _SPECIES_OPS and all(x in species for x in op.inputs):
@@ -699,6 +736,12 @@ class GaudiModel:
         self.r_max = float(self.program.meta["r_max"])
         self.n_chunks = chunks
         self.n_int = n_int
+        # element-pair radial functions (Agnesi or Soft transform, pair inputs): one table per ordered pair of the
+        # elements present, stacked; each edge's spline row is offset by its pair (_pair_rows). R0 path only.
+        self.pair_radial = is_pair_radial(self.program)
+        self._pair_key, self._pair_host = None, {}
+        if self.pair_radial:
+            factorise, radial_path = False, "R0"
         table, self.h = spline_table(self.program, n_int)
         # sampled rows of the stored (float32) table, for spline_error
         self._spline_rows, self._spline_err = table[1::64].astype(np.float32), None
@@ -713,7 +756,7 @@ class GaudiModel:
         for op in ops:
             if op.op in ("add", "act"):
                 meta[op.output] = meta[op.inputs[0]]
-            elif op.op != "energy":
+            elif op.op not in ("energy", "zbl"):
                 irr = _irreps(op)
                 meta[op.output] = (irr[0][0], [l for _, l in irr])
         self.meta = meta
@@ -722,6 +765,7 @@ class GaudiModel:
             for x in o.inputs:
                 used[x] = used.get(x, 0) + 1
         self.steps = []
+        self.host_ops: Dict[str, object] = {}  # outputs computed on the host (ZBL), see _host_terms
         self.convs: Dict[str, GaudiConv] = {}
         dev = [op for op in ops if op.output not in self.species_vals]
         i = 0
@@ -755,6 +799,8 @@ class GaudiModel:
                 self.steps.append(("act", op, rt.kernel(gen_node.generate_act(op.attrs["fn"], op.attrs["cst"])), None))
             elif op.op == "energy":
                 self.steps.append(("energy", op, None, None))
+            elif op.op == "zbl":  # evaluated on the host in float64 (_host_terms), added after the device step
+                self.host_ops[op.output] = op
             else:
                 raise NotImplementedError(f"op {op.op} is not supported by the Gaudi backend yet")
             i += 1
@@ -999,6 +1045,8 @@ class GaudiModel:
         ``defer_sender`` the sender grouping is computed by :meth:`_sender_arrays`, called once the
         forward pass is queued."""
         rptr = out["rptr"]
+        if self.pair_radial:
+            self._pair_rows(out, N, E)
         chunks = balanced_chunks(rptr, self.n_chunks)
         self._host_chunks, self._host_rptr = chunks, rptr
         nchunks = balanced_chunks(np.arange(N + 1, dtype=np.int32), self.n_chunks)
@@ -1326,6 +1374,36 @@ class GaudiModel:
             out[name] = dst
         return out
 
+    def _pair_tables(self) -> None:
+        """Stacked spline tables of every ordered pair of the elements present (``self._els``) on each conv,
+        rebuilt when the element set changes; pair (a, b) is block ia * P + ib (sender a, receiver b)."""
+        key = tuple(int(e) for e in self._els)
+        if key == self._pair_key:
+            return
+        blocks = []
+        for a in key:
+            for b in key:
+                t = self._pair_host.get((a, b))
+                if t is None:
+                    t = self._pair_host[(a, b)] = spline_table(self.program, self.n_int, (a, b))[0].astype(np.float32)
+                blocks.append(t)
+        stack = np.concatenate(blocks, axis=0)
+        for c in self.conv_list:
+            c.set_table(stack[:, :, c.spec.col0: c.spec.col0 + c.spec.n_cols])
+        self._pair_key = key
+
+    def _pair_rows(self, out: dict, N: int, E: int) -> None:
+        """Offset each real edge's spline row by its element pair's block of the stacked tables."""
+        self._pair_tables()
+        if not E:
+            return
+        P = len(self._els)
+        rcv = np.repeat(np.arange(N, dtype=np.int64), np.diff(out["rptr"][: N + 1]))
+        lsp = self._lsp
+        # idempotent (base row = erow mod n_int): the host pass can run twice per call (launch plans' dry pass)
+        er = out["erow"][:E]
+        er[:] = er % self.n_int + ((lsp[out["snd"][:E]] * P + lsp[rcv]) * self.n_int).astype(np.int32)
+
     def _local_elements(self, species: np.ndarray) -> np.ndarray:
         """Local element index (0..P-1 over the elements present) of each (element-sorted) atom."""
         self._els = np.unique(species)
@@ -1366,7 +1444,8 @@ class GaudiModel:
                 vals[op.output], slopes[op.output] = dst, sl
             elif kind == "energy":  # queued download; the energy is assembled after the backward is queued
                 e_op = op
-                e_bufs = [rt.d2h_async(vals[name], self._pinned(f"e{k}", N, np.float32))
+                e_bufs = [np.zeros(N, np.float32) if name in self.host_ops
+                          else rt.d2h_async(vals[name], self._pinned(f"e{k}", N, np.float32))
                           for k, name in enumerate(op.inputs)]
         if self._rec_split is not None:
             self._rec_split()  # launch plans: segment A ends here (see _step)
@@ -1402,6 +1481,8 @@ class GaudiModel:
             if kind == "energy":
                 n_scaled = op.attrs.get("n_scaled", len(op.inputs))
                 for k, name in enumerate(op.inputs):
+                    if name in self.host_ops:
+                        continue
                     value = float(op.attrs["scale"]) if k < n_scaled else 1.0
                     dst = b.get(f"seed{k}", N * 4)
                     kf = self._kcache.get(("fill", value))
@@ -1469,12 +1550,50 @@ class GaudiModel:
 
     def _step(self, up: tuple, species: np.ndarray, need_grad: bool):
         try:
-            return self._step_impl(up, species, need_grad)
+            res = self._step_impl(up, species, need_grad)
+            return self._host_terms(res, up, need_grad) if self.host_ops else res
         except GaudiOutOfMemory:
             # the buffers grown for the failed graph would crowd out the next one: free them (and everything
             # tied to that graph); the model stays usable
             self.release_workspace()
             raise
+
+    def _host_terms(self, res, up: tuple, need_grad: bool):
+        """Add the host-evaluated terms (ZBL pair repulsion, float64) to a step's per-node energies, forces and
+        per-node virials, all in the device graph's element-sorted order. A host term among the energy op's scaled
+        inputs (ScaleShiftMACE scales the pair repulsion with the interaction energies) gets the op's scale."""
+        node_e, F, W = res
+        if callable(node_e):
+            node_e = node_e()
+        out, N, E, sp = up[0], up[1], up[2], np.asarray(up[3])
+        node_e = np.array(node_e, np.float64)
+        F = None if F is None else np.array(F, np.float64)
+        W = None if W is None else np.array(W, np.float64)
+        if E:
+            rcv = np.repeat(np.arange(N), np.diff(out["rptr"][: N + 1]))
+            snd = out["snd"][:E].astype(np.int64)
+            vec = np.asarray(out["vec"][:, :E], np.float64).T
+            r = np.sqrt((vec * vec).sum(1))
+            e_op = next(o for k, o, _, _ in self.steps if k == "energy")
+            n_scaled = e_op.attrs.get("n_scaled", len(e_op.inputs))
+            for name, op in self.host_ops.items():
+                k = e_op.inputs.index(name)
+                f = float(e_op.attrs["scale"]) if k < n_scaled else 1.0
+                v, dv = zbl_edges(op.attrs, r, sp[snd], sp[rcv])
+                v, dv = f * v, f * dv
+                node_e += np.bincount(rcv, v, minlength=N)
+                g = (dv / r)[:, None] * vec  # dE/dvec, vec = pos[rcv] - pos[snd] + shift
+                if F is not None:
+                    for k in range(3):
+                        F[:, k] += np.bincount(snd, g[:, k], minlength=N) - np.bincount(rcv, g[:, k], minlength=N)
+                if W is not None:
+                    w6 = np.stack([vec[:, 0] * g[:, 0], vec[:, 1] * g[:, 1], vec[:, 2] * g[:, 2],
+                                   0.5 * (vec[:, 1] * g[:, 2] + vec[:, 2] * g[:, 1]),
+                                   0.5 * (vec[:, 0] * g[:, 2] + vec[:, 2] * g[:, 0]),
+                                   0.5 * (vec[:, 0] * g[:, 1] + vec[:, 1] * g[:, 0])], 1)
+                    for k in range(6):
+                        W[:, k] += np.bincount(rcv, w6[:, k], minlength=N)
+        return node_e, F, W
 
     def _step_impl(self, up: tuple, species: np.ndarray, need_grad: bool):
         """Upload the graph (``up``: arguments of :meth:`_upload`) and evaluate it, as :meth:`_evaluate`.
