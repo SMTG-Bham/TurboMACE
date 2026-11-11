@@ -284,6 +284,9 @@ res = pimd([mol, mol], model, beads=16, temperature=300, timestep=0.25, steps=50
            bias=PlumedBias(inputs), checkpoint_dir="/runs/pt/checkpoint", checkpoint_interval=1000)
 ```
 
+Each context writes a PLUMED log beside its input, with the input's name and the suffix `.log` (`plumed.dat` gives
+`plumed.log`, `w0.dat` gives `w0.log`), so inputs may share a directory. Pass `logs=[...]` to choose the paths.
+
 with, for an isolated donor-H-acceptor (one-based atoms 1, 2, 3):
 
 ```text

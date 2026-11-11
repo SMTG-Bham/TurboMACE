@@ -353,7 +353,7 @@ coefficients per edge.
   - [ ] Interface audit, before merging (renames need no shims while `pimd` is unmerged): conventions (#95; done
         11 November, recorded in the guide's "Conventions" section; close the issue once pushed),
         namespace (#101; eight stage 4 names added), trajectories on disk, callback and replica averages (#102),
-        umbrella resume from the run directory (#99), `PlumedBias` log-file collisions (#100), argument checks (#98),
+        umbrella resume from the run directory (#99), `PlumedBias` log-file collisions (#100; done 11 November), argument checks (#98),
         ASE constraints and input momenta (#97), restarts after a failed walker (#96).
   - [ ] Merge `main` into `pimd` and open the pull request (#147; `pimd` was 33 ahead and 116 behind `origin/main`).
   - [ ] Stage 4 left: isotropic path-integral NPT with a documented barostat and centroid-virial pressure, after

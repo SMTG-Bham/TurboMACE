@@ -6,6 +6,12 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: distinct default PLUMED logs (#100)
+
+- **`PlumedBias` default logs:** each input's log is its own path with the suffix `.log` (`w0.dat` gives `w0.log`;
+  an input ending in `.log` gets `.log` appended). Inputs in one directory no longer collide on `plumed.log`, which
+  `pimd` refused. `plumed.dat` still gives `plumed.log`, so umbrella windows keep their file names.
+
 ### Path-integral MD: conventions aligned with `turbomace.md` (#95)
 
 The `pimd` branch is not merged, so these renames have no deprecation shims. The guide's new "Conventions"

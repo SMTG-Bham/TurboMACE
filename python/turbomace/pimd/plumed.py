@@ -274,6 +274,11 @@ class _Context:
             self.closed = True
 
 
+def _default_log(path: Path) -> Path:
+    """The default PLUMED log of input ``path``: the same name with the suffix ``.log`` (#100)."""
+    return path.with_name(path.name + ".log") if path.suffix == ".log" else path.with_suffix(".log")
+
+
 class PlumedBias(CentroidBias):
     """PLUMED on the centroids of every walker, one context each.
 
@@ -283,7 +288,9 @@ class PlumedBias(CentroidBias):
         One PLUMED input file per walker (absolute paths written inside; see the module docstring). A single path
         is used only for a single walker.
     logs : sequence of path, optional
-        PLUMED log files (default ``plumed.log`` beside each input).
+        PLUMED log files. The default is the input's path with the suffix ``.log`` (``plumed.dat`` ->
+        ``plumed.log``, ``w0.dat`` -> ``w0.log``; an input ending in ``.log`` gets ``.log`` appended), so inputs that
+        share a directory get distinct logs.
     kernel : path, optional
         The PLUMED kernel library (default :func:`plumed_kernel`).
     """
@@ -292,8 +299,7 @@ class PlumedBias(CentroidBias):
         if isinstance(inputs, (str, os.PathLike)):
             inputs = [inputs]
         self.inputs = [Path(p).absolute() for p in inputs]
-        self.logs = [p.parent / "plumed.log" for p in self.inputs] if logs is None else \
-            [Path(p).absolute() for p in logs]
+        self.logs = [_default_log(p) for p in self.inputs] if logs is None else [Path(p).absolute() for p in logs]
         if len(self.logs) != len(self.inputs):
             raise ValueError("logs must have one entry per input")
         self.kernel_path = kernel or plumed_kernel()

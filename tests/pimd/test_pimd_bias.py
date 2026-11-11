@@ -265,6 +265,19 @@ def test_plumed_rejects_shared_files_and_counts_inputs(tmp_path):
         pimd([pair(), pair()], HarmonicTrap(0.1), beads=2, steps=2, bias=PlumedBias(paths))
     with pytest.raises(ValueError, match="inputs for"):
         pimd([pair(), pair()], HarmonicTrap(0.1), beads=2, steps=2, bias=PlumedBias(paths[:1]))
+    # inputs side by side get their own default logs (#100)
+    side = []
+    for k, at in enumerate((1.9, 2.1)):
+        p = tmp_path / f"w{k}.dat"
+        p.write_text(f"UNITS LENGTH=A ENERGY=eV TIME=fs\nd1: DISTANCE ATOMS=1,2 NOPBC\n"
+                     f"r: RESTRAINT ARG=d1 AT={at} KAPPA=1.0\nPRINT ARG=d1 STRIDE=1 FILE={tmp_path}/COLVAR{k}\n")
+        side.append(p)
+    bias = PlumedBias(side)
+    assert [p.name for p in bias.logs] == ["w0.log", "w1.log"]
+    assert PlumedBias([tmp_path / "plumed.dat", tmp_path / "x.log"], kernel="unused").logs == \
+        [tmp_path / "plumed.log", tmp_path / "x.log.log"]
+    pimd([pair(1.9), pair(2.1)], HarmonicTrap(0.1), beads=2, steps=2, bias=bias)
+    assert (tmp_path / "w0.log").exists() and (tmp_path / "w1.log").exists()
 
 
 @needs_plumed
