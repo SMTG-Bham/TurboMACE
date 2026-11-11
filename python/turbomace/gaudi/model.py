@@ -675,6 +675,7 @@ class GaudiModel:
         self._plans: Dict[tuple, tuple] = {}
         self._rec_split = None
         self._topo = None  # receiver/sender grouping of the last skin list (see _graph_edges_host)
+        self._shift_cache = None  # (key, shift tensor, host array) of the last compute_torch call
         self.reuse_topology = True
         self.live_edges = True  # skin lists: only edges inside r_max reach the card (_graph_edges_host)
         self.program = program if isinstance(program, Program) else Program.load(program)
@@ -1663,13 +1664,22 @@ class GaudiModel:
         sp = host(species, np.int32)
         sys_ = host(system, np.int64)
         snd, rcv = host(sender, np.int32), host(receiver, np.int32)
-        sh = host(shifts, np.float64 if not (isinstance(shifts, torch.Tensor) and not shifts.is_floating_point())
-                  else np.int64).reshape(-1, 3)
-        if sh.dtype != np.float64:  # image indices: Cartesian shifts from the receiver's cell
-            if cells is None:
-                raise ValueError("integer shifts need cells")
-            c = host(cells, np.float64).reshape(-1, 3, 3)
-            sh = np.einsum("ei,eij->ej", sh.astype(np.float64), c[sys_[rcv]])
+        # the same shift tensor (unchanged) as the last call gives the same array object: the stored skin-list
+        # grouping re-permutes its shifts only when that object changes (_graph_edges_host)
+        key = (id(shifts), getattr(shifts, "_version", None), None if cells is None else id(cells),
+               getattr(cells, "_version", None))
+        last = self._shift_cache
+        if last is not None and last[0] == key and last[1] is shifts:
+            sh = last[2]
+        else:
+            sh = host(shifts, np.float64 if not (isinstance(shifts, torch.Tensor) and not shifts.is_floating_point())
+                      else np.int64).reshape(-1, 3)
+            if sh.dtype != np.float64:  # image indices: Cartesian shifts from the receiver's cell
+                if cells is None:
+                    raise ValueError("integer shifts need cells")
+                c = host(cells, np.float64).reshape(-1, 3, 3)
+                sh = np.einsum("ei,eij->ej", sh.astype(np.float64), c[sys_[rcv]])
+            self._shift_cache = (key, shifts, sh)
         res = self._compute_arrays(pos, sp, sys_, snd, rcv, sh, S, int(version), forces, virial, node_energy)
         return {k: torch.from_numpy(v) for k, v in res.items()}
 
