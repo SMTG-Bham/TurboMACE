@@ -72,7 +72,13 @@ struct Device {
     SYN(synInitialize());
     auto mods = assigned_modules();
     if (mods.empty()) throw std::runtime_error("no Gaudi card assigned (HABANA_VISIBLE_MODULES / SLURM_JOB_GPUS unset)");
-    module = mods[0];
+    // TM_GAUDI_CARD: index into the assigned cards (device "hpu:N"; default 0)
+    size_t idx = 0;
+    if (const char* c = std::getenv("TM_GAUDI_CARD"); c && *c) idx = std::stoul(c);
+    if (idx >= mods.size())
+      throw std::runtime_error("card index " + std::to_string(idx) + " but only " + std::to_string(mods.size()) +
+                               " Gaudi card(s) assigned to this job");
+    module = mods[idx];
     SYN(synDeviceAcquireByModuleId(&id, module));
     SYN(synStreamCreateGeneric(&stream, id, 0));
   }

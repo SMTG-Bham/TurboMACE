@@ -644,6 +644,10 @@ class GaudiModel:
         Symmetric contractions with the weights folded into the coupling coefficients per element
         (gen_symcon weights-first kernels: one vector MAC per (M, monomial) pair instead of one per
         (M, monomial, k) term; default True). False runs the per-term kernels.
+    card : int, optional
+        Index of the card among those assigned to the job (``HABANA_VISIBLE_MODULES``, else Slurm's
+        ``SLURM_JOB_GPUS`` mapped to module ids; ``device="hpu:N"``). Default: the first. One card per
+        process: a second model asking for another card raises.
     """
 
     # "auto" radial path: R1 on the wide conv from this many edges. With the split receiver pass R1 wins
@@ -657,9 +661,9 @@ class GaudiModel:
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True,
                  radial_path: str = "auto", r1_budget: int = 48 << 30, factorise: bool = True,
-                 symcon_wf: bool = True, plans: bool = True):
+                 symcon_wf: bool = True, plans: bool = True, card: Optional[int] = None):
         self._init_kwargs = dict(n_int=n_int, chunks=chunks, fuse=fuse, radial_path=radial_path, r1_budget=r1_budget,
-                                 factorise=factorise, symcon_wf=symcon_wf, plans=plans)
+                                 factorise=factorise, symcon_wf=symcon_wf, plans=plans, card=card)
         self._twin = None
         self.symcon_wf = symcon_wf
         self.plans = plans
@@ -677,7 +681,8 @@ class GaudiModel:
         why = check_program(self.program)
         if why:
             raise NotImplementedError("the Gaudi backend cannot run this program yet: " + "; ".join(why))
-        self.rt = rt = runtime()
+        self.rt = rt = runtime(card)
+        self.card = rt.card
         self._z2idx = np.full(119, -1, dtype=np.int32)
         for i, z in enumerate(self.program.meta["atomic_numbers"]):
             self._z2idx[int(z)] = i

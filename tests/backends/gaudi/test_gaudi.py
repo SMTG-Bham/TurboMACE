@@ -507,3 +507,15 @@ def test_compute_graph_and_memory_report(model):
     rep = model.memory_report()
     assert rep["total"] == sum(rep["buffers"].values()) == sum(rep["by_owner"].values()) > 0
     assert any(k.startswith("model/") for k in rep["buffers"])
+
+
+def test_card_index(model):
+    """device="hpu:N" picks the job's N-th card; a process serves one card."""
+    import turbomace as tm
+
+    from turbomace.gaudi.runtime import GaudiError
+
+    assert model.card == 0 and model.rt.module == tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="hpu:0",
+                                                            precision="fp32").rt.module
+    with pytest.raises(GaudiError, match="one card per process"):
+        tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="hpu:1", precision="fp32")

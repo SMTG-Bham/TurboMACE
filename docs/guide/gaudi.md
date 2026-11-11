@@ -50,7 +50,8 @@ python -m pytest tests/backends/gaudi          # marker "gaudi"; skipped without
 
 The card is chosen from `HABANA_VISIBLE_MODULES`, or from Slurm's `SLURM_JOB_GPUS` mapped to module ids
 through `/sys/class/accel/accelK/device/module_id`; all cards of a node are visible to every job, so the
-backend never assumes module 0.
+backend never assumes module 0. `device="hpu:N"` (or `TM_GAUDI_CARD=N`) takes the job's N-th card; one
+process serves one card, so use one process per card.
 
 ## Environment variables
 
@@ -60,6 +61,8 @@ backend never assumes module 0.
 | `TM_GAUDI_KCACHE` | Compiled-kernel and bundle-count cache (default `build/gaudi/kcache`) |
 | `TM_GAUDI_RCACHE` | Recipe disk cache directory; `0` turns it off (default `build/gaudi/rcache`) |
 | `TM_NL_TIMING=1` | Print the phases of the host neighbour search |
+| `TM_GAUDI_CARD` | Index of the job's card to use (what `device="hpu:N"` sets; default 0) |
+| `TM_GAUDI_POISON`, `TM_GAUDI_POISON_ONLY`, `TM_GAUDI_RCACHE_LOG` | Debugging: fill new device buffers with a value (all, or the named ones); print each recipe's cache key |
 
 ## Speed and accuracy
 

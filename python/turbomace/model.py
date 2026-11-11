@@ -1150,7 +1150,7 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     """
     prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
         str(path_or_program))
-    if device == "hpu":
+    if isinstance(device, str) and re.fullmatch(r"hpu(?::[0-9]+)?", device):
         if precision != "fp32":
             raise ValueError("device='hpu' runs float32 on the Gaudi card; pass precision='fp32'")
         if radial != "spline" or spline_tol != 1e-7:
@@ -1159,6 +1159,6 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
             raise ValueError("device='hpu' supports neither dispersion nor spline_mem_budget")
         from .gaudi import GaudiModel
 
-        return GaudiModel(prog)
+        return GaudiModel(prog, card=int(device.split(":")[1]) if ":" in device else None)
     return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
                      elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget)

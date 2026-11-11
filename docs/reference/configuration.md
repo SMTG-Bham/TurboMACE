@@ -10,7 +10,7 @@ precision="fp64", dispersion=None, spline_mem_budget=None)`
 
 | Option | Values | Default | Effect |
 | --- | --- | --- | --- |
-| `device` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"`, `"hpu"` | `"cpu"` | Backend. `"cuda"` means `"cuda:0"`. Metal needs a macOS build and `precision="fp32"`; `"mps"` is not accepted (use `"metal"`). `"hpu"` (Intel Gaudi2, in development) returns a `turbomace.gaudi.GaudiModel`; it needs `precision="fp32"`, `radial="spline"` with the default `spline_tol`, no `dispersion` and no `spline_mem_budget`, and raises `NotImplementedError` at load for programs it cannot run yet ({doc}`../guide/gaudi`). |
+| `device` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"`, `"hpu"`, `"hpu:N"` | `"cpu"` | Backend. `"cuda"` means `"cuda:0"`. Metal needs a macOS build and `precision="fp32"`; `"mps"` is not accepted (use `"metal"`). `"hpu"` (Intel Gaudi2, in development) returns a `turbomace.gaudi.GaudiModel`; it needs `precision="fp32"`, `radial="spline"` with the default `spline_tol`, no `dispersion` and no `spline_mem_budget`, and raises `NotImplementedError` at load for programs it cannot run yet ({doc}`../guide/gaudi`). |
 | `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Precision of the network values and spline tables. Positions and outputs stay float64 (except resident Metal tensors). |
 | `radial` | `"spline"`, `"exact"` | `"spline"` | Splined radial functions, or the radial network evaluated directly (CPU and CUDA). |
 | `spline_tol` | float | `1e-7` | Target error of the spline tables relative to each column's maximum. Ignored with `"exact"`. |

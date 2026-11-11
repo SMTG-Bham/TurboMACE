@@ -15,7 +15,7 @@ import hashlib
 import json
 import os
 import subprocess
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -116,6 +116,7 @@ class Runtime:
                                        ctypes.POINTER(ctypes.c_double)]
         self._check(L.tmg_init(os.path.join(d, "libtm_bench.so").encode()))
         self.module = int(L.tmg_module())
+        self.card = int(os.environ.get("TM_GAUDI_CARD") or 0)
         self.cache = os.environ.get("TM_GAUDI_KCACHE", os.path.join(d, "kcache"))
         os.makedirs(self.cache, exist_ok=True)
         self._kernels: Dict[str, int] = {}
@@ -622,10 +623,17 @@ class Runtime:
             self.L.tmg_shutdown()
 
 
-def runtime() -> Runtime:
-    """The process's Gaudi runtime (created on first use)."""
+def runtime(card: Optional[int] = None) -> Runtime:
+    """The process's Gaudi runtime (created on first use) on the job's card ``card`` (an index into the
+    cards assigned to the job, ``HABANA_VISIBLE_MODULES`` or ``SLURM_JOB_GPUS``; default 0). Synapse
+    serves one card per process, so a later request for another card raises."""
     global _RT
+    if _RT is not None and card is not None and card != _RT.card:
+        raise GaudiError(f"this process already uses Gaudi card {_RT.card} (module {_RT.module}); one card per "
+                         f"process (use one process per card)")
     if _RT is None:
+        if card is not None:
+            os.environ["TM_GAUDI_CARD"] = str(int(card))
         import atexit
 
         _RT = Runtime()
