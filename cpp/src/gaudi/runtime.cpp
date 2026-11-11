@@ -71,20 +71,30 @@ void sig_add(std::string& s, const V* p, size_t n) {
   for (size_t i = 0; i < n; ++i) s += "," + std::to_string(p[i]);
 }
 
-std::unique_ptr<Recipe> make_recipe(Graph& g, const std::string& name, const std::string& sig);
+std::unique_ptr<Recipe> make_recipe(Graph& g, const std::string& name, const std::string& sig,
+                                     bool cache_failures = false);
+// path of a fused recipe make_recipe compiled and did not queue for writing (empty if none)
+thread_local std::string t_pending_write;
+// a recipe for ``sig`` from the disk cache, or null (cache off or no file); throws a cached compile failure
+std::unique_ptr<Recipe> rcache_load(const std::string& sig, bool cache_failures);
 
 // Recipe files are written by a background thread (about 18 ms each on scratch; the calling step only
 // pays the compilation). rcache_drain waits for the queue; it runs before any recipe is destroyed.
 struct RcacheWriter {
   std::mutex m;
   std::condition_variable cv, idle;
-  std::vector<std::pair<synRecipeHandle, std::string>> q;
+  struct Item {
+    synRecipeHandle r;
+    std::string path;
+    std::shared_ptr<Recipe> keep;  // fused recipes: kept alive until written (their plans can be freed first)
+  };
+  std::vector<Item> q;
   bool stop = false, busy = false;
   std::thread th;
-  void push(synRecipeHandle r, std::string path) {
+  void push(synRecipeHandle r, std::string path, std::shared_ptr<Recipe> keep = nullptr) {
     {
       std::lock_guard<std::mutex> l(m);
-      q.emplace_back(r, std::move(path));
+      q.push_back({r, std::move(path), std::move(keep)});
       if (!th.joinable()) th = std::thread([this] { run(); });
     }
     cv.notify_one();
@@ -98,8 +108,9 @@ struct RcacheWriter {
       q.erase(q.begin());
       busy = true;
       l.unlock();
-      const std::string tmp = item.second + ".tmp" + std::to_string(::getpid());
-      if (synRecipeSerialize(item.first, tmp.c_str()) == synSuccess) std::rename(tmp.c_str(), item.second.c_str());
+      const std::string tmp = item.path + ".tmp" + std::to_string(::getpid());
+      if (synRecipeSerialize(item.r, tmp.c_str()) == synSuccess) std::rename(tmp.c_str(), item.path.c_str());
+      item.keep.reset();
       l.lock();
       busy = false;
       idle.notify_all();
@@ -1216,6 +1227,31 @@ __attribute__((visibility("default"))) void* tmg_plan_concat(void* const* plans,
 }
 
 // Kind of command i (0 launch, 1 h2d, 2 d2h, 3 record, 4 wait, 5 sync, 6 fused recipe; -1 past the end).
+// An address-free fingerprint of a plan: command kinds, copy sizes and streams, and each launch's nodes
+// (GUID, parameters, tensor indices) and tensor shapes. Plans recorded in different processes for the same
+// step have the same fingerprint (used to remember how a plan was fused, runtime.plan_fuse_greedy).
+__attribute__((visibility("default"))) uint64_t tmg_plan_hash(void* plan) {
+  const auto& cmds = *static_cast<std::vector<Cmd>*>(plan);
+  std::string s;
+  for (const auto& c : cmds) {
+    s += "|" + std::to_string(c.kind) + "," + std::to_string(c.stream) + "," + std::to_string(c.bytes);
+    if (c.kind != 0 || !c.n || !c.n->graph) continue;
+    for (const auto& sn : c.n->graph->subs) {
+      s += ";" + sn.guid + ":";
+      sig_add(s, sn.params.data(), sn.params.size());
+      s += ":";
+      sig_add(s, sn.in.data(), sn.in.size());
+      s += ":";
+      sig_add(s, sn.out.data(), sn.out.size());
+    }
+    for (const auto& t : c.n->graph->tdesc) {
+      s += "/" + std::to_string(int(t.dt));
+      sig_add(s, t.sizes.data(), t.sizes.size());
+    }
+  }
+  return fnv1a(s);
+}
+
 __attribute__((visibility("default"))) int tmg_plan_kind(void* plan, uint64_t i) {
   const auto& c = *static_cast<std::vector<Cmd>*>(plan);
   return i < c.size() ? c[i].kind : -1;
@@ -1306,13 +1342,51 @@ __attribute__((visibility("default"))) void* tmg_plan_fuse(void* plan_h, uint64_
           auto it = std::upper_bound(bufs.begin(), bufs.end(), std::make_pair(a, ~uint64_t(0)));
           return size_t(it - bufs.begin() - 1);
         };
-        auto G = std::make_shared<Graph>();
-        std::vector<synSectionHandle> secs(bufs.size());
-        for (size_t b = 0; b < bufs.size(); ++b) {
-          SYN(synSectionCreate(&secs[b], 0, G->g));
-          SYN(synSectionSetPersistent(secs[b], true));
-          G->sections.push_back(secs[b]);
+        // buffers numbered by first use, not by address: the graph (and its recipe-cache key below) is then
+        // the same in every process that records the same plan, wherever the allocator put the buffers
+        std::vector<int> canon(bufs.size(), -1);
+        std::vector<size_t> order;
+        for (const auto& u : uses)
+          for (const auto& x : u) {
+            const size_t b = buf_of(x.addr);
+            if (canon[b] < 0) {
+              canon[b] = int(order.size());
+              order.push_back(b);
+            }
+          }
+        // recipe-cache key: buffer sizes, then per launch its nodes (GUID, parameters incl. the kernel
+        // variant and scalars, tensor indices) and tensor uses (buffer, offset in it, type, shape, write)
+        std::string sig = "fused";
+        for (size_t b : order) sig += "|" + std::to_string(bufs[b].second - bufs[b].first);
+        for (size_t k = 0; k < uses.size(); ++k) {
+          const Graph& g = *cmds[launch_at[k]].n->graph;
+          sig += "|L";
+          for (const auto& sn : g.subs) {
+            sig += ";" + sn.guid + ":";
+            sig_add(sig, sn.params.data(), sn.params.size());
+            sig += ":";
+            sig_add(sig, sn.in.data(), sn.in.size());
+            sig += ":";
+            sig_add(sig, sn.out.data(), sn.out.size());
+          }
+          for (const auto& x : uses[k]) {
+            const size_t b = buf_of(x.addr);
+            sig += "/" + std::to_string(canon[b]) + "," + std::to_string(x.addr - bufs[b].first) + "," +
+                   std::to_string(int(x.dt)) + "," + std::to_string(int(x.write));
+            sig_add(sig, x.sizes.data(), x.sizes.size());
+          }
         }
+        // a cached recipe needs only the tensor names and addresses: the same walk below without Synapse calls
+        std::shared_ptr<Recipe> rec = rcache_load(sig, true);
+        const bool dry = rec != nullptr;
+        auto G = dry ? nullptr : std::make_shared<Graph>();
+        std::vector<synSectionHandle> secs(bufs.size());
+        if (!dry)
+          for (size_t b : order) {
+            SYN(synSectionCreate(&secs[b], 0, G->g));
+            SYN(synSectionSetPersistent(secs[b], true));
+            G->sections.push_back(secs[b]);
+          }
         // one tensor per distinct (address, shape, type)
         auto names = std::make_shared<std::vector<std::string>>();
         std::vector<uint64_t> taddr;
@@ -1347,25 +1421,29 @@ __attribute__((visibility("default"))) void* tmg_plan_fuse(void* plan_h, uint64_
               synNodeId id = 0;
               const std::string name = "reshape_" + std::to_string(n_reshape++);
               synTensor in[1] = {src}, outv[1] = {dst};
-              SYN(synNodeCreateWithId(G->g, in, outv, 1, 1, nullptr, 0, "reshape", name.c_str(), &id, nullptr, nullptr));
+              if (!dry)
+                SYN(synNodeCreateWithId(G->g, in, outv, 1, 1, nullptr, 0, "reshape", name.c_str(), &id, nullptr,
+                                        nullptr));
               return dst;
             }
           }
           produced.push_back(write);
           tbytes.push_back(u.bytes);
           names->push_back("t" + std::to_string(keys.size()));
-          synTensor t;
-          SYN(synTensorHandleCreate(&t, G->g, DATA_TENSOR, names->back().c_str()));
-          const size_t b = buf_of(u.addr);
-          SYN(synTensorAssignToSection(t, secs[b], u.addr - bufs[b].first));
-          synTensorGeometry geo{};
-          geo.dims = uint32_t(u.sizes.size());
-          for (size_t i = 0; i < u.sizes.size(); ++i) geo.sizes[i] = u.sizes[i];
-          SYN(synTensorSetGeometry(t, &geo, synGeometrySizes));
-          synTensorDeviceFullLayout lay{};
-          lay.deviceDataType = u.dt;
-          SYN(synTensorSetDeviceFullLayout(t, &lay));
-          G->tensors.push_back(t);
+          synTensor t = nullptr;
+          if (!dry) {
+            SYN(synTensorHandleCreate(&t, G->g, DATA_TENSOR, names->back().c_str()));
+            const size_t b = buf_of(u.addr);
+            SYN(synTensorAssignToSection(t, secs[b], u.addr - bufs[b].first));
+            synTensorGeometry geo{};
+            geo.dims = uint32_t(u.sizes.size());
+            for (size_t i = 0; i < u.sizes.size(); ++i) geo.sizes[i] = u.sizes[i];
+            SYN(synTensorSetGeometry(t, &geo, synGeometrySizes));
+            synTensorDeviceFullLayout lay{};
+            lay.deviceDataType = u.dt;
+            SYN(synTensorSetDeviceFullLayout(t, &lay));
+            G->tensors.push_back(t);
+          }
           keys.emplace_back(u.addr, u.sizes, u.dt);
           tens.push_back(t);
           taddr.push_back(u.addr);
@@ -1382,6 +1460,7 @@ __attribute__((visibility("default"))) void* tmg_plan_fuse(void* plan_h, uint64_
             for (int o : sn.out) outv.push_back(tensor_of(uses[k][o], true));
             synNodeId id = 0;
             const std::string name = sn.name + "_" + std::to_string(nn++);
+            if (dry) continue;
             SYN(synNodeCreateWithId(G->g, in.data(), outv.data(), uint32_t(in.size()), uint32_t(outv.size()),
                                     sn.params.empty() ? nullptr : sn.params.data(), uint32_t(sn.params.size()),
                                     sn.guid.c_str(), name.c_str(), &id, nullptr, nullptr));
@@ -1393,7 +1472,11 @@ __attribute__((visibility("default"))) void* tmg_plan_fuse(void* plan_h, uint64_
             cur.push_back(id);
           }
         }
-        auto rec = std::make_shared<Recipe>(*g_dev, *G, "tm_fused");
+        if (!dry) {
+          t_pending_write.clear();
+          rec = make_recipe(*G, "tm_fused", sig, true);
+          if (!t_pending_write.empty()) g_rc_writer.push(rec->r, t_pending_write, rec);
+        }
         std::vector<const char*> nm;
         for (auto& x : *names) nm.push_back(x.c_str());
         std::vector<uint64_t> ids(nm.size());
@@ -1415,7 +1498,7 @@ __attribute__((visibility("default"))) void* tmg_plan_fuse(void* plan_h, uint64_
         for (auto& c : pre) out->push_back(c);
         out->push_back(std::move(f));
         for (auto& c : post) out->push_back(c);
-        g_fused_graphs.push_back(G);
+        if (G) g_fused_graphs.push_back(G);
         *n_fused = uses.size();
       })) {
     delete out;
@@ -1533,13 +1616,7 @@ __attribute__((visibility("default"))) int tmg_shutdown() {
 }  // extern "C"
 
 namespace {
-std::unique_ptr<Recipe> make_recipe(Graph& g, const std::string& name, const std::string& sig) {
-  if (g_rcache.empty()) {
-    const double t0 = now_s();
-    auto r = std::make_unique<Recipe>(*g_dev, g, name);
-    g_rc_compile_s += now_s() - t0;
-    return r;
-  }
+std::string rcache_path(const std::string& sig) {
   static std::string version;
   if (version.empty()) {
     char v[256] = {0};
@@ -1550,7 +1627,12 @@ std::unique_ptr<Recipe> make_recipe(Graph& g, const std::string& name, const std
   }
   char hex[17];
   std::snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)fnv1a(version + "|" + sig));
-  const std::string path = g_rcache + "/" + hex + ".recipe";
+  return g_rcache + "/" + hex + ".recipe";
+}
+
+std::unique_ptr<Recipe> rcache_load(const std::string& sig, bool cache_failures) {
+  if (g_rcache.empty()) return nullptr;
+  const std::string path = rcache_path(sig);
   if (FILE* f = std::fopen(path.c_str(), "rb")) {
     std::fclose(f);
     const double t0 = now_s();
@@ -1561,11 +1643,51 @@ std::unique_ptr<Recipe> make_recipe(Graph& g, const std::string& name, const std
       return std::make_unique<Recipe>(*g_dev, h);
     }
   }
+  // compile failures of fused plans are cached too (a ".fail" file holding the message): the greedy fusion
+  // probes runs that Synapse rejects, and each rejection costs a compile attempt
+  if (cache_failures)
+    if (FILE* f = std::fopen((path + ".fail").c_str(), "rb")) {
+      char msg[512] = {0};
+      const size_t n = std::fread(msg, 1, sizeof(msg) - 1, f);
+      std::fclose(f);
+      ++g_rc_hits;
+      throw std::runtime_error("cached compile failure: " + std::string(msg, n));
+    }
+  return nullptr;
+}
+
+std::unique_ptr<Recipe> make_recipe(Graph& g, const std::string& name, const std::string& sig, bool cache_failures) {
+  if (g_rcache.empty()) {
+    const double t0 = now_s();
+    auto r = std::make_unique<Recipe>(*g_dev, g, name);
+    g_rc_compile_s += now_s() - t0;
+    return r;
+  }
+  if (auto r = rcache_load(sig, cache_failures)) return r;
+  const std::string path = rcache_path(sig), fail = path + ".fail";
   const double t0 = now_s();
-  auto r = std::make_unique<Recipe>(*g_dev, g, name);
+  std::unique_ptr<Recipe> r;
+  try {
+    r = std::make_unique<Recipe>(*g_dev, g, name);
+  } catch (const std::exception& e) {
+    g_rc_compile_s += now_s() - t0;
+    ++g_rc_miss;
+    if (cache_failures) {
+      const std::string tmp = fail + ".tmp" + std::to_string(::getpid());
+      if (FILE* f = std::fopen(tmp.c_str(), "wb")) {
+        std::fputs(e.what(), f);
+        std::fclose(f);
+        std::rename(tmp.c_str(), fail.c_str());
+      }
+    }
+    throw;
+  }
   g_rc_compile_s += now_s() - t0;
   ++g_rc_miss;
-  g_rc_writer.push(r->r, path);
+  if (cache_failures)
+    t_pending_write = path;  // the caller pushes it with a shared reference (see tmg_plan_fuse)
+  else
+    g_rc_writer.push(r->r, path);
   return r;
 }
 }  // namespace

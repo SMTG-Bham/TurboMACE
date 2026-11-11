@@ -12,6 +12,7 @@ import contextlib
 import ctypes
 import threading
 import hashlib
+import json
 import os
 import subprocess
 from typing import Dict, List, Sequence, Tuple
@@ -90,6 +91,7 @@ class Runtime:
         L.tmg_plan_slice.argtypes, L.tmg_plan_slice.restype = [vp, u64, u64], vp
         L.tmg_plan_concat.argtypes, L.tmg_plan_concat.restype = [ctypes.POINTER(vp), u64], vp
         L.tmg_plan_kind.argtypes, L.tmg_plan_kind.restype = [vp, u64], ctypes.c_int
+        L.tmg_plan_hash.argtypes, L.tmg_plan_hash.restype = [vp], u64
         L.tmg_rec_bad.restype = u64
         self.L = L
         self._closed = False
@@ -483,6 +485,64 @@ class Runtime:
             L.tmg_plan_free(sub)
             return f, m
 
+        # the runs chosen for a plan with this fingerprint in an earlier process (recipe cache directory):
+        # reusing them loads only the final recipes instead of every probe of the search below
+        memo = None
+        rc = os.environ.get("TM_GAUDI_RCACHE", "")
+        if rc and rc != "0":
+            memo = os.path.join(rc, "plan-%016x-%d.json" % (int(L.tmg_plan_hash(plan)), min_run))
+            runs = None
+            try:
+                with open(memo) as fh:
+                    runs = json.load(fh)
+            except (OSError, ValueError):
+                pass
+            if runs:
+                out = self._plan_from_runs(plan, runs, try_fuse)
+                if out is not None:
+                    return out
+        out, runs = self._plan_fuse_search(plan, n, launches, min_run, try_fuse)
+        if memo and runs is not None:
+            try:
+                tmp = memo + ".tmp%d" % os.getpid()
+                with open(tmp, "w") as fh:
+                    json.dump(runs, fh)
+                os.replace(tmp, memo)
+            except OSError:
+                pass
+        return out
+
+    def _plan_from_runs(self, plan: int, runs, try_fuse):
+        """The plan rebuilt from remembered runs [[i0, i1, fused], ...]; None if a fused run fails now."""
+        L = self.L
+        parts, n_rec, n_fused = [], 0, 0
+        for i0, i1, fused in runs:
+            if fused:
+                f, m = try_fuse(i0, i1)
+                if not f:
+                    for p in parts:
+                        L.tmg_plan_free(p)
+                    return None
+                parts.append(f)
+                n_rec += 1
+                n_fused += m
+            else:
+                parts.append(L.tmg_plan_slice(plan, i0, i1))
+        if not n_rec:
+            for p in parts:
+                L.tmg_plan_free(p)
+            return 0, 0, 0
+        arr = (ctypes.c_void_p * len(parts))(*parts)
+        out = L.tmg_plan_concat(arr, len(parts))
+        for p in parts:
+            L.tmg_plan_free(p)
+        return out, n_rec, n_fused
+
+    def _plan_fuse_search(self, plan: int, n: int, launches, min_run: int, try_fuse):
+        """plan_fuse_greedy's search: ((new plan, recipes, launches fused), runs)."""
+        L = self.L
+        parts, i, n_rec, n_fused, runs = [], 0, 0, 0, []
+
         start = 0
         while start < len(launches):
             i0 = launches[start] if start else 0  # commands before the first launch join the first run
@@ -499,6 +559,7 @@ class Runtime:
                     hi = mid - 1
             if best:
                 parts.append(best[0])
+                runs.append([i0, best[2], 1])
                 n_rec += 1
                 n_fused += best[3]
                 start = best[1] + 1
@@ -506,17 +567,18 @@ class Runtime:
             else:
                 end = launches[start + 1] if start + 1 < len(launches) else n
                 parts.append(L.tmg_plan_slice(plan, i0, end))
+                runs.append([i0, end, 0])
                 start += 1
                 i = end
         if not n_rec:
             for p in parts:
                 L.tmg_plan_free(p)
-            return 0, 0, 0
+            return (0, 0, 0), runs
         arr = (ctypes.c_void_p * len(parts))(*parts)
         out = L.tmg_plan_concat(arr, len(parts))
         for p in parts:
             L.tmg_plan_free(p)
-        return out, n_rec, n_fused
+        return (out, n_rec, n_fused), runs
 
     def plan_free(self, plan: int) -> None:
         self.L.tmg_plan_free(plan)
