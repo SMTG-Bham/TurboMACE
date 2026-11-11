@@ -63,7 +63,7 @@ BlueBEAR is the University of Birmingham's HPC cluster. Follow HPC computing eti
 
   | QOS | Time limit | Per-user limit | Use |
   | --- | --- | --- | --- |
-  | `bbshort` | 10 min | — | Quick checks |
+  | `bbshort` | 10 min | — | Quick checks (give no `--partition`: it rejects `icelake-shared`) |
   | `bbdefault` | 10 days | 1,344 CPUs, 6 TB | CPU work (`--partition=icelake-shared`) |
   | `bbgpu` | 2 days | 2 GPUs, 36 CPUs | GPU work (`--partition=icelake-gpua100_80-shared`, an A100 80 GB) |
   | `bbondemand` | 10 h | — | Interactive / Open OnDemand |
