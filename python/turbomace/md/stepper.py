@@ -81,6 +81,17 @@ class MDState:
     def clear_cache(self):
         self.__dict__["_cache"] = {}
 
+    def trial_energy(self, pos, cell):
+        """Potential energy ``(S,)`` of every system at trial positions and cells (no forces, no virial), for
+        components with ``evaluates`` (:class:`turbomace.md.MonteCarloBarostat`). The single-device driver provides it."""
+        raise NotImplementedError("this MD driver does not evaluate trial geometries (MonteCarloBarostat runs on "
+                                  "one device, without domains=)")
+
+    def request_forces(self, which):
+        """Ask the driver for a force evaluation at the current geometry before the next step (``which``: per system,
+        a bool tensor; the driver re-evaluates the whole batch when any is set)."""
+        raise NotImplementedError("this MD driver does not re-evaluate forces inside a step")
+
 
 class MDStepper:
     """One velocity-Verlet step of ``ensemble`` split around the force evaluation.

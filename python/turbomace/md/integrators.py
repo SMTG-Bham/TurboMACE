@@ -177,6 +177,14 @@ def barostat_stream(seed: int) -> int:
     return 2 * int(seed) + 5
 
 
+_MC_BASE = 1 << 22  # the Monte-Carlo barostat's draws (two uniforms per system and move, from hashed normals)
+
+
+def mc_barostat_stream(seed: int) -> int:
+    """Noise stream of :class:`turbomace.md.MonteCarloBarostat` with ``noise="hash"``."""
+    return _MC_BASE + int(seed)
+
+
 def crescale_deps(k, tr_w, volume, kt, p0, beta, tau_p, dt, xi):
     """``d eps`` of every system (all per-system tensors; ``xi`` standard normals)."""
     p_int = (2 * k - tr_w) / (3 * volume)
