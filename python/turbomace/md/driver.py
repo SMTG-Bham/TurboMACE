@@ -47,6 +47,17 @@ LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np
                       ("temperature", np.float64), ("pressure", np.float64), ("volume", np.float64),
                       ("conserved", np.float64)])
 
+# with MD(model, log_stress=True).run(...): also the stress tensor (GPa, kinetic plus virial, -trace/3 = pressure)
+LOG_STRESS_DTYPE = np.dtype(LOG_DTYPE.descr + [("stress", np.float64, (3, 3))])
+
+
+def _log_array(rows, stress):
+    """The structured log of ``rows`` (step then the logged values, with ``stress`` nine more)."""
+    if not stress:
+        return np.array([tuple(r) for r in rows], dtype=LOG_DTYPE)
+    return np.array([tuple(r[:7]) + (np.reshape(np.asarray(r[7:16], dtype=np.float64), (3, 3)),) for r in rows],
+                    dtype=LOG_STRESS_DTYPE)
+
 
 @dataclass
 class MDResult:
@@ -72,7 +83,9 @@ class MDResult:
         ``conserved`` (eV: potential plus kinetic energy plus the thermostat's and barostat's extended-system
         energy, :meth:`turbomace.md.component.Component.energy`; constant up to integration error for NVE and
         Nose-Hoover chains, and simply ``energy + kinetic`` for the stochastic methods), every ``log_interval``
-        steps and at the last step (and step 0 of a fresh start).
+        steps and at the last step (and step 0 of a fresh start). With ``MD(model, log_stress=True).run(...)`` also
+        ``stress`` (3x3, GPa: ``(W - sum m v v^T)/V`` with ``W = dE/dstrain``, the bond constraints' virial included
+        under a barostat; ``-trace/3`` is ``pressure``; NaN where the pressure is).
     trajectory : numpy.ndarray or None
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
     trajectory_steps : numpy.ndarray or None
@@ -80,6 +93,12 @@ class MDResult:
     domain : turbomace.domain_decomposition.DomainSystem or None
         With ``domains``: this rank's part of the run (its atoms in ``domain.atoms``), also when nothing is
         gathered.
+    symmetry_kept : bool or None
+        Only for a structure run with :class:`turbomace.constraints.FixSymmetry`: whether its operations still map
+        the final structure within ``symprec`` (``None`` otherwise, or for a failed structure).
+    space_group_start, space_group_end : tuple or None
+        Only with ``FixSymmetry`` and moyopy installed: ``(number, symbol)`` of the start and the final structure
+        (:func:`turbomace.constraints.space_group`).
     """
 
     atoms: object
@@ -90,6 +109,9 @@ class MDResult:
     trajectory: Optional[np.ndarray] = None
     trajectory_steps: Optional[np.ndarray] = None
     domain: Optional[object] = None
+    symmetry_kept: Optional[bool] = None
+    space_group_start: Optional[tuple] = None
+    space_group_end: Optional[tuple] = None
 
 
 @dataclass
@@ -291,7 +313,8 @@ class MD(_SimulationConfig):
         (default) converts each structure's ``atoms.constraints`` (``ValueError`` for one without an equivalent),
         ``None`` or ``[]`` uses none, a list applies to every structure, and a list of lists (one per structure)
         gives each its own. The temperature and the thermostats count ``3n`` minus the constrained degrees of
-        freedom (minus 3 with ``fix_com``). Not with a barostat or ``domains`` (``NotImplementedError``).
+        freedom (with ``fix_com``, minus the translations the constraints leave free). Position and bond
+        constraints work with supported barostats and ``domains``; see the constraints guide for exclusions.
     skin : float, optional
         Verlet skin in Angstrom (default 0.5).
     max_atoms : int, optional
@@ -301,6 +324,8 @@ class MD(_SimulationConfig):
         Cap on the number of structures in a batch (default unlimited; 1 runs them one at a time).
     log_interval : int, optional
         Log every this many steps (default 10); see :class:`MDResult`.
+    log_stress : bool, optional
+        Include the kinetic-plus-virial stress tensor in GPa in ``result.log["stress"]`` (default False).
     trajectory_interval : int, optional
         Keep the positions every this many steps (default 0: none).
     noise : str, optional
@@ -347,6 +372,7 @@ class MD(_SimulationConfig):
         halo_buffer_mb=256.0,
         balance=None,
         constraints="auto",
+        log_stress=False,
     ):
         ensemble = as_ensemble(ensemble)
         if noise not in ("auto", "torch", "hash"):
@@ -380,6 +406,7 @@ class MD(_SimulationConfig):
             halo_buffer_mb=halo_buffer_mb,
             balance=balance,
             constraints=constraints,
+            log_stress=bool(log_stress),
         )
         self._configure(model, options)
 
@@ -500,11 +527,6 @@ class MD(_SimulationConfig):
         from .. import constraints as cons_mod
 
         if domains is not None:
-            if has_constraints(constraints, structures):
-                raise NotImplementedError(
-                    "constraints with domains= are not implemented (one structure over many GPUs); "
-                    "pass constraints=[] to ignore the structure's ASE constraints"
-                )
             from ..domain_decomposition.md import _DomainMDRun
 
             return _DomainMDRun(
@@ -532,6 +554,8 @@ class MD(_SimulationConfig):
                 checkpoint_interval=checkpoint_interval,
                 trajectory_dir=trajectory_dir,
                 balance=balance,
+                log_stress=self.log_stress,
+                constraints=constraints if has_constraints(constraints, structures) else None,
             ).run()
         if checkpoint_dir is not None or trajectory_dir is not None or balance is not None:
             raise ValueError(
@@ -551,8 +575,7 @@ class MD(_SimulationConfig):
         if len(ids) != len(structures):
             raise ValueError("structure_ids needs one id per structure")
         bound = cons_mod.bind_all(cons_mod.per_structure(constraints, structures), structures, "md")
-        if ensemble.varies_cell and any(bound):
-            raise NotImplementedError("constraints with a barostat (NPT) are not implemented")
+        check_npt_constraints(ensemble, bound)
         tm = self._resolve_model()
         items = []
         for i, at in enumerate(structures):
@@ -560,9 +583,9 @@ class MD(_SimulationConfig):
             kt = float(units.kB * temps[i])
             n = len(at)
             com = fix_com and not cons_mod.anchors(bound[i])
-            dof = 3 * n - cons_mod.removed_dof(bound[i])
+            dof = 3 * n - cons_mod.removed_dof(bound[i], masses)
             if com and not cons_mod.fixes_com(bound[i]):
-                dof -= 3
+                dof -= cons_mod.free_translations(bound[i])
             if at.has("momenta"):
                 vel = np.array(at.get_velocities(), dtype=np.float64)
                 if com and n:
@@ -609,6 +632,7 @@ class MD(_SimulationConfig):
             kB=units.kB,
             GPa=units.GPa,
             hash_noise=noise == "hash",
+            log_stress=self.log_stress,
         )
         stats = MDStats()
         results: list = [None] * len(items)
@@ -620,6 +644,7 @@ class MD(_SimulationConfig):
         finally:
             EngineReserve(tm, dev).close()
         stats.wall = time.perf_counter() - t0
+        cons_mod.annotate_symmetry(results, structures, bound)
         out = results[0] if single else results
         return (out, stats) if return_stats else out
 
@@ -1064,6 +1089,12 @@ class _BatchedMDRun:
         row = torch.stack(
             [b.energy, k, temp, pressure, b.volume, b.energy + k + (0 if ext is None else ext)], 1
         )
+        if self.cfg["log_stress"]:
+            if b.W is not None:
+                stress = (b.W - 2 * b.kinetic_tensor()) / b.volume[:, None, None] / self.cfg["GPa"]
+            else:
+                stress = torch.full((b.S, 3, 3), float("nan"), dtype=row.dtype, device=row.device)
+            row = torch.cat([row, stress.reshape(b.S, 9)], 1)
         if self.cfg["callback"] is not None:
             host = row.cpu().numpy()
             self.stats.host_syncs += 1
@@ -1125,7 +1156,7 @@ class _BatchedMDRun:
             if stress is not None:
                 props["stress"] = stress
             at.calc = SinglePointCalculator(at, **props)
-        log = np.array([tuple(r) for r in it.log], dtype=LOG_DTYPE)
+        log = _log_array(it.log, self.cfg["log_stress"])
         traj = np.stack(it.frames) if it.frames else None
         self.results[it.index] = MDResult(
             at,
@@ -1348,3 +1379,33 @@ def _plan_safety(n_atoms):
     if v:
         return float(v)
     return 1.0 if n_atoms <= _SMALL_PLAN_ATOMS else 1.5
+
+
+def check_npt_constraints(ensemble, bound):
+    """Refuse the constraint and barostat combinations a barostat cannot handle (``NotImplementedError``):
+    restraints (their forces are not in the virial the barostat reads), and FixSymmetry with barostats whose own
+    per-axis state the group average of the cell would not keep consistent."""
+    if not ensemble.varies_cell or not any(bound):
+        return
+    from ..constraints import ExternalForce, FixSymmetry, Hookean
+    from .barostats import LangevinPiston
+    from .melchionna import Melchionna
+    from .mtk import MaskedMTK
+
+    from .montecarlo import MonteCarloBarostat
+
+    if any(isinstance(c, MonteCarloBarostat) for c in ensemble.components):
+        raise NotImplementedError("constraints with MonteCarloBarostat are not implemented: volume moves need "
+                                  "a constraint-aware proposal and acceptance Jacobian")
+    kinds = {type(c) for cons in bound for c, _ in cons}
+    for k in (Hookean, ExternalForce):
+        if k in kinds:
+            raise NotImplementedError(f"{k.__name__} with a barostat is not implemented: its forces are not in the "
+                                      "virial the barostat reads")
+    if FixSymmetry in kinds:
+        for comp in ensemble.components:
+            if (isinstance(comp, LangevinPiston) and comp.anisotropic) or isinstance(comp, MaskedMTK) or \
+                    (isinstance(comp, Melchionna) and comp.mask is not None):
+                raise NotImplementedError(f"FixSymmetry with {comp!r} is not implemented: its per-axis state would "
+                                          "break the symmetry; use CRescale, BerendsenBarostat, MTK, an isotropic "
+                                          "barostat or Melchionna without a mask")

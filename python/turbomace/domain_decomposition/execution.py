@@ -99,6 +99,7 @@ def setup(
     halo_buffer_mb,
     need_velocities,
     resume_dir=None,
+    constraints=None,
 ):
     """Common set-up of the multi-GPU md and relax: (tm, dev, comm, DomainSystem, input ase.Atoms or None,
     total atoms, single input, first step). With ``resume_dir`` holding a checkpoint, the atoms come from it.
@@ -147,6 +148,11 @@ def setup(
         grid = _grid(domains, np.asarray(at.cell.array, dtype=np.float64), comm.size, tm.r_max + skin)
         da = DistributedAtoms.from_replicated(at, grid, comm.rank, dev)
         if need_velocities:  # the single-GPU stream: velocities of the whole structure, then this rank's rows
+            from ..constraints import anchors
+            from .constraints import domain_constraints
+
+            bound, _ = domain_constraints(constraints, at, "md")
+            fix_com = fix_com and not anchors(bound)
             masses = np.asarray(at.get_masses(), dtype=np.float64)
             if at.has("momenta"):
                 vel = np.array(at.get_velocities(), dtype=np.float64)

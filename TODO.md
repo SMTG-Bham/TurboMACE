@@ -806,10 +806,13 @@ coefficients per edge.
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
       boundaries in `turbomace.domain_decomposition`. Single-device batched RATTLE (`FixBondLengths`) and the
       other constraints (`FixAtoms`, `FixCom`, lines, planes, restraints, `FixSymmetry` for relax,
-      `FixInternals`) are in `turbomace.constraints` (#45); still missing: constraints with `domains`
-      (per-atom ones could follow their atoms by id; bonds need both atoms on a rank or a cross-rank solver),
-      with a barostat (molecular scaling of rigid molecules), `FixSymmetry` in MD and `FixInternals` with a
-      variable cell.
+      `FixInternals`) are in `turbomace.constraints` (#45). Constraints with a barostat, with `domains` and
+      `FixSymmetry` in MD are done (gs_symmetric_dev), except constraints with `MonteCarloBarostat`,
+      restraints with barostats and symmetry with per-axis masked barostat state. Still missing: `FixInternals` (and bonds, lines,
+      planes, restraints) in a variable-cell relaxation, and a local (non-gathered) domains path: today each
+      constraint call all-reduces the whole `N x 3` field (per-atom constraints could follow their atoms by
+      id, bonds need both atoms on a rank or a cross-rank solver), and the barostat pressure of rigid
+      molecules uses the atomic virial plus the constraint virial rather than molecular scaling.
 - [ ] #45 leftovers after the remaining items (VECLangevin, ContourExploration, ConjugateGradient,
   GradientDescent,
       RFO, TrustRegionQuasiNewton, GPMin, FixInternals): model composition and long-range electrostatics (item 16)
