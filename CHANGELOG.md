@@ -4,6 +4,22 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### ASE-backed phonons and vibrations (`phonons-vibrations-46`, #46)
+
+- `Vibrations(model, ...).run(structures)` and `Phonons(model, ...).run(structures)` follow the reusable,
+  read-only calculation style of `Relaxation` and `MD`. Native force evaluations batch displaced structures
+  with `max_batch` and `max_atoms`; ASE assembles and analyses the resulting Hessians and force constants.
+- Vibration results provide ASE `VibrationsData`, mode energies and frequencies. Phonon results provide
+  ASE band structures and DOS. The input-cell or molecular potential energy is retained for `IdealGasThermo`,
+  `HarmonicThermo` and `CrystalThermo`; imaginary modes remain visible.
+- Explicit checkpoint directories retain completed force records with calculation provenance. Independent
+  runs preserve input structures and return separate results; analysis remains usable after temporary files
+  are removed. See `docs/guide/vibrations.md` for examples, supported constraints and convergence checks.
+- ASE's numerical readers consume native force records through one bounded, read-only cache adapter,
+  avoiding temporary ASE JSON files, repeated geometry hashing and a second displacement traversal.
+- Finite-displacement availability does not close the E19 qualification of spline/precision errors in
+  Hessians. Displacement, supercell and DOS convergence remain model-specific checks.
+
 ### First call of very large systems: pinned host keep prepared beside the call (`cuda-first-115`, #115)
 
 - The host keep's pinned buffer (59 GiB at 10.0M atoms) used to be allocated, first-touched and registered before the

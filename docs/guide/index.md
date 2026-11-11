@@ -22,6 +22,9 @@ and {doc}`lammps` cover using TurboMACE from other software.
 run many structures at once on one device, without ASE or torch-sim in the loop.
 {doc}`constraints` and {doc}`dispersion` work with all of them.
 
+**Vibrational analysis:** {doc}`vibrations` batches molecular and periodic displacement forces through
+TurboMACE, uses ASE for the analysis, and passes the results to ASE thermochemistry.
+
 **Scaling up:** {doc}`multi-gpu` spreads many structures over several GPUs; {doc}`large-systems`
 splits one very large structure across GPUs; {doc}`hpc` shows Slurm job scripts.
 
@@ -33,6 +36,7 @@ interfaces
 lammps
 relax
 md
+vibrations
 search
 constraints
 dispersion

@@ -1,0 +1,243 @@
+"""Per-run ASE orchestration shared by vibrations and periodic phonons."""
+
+from copy import deepcopy
+import inspect
+import math
+
+import numpy as np
+
+from ._batching import _structure_list, _validate_batch_limits
+from ._displacement_evaluation import DisplacementJob, _check_model_features, evaluate_displacements
+from ._displacement_store import (
+    ASEForceCache, atoms_identity, checkpoint_store, geometry_key, model_identity,
+)
+
+
+def validate_settings(delta, max_atoms, max_batch, method):
+    if isinstance(delta, (bool, np.bool_)) or not isinstance(delta, (int, float, np.integer, np.floating)):
+        raise ValueError("delta must be positive and finite")
+    if not math.isfinite(delta) or delta <= 0:
+        raise ValueError("delta must be positive and finite")
+    for name, value in (("max_atoms", max_atoms), ("max_batch", max_batch)):
+        if isinstance(value, (bool, np.bool_)):
+            raise ValueError(f"{name} must be a positive integer or None")
+    try:
+        _validate_batch_limits(max_atoms=max_atoms, max_batch=max_batch)
+    except TypeError as exc:
+        raise ValueError("max_atoms and max_batch must be positive integers or None") from exc
+    if method not in ("standard", "Frederiksen"):
+        raise ValueError("method must be 'standard' or 'Frederiksen'")
+
+
+def _inputs(structures, kind, indices):
+    from ase import Atoms
+    from ase.constraints import FixAtoms
+
+    items, single = _structure_list(structures)
+    copied, selections = [], []
+    for source in items:
+        if not isinstance(source, Atoms):
+            raise TypeError("structures must contain ASE Atoms objects")
+        if not len(source):
+            raise ValueError("a calculation requires at least one atom")
+        atoms = source.copy()
+        atoms.info = deepcopy(source.info)
+        masses = atoms.get_masses()
+        if not (np.isfinite(atoms.positions).all() and np.isfinite(atoms.cell).all()
+                and np.isfinite(masses).all() and (masses > 0).all()):
+            raise ValueError("positions and cell must be finite and atomic masses positive and finite")
+        periodic = np.asarray(atoms.pbc, dtype=bool)
+        if periodic.any() and np.linalg.matrix_rank(np.asarray(atoms.cell)[periodic]) < periodic.sum():
+            raise ValueError("periodic directions require independent nonzero cell vectors")
+        if kind == "phonons":
+            if not periodic.all():
+                raise ValueError("Phonons requires a fully periodic cell")
+            if atoms.constraints:
+                raise ValueError("Phonons does not support constrained structures")
+            selected = None
+        else:
+            fixed = set()
+            for constraint in atoms.constraints:
+                if not isinstance(constraint, FixAtoms):
+                    raise ValueError("Vibrations supports only FixAtoms constraints")
+                fixed.update(int(i) for i in constraint.get_indices())
+            if indices is None:
+                selected = np.asarray([i for i in range(len(atoms)) if i not in fixed], dtype=int)
+            else:
+                selected = np.asarray(indices)
+                if selected.ndim != 1 or selected.dtype.kind not in "iu":
+                    raise ValueError("indices must be a one-dimensional sequence of atom integers")
+                if (selected < 0).any() or (selected >= len(atoms)).any():
+                    raise ValueError("indices contains an atom outside the structure")
+                if len(set(selected.tolist())) != len(selected):
+                    raise ValueError("indices must not contain duplicates")
+                if fixed.intersection(selected.tolist()):
+                    raise ValueError("indices overlaps FixAtoms constraints")
+                selected = selected.astype(int, copy=True)
+            if not len(selected):
+                raise ValueError("Vibrations requires at least one active atom in indices")
+        # Validate metadata before starting expensive force evaluation.
+        geometry_key(atoms)
+        copied.append(atoms)
+        selections.append(selected)
+    return copied, selections, single
+
+
+def _phonon_kwargs(config):
+    from ase.phonons import Phonons as ASEPhonons
+
+    supported = "use_mean_minimum_images" in inspect.signature(ASEPhonons.__init__).parameters
+    if config.use_mean_minimum_images and not supported:
+        raise NotImplementedError("use_mean_minimum_images=True requires an ASE version supporting "
+                                  "that Phonons option")
+    return dict(use_mean_minimum_images=config.use_mean_minimum_images) if supported else {}
+
+
+def _validate_supercell_features(model, structures, repeats):
+    if np.prod(repeats) == 1:
+        return
+    program = getattr(model, "program", None)
+    if getattr(program, "meta", {}).get("embedding"):
+        raise ValueError("replicated phonons with embedding features require defined supercell "
+                         "feature scaling and are not supported yet")
+    dispersion = getattr(model, "dispersion", None)
+    if dispersion is not None and dispersion.model == "d4":
+        charges = dispersion.charges_from_atoms(structures)
+        if np.any(charges != 0):
+            raise ValueError("replicated phonons with a nonzero D4 charge require explicit "
+                             "supercell charge semantics and are not supported yet")
+
+
+def _phonon_geometries(atoms, repeats, delta):
+    """ASE's two-point, first-reference-cell recipe, without its private cache API."""
+    supercell = atoms.repeat(repeats)
+    supercell.info = deepcopy(atoms.info)
+    yield "eq", supercell
+    for atom in range(len(atoms)):
+        for axis in range(3):
+            for sign in (-1, 1):
+                displaced = supercell.copy()
+                displaced.positions[atom, axis] += sign * delta
+                yield f"{atom}{'xyz'[axis]}{'+' if sign > 0 else '-'}", displaced
+
+
+def run_displacements(config, structures, *, kind, indices=None, return_stats=False, checkpoint_dir=None):
+    import ase
+    from ase.calculators.singlepoint import SinglePointCalculator
+    from ase.parallel import DummyMPI, world
+
+    if world.size != 1:
+        raise NotImplementedError("finite-displacement classes currently require a single ASE MPI rank")
+    atoms_list, selections, single = _inputs(structures, kind, indices)
+    stats = config._stats_type()
+    if not atoms_list:
+        return ([], stats) if return_stats else []
+    extra = _phonon_kwargs(config) if kind == "phonons" else {}
+    from .multi_gpu import MultiGPU
+    if isinstance(config.model, MultiGPU):
+        raise NotImplementedError("finite-displacement classes currently take one model/device, not MultiGPU")
+    model = config._resolve_model()
+    _check_model_features(model)
+    if kind == "phonons":
+        _validate_supercell_features(model, atoms_list, config.supercell)
+
+    physical_options = {k: v for k, v in config._options.items()
+                        if k not in ("max_atoms", "max_batch", "domains")}
+    manifest = dict(kind=kind, ase=ase.__version__, settings=physical_options,
+                    structures=[atoms_identity(atoms) for atoms in atoms_list], indices=selections)
+    if checkpoint_dir is not None:
+        manifest["model"] = model_identity(model)
+
+    with checkpoint_store(checkpoint_dir, manifest) as store:
+        analyses, records = [], []
+        for i, (atoms, selected) in enumerate(zip(atoms_list, selections)):
+            working = atoms.copy()
+            working.info = deepcopy(atoms.info)
+            # ASE uses this name for its cache identity; the read-only adapter
+            # below supplies force records without creating an ASE cache tree.
+            name = str(store.directory / "analysis" / str(i))
+            if kind == "vibrations":
+                from ase.vibrations import Vibrations as ASEVibrations
+
+                analysis = ASEVibrations(working, indices=selected, name=name,
+                                         delta=config.delta, nfree=config.nfree)
+            else:
+                from ase.phonons import Phonons as ASEPhonons
+
+                analysis = ASEPhonons(working, supercell=config.supercell,
+                                      delta=config.delta, center_refcell=False, name=name,
+                                      comm=DummyMPI(), **extra)
+            analyses.append(analysis)
+            records.append({})
+
+        failed = {}
+        seen = set()
+
+        def jobs():
+            for parent, (atoms, analysis) in enumerate(zip(atoms_list, analyses)):
+                if kind == "vibrations":
+                    geometries = ((disp.name, image) for disp, image in analysis.iterdisplace(inplace=False))
+                else:
+                    from itertools import chain
+                    geometries = chain([("reference", atoms)],
+                                       _phonon_geometries(atoms, config.supercell, config.delta))
+                for label, image in geometries:
+                    if parent in failed:
+                        break
+                    key = geometry_key(image)
+                    # Record every ASE label, including cache hits and images
+                    # deduplicated across inputs. Only keys/counts are retained.
+                    records[parent][label] = (key, len(image))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    if store.get(image, key) is not None:
+                        stats.cached += 1
+                        continue
+                    yield DisplacementJob(parent, label, image)
+
+        for job, energy, forces in evaluate_displacements(
+                model, jobs(), max_atoms=config.max_atoms, max_batch=config.max_batch, stats=stats):
+            if not np.isfinite(energy) or not np.isfinite(forces).all():
+                failed[job.parent] = ("nonfinite energy/forces or insufficient CUDA memory for "
+                                      f"displacement {job.key}")
+                continue
+            store.put(job.atoms, energy, forces, key=records[job.parent][job.key][0])
+
+        results = []
+        for parent, (atoms, analysis) in enumerate(zip(atoms_list, analyses)):
+            reference_label = "eq" if kind == "vibrations" else "reference"
+            reference = store.get_by_key(*records[parent][reference_label])
+            error = failed.get(parent)
+            if reference is None:
+                error = error or "incomplete equilibrium force evaluation"
+            if error:
+                results.append(config._result_type(atoms=atoms, energy=float("nan"), failed=True, error=error))
+                continue
+            energy, forces = reference
+            # This is the single ASE cache compatibility boundary. Its numerical
+            # readers consume fresh force copies directly from bounded storage;
+            # no second displacement pass or per-displacement JSON is needed.
+            analysis.cache = ASEForceCache(store, records[parent], store.directory)
+            atoms.calc = SinglePointCalculator(atoms, energy=energy, forces=forces)
+            try:
+                if kind == "vibrations":
+                    data = analysis.get_vibrations(method=config.method, direction="central")
+                    result = config._result_type(atoms=atoms, energy=energy, _data=data)
+                else:
+                    analysis.read(method=config.method, symmetrize=config.symmetrize, acoustic=config.acoustic)
+                    analysis.calc = None
+                    analysis.atoms.calc = None
+                    result = config._result_type(atoms=atoms, energy=energy, _analysis=analysis)
+            except RuntimeError as exc:
+                if "missing or mismatched displacement force record" not in str(exc):
+                    raise
+                results.append(config._result_type(atoms=atoms, energy=float("nan"), failed=True, error=str(exc)))
+                continue
+            finally:
+                # Results own their assembled arrays, never the raw force store
+                # or its temporary spill files (also when analysis fails).
+                analysis.cache = {}
+            results.append(result)
+    result = results[0] if single else results
+    return (result, stats) if return_stats else result

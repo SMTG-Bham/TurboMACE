@@ -13,6 +13,8 @@ Each public module has its own page. Names starting with `_` are internal and no
 | {doc}`modules/embedding` | Charge and spin features |
 | {doc}`modules/relax` | Batched relaxation: optimisers and cell filters |
 | {doc}`modules/md` | Batched molecular dynamics: ensembles, thermostats and barostats |
+| {doc}`modules/vibrations` | Molecular and selected-atom vibrations, with ASE result data |
+| {doc}`modules/phonons` | Periodic phonons, bands and DOS, with ASE analysis |
 | {doc}`modules/search` | Global search |
 | {doc}`modules/constraints` | Constraints and restraints |
 | {doc}`modules/dispersion` | D3/D4 dispersion |
@@ -34,6 +36,8 @@ modules/neighbors
 modules/embedding
 modules/relax
 modules/md
+modules/vibrations
+modules/phonons
 modules/search
 modules/constraints
 modules/dispersion

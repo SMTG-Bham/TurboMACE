@@ -53,6 +53,7 @@ print(relaxed[0].energy, runs[0].log["temperature"][-1])
 | Backends | CPU (OpenMP, fp64 and fp32, AVX2/AVX-512 builds chosen at import), CUDA (fp64, fp32, optional TF32), Metal (fp32) |
 | Interfaces | Python API, ASE calculator, torch-sim model, PyTorch autograd op, LAMMPS `pair_style turbomace` (CUDA, KOKKOS) |
 | Simulation | Batched relaxation (FIRE, L-BFGS, BFGS, line searches, preconditioned and more; fixed or variable cell), batched MD (NVE, Langevin, Bussi, Nose-Hoover chains, NPT with stochastic cell rescaling, MTK and more), basin and minima hopping, constraints |
+| Vibrations | [Molecular vibrations and periodic phonons](docs/guide/vibrations.md): native batched displacement forces, ASE analysis, bands and DOS, and inputs for ASE thermochemistry |
 | Extras | D3(BJ) and D4 dispersion, charge and spin conditioned models, multihead models |
 | Scale | Batches over several GPUs (`MultiGPU`); one structure over many GPUs with domain decomposition; 25 million atoms on one 80 GB GPU (MACE-OMAT-0 medium, fp32) |
 | Models | mace-torch `MACE` and `ScaleShiftMACE`, including MACE-MP-0, MACE-OMAT-0, MACE-MPA-0 and MACE-OFF23 |
