@@ -4,6 +4,17 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### HIP host supercell phonons (#236)
+
+- Enable native HIP models in host-batched Phonons while preserving periodic-cell, constraint and
+  embedding restrictions. ASE assembles force constants, bands, DOS and acoustic corrections on the host.
+- Synthetic carbon-cell MI210 checks pass force constants, bands, DOS normalization, acoustic
+  correction, rebatching, restart and failed-input isolation in all four precision/radial modes.
+- Add `scripts/hip/bench_displacements.py` for both finite-displacement workflows. The archived
+  serial/batch-eight comparisons report 5.47-5.67x force-submission throughput and 3.86-4.08x full-workflow
+  throughput, with unchanged existing parity gates and separate host/device memory. These synthetic
+  fixtures do not qualify trained-model convergence or Radeon execution.
+
 ### HIP host finite-displacement vibrations (#235)
 
 - Enable native HIP models in host-batched Vibrations, with native memory budgeting and typed OOM

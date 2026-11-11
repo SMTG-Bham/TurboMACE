@@ -382,3 +382,11 @@ Native HIP Vibrations uses host geometry, batched force submissions and ASE anal
 constrained-water MI210 checks pass Hessians, squared frequencies, modes, constraints, rebatching
 and restart in both precisions/radial modes. The shared host-workflow archive records throughput
 and memory. Trained-model convergence and Radeon remain open; resident MD/relaxation stay gated.
+
+### Host supercell phonons (#236)
+
+Native HIP Phonons shares the host force workflow and retains the existing periodic-cell, constraint
+and embedding restrictions. Synthetic carbon-cell MI210 checks pass force constants, bands, DOS,
+acoustic correction, rebatching and restart in all four precision/radial modes. The shared benchmark
+records serial/batched throughput and host/device peaks for both displacement workflows. Trained-model
+convergence and Radeon remain open; resident MD/relaxation stay gated.

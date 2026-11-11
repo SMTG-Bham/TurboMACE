@@ -74,6 +74,13 @@ The shared [workflow archive](baselines/hip-host-workflows-2026-11/REPORT.md) in
 HIP Vibrations measurements, with CPU result parity, restart coverage and separate host/device memory.
 The fixture is synthetic constrained water; retain its scope when citing throughput gains.
 
+Reproduce both HIP displacement workflows with
+`python scripts/hip/bench_displacements.py --device hip:0 --batch-size 8 --max-atoms 128 --output build/hip-displacements`.
+The runner measures serial and batched synthetic Vibrations/Phonons in isolated workers, with CPU
+parity and batch-invariance checks. It records force-submission/full-workflow throughput, native owned
+GPU memory and process RSS. Both feature precisions and radial modes are included; it requires actual
+HIP hardware and does not qualify trained-model displacement convergence.
+
 For host-batching changes, include `e2e` cases with the case's `batch` field greater than one,
 including batches above the automatic atom limit. Record both owned GPU peak and process RSS;
 `graph` cases bypass `compute` chunking and cannot establish its performance. Run allocation-pressure

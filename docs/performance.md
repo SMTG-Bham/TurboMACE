@@ -29,6 +29,12 @@ Vibrations using a synthetic constrained-water model, comparing serial and batch
 submissions on the same candidate. It records workflow/force wall time, atom-steps/s and host/device
 peak memory. These measurements do not predict trained-model throughput or displacement convergence.
 
+The same archive covers HIP Phonons on a synthetic periodic carbon cell. Across both workflows,
+batch-eight force submissions improve atom-steps/s by 5.47-5.67x and full-workflow throughput by
+3.86-4.08x versus serial submissions on the same candidate. This is not a comparison against a
+previous HIP displacement release. Existing CPU parity and batch-invariance gates pass; raw reports
+retain wall times, atom-steps/s, owned device peaks and process RSS.
+
 ## Initial MI210 measurements
 
 On 11 November 2026, one ARCHER2 MI210 in a shared `gpu-shd` allocation ran a synthetic residual

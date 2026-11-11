@@ -22,6 +22,7 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       its matched 3% gate; apply the same gate to each subsequent optimisation.
       Use the profiles to measure block-sender convolution, eager launches, host graph/staging and serial spline setup.
 - [x] Enable HIP host-batched Vibrations (#235): synthetic MI210 parity, constraints, rebatching and restart qualified.
+- [x] Enable HIP host-batched Phonons (#236): synthetic MI210 force constants, bands, DOS, acoustic correction and restart qualified.
 - [ ] Qualify trained-model HIP displacement convergence and Radeon execution separately.
 - [ ] Continue [the AMD development plan](build_tools/AMD_PLAN.md): resident tensors/neighbour search,
       HIPRTC, graph replay, checkpointing and tiling, then distributed workflows and integration extensions.

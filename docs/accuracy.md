@@ -21,6 +21,11 @@ precision/radial modes. Hessians, squared frequencies, modes, constraints, rebat
 pass the existing finite-displacement tolerances. This does not establish convergence of trained-model
 frequencies. Failed displacements remain isolated to their parent input; unexpected runtime errors propagate.
 
+HIP Phonons qualification uses a synthetic periodic carbon cell on MI210 in all four precision/radial
+modes. Force constants, band squared frequencies, DOS normalization, acoustic correction, rebatching,
+restart and failed-input isolation pass the existing finite-displacement tolerances. The supercell
+embedding restrictions remain unchanged; trained-model displacement convergence remains unqualified.
+
 HIP host batching has separate checks for chunked versus unchunked outputs, structure/atom order,
 graph-level features, optional outputs, empty batches and allocation-error recovery. After OOM,
 interleaved species groups and variable atom counts exercise restoration of system/atom order,

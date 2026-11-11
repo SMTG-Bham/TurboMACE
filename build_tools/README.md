@@ -159,6 +159,12 @@ Host-batched Vibrations is supported on HIP (#235), including both precisions/ra
 constraints, rebatching and restart on synthetic MI210 cases. Geometry and ASE analysis stay on
 the host; trained-model convergence and Radeon qualification remain open. MD/relaxation stay gated.
 
+Host-batched Phonons is supported on HIP (#236); synthetic carbon-cell MI210 checks cover force
+constants, bands, DOS, acoustic correction, rebatching and restart in both precisions/radial modes.
+ASE analysis stays on the host and the existing supercell embedding/constraint restrictions remain.
+The shared displacement benchmark records throughput and memory; Radeon and trained-model
+convergence remain open.
+
 Host batches honour `max_atoms` and retry smaller chunks on native allocation failure (#219).
 The optional extension exposes `mem_get_info(index)` as `(free_bytes, total_bytes)` and a typed
 `OutOfMemoryError` subclass of `RuntimeError`; rebuild older HIP extensions before using automatic

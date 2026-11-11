@@ -63,6 +63,11 @@ calculates the finite cell's modes, rather than a wavevector-dependent phonon sp
 Supply a relaxed input cell with periodicity in all three directions and an explicit positive
 supercell repeat. The initial implementation supports diagonal repeats and unconstrained structures.
 
+`Phonons` also accepts a native HIP model through host batches, with both feature precisions and
+radial modes. ASE performs the force-constant assembly, acoustic correction, bands and DOS analysis
+on the host. MI210 checks of a synthetic carbon cell pass for force constants, bands, DOS normalization,
+acoustic correction, rebatching and restart in all four precision/radial modes. The same cell, constraint
+and embedding restrictions apply as on the other backends; Radeon execution remains unqualified.
 
 ```python
 from ase.io import read
