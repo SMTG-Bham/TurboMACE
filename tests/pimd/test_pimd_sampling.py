@@ -339,6 +339,34 @@ def test_argument_checks_for_masses_temperatures_and_options(tmp_path):
             DistanceRestraint(*args)
 
 
+def test_constraints_raise_and_input_momenta_warn():
+    """Path-integral runs refuse ASE constraints, naming the structure and the constraint, and warn that input
+    momenta are not used (#97)."""
+    from ase.constraints import FixAtoms
+
+    from turbomace import TurboMACEWarning
+
+    at = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    fixed = at.copy()
+    fixed.set_constraint(FixAtoms([0]))
+    with pytest.raises(NotImplementedError, match="structure 1 has ASE constraints \\(FixAtoms\\).*set_constraint"):
+        pimd([at, fixed], HarmonicTrap(1.0), beads=2, steps=1)
+    moving = at.copy()
+    moving.set_momenta([[0.1, 0, 0], [0, 0, 0]])
+    with pytest.warns(TurboMACEWarning, match="ignores the input momenta"):
+        res = pimd(moving, HarmonicTrap(1.0), beads=2, steps=0, seed=4)
+    ref = pimd(at, HarmonicTrap(1.0), beads=2, steps=0, seed=4)
+    np.testing.assert_array_equal(res.bead_momenta, ref.bead_momenta)  # drawn from the seed either way
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        zero = at.copy()
+        zero.set_momenta(np.zeros((2, 3)))
+        pimd(zero, HarmonicTrap(1.0), beads=2, steps=0)  # zero momenta are no information: no warning
+    assert repr(PILE(tau=50)) == "PILE(tau=50.0, pile_lambda=1.0)"
+
+
 def test_mean_discards_by_time_and_stage_seeds_differ():
     """``PIMDResult.mean(field, discard)`` drops the rows before ``discard`` fs (#95); the stage seeds of the
     multi-stage drivers are hashed, so neighbouring seeds share no stream."""

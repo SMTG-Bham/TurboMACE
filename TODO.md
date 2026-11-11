@@ -354,7 +354,7 @@ coefficients per edge.
         11 November, recorded in the guide's "Conventions" section; close the issue once pushed),
         namespace (#101; done 11 November), trajectories on disk, callback and replica averages (#102),
         umbrella resume from the run directory (#99), `PlumedBias` log-file collisions (#100; done 11 November),
-        argument checks (#98; done 11 November), ASE constraints and input momenta (#97),
+        argument checks (#98; done 11 November), ASE constraints and input momenta (#97; done 11 November),
         restarts after a failed walker (#96).
   - [ ] Merge `main` into `pimd` and open the pull request (#147; `pimd` was 33 ahead and 116 behind `origin/main`).
   - [ ] Stage 4 left: isotropic path-integral NPT with a documented barostat and centroid-virial pressure, after

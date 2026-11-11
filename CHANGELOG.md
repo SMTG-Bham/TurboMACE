@@ -20,6 +20,15 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - **`UmbrellaWindows`** needs a positive integer `stride` and finite centres. `write()` checks that `cv` is one of
   the `ARG` of the template's `PRINT` to `{DIR}/COLVAR`, instead of failing in `umbrella_pmf` after the run.
 
+### Path-integral MD: ASE constraints and input momenta (#97)
+
+- **Constraints:** `pimd` raises `NotImplementedError` for a structure with ASE constraints, naming the structure
+  and the constraint classes and pointing to `atoms.set_constraint()`. It used to ignore them, so a `FixAtoms`
+  atom moved.
+- **Momenta:** input momenta are still ignored, because classical momenta do not determine the internal modes.
+  `pimd` now says so with one `TurboMACEWarning` when any structure carries non-zero momenta. The docstring and the
+  guide state the behaviour.
+
 ### Path-integral MD: the top-level namespace is the user API (#101)
 
 - **`turbomace.pimd.__all__`** keeps 24 names: the drivers (`pimd`, `umbrella`, `isotope_free_energy`, `rpmd`,

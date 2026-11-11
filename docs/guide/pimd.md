@@ -60,7 +60,11 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 
 Units follow ASE (Å, eV, amu; bead momenta in ASE's momentum unit), with timesteps, relaxation times and
 equilibration (`discard`) in fs.
-Structures must be isolated (no periodic direction) or fully periodic. The cell is fixed. Models must run on
+Structures must be isolated (no periodic direction) or fully periodic. The cell is fixed. ASE constraints
+are not supported: a constrained structure raises `NotImplementedError` (remove them with
+`atoms.set_constraint()`). Input momenta are ignored, with a `TurboMACEWarning` when any structure carries
+non-zero momenta: the bead momenta are drawn at `P T` from the seed, because classical momenta say nothing about
+the internal modes. Continue a path-integral run from its `checkpoint_dir` instead. Models must run on
 the CPU or CUDA (`pimd` raises `NotImplementedError` for Metal), and polar models (long-range electrostatics) are
 not supported. Dispersion-corrected models (D3, D4 with `atoms.info["total_charge"]`) work: every bead gets its
 walker's cell, periodicity and charge.

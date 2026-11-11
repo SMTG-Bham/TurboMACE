@@ -184,6 +184,22 @@ def _per_structure_masses(masses, items, single):
     return list(masses)
 
 
+def _check_inputs(items):
+    """Refuse ASE constraints and warn once about input momenta (#97)."""
+    import warnings
+
+    from .._warn import TurboMACEWarning
+
+    for i, at in enumerate(items):
+        if at.constraints:
+            names = ", ".join(sorted({type(c).__name__ for c in at.constraints}))
+            raise NotImplementedError(f"structure {i} has ASE constraints ({names}), which path-integral runs do not "
+                                      "support; remove them with atoms.set_constraint() to run it unconstrained")
+    if any(at.has("momenta") and np.any(at.get_momenta() != 0) for at in items):
+        warnings.warn("pimd ignores the input momenta: the bead momenta are drawn at P T from the seed (use "
+                      "checkpoint_dir to continue a path-integral run)", TurboMACEWarning, stacklevel=3)
+
+
 def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5, steps: int = 1000,
          thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin: float = 1.0,
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
@@ -194,7 +210,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     Parameters
     ----------
     structures : ase.Atoms or sequence of ase.Atoms
-        The walkers: isolated (no periodic direction) or fully periodic, at a fixed cell.
+        The walkers: isolated (no periodic direction) or fully periodic, at a fixed cell, without ASE constraints.
+        Input momenta are ignored (with a :class:`~turbomace.TurboMACEWarning`): the bead momenta are drawn at
+        ``P T`` from ``seed``, since classical momenta do not give the internal modes.
     model : TurboMACE or path
         The potential (a ``.tmace`` path is loaded on the CPU).
     beads : int
@@ -279,7 +297,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         :class:`~turbomace.pimd.bias.CentroidBias`, or a ``beads_in_trajectory`` or ``return_stats`` that is not a
         boolean.
     NotImplementedError
-        For a polar model or a model on the Metal backend.
+        For a structure with ASE constraints, a polar model, or a model on the Metal backend.
     """
     import torch
 
@@ -290,6 +308,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         raise ValueError("no structures")
     _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed,
               max_atoms, checkpoint_dir, beads_in_trajectory, return_stats)
+    _check_inputs(items)
     thermostat = check_thermostat(thermostat)
     if bias is not None and not isinstance(bias, CentroidBias):
         raise TypeError(f"bias must be a turbomace.pimd CentroidBias, got {bias!r}")
