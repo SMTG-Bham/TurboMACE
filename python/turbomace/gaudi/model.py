@@ -1772,25 +1772,16 @@ class GaudiModel:
             snd = out["snd"][:E].astype(np.int64)
             vec = np.asarray(out["vec"][:, :E], np.float64).T
             r = np.sqrt((vec * vec).sum(1))
-            e_op = next(o for k, o, _, _ in self.steps if k == "energy")
-            n_scaled = e_op.attrs.get("n_scaled", len(e_op.inputs))
-            for name, op in self.host_ops.items():
-                k = e_op.inputs.index(name)
-                f = float(e_op.attrs["scale"]) if k < n_scaled else 1.0
-                v, dv = zbl_edges(op.attrs, r, sp[snd], sp[rcv])
-                v, dv = f * v, f * dv
-                node_e += np.bincount(rcv, v, minlength=N)
-                g = (dv / r)[:, None] * vec  # dE/dvec, vec = pos[rcv] - pos[snd] + shift
-                if F is not None:
-                    for k in range(3):
-                        F[:, k] += np.bincount(snd, g[:, k], minlength=N) - np.bincount(rcv, g[:, k], minlength=N)
-                if W is not None:
-                    w6 = np.stack([vec[:, 0] * g[:, 0], vec[:, 1] * g[:, 1], vec[:, 2] * g[:, 2],
-                                   0.5 * (vec[:, 1] * g[:, 2] + vec[:, 2] * g[:, 1]),
-                                   0.5 * (vec[:, 0] * g[:, 2] + vec[:, 2] * g[:, 0]),
-                                   0.5 * (vec[:, 0] * g[:, 1] + vec[:, 1] * g[:, 0])], 1)
-                    for k in range(6):
-                        W[:, k] += np.bincount(rcv, w6[:, k], minlength=N)
+            dEdr = np.zeros(E)  # every host term's dE/dr per edge, accumulated into forces and virials once
+            if self.host_ops:
+                e_op = next(o for k, o, _, _ in self.steps if k == "energy")
+                n_scaled = e_op.attrs.get("n_scaled", len(e_op.inputs))
+                for name, op in self.host_ops.items():
+                    k = e_op.inputs.index(name)
+                    f = float(e_op.attrs["scale"]) if k < n_scaled else 1.0
+                    v, dv = zbl_edges(op.attrs, r, sp[snd], sp[rcv])
+                    node_e += np.bincount(rcv, f * v, minlength=N)
+                    dEdr += f * dv
             if self.edge_sums and need_grad and (F is not None or W is not None):
                 self.rt.sync()
                 for name, (op, den, sa, x, R, C, rownode, col, rsum) in self._nd.items():
@@ -1798,20 +1789,19 @@ class GaudiModel:
                         continue
                     rbuf, blocks = rsum
                     rows = np.concatenate([np.asarray(rbuf[st: st + Rb], np.float64) for st, Rb in blocks])
-                    dden = -np.bincount(rownode, rows, minlength=N) / den**2
-                    drho = op.attrs["a"] * dden
+                    drho = op.attrs["a"] * (-np.bincount(rownode, rows, minlength=N) / den**2)
                     _, dv = self._radial_col(col, E)
-                    g = (drho[rcv] * dv / r)[:, None] * vec  # dE/dvec through rho = sum of the column
-                    if F is not None:
-                        for k in range(3):
-                            F[:, k] += np.bincount(snd, g[:, k], minlength=N) - np.bincount(rcv, g[:, k], minlength=N)
-                    if W is not None:
-                        w6 = np.stack([vec[:, 0] * g[:, 0], vec[:, 1] * g[:, 1], vec[:, 2] * g[:, 2],
-                                       0.5 * (vec[:, 1] * g[:, 2] + vec[:, 2] * g[:, 1]),
-                                       0.5 * (vec[:, 0] * g[:, 2] + vec[:, 2] * g[:, 0]),
-                                       0.5 * (vec[:, 0] * g[:, 1] + vec[:, 1] * g[:, 0])], 1)
-                        for k in range(6):
-                            W[:, k] += np.bincount(rcv, w6[:, k], minlength=N)
+                    dEdr += drho[rcv] * dv  # rho = sum over the receiver's edges of the column
+            if need_grad and (F is not None or W is not None):
+                g = (dEdr / r)[:, None] * vec  # dE/dvec, vec = pos[rcv] - pos[snd] + shift
+                if F is not None:
+                    for k in range(3):
+                        F[:, k] += np.bincount(snd, g[:, k], minlength=N) - np.bincount(rcv, g[:, k], minlength=N)
+                if W is not None:
+                    pairs = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
+                    for k, (i, j) in enumerate(pairs):
+                        wk = vec[:, i] * g[:, j] if i == j else 0.5 * (vec[:, i] * g[:, j] + vec[:, j] * g[:, i])
+                        W[:, k] += np.bincount(rcv, wk, minlength=N)
         return node_e, F, W
 
     def _step_impl(self, up: tuple, species: np.ndarray, need_grad: bool):
