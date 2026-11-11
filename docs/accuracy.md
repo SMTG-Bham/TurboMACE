@@ -29,9 +29,9 @@ The tests pass with these tolerances (the measured errors above sit well inside 
 | fp32 | 5e-7 | 1e-5 | 5e-8 | 1e-5 |
 | fp32 + TF32 | 2e-3 | 1e-2 | 2e-4 | 1e-2 |
 
-In practice: fp64 with splines is indistinguishable from mace-torch for any simulation; fp32 is well within
-the model's own error and is the usual choice for MD and relaxations on GPUs; TF32 is opt-in and suited to
-screening.
+For the energy, force and dynamics checks above, fp64 with splines closely matches mace-torch; fp32 is
+the usual choice for MD and relaxations on GPUs; TF32 is opt-in and suited to screening. These force
+tolerances do not establish Hessian or phonon accuracy; finite differences need separate convergence checks.
 
 ## The settings that affect accuracy
 
@@ -89,7 +89,9 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
   models.
 - **Splines are not twice continuously differentiable.** Energies and forces are smooth to the table
   tolerance, but second derivatives (phonons by finite differences, Hessians) should be checked against
-  `radial="exact"` or a displacement sweep.
+  `radial="exact"` or a displacement sweep. The {doc}`vibration and phonon classes <guide/vibrations>`
+  retain the loaded model's precision and radial settings. ASE analysis does not remove force errors;
+  smaller displacements can amplify them. Converge supercell size and DOS sampling separately.
 - **Models that are discontinuous at the cutoff.** Some architectures (non-linear and attention blocks) can
   already jump at the cutoff in mace-torch; TurboMACE reproduces the model, jumps included.
 - **Coordinates far from the origin.** Translating a structure by 1e9 Å moves forces by about 1e-7 eV/Å.

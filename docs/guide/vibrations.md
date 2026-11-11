@@ -1,0 +1,240 @@
+# Vibrations, phonons and thermochemistry
+
+`Vibrations(model, ...).run(structures)` calculates molecular and selected-atom vibrations;
+`Phonons(model, ...).run(structures)` calculates periodic phonons. TurboMACE evaluates the displaced
+structures in native batches. ASE assembles and analyses the Hessian or force constants, so its mode,
+band, DOS and thermochemistry tools use the same numerical conventions.
+
+Install ASE and PyTorch (`pip install ".[ase]" torch`). As with {doc}`relax` and {doc}`md`, the constructor
+holds read-only settings and the model, and each `run()` creates independent results. Model paths load
+lazily once. Calls sharing a native model must execute sequentially.
+
+## Molecular vibrations
+
+Start from an equilibrium geometry: the calculation does not relax its input. This example assumes
+`water-relaxed.xyz` contains a water molecule relaxed with the same model.
+
+```python
+import turbomace as tm
+from ase.io import read
+from turbomace.vibrations import Vibrations
+
+model = tm.load("model.tmace", device="cpu", precision="fp64")
+water = read("water-relaxed.xyz")
+
+calculation = Vibrations(model, delta=0.01, nfree=2, max_batch=16)
+result = calculation.run(water)
+if result.failed:
+    raise RuntimeError(result.error)
+
+print(result.get_energies())       # eV, complex for imaginary modes
+print(result.get_frequencies())   # cm^-1
+modes = result.get_modes()
+ase_data = result.to_ase()        # ase.vibrations.VibrationsData
+```
+
+The two-point stencil displaces each active atom by `+delta` and `-delta` in each Cartesian
+direction. `nfree=4` also uses `+2*delta` and `-2*delta`. Energies and modes retain isotope masses
+from the input. The complete spectrum includes translational, rotational and imaginary modes;
+TurboMACE does not remove or replace them automatically.
+
+Use `indices` to vibrate selected atoms while holding their environment fixed:
+
+```python
+# slab is already relaxed; atoms 24 and 25 are the adsorbate in this example.
+adsorbate = Vibrations(model).run(slab, indices=[24, 25])
+```
+
+With no explicit `indices`, atoms fixed by ASE `FixAtoms` constraints are excluded. Other constraint
+types are rejected: this version calculates complete Cartesian coordinates of selected atoms, not a
+Hessian in arbitrary constrained coordinates. A periodic input is also accepted for vibrations; that
+calculates the finite cell's modes, rather than a wavevector-dependent phonon spectrum.
+
+## Periodic phonons
+
+Supply a relaxed input cell with periodicity in all three directions and an explicit positive
+supercell repeat. The initial implementation supports diagonal repeats and unconstrained structures.
+
+```python
+from ase.io import read
+from turbomace.phonons import Phonons
+
+crystal = read("crystal-relaxed.extxyz")
+calculation = Phonons(model, supercell=(3, 3, 3), delta=0.01, max_batch=8)
+result = calculation.run(crystal)
+if result.failed:
+    raise RuntimeError(result.error)
+
+path = crystal.cell.bandpath(npoints=100)
+bands = result.get_band_structure(path)   # ASE BandStructure
+raw_dos = result.get_dos(kpts=(12, 12, 12))  # ASE RawDOSData
+force_constants = result.get_force_constants()
+```
+
+Each input-cell atom is displaced along the six signed Cartesian directions in one reference cell
+of the supercell. For a two-atom input and a `(3, 3, 3)` repeat, this requires 12 displaced
+54-atom geometries plus the equilibrium supercell. The original input cell's energy is evaluated
+separately and returned as `result.energy`.
+
+ASE reads the saved forces, applies the requested corrections and performs the phonon analysis.
+Defaults are `method="Frederiksen"`, `symmetrize=3` and `acoustic=True`, matching ASE's force correction,
+symmetrization iterations and acoustic sum-rule correction. `band_structure(qpoints, modes=False)`
+also accepts fractional reciprocal coordinates directly. Imaginary phonons retain ASE's signed
+negative energy convention. New band paths and DOS meshes use the stored analysis without more
+model evaluations.
+
+`get_dos()` normalizes the total DOS weights to `3 * len(crystal)` across supported ASE versions.
+On versions supporting `indices`, projected DOS uses that same total-mode normalization; a selected
+subset is not renormalized to the full mode count. ASE 3.23 accepts `indices` but ignores the selection,
+so requesting projected DOS there raises `NotImplementedError` rather than returning the total DOS.
+
+`use_mean_minimum_images=False` is the default to keep the same image convention across supported ASE
+versions, including ASE 3.23. On an ASE version that provides the option, set
+`use_mean_minimum_images=True` to average phase factors over equivalent shortest images. This is useful
+for interpolation away from the supercell's commensurate wavevectors; use matching settings in reference
+comparisons. Requesting it on an older ASE version raises `NotImplementedError` before force evaluation.
+
+This workflow does not use Phonopy or space-group reduction. Non-diagonal supercells, Born-charge
+corrections, domain decomposition and automatic structure relaxation are not included.
+Both calculation classes currently require one native model; passing `MultiGPU` raises
+`NotImplementedError`.
+
+Molecular vibrations preserve supported graph-level charge/spin inputs. Phonon repeats larger than
+one cell currently reject models with graph embeddings, because copying a cell's total charge or spin
+does not define the corresponding supercell feature. Nonzero D4 charge is also rejected for repeated
+phonon cells. Per-atom model embeddings are not supported by this ASE-input workflow.
+
+## ASE thermochemistry
+
+The result supplies spectra and the static potential energy; ASE calculates the thermodynamic
+quantities. Supply the molecular geometry, symmetry number and spin appropriate to the system.
+For the relaxed water result above:
+
+```python
+from ase.thermochemistry import IdealGasThermo
+
+vib = Vibrations(model).run(water)
+if vib.failed:
+    raise RuntimeError(vib.error)
+
+thermo = IdealGasThermo(
+    vib_energies=vib.get_energies(),
+    potentialenergy=vib.energy,
+    atoms=vib.atoms,
+    geometry="nonlinear",
+    symmetrynumber=2,
+    spin=0,
+)
+gibbs = thermo.get_gibbs_energy(temperature=298.15, pressure=101325)
+```
+
+For selected adsorbate vibrations, the harmonic approximation uses those modes directly:
+
+```python
+from ase.thermochemistry import HarmonicThermo
+
+if adsorbate.failed:
+    raise RuntimeError(adsorbate.error)
+thermo = HarmonicThermo(
+    vib_energies=adsorbate.get_energies(),
+    potentialenergy=adsorbate.energy,
+)
+helmholtz = thermo.get_helmholtz_energy(temperature=298.15)
+```
+
+`adsorbate.energy` is the energy of the entire input slab and adsorbate. Form adsorption or reaction
+energies using separately calculated references; selecting atoms does not change the potential-energy
+reference.
+
+For a stable crystal, sample the DOS and pass it to `CrystalThermo`:
+
+```python
+import numpy as np
+from ase.thermochemistry import CrystalThermo
+
+ph = Phonons(model, supercell=(3, 3, 3)).run(crystal)
+if ph.failed:
+    raise RuntimeError(ph.error)
+raw_dos = ph.get_dos(kpts=(12, 12, 12))
+if np.any(raw_dos.get_energies() < 0):
+    raise ValueError("Inspect the imaginary phonons before using CrystalThermo")
+
+dos = raw_dos.sample_grid(npts=2000, width=0.001, xmin=0.0)
+thermo = CrystalThermo(
+    phonon_energies=dos.get_energies(),
+    phonon_DOS=dos.get_weights(),
+    potentialenergy=ph.energy,
+)
+helmholtz = thermo.get_helmholtz_energy(temperature=298.15)
+```
+
+DOS energies are in eV; its integrated weight must approach `3 * len(crystal)` for this input cell.
+The static energy must refer to that same cell. With no `formula_units`, ASE reports quantities per
+input cell; specify the number of formula units in that cell to obtain quantities per formula unit.
+The mesh, broadening width and sampling grid above are examples, not convergence criteria. Check
+the DOS integral and thermodynamic quantities as these settings change. Do not hide unstable modes
+by simply restricting the sampled energy range.
+
+See ASE's [vibration documentation](https://ase.gitlab.io/ase/ase/vibrations/modes.html),
+[phonon documentation](https://ase.gitlab.io/ase/ase/phonons.html) and
+[thermochemistry documentation](https://ase.gitlab.io/ase/ase/thermochemistry/thermochemistry.html)
+for its analysis conventions and thermodynamic assumptions.
+
+## Batching, results and restart
+
+`max_batch` caps the number of displaced structures submitted together, and `max_atoms` sets their
+combined atom target; a geometry larger than that target runs alone. Both are positive integers or
+`None`; use `max_batch=1` for serial force
+submissions. There is no separate `skin` setting: the native `compute` path manages its neighbour
+lists. Batching changes scheduling, not the displacement stencil or ASE analysis.
+
+The two passes are explicit: native batches first save the forces, then an ASE calculator serves
+copies of those forces to ASE's normal calculation flow. The second pass does not evaluate the
+model. A bounded 64 MiB host cache retains recently used records, with larger runs spilling to
+temporary disk storage. Persistent checkpoints always write completed records to disk. The returned
+analysis remains usable after temporary files are removed. Disk traffic and the second geometry
+traversal also cost time, so a speedup over ASE is workload-dependent and must be measured.
+
+A single `ase.Atoms` gives one result; an iterable gives a list in input order. Inputs are not
+modified. Each result has `atoms`, `energy` (eV), `failed` and `error`. A non-finite force or energy,
+or a displacement that cannot fit by itself, fails the corresponding input: no partial spectrum is
+returned as successful. Invalid configuration and unsupported inputs raise errors.
+
+```python
+results, stats = calculation.run(structures, return_stats=True)
+print(stats.batches, stats.evaluations, stats.wall)
+
+# Explicit checkpoints retain completed force evaluations for a later invocation.
+results = calculation.run(structures, checkpoint_dir="phonon-checkpoint")
+```
+
+`stats.batches` counts native `compute` submissions, and `stats.evaluations` counts the geometries
+submitted to them, including retried submissions. These are not counts of GPU kernels or of the
+engine's internal subdivisions and retries. `stats.wall` measures time in native force submissions.
+`max_batch` always refers to displaced structures,
+not the number of original inputs.
+
+Checkpoints record model identity, input geometries and calculation settings alongside completed
+forces. Restart requires compatible provenance; an incompatible checkpoint is rejected rather than
+silently reused. ASE's analysis cache is regenerated from the force records through ASE's public
+methods. Batch limits may change between invocations; physical settings, masses, active atoms and the
+ASE version must match. Native model weights, load settings, live TF32 state, and backend/dispersion
+configuration are fingerprinted;
+custom models need a `checkpoint_fingerprint()` method returning a stable JSON-compatible identity to
+use persistent checkpoints. Without `checkpoint_dir`, each run starts independently.
+
+Persistent checkpoints require radial settings to remain as loaded. Directly calling
+`model.engine.set_options()` is unsupported for checkpointed calculations: the native engine does not
+expose those active settings for fingerprinting. To change radial mode or tolerance, load a new model
+with the requested settings and use a new checkpoint directory.
+
+## Choosing numerical settings
+
+Converge the displacement size against the spectrum and the quantity of interest. A small `delta`
+reduces finite-difference truncation error but amplifies force noise; four-point molecular differences
+do not remove that noise. Check the phonon supercell and DOS mesh independently.
+
+The loaded model retains its precision and radial settings. Force-accuracy tolerances do not establish
+Hessian accuracy: the default splines are not twice continuously differentiable. Compare selected
+calculations against fp64 `radial="exact"` on CPU or CUDA and sweep `delta` before using fine frequency
+differences or soft modes. Metal uses fp32 and has no exact radial mode. See {doc}`../accuracy`.

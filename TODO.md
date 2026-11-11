@@ -24,6 +24,10 @@ notebook up to early November 2026.
 - [ ] Tag a first release (0.1.0) and turn the "Unreleased" section of `CHANGELOG.md` into its entry.
 
 ## Needed to back the accuracy and speed claims
+- [ ] Phonons/vibrations (#46): qualify trained checkpoints with displacement-size sweeps against fp64
+      exact-radial forces on CPU/CUDA and assess the fp32/Metal floor (E19). Benchmark native displacement
+      batches against ASE with the same model, corrections and hardware; report wall time and peak memory
+      before claiming a speedup. The ASE-backed calculation API and thermochemistry examples are in place.
 - [ ] **Competitor matrix follow-ups** (`bench/baselines/compete-2026-11`, 9 Nov): multi-GPU scaling (`domains=`, LAMMPS) and MP-0a on a polycrystal against
       Symmetrix-XL; capacity sustained over 100 MD steps; ALCHEMI on the same GPU (needs an NGC NIM container); Symmetrix-XL tiled mode (aborts on our install: check flags with its authors' docs); ML-IAP + cuEquivariance row (1e3-3e3 atom-steps/s, probably misconfigured); (cold first call: done, `cold-start` round, 1.5 s at 40,000 atoms against Symmetrix 3.2 s); `compute()` floor at 135-1080 atoms (1.4-1.5x Symmetrix); 64-bit edge indices (water stops at 27.9M atoms).
 - [ ] Run real trained models, not only synthetic ones: MACE-MP-0 small, OFF23, a
