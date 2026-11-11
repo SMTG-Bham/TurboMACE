@@ -286,8 +286,8 @@ def test_plumed_centroid_restraint_variance(tmp_path, P):
     T, kappa, at = 300.0, 5.0, 2.0
     W = 32
     res = pimd([pair()] * W, HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=5000,
-               thermostat=PILE(tau=20.0), seed=10 + P, bias=PlumedBias(_write_inputs(tmp_path, [at] * W, kappa,
-                                                                                       stride=10)), trajectory_interval=10)
+               thermostat=PILE(tau=20.0), seed=10 + P,
+               bias=PlumedBias(_write_inputs(tmp_path, [at] * W, kappa, stride=10)), trajectory_interval=10)
     r = centroid_distance(res)[W * 20:]
     mean, var = exact_distance_moments(kappa, at, T)
     assert np.mean(r) == pytest.approx(mean, abs=0.005)

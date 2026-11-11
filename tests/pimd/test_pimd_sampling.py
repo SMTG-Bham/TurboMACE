@@ -190,7 +190,7 @@ def test_classical_limit_is_velocity_verlet():
 def test_pile_without_centroid_thermostat():
     """``PILE(tau=None)`` thermostats the internal modes only: free particles keep their centroid momenta (to
     rounding) while each internal mode reaches its kinetic energy ``3 P kB T / 2`` per atom."""
-    from turbomace.pimd import transform
+    from turbomace.pimd.normal_modes import transform
 
     T, P, W, n = 300.0, 8, 16, 8
     kw = dict(beads=P, temperature=T, timestep=0.5, seed=7, init="free", thermostat=PILE(tau=None))

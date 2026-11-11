@@ -6,31 +6,29 @@ reports the centroid-virial estimators; :class:`PlumedBias` and :class:`Distance
 :func:`umbrella` and :func:`umbrella_pmf` run batched umbrella windows and reconstruct the centroid PMF;
 :func:`isotope_free_energy` integrates isotope substitution free energies over the masses; :func:`rpmd`
 runs RPMD and TRPMD and returns centroid correlation functions; :func:`rpmd_rate` gives RPMD rate
-constants. See
-``docs/guide/pimd.md``.
+constants. See ``docs/guide/pimd.md``.
+
+This namespace holds the user API (#101). The building blocks stay in their submodules:
+:mod:`~turbomace.pimd.state` (``RingPolymerState``, ``resolve_masses``), :mod:`~turbomace.pimd.forces`
+(``BeadForces``), :mod:`~turbomace.pimd.normal_modes`, :mod:`~turbomace.pimd.thermostats`
+(``thermostat_from_dict``), :mod:`~turbomace.pimd.config` (``PIMDConfig``), :mod:`~turbomace.pimd.checkpoint`,
+:mod:`~turbomace.pimd.analysis` (``mbar``, ``wham``, ``overlap_matrix``, ``harmonic_bias``),
+:mod:`~turbomace.pimd.umbrella` (``PROTON_TRANSFER_TEMPLATE``), :mod:`~turbomace.pimd.estimators`,
+:mod:`~turbomace.pimd.isotopes` (``mass_path``) and :mod:`~turbomace.pimd.rpmd` (``autocorrelation``).
 """
 
-from .analysis import PMF, free_energy_profile, harmonic_bias, mbar, overlap_matrix, read_colvar, wham
+from .analysis import PMF, free_energy_profile, read_colvar
 from .bias import CentroidBias, DistanceRestraint
-from .checkpoint import latest as latest_checkpoint
-from .config import PIMDConfig
 from .driver import LOG_DTYPE, PIMDResult, PIMDStats, pimd, read_log
-from .estimators import FIELDS
-from .forces import BeadForces
-from .isotopes import IsotopeTI, isotope_free_energy, mass_path
-from .normal_modes import free_ring_coefficients, free_ring_step, frequencies, transform
+from .isotopes import IsotopeTI, isotope_free_energy
 from .plumed import PlumedBias
 from .rates import RPMDRate, rpmd_rate
-from .rpmd import RPMDCorrelation, autocorrelation, rpmd
-from .state import RingPolymerState, resolve_masses
-from .statistics import mean_and_error, statistical_inefficiency
-from .thermostats import PILE, thermostat_from_dict
-from .umbrella import PROTON_TRANSFER_TEMPLATE, UmbrellaWindows, umbrella, umbrella_pmf
+from .rpmd import RPMDCorrelation, rpmd
+from .statistics import mean_and_error, statistical_inefficiency, subsample
+from .thermostats import PILE
+from .umbrella import UmbrellaWindows, umbrella, umbrella_pmf
 
-__all__ = ["BeadForces", "CentroidBias", "DistanceRestraint", "FIELDS", "IsotopeTI", "LOG_DTYPE", "PILE", "PIMDConfig",
-           "PIMDResult", "PIMDStats", "PMF", "PROTON_TRANSFER_TEMPLATE", "PlumedBias", "RPMDCorrelation", "RPMDRate",
-           "RingPolymerState", "UmbrellaWindows", "autocorrelation", "free_energy_profile", "free_ring_coefficients",
-           "free_ring_step", "frequencies", "harmonic_bias", "isotope_free_energy", "latest_checkpoint", "mass_path",
-           "mbar", "mean_and_error", "overlap_matrix", "pimd", "read_colvar", "read_log", "resolve_masses", "rpmd",
-           "rpmd_rate", "statistical_inefficiency", "thermostat_from_dict", "transform", "umbrella", "umbrella_pmf",
-           "wham"]
+__all__ = ["CentroidBias", "DistanceRestraint", "IsotopeTI", "LOG_DTYPE", "PILE", "PIMDResult", "PIMDStats", "PMF",
+           "PlumedBias", "RPMDCorrelation", "RPMDRate", "UmbrellaWindows", "free_energy_profile",
+           "isotope_free_energy", "mean_and_error", "pimd", "read_colvar", "read_log", "rpmd", "rpmd_rate",
+           "statistical_inefficiency", "subsample", "umbrella", "umbrella_pmf"]

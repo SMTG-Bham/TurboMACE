@@ -7,8 +7,8 @@ from ase import Atoms
 
 from support.pimd_helpers import HarmonicTrap
 from turbomace import units
-from turbomace.pimd import (PILE, UmbrellaWindows, free_energy_profile, harmonic_bias, mbar, overlap_matrix,
-                            statistical_inefficiency, umbrella, umbrella_pmf)
+from turbomace.pimd import PILE, UmbrellaWindows, free_energy_profile, statistical_inefficiency, umbrella, umbrella_pmf
+from turbomace.pimd.analysis import harmonic_bias, mbar, overlap_matrix
 
 torch.set_default_dtype(torch.float64)
 T = 300.0

@@ -2,9 +2,9 @@
 
 Everything that defines the sampled ensemble and the trajectory is recorded: the model's identity, the bead count,
 temperatures, timestep, masses, cells and periodicity, the thermostat, the seed and noise policy, the structure
-ids, the bias (and the PLUMED inputs and versions), and the output and checkpoint cadence. A checkpoint stores it, and a restart
-refuses a configuration that would change the ensemble or the noise (:meth:`PIMDConfig.mismatches`); the run
-length and the output cadence may change.
+ids, the bias (and the PLUMED inputs and versions), and the output and checkpoint cadence. A checkpoint stores it,
+and a restart refuses a configuration that would change the ensemble or the noise (:meth:`PIMDConfig.mismatches`);
+the run length and the output cadence may change.
 """
 
 from __future__ import annotations

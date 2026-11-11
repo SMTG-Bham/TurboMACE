@@ -14,8 +14,8 @@ from ase import Atoms
 
 from support.pimd_helpers import HarmonicTrap
 from turbomace import units
-from turbomace.pimd import PILE, isotope_free_energy, mass_path
-from turbomace.pimd.isotopes import gauss_legendre
+from turbomace.pimd import PILE, isotope_free_energy
+from turbomace.pimd.isotopes import gauss_legendre, mass_path
 
 torch.set_default_dtype(torch.float64)
 

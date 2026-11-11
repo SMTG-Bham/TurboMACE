@@ -250,8 +250,8 @@ from the newest checkpoint and continues to `steps`. Pass a larger `steps` to ex
 
 - **Contents:** a checkpoint holds the positions and momenta, the masses, the image counters, the cells, the
   thermostat's accumulated heat, the cached forces the next step starts from, and the run's versioned
-  configuration (`turbomace.pimd.PIMDConfig`: model fingerprint, beads, temperatures, timestep, masses, thermostat,
-  seed, walkers, cadence).
+  configuration (`turbomace.pimd.config.PIMDConfig`: model fingerprint, beads, temperatures, timestep, masses,
+  thermostat, seed, structure ids, cadence).
 - **Refused changes:** a restart refuses a configuration that would change the ensemble, the dynamics or the
   noise (for example another temperature, thermostat or model). The run length and output intervals may change.
 - **Crash safety:** checkpoints are written atomically. A step directory is complete before `latest` points to
@@ -422,9 +422,9 @@ print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~
 
 ## Reproducibility and batching
 
-- **Structure ids:** the random numbers depend only on `(seed, structure id, normal mode, atom, step)`. A walker therefore
-  draws the same noise whether it runs alone or beside others, and whether its beads share one force call or are
-  split into microbatches.
+- **Structure ids:** the random numbers depend only on `(seed, structure id, normal mode, atom, step)`. A walker
+  therefore draws the same noise whether it runs alone or beside others, and whether its beads share one force call
+  or are split into microbatches.
 - **Batching:** splitting into microbatches leaves trajectories unchanged bit for bit. Running a walker beside
   others changes only the rounding of the normal-mode products.
 - **Failures:** a walker whose energy or forces become non-finite stops and is marked `failed`, and the other

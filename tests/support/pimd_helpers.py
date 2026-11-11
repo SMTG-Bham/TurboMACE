@@ -80,7 +80,7 @@ class CudaLikeOOM:
 
 def state_from(structures, P, temperature=300.0, masses=None, walker_ids=None, device="cpu"):
     """A collapsed ring-polymer state of ASE structures."""
-    from turbomace.pimd import RingPolymerState, resolve_masses
+    from turbomace.pimd.state import RingPolymerState, resolve_masses
 
     W = len(structures)
     return RingPolymerState.build(

@@ -7,7 +7,8 @@ import torch
 from support.pimd_helpers import CudaLikeOOM, HarmonicTrap, state_from
 from support.relax_helpers import LJModel, argon_cluster, thermal_argon
 from turbomace import units
-from turbomace.pimd import BeadForces, free_ring_coefficients, free_ring_step, frequencies, transform
+from turbomace.pimd.forces import BeadForces
+from turbomace.pimd.normal_modes import free_ring_coefficients, free_ring_step, frequencies, transform
 from turbomace.pimd.noise import INIT_MOMENTA, THERMOSTAT, mode_keys, normals
 
 torch.set_default_dtype(torch.float64)
@@ -296,3 +297,18 @@ def test_bead_forces_cuda_tiled_match_cpu(synthetic):
         scale = max(1.0, float(np.abs(E0.numpy()).max()))
         np.testing.assert_allclose(E.cpu().numpy(), E0.numpy(), rtol=1e-9, atol=1e-9 * scale)
         np.testing.assert_allclose(F.cpu().numpy(), F0.numpy(), rtol=1e-8, atol=1e-8)
+
+
+def test_top_level_namespace_is_the_user_api():
+    """``turbomace.pimd`` exports the user API only; building blocks stay in their submodules (#101)."""
+    import turbomace.pimd as tp
+
+    assert set(tp.__all__) == {
+        "pimd", "PIMDResult", "PIMDStats", "LOG_DTYPE", "read_log", "PILE", "CentroidBias", "DistanceRestraint",
+        "PlumedBias", "UmbrellaWindows", "umbrella", "umbrella_pmf", "PMF", "free_energy_profile", "read_colvar",
+        "mean_and_error", "statistical_inefficiency", "subsample", "isotope_free_energy", "IsotopeTI", "rpmd",
+        "RPMDCorrelation", "rpmd_rate", "RPMDRate"}
+    assert all(hasattr(tp, name) for name in tp.__all__)
+    for name in ("BeadForces", "RingPolymerState", "transform", "PIMDConfig", "mbar", "wham", "FIELDS", "mass_path",
+                 "autocorrelation", "latest_checkpoint", "PROTON_TRANSFER_TEMPLATE", "thermostat_from_dict"):
+        assert name not in tp.__all__

@@ -6,6 +6,18 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: the top-level namespace is the user API (#101)
+
+- **`turbomace.pimd.__all__`** keeps 24 names: the drivers (`pimd`, `umbrella`, `isotope_free_energy`, `rpmd`,
+  `rpmd_rate`), their results, `PILE`, the biases, `UmbrellaWindows`, the PMF and log readers, and the statistics
+  helpers. `subsample` joins its siblings `mean_and_error` and `statistical_inefficiency`.
+- **Building blocks** stay importable from their submodules only: `state` (`RingPolymerState`, `resolve_masses`),
+  `forces`, `normal_modes`, `thermostats` (`thermostat_from_dict`), `config` (`PIMDConfig`), `checkpoint`
+  (`latest`, which was also exported as `latest_checkpoint`), `analysis` (`mbar`, `wham`, `overlap_matrix`,
+  `harmonic_bias`), `umbrella` (`PROTON_TRANSFER_TEMPLATE`), `estimators` (`FIELDS`, the same as
+  `LOG_DTYPE.names[2:]`), `isotopes` (`mass_path`) and `rpmd` (`autocorrelation`). The reference page lists them
+  in a separate "Building blocks" section. No shims, since `pimd` is unmerged.
+
 ### Path-integral MD: distinct default PLUMED logs (#100)
 
 - **`PlumedBias` default logs:** each input's log is its own path with the suffix `.log` (`w0.dat` gives `w0.log`;

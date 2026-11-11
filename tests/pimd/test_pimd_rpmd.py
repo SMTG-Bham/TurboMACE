@@ -20,7 +20,8 @@ from ase import Atoms
 
 from support.pimd_helpers import HarmonicTrap
 from turbomace import units
-from turbomace.pimd import autocorrelation, rpmd
+from turbomace.pimd import rpmd
+from turbomace.pimd.rpmd import autocorrelation
 
 torch.set_default_dtype(torch.float64)
 
