@@ -1039,9 +1039,10 @@ class GaudiModel:
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True,
                  radial_path: str = "auto", r1_budget: int = 48 << 30, factorise: bool = True,
-                 symcon_wf: bool = True, plans: bool = True, card: Optional[int] = None):
+                 symcon_wf: bool = True, plans: bool = True, card: Optional[int] = None, dispersion=None):
         self._init_kwargs = dict(n_int=n_int, chunks=chunks, fuse=fuse, radial_path=radial_path, r1_budget=r1_budget,
-                                 factorise=factorise, symcon_wf=symcon_wf, plans=plans, card=card)
+                                 factorise=factorise, symcon_wf=symcon_wf, plans=plans, card=card,
+                                 dispersion=dispersion)
         self._twin = None
         self.symcon_wf = symcon_wf
         self.plans = plans
@@ -1183,7 +1184,20 @@ class GaudiModel:
         self.bpat = self.buf.put("bpat", gen_conv.broadcast_patterns())  # lane broadcasts (gen_conv.y_broadcast)
         self._z_any = any(c.has_z for c in self.conv_list)
         self.g: Optional[dict] = None
-        self.device, self.radial, self.precision, self.dispersion = "hpu", "spline", "fp32", None
+        self.device, self.radial, self.precision = "hpu", "spline", "fp32"
+        # D3/D4 dispersion (turbomace.Dispersion): evaluated on the host in float64 by the native host contexts
+        # and added to the card's results (#191)
+        self.dispersion, self._dispersion_state = dispersion, None
+        if dispersion is not None:
+            from .. import _core
+            from ..dispersion import Dispersion, _DispersionState
+
+            if not isinstance(dispersion, Dispersion):
+                raise TypeError("dispersion must be a turbomace.Dispersion configuration or None")
+            if not getattr(_core, "has_host_dispersion", False):
+                raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
+            self._dispersion_state = _DispersionState(dispersion, np.asarray(self.program.meta["atomic_numbers"]),
+                                                      "cpu")
         self._sv_cache: Dict[tuple, Dict[str, np.ndarray]] = {}
         self._eyes: Dict[int, int] = {}
         self._mme: List[tuple] = []
@@ -2299,14 +2313,20 @@ class GaudiModel:
             self.set_features(None, len(atoms_list), features_from_atoms(self.program, atoms_list))
         cells = [np.asarray(a.cell.array, np.float64) for a in atoms_list]
         pbcs = [np.asarray(a.pbc, bool) for a in atoms_list]
+        disp = None
+        if self.dispersion is not None:
+            pos = np.concatenate([a.positions for a in atoms_list]).astype(np.float64)
+            sys_in = np.repeat(np.arange(len(atoms_list)), [len(a) for a in atoms_list])
+            disp = (pos, self.species_of(np.concatenate([a.numbers for a in atoms_list])), sys_in,
+                    self.dispersion.charges_from_atoms(atoms_list))
         if len(atoms_list) == 1:
             perm, sp, up = self._graph_host(atoms_list[0])
             system = np.zeros(len(perm), np.int64)
-            return self._finish(perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single)
+            return self._finish(perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single, disp)
         from ..neighbors import build_graph
 
         g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
-        return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
+        return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single, disp)
 
     def compute_pipelined(self, batches, **kwargs):
         """Evaluate a sequence of batches (each an ``ase.Atoms`` or a list of them, as for :meth:`compute`)
@@ -2447,7 +2467,12 @@ class GaudiModel:
                 c = host(cells, np.float64).reshape(-1, 3, 3)
                 sh = np.einsum("ei,eij->ej", sh.astype(np.float64), c[sys_[rcv]])
             self._shift_cache = (key, shifts, sh)
-        res = self._compute_arrays(pos, sp, sys_, snd, rcv, sh, S, int(version), forces, virial, node_energy, features)
+        disp = None
+        if self.dispersion is not None:
+            disp = (None if cells is None else host(cells, np.float64), None if pbc is None else host(pbc, bool),
+                    total_charges)
+        res = self._compute_arrays(pos, sp, sys_, snd, rcv, sh, S, int(version), forces, virial, node_energy, features,
+                                   disp)
         return {k: torch.from_numpy(v) for k, v in res.items()}
 
     def compute_graph(self, g, forces: bool = True, virial: bool = True, node_energy: bool = False,
@@ -2462,10 +2487,23 @@ class GaudiModel:
                                     np.ascontiguousarray(g.species, i32), np.ascontiguousarray(g.system, np.int64),
                                     np.ascontiguousarray(g.sender, i32), np.ascontiguousarray(g.receiver, i32),
                                     np.ascontiguousarray(g.shifts, f64).reshape(-1, 3), int(g.n_systems),
-                                    int(getattr(g, "version", -1)), forces, virial, node_energy, features)
+                                    int(getattr(g, "version", -1)), forces, virial, node_energy, features,
+                                    None if self.dispersion is None else (cells, pbc, total_charges))
+
+    def _add_dispersion(self, positions, species, system, S, version, cells, pbc, total_charges, energy, F, W, NE):
+        """Add each system's host D3/D4 dispersion (float64, input atom order) to the outputs in place: energy (S,),
+        forces (N, 3), dE/dstrain (S, 3, 3) and node energies (N,), each optional but the energy."""
+        state = self._dispersion_state
+        contexts, host_cells, host_pbc = state.prepare(np.asarray(species, np.int64), np.asarray(system, np.int64),
+                                                       S, version, cells, pbc, None, total_charges)
+        for name, a in (("energy", energy), ("forces", F), ("virial", W), ("node_energy", NE)):
+            if a is not None and not (a.dtype == np.float64 and a.flags.c_contiguous):
+                raise ValueError(f"dispersion output {name} must be float64 and C-contiguous")
+        state.add_host(contexts, host_cells, host_pbc, np.ascontiguousarray(positions, dtype=np.float64),
+                       energy, F, W, NE)
 
     def _compute_arrays(self, pos, sp, sys_, snd, rcv, sh, S, version, forces, virial, node_energy,
-                        features=None) -> dict:
+                        features=None, disp=None) -> dict:
         """compute_torch / compute_graph on host arrays (model species, Cartesian shifts)."""
         N = len(pos)
         if not (len(sp) == N and len(sys_) == N and len(snd) == len(rcv) == len(sh)):
@@ -2494,9 +2532,13 @@ class GaudiModel:
             e = np.empty(N)
             e[perm] = node_e
             out["node_energy"] = e
+        if disp is not None:  # host D3/D4 in input atom order
+            cells, pbc, charges = disp
+            self._add_dispersion(pos, sp, sys_, S, version, cells, pbc, charges, out["energy"], out.get("forces"),
+                                 out.get("dE_dstrain"), out.get("node_energy"))
         return out
 
-    def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):
+    def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single, disp=None):
         """Evaluate a prebuilt graph (``turbomace.model.Graph``: input atom order, any edge order,
         Cartesian shifts; e.g. from the ASE calculator's skin list) like :meth:`compute`."""
         batch = len(cells) > 1
@@ -2505,9 +2547,12 @@ class GaudiModel:
                                               pad_nodes=self.node_buckets is True or (self.node_buckets == "batch"
                                                                                       and batch))
         system = np.asarray(g.system, np.int64)[perm]
-        return self._finish(perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single)
+        if disp is None and self.dispersion is not None:
+            disp = (np.asarray(g.positions, np.float64), np.asarray(g.species), np.asarray(g.system, np.int64),
+                    self.dispersion.charges_from_atoms(atoms_list))
+        return self._finish(perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single, disp)
 
-    def _finish(self, perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single):
+    def _finish(self, perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single, disp=None):
         B = len(cells)
         self._feat_sys = system  # sorted order, real nodes (joint embedding)
         node_e, F, W = self._step(up, sp, forces or stress)
@@ -2526,14 +2571,20 @@ class GaudiModel:
             f = np.empty((N, 3))
             f[perm] = F
             out["forces"] = f
+        m = None
         if stress:
             w = np.stack([np.bincount(system, W[:, k].astype(np.float64), minlength=B) for k in range(6)], 1)
+            m = np.stack([np.array([[x[0], x[5], x[4]], [x[5], x[1], x[3]], [x[4], x[3], x[2]]]) for x in w])
+        if disp is not None:  # host D3/D4, input atom order (forces and node energies were scattered above)
+            pos, sp_in, sys_in, charges = disp
+            self._add_dispersion(pos, sp_in, sys_in, B, -1, np.asarray(cells), np.asarray(pbcs), charges,
+                                 out["energy"], out.get("forces"), m, out.get("node_energy"))
+        if stress:
             st = np.zeros((B, 3, 3))
             for s_, (cell, pbc) in enumerate(zip(cells, pbcs)):
                 vol = abs(np.linalg.det(cell))
                 if np.all(pbc) and vol > 1e-10:
-                    x = w[s_]
-                    st[s_] = np.array([[x[0], x[5], x[4]], [x[5], x[1], x[3]], [x[4], x[3], x[2]]]) / vol
+                    st[s_] = m[s_] / vol
             out["stress"] = st
         if single:
             out = {k: (float(v[0]) if k == "energy" else v[0] if k == "stress" else v) for k, v in out.items()}

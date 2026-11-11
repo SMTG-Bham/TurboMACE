@@ -90,10 +90,14 @@ atom-steps/s).
   `check_program()` lists what a program needs that is missing.
 - Channel counts that are not a multiple of 64 run zero-padded to the next multiple (exact; MACE-OFF23 small
   computes 128 channels for its 96), except in gates.
-- Not yet: attention blocks, polar models, dispersion, element-dependent linears with a bias. Element-pair radials run on the R0 path only (no factorised hidden
-  layers).
-- No dispersion and no polar or charge/spin inputs. The torch-sim wrapper accepts the model but has not been
-  run on a card yet.
+- Not yet: attention blocks, polar models, element-dependent linears with a bias. Element-pair radials run on
+  the R0 path only (no factorised hidden layers). The torch-sim wrapper accepts the model but has not been run
+  on a card yet.
+- D3(BJ)/D4 dispersion: `GaudiModel(program, dispersion=tm.Dispersion(model="d3", method="pbe"))` evaluates it
+  on the host in float64 (the CPU engine's native code) and adds it to the card's results, in `compute`, the
+  ASE calculator and the MD/relax drivers. It is slow at large sizes: 236 ms per call at 6,912 atoms on 18
+  cores, against 33 ms for MP-0 medium on the card. `tm.load(..., device="hpu", dispersion=...)` does not
+  accept it yet.
 - One card per process. No per-atom virials yet. `memory_report()` lists the device buffers and
   `release_workspace()` frees the workspaces.
 - Size: MACE-MP-0 medium fits up to roughly 250k atoms of a dense solid on one 96 GB card (195k atoms:

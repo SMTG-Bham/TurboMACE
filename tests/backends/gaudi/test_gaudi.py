@@ -617,3 +617,41 @@ def test_out_of_memory_leaves_model_usable(model):
     out = model.compute(at)
     assert out["energy"] == ref["energy"] and np.array_equal(out["forces"], ref["forces"])
     model.release_workspace()
+
+
+@pytest.mark.parametrize("kind", ["d3", "d4"])
+def test_dispersion_on_host_matches_cpu_engine(kind):
+    """D3(BJ) and D4 with device="hpu": the host contexts add dispersion to the card's results (#191), matching the
+    CPU engine with the same correction on a slab with a molecule, a bulk cell, a molecule and a batch; and the MD
+    driver path (compute_torch with cells and pbc)."""
+    import turbomace as tm
+    from ase.build import bulk, graphene, molecule
+    from turbomace.gaudi import GaudiModel
+    from turbomace.md import NVE, md
+
+    if not getattr(__import__("turbomace._core", fromlist=["x"]), "has_host_dispersion", False):
+        pytest.skip("turbomace built without host dispersion")
+    disp = tm.Dispersion(model=kind, method="pbe")
+    path = os.path.join(FIX, "mp0_medium.tmace")
+    g, cpu = GaudiModel(path, dispersion=disp), tm.load(path, device="cpu", dispersion=disp)
+    gr = graphene(a=2.46, vacuum=8.0) * (4, 4, 1)
+    gr.pbc = True
+    benz = molecule("C6H6")
+    benz.translate(gr.get_center_of_mass() - benz.get_center_of_mass() + [0, 0, 3.4])
+    si = bulk("Si", "diamond", a=5.43, cubic=True) * (2, 2, 2)
+    si.rattle(0.05, seed=1)
+    mol = molecule("CH3CH2OH")
+    mol.center(6.0)
+    cases = [gr + benz, si, mol]
+    for at in cases:
+        st = bool(at.pbc.all())
+        r, c = g.compute(at, stress=st), cpu.compute(at, stress=st)
+        assert abs(r["energy"] - c["energy"]) < TOL_E * len(at)
+        assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
+        if st:
+            assert np.abs(r["stress"] - c["stress"]).max() < TOL_E
+    r, c = g.compute(cases, stress=False), cpu.compute(cases, stress=False)
+    assert np.abs(np.asarray(r["energy"]) - np.asarray(c["energy"])).max() < TOL_E * len(mol)
+    runs = [md([(gr + benz).copy()], m, ensemble=NVE(), temperature=300, timestep=1.0, steps=10, seed=3,
+               log_interval=5)[0] for m in (g, cpu)]
+    assert not runs[0].failed and np.abs(runs[0].atoms.positions - runs[1].atoms.positions).max() < 1e-5
