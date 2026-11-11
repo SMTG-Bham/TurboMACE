@@ -78,7 +78,8 @@ notebook up to early November 2026.
       (int32 edge count).
 - [ ] Relaxation and MD above ~10M atoms (`merged-verify` follow-ups): (a) done in #114 (`engine.reserve_external`, the relax
       driver reserves the optimiser's memory, no release at 4.0M fp32 / 2.1M fp64; MD retries a single structure that runs out of
-      memory). Left: L-BFGS's captured step keeps ~130 row vectors of temporaries per step (6.75 GB at 2.16M atoms, beside 40
+      memory). #122 also covers correctness at 2.16M atoms: counts-only FIRE/L-BFGS relaxation in fp64/fp32 and fp64 NpT
+      against stored edges (`tests/relax/test_relax_large.py`, slow; BFGS only small because its Hessian is dense). Left: L-BFGS's captured step keeps ~130 row vectors of temporaries per step (6.75 GB at 2.16M atoms, beside 40
       vectors of history), which a leaner two-loop recursion could cut; the MD chunk reservation (`TM_MD_RESERVE_STEPS`) starves
       the 15.9M-atom rebuild, so MD near the limit runs one step per sync; (b) the relax
       optimiser step is retried but later steps of `_advance` (cell algebra, constraints) are not; (c) MD at 16M atoms takes about 55 s per step

@@ -60,6 +60,15 @@ and stress.
     and MD scripts (`relax_*.slurm`, `md_gpu.slurm`) also need the Python environment:
     `sbatch --account=<project> --export=ALL,TM_ENV=<python env> ...` (BlueBEAR does not copy the shell's
     variables into a job, so pass them with `--export`; see the script headers).
+  - Merged-main gate (#122): `sbatch --account=<project> --qos=bbgpu [--export=ALL,BASE=<ref>,STAGES="..."]
+    scripts/cluster/merged_gate.slurm` from the checkout to test: build, `-m cuda` suite, generic kernels
+    (`TM_JIT=0 TM_GRAPH=0`), q1 parity, md/relax/constraints/search/torch-sim, `large` (slow
+    `tests/relax/test_relax_large.py`: relax with FIRE/L-BFGS and NpT at 2.16M atoms, the drivers' automatic
+    counts-only graph against stored edges bit for bit; 80 GB GPU, ~5 min), compute-sanitizer (racecheck fp32+fp64
+    `corr4`/`att`, graph replay, memcheck, generic path, `k_lin_tc`/`k_lin_tc2`, multi-node symcon, pinned host
+    buffers), and `bench/configs/cuda.json` against `BASE` (default
+    `origin/main`) built in `build/gate-base` and run in the same job with this checkout's harness, then
+    `bench.suite compare` (3% gate). Logs under `build/gate/<job>/`; exit 1 if any stage failed.
   - Dev loop: reserve once with `sbatch --wrap "sleep 14400"`, then run each step with
     `srun --jobid=<id> --overlap <script>`. Cancel the reservation when done.
   - Scripts must live on RDS, not node-local `/tmp`, or compute nodes will not see them.
@@ -898,12 +907,24 @@ and stress.
   receiver and the generic kernels. The `_wm` NVRTC conv variants for materialised weights and the exact
   radial MLP kernels (#23, 2 November): racecheck 0 hazards on fp32/fp64 `att` (q1 parity) and fp64 exact
   `corr4`/`density`; memcheck 0 errors on fp64 exact `att`/`agnesi_zbl`/`nonlinear_mixed` and `att_mixed`
-  (`TM_GRAPH=0`). Not covered: large systems (sanitizer runs are too slow) and multi-GPU.
+  (`TM_GRAPH=0`). 11 November (#122, job 61439995): racecheck and memcheck 0 on `k_lin_tc`/`k_lin_tc2` (forced,
+  untiled and 16-row tiles), the multi-node symcon kernels (`TM_SYMCON_ATOMS` 3/4 from 0 nodes, fp64/fp32) and the
+  pinned host buffers of host offload and host keep; `merged_gate.slurm`'s sanitizer stage runs all of these. A test
+  that runs its configurations in child processes is not instrumented by compute-sanitizer (the summary is the
+  parent's alone): run the child program in the checked process, as the gate's `sanc` does. Not covered: large
+  systems (sanitizer runs are too slow) and multi-GPU.
 - **Run the generic CUDA path too.** A fresh process with `TM_JIT=0 TM_GRAPH=0` exposed a race in
   `k_conv_fwd`: warps could overwrite the single-buffered input features and weights for the next edge while
   others still read the previous one (fp32 `corr4` error 0.0055 eV/atom). The default JIT path hid it. A block
   barrier after consumption fixed it. After any conv-kernel change, run the CUDA tests on both paths and run
-  `compute-sanitizer --tool racecheck` on fp32 `corr4`, fp64 `corr4` and fp64 `att`.
+  `compute-sanitizer --tool racecheck` on fp32 `corr4`, fp64 `corr4` and fp64 `att`. The selector
+  `-k "fp32_against_mace and corr4"` (and `... and att`) in `racecheck.slurm` and the merged-main job covers all three:
+  it matches `test_cuda_fp64_against_cpu_and_fp32_against_mace[<variant>]`, which runs the CUDA fp64 engine before
+  fp32 (#122).
+- **CUDA build on a CPU node:** a CUDA build links `libcuda.so.1`, so `turbomace` does not import where there is no
+  driver; `tests/conftest.py` then stops the session with one line (`pytest_sessionstart`) instead of 93 collection
+  errors. Run the CPU suite there with the toolkit's stub on the library path (`$EBROOTCUDA/lib64/stubs`,
+  `CUDA_STUB_DIR` in `relax_cpu.slurm`) or with a CPU build (#122).
 - **Behaviour contracts** (these raise now; do not loosen them silently):
   - `precision` other than `"fp64"`/`"fp32"`, an unsupported `device` or `radial`;
   - `radial=` / `spline_tol=` on the ASE calculator or the torch-sim model that conflict with an already

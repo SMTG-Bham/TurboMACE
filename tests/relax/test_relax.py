@@ -723,10 +723,12 @@ def test_timed_rule_runs(monkeypatch):
 @pytest.mark.cuda
 @needs_cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_relax_counts_only_graph_matches_stored_edges(monkeypatch, precision):
+@pytest.mark.parametrize("optimizer", ["lbfgs", "fire", "bfgs"])
+def test_cuda_relax_counts_only_graph_matches_stored_edges(monkeypatch, precision, optimizer):
     """Relaxation (with the cell, so the virial is on and the cell moves) rebuilds with a counts-only graph under
     ``TM_MD_REGEN=1`` (#88 follow-up: only the fixed-cell NVT MD run was tested) and follows the stored-edge list
-    (``TM_MD_REGEN=0``) bit for bit at a fixed tile size, rebuilds included."""
+    (``TM_MD_REGEN=0``) bit for bit at a fixed tile size, rebuilds included; with L-BFGS, FIRE and BFGS (#122: only
+    L-BFGS was run)."""
     from support.helpers import make_model, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model
@@ -740,7 +742,8 @@ def test_cuda_relax_counts_only_graph_matches_stored_edges(monkeypatch, precisio
         tm = load(program, device="cuda", precision=precision)
         e = tm.engine
         e.tile_rows, e.keep_tiles, e.lazy_tile_lists, e.regen_edges, e.tile_geometry = 128, 0, 1, 1, 1
-        res[mode], st = relax([a], tm, cell=ExpCell(), fmax=1e-9, steps=25, skin=0.05, return_stats=True)
+        opt = {"lbfgs": LBFGS, "fire": FIRE, "bfgs": BFGS}[optimizer]()
+        res[mode], st = relax([a], tm, optimizer=opt, cell=ExpCell(), fmax=1e-9, steps=25, skin=0.05, return_stats=True)
         assert st.rebuilds > 1
         assert bool(e.memory_report()["graph_counts_only"]) == (mode == "1"), mode
     x, y = res["0"][0], res["1"][0]
