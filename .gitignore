@@ -12,6 +12,7 @@ docs/_build/
 # local tools, environments and editor files
 .claude/
 CLAUDE.local.md
+CLAUDE.md
 .venv*/
 .DS_Store
 .ipynb_checkpoints/
@@ -35,5 +36,4 @@ slurm-*
 archive/bench-plan-2026-11/sxcache/
 
 # Local coding-agent instructions, not part of the repository
-CLAUDE.md
 AGENTS.md
