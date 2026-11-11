@@ -112,6 +112,14 @@ def hidden_table(program: Program, group: int, n_int: int):
     f0, f1, d0, d1 = val[:-1], val[1:], slope[:-1], slope[1:]
     table = np.stack([f0, d0, 3 * (f1 - f0) - 2 * d0 - d1, 2 * (f0 - f1) + d0 + d1], axis=1)
     W = np.asarray(program.tensors[op.params[f"g{group}_w{last}"]], np.float32)
+    # the kernels read the last hidden layer as one 64-lane vector: a narrower layer is padded with zero columns
+    # (and W with zero rows), which adds exact zeros; a wider one is not supported (R0 then serves the conv)
+    w = table.shape[2]
+    if w > 64:
+        raise NotImplementedError(f"radial hidden layer of width {w} (the Z and R1 paths take at most 64)")
+    if w < 64:
+        table = np.concatenate([table, np.zeros(table.shape[:2] + (64 - w,))], axis=2)
+        W = np.concatenate([W, np.zeros((64 - w, W.shape[1]), np.float32)], axis=0)
     return table, W, int(grp["col"])
 
 
@@ -424,9 +432,10 @@ class GaudiSymcon:
         self.buf = Buffers(rt)
         self.W = []
         for b in range(len(spec.blocks)):
-            w = np.asarray(model.program.tensors[op.params[f"w{b}"]], dtype=np.float32).reshape(-1, spec.C)
+            wb = gen_symcon.block_weights(model.program, op, b)  # [n_el, K, C], shared weights repeated
+            w = wb.astype(np.float32).reshape(-1, spec.C)
             if wf:
-                w = gen_symcon.wf_table(spec, b, np.asarray(model.program.tensors[op.params[f"w{b}"]]))
+                w = gen_symcon.wf_table(spec, b, wb)
             self.W.append((self.buf.put(f"W{b}", np.ascontiguousarray(w)), w.shape[0]))
 
     def _common(self):

@@ -57,6 +57,19 @@ class SymconSpec:
         return out
 
 
+def block_weights(program, op, b: int):
+    """Weights of block ``b`` as [n_el, K, C] float64 for every element of the model: element-agnostic products
+    (one weight set, [1, K, C], as in MACE-MH-1) are repeated, so the kernels index them by element as usual."""
+    import numpy as np
+
+    W = np.asarray(program.tensors[op.params[f"w{b}"]], np.float64)
+    n_el = len(program.meta["atomic_numbers"])
+    W = W.reshape(W.shape[0], -1, W.shape[-1])
+    if W.shape[0] == 1 and n_el > 1:
+        W = np.repeat(W, n_el, axis=0)
+    return W
+
+
 def symcon_spec(program, op_index: int) -> SymconSpec:
     op = program.ops[op_index]
     if op.op != "symcon":
@@ -68,7 +81,7 @@ def symcon_spec(program, op_index: int) -> SymconSpec:
         raise ValueError("symcon input blocks must share one multiplicity")
     blocks = []
     for b, blk in enumerate(attr(op.attrs["blocks"])):
-        mono = program.tensors[op.params[f"mono{b}"]].reshape(-1, 3).tolist()
+        mono = program.tensors[op.params[f"mono{b}"]].reshape(-1, int(blk.get("correlation", 3))).tolist()
         uidx = program.tensors[op.params[f"uidx{b}"]].reshape(-1, 3).tolist()
         uval = program.tensors[op.params[f"uval{b}"]].reshape(-1).tolist()
         W = program.tensors[op.params[f"w{b}"]]
@@ -77,7 +90,7 @@ def symcon_spec(program, op_index: int) -> SymconSpec:
             terms.setdefault(int(m), []).append((int(M), int(k), float(v)))
         monos = [tuple(int(c) for c in mono[m] if c >= 0) for m in range(len(mono))]
         blocks.append(SymconBlock(int(blk["L"]), int(W.shape[1]), monos, terms))
-    n_el = int(program.tensors[op.params["w0"]].shape[0])
+    n_el = len(program.meta["atomic_numbers"])  # element-agnostic weights ([1, K, C]) are repeated per element
     return SymconSpec(C=muls.pop(), in_l=[l for _, l, _ in ir_in], blocks=blocks, n_el=n_el)
 
 

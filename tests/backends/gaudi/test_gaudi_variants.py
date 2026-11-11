@@ -1,0 +1,68 @@
+"""Every synthetic architecture of tests/support/model_cases.py on the Gaudi card (#188).
+
+The variants are widened to 64 channels (the kernels work on 64-lane channel blocks; narrower models wait for
+#158). A variant that `check_program` accepts must match the fp64 CPU engine within the fp32 gates on the
+sample structures; a variant it rejects must stay in REJECTED, so one that starts to pass is noticed.
+"""
+
+import os
+import re
+
+import numpy as np
+import pytest
+
+from turbomace.gaudi.runtime import lib_dir
+
+from support.model_cases import VARIANTS
+
+pytestmark = [
+    pytest.mark.gaudi,
+    pytest.mark.skipif(not (os.environ.get("SLURM_JOB_GPUS") or os.environ.get("HABANA_VISIBLE_MODULES")),
+                       reason="no Gaudi card assigned"),
+    pytest.mark.skipif(not os.path.exists(os.path.join(lib_dir(), "libtm_gaudi_rt.so")),
+                       reason="Gaudi runtime not built (bench/gaudi/build.sh)"),
+]
+
+TOL_E, TOL_F = 2e-5, 2e-4  # eV/atom, eV/A (G2 targets, fp32 on the card against the fp64 CPU engine)
+# random-weight Chebyshev models reach |E| ~ 1e31 eV: compare relatively, as the CPU fp32 engine would fare
+RELATIVE = {"chebyshev_basis": 1e-5}
+# not supported yet, with the issue that adds each (the reasons come from check_program)
+REJECTED = {
+    "density": "#159", "no_apply_cutoff": "#159", "agnesi_zbl": "#159 #160", "soft_transform": "#159",
+    "plain_mace": "#160", "bias_readout_multihead": "#162", "nonlinear": "#159 #161",
+    "nonlinear_mixed": "#159 #161 #162", "att": "edge_mlp (attention)", "att_mixed": "edge_mlp (attention)",
+    "embedding": "#162", "embedding_density": "#159 #162",
+}
+
+
+def _program(name, C=64):
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    kw = dict(VARIANTS[name])
+    kw["hidden"] = re.sub(r"\d+x", f"{C}x", kw.get("hidden", "16x0e+16x1o"))
+    return export_model(make_model(**kw), head=(kw.get("heads") or [None])[0])
+
+
+@pytest.mark.parametrize("name", sorted(VARIANTS))
+def test_variant_on_card(name):
+    import turbomace as tm
+    from support.helpers import sample_structures
+    from turbomace.gaudi.model import GaudiModel, check_program
+
+    prog = _program(name)
+    why = check_program(prog)
+    if name in REJECTED:
+        assert why, f"{name} is now accepted by check_program: test it and remove it from REJECTED"
+        pytest.skip(f"not supported yet ({REJECTED[name]}): {'; '.join(why)}")
+    assert not why, why
+    cpu, g = tm.load(prog, device="cpu"), GaudiModel(prog)
+    for at in sample_structures():
+        r, c = g.compute(at), cpu.compute(at)
+        if name in RELATIVE:
+            assert abs(r["energy"] - c["energy"]) <= RELATIVE[name] * abs(c["energy"])
+            continue
+        assert abs(r["energy"] - c["energy"]) < TOL_E * len(at)
+        assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
+        if at.pbc.all():
+            assert np.abs(r["stress"] - c["stress"]).max() < TOL_E
