@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "name": "gaudi2",
+  "defaults": {
+    "device": "hpu",
+    "precision": "fp32",
+    "threads": 1,
+    "warmup": 4,
+    "samples": 7,
+    "iterations": 5,
+    "model": {
+      "kind": "program",
+      "path": "../../build/gaudi/fixtures/mp0_medium.tmace"
+    }
+  },
+  "cases": [
+    {
+      "name": "bulk-216-graph",
+      "structure": {
+        "kind": "bulk",
+        "repeat": 3,
+        "seed": 1
+      }
+    },
+    {
+      "name": "bulk-1728-graph",
+      "structure": {
+        "kind": "bulk",
+        "repeat": 6,
+        "seed": 1
+      }
+    },
+    {
+      "name": "bulk-10648-graph",
+      "structure": {
+        "kind": "bulk",
+        "repeat": 11,
+        "seed": 1
+      },
+      "samples": 5,
+      "iterations": 2
+    },
+    {
+      "name": "bulk-1728-e2e",
+      "scope": "e2e",
+      "structure": {
+        "kind": "bulk",
+        "repeat": 6,
+        "seed": 1
+      }
+    },
+    {
+      "name": "bulk-1728-ase",
+      "scope": "ase",
+      "structure": {
+        "kind": "bulk",
+        "repeat": 6,
+        "seed": 1
+      }
+    },
+    {
+      "name": "batch16-64-graph",
+      "batch": 16,
+      "structure": {
+        "kind": "bulk",
+        "repeat": 2,
+        "seed": 1
+      }
+    },
+    {
+      "name": "triclinic-graph",
+      "structure": {
+        "kind": "triclinic",
+        "repeat": 4,
+        "seed": 1
+      }
+    },
+    {
+      "name": "molecule-e2e",
+      "scope": "e2e",
+      "outputs": "ef",
+      "structure": {
+        "kind": "molecule",
+        "repeat": 8,
+        "seed": 1
+      }
+    }
+  ]
+}

@@ -49,7 +49,8 @@ THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"
                     "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS")
 TRACKED_ENV = THREAD_VARIABLES + ("OMP_PROC_BIND", "OMP_PLACES", "TM_JIT", "TM_GRAPH", "TM_ISA", "TM_PLAN",
                                  "TM_PROFILE", "TM_DEBUG", "CUDA_VISIBLE_DEVICES", "TM_FASTMATH",
-                                 "TM_FUSE", "TM_GPU_FORCES", "TM_RECV_J",
+                                 "TM_FUSE", "TM_GPU_FORCES", "TM_RECV_J", "TM_GAUDI_RCACHE", "TM_GAUDI_KCACHE",
+                                 "TM_GAUDI_CARD", "HABANA_VISIBLE_MODULES", "SLURM_JOB_GPUS",
                                  "TURBOMACE_CUDA", "TURBOMACE_NATIVE", "TURBOMACE_OPENMP")
 
 
@@ -116,8 +117,9 @@ def load_config(path, model_override=None):
         for key, allowed in choices.items():
             if case[key] not in allowed:
                 raise ValueError(f"{name}: invalid {key}: {case[key]}")
-        if not isinstance(case["device"], str) or not re.fullmatch(r"cpu|metal|cuda(?::[0-9]+)?", case["device"]):
-            raise ValueError(f"{name}: device must be cpu, metal or cuda[:index]")
+        if not isinstance(case["device"], str) or not re.fullmatch(r"cpu|metal|(?:cuda|hpu)(?::[0-9]+)?",
+                                                                   case["device"]):
+            raise ValueError(f"{name}: device must be cpu, metal, cuda[:index] or hpu[:index]")
         if type(case["cache"]) is not bool:
             raise ValueError(f"{name}: cache must be boolean")
         if not isinstance(case["spline_tol"], (int, float)) or not math.isfinite(case["spline_tol"]) or case["spline_tol"] <= 0:
@@ -233,6 +235,17 @@ def _runtime_metadata(torch, core, device):
                            "compute_capability": [prop.major, prop.minor],
                            "multiprocessors": prop.multi_processor_count,
                            "driver": _command(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"])}
+    if device.startswith("hpu"):
+        from turbomace.gaudi.runtime import runtime
+
+        rt = runtime(int(device.split(":")[1]) if ":" in device else None)
+        try:
+            driver = Path("/sys/module/habanalabs/version").read_text().strip()
+        except OSError:
+            driver = None
+        metadata["gpu"] = {"name": "Gaudi2", "backend": "gaudi", "module_id": rt.module, "card_index": rt.card,
+                           "driver": driver, "tpc_clang": _command(["tpc-clang", "--version"]),
+                           "node": platform.node(), "slurm_job": os.environ.get("SLURM_JOB_ID")}
     if device == "metal":
         names = core.metal_devices()
         metadata["gpu"] = {"name": names[0] if names else None, "backend": "metal", "devices": names,
@@ -388,6 +401,18 @@ def _worker(case):
     device = case["device"]
     cuda = device.startswith("cuda")
     metal = device == "metal"
+    hpu = device.startswith("hpu")
+    if hpu:
+        from turbomace.gaudi import runtime as gaudi_rt
+
+        if not os.path.exists(os.path.join(gaudi_rt.lib_dir(), "libtm_gaudi_rt.so")):
+            raise UnsupportedCase("the Gaudi runtime is not built (bench/gaudi/build.sh)")
+        if not (os.environ.get("SLURM_JOB_GPUS") or os.environ.get("HABANA_VISIBLE_MODULES")):
+            raise UnsupportedCase("no Gaudi card assigned")
+        if case["precision"] != "fp32" or case["radial"] != "spline":
+            raise UnsupportedCase("the Gaudi backend computes fp32 with spline radials")
+        if case["scope"] in ("neighbors", "mps", "torchsim"):
+            raise UnsupportedCase(f"scope {case['scope']} is not supported on hpu")
     if cuda and (not core.has_cuda or not torch.cuda.is_available()):
         raise UnsupportedCase("CUDA build and usable CUDA device are required")
     if metal and (not getattr(core, "has_metal", False) or not core.metal_devices()):
@@ -528,6 +553,10 @@ def _worker(case):
         memory.update({"cuda_device_used_after_timing_bytes": total - free,
                        "torch_peak_allocated_bytes": torch.cuda.max_memory_allocated(device),
                        "torch_peak_reserved_bytes": torch.cuda.max_memory_reserved(device)})
+    if hpu:
+        rep = model.memory_report()
+        memory.update({"gaudi_named_buffers_bytes": rep["total"], "gaudi_buffers_by_owner": rep["by_owner"],
+                       "gaudi_memory_note": "named device buffers only; recipe workspaces and kernel binaries excluded"})
     memory["process_peak_rss_before_validation_bytes"] = _peak_rss_bytes()
     # Validation happens after timings so the oracle cannot inflate warmed caches,
     # allocator state or the timed GPU memory snapshots.

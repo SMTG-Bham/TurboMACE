@@ -690,6 +690,8 @@ class GaudiModel:
         self.n_chunks = chunks
         self.n_int = n_int
         table, self.h = spline_table(self.program, n_int)
+        # sampled rows of the stored (float32) table, for spline_error
+        self._spline_rows, self._spline_err = table[1::64].astype(np.float32), None
         ops = [op for op in self.program.ops if op.op != "radial"]
         # values that depend only on the element: evaluated per element on the host
         self.species_vals, self.species_ops = set(), []
@@ -1607,9 +1609,28 @@ class GaudiModel:
                 if b is not None and id(b) not in seen:
                     seen.add(id(b))
                     owners.append((f"{type(o).__name__}:{op.output}", b))
-        bufs = {f"{o}/{name}": n for o, b in owners for name, (_, n) in b.bufs.items()}
-        by_owner = {o: sum(n for _, n in b.bufs.values()) for o, b in owners}
+        bufs = {f"{o}/{name}": int(n) for o, b in owners for name, (_, n) in b.bufs.items()}
+        by_owner = {o: int(sum(int(n) for _, n in b.bufs.values())) for o, b in owners}
         return {"total": sum(bufs.values()), "by_owner": by_owner, "buffers": bufs}
+
+    @property
+    def spline_error(self) -> float:
+        """Largest relative error of the float32 radial spline table at interval midpoints (every 64th
+        interval, columns normalised by their maximum), against the exact radial MLP; measured once, as
+        the other engines' ``spline_error`` (a sampled diagnostic, not a bound on energies or forces)."""
+        if self._spline_err is None:
+            op = [o for o in self.program.ops if o.op == "radial"][0]
+            ex = ReferenceExecutor(self.program)
+            k = np.arange(1, self.n_int, 64)
+            r = (k + 0.5) * self.h
+            with torch.no_grad():
+                z = torch.zeros(len(r), dtype=torch.long)
+                exact = ex.op_radial(op, {"r": torch.as_tensor(r)}, species=z, snd=z, rcv=z).numpy()
+            c = self._spline_rows.astype(np.float64)  # [n, 4, n_out] as stored on the card
+            approx = c[:, 0] + 0.5 * c[:, 1] + 0.25 * c[:, 2] + 0.125 * c[:, 3]
+            scale = np.maximum(np.abs(exact).max(0), 1e-30)
+            self._spline_err = float((np.abs(approx - exact) / scale).max())
+        return self._spline_err
 
     def set_present_elements(self, elements) -> None:
         """No-op: the element-only values are evaluated (and cached) per element set when first needed."""

@@ -95,6 +95,7 @@ foundation model.
 | `cpu.json` | 23 | 8–1000 atoms per bulk system, 1/4 threads, batches of 1/4/8, six architectures, outputs `e`/`ef`/`efs`, both neighbor backends and ASE |
 | `cuda.json` | 15 | 64–512 atoms, fp64/fp32, batches up to 8, graph reuse/rebuild, density/attention blocks, end-to-end and ASE |
 | `metal.json` | 20 | Apple GPU, fp32: 64–1000 atoms, batches of 8, outputs, graph reuse/rebuild, density/attention/three-layer blocks, 32- and 128-channel models, resident MPS tensors (`scope: mps`), end-to-end, ASE and torch-sim on `mps` |
+| `gaudi2.json` | 8 | Intel Gaudi2 (`device: hpu`, fp32) on MACE-MP-0 medium (`build/gaudi/fixtures/mp0_medium.tmace`, from `python -m bench.gaudi_fixtures`): bulk 216, 1728 and 10,648 atoms, end-to-end, ASE, a batch of 16, triclinic, molecule. Records the card's module id, driver, `tpc-clang` and named device buffers. On Sol: `GAUDI_STAGES=bench sbatch scripts/cluster/sol_gaudi.slurm` |
 | `torchsim.json` | 7 | Optional CPU/CUDA fixed-state calls, cached/rebuilt neighbors, batching and CUDA fp32 |
 | `scaling.json` | 9 | Larger CPU workloads: 1,000/4,096/10,648 atoms, batches of eight 216-atom systems, and a model with 128 scalar/vector channels |
 

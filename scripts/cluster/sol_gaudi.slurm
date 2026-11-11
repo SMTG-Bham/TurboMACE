@@ -1,7 +1,7 @@
 #!/bin/bash
 # ASU Sol Gaudi2: the Gaudi port's experiments as batch stages (archive/reports/gaudi.md).
 #   sbatch scripts/cluster/sol_gaudi.slurm                         # all stages
-#   GAUDI_STAGES=build,e3 sbatch scripts/cluster/sol_gaudi.slurm   # some of: build,smoke,e1py,e3,e4,ef
+#   GAUDI_STAGES=build,e3 sbatch scripts/cluster/sol_gaudi.slurm   # some of: build,smoke,e1py,e3,e4,ef,bench
 # Stages:
 #   build  bench/gaudi/build.sh (TPC objects, glue libraries, e0_smoke/e1_custom/e2_bandwidth/run_node)
 #   smoke  E0 runtime smoke test and E2 bandwidth micro-benchmarks (JSON)
@@ -9,6 +9,7 @@
 #   e3     conv forward and backward kernels: float64 checks on a 2k-atom graph, then timings at
 #          10k atoms x 60 neighbours for both radial paths (JSON lines)
 #   ef     energy and forces with turbomace.gaudi (tests/backends/gaudi/test_gaudi.py against the CPU fixtures)
+#   bench  python -m bench.suite on bench/configs/gaudi2.json (results JSON for bench.suite compare)
 #   e4     radial path R0 against R1 including the matrix-engine GEMMs and their overlap, and R1's
 #          hidden-layer spline kernels (JSON lines)
 # Results go to build/gaudi/results/<stage>-<job>.json[l], with the job, node, card module id and SDK
@@ -74,6 +75,11 @@ fi
 if stage ef; then
     echo "=== energy and forces (turbomace.gaudi)"
     run python -m pytest -q -W ignore -p no:cacheprovider tests/backends/gaudi/test_gaudi.py -rs
+fi
+
+if stage bench; then
+    echo "=== bench.suite, bench/configs/gaudi2.json"
+    run python -m bench.suite run --config bench/configs/gaudi2.json --output "$OUT/bench-$JOB.json"
 fi
 
 if stage e3; then
