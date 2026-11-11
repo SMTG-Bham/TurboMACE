@@ -15,7 +15,16 @@ model = tm.load("model.tmace", device="hpu", precision="fp32")   # a turbomace.g
 res = model.compute(atoms)                     # energy, forces, stress, as on the other devices
 res = model.compute([a, b, c], node_energy=True)   # a batch, with atomic energies
 atoms.calc = TurboMACECalculator(model)        # ASE, with the calculator's Verlet-skin list
+
+from turbomace.md import NVE, md
+from turbomace.relax import NoCell, relax
+runs = md([atoms], model, ensemble=NVE(), temperature=300, steps=1000)   # TurboMACE's batched drivers
+relaxed = relax(structures, model, fmax=0.02, cell=NoCell())
 ```
+
+The batched drivers and the torch-sim wrapper call `GaudiModel.compute_torch`, which takes CPU tensors:
+positions, velocities and the integrator stay in host memory, and each step sends the neighbour graph to
+the card (only edges inside r_max; the grouping is reused until the skin list is rebuilt).
 
 `device="hpu"` needs `precision="fp32"` and the default spline options (`radial="spline"`, default
 `spline_tol`); it raises `ValueError` otherwise, and `NotImplementedError` at load for programs it cannot
@@ -64,7 +73,8 @@ device recipes (cached on disk for later processes).
 - MACE-MP-0-medium-class programs: one radial op without element-pair transforms (no Agnesi, no density
   normalisation), channel counts a multiple of 64, harmonics up to l = 3, no ZBL, gates, attention or
   joint (charge/spin) embeddings.
-- No dispersion, no `compute_torch`, so not yet usable with `turbomace.md`, `turbomace.relax` or torch-sim.
+- No dispersion and no polar or charge/spin inputs. The torch-sim wrapper accepts the model but has not been
+  run on a card yet.
 - One card per process.
 
 Design notes, measurements and the experiments behind the kernels are in `archive/reports/gaudi.md`; the

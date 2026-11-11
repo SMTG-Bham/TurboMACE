@@ -11,8 +11,8 @@ def _is_oom(exc: BaseException) -> bool:
 
 
 def _auto_max_atoms(dev, kind, tm):
-    if kind == "cpu":
-        return _DEFAULT_CPU_MAX_ATOMS
+    if kind == "cpu":  # also host-tensor models with their own device (Gaudi: default_max_atoms)
+        return int(getattr(tm, "default_max_atoms", _DEFAULT_CPU_MAX_ATOMS))
     import torch
 
     free, _ = torch.cuda.mem_get_info(dev)

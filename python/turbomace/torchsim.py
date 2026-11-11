@@ -112,8 +112,9 @@ class TorchSimModel(ModelInterface):
         self.tm = as_model(model, radial=radial, spline_tol=spline_tol,
                            device=None if device is None or isinstance(model, TurboMACE)
                            else str(torch.device(device)), dispersion=dispersion)
-        # torch's name for the Metal device is "mps"
-        tm_device = torch.device("mps") if self.tm.is_metal else torch.device(self.tm.device)
+        # torch's name for the Metal device is "mps"; a Gaudi model takes host (CPU) tensors
+        tm_device = (torch.device("mps") if self.tm.is_metal else torch.device("cpu") if self.tm.device == "hpu"
+                     else torch.device(self.tm.device))
         self._device = torch.device(device or tm_device)
         if self._device.type != tm_device.type:
             raise ValueError(f"model loaded on {self.tm.device}, torch-sim device {self._device}")

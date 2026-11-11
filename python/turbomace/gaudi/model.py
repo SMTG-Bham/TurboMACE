@@ -1578,6 +1578,85 @@ class GaudiModel:
             for f in futs:
                 yield f.result()
 
+    # attributes the batched drivers (turbomace.md, turbomace.relax) and torch-sim read: tensors stay on the
+    # host (there is no torch device for the card), no dispersion or polar terms
+    is_cuda = False
+    is_metal = False
+    is_polar = False
+    # atoms per batch in the drivers (their CPU default is 4096); the card's memory is the limit
+    default_max_atoms = 1 << 17
+
+    @property
+    def engine(self):
+        """The drivers call ``model.engine.set_present_elements``; the Gaudi model builds its element tables
+        per element set on demand, so it is its own engine."""
+        return self
+
+    def set_present_elements(self, elements) -> None:
+        """No-op: the element-only values are evaluated (and cached) per element set when first needed."""
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
+                      version: int = -1, forces: bool = True, virial: bool = True, features=None,
+                      node_energy: bool = False, *, check_geometry: bool = False, cells=None, pbc=None,
+                      atomic_numbers=None, total_charges=None, total_spins=None, external_fields=None):
+        """:meth:`turbomace.TurboMACE.compute_torch` for the card, on CPU tensors (host memory; the card is
+        reached through the runtime, not a torch device). ``species`` are model element indices, edges
+        give vectors ``pos[receiver] - pos[sender] + shift`` with Cartesian float64 ``shifts`` or, with
+        ``cells``, int32 image indices of the receiver's system. A graph with ``version`` >= 0 keeps its
+        grouping until the version changes (a Verlet-skin list), and only the edges inside r_max are
+        evaluated (``live_edges``). Returns float64 CPU tensors ``energy`` (S,), ``forces`` (N, 3),
+        ``dE_dstrain`` (S, 3, 3) and ``node_energy`` (N,) as requested. Geometry is always checked
+        (``check_geometry`` is accepted for compatibility)."""
+        import torch
+
+        if features is not None or total_spins is not None or external_fields is not None:
+            raise NotImplementedError("model features and polar inputs are not supported by the Gaudi backend")
+        if sender is None or receiver is None or shifts is None:
+            raise NotImplementedError("engine-owned graphs (sender=receiver=shifts=None) are not supported on hpu")
+
+        def host(t, dtype):
+            a = t.detach().cpu().numpy() if isinstance(t, torch.Tensor) else np.asarray(t)
+            return np.ascontiguousarray(a, dtype=dtype)
+
+        S = int(n_systems)
+        pos = host(positions, np.float64).reshape(-1, 3)
+        sp = host(species, np.int32)
+        sys_ = host(system, np.int64)
+        snd, rcv = host(sender, np.int32), host(receiver, np.int32)
+        sh = host(shifts, np.float64 if not (isinstance(shifts, torch.Tensor) and not shifts.is_floating_point())
+                  else np.int64).reshape(-1, 3)
+        if sh.dtype != np.float64:  # image indices: Cartesian shifts from the receiver's cell
+            if cells is None:
+                raise ValueError("integer shifts need cells")
+            c = host(cells, np.float64).reshape(-1, 3, 3)
+            sh = np.einsum("ei,eij->ej", sh.astype(np.float64), c[sys_[rcv]])
+        N = len(pos)
+        if not (len(sp) == N and len(sys_) == N and len(snd) == len(rcv) == len(sh)):
+            raise ValueError("inconsistent positions, species, system or edge array lengths")
+        perm, sp_sorted, up = self._graph_edges_host(pos, sp, snd, rcv, sh, version=int(version))
+        node_e, F, W = self._step(up, sp_sorted, forces or virial)
+        if self._node_sel is not None:
+            node_e, F, W = (x[self._node_sel] if x is not None else None for x in (node_e, F, W))
+        sys_sorted = sys_[perm]
+        out = {"energy": torch.from_numpy(np.bincount(sys_sorted, node_e, minlength=S).astype(np.float64))}
+        if forces:
+            f = np.empty((N, 3))
+            f[perm] = F
+            out["forces"] = torch.from_numpy(f)
+        if virial:
+            w = np.stack([np.bincount(sys_sorted, W[:, k].astype(np.float64), minlength=S) for k in range(6)], 1)
+            m = np.empty((S, 3, 3))
+            m[:, 0, 0], m[:, 1, 1], m[:, 2, 2] = w[:, 0], w[:, 1], w[:, 2]
+            m[:, 1, 2] = m[:, 2, 1] = w[:, 3]
+            m[:, 0, 2] = m[:, 2, 0] = w[:, 4]
+            m[:, 0, 1] = m[:, 1, 0] = w[:, 5]
+            out["dE_dstrain"] = torch.from_numpy(m)
+        if node_energy:
+            e = np.empty(N)
+            e[perm] = node_e
+            out["node_energy"] = torch.from_numpy(e)
+        return out
+
     def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):
         """Evaluate a prebuilt graph (``turbomace.model.Graph``: input atom order, any edge order,
         Cartesian shifts; e.g. from the ASE calculator's skin list) like :meth:`compute`."""

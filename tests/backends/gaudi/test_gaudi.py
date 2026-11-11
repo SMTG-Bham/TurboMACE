@@ -422,3 +422,55 @@ def test_compute_pipelined(model):
     assert len(pip) == len(seq)
     for r, r0 in zip(pip, seq):
         assert np.array_equal(r["energy"], r0["energy"]) and np.array_equal(r["forces"], r0["forces"])
+
+
+def test_compute_torch_matches_compute(model):
+    """compute_torch on host tensors (the batched drivers' entry point) gives compute()'s results."""
+    import torch
+
+    from turbomace.neighbors import build_graph
+
+    at, _ = atoms_of("mp0_ops_108")
+    ref = model.compute(at)
+    g, _, _ = build_graph([at], model.r_max, model.species_of)
+    t = lambda a, d: torch.from_numpy(np.ascontiguousarray(a, dtype=d))  # noqa: E731
+    res = model.compute_torch(t(g.positions, np.float64), t(g.species, np.int32), t(g.system, np.int32),
+                              t(g.sender, np.int32), t(g.receiver, np.int32), t(g.shifts, np.float64), 1,
+                              node_energy=True)
+    assert abs(float(res["energy"][0]) - ref["energy"]) < 1e-6 * len(at)
+    assert np.abs(res["forces"].numpy() - ref["forces"]).max() < 1e-5
+    vol = abs(np.linalg.det(at.cell.array))
+    assert np.abs(res["dE_dstrain"][0].numpy() / vol - ref["stress"]).max() < 1e-7
+    assert abs(float(res["node_energy"].sum()) - float(res["energy"][0])) < 1e-8 * len(at)
+
+
+def test_md_driver_nve_follows_cpu_engine(model):
+    """turbomace.md (NVE) with the Gaudi model follows the fp64 CPU engine's trajectory."""
+    import turbomace as tm
+    from turbomace.md import NVE, md
+
+    at, _ = atoms_of("mp0_ops_108")
+    cpu = tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="cpu")
+    runs = [md([at.copy()], m, ensemble=NVE(), temperature=300, timestep=1.0, steps=40, seed=3, log_interval=10)[0]
+            for m in (model, cpu)]
+    assert not runs[0].failed and runs[0].steps == 40
+    assert np.abs(runs[0].atoms.positions - runs[1].atoms.positions).max() < 1e-5
+    assert abs(runs[0].energy - runs[1].energy) < TOL_E * len(at)
+
+
+def test_relax_driver_matches_cpu_engine(model):
+    """turbomace.relax with the Gaudi model reaches the CPU engine's energies."""
+    import turbomace as tm
+    from turbomace.relax import NoCell, relax
+
+    at, _ = atoms_of("mp0_ops_108")
+    structs = []
+    for i in range(2):
+        s = at.copy()
+        s.rattle(0.05, seed=i)
+        structs.append(s)
+    cpu = tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="cpu")
+    out = [relax([s.copy() for s in structs], m, fmax=0.02, steps=300, cell=NoCell()) for m in (model, cpu)]
+    for a, b in zip(*out):
+        assert a.converged and b.converged
+        assert abs(a.energy - b.energy) < 1e-4
