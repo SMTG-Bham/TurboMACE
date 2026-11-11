@@ -155,6 +155,10 @@ The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) 
 OFF23-small cases but leaves MP-0/OMAT spline and fp32 failures open. Its offline runner requires a trusted
 checkpoint, verified SHA256, native HIP hardware and the float64 MACE oracle; it never accepts skipped prerequisites.
 
+Host-batched Vibrations is supported on HIP (#235), including both precisions/radial modes,
+constraints, rebatching and restart on synthetic MI210 cases. Geometry and ASE analysis stay on
+the host; trained-model convergence and Radeon qualification remain open. MD/relaxation stay gated.
+
 Host batches honour `max_atoms` and retry smaller chunks on native allocation failure (#219).
 The optional extension exposes `mem_get_info(index)` as `(free_bytes, total_bytes)` and a typed
 `OutOfMemoryError` subclass of `RuntimeError`; rebuild older HIP extensions before using automatic

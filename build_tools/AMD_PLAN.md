@@ -375,3 +375,10 @@ CPU/CUDA regression evidence; no AMD speed claim is possible from compile checks
   oracle case skipped). Two later HIP output-validation cases skipped without a
   device. CUDA 12.3 compiled both graph precisions for `sm_80`, and the shared CPU
   graph helper passed linkage, ordering and rejected-rebuild checks.
+
+### Host finite-displacement vibrations (#235)
+
+Native HIP Vibrations uses host geometry, batched force submissions and ASE analysis. Synthetic
+constrained-water MI210 checks pass Hessians, squared frequencies, modes, constraints, rebatching
+and restart in both precisions/radial modes. The shared host-workflow archive records throughput
+and memory. Trained-model convergence and Radeon remain open; resident MD/relaxation stay gated.

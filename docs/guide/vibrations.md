@@ -14,6 +14,14 @@ lazily once. Calls sharing a native model must execute sequentially.
 Start from an equilibrium geometry: the calculation does not relax its input. This example assumes
 `water-relaxed.xyz` contains a water molecule relaxed with the same model.
 
+`Vibrations` accepts a native HIP model loaded with `device="hip"` or `device="hip:N"`,
+using `precision="fp64"` or `"fp32"` and spline or exact radial evaluation. Geometry, neighbour
+construction and ASE analysis remain on the host; the HIP engine evaluates energies and forces
+on the AMD GPU. A CPU-only PyTorch build is sufficient for this host workflow. MI210 checks of a
+synthetic constrained-water model pass for Hessians, squared frequencies, modes, rebatching and
+saved-force restart in all four precision/radial modes. Trained-model displacement convergence and
+Radeon execution remain separate qualification. This support does not enable HIP MD or relaxation.
+
 ```python
 import turbomace as tm
 from ase.io import read
@@ -54,6 +62,7 @@ calculates the finite cell's modes, rather than a wavevector-dependent phonon sp
 
 Supply a relaxed input cell with periodicity in all three directions and an explicit positive
 supercell repeat. The initial implementation supports diagonal repeats and unconstrained structures.
+
 
 ```python
 from ase.io import read
@@ -188,6 +197,14 @@ combined atom target; a geometry larger than that target runs alone. Both are po
 submissions. There is no separate `skin` setting: the native `compute` path manages its neighbour
 lists. Batching changes scheduling, not the displacement stencil or ASE analysis.
 
+With `max_atoms=None`, HIP queries free memory through its native runtime to choose a conservative
+initial atom target. The current heuristic reserves 20% of the free memory, uses four times the CUDA
+per-atom estimate and caps the target at 131072 atoms; it is not a measured AMD working-set model.
+An explicit `max_atoms` overrides that estimate. Typed HIP allocation failures release reusable
+engine workspace and retry smaller batches without using PyTorch's CUDA allocator. Other runtime
+errors propagate. A displaced geometry that still cannot fit alone fails its input calculation;
+other inputs continue. The constraint and embedding restrictions above also apply to HIP.
+
 Native batches first save the forces. ASE then reads copies directly through a read-only cache
 adapter and performs its usual numerical analysis, without another displacement traversal or
 temporary ASE JSON files. A bounded 64 MiB host cache retains recently used records, with larger
@@ -223,6 +240,8 @@ ASE version must match. Native model weights, load settings, live TF32 state, an
 configuration are fingerprinted;
 custom models need a `checkpoint_fingerprint()` method returning a stable JSON-compatible identity to
 use persistent checkpoints. Without `checkpoint_dir`, each run starts independently.
+HIP checkpoints also fingerprint the loaded HIP extension's build metadata, so a native rebuild
+requires a new checkpoint directory.
 
 Persistent checkpoints require radial settings to remain as loaded. Directly calling
 `model.engine.set_options()` is unsupported for checkpointed calculations: the native engine does not

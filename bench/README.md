@@ -70,6 +70,10 @@ run successfully. A normal suite JSON can also select `device: "hip"` or `"hip:0
 scopes. Resident tensors, torch-sim, device neighbour lists, JIT and graph replay are not measured.
 CPU-only PyTorch is sufficient for fixture export and the untimed numerical oracle.
 
+The shared [workflow archive](baselines/hip-host-workflows-2026-11/REPORT.md) includes serial/batch-eight
+HIP Vibrations measurements, with CPU result parity, restart coverage and separate host/device memory.
+The fixture is synthetic constrained water; retain its scope when citing throughput gains.
+
 For host-batching changes, include `e2e` cases with the case's `batch` field greater than one,
 including batches above the automatic atom limit. Record both owned GPU peak and process RSS;
 `graph` cases bypass `compute` chunking and cannot establish its performance. Run allocation-pressure

@@ -16,6 +16,11 @@ Run `python scripts/hip/validate.py` to repeat the HIP acceptance suite. The scr
 HIP extension, device and `mace.modules` import, so missing prerequisites cannot produce a passing
 result through skipped tests. Compiler and host-only checks remain separate from GPU correctness.
 
+HIP Vibrations qualification uses a synthetic constrained-water model on MI210 in all four
+precision/radial modes. Hessians, squared frequencies, modes, constraints, rebatching and restart
+pass the existing finite-displacement tolerances. This does not establish convergence of trained-model
+frequencies. Failed displacements remain isolated to their parent input; unexpected runtime errors propagate.
+
 HIP host batching has separate checks for chunked versus unchunked outputs, structure/atom order,
 graph-level features, optional outputs, empty batches and allocation-error recovery. After OOM,
 interleaved species groups and variable atom counts exercise restoration of system/atom order,

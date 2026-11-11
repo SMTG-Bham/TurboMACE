@@ -23,6 +23,8 @@ passes the same-device 3% timing gate for its 124 recorded cases.
 MP-0/OMAT spline and fp32 accuracy findings remain open under the existing limits.
 HIP host batches accept `max_atoms` and retry smaller batches after native allocation failures;
 energies, forces, stresses and per-atom energies retain input order.
+Host-batched [Vibrations](docs/guide/vibrations.md) also supports HIP; its synthetic MI210
+qualification covers both precisions and radial modes. HIP MD and relaxation remain unavailable.
 See the [HIP development guide](build_tools/README.md#amd-hip-development) for build and validation status.
 The [controlled MI210 baseline](bench/baselines/hip-mi210-controlled-2026-11/REPORT.md) records 124 cases
 and 12 per-op profiles for subsequent regression comparisons.

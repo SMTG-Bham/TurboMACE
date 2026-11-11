@@ -24,6 +24,11 @@ An initial 4096-atom cap cut owned GPU memory roughly in half but slowed 8192-at
 The accepted budget instead reserves 20% of free memory, with the conservative per-atom estimate and
 typed allocation recovery. An explicit `max_atoms` remains available for a lower memory target.
 
+The [workflow archive](../bench/baselines/hip-host-workflows-2026-11/REPORT.md) also measures HIP
+Vibrations using a synthetic constrained-water model, comparing serial and batch-eight force
+submissions on the same candidate. It records workflow/force wall time, atom-steps/s and host/device
+peak memory. These measurements do not predict trained-model throughput or displacement convergence.
+
 ## Initial MI210 measurements
 
 On 11 November 2026, one ARCHER2 MI210 in a shared `gpu-shd` allocation ran a synthetic residual

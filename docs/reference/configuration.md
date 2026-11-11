@@ -38,6 +38,10 @@ Numerical qualification is scoped in {doc}`../accuracy`, including the unresolve
 The [MI210 host-workflow comparison](../../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
 passes its 124-case 3% gate on `gfx90a`/ROCm 6.3.4. Radeon/wave32 execution remains unqualified.
 
+HIP Vibrations accepts native HIP models through the host force workflow. Its `max_atoms` and
+`max_batch` options bound force submissions; persistent checkpoints fingerprint the HIP extension
+build. Existing constraint and model-feature restrictions apply. See {doc}`../guide/vibrations`.
+
 ## Per call
 
 `model.compute(atoms, forces=True, stress=True, node_energy=False, max_atoms=None)`, and the graph-level

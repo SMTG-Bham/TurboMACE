@@ -4,6 +4,16 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### HIP host finite-displacement vibrations (#235)
+
+- Enable native HIP models in host-batched Vibrations, with native memory budgeting and typed OOM
+  isolation. Host geometry and ASE analysis preserve existing constraint and feature restrictions.
+- Synthetic constrained-water MI210 checks cover Hessians, squared frequencies, modes, constraints,
+  rebatching and persistent restart in fp64/fp32 and exact/spline modes. Saved-force checkpoints
+  fingerprint the HIP extension build. Trained-model displacement convergence and Radeon remain unqualified.
+- The shared [workflow archive](bench/baselines/hip-host-workflows-2026-11/REPORT.md) records serial/batched
+  throughput and host/device memory for these synthetic cases; MD/relaxation remain rejected.
+
 ### HIP host batching and allocation recovery (#219)
 
 - Host `compute` honours `max_atoms` at every batch size, preserves input/output order and graph

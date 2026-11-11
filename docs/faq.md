@@ -14,6 +14,9 @@ CPU/CUDA builds currently contain Unix/GNU assumptions and have no native Window
 Metal requires macOS. Windows can be used for authoring and WSL for Linux host builds/tests, which does
 not qualify AMD execution. See {doc}`getting-started/installation`.
 
+HIP also supports host-batched Vibrations with ASE analysis on the host. Its existing constraints,
+model-feature restrictions and failed-input isolation apply; native MD and relaxation remain unavailable.
+
 ### How does an AMD batch recover from running out of memory?
 
 `model.compute(structures, max_atoms=...)` splits HIP host batches in input order. By default it
