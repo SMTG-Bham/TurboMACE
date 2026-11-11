@@ -6,10 +6,11 @@
   "native_sources": "Identical to merged main; rebuilt with external engine reservation support.",
   "structural_audit": "MD run_batch, retry_alone and nine state/logging/recovery helpers have identical AST operations to main after binding closure state to the run object.",
   "focused_cpu": {"passed": 134, "failed": 0, "deselected": 15},
+  "validation_scope": "Minimum targeted checks requested by the user. The full CPU run and broad GPU/CPU benchmark jobs were stopped; the partial full-suite run is not counted as a pass.",
+  "github_actions": "Jobs did not start: account payment/spending-limit restriction (check run 130490992650).",
   "pending": {
-    "full_cpu": "queued within compute allocation 61465382",
-    "cuda_and_large_systems": 61465879,
-    "performance_against_current_main": "pending"
+    "focused_cuda_and_large_system_reservation": 61466258,
+    "performance_against_current_main": "Two representative fp32 batched MD/relax cases in the same GPU job."
   },
   "remaining_release_validation": "macOS/Metal"
 }
