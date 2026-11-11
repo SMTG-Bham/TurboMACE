@@ -589,7 +589,11 @@ extra large, first layer) needs 256 of them (64 KB) and fails to compile ("Too m
 vectors): the producing linear is sliced by output columns, each group's radial columns are made contiguous by
 permuting the radial group's last layer, and the consuming linear is sliced by input rows and summed with an
 add. Exact up to summation order (1e-15 on the CPU engine). MACE-OMOL-0 extra large then runs on the card:
-2e-7 eV/atom and 3e-6 eV/Å on neutral, charged and open-shell molecules.
+2e-7 eV/atom and 3e-6 eV/Å on neutral, charged and open-shell molecules. It is slow: water boxes of 192, 1,536 and 12,288
+atoms take 15, 107 and 928 ms per call (13-14k atom-steps/s). At 1,536 atoms about 80 ms is the card (three
+layers of 1024-channel contractions with L <= 2 outputs, and l <= 2 convs in 64-channel groups) and the rest is
+host work: the density columns (now evaluated once per call and shared by rho and dE/drho, with the per-pair spline
+rows cached per element set) and the joint embedding (cached by feature values) took 48 ms per call before.
 
 MACE-OFF23 small speed (water boxes, warm calls): 192 atoms 1.35 ms, 1,536 atoms 5.05 ms, 12,288 atoms 21.0 ms,
 98,304 atoms 150 ms (655k atom-steps/s; r_max 4.5 Å, so fewer neighbours than MP-0 at 6 Å).

@@ -75,7 +75,9 @@ device recipes (cached on disk for later processes).
 
 MACE-MH-1 (omat_pbe head), MACE-OFF23 small and MACE-OMOL-0 extra large (neutral, charged and open-shell
 molecules) agree with the fp64 CPU engine to at most 6e-7 eV/atom and 4e-6 eV/Å. MH-1 runs 404 atoms in 8.1 ms and 7,212 atoms in 117 ms per call (62k atom-steps/s): its density
-normalisation, ZBL and element-pair radial tables are evaluated on the host in float64.
+normalisation, ZBL and element-pair radial tables are evaluated on the host in float64. MACE-OFF23 small:
+98,304 water atoms in 150 ms (655k atom-steps/s). MACE-OMOL-0 extra large: 1,536 atoms in 107 ms (14k
+atom-steps/s).
 
 ## Limits
 

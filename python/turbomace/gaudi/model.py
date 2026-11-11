@@ -1108,6 +1108,9 @@ class GaudiModel:
         self.edge_sums: Dict[str, object] = {}  # density sums (edge_sum) evaluated on the host for node_div
         self._nd: Dict[str, tuple] = {}  # per node_div of the current call: host data for its rho gradient
         self.node_inputs: Dict[str, object] = {}  # node_input ops (joint embedding), fed by set_features
+        self._hx_cache = None  # (key, joint embedding rows) of the last call's features
+        self._rc_cache: Dict[tuple, tuple] = {}
+        self._pair_col_tab: Dict[tuple, np.ndarray] = {}  # stacked per-pair spline rows of one radial column
         self._feats, self._feat_sys = None, None  # this call's model features and system index per sorted node
         self.convs: Dict[str, GaudiConv] = {}
         dev = [op for op in ops if op.output not in self.species_vals]
@@ -1402,6 +1405,7 @@ class GaudiModel:
         forward pass is queued."""
         rptr = out["rptr"]
         self._hg = (out, N, E)  # host graph arrays of this call (density and host terms)
+        self._rc_cache = {}  # radial columns of this call (_radial_col)
         if self.pair_radial:
             self._pair_rows(out, N, E)
         chunks = balanced_chunks(rptr, self.n_chunks)
@@ -1955,18 +1959,27 @@ class GaudiModel:
     def _radial_col(self, col: int, E: int):
         """(value, d/dr) of radial column ``col`` per real edge of the current graph, float64, from the stored spline
         (per element pair when the radials depend on it)."""
+        hit = self._rc_cache.get((col, E))  # once per call: rho (_node_div_host) and dE/drho (_host_terms) share it
+        if hit is not None:
+            return hit
         out = self._hg[0]
         erow = out["erow"][:E].astype(np.int64)
         t = np.asarray(out["et"][:E], np.float64)
         base = erow % self.n_int
         if self.pair_radial:
-            key = tuple(int(e) for e in self._els)
-            T = np.stack([self._pair_host[(a, b)][:, :, col] for a in key for b in key]).astype(np.float64)
+            key = (tuple(int(e) for e in self._els), col)
+            T = self._pair_col_tab.get(key)
+            if T is None:
+                if len(self._pair_col_tab) > 64:
+                    self._pair_col_tab.clear()
+                T = self._pair_col_tab[key] = np.stack([self._pair_host[(a, b)][:, :, col] for a in key[0]
+                                                        for b in key[0]]).astype(np.float64)
             c = T[erow // self.n_int, base]
         else:
             c = self._dens_tab[col][base]
         v = c[:, 0] + t * (c[:, 1] + t * (c[:, 2] + t * c[:, 3]))
         dv = (c[:, 1] + t * (2 * c[:, 2] + 3 * t * c[:, 3])) / self.h
+        self._rc_cache[(col, E)] = (v, dv)
         return v, dv
 
     def _rows_of(self, name: str, N: int):
@@ -2023,7 +2036,15 @@ class GaudiModel:
         for name, op in self.node_inputs.items():
             if op.attrs.get("slot") != "joint_embedding":
                 raise NotImplementedError(f"node_input slot {op.attrs.get('slot')}")
-            hx = joint_embedding(self.program, sys_, S, feats)
+            key = (S, hash(sys_.tobytes()), len(sys_),
+                   tuple(sorted((k, v.dtype.str, v.shape, v.tobytes()) for k, v in feats.items())))
+            if not all(v.dtype.kind in "biuf" for v in feats.values()):
+                key = None  # object arrays' bytes are pointers, not values
+            if key is not None and self._hx_cache is not None and self._hx_cache[0] == key:
+                hx = self._hx_cache[1]
+            else:
+                hx = joint_embedding(self.program, sys_, S, feats)
+                self._hx_cache = (key, hx)
             C = self.bmeta[name][0][0]
             buf = self._pinned(f"put:nin:{name}", N * C, np.float32).reshape(N, C)
             buf[:] = 0.0
