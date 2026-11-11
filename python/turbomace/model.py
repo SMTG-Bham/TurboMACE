@@ -358,6 +358,7 @@ class TurboMACE:
                                and os.environ.get("TM_EMB_SYSTEM", "1") not in ("0", ""))
         self._hx_cache = None  # (key, rows: numpy array (CPU) or device tensor (CUDA))
         self._prepared = None  # (version, N, E, S) of the graph the CUDA engine owns (prepare_graph)
+        self._prepared_counts = False  # it was prepare_graph_counts (#112: may exceed 2^31 edges)
         self._dispersion_state = None
         if dispersion is not None:
             from .dispersion import _DispersionState
@@ -527,6 +528,7 @@ class TurboMACE:
                 raise ValueError("prepare_graph needs a non-negative graph version")
             self.engine.prepare_graph(*arrays, S, int(version))
             self._prepared = (int(version), N, E, S)
+            self._prepared_counts = False
             return
         dev = torch.device("cuda", int(self.device.split(":")[1]) if ":" in self.device else 0)
         N, E, S = int(species.shape[0]), int(sender.shape[0]), int(n_systems)
@@ -546,6 +548,7 @@ class TurboMACE:
                 raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
             raise
         self._prepared = (int(version), N, E, S)
+        self._prepared_counts = False
 
     def set_cell_list(self, cells: dict):
         """Hand the engine the cell list of the CUDA neighbour search that built the prepared graph (the
@@ -585,9 +588,6 @@ class TurboMACE:
             raise ValueError("prepare_graph_counts needs a CUDA model")
         dev = torch.device("cuda", int(self.device.split(":")[1]) if ":" in self.device else 0)
         N, S, E = int(species.shape[0]), int(n_systems), int(cells["n_edges"])
-        if E > np.iinfo(np.int32).max:
-            raise ValueError(f"the neighbour list has {E} edges, more than the engine's int32 edge indices hold "
-                             f"({np.iinfo(np.int32).max}); use fewer atoms or, in md/relax, a smaller skin")
         counts = cells["counts"]
         for name, t, shape, dt in (("species", species, (N,), torch.int32), ("system", system, (N,), torch.int32),
                                    ("counts", counts, (N,), torch.int64)):
@@ -606,6 +606,7 @@ class TurboMACE:
             raise
         self._prepared = (int(version), N, E, S)
         self.set_cell_list(cells)
+        self._prepared_counts = True  # (beyond 2^31 edges allowed: the tiles regenerate theirs, #112)
 
     def _counts_graph(self, n_atoms: int, regen: bool):
         """Whether the next large ``compute()`` builds a counts-only graph (``prepare_graph_counts``): ``True``, ``False``
@@ -638,6 +639,8 @@ class TurboMACE:
             pass
 
         def no_room(n_edges):
+            if n_edges > np.iinfo(np.int32).max:  # stored graphs use int32 edge ids (#112)
+                return True
             free, _ = torch.cuda.mem_get_info(dev)
             free += torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
             return free < _STORED_GRAPH_BYTES_PER_EDGE * n_edges + (2 << 30)
@@ -808,8 +811,11 @@ class TurboMACE:
         N, E = positions.shape[0], (self._prepared[2] if owned else sender.shape[0])
         if not owned and not self.is_metal:
             self._prepared = None  # these edge arrays replace the graph the engine owned
-        if max(N, E) > np.iinfo(np.int32).max:
-            raise ValueError("atom and edge counts must fit int32 indices")
+            self._prepared_counts = False
+        big = np.iinfo(np.int32).max
+        if N > big or (E > big and not (owned and getattr(self, "_prepared_counts", False))):
+            raise ValueError("atom and edge counts must fit int32 indices (more edges: an engine-owned counts-only graph, "
+                             "as large compute() and md/relax batches build, #112)")
         if N and S == 0:
             raise ValueError("n_systems must be positive for nonempty positions")
         for name, tensor, shape in (("species", species, (N,)), ("system", system, (N,)),

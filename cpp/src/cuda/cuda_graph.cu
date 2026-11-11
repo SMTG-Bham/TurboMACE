@@ -9,6 +9,15 @@ namespace turbomace {
 namespace TM_NS {
 namespace {
 
+// Arrays whose values are global edge ids (sender transpose, per-system edge lists, kept tile lists, receiver chunks)
+// are int32: a graph beyond 2^31 edges must run fully tiled with lazy lists, whose ids are tile-local (#112)
+void require_int32_edges(int64_t Ne, const char* what) {
+  if (Ne > int64_t(std::numeric_limits<int32_t>::max()))
+    throw std::invalid_argument("the graph has " + std::to_string(Ne) + " edges, more than " + what +
+                                " can index with int32 edge ids; such graphs run fully tiled with lazily built "
+                                "tile lists (the default from 2^20 atoms)");
+}
+
 // ============================================================================ kernels
 
 // ---------------------------------------------------------------- per-tile geometry (#29)
@@ -98,10 +107,10 @@ __global__ void k_remap32(int64_t n, const int32_t* __restrict__ perm, const int
 // tile sender lists: a run starts at every change of sender and at every tile start
 // receiver block of each edge of a sender-grouped edge list (seg: the blocks' first edges, T + 1 entries)
 __global__ void k_block_of(int64_t n, const int32_t* __restrict__ edges, const int64_t* __restrict__ seg, int64_t T,
-                           uint16_t* blk) {
+                           uint16_t* blk, int64_t base = 0) {  // base: added to the ids (#112)
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= n) return;
-  const int64_t e = edges[i];
+  const int64_t e = base + edges[i];
   int64_t lo = 0, hi = T;  // last t with seg[t] <= e
   while (hi - lo > 1) {
     const int64_t mid = (lo + hi) >> 1;
@@ -110,9 +119,9 @@ __global__ void k_block_of(int64_t n, const int32_t* __restrict__ edges, const i
   blk[i] = uint16_t(lo);
 }
 __global__ void k_sender_of(int64_t n, const int32_t* __restrict__ edges, const int32_t* __restrict__ snd,
-                            int32_t* key) {
+                            int32_t* key, int64_t base = 0) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i < n) key[i] = snd[edges[i]];
+  if (i < n) key[i] = snd[base + edges[i]];
 }
 __global__ void k_run_flags(int64_t n, const int32_t* __restrict__ key, int32_t* flag) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -430,15 +439,16 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
 // counts[node_perm] (the search's per-atom degree is the receiver degree of a symmetric list). No pair arrays and
 // no edge sort: the edges are regenerated per tile from the cell list (tile_edges) or materialised (materialise_edges).
 static __global__ void k_counts_gather(int64_t N, const int64_t* __restrict__ perm, const int64_t* __restrict__ counts,
-                                       int32_t* o) {
+                                       int64_t* o) {  // (int64: the scan below sums in its input type, #112)
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i < N) o[i] = int32_t(counts[perm[i]]);
+  if (i < N) o[i] = counts[perm[i]];
   else if (i == N) o[N] = 0;
 }
 bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
                                const int32_t* system, const int64_t* counts) {
   const int64_t max_index = std::numeric_limits<int32_t>::max();
-  if (N <= 0 || Ne < 0 || S <= 0 || N > max_index || Ne > max_index || S > max_index) return false;
+  // (no int32 bound on Ne: row_ptr is int64 and the tiles regenerate their edges with tile-local ids, #112)
+  if (N <= 0 || Ne < 0 || S <= 0 || N > max_index || S > max_index) return false;
   if (E.split_rows(N)) throw std::invalid_argument("prepare_graph_counts does not support a domain's owned rows");
   cudaStream_t st = E.stream;
   DGraph& g = E.g;
@@ -472,8 +482,8 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
   key_offsets_sorted(st, N, perm, S, g.sys_node_ptr, gs);  // perm holds the sorted systems
   // row_ptr: exclusive prefix sum of the degrees in internal order
   {
-    DBuf<int32_t> cnt_l;
-    int32_t* cnt = gs.get(4, cnt_l, size_t(N + 1));
+    DBuf<int64_t> cnt_l;
+    int64_t* cnt = gs.get(4, cnt_l, size_t(N + 1));
     k_counts_gather<<<nblocks(N + 1, 256), 256, 0, st>>>(N, g.node_perm.p, counts, cnt);
     g.row_ptr.ensure(size_t(N + 1));
     size_t tb = 0;
@@ -540,6 +550,7 @@ void ensure_transpose(CudaEngineImpl& E) {
   DGraph& g = E.g;
   if (g.has_transpose) return;
   const int64_t Ne = g.E;
+  require_int32_edges(Ne, "the sender transpose (untiled sender passes)");
   GS gs = graph_scratch(g, g.N, Ne, E.stream);
   DBuf<int32_t> iota_l, keys_l;
   int32_t* iota = gs.get(1, iota_l, size_t(std::max<int64_t>(Ne, 1)));
@@ -557,6 +568,7 @@ void ensure_sys_edges(CudaEngineImpl& E) {
   DGraph& g = E.g;
   if (g.has_sys_edges) return;
   const int64_t Ne = g.E;
+  require_int32_edges(Ne, "per-system edge lists (the virial of untiled calls)");
   GS gs = graph_scratch(g, g.N, Ne, E.stream);
   DBuf<int32_t> iota_l, keys_l, out_l;
   int32_t* iota = gs.get(1, iota_l, size_t(std::max<int64_t>(Ne, 1)));
@@ -616,6 +628,7 @@ void CudaEngineImpl::build_sender_lists(int64_t R, const std::vector<int64_t>& s
                                         int64_t rows, const int32_t* transpose) {
   if (rows < 0) rows = g.N;
   const int64_t T = int64_t(seg.size()) - 1, Ne = g.E;
+  require_int32_edges(Ne, "sender lists of kept tiles or receiver chunks (lazy_tile_lists off)");
   out.clear();
   DBuf<int64_t> dseg, idx, off;
   dseg.upload(seg);
@@ -680,6 +693,15 @@ static __global__ void k_iota32_from(int64_t n, int64_t base, int32_t* o) {
   if (i < n) o[i] = int32_t(base + i);
 }
 static __global__ void k_set64(int64_t* p, int64_t v) { *p = v; }
+// lazy tile lists with tile-local edge ids (GView::send_base = the tile's first edge), so that they stay within int32
+// beyond 2^31 edges (#112); TM_TILE_LOCAL_IDS=0: global ids as before (A/B; the same addresses, bit-identical)
+static bool local_ids() {
+  static const bool on = [] {
+    const char* v = std::getenv("TM_TILE_LOCAL_IDS");
+    return !(v && v[0] == '0');
+  }();
+  return on;
+}
 
 // Edge regeneration (#35). The neighbour search emits, for each sender i (one warp), its neighbours lane by lane
 // in bin-offset order; the graph keeps them stable-sorted by receiver. A receiver j's edges are rebuilt from j's
@@ -1190,6 +1212,7 @@ void CudaEngineImpl::tile_lists(const Tile& t, int b, const int32_t* snd) {
   DBuf<int32_t>& ts_snodes = b ? ts_snodes1 : this->ts_snodes;
   DBuf<int64_t>& ts_sptr = b ? ts_sptr1 : this->ts_sptr;
   const int64_t e0 = row_ptr_h[size_t(t.n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+  require_int32_edges(local_ids() ? ne : e0 + ne, "a tile's sender lists (TM_TILE_LOCAL_IDS=0: global ids)");
   const size_t cap = size_t(std::max<int64_t>(tile_max_edges, 1));
   lz_keys.ensure(cap);
   lz_vals.ensure(cap);
@@ -1199,7 +1222,7 @@ void CudaEngineImpl::tile_lists(const Tile& t, int b, const int32_t* snd) {
   lz_idx.ensure(cap + 1);
   ts_sptr.ensure(cap + 1);
   if (ne) {
-    k_iota32_from<<<nblocks(ne, 256), 256, 0, stream>>>(ne, e0, lz_vals.p);
+    k_iota32_from<<<nblocks(ne, 256), 256, 0, stream>>>(ne, local_ids() ? 0 : e0, lz_vals.p);
     size_t tb = 0;
     CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, snd + e0, lz_keys.p, lz_vals.p, ts_sedges.p, int(ne), 0,
                                        key_bits(g.N - 1), stream));
@@ -1220,6 +1243,7 @@ void CudaEngineImpl::tile_lists(const Tile& t, int b, const int32_t* snd) {
   if (ne) k_runs<<<nblocks(ne, 256), 256, 0, stream>>>(ne, lz_flag.p, lz_idx.p, lz_keys.p, ts_snodes.p, ts_sptr.p);
   k_set64<<<1, 1, 0, stream>>>(ts_sptr.p + U, ne);
   ts_n[b] = U;
+  ts_base[b] = local_ids() ? e0 : 0;
   bind_lists(b);
 }
 
@@ -1245,7 +1269,8 @@ void CudaEngineImpl::gh_sub_reserve(int64_t edges, int64_t blocks) {
 // The tile [n0, n1)'s edges (sed: its sender-sorted list of global edge ids, each sender's ascending) split into
 // blocks of R receivers: each block's senders and their edges, in the order build_sender_lists gives (one stable
 // radix pass by block). out[k].snode_off / sptr_off index gs_snodes / gs_sptr, whose positions index gs_sedges.
-void CudaEngineImpl::gh_sub_build(int64_t n0, int64_t n1, const int32_t* sed, int64_t R, std::vector<GhSub>& out) {
+void CudaEngineImpl::gh_sub_build(int64_t n0, int64_t n1, const int32_t* sed, int64_t R, std::vector<GhSub>& out,
+                                  int64_t sbase) {
   out.clear();
   const int64_t e0 = row_ptr_h[size_t(n0)], ne = row_ptr_h[size_t(n1)] - e0;
   const int64_t T = (n1 - n0 + R - 1) / R;
@@ -1269,13 +1294,13 @@ void CudaEngineImpl::gh_sub_build(int64_t n0, int64_t n1, const int32_t* sed, in
   gs_blk.ensure(cap);
   gs_blk_s.ensure(cap);
   if (ne) {
-    k_block_of<<<nblocks(ne, 256), 256, 0, stream>>>(ne, sed, dg, T, gs_blk.p);
+    k_block_of<<<nblocks(ne, 256), 256, 0, stream>>>(ne, sed, dg, T, gs_blk.p, sbase);
     size_t tb = 0;
     const int bits = key_bits(T > 1 ? T - 1 : 1);
     CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, gs_blk.p, gs_blk_s.p, sed, gs_sedges.p, int(ne), 0, bits, stream));
     gs_tmp.ensure(std::max<size_t>(tb, 1));
     CK(cub::DeviceRadixSort::SortPairs(gs_tmp.p, tb, gs_blk.p, gs_blk_s.p, sed, gs_sedges.p, int(ne), 0, bits, stream));
-    k_sender_of<<<nblocks(ne, 256), 256, 0, stream>>>(ne, gs_sedges.p, gv.sender.p, gs_keys.p);
+    k_sender_of<<<nblocks(ne, 256), 256, 0, stream>>>(ne, gs_sedges.p, gv.sender.p, gs_keys.p, sbase);
   }
   k_run_flags<<<nblocks(ne + 1, 256), 256, 0, stream>>>(ne, gs_keys.p, gs_flag.p);
   k_mark<<<nblocks(T, 256), 256, 0, stream>>>(T, dl, ne, gs_flag.p);
@@ -1302,6 +1327,7 @@ void CudaEngineImpl::bind_lists(int b) {
   gv.send_ptr.p = (b ? ts_sptr1 : ts_sptr).p;
   gv.send_edges32.p = (b ? ts_sedges1 : ts_sedges).p;
   gv.n_snd = ts_n[b];
+  gv.send_base = ts_base[b];
 }
 
 void CudaEngineImpl::tile_geom(const Tile& t, bool bwd) {

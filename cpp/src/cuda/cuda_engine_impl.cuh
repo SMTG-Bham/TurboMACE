@@ -187,13 +187,15 @@ struct DGraph {
 // species_all stay global (senders can be anywhere), and NH is the graph's node count, the layout of
 // graph-sized values such as a conv's input H. The sender pass of a conv backward visits n_snd senders:
 // snodes[b] (or b itself when snodes is null), whose edges into the view are send_edges32[send_ptr[b] ..
-// send_ptr[b + 1]).
+// send_ptr[b + 1]) plus send_base: a lazily built tile's lists hold tile-local edge ids (send_base = the tile's
+// first edge), so they stay within int32 when the graph has more than 2^31 edges (#112); other lists hold global ids.
 template <class T>
 struct DPtr {
   T* p = nullptr;
 };
 struct GView {
   int64_t N = 0, E = 0, n0 = 0, NH = 0, n_snd = 0;
+  int64_t send_base = 0;  // added to every send_edges32 entry to give the global edge id (#112)
   DPtr<const int32_t> species, species_all, sender, receiver, send_edges32, snodes;
   DPtr<const int64_t> row_ptr, send_ptr, node_perm;
   DPtr<const double> r;
@@ -257,6 +259,7 @@ struct CudaEngineImpl {
     gv.receiver.p = g.receiver.p;
     gv.send_edges32.p = g.send_edges32.p;
     gv.snodes.p = nullptr;
+    gv.send_base = 0;
     gv.row_ptr.p = g.row_ptr.p;
     gv.send_ptr.p = g.send_ptr.p;
     gv.node_perm.p = g.node_perm.p;
@@ -486,6 +489,7 @@ struct CudaEngineImpl {
   DBuf<int32_t> ts_snodes1, ts_sedges1;  // second set (host offload prefetch: the next tile's lists)
   DBuf<int64_t> ts_sptr1;
   int64_t ts_n[2] = {0, 0};              // senders in each set
+  int64_t ts_base[2] = {0, 0};           // id base of each set (#112: tile-local ids, the tile's first edge)
   DBuf<char> lz_tmp;
   // lazy_lists: this tile's sender lists into set b (0: ts_*, 1: ts_*1) and the view; senders of its edges by the
   // global edge id (nullptr: gv.sender)
@@ -508,6 +512,7 @@ struct CudaEngineImpl {
     gv.send_ptr.p = t_sptr.p + t.sptr_off;
     gv.send_edges32.p = t_sedges.p;
     gv.n_snd = t.nsnd;
+    gv.send_base = 0;  // (kept lists hold global ids)
     gv.elem_ptr_h.resize(g.elem_ptr_h.size());
     for (size_t k = 0; k < g.elem_ptr_h.size(); ++k)
       gv.elem_ptr_h[k] = std::min(std::max(g.elem_ptr_h[k], t.n0), t.n1) - t.n0;
@@ -817,7 +822,8 @@ struct CudaEngineImpl {
   }
   void gh_sub_reserve(int64_t edges, int64_t blocks);  // allocate the scratch for tiles of up to `edges` edges
   // blocks of R rows of the tile [n0, n1): sed = the tile's sender-sorted edge list (global edge ids)
-  void gh_sub_build(int64_t n0, int64_t n1, const int32_t* sed, int64_t R, std::vector<GhSub>& out);
+  void gh_sub_build(int64_t n0, int64_t n1, const int32_t* sed, int64_t R, std::vector<GhSub>& out,
+                    int64_t sbase = 0);  // sbase: added to the ids in sed (and so in gs_sedges, #112)
   // device bytes the choosers count as reclaimable: the buffers this engine holds between calls and that the estimates
   // count (see room_held in cuda_plan.cu); `who` names the chooser for TM_DEBUG
   int64_t room_held(const char* who, size_t free_b, bool graph_arrays = false) const;
