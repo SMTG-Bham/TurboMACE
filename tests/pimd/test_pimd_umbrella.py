@@ -168,9 +168,20 @@ def test_umbrella_windows_run_restart_and_reconstruct(tmp_path):
               log_interval=50)
     first = umbrella(mol, Traps(1.0), win, steps=1500, **kw)
     assert all(r.steps == 1500 for r in first)
-    again = umbrella(mol, Traps(1.0), win, steps=3000, **kw)
+    assert win.run == {"temperature": T, "beads": 4, "timestep": 0.5,
+                       "checkpoint_dir": str(tmp_path / "run" / "checkpoint")}
+    with pytest.raises(ValueError, match="beads=4"):  # resuming with other values (#99)
+        umbrella(mol, Traps(1.0), win, steps=3000, **dict(kw, beads=8))
+    loaded = UmbrellaWindows.load(tmp_path / "run")  # resumes from the run directory alone (#99)
+    assert loaded.template == win.template
+    again = umbrella(mol, Traps(1.0), loaded, steps=3000, **kw)
     assert all(r.steps == 3000 for r in again)
-    pmf = umbrella_pmf(tmp_path / "run", T, bins=np.linspace(-0.6, 0.6, 13), discard=100.0, n_bootstrap=30)
+    with pytest.raises(ValueError, match="differs from the run"):
+        umbrella_pmf(tmp_path / "run", T + 10)
+    raw = umbrella_pmf(tmp_path / "run", bins=np.linspace(-0.6, 0.6, 13), discard=100.0, n_bootstrap=0,
+                       decorrelate=False)
+    assert raw.samples.sum() > 6 * 500  # every sample kept
+    pmf = umbrella_pmf(tmp_path / "run", bins=np.linspace(-0.6, 0.6, 13), discard=100.0, n_bootstrap=30)
     assert pmf.label == "centroid PMF of pt"
     assert all(pmf.overlap[k, k + 1] > 0.03 for k in range(len(centres) - 1))
     ok = np.isfinite(pmf.free_energy)

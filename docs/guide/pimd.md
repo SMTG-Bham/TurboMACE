@@ -399,7 +399,7 @@ windows = UmbrellaWindows.proton_transfer(donor=0, hydrogen=2, acceptor=1, centr
                                           kappa=6.0, run_dir="/runs/malonaldehyde")
 umbrella(mol, model, windows, beads=16, temperature=300, timestep=0.25, steps=20000,
          thermostat=PILE(tau=50), checkpoint_interval=1000)        # call again to resume after a crash
-pmf = umbrella_pmf(windows, 300, method="mbar", bins=np.linspace(-0.9, 0.9, 25), discard=500.0)
+pmf = umbrella_pmf("/runs/malonaldehyde", method="mbar", bins=np.linspace(-0.9, 0.9, 25), discard=500.0)
 print(pmf.label)                                    # "centroid PMF of pt"
 print(pmf.grid, pmf.free_energy, pmf.error)         # eV, bootstrap standard errors
 print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~0.03 add windows
@@ -407,12 +407,16 @@ print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~
 
 - **Templates:** a template has the placeholders `{AT}`, `{KAPPA}`, `{DIR}` and `{STRIDE}`. Use
   `UNITS LENGTH=A ENERGY=eV` so that `KAPPA` is in eV per CV unit squared.
+- **The run directory is enough:** `windows.json` holds the centres, force constants, CV, stride and template, and
+  `umbrella` adds the run's temperature, beads, timestep and checkpoint directory on its first call. A later job
+  resumes with `umbrella(mol, model, UmbrellaWindows.load(run_dir), ...)`, and a call with other values for those
+  four raises. `umbrella_pmf(run_dir)` takes the recorded temperature, and refuses a different one.
 - **Temperature:** all windows share one physical temperature, and the reduced bias of window `k` is
   `beta B_k`.
 - **Analysis:** `turbomace.pimd.free_energy_profile` does the same analysis on any CV series with any bias
   function.
 - **Correlation:** each window's series is thinned to roughly independent samples using its statistical
-  inefficiency.
+  inefficiency (`decorrelate=False` keeps every sample).
 - **Methods:** MBAR (Shirts and Chodera 2008, solved by Newton's method) and histogram WHAM (Kumar et al. 1992)
   give the profile.
 - **Errors:** the error is a bootstrap over the thinned samples.

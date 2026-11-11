@@ -6,6 +6,16 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: umbrella runs resume and analyse from the run directory (#99)
+
+- **`windows.json` stores the template**, so `UmbrellaWindows.load(run_dir)` returns windows that `umbrella` can
+  resume. Before, `write()` failed on the missing template. The example resumes this way.
+- **The run is recorded:** the first `umbrella` call writes the temperature, beads, timestep and checkpoint
+  directory into `windows.json`, and a later call with other values raises. `umbrella_pmf(windows,
+  temperature=None)` uses the recorded temperature and refuses a different one, which used to rescale the
+  profile silently.
+- **`umbrella_pmf(..., decorrelate=)`** is passed to `free_energy_profile`.
+
 ### Path-integral MD: restarts after a failed walker (#96)
 
 - **Per-walker biases after a failure:** a restart told the bias only the surviving walkers, so per-walker data

@@ -36,11 +36,13 @@ kw = dict(beads=args.beads, temperature=T, timestep=0.25, thermostat=PILE(tau=50
 
 half = umbrella(mol, model, windows, steps=args.steps // 2, **kw)          # the "interrupted" job
 print(f"stopped at step {half[0].steps}; continuing from {windows.run_dir / 'checkpoint'}")
-full = umbrella(mol, model, windows, steps=args.steps, **kw)               # resumes from the checkpoint
+# a later job needs only the run directory: the windows, their template and the run's settings are on disk
+resumed = UmbrellaWindows.load(args.run_dir)
+full = umbrella(mol, model, resumed, steps=args.steps, **kw)               # resumes from the checkpoint
 print(f"finished at step {full[0].steps}")
 
 for method in ("mbar", "wham"):
-    pmf = umbrella_pmf(windows, T, method=method, bins=np.linspace(-0.9, 0.9, 25),
+    pmf = umbrella_pmf(args.run_dir, method=method, bins=np.linspace(-0.9, 0.9, 25),  # the run's temperature
                        discard=0.1 * args.steps * 0.25, n_bootstrap=100)
     print(f"\n{pmf.label} ({method}), eV:")
     for x, f, e in zip(pmf.grid, pmf.free_energy, pmf.error):

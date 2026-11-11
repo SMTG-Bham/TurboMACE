@@ -350,12 +350,11 @@ coefficients per edge.
 ## Features and scope
 - [ ] Path-integral MD (#47). Closed: stages 0-3 (#58-#62), isotope free energies (#64), RPMD and TRPMD (#63).
       Open issues, as of 10 November, in the suggested order:
-  - [ ] Interface audit, before merging (renames need no shims while `pimd` is unmerged): conventions (#95; done
-        11 November, recorded in the guide's "Conventions" section; close the issue once pushed),
-        namespace (#101; done 11 November), trajectories on disk, callback and replica averages (#102),
-        umbrella resume from the run directory (#99), `PlumedBias` log-file collisions (#100; done 11 November),
-        argument checks (#98; done 11 November), ASE constraints and input momenta (#97; done 11 November),
-        restarts after a failed walker (#96; done 11 November).
+  - [ ] Interface audit, before merging (renames need no shims while `pimd` is unmerged). Done 11 November and
+        committed on `pimd` (close the issues once pushed): conventions (#95, recorded in the guide's
+        "Conventions" section), namespace (#101), umbrella resume from the run directory (#99), `PlumedBias`
+        log-file collisions (#100), argument checks (#98), ASE constraints and input momenta (#97), restarts after a
+        failed walker (#96). Left: trajectories on disk, callback and replica averages (#102).
   - [ ] Merge `main` into `pimd` and open the pull request (#147; `pimd` was 33 ahead and 116 behind `origin/main`).
   - [ ] Stage 4 left: isotropic path-integral NPT with a documented barostat and centroid-virial pressure, after
         validating the bias strain term (#65); general collective-variable dividing surfaces for RPMD rates (#66;

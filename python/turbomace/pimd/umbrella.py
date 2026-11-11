@@ -100,10 +100,13 @@ class UmbrellaWindows:
         """Write (or check, if present) every window's input and ``windows.json``; returns the input paths."""
         self.run_dir.mkdir(parents=True, exist_ok=True)
         meta = {"centres": self.centres.tolist(), "kappa": self.kappa.tolist(), "cv": self.cv, "stride": self.stride,
-                "template_sha256": hashlib.sha256(self.template.encode()).hexdigest()}
+                "template_sha256": hashlib.sha256(self.template.encode()).hexdigest(), "template": self.template}
         mfile = self.run_dir / _WINDOWS_FILE
-        if mfile.exists() and json.loads(mfile.read_text()) != meta:
+        old = json.loads(mfile.read_text()) if mfile.exists() else None
+        if old is not None and {k: v for k, v in old.items() if k != "run"} != meta:
             raise ValueError(f"{self.run_dir} holds other windows ({mfile}); use a new run_dir")
+        if old is not None and "run" in old:
+            meta["run"] = old["run"]
         for k in range(len(self)):
             d = self.directory(k)
             d.mkdir(exist_ok=True)
@@ -127,15 +130,37 @@ class UmbrellaWindows:
 
     @classmethod
     def load(cls, run_dir):
-        """The windows described by ``run_dir/windows.json`` (template not needed for analysis)."""
+        """The windows described by ``run_dir/windows.json``, template included, so that :func:`umbrella` can
+        resume them and :func:`umbrella_pmf` analyse them from the run directory alone (#99)."""
         run_dir = Path(run_dir).absolute()
         meta = json.loads((run_dir / _WINDOWS_FILE).read_text())
         obj = cls.__new__(cls)
-        obj.template, obj.run_dir = None, run_dir
-        obj.centres = np.asarray(meta["centres"])
-        obj.kappa = np.asarray(meta["kappa"])
+        obj.template, obj.run_dir = meta.get("template"), run_dir
+        obj.centres = np.asarray(meta["centres"], dtype=np.float64)
+        obj.kappa = np.asarray(meta["kappa"], dtype=np.float64)
         obj.cv, obj.stride = meta["cv"], meta["stride"]
         return obj
+
+    @property
+    def run(self):
+        """What :func:`umbrella` recorded about the run (temperature, beads, timestep, checkpoint directory), or
+        ``None`` before the first run."""
+        mfile = self.run_dir / _WINDOWS_FILE
+        return json.loads(mfile.read_text()).get("run") if mfile.exists() else None
+
+    def _record_run(self, record):
+        """Record the run in ``windows.json``; ``ValueError`` if an earlier call recorded other values."""
+        mfile = self.run_dir / _WINDOWS_FILE
+        meta = json.loads(mfile.read_text())
+        old = meta.get("run")
+        if old is not None:
+            bad = [k for k in record if old.get(k) != record[k]]
+            if bad:
+                raise ValueError(f"{self.run_dir} was run with " + ", ".join(f"{k}={old.get(k)!r}" for k in bad)
+                                 + "; resume with the same values or use a new run_dir")
+            return
+        meta["run"] = record
+        mfile.write_text(json.dumps(meta, indent=1))
 
 
 def umbrella(structures, model, windows: UmbrellaWindows, beads: int, temperature: float = 300.0, steps: int = 10000,
@@ -143,8 +168,12 @@ def umbrella(structures, model, windows: UmbrellaWindows, beads: int, temperatur
     """Run every window as a walker of one batched path-integral run.
 
     ``structures``: one ``ase.Atoms`` (used for every window) or one per window. The run checkpoints under
-    ``checkpoint_dir`` (default ``<run_dir>/checkpoint``) and resumes from it when called again; other keyword
-    arguments go to :func:`turbomace.pimd.pimd`. Returns the per-window results."""
+    ``checkpoint_dir`` (default ``<run_dir>/checkpoint``) and resumes from it when called again, also with
+    ``UmbrellaWindows.load(run_dir)``; other keyword arguments go to :func:`turbomace.pimd.pimd`. The first call
+    records the temperature, beads, timestep and checkpoint directory in ``windows.json``, and a later call with
+    other values raises. Returns the per-window results."""
+    import inspect
+
     from ase import Atoms
 
     from .driver import pimd
@@ -158,22 +187,34 @@ def umbrella(structures, model, windows: UmbrellaWindows, beads: int, temperatur
     if np.ndim(temperature) != 0:
         raise ValueError("umbrella windows share one physical temperature")
     ck = windows.run_dir / "checkpoint" if checkpoint_dir is None else checkpoint_dir
+    timestep = kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default)
+    windows._record_run({"temperature": float(temperature), "beads": int(beads), "timestep": float(timestep),
+                         "checkpoint_dir": str(Path(ck).absolute())})
     return pimd(list(structures), model, beads=beads, temperature=temperature, steps=steps,
                 bias=PlumedBias(windows.inputs), checkpoint_dir=ck, checkpoint_interval=checkpoint_interval, **kwargs)
 
 
-def umbrella_pmf(windows, temperature: float, method: str = "mbar", bins=50, discard: float = 0.0,
-                 n_bootstrap: int = 100, seed: int = 0):
+def umbrella_pmf(windows, temperature=None, method: str = "mbar", bins=50, discard: float = 0.0,
+                 n_bootstrap: int = 100, seed: int = 0, decorrelate: bool = True):
     """Centroid PMF along the windows' CV (:class:`~turbomace.pimd.analysis.PMF`, eV).
 
-    ``windows``: an :class:`UmbrellaWindows` or its ``run_dir``; ``discard``: equilibration time to drop from each
-    window (in the COLVAR's time unit, fs with ``UNITS TIME=fs``)."""
+    ``windows``: an :class:`UmbrellaWindows` or its ``run_dir``; ``temperature`` (K): by default the one
+    :func:`umbrella` recorded, and a different value raises; ``discard``: equilibration time to drop from each
+    window (in the COLVAR's time unit, fs with ``UNITS TIME=fs``); the other arguments go to
+    :func:`~turbomace.pimd.analysis.free_energy_profile`."""
     if not isinstance(windows, UmbrellaWindows):
         windows = UmbrellaWindows.load(windows)
+    run = windows.run
+    if temperature is None:
+        if run is None:
+            raise ValueError(f"{windows.run_dir} records no run; pass the temperature")
+        temperature = run["temperature"]
+    elif run is not None and abs(float(temperature) - run["temperature"]) > 1e-9:
+        raise ValueError(f"temperature {temperature} K differs from the run's {run['temperature']} K")
     x_k = []
     for k in range(len(windows)):
         col = read_colvar(windows.colvar(k))
         x_k.append(col[windows.cv][col["time"] >= discard])
     return free_energy_profile(x_k, harmonic_bias(windows.centres, windows.kappa), temperature, bins=bins,
-                               method=method, n_bootstrap=n_bootstrap, seed=seed,
+                               method=method, n_bootstrap=n_bootstrap, seed=seed, decorrelate=decorrelate,
                                label=f"centroid PMF of {windows.cv}")
