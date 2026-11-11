@@ -102,6 +102,11 @@ structure must be periodic in all three directions):
 | `Melchionna(pressure=0, compressibility=0.01, tau=75, mask=None)` | Full cell (no rotation) | As ASE's `NPT` (Melchionna); use with `MelchionnaThermostat` |
 | `LangevinPiston(pressure=0, compressibility=0.45, tau=1000, friction=0.005)` | Volume, or the three lengths with `anisotropic=True` | Langevin piston; use with `GJF` |
 | `BerendsenBarostat(pressure=0, compressibility=0.45, tau=1000, mode="isotropic")` | Volume, axes or full cell | Equilibration only |
+| `MonteCarloBarostat(pressure=0, interval=25, max_dv=0.01, adapt=True)` | Volume | Monte-Carlo volume moves every `interval` steps, accepted by the Metropolis rule; needs no virial, each move costs one energy-only evaluation (plus a force evaluation when accepted). Single device only; the run syncs once per step |
+
+With `MonteCarloBarostat`, CUDA force evaluations compute the virial only for logged pressure and the final stress.
+An allocation failure during a trial or its accepted-force evaluation uses the MD driver's normal retry handling,
+restoring the state and random stream from before the step.
 
 `compressibility` is your estimate of the material's isothermal compressibility: about 0.45/GPa for
 water and 0.005 to 0.03/GPa for solids. With `CRescale` it only sets how fast the volume relaxes.

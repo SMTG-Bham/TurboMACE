@@ -238,6 +238,13 @@ class _Batch(MDState):
         self.cell.copy_(cell)
         self.volume = volume
 
+    def trial_energy(self, pos, cell):
+        return self._trial(self, pos, cell)  # set by the driver (_BatchedMDRun.run_batch)
+
+    def request_forces(self, which):
+        pend = getattr(self, "forces_pending", None)
+        self.forces_pending = which if pend is None else pend | which
+
     def save_comp_state(self, j):
         """Host copies of system ``j``'s rows of the components' state."""
         out = []
@@ -656,11 +663,15 @@ class _BatchedMDRun:
         self.stateful = any(
             tag != "step" for c in self.cfg["ensemble"].components for tag in c.state_tags.values()
         )
+        # components that evaluate trial geometries inside a step (MonteCarloBarostat, #117): one sync per step
+        self.evaluates = any(getattr(c, "evaluates", False) for c in self.cfg["ensemble"].components)
         self.traj_every = self.cfg["traj_interval"]
         sync_max = _sync_interval(self.kind)
         # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
-        # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph)
-        self.virial_always = self.kind == "cuda"
+        # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph).
+        # Trial-evaluating components already switch to energy-only calls; honour their virial requirement so the
+        # Monte-Carlo barostat only computes stress for logging and the final result.
+        self.virial_always = self.kind == "cuda" and not self.evaluates
         self.rb_cache = not self.varies_cell and _rebuild_cache_on()
         self.evaluator = BatchedEvaluator(
             self.tm, self.structures, self.r_list, self.stats, fixed_cell=not self.varies_cell
@@ -698,6 +709,7 @@ class _BatchedMDRun:
         needs_virial = self.stepper.needs_virial
         # A separate frame releases the batch, step graphs and snapshots before the next batch is allocated.
         b = _Batch(items, self.dev, self.tm.species_of, self.cfg)
+        b._trial = self.trial  # state.trial_energy for components that evaluate trial geometries (#117)
         self.stats.batches += 1
         self.stats.batch_atoms.append(b.n_atoms)
         gen = torch.Generator(device=self.dev)
@@ -744,7 +756,7 @@ class _BatchedMDRun:
         # rebuild or met a non-finite value, the state before step j comes back and step j is taken again as a single
         # step (the rebuild or the drop of a non-finite structure happens there), so trajectories are those of one
         # sync per step bit for bit. k is planned from the margin left to the skin (_plan_chunk).
-        speculate = sync_max > 1 and self.cfg["skin"] > 0 and b.constraints is None
+        speculate = sync_max > 1 and self.cfg["skin"] > 0 and b.constraints is None and not self.evaluates
         single = True   # the next step syncs on its own (the first step, and a step that undid a chunk)
         plan_k = 1      # chunk length planned at the last sync
         last_sync = (b.step, 0.0, b.step)  # (step, bound) at the last sync, and the last rebuild step
@@ -849,6 +861,9 @@ class _BatchedMDRun:
                 log_now = nxt % log_every == 0 or nxt == steps
                 try:
                     self.evaluate(b, bool(status[0]), b.any_periodic and (log_now or needs_virial))
+                    # Include trial moves and their accepted-force evaluations in the same retry boundary. Keep
+                    # the pre-step outputs until these finish; a retry must replay the entire step, including RNG.
+                    self.after_forces(b, log_now)
                 except RuntimeError as exc:
                     if not _is_cuda_oom(self.kind, exc):
                         raise
@@ -950,6 +965,7 @@ class _BatchedMDRun:
                         if fail is not None:
                             break
                     probe = self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False)
+                    self.after_forces(b, log_now)
                     self.finish_step(b, nxt, log_now)
             except RuntimeError as exc:
                 if not _is_cuda_oom(self.kind, exc):
@@ -1024,6 +1040,16 @@ class _BatchedMDRun:
     def bound_of(self, b):
         """The skin rule's bound at the current positions (0-d tensor, no sync)."""
         return skin_bound(b.pos, b.cell, b.nl["ref"], self.r_list, fixed_cell=not self.varies_cell)
+
+    def trial(self, b, pos, cell):
+        """Potential energy of every system at trial positions and cells (``state.trial_energy``, #117): no forces,
+        no virial. The batch's list serves when the trial geometry is within its skin (a scaled cell moves the bound
+        by the strain term); otherwise the batch's list is rebuilt at the trial geometry (one sync for the decision),
+        as a list for the trial alone would leave the engine's own graph (CUDA) unprepared for the next evaluation.
+        A rejected move then meets the usual skin test."""
+        ok = self.cfg["skin"] > 0 and bool(skin_bound(pos, cell, b.nl["ref"], self.r_list, fixed_cell=False) < self.cfg["skin"])
+        res = self.evaluator.evaluate(b, pos, cell, rebuild=not ok, virial=False, forces=False)
+        return res["energy"]
 
     def record(self, b):
         """Queue a log row (and run the callback) for the current step."""
@@ -1133,9 +1159,18 @@ class _BatchedMDRun:
             self.queue.appendleft(it)
         self.budget = budget_now
 
-    def finish_step(self, b, nxt, log_now):
-        """Second half kick and post-step components, counters, log row and trajectory frame of step ``nxt``."""
+    def after_forces(self, b, log_now):
+        """Second half kick and post-step components, including any evaluations they request."""
         self.stepper.after_forces(b)
+        pend = getattr(b, "forces_pending", None)
+        if pend is not None:  # a component moved some systems (an accepted Monte-Carlo volume move): new forces
+            b.forces_pending = None
+            if bool(pend.any()):
+                rebuild = self.cfg["skin"] <= 0 or not bool(self.bound_of(b) < self.cfg["skin"])
+                self.evaluate(b, rebuild, b.any_periodic and (log_now or self.stepper.needs_virial))
+
+    def finish_step(self, b, nxt, log_now):
+        """Commit the completed step's counters, log row and trajectory frame."""
         b.step = nxt
         self.stats.steps += 1
         self.stats.atom_steps += b.n_atoms

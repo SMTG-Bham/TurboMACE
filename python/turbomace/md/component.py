@@ -81,6 +81,7 @@ class Component:
     varies_cell = False
     inner = False
     graph_safe = False  # apply() is pure device work (no host reads, no state beyond torch ops): may be CUDA-graphed
+    evaluates = False  # apply() calls state.trial_energy / state.request_forces (the driver then syncs every step)
     state_tags: dict = {}
 
     def __init_subclass__(cls, **kw):

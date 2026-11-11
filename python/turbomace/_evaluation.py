@@ -20,7 +20,7 @@ class BatchedEvaluator:
         self.charges = _dispersion_charges(model, structures)
 
     def evaluate(self, batch, positions, cell, *, rebuild, virial, cache=None, out=None,
-                 reserve=None, reserve_bytes=0):
+                 reserve=None, reserve_bytes=0, forces=True):
         tm = self.model
         if rebuild or batch.nl is None:
             batch.nl = None
@@ -51,7 +51,7 @@ class BatchedEvaluator:
             *edges,
             len(batch.counts),
             graph["version"],
-            forces=True,
+            forces=forces,  # False: energy only (MonteCarloBarostat trials, #117)
             virial=virial,
             **kw,
         )
