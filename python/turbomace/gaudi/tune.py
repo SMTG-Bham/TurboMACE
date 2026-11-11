@@ -2,7 +2,7 @@
 
 On the conv receiver pass the bundle count of the edge loop (largest basic block of tpc-clang -S,
 stall NOPs included) predicts the measured time within 3% at 0.0243 ns/edge per bundle
-(docs/workflow/gaudi.md, E3 backward). best_backward_recv uses it to pick the emission order.
+(archive/reports/gaudi.md, E3 backward). best_backward_recv uses it to pick the emission order.
 """
 
 from __future__ import annotations

@@ -22,7 +22,7 @@ def variant_cases():
     from copy import deepcopy
     from functools import cache
 
-    from model_cases import ENERGY_ONLY, make_variant_cases, reference_force_cases
+    from support.model_cases import ENERGY_ONLY, make_variant_cases, reference_force_cases
 
     @cache
     def raw(name):
@@ -37,3 +37,12 @@ def variant_cases():
         return deepcopy(cases)
 
     return get
+
+
+@pytest.fixture(scope="module")
+def cuda_device():
+    import torch
+    import turbomace._core as core
+
+    if not (core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs a CUDA build and device")

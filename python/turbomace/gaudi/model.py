@@ -583,7 +583,7 @@ class GaudiModel:
         layer from a spline and R = h3 W on the matrix engine, for every conv whose radial group
         allows it. "auto" (default): R1 for convs with at least 1024 radial columns from
         ``R1_MIN_EDGES`` (2^15) edges, while their R and dE/dR buffers stay within ``r1_budget``
-        bytes; R0 otherwise (measured in docs/workflow/gaudi.md, "R1 in the model": R1 pays on the
+        bytes; R0 otherwise (measured in archive/reports/gaudi.md, "R1 in the model": R1 pays on the
         wide layer from about 20k edges since its receiver pass is split).
     factorise : bool
         Run convs whose input depends only on the element (MACE's first conv) through the 64-wide
@@ -1099,7 +1099,7 @@ class GaudiModel:
     def _to_rows(self, src: int, dst: int, E: int, k: int) -> None:
         """[k rows of E] (column-major per edge) -> [E rows of k]: a transpose done as the GEMM
         src^T I on the matrix engine (exact: one nonzero term per output). The built-in transpose
-        node is 3-10x slower for these shapes (docs/workflow/gaudi.md)."""
+        node is 3-10x slower for these shapes (archive/reports/gaudi.md)."""
         self.rt.launch(self.rt.gemm(E, k, k, True, False), [src, self._eye(k), dst])
 
     def _choose_radial(self) -> None:

@@ -1,0 +1,36 @@
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <string_view>
+#include <vector>
+
+namespace turbomace::detail {
+
+inline std::vector<int> sender_reads(std::string_view kind, const std::vector<int>& inputs) {
+  if (kind == "conv") return {inputs[0]};
+  if (kind == "edge_mlp") return {inputs[1]};
+  return {};
+}
+
+// Exchange a node value once, before its first sender-side reader after an
+// interaction layer. Reverse exchange uses the same boundary after backward.
+// Transport, ghost-row layouts and halo enablement belong to each backend.
+template <class Ops, class Kind>
+std::vector<int> halo_values(const Ops& ops, std::size_t op, Kind kind) {
+  std::vector<int> out;
+  const auto mine = sender_reads(kind(*ops[op]), ops[op]->in);
+  if (mine.empty()) return out;
+  bool layer = false;
+  for (std::size_t j = 0; j < op; ++j) layer = layer || kind(*ops[j]) == "conv";
+  if (!layer) return out;
+  for (int value : mine) {
+    bool first = true;
+    for (std::size_t j = 0; j < op && first; ++j)
+      for (int earlier : sender_reads(kind(*ops[j]), ops[j]->in)) first = first && earlier != value;
+    if (first && std::find(out.begin(), out.end(), value) == out.end()) out.push_back(value);
+  }
+  return out;
+}
+
+}  // namespace turbomace::detail

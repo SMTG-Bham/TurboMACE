@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import os
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
@@ -19,7 +20,7 @@ from ..program import Irreps, Program, block_offsets, irreps_dim
 
 log = logging.getLogger(__name__)
 
-SUPPORTED_MODELS = ("MACE", "ScaleShiftMACE")
+SUPPORTED_MODELS = ("MACE", "ScaleShiftMACE", "PolarMACE")
 RESIDUAL_BLOCKS = (
     "RealAgnosticResidualInteractionBlock",
     "RealAgnosticDensityResidualInteractionBlock",
@@ -138,7 +139,7 @@ class Exporter:
     Raises
     ------
     UnsupportedModelError
-        If the model class is not ``MACE`` or ``ScaleShiftMACE``.
+        If the model class is not ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE``.
     ValueError
         If ``head`` is not one of the model's heads.
     """
@@ -459,7 +460,7 @@ class Exporter:
         e0 = np.atleast_2d(_np(m.atomic_energies_fn.atomic_energies)).T
         e0 = e0[:, self.head_idx if e0.shape[1] > 1 else 0].copy()
         scale, shift = 1.0, 0.0
-        if self.cls == "ScaleShiftMACE":
+        if self.cls in ("ScaleShiftMACE", "PolarMACE"):
             s = np.atleast_1d(_np(m.scale_shift.scale))
             t = np.atleast_1d(_np(m.scale_shift.shift))
             scale = float(s[self.head_idx] if s.size > 1 else s[0])
@@ -494,7 +495,18 @@ class Exporter:
             if cname not in RESIDUAL_BLOCKS + PLAIN_BLOCKS + NONLINEAR_BLOCKS + ATT_BLOCKS:
                 raise UnsupportedModelError(f"interaction block {cname} not supported")
             if cname in ATT_BLOCKS:  # feature-dependent radial weights: own edge_mlp op
-                layer_cols.append(None)
+                down_tab = self.att_species_down(i, inter, table)
+                if down_tab is None:
+                    layer_cols.append(None)
+                    continue
+                # first layer on the bare species embedding: the MLP input [basis(r), down[s], down[t]] depends
+                # only on (r, Z_s, Z_t), so it is an element-pair radial function (splined like NonLinear's)
+                tw = self.fcn_spec(inter.conv_tp_weights)
+                ncol = tw[-1]["w"].shape[1]
+                groups.append({"layers": tw, "post": "none", "col": col, "ncol": ncol,
+                               "pair": (down_tab, down_tab)})
+                layer_cols.append({"w": col})
+                col += ncol
                 continue
             pair = None
             if cname in NONLINEAR_BLOCKS:  # radial input = [basis, src_emb(Z_s), tgt_emb(Z_t)]
@@ -557,7 +569,8 @@ class Exporter:
             node_irreps = _irreps(inter.node_feats_irreps)
             assert node_irreps == h_irreps, (node_irreps, h_irreps)
             if cname in ATT_BLOCKS:
-                msg, target, sc = self.emit_att_block(i, inter, h, node_irreps, radial, sh_lmax)
+                msg, target, sc = self.emit_att_block(i, inter, h, node_irreps, radial, sh_lmax,
+                                                      pair_col=(layer_cols[i] or {}).get("w"))
                 h, h_irreps = self.emit_product(i, prod, msg, target, sc)
                 feats.append((h, h_irreps))
                 continue
@@ -591,13 +604,25 @@ class Exporter:
             feats.append((h, h_irreps))
 
         # readouts
-        for i, ro in enumerate(m.readouts):
-            fh, f_irreps = feats[-1] if len(m.readouts) == 1 else feats[i]
-            energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
+        polar = None
+        if self.cls == "PolarMACE":  # every layer through readouts[min(i, n - 1)] (mace's PolarMACE.forward)
+            from .polar import PolarExporter
+
+            polar = PolarExporter(self)
+            n_ro = len(m.readouts)
+            for i, (fh, f_irreps) in enumerate(feats):
+                ro = m.readouts[-1 if n_ro == 1 else min(i, n_ro - 1)]
+                energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
+            unscaled += polar.emit(feats)
+        else:
+            for i, ro in enumerate(m.readouts):
+                fh, f_irreps = feats[-1] if len(m.readouts) == 1 else feats[i]
+                energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
 
         P.add_op("energy", energy_terms + unscaled, "E",
                  {"scale": scale, "shift": shift, "n_scaled": len(energy_terms)},
                  {"e0": P.add_tensor("e0", e0)})
+        polar_meta = P.meta.get("polar")
         P.meta = {
             "model_class": self.cls,
             "atomic_numbers": Z,
@@ -608,6 +633,11 @@ class Exporter:
             "num_interactions": len(m.interactions),
             "embedding": embedding_meta,
         }
+        if polar_meta is not None:
+            P.meta["polar"] = polar_meta
+            # PolarMACE evaluates the edge harmonics of (y, z, x) (graph_longrange's real-harmonic order), so its
+            # l >= 1 features are in that frame: the engines do the same
+            P.meta["sh_frame"] = "yzx"
         return P
 
     def export_joint_embedding(self, je, specs) -> Dict:
@@ -669,19 +699,42 @@ class Exporter:
         msg = self.emit_linear(gated, f"msg{i}", inter.linear_2, gate_out, target)
         return msg, target, sc
 
-    def emit_att_block(self, i, inter, h, node_irreps, radial, sh_lmax):
+    def att_species_down(self, i, inter, table):
+        """linear_down of the first attention block per element, or None.
+
+        When block ``i`` reads the bare species embedding (the first layer, no joint embedding),
+        ``down[node]`` is a row of this ``[n_el, n_down]`` table, so the block's radial MLP is a function of
+        (r, Z_s, Z_t) and can be splined as an element-pair radial (#23 att). ``TM_ATT_PAIR=0`` at export
+        time keeps the per-edge ``edge_mlp`` op instead (A/B).
+        """
+        if i != 0 or hasattr(self.model, "joint_embedding") or os.environ.get("TM_ATT_PAIR", "1") == "0":
+            return None
+        with torch.no_grad():
+            down = inter.linear_down(torch.as_tensor(table, dtype=torch.float64))
+        return _np(down).copy()
+
+    def emit_att_block(self, i, inter, h, node_irreps, radial, sh_lmax, pair_col=None):
         """RealAgnosticAttResidualInteractionBlock.
 
         Radial weights = MLP([basis(r), down[sender], down[receiver]]) with
         down = linear_down(h). The first MLP layer is split into
         W_r basis(r) + (down W_s)[sender] + (down W_t)[receiver], so the node
         projections are ordinary linears and only the rest runs per edge.
+        With ``pair_col`` (first layer, see ``att_species_down``) the weights are
+        columns of the shared radial op "R" instead.
         """
         P = self.prog
         hid_out = _irreps(inter.skip_linear.irreps_out)
         sc = self.emit_linear(h, f"sc{i}", inter.skip_linear, node_irreps, hid_out)
         up_out = _irreps(inter.linear_up.irreps_out)
         up = self.emit_linear(h, f"up{i}", inter.linear_up, node_irreps, up_out)
+        if pair_col is not None:
+            conv = self.emit_conv(up, f"conv{i}", inter.conv_tp, "R", pair_col, sh_lmax)
+            mid = _irreps(inter.conv_tp.irreps_out)
+            target = _irreps(inter.linear.irreps_out)
+            msg = self.emit_linear(conv, f"msg{i}", inter.linear, mid, target,
+                                   scale=1.0 / float(inter.avg_num_neighbors))
+            return msg, target, sc
         down_irreps = _irreps(inter.linear_down.irreps_out)
         down = self.emit_linear(h, f"down{i}", inter.linear_down, node_irreps, down_irreps)
         layers = self.fcn_spec(inter.conv_tp_weights)
@@ -718,6 +771,15 @@ class Exporter:
         if _irreps(gate.irreps_in) != irreps_in:
             raise UnsupportedModelError("gate input irreps mismatch")
         ns = sum(m for m, l, _ in irreps_out if l == 0)
+        if len(irreps_in) == 1 and irreps_in == irreps_out and irreps_in[0][1] == 0:  # nothing gated: act
+            xs = np.linspace(-3, 3, 61)
+            with torch.no_grad():
+                act = _fit_act(xs, _np(gate(torch.as_tensor(np.repeat(xs[:, None], ns, 1))))[:, 0])
+            xr = np.random.default_rng(0).normal(size=(7, ns))
+            with torch.no_grad():
+                if not np.allclose(_np_act(xr, act), _np(gate(torch.as_tensor(xr))), rtol=1e-11, atol=1e-11):
+                    raise RuntimeError("gate layout not understood")
+            return self.prog.add_op("act", [x], out, act)
         assert irreps_in[0][1] == 0 and all(l > 0 for _, l, _ in irreps_in[1:])
         ng = irreps_in[0][0] - ns
         gated = []  # (in_block, out_block, gate offset)

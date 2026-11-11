@@ -8,39 +8,109 @@ out of steps) takes a zero step and keeps its state. Nothing here synchronises w
 References
 ----------
 * FIRE: E. Bitzek, P. Koskinen, F. Gaehler, M. Moseler and P. Gumbsch, Phys. Rev. Lett. 97,
-  170201 (2006). Explicit Euler with the velocity mixed before the update, as in ASE's ``FIRE``.
+  170201 (2006), in the form of Algorithm 1 of the FIRE 2.0 paper below: the velocity is mixed at
+  the start of a downhill step, the time step grows once ``N(P>0) > N_min`` counting the current
+  step (Algorithm 1, lines 9-11), then a semi-implicit Euler step (velocity, then position). The
+  first step is a plain MD step from rest (Bitzek et al.'s order: MD step, then the power check).
 * FIRE 2.0: J. Guenole, W. G. Noehring, A. Vaid, F. Houlle, Z. Xie, A. Prakash and E. Bitzek,
-  Comput. Mater. Sci. 175, 109584 (2020). Semi-implicit Euler, initial delay, half step back on an
-  uphill step. The step back is bounded by the step actually taken (the velocity can exceed the
-  step cap). Forces are not re-evaluated after the step back.
+  Comput. Mater. Sci. 175, 109584 (2020), Algorithm 2 with the semi-implicit Euler integrator of
+  Algorithm 4 (mixing after the velocity update) and the defaults of its Table 1 (``N_delay`` 20,
+  ``f_inc`` 1.1, ``f_dec`` 0.5, ``alpha_start`` 0.25, ``f_alpha`` 0.99, ``dt_max`` 10 ``dt``,
+  ``dt_min`` 0.02 ``dt``, ``halfstepback`` and ``initialdelay`` on). On an uphill step the time step
+  is cut only if ``dt f_dec >= dt_min`` (lines 23-25), and neither ``dt`` nor ``alpha`` is reset
+  during the first ``N_delay`` iterations (line 22). The half step back (line 28) is bounded by the
+  step actually taken (the velocity can exceed the step cap). Forces are not re-evaluated after the
+  step back. The paper's stop after ``N(P<=0)_max`` (2000) consecutive uphill steps is not
+  implemented: the driver's ``steps`` bounds a run.
 * ABC-FIRE: S. Echeverri Restrepo and P. Andric, Comput. Mater. Sci. 218, 111978 (2023). FIRE 2.0
   with a bias-corrected mixing and a per-component velocity cap.
 * L-BFGS: J. Nocedal and S. J. Wright, *Numerical Optimization*, 2nd ed., Springer 2006,
   Algorithm 7.4 (two-loop recursion) with the scaling of eq. 7.20.
 * BFGS: same book, inverse-Hessian update eq. 6.17; a pair with ``s.y <= eps`` is skipped, which
   keeps the inverse Hessian positive definite.
+* MDMin: the quick-min minimiser, molecular dynamics whose velocity is projected on the force and zeroed when it
+  points uphill: H. Jonsson, G. Mills and K. W. Jacobsen, "Nudged elastic band method for finding minimum energy
+  paths of transitions", in *Classical and Quantum Dynamics in Condensed Phase Simulations*, World Scientific
+  1998, p. 385 (section 2.3).
+* L-BFGS and BFGS with a strong-Wolfe line search: :mod:`turbomace.relax.linesearch`.
+* CellAwareBFGS: BFGS whose initial Hessian has an isotropic linear-elastic block for the cell rows
+  (see :class:`CellAwareBFGS`); the idea and parameters (bulk modulus, Poisson ratio) follow the
+  public documentation of ASE's ``CellAwareBFGS``, the elasticity is textbook (Landau and Lifshitz,
+  *Theory of Elasticity*, 3rd ed., Secs. 4-5).
 
 Default parameters follow the papers and the documented defaults of ASE's optimisers.
+
+Optimisers are configured objects (``relax(..., optimizer=LBFGS(maxstep=0.2))``) with validated constructors, a
+``repr`` and ``to_dict``/``Optimizer.from_dict``. The driver runs a copy of the object, so one instance can drive
+several runs at once. A new optimiser subclasses :class:`Optimizer` (``params``, ``tags``, ``new_state``, ``step``).
+
+An optimiser whose class sets ``needs_energy = True`` also receives the objective of every system (the energy, or
+the enthalpy ``E + pV`` of a variable cell, whose gradient the forces are) as ``step(..., energy=)``. The driver
+evaluates whatever point the returned displacement leads to and passes it to the next ``step``, so an optimiser
+that needs more than one evaluation per iteration (a line search) returns the displacement to its next trial
+point and keeps its own phase per system; ``RelaxResult.steps`` counts evaluations. ``uses_context = True`` instead hands ``step`` a :class:`StepContext` with the
+geometry and the objective (``step(..., ctx=)``), for methods that need the atoms' positions.
 """
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 
-OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs")
+from .._validation import number
+
+# names of make_optimizer (internal)
+OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs", "mdmin", "lbfgs_ls", "bfgs_ls", "cellaware_bfgs")
 CURVATURE_EPS = 1e-12
+_REGISTRY: dict = {}
+
+
+def _positive(name, value, integer=False, minimum=None):
+    """``value`` as a float (int with ``integer``), or ``ValueError`` unless it is finite and positive (at least
+    ``minimum`` when given; booleans are rejected)."""
+    return number(name, value, positive=minimum is None, integer=integer, minimum=minimum,
+                  bool_error="a finite number", error="a finite number")
+
+
+def _fraction(name, value, closed_top=True):
+    v = _positive(name, value)
+    if not (v < 1 or (closed_top and v == 1)):
+        raise ValueError(f"{name} must be in (0, 1{']' if closed_top else ')'}, got {value!r}")
+    return v
 
 
 @dataclass
 class Layout:
-    """Row bookkeeping shared by the optimisers (rebuilt by the driver on every refill)."""
+    """Row bookkeeping shared by the optimisers (rebuilt by the driver on every refill).
+
+    ``cell_sys``, ``cell_dense`` and ``cell_scale`` describe the cell variable for optimisers with a physical
+    prior on it (:class:`CellAwareBFGS`); all are ``None`` at a fixed cell. ``cell_sys`` ``[Sc]`` lists the systems
+    with a cell variable ``X`` and ``cell_dense`` ``[Sc, 9]`` the positions of ``vec(X)`` in each one's padded
+    per-system vector of length ``3 * max_rows`` (the 3 rows of ``X``, in order, after the atom rows). Both are
+    built from host data when the layout is built, so an optimiser can use them without a host sync.
+    ``cell_scale`` (per system, Angstrom^3) is the filter's :meth:`~turbomace.relax.CellFilter.stiffness_scale`:
+    the Hessian of the enthalpy in ``X`` at the start is ``cell_scale * C`` for a small-strain stiffness tensor
+    ``C`` (eV/Angstrom^3).
+    """
 
     row_sys: torch.Tensor   # [R] int64
     n_sys: int
     row_local: torch.Tensor  # [R] int64 index of the row within its system
     max_rows: int            # largest number of rows of one system
+    cell_sys: torch.Tensor = None    # [Sc] int64, or None (fixed cell)
+    cell_dense: torch.Tensor = None  # [Sc, 9] int64, or None
+    cell_scale: torch.Tensor = None  # [S] float64 Angstrom^3, or None
+
+    @staticmethod
+    def cell_index(atom_counts, device):
+        """``(cell_sys, cell_dense)`` for systems with ``atom_counts`` atom rows each followed by 3 cell rows
+        (host data in, no sync)."""
+        counts = torch.as_tensor(np.asarray(atom_counts, dtype=np.int64).reshape(-1))
+        dense = 3 * counts[:, None] + torch.arange(9)
+        return torch.arange(len(counts)).to(device), dense.to(device)
 
     def ssum(self, rowvals: torch.Tensor) -> torch.Tensor:
         """Per-system sum of a per-row value ``[R]``."""
@@ -58,6 +128,22 @@ class Layout:
         return per_sys[self.row_sys].unsqueeze(-1)
 
 
+@dataclass
+class StepContext:
+    """What an optimiser with ``uses_context = True`` receives besides the rows (built by the driver every step).
+
+    The atom rows are the first ``n_atoms`` rows (in ``system`` order); a variable cell adds three rows per system
+    after them, in system order.
+    """
+
+    positions: torch.Tensor  # (n_atoms, 3) Cartesian positions (Angstrom) of the atom rows' current geometry
+    cell: torch.Tensor       # (S, 3, 3) row-vector cells (Angstrom)
+    pbc: torch.Tensor        # (S, 3) bool
+    system: torch.Tensor     # (n_atoms,) int64 system of every atom
+    n_atoms: int
+    energy: torch.Tensor     # (S,) the objective whose negative gradient is ``f``: E, or E + p V with a variable cell
+
+
 def cap_norm(lay: Layout, dr: torch.Tensor, maxstep: float) -> torch.Tensor:
     """Scale each system's step so its total norm is at most ``maxstep``."""
     norm = lay.sdot(dr, dr).sqrt()
@@ -71,38 +157,99 @@ def cap_rows(lay: Layout, dr: torch.Tensor, maxstep: float) -> torch.Tensor:
 
 
 class Optimizer:
-    """State layout: ``tags`` maps each state tensor to how it is repacked.
+    """Base of the optimisers.
 
+    State layout: ``tags`` maps each state tensor to how it is repacked.
     ``"row"``: first dimension is rows; ``"sys"``: first dimension is systems; ``"hist_row"`` /
     ``"hist_sys"``: second dimension is rows / systems (history slots first); ``"dense"``: a per
     system ``[D, D]`` matrix over the system's padded rows.
+
+    ``params``: the constructor's argument names, which are also attributes (``repr``, ``to_dict``).
+
+    ``uses_context``: when True, the driver calls ``step(..., ctx=StepContext(...))`` with the geometry and the
+    objective (line searches, geometry-based preconditioners); otherwise ``step`` sees only the rows.
     """
 
     tags: dict = {}
+    params: tuple = ("maxstep",)
+    needs_energy = False  # True: step() also takes energy= (per-system objective at x)
+    uses_context: bool = False
+
+    def __init_subclass__(cls, **kw):
+        super().__init_subclass__(**kw)
+        _REGISTRY[cls.__name__] = cls
 
     def __init__(self, maxstep: float = 0.2):
-        self.maxstep = float(maxstep)
+        self.maxstep = _positive("maxstep", maxstep)
+
+    def to_dict(self) -> dict:
+        return {"type": type(self).__name__, **{p: getattr(self, p) for p in self.params}}
+
+    @staticmethod
+    def from_dict(d: dict) -> "Optimizer":
+        d = dict(d)
+        cls = _REGISTRY.get(d.pop("type", None))
+        if cls is None:
+            raise ValueError(f"unknown optimizer in {d!r}")
+        return cls(**d)
+
+    def fresh(self) -> "Optimizer":
+        """A copy without run state (what a run uses)."""
+        return copy.deepcopy(self)
+
+    def __repr__(self):
+        return f"{type(self).__name__}({', '.join(f'{p}={getattr(self, p)!r}' for p in self.params)})"
+
+    def __eq__(self, other):
+        return type(self) is type(other) and self.to_dict() == other.to_dict()
+
+    def __hash__(self):
+        return hash(repr(self))
 
     def new_state(self, n_rows: int, n_sys: int, max_rows: int, like: torch.Tensor) -> dict:
         raise NotImplementedError
 
     def step(self, st: dict, lay: Layout, x: torch.Tensor, f: torch.Tensor,
              live: torch.Tensor) -> torch.Tensor:
-        """Return the displacement of every row (zero for systems that are not live)."""
+        """Return the displacement of every row (zero for systems that are not live). ``x`` and ``f`` are the rows
+        and their forces at the point just evaluated; with ``needs_energy`` the call also gets ``energy=`` (per
+        system, eV)."""
         raise NotImplementedError
+
+    def retreat(self, st: dict, lay: Layout, x: torch.Tensor, stop: torch.Tensor, energy=None):
+        """Where to report a system that the driver stops at the step limit.
+
+        ``stop`` (per system) marks the systems stopped at the point ``x`` just evaluated, before :meth:`step` is
+        called for the others; with ``needs_energy`` the call also gets ``energy=``. A method whose evaluated
+        points are not all iterates (a line search evaluates trial points it may reject) returns ``(dx, back)``:
+        the displacement of every row back to a better point it has already evaluated, and the per-system mask of
+        the systems that move. The driver applies ``dx``, evaluates those systems once more and reports that
+        point; the move is not counted in ``RelaxResult.steps``. The default, ``None``, reports ``x``.
+        """
+        return None
 
     def resize_dense(self, st: dict, max_rows: int) -> None:
         """Pad or crop dense per-system state to ``max_rows`` rows (BFGS only)."""
 
 
 class FIRE(Optimizer):
+    """FIRE (Bitzek et al. 2006; Algorithm 1 of Guenole et al. 2020): ``dt`` initial time step, ``maxstep`` largest
+    step norm per system (Angstrom), ``dtmax`` largest time step, ``n_min`` (``N_min``) downhill steps, this one
+    included, after which the time step grows, ``finc``/``fdec`` time-step growth/shrink factors, ``astart``
+    initial mixing, ``fa`` mixing decay. Time in units of Angstrom (eV/Angstrom)^-1/2 amu^1/2 with unit masses, as
+    ASE's optimisers."""
+
     tags = {"v": "row", "dt": "sys", "a": "sys", "n": "sys", "fresh": "sys"}
+    params = ("dt", "maxstep", "dtmax", "n_min", "finc", "fdec", "astart", "fa")
 
     def __init__(self, dt=0.1, maxstep=0.2, dtmax=1.0, n_min=5, finc=1.1, fdec=0.5, astart=0.1,
                  fa=0.99):
         super().__init__(maxstep)
-        self.dt0, self.dtmax, self.n_min = dt, dtmax, n_min
-        self.finc, self.fdec, self.astart, self.fa = finc, fdec, astart, fa
+        self.dt, self.dtmax = _positive("dt", dt), _positive("dtmax", dtmax)
+        self.n_min = _positive("n_min", n_min, integer=True, minimum=0)
+        self.finc = _positive("finc", finc, minimum=1.0)
+        self.fdec, self.astart, self.fa = _fraction("fdec", fdec), _fraction("astart", astart), _fraction("fa", fa)
+        self.dt0 = self.dt
 
     def new_state(self, n_rows, n_sys, max_rows, like):
         return {"v": like.new_zeros((n_rows, 3)), "dt": like.new_full((n_sys,), self.dt0),
@@ -120,7 +267,7 @@ class FIRE(Optimizer):
         mixed = (1 - lay.rows(st["a"])) * v + lay.rows(st["a"] * vn / fn) * f
         v = torch.where(lay.rows(up), mixed, v)
         v = torch.where(lay.rows(down), torch.zeros_like(v), v)
-        grow = up & (st["n"] > self.n_min)
+        grow = up & (st["n"] + 1 > self.n_min)  # Algorithm 1, lines 9-11: N(P>0) includes this step
         st["dt"] = torch.where(grow, torch.clamp(st["dt"] * self.finc, max=self.dtmax), st["dt"])
         st["a"] = torch.where(grow, st["a"] * self.fa, st["a"])
         st["n"] = torch.where(up, st["n"] + 1, torch.where(down, torch.zeros_like(st["n"]), st["n"]))
@@ -134,32 +281,53 @@ class FIRE(Optimizer):
 
 
 class FIRE2(Optimizer):
-    tags = {"v": "row", "dt": "sys", "a": "sys", "n": "sys", "fresh": "sys", "last": "row"}
+    """FIRE 2.0 (Guenole et al. 2020, Algorithm 2 with Algorithm 4), or ABC-FIRE (Echeverri Restrepo and Andric
+    2023) with ``abc=True``: the parameters of :class:`FIRE` (``n_min`` is the paper's ``N_delay``) plus ``dtmin``,
+    the smallest time step (an uphill step cuts ``dt`` only if ``dt * fdec >= dtmin``), and ``initial_delay``
+    (the paper's ``initialdelay``: no cut of ``dt`` or reset of the mixing in the first ``n_min`` iterations).
+    As in the paper, the first iteration starts from ``v = 0``, so ``P = 0`` and it takes the ``P <= 0`` branch:
+    with ``initial_delay=False`` it already cuts ``dt`` (if ``dt * fdec >= dtmin``).
+    The defaults are the paper's Table 1 with ``dt`` 0.1: ``dtmax = 10 dt``, ``dtmin = 0.02 dt``."""
+
+    tags = {"v": "row", "dt": "sys", "a": "sys", "n": "sys", "fresh": "sys", "last": "row", "i": "sys"}
+    params = ("dt", "maxstep", "dtmax", "dtmin", "n_min", "finc", "fdec", "astart", "fa", "abc", "initial_delay")
 
     def __init__(self, dt=0.1, maxstep=0.2, dtmax=1.0, dtmin=2e-3, n_min=20, finc=1.1, fdec=0.5,
-                 astart=0.25, fa=0.99, abc=False):
+                 astart=0.25, fa=0.99, abc=False, initial_delay=True):
         super().__init__(maxstep)
-        self.dt0, self.dtmax, self.dtmin, self.n_min = dt, dtmax, dtmin, n_min
-        self.finc, self.fdec, self.astart, self.fa, self.abc = finc, fdec, astart, fa, abc
+        self.dt, self.dtmax, self.dtmin = _positive("dt", dt), _positive("dtmax", dtmax), _positive("dtmin", dtmin)
+        self.n_min = _positive("n_min", n_min, integer=True, minimum=0)
+        self.finc = _positive("finc", finc, minimum=1.0)
+        self.fdec, self.astart, self.fa = _fraction("fdec", fdec), _fraction("astart", astart), _fraction("fa", fa)
+        if not isinstance(abc, bool):
+            raise ValueError(f"abc must be True or False, got {abc!r}")
+        self.abc = abc
+        if not isinstance(initial_delay, bool):
+            raise ValueError(f"initial_delay must be True or False, got {initial_delay!r}")
+        self.initial_delay = initial_delay
+        self.dt0 = self.dt
 
     def new_state(self, n_rows, n_sys, max_rows, like):
         return {"v": like.new_zeros((n_rows, 3)), "last": like.new_zeros((n_rows, 3)),
                 "dt": like.new_full((n_sys,), self.dt0), "a": like.new_full((n_sys,), self.astart),
                 "n": torch.zeros(n_sys, dtype=torch.int64, device=like.device),
+                "i": torch.zeros(n_sys, dtype=torch.int64, device=like.device),
                 "fresh": torch.ones(n_sys, dtype=torch.bool, device=like.device)}
 
     def step(self, st, lay, x, f, live):
         v = st["v"]
         p = lay.sdot(f, v)
         up = live & ~st["fresh"] & (p > 0)
-        down = live & ~st["fresh"] & ~(p > 0)
+        down = live & ~(p > 0)  # the first iteration too: v = 0, P = 0 (Algorithm 2, lines 2 and 16)
         n = torch.where(up, st["n"] + 1, torch.where(down, torch.zeros_like(st["n"]), st["n"]))
-        grow = up & (n > self.n_min)
+        it = st["i"] + live.to(torch.int64)  # the paper's iteration i (1-based; the first one is the fresh step)
+        grow = up & (n > self.n_min)                                     # Algorithm 2, lines 12-15
+        shrink = down & ~(it < self.n_min) if self.initial_delay else down  # line 22
         dt_old = st["dt"]
         dt = torch.where(grow, torch.clamp(dt_old * self.finc, max=self.dtmax), dt_old)
-        dt = torch.where(down, torch.clamp(dt_old * self.fdec, min=self.dtmin), dt)
+        dt = torch.where(shrink & (dt_old * self.fdec >= self.dtmin), dt_old * self.fdec, dt)  # lines 23-25
         a = torch.where(grow, st["a"] * self.fa, st["a"])
-        a = torch.where(down, torch.full_like(a, self.astart), a)
+        a = torch.where(shrink, torch.full_like(a, self.astart), a)    # line 26
         # half step back on an uphill step, bounded by the step that was actually taken
         back = -0.5 * lay.rows(dt / dt_old) * st["last"]
         back = torch.where(lay.rows(down), back, torch.zeros_like(back))
@@ -178,18 +346,24 @@ class FIRE2(Optimizer):
         if not self.abc:
             dr = cap_norm(lay, dr, self.maxstep)
         dr = dr * lay.rows(live)
-        st.update(v=v, dt=dt, a=a, n=n, fresh=st["fresh"] & ~live,
+        st.update(v=v, dt=dt, a=a, n=n, i=it, fresh=st["fresh"] & ~live,
                   last=torch.where(lay.rows(live), dr, st["last"]))
         return dr + back
 
 
 class LBFGS(Optimizer):
+    """L-BFGS (Nocedal and Wright, Algorithm 7.4): ``maxstep`` longest row step (Angstrom), ``memory`` stored
+    pairs, ``alpha`` the initial inverse-Hessian scale ``1/alpha`` (eV/Angstrom^2) before the first pair."""
+
     tags = {"s": "hist_row", "y": "hist_row", "rho": "hist_sys", "gamma": "hist_sys",
             "valid": "hist_sys", "prev_x": "row", "prev_g": "row", "has_prev": "sys"}
+    params = ("maxstep", "memory", "alpha")
 
     def __init__(self, maxstep=0.2, memory=20, alpha=70.0):
         super().__init__(maxstep)
-        self.m, self.h0 = int(memory), 1.0 / alpha
+        self.memory = _positive("memory", memory, integer=True, minimum=1)
+        self.alpha = _positive("alpha", alpha)
+        self.m, self.h0 = self.memory, 1.0 / self.alpha
         self.head = 0
 
     def new_state(self, n_rows, n_sys, max_rows, like):
@@ -233,12 +407,31 @@ class LBFGS(Optimizer):
         return dr
 
 
+def _bfgs_update(h, s, y, sy, ok):
+    """Dense inverse-Hessian update (Nocedal and Wright, eq. 6.17) for accepted pairs.
+
+    ``h`` is ``(S, D, D)``, ``s`` and ``y`` are ``(S, D)``; callers choose curvature acceptance and any
+    initial scaling. The expanded rank-two form avoids allocating an identity or multiplying dense matrices.
+    """
+    rho = torch.where(ok, 1.0 / torch.where(ok, sy, torch.ones_like(sy)), 0.0)
+    hy = torch.einsum("sij,sj->si", h, y)
+    yhy = (y * hy).sum(-1)
+    upd = (-rho[:, None, None] * (hy[:, :, None] * s[:, None, :] + s[:, :, None] * hy[:, None, :])
+           + (rho * rho * yhy + rho)[:, None, None] * s[:, :, None] * s[:, None, :])
+    return h + upd * ok[:, None, None]
+
+
 class BFGS(Optimizer):
+    """BFGS (Nocedal and Wright, eq. 6.17) with a dense inverse Hessian per system: ``maxstep`` longest row step
+    (Angstrom), ``alpha`` the initial inverse-Hessian scale ``1/alpha``."""
+
     tags = {"h": "dense", "prev_x": "row", "prev_g": "row", "has_prev": "sys"}
+    params = ("maxstep", "alpha")
 
     def __init__(self, maxstep=0.2, alpha=70.0):
         super().__init__(maxstep)
-        self.h0 = 1.0 / alpha
+        self.alpha = _positive("alpha", alpha)
+        self.h0 = 1.0 / self.alpha
 
     def _eye(self, n_sys, max_rows, like):
         d = 3 * max_rows
@@ -272,13 +465,7 @@ class BFGS(Optimizer):
         y = self._dense(lay, g - st["prev_g"])
         sy = (s * y).sum(-1)
         ok = live & st["has_prev"] & (sy > CURVATURE_EPS)
-        rho = torch.where(ok, 1.0 / torch.where(ok, sy, torch.ones_like(sy)), 0.0)
-        h = st["h"]
-        hy = torch.einsum("sij,sj->si", h, y)
-        yhy = (y * hy).sum(-1)
-        upd = (-rho[:, None, None] * (hy[:, :, None] * s[:, None, :] + s[:, :, None] * hy[:, None, :])
-               + (rho * rho * yhy + rho)[:, None, None] * s[:, :, None] * s[:, None, :])
-        h = h + upd * ok[:, None, None]
+        h = _bfgs_update(st["h"], s, y, sy, ok)
         st["h"] = h
         d = torch.einsum("sij,sj->si", h, self._dense(lay, f)).view(lay.n_sys, lay.max_rows, 3)
         dr = d[lay.row_sys, lay.row_local]
@@ -290,8 +477,180 @@ class BFGS(Optimizer):
         return dr
 
 
+class MDMin(Optimizer):
+    """Quick-min (Jonsson, Mills and Jacobsen 1998, section 2.3): unit-mass molecular dynamics in which, before
+    every step, the velocity of each system is replaced by its projection on the force, ``v <- (v.f) f / |f|^2``,
+    or by zero when ``v.f <= 0`` (the system moves uphill). Then ``v <- v + dt f`` and ``x <- x + dt v``
+    (semi-implicit Euler), with the longest row of a step capped at ``maxstep`` Angstrom (the velocity is scaled
+    with the step).
+
+    Parameters
+    ----------
+    dt : float
+        Time step, in the units of :class:`FIRE`'s ``dt`` (unit masses; default 0.2).
+    maxstep : float
+        Longest row displacement per step (Angstrom, default 0.2).
+    """
+
+    tags = {"v": "row"}
+    params = ("dt", "maxstep")
+
+    def __init__(self, dt=0.2, maxstep=0.2):
+        super().__init__(maxstep)
+        self.dt = _positive("dt", dt)
+
+    def new_state(self, n_rows, n_sys, max_rows, like):
+        return {"v": like.new_zeros((n_rows, 3))}
+
+    def step(self, st, lay, x, f, live):
+        v = st["v"]
+        vf, ff = lay.sdot(v, f), lay.sdot(f, f)
+        proj = lay.rows(torch.where(vf > 0, vf / ff.clamp_min(1e-300), torch.zeros_like(vf))) * f
+        v_new = proj + self.dt * f
+        dr = cap_rows(lay, self.dt * v_new, self.maxstep)
+        lv = lay.rows(live)
+        st["v"] = torch.where(lv, dr / self.dt, v)
+        return dr * lv
+
+
+def cell_row_mask(lay: Layout) -> torch.Tensor:
+    """``[R]`` bool: the rows that are a system's cell variable (none at a fixed cell)."""
+    if lay.cell_sys is None or lay.cell_dense is None:
+        return torch.zeros_like(lay.row_local, dtype=torch.bool)
+    start = torch.full((lay.n_sys,), torch.iinfo(torch.int64).max, dtype=torch.int64, device=lay.row_local.device)
+    start[lay.cell_sys] = lay.cell_dense[:, 0] // 3
+    return lay.row_local >= start[lay.row_sys]
+
+
+class GradientDescent(Optimizer):
+    """Steepest descent with a fixed step, ``x <- x + lr f`` (the update of torch-sim's ``gradient_descent``, whose
+    documented learning rates are ``pos_lr`` 0.01 and ``cell_lr`` 0.1).
+
+    Parameters
+    ----------
+    lr : float
+        Step per unit force for the atom rows, Angstrom^2/eV (default 0.01).
+    cell_lr : float or None
+        The same for the cell rows of a variable cell (in the filter's cell variable; default 0.1, torch-sim's).
+        ``None`` uses ``lr``.
+    maxstep : float
+        Longest row displacement per step (Angstrom, default 0.2).
+    """
+
+    tags: dict = {}
+    params = ("lr", "cell_lr", "maxstep")
+
+    def __init__(self, lr=0.01, cell_lr=0.1, maxstep=0.2):
+        super().__init__(maxstep)
+        self.lr = _positive("lr", lr)
+        self.cell_lr = None if cell_lr is None else _positive("cell_lr", cell_lr)
+
+    def new_state(self, n_rows, n_sys, max_rows, like):
+        return {}
+
+    def step(self, st, lay, x, f, live):
+        rate = torch.full((f.shape[0], 1), self.lr, dtype=f.dtype, device=f.device)
+        if self.cell_lr is not None:
+            rate = torch.where(cell_row_mask(lay)[:, None], torch.full_like(rate, self.cell_lr), rate)
+        return cap_rows(lay, rate * f, self.maxstep) * lay.rows(live)
+
+
+GPA_PER_EV_A3 = 160.21766208  # 1 eV/Angstrom^3 in GPa
+
+
+class CellAwareBFGS(BFGS):
+    """BFGS with a linear-elastic prior on the cell block of the initial Hessian, for variable-cell relaxation.
+
+    Plain :class:`BFGS` starts from ``alpha * I`` for every row. A cell row moves the whole crystal, so its curvature
+    is set by the elastic constants and the volume, not by ``alpha``: with ``alpha`` alone the first cell steps are
+    far too long for stiff solids or far too short for soft ones, and BFGS spends its first updates learning the
+    cell block. Here the atom block is ``alpha * I`` as in BFGS and the cell block is the small-strain Hessian of an
+    isotropic solid with bulk modulus ``K`` and Poisson ratio ``nu``; the two blocks are uncoupled (in the cell
+    filters the atoms are carried along with the cell, so a homogeneous strain does not move them).
+
+    The idea and the two parameters come from the public documentation of ASE's ``CellAwareBFGS`` (a BFGS for
+    unit-cell filters that uses the bulk modulus and Poisson ratio, defaults 145 GPa and 0.3, ``nu`` in (-1, 0.5));
+    the construction below is derived here from linear elasticity, not taken from ASE.
+
+    **Construction.** For an isotropic solid the stiffness is ``C_ijkl = lam d_ij d_kl + mu (d_ik d_jl + d_il d_jk)``
+    with the Lame constants ``lam = 3 K nu / (1 + nu)`` and ``mu = 3 K (1 - 2 nu) / (2 (1 + nu))`` (Landau and
+    Lifshitz, *Theory of Elasticity*, eqs. 4.3 and 5.3-5.4: ``K = lam + 2 mu / 3``, ``nu = lam / (2 (lam + mu))``).
+    The enthalpy of a small strain ``eps`` is ``H = H0 + (V0 / 2) eps : C : eps``. The filter's cell variable ``X``
+    (nine numbers per system) has, at the start, the Hessian ``s C`` with ``s`` the filter's
+    :meth:`~turbomace.relax.CellFilter.stiffness_scale` (``V0 / n^2`` for :class:`~turbomace.relax.ExpCell`, whose
+    ``X = n L`` for ``n`` atoms and log-strain ``L``). As a 9x9 matrix on ``vec(X)``::
+
+        B = s (2 mu I_9 + lam v v^T),   v = vec(I_3),
+
+    which is ``s C`` on symmetric strains and gives the antisymmetric (rotation) part, where the energy is flat and
+    the gradient zero, the finite curvature ``2 mu s``. Its inverse, which seeds the inverse Hessian, is
+    ``B^-1 = (1 / s) (I_9 / (2 mu) - lam / (2 mu (3 lam + 2 mu)) v v^T)`` (Sherman-Morrison); it is positive
+    definite for ``K > 0`` and ``-1 < nu < 1/2``.
+
+    The prior is set on each system's first step (also after a refill) from the reference cell, writing only the
+    9x9 cell block in place (no host sync and no extra dense matrix), and the BFGS updates of eq. 6.17 then proceed
+    as in :class:`BFGS`. At a fixed cell (``NoCell``) there are no cell rows and the optimiser is :class:`BFGS`.
+
+    Parameters
+    ----------
+    maxstep : float
+        Longest row step (Angstrom; for the cell rows, of ``X``), as :class:`BFGS` (default 0.2).
+    alpha : float
+        Initial Hessian of the atom rows, eV/Angstrom^2 (default 70, as :class:`BFGS`).
+    bulk_modulus : float
+        Bulk modulus ``K`` of the prior, GPa (default 145, ASE's documented default). The prior only has to be
+        of the right order: a factor of a few off still beats ``alpha``.
+    poisson_ratio : float
+        Poisson ratio ``nu`` of the prior, in (-1, 0.5) (default 0.3).
+    """
+
+    params = ("maxstep", "alpha", "bulk_modulus", "poisson_ratio")
+
+    def __init__(self, maxstep=0.2, alpha=70.0, bulk_modulus=145.0, poisson_ratio=0.3):
+        super().__init__(maxstep, alpha)
+        self.bulk_modulus = _positive("bulk_modulus", bulk_modulus)
+        try:
+            nu = float(poisson_ratio)
+        except (TypeError, ValueError):
+            raise ValueError(f"poisson_ratio must be a number, got {poisson_ratio!r}") from None
+        if isinstance(poisson_ratio, bool) or not -1.0 < nu < 0.5:
+            raise ValueError(f"poisson_ratio must be in (-1, 0.5), got {poisson_ratio!r}")
+        self.poisson_ratio = nu
+
+    def lame(self):
+        """``(lam, mu)`` of the prior in eV/Angstrom^3."""
+        k, nu = self.bulk_modulus / GPA_PER_EV_A3, self.poisson_ratio
+        return 3 * k * nu / (1 + nu), 3 * k * (1 - 2 * nu) / (2 * (1 + nu))
+
+    def cell_block_inverse(self, scale: torch.Tensor) -> torch.Tensor:
+        """``B^-1`` of the class docstring for every system: ``[S] -> [S, 9, 9]``."""
+        lam, mu = self.lame()
+        eye = torch.eye(9, dtype=scale.dtype, device=scale.device)
+        v = torch.eye(3, dtype=scale.dtype, device=scale.device).reshape(9)
+        blk = eye / (2 * mu) - (lam / (2 * mu * (3 * lam + 2 * mu))) * v[:, None] * v[None, :]
+        return blk / scale.view(-1, 1, 1)
+
+    def seed_prior(self, h, lay, first):
+        """Write the cell block ``B^-1`` into the inverse Hessians ``h`` ``[S, D, D]`` of the systems marked
+        ``first`` (in place). Only the ``[Sc, 9, 9]`` cell blocks are read and written, from index tensors built on
+        the host with the layout, so nothing synchronises with the host."""
+        if lay.cell_sys is None or lay.cell_dense is None or lay.cell_scale is None:
+            return h
+        sys, idx = lay.cell_sys, lay.cell_dense
+        at = (sys[:, None, None], idx[:, :, None], idx[:, None, :])
+        blk = self.cell_block_inverse(lay.cell_scale[sys]).to(h.dtype)
+        h[at] = torch.where(first[sys][:, None, None], blk, h[at])
+        return h
+
+    def step(self, st, lay, x, f, live):
+        # until a system's first step, h is BFGS's alpha^-1 I (updates need has_prev): seed its cell block there
+        self.seed_prior(st["h"], lay, live & ~st["has_prev"])
+        return super().step(st, lay, x, f, live)
+
+
 def make_optimizer(name: str, **kwargs) -> Optimizer:
-    """Create an optimiser by name (one of :data:`OPTIMIZERS`); ``kwargs`` override defaults."""
+    """Create an optimiser by name (one of :data:`OPTIMIZERS`; internal, e.g. for benchmark tables);
+    ``kwargs`` override defaults."""
     name = name.lower()
     if name == "fire":
         return FIRE(**kwargs)
@@ -303,4 +662,12 @@ def make_optimizer(name: str, **kwargs) -> Optimizer:
         return LBFGS(**kwargs)
     if name == "bfgs":
         return BFGS(**kwargs)
+    if name == "mdmin":
+        return MDMin(**kwargs)
+    if name in ("lbfgs_ls", "bfgs_ls"):
+        from .linesearch import BFGSLineSearch, LBFGSLineSearch
+
+        return (LBFGSLineSearch if name == "lbfgs_ls" else BFGSLineSearch)(**kwargs)
+    if name == "cellaware_bfgs":
+        return CellAwareBFGS(**kwargs)
     raise ValueError(f"unknown optimizer {name!r}; choose one of {', '.join(OPTIMIZERS)}")

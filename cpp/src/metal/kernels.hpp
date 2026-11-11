@@ -47,16 +47,9 @@ inline fp d_dact(int fn, fp x) {
   }
 }
 
-// Spline rows are stored interleaved ([column][4 coefficients]) so one float4 load fetches a column.
-inline fp sp_val(device const fp* row, fp t, long c, long n_out) {
-  const float4 v = ((device const float4*)row)[c];
-  return v.x + t * (v.y + t * (v.z + t * v.w));
-}
-inline fp sp_der(device const fp* row, fp t, fp ih, long c, long n_out) {
-  const float4 v = ((device const float4*)row)[c];
-  return (v.y + t * (2.0f * v.z + 3.0f * t * v.w)) * ih;
-}
-
+)MSL"
+#include "spline_msl.inc"
+R"MSL(
 inline fp simd_tree_sum(fp s) {  // fixed-order shuffle tree (deterministic)
   for (ushort o = 16; o > 0; o >>= 1) s += simd_shuffle_down(s, o);
   return s;

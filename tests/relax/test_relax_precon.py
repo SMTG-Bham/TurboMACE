@@ -1,0 +1,323 @@
+"""Preconditioned optimisers (turbomace.relax.PreconLBFGS / PreconFIRE with Exp, Packwood et al. 2016).
+
+Checked on the smooth Lennard-Jones stand-in of ``relax_helpers``: the metric against its definition (eqs. 13 and
+16), the direct and CG solves against each other, the ``mu`` probe against eq. 14 evaluated independently, the
+minima against ASE's PreconLBFGS / PreconFIRE (black box), the step counts against the plain optimisers on a long,
+ill-conditioned cell, and batch and refill invariance.
+"""
+
+from functools import lru_cache
+
+import numpy as np
+import pytest
+import torch
+from ase.build import bulk
+from ase.filters import FrechetCellFilter
+from ase.optimize.precon import Exp as ASE_Exp
+from ase.optimize.precon import PreconFIRE as ASE_PreconFIRE
+from ase.optimize.precon import PreconLBFGS as ASE_PreconLBFGS
+
+from support.relax_helpers import LJCalculator, LJModel
+from turbomace.relax import (FIRE, LBFGS, Exp, ExpCell, NoCell, Optimizer, PreconFIRE, PreconLBFGS,
+                             Preconditioner, StepContext, relax)
+from turbomace.relax.optimizers import Layout
+
+torch.set_default_dtype(torch.float64)
+
+
+@pytest.fixture(autouse=True)
+def _one_thread():
+    # the LJ stand-in's gathers are many times slower on two threads of a shared node
+    n = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(n)
+
+
+class _Calc(LJCalculator):
+    implemented_properties = ["energy", "free_energy", "forces", "stress"]
+
+    def calculate(self, *args, **kwargs):
+        super().calculate(*args, **kwargs)
+        self.results["free_energy"] = self.results["energy"]
+
+
+def vacancy(rep=(2, 2, 2), a=5.3, rattle=0.03, seed=1):
+    s = bulk("Ar", "fcc", a=a, cubic=True).repeat(rep)
+    del s[0]
+    s.rattle(rattle, seed=seed)
+    return s
+
+
+def long_cell(n=24, amp=0.4, seed=0):
+    """``n`` x 1 x 1 cubic fcc argon cells with a long-wavelength displacement and a small rattle: the
+    unpreconditioned optimisers see a condition number growing with ``n``."""
+    s = bulk("Ar", "fcc", a=5.26, cubic=True).repeat((n, 1, 1))
+    x = s.positions[:, 0]
+    s.positions[:, 0] += amp * np.sin(2 * np.pi * x / s.cell[0, 0])
+    s.rattle(0.02, seed=seed)
+    return s
+
+
+def ase_min(atoms, cls, cell=False, fmax=1e-4, steps=3000):
+    b = atoms.copy()
+    b.calc = _Calc()
+    opt = cls(FrechetCellFilter(b) if cell else b, precon=ASE_Exp(), logfile=None)
+    opt.run(fmax=fmax, steps=steps)
+    return b, opt.nsteps
+
+
+def unshift(a, b):
+    """``b - a`` without the overall translation (the minimum of a periodic cell is defined up to one)."""
+    d = b - a
+    return d - d.mean(0)
+
+
+def ctx_of(atoms_list):
+    pos = torch.tensor(np.concatenate([a.positions for a in atoms_list]))
+    cell = torch.tensor(np.stack([a.cell.array for a in atoms_list]))
+    pbc = torch.tensor(np.stack([a.pbc for a in atoms_list]))
+    sysi = torch.tensor(np.repeat(np.arange(len(atoms_list)), [len(a) for a in atoms_list]))
+    lay = Layout(sysi, len(atoms_list), torch.cat([torch.arange(len(a)) for a in atoms_list]),
+                 max(len(a) for a in atoms_list))
+    return StepContext(pos, cell, pbc, sysi, len(pos), torch.zeros(len(atoms_list))), lay
+
+
+# ---------------------------------------------------------------- construction
+
+def test_constructors_validate():
+    for kw in ({"A": -1}, {"r_cut": 0}, {"r_nn": -2}, {"mu": 0}, {"mu_c": float("nan")}, {"c_stab": 0},
+               {"probe": -1e-2}, {"rebuild": 0}, {"mu_min": 0}, {"solver": "amg"}, {"tol": 1.0},
+               {"max_iter": 0}, {"max_iter": 2.5}, {"r_cut": 3.0, "r_nn": 3.5}, {"A": True}):
+        with pytest.raises(ValueError):
+            Exp(**kw)
+    for kw in ({"maxstep": 0}, {"memory": 0}, {"c1": 0.5}, {"c1": 0}, {"precon": "exp"}):
+        with pytest.raises(ValueError):
+            PreconLBFGS(**kw)
+    for kw in ({"dt": 0}, {"fdec": 1.5}, {"finc": 0.9}, {"n_min": -1}, {"precon": 3}):
+        with pytest.raises(ValueError):
+            PreconFIRE(**kw)
+
+
+@pytest.mark.parametrize("obj", [
+    Exp(), Exp(A=0.0, r_cut=4.0, r_nn=3.7, mu=0.05, mu_c=1.0, solver="cg", tol=1e-6, max_iter=50),
+    PreconLBFGS(), PreconLBFGS(precon=Exp(A=1.5, solver="direct"), maxstep=0.1, memory=5, c1=0.2),
+    PreconFIRE(), PreconFIRE(precon=Exp(mu=0.1), dt=0.2, dtmax=2.0, n_min=3, astart=0.2),
+])
+def test_repr_and_round_trip(obj):
+    import turbomace.relax as r
+
+    again = eval(repr(obj), vars(r))
+    assert again == obj and repr(again) == repr(obj)
+    d = obj.to_dict()
+    back = (Preconditioner if isinstance(obj, Preconditioner) else Optimizer).from_dict(d)
+    assert back == obj and back.to_dict() == d
+    import json
+
+    assert json.loads(json.dumps(d)) == d
+
+
+def test_domains_not_implemented():
+    from turbomace.domain_decomposition.relax import relax_domains
+
+    for opt in (PreconLBFGS(), PreconFIRE()):
+        with pytest.raises(NotImplementedError, match="domains"):
+            relax_domains(vacancy(), LJModel(), optimizer=opt, cell=NoCell())
+
+
+# ---------------------------------------------------------------- the metric
+
+def _dense_metric(atoms, A, rnn, rcut, c_stab):
+    """Eq. 16 written out from all image pairs (independent of the module)."""
+    from ase.neighborlist import neighbor_list
+
+    i, j, d = neighbor_list("ijd", atoms, rcut)
+    n = len(atoms)
+    p = np.zeros((n, n))
+    for a, b, r in zip(i, j, d):
+        if r > 0:
+            p[a, b] -= np.exp(-A * (r / rnn - 1))
+    p[np.diag_indices(n)] = -p.sum(1) + c_stab
+    return p
+
+
+@pytest.mark.parametrize("solver", ["direct", "cg"])
+def test_metric_matches_definition_and_solves(solver):
+    atoms = [vacancy(), vacancy((3, 2, 2), rattle=0.1, seed=4)]
+    ctx, lay = ctx_of(atoms)
+    pre = Exp(solver=solver, tol=1e-12)
+    st = pre.new_state(ctx.n_atoms, 2, ctx.positions)
+    st["p_mu"] = torch.tensor([1.0, 2.5])
+    pre._build(st, ctx)
+    for s, a in enumerate(atoms):
+        d = a.get_all_distances(mic=True)
+        np.fill_diagonal(d, np.inf)
+        assert float(st["p_rnn"][s]) == pytest.approx(d.min(1).max(), abs=1e-12)  # r_nn = max_i min_j r_ij
+    u = torch.randn(ctx.n_atoms, 3, generator=torch.Generator().manual_seed(0))
+    pu = pre.apply(st, lay, ctx, u)
+    off = 0
+    for s, a in enumerate(atoms):
+        rnn = float(st["p_rnn"][s])
+        p = float(st["p_mu"][s]) * _dense_metric(a, 3.0, rnn, 2 * rnn, 0.1)
+        assert np.allclose(p, p.T)
+        n = len(a)
+        assert np.allclose(pu[off:off + n].numpy(), p @ u[off:off + n].numpy(), atol=1e-12)
+        off += n
+    z = pre.solve(st, lay, ctx, pu)
+    assert torch.allclose(z, u, atol=1e-8)
+
+
+def test_cg_cap_warns():
+    """A CG solve stopped by max_iter above tol warns (the preconditioner is then approximate); one that converges
+    does not."""
+    import warnings
+
+    from turbomace import TurboMACEWarning
+    atoms = [vacancy((3, 2, 2), rattle=0.1, seed=4)]
+    ctx, lay = ctx_of(atoms)
+    q = torch.randn(ctx.n_atoms, 3, generator=torch.Generator().manual_seed(1))
+    for max_iter, warns in ((3, True), (1000, False)):
+        pre = Exp(solver="cg", tol=1e-12, max_iter=max_iter, mu=1.0)
+        st = pre.new_state(ctx.n_atoms, 1, ctx.positions)
+        pre._build(st, ctx)
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            z = pre.solve(st, lay, ctx, q)
+        hit = [w for w in rec if issubclass(w.category, TurboMACEWarning) and "max_iter=3" in str(w.message)]
+        assert bool(hit) == warns, [str(w.message) for w in rec]
+        if not warns:
+            assert torch.allclose(pre.apply(st, lay, ctx, z), q, atol=1e-9)
+
+
+def test_mu_probe_matches_eq14():
+    """The first step is the test displacement of eq. 15; mu then follows eq. 14 (checked with ASE forces)."""
+    a = vacancy((3, 2, 2), rattle=0.05)
+    ctx, lay = ctx_of([a])
+    opt = PreconLBFGS().fresh()
+    st = opt.new_state(len(a), 1, len(a), ctx.positions)
+    calc = _Calc()
+    b = a.copy()
+    b.calc = calc
+    f0 = torch.tensor(b.get_forces())
+    ctx.energy[:] = b.get_potential_energy()
+    x0 = ctx.positions.clone()
+    v = opt.step(st, lay, x0, f0, torch.ones(1, dtype=torch.bool), ctx=ctx)
+    rnn = float(st["p_rnn"][0])
+    L = np.linalg.norm(a.cell.array, axis=1)
+    assert np.allclose(v.numpy(), 1e-2 * rnn * np.sin(a.positions / L), atol=1e-14)
+    b.positions = a.positions + v.numpy()
+    f1 = b.get_forces()
+    ctx1 = StepContext(torch.tensor(b.positions), ctx.cell, ctx.pbc, ctx.system, len(a),
+                       torch.tensor([b.get_potential_energy()]))
+    opt.step(st, lay, ctx1.positions, torch.tensor(f1), torch.ones(1, dtype=torch.bool), ctx=ctx1)
+    vv = v.numpy()
+    p1 = _dense_metric(a, 3.0, rnn, 2 * rnn, 0.0)
+    mu = np.sum(vv * -(f1 - f0.numpy())) / np.sum(vv * (p1 @ vv))
+    assert mu > 0
+    assert float(st["p_mu"][0]) == pytest.approx(mu, rel=1e-6)
+
+
+# ---------------------------------------------------------------- minima against ASE
+
+@pytest.mark.parametrize("ours,theirs", [(PreconLBFGS, ASE_PreconLBFGS), (PreconFIRE, ASE_PreconFIRE)])
+def test_fixed_cell_minimum_matches_ase(ours, theirs):
+    a = vacancy((3, 2, 2), rattle=0.05)
+    ref, _ = ase_min(a, theirs)
+    for solver in ("direct", "cg"):
+        r = relax(a, LJModel(), optimizer=ours(precon=Exp(solver=solver)), cell=NoCell(), fmax=1e-4, steps=2000)
+        assert r.converged
+        assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-8
+        assert np.abs(unshift(ref.positions, r.atoms.positions)).max() < 2e-3
+
+
+def test_cluster_minimum_matches_ase():
+    from ase import Atoms
+
+    pos = bulk("Ar", "fcc", a=5.3, cubic=True).repeat((2, 2, 2)).positions
+    pos = pos[np.argsort(np.linalg.norm(pos - pos.mean(0), axis=1))[:13]]
+    a = Atoms("Ar13", positions=pos, cell=np.eye(3) * 30, pbc=False)
+    a.rattle(0.05, seed=1)
+    ref, _ = ase_min(a, ASE_PreconLBFGS)
+    r = relax(a, LJModel(), optimizer=PreconLBFGS(), cell=NoCell(), fmax=1e-4)
+    assert r.converged and abs(r.energy - ref.get_potential_energy()) < 1e-6
+
+
+def strained_vacancy():
+    a = vacancy((2, 2, 2), rattle=0.03)
+    a.set_cell(a.cell * 1.02, scale_atoms=True)
+    return a
+
+
+@lru_cache(maxsize=None)
+def ase_variable_cell():
+    return ase_min(strained_vacancy(), ASE_PreconLBFGS, cell=True, fmax=1e-5)[0]
+
+
+@pytest.mark.parametrize("ours", [PreconLBFGS, PreconFIRE])
+def test_variable_cell_minimum_matches_ase(ours):
+    a = strained_vacancy()
+    ref = ase_variable_cell()
+    r = relax(a, LJModel(), optimizer=ours(), cell=ExpCell(), fmax=1e-5, steps=3000)
+    assert r.converged
+    assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-8
+    assert np.abs(r.atoms.cell.lengths() - ref.cell.lengths()).max() < 2e-3
+    # and the plain optimiser's minimum
+    r2 = relax(a, LJModel(), optimizer=LBFGS(), cell=ExpCell(), fmax=1e-5)
+    assert abs(r.energy - r2.energy) / len(a) < 1e-8
+
+
+# ---------------------------------------------------------------- conditioning
+
+def test_fewer_steps_on_a_long_cell():
+    """On a 48 x 1 x 1 cell with a long-wavelength displacement the preconditioned optimisers need far fewer
+    evaluations than the plain ones (Packwood et al. Fig. 4), and reach the minimum."""
+    a = long_cell(48)
+    steps, energy = {}, {}
+    for opt in (LBFGS(), PreconLBFGS(), FIRE(), PreconFIRE()):
+        r = relax(a, LJModel(), optimizer=opt, cell=NoCell(), fmax=1e-4, steps=3000)
+        assert r.converged
+        steps[type(opt).__name__], energy[type(opt).__name__] = r.steps, r.energy
+    assert steps["PreconLBFGS"] <= 0.5 * steps["LBFGS"], steps
+    assert steps["PreconFIRE"] <= 0.6 * steps["FIRE"], steps
+    # the plain optimisers can stop on the soft long-wavelength mode, above the minimum
+    assert abs(energy["PreconLBFGS"] - energy["PreconFIRE"]) < 1e-5, energy
+    assert min(energy["LBFGS"], energy["FIRE"]) > max(energy["PreconLBFGS"], energy["PreconFIRE"]) - 1e-6, energy
+
+
+# ---------------------------------------------------------------- batching
+
+@pytest.mark.parametrize("opt", [PreconLBFGS(), PreconFIRE(), PreconLBFGS(precon=Exp(solver="cg"))])
+@pytest.mark.parametrize("variable", [False, True])
+def test_batch_and_refill_invariance(opt, variable):
+    structs = [vacancy((2, 2, 2), rattle=0.04, seed=1), vacancy((3, 2, 2), rattle=0.06, seed=2),
+               vacancy((2, 2, 2), a=5.4, rattle=0.05, seed=3)]
+    cell = ExpCell() if variable else NoCell()
+    alone = [relax(s, LJModel(), optimizer=opt, cell=cell, fmax=1e-4, steps=500) for s in structs]
+    for kw in ({}, {"max_systems": 2, "refill": "eager"}):
+        together = relax(structs, LJModel(), optimizer=opt, cell=cell, fmax=1e-4, steps=500, **kw)
+        for x, y in zip(alone, together):
+            assert x.converged and y.converged
+            assert x.steps == y.steps
+            assert abs(x.energy - y.energy) < 1e-10
+            assert np.abs(x.atoms.positions - y.atoms.positions).max() < 1e-7
+            assert np.abs(x.atoms.cell.array - y.atoms.cell.array).max() < 1e-7
+
+
+@pytest.mark.parametrize("cell", [ExpCell(hydrostatic_strain=True), ExpCell(constant_volume=True),
+                                  ExpCell(mask=[1, 1, 0, 0, 0, 1], pressure=0.002)])
+def test_constrained_cells_match_lbfgs(cell):
+    """The cell probe keeps a part under every constraint, so mu_c is a real estimate and the minimum is the
+    plain optimiser's."""
+    a = strained_vacancy()
+    a.set_cell(a.cell.array @ (np.eye(3) + 0.01 * np.array([[1, 0.3, 0], [0.3, -1, 0], [0, 0, 0.5]])),
+               scale_atoms=True)
+    ref = relax(a, LJModel(), optimizer=LBFGS(), cell=cell, fmax=1e-5, steps=3000)
+    for opt in (PreconLBFGS(), PreconFIRE()):
+        r = relax(a, LJModel(), optimizer=opt, cell=cell, fmax=1e-5, steps=3000)
+        assert r.converged
+        # the enthalpy is the objective (E alone moves with the volume inside the force threshold); the cell is
+        # defined up to a rotation
+        h, h_ref = (x.energy + cell.pressure * x.atoms.get_volume() for x in (r, ref))
+        assert abs(h - h_ref) / len(a) < 1e-8
+        par, par_ref = r.atoms.cell.cellpar(), ref.atoms.cell.cellpar()
+        assert np.abs(par[:3] - par_ref[:3]).max() < 2e-3 and np.abs(par[3:] - par_ref[3:]).max() < 0.02

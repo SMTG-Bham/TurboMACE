@@ -1,0 +1,162 @@
+[sx-thr fp32] n=1481040 oom None ms None MB RuntimeError('Kokkos ERROR: Cuda memory space failed to allocate 11.3 GiB (label="MH0 A1 forward state").')
+[sx-thr fp32] n=1233236 failed None ms None MB exit -6: [0x7fb0fc1e58b3] 
+[0x7fb0fc36b31e] 
+[0x7fb0fc36aecc] Py_RunMain
+[0x7fb0fc324de7] Py_BytesMain
+[0x7fb0fb38d865] __libc_start_main
+[0
+[sx-thr fp32] n=1125346 failed None ms None MB exit -6: [0x7f8d1d5368b3] 
+[0x7f8d1d6bc31e] 
+[0x7f8d1d6bbecc] Py_RunMain
+[0x7f8d1d675de7] Py_BytesMain
+[0x7f8d1c6de865] __libc_start_main
+[0
+[sx-thr fp32] n=1074994 failed None ms None MB exit -6: [0x7f79ed91d8b3] 
+[0x7f79edaa331e] 
+[0x7f79edaa2ecc] Py_RunMain
+[0x7f79eda5cde7] Py_BytesMain
+[0x7f79ecac5865] __libc_start_main
+[0
+MAX_ATOMS sx-thr fp32 1026895
+[sx-cap fp32] n=253265 ok 1217.9279867559671 ms 15436.0 MB 
+[sx-cap fp32] n=508070 ok 2352.088605053723 ms 30358.0 MB 
+[sx-cap fp32] n=1026895 ok 4846.415387000889 ms 60696.0 MB 
+[sx-cap fp32] n=2080880 oom None ms None MB RuntimeError('Kokkos ERROR: Cuda memory space failed to allocate 39.69 GiB (label="MH0 Phi1 forward state").')
+[sx-cap fp32] n=1481040 oom None ms None MB RuntimeError('Kokkos ERROR: Cuda memory space failed to allocate 11.3 GiB (label="MH0 A1 forward state").')
+[sx-cap fp32] n=1233236 failed None ms None MB exit -6: [0x7f74ac3bd8b3] 
+[0x7f74ac54331e] 
+[0x7f74ac542ecc] Py_RunMain
+[0x7f74ac4fcde7] Py_BytesMain
+[0x7f74ab565865] __libc_start_main
+[0
+[sx-cap fp32] n=1125346 failed None ms None MB exit -6: [0x7fae9fa4f8b3] 
+[0x7fae9fbd531e] 
+[0x7fae9fbd4ecc] Py_RunMain
+[0x7fae9fb8ede7] Py_BytesMain
+[0x7fae9ebf7865] __libc_start_main
+[0
+[sx-cap fp32] n=1074994 failed None ms None MB exit -6: [0x7f83b4e3a8b3] 
+[0x7f83b4fc031e] 
+[0x7f83b4fbfecc] Py_RunMain
+[0x7f83b4f79de7] Py_BytesMain
+[0x7f83b3fe2865] __libc_start_main
+[0
+MAX_ATOMS sx-cap fp32 1026895
+[mt-cueq fp32] n=20480 ok 1156.8829361349344 ms 27332.0 MB 
+[mt-cueq fp32] n=42000 ok 1535.7196982949972 ms 55862.0 MB 
+[mt-cueq fp32] n=84500 oom None ms None MB OutOfMemoryError('CUDA out of memory. Tried to allocate 1.61 GiB. GPU 0 has a total capacity of 79.25 GiB of which 592.69 MiB is free. Inclu
+[mt-cueq fp32] n=60835 ok 2225.40734289214 ms 79700.0 MB 
+[mt-cueq fp32] n=72000 oom None ms None MB OutOfMemoryError('CUDA out of memory. Tried to allocate 25.41 GiB. GPU 0 has a total capacity of 79.25 GiB of which 12.08 GiB is free. Inclu
+[mt-cueq fp32] n=66240 oom None ms None MB OutOfMemoryError('CUDA out of memory. Tried to allocate 23.38 GiB. GPU 0 has a total capacity of 79.25 GiB of which 17.41 GiB is free. Inclu
+[mt-cueq fp32] n=63480 oom None ms None MB OutOfMemoryError('CUDA out of memory. Tried to allocate 22.40 GiB. GPU 0 has a total capacity of 79.25 GiB of which 20.02 GiB is free. Inclu
+MAX_ATOMS mt-cueq fp32 60835
+[mt fp32] n=5000 ok 836.0641170293093 ms 40168.0 MB 
+[mt fp32] n=10140 ok 1682.899200823158 ms 75802.0 MB 
+[mt fp32] n=20480 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=14700 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=11830 ok 1710.7732519507408 ms 79040.0 MB 
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+[mt fp32] n=12675 oom None ms None MB RuntimeError('The following operation failed in the TorchScript interpreter.\nTraceback of TorchScript, serialized code (most recent call la
+srun: error: bear-pg0102u29a: task 0: Killed
+srun: Force Terminated StepId=60592734.244

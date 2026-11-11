@@ -1,135 +1,111 @@
-# Fast MACE inference with TurboMACE
+# TurboMACE
 
-<p class="hero-tagline">A standalone inference engine for MACE interatomic potentials: energy, forces and stress from a C++ engine on CPU, CUDA or the Apple GPU (Metal).</p>
+<p class="hero-tagline">Fast inference for MACE interatomic potentials: energies, forces and stress from a standalone C++ engine on CPUs, NVIDIA GPUs and Apple GPUs.</p>
 
-TurboMACE exports a trained [mace-torch](https://github.com/ACEsuit/mace) model once to a `.tmace` op program. A C++ engine then runs that program with hand-written backward passes, on the CPU (OpenMP and BLAS) or CUDA with fp64 or fp32 feature precision, or on an Apple GPU through Metal with fp32. You call it from Python directly, through an ASE calculator, as a torch-sim model, or as a torch autograd op.
-
-Start with {doc}`installation`, then follow the {doc}`workflow/index` from exporting a model to batched molecular dynamics. Short runnable scripts are collected under {doc}`examples/index`.
-
-## Why it is fast
-
-- Backward passes are written by hand, so forces and stress do not go through an autograd graph.
-- The radial network is evaluated from spline tables by default (`radial="spline"`), with an exact mode kept for validation.
-- On CUDA, each convolution layer and the symmetric contraction are specialised at load time with NVRTC, so paths, Clebsch-Gordan entries and component indices become compile-time constants and accumulators live in registers. Models that are too large for this, or that use the attention block's materialised weights, fall back to generic kernels automatically.
-- On Metal, the same model-specialised convolution and symmetric-contraction kernels are generated and compiled at run time, spline rows are stored interleaved for float4 loads, and the symmetric contraction shares its coefficient table between atoms through threadgroup memory.
-- Reductions are deterministic, so results repeat from run to run.
-
-On MACE-MP-medium (fp64, CPU) TurboMACE is 20-33 times faster than mace-torch for 64-1000 atoms; on an A100 it is 1.9-4.4 times faster than the symmetrix-xl 0.1.1 benchmark reference. These are indicative numbers from a single machine each; see {doc}`workflow/performance` for the tables and their caveats.
-
-## What it supports
+TurboMACE runs trained [mace-torch](https://github.com/ACEsuit/mace) models without PyTorch in the
+loop. You convert a model once to a `.tmace` file; the engine then evaluates it on the CPU, on CUDA
+(in fp64 or fp32) or on an Apple GPU through Metal (fp32). On top of the engine sit the tools you
+need for simulations: an ASE calculator, a torch-sim model, a differentiable PyTorch op, a LAMMPS
+pair style, and batched drivers for relaxation, molecular dynamics and global search that run many
+structures on one GPU at once.
 
 ```{mermaid}
-:alt: A mace-torch model is exported once to a .tmace file, which the C++ engine runs on CPU, CUDA or Metal, reached through the Python API, ASE calculator, torch-sim model or torch autograd op.
+:alt: A mace-torch model is converted once to a .tmace file. The C++ engine runs it on CPU, CUDA or Metal, and is used from Python, ASE, torch-sim, PyTorch, LAMMPS and the built-in relax, MD and search drivers.
 :align: center
 
 flowchart LR
-    M("mace-torch<br/>model") -->|turbomace-export| P[(".tmace<br/>program")]
-    P --> E("C++ engine<br/>CPU/CUDA: fp64 or fp32<br/>Metal: fp32")
-    E --> A("Python API")
-    E --> B("ASE calculator")
-    E --> C("torch-sim model")
-    E --> D("torch autograd op")
+    M("mace-torch<br/>.model") -->|turbomace-export| P[(".tmace")]
+    P --> E("C++ engine<br/>CPU · CUDA · Metal")
+    E --> A("Python API<br/>ASE · torch-sim · PyTorch")
+    E --> B("relax · md · search")
+    E --> C("LAMMPS")
 ```
 
-:::{list-table}
-:header-rows: 1
-
-* - Area
-  - Support
-* - Outputs
-  - Energy, forces, stress, optional per-atom energies
-* - Backends
-  - CPU (OpenMP, BLAS); CUDA (cuBLAS, NVRTC kernels); Metal (Apple GPUs: run-time compiled shaders, MPS GEMMs, zero-copy torch `mps` tensors)
-* - Precision
-  - `fp64` (default) or `fp32` on CPU/CUDA; Metal requires `fp32`. Resident MPS geometry and outputs are float32; host-array geometry and outputs are float64.
-* - Radial mode
-  - Spline tables (default, all backends); exact radial MLP (CPU only)
-* - Batching
-  - Several structures per call through `compute`, `compute_graph` and torch-sim
-* - Model features
-  - Charge and spin embeddings (`embedding_specs`)
-* - Not supported yet
-  - LAMMPS pair style, second derivatives, weight gradients
-:::
-
-## Quickstart
-
-```bash
-pip install -e .                                  # builds C++, CUDA if nvcc is found, Metal on macOS
-turbomace-export mace.model -o model.tmace        # needs torch + mace-torch, once
-```
+## A first calculation
 
 ```python
 import turbomace as tm
 from ase.build import bulk
 
-model = tm.load("model.tmace", device="cpu")      # or "cuda"
-res = model.compute(bulk("Cu", cubic=True) * (3, 3, 3), node_energy=True)
+model = tm.load("model.tmace", device="cpu")          # or "cuda", or "metal" with precision="fp32"
+res = model.compute(bulk("Cu", cubic=True) * (3, 3, 3))
 print(res["energy"], res["forces"].shape, res["stress"].shape)
 ```
 
-(The model must contain the elements you pass in; the example uses copper.
-Atomic numbers and any `elements=` preselection are validated before evaluation.)
+Here `model.tmace` is a model converted with `turbomace-export` that contains copper; see
+{doc}`getting-started/quickstart`.
 
-## Where to go next
+## What you can do
 
 ::::{grid} 1 2 2 3
 :gutter: 3
 
-:::{grid-item-card} User guide
-:link: workflow/index
+:::{grid-item-card} Get started
+:link: getting-started/index
 :link-type: doc
 
-Export a model, compute energies and forces, and use the ASE, torch-sim and torch front ends.
+Install TurboMACE, convert a model and run a calculation, a relaxation and a short MD run.
 :::
 
-:::{grid-item-card} Configuration
-:link: workflow/configuration
+:::{grid-item-card} Compute
+:link: guide/compute
 :link-type: doc
 
-Every load option, per-call option, adapter option, build option and environment variable.
+Energies, forces, stress and per-atom energies for one structure or a batch, on any device.
 :::
 
-:::{grid-item-card} Performance
-:link: workflow/performance
+:::{grid-item-card} Use it from your code
+:link: guide/interfaces
 :link-type: doc
 
-Run the benchmark suite, time GPU code correctly, and read the published tables.
+ASE calculator, torch-sim model, PyTorch autograd op, and the {doc}`LAMMPS plugin <guide/lammps>`.
 :::
 
-:::{grid-item-card} Validation
-:link: workflow/validation
+:::{grid-item-card} Relax and simulate
+:link: guide/relax
 :link-type: doc
 
-What is tested against mace-torch, the tolerances, and the behaviour contracts.
+Batched {doc}`relaxation <guide/relax>`, {doc}`molecular dynamics <guide/md>` and
+{doc}`global search <guide/search>` on one device.
 :::
 
-:::{grid-item-card} HPC
-:link: workflow/hpc
+:::{grid-item-card} Scale up
+:link: guide/large-systems
 :link-type: doc
 
-Build and run on BlueBEAR GPU nodes.
+Many GPUs for many structures, or one structure of up to billions of atoms across GPUs.
 :::
 
-:::{grid-item-card} API reference
+:::{grid-item-card} Reference
 :link: reference/index
 :link-type: doc
 
-Generated from the `turbomace` package docstrings.
+Every public function and class, all options and environment variables.
 :::
 ::::
 
+## Supported features
+
+| Area | Support |
+| --- | --- |
+| Outputs | Energy, forces, stress (virial), per-atom energies |
+| Devices | CPU (OpenMP, BLAS), NVIDIA GPUs (CUDA), Apple GPUs (Metal) |
+| Precision | fp64 or fp32 on CPU and CUDA; fp32 on Metal |
+| Models | MACE models exported from mace-torch, including multi-head models, charge/spin embeddings and polar models with long-range electrostatics (MACE-POLAR) |
+| Extras | D3(BJ) and D4 dispersion, constraints, several GPUs, domain decomposition |
+| Not provided | Training, gradients with respect to weights, second derivatives (Hessians) |
+
+How closely the results agree with mace-torch is described in {doc}`accuracy`, and typical speeds in
+{doc}`performance`.
+
 ```{toctree}
 :hidden:
-:maxdepth: 1
+:maxdepth: 2
 
-Installation <installation>
-User guide <workflow/index>
-Configuration <workflow/configuration>
-Performance <workflow/performance>
-Validation <workflow/validation>
-HPC <workflow/hpc>
-Examples <examples/index>
-API reference <reference/index>
+Getting started <getting-started/index>
+User guide <guide/index>
+Accuracy <accuracy>
+Performance <performance>
+Reference <reference/index>
 FAQ <faq>
 ```

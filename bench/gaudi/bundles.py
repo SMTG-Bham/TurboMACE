@@ -6,7 +6,7 @@ Compiles each kernel with ``tpc-clang -march=gaudi2 -S`` and reports, for its la
 (the edge loop of the conv kernels), the VLIW bundles including stall NOPs, the NOP-only bundles,
 the local-memory (VLM) and tensor loads and stores, and the vector MACs, multiplies and adds. On the
 conv receiver pass the bundle count predicts the measured time within 3% at 0.0243 ns/edge per bundle
-(about 1.7 G bundles/s on each of the 24 TPCs; docs/workflow/gaudi.md, E3 backward), which the
+(about 1.7 G bundles/s on each of the 24 TPCs; archive/reports/gaudi.md, E3 backward), which the
 ``predicted_ns_per_edge`` column uses. It assumes one loop iteration per edge.
 """
 

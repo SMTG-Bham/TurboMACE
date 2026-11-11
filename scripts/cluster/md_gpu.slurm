@@ -1,5 +1,5 @@
 #!/bin/bash
-# A100: batched MD (turbomace.md). Tests (tests/test_md.py, incl. the CUDA and foundation-model ones),
+# A100: batched MD (turbomace.md). Tests (tests/md/test_md.py, incl. the CUDA and foundation-model ones),
 # then bench/compare_md.py on the strained set (turbomace.md vs torch-sim + TurboMACE vs ASE + TurboMACE,
 # NVE / Langevin / Bussi) and bench/sweep_md.py (speed against size, incl. mace-torch through torch-sim
 # and ASE), at fp64 and fp32.
@@ -33,12 +33,7 @@ nvidia-smi -L
 echo "=== models"
 MODELS=${TM_MODEL_DIR:-$PWD/build/models}
 mkdir -p "$MODELS" build/jobs bench/results
-fetch() {  # fetch <mace_mp name> <file>: save the raw mace-torch model once
-    [ -f "$2" ] || python -c "
-import sys, torch
-from mace.calculators import mace_mp
-torch.save(mace_mp(model=sys.argv[1], return_raw_model=True), sys.argv[2])" "$1" "$2" || echo "could not fetch $1"
-}
+source "$ROOT/scripts/cluster/fetch_model.sh"
 fetch medium "$MODELS/mace-mp-0-medium.model"
 fetch medium-omat-0 "$MODELS/mace-omat-0-medium.model"
 export TM_QUAL_CHECKPOINT=${TM_QUAL_CHECKPOINT:-$MODELS/mace-mp-0-medium.model}
@@ -50,7 +45,7 @@ stage() { [[ $STAGES == *",$1,"* ]]; }
 
 if stage tests; then
     echo "=== tests"
-    $RUN -m pytest -q -W ignore -p no:cacheprovider tests/test_md.py tests/test_compare_benchmarks.py -k "md" -rs
+    $RUN -m pytest -q -W ignore -p no:cacheprovider tests/md/test_md.py tests/bench/test_compare_benchmarks.py -k "md" -rs
 fi
 
 if stage compare; then

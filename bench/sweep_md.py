@@ -73,7 +73,7 @@ def main(argv=None):
     import torch
 
     from bench.compare_common import environment, load_mace_model, table, write_json
-    from bench.compare_md import TS_INTEGRATORS
+    from bench.md_common import ase_dynamics, torchsim_md_options, turbomace_ensemble
     from bench.compare_relax import model_factory
     from bench.sweep_relax import structures_of
 
@@ -90,8 +90,8 @@ def main(argv=None):
     log_intervals = [int(x) for x in args.log_interval.split(",")]
     skins = [float(x) for x in args.skin.split(",")]
     sizes = [int(s) for s in args.sizes.split(",")] + ([int(s) for s in LARGE.split(",")] if args.large else [])
-    md_kw = dict(ensemble=args.ensemble, temperature=args.temperature, timestep=args.timestep,
-                 friction=args.friction, tau=args.tau, seed=args.seed)
+    md_kw = dict(ensemble=turbomace_ensemble(args.ensemble, args.friction, args.tau), temperature=args.temperature,
+                 timestep=args.timestep, seed=args.seed)
     rows = []
 
     def sync():
@@ -101,33 +101,24 @@ def main(argv=None):
     def ts_integrate(structs, model):
         import torch_sim as ts
 
-        kw = {"gamma": args.friction * 1e3} if args.ensemble == "nvt_langevin" else \
-            {"tau": args.tau * 1e-3} if args.ensemble == "nvt_bussi" else {}
+        kw = torchsim_md_options(args.ensemble, args.timestep, args.friction, args.tau)
         t = time.perf_counter()
-        ts.integrate(structs, model, integrator=getattr(ts.Integrator, TS_INTEGRATORS[args.ensemble]),
-                     n_steps=args.steps, temperature=args.temperature, timestep=args.timestep * 1e-3,
+        ts.integrate(structs, model, n_steps=args.steps, temperature=args.temperature,
                      autobatcher=dev == "cuda", **kw)
         sync()
         return time.perf_counter() - t
 
     def ase_loop(structs, calc):
-        from ase import units
-        from ase.md.bussi import Bussi
-        from ase.md.langevin import Langevin
         from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
-        from ase.md.verlet import VelocityVerlet
 
-        dt = args.timestep * units.fs
         t = time.perf_counter()
         for i, a in enumerate(structs):
             b = a.copy()
             b.calc = calc
             MaxwellBoltzmannDistribution(b, temperature_K=args.temperature, rng=np.random.default_rng([args.seed, i]))
             rng = np.random.default_rng([args.seed, i, 1])
-            dyn = (VelocityVerlet(b, timestep=dt) if args.ensemble == "nve" else
-                   Langevin(b, timestep=dt, temperature_K=args.temperature, friction=args.friction / units.fs, rng=rng)
-                   if args.ensemble == "nvt_langevin" else
-                   Bussi(b, timestep=dt, temperature_K=args.temperature, taut=args.tau * units.fs, rng=rng))
+            dyn = ase_dynamics(b, args.ensemble, timestep=args.timestep, temperature=args.temperature,
+                               friction=args.friction, tau=args.tau, rng=rng)
             dyn.run(args.steps)
         return time.perf_counter() - t
 

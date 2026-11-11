@@ -1,0 +1,147 @@
+diff --git a/cpp/src/cpu/conv_host.hpp b/cpp/src/cpu/conv_host.hpp
+index 415a31b..1600749 100644
+--- a/cpp/src/cpu/conv_host.hpp
++++ b/cpp/src/cpu/conv_host.hpp
+@@ -10,6 +10,7 @@
+ // compile-time constant for the common widths) then run over pairs, grouped by output component
+ // so that each output row is read and written once per edge and instruction.
+ #include <algorithm>
++#include <atomic>
+ #include <cstdint>
+ #include <cstdlib>
+ #include <cstring>
+@@ -17,6 +18,7 @@
+ #include <string>
+ 
+ #include "ops_common.hpp"
++#include "turbomace/env.hpp"
+ #include "simd.hpp"
+ 
+ namespace turbomace {
+@@ -35,7 +37,8 @@ struct WeightSource {
+   }
+   inline void get(const Graph& g, int64_t e, real* w, real* dw) const {
+     if (R) {
+-      R->eval(g, e, col0, ncol, w, dw);
++      static const bool hack = std::getenv("TM_HACK_W") != nullptr;
++      R->eval(g, hack ? (e & 7) : e, col0, ncol, w, dw);
+     } else {
+       std::memcpy(w, V->data.data() + e * V->cols + col0, size_t(ncol) * sizeof(real));
+       if (dw) std::fill(dw, dw + ncol, real(0));
+@@ -148,6 +151,11 @@ struct Instr {
+   std::vector<int32_t> mm_ptr, mm_pairs;  // pair ids with input component m1: mm_pairs[mm_ptr[m1]..)
+ };
+ 
++#include <x86intrin.h>
++inline std::atomic<unsigned long long> g_cyc[8];
++inline thread_local unsigned long long t_cyc[8];
++struct CycT { unsigned long long t; int k; CycT(int k_):t(__rdtsc()),k(k_){} ~CycT(){ t_cyc[k] += __rdtsc()-t;} };
++inline void cyc_flush() { for (int i = 0; i < 8; ++i) { g_cyc[i].fetch_add(t_cyc[i]); t_cyc[i] = 0; } }
+ struct ConvOp : Op {
+   Irreps ir_in, ir_out;
+   std::vector<Instr> ins;
+@@ -365,6 +373,11 @@ struct ConvOp : Op {
+   }
+ 
+   void forward(Engine& eng, const Graph& g) override {
++    for (auto& c : g_cyc) c = 0;
++    fwd_dispatch(eng, g);
++    if (env_flag("TM_DEBUG")) fprintf(stderr, "conv fwd cycles/edge: weights %.0f pairT %.0f hw %.0f acc %.0f\n", double(g_cyc[0]) / g.E, double(g_cyc[1]) / g.E, double(g_cyc[2]) / g.E, double(g_cyc[3]) / g.E);
++  }
++  void fwd_dispatch(Engine& eng, const Graph& g) {
+     switch (C) {
+       case 128: return forward_impl<128>(eng, g);
+       case 64: return forward_impl<64>(eng, g);
+@@ -386,6 +399,10 @@ struct ConvOp : Op {
+   void forward_impl(Engine& eng, const Graph& g) {
+     const int64_t N = g.N;
+     const int64_t Cn = CC ? CC : C;
++    if (env_flag("TM_DEBUG")) {
++      fprintf(stderr, "conv: N=%lld E=%lld C=%lld wncol=%lld ninstr=%zu pairs=%lld\n", (long long)N, (long long)g.E, (long long)C, (long long)wncol, ins.size(), (long long)n_pairs_total);
++      for (auto& I : ins) fprintf(stderr, "  in_blk %d out_blk %d d1 %d d2 %d pairs %zu triples %zu\n", I.in_block, I.out_block, I.d1, I.d2, I.pM.size(), I.tm2.size());
++    }
+     const real* H = eng.val(in[0]).data.data();
+     const Value& Yv = eng.val(in[1]);
+     const WeightSource R(eng, in[2], wcol0, wncol);
+@@ -402,7 +419,7 @@ struct ConvOp : Op {
+       hw.resize(size_t(max_d1 * Cn));
+       Tb.resize(size_t(n_pairs_total));
+       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+-        R.get(g, e, w.p, nullptr);
++        { CycT c0(0); R.get(g, e, w.p, nullptr); }
+         const real* Y = Yv.data.data() + e * nY;
+         const int64_t s = g.sender[e];
+         for (size_t ii = 0; ii < ins.size(); ++ii) {
+@@ -412,13 +429,15 @@ struct ConvOp : Op {
+           const real* hb = H + N * Bi.off + s * I.d1 * Cn;
+           const real* __restrict wb = w.p + (I.w_off - wcol0);
+           real* T = Tb.p + t_off[ii];
+-          pair_T(I, Y, T);
++          { CycT c1(1); pair_T(I, Y, T); }
++          { CycT c2(2);
+           for (int m1 = 0; m1 < I.d1; ++m1) {
+             if (I.mm_ptr[m1] == I.mm_ptr[m1 + 1]) continue;
+             const real* __restrict h = hb + m1 * Cn;
+             real* __restrict x = hw.p + m1 * Cn;
+             for (int64_t u = 0; u < Cn; ++u) x[u] = h[u] * wb[u];
+-          }
++          } }
++          CycT c3(3);
+           real* ab = acc.p + Bo.off;
+           const int ng = int(I.grp_M.size());
+           for (int gi = 0; gi < ng; ++gi) {
+@@ -454,6 +473,7 @@ struct ConvOp : Op {
+         const int64_t w_ = ir_out.block_dim(int(b));
+         std::memcpy(O + N * Bo.off + n * w_, acc.p + Bo.off, w_ * sizeof(real));
+       }
++      cyc_flush();
+     }
+   }
+ 
+diff --git a/cpp/src/cpu/radial_host.hpp b/cpp/src/cpu/radial_host.hpp
+index 31eedc9..4fd7583 100644
+--- a/cpp/src/cpu/radial_host.hpp
++++ b/cpp/src/cpu/radial_host.hpp
+@@ -15,6 +15,7 @@
+ #include <unistd.h>
+ 
+ #include "ops_common.hpp"
++#include "simd.hpp"
+ #include "turbomace/env.hpp"
+ 
+ namespace turbomace {
+@@ -1134,6 +1135,34 @@ struct RadialOp : Op, RadialFn {
+     const real* B = T + n_out;
+     const real* C = T + 2 * n_out;
+     const real* D = T + 3 * n_out;
++    if constexpr (std::is_same_v<O, real>) {
++      // explicit SIMD, one pass over the four coefficient rows (TM_SPLINE_SIMD=0: the plain loops, A/B)
++      using V = simd::Vec<real>;
++      constexpr int W = V::W;
++      static const bool simd_on = [] { const char* v = std::getenv("TM_SPLINE_SIMD"); return !(v && v[0] == '0'); }();
++      if (simd_on) {
++        const auto tv = simd::splat<real>(t), t2 = simd::splat<real>(real(2)), t3 = simd::splat<real>(real(3)) * tv,
++                   ihv = simd::splat<real>(ih);
++        int64_t c = 0;
++        if (dout) {
++          for (; c + W <= ncol; c += W) {
++            const auto a = simd::load(A + c), b = simd::load(B + c), cc = simd::load(C + c), d = simd::load(D + c);
++            simd::store(out + c, a + tv * (b + tv * (cc + tv * d)));
++            simd::store(dout + c, (b + tv * (t2 * cc + t3 * d)) * ihv);
++          }
++        } else {
++          for (; c + W <= ncol; c += W) {
++            const auto a = simd::load(A + c), b = simd::load(B + c), cc = simd::load(C + c), d = simd::load(D + c);
++            simd::store(out + c, a + tv * (b + tv * (cc + tv * d)));
++          }
++        }
++        for (; c < ncol; ++c) {
++          out[c] = A[c] + t * (B[c] + t * (C[c] + t * D[c]));
++          if (dout) dout[c] = (B[c] + t * (2 * C[c] + 3 * t * D[c])) * ih;
++        }
++        return;
++      }
++    }
+     for (int64_t c = 0; c < ncol; ++c) out[c] = A[c] + t * (B[c] + t * (C[c] + t * D[c]));
+     if (dout)
+       for (int64_t c = 0; c < ncol; ++c) dout[c] = (B[c] + t * (2 * C[c] + 3 * t * D[c])) * ih;

@@ -1,0 +1,68 @@
+=== /rds/projects/s/scanlodo-sse-workflows/TurboMACE/models/off_small.tmace:cuda:fp32:8 WT=nodes rc=0 N=2560 E=78848 median=3.09 ms  opsum=2.99
+   TOTAL                             2.993 ms 100.1%
+   bwd conv                          0.722 ms  24.1%
+   conv recv pass                    0.444 ms  14.8%
+   fwd linear                        0.262 ms   8.8%
+   conv send pass                    0.255 ms   8.5%
+   fwd conv                          0.254 ms   8.5%
+   bwd linear                        0.253 ms   8.5%
+   bwd elem_linear                   0.191 ms   6.4%
+   fwd elem_linear                   0.188 ms   6.3%
+   bwd final                         0.099 ms   3.3%
+   fwd symcon                        0.085 ms   2.8%
+   bwd symcon                        0.082 ms   2.7%
+   geom                              0.052 ms   1.7%
+   bwd add                           0.016 ms   0.6%
+   fwd energy                        0.015 ms   0.5%
+   bwd init                          0.012 ms   0.4%
+=== /rds/projects/s/scanlodo-sse-workflows/TurboMACE/models/off_small.tmace:cuda:fp32:8 WT=nodes rc=0 N=2560 E=78848 median=3.04 ms  opsum=2.94
+   TOTAL                             2.946 ms 100.1%
+   bwd conv                          0.722 ms  24.5%
+   conv recv pass                    0.443 ms  15.1%
+   fwd linear                        0.263 ms   8.9%
+   conv send pass                    0.256 ms   8.7%
+   bwd linear                        0.253 ms   8.6%
+   fwd conv                          0.252 ms   8.6%
+   bwd elem_linear                   0.192 ms   6.5%
+   fwd elem_linear                   0.187 ms   6.4%
+   bwd final                         0.098 ms   3.3%
+   bwd symcon                        0.073 ms   2.5%
+   geom                              0.051 ms   1.7%
+   fwd symcon                        0.048 ms   1.6%
+   bwd add                           0.017 ms   0.6%
+   fwd energy                        0.015 ms   0.5%
+   bwd init                          0.012 ms   0.4%
+=== /rds/projects/s/scanlodo-sse-workflows/TurboMACE/models/off_small.tmace:cuda:fp32:8 WT=nodes rc=0 N=2560 E=78848 median=3.09 ms  opsum=3.00
+   TOTAL                             2.998 ms 100.1%
+   bwd conv                          0.722 ms  24.1%
+   conv recv pass                    0.444 ms  14.8%
+   fwd linear                        0.263 ms   8.8%
+   conv send pass                    0.256 ms   8.5%
+   bwd linear                        0.253 ms   8.5%
+   fwd conv                          0.252 ms   8.4%
+   bwd elem_linear                   0.193 ms   6.4%
+   fwd elem_linear                   0.189 ms   6.3%
+   bwd final                         0.099 ms   3.3%
+   fwd symcon                        0.085 ms   2.8%
+   bwd symcon                        0.081 ms   2.7%
+   geom                              0.052 ms   1.7%
+   bwd add                           0.017 ms   0.6%
+   fwd energy                        0.015 ms   0.5%
+   bwd init                          0.012 ms   0.4%
+=== /rds/projects/s/scanlodo-sse-workflows/TurboMACE/models/off_small.tmace:cuda:fp32:8 WT=nodes rc=0 N=2560 E=78848 median=3.15 ms  opsum=2.94
+   TOTAL                             2.947 ms 100.1%
+   bwd conv                          0.721 ms  24.5%
+   conv recv pass                    0.443 ms  15.1%
+   fwd linear                        0.263 ms   8.9%
+   conv send pass                    0.255 ms   8.7%
+   fwd conv                          0.253 ms   8.6%
+   bwd linear                        0.253 ms   8.6%
+   bwd elem_linear                   0.192 ms   6.5%
+   fwd elem_linear                   0.188 ms   6.4%
+   bwd final                         0.098 ms   3.3%
+   bwd symcon                        0.073 ms   2.5%
+   geom                              0.054 ms   1.8%
+   fwd symcon                        0.048 ms   1.6%
+   bwd add                           0.016 ms   0.6%
+   fwd energy                        0.014 ms   0.5%
+   bwd init                          0.012 ms   0.4%

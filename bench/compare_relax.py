@@ -38,6 +38,15 @@ TOOLS = ("turbomace", "torchsim")
 TS_OPTIMIZERS = {"fire": "fire", "lbfgs": "lbfgs", "bfgs": "bfgs"}  # torch-sim has no FIRE 2.0 / ABC-FIRE
 
 
+def turbomace_relax_args(opt, variable_cell):
+    """``optimizer`` and ``cell`` objects of turbomace.relax for a benchmark label (``lbfgs``, ``fire``, ``fire2``,
+    ``abc_fire``, ``bfgs``) and a fixed or variable cell."""
+    from turbomace.relax import ExpCell, NoCell
+    from turbomace.relax.optimizers import make_optimizer
+
+    return dict(optimizer=make_optimizer(opt), cell=ExpCell() if variable_cell else NoCell())
+
+
 def build_parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--model", default="synthetic:small",
@@ -153,7 +162,7 @@ def run_turbomace(structures, tm, opt, cell, refill, max_atoms, args):
     from turbomace.relax import relax
 
     t = time.perf_counter()
-    res, st = relax(structures, tm, optimizer=opt, fmax=args.fmax, steps=args.steps, relax_cell=cell,
+    res, st = relax(structures, tm, **turbomace_relax_args(opt, cell), fmax=args.fmax, steps=args.steps,
                     refill=refill, max_atoms=max_atoms, return_stats=True)
     wall = time.perf_counter() - t
     import numpy as np

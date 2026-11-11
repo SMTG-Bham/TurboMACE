@@ -1,0 +1,310 @@
+mpa0.tmace cuda fp64 n=6: median call 7.866 ms (profiled)
+  TOTAL                               11.222 ms
+  bwd conv                             3.859 ms
+  conv recv pass                       2.142 ms
+  conv send pass                       1.694 ms
+  fwd conv                             1.623 ms
+  fwd linear                           0.385 ms
+  bwd linear                           0.346 ms
+  bwd symcon                           0.181 ms
+  fwd elem_linear                      0.153 ms
+  bwd elem_linear                      0.145 ms
+  bwd final                            0.134 ms
+  fwd symcon                           0.114 ms
+  bwd node_div                         0.096 ms
+  geom                                 0.071 ms
+  fwd node_div                         0.053 ms
+  bwd edge_sum                         0.031 ms
+  fwd edge_sum                         0.029 ms
+  bwd zbl                              0.026 ms
+  fwd zbl                              0.024 ms
+  fwd energy                           0.018 ms
+  bwd add                              0.016 ms
+  bwd energy                           0.015 ms
+  bwd init                             0.014 ms
+  bwd act                              0.010 ms
+  fwd embed                            0.008 ms
+  sys_energy                           0.008 ms
+  fwd act                              0.008 ms
+  fwd add                              0.008 ms
+  bwd radial                           0.003 ms
+  fwd radial                           0.003 ms
+ 
+mpa0.tmace cuda fp32 n=6: median call 4.762 ms (profiled)
+  TOTAL                                6.055 ms
+  bwd conv                             1.761 ms
+  conv recv pass                       0.932 ms
+  conv send pass                       0.806 ms
+  fwd conv                             0.751 ms
+  bwd linear                           0.388 ms
+  fwd linear                           0.385 ms
+  bwd elem_linear                      0.182 ms
+  fwd elem_linear                      0.169 ms
+  bwd final                            0.122 ms
+  bwd symcon                           0.111 ms
+  fwd symcon                           0.079 ms
+  bwd node_div                         0.067 ms
+  geom                                 0.050 ms
+  fwd node_div                         0.038 ms
+  bwd edge_sum                         0.031 ms
+  fwd edge_sum                         0.029 ms
+  bwd zbl                              0.026 ms
+  fwd zbl                              0.024 ms
+  fwd energy                           0.017 ms
+  bwd add                              0.015 ms
+  bwd energy                           0.015 ms
+  bwd init                             0.012 ms
+  bwd act                              0.010 ms
+  sys_energy                           0.008 ms
+  fwd embed                            0.008 ms
+  fwd act                              0.007 ms
+  fwd add                              0.007 ms
+  fwd radial                           0.003 ms
+  bwd radial                           0.003 ms
+ 
+mpa0.tmace cpu fp64 n=5: median call 100.951 ms (profiled)
+  bwd conv                            49.677 ms
+  fwd conv                            17.758 ms
+  fwd linear                           9.918 ms
+  bwd symcon                           7.165 ms
+  bwd linear                           2.884 ms
+  fwd symcon                           2.782 ms
+  fwd elem_linear                      2.003 ms
+  bwd elem_linear                      1.303 ms
+  bwd zbl                              0.733 ms
+  fwd zbl                              0.689 ms
+  bwd node_div                         0.441 ms
+  fwd node_div                         0.375 ms
+  bwd edge_sum                         0.166 ms
+  fwd edge_sum                         0.146 ms
+  bwd add                              0.017 ms
+  bwd act                              0.013 ms
+  fwd act                              0.013 ms
+  fwd add                              0.013 ms
+  fwd embed                            0.010 ms
+  fwd energy                           0.003 ms
+  bwd energy                           0.001 ms
+  fwd radial                           0.000 ms
+  bwd radial                           0.000 ms
+ 
+mpa0.tmace cpu fp32 n=5: median call 55.334 ms (profiled)
+  bwd conv                            27.244 ms
+  fwd conv                             9.724 ms
+  bwd symcon                           3.547 ms
+  fwd linear                           2.673 ms
+  bwd linear                           1.728 ms
+  fwd symcon                           1.432 ms
+  fwd elem_linear                      1.244 ms
+  bwd elem_linear                      1.018 ms
+  bwd zbl                              0.738 ms
+  fwd zbl                              0.695 ms
+  bwd node_div                         0.324 ms
+  bwd edge_sum                         0.158 ms
+  fwd node_div                         0.141 ms
+  fwd edge_sum                         0.133 ms
+  bwd add                              0.011 ms
+  bwd act                              0.008 ms
+  fwd add                              0.008 ms
+  fwd act                              0.007 ms
+  fwd embed                            0.005 ms
+  fwd energy                           0.003 ms
+  bwd energy                           0.001 ms
+  fwd radial                           0.000 ms
+  bwd radial                           0.000 ms
+ 
+dens.tmace cuda fp64 n=6: median call 7.549 ms (profiled)
+  TOTAL                               10.843 ms
+  bwd conv                             3.747 ms
+  conv recv pass                       2.085 ms
+  conv send pass                       1.639 ms
+  fwd conv                             1.523 ms
+  fwd linear                           0.385 ms
+  bwd linear                           0.350 ms
+  bwd symcon                           0.177 ms
+  fwd elem_linear                      0.154 ms
+  bwd elem_linear                      0.145 ms
+  bwd final                            0.134 ms
+  fwd symcon                           0.114 ms
+  bwd node_div                         0.097 ms
+  geom                                 0.070 ms
+  fwd node_div                         0.054 ms
+  bwd edge_sum                         0.032 ms
+  fwd edge_sum                         0.029 ms
+  bwd add                              0.016 ms
+  fwd energy                           0.015 ms
+  bwd init                             0.014 ms
+  bwd energy                           0.012 ms
+  bwd act                              0.010 ms
+  sys_energy                           0.009 ms
+  fwd embed                            0.008 ms
+  fwd add                              0.008 ms
+  fwd act                              0.007 ms
+  fwd radial                           0.003 ms
+  bwd radial                           0.003 ms
+ 
+dens.tmace cuda fp32 n=6: median call 4.571 ms (profiled)
+  TOTAL                                5.839 ms
+  bwd conv                             1.704 ms
+  conv recv pass                       0.914 ms
+  conv send pass                       0.767 ms
+  fwd conv                             0.697 ms
+  bwd linear                           0.386 ms
+  fwd linear                           0.383 ms
+  bwd elem_linear                      0.181 ms
+  fwd elem_linear                      0.174 ms
+  bwd final                            0.129 ms
+  bwd symcon                           0.110 ms
+  fwd symcon                           0.078 ms
+  bwd node_div                         0.066 ms
+  geom                                 0.050 ms
+  fwd node_div                         0.041 ms
+  bwd edge_sum                         0.031 ms
+  fwd edge_sum                         0.028 ms
+  bwd add                              0.015 ms
+  fwd energy                           0.015 ms
+  bwd energy                           0.012 ms
+  bwd init                             0.012 ms
+  bwd act                              0.009 ms
+  sys_energy                           0.008 ms
+  fwd embed                            0.008 ms
+  fwd add                              0.007 ms
+  fwd act                              0.006 ms
+  fwd radial                           0.003 ms
+  bwd radial                           0.003 ms
+ 
+dens.tmace cpu fp64 n=5: median call 90.545 ms (profiled)
+  bwd conv                            46.935 ms
+  fwd conv                            16.684 ms
+  bwd symcon                           7.064 ms
+  fwd linear                           4.998 ms
+  bwd linear                           2.797 ms
+  fwd symcon                           2.777 ms
+  fwd elem_linear                      2.002 ms
+  bwd elem_linear                      1.354 ms
+  bwd node_div                         0.387 ms
+  fwd node_div                         0.322 ms
+  bwd edge_sum                         0.147 ms
+  fwd edge_sum                         0.134 ms
+  bwd add                              0.018 ms
+  fwd add                              0.013 ms
+  fwd embed                            0.009 ms
+  bwd act                              0.008 ms
+  fwd act                              0.008 ms
+  fwd energy                           0.003 ms
+  bwd energy                           0.001 ms
+  fwd radial                           0.000 ms
+  bwd radial                           0.000 ms
+ 
+dens.tmace cpu fp32 n=5: median call 52.366 ms (profiled)
+  bwd conv                            26.236 ms
+  fwd conv                             9.091 ms
+  bwd symcon                           3.569 ms
+  fwd linear                           2.636 ms
+  bwd linear                           1.730 ms
+  fwd symcon                           1.534 ms
+  fwd elem_linear                      1.279 ms
+  bwd elem_linear                      1.020 ms
+  bwd node_div                         0.318 ms
+  bwd edge_sum                         0.149 ms
+  fwd edge_sum                         0.128 ms
+  fwd node_div                         0.122 ms
+  bwd add                              0.012 ms
+  fwd add                              0.008 ms
+  bwd act                              0.006 ms
+  fwd act                              0.006 ms
+  fwd embed                            0.006 ms
+  fwd energy                           0.002 ms
+  bwd energy                           0.001 ms
+  fwd radial                           0.000 ms
+  bwd radial                           0.000 ms
+ 
+res.tmace cuda fp64 n=6: median call 7.064 ms (profiled)
+  TOTAL                               10.400 ms
+  bwd conv                             3.734 ms
+  conv recv pass                       2.057 ms
+  conv send pass                       1.653 ms
+  fwd conv                             1.516 ms
+  fwd linear                           0.384 ms
+  bwd linear                           0.349 ms
+  bwd symcon                           0.180 ms
+  bwd final                            0.133 ms
+  fwd symcon                           0.115 ms
+  geom                                 0.069 ms
+  fwd elem_linear                      0.053 ms
+  bwd add                              0.032 ms
+  bwd elem_linear                      0.025 ms
+  fwd add                              0.019 ms
+  bwd init                             0.015 ms
+  fwd energy                           0.015 ms
+  bwd energy                           0.012 ms
+  bwd act                              0.010 ms
+  sys_energy                           0.008 ms
+  fwd embed                            0.008 ms
+  fwd act                              0.007 ms
+  fwd radial                           0.003 ms
+  bwd radial                           0.003 ms
+ 
+res.tmace cuda fp32 n=6: median call 4.138 ms (profiled)
+  TOTAL                                5.450 ms
+  bwd conv                             1.711 ms
+  conv recv pass                       0.915 ms
+  conv send pass                       0.773 ms
+  fwd conv                             0.685 ms
+  bwd linear                           0.389 ms
+  fwd linear                           0.386 ms
+  bwd final                            0.129 ms
+  bwd symcon                           0.109 ms
+  fwd symcon                           0.079 ms
+  fwd elem_linear                      0.066 ms
+  geom                                 0.050 ms
+  bwd elem_linear                      0.035 ms
+  bwd add                              0.029 ms
+  fwd add                              0.017 ms
+  fwd energy                           0.015 ms
+  bwd init                             0.012 ms
+  bwd energy                           0.012 ms
+  bwd act                              0.010 ms
+  sys_energy                           0.008 ms
+  fwd embed                            0.007 ms
+  fwd act                              0.007 ms
+  fwd radial                           0.003 ms
+  bwd radial                           0.003 ms
+ 
+res.tmace cpu fp64 n=5: median call 87.437 ms (profiled)
+  bwd conv                            47.906 ms
+  fwd conv                            16.598 ms
+  bwd symcon                           7.006 ms
+  fwd linear                           4.657 ms
+  bwd linear                           3.139 ms
+  fwd symcon                           2.727 ms
+  fwd elem_linear                      0.584 ms
+  bwd add                              0.155 ms
+  bwd elem_linear                      0.135 ms
+  fwd add                              0.070 ms
+  bwd act                              0.008 ms
+  fwd act                              0.007 ms
+  fwd embed                            0.007 ms
+  fwd energy                           0.004 ms
+  bwd energy                           0.001 ms
+  fwd radial                           0.000 ms
+  bwd radial                           0.000 ms
+ 
+res.tmace cpu fp32 n=5: median call 50.325 ms (profiled)
+  bwd conv                            26.526 ms
+  fwd conv                             9.077 ms
+  bwd symcon                           3.618 ms
+  fwd linear                           2.466 ms
+  bwd linear                           2.071 ms
+  fwd symcon                           1.566 ms
+  fwd elem_linear                      0.356 ms
+  bwd add                              0.109 ms
+  bwd elem_linear                      0.094 ms
+  fwd add                              0.035 ms
+  bwd act                              0.006 ms
+  fwd act                              0.005 ms
+  fwd embed                            0.005 ms
+  fwd energy                           0.002 ms
+  bwd energy                           0.001 ms
+  fwd radial                           0.000 ms
+  bwd radial                           0.000 ms
+ 

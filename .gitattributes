@@ -1,0 +1,11 @@
+# The checkout is shared between Windows (core.autocrlf=true) and Linux nodes: keep LF in the
+# working tree everywhere, or shell scripts break on the cluster.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.npz binary
+*.npy binary
+*.bin binary
+*.png binary
+*.pdf binary
+*.tmace binary
+*.model binary

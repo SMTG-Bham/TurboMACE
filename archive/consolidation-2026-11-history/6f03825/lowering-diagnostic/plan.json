@@ -1,0 +1,24 @@
+{
+  "order": [
+    "original",
+    "canonical",
+    "oldlower",
+    "oldlower",
+    "canonical",
+    "original"
+  ],
+  "affinity": [
+    0,
+    2,
+    4,
+    6
+  ],
+  "config": "/home/louie/skunkworks/TurboMACE/build/consolidation/old-lower-diagnostic/cpu512.json",
+  "config_sha256": "c6e36740631ee596425da1d3529a684f678559410a76bb07084df2d811f042d2",
+  "coordinator_sha256": "cc00144c730524d99f595aad68d23543353c7816150c7dd8b8913279d226d2f7",
+  "packages": {
+    "original": "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu",
+    "canonical": "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu",
+    "oldlower": "/home/louie/skunkworks/TurboMACE/build/consolidation/old-lower-diagnostic/candidate-package-cpu-old-lower"
+  }
+}

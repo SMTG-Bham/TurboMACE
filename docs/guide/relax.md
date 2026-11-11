@@ -1,0 +1,185 @@
+# Structure relaxation
+
+`turbomace.relax.relax` relaxes many structures at once on the model's device: positions only, or
+positions and cell. It drives the engine directly, without ASE or torch-sim in the loop, and needs
+PyTorch. On a GPU, hundreds of small structures relax in about the time one takes.
+
+```python
+import turbomace as tm
+from ase.build import bulk
+from turbomace.relax import relax, LBFGS, ExpCell
+
+model = tm.load("model.tmace", device="cpu")          # "cuda" for a GPU
+
+structures = []
+for i, a0 in enumerate((3.5, 3.6, 3.7, 3.8)):
+    atoms = bulk("Cu", cubic=True, a=a0) * (2, 2, 2)
+    atoms.rattle(0.05, seed=i)
+    structures.append(atoms)
+
+results = relax(structures, model, optimizer=LBFGS(), cell=ExpCell(), fmax=0.01)
+for r in results:
+    print(r.converged, r.steps, r.energy, r.atoms.cell.lengths())
+```
+
+The input structures are not modified. You get one {class}`~turbomace.relax.RelaxResult` per input,
+in input order (a single `ase.Atoms` gives a single result):
+
+| Attribute | Meaning |
+| --- | --- |
+| `atoms` | The relaxed structure, with a calculator holding the final energy, forces and (variable cell) stress |
+| `energy` | Final energy (eV); NaN if `failed` |
+| `converged` | Whether the force criterion was met |
+| `steps` | Evaluations used |
+| `failed` | Stopped early: non-finite energy or forces, the cell volume left 1/3 to 3 times its start, or the structure alone did not fit on the GPU. The input geometry is returned |
+
+Save the relaxed structures with ASE, for example `ase.io.write("relaxed.extxyz", [r.atoms for r in
+results])`.
+
+## Main options
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `optimizer` | `LBFGS()` | The optimiser object (below) |
+| `cell` | `ExpCell()` | `NoCell()` keeps the cell fixed; the variable-cell filters are below |
+| `fmax` | `0.01` | Convergence threshold (eV/Å): the largest atomic force and, with a variable cell, the largest cell force |
+| `steps` | `1500` | Maximum evaluations per structure |
+| `constraints` | `"auto"` | Constraints from each structure's `atoms.constraints`, or your own ({doc}`constraints`) |
+| `skin` | `0.5` | Verlet skin (Å) of the neighbour list |
+
+Batch controls (`max_atoms`, `max_systems`, `batching`, `refill`) are described under
+{ref}`relax-batching` below. Invalid values raise `ValueError` before anything runs.
+
+## Fixed or variable cell
+
+Continuing the example above (`structures` are four periodic copper cells):
+
+```python
+from ase import units
+from turbomace.relax import NoCell, ExpCell
+
+fixed = relax(structures, model, cell=NoCell())                              # positions only
+free = relax(structures, model, cell=ExpCell())                              # positions and cell, zero pressure
+gpa10 = relax(structures, model, cell=ExpCell(pressure=10 * units.GPa))      # at 10 GPa (in eV/Å³)
+shape = relax(structures, model, cell=ExpCell(hydrostatic_strain=True))      # keep the cell shape
+inplane = relax(structures, model, cell=ExpCell(mask=[1, 1, 0, 0, 0, 1]))   # only xx, yy and xy change
+```
+
+Use `NoCell()` for molecules, clusters and slabs (no stress is computed). A variable cell needs a
+structure periodic in all three directions and minimises the enthalpy `E + pV`; the reported energy
+is `E`.
+
+| Filter | Cell variable | Notes |
+| --- | --- | --- |
+| `NoCell()` | none | Positions only |
+| `ExpCell(pressure, mask, hydrostatic_strain, constant_volume)` | log-strain | The default; the same as ASE's `FrechetCellFilter` |
+| `FrechetCell(..., cell_factor=None)` | log-strain | `ExpCell` with a scale for the cell rows |
+| `UnitCell(..., cell_factor=None)` | deformation gradient | Like ASE's `UnitCellFilter` |
+| `StrainCell(..., cell_factor=None)` | symmetric strain | Atoms keep their fractional coordinates; like ASE's `StrainFilter` |
+
+The options shared by all variable-cell filters:
+
+| Option | Meaning |
+| --- | --- |
+| `pressure` | External hydrostatic pressure in **eV/Å³** (1 GPa = 0.0062415 eV/Å³) |
+| `mask` | Six Voigt flags (`xx, yy, zz, yz, xz, xy`) or a symmetric 3×3: which strain components may change |
+| `hydrostatic_strain` | Scale the cell uniformly (shape kept) |
+| `constant_volume` | Keep the volume fixed |
+
+Note that `pressure` here is in eV/Å³, as in ASE, while the barostats of {doc}`md` take GPa.
+
+## Optimisers
+
+Every optimiser is an object configured with its own arguments; the defaults are the published ones
+and mostly match ASE's. The same object can be reused for several runs.
+
+| Optimiser | Good for |
+| --- | --- |
+| `LBFGS(maxstep=0.2, memory=20, alpha=70)` | The default: fast and robust for most structures |
+| `FIRE(...)`, `FIRE2(...)`, `FIRE2(abc=True)` (ABC-FIRE) | Rough starts and constrained systems; never takes uphill steps of a quasi-Newton method |
+| `BFGS(maxstep=0.2, alpha=70)` | Small structures (it stores a dense Hessian per structure) |
+| `CellAwareBFGS(..., bulk_modulus=145, poisson_ratio=0.3)` | Variable-cell BFGS with an elastic guess for the cell (bulk modulus in GPa) |
+| `LBFGSLineSearch(...)`, `BFGSLineSearch(...)` | When `LBFGS` oscillates; each step satisfies the strong Wolfe conditions |
+| `ConjugateGradient(...)` | Nonlinear conjugate gradients (Polak-Ribière+) with a line search |
+| `MDMin(dt=0.2, maxstep=0.2)` | Quick-min damped dynamics |
+| `GradientDescent(lr=0.01, cell_lr=0.1)` | A simple baseline |
+| `RFO(...)`, `TrustRegionQuasiNewton(...)` | Small structures near saddle regions; dense Hessian, up to a few hundred atoms |
+| `GPMin(...)` | Gaussian-process minimiser for small structures (tens of atoms) with expensive models |
+| `PreconLBFGS(...)`, `PreconFIRE(...)` | Large, elongated or soft cells, slabs and defects (below) |
+
+`maxstep` (Å) caps the largest atomic displacement of a step everywhere it appears. The arguments of
+each class, with units and references, are in the {doc}`API reference <../reference/api>`. A line
+search uses several evaluations per iteration, and `steps` counts evaluations.
+
+### Preconditioned optimisers
+
+`PreconLBFGS` and `PreconFIRE` use the `Exp` preconditioner of Packwood et al. (*J. Chem. Phys.*
+144, 164109 (2016)), built from the neighbour graph. Plain optimisers need more steps as a cell
+gets longer, because long-wavelength modes are soft; the preconditioned ones need roughly the same
+number for any size.
+
+```python
+from ase.build import fcc111
+from turbomace.relax import relax, PreconLBFGS, PreconFIRE, Exp, ExpCell, NoCell
+
+long_cell = bulk("Cu", cubic=True) * (12, 1, 1)
+long_cell.rattle(0.05, seed=0)
+slab = fcc111("Cu", size=(4, 4, 6), vacuum=10.0)
+slab.rattle(0.05, seed=1)
+
+r1 = relax(long_cell, model, optimizer=PreconLBFGS(), cell=ExpCell())
+r2 = relax(slab, model, optimizer=PreconFIRE(precon=Exp(A=3.0)), cell=NoCell())
+print(r1.steps, r2.steps)
+```
+
+The energy scale of the preconditioner is estimated from one extra evaluation per structure. On
+compact cells of a few dozen atoms the plain optimisers are as fast.
+
+(relax-batching)=
+## Batching
+
+Structures wait in a queue and are relaxed in batches that fit an atom budget, one engine call per
+step for the whole batch. When a structure converges, it is frozen and later replaced by a queued
+one. The results do not depend on how structures are batched: each structure follows the same
+trajectory alone or in any batch.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `max_atoms` | auto | Atoms per batch: from free GPU memory on CUDA (halved after an out-of-memory error), 4096 on the CPU |
+| `max_systems` | unlimited | Structures per batch |
+| `batching` | `"auto"` | `"auto"` and `"batched"` batch what fits; `"serial"` relaxes one structure at a time |
+| `serial_atoms` | `None` | With `"auto"`, relax structures of at least this many atoms on their own |
+| `refill` | `"auto"` | When to replace finished structures: `"auto"` (when it pays off), `"eager"` (at once), or a fraction `t` (when fewer than `t` of the batch's atoms are still live) |
+| `return_stats` | `False` | Also return a `RelaxStats` with steps, neighbour-list rebuilds, refills and wall time |
+
+The defaults are the right choice nearly always. `results, stats = relax(..., return_stats=True)`
+shows what happened.
+
+## Constraints
+
+Constraints set on the structures with ASE (`FixAtoms`, `FixCartesian`, `FixedLine`, `FixedPlane`,
+`FixBondLengths`, `FixInternals`, `Hookean`, `ExternalForce`, `FixSymmetry`) are converted
+automatically, or you can pass TurboMACE's own constraint objects:
+
+```python
+from turbomace.relax import FixAtoms, FixSymmetry
+
+bottom = [a.index for a in slab if a.tag >= 5]                  # fcc111 tags layers from the top: 5 and 6 are the bottom two
+r3 = relax(slab, model, cell=NoCell(), constraints=[FixAtoms(indices=bottom)])
+r4 = relax(bulk("Cu", cubic=True, a=3.7), model, cell=ExpCell(), constraints=[FixSymmetry()])  # keep the space group
+```
+
+Fixed atoms do not count towards the force criterion. With a variable cell, only `FixAtoms`,
+`FixCom` and `FixSymmetry` are available. See {doc}`constraints`.
+
+## One very large structure
+
+`relax(atoms, model, domains="auto")` relaxes one large periodic structure over several GPUs, one
+process per GPU; see {doc}`large-systems`. For many structures over several GPUs, use
+`turbomace.MultiGPU` ({doc}`multi-gpu`).
+
+## Using ASE optimisers instead
+
+ASE's optimisers work with {doc}`the ASE calculator <interfaces>`, for example when you need an
+optimiser or filter that `relax` does not have. They evaluate one structure at a time with Python
+overhead per step, so `relax` is much faster for many structures and on GPUs.

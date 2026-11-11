@@ -1,0 +1,489 @@
+#pragma once
+// Private header of the Metal backend, shared by its Objective-C++ translation units (compiled with
+// -fobjc-arc):
+//   metal_engine.mm     engine lifecycle, public API, graph staging and the host-array compute()
+//   metal_pipelines.mm  pipeline states, run-time shader compilation (fast-math options) and MPS GEMMs
+//   metal_encode.mm     the ops (command encoding, model-specialised kernels from specialise.hpp) and
+//                       encode_network
+//   metal_device.mm     the resident-MPS-tensor path (compute_device)
+//
+// The helpers below lived in an anonymous namespace when the backend was one file; they are in
+// metal_impl (with a using-directive, so name lookup is unchanged) because several files share them.
+// The shader struct mirrors (GateDev ... SplineLoc) live only here and must match kernels.hpp.
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <MetalPerformanceShaders/MetalPerformanceShaders.h>
+#import <dispatch/dispatch.h>
+
+#include <algorithm>
+#include <cmath>
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include "../cpu/conv_host.hpp"
+#include "../cpu/radial_host.hpp"
+#include "../cpu/symcon_host.hpp"
+#include "../conv_schedule.hpp"
+#include "kernels.hpp"
+#include "specialise.hpp"
+#include "sph_msl.hpp"
+#include "turbomace/env.hpp"
+#include "turbomace/math/sph_harm_gen.hpp"
+#include "turbomace/metal_engine.hpp"
+
+namespace turbomace {
+
+namespace metal_impl {
+
+constexpr int kMaxY = (sph::kMaxL + 1) * (sph::kMaxL + 1);
+
+[[noreturn]] inline void fail(const std::string& m) { throw std::runtime_error("Metal backend: " + m); }
+
+inline int pow2_at_least(int x) {
+  int p = 32;
+  while (p < x) p *= 2;
+  return p;
+}
+inline bool env_off(const char* name) {  // switch explicitly set to 0
+  const char* v = std::getenv(name);
+  return v && std::string(v) == "0";
+}
+inline int32_t to_i32(int64_t v, const char* what) {
+  if (v < 0 || v > INT32_MAX) fail(std::string(what) + " exceeds the int32 range");
+  return int32_t(v);
+}
+
+// Host loops over many edges / atoms. GCD, so the build needs no OpenMP runtime for this file.
+template <class F>
+void par_for(int64_t n, F&& f) {
+  if (n < 2048) {
+    for (int64_t i = 0; i < n; ++i) f(i);
+    return;
+  }
+  const int64_t nch = std::min<int64_t>(64, (n + 1023) / 1024);
+  dispatch_apply(size_t(nch), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) {
+    const int64_t a = n * int64_t(c) / nch, b = n * (int64_t(c) + 1) / nch;
+    for (int64_t i = a; i < b; ++i) f(i);
+  });
+}
+
+// One device per process (all buffers are created on it).
+extern id<MTLDevice> g_device;  // defined in metal_engine.mm
+
+// ---------------------------------------------------------------- buffers
+template <class T>
+struct MBuf {
+  id<MTLBuffer> buf = nil;
+  size_t n = 0;    // capacity in elements
+  size_t off = 0;  // byte offset: nonzero for a view into a shared arena buffer
+  T* p() const { return buf ? reinterpret_cast<T*>(static_cast<char*>([buf contents]) + off) : nullptr; }
+  void ensure(size_t m) {  // grow-only; contents are not preserved when it grows
+    if (m <= n && buf) return;
+    const size_t cap = std::max<size_t>(m + m / 4, 4);
+    if (cap > SIZE_MAX / sizeof(T) || cap * sizeof(T) > [g_device maxBufferLength])
+      fail("buffer of " + std::to_string(cap * sizeof(T) >> 20) + " MB exceeds the device limit");
+    buf = [g_device newBufferWithLength:cap * sizeof(T) options:MTLResourceStorageModeShared];
+    if (!buf) fail("buffer allocation failed");
+    n = cap;
+  }
+  template <class V>
+  void upload(const std::vector<V>& v) {
+    ensure(v.size());
+    T* d = p();
+    for (size_t i = 0; i < v.size(); ++i) d[i] = T(v[i]);
+  }
+};
+
+struct Slice {  // a buffer bound at a byte offset
+  id<MTLBuffer> b = nil;
+  size_t off = 0;
+};
+template <class T>
+inline Slice at(const MBuf<T>& m, int64_t elem_off = 0) {
+  return Slice{m.buf, m.off + size_t(elem_off) * sizeof(T)};
+}
+
+inline void set_arg(id<MTLComputeCommandEncoder> e, int i, const Slice& s) {
+  [e setBuffer:s.b offset:s.off atIndex:NSUInteger(i)];
+}
+template <class T>
+inline void set_arg(id<MTLComputeCommandEncoder> e, int i, const MBuf<T>& b) {
+  [e setBuffer:b.buf offset:b.off atIndex:NSUInteger(i)];
+}
+template <class T>
+inline void set_arg(id<MTLComputeCommandEncoder> e, int i, const T& v) {
+  static_assert(std::is_trivially_copyable_v<T>);
+  [e setBytes:&v length:sizeof(T) atIndex:NSUInteger(i)];
+}
+template <class... A>
+inline void set_args(id<MTLComputeCommandEncoder> e, const A&... a) {
+  int i = 0;
+  (set_arg(e, i++, a), ...);
+}
+// Scalars must have exactly the width the kernel declares (long / int / float).
+inline int64_t L(int64_t v) { return v; }
+inline int32_t I(int64_t v) { return int32_t(v); }
+inline float F(double v) { return float(v); }
+
+// ---------------------------------------------------------------- structs shared with kernels.hpp
+struct GateDev {
+  int ns, S0, n_g, fs, fg;
+  float cs, cg;
+};
+struct ZblDev {
+  float c[4];
+  float a_exp, a_pref, r_cut;
+  int p;
+};
+struct BasisDev {
+  int basis, n_basis, cut_p, transform, apply_cutoff;
+  float prefactor, gcoeff, cut_rmax, tq, tp, ta, talpha;
+};
+struct ConvDev {
+  int n_ins, C, nT, nco, nci, slabs, n_in_blk, in_dim, J, use_wm;
+  int wstride;
+  int o_in_off, o_out_off, o_wcol, o_d1, o_d2, o_sh_off, o_q0, o_eM, o_em1, o_em2;
+  int o_tptr, o_pm2, o_comp_ptr, o_grp_k, o_grp_t0, o_grp_t1, o_tm1;
+  int o_ic_off, o_ic_d, o_ic_m, o_oc_off, o_oc_d, o_oc_m;
+  int o_sk_ptr, o_sm1, o_sg_ptr, o_sord_t, o_sord_M, o_ib_off, o_ib_d;
+  int f_ecg, f_pcg;
+};
+struct SymDev {
+  int C, n_comp, agnostic;
+};
+struct SymBlockDev {
+  int L, n_store, out_off, P;
+};
+struct SplineLoc {
+  float r_cut, seg_len, inv_seg_len;
+  int n_el, n_int;
+  int seg_start[RadialOp::kSeg + 1];
+  int seg_n[RadialOp::kSeg];
+  float seg_inv_h[RadialOp::kSeg];
+};
+static_assert(RadialOp::kSeg == 32, "k_locate hard-codes 32 spline segments");
+
+}  // namespace metal_impl
+using namespace metal_impl;
+
+// ============================================================================ engine state
+struct MValue {
+  Kind kind = Kind::NodeFeat;
+  Irreps ir;
+  int64_t cols = 1;
+  bool needs_grad = false;
+  MBuf<float> data, grad;
+  void* provider = nullptr;  // MRadial*
+  int64_t width() const { return kind == Kind::NodeFeat ? ir.dim : cols; }
+};
+
+struct MGraph {
+  int64_t N = 0, E = 0, S = 0;
+  std::vector<int64_t> elem_ptr_h;
+  MBuf<int32_t> species, sender, receiver, row_ptr, send_ptr, send_edges;
+  // device-resident path only (built lazily after a graph rebuild)
+  bool dev_ready = false;
+  MBuf<int32_t> node_perm32, edge_perm32, sys_node_ptr, sys_nodes, sys_edge_ptr, sys_edges;
+};
+
+struct MOp;
+
+struct MetalEngineImpl {
+  id<MTLDevice> dev = nil;
+  id<MTLCommandQueue> queue = nil;
+  id<MTLLibrary> lib = nil;
+  std::map<std::string, id<MTLComputePipelineState>> psos;
+  id<MTLCommandBuffer> cb = nil;
+  id<MTLComputeCommandEncoder> enc = nil;
+  MBuf<int32_t> none;  // bound where a kernel argument is unused
+  MBuf<float> nonef;
+  double last_gpu_ms = 0;  // GPU time of the last flushed command buffer
+  bool prof_on = false;
+  std::map<std::string, int> dispatch_count;  // TM_TIMING: dispatches per kernel in the current call
+  std::map<const void*, std::string> pso_names;
+  std::vector<std::pair<std::string, double>>* prof_times = nullptr;
+  void mark(const char* name) {  // TM_PROFILE: close the command buffer here and record its GPU time
+    if (!prof_on || !prof_times) return;
+    flush();
+    prof_times->push_back({std::string("  ") + name, last_gpu_ms});
+  }
+  MBuf<float>& none_f() { return nonef; }
+
+  int sh_lmax = 0, n_elements = 0;
+  double r_max = 0;
+  Options opt;
+  std::vector<int32_t> present;
+  double spline_err = 0;
+  std::vector<std::string> notices;
+  void notify(const std::string& m) {
+    for (const auto& n : notices)
+      if (n == m) return;
+    notices.push_back(m);
+  }
+  std::vector<MValue> values;
+  std::vector<std::unique_ptr<MOp>> ops;
+  Graph hg;  // host copy of the internal graph (also holds float64 vec / r / unit)
+  std::vector<int64_t> node_perm, node_inv, edge_perm;
+  MGraph g;
+  int64_t version = -1;
+  int64_t epoch = 0;  // incremented whenever the graph is rebuilt
+  bool prepared = false;
+  int Y_id = 0, r_id = 1, E_id = 2;
+  size_t max_tg_mem = 32 * 1024;
+  std::map<int, std::vector<double>> inputs;
+  std::vector<double> g_vec;
+  // Metal has no float64 arithmetic: keep offsets on the host for the float64 API, and
+  // split them for compensated device reduction before rounding the resident float32 outputs.
+  std::vector<double> energy_offsets;
+  MBuf<float> energy_offset_hi, energy_offset_lo;
+  // device-resident path: float32 edge geometry and dE/dvec, and its shader library
+  MBuf<float> dvec, dunit, dgvec, dforces, dvirial;
+  MBuf<float> he;  // per-edge dE/dh shared by the convolution layers (receiver pass output)
+  MBuf<float> grad_arena;  // storage of every value's gradient
+  int64_t grad_arena_used = 0;
+  id<MTLLibrary> dlib = nil;
+
+  MValue& val(int id) { return values.at(size_t(id)); }
+
+  // ---- command encoding
+  id<MTLComputeCommandEncoder> encoder() {
+    if (!cb) cb = [queue commandBuffer];
+    if (!enc) enc = [cb computeCommandEncoder];
+    return enc;
+  }
+  void end_encoder() {
+    if (enc) [enc endEncoding];
+    enc = nil;
+  }
+  void flush() {  // submit everything encoded so far and wait for it
+    end_encoder();
+    if (!cb) return;
+    [cb commit];
+    [cb waitUntilCompleted];
+    last_gpu_ms = ([cb GPUEndTime] - [cb GPUStartTime]) * 1e3;
+    if ([cb status] != MTLCommandBufferStatusCompleted) {
+      NSString* d = [[cb error] localizedDescription];
+      cb = nil;
+      fail(std::string("command buffer failed: ") + (d ? [d UTF8String] : "unknown error"));
+    }
+    cb = nil;
+  }
+
+  id<MTLComputePipelineState> pso(const std::string& name, id<MTLLibrary> from = nil);  // metal_pipelines.mm
+  // fast_math only for sources without transcendental functions (the specialised conv / symmetric
+  // contraction kernels are pure multiply-adds): it lets the compiler fuse them into FMAs
+  id<MTLLibrary> compile(const std::string& src, const char* what, bool fast_math = false);  // metal_pipelines.mm
+
+  template <class... A>
+  void run_groups(id<MTLComputePipelineState> p, int64_t groups, int tg, size_t tgmem, const A&... a) {
+    if (groups <= 0) return;
+    if (size_t(tg) > [p maxTotalThreadsPerThreadgroup])
+      fail("threadgroup of " + std::to_string(tg) + " threads exceeds the pipeline limit of " +
+           std::to_string([p maxTotalThreadsPerThreadgroup]) + " (too many channels?)");
+    if (tgmem > max_tg_mem)
+      fail("a kernel needs " + std::to_string(tgmem) + " bytes of threadgroup memory, the device has " +
+           std::to_string(max_tg_mem) + " (model too large for the generic Metal kernels)");
+    auto e = encoder();
+    ++dispatch_count[pso_names[(__bridge const void*)p]];
+    [e setComputePipelineState:p];
+    set_args(e, a...);
+    if (tgmem) [e setThreadgroupMemoryLength:(tgmem + 15) & ~size_t(15) atIndex:0];
+    [e dispatchThreadgroups:MTLSizeMake(NSUInteger(groups), 1, 1) threadsPerThreadgroup:MTLSizeMake(NSUInteger(tg), 1, 1)];
+  }
+  template <class... A>
+  void run_1d(id<MTLComputePipelineState> p, int64_t n, const A&... a) {
+    if (n <= 0) return;
+    const int tg = int(std::min<NSUInteger>(256, [p maxTotalThreadsPerThreadgroup]));
+    auto e = encoder();
+    ++dispatch_count[pso_names[(__bridge const void*)p]];
+    [e setComputePipelineState:p];
+    set_args(e, a...);
+    [e dispatchThreads:MTLSizeMake(NSUInteger(n), 1, 1) threadsPerThreadgroup:MTLSizeMake(NSUInteger(tg), 1, 1)];
+  }
+
+  // row-major C[m,n] = alpha op(A)[m,k] op(B)[k,n] + beta C (leading dimensions in elements), via MPS. A custom
+  // simdgroup-matrix GEMM inside the compute encoder was tried twice: 20% slower than MPS at 512-1728 atoms and
+  // within noise of it at 64 atoms, so the encoder switches around MPS calls are not the small-system floor.
+  void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, float alpha, Slice A, int64_t lda, Slice B,
+            int64_t ldb, float beta, Slice C, int64_t ldc) {
+    if (m == 0 || n == 0 || k == 0) return;
+    gemm_mps(tA, tB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+  }
+  void gemm_mps(bool tA, bool tB, int64_t m, int64_t n, int64_t k, float alpha, Slice A, int64_t lda, Slice B,
+                int64_t ldb, float beta, Slice C, int64_t ldc);  // metal_pipelines.mm
+  void zero(const MBuf<float>& b, int64_t off_elems, int64_t n) {
+    run_1d(pso("k_zero"), n, at(b, off_elems), L(n));
+  }
+};
+
+struct MOp {
+  std::vector<int> in;
+  int out = -1;
+  std::string tag;
+  virtual ~MOp() = default;
+  virtual void declare(MetalEngineImpl&) = 0;
+  virtual void prepare(MetalEngineImpl&) {}
+  virtual void forward(MetalEngineImpl&) = 0;
+  virtual void backward(MetalEngineImpl&) {}
+};
+
+namespace metal_impl {
+
+using Eng = MetalEngineImpl;
+
+// Radial spline tables (built on the host by RadialOp). Every compute() locates each edge in the tables
+// in float64 and stores (row, t, 1/h) next to the table.
+struct MRadial {
+  RadialOp host;
+  MBuf<float> table;
+  MBuf<int32_t> loc_idx;
+  MBuf<float> loc_t, loc_ih;
+  MBuf<int32_t> pair_table;
+  SplineLoc sploc{};
+  explicit MRadial(const Params& p) : host(p) {}
+
+  void fill_sploc() {  // constants of the device-side locate kernel
+    const RadialOp& h = host;
+    pair_table.upload(h.pair_table);
+    sploc.r_cut = float(h.cut_rmax);
+    sploc.seg_len = float(h.seg_len);
+    sploc.inv_seg_len = float(h.inv_seg_len);
+    sploc.n_el = h.n_el;
+    sploc.n_int = to_i32(h.n_int, "spline intervals");
+    for (int k = 0; k <= RadialOp::kSeg; ++k) sploc.seg_start[k] = to_i32(h.seg_start[k], "spline segment start");
+    for (int k = 0; k < RadialOp::kSeg; ++k) {
+      sploc.seg_n[k] = h.seg_n[k];
+      sploc.seg_inv_h[k] = float(h.seg_inv_h[k]);
+    }
+  }
+
+  void locate_edges(const Graph& hg, int64_t Ne) {
+    loc_idx.ensure(size_t(Ne));
+    loc_t.ensure(size_t(Ne));
+    loc_ih.ensure(size_t(Ne));
+    int32_t* li = loc_idx.p();
+    float* lt = loc_t.p();
+    float* lh = loc_ih.p();
+    const RadialOp& h = host;
+    par_for(Ne, [&](int64_t e) {
+      const double r = hg.r[size_t(e)];
+      li[e] = -1;
+      lt[e] = 0;
+      lh[e] = 0;
+      if (r >= h.cut_rmax) return;
+      int sg = int(r * h.inv_seg_len);
+      if (sg >= RadialOp::kSeg) sg = RadialOp::kSeg - 1;
+      const double x = (r - sg * h.seg_len) * h.seg_inv_h[sg];
+      int64_t i = int64_t(x);
+      if (i >= h.seg_n[sg]) i = h.seg_n[sg] - 1;
+      const int s = hg.species[size_t(hg.sender[size_t(e)])], t = hg.species[size_t(hg.receiver[size_t(e)])];
+      const int tab = h.pair_table[size_t(s) * h.n_el + t];
+      if (tab < 0) return;
+      lt[e] = float(x - double(i));
+      lh[e] = float(h.seg_inv_h[sg]);
+      li[e] = int32_t(int64_t(tab) * h.n_int + h.seg_start[sg] + i);
+    });
+  }
+};
+inline MRadial* radial_of(Eng& E, int id) {
+  auto* p = static_cast<MRadial*>(E.val(id).provider);
+  if (!p) fail("value is not a radial function");
+  return p;
+}
+
+struct MRadialOp : MOp {
+  MRadial R;
+  explicit MRadialOp(const Params& p) : R(p) {}
+  void declare(Eng& E) override {
+    auto& v = E.val(out);
+    v.kind = Kind::Edge;
+    v.cols = 0;
+    v.provider = &R;
+  }
+  void prepare(Eng& E) override {
+    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true);
+    if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
+    if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
+    if (!R.host.use_spline)
+      fail("the Metal backend needs radial spline tables: raise spline_mem_budget or spline_tol");
+    // interleave the coefficients: [table][interval][4][n_out] -> [table][interval][n_out][4]
+    {
+      const auto& src = R.host.table;
+      const int64_t n_out = R.host.n_out, rows = int64_t(src.size()) / (4 * n_out);
+      R.table.ensure(src.size());
+      float* dst = R.table.p();
+      const double* sp = src.data();
+      par_for(rows, [&](int64_t r) {
+        const double* a = sp + r * 4 * n_out;
+        float* b = dst + r * 4 * n_out;
+        for (int64_t c = 0; c < n_out; ++c)
+          for (int k = 0; k < 4; ++k) b[4 * c + k] = float(a[k * n_out + c]);
+      });
+    }
+    R.fill_sploc();
+  }
+  void forward(Eng&) override {}
+};
+
+// metal_encode.mm
+std::unique_ptr<MOp> make_metal_op(const std::string& kind, const Params& p);
+bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, bool prof,
+                    std::vector<std::pair<std::string, double>>& times);
+// metal_engine.mm
+void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
+                 const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version);
+// metal_device.mm
+void ensure_device_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S);
+
+// The MPS wrapper synchronizes producers before entering the native engine. Both paths can
+// therefore validate their shared-memory inputs without adding a device synchronization.
+template <typename Scalar>
+static void validate_geometry(MetalEngineImpl& E, int64_t N, int64_t Ne,
+                              const Scalar* positions, const Scalar* shifts, bool float_inverse) {
+  for (int64_t i = 0; i < N; ++i)
+    for (int k = 0; k < 3; ++k)
+      if (!std::isfinite(positions[3 * i + k]))
+        fail("geometry: nonfinite position for atom " + std::to_string(i));
+  for (int64_t e = 0; e < Ne; ++e) {
+    const int64_t ue = E.edge_perm[e];
+    const int64_t s = E.node_perm[E.hg.sender[e]], r = E.node_perm[E.hg.receiver[e]];
+    Scalar v[3];
+    for (int k = 0; k < 3; ++k) {
+      if (!std::isfinite(shifts[3 * ue + k]))
+        fail("geometry: nonfinite shift for edge " + std::to_string(ue));
+      v[k] = positions[3 * r + k] - positions[3 * s + k] + shifts[3 * ue + k];
+      if (!std::isfinite(v[k]))
+        fail("geometry: nonfinite displacement for edge " + std::to_string(ue));
+    }
+    if (v[0] == 0 && v[1] == 0 && v[2] == 0)
+      fail("geometry: coincident atoms " + std::to_string(s) + " and " + std::to_string(r) +
+           " on edge " + std::to_string(ue));
+    const Scalar r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if (r2 == 0)
+      fail("geometry: edge " + std::to_string(ue) + " distance is too small to evaluate safely");
+    if (!std::isfinite(r2))
+      fail("geometry: nonfinite squared distance for edge " + std::to_string(ue));
+    const Scalar radius = std::sqrt(r2);
+    // Radial spline location consumes a float radius on both Metal paths.
+    if (float(radius) == 0 || (float_inverse && !std::isfinite(float(1.0 / radius))))
+      fail("geometry: edge " + std::to_string(ue) + " distance is too small to evaluate safely");
+    if (!std::isfinite(float(radius)))
+      fail("geometry: nonfinite float radius for edge " + std::to_string(ue));
+  }
+}
+
+}  // namespace metal_impl
+
+}  // namespace turbomace

@@ -9,7 +9,7 @@ set(TURBOMACE_CUDA "AUTO" CACHE STRING "Build the CUDA backend (ON/OFF/AUTO)")
 set(TURBOMACE_METAL "AUTO" CACHE STRING "Build the Metal backend (ON/OFF/AUTO; AUTO = on for macOS)")
 option(TURBOMACE_OPENMP "Use OpenMP on the CPU backend" ON)
 option(TURBOMACE_NATIVE "Compile with -march=native (local builds only)" OFF)
-option(TURBOMACE_DISPERSION "Build the integrated D3/D4 dispersion backend with CUDA" ON)
+option(TURBOMACE_DISPERSION "Build the integrated D3/D4 dispersion (host, and CUDA with the CUDA backend)" ON)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
@@ -23,7 +23,7 @@ execute_process(
 find_package(nanobind CONFIG REQUIRED)
 
 # ---------------------------------------------------------------- core sources
-file(GLOB TM_CPU_SOURCES CONFIGURE_DEPENDS cpp/src/*.cpp cpp/src/cpu/*.cpp)
+file(GLOB TM_CPU_SOURCES CONFIGURE_DEPENDS cpp/src/common/*.cpp cpp/src/cpu/*.cpp)
 nanobind_add_module(_core NB_STATIC cpp/bindings/module.cpp cpp/bindings/engine_f32_binding.cpp ${TM_CPU_SOURCES})
 target_include_directories(_core PRIVATE cpp/include)
 target_compile_options(_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wno-unknown-pragmas>)
@@ -115,12 +115,17 @@ if(TM_WITH_CUDA)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
+  # The JIT receives the same source header that nvcc includes, embedded in the
+  # binary rather than read from the source tree at runtime.
+  set(TM_CUDA_MATH_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/cuda_math_source.hpp")
+  include(build_tools/embed_cuda_math.cmake)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS cpp/src/cuda/cuda_math.cuh)
   # separate static library: keeps nanobind's host-only flags away from nvcc
   file(GLOB TM_CUDA_SOURCES CONFIGURE_DEPENDS cpp/src/cuda/*.cu)
   add_library(turbomace_cuda STATIC ${TM_CUDA_SOURCES})
   set_target_properties(turbomace_cuda PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON
                         POSITION_INDEPENDENT_CODE ON CUDA_SEPARABLE_COMPILATION OFF)
-  target_include_directories(turbomace_cuda PRIVATE cpp/include)
+  target_include_directories(turbomace_cuda PRIVATE cpp/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_options(turbomace_cuda PRIVATE -O3 --expt-relaxed-constexpr -lineinfo)
   target_link_libraries(turbomace_cuda PUBLIC CUDA::cudart CUDA::cublas CUDA::nvrtc CUDA::cuda_driver)
   if(OpenMP_CXX_FOUND)
@@ -131,14 +136,53 @@ if(TM_WITH_CUDA)
   endif()
   target_compile_definitions(_core PRIVATE TURBOMACE_CUDA)
   target_link_libraries(_core PRIVATE turbomace_cuda)
-  target_sources(_core PRIVATE cpp/bindings/lammps_api.cpp)  # C table for the LAMMPS pair style (#40)
-  if(TURBOMACE_DISPERSION)
-    add_subdirectory(cpp/dispersion)
-    target_sources(_core PRIVATE cpp/bindings/dispersion_binding.cpp)
+  message(STATUS "turbomace: CUDA backend enabled (${CMAKE_CUDA_ARCHITECTURES})")
+endif()
+
+# ---------------------------------------------------------------- dispersion
+# D3/D4 dispersion: the host (OpenMP, float64) component builds with every backend; the CUDA
+# component is added with the CUDA backend (cpp/dispersion/CMakeLists.txt).
+if(TURBOMACE_DISPERSION)
+  add_subdirectory(cpp/dispersion)
+  target_sources(_core PRIVATE cpp/bindings/dispersion_binding.cpp)
+  target_compile_definitions(_core PRIVATE TURBOMACE_HOST_DISPERSION)
+  target_link_libraries(_core PRIVATE turbomace_dispersion_host)
+  foreach(isa v3 v4)
+    if(TARGET _core_${isa})
+      target_sources(_core_${isa} PRIVATE cpp/bindings/dispersion_binding.cpp)
+      target_compile_definitions(_core_${isa} PRIVATE TURBOMACE_HOST_DISPERSION)
+      target_link_libraries(_core_${isa} PRIVATE turbomace_dispersion_host_${isa})
+    endif()
+  endforeach()
+  if(TM_WITH_CUDA)
     target_compile_definitions(_core PRIVATE TURBOMACE_DISPERSION)
     target_link_libraries(_core PRIVATE turbomace_dispersion)
   endif()
-  message(STATUS "turbomace: CUDA backend enabled (${CMAKE_CUDA_ARCHITECTURES})")
+endif()
+
+# ---------------------------------------------------------------- LAMMPS library
+# libturbomace_lammps.so (#40): the C table of turbomace/lammps_api.h with the native .tmace reader, for the
+# LAMMPS pair styles; CPU engines always, the CUDA engine with the CUDA backend; no Python.
+option(TURBOMACE_LAMMPS_LIB "Build libturbomace_lammps (LAMMPS pair styles)" ON)
+set(TURBOMACE_LAMMPS_MARCH "" CACHE STRING "-march for libturbomace_lammps's CPU engine (e.g. native, x86-64-v3)")
+if(TURBOMACE_LAMMPS_LIB AND NOT APPLE)
+  add_library(turbomace_lammps SHARED cpp/bindings/lammps_api.cpp cpp/bindings/lammps_cpu.cpp
+              cpp/bindings/lammps_cpu_f32.cpp ${TM_CPU_SOURCES})
+  target_include_directories(turbomace_lammps PRIVATE cpp/include)
+  target_compile_options(turbomace_lammps PRIVATE -O3 -Wall -Wno-unknown-pragmas)
+  if(TURBOMACE_LAMMPS_MARCH)
+    target_compile_options(turbomace_lammps PRIVATE -march=${TURBOMACE_LAMMPS_MARCH} -mprefer-vector-width=256)
+  endif()
+  target_link_libraries(turbomace_lammps PRIVATE BLAS::BLAS)
+  if(OpenMP_CXX_FOUND)
+    target_link_libraries(turbomace_lammps PRIVATE OpenMP::OpenMP_CXX)
+    target_compile_definitions(turbomace_lammps PRIVATE TURBOMACE_OPENMP)
+  endif()
+  if(TM_WITH_CUDA)
+    target_compile_definitions(turbomace_lammps PRIVATE TURBOMACE_CUDA)
+    target_link_libraries(turbomace_lammps PRIVATE turbomace_cuda)
+  endif()
+  install(TARGETS turbomace_lammps LIBRARY DESTINATION turbomace)
 endif()
 
 # ---------------------------------------------------------------- Metal (Apple GPUs)
@@ -171,8 +215,10 @@ if(TM_WITH_METAL)
   set(CMAKE_OBJCXX_STANDARD 20)
   set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
   # shaders are compiled at run time (newLibraryWithSource): only the Metal frameworks are needed
-  target_sources(_core PRIVATE cpp/src/metal/metal_engine.mm cpp/bindings/metal_binding.cpp)
-  set_source_files_properties(cpp/src/metal/metal_engine.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-O3")
+  set(TM_METAL_SOURCES cpp/src/metal/metal_engine.mm cpp/src/metal/metal_pipelines.mm
+                       cpp/src/metal/metal_encode.mm cpp/src/metal/metal_device.mm)
+  target_sources(_core PRIVATE ${TM_METAL_SOURCES} cpp/bindings/metal_binding.cpp)
+  set_source_files_properties(${TM_METAL_SOURCES} PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-O3")
   target_link_libraries(_core PRIVATE "-framework Metal" "-framework MetalPerformanceShaders"
                                       "-framework Foundation")
   target_compile_definitions(_core PRIVATE TURBOMACE_METAL)

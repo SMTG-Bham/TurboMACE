@@ -1,0 +1,3493 @@
+{
+  "kind": "reviewed comparison; does not replace strict benchmark gate",
+  "original_report": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/original-cpu-release.json",
+  "candidate_report": "/home/louie/skunkworks/TurboMACE/bench/results/consolidation/candidate-cpu-release.json",
+  "strict_status": "incomparable",
+  "threshold_fraction": 0.03,
+  "reviewed_exception": {
+    "field": "runtime.build_provenance.settings.cmake_project_sha256",
+    "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+    "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df",
+    "reason": "CMake change embeds shared CUDA math header and adds generated include directory; numerical compiler/linker flags unchanged. CPU conditional branch inactive."
+  },
+  "import_audits": [
+    {
+      "run_id": "original-cpu-release",
+      "worker_count": 23,
+      "all_verified": true,
+      "package_roots": [
+        "/home/louie/skunkworks/TurboMACE/build/consolidation/original-package-cpu"
+      ],
+      "native_sha256": [
+        "2ffdfe6368001f4b3541d43ee2dea9ad861ed0af08b7af227ac704ecb49553d5",
+        "bce43c41ca5b6b6dc9ac2553218bf620114bfa601b3dcd4d713e5ae951de0bdb"
+      ]
+    },
+    {
+      "run_id": "candidate-cpu-release",
+      "worker_count": 23,
+      "all_verified": true,
+      "package_roots": [
+        "/home/louie/skunkworks/TurboMACE/build/consolidation/candidate-package-cpu"
+      ],
+      "native_sha256": [
+        "d58c3eb58265873b4963a62518b55b2edfd80304fd02f3ba185fc5dd3d6d379e",
+        "ea4a6d2afecffbf37a63bb0a29a7727e003df17c121f66ca0ca433907698e145"
+      ]
+    }
+  ],
+  "comparisons": [
+    {
+      "case_id": "ase-64-df3a540c9cf6",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "ase-64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "ase",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.029978811400326988,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 24155.154596763663,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.018048674,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.2993333333333797e-05,
+        "median_seconds": 0.002649538,
+        "min_seconds": 0.0026287803333333334,
+        "p95_seconds": 0.002667309766666667,
+        "sample_elapsed_ns": [
+          7950067,
+          7948614,
+          8008073,
+          7901331,
+          7910555,
+          7886341,
+          7987594
+        ],
+        "samples_seconds": [
+          0.0026500223333333333,
+          0.002649538,
+          0.002669357666666667,
+          0.0026337770000000003,
+          0.0026368516666666667,
+          0.0026287803333333334,
+          0.0026625313333333337
+        ],
+        "scope_description": "ASE calculate with explicit properties and reset every call; batch is sequential systems",
+        "setup_seconds": 1.5207104129985964,
+        "systems_per_second": 377.42429057443223,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 24901.677283600533,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.018131672,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.7211333333333207e-05,
+        "median_seconds": 0.002570108,
+        "min_seconds": 0.0025473153333333332,
+        "p95_seconds": 0.0026060196,
+        "sample_elapsed_ns": [
+          7761958,
+          7726722,
+          7842102,
+          7710324,
+          7665880,
+          7654120,
+          7641946
+        ],
+        "samples_seconds": [
+          0.0025873193333333334,
+          0.002575574,
+          0.002614034,
+          0.002570108,
+          0.0025552933333333337,
+          0.0025513733333333336,
+          0.0025473153333333332
+        ],
+        "scope_description": "ASE calculate with explicit properties and reset every call; batch is sequential systems",
+        "setup_seconds": 1.5109249299966905,
+        "systems_per_second": 389.0887075562583,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 591036416,
+        "process_peak_rss_bytes": 611123200,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 590102528,
+        "process_peak_rss_bytes": 610119680,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.4884565933721596e-08,
+          "stress": 3.4942315664185375e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.4884565933721596e-08,
+          "stress": 3.4942315664185375e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "att-64-d04f23f2d1e7",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "att"
+        },
+        "name": "att-64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.0009512098488746457,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 3014.331071894245,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.745462107,
+        "iterations_per_sample": 3,
+        "mad_seconds": 2.8514333333330005e-05,
+        "median_seconds": 0.021231908000000004,
+        "min_seconds": 0.021154718333333336,
+        "p95_seconds": 0.0213706802,
+        "sample_elapsed_ns": [
+          64204941,
+          63690933,
+          63678370,
+          63695724,
+          63464155,
+          63895273,
+          63781267
+        ],
+        "samples_seconds": [
+          0.021401647,
+          0.021230311,
+          0.021226123333333333,
+          0.021231908000000004,
+          0.021154718333333336,
+          0.021298424333333333,
+          0.021260422333333334
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.523523996998847,
+        "systems_per_second": 47.098922998347575,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 3017.2010632616543,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.736642193,
+        "iterations_per_sample": 3,
+        "mad_seconds": 0.0001281309999999966,
+        "median_seconds": 0.021211712000000004,
+        "min_seconds": 0.021067999,
+        "p95_seconds": 0.022077664266666668,
+        "sample_elapsed_ns": [
+          63418473,
+          66778625,
+          63635136,
+          63203997,
+          63421409,
+          64019529,
+          64959851
+        ],
+        "samples_seconds": [
+          0.021139491,
+          0.02225954166666667,
+          0.021211712000000004,
+          0.021067999,
+          0.021140469666666665,
+          0.021339843,
+          0.021653283666666665
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5204583769991586,
+        "systems_per_second": 47.14376661346335,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 590102528,
+        "process_peak_rss_bytes": 610373632,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 591638528,
+        "process_peak_rss_bytes": 611897344,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.0144361461961182e-09,
+          "forces": 7.875995073070019e-07,
+          "stress": 5.7892666269600615e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.0144361461961182e-09,
+          "forces": 7.875995073070019e-07,
+          "stress": 5.7892666269600615e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "density-64-9e79f527e80c",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "density"
+        },
+        "name": "density-64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-10,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": 0.007161842087513914,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 23761.014684430826,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.08536452800000001,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.640233333333272e-05,
+        "median_seconds": 0.0026934876666666672,
+        "min_seconds": 0.0026725853333333335,
+        "p95_seconds": 0.0027198230333333336,
+        "sample_elapsed_ns": [
+          8080463,
+          8017756,
+          8129670,
+          8146741,
+          8047117,
+          8057159,
+          8164924
+        ],
+        "samples_seconds": [
+          0.0026934876666666672,
+          0.0026725853333333335,
+          0.00270989,
+          0.0027155803333333336,
+          0.0026823723333333337,
+          0.0026857196666666672,
+          0.0027216413333333335
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.54187433900006,
+        "systems_per_second": 371.26585444423165,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 23592.052132537196,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.08564824700000001,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.5829666666666506e-05,
+        "median_seconds": 0.0027127780000000003,
+        "min_seconds": 0.0026932036666666667,
+        "p95_seconds": 0.0027328237,
+        "sample_elapsed_ns": [
+          8082712,
+          8079611,
+          8138334,
+          8205474,
+          8090845,
+          8177870,
+          8182131
+        ],
+        "samples_seconds": [
+          0.0026942373333333335,
+          0.0026932036666666667,
+          0.0027127780000000003,
+          0.002735158,
+          0.002696948333333334,
+          0.0027259566666666666,
+          0.002727377
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.555394024002453,
+        "systems_per_second": 368.6258145708937,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 663535616,
+        "process_peak_rss_bytes": 679776256,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 662892544,
+        "process_peak_rss_bytes": 679010304,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 8.832518050283511e-14,
+          "forces": 1.2171249563763809e-09,
+          "stress": 3.1713104364783362e-12
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 8.832518050283511e-14,
+          "forces": 1.2171249563763809e-09,
+          "stress": 3.1713104364783362e-12
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "e2e-64-3d3894e243b0",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "e2e-64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "e2e",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.010690306914334258,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 24032.443799128825,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.017991913000000002,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.2236666666666854e-05,
+        "median_seconds": 0.0026630666666666667,
+        "min_seconds": 0.0026386143333333337,
+        "p95_seconds": 0.002676030166666667,
+        "sample_elapsed_ns": [
+          8025910,
+          8012279,
+          8029025,
+          7942210,
+          7989200,
+          7985215,
+          7915843
+        ],
+        "samples_seconds": [
+          0.0026753033333333336,
+          0.0026707596666666667,
+          0.002676341666666667,
+          0.002647403333333333,
+          0.0026630666666666667,
+          0.0026617383333333335,
+          0.0026386143333333337
+        ],
+        "scope_description": "compute(atoms): neighbor construction, engine and host transfers included",
+        "setup_seconds": 1.5134044879996509,
+        "systems_per_second": 375.5069343613879,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 24292.134168999615,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.01787623,
+        "iterations_per_sample": 3,
+        "mad_seconds": 6.2563333333332145e-06,
+        "median_seconds": 0.002634597666666667,
+        "min_seconds": 0.0026230790000000004,
+        "p95_seconds": 0.0026636272666666666,
+        "sample_elapsed_ns": [
+          7993943,
+          7885024,
+          7904358,
+          7903793,
+          7888332,
+          7869237,
+          7983739
+        ],
+        "samples_seconds": [
+          0.0026646476666666668,
+          0.0026283413333333338,
+          0.002634786,
+          0.002634597666666667,
+          0.002629444,
+          0.0026230790000000004,
+          0.0026612463333333335
+        ],
+        "scope_description": "compute(atoms): neighbor construction, engine and host transfers included",
+        "setup_seconds": 1.5142623100000492,
+        "systems_per_second": 379.564596390619,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 588918784,
+        "process_peak_rss_bytes": 604762112,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 588976128,
+        "process_peak_rss_bytes": 609316864,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.4884565933721596e-08,
+          "stress": 3.4942315664185375e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.4884565933721596e-08,
+          "stress": 3.4942315664185375e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-1000-spline-a486c1a2f195",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-1000-spline",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 5,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": 0.004190884330623312,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 24932.92730892308,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.057347306,
+        "iterations_per_sample": 3,
+        "mad_seconds": 4.277999999999921e-05,
+        "median_seconds": 0.040107605000000005,
+        "min_seconds": 0.040064825000000005,
+        "p95_seconds": 0.04041543716666667,
+        "sample_elapsed_ns": [
+          120244647,
+          120194475,
+          120196409,
+          120736862,
+          120322815,
+          120796404,
+          121439129
+        ],
+        "samples_seconds": [
+          0.040081549,
+          0.040064825000000005,
+          0.040065469666666666,
+          0.04024562066666667,
+          0.040107605000000005,
+          0.040265468000000006,
+          0.04047970966666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5237461459983024,
+        "systems_per_second": 24.93292730892308,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 24828.872376732386,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.057275633000000006,
+        "iterations_per_sample": 3,
+        "mad_seconds": 0.00011862166666666563,
+        "median_seconds": 0.040275691333333336,
+        "min_seconds": 0.03990070033333334,
+        "p95_seconds": 0.04053937676666667,
+        "sample_elapsed_ns": [
+          121765418,
+          121274459,
+          120471209,
+          120903136,
+          120477017,
+          120827074,
+          119702101
+        ],
+        "samples_seconds": [
+          0.040588472666666674,
+          0.04042481966666667,
+          0.04015706966666667,
+          0.040301045333333334,
+          0.04015900566666667,
+          0.040275691333333336,
+          0.03990070033333334
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5144261740024376,
+        "systems_per_second": 24.828872376732384,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 589979648,
+        "process_peak_rss_bytes": 1230176256,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589922304,
+        "process_peak_rss_bytes": 1227210752,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.890782641567057e-11,
+          "forces": 8.53091464900202e-08,
+          "stress": 6.669766128286625e-11
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.890782641567057e-11,
+          "forces": 8.53091464900202e-08,
+          "stress": 6.669766128286625e-11
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-216-spline-5a81868ba823",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-216-spline",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 3,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.002235669303992327,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 25630.063494922575,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.024686583,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.0937666666667109e-05,
+        "median_seconds": 0.008427603,
+        "min_seconds": 0.008383564666666668,
+        "p95_seconds": 0.008459812266666667,
+        "sample_elapsed_ns": [
+          25373064,
+          25282809,
+          25150694,
+          25251553,
+          25382168,
+          25315622,
+          25269577
+        ],
+        "samples_seconds": [
+          0.008457688,
+          0.008427603,
+          0.008383564666666668,
+          0.008417184333333334,
+          0.008460722666666667,
+          0.008438540666666668,
+          0.008423192333333334
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5188394329998118,
+        "systems_per_second": 118.6577013653823,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 25687.492232803997,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.026181867,
+        "iterations_per_sample": 3,
+        "mad_seconds": 5.2842666666667176e-05,
+        "median_seconds": 0.008408761666666667,
+        "min_seconds": 0.008269734666666667,
+        "p95_seconds": 0.008559221666666667,
+        "sample_elapsed_ns": [
+          25384813,
+          25803173,
+          25339189,
+          24931047,
+          24809204,
+          25226285,
+          25193355
+        ],
+        "samples_seconds": [
+          0.008461604333333334,
+          0.008601057666666667,
+          0.008446396333333333,
+          0.008310349,
+          0.008269734666666667,
+          0.008408761666666667,
+          0.008397785
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5060998020016996,
+        "systems_per_second": 118.92357515187035,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 589418496,
+        "process_peak_rss_bytes": 664895488,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589062144,
+        "process_peak_rss_bytes": 669163520,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.462280585186144e-11,
+          "forces": 6.106876160316688e-08,
+          "stress": 2.8134549529511277e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.462280585186144e-11,
+          "forces": 6.106876160316688e-08,
+          "stress": 2.8134549529511277e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-512-spline-ca05f62431df",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-512-spline",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "regression",
+      "change_fraction": 0.0310043957888273,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 25493.610066470603,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.035948198,
+        "iterations_per_sample": 3,
+        "mad_seconds": 2.6953666666666015e-05,
+        "median_seconds": 0.020083464000000002,
+        "min_seconds": 0.02001614566666667,
+        "p95_seconds": 0.020141258266666667,
+        "sample_elapsed_ns": [
+          60250392,
+          60331253,
+          60329037,
+          60237717,
+          60048437,
+          60073973,
+          60463427
+        ],
+        "samples_seconds": [
+          0.020083464000000002,
+          0.02011041766666667,
+          0.020109679000000002,
+          0.020079239000000002,
+          0.02001614566666667,
+          0.020024657666666668,
+          0.020154475666666668
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5231476219996694,
+        "systems_per_second": 49.792207161075396,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 24726.965443212583,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.036540392000000005,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.2063999999999131e-05,
+        "median_seconds": 0.020706139666666668,
+        "min_seconds": 0.020677536333333333,
+        "p95_seconds": 0.020825233800000002,
+        "sample_elapsed_ns": [
+          62118419,
+          62154611,
+          62117901,
+          62515887,
+          62109584,
+          62381935,
+          62032609
+        ],
+        "samples_seconds": [
+          0.020706139666666668,
+          0.020718203666666667,
+          0.020705967000000002,
+          0.020838629,
+          0.020703194666666667,
+          0.020793978333333334,
+          0.020677536333333333
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5155309660003695,
+        "systems_per_second": 48.294854381274575,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 589746176,
+        "process_peak_rss_bytes": 862081024,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589008896,
+        "process_peak_rss_bytes": 844382208,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.0632939801146222e-11,
+          "forces": 7.394588986964212e-08,
+          "stress": 4.469896024497655e-11
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.0632939801146222e-11,
+          "forces": 7.394588986964212e-08,
+          "stress": 4.469896024497655e-11
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-64-4threads-2c088e6596c9",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-64-4threads",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 4,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": 0.02686498690781125,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 80515.70307821597,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.006260044,
+        "iterations_per_sample": 3,
+        "mad_seconds": 4.583333333333219e-07,
+        "median_seconds": 0.000794876,
+        "min_seconds": 0.0007892336666666667,
+        "p95_seconds": 0.0007974942666666668,
+        "sample_elapsed_ns": [
+          2385858,
+          2384628,
+          2395322,
+          2385241,
+          2367701,
+          2383253,
+          2369679
+        ],
+        "samples_seconds": [
+          0.0007952860000000001,
+          0.000794876,
+          0.0007984406666666667,
+          0.0007950803333333334,
+          0.0007892336666666667,
+          0.0007944176666666667,
+          0.000789893
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.500241058998654,
+        "systems_per_second": 1258.0578605971245,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 78409.23987550898,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.00615877,
+        "iterations_per_sample": 3,
+        "mad_seconds": 3.4486666666667205e-06,
+        "median_seconds": 0.0008162303333333334,
+        "min_seconds": 0.0008107850000000001,
+        "p95_seconds": 0.0008224908000000001,
+        "sample_elapsed_ns": [
+          2438345,
+          2460492,
+          2443798,
+          2453929,
+          2432355,
+          2470464,
+          2448691
+        ],
+        "samples_seconds": [
+          0.0008127816666666667,
+          0.0008201640000000001,
+          0.0008145993333333333,
+          0.0008179763333333334,
+          0.0008107850000000001,
+          0.0008234880000000001,
+          0.0008162303333333334
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5008278540008178,
+        "systems_per_second": 1225.1443730548278,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 594030592,
+        "process_peak_rss_bytes": 611119104,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 593924096,
+        "process_peak_rss_bytes": 614768640,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.488456601698832e-08,
+          "stress": 3.4942315794289636e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.488456601698832e-08,
+          "stress": 3.4942315794289636e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-64-batch4-48fa835160ff",
+      "case": {
+        "batch": 4,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-64-batch4",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.02356495306871509,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 25968.86522415932,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.025407237000000003,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.257900000000041e-05,
+        "median_seconds": 0.009857958666666668,
+        "min_seconds": 0.009845379666666668,
+        "p95_seconds": 0.009984425833333333,
+        "sample_elapsed_ns": [
+          29702583,
+          29638303,
+          29551966,
+          29536139,
+          29551592,
+          30060718,
+          29573876
+        ],
+        "samples_seconds": [
+          0.009900861,
+          0.009879434333333334,
+          0.009850655333333335,
+          0.009845379666666668,
+          0.009850530666666668,
+          0.010020239333333333,
+          0.009857958666666668
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5098139859983348,
+        "systems_per_second": 405.76351912748936,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 26595.58903152197,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.025749541,
+        "iterations_per_sample": 3,
+        "mad_seconds": 3.2539333333334725e-05,
+        "median_seconds": 0.009625656333333335,
+        "min_seconds": 0.009589072,
+        "p95_seconds": 0.009684099933333334,
+        "sample_elapsed_ns": [
+          28879868,
+          28779351,
+          28876969,
+          28843513,
+          28767216,
+          29079913,
+          28987869
+        ],
+        "samples_seconds": [
+          0.009626622666666668,
+          0.009593117,
+          0.009625656333333335,
+          0.009614504333333334,
+          0.009589072,
+          0.009693304333333335,
+          0.009662623
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5079915599999367,
+        "systems_per_second": 415.5560786175308,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 590311424,
+        "process_peak_rss_bytes": 695894016,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 590495744,
+        "process_peak_rss_bytes": 695975936,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 7.585982869651176e-08,
+          "stress": 4.28026833594608e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 7.585982869651176e-08,
+          "stress": 4.28026833594608e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-64-energy-c573f2ead758",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-64-energy",
+        "neighbor_backend": "native",
+        "outputs": "e",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": 0.008116435890460627,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 82776.78163010764,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.015945194,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.881000000000018e-06,
+        "median_seconds": 0.0007731636666666667,
+        "min_seconds": 0.0007712826666666667,
+        "p95_seconds": 0.0008302584666666666,
+        "sample_elapsed_ns": [
+          2316723,
+          2538455,
+          2379523,
+          2367661,
+          2319491,
+          2315860,
+          2313848
+        ],
+        "samples_seconds": [
+          0.000772241,
+          0.0008461516666666667,
+          0.0007931743333333334,
+          0.0007892203333333334,
+          0.0007731636666666667,
+          0.0007719533333333334,
+          0.0007712826666666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5120950780001294,
+        "systems_per_second": 1293.3872129704318,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 82110.33833308314,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.015968852000000002,
+        "iterations_per_sample": 3,
+        "mad_seconds": 9.600000000001534e-07,
+        "median_seconds": 0.0007794390000000002,
+        "min_seconds": 0.0007759670000000001,
+        "p95_seconds": 0.0007886112,
+        "sample_elapsed_ns": [
+          2327901,
+          2339061,
+          2335437,
+          2338317,
+          2370399,
+          2355181,
+          2336416
+        ],
+        "samples_seconds": [
+          0.0007759670000000001,
+          0.0007796870000000002,
+          0.000778479,
+          0.0007794390000000002,
+          0.000790133,
+          0.0007850603333333333,
+          0.0007788053333333333
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5118261890020221,
+        "systems_per_second": 1282.974036454424,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 589860864,
+        "process_peak_rss_bytes": 604921856,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589217792,
+        "process_peak_rss_bytes": 603955200,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-64-forces-17b3488c867d",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-64-forces",
+        "neighbor_backend": "native",
+        "outputs": "ef",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "regression",
+      "change_fraction": 0.037617623258360045,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 26020.670983658612,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.017593131,
+        "iterations_per_sample": 3,
+        "mad_seconds": 7.4083333333331385e-06,
+        "median_seconds": 0.002459583,
+        "min_seconds": 0.002443696,
+        "p95_seconds": 0.0024754901,
+        "sample_elapsed_ns": [
+          7436925,
+          7372868,
+          7331088,
+          7356524,
+          7396840,
+          7378749,
+          7402076
+        ],
+        "samples_seconds": [
+          0.002478975,
+          0.0024576226666666668,
+          0.002443696,
+          0.002452174666666667,
+          0.0024656133333333338,
+          0.002459583,
+          0.002467358666666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5128296780021628,
+        "systems_per_second": 406.5729841196658,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 25077.321742037948,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.017758789,
+        "iterations_per_sample": 3,
+        "mad_seconds": 6.959666666666708e-06,
+        "median_seconds": 0.002552106666666667,
+        "min_seconds": 0.002536724666666667,
+        "p95_seconds": 0.0025643609,
+        "sample_elapsed_ns": [
+          7665769,
+          7632532,
+          7699890,
+          7653893,
+          7677199,
+          7610174,
+          7656320
+        ],
+        "samples_seconds": [
+          0.0025552563333333333,
+          0.0025441773333333335,
+          0.0025666300000000003,
+          0.002551297666666667,
+          0.0025590663333333336,
+          0.002536724666666667,
+          0.002552106666666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5106252760015195,
+        "systems_per_second": 391.83315221934294,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 588759040,
+        "process_peak_rss_bytes": 608940032,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589262848,
+        "process_peak_rss_bytes": 605143040,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.4884565933721596e-08
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.4884565933721596e-08
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-64-rebuild-17685cb95ec3",
+      "case": {
+        "batch": 1,
+        "cache": false,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-64-rebuild",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.005062177231566656,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 25430.08970331694,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.017690137,
+        "iterations_per_sample": 3,
+        "mad_seconds": 8.343333333330621e-07,
+        "median_seconds": 0.002516703666666667,
+        "min_seconds": 0.0025081310000000002,
+        "p95_seconds": 0.0025330131333333333,
+        "sample_elapsed_ns": [
+          7550111,
+          7587978,
+          7552614,
+          7548079,
+          7524393,
+          7603780,
+          7547853
+        ],
+        "samples_seconds": [
+          0.002516703666666667,
+          0.002529326,
+          0.002517538,
+          0.0025160263333333334,
+          0.0025081310000000002,
+          0.0025345933333333335,
+          0.002515951
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata rebuilt per call",
+        "setup_seconds": 1.5077053290006006,
+        "systems_per_second": 397.34515161432716,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 25559.476302305236,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.017729026000000002,
+        "iterations_per_sample": 3,
+        "mad_seconds": 5.95266666666679e-06,
+        "median_seconds": 0.002503963666666667,
+        "min_seconds": 0.002494954,
+        "p95_seconds": 0.0025353924666666667,
+        "sample_elapsed_ns": [
+          7498292,
+          7484862,
+          7511891,
+          7512623,
+          7494033,
+          7556497,
+          7627469
+        ],
+        "samples_seconds": [
+          0.0024994306666666667,
+          0.002494954,
+          0.002503963666666667,
+          0.002504207666666667,
+          0.002498011,
+          0.0025188323333333335,
+          0.002542489666666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata rebuilt per call",
+        "setup_seconds": 1.51969173100224,
+        "systems_per_second": 399.3668172235193,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 589070336,
+        "process_peak_rss_bytes": 605020160,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 588824576,
+        "process_peak_rss_bytes": 605007872,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.4884565933721596e-08,
+          "stress": 3.4942315664185375e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.4884565933721596e-08,
+          "stress": 3.4942315664185375e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-64-spline-e5d89e7d1a4a",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-64-spline",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.019191613795923268,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 25032.199622404914,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.017943637000000002,
+        "iterations_per_sample": 3,
+        "mad_seconds": 4.345666666666966e-06,
+        "median_seconds": 0.002556707,
+        "min_seconds": 0.0025374633333333334,
+        "p95_seconds": 0.0025658759000000003,
+        "sample_elapsed_ns": [
+          7618231,
+          7612390,
+          7669576,
+          7670121,
+          7703829,
+          7678701,
+          7683158
+        ],
+        "samples_seconds": [
+          0.0025394103333333333,
+          0.0025374633333333334,
+          0.0025565253333333336,
+          0.002556707,
+          0.002567943,
+          0.002559567,
+          0.002561052666666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.515359361001174,
+        "systems_per_second": 391.1281191000768,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 25522.00814604012,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.017843821000000003,
+        "iterations_per_sample": 3,
+        "mad_seconds": 5.151000000000114e-06,
+        "median_seconds": 0.0025076396666666666,
+        "min_seconds": 0.002501053,
+        "p95_seconds": 0.002568741566666667,
+        "sample_elapsed_ns": [
+          7513993,
+          7503159,
+          7696662,
+          7510177,
+          7522919,
+          7538372,
+          7710323
+        ],
+        "samples_seconds": [
+          0.0025046643333333334,
+          0.002501053,
+          0.0025655540000000003,
+          0.0025033923333333337,
+          0.0025076396666666666,
+          0.0025127906666666667,
+          0.002570107666666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.52943721200063,
+        "systems_per_second": 398.78137728187687,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 589893632,
+        "process_peak_rss_bytes": 610410496,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589074432,
+        "process_peak_rss_bytes": 605155328,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.4884565933721596e-08,
+          "stress": 3.4942315664185375e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.296912825552113e-11,
+          "forces": 5.4884565933721596e-08,
+          "stress": 3.4942315664185375e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-8-batch8-78c3e22f653d",
+      "case": {
+        "batch": 8,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-8-batch8",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 1,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": 0.003895779547566258,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 25752.78612954939,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.017672585,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.9666666666666964e-06,
+        "median_seconds": 0.0024851680000000003,
+        "min_seconds": 0.0024831220000000004,
+        "p95_seconds": 0.0025098881333333336,
+        "sample_elapsed_ns": [
+          7461326,
+          7455504,
+          7449366,
+          7453630,
+          7547725,
+          7487523,
+          7449604
+        ],
+        "samples_seconds": [
+          0.0024871086666666668,
+          0.0024851680000000003,
+          0.0024831220000000004,
+          0.0024845433333333332,
+          0.0025159083333333335,
+          0.002495841,
+          0.0024832013333333336
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5241169930013712,
+        "systems_per_second": 3219.0982661936737,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 25652.848287852747,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.01793701,
+        "iterations_per_sample": 3,
+        "mad_seconds": 3.5046666666668433e-06,
+        "median_seconds": 0.0024948496666666667,
+        "min_seconds": 0.0024868773333333338,
+        "p95_seconds": 0.0024981017333333337,
+        "sample_elapsed_ns": [
+          7484549,
+          7492537,
+          7464694,
+          7473471,
+          7491847,
+          7495063,
+          7460632
+        ],
+        "samples_seconds": [
+          0.0024948496666666667,
+          0.0024975123333333335,
+          0.0024882313333333336,
+          0.0024911570000000004,
+          0.0024972823333333336,
+          0.0024983543333333335,
+          0.0024868773333333338
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.515334489999077,
+        "systems_per_second": 3206.6060359815933,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 588828672,
+        "process_peak_rss_bytes": 604876800,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589287424,
+        "process_peak_rss_bytes": 605642752,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.4168377582279845e-10,
+          "forces": 7.161172299596785e-08,
+          "stress": 9.853012138821837e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.4168377582279845e-10,
+          "forces": 7.161172299596785e-08,
+          "stress": 9.853012138821837e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-8-exact-358366c45361",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-8-exact",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "exact",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 1,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.05975608945994393,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 17714.255768758103,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.0007599210000000001,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.5286666666666684e-05,
+        "median_seconds": 0.0004516136666666667,
+        "min_seconds": 0.0004311216666666667,
+        "p95_seconds": 0.0004898196333333333,
+        "sample_elapsed_ns": [
+          1293365,
+          1374226,
+          1366620,
+          1510273,
+          1354841,
+          1308981,
+          1308646
+        ],
+        "samples_seconds": [
+          0.0004311216666666667,
+          0.0004580753333333334,
+          0.00045554,
+          0.0005034243333333334,
+          0.0004516136666666667,
+          0.000436327,
+          0.00043621533333333337
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5292937400008668,
+        "systems_per_second": 2214.281971094763,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 18840.064338819713,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.000800579,
+        "iterations_per_sample": 3,
+        "mad_seconds": 7.390000000000348e-07,
+        "median_seconds": 0.00042462700000000007,
+        "min_seconds": 0.00042333000000000003,
+        "p95_seconds": 0.00042702990000000003,
+        "sample_elapsed_ns": [
+          1273881,
+          1283004,
+          1271664,
+          1275243,
+          1273525,
+          1269990,
+          1276623
+        ],
+        "samples_seconds": [
+          0.00042462700000000007,
+          0.000427668,
+          0.00042388800000000003,
+          0.00042508100000000006,
+          0.0004245083333333334,
+          0.00042333000000000003,
+          0.00042554100000000004
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.501365372998407,
+        "systems_per_second": 2355.008042352464,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 589176832,
+        "process_peak_rss_bytes": 605167616,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 590204928,
+        "process_peak_rss_bytes": 606199808,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-10,
+          "forces": 1e-09,
+          "stress": 1e-10
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 8.326672684688674e-17,
+          "forces": 2.8727020762175925e-15,
+          "stress": 6.784395094328044e-17
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-10,
+          "forces": 1e-09,
+          "stress": 1e-10
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 8.326672684688674e-17,
+          "forces": 2.8727020762175925e-15,
+          "stress": 6.784395094328044e-17
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-8-spline-47456ea4a5c1",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-8-spline",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 1,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": 0.002589090877523681,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 26042.825255897886,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.015423613000000001,
+        "iterations_per_sample": 3,
+        "mad_seconds": 2.853333333333627e-07,
+        "median_seconds": 0.00030718633333333336,
+        "min_seconds": 0.00030603000000000005,
+        "p95_seconds": 0.0003092706666666667,
+        "sample_elapsed_ns": [
+          930125,
+          921559,
+          921559,
+          920598,
+          921959,
+          922415,
+          918090
+        ],
+        "samples_seconds": [
+          0.0003100416666666667,
+          0.00030718633333333336,
+          0.00030718633333333336,
+          0.000306866,
+          0.0003073196666666667,
+          0.0003074716666666667,
+          0.00030603000000000005
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5148428259999491,
+        "systems_per_second": 3255.3531569872357,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 25975.572139034248,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.015757199,
+        "iterations_per_sample": 3,
+        "mad_seconds": 5.986666666666783e-07,
+        "median_seconds": 0.00030798166666666667,
+        "min_seconds": 0.00030682133333333336,
+        "p95_seconds": 0.0003107076333333334,
+        "sample_elapsed_ns": [
+          934858,
+          923945,
+          923661,
+          925741,
+          925268,
+          921466,
+          920464
+        ],
+        "samples_seconds": [
+          0.0003116193333333334,
+          0.00030798166666666667,
+          0.000307887,
+          0.00030858033333333335,
+          0.0003084226666666667,
+          0.00030715533333333336,
+          0.00030682133333333336
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5179230159992585,
+        "systems_per_second": 3246.946517379281,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 588861440,
+        "process_peak_rss_bytes": 604917760,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589037568,
+        "process_peak_rss_bytes": 604934144,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.46320480573803e-11,
+          "forces": 4.1651215122728846e-08,
+          "stress": 5.029528357106041e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.46320480573803e-11,
+          "forces": 4.1651215122728846e-08,
+          "stress": 5.029528357106041e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-molecule-ffa5114c4450",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-molecule",
+        "neighbor_backend": "native",
+        "outputs": "ef",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "molecule",
+          "repeat": 1,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "regression",
+      "change_fraction": 0.04135211429474439,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 86195.13141166077,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.015031929000000001,
+        "iterations_per_sample": 3,
+        "mad_seconds": 3.50333333333329e-07,
+        "median_seconds": 4.640633333333333e-05,
+        "min_seconds": 4.5959000000000005e-05,
+        "p95_seconds": 4.715183333333333e-05,
+        "sample_elapsed_ns": [
+          139982,
+          139219,
+          141631,
+          138168,
+          137877,
+          141046,
+          138674
+        ],
+        "samples_seconds": [
+          4.6660666666666665e-05,
+          4.640633333333333e-05,
+          4.721033333333333e-05,
+          4.6056e-05,
+          4.5959000000000005e-05,
+          4.701533333333334e-05,
+          4.622466666666667e-05
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5128643139978522,
+        "systems_per_second": 21548.782852915192,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 82772.32093587903,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.015345504000000001,
+        "iterations_per_sample": 3,
+        "mad_seconds": 2.950000000000031e-07,
+        "median_seconds": 4.8325333333333336e-05,
+        "min_seconds": 4.803033333333333e-05,
+        "p95_seconds": 4.982773333333333e-05,
+        "sample_elapsed_ns": [
+          146475,
+          149920,
+          144976,
+          144733,
+          148464,
+          144330,
+          144091
+        ],
+        "samples_seconds": [
+          4.8825e-05,
+          4.997333333333333e-05,
+          4.8325333333333336e-05,
+          4.8244333333333335e-05,
+          4.9488000000000005e-05,
+          4.8110000000000005e-05,
+          4.803033333333333e-05
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5101986939989729,
+        "systems_per_second": 20693.08023396976,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 589524992,
+        "process_peak_rss_bytes": 605450240,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589619200,
+        "process_peak_rss_bytes": 605659136,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 5.726058516231092e-12,
+          "forces": 7.279002345317309e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 5.726058516231092e-12,
+          "forces": 7.279002345317309e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "graph-triclinic-3d021ddf2f56",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "graph-triclinic",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "triclinic",
+          "repeat": 1,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.004804227217110046,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 12571.026298587016,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.015247316,
+        "iterations_per_sample": 3,
+        "mad_seconds": 9.61333333333327e-07,
+        "median_seconds": 0.000159096,
+        "min_seconds": 0.00015700333333333334,
+        "p95_seconds": 0.0001645808,
+        "sample_elapsed_ns": [
+          477785,
+          475322,
+          498810,
+          474404,
+          477288,
+          471010,
+          481918
+        ],
+        "samples_seconds": [
+          0.00015926166666666667,
+          0.00015844066666666668,
+          0.00016627000000000002,
+          0.00015813466666666668,
+          0.000159096,
+          0.00015700333333333334,
+          0.00016063933333333334
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.507073977998516,
+        "systems_per_second": 6285.513149293508,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 12631.711912756977,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.015192211,
+        "iterations_per_sample": 3,
+        "mad_seconds": 3.356666666666573e-07,
+        "median_seconds": 0.00015833166666666667,
+        "min_seconds": 0.0001578616666666667,
+        "p95_seconds": 0.0001590266,
+        "sample_elapsed_ns": [
+          473752,
+          475607,
+          475096,
+          474995,
+          477711,
+          473988,
+          473585
+        ],
+        "samples_seconds": [
+          0.00015791733333333333,
+          0.00015853566666666668,
+          0.00015836533333333334,
+          0.00015833166666666667,
+          0.000159237,
+          0.000157996,
+          0.0001578616666666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5115763920002792,
+        "systems_per_second": 6315.855956378488,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 589078528,
+        "process_peak_rss_bytes": 605286400,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589582336,
+        "process_peak_rss_bytes": 605573120,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.0331543953689959e-10,
+          "forces": 7.482418845627947e-08,
+          "stress": 1.6000098509993954e-08
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.0331543953689959e-10,
+          "forces": 7.482418845627947e-08,
+          "stress": 1.6000098509993954e-08
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "native-neighbors-512-f37e81c1e4f2",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "native-neighbors-512",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "neighbors",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": 0.02572140718644622,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 762498.1942791785,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.0007415620000000001,
+        "iterations_per_sample": 3,
+        "mad_seconds": 5.331000000000021e-06,
+        "median_seconds": 0.0006714770000000001,
+        "min_seconds": 0.0006532959999999999,
+        "p95_seconds": 0.0006807200666666667,
+        "sample_elapsed_ns": [
+          2015290,
+          2047190,
+          2007396,
+          1986297,
+          2030424,
+          2014431,
+          1959888
+        ],
+        "samples_seconds": [
+          0.0006717633333333334,
+          0.0006823966666666667,
+          0.0006691320000000001,
+          0.0006620990000000001,
+          0.0006768080000000001,
+          0.0006714770000000001,
+          0.0006532959999999999
+        ],
+        "scope_description": "neighbor construction and batched graph packing only; no model inference",
+        "setup_seconds": 1.5135336480016122,
+        "systems_per_second": 1489.2542857015205,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 743377.4794373368,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.0007650010000000001,
+        "iterations_per_sample": 3,
+        "mad_seconds": 6.100666666666627e-06,
+        "median_seconds": 0.0006887483333333334,
+        "min_seconds": 0.000667509,
+        "p95_seconds": 0.0007029496333333334,
+        "sample_elapsed_ns": [
+          2105939,
+          2066245,
+          2110096,
+          2084547,
+          2052654,
+          2002527,
+          2050669
+        ],
+        "samples_seconds": [
+          0.0007019796666666668,
+          0.0006887483333333334,
+          0.0007033653333333333,
+          0.000694849,
+          0.000684218,
+          0.000667509,
+          0.0006835563333333334
+        ],
+        "scope_description": "neighbor construction and batched graph packing only; no model inference",
+        "setup_seconds": 1.5078731020003033,
+        "systems_per_second": 1451.9091395260484,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 589074432,
+        "process_peak_rss_bytes": 594808832,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589070336,
+        "process_peak_rss_bytes": 594575360,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "edge_count": 11166,
+        "oracle": "vesin",
+        "passed": true
+      },
+      "candidate_accuracy": {
+        "edge_count": 11166,
+        "oracle": "vesin",
+        "passed": true
+      }
+    },
+    {
+      "case_id": "three-layers-64-fe3626c90af9",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "three_layers"
+        },
+        "name": "three-layers-64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.010616243930046121,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 14209.758684993405,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.034668216,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.9776666666665443e-06,
+        "median_seconds": 0.004503947,
+        "min_seconds": 0.004501969333333334,
+        "p95_seconds": 0.004521975266666667,
+        "sample_elapsed_ns": [
+          13579613,
+          13525355,
+          13511841,
+          13533989,
+          13509543,
+          13505908,
+          13510008
+        ],
+        "samples_seconds": [
+          0.004526537666666667,
+          0.004508451666666667,
+          0.004503947,
+          0.004511329666666667,
+          0.004503181,
+          0.004501969333333334,
+          0.004503336
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.756675926000753,
+        "systems_per_second": 222.02747945302195,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 14362.231639457716,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.026336687,
+        "iterations_per_sample": 3,
+        "mad_seconds": 7.090999999999868e-06,
+        "median_seconds": 0.004456132000000001,
+        "min_seconds": 0.004446577666666667,
+        "p95_seconds": 0.0044681484333333335,
+        "sample_elapsed_ns": [
+          13404571,
+          13367979,
+          13404152,
+          13368396,
+          13350862,
+          13389669,
+          13339733
+        ],
+        "samples_seconds": [
+          0.0044681903333333335,
+          0.004455993,
+          0.004468050666666667,
+          0.004456132000000001,
+          0.004450287333333334,
+          0.0044632230000000005,
+          0.004446577666666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.7515806789997441,
+        "systems_per_second": 224.4098693665268,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 599912448,
+        "process_peak_rss_bytes": 615395328,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 600772608,
+        "process_peak_rss_bytes": 616992768,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 3.092764933043668e-11,
+          "forces": 4.628542363965815e-08,
+          "stress": 2.607877126054037e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 3.092764933043668e-11,
+          "forces": 4.628542363965815e-08,
+          "stress": 2.607877126054037e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "vesin-neighbors-512-577fa4d4d8c6",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "vesin-neighbors-512",
+        "neighbor_backend": "vesin",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "neighbors",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.027327045867260202,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 714104.3987157278,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.000816828,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.4181333333333312e-05,
+        "median_seconds": 0.000716982,
+        "min_seconds": 0.0007028006666666667,
+        "p95_seconds": 0.0007640350666666667,
+        "sample_elapsed_ns": [
+          2108402,
+          2112573,
+          2150946,
+          2220491,
+          2147088,
+          2201605,
+          2322797
+        ],
+        "samples_seconds": [
+          0.0007028006666666667,
+          0.000704191,
+          0.000716982,
+          0.0007401636666666667,
+          0.000715696,
+          0.0007338683333333334,
+          0.0007742656666666668
+        ],
+        "scope_description": "neighbor construction and batched graph packing only; no model inference",
+        "setup_seconds": 1.525488213999779,
+        "systems_per_second": 1394.735153741656,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 734167.0143922544,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.000809274,
+        "iterations_per_sample": 3,
+        "mad_seconds": 2.713333333333374e-06,
+        "median_seconds": 0.0006973890000000001,
+        "min_seconds": 0.0006942556666666667,
+        "p95_seconds": 0.0007688722666666666,
+        "sample_elapsed_ns": [
+          2391086,
+          2109522,
+          2099102,
+          2085247,
+          2092167,
+          2082767,
+          2084027
+        ],
+        "samples_seconds": [
+          0.0007970286666666667,
+          0.000703174,
+          0.0006997006666666668,
+          0.0006950823333333333,
+          0.0006973890000000001,
+          0.0006942556666666667,
+          0.0006946756666666667
+        ],
+        "scope_description": "neighbor construction and batched graph packing only; no model inference",
+        "setup_seconds": 1.5110159840005508,
+        "systems_per_second": 1433.919949984872,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 588935168,
+        "process_peak_rss_bytes": 594440192,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589680640,
+        "process_peak_rss_bytes": 595185664,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "edge_count": 11166,
+        "oracle": "native",
+        "passed": true
+      },
+      "candidate_accuracy": {
+        "edge_count": 11166,
+        "oracle": "native",
+        "passed": true
+      }
+    },
+    {
+      "case_id": "wide-64-071b5c43dda8",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "wide"
+        },
+        "name": "wide-64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": -0.05097453190077006,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 17523.85868796862,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.024962476,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.3428333333332949e-05,
+        "median_seconds": 0.0036521636666666667,
+        "min_seconds": 0.0036387353333333337,
+        "p95_seconds": 0.0037272057333333337,
+        "sample_elapsed_ns": [
+          11253349,
+          11007633,
+          10956491,
+          10944468,
+          11014243,
+          10916206,
+          10948580
+        ],
+        "samples_seconds": [
+          0.0037511163333333337,
+          0.0036692110000000003,
+          0.0036521636666666667,
+          0.003648156,
+          0.003671414333333333,
+          0.0036387353333333337,
+          0.003649526666666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.513428368998575,
+        "systems_per_second": 273.8102919995097,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 18465.10897443727,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.024663507,
+        "iterations_per_sample": 3,
+        "mad_seconds": 3.4436666666668586e-06,
+        "median_seconds": 0.0034659963333333334,
+        "min_seconds": 0.0034557376666666667,
+        "p95_seconds": 0.0034879133666666667,
+        "sample_elapsed_ns": [
+          10397989,
+          10367213,
+          10486484,
+          10410671,
+          10408320,
+          10394594,
+          10395152
+        ],
+        "samples_seconds": [
+          0.0034659963333333334,
+          0.0034557376666666667,
+          0.0034954946666666668,
+          0.0034702236666666665,
+          0.0034694400000000003,
+          0.0034648646666666665,
+          0.003465050666666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.521478467999259,
+        "systems_per_second": 288.51732772558233,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 590020608,
+        "process_peak_rss_bytes": 622264320,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589623296,
+        "process_peak_rss_bytes": 630833152,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.2161438522895196e-11,
+          "forces": 1.3987731445341822e-07,
+          "stress": 6.329180107528948e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.2161438522895196e-11,
+          "forces": 1.3987731445341822e-07,
+          "stress": 6.329180107528948e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    },
+    {
+      "case_id": "zbl-64-029ab5087ee7",
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "agnesi_zbl"
+        },
+        "name": "zbl-64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "strict_status": "incomparable",
+      "reviewed_status": "pass",
+      "change_fraction": 0.028410645551902647,
+      "provenance_differences": [
+        {
+          "field": "runtime.build_provenance.settings.cmake_project_sha256",
+          "original": "14356c8533179d6b2158a319fc28dafa6abd414ef9fb069004a10d68f5ca6d43",
+          "candidate": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df"
+        }
+      ],
+      "original_timing": {
+        "atoms_per_second": 25489.80586990401,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.07363576100000001,
+        "iterations_per_sample": 3,
+        "mad_seconds": 1.254500000000009e-05,
+        "median_seconds": 0.002510807666666667,
+        "min_seconds": 0.0024933073333333338,
+        "p95_seconds": 0.002557396,
+        "sample_elapsed_ns": [
+          7547971,
+          7532423,
+          7494788,
+          7479922,
+          7553965,
+          7492003,
+          7722855
+        ],
+        "samples_seconds": [
+          0.0025159903333333337,
+          0.002510807666666667,
+          0.002498262666666667,
+          0.0024933073333333338,
+          0.0025179883333333332,
+          0.0024973343333333335,
+          0.0025742850000000004
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.5302207759996236,
+        "systems_per_second": 398.27821671725013,
+        "warmup_calls": 3
+      },
+      "candidate_timing": {
+        "atoms_per_second": 24785.63011784534,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.074150519,
+        "iterations_per_sample": 3,
+        "mad_seconds": 8.885666666666892e-06,
+        "median_seconds": 0.0025821413333333336,
+        "min_seconds": 0.002567946666666667,
+        "p95_seconds": 0.0025940288000000002,
+        "sample_elapsed_ns": [
+          7720520,
+          7719767,
+          7746424,
+          7783623,
+          7752029,
+          7703840,
+          7778501
+        ],
+        "samples_seconds": [
+          0.002573506666666667,
+          0.0025732556666666667,
+          0.0025821413333333336,
+          0.002594541,
+          0.0025840096666666667,
+          0.002567946666666667,
+          0.002592833666666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 1.52735512900108,
+        "systems_per_second": 387.27547059133343,
+        "warmup_calls": 3
+      },
+      "original_memory": {
+        "process_peak_rss_before_validation_bytes": 589647872,
+        "process_peak_rss_bytes": 609931264,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "candidate_memory": {
+        "process_peak_rss_before_validation_bytes": 589365248,
+        "process_peak_rss_bytes": 605388800,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "original_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 7.157787695888373e-10,
+          "forces": 5.412822080691493e-07,
+          "stress": 7.742681352833347e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "candidate_accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 7.157787695888373e-10,
+          "forces": 5.412822080691493e-07,
+          "stress": 7.742681352833347e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      }
+    }
+  ],
+  "reviewed_status": "fail"
+}

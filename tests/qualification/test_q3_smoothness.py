@@ -109,7 +109,7 @@ def test_edge_count_changes_only_at_the_cutoff(scan, exact, qual):
 
 @pytest.mark.parametrize("scan", ["dimer"])
 def test_exact_scan_matches_mace_torch(scan, program, qual):
-    from helpers import make_model, mace_oracle  # noqa: F401
+    from support.helpers import make_model, mace_oracle  # noqa: F401
     from turbomace import load
 
     model = make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)

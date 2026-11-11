@@ -1,5 +1,5 @@
 #!/bin/bash
-# ASU Sol Gaudi2: the Gaudi port's experiments as batch stages (docs/workflow/gaudi.md).
+# ASU Sol Gaudi2: the Gaudi port's experiments as batch stages (archive/reports/gaudi.md).
 #   sbatch scripts/cluster/sol_gaudi.slurm                         # all stages
 #   GAUDI_STAGES=build,e3 sbatch scripts/cluster/sol_gaudi.slurm   # some of: build,smoke,e1py,e3,e4,ef
 # Stages:
@@ -62,7 +62,7 @@ if stage smoke; then
 fi
 
 if [[ ! -f $PROGRAM ]] && { stage e1py || stage ef || stage e3 || stage e4; }; then
-    echo "no program at $PROGRAM: export MACE-MP-0 medium there (see docs/workflow/gaudi.md)"
+    echo "no program at $PROGRAM: export MACE-MP-0 medium there (see archive/reports/gaudi.md)"
     exit 1
 fi
 

@@ -1,0 +1,60 @@
+{
+  "extension_sha256": "a90792db66bda0d796cbe1599a62661fba091fca5ae89fa69e741de6ca43315d",
+  "schema_version": 1,
+  "settings": {
+    "blas_libraries": {
+      "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libgomp.so.1.0.0": "34324e0835be6e103844d7c416bec42834cf803d3ba8d9519df15ced19914dfe",
+      "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblasp-r0.3.34.so": "f1424288e9ac125331102c0150b66fbd244560987779552e0e97d5cfd9de572b"
+    },
+    "build_packages": {
+      "nanobind": "2.15.0",
+      "scikit-build-core": "0.11.6"
+    },
+    "cache": {
+      "BLAS_openblas_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/libopenblas.so",
+      "BLA_VENDOR": "OpenBLAS",
+      "CMAKE_BUILD_TYPE": "Release",
+      "CMAKE_CXX_COMPILER": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/g++",
+      "CMAKE_CXX_COMPILER_AR": "/usr/bin/gcc-ar-15",
+      "CMAKE_CXX_COMPILER_ARG1": " -pthread -B /home/louie/skunkworks/TurboMACE/.conda/dev/compiler_compat",
+      "CMAKE_CXX_COMPILER_RANLIB": "/usr/bin/gcc-ranlib-15",
+      "CMAKE_CXX_FLAGS": "",
+      "CMAKE_CXX_FLAGS_DEBUG": "-g",
+      "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+      "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+      "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+      "CMAKE_EXE_LINKER_FLAGS": "",
+      "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+      "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+      "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+      "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+      "CMAKE_MAKE_PROGRAM": "/home/louie/skunkworks/TurboMACE/.conda/dev/bin/ninja",
+      "CMAKE_MODULE_LINKER_FLAGS": "",
+      "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+      "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+      "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+      "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+      "CMAKE_SHARED_LINKER_FLAGS": "",
+      "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+      "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+      "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+      "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+      "OpenMP_CXX_FLAGS": "-fopenmp",
+      "OpenMP_CXX_LIB_NAMES": "gomp",
+      "OpenMP_gomp_LIBRARY": "/home/louie/skunkworks/TurboMACE/.conda/dev/lib/gcc/x86_64-conda-linux-gnu/15.3.0/libgomp.so",
+      "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+      "TURBOMACE_CUDA": "OFF",
+      "TURBOMACE_DISPERSION": "ON",
+      "TURBOMACE_ISA_VARIANTS": "AUTO",
+      "TURBOMACE_LAMMPS_LIB": "ON",
+      "TURBOMACE_LAMMPS_MARCH": "",
+      "TURBOMACE_METAL": "AUTO",
+      "TURBOMACE_NATIVE": "OFF",
+      "TURBOMACE_OPENMP": "ON"
+    },
+    "cmake_project_sha256": "bf6f046604bdc28f8e778eddf0e7e9de7b9800ff8735e279f9a7735918cc50df",
+    "compiler_versions": {
+      "CMAKE_CXX_COMPILER": "g++ (conda-forge gcc 15.3.0-7) 15.3.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+    }
+  }
+}

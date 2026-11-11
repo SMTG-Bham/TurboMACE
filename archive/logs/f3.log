@@ -1,0 +1,171 @@
+=== 19:06:43 F3 omat0 fp64 DEFAULT
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 141.03 ms  7090 atom-steps/s  cpu_util=15.9
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "DEFAULT", "metric": {"
+=== 19:07:01 F3 omat0 fp64 TM_PLAN=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 160.60 ms  6227 atom-steps/s  cpu_util=15.9
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_PLAN=0", "metric": 
+=== 19:07:18 F3 omat0 fp64 TM_OVERWRITE=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 142.33 ms  7026 atom-steps/s  cpu_util=15.9
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_OVERWRITE=0", "metr
+=== 19:07:34 F3 omat0 fp64 TM_CONV_FUSE=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 141.38 ms  7073 atom-steps/s  cpu_util=15.9
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_CONV_FUSE=0", "metr
+=== 19:07:51 F3 omat0 fp64 TM_CONV_CHUNK=16
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 159.42 ms  6273 atom-steps/s  cpu_util=15.9
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_CONV_CHUNK=16", "me
+=== 19:08:09 F3 omat0 fp64 TM_SYMCON_DFS=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 142.32 ms  7026 atom-steps/s  cpu_util=15.9
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_SYMCON_DFS=0", "met
+=== 19:08:26 F3 omat0 fp64 TM_NODE_DIV=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 141.84 ms  7050 atom-steps/s  cpu_util=15.9
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_NODE_DIV=0", "metri
+=== 19:08:43 F3 omat0 fp64 TM_NL_FUSE=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 151.94 ms  6581 atom-steps/s  cpu_util=15.9
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_NL_FUSE=0", "metric
+=== 19:08:59 F3 omat0 fp64 TM_ATT_PAIR=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 140.67 ms  7109 atom-steps/s  cpu_util=15.9
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_ATT_PAIR=0", "metri
+=== 19:09:16 F3 omat0 fp64 DEFAULT
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp64
+median 139.86 ms  7150 atom-steps/s  cpu_util=15.9
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "DEFAULT", "metric": {"
+=== 19:09:33 F3 omat0 fp32 DEFAULT
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 90.17 ms  11091 atom-steps/s  cpu_util=16.0
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "DEFAULT", "metric": {"
+=== 19:09:48 F3 omat0 fp32 TM_PLAN=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 91.92 ms  10879 atom-steps/s  cpu_util=16.0
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_PLAN=0", "metric": 
+=== 19:10:03 F3 omat0 fp32 TM_OVERWRITE=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 92.12 ms  10855 atom-steps/s  cpu_util=16.0
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_OVERWRITE=0", "metr
+=== 19:10:19 F3 omat0 fp32 TM_CONV_FUSE=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 89.43 ms  11182 atom-steps/s  cpu_util=16.0
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_CONV_FUSE=0", "metr
+=== 19:10:34 F3 omat0 fp32 TM_CONV_CHUNK=16
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 88.85 ms  11254 atom-steps/s  cpu_util=16.0
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_CONV_CHUNK=16", "me
+=== 19:10:48 F3 omat0 fp32 TM_SYMCON_DFS=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 89.06 ms  11228 atom-steps/s  cpu_util=16.0
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_SYMCON_DFS=0", "met
+=== 19:11:03 F3 omat0 fp32 TM_NODE_DIV=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 88.82 ms  11259 atom-steps/s  cpu_util=16.0
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_NODE_DIV=0", "metri
+=== 19:11:18 F3 omat0 fp32 TM_NL_FUSE=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 90.87 ms  11004 atom-steps/s  cpu_util=16.0
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_NL_FUSE=0", "metric
+=== 19:11:33 F3 omat0 fp32 TM_ATT_PAIR=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 88.91 ms  11248 atom-steps/s  cpu_util=16.0
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "TM_ATT_PAIR=0", "metri
+=== 19:11:49 F3 omat0 fp32 DEFAULT
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=omat0 atoms=1000 prec=fp32
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/python/turbomace/model.py:1214: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient roun
+median 91.44 ms  10936 atom-steps/s  cpu_util=15.9
+{"row": "F3", "package": "tm", "model": "omat0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "ok", "reason": "", "tag": "DEFAULT", "metric": {"
+=== 19:12:05 F3 mpa0 fp64 DEFAULT
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp64
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:12:10 F3 mpa0 fp64 TM_PLAN=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp64
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:12:17 F3 mpa0 fp64 TM_OVERWRITE=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp64
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:12:24 F3 mpa0 fp64 TM_CONV_FUSE=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp64
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:12:30 F3 mpa0 fp64 TM_CONV_CHUNK=16
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp64
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:12:37 F3 mpa0 fp64 TM_SYMCON_DFS=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp64
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:12:44 F3 mpa0 fp64 TM_NODE_DIV=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp64
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:12:50 F3 mpa0 fp64 TM_NL_FUSE=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp64
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:12:57 F3 mpa0 fp64 TM_ATT_PAIR=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp64
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:13:04 F3 mpa0 fp64 DEFAULT
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp64
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp64", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:13:11 F3 mpa0 fp32 DEFAULT
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp32
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:13:17 F3 mpa0 fp32 TM_PLAN=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp32
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:13:24 F3 mpa0 fp32 TM_OVERWRITE=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp32
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:13:31 F3 mpa0 fp32 TM_CONV_FUSE=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp32
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:13:37 F3 mpa0 fp32 TM_CONV_CHUNK=16
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp32
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:13:44 F3 mpa0 fp32 TM_SYMCON_DFS=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp32
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:13:50 F3 mpa0 fp32 TM_NODE_DIV=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp32
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:13:57 F3 mpa0 fp32 TM_NL_FUSE=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp32
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:14:03 F3 mpa0 fp32 TM_ATT_PAIR=0
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp32
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+=== 19:14:10 F3 mpa0 fp32 DEFAULT
+affinity=16 OMP_NUM_THREADS=16 pkg=tm model=mpa0 atoms=1000 prec=fp32
+FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling/build/dens/mpa0.tmace
+{"row": "F3", "package": "tm", "model": "mpa0", "device": "IceLake", "precision": "fp32", "structure": "srtio3", "atoms": 1000, "batch": 1, "outputs": "efs", "scope": "ase", "threads": 16, "status": "failed", "reason": "FileNotFoundError: No such fil
+F3 DONE

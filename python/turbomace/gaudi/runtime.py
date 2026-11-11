@@ -433,7 +433,7 @@ class Runtime:
         self.L.tmg_rcache_stats(ctypes.byref(h), ctypes.byref(m), ctypes.byref(ls), ctypes.byref(cs))
         return {"hits": h.value, "misses": m.value, "load_s": ls.value, "compile_s": cs.value}
 
-    # command recording (experiment; docs/workflow/gaudi-ideas.md, H1)
+    # command recording (experiment; archive/reports/gaudi-ideas.md, H1)
     def record_start(self) -> None:
         """Record every queued launch, copy, event and synchronisation from now on (they still run)."""
         self._rec_bad0 = int(self.L.tmg_rec_bad())

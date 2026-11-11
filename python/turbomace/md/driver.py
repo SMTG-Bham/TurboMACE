@@ -10,8 +10,10 @@ neighbour list must be rebuilt (:func:`turbomace.neighbors.skin_bound`, TurboMAC
 whether the previous evaluation produced a non-finite energy or force. Logged quantities and
 trajectory frames are copied to the host asynchronously and become valid at the next sync.
 
-The integrators are in :mod:`turbomace.md.integrators` (velocity Verlet, Langevin BAOAB, stochastic
-velocity rescaling), written from the papers cited there.
+The dynamics is an ensemble object (:mod:`turbomace.md.ensembles`: ``NVE()``, ``NVT(thermostat)``,
+``NPT(thermostat, barostat)``) whose components act at fixed stages of the velocity-Verlet step
+(:mod:`turbomace.md.stepper`, shared with the multi-GPU path); the formulas are in
+:mod:`turbomace.md.integrators`, written from the papers cited there.
 """
 
 from __future__ import annotations
@@ -25,16 +27,19 @@ from typing import Callable, List, Optional, Sequence
 import numpy as np
 import torch
 
-from .._graph_version import next_graph_version
-from ..neighbors import batched_neighbor_list, image_shifts, skin_bound, skin_reference
-from ..relax.driver import (_auto_max_atoms, _dispersion_charges, _dispersion_inputs, _element_groups,
-                            _image_shift_engine, _is_oom, _release_for_rebuild, _structure_list,
-                            _validate_batch_limits)
+from .._batching import (_atom_budget, _dispersion_charges, _dispersion_inputs, _element_groups, _halved_budget,
+                         _polar_inputs,
+                         _is_cuda_oom, _structure_list, _validate_batch_limits)
+from .._driver_graph import build_graph, graph_inputs
+from ..neighbors import skin_bound
 from . import integrators as integ
+from .ensembles import NVT, as_ensemble
+from .stepper import MDState, MDStepper
+from .thermostats import Langevin
 
-ENSEMBLES = ("nve", "nvt_langevin", "nvt_bussi")
 LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np.float64),
-                      ("temperature", np.float64), ("pressure", np.float64)])
+                      ("temperature", np.float64), ("pressure", np.float64), ("volume", np.float64),
+                      ("conserved", np.float64)])
 
 
 @dataclass
@@ -57,12 +62,18 @@ class MDResult:
     log : numpy.ndarray
         Structured array with fields ``step``, ``energy`` (potential, eV), ``kinetic`` (eV),
         ``temperature`` (K) and ``pressure`` (GPa, with the kinetic term; NaN unless the
-        structure is periodic in all three directions), every ``log_interval`` steps and at the
-        last step (and step 0 of a fresh start).
+        structure is periodic in all three directions), ``volume`` (Angstrom^3, NaN unless periodic) and
+        ``conserved`` (eV: potential plus kinetic energy plus the thermostat's and barostat's extended-system
+        energy, :meth:`turbomace.md.component.Component.energy`; constant up to integration error for NVE and
+        Nose-Hoover chains, and simply ``energy + kinetic`` for the stochastic methods), every ``log_interval``
+        steps and at the last step (and step 0 of a fresh start).
     trajectory : numpy.ndarray or None
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
     trajectory_steps : numpy.ndarray or None
         The step of every frame.
+    domain : turbomace.domain_decomposition.DomainSystem or None
+        With ``domains``: this rank's part of the run (its atoms in ``domain.atoms``), also when nothing is
+        gathered.
     """
 
     atoms: object
@@ -72,6 +83,7 @@ class MDResult:
     log: np.ndarray
     trajectory: Optional[np.ndarray] = None
     trajectory_steps: Optional[np.ndarray] = None
+    domain: Optional[object] = None
 
 
 @dataclass
@@ -103,6 +115,8 @@ class MDFrame:
     kinetic: np.ndarray
     temperature: np.ndarray
     pressure: np.ndarray
+    volume: Optional[np.ndarray] = None
+    conserved: Optional[np.ndarray] = None
 
 
 @dataclass
@@ -116,7 +130,12 @@ class _Item:
     pbc: np.ndarray
     kt: float
     dof: int
+    sid: int = 0  # structure id: initial-velocity stream and noise keys
+    cell_ref: Optional[np.ndarray] = None  # the input cell (anisotropic NpT keeps the box's orientation to it)
     steps_done: int = 0
+    comp_state: Optional[list] = None  # per ensemble component: {name: this structure's rows} (state_tags)
+    cons: list = field(default_factory=list)  # [(constraint, data)] (turbomace.constraints)
+    com: bool = True  # fix_com applies (no constraint anchors the structure)
     log: list = field(default_factory=list)
     frames: list = field(default_factory=list)
     frame_steps: list = field(default_factory=list)
@@ -126,10 +145,11 @@ class _Item:
         return len(self.numbers)
 
 
-class _Batch:
+class _Batch(MDState):
     """Packed state of a batch on the device; atoms grouped by system, in system order."""
 
-    def __init__(self, items, dev, species_of, langevin_c1=None, fix_com=True):
+    def __init__(self, items, dev, species_of, cfg):
+        fix_com = cfg["fix_com"]
         self.items = list(items)
         self.counts = [it.n for it in items]
         self.S = S = len(items)
@@ -148,6 +168,7 @@ class _Batch:
         self.inv_mass = 1.0 / self.mass
         self.total_mass = integ.system_sum(self.mass, self.system, S)
         self.cell = t(np.stack([it.cell for it in items]))
+        self.cell_ref = t(np.stack([it.cell if it.cell_ref is None else it.cell_ref for it in items]))
         pbc = np.stack([it.pbc for it in items])
         self.pbc = t(pbc, torch.bool)
         periodic = pbc.all(1)
@@ -157,10 +178,18 @@ class _Batch:
         self.kt = t([it.kt for it in items])
         self.dof = t([it.dof for it in items])
         self.chi_mask = t(integ.chi_square_mask(self.counts, [it.dof for it in items]))
-        self.lang_sigma = None
-        if langevin_c1 is not None:
-            self.lang_sigma = torch.sqrt((1 - langevin_c1 ** 2) * self.kt[self.system] * self.inv_mass)[:, None]
         self.fix_com = fix_com
+        self.dt, self.timestep, self.seed = cfg["dt"], cfg["timestep"], cfg["seed"]
+        self.hash_noise, self.gen = cfg["hash_noise"], None
+        # counter-based noise (noise="hash"): per-atom keys, the atom's index in its structure, its structure's
+        # size and degrees of freedom, and each system's key
+        idx = np.concatenate([np.arange(n) for n in counts]) if S else np.zeros(0, dtype=np.int64)
+        sid = np.repeat([it.sid for it in items], counts)
+        self.keys = t((sid.astype(np.int64) << 32) + idx, torch.int64)
+        self.flat = t(idx, torch.int64)
+        self.n_per_atom = t(np.repeat(counts, counts), torch.int64)
+        self.dof_per_atom = t(np.repeat([it.dof for it in items], counts), torch.int64)
+        self.sys_keys = t([it.sid for it in items], torch.int64)
         self.step = items[0].steps_done
         self.energy = torch.full((S,), float("nan"), dtype=torch.float64, device=dev)
         self.forces = torch.zeros_like(self.pos)
@@ -170,14 +199,56 @@ class _Batch:
         self.nl = None
         self.logs: list = []    # (step, host tensor (S, 4)) valid after the next sync
         self.frames: list = []  # (step, host tensor (N, 3))
+        if any(not it.com for it in items):
+            self.com_mask = t([1.0 if it.com else 0.0 for it in items])
+        from ..constraints import BatchConstraints
+
+        self.constraints = BatchConstraints.build([it.cons for it in items], self.offsets, S, dev, self.inv_mass,
+                                                  self.mass)
+        if self.constraints is not None:  # start on the constraint surface with tangent velocities
+            self.constraints.adjust_positions(self, self.pos.clone(), self.pos)
+            self.constraints.project(self, self.vel, self.pos)
+        self.comps = cfg["ensemble"].components
+        self.comp_state = [c.init_state(self) for c in self.comps]
+        for k, c in enumerate(self.comps):  # requeued structures bring their rows back
+            for j, it in enumerate(items):
+                if it.comp_state is None:
+                    continue
+                for name, tag in c.state_tags.items():
+                    if tag == "step":  # scratch inside one step: made again by init_state
+                        continue
+                    rows = self.offsets[j], self.offsets[j + 1]
+                    dst = self.comp_state[k][name]
+                    src = torch.as_tensor(it.comp_state[k][name], device=dev)
+                    if tag == "sys":
+                        dst[j] = src
+                    else:
+                        dst[rows[0]:rows[1]] = src
+
+    def set_cell(self, cell, volume):
+        self.cell.copy_(cell)
+        self.volume = volume
+
+    def save_comp_state(self, j):
+        """Host copies of system ``j``'s rows of the components' state."""
+        out = []
+        for c, st in zip(self.comps, self.comp_state):
+            sl = slice(self.offsets[j], self.offsets[j + 1])
+            out.append({name: (st[name][j] if tag == "sys" else st[name][sl]).cpu().numpy().copy()
+                        for name, tag in c.state_tags.items() if tag != "step"})
+        return out
 
 
-def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=300.0,
-       timestep: float = 1.0, steps: int = 1000, friction: float = 0.01, tau: float = 100.0,
-       seed: int = 0, fix_com: bool = True, skin: float = 0.5, max_atoms: Optional[int] = None,
-       max_systems: Optional[int] = None, log_interval: int = 10, trajectory_interval: int = 0,
-       callback: Optional[Callable[[MDFrame], None]] = None, return_stats: bool = False,
-       structure_ids: Optional[Sequence[int]] = None):
+DEFAULT_ENSEMBLE = NVT(Langevin(friction=0.01))
+
+
+def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0,
+       timestep: float = 1.0, steps: int = 1000, seed: int = 0, fix_com: bool = True, skin: float = 0.5,
+       max_atoms: Optional[int] = None, max_systems: Optional[int] = None, log_interval: int = 10,
+       trajectory_interval: int = 0, callback: Optional[Callable[[MDFrame], None]] = None,
+       return_stats: bool = False, structure_ids: Optional[Sequence[int]] = None, noise: str = "auto",
+       domains=None, gather="auto", halo_buffer_mb: float = 256.0, checkpoint_dir=None,
+       checkpoint_interval: int = 0, trajectory_dir=None, balance=None, constraints="auto"):
     """Run molecular dynamics for a list of structures in batches on the model's device.
 
     Parameters
@@ -188,9 +259,13 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         copies of one structure for independent replicas.
     model : TurboMACE or str or path-like
         A loaded model or a ``.tmace`` path (loaded on the CPU).
-    ensemble : str, optional
-        ``"nve"`` (velocity Verlet), ``"nvt_langevin"`` (BAOAB Langevin, default) or
-        ``"nvt_bussi"`` (velocity Verlet with stochastic velocity rescaling).
+    ensemble : turbomace.md.Ensemble, optional
+        The dynamics, built from the classes of :mod:`turbomace.md`: ``NVE()`` (velocity Verlet),
+        ``NVT(thermostat)`` with ``Langevin(friction)`` (BAOAB; the default is ``NVT(Langevin(friction=0.01))``),
+        ``Bussi(tau)`` (stochastic velocity rescaling), ``Berendsen(tau)`` or ``Andersen(collision_frequency)``,
+        and ``NPT(thermostat, CRescale(pressure, compressibility, tau, anisotropic))`` (stochastic cell rescaling)
+        or ``NPT(thermostat, BerendsenBarostat(pressure, compressibility, tau, mode))`` (weak coupling, for
+        equilibration; fully periodic structures). Each class documents its parameters and units.
     temperature : float or sequence of float, optional
         Target temperature in K (default 300), one value or one per structure. It also sets the
         Maxwell-Boltzmann velocities of structures that carry none.
@@ -198,10 +273,6 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         Time step in fs (default 1).
     steps : int, optional
         Number of steps (default 1000).
-    friction : float, optional
-        Langevin friction in 1/fs (default 0.01).
-    tau : float, optional
-        Bussi thermostat time constant in fs (default 100).
     seed : int, optional
         Seed of the initial velocities (per structure) and of the thermostat noise (per batch).
     structure_ids : sequence of int, optional
@@ -210,8 +281,17 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         another batch split (``turbomace.MultiGPU.md`` does).
     fix_com : bool, optional
         Remove each system's centre-of-mass momentum from the initial velocities and after every
-        Langevin noise step (default ``True``); the temperature then uses ``3n - 3`` degrees of
-        freedom instead of ``3n``.
+        Langevin noise step, and keep it zero through Andersen collisions (default ``True``); the
+        temperature then uses ``3n - 3`` degrees of freedom instead of ``3n``. It does not act on a structure anchored
+        by a constraint (fixed atoms, lines, planes, a spring to a point).
+    constraints : "auto", None, list or list of lists, optional
+        Constraints and restraints (:mod:`turbomace.constraints`: ``FixAtoms``, ``FixCom``, ``FixCartesian``,
+        ``FixedLine``, ``FixedPlane``, ``FixBondLengths`` and ``FixInternals`` (RATTLE), ``Hookean``,
+        ``ExternalForce``): ``"auto"``
+        (default) converts each structure's ``atoms.constraints`` (``ValueError`` for one without an equivalent),
+        ``None`` or ``[]`` uses none, a list applies to every structure, and a list of lists (one per structure)
+        gives each its own. The temperature and the thermostats count ``3n`` minus the constrained degrees of
+        freedom (minus 3 with ``fix_com``). Not with a barostat or ``domains`` (``NotImplementedError``).
     skin : float, optional
         Verlet skin in Angstrom (default 0.5).
     max_atoms : int, optional
@@ -227,6 +307,38 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
         Called with an :class:`MDFrame` at every log step (one extra host sync per call).
     return_stats : bool, optional
         Also return an :class:`MDStats`.
+    noise : str, optional
+        Thermostat random numbers: ``"torch"`` (one ``torch.Generator`` per batch: depends on the batching),
+        ``"hash"`` (counter-based, from the seed, the atom and the step: the same on one GPU and over many with
+        ``domains``) or ``"auto"`` (default: ``"torch"``, and ``"hash"`` with ``domains``).
+    domains : None, "auto", tuple or turbomace.domain_decomposition.Grid, optional
+        Run one structure over the ranks of a ``torch.distributed`` job with
+        :mod:`turbomace.domain_decomposition` (one GPU per rank, the model loaded on it): ``"auto"`` picks a grid
+        of domains, ``(px, py, pz)`` sets it. Every rank calls ``md`` with the same arguments. ``structures`` is
+        one fully periodic ``ase.Atoms`` (the same on every rank) or a
+        :class:`turbomace.domain_decomposition.DistributedAtoms` (each rank's part, for systems too large to
+        replicate). Integrators, logs and results are those of the single-GPU path, and with ``noise="hash"``
+        (the default here) the trajectory is the single-GPU one to rounding. See the MD guide (``docs/guide/md.md``).
+    gather : bool or "auto", optional
+        With ``domains``: gather the final structure (and trajectory frames) on every rank (``True``), keep
+        per-rank results only (``False``: ``result.atoms`` is ``None``, ``result.domain`` holds this rank's
+        atoms), or gather up to 20 million atoms (``"auto"``).
+    halo_buffer_mb : float, optional
+        With ``domains``: size of each per-layer exchange buffer (see
+        :class:`turbomace.domain_decomposition.DomainSystem`).
+    checkpoint_dir, checkpoint_interval : optional
+        With ``domains``: checkpoint every ``checkpoint_interval`` steps and at the end
+        (:func:`turbomace.domain_decomposition.checkpoint`, one file per rank, with ``ensemble.to_dict()`` and
+        the components' per-system state in ``ensemble.json``). If ``checkpoint_dir`` already holds a checkpoint
+        the run resumes from it (any number of ranks) and runs to ``steps`` in total, so the same call can be
+        repeated in a chain of jobs; :func:`turbomace.md.checkpoint_ensemble` reads the saved ensemble.
+    trajectory_dir : str, optional
+        With ``domains``: write trajectory frames (every ``trajectory_interval`` steps) to one file per rank
+        (:mod:`turbomace.domain_decomposition.traj`) instead of gathering them.
+    balance : float, optional
+        With ``domains``: balance the domains by work
+        (:meth:`turbomace.domain_decomposition.DomainSystem.rebalance`) at the start and whenever the measured
+        imbalance passes this threshold at a neighbour-list rebuild (e.g. 1.1).
 
     Returns
     -------
@@ -237,21 +349,40 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
     Raises
     ------
     ValueError
-        For an unknown ensemble, a non-positive or non-finite ``timestep``, ``friction`` or ``tau``,
-        negative ``steps``, a negative temperature, a ``temperature`` sequence of the wrong length,
-        a negative or non-finite ``skin``, a ``log_interval`` below 1, invalid batch limits, or a
-        structure with non-finite positions, velocities or cell. Batch limits must be positive
-        integers or ``None``.
+        For an ensemble that is not an :class:`turbomace.md.Ensemble` (the old strings included), an NpT ensemble
+        with a structure that is not fully periodic, a non-positive or non-finite ``timestep``, negative
+        ``steps``, a negative temperature, a ``temperature`` sequence of the wrong length, a negative or
+        non-finite ``skin``, a ``log_interval`` below 1, invalid batch limits, or a structure with non-finite
+        positions, velocities or cell (invalid thermostat or barostat parameters fail in their constructors).
+        Batch limits must be positive integers or ``None``.
     """
     from ase import units
 
     from ..model import as_model
 
-    if ensemble not in ENSEMBLES:
-        raise ValueError(f"unknown ensemble {ensemble!r}; choose one of {', '.join(ENSEMBLES)}")
-    for name, value in (("timestep", timestep), ("friction", friction), ("tau", tau)):
-        if not (math.isfinite(value) and value > 0):
-            raise ValueError(f"{name} must be positive and finite")
+    from .. import constraints as cons_mod
+
+    ensemble = as_ensemble(ensemble)
+    if noise not in ("auto", "torch", "hash"):
+        raise ValueError("noise must be 'auto', 'torch' or 'hash'")
+    if domains is not None:
+        if _has_constraints(constraints, structures):
+            raise NotImplementedError("constraints with domains= are not implemented (one structure over many GPUs); "
+                                      "pass constraints=[] to ignore the structure's ASE constraints")
+        from ..domain_decomposition.md import md_domains
+
+        return md_domains(structures, model, ensemble=ensemble, temperature=temperature, timestep=timestep,
+                          steps=steps, seed=seed, fix_com=fix_com, skin=skin,
+                          log_interval=log_interval, trajectory_interval=trajectory_interval, callback=callback,
+                          return_stats=return_stats, structure_ids=structure_ids,
+                          noise="hash" if noise == "auto" else noise, domains=domains, gather=gather,
+                          halo_buffer_mb=halo_buffer_mb, max_atoms=max_atoms, max_systems=max_systems,
+                          checkpoint_dir=checkpoint_dir, checkpoint_interval=checkpoint_interval,
+                          trajectory_dir=trajectory_dir, balance=balance)
+    if checkpoint_dir is not None or trajectory_dir is not None or balance is not None:
+        raise ValueError("checkpoint_dir, trajectory_dir and balance need domains= (one structure over many GPUs)")
+    if not (math.isfinite(timestep) and timestep > 0):
+        raise ValueError("timestep must be positive and finite")
     if not math.isfinite(steps) or int(steps) != steps or steps < 0:
         raise ValueError("steps must be a nonnegative integer")
     if not math.isfinite(skin) or skin < 0:
@@ -272,31 +403,39 @@ def md(structures: Sequence, model, ensemble: str = "nvt_langevin", temperature=
     ids = list(range(len(structures))) if structure_ids is None else [int(k) for k in structure_ids]
     if len(ids) != len(structures):
         raise ValueError("structure_ids needs one id per structure")
+    bound = cons_mod.bind_all(cons_mod.per_structure(constraints, structures), structures, "md")
+    if ensemble.varies_cell and any(bound):
+        raise NotImplementedError("constraints with a barostat (NPT) are not implemented")
     tm = model if hasattr(model, "compute_torch") else as_model(model)
     items = []
     for i, at in enumerate(structures):
         masses = np.asarray(at.get_masses(), dtype=np.float64)
         kt = float(units.kB * temps[i])
         n = len(at)
+        com = fix_com and not cons_mod.anchors(bound[i])
+        dof = 3 * n - cons_mod.removed_dof(bound[i])
+        if com and not cons_mod.fixes_com(bound[i]):
+            dof -= 3
         if at.has("momenta"):
             vel = np.array(at.get_velocities(), dtype=np.float64)
-            if fix_com and n:
+            if com and n:
                 vel -= (masses[:, None] * vel).sum(0) / masses.sum()
         else:
-            vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), ids[i]]), fix_com)
+            vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), ids[i]]), com)
         if not (np.isfinite(at.positions).all() and np.isfinite(vel).all() and np.isfinite(at.cell.array).all()):
             raise ValueError(f"structure {i}: non-finite positions, velocities or cell")
+        ensemble.check_structure(i, at.pbc)
         items.append(_Item(i, np.asarray(at.numbers, dtype=np.int64),
                            np.array(at.positions, dtype=np.float64), vel, masses,
                            np.array(at.cell.array, dtype=np.float64),
-                           np.asarray(at.pbc, dtype=bool).reshape(3), kt,
-                           max(3 * n - 3, 0) if fix_com else 3 * n))
+                           np.asarray(at.pbc, dtype=bool).reshape(3), kt, max(dof, 0), ids[i],
+                           np.array(at.cell.array, dtype=np.float64), cons=bound[i], com=com))
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     kind = "cuda" if dev.type == "cuda" else "cpu"
-    cfg = dict(ensemble=ensemble, dt=float(timestep) * units.fs, steps=int(steps),
-               c1=math.exp(-friction * timestep), c_bussi=math.exp(-timestep / tau), seed=int(seed),
-               fix_com=fix_com, skin=float(skin), log_interval=int(log_interval),
-               traj_interval=int(trajectory_interval), callback=callback, kB=units.kB, GPa=units.GPa)
+    cfg = dict(ensemble=ensemble, dt=float(timestep) * units.fs, timestep=float(timestep), steps=int(steps),
+               seed=int(seed), fix_com=fix_com, skin=float(skin), log_interval=int(log_interval),
+               traj_interval=int(trajectory_interval), callback=callback, kB=units.kB, GPa=units.GPa,
+               hash_noise=noise == "hash")
     stats = MDStats()
     results: list = [None] * len(items)
     t0 = time.perf_counter()
@@ -324,43 +463,34 @@ def _admit(queue, budget, max_systems):
 
 def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats):
     queue = deque(items)
-    budget = int(max_atoms) if max_atoms else _auto_max_atoms(dev, kind, tm)
+    budget = _atom_budget(max_atoms, dev, kind, tm)
     stats.max_atoms = budget
     charges = _dispersion_charges(tm, structures)
+    polar = _polar_inputs(tm, structures)
     r_list = tm.r_max + cfg["skin"]
-    ens = cfg["ensemble"]
-    dt, half, steps = cfg["dt"], 0.5 * cfg["dt"], cfg["steps"]
+    stepper = MDStepper(cfg["ensemble"])
+    varies_cell, needs_virial = stepper.varies_cell, stepper.needs_virial
+    stateful = any(tag != "step" for c in cfg["ensemble"].components for tag in c.state_tags.values())
+    steps = cfg["steps"]
     log_every, traj_every = cfg["log_interval"], cfg["traj_interval"]
     f64 = torch.float64
 
     def evaluate(b, rebuild, virial):
         if rebuild or b.nl is None:
             b.nl = None  # the old list is not needed while the new one is built (about 20 bytes per edge)
-            _release_for_rebuild(tm, b.n_atoms)
-            snd, rcv, esys, shifts_idx = batched_neighbor_list(b.pos, b.cell, b.pbc, r_list, b.system, b.S,
-                                                               compact=True)
-            version = next_graph_version()
-            if _image_shift_engine(tm, shifts_idx):
-                # the engine keeps the graph and image indices (#32); the list's arrays are freed here
-                tm.prepare_graph(b.species, b.system32, snd, rcv, shifts_idx, b.S, version)
-                b.nl = {"owned": True, "version": version, "ref": skin_reference(b.pos, b.cell, b.pbc, b.system)}
-            else:
-                b.nl = {"owned": False, "version": version, "sender": snd.to(dev), "receiver": rcv.to(dev),
-                        "shifts": image_shifts(shifts_idx.to(dev), b.cell, esys.to(dev)),
-                        "ref": skin_reference(b.pos, b.cell, b.pbc, b.system)}  # the cell is fixed
-            del snd, rcv, esys, shifts_idx
+            b.nl = build_graph(tm, b.pos, b.cell, b.pbc, b.system, b.S, r_list, fixed_cell=not varies_cell)
             stats.rebuilds += 1
         nl = b.nl
-        kw = _dispersion_inputs(tm, charges, b.cell, b.pbc, b.items)
-        if nl["owned"]:
-            kw["cells"] = b.cell.contiguous()
-            edges = (None, None, None)
-        else:
-            edges = (nl["sender"], nl["receiver"], nl["shifts"])
+        kw = _dispersion_inputs(tm, charges, b.cell, b.pbc, b.items, polar)
+        edges, graph_kw = graph_inputs(tm, nl, b.species, b.system32, b.cell, b.S)
+        kw.update(graph_kw)
         res = tm.compute_torch(b.pos, b.species, b.system32, *edges, b.S, nl["version"], forces=True, virial=virial,
                                **kw)
         b.energy, b.forces = res["energy"], res["forces"]
         b.W = res.get("dE_dstrain") if virial else None
+        if b.constraints is not None:
+            b.energy, b.forces = b.energy.clone(), b.forces.clone()
+            stepper.constrain_forces(b)
         bad_atom = (~torch.isfinite(b.forces)).any(1).to(f64)
         b.bad = ~torch.isfinite(b.energy) | (integ.system_sum(bad_atom, b.system, b.S) > 0)
 
@@ -373,13 +503,15 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             pressure = (2 * k - tr) / (3 * b.volume) / cfg["GPa"]
         else:
             pressure = torch.full_like(k, float("nan"))
-        row = torch.stack([b.energy, k, temp, pressure], 1)
+        ext = stepper.extended_energy(b)
+        row = torch.stack([b.energy, k, temp, pressure, b.volume, b.energy + k + (0 if ext is None else ext)], 1)
         if cfg["callback"] is not None:
             host = row.cpu().numpy()
             stats.host_syncs += 1
             b.logs.append((b.step, torch.from_numpy(host)))
             cfg["callback"](MDFrame(b.step, [it.index for it in b.items], host[:, 0].copy(),
-                                    host[:, 1].copy(), host[:, 2].copy(), host[:, 3].copy()))
+                                    host[:, 1].copy(), host[:, 2].copy(), host[:, 3].copy(), host[:, 4].copy(),
+                                    host[:, 5].copy()))
         else:
             b.logs.append((b.step, row.to("cpu", non_blocking=True)))
 
@@ -396,14 +528,20 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 it.frame_steps.append(step)
         b.logs, b.frames = [], []
 
-    def to_items(b, pos, vel):
-        """Host items of the batch at ``pos``/``vel`` (its state after ``b.step`` steps)."""
+    def to_items(b, pos, vel, cell=None, comp_state=None):
+        """Host items of the batch at ``pos``/``vel``/``cell`` (its state after ``b.step`` steps)."""
         flush(b)
         pos, vel = pos.cpu().numpy(), vel.cpu().numpy()
+        cells = (b.cell if cell is None else cell).cpu().numpy()
+        if comp_state is not None:
+            b.comp_state = comp_state
         out = []
         for j, it in enumerate(b.items):
             sl = slice(b.offsets[j], b.offsets[j + 1])
             it.positions, it.velocities, it.steps_done = pos[sl].copy(), vel[sl].copy(), b.step
+            it.cell = cells[j].copy()
+            if stateful:
+                it.comp_state = b.save_comp_state(j)
             out.append(it)
         return out
 
@@ -412,6 +550,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
 
         at = structures[it.index].copy()
         if not failed:
+            at.set_cell(it.cell)  # NpT: the final cell (positions are set as they are, not scaled)
             at.positions = it.positions
             at.set_velocities(it.velocities)
             props = {"energy": energy, "forces": forces}
@@ -441,29 +580,31 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     def requeue(b, budget_now):
         """Return the batch's structures to the front of the queue at their last completed step."""
         nonlocal budget
-        for it in reversed(to_items(b, b.x0, b.v0)):
+        for it in reversed(to_items(b, b.x0, b.v0, b.c0, b.cs0)):
             queue.appendleft(it)
         budget = budget_now
 
     while queue:
-        b = _Batch(_admit(queue, budget, max_systems), dev, tm.species_of,
-                   cfg["c1"] if ens == "nvt_langevin" else None, cfg["fix_com"])
+        b = _Batch(_admit(queue, budget, max_systems), dev, tm.species_of, cfg)
         stats.batches += 1
         stats.batch_atoms.append(b.n_atoms)
         gen = torch.Generator(device=dev)
         gen.manual_seed(cfg["seed"] * 1_000_003 + stats.batches)
+        b.gen = gen
         b.x0.copy_(b.pos)
         b.v0.copy_(b.vel)
+        b.c0 = b.cell.clone()
+        b.cs0 = _clone_state(b.comp_state) if stateful else None
         try:
             evaluate(b, True, b.any_periodic)
         except RuntimeError as exc:
-            if kind != "cuda" or not _is_oom(exc):
+            if not _is_cuda_oom(kind, exc):
                 raise
             stats.oom_retries += 1
             if b.S == 1:
-                finish(to_items(b, b.x0, b.v0)[0], True)
+                finish(to_items(b, b.x0, b.v0, b.c0, b.cs0)[0], True)
                 continue
-            requeue(b, max(1, b.n_atoms // 2))
+            requeue(b, _halved_budget(b.n_atoms))
             torch.cuda.empty_cache()
             continue
         if b.step == 0 and not any(it.log for it in b.items):  # a fresh start (not a requeued batch)
@@ -472,15 +613,11 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         while b.step < steps:
             b.x0.copy_(b.pos)
             b.v0.copy_(b.vel)
-            integ.half_kick(b.vel, b.forces, b.inv_mass, half)
-            if ens == "nvt_langevin":
-                b.pos.add_(b.vel, alpha=half)
-                integ.langevin_o(b.vel, cfg["c1"], b.lang_sigma, gen)
-                if b.fix_com:
-                    integ.remove_com_velocity(b.vel, b.mass, b.system, b.S, b.total_mass)
-                b.pos.add_(b.vel, alpha=half)
-            else:
-                b.pos.add_(b.vel, alpha=dt)
+            b.c0.copy_(b.cell)
+            if stateful:
+                b.cs0 = _clone_state(b.comp_state)
+            b.nstep = b.step + 1
+            stepper.before_forces(b)
             if cfg["skin"] > 0:
                 flag = ~(skin_bound(b.pos, b.cell, b.nl["ref"], r_list) < cfg["skin"])
             else:
@@ -493,15 +630,13 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             nxt = b.step + 1
             log_now = nxt % log_every == 0 or nxt == steps
             try:
-                evaluate(b, bool(status[0]), b.any_periodic and log_now)
+                evaluate(b, bool(status[0]), b.any_periodic and (log_now or needs_virial))
             except RuntimeError as exc:
-                if kind != "cuda" or not _is_oom(exc):
+                if not _is_cuda_oom(kind, exc):
                     raise
                 outcome = "oom"
                 break
-            integ.half_kick(b.vel, b.forces, b.inv_mass, half)
-            if ens == "nvt_bussi":
-                integ.bussi_rescale(b.vel, b.mass, b.system, b.S, b.dof, b.kt, cfg["c_bussi"], b.chi_mask, gen)
+            stepper.after_forces(b)
             b.step = nxt
             stats.steps += 1
             stats.atom_steps += b.n_atoms
@@ -514,7 +649,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         elif outcome == "bad":
             bad = b.bad.cpu().numpy()
             stats.host_syncs += 1
-            items_now = to_items(b, b.x0, b.v0)
+            items_now = to_items(b, b.x0, b.v0, b.c0, b.cs0)
             keep = []
             for j, it in enumerate(items_now):
                 if bad[j]:
@@ -526,7 +661,28 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         else:  # out of memory in the middle of the run: smaller batches from the last completed step
             stats.oom_retries += 1
             if b.S == 1:
-                finish(to_items(b, b.x0, b.v0)[0], True)
+                finish(to_items(b, b.x0, b.v0, b.c0, b.cs0)[0], True)
             else:
-                requeue(b, max(1, b.n_atoms // 2))
+                requeue(b, _halved_budget(b.n_atoms))
             torch.cuda.empty_cache()
+
+
+def _has_constraints(constraints, structures):
+    """Whether ``constraints`` (``md``'s or ``relax``'s argument) gives any structure a constraint."""
+    from ase import Atoms
+
+    if constraints is None:
+        return False
+    if isinstance(constraints, str):
+        items = [structures] if isinstance(structures, Atoms) else (
+            list(structures) if isinstance(structures, (list, tuple)) else [])
+        return any(len(getattr(at, "constraints", ()) or ()) for at in items)
+    try:
+        return any(x is not None and (not isinstance(x, (list, tuple)) or len(x)) for x in
+                   ([constraints] if not isinstance(constraints, (list, tuple)) else constraints))
+    except TypeError:
+        return True
+
+
+def _clone_state(comp_state):
+    return [{k: v.clone() for k, v in st.items()} for st in comp_state]

@@ -1,0 +1,29 @@
+turbomace
+=========
+
+The names most scripts need are importable from the top-level package: ``import turbomace as tm`` and then
+``tm.load(...)``, ``tm.MultiGPU``, ``tm.Dispersion``. They are documented here; the other members of their
+modules are on the module pages.
+
+.. currentmodule:: turbomace
+
+.. autofunction:: load
+
+.. autoclass:: TurboMACE
+   :members:
+
+.. autoclass:: Graph
+   :members:
+
+.. autoclass:: Program
+   :members:
+
+.. autoclass:: MultiGPU
+   :members:
+
+.. autoclass:: Dispersion
+   :members:
+
+.. autoexception:: TurboMACEWarning
+
+.. autofunction:: next_graph_version

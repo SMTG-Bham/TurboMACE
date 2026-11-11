@@ -1,0 +1,60 @@
+r0 mpa0 cuda fp64 n=6 base: 7.280 ms (min 7.247)
+r0 mpa0 cuda fp64 n=6 nd0: 7.279 ms (min 7.266)
+r0 mpa0 cuda fp64 n=6 nd1: 7.243 ms (min 7.202)
+r0 mpa0 cuda fp64 n=6 nd2: 6.962 ms (min 6.575)
+r0 mpa0 cuda fp32 n=6 base: 4.193 ms (min 4.171)
+r0 mpa0 cuda fp32 n=6 nd0: 4.177 ms (min 4.155)
+r0 mpa0 cuda fp32 n=6 nd1: 4.173 ms (min 4.157)
+r0 mpa0 cuda fp32 n=6 nd2: 4.145 ms (min 4.132)
+r1 mpa0 cuda fp64 n=6 nd2: 7.237 ms (min 6.580)
+r1 mpa0 cuda fp64 n=6 nd1: 7.215 ms (min 7.195)
+r1 mpa0 cuda fp64 n=6 nd0: 7.232 ms (min 6.619)
+r1 mpa0 cuda fp64 n=6 base: 7.256 ms (min 7.240)
+r1 mpa0 cuda fp32 n=6 nd2: 4.134 ms (min 4.107)
+r1 mpa0 cuda fp32 n=6 nd1: 4.159 ms (min 4.138)
+r1 mpa0 cuda fp32 n=6 nd0: 4.193 ms (min 4.175)
+r1 mpa0 cuda fp32 n=6 base: 4.194 ms (min 4.179)
+r2 mpa0 cuda fp64 n=6 base: 7.248 ms (min 7.227)
+r2 mpa0 cuda fp64 n=6 nd0: 7.258 ms (min 7.240)
+r2 mpa0 cuda fp64 n=6 nd1: 7.218 ms (min 6.617)
+r2 mpa0 cuda fp64 n=6 nd2: 7.214 ms (min 7.191)
+r2 mpa0 cuda fp32 n=6 base: 4.186 ms (min 4.162)
+r2 mpa0 cuda fp32 n=6 nd0: 4.188 ms (min 4.164)
+r2 mpa0 cuda fp32 n=6 nd1: 4.160 ms (min 4.142)
+r2 mpa0 cuda fp32 n=6 nd2: 4.128 ms (min 4.113)
+== summary: median of per-round medians (all rounds)
+mpa0 cuda fp64 n=6: base 7.256 [7.28, 7.26, 7.25] | nd0 7.258 [7.28, 7.23, 7.26] | nd1 7.218 [7.24, 7.21, 7.22] | nd2 7.214 [6.96, 7.24, 7.21]
+mpa0 cuda fp32 n=6: base 4.193 [4.19, 4.19, 4.19] | nd0 4.188 [4.18, 4.19, 4.19] | nd1 4.160 [4.17, 4.16, 4.16] | nd2 4.134 [4.15, 4.13, 4.13]
+mpa0 cuda fp64 fwd node_div: base 0.0530 | nd0 0.0530 | nd2 0.0460
+mpa0 cuda fp64 bwd node_div: base 0.0955 | nd0 0.0955 | nd2 0.0860
+mpa0 cuda fp64 bwd edge_sum: base 0.0310 | nd0 0.0305 | nd2 0.0060
+mpa0 cuda fp32 fwd node_div: base 0.0390 | nd0 0.0390 | nd2 0.0300
+mpa0 cuda fp32 bwd node_div: base 0.0670 | nd0 0.0670 | nd2 0.0500
+mpa0 cuda fp32 bwd edge_sum: base 0.0310 | nd0 0.0310 | nd2 0.0060
+mpa0 cpu fp64 fwd node_div: base 0.2970 | nd0 0.3230 | nd2 0.2630
+mpa0 cpu fp64 bwd node_div: base 0.3540 | nd0 0.3700 | nd2 0.2935
+mpa0 cpu fp64 bwd edge_sum: base 0.1605 | nd0 0.1600 | nd2 0.1595
+mpa0 cpu fp32 fwd node_div: base 0.1290 | nd0 0.1265 | nd2 0.1005
+mpa0 cpu fp32 bwd node_div: base 0.3215 | nd0 0.3350 | nd2 0.1440
+mpa0 cpu fp32 bwd edge_sum: base 0.1550 | nd0 0.1590 | nd2 0.1705
+r0 mpa0 cpu fp64 n=5 base: 98.841 ms (min 85.862)
+r0 mpa0 cpu fp64 n=5 nd0: 98.744 ms (min 85.945)
+r0 mpa0 cpu fp64 n=5 nd2: 97.624 ms (min 85.513)
+r0 mpa0 cpu fp32 n=5 base: 53.952 ms (min 53.707)
+r0 mpa0 cpu fp32 n=5 nd0: 53.808 ms (min 53.388)
+r0 mpa0 cpu fp32 n=5 nd2: 54.002 ms (min 53.827)
+r1 mpa0 cpu fp64 n=5 nd2: 96.655 ms (min 85.199)
+r1 mpa0 cpu fp64 n=5 nd0: 98.051 ms (min 85.716)
+r1 mpa0 cpu fp64 n=5 base: 93.072 ms (min 85.411)
+r1 mpa0 cpu fp32 n=5 nd2: 53.788 ms (min 53.590)
+r1 mpa0 cpu fp32 n=5 nd0: 54.184 ms (min 53.856)
+r1 mpa0 cpu fp32 n=5 base: 54.064 ms (min 53.774)
+r2 mpa0 cpu fp64 n=5 base: 99.078 ms (min 85.908)
+r2 mpa0 cpu fp64 n=5 nd0: 98.035 ms (min 85.963)
+r2 mpa0 cpu fp64 n=5 nd2: 97.188 ms (min 84.724)
+r2 mpa0 cpu fp32 n=5 base: 54.088 ms (min 53.799)
+r2 mpa0 cpu fp32 n=5 nd0: 55.217 ms (min 54.916)
+r2 mpa0 cpu fp32 n=5 nd2: 54.297 ms (min 53.854)
+== summary: median of per-round medians (all rounds)
+mpa0 cpu fp64 n=5: base 98.841 [98.84, 93.07, 99.08] | nd0 98.051 [98.74, 98.05, 98.03] | nd2 97.188 [97.62, 96.66, 97.19]
+mpa0 cpu fp32 n=5: base 54.064 [53.95, 54.06, 54.09] | nd0 54.184 [53.81, 54.18, 55.22] | nd2 54.002 [54.00, 53.79, 54.30]

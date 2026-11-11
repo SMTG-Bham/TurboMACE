@@ -1,38 +1,41 @@
-// The C function table behind turbomace/lammps_api.h (#40): the LAMMPS pair style drives the CUDA engine
-// through it with host arrays. Built into _core with the CUDA backend.
+// The C function table behind turbomace/lammps_api.h (#40): the LAMMPS pair styles load a .tmace file with
+// the native reader and drive the CUDA engine (or, with device < 0, the CPU engine) through it. Built into
+// libturbomace_lammps.so (no Python).
 #include "turbomace/lammps_api.h"
 
+#ifdef TURBOMACE_CUDA
 #include <cuda_runtime.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <memory>
 #include <numeric>
 #include <string>
+#include <type_traits>
 #include <vector>
 
+#ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
+#include "../src/cuda/cuda_buffer.hpp"
+#endif
+#include "lammps_cpu.hpp"
+#include "turbomace/tmace_reader.hpp"
 
 namespace {
 
+enum Kind { kCuda64 = 0, kCuda32 = 1, kCpu64 = 2, kCpu32 = 3 };
+
+#ifdef TURBOMACE_CUDA
 void ck(cudaError_t e, const char* what) {
   if (e != cudaSuccess) throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(e));
 }
 
-struct Buf {  // device buffer, grow only
-  void* p = nullptr;
-  size_t n = 0;
+struct Buf : turbomace::cuda_detail::DeviceBuffer<char> {
   void ensure(size_t bytes) {
-    if (bytes <= n) return;
-    if (p) cudaFree(p);
-    p = nullptr;
-    n = 0;
-    ck(cudaMalloc(&p, std::max<size_t>(bytes, 16)), "cudaMalloc");
-    n = std::max<size_t>(bytes, 16);
-  }
-  ~Buf() {
-    if (p) cudaFree(p);
+    if (bytes > n) ensure_exact(std::max<size_t>(bytes, 16));
   }
   uintptr_t u() const { return reinterpret_cast<uintptr_t>(p); }
 };
@@ -53,27 +56,44 @@ struct Pinned {  // page-locked host staging buffer (faster device copies than p
   }
 };
 
+#endif  // TURBOMACE_CUDA
+
 struct State {
-  void* engine = nullptr;
+  void* engine = nullptr;  // owned, by kind: CudaEngine, CudaEngineF32, Engine (CPU), f32::Engine (CPU)
   int kind = 0, device = 0;
+  std::vector<int> atomic_numbers;
+  double r_max = 0.0;
+  bool node_inputs = false;
+#ifdef TURBOMACE_CUDA
   Buf pos, species, system, energy, forces, virial, node_e, send_idx, recv_idx, sendbuf, recvbuf, cells;
   Pinned hsend, hrecv;
+#endif
   int64_t version = -1, n_rows = -1, n_edges = -1;
   std::vector<int64_t> send_off, recv_off;  // the halo of the current graph version (copied from the spec)
   int64_t n_self = 0, n_peers = 0;          // peers with peer_rank -1 first
+  TmLammpsCpu cpu;  // CPU engines
 };
 
+#ifdef TURBOMACE_CUDA
+
 template <class Eng>
-void run(State& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, const int32_t* species,
+void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x, const int32_t* species,
          const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo, int64_t version, int64_t chunk,
          tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial) {
   Eng& e = *static_cast<Eng*>(s.engine);
   ck(cudaSetDevice(s.device), "cudaSetDevice");
   const int64_t N = nlocal + nghost;
   if (N <= 0) return;
+  const bool din = flags & TM_DEVICE_INPUTS, dout = flags & TM_DEVICE_OUTPUTS, dex = flags & TM_DEVICE_EXCHANGE;
+  const cudaMemcpyKind in_kind = din ? cudaMemcpyDeviceToDevice : cudaMemcpyHostToDevice;
+  const cudaMemcpyKind out_kind = dout ? cudaMemcpyDeviceToDevice : cudaMemcpyDeviceToHost;
   const size_t esz = s.kind == 1 ? sizeof(float) : sizeof(double);
-  s.pos.ensure(size_t(N) * 3 * sizeof(double));
-  ck(cudaMemcpy(s.pos.p, x, size_t(N) * 3 * sizeof(double), cudaMemcpyHostToDevice), "copy positions");
+  uintptr_t pos = reinterpret_cast<uintptr_t>(x);  // device positions are used in place
+  if (!din) {
+    s.pos.ensure(size_t(N) * 3 * sizeof(double));
+    ck(cudaMemcpy(s.pos.p, x, size_t(N) * 3 * sizeof(double), cudaMemcpyHostToDevice), "copy positions");
+    pos = s.pos.u();
+  }
   if (!s.cells.p) {  // image cells for the engine's packed shifts: every shift is zero (ghosts carry images)
     s.cells.ensure(9 * sizeof(double));
     ck(cudaMemset(s.cells.p, 0, 9 * sizeof(double)), "zero cells");
@@ -82,7 +102,7 @@ void run(State& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, c
   if (version != s.version || N != s.n_rows || E != s.n_edges) {  // a new neighbour list, halo or atoms
     s.species.ensure(size_t(N) * 4);
     s.system.ensure(size_t(N) * 4);
-    ck(cudaMemcpy(s.species.p, species, size_t(N) * 4, cudaMemcpyHostToDevice), "copy species");
+    ck(cudaMemcpy(s.species.p, species, size_t(N) * 4, in_kind), "copy species");
     ck(cudaMemset(s.system.p, 0, size_t(N) * 4), "zero systems");
     {  // the engine builds and owns the graph (packed one-byte image shifts); the edge arrays are freed after
       Buf snd, rcv, ish;
@@ -90,8 +110,8 @@ void run(State& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, c
       rcv.ensure(size_t(std::max<int64_t>(E, 1)) * 4);
       ish.ensure(size_t(std::max<int64_t>(E, 1)) * 3 * 4);
       if (E) {
-        ck(cudaMemcpy(snd.p, sender, size_t(E) * 4, cudaMemcpyHostToDevice), "copy senders");
-        ck(cudaMemcpy(rcv.p, receiver, size_t(E) * 4, cudaMemcpyHostToDevice), "copy receivers");
+        ck(cudaMemcpy(snd.p, sender, size_t(E) * 4, in_kind), "copy senders");
+        ck(cudaMemcpy(rcv.p, receiver, size_t(E) * 4, in_kind), "copy receivers");
       }
       ck(cudaMemset(ish.p, 0, size_t(std::max<int64_t>(E, 1)) * 3 * 4), "zero image shifts");
       size_t free_b = 0, total_b = 0;  // room for the graph build (about 64 bytes per edge) next to the last plan
@@ -102,22 +122,7 @@ void run(State& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, c
       ck(cudaDeviceSynchronize(), "graph build");
     }
     // the halo peers: images of own rows first (device copies), then MPI peers
-    s.n_peers = halo ? halo->n_peers : 0;
-    s.send_off.assign(halo && s.n_peers ? halo->send_off : nullptr, halo && s.n_peers ? halo->send_off + s.n_peers + 1 : nullptr);
-    s.recv_off.assign(halo && s.n_peers ? halo->recv_off : nullptr, halo && s.n_peers ? halo->recv_off + s.n_peers + 1 : nullptr);
-    if (s.send_off.empty()) {  // no ghosts to fill: one empty peer
-      s.send_off = {0, 0};
-      s.recv_off = {0, 0};
-    }
-    s.n_self = 0;
-    while (s.n_self < s.n_peers && halo->peer_rank[s.n_self] < 0) {
-      if (s.send_off[size_t(s.n_self) + 1] - s.send_off[size_t(s.n_self)] !=
-          s.recv_off[size_t(s.n_self) + 1] - s.recv_off[size_t(s.n_self)])
-        throw std::runtime_error("an image peer needs as many send rows as ghost rows");
-      ++s.n_self;
-    }
-    for (int64_t p = s.n_self; p < s.n_peers; ++p)
-      if (halo->peer_rank[p] < 0) throw std::runtime_error("image peers (rank -1) must come first");
+    tm_take_halo(halo, s.send_off, s.recv_off, s.n_self, s.n_peers);
     const int64_t ns = s.send_off.back(), nr = s.recv_off.back();
     s.send_idx.ensure(size_t(std::max<int64_t>(ns, 1)) * 4);
     s.recv_idx.ensure(size_t(std::max<int64_t>(nr, 1)) * 4);
@@ -141,9 +146,11 @@ void run(State& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, c
     // image peers: device copies; MPI peers: their rows staged through pinned host memory to the caller
     s.recvbuf.ensure(size_t(cap) * esz);
     const int64_t s0 = s.send_off[size_t(s.n_self)], r0 = s.recv_off[size_t(s.n_self)];
-    s.hsend.ensure(size_t(std::max<int64_t>({ns - s0, nr - r0, 1}) * std::max<int64_t>(chunk, 1)) * esz);
-    s.hrecv.ensure(size_t(std::max<int64_t>({ns - s0, nr - r0, 1}) * std::max<int64_t>(chunk, 1)) * esz);
-    auto cb = [&s, esz, exchange, user, ns, nr, s0, r0](int kind, int64_t w) {
+    if (!dex) {
+      s.hsend.ensure(size_t(std::max<int64_t>({ns - s0, nr - r0, 1}) * std::max<int64_t>(chunk, 1)) * esz);
+      s.hrecv.ensure(size_t(std::max<int64_t>({ns - s0, nr - r0, 1}) * std::max<int64_t>(chunk, 1)) * esz);
+    }
+    auto cb = [&s, esz, exchange, user, ns, nr, s0, r0, dex](int kind, int64_t w) {
       char* sb = static_cast<char*>(s.sendbuf.p);
       char* rb = static_cast<char*>(s.recvbuf.p);
       const std::vector<int64_t>& from = kind == 0 ? s.send_off : s.recv_off;  // layout of what was packed
@@ -157,6 +164,12 @@ void run(State& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, c
       }
       const int64_t out0 = kind == 0 ? s0 : r0, out1 = kind == 0 ? ns : nr;
       const int64_t in0 = kind == 0 ? r0 : s0, in1 = kind == 0 ? nr : ns;
+      if (dex) {  // GPU-aware MPI: the peers' rows straight from and into the engine's buffers
+        ck(cudaDeviceSynchronize(), "halo pack");
+        exchange(user, kind, w, int(esz), sb + size_t(out0 * w) * esz, rb + size_t(in0 * w) * esz);
+        ck(cudaDeviceSynchronize(), "image rows");
+        return;
+      }
       if (out1 > out0)
         ck(cudaMemcpy(s.hsend.p, sb + size_t(out0 * w) * esz, size_t((out1 - out0) * w) * esz, cudaMemcpyDeviceToHost),
            "halo out");
@@ -176,13 +189,14 @@ void run(State& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, c
   s.forces.ensure(size_t(N) * 3 * sizeof(double));
   s.virial.ensure(9 * sizeof(double));
   s.node_e.ensure(size_t(N) * sizeof(double));
-  e.compute(N, E, 1, s.pos.u(), s.species.u(), s.system.u(), 0, 0, 0, version, true, virial != nullptr,
+  e.compute(N, E, 1, pos, s.species.u(), s.system.u(), 0, 0, 0, version, true, virial != nullptr,
             s.energy.u(), s.forces.u(), s.virial.u(), s.node_e.u(), 0);
   ck(cudaDeviceSynchronize(), "compute");
-  if (nlocal) ck(cudaMemcpy(node_energy, s.node_e.p, size_t(nlocal) * sizeof(double), cudaMemcpyDeviceToHost), "energies");
-  ck(cudaMemcpy(forces, s.forces.p, size_t(N) * 3 * sizeof(double), cudaMemcpyDeviceToHost), "forces");
+  if (nlocal) ck(cudaMemcpy(node_energy, s.node_e.p, size_t(nlocal) * sizeof(double), out_kind), "energies");
+  ck(cudaMemcpy(forces, s.forces.p, size_t(N) * 3 * sizeof(double), out_kind), "forces");
   if (virial) ck(cudaMemcpy(virial, s.virial.p, 9 * sizeof(double), cudaMemcpyDeviceToHost), "virial");
 }
+#endif  // TURBOMACE_CUDA
 
 void set_err(char* err, int errlen, const char* msg) {
   if (err && errlen > 0) {
@@ -191,34 +205,99 @@ void set_err(char* err, int errlen, const char* msg) {
   }
 }
 
-void* tm_create(void* engine, int kind, int device, char* err, int errlen) {
-  if (!engine || (kind != 0 && kind != 1)) {
-    set_err(err, errlen, "turbomace: invalid engine handle");
+#ifdef TURBOMACE_CUDA
+template <class Eng>
+void* build(const turbomace::tmace::Lowered& L, int device, double tol, int64_t budget) {
+  auto e = std::make_unique<Eng>(L.n_values, L.n_elements, L.sh_lmax, L.r_max, device);
+  turbomace::Options o;
+  o.spline = true;
+  o.spline_tol = tol;
+  o.spline_mem_budget = budget;
+  e->set_options(o);
+  turbomace::tmace::add_ops(*e, L);
+  return e.release();
+}
+#endif
+
+void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget, char* err, int errlen) {
+  try {
+    if (!path) throw std::invalid_argument("no model path");
+    if (tol <= 0) tol = 1e-7;
+    const int64_t MiB = int64_t(1) << 20;
+    const turbomace::tmace::Lowered L = turbomace::tmace::read(path);
+    if (L.long_range)  // the pair style has no per-system cells, charge, spin or field for the electrostatics
+      throw std::invalid_argument("polar (long-range electrostatic) models are not supported by pair_style turbomace");
+    auto s = std::make_unique<State>();
+    s->device = device;
+    s->atomic_numbers = L.atomic_numbers;
+    s->r_max = L.r_max;
+    s->node_inputs = L.node_inputs;
+    if (device < 0) {  // CPU (turbomace.model.default_spline_budget: 2 GiB; over it the exact radial MLP)
+      if (budget <= 0) budget = 2048 * MiB;
+      s->kind = fp32 ? kCpu32 : kCpu64;
+      s->engine = fp32 ? tm_cpu_build_32(L, tol, budget) : tm_cpu_build_64(L, tol, budget);
+      return s.release();
+    }
+#ifdef TURBOMACE_CUDA
+    ck(cudaSetDevice(device), "cudaSetDevice");
+    if (budget <= 0) {  // turbomace.model.default_spline_budget for CUDA
+      cudaDeviceProp prop{};
+      ck(cudaGetDeviceProperties(&prop, device), "cudaGetDeviceProperties");
+      budget = std::min<int64_t>(4096 * MiB, std::max<int64_t>(512 * MiB, int64_t(prop.totalGlobalMem / 16)));
+    }
+    s->kind = fp32 ? kCuda32 : kCuda64;
+    s->engine = fp32 ? build<turbomace::CudaEngineF32>(L, device, tol, budget)
+                     : build<turbomace::CudaEngine>(L, device, tol, budget);
+    return s.release();
+#else
+    throw std::runtime_error("libturbomace_lammps was built without CUDA: load on the CPU (device < 0)");
+#endif
+  } catch (const std::exception& ex) {
+    set_err(err, errlen, ex.what());
     return nullptr;
   }
-  auto* s = new State;
-  s->engine = engine;
-  s->kind = kind;
-  s->device = device;
-  return s;
 }
 void tm_destroy(void* state) {
   auto* s = static_cast<State*>(state);
-  if (s) cudaSetDevice(s->device);
+  if (!s) return;
+  switch (s->kind) {
+#ifdef TURBOMACE_CUDA
+    case kCuda64: cudaSetDevice(s->device); delete static_cast<turbomace::CudaEngine*>(s->engine); break;
+    case kCuda32: cudaSetDevice(s->device); delete static_cast<turbomace::CudaEngineF32*>(s->engine); break;
+#endif
+    case kCpu64: tm_cpu_destroy_64(s->engine); break;
+    case kCpu32: tm_cpu_destroy_32(s->engine); break;
+    default: break;
+  }
   delete s;
 }
-int tm_compute(void* state, int64_t nlocal, int64_t nghost, int64_t E, const double* x, const int32_t* species,
+int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x, const int32_t* species,
                const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo, int64_t version, int64_t chunk,
                tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial, char* err,
                int errlen) {
   auto& s = *static_cast<State*>(state);
   try {
-    if (s.kind == 0)
-      run<turbomace::CudaEngine>(s, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk, exchange,
-                                 user, node_energy, forces, virial);
-    else
-      run<turbomace::CudaEngineF32>(s, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk, exchange,
-                                    user, node_energy, forces, virial);
+    switch (s.kind) {
+#ifdef TURBOMACE_CUDA
+      case kCuda64:
+        run<turbomace::CudaEngine>(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk,
+                                   exchange, user, node_energy, forces, virial);
+        break;
+      case kCuda32:
+        run<turbomace::CudaEngineF32>(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk,
+                                      exchange, user, node_energy, forces, virial);
+        break;
+#endif
+      case kCpu64:
+      case kCpu32:
+        if (flags & (TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS | TM_DEVICE_EXCHANGE))
+          throw std::invalid_argument("device pointers need a CUDA engine (this model was loaded on the CPU)");
+        (s.kind == kCpu64 ? tm_cpu_run_64 : tm_cpu_run_32)(s.engine, s.cpu, nlocal, nghost, E, x, species, sender,
+                                                           receiver, halo, version, chunk, exchange, user,
+                                                           node_energy, forces, virial);
+        break;
+      default: throw std::logic_error("bad engine kind");
+    }
     return 0;
   } catch (const std::exception& ex) {
     s.version = -1;  // rebuild everything next time
@@ -226,14 +305,36 @@ int tm_compute(void* state, int64_t nlocal, int64_t nghost, int64_t E, const dou
     return 1;
   }
 }
-int64_t tm_halo_width(void* state) {
+void tm_info(void* state, tm_model_info* out) {
   auto& s = *static_cast<State*>(state);
-  return s.kind == 0 ? static_cast<turbomace::CudaEngine*>(s.engine)->halo_width()
-                     : static_cast<turbomace::CudaEngineF32*>(s.engine)->halo_width();
+  out->r_max = s.r_max;
+  out->n_elements = int(s.atomic_numbers.size());
+  out->atomic_numbers = s.atomic_numbers.data();
+  switch (s.kind) {
+#ifdef TURBOMACE_CUDA
+    case kCuda64: out->halo_width = static_cast<turbomace::CudaEngine*>(s.engine)->halo_width(); break;
+    case kCuda32: out->halo_width = static_cast<turbomace::CudaEngineF32*>(s.engine)->halo_width(); break;
+#endif
+    case kCpu64: out->halo_width = tm_cpu_halo_width_64(s.engine); break;
+    case kCpu32: out->halo_width = tm_cpu_halo_width_32(s.engine); break;
+    default: out->halo_width = 0;
+  }
+  out->node_inputs = s.node_inputs ? 1 : 0;
+  out->on_cpu = s.kind == kCpu64 || s.kind == kCpu32;
 }
 
-const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_create, tm_destroy, tm_compute, tm_halo_width};
+int tm_cuda_devices(void) {
+#ifdef TURBOMACE_CUDA
+  int n = 0;
+  if (cudaGetDeviceCount(&n) != cudaSuccess) return 0;
+  return n;
+#else
+  return 0;
+#endif
+}
+
+const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info, tm_compute, tm_cuda_devices};
 
 }  // namespace
 
-const tm_lammps_api* turbomace_lammps_api() { return &kApi; }
+extern "C" __attribute__((visibility("default"))) const tm_lammps_api* turbomace_lammps_api(void) { return &kApi; }

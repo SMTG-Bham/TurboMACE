@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -65,6 +66,19 @@ inline real dot8(const real* __restrict a, const real* __restrict b, int64_t n) 
 TM_PREC_END
 
 // MACE polynomial envelope and its derivative (float64 in every build); exactly 0 for r >= r_max.
+// The contiguous [offset, length) segments of a value's data that hold its first `rows` nodes (block-major node
+// features: one per irreps block; node scalars: one; edge values: all of it).
+template <class V, class F>  // V: Value of either precision
+inline void row_segments(const V& v, int64_t N, int64_t rows, F&& f) {
+  if (v.kind == Kind::NodeFeat) {
+    for (size_t b = 0; b < v.ir.b.size(); ++b) f(N * v.ir.b[b].off, rows * v.ir.block_dim(int(b)));
+  } else if (v.kind == Kind::NodeScalar) {
+    f(int64_t(0), rows * v.cols);
+  } else {
+    f(int64_t(0), int64_t(v.data.size()));
+  }
+}
+
 inline void poly_cutoff(double r, double r_max, int p, double& f, double& df) {
   if (r >= r_max) {
     f = df = 0;
@@ -88,6 +102,11 @@ struct RadialFn {
                     real* dout) const = 0;
   virtual void debug(const std::vector<double>& rs, int s, int t, bool spline,
                      std::vector<double>& out, std::vector<double>& dout) const = 0;
+  // true when R(s->t, r) == R(t->s, r) for every species pair by construction (no element-pair inputs).
+  // The conv fused sender pass (TM_CONV_FUSE) relies on it; decided from the model, never from sampled edges.
+  virtual bool direction_symmetric() const { return false; }
+  // edges with r >= cutoff() have zero weights and zero dE/dr (Verlet-skin edges): consumers may skip them
+  virtual double cutoff() const { return std::numeric_limits<double>::infinity(); }
 };
 RadialFn* get_radial(Engine& eng, int value_id);
 
@@ -96,6 +115,7 @@ std::unique_ptr<Op> make_radial_op(const std::string& kind, const Params& p);
 std::unique_ptr<Op> make_conv_op(const std::string& kind, const Params& p);
 std::unique_ptr<Op> make_symcon_op(const std::string& kind, const Params& p);
 std::unique_ptr<Op> make_edge_mlp_op(const std::string& kind, const Params& p);
+std::unique_ptr<Op> make_polar_op(const std::string& kind, const Params& p);
 TM_PREC_END
 
 }  // namespace turbomace

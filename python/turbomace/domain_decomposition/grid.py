@@ -1,0 +1,227 @@
+"""3D domain grid over a periodic cell (#39).
+
+Ranks form a ``Px x Py x Pz`` grid in fractional coordinates (rank = (ix * Py + iy) * Pz + iz); rank ``(i, j, k)``
+owns ``[cuts[0][i], cuts[0][i+1]) x [cuts[1][j], ...) x [cuts[2][k], ...)``. The cut planes are even (``i/Px``) by
+default; :meth:`Grid.balance` moves them so every slab of ranks along an axis has the same work (#43). The grid
+stays a tensor product, so the neighbours of a domain are the same 26 for any cuts. Direction ``d`` (26 of them, every offset in {-1, 0, 1}^3
+but zero) points at the neighbouring domain ``coords + d`` (wrapped); ``image[d]`` is how many periods that
+wraps per axis. A rank sends direction ``d`` the owned atoms within one cutoff of that neighbour's domain,
+shifted into its frame by ``-image[d] @ cell``, and receives direction ``d`` from ``coords - d``.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+
+import numpy as np
+
+__all__ = ["Grid", "choose_grid", "balanced_cuts", "DIRECTIONS"]
+
+DIRECTIONS = np.array([d for d in itertools.product((-1, 0, 1), repeat=3) if any(d)], dtype=np.int64)
+
+
+def _bounds(dims, rank: int, cuts=None):
+    """Fractional corners of a rank's domain; ``cuts=None`` means evenly spaced planes."""
+    Px, Py, Pz = dims
+    c = np.array([rank // (Py * Pz), (rank // Pz) % Py, rank % Pz], dtype=np.int64)
+    if cuts is None:
+        d = np.array(dims, dtype=np.float64)
+        return c / d, (c + 1) / d
+    return (np.array([cuts[a][c[a]] for a in range(3)], dtype=np.float64),
+            np.array([cuts[a][c[a] + 1] for a in range(3)], dtype=np.float64))
+
+
+def choose_grid(P: int, lengths) -> tuple:
+    """``(Px, Py, Pz)`` with ``Px*Py*Pz = P`` that makes the domains closest to cubes (least surface)."""
+    lengths = np.asarray(lengths, dtype=np.float64)
+    best, best_cost = None, math.inf
+    for px in range(1, P + 1):
+        if P % px:
+            continue
+        for py in range(1, P // px + 1):
+            if (P // px) % py:
+                continue
+            pz = P // (px * py)
+            d = lengths / np.array([px, py, pz])
+            cost = d[0] * d[1] + d[1] * d[2] + d[0] * d[2]  # surface of one domain
+            if cost < best_cost - 1e-12:
+                best, best_cost = (px, py, pz), cost
+    return best
+
+
+def balanced_cuts(hist, n: int, halo: float, margin: float = 1e-9):
+    """Cut planes ``[0, c1, ..., 1]`` that split a work histogram ``hist`` (equal bins over ``[0, 1)``) into ``n``
+    slabs of equal work (work spread evenly inside a bin), each at least ``halo`` thick (fractional units)."""
+    hist = np.asarray(hist, dtype=np.float64)
+    B = len(hist)
+    cdf = np.concatenate([[0.0], np.cumsum(hist)])
+    total = cdf[-1]
+    edges = np.linspace(0.0, 1.0, B + 1)
+    if total <= 0:
+        cuts = np.arange(n + 1) / n
+    else:  # inverse of the piecewise-linear cumulative work
+        cuts = np.interp(total * np.arange(n + 1) / n, cdf, edges)
+        # flat stretches of the cdf: np.interp takes the first x; keep the ends exact
+        cuts[0], cuts[-1] = 0.0, 1.0
+    h = float(halo) + margin
+    if n * h > 1.0:
+        raise ValueError(f"{n} slabs at least {halo} thick do not fit in the cell")
+    for k in range(1, n):  # at least one halo per slab: push up, then pull down
+        cuts[k] = max(cuts[k], cuts[k - 1] + h)
+    for k in range(n - 1, 0, -1):
+        cuts[k] = min(cuts[k], cuts[k + 1] - h)
+    return cuts
+
+
+class Grid:
+    """The domains of a periodic cell on ``P`` ranks.
+
+    Parameters
+    ----------
+    cell : (3, 3) array
+        Row-vector cell (periodic in all three directions).
+    P : int
+        Number of ranks.
+    cutoff : float
+        Halo width (the model cutoff, plus the neighbour-list skin in MD).
+    dims : tuple, optional
+        ``(Px, Py, Pz)``; default :func:`choose_grid` on the plane spacings.
+    cuts : sequence of three arrays, optional
+        Fractional cut planes per axis (``dims[a] + 1`` increasing values from 0 to 1); default even.
+    """
+
+    def __init__(self, cell, P: int, cutoff: float, dims=None, cuts=None):
+        self.cell = np.asarray(cell, dtype=np.float64)
+        self.cinv = np.linalg.inv(self.cell)
+        self.spacing = 1.0 / np.linalg.norm(self.cinv, axis=0)  # lattice-plane spacing per direction
+        self.P = int(P)
+        self.dims = tuple(int(x) for x in (dims if dims is not None else choose_grid(P, self.spacing)))
+        if int(np.prod(self.dims)) != self.P:
+            raise ValueError(f"grid {self.dims} does not have {P} ranks")
+        self.cutoff = float(cutoff)
+        self.halo = self.cutoff / self.spacing  # cutoff in fractional units per axis
+        # an axis with one domain stays periodic in the local neighbour list (no ghost images of own atoms);
+        # only directions across split axes exchange atoms
+        self.periodic_local = np.array(self.dims) == 1
+        self.directions = np.array([d for d in DIRECTIONS if not np.any(d[self.periodic_local] != 0)],
+                                   dtype=np.int64).reshape(-1, 3)
+        thick = 1.0 / np.array(self.dims)
+        if np.any((thick < self.halo) & ~self.periodic_local):
+            raise ValueError(f"domains of {np.round(thick * self.spacing, 2)} A are thinner than the {cutoff} A halo: "
+                             "use fewer ranks along that direction or a larger cell")
+        self.set_cuts(cuts)
+
+    def set_cell(self, cell):
+        """A deformed cell (NpT, variable-cell relaxation): the domains keep their fractional bounds; the halo in
+        fractional units follows the new plane spacings. Raises if a domain becomes thinner than the halo."""
+        cell = np.asarray(cell, dtype=np.float64)
+        cinv = np.linalg.inv(cell)
+        spacing = 1.0 / np.linalg.norm(cinv, axis=0)
+        halo = self.cutoff / spacing
+        thick = np.array([np.diff(c).min() for c in self.cuts])
+        if np.any((thick < halo * (1 - 1e-12)) & ~self.periodic_local):
+            raise ValueError("the cell shrank until a domain is thinner than the halo (cutoff plus skin): "
+                             "use fewer ranks along that direction")
+        self.cell, self.cinv, self.spacing, self.halo = cell, cinv, spacing, halo
+
+    def set_cuts(self, cuts=None):
+        """Use these cut planes (``None``: even). Each slab must be at least one halo thick."""
+        if cuts is None:
+            self.cuts = [np.arange(n + 1, dtype=np.float64) / n for n in self.dims]
+            self.uniform = True
+            return
+        cuts = [np.asarray(c, dtype=np.float64).copy() for c in cuts]
+        for a, (c, n) in enumerate(zip(cuts, self.dims)):
+            if c.shape != (n + 1,) or c[0] != 0.0 or c[-1] != 1.0 or np.any(np.diff(c) <= 0):
+                raise ValueError(f"cuts along axis {a} must be {n + 1} increasing values from 0 to 1")
+            if n > 1 and np.diff(c).min() < self.halo[a] * (1 - 1e-12):
+                raise ValueError(f"a domain along axis {a} is thinner than the halo ({self.cutoff} A)")
+        self.cuts = cuts
+        self.uniform = all(np.array_equal(c, np.arange(n + 1) / n) for c, n in zip(cuts, self.dims))
+
+    def balance(self, frac, weights, comm=None, bins: int = 4096):
+        """Cut planes that give every slab of ranks along each axis the same total ``weights``.
+
+        ``frac`` (wrapped fractional coordinates, ``(N, 3)`` torch tensor) and ``weights`` (``(N,)``) are this
+        rank's atoms; with ``comm`` the per-axis work histograms are summed over the ranks, so every rank gets
+        the same cuts. Returns the new cuts (not applied: :meth:`set_cuts`)."""
+        import torch
+
+        cuts = []
+        for a, n in enumerate(self.dims):
+            if n == 1:
+                cuts.append(np.array([0.0, 1.0]))
+                continue
+            idx = torch.clamp((frac[:, a] * bins).floor().to(torch.int64), 0, bins - 1)
+            h = torch.zeros(bins, dtype=torch.float64, device=frac.device)
+            h.index_add_(0, idx, weights.to(torch.float64))
+            if comm is not None:
+                comm.allreduce(h)
+            cuts.append(balanced_cuts(h.cpu().numpy(), n, self.halo[a]))
+        return cuts
+
+    def coords(self, rank: int) -> np.ndarray:
+        Px, Py, Pz = self.dims
+        return np.array([rank // (Py * Pz), (rank // Pz) % Py, rank % Pz], dtype=np.int64)
+
+    def rank_of(self, c) -> int:
+        Px, Py, Pz = self.dims
+        c = np.mod(np.asarray(c, dtype=np.int64), self.dims)
+        return int((c[0] * Py + c[1]) * Pz + c[2])
+
+    def bounds(self, rank: int):
+        """``(lo, hi)`` fractional corners of the rank's domain."""
+        return _bounds(self.dims, rank, None if self.uniform else self.cuts)
+
+    def owner(self, frac: np.ndarray) -> np.ndarray:
+        """Owning rank of wrapped fractional coordinates ``(N, 3)`` (numpy or torch)."""
+        import torch
+
+        if torch.is_tensor(frac):
+            if self.uniform:
+                dims = torch.as_tensor(self.dims, device=frac.device)
+                c = torch.clamp((frac * dims).floor().to(torch.int64), min=0)
+                c = torch.minimum(c, dims - 1)
+            else:  # slab index: inner planes at or below the coordinate
+                c = torch.stack([torch.searchsorted(torch.as_tensor(self.cuts[a][1:-1], dtype=frac.dtype,
+                                                                    device=frac.device),
+                                                    frac[:, a].contiguous(), right=True) for a in range(3)], dim=1)
+            return (c[:, 0] * self.dims[1] + c[:, 1]) * self.dims[2] + c[:, 2]
+        if self.uniform:
+            c = np.clip(np.floor(frac * self.dims).astype(np.int64), 0, np.array(self.dims) - 1)
+        else:
+            c = np.stack([np.searchsorted(self.cuts[a][1:-1], frac[:, a], side="right") for a in range(3)], axis=1)
+        return (c[:, 0] * self.dims[1] + c[:, 1]) * self.dims[2] + c[:, 2]
+
+    def neighbours(self, rank: int):
+        """Per direction: the rank sent to, the rank received from and the image shift of the sent atoms."""
+        c = self.coords(rank)
+        send, recv, image = [], [], []
+        for d in self.directions:
+            to = c + d
+            send.append(self.rank_of(to))
+            recv.append(self.rank_of(c - d))
+            image.append(np.floor_divide(to, self.dims))  # periods the target wraps per axis
+        return send, recv, np.array(image, dtype=np.int64)
+
+    def send_mask(self, rank: int, frac):
+        """Per direction, which owned atoms (wrapped fractional ``(N, 3)`` torch tensor) lie within the halo of
+        the neighbouring domain."""
+        import torch
+
+        lo, hi = self.bounds(rank)
+        lo_t = torch.as_tensor(lo + self.halo, dtype=frac.dtype, device=frac.device)
+        hi_t = torch.as_tensor(hi - self.halo, dtype=frac.dtype, device=frac.device)
+        near_lo = frac < lo_t  # within one halo of the lower face, per axis
+        near_hi = frac >= hi_t
+        masks = []
+        for d in self.directions:
+            m = torch.ones(frac.shape[0], dtype=torch.bool, device=frac.device)
+            for a in range(3):
+                if d[a] < 0:
+                    m &= near_lo[:, a]
+                elif d[a] > 0:
+                    m &= near_hi[:, a]
+            masks.append(m)
+        return masks

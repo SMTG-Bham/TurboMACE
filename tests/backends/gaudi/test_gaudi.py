@@ -1,0 +1,424 @@
+"""Gaudi2 backend (turbomace.gaudi): energy and forces against the CPU engine's references.
+
+Needs a Gaudi2 card, the runtime built by ``bench/gaudi/build.sh`` and the fixtures written by
+``python -m bench.gaudi_fixtures`` (MACE-MP-0 medium exported to build/gaudi/fixtures/mp0_medium.tmace);
+see archive/reports/gaudi.md. Skipped otherwise.
+"""
+
+import os
+
+import numpy as np
+import pytest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+FIX = os.environ.get("TM_GAUDI_FIXTURES", os.path.join(ROOT, "build", "gaudi", "fixtures"))
+LIB = os.environ.get("TM_GAUDI_LIB_DIR", os.path.join(ROOT, "build", "gaudi"))
+
+pytestmark = [
+    pytest.mark.gaudi,
+    pytest.mark.skipif(not (os.environ.get("SLURM_JOB_GPUS") or os.environ.get("HABANA_VISIBLE_MODULES")),
+                       reason="no Gaudi card assigned"),
+    pytest.mark.skipif(not os.path.exists(os.path.join(LIB, "libtm_gaudi_rt.so")),
+                       reason="Gaudi runtime not built (bench/gaudi/build.sh)"),
+    pytest.mark.skipif(not os.path.exists(os.path.join(FIX, "mp0_ops_108.npz")),
+                       reason="fixtures missing (python -m bench.gaudi_fixtures)"),
+]
+
+# G2 accuracy targets (archive/reports/gaudi.md): fp32 on the card against the fp64 CPU engine
+TOL_E, TOL_F = 2e-5, 2e-4
+
+
+@pytest.fixture(scope="module")
+def model():
+    from turbomace.gaudi import GaudiModel
+
+    return GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+
+
+def atoms_of(case):
+    from ase import Atoms
+
+    z = np.load(os.path.join(FIX, case + ".npz"))
+    return Atoms(numbers=z["numbers"], positions=z["positions"], cell=z["cells"][0], pbc=z["pbcs"][0]), z
+
+
+@pytest.mark.parametrize("case", ["mp0_ops_108", "mp0_864"])
+def test_energy_forces_against_cpu(model, case):
+    atoms, z = atoms_of(case)
+    r = model.compute(atoms)
+    n = len(atoms)
+    for ref in ("cpu_fp64_exact", "cpu_fp32_spline"):
+        assert abs(r["energy"] - z[f"ref/{ref}/energy"].sum()) / n < TOL_E, ref
+        assert np.abs(r["forces"] - z[f"ref/{ref}/forces"]).max() < TOL_F, ref
+
+
+def test_stress_against_cpu(model):
+    atoms, z = atoms_of("mp0_864")
+    r = model.compute(atoms)
+    for ref in ("cpu_fp64_exact", "cpu_fp32_spline"):
+        assert np.abs(r["stress"] - z[f"ref/{ref}/stress"].reshape(3, 3)).max() < 2e-5, ref
+
+
+def test_atom_order_does_not_matter(model):
+    atoms, _ = atoms_of("mp0_ops_108")
+    perm = np.random.default_rng(1).permutation(len(atoms))
+    a, b = model.compute(atoms), model.compute(atoms[perm])
+    assert abs(a["energy"] - b["energy"]) < 1e-6
+    assert np.abs(a["forces"][perm] - b["forces"]).max() < 1e-5
+
+
+def test_repeated_calls_are_identical(model):
+    atoms, _ = atoms_of("mp0_ops_108")
+    a, b = model.compute(atoms), model.compute(atoms)
+    assert a["energy"] == b["energy"]
+    assert np.array_equal(a["forces"], b["forces"])
+
+
+def test_atomic_energies_sum_to_energy(model):
+    atoms, z = atoms_of("mp0_864")
+    r = model.compute(atoms, node_energy=True)
+    assert abs(r["node_energy"].sum() - r["energy"]) < 1e-9 * len(atoms)
+    ref = z["ref/cpu_fp64_spline/node_energy"]
+    assert np.abs(r["node_energy"] - ref).max() < 1e-5
+
+
+def _structures():
+    from ase.build import bulk, molecule
+
+    out = [bulk("Cu", "fcc", a=3.6, cubic=True), bulk("Cu", "fcc", a=3.6), bulk("Mg", "hcp", a=3.2, c=5.2) * (2, 2, 2)]
+    si = bulk("Si", "diamond", a=5.43) * (3, 3, 3)
+    si.rattle(0.1, seed=1)
+    slab = bulk("Al", "fcc", a=4.05, cubic=True) * (3, 3, 2)
+    slab.pbc = [True, True, False]
+    slab.positions[:, 2] += 1.0
+    return out + [si, molecule("C60"), slab, atoms_of("mp0_864")[0]]
+
+
+@pytest.mark.parametrize("k", range(7))
+def test_neighbour_list_matches_native(k):
+    """tmg_neighbors + tmg_graph_prep_last give the native list's edge set (receiver = its i)."""
+    from turbomace import _core
+    from turbomace.gaudi.runtime import runtime
+
+    at = _structures()[k]
+    pos, cell = np.ascontiguousarray(at.positions), np.ascontiguousarray(at.cell.array)
+    i, j, S = (np.asarray(a) for a in _core.neighbor_list(pos, cell, [bool(b) for b in at.pbc], 6.0))
+    rt = runtime()
+    E, N = rt.neighbors(pos, cell, at.pbc, 6.0), len(at)
+    assert E == len(i)
+    o = {"vec": np.empty((3, E), np.float32), "erow": np.empty(E, np.int32), "et": np.empty(E, np.float32),
+         "snd": np.empty(E, np.int32), "rptr": np.empty(N + 1, np.int32), "sedge": np.empty(E, np.int32),
+         "sptr": np.empty(N + 1, np.int32)}
+    rt.graph_prep_last(pos, cell, 6.0 / 4096, 4096, o)
+    rcv = np.repeat(np.arange(N), np.diff(o["rptr"]))
+    v_n = pos[i] - pos[j] - S.reshape(-1, 3) @ cell
+    v_o = o["vec"].T.astype(np.float64)
+    kn = np.lexsort((*np.round(v_n.T[::-1], 4), j, i))
+    ko = np.lexsort((*np.round(v_o.T[::-1], 4), o["snd"], rcv))
+    assert (rcv[ko] == i[kn]).all() and (o["snd"][ko] == j[kn]).all()
+    assert np.abs(v_o[ko] - v_n[kn]).max() < 1e-5
+    assert (o["sedge"] == np.argsort(o["snd"], kind="stable")).all()
+
+
+def test_coincident_atoms_raise():
+    from ase import Atoms
+    from turbomace.gaudi.runtime import GaudiError, runtime
+
+    bad = Atoms("Cu2", positions=[[0, 0, 0], [0, 0, 0]], cell=[10, 10, 10], pbc=True)
+    with pytest.raises(GaudiError, match="coincident"):
+        runtime().neighbors(bad.positions, bad.cell.array, bad.pbc, 6.0)
+
+
+def test_batch_matches_single_structures(model):
+    a, _ = atoms_of("mp0_ops_108")
+    b = a.copy()
+    b.rattle(0.05, seed=3)
+    c = atoms_of("mp0_864")[0]
+    batch = model.compute([a, b, c], node_energy=True)
+    n = 0
+    for k, at in enumerate((a, b, c)):
+        r = model.compute(at, node_energy=True)
+        # edge order within a receiver differs (native list + counting sort): float32 rounding only
+        assert abs(batch["energy"][k] - r["energy"]) < 1e-7 * len(at)
+        assert np.abs(batch["forces"][n: n + len(at)] - r["forces"]).max() < 1e-5
+        assert np.abs(batch["stress"][k] - r["stress"]).max() < 1e-7
+        assert np.abs(batch["node_energy"][n: n + len(at)] - r["node_energy"]).max() < 1e-5
+        n += len(at)
+    assert batch["energy"].shape == (3,) and batch["stress"].shape == (3, 3, 3)
+
+
+def test_ase_calculator_with_skin_list(model):
+    """The ASE calculator's skin list holds edges beyond r_max; they must contribute nothing."""
+    from turbomace.ase import TurboMACECalculator
+
+    atoms, z = atoms_of("mp0_864")
+    calc = TurboMACECalculator(model, skin=1.0)
+    atoms.calc = calc
+    e = atoms.get_potential_energy()
+    f = atoms.get_forces()
+    s = atoms.get_stress(voigt=False)
+    r = model.compute(atoms)
+    n = len(atoms)
+    assert abs(e - r["energy"]) < 1e-7 * n  # float32 rounding: edge order and skin edges differ
+    assert np.abs(f - r["forces"]).max() < 1e-5
+    assert np.abs(s - r["stress"]).max() < 1e-7
+    assert abs(e - z["ref/cpu_fp64_spline/energy"].sum()) < TOL_E * n
+    atoms.positions += 0.01  # within the skin: the list is reused
+    assert abs(atoms.get_potential_energy() - model.compute(atoms)["energy"]) < 1e-7 * n
+
+
+def test_load_hpu():
+    import turbomace
+
+    with pytest.raises(ValueError, match="fp32"):
+        turbomace.load(os.path.join(FIX, "mp0_medium.tmace"), device="hpu")
+    m = turbomace.load(os.path.join(FIX, "mp0_medium.tmace"), device="hpu", precision="fp32")
+    atoms, z = atoms_of("mp0_ops_108")
+    r = m.compute(atoms)
+    assert abs(r["energy"] - z["ref/cpu_fp64_exact/energy"].sum()) / len(atoms) < TOL_E
+
+
+def test_r1_path_matches_r0():
+    from turbomace.gaudi import GaudiModel
+
+    m1 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), radial_path="R1")
+    atoms, z = atoms_of("mp0_864")
+    r = m1.compute(atoms)
+    assert all(c.r1 for c in m1.conv_list)
+    n = len(atoms)
+    for ref in ("cpu_fp64_exact", "cpu_fp32_spline"):
+        assert abs(r["energy"] - z[f"ref/{ref}/energy"].sum()) / n < TOL_E, ref
+        assert np.abs(r["forces"] - z[f"ref/{ref}/forces"]).max() < TOL_F, ref
+        assert np.abs(r["stress"] - z[f"ref/{ref}/stress"].reshape(3, 3)).max() < 2e-5, ref
+
+
+def test_padded_edges_do_not_leak_between_calls():
+    """Edge counts are padded to buckets; pad edges must stay out of every sum even when the buffers
+    hold another structure's data (a fresh model, a batch first, then a single structure)."""
+    from turbomace.gaudi import GaudiModel
+
+    m = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    a, z = atoms_of("mp0_ops_108")
+    c = atoms_of("mp0_864")[0]
+    m.compute([c, a])
+    r = m.compute(a)
+    assert m.g["E"] > m.g["E_real"]
+    assert np.abs(r["forces"] - z["ref/cpu_fp64_exact/forces"]).max() < TOL_F
+    b = a.copy()
+    b.rattle(0.01, seed=5)  # a different edge count in the same bucket reuses the recipes
+    n = len(m.rt._nodes)
+    m.compute(b)
+    assert len(m.rt._nodes) == n
+
+
+def test_r1_tiled_backward_matches_reference():
+    """R1 with a tiny budget: dE/dR in tiles of receivers (offsets read from a tensor)."""
+    from turbomace.gaudi import GaudiModel
+
+    m = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), radial_path="R1", r1_budget=1)
+    atoms, z = atoms_of("mp0_864")
+    r = m.compute(atoms)
+    n = len(atoms)
+    assert all(c.r1 for c in m.conv_list) and len(m.g["r1_tiles"]) > 1
+    for ref in ("cpu_fp64_exact", "cpu_fp32_spline"):
+        assert abs(r["energy"] - z[f"ref/{ref}/energy"].sum()) / n < TOL_E, ref
+        assert np.abs(r["forces"] - z[f"ref/{ref}/forces"]).max() < TOL_F, ref
+        assert np.abs(r["stress"] - z[f"ref/{ref}/stress"].reshape(3, 3)).max() < 2e-5, ref
+
+
+def test_other_structures_against_cpu_engine(model):
+    """Beyond the fcc-metal fixtures: a non-periodic cluster and two rattled ionic crystals, against
+    the fp64 CPU engine on the same program."""
+    from ase.build import bulk, molecule
+
+    import turbomace as tm
+
+    cpu = tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="cpu")
+    nacl = bulk("NaCl", "rocksalt", a=5.64) * (3, 3, 3)
+    nacl.rattle(0.05, seed=2)
+    zno = bulk("ZnO", "wurtzite", a=3.25, c=5.2) * (4, 4, 3)
+    zno.rattle(0.05, seed=3)
+    for at in (molecule("C60"), nacl, zno):
+        periodic = bool(at.pbc.all())
+        rc, rg = cpu.compute(at, stress=periodic), model.compute(at, stress=periodic)
+        assert abs(rc["energy"] - rg["energy"]) / len(at) < TOL_E
+        assert np.abs(rc["forces"] - rg["forces"]).max() < TOL_F
+        if periodic:
+            assert np.abs(rc["stress"] - rg["stress"]).max() < 2e-5
+
+
+def test_element_factorised_conv_matches_r0(model):
+    """The first conv through its radial MLP's hidden layer (gen_conv's Z path) against the full tensor
+    product (R0): one element (register accumulators) and three (accumulators by sender element)."""
+    from ase.build import bulk
+
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), factorise=False)
+    cu = bulk("Cu", "fcc", a=3.61, cubic=True) * (3, 3, 3)
+    cu.rattle(0.05, seed=4)
+    for at in (cu, atoms_of("mp0_864")[0]):
+        r, r0 = model.compute(at), m0.compute(at)
+        assert model.conv_list[0].z and not m0.conv_list[0].z
+        n = len(at)
+        assert abs(r["energy"] - r0["energy"]) / n < 2e-7
+        assert np.abs(r["forces"] - r0["forces"]).max() < 5e-6
+        assert np.abs(r["stress"] - r0["stress"]).max() < 1e-7
+
+
+def test_weights_first_symcon_matches_per_term(model):
+    """Symmetric contractions with the weights folded into the coefficients per element (the default)
+    against the per-term kernels, on one element and on three."""
+    from ase.build import bulk
+
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), symcon_wf=False)
+    cu = bulk("Cu", "fcc", a=3.61, cubic=True) * (3, 3, 3)
+    cu.rattle(0.05, seed=5)
+    for at in (cu, atoms_of("mp0_864")[0]):
+        r, r0 = model.compute(at), m0.compute(at)
+        n = len(at)
+        assert abs(r["energy"] - r0["energy"]) / n < 2e-7
+        assert np.abs(r["forces"] - r0["forces"]).max() < 5e-6
+        assert np.abs(r["stress"] - r0["stress"]).max() < 1e-7
+
+
+def test_launch_plans_bitwise(model):
+    """Steps replayed from launch plans give bitwise the results of the normal path: rattled geometries
+    within one plan, element-set and size changes between plans, and the ASE calculator's skin list."""
+    from ase.build import bulk
+
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), plans=False)
+    assert model.plans
+    cu = bulk("Cu", "fcc", a=3.61, cubic=True) * (3, 3, 3)
+    rng = np.random.default_rng(7)
+    seq = []
+    for at in (atoms_of("mp0_ops_108")[0], cu, atoms_of("mp0_864")[0]):
+        for _ in range(3):
+            a = at.copy()
+            a.positions += rng.normal(0, 0.02, a.positions.shape)
+            seq.append(a)
+    seq.append(atoms_of("mp0_ops_108")[0])
+    for a in seq:
+        r, r0 = model.compute(a), m0.compute(a)
+        assert r["energy"] == r0["energy"]
+        assert np.array_equal(r["forces"], r0["forces"]) and np.array_equal(r["stress"], r0["stress"])
+    assert model._plans  # replays happened
+    fs = []
+    for m in (model, m0):
+        a = atoms_of("mp0_864")[0]
+        a.calc = TurboMACECalculator(m)
+        f = []
+        for _ in range(3):
+            a.positions += 0.01
+            f.append(a.get_forces().copy())
+        fs.append(f)
+    assert all(np.array_equal(x, y) for x, y in zip(*fs))
+
+
+def test_skin_topology_reuse_bitwise(model):
+    """A Verlet-skin list reused between rebuilds keeps its receiver and sender grouping (only edge
+    vectors and spline locations are recomputed): MD gives bitwise the trajectory of a full graph prep
+    every step, across a list rebuild (live-edge compaction off in both)."""
+    from ase import units
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
+    from ase.md.verlet import VelocityVerlet
+
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.gaudi import GaudiModel
+
+    m1 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    m1.live_edges = False
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    m0.reuse_topology = False
+    traj = []
+    for m in (m1, m0):
+        at = atoms_of("mp0_ops_108")[0]
+        MaxwellBoltzmannDistribution(at, temperature_K=1500, rng=np.random.default_rng(3))
+        at.calc = TurboMACECalculator(m, skin=0.3)
+        dyn = VelocityVerlet(at, 2.0 * units.fs)
+        dyn.run(30)
+        assert at.calc.neighbors.n_builds >= 2  # the list was rebuilt at least once
+        traj.append((at.positions.copy(), at.get_forces().copy()))
+    assert m1._topo is not None and m0._topo is None
+    assert np.array_equal(traj[0][0], traj[1][0]) and np.array_equal(traj[0][1], traj[1][1])
+
+
+def test_skin_live_edges(model):
+    """Live-edge compaction of a reused skin list (the default): only edges inside r_max reach the card,
+    which matches keeping every listed edge to float32 rounding, on reused and rebuilt lists."""
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    m0.live_edges = False
+    assert model.live_edges
+    base = atoms_of("mp0_864")[0]
+    a, b = base.copy(), base.copy()
+    a.calc, b.calc = TurboMACECalculator(model, skin=0.5), TurboMACECalculator(m0, skin=0.5)
+    rng = np.random.default_rng(11)
+    n = len(base)
+    for step in range(6):
+        d = rng.normal(0, 0.03 if step < 5 else 0.3, (n, 3))  # the last step forces a rebuild
+        a.positions += d
+        b.positions += d
+        fa, fb = a.get_forces(), b.get_forces()
+        assert np.abs(fa - fb).max() < 5e-6
+        assert abs(a.get_potential_energy() - b.get_potential_energy()) / n < 1e-7
+        assert np.abs(a.get_stress() - b.get_stress()).max() < 1e-7
+    assert model.g["E_real"] < len(model._topo["order"])  # skin edges were dropped
+
+
+def test_batch_atom_buckets(model):
+    """Batched graphs padded to atom-count buckets (isolated pad nodes, dropped from the results) give
+    the unpadded results; batches of different sizes in the same buckets reuse every recipe."""
+    from ase.build import bulk
+
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    m0.node_buckets = False
+    assert model.node_buckets == "batch"
+    batch = []
+    for k, (el, n) in enumerate((("Cu", 2), ("Ni", 3), ("Al", 2), ("Cu", 3))):
+        a = bulk(el, "fcc", a=3.6, cubic=True) * (n, n, 2)
+        if k % 2:
+            a.numbers[:5] = 13
+        a.rattle(0.03, seed=k)
+        batch.append(a)
+    r, r0 = model.compute(batch), m0.compute(batch)
+    assert model._node_sel is not None and m0._node_sel is None
+    assert np.array_equal(r["energy"], r0["energy"]) and np.array_equal(r["forces"], r0["forces"])
+    assert np.abs(r["stress"] - r0["stress"]).max() < 1e-12
+    smaller = [a.copy() for a in batch]
+    del smaller[0][[0, 1]]  # two atoms fewer: the same atom buckets
+    n0 = len(model.rt._nodes)
+    model.compute(smaller)
+    n1 = len(model.rt._nodes)
+    m0.compute(smaller)
+    assert n1 - n0 < len(model.rt._nodes) - n1  # fewer new recipes than the unpadded model needs
+
+
+def test_compute_pipelined(model):
+    """Batches evaluated by compute_pipelined (two model copies on two threads) give bitwise the results
+    of compute, in order."""
+    from ase.build import bulk
+
+    rng = np.random.default_rng(9)
+    batches = []
+    for k in range(5):
+        b = []
+        for el in ("Cu", "Ni"):
+            a = bulk(el, "fcc", a=3.6, cubic=True) * (2, 2, 2 + k % 2)
+            a.positions += rng.normal(0, 0.03, a.positions.shape)
+            b.append(a)
+        batches.append(b)
+    seq = [model.compute(b) for b in batches]
+    pip = list(model.compute_pipelined(batches))
+    assert len(pip) == len(seq)
+    for r, r0 in zip(pip, seq):
+        assert np.array_equal(r["energy"], r0["energy"]) and np.array_equal(r["forces"], r0["forces"])

@@ -128,8 +128,25 @@ class CudaEngine {
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
   void release_workspace();
-  // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
-  void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
+  // device buffer [N, D] (user atom order) for a node_input op, or with per_system [S, D] (one row per
+  // system, gathered to the atoms by the graph's system index, #23); must outlive compute()
+  void set_input_ptr(int value_id, uintptr_t ptr, int64_t n, bool per_system = false);
+  // Long-range (polar) models: per-system host inputs of the next calls (copied; null = default): cells [S,3,3],
+  // pbc [S,3] (0/1), total charge [S], spin multiplicity [S], external field [S,3] (see Engine::set_system_inputs)
+  void set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+                         const double* spin, const double* field);
+  void set_sh_frame(bool yzx);  // edge harmonics of (y, z, x) (PolarMACE)
+  bool long_range() const;      // the program has long-range ops
+  // Node values read back after a call (see Engine::add_output): the planner keeps an output's data to the end
+  // of the call, and node_output writes it to the device array out [N, width] (float64, user atom order; or the
+  // columns cols, [N, cols.size()]) on the stream, until the next call or release_workspace. value_width: columns
+  // of a value.
+  void add_output(int value_id);
+  void node_output(int value_id, uintptr_t out, uintptr_t stream, const std::vector<int>& cols = {}) const;
+  int64_t value_width(int value_id) const;
+  // Per-system sums of a device array x [N, w] (float64, user atom order) into out [S, w] over the graph of the
+  // last call, one block per system and column in a fixed order (no atomics: the same bits every run)
+  void system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t stream) const;
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
   void check_geometry() const;
 
@@ -255,8 +272,25 @@ class CudaEngineF32 {
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
   void release_workspace();
-  // device buffer [N, D] (user atom order) for a node_input op; must outlive compute()
-  void set_input_ptr(int value_id, uintptr_t ptr, int64_t n);
+  // device buffer [N, D] (user atom order) for a node_input op, or with per_system [S, D] (one row per
+  // system, gathered to the atoms by the graph's system index, #23); must outlive compute()
+  void set_input_ptr(int value_id, uintptr_t ptr, int64_t n, bool per_system = false);
+  // Long-range (polar) models: per-system host inputs of the next calls (copied; null = default): cells [S,3,3],
+  // pbc [S,3] (0/1), total charge [S], spin multiplicity [S], external field [S,3] (see Engine::set_system_inputs)
+  void set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+                         const double* spin, const double* field);
+  void set_sh_frame(bool yzx);  // edge harmonics of (y, z, x) (PolarMACE)
+  bool long_range() const;      // the program has long-range ops
+  // Node values read back after a call (see Engine::add_output): the planner keeps an output's data to the end
+  // of the call, and node_output writes it to the device array out [N, width] (float64, user atom order; or the
+  // columns cols, [N, cols.size()]) on the stream, until the next call or release_workspace. value_width: columns
+  // of a value.
+  void add_output(int value_id);
+  void node_output(int value_id, uintptr_t out, uintptr_t stream, const std::vector<int>& cols = {}) const;
+  int64_t value_width(int value_id) const;
+  // Per-system sums of a device array x [N, w] (float64, user atom order) into out [S, w] over the graph of the
+  // last call, one block per system and column in a fixed order (no atomics: the same bits every run)
+  void system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t stream) const;
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
   void check_geometry() const;
 

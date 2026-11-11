@@ -7,7 +7,7 @@ Math (channelwise "uvu" tensor product, aggregated over each receiver's edges):
     out[n][bo][M][u] = sum_{e: rcv(e)=n} sum_{k: out_block=bo} sum_{(M,m1,m2) in CG_k}
                        cg * H[snd(e)][bi][m1][u] * Y[e][sh_off+m2] * R[e][w_off+u]
 
-Kernel design (the result of the sweep in docs/workflow/gaudi.md; the variants that lost are in the
+Kernel design (the result of the sweep in archive/reports/gaudi.md; the variants that lost are in the
 git history of this file):
   * One index-space member per chunk of receivers covers every instruction and every 64-channel block,
     so per-edge scalars (sender, spline interval, harmonics) and the CG.Y products are formed once

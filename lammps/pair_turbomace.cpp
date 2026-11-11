@@ -1,6 +1,4 @@
 /* LAMMPS pair style for TurboMACE (#40); see pair_turbomace.h. */
-#include <Python.h>
-
 #include "pair_turbomace.h"
 
 #include "atom.h"
@@ -16,7 +14,12 @@
 #include "turbomace/lammps_api.h"
 
 #include <mpi.h>
+#if __has_include(<mpi-ext.h>)
+#include <mpi-ext.h>  // OpenMPI: MPIX_Query_cuda_support
+#endif
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <numeric>
@@ -48,26 +51,6 @@ void exchange_trampoline(void *user, int reverse, int64_t width, int elem_size, 
   static_cast<PairTurboMACE *>(user)->exchange(reverse, width, elem_size, send, recv);
 }
 
-// Python error text (the GIL is held)
-std::string py_error()
-{
-  PyObject *type = nullptr, *value = nullptr, *tb = nullptr;
-  PyErr_Fetch(&type, &value, &tb);
-  std::string msg = "unknown Python error";
-  if (value) {
-    PyObject *s = PyObject_Str(value);
-    if (s) {
-      const char *c = PyUnicode_AsUTF8(s);
-      if (c) msg = c;
-      Py_DECREF(s);
-    }
-  }
-  Py_XDECREF(type);
-  Py_XDECREF(value);
-  Py_XDECREF(tb);
-  return msg;
-}
-
 }    // namespace
 
 PairTurboMACE::PairTurboMACE(LAMMPS *lmp) : Pair(lmp)
@@ -84,11 +67,6 @@ PairTurboMACE::~PairTurboMACE()
 {
   if (halo_comm != MPI_COMM_NULL) MPI_Comm_free(&halo_comm);
   if (api && state) api->destroy(state);
-  if (py_model && Py_IsInitialized()) {
-    PyGILState_STATE g = PyGILState_Ensure();
-    Py_DECREF(static_cast<PyObject *>(py_model));
-    PyGILState_Release(g);
-  }
   if (allocated) {
     memory->destroy(setflag);
     memory->destroy(cutsq);
@@ -107,13 +85,23 @@ void PairTurboMACE::allocate()
 
 void PairTurboMACE::settings(int narg, char **arg)
 {
-  if (narg < 1) error->all(FLERR, "Illegal pair_style turbomace command: pair_style turbomace model.tmace [precision fp32|fp64] [chunk N]");
+  if (narg < 1)
+    error->all(FLERR, "Illegal pair_style turbomace command: pair_style turbomace model.tmace [precision fp32|fp64] "
+                      "[chunk N] [device cuda|cpu|auto] [gpu_aware yes|no|auto]");
   model_path = arg[0];
   for (int i = 1; i < narg; i += 2) {
     if (i + 1 >= narg) error->all(FLERR, "pair_style turbomace: missing value for {}", arg[i]);
     if (std::strcmp(arg[i], "precision") == 0) {
       precision = arg[i + 1];
       if (precision != "fp32" && precision != "fp64") error->all(FLERR, "pair_style turbomace: precision must be fp32 or fp64");
+    } else if (std::strcmp(arg[i], "device") == 0) {
+      device_kind = arg[i + 1];
+      if (device_kind != "cuda" && device_kind != "cpu" && device_kind != "auto")
+        error->all(FLERR, "pair_style turbomace: device must be cuda, cpu or auto");
+    } else if (std::strcmp(arg[i], "gpu_aware") == 0) {
+      gpu_aware_opt = arg[i + 1];
+      if (gpu_aware_opt != "yes" && gpu_aware_opt != "no" && gpu_aware_opt != "auto")
+        error->all(FLERR, "pair_style turbomace: gpu_aware must be yes, no or auto");
     } else if (std::strcmp(arg[i], "chunk") == 0) {
       chunk = utils::inumeric(FLERR, arg[i + 1], false, lmp);
       if (chunk < 1) error->all(FLERR, "pair_style turbomace: chunk must be positive");
@@ -124,74 +112,58 @@ void PairTurboMACE::settings(int narg, char **arg)
   load_model();
 }
 
-// Load the model with Python on this rank's GPU (local rank modulo the visible GPUs) and fetch the C table.
+// Read the model natively on this rank's GPU (local rank modulo the visible GPUs; TM_LAMMPS_DEVICE overrides) or
+// on the CPU (device cpu, or auto without a GPU; OpenMP threads per rank: OMP_NUM_THREADS).
 void PairTurboMACE::load_model()
 {
-  const bool own_python = !Py_IsInitialized();
-  if (own_python) Py_InitializeEx(0);
-  PyGILState_STATE g = PyGILState_Ensure();
+  api = turbomace_lammps_api();
+  if (!api || api->version != TM_LAMMPS_API_VERSION)
+    error->one(FLERR, "pair_style turbomace: libturbomace_lammps has C table version {}, this plugin needs {}",
+               api ? api->version : -1, TM_LAMMPS_API_VERSION);
   MPI_Comm local;
   MPI_Comm_split_type(world, MPI_COMM_TYPE_SHARED, comm->me, MPI_INFO_NULL, &local);
   int local_rank = 0;
   MPI_Comm_rank(local, &local_rank);
   MPI_Comm_free(&local);
-
-  PyObject *globals = PyDict_New();
-  PyDict_SetItemString(globals, "__builtins__", PyEval_GetBuiltins());
-  PyObject *path = PyUnicode_FromString(model_path.c_str());
-  PyObject *prec = PyUnicode_FromString(precision.c_str());
-  PyObject *lr = PyLong_FromLong(local_rank);
-  PyDict_SetItemString(globals, "path", path);
-  PyDict_SetItemString(globals, "precision", prec);
-  PyDict_SetItemString(globals, "local_rank", lr);
-  Py_DECREF(path);
-  Py_DECREF(prec);
-  Py_DECREF(lr);
-  const char *code =
-      "import os, site\n"
-      "for d in os.environ.get('TM_PYTHON_SITE', '').split(os.pathsep):\n"  // venvs (their .pth files too)
-      "    if d: site.addsitedir(d)\n"
-      "import torch, turbomace, turbomace._core as _c\n"
-      "ngpu = torch.cuda.device_count()\n"
-      "if ngpu == 0: raise RuntimeError('pair_style turbomace needs a CUDA device')\n"
-      "dev = int(os.environ.get('TM_LAMMPS_DEVICE', local_rank % ngpu))\n"
-      "model = turbomace.load(path, device=f'cuda:{dev}', precision=precision)\n"
-      "handle, kind = _c.engine_handle(model.engine)\n"
-      "api = _c.lammps_api()\n"
-      "r_max = float(model.r_max)\n"
-      "zs = [int(z) for z in model.atomic_numbers]\n";
-  PyObject *res = PyRun_String(code, Py_file_input, globals, globals);
-  if (!res) {
-    std::string msg = py_error();
-    Py_DECREF(globals);
-    PyGILState_Release(g);
-    error->one(FLERR, "pair_style turbomace: loading {} failed: {}", model_path, msg);
+  const int ngpu = device_kind == "cpu" ? 0 : api->cuda_devices();
+  if (device_kind == "cuda" && ngpu == 0) error->one(FLERR, "pair_style turbomace: no CUDA device (device cuda)");
+  on_cpu = ngpu == 0;
+  device = on_cpu ? -1 : local_rank % ngpu;
+  if (const char *d = std::getenv("TM_LAMMPS_DEVICE"); d && !on_cpu) device = std::atoi(d);
+  // The exchange with other ranks straight from device buffers needs a CUDA-aware MPI *transport*: OpenMPI built
+  // with CUDA reports support (MPIX_Query_cuda_support) but its default single-node path (pml ob1) segfaults on
+  // device pointers; pml ucx works. So it is opt-in: gpu_aware yes, or auto (trust the MPI's report).
+  gpu_aware = false;
+  if (!on_cpu && gpu_aware_opt == "yes") gpu_aware = true;
+#if defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
+  if (!on_cpu && gpu_aware_opt == "auto") gpu_aware = MPIX_Query_cuda_support() == 1;
+#endif
+  if (api && state) api->destroy(state);
+  char err[1024] = {0};
+  state = api->load(model_path.c_str(), precision == "fp32", device, 0.0, 0, err, sizeof(err));
+  if (!state) error->one(FLERR, "pair_style turbomace: loading {} failed: {}", model_path, err);
+  tm_model_info info{};
+  api->info(state, &info);
+  if (info.node_inputs)
+    error->one(FLERR, "pair_style turbomace: {} needs per-atom input features, which LAMMPS does not provide",
+               model_path);
+  r_max = info.r_max;
+  halo_cols = std::max<int64_t>(info.halo_width, 1);
+  model_z.assign(info.atomic_numbers, info.atomic_numbers + info.n_elements);
+  if (comm->me == 0) {
+    if (on_cpu)
+      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the CPU\n", model_path, precision, r_max,
+                     model_z.size());
+    else
+      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, CUDA device {} on rank 0, {} exchange\n",
+                     model_path, precision, r_max, model_z.size(), device,
+                     kokkos_variant ? "KOKKOS gpu/aware" : gpu_aware ? "GPU-aware MPI" : "host-staged MPI");
   }
-  Py_DECREF(res);
-  PyObject *model = PyDict_GetItemString(globals, "model");
-  Py_INCREF(model);
-  py_model = model;
-  void *engine = reinterpret_cast<void *>(PyLong_AsUnsignedLongLong(PyDict_GetItemString(globals, "handle")));
-  const int kind = int(PyLong_AsLong(PyDict_GetItemString(globals, "kind")));
-  device = int(PyLong_AsLong(PyDict_GetItemString(globals, "dev")));
-  api = static_cast<const tm_lammps_api *>(PyCapsule_GetPointer(PyDict_GetItemString(globals, "api"), "turbomace.lammps_api"));
-  r_max = PyFloat_AsDouble(PyDict_GetItemString(globals, "r_max"));
-  PyObject *zs = PyDict_GetItemString(globals, "zs");
-  model_z.clear();
-  for (Py_ssize_t k = 0; k < PyList_Size(zs); ++k) model_z.push_back(int(PyLong_AsLong(PyList_GetItem(zs, k))));
-  Py_DECREF(globals);
-  PyGILState_Release(g);
-  // The main thread keeps the GIL (LAMMPS finalizes the interpreter from it at exit); no Python runs per step.
-  (void) own_python;
-  if (!api || api->version != TM_LAMMPS_API_VERSION)
-    error->one(FLERR, "pair_style turbomace: turbomace._core has C table version {}, this plugin needs {}",
-               api ? api->version : -1, TM_LAMMPS_API_VERSION);
-  char err[512] = {0};
-  state = api->create(engine, kind, device, err, sizeof(err));
-  if (!state) error->one(FLERR, "pair_style turbomace: {}", err);
-  if (comm->me == 0)
-    utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, CUDA device {} on rank 0\n", model_path,
-                   precision, r_max, model_z.size(), device);
+}
+
+int64_t PairTurboMACE::chunk_width() const
+{
+  return std::min<int64_t>(chunk, halo_cols);
 }
 
 void PairTurboMACE::coeff(int narg, char **arg)
@@ -222,8 +194,9 @@ void PairTurboMACE::init_style()
   if (force->newton_pair == 0) error->all(FLERR, "pair_style turbomace requires newton pair on");
   if (atom->tag_enable == 0) error->all(FLERR, "pair_style turbomace requires atom IDs");
   neighbor->add_request(this, NeighConst::REQ_FULL);
-  // per-layer feature messages: up to `chunk` doubles per atom (Comm sizes its buffers from these)
-  comm_forward = comm_reverse = int(std::min<int64_t>(chunk, std::max<int64_t>(api->halo_width(state), 1)));
+  // the halo discovery's forward communication: two doubles per atom (owner rank, owner row)
+  comm_forward = 2;
+  comm_reverse = 0;
 }
 
 double PairTurboMACE::init_one(int, int)
@@ -269,9 +242,8 @@ void PairTurboMACE::compute(int eflag, int vflag)
   double vir[9] = {0};
   tm_halo_spec halo{int64_t(peer_rank.size()), peer_rank.data(), send_off.data(), send_rows.data(),
                     recv_off.data(), recv_rows.data()};
-  const int rc = api->compute(state, nlocal, nghost, int64_t(sender.size()), pos.data(), species.data(),
-                              sender.data(), receiver.data(), &halo, version,
-                              int(std::min<int64_t>(chunk, std::max<int64_t>(api->halo_width(state), 1))),
+  const int rc = api->compute(state, gpu_aware ? TM_DEVICE_EXCHANGE : 0, nlocal, nghost, int64_t(sender.size()), pos.data(), species.data(),
+                              sender.data(), receiver.data(), &halo, version, chunk_width(),
                               &exchange_trampoline, this,
                               node_e.data(), frc.data(), vflag_global ? vir : nullptr, err, sizeof(err));
   if (rc) error->one(FLERR, "pair_style turbomace: {}", err);
@@ -428,19 +400,4 @@ int PairTurboMACE::pack_forward_comm(int n, int *list, double *buf, int, int *)
 void PairTurboMACE::unpack_forward_comm(int n, int first, double *buf)
 {
   std::memcpy(feat.data() + int64_t(first) * width, buf, size_t(int64_t(n) * width) * sizeof(double));
-}
-
-int PairTurboMACE::pack_reverse_comm(int n, int first, double *buf)
-{
-  std::memcpy(buf, feat.data() + int64_t(first) * width, size_t(int64_t(n) * width) * sizeof(double));
-  return int(n * width);
-}
-
-void PairTurboMACE::unpack_reverse_comm(int n, int *list, double *buf)
-{
-  for (int i = 0; i < n; ++i) {
-    double *row = feat.data() + int64_t(list[i]) * width;
-    const double *in = buf + int64_t(i) * width;
-    for (int64_t k = 0; k < width; ++k) row[k] += in[k];
-  }
 }

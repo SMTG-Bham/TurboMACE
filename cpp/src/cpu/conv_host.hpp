@@ -11,7 +11,11 @@
 // so that each output row is read and written once per edge and instruction.
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <cstdlib>
+#include <string>
 
 #include "ops_common.hpp"
 #include "simd.hpp"
@@ -19,17 +23,27 @@
 namespace turbomace {
 TM_PREC_BEGIN
 
+inline bool env_flag_zero(const char* n) {
+  const char* v = std::getenv(n);
+  return v && v[0] == '0';
+}
+
 // Per-edge convolution weights: a radial function evaluated on the fly, or a
 // materialised edge value (feature-dependent weights, e.g. the Att block).
 struct WeightSource {
   const RadialFn* R = nullptr;
   Value* V = nullptr;
   int64_t col0, ncol;
+  double rcut = std::numeric_limits<double>::infinity();  // edges with r >= rcut have zero weights (skin): skipped
   WeightSource(Engine& eng, int id, int64_t c0, int64_t nc) : col0(c0), ncol(nc) {
     Value& v = eng.val(id);
-    if (v.provider) R = static_cast<const RadialFn*>(v.provider);
-    else V = &v;
+    if (v.provider) {
+      R = static_cast<const RadialFn*>(v.provider);
+      static const bool skip = !env_flag_zero("TM_CONV_SKIP");
+      if (skip) rcut = R->cutoff();
+    } else V = &v;
   }
+  inline bool active(const Graph& g, int64_t e) const { return g.r[e] < rcut; }
   inline void get(const Graph& g, int64_t e, real* w, real* dw) const {
     if (R) {
       R->eval(g, e, col0, ncol, w, dw);
@@ -38,16 +52,36 @@ struct WeightSource {
       if (dw) std::fill(dw, dw + ncol, real(0));
     }
   }
-  // dE/dweights of edge e: chain to dE/dr (radial) or store (materialised)
-  inline void add_grad(int64_t e, const real* gw, const real* dw, real* gr) const {
+  // dE/dweights of edge e: chain to dE/dr (radial) or store (materialised; `set`: the gradient was not zeroed and
+  // this writes every column, #23 att)
+  inline void add_grad(int64_t e, const real* gw, const real* dw, real* gr, bool set = false) const {
     if (R) {
       gr[e] += dot8(gw, dw, ncol);
     } else if (V->needs_grad) {
       real* dst = V->grad.data() + e * V->cols + col0;
-      for (int64_t c = 0; c < ncol; ++c) dst[c] += gw[c];
+      if (set) std::memcpy(dst, gw, size_t(ncol) * sizeof(real));
+      else
+        for (int64_t c = 0; c < ncol; ++c) dst[c] += gw[c];
     }
   }
 };
+
+// Chunk of nodes per dynamic-schedule grab in the conv node loops (TM_CONV_CHUNK, #23 residual; was 16).
+// Smaller chunks shorten the tail when a thread has only a few chunks of work (1080 atoms / 16 threads = 4
+// chunks of 16).
+#ifdef TURBOMACE_OPENMP
+#define TM_CONV_FOR(c) TM_PRAGMA(omp parallel for schedule(dynamic, c))
+#else
+#define TM_CONV_FOR(c)
+#endif
+inline int conv_chunk() {
+  static const int c = [] {
+    const char* v = std::getenv("TM_CONV_CHUNK");
+    const int x = v ? std::atoi(v) : 0;
+    return x > 0 ? x : 4;
+  }();
+  return c;
+}
 
 // 64-byte aligned per-thread scratch memory
 struct ScratchBuf {
@@ -134,6 +168,67 @@ struct ConvOp : Op {
   int64_t n_pairs_total = 0;
   std::vector<int64_t> t_off;  // offset of each instruction's pairs in the per-edge T buffer
 
+  // Fused sender pass (TM_CONV_FUSE=0 disables, #23 residual): when every edge e = s->n has a reverse edge
+  // rev[e] = n->s with exactly the negated vector (so the same r) and the radial weights do not depend on the
+  // direction (radial function, not pair-ordered), the receiver pass of node n also forms dE/dH[n] from the
+  // reverse edges of its incoming edges: same weights, so the separate sender pass and its spline evaluations go.
+  std::vector<int64_t> rev;
+  int64_t bad_e = -1, bad_E = 0;  // an edge without a unique reverse edge in the last failed scan
+  bool rev_sym = false;  // weights checked direction-independent for the current map
+
+  // true when rev (rebuilt if needed) pairs every edge with its reverse and the weights are symmetric
+  bool reverse_map(const Graph& g, const WeightSource& R) {
+    const int64_t E = g.E;
+    // The weights must not depend on the direction: decided from the radial's structure (no element-pair
+    // inputs), not by sampling edges; skin edges (r >= r_max) give zero weights both ways even for
+    // pair-dependent radials, so a sampled check passed wrongly (review of #23).
+    if (!R.R || !R.R->direction_symmetric() || E == 0 || int64_t(g.vec.size()) != 3 * E) return false;
+    auto valid = [&](int64_t e, int64_t q) {
+      return q >= 0 && q < E && g.sender[q] == g.receiver[e] && g.receiver[q] == g.sender[e] &&
+             g.vec[3 * q] == -g.vec[3 * e] && g.vec[3 * q + 1] == -g.vec[3 * e + 1] &&
+             g.vec[3 * q + 2] == -g.vec[3 * e + 2];
+    };
+    auto nhits = [&](int64_t e) {
+      int64_t nh = 0;
+      for (int64_t q = g.row_ptr[g.sender[e]]; q < g.row_ptr[g.sender[e] + 1]; ++q) nh += valid(e, q) ? 1 : 0;
+      return nh;
+    };
+    // negative cache: the edge that had no unique reverse last time still has none (one O(degree) scan), so the
+    // list is still asymmetric and the full O(E * degree) rebuild is skipped (every call on LAMMPS ghost domains)
+    if (bad_e >= 0 && bad_e < E && bad_E == E && nhits(bad_e) != 1) return false;
+    bad_e = -1;
+    int bad = 0;
+    if (int64_t(rev.size()) == E) {
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) reduction(| : bad)
+#endif
+      for (int64_t e = 0; e < E; ++e) bad |= valid(e, rev[size_t(e)]) ? 0 : 1;
+      if (!bad) return rev_sym;
+    }
+    rev.assign(size_t(E), -1);
+    bad = 0;
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(dynamic, 1024) reduction(| : bad)
+#endif
+    for (int64_t e = 0; e < E; ++e) {
+      const int64_t s = g.sender[e];
+      int64_t hit = -1, nhit = 0;
+      for (int64_t q = g.row_ptr[s]; q < g.row_ptr[s + 1]; ++q)
+        if (valid(e, q)) { hit = q; ++nhit; }
+      if (nhit != 1) bad |= 1;
+      rev[size_t(e)] = hit;
+    }
+    rev_sym = false;
+    if (bad) {
+      rev.clear();
+      for (int64_t e = 0; e < E; ++e)
+        if (nhits(e) != 1) { bad_e = e; bad_E = E; break; }
+      return false;
+    }
+    rev_sym = true;
+    return true;
+  }
+
   ConvOp(const Params& p) {
     ir_in = Irreps::from(p.ints("irreps_in"));
     ir_out = Irreps::from(p.ints("irreps_out"));
@@ -203,9 +298,31 @@ struct ConvOp : Op {
     }
     wcol0 = lo;
     wncol = hi - lo;
+    std::vector<char> hit(size_t(std::max<int64_t>(wncol, 0)), 0);
+    w_cover = true;
+    for (const auto& I : ins)
+      for (int64_t u = 0; u < C; ++u) {
+        const int64_t c = I.w_off + u - lo;
+        w_cover = w_cover && !hit[size_t(c)];
+        hit[size_t(c)] = 1;
+      }
+    for (char h : hit) w_cover = w_cover && h;
   }
+  // materialised weights (Att block): the receiver pass writes every column of every edge when the paths cover
+  // the whole edge value, so it may overwrite that gradient (#23 att; TM_ATT_OVW=0 disables)
+  bool w_cover = false;
+  Engine* eng_ = nullptr;
   std::string name() const override { return "conv"; }
+  bool may_overwrite(int q) const override {
+    if (q == 0) return in[0] != in[1] && in[0] != in[2];
+    static const bool att_ovw = [] { const char* v = std::getenv("TM_ATT_OVW"); return !(v && std::string(v) == "0"); }();
+    if (q != 2 || !att_ovw || !eng_ || !w_cover || in[2] == in[0] || in[2] == in[1]) return false;
+    const Value& v = eng_->val(in[2]);
+    return !v.provider && v.kind == Kind::Edge && wcol0 == 0 && wncol == v.cols;
+  }
+  void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }  // not its output
   void declare(Engine& eng) override {
+    eng_ = &eng;
     eng.val(out).kind = Kind::NodeFeat;
     eng.val(out).ir = ir_out;
   }
@@ -216,6 +333,45 @@ struct ConvOp : Op {
       real t = 0;
       for (int k = I.pair_k[p]; k < I.pair_k[p + 1]; ++k) t += I.tcg[k] * Y[I.sh_off + I.tm2[k]];
       T[p] = t;
+    }
+  }
+
+  // dE/dH of the sender of one edge and instruction: gh[m1][u] += w[u] * sum_{pairs (M, m1)} T[p] go[M][u]
+  template <int CC>
+  static inline void send_instr(const Instr& I, const real* T, const real* gob, const real* __restrict wb,
+                                real* gh, real* tmpp, int64_t Cn_) {
+    const int64_t Cn = CC ? CC : Cn_;
+    for (int m1 = 0; m1 < I.d1; ++m1) {
+      const int a0 = I.mm_ptr[m1], np = I.mm_ptr[m1 + 1] - a0;
+      if (np == 0) continue;
+      real* __restrict gm = gh + m1 * Cn;
+      const int32_t* pp = I.mm_pairs.data() + a0;
+      if (np == 1) {
+        const real t0 = T[pp[0]];
+        const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
+        for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * (t0 * g0[u]);
+      } else if (np == 2) {
+        const real t0 = T[pp[0]], t1 = T[pp[1]];
+        const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
+        const real* __restrict g1 = gob + int64_t(I.pM[pp[1]]) * Cn;
+        for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * (t0 * g0[u] + t1 * g1[u]);
+      } else if (np == 3) {
+        const real t0 = T[pp[0]], t1 = T[pp[1]], t2 = T[pp[2]];
+        const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
+        const real* __restrict g1 = gob + int64_t(I.pM[pp[1]]) * Cn;
+        const real* __restrict g2 = gob + int64_t(I.pM[pp[2]]) * Cn;
+        for (int64_t u = 0; u < Cn; ++u)
+          gm[u] += wb[u] * (t0 * g0[u] + t1 * g1[u] + t2 * g2[u]);
+      } else {
+        real* __restrict tp = tmpp;
+        for (int64_t u = 0; u < Cn; ++u) tp[u] = 0;
+        for (int q = 0; q < np; ++q) {
+          const real tq = T[pp[q]];
+          const real* __restrict gq = gob + int64_t(I.pM[pp[q]]) * Cn;
+          for (int64_t u = 0; u < Cn; ++u) tp[u] += tq * gq[u];
+        }
+        for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * tp[u];
+      }
     }
   }
 
@@ -247,7 +403,8 @@ struct ConvOp : Op {
     real* O = eng.val(out).data.data();
     const int64_t nY = Yv.cols;
     const int64_t odim = ir_out.dim;
-    TM_PARALLEL_FOR_DYN
+    [[maybe_unused]] const int chunk = conv_chunk();
+    TM_CONV_FOR(chunk)
     for (int64_t n = 0; n < N; ++n) {
       thread_local ScratchBuf acc, w, hw, Tb;
       acc.resize(size_t(odim));
@@ -256,6 +413,7 @@ struct ConvOp : Op {
       hw.resize(size_t(max_d1 * Cn));
       Tb.resize(size_t(n_pairs_total));
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+        if (!R.active(g, e)) continue;
         R.get(g, e, w.p, nullptr);
         const real* Y = Yv.data.data() + e * nY;
         const int64_t s = g.sender[e];
@@ -318,21 +476,35 @@ struct ConvOp : Op {
     Value& Hv = eng.val(in[0]);
     Value& Yv = eng.val(in[1]);
     const WeightSource R(eng, in[2], wcol0, wncol);
+    const bool gw_set = ovw(2);
     const real* H = Hv.data.data();
     const real* GO = eng.val(out).grad.data();
     const int64_t nY = Yv.cols;
     real* gr = eng.val(eng.r_id).grad.data();
+    static const bool fuse_env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return !(v && std::string(v) == "0"); }();
+    const bool fuse = fuse_env && Hv.needs_grad && reverse_map(g, R);
+    real* GHf = fuse ? Hv.grad.data() : nullptr;
+    const bool setf = ovw(0);
+    const int64_t idim = ir_in.dim;
 
-    // receiver pass: dE/dY and dE/dr per edge
-    TM_PARALLEL_FOR_DYN
+    // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
+    [[maybe_unused]] const int chunk = conv_chunk();
+    TM_CONV_FOR(chunk)
     for (int64_t n = 0; n < N; ++n) {
-      thread_local ScratchBuf w, dw, gw, Tb, gT;
+      thread_local ScratchBuf w, dw, gw, Tb, gT, Tr, gacc, tmp;
       w.resize(size_t(wncol));
       dw.resize(size_t(wncol));
       gw.resize(size_t(wncol));
       Tb.resize(size_t(n_pairs_total));
       gT.resize(size_t(n_pairs_total));
+      if (fuse) {
+        Tr.resize(size_t(n_pairs_total));
+        gacc.resize(size_t(idim));
+        gacc.zero(size_t(idim));
+        tmp.resize(size_t(Cn));
+      }
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+        if (!R.active(g, e)) continue;
         R.get(g, e, w.p, dw.p);
         gw.zero(size_t(wncol));
         const real* Y = Yv.data.data() + e * nY;
@@ -383,16 +555,33 @@ struct ConvOp : Op {
             for (int k = I.pair_k[pi]; k < I.pair_k[pi + 1]; ++k)
               gY[I.sh_off + I.tm2[k]] += I.tcg[k] * gp;
           }
+          if (fuse) {  // reverse edge n -> s: same weights, its own harmonics, dE/dout of s
+            real* Tq = Tr.p + t_off[ii];
+            pair_T(I, Yv.data.data() + rev[size_t(e)] * nY, Tq);
+            send_instr<CC>(I, Tq, GO + N * Bo.off + s * I.d2 * Cn, wb, gacc.p + Bi.off, tmp.p, Cn);
+          }
         }
-        R.add_grad(e, gw.p, dw.p, gr);
+        R.add_grad(e, gw.p, dw.p, gr, gw_set);
       }
+      if (fuse)
+        for (size_t b = 0; b < ir_in.b.size(); ++b) {
+          const auto& Bi = ir_in.b[b];
+          const int64_t w_ = ir_in.block_dim(int(b));
+          real* dst = GHf + N * Bi.off + n * w_;
+          const real* src = gacc.p + Bi.off;
+          if (setf)
+            std::memcpy(dst, src, size_t(w_) * sizeof(real));
+          else
+            for (int64_t k = 0; k < w_; ++k) dst[k] += src[k];
+        }
     }
+    if (fuse) return;
 
     // sender pass: dE/dH (gathers over edges grouped by sender; deterministic)
     if (!Hv.needs_grad) return;
     real* GH = Hv.grad.data();
-    const int64_t idim = ir_in.dim;
-    TM_PARALLEL_FOR_DYN
+    const bool set = setf;  // every sender row is written
+    TM_CONV_FOR(chunk)
     for (int64_t s = 0; s < N; ++s) {
       thread_local ScratchBuf w, gacc, Tb, tmp;
       w.resize(size_t(wncol));
@@ -403,6 +592,7 @@ struct ConvOp : Op {
       for (int64_t q0 = g.send_ptr[s]; q0 < g.send_ptr[s + 1]; ++q0) {
         const int64_t e = g.send_edges[q0];
         const int64_t n = g.receiver[e];
+        if (!R.active(g, e)) continue;
         R.get(g, e, w.p, nullptr);
         const real* Y = Yv.data.data() + e * nY;
         for (size_t ii = 0; ii < ins.size(); ++ii) {
@@ -413,39 +603,7 @@ struct ConvOp : Op {
           const real* __restrict wb = w.p + (I.w_off - wcol0);
           real* T = Tb.p + t_off[ii];
           pair_T(I, Y, T);
-          real* gh = gacc.p + Bi.off;
-          for (int m1 = 0; m1 < I.d1; ++m1) {
-            const int a0 = I.mm_ptr[m1], np = I.mm_ptr[m1 + 1] - a0;
-            if (np == 0) continue;
-            real* __restrict gm = gh + m1 * Cn;
-            const int32_t* pp = I.mm_pairs.data() + a0;
-            if (np == 1) {
-              const real t0 = T[pp[0]];
-              const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
-              for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * (t0 * g0[u]);
-            } else if (np == 2) {
-              const real t0 = T[pp[0]], t1 = T[pp[1]];
-              const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
-              const real* __restrict g1 = gob + int64_t(I.pM[pp[1]]) * Cn;
-              for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * (t0 * g0[u] + t1 * g1[u]);
-            } else if (np == 3) {
-              const real t0 = T[pp[0]], t1 = T[pp[1]], t2 = T[pp[2]];
-              const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
-              const real* __restrict g1 = gob + int64_t(I.pM[pp[1]]) * Cn;
-              const real* __restrict g2 = gob + int64_t(I.pM[pp[2]]) * Cn;
-              for (int64_t u = 0; u < Cn; ++u)
-                gm[u] += wb[u] * (t0 * g0[u] + t1 * g1[u] + t2 * g2[u]);
-            } else {
-              real* __restrict tp = tmp.p;
-              for (int64_t u = 0; u < Cn; ++u) tp[u] = 0;
-              for (int q = 0; q < np; ++q) {
-                const real tq = T[pp[q]];
-                const real* __restrict gq = gob + int64_t(I.pM[pp[q]]) * Cn;
-                for (int64_t u = 0; u < Cn; ++u) tp[u] += tq * gq[u];
-              }
-              for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * tp[u];
-            }
-          }
+          send_instr<CC>(I, T, gob, wb, gacc.p + Bi.off, tmp.p, Cn);
         }
       }
       for (size_t b = 0; b < ir_in.b.size(); ++b) {
@@ -453,7 +611,10 @@ struct ConvOp : Op {
         const int64_t w_ = ir_in.block_dim(int(b));
         real* dst = GH + N * Bi.off + s * w_;
         const real* src = gacc.p + Bi.off;
-        for (int64_t k = 0; k < w_; ++k) dst[k] += src[k];
+        if (set)
+          std::memcpy(dst, src, size_t(w_) * sizeof(real));
+        else
+          for (int64_t k = 0; k < w_; ++k) dst[k] += src[k];
       }
     }
   }

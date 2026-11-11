@@ -1,0 +1,8 @@
+=== racecheck -k fp32_against_mace and nonlinear
+      1 2 passed, 103 deselected in 70.40s (0:01:10)
+      1 ========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)
+exit 0
+=== memcheck -k fp32_against_mace and nonlinear
+      1 2 passed, 103 deselected in 63.01s (0:01:03)
+      1 ========= ERROR SUMMARY: 0 errors
+exit 0

@@ -1,0 +1,78 @@
+// Native reader of .tmace files (#40): the safetensors container written by turbomace.Program.save and the
+// canonical lowering of its ops to engine add_op calls. Both Python and C++ hosts use this lowering; the
+// LAMMPS pair style reads files without Python.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "turbomace/engine.hpp"
+
+namespace turbomace::tmace {
+
+// Contiguous host arrays. Exactly one of f/i is populated (empty arrays may have null data).
+// File decoding and Python dtype conversion supply the same two types.
+struct TensorView {
+  const double* f = nullptr;
+  const int64_t* i = nullptr;
+  size_t size = 0;
+  std::vector<int64_t> shape;
+  bool is_int = false;
+};
+
+struct OpCall {
+  std::string kind;
+  std::vector<int> in;
+  int out = -1;
+  Params params;
+  // The borrowed entry point defers tensor copies until engine construction reaches this op. Attribute
+  // Params are always owned, including every field inspected or rewritten by fusion.
+  struct Weight { TensorView view; bool integer; std::string source; };
+  std::map<std::string, Weight> weights;
+};
+
+// A lowered program: construct an engine with (n_values, n_elements, sh_lmax, r_max), then add_op each call.
+struct Lowered {
+  int n_values = 0;
+  int n_elements = 0;
+  int sh_lmax = 0;
+  double r_max = 0.0;
+  std::vector<int> atomic_numbers;  // per model species
+  bool node_inputs = false;         // the model reads per-atom input features (node_input ops)
+  bool long_range = false;          // polar model: long-range ops that need cells, pbc, charge, spin, field
+  std::vector<std::pair<std::string, int>> value_ids;  // names in first-appearance order, including aliases
+  std::vector<OpCall> ops;
+};
+
+// The regular entry points return owned Params; their input views need only survive lower().
+Lowered lower(const std::string& program_json, const std::map<std::string, TensorView>& tensors, bool fuse);
+// A lazy source can normalize a referenced tensor to its requested type only when the canonical builder
+// needs it. The view must stay alive for the duration of lower(); true requests integer parameters.
+using TensorLookup = std::function<TensorView(const std::string&, bool)>;
+Lowered lower(const std::string& program_json, const TensorLookup& tensor, bool fuse);
+
+// The Python capsule retains normalized arrays by source name/type and passes those same objects to
+// add_op. Other callers must keep tensor views alive until materialize() copies them into owned Params.
+Lowered lower_borrowed(const std::string& program_json, const TensorLookup& tensor, bool fuse);
+void materialize(OpCall& op);
+void materialize(Lowered& lowered);
+
+// Rewrite calls and ordered value ids in place. The caller decides policy: explicit Python fuse=True must
+// override TM_NL_FUSE, while read() uses the environment default.
+void fuse_nl_gate(Lowered& lowered);
+
+// Read and lower a .tmace file. Throws std::runtime_error on a malformed file, a newer format version or an
+// op kind this reader does not know.
+Lowered read(const std::string& path);
+
+template <class Engine>
+void add_ops(Engine& e, const Lowered& L) {
+  for (const auto& op : L.ops) e.add_op(op.kind, op.in, op.out, op.params);
+}
+
+}  // namespace turbomace::tmace

@@ -1,0 +1,127 @@
+# Options and environment variables
+
+Every setting a user can change, in one place. Defaults are shown in the tables; the guide pages explain
+when to change them.
+
+## Loading a model
+
+`turbomace.load(path_or_program, device="cpu", radial="spline", spline_tol=1e-7, elements=None,
+precision="fp64", dispersion=None, spline_mem_budget=None)`
+
+| Option | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `device` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"`, `"hpu"` | `"cpu"` | Backend. `"cuda"` means `"cuda:0"`. Metal needs a macOS build and `precision="fp32"`; `"mps"` is not accepted (use `"metal"`). `"hpu"` (Intel Gaudi2, in development) returns a `turbomace.gaudi.GaudiModel`; it needs `precision="fp32"`, `radial="spline"` with the default `spline_tol`, no `dispersion` and no `spline_mem_budget`, and raises `NotImplementedError` at load for programs it cannot run yet ({doc}`../guide/gaudi`). |
+| `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Precision of the network values and spline tables. Positions and outputs stay float64 (except resident Metal tensors). |
+| `radial` | `"spline"`, `"exact"` | `"spline"` | Splined radial functions, or the radial network evaluated directly (CPU and CUDA). |
+| `spline_tol` | float | `1e-7` | Target error of the spline tables relative to each column's maximum. Ignored with `"exact"`. |
+| `spline_mem_budget` | bytes | per device | Largest size of the spline tables: CUDA 1/16 of GPU memory, between 512 MiB and 4 GiB; CPU 2 GiB; Metal 512 MiB. |
+| `elements` | atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements present, so this only avoids a rebuild when a new element appears later; extra elements cost table memory. |
+| `dispersion` | `None`, `turbomace.Dispersion(...)` | `None` | D3(BJ) or D4 correction on CPU and CUDA models ({doc}`../guide/dispersion`). |
+
+Invalid values raise `ValueError`; a CUDA device in a build without CUDA raises `RuntimeError`.
+
+## Per call
+
+`model.compute(atoms, forces=True, stress=True, node_energy=False, max_atoms=None)`, and the graph-level
+`compute_graph(..., forces=True, virial=True, node_energy=False, features=None)` and
+`compute_torch(..., forces=True, virial=True, node_energy=False, features=None, check_geometry=False)`:
+
+| Option | Effect |
+| --- | --- |
+| `forces`, `stress` / `virial` | Skip forces or stress to make the call cheaper. |
+| `node_energy` | Also return per-atom energies, in input atom order. |
+| `max_atoms` | CUDA `compute`: atoms per engine call (default from free GPU memory; halved after an out-of-memory error). |
+| `features` | Per-system features (total charge, spin) for models that use them; `compute` reads them from `atoms.info`. |
+| `check_geometry` | CUDA `compute_torch`: synchronise and raise geometry errors (default asynchronous and trusting). |
+
+The adapters ({class}`~turbomace.ase.TurboMACECalculator`, {class}`~turbomace.torchsim.TorchSimModel`) accept a
+loaded model or a path; `radial` and `spline_tol` apply only to a path, and a value that conflicts with a
+loaded model raises `ValueError`. Both take `skin` (default 0.5 Å). See {doc}`../guide/interfaces`.
+
+The options of `relax`, `md`, `search`, `MultiGPU` and the constraints are listed on their guide pages and
+in the {doc}`API reference <api>`.
+
+## Engine settings
+
+Set these on `model.engine` after loading; they persist for that model.
+
+| Attribute | Backend | Default | Effect |
+| --- | --- | --- | --- |
+| `tf32` | CUDA fp32 | `False` | TF32 tensor cores for dense layers: faster, about 1e-3 relative error. |
+| `checkpointing` | CUDA | `False` | Recompute layer internals in the backward pass: about 1.3x less memory, about 8% slower, identical results. |
+| `auto_tile` | CUDA | `True` | Run interaction layers over blocks of atoms when a system does not fit in memory. |
+| `tile_rows` | CUDA | `0` (automatic) | Fix the tile size. |
+| `memory_report()` | CUDA, CPU | | Memory in use by category. |
+| `release_workspace()` | CUDA, CPU | | Free the per-call buffers until the next call. |
+| `set_options(spline, tol, mem_budget, rmin=0.4)` | all | | Change the radial mode, tolerance and budget after loading (rebuilds the tables). |
+
+## Warnings and fallbacks
+
+When TurboMACE takes a slower path than the one you asked for, or a spline table misses its accuracy target,
+it emits a `turbomace.TurboMACEWarning` (a `UserWarning`) once per message and model. `model.notices` lists
+the messages so far.
+
+| Where | Condition | What happens |
+| --- | --- | --- |
+| CPU | Spline tables over the memory budget | The exact radial network is used (about 1.6x slower for MACE-OMAT-0 medium; very large systems more). |
+| CUDA | Spline tables over the memory budget | The exact radial network on the GPU (about 2x slower). It stores data per edge, which limits the system size; a system that cannot fit fails at once with an out-of-memory error that names the remedies. |
+| Metal | Spline tables over the memory budget | `RuntimeError`: raise `spline_mem_budget` or `spline_tol`. |
+| CUDA | A layer is too large for the model-specialised kernels, or their compilation fails | Generic kernels, several times slower. |
+| Metal | A layer exceeds the specialisation limits or shader compilation fails | Generic kernels, slower. |
+| CPU | `TM_ISA` requests a module the CPU or build does not support | The baseline module (1.4-1.7x slower). |
+| all | The spline tables miss `spline_tol` (for example because of float32 rounding) | The tables are used; the message gives the error reached. |
+| CPU, D4 | More than 10,000 atoms | Warning about the dense charge solver's cost ({doc}`../guide/dispersion`). |
+| CPU, polar | The k-space phase tables of a call exceed `TM_LR_MB` | The phases are recomputed in every pass (slower; {doc}`../guide/polar`). |
+
+Choices you make yourself (`radial="exact"`, `TM_JIT=0`) do not warn. To turn the warnings into errors, or
+hide them:
+
+```python
+import warnings
+import turbomace
+
+warnings.simplefilter("error", turbomace.TurboMACEWarning)
+# or
+warnings.simplefilter("ignore", turbomace.TurboMACEWarning)
+```
+
+## Environment variables
+
+Set these before starting Python (they are read once per process).
+
+| Variable | Effect |
+| --- | --- |
+| `OMP_NUM_THREADS` | CPU threads. |
+| `TM_PROFILE=1` | Print the time of every operation to standard error (CPU, CUDA, Metal), and the stages of CPU dispersion. Disables CUDA graph replay. |
+| `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory details. |
+| `TM_ISA=base\|v3\|v4` | x86-64 CPUs: force the baseline, AVX2 (`v3`) or AVX-512 (`v4`) build of the CPU engine. Default: the best the CPU supports. |
+| `TM_JIT=0` | CUDA and Metal: use the generic kernels instead of compiling model-specialised ones (slower; for debugging). |
+| `TM_GRAPH=0` / `TM_GRAPH=1` | CUDA: force graph replay off or on. Default: on for systems under 256 atoms. |
+| `TM_SYMCON_JIT_MAX=n` | CUDA: largest symmetric contraction compiled as a specialised kernel (default 20000 terms); larger ones use the generic kernels with a warning. |
+| `TM_TILE_KEEP=0/1` | CUDA: initial value of `model.engine.keep_tiles` (replay or keep values in tiled layers; default automatic). |
+| `TM_REX_MB=n` | CPU, exact radial network: largest per-edge weight store in MB (default a quarter of the physical memory); above it a slower path that stores nothing is used. |
+| `TM_LR_MB=n` | CPU, polar models: largest k-space phase table (cos and sin of every atom and k-vector of a call) in MB (default a quarter of the physical memory); above it the phases are recomputed in every pass, with a warning. |
+| `TM_EEQ_MAX_BYTES=n` | CPU D4 dispersion: largest dense charge-model matrix (default half of the physical memory); above it `RuntimeError`. |
+| `TM_TIMING=1` | Metal: one line per call with host, encoding and GPU times. |
+| `TM_FASTMATH=0` | Metal: compile the specialised kernels without fast math (strict rounding, slower). |
+| `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Needed to load some mace-torch checkpoints with torch 2.6 or later; `turbomace-export` sets it. |
+
+Flags such as `TM_PROFILE` and `TM_DEBUG` are on for any value except empty or `0`.
+
+## Build options
+
+Pass CMake options to pip with `-Ccmake.define.NAME=VALUE`. `TURBOMACE_CUDA`, `TURBOMACE_DISPERSION`,
+`TURBOMACE_OPENMP` and `TURBOMACE_NATIVE` can also be set as environment variables, for example
+`TURBOMACE_CUDA=OFF pip install .`.
+
+| Option | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `TURBOMACE_CUDA` | `AUTO`, `ON`, `OFF` | `AUTO` | Build the CUDA backend (`AUTO`: when `nvcc` is found). |
+| `CMAKE_CUDA_ARCHITECTURES` | e.g. `80;90` | | GPU architectures to compile for (80 A100, 89 RTX 40xx, 90 H100). |
+| `TURBOMACE_METAL` | `AUTO`, `ON`, `OFF` | `AUTO` | Build the Metal backend (`AUTO`: on macOS). |
+| `TURBOMACE_DISPERSION` | `ON`, `OFF` | `ON` | Include the D3/D4 dispersion code. |
+| `TURBOMACE_OPENMP` | `ON`, `OFF` | `ON` | OpenMP threads on the CPU. |
+| `TURBOMACE_NATIVE` | `ON`, `OFF` | `OFF` | `-march=native`, for builds used only on the build machine. |
+| `TURBOMACE_ISA_VARIANTS` | `AUTO`, `ON`, `OFF` | `AUTO` | Also build AVX2 and AVX-512 CPU modules and pick the best at import (`AUTO`: portable x86-64 builds off macOS). |
+
+See {doc}`../getting-started/installation` for complete build commands.

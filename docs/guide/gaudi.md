@@ -1,0 +1,71 @@
+# Intel Gaudi2 (in development)
+
+TurboMACE has a native backend for Intel Gaudi2 cards (HPUs). The whole network, the edge geometry, the
+forces and the virial run on one card as model-specialised TPC kernels and MME GEMMs, in float32; the host
+builds the neighbour list and assembles energies in float64. It is in development: it runs
+MACE-MP-0-medium-class models, and the open work is tracked in GitHub issue #150.
+
+## Using it
+
+```python
+import turbomace as tm
+from turbomace.ase import TurboMACECalculator
+
+model = tm.load("model.tmace", device="hpu", precision="fp32")   # a turbomace.gaudi.GaudiModel
+res = model.compute(atoms)                     # energy, forces, stress, as on the other devices
+res = model.compute([a, b, c], node_energy=True)   # a batch, with atomic energies
+atoms.calc = TurboMACECalculator(model)        # ASE, with the calculator's Verlet-skin list
+```
+
+`device="hpu"` needs `precision="fp32"` and the default spline options (`radial="spline"`, default
+`spline_tol`); it raises `ValueError` otherwise, and `NotImplementedError` at load for programs it cannot
+run yet, with the reason.
+
+## Requirements
+
+- An Intel Gaudi2 card with the Habana driver and SDK (tested with 1.24.2): `libSynapse.so`, the headers
+  in `/usr/include/habanalabs/`, and `tpc-clang` (the `habanalabs-tools` package), which compiles the
+  model's kernels when it is loaded.
+- No PyTorch-HPU bridge is needed; the backend uses the Synapse C API directly.
+- The runtime library is built with `bash bench/gaudi/build.sh` (system g++) into `build/gaudi/`, or into
+  `$TM_GAUDI_LIB_DIR`.
+
+On ASU Sol, inside a `gaudi` allocation:
+
+```bash
+salloc -p gaudi -q public -N1 -n1 --gpus=1 -c 18 -t 4:00:00
+source scripts/cluster/sol_gaudi_env.sh        # environment, Habana logs on scratch, reports the card
+bash bench/gaudi/build.sh
+python -m pytest tests/backends/gaudi          # marker "gaudi"; skipped without a card
+```
+
+The card is chosen from `HABANA_VISIBLE_MODULES`, or from Slurm's `SLURM_JOB_GPUS` mapped to module ids
+through `/sys/class/accel/accelK/device/module_id`; all cards of a node are visible to every job, so the
+backend never assumes module 0.
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `TM_GAUDI_LIB_DIR` | Directory of `libtm_gaudi_rt.so` and the kernel glue library (default `build/gaudi` in the checkout) |
+| `TM_GAUDI_KCACHE` | Compiled-kernel and bundle-count cache (default `build/gaudi/kcache`) |
+| `TM_GAUDI_RCACHE` | Recipe disk cache directory; `0` turns it off (default `build/gaudi/rcache`) |
+| `TM_NL_TIMING=1` | Print the phases of the host neighbour search |
+
+## Speed and accuracy
+
+MACE-MP-0 medium, float32 on one card, against the fp64 CPU engine: 3–5e-8 eV/atom and at most 1.3e-6 eV/Å.
+Warm `compute()` calls (gaudi001, 11 November 2026): 108 atoms 1.76 ms, 864 atoms 5.35 ms, 10,976 atoms
+49.4 ms, 97,556 atoms 0.42 s (233k atom-steps/s). The first call at a new structure size compiles about 60
+device recipes (cached on disk for later processes).
+
+## Limits
+
+- MACE-MP-0-medium-class programs: one radial op without element-pair transforms (no Agnesi, no density
+  normalisation), channel counts a multiple of 64, harmonics up to l = 3, no ZBL, gates, attention or
+  joint (charge/spin) embeddings.
+- No dispersion, no `compute_torch`, so not yet usable with `turbomace.md`, `turbomace.relax` or torch-sim.
+- One card per process.
+
+Design notes, measurements and the experiments behind the kernels are in `archive/reports/gaudi.md`; the
+ranked speed-up ideas in `archive/reports/gaudi-ideas.md`.

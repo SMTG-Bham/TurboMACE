@@ -1,0 +1,129 @@
+# Polar models (MACE-POLAR)
+
+mace-torch's `PolarMACE` (the MACE-POLAR-1 foundation models) adds long-range electrostatics to the local MACE
+energy. Each atom carries spin-resolved charges and dipoles, set first from the local features. They are
+equilibrated to the structure's total charge and spin and then updated in one or more steps in the electrostatic
+potential of all the other atoms. The energy adds their Coulomb energy, a local "electron" energy and the
+coupling to a uniform external field. TurboMACE runs all of it natively, forward and backward, on the CPU and on
+CUDA.
+
+| | |
+| --- | --- |
+| Models | `PolarMACE` with `AgnosticEmbeddedOneBodyVariableUpdate` field updates and the `OneBodyMLPFieldReadout`, charges and dipoles (l <= 1), field features l <= 1, any number of field steps (MACE-POLAR-1-S/M/L) |
+| Devices | CPU (fp64 and fp32) and CUDA (fp64 and fp32). Not Metal (`ValueError`) and not the LAMMPS pair style |
+| Precision | The electrostatics are computed in float64 in both precisions |
+| Inputs | Per structure: cell and periodic flags, total charge, spin multiplicity, external field |
+
+## Convert and run
+
+Exporting needs what loading the checkpoint needs: graph_longrange and a mace-torch whose `PolarMACE` runs with
+it (mace-torch 0.3.17 with graph_longrange 0.4.4; `pip install mace-torch[polar]`). Running the converted model
+needs neither.
+
+```python
+import torch
+from turbomace.export import export_model
+
+model = torch.load("MACE-POLAR-1-S.model", map_location="cpu", weights_only=False)
+export_model(model).save("polar.tmace")
+```
+
+`compute` and the ASE calculator read the total charge (`total_charge` or `charge`), the spin multiplicity
+(`total_spin` or `spin`; 1 for a singlet) and the external field (`external_field`, V/Angstrom) from
+`atoms.info`, with the same keys and defaults as mace-torch's calculator: neutral, singlet, no field.
+
+```python
+from ase.build import bulk, molecule
+
+import turbomace as tm
+from turbomace.ase import TurboMACECalculator
+
+model = tm.load("polar.tmace", device="cuda")
+nacl = bulk("NaCl", "rocksalt", a=5.64) * (3, 3, 3)
+print(model.compute(nacl)["energy"])
+
+ion = molecule("CH3CH2OH")
+ion.info.update(charge=1, spin=2)            # a doublet cation
+ion.info["external_field"] = [0.0, 0.0, 0.05]
+ion.calc = TurboMACECalculator(model)
+print(ion.get_potential_energy(), ion.get_forces())
+```
+
+The calculator recomputes when any of the three inputs changes. The batched drivers ({doc}`relax`, {doc}`md`,
+{doc}`search`, `MultiGPU`) read them from `atoms.info` of each structure. The torch-sim model reads
+`state.charge` and `state.spin` (or `total_charge`, `total_spin`) as mace-torch's torch-sim model does: the spin
+is the multiplicity, used as given. torch-sim's `atoms_to_state` sets it to 0 when `atoms.info` has no `spin`, so
+both warn when every system has 0; set `state.spin = torch.ones(...)` for singlets. With prebuilt graphs pass the
+inputs explicitly:
+
+```python
+res = model.compute_graph(g, cells=cells, pbc=pbc, total_charges=q, total_spins=mult, external_fields=E)
+```
+
+`compute_torch` and `turbomace.torch_op.energy` take the same keywords. A polar model needs `cells` and `pbc`
+for every system (open systems too, where the cell is not used); omitting them raises `ValueError`.
+
+## Periodic handling
+
+Each structure in a batch is evaluated as mace-torch evaluates it alone (`pbc_handling="auto"`):
+
+| Periodic flags | Electrostatics |
+| --- | --- |
+| none | real space: graph_longrange's displaced point charges over all atom pairs |
+| some or all | k-space sum over the reciprocal vectors within the model's k-space cutoff |
+| `(True, True, False)` | k-space plus the slab dipole correction |
+
+mace-torch decides per batch instead: one periodic structure sends every structure of the batch through
+k-space. TurboMACE's per-structure rule gives every structure the result it would have alone. Models exported
+with an explicit `pbc_handling` (`realspace`, `pbc`, `slab`, `mixed_periodic`) keep it. Molecule-in-box
+corrections (an open system under `mixed_periodic`) are not implemented and raise `ValueError`.
+
+Both sums are quadratic in the number of atoms, as in mace-torch: the k-space cutoff is fixed by the model's
+Gaussian widths, so the number of k-vectors grows with the cell volume. Every k-vector is an integer combination
+`n1 b1 + n2 b2 + n3 b3` of the reciprocal cell vectors, so each phase `exp(i k.r)` is a product of powers of
+`exp(i b_a.r)`. Both engines tabulate those powers once per atom and call, and form each phase with complex
+products instead of a sine and cosine. On the CPU the phase table of every (atom, k-vector) pair is kept for the
+call up to `TM_LR_MB` (default a quarter of the physical memory); beyond it the phases are recomputed in every
+pass, with a warning. On CUDA the phases are formed inside each k-space sum. The sums run in float64 in both
+precisions, so they cost relatively more on GPUs with slow float64 (consumer cards) than on an A100 or H100.
+
+## Outputs
+
+Energies, forces, stress and per-atom energies, as for any model. Per-atom energies include the electrostatic
+terms (half of each atom's multipoles times its potential, its local electron energy and its dipole in the
+field), so they sum to the total energy; mace-torch's `node_energy` leaves those terms out.
+
+Polar models also return the multipoles the electrostatics used (the sums over the two spin channels after the
+last field step), with every evaluation:
+
+| Key | Shape | Unit | mace-torch |
+| --- | --- | --- | --- |
+| `charges` | `(N,)` | e | `charges` |
+| `dipoles` | `(N, 3)`, Cartesian | e Angstrom | `density_coefficients[:, [3, 1, 2]]` (stored as `[q, p_y, p_z, p_x]`) |
+| `dipole` | `(S, 3)` (`(3,)` for one structure in `compute`) | e Angstrom | `dipole` |
+
+`dipole` is each structure's `sum_i (q_i r_i + p_i)` with the positions as given (not wrapped into the cell), as
+mace-torch computes it, so for a charged structure it depends on the origin. Charge-only models (multipoles
+l = 0) return zero atomic dipoles. `compute`, `compute_graph` and `compute_torch` (device tensors on CUDA) return
+all three; the ASE calculator stores `charges` and `dipole`, so `atoms.get_charges()` and
+`atoms.get_dipole_moment()` work:
+
+```python
+res = model.compute(ion)
+print(res["charges"], res["dipoles"], res["dipole"])
+print(ion.get_charges(), ion.get_dipole_moment())  # through TurboMACECalculator
+```
+
+The engine keeps these values to the end of the call instead of reusing their memory (`add_output`), at most 32
+bytes per atom; the per-system sums of the total dipole are fixed-order on both devices, so repeated calls give
+the same bits.
+
+## Limits
+
+- The CUDA engine runs polar models untiled and without checkpointing or CUDA-graph replay (asking for tiling or
+  checkpointing raises), so the largest system is what fits untiled.
+- Not on Metal, in `pair_style turbomace`, or with a domain halo (`domains=`).
+- Multipoles and field features beyond l = 1 are not supported (graph_longrange's real-space evaluator stops
+  there too).
+
+Accuracy against mace-torch is in {doc}`../accuracy`, timings in {doc}`../performance`.

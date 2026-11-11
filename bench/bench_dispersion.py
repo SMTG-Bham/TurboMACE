@@ -31,7 +31,7 @@ from .suite import _array_hash, _file_hash, _program_hash, _runtime_metadata, _s
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-from helpers import make_model
+from support.helpers import make_model
 
 
 def _check_outputs(actual, expected, max_errors):
@@ -226,7 +226,7 @@ def main():
         ),
         "provenance": {
             "source": {**_source_metadata(), "runner_sha256": _file_hash(Path(__file__))},
-            "model_helper_sha256": _file_hash(ROOT / "tests" / "helpers.py"),
+            "model_helper_sha256": _file_hash(ROOT / "tests" / "support" / "helpers.py"),
             "program_sha256": _program_hash(program),
             "runtime": _runtime_metadata(torch, tm._core, "cuda"),
         },

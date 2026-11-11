@@ -1,0 +1,305 @@
+F3 tm omat0 fp64 1000 t=16 DEFAULT ok 7090 as/s 141.0ms   rss=2465 n=15 ft=8.7
+F3 tm omat0 fp64 1000 t=16 TM_PLAN=0 ok 6227 as/s 160.6ms   rss=2711 n=15 ft=7.9
+F3 tm omat0 fp64 1000 t=16 TM_OVERWRITE=0 ok 7026 as/s 142.3ms   rss=2465 n=15 ft=7.2
+F3 tm omat0 fp64 1000 t=16 TM_CONV_FUSE=0 ok 7073 as/s 141.4ms   rss=2467 n=15 ft=8.3
+F3 tm omat0 fp64 1000 t=16 TM_CONV_CHUNK=16 ok 6273 as/s 159.4ms   rss=2466 n=15 ft=8.3
+F3 tm omat0 fp64 1000 t=16 TM_SYMCON_DFS=0 ok 7026 as/s 142.3ms   rss=2496 n=15 ft=8.4
+F3 tm omat0 fp64 1000 t=16 TM_NODE_DIV=0 ok 7050 as/s 141.8ms   rss=2495 n=15 ft=7.8
+F3 tm omat0 fp64 1000 t=16 TM_NL_FUSE=0 ok 6581 as/s 151.9ms   rss=2495 n=15 ft=7.4
+F3 tm omat0 fp64 1000 t=16 TM_ATT_PAIR=0 ok 7109 as/s 140.7ms   rss=2466 n=15 ft=8.0
+F3 tm omat0 fp64 1000 t=16 DEFAULT ok 7150 as/s 139.9ms   rss=2493 n=15 ft=7.9
+F3 tm omat0 fp32 1000 t=16 DEFAULT ok 11091 as/s 90.2ms   rss=1533 n=15 ft=7.7
+F3 tm omat0 fp32 1000 t=16 TM_PLAN=0 ok 10879 as/s 91.9ms   rss=1630 n=15 ft=6.9
+F3 tm omat0 fp32 1000 t=16 TM_OVERWRITE=0 ok 10855 as/s 92.1ms   rss=1505 n=15 ft=7.9
+F3 tm omat0 fp32 1000 t=16 TM_CONV_FUSE=0 ok 11182 as/s 89.4ms   rss=1504 n=15 ft=6.9
+F3 tm omat0 fp32 1000 t=16 TM_CONV_CHUNK=16 ok 11254 as/s 88.9ms   rss=1508 n=15 ft=7.3
+F3 tm omat0 fp32 1000 t=16 TM_SYMCON_DFS=0 ok 11228 as/s 89.1ms   rss=1534 n=15 ft=7.4
+F3 tm omat0 fp32 1000 t=16 TM_NODE_DIV=0 ok 11259 as/s 88.8ms   rss=1505 n=15 ft=7.5
+F3 tm omat0 fp32 1000 t=16 TM_NL_FUSE=0 ok 11004 as/s 90.9ms   rss=1508 n=15 ft=7.7
+F3 tm omat0 fp32 1000 t=16 TM_ATT_PAIR=0 ok 11248 as/s 88.9ms   rss=1508 n=15 ft=8.0
+F3 tm omat0 fp32 1000 t=16 DEFAULT ok 10936 as/s 91.4ms   rss=1533 n=15 ft=8.0
+F3 tm mpa0 fp64 1000 t=16 DEFAULT failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=393 n=0 
+F3 tm mpa0 fp64 1000 t=16 TM_PLAN=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=392 n=0 
+F3 tm mpa0 fp64 1000 t=16 TM_OVERWRITE=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=393 n=0 
+F3 tm mpa0 fp64 1000 t=16 TM_CONV_FUSE=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=394 n=0 
+F3 tm mpa0 fp64 1000 t=16 TM_CONV_CHUNK=16 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=391 n=0 
+F3 tm mpa0 fp64 1000 t=16 TM_SYMCON_DFS=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=395 n=0 
+F3 tm mpa0 fp64 1000 t=16 TM_NODE_DIV=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=391 n=0 
+F3 tm mpa0 fp64 1000 t=16 TM_NL_FUSE=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=390 n=0 
+F3 tm mpa0 fp64 1000 t=16 TM_ATT_PAIR=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=391 n=0 
+F3 tm mpa0 fp64 1000 t=16 DEFAULT failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=393 n=0 
+F3 tm mpa0 fp32 1000 t=16 DEFAULT failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=394 n=0 
+F3 tm mpa0 fp32 1000 t=16 TM_PLAN=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=391 n=0 
+F3 tm mpa0 fp32 1000 t=16 TM_OVERWRITE=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=391 n=0 
+F3 tm mpa0 fp32 1000 t=16 TM_CONV_FUSE=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=392 n=0 
+F3 tm mpa0 fp32 1000 t=16 TM_CONV_CHUNK=16 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=393 n=0 
+F3 tm mpa0 fp32 1000 t=16 TM_SYMCON_DFS=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=392 n=0 
+F3 tm mpa0 fp32 1000 t=16 TM_NODE_DIV=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=396 n=0 
+F3 tm mpa0 fp32 1000 t=16 TM_NL_FUSE=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=394 n=0 
+F3 tm mpa0 fp32 1000 t=16 TM_ATT_PAIR=0 failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=393 n=0 
+F3 tm mpa0 fp32 1000 t=16 DEFAULT failed   FileNotFoundError: No such file or directory: /rds/projects/s/scanlodo-sse-workf rss=394 n=0 
+F4 tm omat0 fp32 1000 t=16 rep1 ok 12785 as/s 78.2ms   rss=1501 n=30 ft=8.2
+F4 tm omat0 fp64 135 t=16 rep1 ok 3107 as/s 43.4ms   rss=2391 n=30 ft=6.5
+F4 tm omat0 fp32 1000 t=16 rep2 ok 12749 as/s 78.4ms   rss=1506 n=30 ft=7.7
+F4 tm omat0 fp64 135 t=16 rep2 ok 3095 as/s 43.6ms   rss=2390 n=30 ft=6.4
+F4 tm omat0 fp32 1000 t=16 rep3 ok 12778 as/s 78.3ms   rss=1505 n=30 ft=6.8
+F4 tm omat0 fp64 135 t=16 rep3 ok 3130 as/s 43.1ms   rss=2417 n=30 ft=6.8
+F4 tm omat0 fp32 1000 t=16 rep4 ok 12542 as/s 79.7ms   rss=1531 n=30 ft=6.4
+F4 tm omat0 fp64 135 t=16 rep4 ok 3360 as/s 40.2ms   rss=2418 n=30 ft=7.7
+F4 tm omat0 fp32 1000 t=16 rep5 ok 12700 as/s 78.7ms   rss=1534 n=30 ft=6.7
+F4 tm omat0 fp64 135 t=16 rep5 ok 3388 as/s 39.8ms   rss=2421 n=30 ft=7.9
+F4 tm omat0 fp32 1000 t=16 rep6 ok 12789 as/s 78.2ms   rss=1533 n=30 ft=7.9
+F4 tm omat0 fp64 135 t=16 rep6 ok 3156 as/s 42.8ms   rss=2391 n=30 ft=6.9
+F4 tm omat0 fp32 1000 t=16 rep7 ok 12701 as/s 78.7ms   rss=1531 n=30 ft=6.9
+F4 tm omat0 fp64 135 t=16 rep7 ok 3392 as/s 39.8ms   rss=2389 n=30 ft=7.8
+F4 tm omat0 fp32 1000 t=16 rep8 ok 12775 as/s 78.3ms   rss=1532 n=30 ft=6.9
+F4 tm omat0 fp64 135 t=16 rep8 ok 3112 as/s 43.4ms   rss=2391 n=30 ft=6.8
+F4 tm omat0 fp32 1000 t=16 rep9 ok 12659 as/s 79.0ms   rss=1534 n=30 ft=7.7
+F4 tm omat0 fp64 135 t=16 rep9 ok 3126 as/s 43.2ms   rss=2417 n=30 ft=6.8
+F4 tm omat0 fp32 1000 t=16 rep10 ok 12731 as/s 78.5ms   rss=1533 n=30 ft=8.1
+F4 tm omat0 fp64 135 t=16 rep10 ok 3325 as/s 40.6ms   rss=2391 n=30 ft=7.9
+F4 tm omat0 fp32 1000 t=16 rep11 ok 12768 as/s 78.3ms   rss=1533 n=30 ft=6.8
+F4 tm omat0 fp64 135 t=16 rep11 ok 3354 as/s 40.3ms   rss=2390 n=30 ft=8.1
+F4 tm omat0 fp32 1000 t=16 rep12 ok 12693 as/s 78.8ms   rss=1532 n=30 ft=6.5
+F4 tm omat0 fp64 135 t=16 rep12 ok 3079 as/s 43.8ms   rss=2390 n=30 ft=6.5
+F4 tm omat0 fp32 1000 t=16 rep13 ok 12726 as/s 78.6ms   rss=1531 n=30 ft=6.9
+F4 tm omat0 fp64 135 t=16 rep13 ok 3091 as/s 43.7ms   rss=2395 n=30 ft=6.6
+F4 tm omat0 fp32 1000 t=16 rep14 ok 12738 as/s 78.5ms   rss=1533 n=30 ft=7.7
+F4 tm omat0 fp64 135 t=16 rep14 ok 3346 as/s 40.3ms   rss=2391 n=30 ft=7.8
+F4 tm omat0 fp32 1000 t=16 rep15 ok 12630 as/s 79.2ms   rss=1531 n=30 ft=6.8
+F4 tm omat0 fp64 135 t=16 rep15 ok 3114 as/s 43.4ms   rss=2390 n=30 ft=6.7
+F4 tm omat0 fp32 1000 t=16 rep16 ok 12766 as/s 78.3ms   rss=1501 n=30 ft=8.2
+F4 tm omat0 fp64 135 t=16 rep16 ok 3343 as/s 40.4ms   rss=2393 n=30 ft=7.8
+F4 tm omat0 fp32 1000 t=16 rep17 ok 12761 as/s 78.4ms   rss=1501 n=30 ft=6.9
+F4 tm omat0 fp64 135 t=16 rep17 ok 3066 as/s 44.0ms   rss=2391 n=30 ft=6.5
+F4 tm omat0 fp32 1000 t=16 rep18 ok 12728 as/s 78.6ms   rss=1534 n=30 ft=7.7
+F4 tm omat0 fp64 135 t=16 rep18 ok 3337 as/s 40.5ms   rss=2391 n=30 ft=7.7
+F4 tm omat0 fp32 1000 t=16 rep19 ok 12817 as/s 78.0ms   rss=1534 n=30 ft=6.8
+F4 tm omat0 fp64 135 t=16 rep19 ok 3142 as/s 43.0ms   rss=2391 n=30 ft=6.8
+F4 tm omat0 fp32 1000 t=16 rep20 ok 12751 as/s 78.4ms   rss=1532 n=30 ft=7.0
+F4 tm omat0 fp64 135 t=16 rep20 ok 3097 as/s 43.6ms   rss=2388 n=30 ft=6.5
+K8 ase none fp64 1080 t=16  ok 3253 as/s 332.0ms   rss=354 n=12 ft=0.4
+K8 ase none fp64 1080 t=16  ok 3220 as/s 335.4ms   rss=356 n=12 ft=0.4
+K8 ase none fp64 1080 t=16  ok 3273 as/s 329.9ms   rss=352 n=12 ft=0.4
+K8 ase none fp64 1080 t=16  ok 3234 as/s 334.0ms   rss=355 n=12 ft=0.4
+K8 ase none fp64 10985 t=16  ok 6436 as/s 1706.7ms   rss=1274 n=12 ft=2.0
+K8 ase none fp64 10985 t=16  ok 4512 as/s 2434.7ms   rss=1867 n=12 ft=2.8
+K8 ase none fp64 10985 t=16  ok 6449 as/s 1703.3ms   rss=1306 n=12 ft=2.1
+K8 ase none fp64 10985 t=16  ok 4545 as/s 2416.7ms   rss=1806 n=12 ft=2.6
+K8 ase none fp64 98415 t=16  ok 5713 as/s 17226.7ms   rss=9013 n=6 ft=17.4
+K8 ase none fp64 98415 t=16  ok 4385 as/s 22444.5ms   rss=10607 n=5 ft=22.5
+K8 ase none fp64 98415 t=16  ok 5615 as/s 17527.2ms   rss=9493 n=6 ft=17.6
+K8 ase none fp64 98415 t=16  ok 4736 as/s 20779.8ms   rss=11899 n=5 ft=21.1
+K8 ase none fp64 975560 t=16  ok 5432 as/s 179579.5ms   rss=84447 n=3 ft=179.8
+K8 ase none fp64 975560 t=16  ok 4609 as/s 211654.7ms   rss=111365 n=3 ft=212.9
+K8 matscipy none fp64 1080 t=16  ok 29857 as/s 36.2ms   rss=51 n=12 ft=0.0
+K8 matscipy none fp64 1080 t=16  ok 29218 as/s 37.0ms   rss=53 n=12 ft=0.0
+K8 matscipy none fp64 1080 t=16  ok 29859 as/s 36.2ms   rss=50 n=12 ft=0.0
+K8 matscipy none fp64 1080 t=16  ok 29276 as/s 36.9ms   rss=52 n=12 ft=0.0
+K8 matscipy none fp64 10985 t=16  ok 50498 as/s 217.5ms   rss=106 n=12 ft=0.2
+K8 matscipy none fp64 10985 t=16  ok 35072 as/s 313.2ms   rss=121 n=12 ft=0.3
+K8 matscipy none fp64 10985 t=16  ok 50461 as/s 217.7ms   rss=106 n=12 ft=0.2
+K8 matscipy none fp64 10985 t=16  ok 35045 as/s 313.5ms   rss=113 n=12 ft=0.3
+K8 matscipy none fp64 98415 t=16  ok 68944 as/s 1427.5ms   rss=428 n=12 ft=1.8
+K8 matscipy none fp64 98415 t=16  ok 57843 as/s 1701.4ms   rss=476 n=12 ft=2.2
+K8 matscipy none fp64 98415 t=16  ok 61463 as/s 1601.2ms   rss=426 n=12 ft=2.1
+K8 matscipy none fp64 98415 t=16  ok 51802 as/s 1899.8ms   rss=472 n=12 ft=2.4
+K8 matscipy none fp64 975560 t=16  ok 73024 as/s 13359.4ms   rss=3859 n=8 ft=14.0
+K8 matscipy none fp64 975560 t=16  ok 54434 as/s 17921.8ms   rss=4353 n=6 ft=17.9
+K8 tm none fp64 1080 t=16  ok 359563 as/s 3.0ms   rss=178 n=12 ft=0.0
+K8 tm none fp64 1080 t=16  ok 327043 as/s 3.3ms   rss=183 n=12 ft=0.0
+K8 tm none fp64 1080 t=16  ok 398935 as/s 2.7ms   rss=176 n=12 ft=0.0
+K8 tm none fp64 1080 t=16  ok 322730 as/s 3.3ms   rss=186 n=12 ft=0.0
+K8 tm none fp64 10985 t=16  ok 445752 as/s 24.6ms   rss=237 n=12 ft=0.0
+K8 tm none fp64 10985 t=16  ok 348703 as/s 31.5ms   rss=254 n=12 ft=0.0
+K8 tm none fp64 10985 t=16  ok 441116 as/s 24.9ms   rss=239 n=12 ft=0.0
+K8 tm none fp64 10985 t=16  ok 352343 as/s 31.2ms   rss=256 n=12 ft=0.0
+K8 tm none fp64 98415 t=16  ok 394936 as/s 249.2ms   rss=760 n=12 ft=0.3
+K8 tm none fp64 98415 t=16  ok 313279 as/s 314.1ms   rss=901 n=12 ft=0.3
+K8 tm none fp64 98415 t=16  ok 382573 as/s 257.2ms   rss=754 n=12 ft=0.3
+K8 tm none fp64 98415 t=16  ok 307766 as/s 319.8ms   rss=888 n=12 ft=0.3
+K8 tm none fp64 975560 t=16  ok 420963 as/s 2317.4ms   rss=6084 n=12 ft=2.6
+K8 tm none fp64 975560 t=16  ok 334962 as/s 2912.4ms   rss=8161 n=12 ft=3.0
+K8 torch-sim none fp64 1080 t=16  ok 18397 as/s 58.7ms   rss=639 n=12 ft=1.6
+K8 torch-sim none fp64 1080 t=16  ok 23408 as/s 46.1ms   rss=641 n=12 ft=1.3
+K8 torch-sim none fp64 1080 t=16  ok 23582 as/s 45.8ms   rss=634 n=12 ft=1.4
+K8 torch-sim none fp64 1080 t=16  ok 23375 as/s 46.2ms   rss=644 n=12 ft=1.2
+K8 torch-sim none fp64 10985 t=16  ok 2493 as/s 4406.6ms   rss=787 n=12 ft=5.7
+K8 torch-sim none fp64 10985 t=16  ok 2489 as/s 4413.3ms   rss=829 n=12 ft=6.5
+K8 torch-sim none fp64 10985 t=16  ok 2492 as/s 4408.0ms   rss=768 n=12 ft=6.9
+K8 torch-sim none fp64 10985 t=16  ok 2489 as/s 4413.0ms   rss=819 n=12 ft=6.8
+K8 vesin none fp64 1080 t=16  ok 213007 as/s 5.1ms   rss=391 n=12 ft=0.0
+K8 vesin none fp64 1080 t=16  ok 211550 as/s 5.1ms   rss=390 n=12 ft=0.0
+K8 vesin none fp64 1080 t=16  ok 239225 as/s 4.5ms   rss=399 n=12 ft=0.0
+K8 vesin none fp64 1080 t=16  ok 213094 as/s 5.1ms   rss=397 n=12 ft=0.0
+K8 vesin none fp64 10985 t=16  ok 473952 as/s 23.2ms   rss=474 n=12 ft=0.0
+K8 vesin none fp64 10985 t=16  ok 274359 as/s 40.0ms   rss=511 n=12 ft=0.0
+K8 vesin none fp64 10985 t=16  ok 493604 as/s 22.3ms   rss=470 n=12 ft=0.0
+K8 vesin none fp64 10985 t=16  ok 284470 as/s 38.6ms   rss=507 n=12 ft=0.0
+K8 vesin none fp64 98415 t=16  ok 514011 as/s 191.5ms   rss=1154 n=12 ft=0.2
+K8 vesin none fp64 98415 t=16  ok 425427 as/s 231.3ms   rss=1469 n=12 ft=0.2
+K8 vesin none fp64 98415 t=16  ok 436748 as/s 225.3ms   rss=1155 n=12 ft=0.2
+K8 vesin none fp64 98415 t=16  ok 444417 as/s 221.4ms   rss=1471 n=12 ft=0.2
+K8 vesin none fp64 975560 t=16  ok 536007 as/s 1820.1ms   rss=6733 n=12 ft=1.8
+K8 vesin none fp64 975560 t=16  ok 649921 as/s 1501.0ms   rss=8809 n=12 ft=1.5
+K9 tm omat0 fp64 200 t=16 isa=base ok 3363 as/s 59.5ms fid=True  rss=2402 n=15 ft=9.3
+K9 tm omat0 fp64 200 t=16 isa=v3 ok 4482 as/s 44.6ms fid=True  rss=2406 n=15 ft=7.9
+K9 tm omat0 fp64 200 t=16 isa=v4 ok 4473 as/s 44.7ms fid=True  rss=2433 n=15 ft=8.1
+K9 tm omat0 fp64 200 t=16 isa=auto ok 4487 as/s 44.6ms fid=True  rss=2407 n=15 ft=6.5
+K9 tm omat0 fp32 200 t=16 isa=base ok 5832 as/s 34.3ms fid=True  rss=1504 n=15 ft=9.1
+K9 tm omat0 fp32 200 t=16 isa=v3 ok 7728 as/s 25.9ms fid=True  rss=1504 n=15 ft=8.3
+K9 tm omat0 fp32 200 t=16 isa=v4 ok 8226 as/s 24.3ms fid=True  rss=1505 n=15 ft=6.4
+K9 tm omat0 fp32 200 t=16 isa=auto ok 7728 as/s 25.9ms fid=True  rss=1504 n=15 ft=8.2
+K9 tm omat0 fp64 1000 t=16 isa=base ok 5498 as/s 181.9ms fid=True  rss=2463 n=15 ft=9.2
+K9 tm omat0 fp64 1000 t=16 isa=v3 ok 7138 as/s 140.1ms fid=True  rss=2468 n=15 ft=6.7
+K9 tm omat0 fp64 1000 t=16 isa=v4 ok 6257 as/s 159.8ms fid=True  rss=2466 n=15 ft=6.5
+K9 tm omat0 fp64 1000 t=16 isa=auto ok 7126 as/s 140.3ms fid=True  rss=2496 n=15 ft=8.3
+K9 tm omat0 fp32 1000 t=16 isa=base ok 9648 as/s 103.7ms fid=True  rss=1537 n=15 ft=9.2
+K9 tm omat0 fp32 1000 t=16 isa=v3 ok 10915 as/s 91.6ms fid=True  rss=1503 n=15 ft=6.3
+K9 tm omat0 fp32 1000 t=16 isa=v4 ok 11164 as/s 89.6ms fid=True  rss=1534 n=15 ft=6.9
+K9 tm omat0 fp32 1000 t=16 isa=auto ok 10988 as/s 91.0ms fid=True  rss=1503 n=15 ft=7.7
+P1 mt omat0 fp64 5 t=16  ok 87 as/s 57.7ms fid=True  rss=890 n=12 ft=0.2
+P1 mt omat0 fp32 5 t=16  ok 109 as/s 45.9ms fid=True  rss=800 n=12 ft=0.3
+P1 mt omat0 fp64 40 t=16  ok 156 as/s 256.9ms fid=True  rss=1633 n=12 ft=1.0
+P1 mt omat0 fp32 40 t=16  ok 234 as/s 170.9ms fid=True  rss=1118 n=12 ft=0.4
+P1 mt omat0 fp64 135 t=16  ok 153 as/s 884.3ms fid=True  rss=2839 n=12 ft=1.1
+P1 mt omat0 fp32 135 t=16  ok 232 as/s 582.0ms fid=True  rss=1942 n=12 ft=0.9
+P1 mt omat0 fp64 200 t=16  ok 154 as/s 1299.4ms fid=True  rss=3502 n=12 ft=1.5
+P1 mt omat0 fp32 200 t=16  ok 227 as/s 882.8ms fid=True  rss=2342 n=12 ft=1.2
+P1 mt omat0 fp64 320 t=16  ok 155 as/s 2068.6ms fid=True  rss=5038 n=12 ft=2.3
+P1 mt omat0 fp32 320 t=16  ok 227 as/s 1411.0ms fid=True  rss=2967 n=12 ft=1.6
+P1 mt omat0 fp64 1000 t=16  ok 156 as/s 6425.6ms fid=True  rss=12403 n=5 ft=6.7
+P1 mt omat0 fp32 1000 t=16  ok 238 as/s 4209.0ms fid=False  rss=7002 n=8 ft=4.6
+P1 mt omat0 fp64 2000 t=16  ok 158 as/s 12643.9ms fid=True  rss=23456 n=3 ft=12.9
+P1 mt omat0 fp32 2000 t=16  ok 234 as/s 8564.8ms fid=False  rss=12454 n=4 ft=8.8
+P1 mt omat0 fp64 4000 t=16  ok 162 as/s 24743.6ms fid=True  rss=44754 n=3 ft=25.2
+P1 mt omat0 fp32 4000 t=16  ok 244 as/s 16379.3ms fid=False  rss=24048 n=3 ft=16.9
+P1 mt omat0 fp64 10000 t=16  ok 162 as/s 61711.1ms fid=True  rss=109600 n=3 ft=62.0
+P1 mt omat0 fp32 10000 t=16  ok 244 as/s 40929.0ms fid=False  rss=57034 n=3 ft=41.7
+P1 sx-cap omat0 fp64 5 t=16  ok 943 as/s 5.3ms fid=False  rss=1280 n=12 ft=0.8
+P1 sx-cap omat0 fp32 5 t=16  ok 823 as/s 6.1ms fid=True  rss=1194 n=12 ft=0.9
+P1 sx-cap omat0 fp64 40 t=16  ok 4066 as/s 9.8ms fid=True  rss=1279 n=12 ft=0.8
+P1 sx-cap omat0 fp32 40 t=16  ok 5652 as/s 7.1ms fid=True  rss=1194 n=12 ft=0.7
+P1 sx-cap omat0 fp64 135 t=16  ok 5869 as/s 23.0ms fid=True  rss=1279 n=12 ft=0.8
+P1 sx-cap omat0 fp32 135 t=16  ok 9730 as/s 13.9ms fid=True  rss=1194 n=12 ft=0.8
+P1 sx-cap omat0 fp64 200 t=16  ok 6543 as/s 30.6ms fid=True  rss=1280 n=12 ft=0.8
+P1 sx-cap omat0 fp32 200 t=16  ok 11441 as/s 17.5ms fid=True  rss=1194 n=12 ft=0.8
+P1 sx-cap omat0 fp64 320 t=16  ok 7059 as/s 45.3ms fid=True  rss=1280 n=12 ft=0.9
+P1 sx-cap omat0 fp32 320 t=16  ok 12394 as/s 25.8ms fid=True  rss=1194 n=12 ft=0.8
+P1 sx-cap omat0 fp64 1000 t=16  ok 7367 as/s 135.7ms fid=True  rss=1280 n=12 ft=1.0
+P1 sx-cap omat0 fp32 1000 t=16  ok 14180 as/s 70.5ms fid=True  rss=1195 n=12 ft=0.9
+P1 sx-cap omat0 fp64 2000 t=16  ok 7554 as/s 264.8ms fid=True  rss=1280 n=12 ft=1.2
+P1 sx-cap omat0 fp32 2000 t=16  ok 14683 as/s 136.2ms fid=True  rss=1194 n=12 ft=0.9
+P1 sx-cap omat0 fp64 4000 t=16  ok 8640 as/s 463.0ms fid=True  rss=1280 n=12 ft=1.5
+P1 sx-cap omat0 fp32 4000 t=16  ok 15045 as/s 265.9ms fid=True  rss=1195 n=12 ft=1.1
+P1 sx-cap omat0 fp64 10000 t=16  ok 8564 as/s 1167.7ms fid=True  rss=1833 n=12 ft=2.4
+P1 sx-cap omat0 fp32 10000 t=16  ok 17674 as/s 565.8ms fid=True  rss=1194 n=12 ft=1.6
+P1 sx-thr omat0 fp64 5 t=16  ok 850 as/s 5.9ms fid=False  rss=1279 n=12 ft=0.8
+P1 sx-thr omat0 fp32 5 t=16  ok 1006 as/s 5.0ms fid=True  rss=1194 n=12 ft=0.7
+P1 sx-thr omat0 fp64 40 t=16  ok 3925 as/s 10.2ms fid=True  rss=1280 n=12 ft=0.8
+P1 sx-thr omat0 fp32 40 t=16  ok 5376 as/s 7.4ms fid=True  rss=1194 n=12 ft=0.7
+P1 sx-thr omat0 fp64 135 t=16  ok 5829 as/s 23.2ms fid=True  rss=1280 n=12 ft=0.8
+P1 sx-thr omat0 fp32 135 t=16  ok 8889 as/s 15.2ms fid=True  rss=1194 n=12 ft=0.8
+P1 sx-thr omat0 fp64 200 t=16  ok 6385 as/s 31.3ms fid=True  rss=1279 n=12 ft=0.8
+P1 sx-thr omat0 fp32 200 t=16  ok 10540 as/s 19.0ms fid=True  rss=1194 n=12 ft=0.7
+P1 sx-thr omat0 fp64 320 t=16  ok 6797 as/s 47.1ms fid=True  rss=1280 n=12 ft=0.9
+P1 sx-thr omat0 fp32 320 t=16  ok 11548 as/s 27.7ms fid=True  rss=1194 n=12 ft=0.8
+P1 sx-thr omat0 fp64 1000 t=16  ok 7349 as/s 136.1ms fid=True  rss=1280 n=12 ft=1.0
+P1 sx-thr omat0 fp32 1000 t=16  ok 13126 as/s 76.2ms fid=True  rss=1194 n=12 ft=0.8
+P1 sx-thr omat0 fp64 2000 t=16  ok 7411 as/s 269.9ms fid=True  rss=1279 n=12 ft=1.1
+P1 sx-thr omat0 fp32 2000 t=16  ok 13594 as/s 147.1ms fid=True  rss=1194 n=12 ft=1.0
+P1 sx-thr omat0 fp64 4000 t=16  ok 8567 as/s 466.9ms fid=True  rss=1279 n=12 ft=1.5
+P1 sx-thr omat0 fp32 4000 t=16  ok 14081 as/s 284.1ms fid=True  rss=1194 n=12 ft=1.1
+P1 sx-thr omat0 fp64 10000 t=16  ok 8474 as/s 1180.1ms fid=True  rss=1833 n=12 ft=2.5
+P1 sx-thr omat0 fp32 10000 t=16  ok 16461 as/s 607.5ms fid=True  rss=1194 n=12 ft=1.7
+P1 tm omat0 fp64 5 t=16  ok 405 as/s 12.3ms fid=True  rss=2317 n=12 ft=7.7
+P1 tm omat0 fp32 5 t=16  ok 704 as/s 7.1ms fid=True  rss=1416 n=12 ft=8.0
+P1 tm omat0 fp64 40 t=16  ok 1171 as/s 34.2ms fid=True  rss=2338 n=12 ft=8.1
+P1 tm omat0 fp32 40 t=16  ok 1860 as/s 21.5ms fid=True  rss=1448 n=12 ft=7.7
+P1 tm omat0 fp64 135 t=16  ok 3086 as/s 43.7ms fid=True  rss=2390 n=12 ft=7.0
+P1 tm omat0 fp32 135 t=16  ok 5419 as/s 24.9ms fid=True  rss=1499 n=12 ft=6.6
+P1 tm omat0 fp64 200 t=16  ok 4496 as/s 44.5ms fid=True  rss=2436 n=12 ft=6.9
+P1 tm omat0 fp32 200 t=16  ok 8255 as/s 24.2ms fid=True  rss=1475 n=12 ft=6.9
+P1 tm omat0 fp64 320 t=16  ok 4366 as/s 73.3ms fid=True  rss=2442 n=12 ft=7.8
+P1 tm omat0 fp32 320 t=16  ok 7542 as/s 42.4ms fid=True  rss=1468 n=12 ft=8.0
+P1 tm omat0 fp64 1000 t=16  ok 6762 as/s 147.9ms fid=True  rss=2463 n=12 ft=7.1
+P1 tm omat0 fp32 1000 t=16  ok 10967 as/s 91.2ms fid=True  rss=1537 n=12 ft=6.9
+P1 tm omat0 fp64 2000 t=16  ok 7373 as/s 271.3ms fid=True  rss=2664 n=12 ft=8.4
+P1 tm omat0 fp32 2000 t=16  ok 11686 as/s 171.1ms fid=True  rss=1682 n=12 ft=7.9
+P1 tm omat0 fp64 4000 t=16  ok 7302 as/s 547.8ms fid=True  rss=2949 n=12 ft=9.0
+P1 tm omat0 fp32 4000 t=16  ok 13770 as/s 290.5ms fid=True  rss=1801 n=12 ft=8.6
+P1 tm omat0 fp64 10000 t=16  ok 7597 as/s 1316.3ms fid=True  rss=3763 n=12 ft=8.3
+P1 tm omat0 fp32 10000 t=16  ok 14120 as/s 708.2ms fid=True  rss=2286 n=12 ft=9.2
+S1 mt omat0 fp64 200 t=16  ok 152 as/s 1316.3ms   rss=3477 n=10 ft=1.7
+S1 mt omat0 fp64 200 t=8  ok 125 as/s 1606.2ms   rss=3328 n=10 ft=1.9
+S1 mt omat0 fp64 200 t=4  ok 91 as/s 2200.0ms   rss=3335 n=10 ft=2.5
+S1 mt omat0 fp64 200 t=2  ok 58 as/s 3468.9ms   rss=3302 n=10 ft=3.7
+S1 mt omat0 fp64 200 t=1  ok 37 as/s 5401.2ms   rss=3314 n=7 ft=5.6
+S1 mt omat0 fp64 1000 t=16  ok 157 as/s 6359.5ms   rss=12434 n=6 ft=6.6
+S1 mt omat0 fp64 1000 t=8  ok 128 as/s 7815.8ms   rss=12168 n=4 ft=9.3
+S1 mt omat0 fp64 1000 t=4  ok 95 as/s 10475.7ms   rss=12034 n=3 ft=11.1
+S1 mt omat0 fp64 1000 t=2  ok 60 as/s 16535.6ms   rss=11986 n=3 ft=17.2
+S1 mt omat0 fp64 1000 t=1  ok 36 as/s 27599.8ms   rss=12094 n=3 ft=27.9
+S1 mt omat0 fp64 4000 t=16  ok 162 as/s 24712.0ms   rss=44739 n=3 ft=25.1
+S1 mt omat0 fp64 4000 t=8  ok 134 as/s 29819.5ms   rss=44509 n=3 ft=30.5
+S1 mt omat0 fp64 4000 t=4  ok 97 as/s 41375.4ms   rss=44466 n=3 ft=42.1
+S1 mt omat0 fp64 4000 t=2  ok 61 as/s 65716.7ms   rss=44326 n=3 ft=66.3
+S1 mt omat0 fp64 4000 t=1  ok 36 as/s 111224.9ms   rss=44215 n=3 ft=111.4
+S1 sx-thr omat0 fp64 200 t=16  ok 6438 as/s 31.1ms   rss=1280 n=10 ft=0.9
+S1 sx-thr omat0 fp64 200 t=8  ok 3536 as/s 56.6ms   rss=1280 n=10 ft=0.9
+S1 sx-thr omat0 fp64 200 t=4  ok 2035 as/s 98.3ms   rss=1280 n=10 ft=0.9
+S1 sx-thr omat0 fp64 200 t=2  ok 1095 as/s 182.7ms   rss=1280 n=10 ft=1.0
+S1 sx-thr omat0 fp64 200 t=1  ok 664 as/s 301.4ms   rss=1280 n=10 ft=1.1
+S1 sx-thr omat0 fp64 1000 t=16  ok 7362 as/s 135.8ms   rss=1280 n=10 ft=1.0
+S1 sx-thr omat0 fp64 1000 t=8  ok 3778 as/s 264.7ms   rss=1279 n=10 ft=1.1
+S1 sx-thr omat0 fp64 1000 t=4  ok 2488 as/s 401.9ms   rss=1280 n=10 ft=1.3
+S1 sx-thr omat0 fp64 1000 t=2  ok 1325 as/s 754.5ms   rss=1280 n=10 ft=1.8
+S1 sx-thr omat0 fp64 1000 t=1  ok 664 as/s 1507.0ms   rss=1280 n=10 ft=2.4
+S1 sx-thr omat0 fp64 4000 t=16  ok 8522 as/s 469.4ms   rss=1280 n=10 ft=1.5
+S1 sx-thr omat0 fp64 4000 t=8  ok 3958 as/s 1010.7ms   rss=1280 n=10 ft=2.0
+S1 sx-thr omat0 fp64 4000 t=4  ok 2503 as/s 1598.2ms   rss=1280 n=10 ft=2.9
+S1 sx-thr omat0 fp64 4000 t=2  ok 1347 as/s 2968.6ms   rss=1280 n=10 ft=4.5
+S1 sx-thr omat0 fp64 4000 t=1  ok 660 as/s 6057.5ms   rss=1280 n=6 ft=7.0
+S1 tm omat0 fp64 200 t=16  ok 4446 as/s 45.0ms   rss=2431 n=10 ft=6.6
+S1 tm omat0 fp64 200 t=8  ok 2702 as/s 74.0ms   rss=2358 n=10 ft=8.1
+S1 tm omat0 fp64 200 t=4  ok 2013 as/s 99.3ms   rss=2340 n=10 ft=10.4
+S1 tm omat0 fp64 200 t=2  ok 1107 as/s 180.7ms   rss=2323 n=10 ft=11.1
+S1 tm omat0 fp64 200 t=1  ok 557 as/s 358.8ms   rss=2319 n=10 ft=16.5
+S1 tm omat0 fp64 1000 t=16  ok 6554 as/s 152.6ms   rss=2466 n=10 ft=8.1
+S1 tm omat0 fp64 1000 t=8  ok 3933 as/s 254.3ms   rss=2434 n=10 ft=8.6
+S1 tm omat0 fp64 1000 t=4  ok 2114 as/s 473.0ms   rss=2425 n=10 ft=10.1
+S1 tm omat0 fp64 1000 t=2  ok 1096 as/s 912.7ms   rss=2415 n=10 ft=11.5
+S1 tm omat0 fp64 1000 t=1  ok 539 as/s 1854.7ms   rss=2412 n=10 ft=15.7
+S1 tm omat0 fp64 4000 t=16  ok 7331 as/s 545.6ms   rss=2970 n=10 ft=9.1
+S1 tm omat0 fp64 4000 t=8  ok 3927 as/s 1018.5ms   rss=2889 n=10 ft=9.6
+S1 tm omat0 fp64 4000 t=4  ok 2136 as/s 1872.2ms   rss=2834 n=10 ft=11.1
+S1 tm omat0 fp64 4000 t=2  ok 1095 as/s 3654.3ms   rss=2808 n=10 ft=14.4
+S1 tm omat0 fp64 4000 t=1  ok 524 as/s 7630.5ms   rss=2798 n=5 ft=21.6
+U1 mt omat0 fp64 135 t=16  ok    rss=2491 n=0 ft=1.1
+U1 mt omat0 fp32 135 t=16  ok    rss=1774 n=0 ft=0.8
+U1 mt off23m fp64 192 t=16  ok    rss=2754 n=0 ft=1.3
+U1 mt off23m fp32 192 t=16  ok    rss=1873 n=0 ft=0.9
+U1 sx-cap omat0 fp64 135 t=16 cold_jit_cache ok    rss=1279 n=0 ft=0.9
+U1 sx-cap omat0 fp64 135 t=16 warm_jit_cache ok    rss=1280 n=0 ft=0.9
+U1 sx-cap omat0 fp32 135 t=16 cold_jit_cache ok    rss=1195 n=0 ft=0.7
+U1 sx-cap omat0 fp32 135 t=16 warm_jit_cache ok    rss=1194 n=0 ft=0.7
+U1 sx-cap off23m fp64 192 t=16 cold_jit_cache ok    rss=802 n=0 ft=0.6
+U1 sx-cap off23m fp64 192 t=16 warm_jit_cache ok    rss=804 n=0 ft=0.5
+U1 sx-cap off23m fp32 192 t=16 cold_jit_cache ok    rss=654 n=0 ft=0.5
+U1 sx-cap off23m fp32 192 t=16 warm_jit_cache ok    rss=683 n=0 ft=0.5
+U1 sx-thr omat0 fp64 135 t=16 cold_jit_cache ok    rss=1280 n=0 ft=0.9
+U1 sx-thr omat0 fp64 135 t=16 warm_jit_cache ok    rss=1279 n=0 ft=0.9
+U1 sx-thr omat0 fp32 135 t=16 cold_jit_cache ok    rss=1196 n=0 ft=0.8
+U1 sx-thr omat0 fp32 135 t=16 warm_jit_cache ok    rss=1194 n=0 ft=0.7
+U1 sx-thr off23m fp64 192 t=16 cold_jit_cache ok    rss=804 n=0 ft=0.5
+U1 sx-thr off23m fp64 192 t=16 warm_jit_cache ok    rss=805 n=0 ft=0.5
+U1 sx-thr off23m fp32 192 t=16 cold_jit_cache ok    rss=679 n=0 ft=0.4
+U1 sx-thr off23m fp32 192 t=16 warm_jit_cache ok    rss=654 n=0 ft=0.4
+U1 tm omat0 fp64 135 t=16 source=tmace ok    rss=2385 n=0 ft=8.1
+U1 tm omat0 fp64 135 t=16 source=model ok    rss=2825 n=0 ft=6.4
+U1 tm omat0 fp32 135 t=16 source=tmace ok    rss=1492 n=0 ft=8.0
+U1 tm omat0 fp32 135 t=16 source=model ok    rss=1890 n=0 ft=8.2
+U1 tm off23m fp64 192 t=16 source=tmace ok    rss=732 n=0 ft=1.3
+U1 tm off23m fp64 192 t=16 source=model ok    rss=1202 n=0 ft=1.0
+U1 tm off23m fp32 192 t=16 source=tmace ok    rss=628 n=0 ft=1.4
+U1 tm off23m fp32 192 t=16 source=model ok    rss=1209 n=0 ft=1.0

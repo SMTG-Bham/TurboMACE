@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "name": "consolidation-confirmation-cpu",
+  "defaults": {
+    "device": "cpu",
+    "threads": 1,
+    "warmup": 3,
+    "samples": 7,
+    "iterations": 30
+  },
+  "cases": [
+    {
+      "name": "graph-512-spline",
+      "structure": {
+        "repeat": 4
+      }
+    },
+    {
+      "name": "graph-64-energy",
+      "structure": {
+        "repeat": 2
+      },
+      "outputs": "e"
+    },
+    {
+      "name": "graph-1000-spline",
+      "structure": {
+        "repeat": 5
+      }
+    }
+  ]
+}

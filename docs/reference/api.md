@@ -1,16 +1,46 @@
 # Python API
 
-Each public TurboMACE module has its own API page. Private members beginning with `_` are intentionally omitted. The compiled module `turbomace._core` is not documented.
+Each public module has its own page. Names starting with `_` are internal and not documented.
+
+| Module | Contents |
+| --- | --- |
+| {doc}`modules/turbomace` | `load`, `TurboMACE`, `Graph`, `Program`, `MultiGPU`, `Dispersion`, `TurboMACEWarning` |
+| {doc}`modules/model` | Model loading helpers and spline budgets |
+| {doc}`modules/ase` | ASE calculator |
+| {doc}`modules/torchsim` | torch-sim model |
+| {doc}`modules/torch_op` | PyTorch autograd function |
+| {doc}`modules/neighbors` | Neighbour lists |
+| {doc}`modules/embedding` | Charge and spin features |
+| {doc}`modules/relax` | Batched relaxation: optimisers and cell filters |
+| {doc}`modules/md` | Batched molecular dynamics: ensembles, thermostats and barostats |
+| {doc}`modules/search` | Global search |
+| {doc}`modules/constraints` | Constraints and restraints |
+| {doc}`modules/dispersion` | D3/D4 dispersion |
+| {doc}`modules/polar` | Inputs of polar (long-range electrostatic) models |
+| {doc}`modules/multi_gpu` | Batches over several GPUs |
+| {doc}`modules/domain_decomposition` | One structure over many GPUs |
+| {doc}`modules/export` | Model export and the `turbomace-export` command |
+| {doc}`modules/program` | The op program and the `.tmace` format |
 
 ```{toctree}
-:maxdepth: 2
+:hidden:
+:maxdepth: 1
 
+modules/turbomace
 modules/model
 modules/ase
 modules/torchsim
 modules/torch_op
 modules/neighbors
 modules/embedding
+modules/relax
+modules/md
+modules/search
+modules/constraints
+modules/dispersion
+modules/polar
+modules/multi_gpu
+modules/domain_decomposition
 modules/export
 modules/program
 ```

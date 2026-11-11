@@ -26,6 +26,21 @@ configurations.
 Reports under `bench/results/` are ignored by Git; retain or archive useful
 baselines deliberately.
 
+## Polar models (MACE-POLAR)
+
+`bench/polar.py` times a polar checkpoint against mace-torch through the ASE calculators on rattled NaCl
+cells (k-space electrostatics, with stress) and water clusters (real space). mace-torch needs graph_longrange
+and mace-torch >= 0.3.17 (`PYTHONPATH=$PWD/.conda/oracle` on the workstation):
+
+```bash
+python -m bench.polar --model ~/.cache/mace/MACE-POLAR-1-S.model --device cuda --precision fp32 \
+    --sizes 2 4 6 --clusters 64 --repeat 20 --output bench/results/polar-cuda-fp32.json
+```
+
+mace-torch is timed over `repeat // 4` calls (at least two). With the default `--repeat 10` its first calls
+still include warm-up (258 ms instead of 34 ms for NaCl 64 on an RTX 4080 SUPER), so use `--repeat 20` or more.
+For an A/B of an engine change pass `--no-mace` and alternate the two builds.
+
 ## Combined MACE and dispersion
 
 With a CUDA build containing dispersion, measure the complete resident-input
@@ -181,7 +196,7 @@ the recorded accuracy reference before interpreting a trained-model run.
 `python -m bench.memory_breakdown model.tmace --sizes 6 12 20 --precision fp32 fp64 --output mem.json`
 loads a fresh CUDA model per size, evaluates a rattled SrTiO3 supercell and prints the engine's device
 memory per atom by category (`CudaEngine.memory_report()`: node values, edge values, edge geometry, graph,
-op workspaces, staging) plus the largest individual values. Results are in `PERF_NOTES.md`.
+op workspaces, staging) plus the largest individual values. Results are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Comparing changes
 
@@ -323,7 +338,7 @@ per size), `turbomace.relax` (refill policies × batching modes) against torch-s
 mace-torch and ASE + mace-torch, in seconds per structure. `--mixed` puts all sizes into one shuffled queue;
 `--batching auto@N` sets `serial_atoms=N`. Rows report the fitted step time (`step_ms_fixed`, `step_us_per_atom`)
 and the median refill cost. `scripts/cluster/relax_sweep.slurm` (A100, `STAGES=` selects stages) and
-`relax_sweep_cpu.slurm` run the sweeps used in `PERF_NOTES.md`.
+`relax_sweep_cpu.slurm` run the sweeps used in `archive/PERF_NOTES-2026-10.md`.
 
 ```bash
 python -m bench.sweep_relax --model build/models/mace-omat-0-medium.model --device gpu --precision fp32 \
@@ -352,7 +367,7 @@ only runs the first `--slow-count` structures; speedups compare seconds per stru
 
 **Publishing results** (`bench/report.py`): archive the JSONs of a set of runs with a `manifest.json` in
 `bench/baselines/<set>/` (see `bench/baselines/README.md`), then `python -m bench.report --set <dir>` regenerates
-`docs/_generated/benchmarks.md` (included by `docs/workflow/performance.md`), the plots in
+`docs/_generated/benchmarks.md` (included by `docs/performance.md`), the plots in
 `docs/_static/benchmarks/` and the README block between the `benchmarks:start` and `benchmarks:end` markers.
 `--check` fails if the committed tables do not match the archive.
 

@@ -1,5 +1,5 @@
 """Energy, forces and stress steps of turbomace.gaudi.GaudiModel on the G0 fixtures: accuracy against the
-CPU references and step times (docs/workflow/gaudi.md, "Energy and forces").
+CPU references and step times (archive/reports/gaudi.md, "Energy and forces").
 
     python bench/gaudi/ef_steps.py [CASE ...] [--radial-path auto|R0|R1] [--steps 4]
 
