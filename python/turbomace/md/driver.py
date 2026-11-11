@@ -485,9 +485,24 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     log_every, traj_every = cfg["log_interval"], cfg["traj_interval"]
     f64 = torch.float64
     sync_max = _sync_interval(kind)
-    # #114: large batches keep room for the snapshots of speculative chunks of at least this many steps (the engine
-    # plans around it instead of filling the device; 16M atoms had 1 GiB free beside the workspace, chunks of 1-2 steps)
+    # #114: large batches may keep room for the snapshots of speculative chunks of this many steps (TM_MD_RESERVE_STEPS,
+    # default 0: at 15.9M atoms it cost 10% and starved the skin rebuild, see _reserve_steps)
     reserve, res_steps = EngineReserve(tm, dev), _reserve_steps(sync_max)
+    oom_at = {}  # structure index -> completed step of its last out-of-memory retry
+
+    def retry_alone(it):
+        """A batch of one structure ran out of memory: free the engine's workspace and torch's cache and take the
+        structure again from its last completed step, once per step (#114: 15.9M atoms fp32 ran out of memory at the
+        first skin rebuild, with 3 GiB free beside the workspace, and the structure was reported failed). The retry
+        replays from the stored state, so the trajectory is the one without the interruption."""
+        if oom_at.get(it.index) == it.steps_done:
+            return False
+        oom_at[it.index] = it.steps_done
+        if hasattr(tm, "engine") and hasattr(tm.engine, "release_workspace"):
+            tm.engine.release_workspace()
+        torch.cuda.empty_cache()
+        queue.appendleft(it)
+        return True
     # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
     # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph)
     virial_always = kind == "cuda"
@@ -674,7 +689,9 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 raise
             stats.oom_retries += 1
             if b.S == 1:
-                finish(to_items(b, b.x0, b.v0, b.c0, b.cs0)[0], True)
+                it0 = to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
+                if not retry_alone(it0):
+                    finish(it0, True)
                 continue
             requeue(b, _halved_budget(b.n_atoms))
             torch.cuda.empty_cache()
@@ -926,7 +943,9 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         else:  # out of memory in the middle of the run: smaller batches from the last completed step
             stats.oom_retries += 1
             if b.S == 1:
-                finish(to_items(b, b.x0, b.v0, b.c0, b.cs0)[0], True)
+                it0 = to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
+                if not retry_alone(it0):
+                    finish(it0, True)
             else:
                 requeue(b, _halved_budget(b.n_atoms))
             torch.cuda.empty_cache()
@@ -1051,10 +1070,13 @@ _SNAP_BYTES = 72  # device bytes per atom and step of a speculative chunk's snap
 
 
 def _reserve_steps(sync_max):
-    """Chunk length the engine keeps room for on large batches (#114): 4 steps, at most ``sync_max``;
-    ``TM_MD_RESERVE_STEPS=n`` sets it (0: no reservation, the chunk takes what the engine leaves, as before)."""
+    """Chunk length the engine keeps room for on large batches (#114), ``TM_MD_RESERVE_STEPS=n``, at most ``sync_max``.
+    Default 0 (no reservation: the chunk takes what the engine leaves, as before). Measured at 15.9M atoms fp32
+    (MACE-OMAT-0, A100-80, jobs 61447377, 61450638): 4 reserved steps gave chunks of 4 instead of 1 but the run was
+    about 10% slower (smaller tiles), and the first skin rebuild then ran out of memory even after the workspace
+    was released; at about 45 s per step a chunk saves nothing worth that."""
     v = os.environ.get("TM_MD_RESERVE_STEPS", "").strip()
-    n = int(v) if v else 4
+    n = int(v) if v else 0
     return max(0, min(n, sync_max)) if sync_max > 1 else 0
 
 
