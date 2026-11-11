@@ -474,3 +474,36 @@ def test_relax_driver_matches_cpu_engine(model):
     for a, b in zip(*out):
         assert a.converged and b.converged
         assert abs(a.energy - b.energy) < 1e-4
+
+
+def test_structures_without_edges(model):
+    """Isolated atoms (no neighbour within r_max) get the element-only energies, zero forces and stress,
+    alone and in a batch with a structure that has edges."""
+    import turbomace as tm
+    from ase import Atoms
+
+    cpu = tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="cpu")
+    single = Atoms("Si", positions=[[0, 0, 0]], cell=[20, 20, 20], pbc=False)
+    far = Atoms("SiO", positions=[[0, 0, 0], [8, 0, 0]], cell=[30, 30, 30], pbc=False)
+    bulk, _ = atoms_of("mp0_ops_108")
+    for structs in ([single], [far], [single, far, bulk]):
+        r, c = model.compute(structs), cpu.compute(structs)
+        assert np.abs(np.atleast_1d(r["energy"]) - np.atleast_1d(c["energy"])).max() < TOL_E * 108
+        assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
+    r = model.compute(far)
+    assert np.all(r["forces"] == 0) and np.all(r["stress"] == 0)
+
+
+def test_compute_graph_and_memory_report(model):
+    from turbomace.neighbors import build_graph
+
+    at, _ = atoms_of("mp0_ops_108")
+    ref = model.compute(at, node_energy=True)
+    g, _, _ = build_graph([at], model.r_max, model.species_of)
+    res = model.compute_graph(g, node_energy=True)
+    assert abs(res["energy"][0] - ref["energy"]) < 1e-6 * len(at)
+    assert np.abs(res["forces"] - ref["forces"]).max() < 1e-5
+    assert np.abs(res["node_energy"] - ref["node_energy"]).max() < 1e-6
+    rep = model.memory_report()
+    assert rep["total"] == sum(rep["buffers"].values()) == sum(rep["by_owner"].values()) > 0
+    assert any(k.startswith("model/") for k in rep["buffers"])

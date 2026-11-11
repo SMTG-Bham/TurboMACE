@@ -75,7 +75,8 @@ device recipes (cached on disk for later processes).
   joint (charge/spin) embeddings.
 - No dispersion and no polar or charge/spin inputs. The torch-sim wrapper accepts the model but has not been
   run on a card yet.
-- One card per process.
+- One card per process. No `release_workspace()` and no per-atom virials yet; `memory_report()` lists the
+  device buffers.
 
 Design notes, measurements and the experiments behind the kernels are in `archive/reports/gaudi.md`; the
 ranked speed-up ideas in `archive/reports/gaudi-ideas.md`.

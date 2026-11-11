@@ -790,8 +790,8 @@ class GaudiModel:
         """Padded edge count: E rounded up to a multiple of max(1024, 2^(floor(log2 E) - 5)), at most
         about 3% more. Recipes are compiled per tensor shape, so an exact count would recompile about
         a dozen of them whenever the edge count changes (every MD step: +13 ms at 864 atoms)."""
-        if E <= 0:
-            return 0
+        if E <= 0:  # a graph without edges (isolated atoms) still gets one bucket of pad edges, so it takes the
+            return 1024  # normal path: no CSR range reaches the pads, so the convs see no messages
         q = max(1024, 1 << max(0, int(np.log2(E)) - 5))
         return -(-E // q) * q
 
@@ -1527,8 +1527,6 @@ class GaudiModel:
         N = self.g["N"]
         els, starts = np.unique(species, return_index=True)
         self.elem_ranges = [(int(e), int(s0), int(s1)) for e, s0, s1 in zip(els, starts, list(starts[1:]) + [N])]
-        if self.g["E_real"] == 0:  # isolated atoms: no conv messages; evaluated with zero edge features
-            raise NotImplementedError("structures without edges are not supported by the Gaudi backend yet")
         res = self._run(species, need_grad)
         if not need_grad:
             return res, None, None
@@ -1592,6 +1590,22 @@ class GaudiModel:
         per element set on demand, so it is its own engine."""
         return self
 
+    def memory_report(self) -> dict:
+        """Device bytes held in named buffers: ``total``, ``by_owner`` (the model's own buffers, each conv,
+        contraction and linear) and ``buffers`` (``owner/name`` to bytes). Recipe workspaces and kernel
+        binaries are not included."""
+        owners, seen = [("model", self.buf)], {id(self.buf)}
+        for kind, op, obj, _ in self.steps:
+            parts = [obj] + [getattr(obj, k) for k in ("conv", "lin", "sym") if hasattr(obj, k)]
+            for o in parts:
+                b = getattr(o, "buf", None)
+                if b is not None and id(b) not in seen:
+                    seen.add(id(b))
+                    owners.append((f"{type(o).__name__}:{op.output}", b))
+        bufs = {f"{o}/{name}": n for o, b in owners for name, (_, n) in b.bufs.items()}
+        by_owner = {o: sum(n for _, n in b.bufs.values()) for o, b in owners}
+        return {"total": sum(bufs.values()), "by_owner": by_owner, "buffers": bufs}
+
     def set_present_elements(self, elements) -> None:
         """No-op: the element-only values are evaluated (and cached) per element set when first needed."""
 
@@ -1630,19 +1644,38 @@ class GaudiModel:
                 raise ValueError("integer shifts need cells")
             c = host(cells, np.float64).reshape(-1, 3, 3)
             sh = np.einsum("ei,eij->ej", sh.astype(np.float64), c[sys_[rcv]])
+        res = self._compute_arrays(pos, sp, sys_, snd, rcv, sh, S, int(version), forces, virial, node_energy)
+        return {k: torch.from_numpy(v) for k, v in res.items()}
+
+    def compute_graph(self, g, forces: bool = True, virial: bool = True, node_energy: bool = False,
+                      features=None, *, cells=None, pbc=None, atomic_numbers=None, total_charges=None) -> dict:
+        """:meth:`turbomace.TurboMACE.compute_graph` on the card: a prebuilt ``turbomace.model.Graph``
+        (input atom order, any edge order, Cartesian shifts) to float64 arrays ``energy`` (S,),
+        ``forces`` (N, 3), ``dE_dstrain`` (S, 3, 3) and ``node_energy`` (N,) as requested."""
+        if features is not None:
+            raise NotImplementedError("model features are not supported by the Gaudi backend")
+        f64, i32 = np.float64, np.int32
+        return self._compute_arrays(np.ascontiguousarray(g.positions, f64).reshape(-1, 3),
+                                    np.ascontiguousarray(g.species, i32), np.ascontiguousarray(g.system, np.int64),
+                                    np.ascontiguousarray(g.sender, i32), np.ascontiguousarray(g.receiver, i32),
+                                    np.ascontiguousarray(g.shifts, f64).reshape(-1, 3), int(g.n_systems),
+                                    int(getattr(g, "version", -1)), forces, virial, node_energy)
+
+    def _compute_arrays(self, pos, sp, sys_, snd, rcv, sh, S, version, forces, virial, node_energy) -> dict:
+        """compute_torch / compute_graph on host arrays (model species, Cartesian shifts)."""
         N = len(pos)
         if not (len(sp) == N and len(sys_) == N and len(snd) == len(rcv) == len(sh)):
             raise ValueError("inconsistent positions, species, system or edge array lengths")
-        perm, sp_sorted, up = self._graph_edges_host(pos, sp, snd, rcv, sh, version=int(version))
+        perm, sp_sorted, up = self._graph_edges_host(pos, sp, snd, rcv, sh, version=version)
         node_e, F, W = self._step(up, sp_sorted, forces or virial)
         if self._node_sel is not None:
             node_e, F, W = (x[self._node_sel] if x is not None else None for x in (node_e, F, W))
         sys_sorted = sys_[perm]
-        out = {"energy": torch.from_numpy(np.bincount(sys_sorted, node_e, minlength=S).astype(np.float64))}
+        out = {"energy": np.bincount(sys_sorted, node_e, minlength=S).astype(np.float64)}
         if forces:
             f = np.empty((N, 3))
             f[perm] = F
-            out["forces"] = torch.from_numpy(f)
+            out["forces"] = f
         if virial:
             w = np.stack([np.bincount(sys_sorted, W[:, k].astype(np.float64), minlength=S) for k in range(6)], 1)
             m = np.empty((S, 3, 3))
@@ -1650,11 +1683,11 @@ class GaudiModel:
             m[:, 1, 2] = m[:, 2, 1] = w[:, 3]
             m[:, 0, 2] = m[:, 2, 0] = w[:, 4]
             m[:, 0, 1] = m[:, 1, 0] = w[:, 5]
-            out["dE_dstrain"] = torch.from_numpy(m)
+            out["dE_dstrain"] = m
         if node_energy:
             e = np.empty(N)
             e[perm] = node_e
-            out["node_energy"] = torch.from_numpy(e)
+            out["node_energy"] = e
         return out
 
     def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):

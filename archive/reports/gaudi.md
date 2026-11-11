@@ -341,8 +341,9 @@ at 864 atoms). The sender sort must cover the real edges only: with the pads in,
 
 **Limits.**
 - Energy, forces, stress and atomic energies (`node_energy=True`); no per-atom virials in the
-  result yet (the kernel computes them).
-- No structures without edges, no joint embeddings (charge, spin), no dispersion.
+  result yet (the kernel computes them). `compute`, `compute_graph` and `compute_torch` (the batched
+  drivers and torch-sim); structures without edges get one bucket of pad edges (11 November).
+- No joint embeddings (charge, spin), no dispersion.
 - MACE-MP-0-medium-class programs only: one radial op without element-dependent transforms,
   channel counts a multiple of 64, harmonics up to l = 3, no ZBL, density, embedding or
   attention ops.
