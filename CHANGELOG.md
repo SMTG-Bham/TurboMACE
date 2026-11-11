@@ -4,6 +4,17 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+
+### CUDA builds and runs on sm_70 again (#186)
+
+- `cuda_node_ops.cu` guards its sm_80-only instructions (fp64 DMMA, TF32 `mma.sync`, `cvt.rna.tf32`, `cp.async`) with
+  `__CUDA_ARCH__ >= 800`; code built for older architectures traps instead. `TURBOMACE_CUDA_ARCH="70;80"` builds
+  again (it failed in ptxas since the tensor-core linears and the fp64 small-row kernel).
+- The engine reads the device's compute capability (`CudaEngineImpl::cc_major`): below 8 the fp64 small-row kernel and
+  the tensor-core linears are never launched, even when forced, and cuBLAS runs instead; the fp32 small-row kernel
+  (no tensor cores) still runs. `TM_CC_MAJOR=7` makes an A100 take these paths for testing.
+- Tested on an A100 (ASU Phoenix) with a `"70;80"` build: the CUDA linear and parity tests pass as before, and with
+  `TM_CC_MAJOR=7` the forced kernels give cuBLAS's results bit for bit. Not yet run on a V100.
 ### First call of very large systems: pinned host keep prepared beside the call (`cuda-first-115`, #115)
 
 - The host keep's pinned buffer (59 GiB at 10.0M atoms) used to be allocated, first-touched and registered before the

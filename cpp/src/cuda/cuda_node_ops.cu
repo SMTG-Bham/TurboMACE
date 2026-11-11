@@ -283,10 +283,22 @@ template <> struct Vec<double> { using T = double2; };
 using V = Vec<fp>::T;
 }  // namespace lsm
 
+// TM_SM80: this compile target has sm_80's tensor-core and cp.async instructions (#186). Code built for older
+// architectures traps instead; the host never launches it there (CudaEngineImpl::cc_major, use_small, use_tc).
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
+#define TM_SM80 1
+#else
+#define TM_SM80 0
+#endif
+
 // one m8n8k4 fp64 tensor-core step (sm_80); the float overload is never called
 __device__ __forceinline__ void lsm_dmma(double& c0, double& c1, double a, double b) {
+#if TM_SM80
   asm volatile("mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 {%0, %1}, {%2}, {%3}, {%0, %1};"
                : "+d"(c0), "+d"(c1) : "d"(a), "d"(b));
+#else
+  __trap();
+#endif
 }
 __device__ __forceinline__ void lsm_dmma(float&, float&, float, float) {}
 
@@ -471,11 +483,19 @@ constexpr int TCM = 64, TCN = 64, TCK = 32, TCAS = TCK + 4, TCBS = TCN + 8;
 __device__ __forceinline__ void tc_cp16(void* dst, const void* src, bool ok) {
   const unsigned d = unsigned(__cvta_generic_to_shared(dst));
   const int sz = ok ? 16 : 0;
+#if TM_SM80
   asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(d), "l"(src), "r"(sz));
+#else
+  __trap();
+#endif
 }
 __device__ __forceinline__ unsigned tc_tf32(float x) {
-  unsigned r;
+  unsigned r = 0;
+#if TM_SM80
   asm("cvt.rna.tf32.f32 %0, %1;" : "=r"(r) : "f"(x));
+#else
+  __trap();
+#endif
   return r;
 }
 __device__ __forceinline__ void tc_split(float x, unsigned& hi, unsigned& lo) {
@@ -483,13 +503,18 @@ __device__ __forceinline__ void tc_split(float x, unsigned& hi, unsigned& lo) {
   lo = tc_tf32(x - __uint_as_float(hi));
 }
 __device__ __forceinline__ void tc_mma(float* c, const unsigned* a, unsigned b0, unsigned b1) {
+#if TM_SM80
   asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
                : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
                : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#else
+  __trap();
+#endif
 }
 template <bool ON, int CH>
 __global__ void __launch_bounds__(128) k_lin_tc(const __grid_constant__ lsm::Args a) {  // CH: k8 steps per fp32 add
   if constexpr (ON) {
+#if TM_SM80
     using namespace lsm;
     __shared__ __align__(16) float As[2][TCM * TCAS];
     __shared__ __align__(16) float Bs[2][TCK * TCBS];  // forward [k][n] stride TCBS; backward [n][k] stride TCAS (same size)
@@ -632,6 +657,9 @@ __global__ void __launch_bounds__(128) k_lin_tc(const __grid_constant__ lsm::Arg
           *yp = make_float2(v0, v1);
         }
       }
+#else
+    __trap();
+#endif
   }
 }
 
@@ -654,13 +682,18 @@ __device__ __forceinline__ void tc_split_i(float x, unsigned& hi, unsigned& lo) 
   lo = tc_tf32i(x - __uint_as_float(hi));
 }
 __device__ __forceinline__ void tc_mma_free(float* c, const unsigned* a, unsigned b0, unsigned b1) {
+#if TM_SM80
   asm("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
       : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
       : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#else
+  __trap();
+#endif
 }
 template <bool ON>
 __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_constant__ lsm::Args a) {
   if constexpr (ON) {
+#if TM_SM80
     using namespace lsm;
     constexpr int MT = 2, NT = 4, ST = 2;
     extern __shared__ __align__(16) float sm2[];
@@ -801,6 +834,9 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
           *yp = make_float2(v0, v1);
         }
       }
+#else
+    __trap();
+#endif
   }
 }
 
@@ -886,11 +922,13 @@ struct CLinear : COp {
   int tc2_mode = -1;      // TM_LIN_TC2: 0 the 64 x 64 tile kernel, 1 forced 128 x 64; default from tc2_min_n nodes
   int64_t tc2_min_n = 0;  // TM_LIN_TC2_N
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y) const {
-    if (sizeof(fp) != 4 || !ls_ok || tc_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
+    if (sizeof(fp) != 4 || !ls_ok || tc_mode == 0 || E.cc_major < 8 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
     return tc_mode == 1 || E.g.N > ls_max_n;
   }
   bool use_small(const CudaEngineImpl& E, const void* x, const void* y) const {
-    if (!ls_ok || ls_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
+    // fp64 runs DMMA (sm_80); the fp32 small-row kernel has no tensor-core instructions (#186)
+    if (!ls_ok || ls_mode == 0 || (sizeof(fp) == 8 && E.cc_major < 8) || ((uintptr_t(x) | uintptr_t(y)) & 15))
+      return false;
     return ls_mode == 1 || E.g.N <= ls_max_n;
   }
   // one segment per output block (forward) or input block (backward) and element range, its terms the paths into it

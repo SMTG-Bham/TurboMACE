@@ -150,3 +150,17 @@ def test_symcon_atoms_bit_identical(precision):
     for r in ("2", "3", "4"):  # (from 0 nodes: by default graphs below 8192 nodes keep one node per thread)
         env = {"TM_GRAPH": "0", "TM_SYMCON_ATOMS": r, "TM_SYMCON_ATOMS_BWD": r, "TM_SYMCON_ATOMS_N": "0"}
         assert np.array_equal(ref, _run(precision, env))
+
+
+def test_older_gpus_skip_the_sm80_kernels():
+    """#186: below compute capability 8 (forced here with TM_CC_MAJOR=7) the fp64 small-row kernel (DMMA) and the
+    tensor-core kernels are never launched, even when forced, so the results are cuBLAS's bit for bit; the fp32
+    small-row kernel, which has no tensor-core instructions, still runs."""
+    off = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "0", "TM_GRAPH": "0"}
+    old = {"TM_GRAPH": "0", "TM_CC_MAJOR": "7"}
+    ref64, ref32 = _run("fp64", off), _run("fp32", off)
+    assert np.array_equal(_run("fp64", {**old, "TM_LIN_SMALL": "1"}), ref64)
+    assert np.array_equal(_run("fp32", {**old, "TM_LIN_SMALL": "0", "TM_LIN_TC": "1"}), ref32)
+    small32 = _run("fp32", {**old, "TM_LIN_SMALL": "1", "TM_LIN_TC": "0"})
+    assert not np.array_equal(small32, ref32)  # the fp32 small-row kernel did run
+    assert (np.abs(small32 - ref32) / np.maximum(1.0, np.abs(ref32))).max() <= 1e-4

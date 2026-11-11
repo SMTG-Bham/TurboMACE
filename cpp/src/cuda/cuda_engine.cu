@@ -513,6 +513,9 @@ TM_ENGINE::TM_ENGINE(int n_values, int n_elements, int sh_lmax, double r_max, in
   CK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
   E.max_shared = size_t(std::max(optin, 48 * 1024));
   CK(cudaDeviceGetAttribute(&E.n_sm, cudaDevAttrMultiProcessorCount, device));
+  CK(cudaDeviceGetAttribute(&E.cc_major, cudaDevAttrComputeCapabilityMajor, device));
+  if (const char* v = std::getenv("TM_CC_MAJOR"); v && *v)  // testing: as an older GPU (unset or empty: the device's)
+    E.cc_major = std::min(E.cc_major, std::atoi(v));
   if (sh_lmax > sph::kMaxL) throw std::runtime_error("sh_lmax above generated maximum");
   E.sh_lmax = sh_lmax;
   E.n_elements = n_elements;

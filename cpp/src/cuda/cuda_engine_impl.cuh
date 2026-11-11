@@ -275,6 +275,7 @@ struct CudaEngineImpl {
   int Y_id = 0, r_id = 1, E_id = 2;
   size_t max_shared = 48 * 1024;
   int n_sm = 108;
+  int cc_major = 8;  // the device's compute capability (major); below 8 no sm_80 kernels run (#186)
   // CUDA graph replay of the whole pipeline (stable staged inputs/outputs); see CudaEngine::compute
   cudaGraphExec_t gexec = nullptr;
   cudaStream_t gstream = nullptr;  // capture needs a non-default stream
