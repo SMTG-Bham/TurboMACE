@@ -1,0 +1,15 @@
+{
+  "baseline_commit": "98923ba2703c5c276032b1b987827c9842391e15",
+  "branch": "refactor/simulation-objects",
+  "merge_qualified": false,
+  "prior_qualification": "comparison.json records the earlier baseline; this report tracks qualification after rebasing onto merged main.",
+  "native_sources": "Identical to merged main; rebuilt with external engine reservation support.",
+  "structural_audit": "MD run_batch, retry_alone and nine state/logging/recovery helpers have identical AST operations to main after binding closure state to the run object.",
+  "focused_cpu": {"passed": 134, "failed": 0, "deselected": 15},
+  "pending": {
+    "full_cpu": "queued within compute allocation 61465382",
+    "cuda_and_large_systems": 61465879,
+    "performance_against_current_main": "pending"
+  },
+  "remaining_release_validation": "macOS/Metal"
+}

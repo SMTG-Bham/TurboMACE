@@ -41,6 +41,50 @@ def test_relaxation_configuration_does_not_retain_history():
 
 
 @pytest.mark.parametrize("kind", [MD, Relaxation])
+def test_reused_configuration_clears_engine_reservation_after_success_and_error(monkeypatch, kind):
+    from turbomace import _driver_graph, model as model_module
+
+    # Exercise the real reservation bookkeeping with a CPU potential and deterministic pool size.
+    original_init = _driver_graph.EngineReserve.__init__
+
+    def enable_reserve(self, tm, device):
+        original_init(self, tm, device)
+        self.on = True
+
+    monkeypatch.setattr(_driver_graph.EngineReserve, "__init__", enable_reserve)
+    monkeypatch.setattr(model_module, "_CUDA_RELEASE_CACHE_ATOMS", 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: 0)
+    monkeypatch.setenv("TM_MD_SYNC", "4")
+    monkeypatch.setenv("TM_MD_RESERVE_STEPS", "4")
+    model = LJModel()
+    model.engine.reserve_external = 0
+    compute = model.compute_torch
+    fail = False
+    reservations = []
+
+    def evaluate(*args, **kwargs):
+        reservations.append(model.engine.reserve_external)
+        if fail:
+            raise RuntimeError("injected evaluation failure")
+        return compute(*args, **kwargs)
+
+    monkeypatch.setattr(model, "compute_torch", evaluate)
+    config = (MD(model, ensemble=NVE()) if kind is MD
+              else Relaxation(model, optimizer=FIRE(), cell=NoCell()))
+    atoms = argon_cluster()
+    first = config.run(atoms, steps=3)
+    assert model.engine.reserve_external == 0
+    fail = True
+    with pytest.raises(RuntimeError, match="injected evaluation failure"):
+        config.run(atoms, steps=3)
+    assert model.engine.reserve_external == 0
+    fail = False
+    repeated = config.run(atoms, steps=3)
+    assert model.engine.reserve_external == 0 and all(n > 0 for n in reservations)
+    np.testing.assert_array_equal(first.atoms.positions, repeated.atoms.positions)
+
+
+@pytest.mark.parametrize("kind", [MD, Relaxation])
 def test_configuration_resolves_path_once_and_is_read_only(monkeypatch, kind):
     calls = []
 

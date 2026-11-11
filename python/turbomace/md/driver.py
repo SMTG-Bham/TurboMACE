@@ -652,7 +652,7 @@ class _BatchedMDRun:
         self.stats.max_atoms = self.budget
         self.r_list = self.tm.r_max + self.cfg["skin"]
         self.stepper = MDStepper(self.cfg["ensemble"])
-        self.varies_cell, needs_virial = self.stepper.varies_cell, self.stepper.needs_virial
+        self.varies_cell = self.stepper.varies_cell
         self.stateful = any(
             tag != "step" for c in self.cfg["ensemble"].components for tag in c.state_tags.values()
         )
