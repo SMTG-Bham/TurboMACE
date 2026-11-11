@@ -11,7 +11,17 @@
       "tests/native/test_cuda_compile.py::test_nvrtc_compilation_and_cleanup",
       "tests/native/test_cuda_math.py::test_shared_cuda_layout_and_arithmetic"
     ],
-    "baseline_failures_reproduced": true
+    "baseline_failures_reproduced": true,
+    "native_test_followup": {
+      "passed": 7,
+      "failed": 0,
+      "selection": "tests/native",
+      "fixes": [
+        "Supply cpp/include and the NVRTC version stub; disable the persistent cache for the compilation/cleanup test.",
+        "Update the independent spline ABI reference for cstride/cdoff and check planar/interleaved values and derivatives."
+      ],
+      "scope": "Test-only changes; original full-suite counts above retained as historical results."
+    }
   },
   "cuda_suite": {
     "passed": 36,
@@ -40,5 +50,5 @@
   },
   "pending_jobs": {},
   "logs_directory": "/rds/homes/o/ogs353/sse-project/TurboMACE/scratch/2026-11/simulation-objects",
-  "remaining": "No pending CPU/CUDA refactor qualification. The two pre-existing CPU native-layout failures reproduce on baseline. macOS/Metal remains a release TODO."
+  "remaining": "No pending CPU/CUDA refactor qualification. Both original native-test failures are fixed; all seven native tests pass. macOS/Metal remains a release TODO."
 }
