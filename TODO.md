@@ -815,7 +815,7 @@ coefficients per edge.
         with their effective sample size measured against system size (#136).
   - [ ] Features: polar models in PIMD (#140); TRPMD power and infrared spectra (#141; `spectrum` and harmonic
         power spectra done 11 November, the water O-H stretch and infrared left, infrared needs #140); isotope FEP
-        estimator, TI restarts and a molecular example (#142); an i-PI socket client backed by TurboMACE (#145).
+        estimator and a molecular example (#142; TI restarts done in #144); an i-PI socket client backed by TurboMACE (#145).
   - [ ] Validation: liquid-water qualification (kinetic energies, RDFs, D2O isotope effect, throughput) (#146).
 - [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: spin outputs (mace-torch's `spins` and
       `spin_charge_density`: the spin-resolved multipoles `meta["polar"]["charges"]` would need an `add_output`
