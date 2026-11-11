@@ -184,3 +184,19 @@ def crash_after(model, calls):
 
     model.compute_torch = compute_torch
     return model
+
+
+class RunawayLater(HarmonicTrap):
+    """Helium atoms feel a finite but unphysical force (1e6 eV/A) after ``after`` calls (k = 1 eV/A^2 trap
+    otherwise): a walker running away without any non-finite value."""
+
+    def __init__(self, after, k=1.0):
+        super().__init__(k)
+        self.after = after
+
+    def compute_torch(self, positions, species, system, *a, **kw):
+        out = super().compute_torch(positions, species, system, *a, **kw)
+        if self.calls > self.after:
+            he = (species == 2)[:, None]
+            out["forces"] = torch.where(he, torch.full_like(out["forces"], 1e6), out["forces"])
+        return out

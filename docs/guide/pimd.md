@@ -34,7 +34,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `kinetic_cv_atoms` | Centroid-virial kinetic energy of every atom `(frames, N)` (eV), at the trajectory frames; each row sums to the log's `kinetic_cv` at that step |
 | `centroid_momenta` | Centroid momenta `(frames, N, 3)` (ASE units) at the trajectory frames; the centroid velocity is `centroid_momenta / mass` |
 | `centroid_forces` | Bead average of the potential's forces `(frames, N, 3)` (eV/Å, no bias) at the trajectory frames |
-| `steps`, `failed` | Steps completed; whether a non-finite energy or force stopped this walker (the others continue) |
+| `steps`, `failed` | Steps completed; whether a non-finite energy or force, or a runaway force above 1e4 eV/A, stopped this walker (the others continue) |
 | `config` | The run's configuration record (versioned; see Checkpoints) |
 | `mean(field, discard)` | Mean of a log field over the rows at times of at least `discard` fs, with its correlation-aware standard error; `turbomace.pimd.replica_mean(results, field, discard)` combines replica walkers |
 
@@ -563,6 +563,36 @@ print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~
 `examples/pimd/umbrella_restart.py` runs the full workflow on malonaldehyde with MACE-OFF23 small (13 windows,
 16 beads), interrupting and resuming it halfway.
 
+## Driving i-PI with TurboMACE forces
+
+`turbomace-ipi` (or `python -m turbomace.ipi`, or `turbomace.ipi.serve` from Python) answers an i-PI server's force
+requests with a TurboMACE model, through ASE's implementation of i-PI's socket protocol. That gives i-PI's features
+that `turbomace.pimd` lacks (NPT barostats, PIGLET and other GLE thermostats, PIGS, replica exchange):
+
+```bash
+i-pi input.xml &                                    # <ffsocket mode='unix'><address>driver</address></ffsocket>
+turbomace-ipi --model model.tmace --structure init.xyz --unix driver --device cpu
+```
+
+- `--structure` gives the species in i-PI's atom order (any ASE-readable file); positions and cell come with each
+  request. The virial is returned for periodic structures (`serve(..., virial=)` overrides it).
+- **Speed:** each request is one bead, so the batching of `turbomace.pimd` is lost, and i-PI's server loop, not the
+  force call, limits the rate. Water molecule, P = 32, MACE-OFF23 small fp64 (A100 node, 11 November):
+
+  | Forces | Bead evaluations/s |
+  | --- | --- |
+  | i-PI + 1 `turbomace-ipi` client on the GPU | 513 |
+  | i-PI + 4 clients on the GPU | 400 |
+  | i-PI + 1 client on the CPU | 674 |
+  | i-PI + 4 clients on the CPU (1 thread each) | 1,283 |
+  | `turbomace.pimd` on the GPU, 1 / 8 / 64 walkers | 28,869 / 183,741 / 575,118 |
+  | `turbomace.pimd` on the CPU (8 threads), 1 / 64 walkers | 6,730 / 14,468 |
+
+  Use the client for what only i-PI does, with a few CPU clients for small systems; use `turbomace.pimd` otherwise.
+- **Agreement:** i-PI at P = 32 served by four clients matches `turbomace.pimd` on the potential and the
+  centroid-virial kinetic energy of a water molecule (`tests/pimd/test_pimd_ipi.py`, `slow`, with `TM_IPI` and
+  `TM_PIMD_MODEL`).
+
 ## Reproducibility and batching
 
 - **Structure ids:** the random numbers depend only on `(seed, structure id, normal mode, atom, step)`. A walker
@@ -570,8 +600,9 @@ print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~
   or are split into microbatches.
 - **Batching:** splitting into microbatches leaves trajectories unchanged bit for bit. Running a walker beside
   others changes only the rounding of the normal-mode products.
-- **Failures:** a walker whose energy or forces become non-finite stops and is marked `failed`, and the other
-  walkers continue. Its `atoms` are the input structure (as in `md`) with the masses used, its `beads` and
+- **Failures:** a walker whose energy or forces become non-finite, or whose largest bead force passes 1e4 eV/A (a
+  runaway, for example a bead on top of another atom; `RUNAWAY_FORCE` in `turbomace.pimd.driver`), stops and is
+  marked `failed`, and the other walkers continue. Its `atoms` are the input structure (as in `md`) with the masses used, its `beads` and
   `bead_momenta` the state at which the model (or the bias) returned the non-finite value, its `energy` NaN, and
   `steps` counts the steps completed before that. The checkpoint keeps these, so a restarted run returns the same
   result for the failed walker, and a per-walker bias (one `at` per walker, or one PLUMED input per walker) keeps

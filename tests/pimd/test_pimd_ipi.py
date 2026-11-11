@@ -8,6 +8,7 @@ adds the molecular comparison (MACE-OFF23 small on a water molecule).
 
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -49,8 +50,9 @@ _INPUT = """<simulation verbosity='low'>
 """
 
 
-def run_ipi(tmp_path, atoms, calc, beads, temperature, timestep, steps, tau, stride, seed=31415):
-    """Run i-PI on ``atoms`` with forces from ``calc``; ``(potential, kinetic_cv)`` series (eV)."""
+def run_ipi(tmp_path, atoms, calc, beads, temperature, timestep, steps, tau, stride, seed=31415, clients=None):
+    """Run i-PI on ``atoms`` with forces from ``calc``, or from ``clients`` ``turbomace-ipi`` processes for the model
+    ``calc`` (a path) instead; ``(potential, kinetic_cv)`` series (eV)."""
     from ase.calculators.socketio import SocketClient
 
     address = f"tm_pimd_{os.getpid()}_{beads}"
@@ -72,10 +74,24 @@ def run_ipi(tmp_path, atoms, calc, beads, temperature, timestep, steps, tau, str
                 if proc.poll() is not None:
                     raise RuntimeError((tmp_path / "ipi.log").read_text())
                 time.sleep(0.1)
-            client_atoms = atoms.copy()
-            client_atoms.calc = calc
-            SocketClient(unixsocket=address).run(client_atoms)
-            proc.wait(timeout=1200)
+            if clients:
+                from ase.io import write
+
+                write(tmp_path / "species.xyz", atoms)
+                env = dict(os.environ, OMP_NUM_THREADS="1")
+                procs = [subprocess.Popen([sys.executable, "-m", "turbomace.ipi", "--model", str(calc), "--structure",
+                                           str(tmp_path / "species.xyz"), "--unix", address], env=env,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                         for _ in range(clients)]
+                proc.wait(timeout=3600)
+                for c in procs:
+                    out = c.communicate(timeout=60)[0]
+                    assert c.returncode == 0 and "requests" in out, out
+            else:
+                client_atoms = atoms.copy()
+                client_atoms.calc = calc
+                SocketClient(unixsocket=address).run(client_atoms)
+                proc.wait(timeout=1200)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -106,17 +122,33 @@ def test_harmonic_trap_agrees_with_ipi(tmp_path):
 
 @needs_ipi
 @pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a .tmace model")
-def test_water_agrees_with_ipi(tmp_path):
-    """A water molecule with a MACE model at P = 16 and 300 K agrees with i-PI driven by TurboMACE's ASE calculator."""
+def test_turbomace_ipi_client_serves_the_model_energy(tmp_path):
+    """``turbomace-ipi`` answers i-PI with the model (#145): i-PI starts every bead on the input geometry, so its
+    potential at step 0 is the model's energy there (to the unit conversions and i-PI's printed digits)."""
     from ase.build import molecule
 
     import turbomace
-    from turbomace.ase import TurboMACECalculator
+
+    atoms = molecule("H2O")
+    v_ipi, _ = run_ipi(tmp_path, atoms, os.environ["TM_PIMD_MODEL"], 4, 300.0, 0.25, 2, 20.0, stride=1, clients=2)
+    e = turbomace.load(os.environ["TM_PIMD_MODEL"]).compute([atoms])["energy"][0]
+    # 1e-6 relative: the socket protocol is in atomic units, and ASE's and i-PI's Hartree differ at about 1e-7
+    assert v_ipi[0] == pytest.approx(e, rel=1e-6)
+
+
+@needs_ipi
+@pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a .tmace model")
+def test_water_agrees_with_ipi(tmp_path):
+    """A water molecule with a MACE model at P = 32 and 300 K: i-PI served by four ``turbomace-ipi`` clients (#145)
+    and ``turbomace.pimd`` agree on the potential and the centroid-virial kinetic energy."""
+    from ase.build import molecule
+
+    import turbomace
 
     model = turbomace.load(os.environ["TM_PIMD_MODEL"])
-    T, P, dt, tau, steps = 300.0, 16, 0.25, 20.0, 8000
+    T, P, dt, tau, steps = 300.0, 32, 0.25, 20.0, 8000
     atoms = molecule("H2O")
-    v_ipi, k_ipi = run_ipi(tmp_path, atoms, TurboMACECalculator(model), P, T, dt, steps, tau, stride=5)
+    v_ipi, k_ipi = run_ipi(tmp_path, atoms, os.environ["TM_PIMD_MODEL"], P, T, dt, steps, tau, stride=5, clients=4)
     res = pimd([atoms] * 8, model, beads=P, temperature=T, timestep=dt, steps=steps, thermostat=PILE(tau),
                log_interval=5, seed=3)
     agree(np.mean([r.log["potential"] for r in res], axis=0), v_ipi, 400, 0.01)

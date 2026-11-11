@@ -340,3 +340,17 @@ def test_cayley_free_ring_step_is_a_slower_rotation():
     with pytest.raises(ValueError, match="free_ring"):
         free_ring_coefficients(omega, mass, dt, "trotter")
 
+
+
+def test_ipi_client_arguments():
+    """``turbomace.ipi.serve`` needs exactly one of a UNIX socket name and a port, and the CLI parses (#145)."""
+    from ase import Atoms
+
+    from turbomace.ipi import main, serve
+
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    for kw in ({}, {"unixsocket": "x", "port": 1}):
+        with pytest.raises(ValueError, match="either unixsocket or port"):
+            serve(object(), atoms, **kw)
+    with pytest.raises(SystemExit):
+        main(["--help"])

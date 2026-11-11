@@ -813,10 +813,10 @@ coefficients per edge.
         remains; BCOCB and water RPMD left), ring-polymer contraction for dispersion and long-range terms (#137).
   - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); Takahashi-Imada reweighted estimators,
         with their effective sample size measured against system size (#136).
-  - [ ] Features: polar models in PIMD, and with them TRPMD infrared spectra (#140); an i-PI socket client backed
-        by TurboMACE (#145). Closed 11 November: isotope FEP, TI restarts and water fractionation (#142); TRPMD
-        power spectra and the water O-H stretch red shift (#141). Driver robustness: a walker that runs away with finite forces fails the whole run in the
-        neighbour list instead of being marked failed (seen with `init="free"` in liquid water).
+  - [ ] Features: polar models in PIMD, and with them TRPMD infrared spectra (#140). Closed 11 November: the
+        i-PI socket client `turbomace-ipi` (#145); isotope FEP, TI restarts and water fractionation (#142); TRPMD
+        power spectra and the water O-H stretch red shift (#141). A walker that runs away with finite forces is
+        now marked failed (`RUNAWAY_FORCE`, 11 November).
   - [ ] Validation: liquid-water qualification (kinetic energies, RDFs, D2O isotope effect, throughput) (#146).
 - [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: spin outputs (mace-torch's `spins` and
       `spin_charge_density`: the spin-resolved multipoles `meta["polar"]["charges"]` would need an `add_output`

@@ -517,6 +517,9 @@ class _StepGraphs:
         return graph
 
 
+# A bead force (eV/A) beyond any physical one: the walker has run away (for example a bead on top of another atom)
+# and stops as if its forces were non-finite, instead of breaking the whole run in the neighbour list.
+RUNAWAY_FORCE = 1.0e4
 SYNC_DEFAULT = {"cuda": 16}  # most steps between host syncs (TM_PIMD_SYNC); 1 = every step
 
 
@@ -752,8 +755,12 @@ class _Run:
         self._tock("forces", t0)
 
     def _probe(self):
-        """0-d tensor that is non-finite when the last evaluation (model or bias) gave a non-finite value."""
-        x = self.E.sum() + self.F.sum()
+        """0-d tensor that is non-finite when the last evaluation (model or bias) gave a non-finite value or a
+        runaway force (above ``RUNAWAY_FORCE``)."""
+        import torch
+
+        runaway = torch.where(self.F.abs().amax() > RUNAWAY_FORCE, float("nan"), 0.0)
+        x = self.E.sum() + self.F.sum() + runaway
         if self.bias is not None:
             x = x + self.B.sum() + self.Fb.sum()
         return x
@@ -802,8 +809,9 @@ class _Run:
             self._bias_eval(0, checkpoint=False)
         bad = self._non_finite()
         if bad:
-            raise ValueError(f"non-finite energy or forces at the start for structure ids "
-                             f"{[int(st.walker_ids[w]) for w in bad]}")
+            raise ValueError(f"non-finite energy or forces, or a bead force above {RUNAWAY_FORCE:g} eV/A, at the "
+                             f"start for structure ids {[int(st.walker_ids[w]) for w in bad]} (init='free' can put a "
+                             "light atom's bead onto another atom: try init='classical')")
         self._bias_commit(0)
 
     def _restore(self, path):
@@ -855,11 +863,13 @@ class _Run:
 
     # ------------------------------------------------------------------ checks and output
     def _non_finite(self):
-        """Indices of the walkers whose last evaluation (model or bias) was not finite (one host sync)."""
+        """Indices of the walkers whose last evaluation (model or bias) was not finite, or gave a bead force above
+        ``RUNAWAY_FORCE`` (one host sync)."""
         import torch
 
         st = self.state
         bad_atom = ~torch.isfinite(self.F).all(-1).all(0) | ~torch.isfinite(self.Fb).all(-1)
+        bad_atom |= (self.F.abs() > RUNAWAY_FORCE).any(-1).any(0)
         bad = st.walker_sum(bad_atom.to(torch.float64)) > 0
         bad |= ~torch.isfinite(self.E).all(0) | ~torch.isfinite(self.B)
         self.syncs += 1

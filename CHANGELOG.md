@@ -981,6 +981,24 @@ in one job (61205476), structure steps per second, mean of two runs (GPU utilisa
   the forces stayed finite the run failed in the neighbour list instead of marking the walker. The guide says to use
   `init="classical"` there; the example does.
 
+### Path-integral MD: runaway walkers stop as failed (#47)
+
+- A walker whose largest bead force passes 1e4 eV/A (`turbomace.pimd.driver.RUNAWAY_FORCE`) now stops and is marked
+  `failed`, like one with a non-finite value, and the others continue; at the first evaluation it is a clear
+  `ValueError` suggesting `init="classical"`. Before, a finite runaway (a free-ring bead on top of another atom in
+  liquid water, 10^6 eV/A) grew until the neighbour list failed the whole run. No host sync is added: the check
+  rides on the existing non-finite probe.
+
+### Path-integral MD: i-PI socket client (#145)
+
+- **`turbomace-ipi`** (`turbomace.ipi.serve`, `python -m turbomace.ipi`): answers an i-PI server's force requests
+  with a TurboMACE model through ASE's implementation of i-PI's socket protocol (UNIX or TCP; virial for periodic
+  structures), so i-PI's NPT, GLE/PIGLET, PIGS and replica exchange run with TurboMACE forces.
+- **Tested:** i-PI's step-0 potential is the model energy; a water molecule at P = 32 from i-PI served by four
+  clients matches `turbomace.pimd` (the i-PI comparison test now uses the client, at P = 32 instead of 16).
+- **Throughput** (water, P = 32, A100 node): i-PI with clients 400-1,283 bead evaluations/s (its server loop is the
+  limit; more GPU clients do not help), `turbomace.pimd` 28,869 (one walker) to 575,118 (64 walkers) on the GPU.
+
 ### Path-integral MD: TRPMD water spectra (#141)
 
 - **`examples/pimd/water_spectra.py`:** TRPMD (P = 32) and classical MD of liquid water with MACE-OFF23 small (32

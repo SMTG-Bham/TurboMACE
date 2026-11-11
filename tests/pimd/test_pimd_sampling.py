@@ -14,7 +14,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import Crash, HarmonicTrap, NaNLater, crash_after
+from support.pimd_helpers import Crash, HarmonicTrap, NaNLater, RunawayLater, crash_after
 from support.relax_helpers import LJCalculator, LJModel, argon_cluster
 from turbomace import units
 from turbomace.pimd import PILE, pimd, read_log
@@ -324,6 +324,19 @@ def test_restart_after_a_failed_walker(tmp_path):
     np.testing.assert_array_equal(again[1].atoms.get_masses(), walkers[1].get_masses())
     for w in (0, 2):
         np.testing.assert_array_equal(again[w].beads, ref[w].beads)
+
+
+def test_runaway_walker_is_marked_failed():
+    """A walker whose forces run away while staying finite (here 1e6 eV/A after 10 calls) stops as failed, like a
+    non-finite one, and the others continue unchanged; at the first evaluation it is a clear error instead."""
+    walkers = _failing_walkers()
+    kw = dict(beads=3, seed=1, log_interval=5, steps=40)
+    res = pimd(walkers, RunawayLater(after=10), **kw)
+    assert [r.failed for r in res] == [False, True, False] and res[1].steps < 40
+    ok = pimd([walkers[0], walkers[2]], HarmonicTrap(1.0), structure_ids=[0, 2], **kw)
+    np.testing.assert_array_equal(res[2].beads, ok[1].beads)
+    with pytest.raises(ValueError, match="bead force above"):
+        pimd(walkers, RunawayLater(after=0), **kw)
 
 
 def test_argument_checks():
