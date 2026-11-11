@@ -20,6 +20,7 @@
 #include <mutex>
 #include <thread>
 
+#include <dlfcn.h>
 #include <unistd.h>
 
 using namespace tmg;
@@ -28,6 +29,7 @@ namespace {
 
 std::string g_err;
 std::unique_ptr<BenchGlue> g_glue;
+std::string g_glue_path;  // the glue library loaded by tmg_init (its bytes salt the recipe cache keys)
 std::unique_ptr<Device> g_dev;
 void* g_stage = nullptr;  // pinned staging buffer for host copies
 uint64_t g_stage_bytes = 0;
@@ -159,6 +161,7 @@ __attribute__((visibility("default"))) int tmg_init(const char* glue_path) {
   return guard([&] {
     if (g_dev) return;
     g_glue = std::make_unique<BenchGlue>(glue_path);
+    g_glue_path = glue_path;
     g_dev = std::make_unique<Device>();
     const char* rc = std::getenv("TM_GAUDI_RCACHE");
     g_rcache = rc && *rc && std::string(rc) != "0" ? rc : "";
@@ -1617,14 +1620,35 @@ __attribute__((visibility("default"))) int tmg_shutdown() {
 }  // extern "C"
 
 namespace {
+// FNV-1a of a file's bytes ("" if it cannot be read)
+std::string file_hash(const std::string& path) {
+  FILE* f = path.empty() ? nullptr : std::fopen(path.c_str(), "rb");
+  if (!f) return "";
+  uint64_t h = 1469598103934665603ull;
+  unsigned char buf[1 << 16];
+  size_t n;
+  while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
+    for (size_t i = 0; i < n; ++i) {
+      h ^= buf[i];
+      h *= 1099511628211ull;
+    }
+  std::fclose(f);
+  char hex[17];
+  std::snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)h);
+  return hex;
+}
+
 std::string rcache_path(const std::string& sig) {
   static std::string version;
   if (version.empty()) {
     char v[256] = {0};
     if (synDriverGetVersion(v, sizeof(v)) == synSuccess) version = v;
-    // bump this salt whenever the glue library (glue.cpp) or BenchParams change: the key holds
-    // their values, not their meaning, and a stale recipe would run the old kernel binding
-    version += "|tmg-rcache-2";  // 2: deterministic fp32 GEMMs (#164)
+    // the key holds the values of the glue library's parameters (glue.cpp, BenchParams), not their meaning, and a
+    // stale recipe would run the old kernel binding: the bytes of the glue library and of this runtime salt every
+    // key, so any rebuild that changes either starts a new cache (#152). The fixed tag is for format changes.
+    Dl_info self{};
+    const std::string rt_path = dladdr(reinterpret_cast<void*>(&file_hash), &self) && self.dli_fname ? self.dli_fname : "";
+    version += "|tmg-rcache-3|glue:" + file_hash(g_glue_path) + "|rt:" + file_hash(rt_path);
   }
   char hex[17];
   std::snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)fnv1a(version + "|" + sig));
