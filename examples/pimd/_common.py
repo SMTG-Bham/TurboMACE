@@ -35,3 +35,29 @@ def load_model(args):
         raise SystemExit(f"model {args.model} not found: export one with turbomace-export, pass --model, "
                          "or run with --synthetic")
     return turbomace.load(args.model, device=device, precision=args.precision)
+
+
+def water_box(model, n, temperature=298.15, seed=0):
+    """``n`` randomly oriented water molecules at 1 g/cm^3 (O-O at least 2.6 A apart), relaxed by 2 ps of classical
+    Langevin MD with ``model``."""
+    import numpy as np
+    from ase import Atoms
+    from ase.build import molecule
+
+    from turbomace.md import MD, NVT, Langevin
+
+    L = (n * 18.01528 / 6.02214076e23 * 1e24) ** (1 / 3)
+    rng = np.random.default_rng(seed)
+    w = molecule("H2O")
+    w.positions -= w.positions[0]
+    centres, pos = [], []
+    while len(centres) < n:
+        c = rng.uniform(0, L, 3)
+        d = np.array(centres) - c if centres else np.zeros((0, 3))
+        if len(d) and np.linalg.norm(d - L * np.round(d / L), axis=1).min() < 2.6:
+            continue
+        centres.append(c)
+        pos.append(w.positions @ np.linalg.qr(rng.normal(size=(3, 3)))[0].T + c)
+    box = Atoms(numbers=np.tile(w.numbers, n), positions=np.concatenate(pos), cell=[L] * 3, pbc=True)
+    return MD(model, ensemble=NVT(Langevin(friction=0.02)), timestep=0.5, seed=seed).run(
+        [box], steps=4000, temperature=temperature)[0].atoms

@@ -257,6 +257,7 @@ c.position                              # <dq_c(0) dq_c(t)> (A^2), deviations fr
   per Cartesian component.
 - **Building blocks:** `pimd(..., initial_beads=...)` starts from given paths with fresh momenta, and
   `PIMDResult.centroid_momenta` records the centroid momenta at the trajectory frames, for other estimators.
+- **Starting paths:** `init="free"` (default) or `"classical"` for the equilibration.
 
 ### Spectra
 
@@ -278,7 +279,14 @@ nu, power = spectrum(c.times, c.velocity, temperature=300)   # cm^-1; (A/fs)^2 x
 - **TRPMD for spectra:** RPMD's internal modes resonate with the centroid motion and add spurious peaks near the
   ring-polymer frequencies; TRPMD's internal-mode friction removes them at the cost of some broadening (Rossi,
   Ceriotti and Manolopoulos 2014). Neither method gets the full quantum red shift of high-frequency stretches.
-- **Not yet:** infrared spectra, which need the centroid dipole of a polar model (#140, #141).
+- **Water:** `examples/pimd/water_spectra.py` runs TRPMD (P = 32) and classical MD on a 32-molecule box with
+  MACE-OFF23 small. The H power spectrum's O-H stretch is red-shifted by 129 +- 15 cm^-1 at the maximum
+  (3657 -> 3528 cm^-1) and 140 +- 6 cm^-1 in band mean. Rossi et al. (2014) find about 50 cm^-1 for q-TIP4P/F,
+  which was fitted to reproduce infrared frequencies in quantum simulations; a potential fitted to DFT keeps more of
+  the stretch's anharmonicity.
+- **Dense systems:** pass `rpmd(..., init="classical")` (see "Isotope free energies": free ring-polymer starting
+  paths can put a light atom's bead onto another atom).
+- **Not yet:** infrared spectra, which need the centroid dipole of a polar model (#140).
 
 ## RPMD rate constants
 

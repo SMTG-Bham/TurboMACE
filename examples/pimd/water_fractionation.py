@@ -18,10 +18,9 @@ checked.
 import time
 
 import numpy as np
-from ase import Atoms
 from ase.build import molecule
 
-from _common import load_model, parser
+from _common import load_model, parser, water_box
 from turbomace import units
 from turbomace.pimd import PILE, isotope_fep
 
@@ -37,32 +36,10 @@ T, dt, MD_MASS = 298.15, 0.25, 2.01410178
 discard = args.steps * dt / 6  # fs: the first sixth of each run
 
 
-def water_box(n, seed=0):
-    """``n`` randomly oriented molecules at 1 g/cm^3 (O-O at least 2.6 A apart), relaxed by 2 ps of classical
-    Langevin MD with the same model."""
-    from turbomace.md import MD, NVT, Langevin
-
-    L = (n * 18.01528 / 6.02214076e23 * 1e24) ** (1 / 3)
-    rng = np.random.default_rng(seed)
-    w = molecule("H2O")
-    w.positions -= w.positions[0]
-    centres, pos = [], []
-    while len(centres) < n:
-        c = rng.uniform(0, L, 3)
-        d = np.array(centres) - c if centres else np.zeros((0, 3))
-        if len(d) and np.linalg.norm(d - L * np.round(d / L), axis=1).min() < 2.6:
-            continue
-        centres.append(c)
-        pos.append(w.positions @ np.linalg.qr(rng.normal(size=(3, 3)))[0].T + c)
-    box = Atoms(numbers=np.tile(w.numbers, n), positions=np.concatenate(pos), cell=[L] * 3, pbc=True)
-    return MD(model, ensemble=NVT(Langevin(friction=0.02)), timestep=0.5, seed=seed).run(
-        [box], steps=4000, temperature=T)[0].atoms
-
-
 kt = units.kB * T
 sites = {}
 for phase, atoms, reps in (("gas", molecule("H2O"), args.gas_replicas),
-                           ("liquid", water_box(args.molecules), args.replicas)):
+                           ("liquid", water_box(model, args.molecules, T), args.replicas)):
     t0 = time.time()
     r = isotope_fep(atoms, model, {"H": MD_MASS}, beads=args.beads, temperature=T, replicas=reps,
                     steps=args.steps, discard=discard, trajectory_interval=args.interval, timestep=dt,

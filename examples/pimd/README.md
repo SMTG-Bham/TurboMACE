@@ -6,6 +6,7 @@ Runnable examples of `turbomace.pimd` (see the [path-integral MD guide](../../do
 | --- | --- |
 | `classical_vs_pimd.py` | Classical (P = 1) against quantum (P = 32) water: centroid-virial kinetic energy and hydrogen delocalisation |
 | `isotope_substitution.py` | H2O against D2O with isotope masses (same potential) |
+| `water_spectra.py` | TRPMD against classical power spectra of liquid water: the quantum red shift of the O-H stretch |
 | `water_fractionation.py` | Liquid-vapour D/H fractionation of water from one run per phase, every H substituted on its own by free-energy perturbation (`isotope_fep(..., per_atom=True)`), against experiment |
 | `umbrella_restart.py` | Batched PLUMED umbrella windows on the malonaldehyde proton-transfer coordinate, interrupted and restarted, with MBAR/WHAM centroid PMFs, bootstrap errors and window overlap |
 
@@ -17,6 +18,7 @@ model to check the workflow quickly. Its numbers mean nothing physically.
 python examples/pimd/classical_vs_pimd.py
 python examples/pimd/isotope_substitution.py
 python examples/pimd/water_fractionation.py
+python examples/pimd/water_spectra.py
 PLUMED_KERNEL=$PWD/.conda/plumed/lib/libplumedKernel.so python examples/pimd/umbrella_restart.py --run-dir /tmp/pt
 ```
 

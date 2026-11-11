@@ -981,6 +981,16 @@ in one job (61205476), structure steps per second, mean of two runs (GPU utilisa
   the forces stayed finite the run failed in the neighbour list instead of marking the walker. The guide says to use
   `init="classical"` there; the example does.
 
+### Path-integral MD: TRPMD water spectra (#141)
+
+- **`examples/pimd/water_spectra.py`:** TRPMD (P = 32) and classical MD of liquid water with MACE-OFF23 small (32
+  molecules, 298 K, 8 x 2 ps): the O-H stretch of the H power spectrum is red-shifted by 129 +- 15 cm^-1 at the
+  maximum and 140 +- 6 cm^-1 in band mean, against about 50 cm^-1 for q-TIP4P/F (Rossi, Liu, Paesani, Bowman and
+  Ceriotti, J. Chem. Phys. 141, 181101 (2014)), a model fitted to quantum infrared frequencies. With the harmonic
+  test below this closes #141; infrared spectra move to #140 (they need the centroid dipole).
+- **`rpmd(..., init=...)`:** the equilibration's starting paths (`"free"`, the default, or `"classical"` for dense
+  systems with an ML potential). The water box builder is shared by the examples (`examples/pimd/_common.py`).
+
 ### Path-integral MD: power spectra from RPMD and TRPMD correlations (#141, part)
 
 - **`turbomace.pimd.spectrum(times, correlation, temperature=None, window="hann")`:** the windowed cosine transform

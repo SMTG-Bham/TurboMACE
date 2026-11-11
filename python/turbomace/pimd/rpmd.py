@@ -152,7 +152,7 @@ def _stages(run_dir, driver, args):
 def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int = 16, steps: int = 2000,
          timestep: float = 0.5, method: str = "rpmd", trpmd_lambda: float = 0.5, sample_interval: int = 1,
          max_lag=None, equilibration: int = 2000, prep_thermostat=None, select=None, seed: int = 0,
-         run_dir=None, **pimd_kwargs) -> RPMDCorrelation:
+         run_dir=None, init: str = "free", **pimd_kwargs) -> RPMDCorrelation:
     """RPMD or TRPMD centroid correlation functions of ``atoms``, batched over ``trajectories`` walkers.
 
     Parameters
@@ -191,6 +191,10 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
         with the same arguments, ``rpmd`` restores a finished stage, resumes an unfinished one and gives the
         uninterrupted result; ``run_dir/driver.json`` refuses other arguments (``max_lag`` and ``select`` may
         change, since they only shape the analysis). Pass ``checkpoint_interval`` for checkpoints within a stage.
+    init : str
+        Starting paths of the equilibration, as in :func:`~turbomace.pimd.pimd`: ``"free"`` (default; free
+        ring-polymer internal modes) or ``"classical"`` (every bead on the input positions). Use ``"classical"`` for
+        dense systems with an ML potential, where a free-ring bead of a light atom can land on another atom.
     **pimd_kwargs
         Passed to both :func:`~turbomace.pimd.pimd` calls (``masses``, ``max_atoms``, ``skin``,
         ``checkpoint_interval``, ...). ``bias``, ``checkpoint_dir`` (use ``run_dir``) and ``thermostat`` are not
@@ -227,9 +231,9 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
                                           trajectories=trajectories, steps=steps, timestep=timestep, method=method,
                                           trpmd_lambda=trpmd_lambda, sample_interval=sample_interval,
                                           equilibration=equilibration, prep_thermostat=prep_thermostat, seed=seed,
-                                          **pimd_kwargs))
+                                          **({} if init == "free" else {"init": init}), **pimd_kwargs))
     common = dict(beads=beads, temperature=temperature, timestep=timestep, **pimd_kwargs)
-    starts = pimd(walkers, model, steps=int(equilibration), seed=int(seed), init="free",
+    starts = pimd(walkers, model, steps=int(equilibration), seed=int(seed), init=init,
                   checkpoint_dir=stage("equilibration"),
                   log_interval=max(1, int(equilibration)),
                   thermostat=PILE(tau=100.0) if prep_thermostat is None else prep_thermostat, **common)
